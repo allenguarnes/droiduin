@@ -15,9 +15,10 @@ import java.util.Set;
  * <p>A permission the manifest does not declare is denied. A declared one outside every group
  * (a normal permission) is granted. A grouped one is granted when the group's answer is
  * {@code allow} (real data) or {@code private} (granted, but stand-in data: the stand-in place
- * for location, empty providers for contacts and the like, silence from the microphone, no
- * camera). A group not asked yet takes the answer of the "new requests" default the first
- * time the app checks or requests it, and that answer is stored; with "Ask each time" it stays
+ * for location, empty providers for contacts and the like, silence from the microphone, a
+ * stand-in camera showing a placeholder). A group not asked yet takes the answer of the "new
+ * requests" default the first time the app checks or requests it, and that answer is stored;
+ * with "Ask each time" it stays
  * denied until {@link #request} shows Android's permission dialog. Apps targeting API 22 or
  * lower got their permissions at install on Android, and apps below API 33 could notify
  * without asking, so those count as answered with the default's grant (Allow privately when
@@ -28,6 +29,7 @@ import java.util.Set;
  */
 public final class Permissions {
     private static final String TAG = "Permissions";
+    public static final String CAMERA = "camera";
     public static final String LOCATION = "location";
     public static final String MICROPHONE = "microphone";
     public static final String NOTIFICATIONS = "notifications";

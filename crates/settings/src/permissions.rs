@@ -229,7 +229,7 @@ impl Group {
     /// stand-in.
     pub fn choices(self) -> &'static [Grant] {
         match self {
-            Group::Location | Group::Storage | Group::Microphone => {
+            Group::Location | Group::Storage | Group::Microphone | Group::Camera => {
                 &[Grant::Allow, Grant::Private, Grant::Deny]
             }
             Group::Notifications => &[Grant::Allow, Grant::Deny],

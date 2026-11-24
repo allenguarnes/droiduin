@@ -278,8 +278,9 @@ pub(crate) fn choose(request: &Request) -> io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-/// The portal's bus: never the desktop's under `DROIDUIN_HOST=none`.
-fn connect() -> io::Result<Connection> {
+/// The portal's bus: never the desktop's under `DROIDUIN_HOST=none`. Also the camera's
+/// (`crate::camera::portal`).
+pub(crate) fn connect() -> io::Result<Connection> {
     if let Some(address) = env::var("DROIDUIN_PORTAL_BUS")
         .ok()
         .filter(|a| !a.is_empty())
@@ -296,7 +297,7 @@ fn connect() -> io::Result<Connection> {
 
 /// Blocks until the request at `expected` (or `handle`) answers: its response code and
 /// results.
-fn wait_response(
+pub(crate) fn wait_response(
     conn: &mut Connection,
     expected: &str,
     handle: &str,

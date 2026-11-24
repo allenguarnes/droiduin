@@ -776,6 +776,10 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         if (hasSystemFeature(FEATURE_WEBVIEW)) {
             names.add(FEATURE_WEBVIEW);
         }
+        if (android.hardware.camera2.impl.Cameras.present()) {
+            names.add(FEATURE_CAMERA_ANY);
+            names.add(FEATURE_CAMERA_FRONT);
+        }
         final android.content.pm.FeatureInfo[] out =
                 new android.content.pm.FeatureInfo[names.size()];
         int i = 0;
@@ -840,7 +844,9 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
      * disabled; traffic goes over the host's connection, reported as Ethernet). Google Play
      * refuses apps whose implied features are missing: Wi-Fi permissions imply wifi, location
      * permissions location, Bluetooth permissions bluetooth (an adapter that is always off,
-     * BluetoothAdapter), RECORD_AUDIO microphone (AudioRecord). No telephony, camera, sensors or other
+     * BluetoothAdapter), RECORD_AUDIO microphone (AudioRecord). The camera features (any, front:
+     * the first camera faces the user, {@code android.hardware.camera2.impl.Cameras}) come and
+     * go with the PC's camera ({@link #cameraFeature}). No telephony, sensors or other
      * hardware the framework can't serve, and no versioned features.
      */
     private static final java.util.Set<String> FEATURES = java.util.Set.of(
@@ -862,7 +868,19 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         if (p1 == 0 && FEATURE_WEBVIEW.equals(p0)) {
             return android.webkit.WebView.getCurrentWebViewPackage() != null;
         }
+        if (p1 == 0 && cameraFeature(p0)) {
+            return android.hardware.camera2.impl.Cameras.present();
+        }
         return p1 == 0 && FEATURES.contains(p0);
+    }
+
+    /**
+     * A feature reported only when the PC has a camera (the desktop's camera portal says so,
+     * whatever the app's camera answer: with Allow privately it gets a stand-in camera).
+     * Camera 0 faces the front, so there is no back camera ({@code android.hardware.camera}).
+     */
+    private static boolean cameraFeature(String name) {
+        return FEATURE_CAMERA_ANY.equals(name) || FEATURE_CAMERA_FRONT.equals(name);
     }
 
     @Override

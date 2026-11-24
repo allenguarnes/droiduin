@@ -38,6 +38,9 @@ public class Surface implements android.os.Parcelable {
     private final Rect mDirty = new Rect();
     /** The SurfaceTexture this surface produces for, else null; its buffer size wins. */
     private android.graphics.SurfaceTexture mTexture;
+    /** The in-process consumer (an ImageReader) this surface feeds, else null. */
+    private Object mConsumer;
+    private boolean mReleased;
 
     /** An invalid surface; its SurfaceView gives it a native surface when it is created. */
     Surface() {
@@ -102,7 +105,40 @@ public class Surface implements android.os.Parcelable {
     }
     public boolean isValid() {
         synchronized (mLock) {
-            return mNative != 0;
+            return mNative != 0 || (mConsumer != null && !mReleased);
+        }
+    }
+
+    /**
+     * A surface whose frames go to {@code consumer} in this process (an ImageReader's, which
+     * the camera fills directly) rather than to a native surface.
+     */
+    @Internal
+    public static Surface forConsumer(Object consumer, int width, int height) {
+        Surface s = new Surface();
+        s.mConsumer = consumer;
+        s.mWidth = Math.max(1, width);
+        s.mHeight = Math.max(1, height);
+        return s;
+    }
+
+    /** The consumer of a {@link #forConsumer} surface, null once released or for others. */
+    @Internal
+    public Object consumer() {
+        synchronized (mLock) {
+            return mReleased ? null : mConsumer;
+        }
+    }
+
+    /** The size producers draw at: the SurfaceTexture's, the view's or the consumer's. */
+    @Internal
+    public android.util.Size bufferSize() {
+        synchronized (mLock) {
+            if (mTexture != null) {
+                return new android.util.Size(Math.max(1, mTexture.bufferWidth()),
+                        Math.max(1, mTexture.bufferHeight()));
+            }
+            return new android.util.Size(mWidth, mHeight);
         }
     }
 
@@ -145,6 +181,9 @@ public class Surface implements android.os.Parcelable {
         throw new droiduin.NotImplemented("android.view.Surface#readFromParcel(android.os.Parcel)");
     }
     public void release() {
+        synchronized (mLock) {
+            mReleased = true;
+        }
         setNative(0, mWidth, mHeight);
     }
     public void setFrameRate(android.view.Surface.FrameRateParams p0) {

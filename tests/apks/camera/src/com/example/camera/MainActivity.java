@@ -1,0 +1,696 @@
+package com.example.camera;
+
+import android.app.Activity;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.ImageFormat;
+import android.graphics.SurfaceTexture;
+import android.hardware.Camera;
+import android.hardware.camera2.CameraAccessException;
+import android.hardware.camera2.CameraCaptureSession;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraDevice;
+import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.CaptureResult;
+import android.hardware.camera2.TotalCaptureResult;
+import android.hardware.camera2.params.OutputConfiguration;
+import android.hardware.camera2.params.SessionConfiguration;
+import android.hardware.camera2.params.StreamConfigurationMap;
+import android.media.Image;
+import android.media.ImageReader;
+import android.opengl.EGL14;
+import android.opengl.EGLConfig;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLSurface;
+import android.opengl.GLES20;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.util.Log;
+import android.util.Size;
+import android.view.Surface;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * Exercises the camera APIs on a background thread (callbacks on a HandlerThread) and logs one
+ * {@code D/Camera} line per check, timings as {@code D/CameraPerf}. {@code -Dcamera.expect=}
+ * says what the frames should show: {@code source} (a real camera: colors), {@code placeholder}
+ * (the stand-in: gray with a lighter shape) or {@code denied} (no access). Finishes when done.
+ */
+public class MainActivity extends Activity {
+    private static final String TAG = "Camera";
+    private static final int GL_TEXTURE_EXTERNAL_OES = 0x8D65;
+
+    private HandlerThread mThread;
+    private Handler mHandler;
+    private String mExpect;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        mThread = new HandlerThread("CameraCallbacks");
+        mThread.start();
+        mHandler = new Handler(mThread.getLooper());
+        mExpect = System.getProperty("camera.expect", "placeholder");
+        new Thread(() -> {
+            try {
+                run();
+            } catch (Throwable t) {
+                Log.e(TAG, "failed", t);
+            }
+            Log.d(TAG, "done");
+            runOnUiThread(this::finish);
+        }, "CameraTest").start();
+    }
+
+    private void log(String s) {
+        Log.d(TAG, s);
+    }
+
+    private void run() throws Exception {
+        PackageManager pm = getPackageManager();
+        CameraManager manager = getSystemService(CameraManager.class);
+        String[] ids = manager.getCameraIdList();
+        log("features any=" + pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+                + " front=" + pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_FRONT)
+                + " back=" + pm.hasSystemFeature(PackageManager.FEATURE_CAMERA)
+                + " ids=" + Arrays.toString(ids));
+        if (ids.length == 0) {
+            log("camera1 count=" + Camera.getNumberOfCameras());
+            return;
+        }
+        characteristics(manager, ids[0]);
+        if ("denied".equals(mExpect)) {
+            denied(manager);
+            return;
+        }
+        camera2Yuv(manager);
+        camera2Jpeg(manager);
+        camera2Gl(manager);
+        camera1();
+        if ("1".equals(System.getProperty("camera.perf"))) {
+            perf(manager);
+        }
+    }
+
+    private void characteristics(CameraManager manager, String id) throws Exception {
+        CameraCharacteristics c = manager.getCameraCharacteristics(id);
+        StreamConfigurationMap map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+        Size[] yuv = map.getOutputSizes(ImageFormat.YUV_420_888);
+        Size[] texture = map.getOutputSizes(SurfaceTexture.class);
+        log("characteristics facing=" + c.get(CameraCharacteristics.LENS_FACING)
+                + " orientation=" + c.get(CameraCharacteristics.SENSOR_ORIENTATION)
+                + " level=" + c.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)
+                + " af=" + Arrays.toString(c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES))
+                + " flash=" + c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE)
+                + " yuv=" + Arrays.asList(yuv).contains(new Size(320, 240))
+                + " sameSizes=" + Arrays.equals(yuv, texture)
+                + " jpeg=" + map.isOutputSupportedFor(ImageFormat.JPEG)
+                + " nv21=" + map.isOutputSupportedFor(ImageFormat.NV21)
+                + " fps=" + Arrays.toString(c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES))
+                + " key=" + CameraCharacteristics.LENS_FACING.getName()
+                + " keys>20=" + (c.getKeys().size() > 20));
+        Camera.CameraInfo info = new Camera.CameraInfo();
+        Camera.getCameraInfo(0, info);
+        log("camera1 count=" + Camera.getNumberOfCameras() + " facing=" + info.facing
+                + " orientation=" + info.orientation + " openBack=" + Camera.open());
+    }
+
+    private void denied(CameraManager manager) {
+        String camera2;
+        try {
+            manager.openCamera("0", new CameraDevice.StateCallback() {
+                @Override
+                public void onOpened(CameraDevice camera) {
+                    camera.close();
+                }
+
+                @Override
+                public void onDisconnected(CameraDevice camera) {
+                }
+
+                @Override
+                public void onError(CameraDevice camera, int error) {
+                }
+            }, mHandler);
+            camera2 = "opened";
+        } catch (SecurityException e) {
+            camera2 = "SecurityException";
+        } catch (CameraAccessException e) {
+            camera2 = "CameraAccessException";
+        }
+        String camera1;
+        try {
+            Camera.open(0).release();
+            camera1 = "opened";
+        } catch (RuntimeException e) {
+            camera1 = e.getClass().getSimpleName();
+        }
+        log("denied check=" + checkSelfPermission(android.Manifest.permission.CAMERA)
+                + " camera2=" + camera2 + " camera1=" + camera1);
+    }
+
+    /** Opens camera 0, waiting for onOpened. */
+    private CameraDevice open(CameraManager manager, List<String> events) throws Exception {
+        CountDownLatch opened = new CountDownLatch(1);
+        AtomicReference<CameraDevice> device = new AtomicReference<>();
+        manager.openCamera("0", new CameraDevice.StateCallback() {
+            @Override
+            public void onOpened(CameraDevice camera) {
+                device.set(camera);
+                events.add("opened");
+                opened.countDown();
+            }
+
+            @Override
+            public void onClosed(CameraDevice camera) {
+                events.add("closed");
+            }
+
+            @Override
+            public void onDisconnected(CameraDevice camera) {
+                events.add("disconnected");
+                opened.countDown();
+            }
+
+            @Override
+            public void onError(CameraDevice camera, int error) {
+                events.add("error" + error);
+                opened.countDown();
+            }
+        }, mHandler);
+        opened.await(20, TimeUnit.SECONDS);
+        return device.get();
+    }
+
+    /** A session over {@code outputs}, waiting for onConfigured. */
+    private CameraCaptureSession session(CameraDevice device, List<Surface> outputs,
+            List<String> events, boolean configuration) throws Exception {
+        CountDownLatch configured = new CountDownLatch(1);
+        AtomicReference<CameraCaptureSession> session = new AtomicReference<>();
+        CameraCaptureSession.StateCallback cb = new CameraCaptureSession.StateCallback() {
+            @Override
+            public void onConfigured(CameraCaptureSession s) {
+                session.set(s);
+                events.add("configured");
+                configured.countDown();
+            }
+
+            @Override
+            public void onConfigureFailed(CameraCaptureSession s) {
+                events.add("failed");
+                configured.countDown();
+            }
+
+            @Override
+            public void onActive(CameraCaptureSession s) {
+                events.add("active");
+            }
+
+            @Override
+            public void onClosed(CameraCaptureSession s) {
+                events.add("sessionClosed");
+            }
+        };
+        if (configuration) {
+            List<OutputConfiguration> configs = new ArrayList<>();
+            for (Surface s : outputs) {
+                configs.add(new OutputConfiguration(s));
+            }
+            device.createCaptureSession(new SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
+                    configs, mHandler::post, cb));
+        } else {
+            device.createCaptureSession(outputs, cb, mHandler);
+        }
+        configured.await(10, TimeUnit.SECONDS);
+        return session.get();
+    }
+
+    /** Preview frames into a YUV ImageReader: planes, timestamps, results, content. */
+    private void camera2Yuv(CameraManager manager) throws Exception {
+        List<String> events = Collections.synchronizedList(new ArrayList<>());
+        CameraDevice device = open(manager, events);
+        ImageReader reader = ImageReader.newInstance(320, 240, ImageFormat.YUV_420_888, 3);
+        CountDownLatch frames = new CountDownLatch(5);
+        AtomicReference<String> planes = new AtomicReference<>();
+        AtomicReference<String> content = new AtomicReference<>();
+        List<Long> imageTimes = Collections.synchronizedList(new ArrayList<>());
+        reader.setOnImageAvailableListener(r -> {
+            Image image = r.acquireLatestImage();
+            if (image == null) {
+                return;
+            }
+            imageTimes.add(image.getTimestamp());
+            if (planes.get() == null) {
+                Image.Plane[] p = image.getPlanes();
+                planes.set(image.getWidth() + "x" + image.getHeight() + " format="
+                        + image.getFormat() + " planes=" + p.length
+                        + " y=" + p[0].getRowStride() + "/" + p[0].getPixelStride()
+                        + " u=" + p[1].getRowStride() + "/" + p[1].getPixelStride()
+                        + " v=" + p[2].getRowStride() + "/" + p[2].getPixelStride()
+                        + " ylen=" + p[0].getBuffer().remaining()
+                        + " vulen=" + p[2].getBuffer().remaining());
+                content.set(describe(image));
+            }
+            image.close();
+            frames.countDown();
+        }, mHandler);
+        CameraCaptureSession session = session(device, Collections.singletonList(reader.getSurface()),
+                events, false);
+        CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+        b.addTarget(reader.getSurface());
+        AtomicInteger started = new AtomicInteger();
+        AtomicInteger completed = new AtomicInteger();
+        AtomicLong lastFrame = new AtomicLong(-1);
+        AtomicReference<String> sequence = new AtomicReference<>();
+        List<Long> resultTimes = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch stopped = new CountDownLatch(1);
+        int seq = session.setRepeatingRequest(b.build(), new CameraCaptureSession.CaptureCallback() {
+            @Override
+            public void onCaptureStarted(CameraCaptureSession s, CaptureRequest r, long ts, long frame) {
+                started.incrementAndGet();
+            }
+
+            @Override
+            public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest r, TotalCaptureResult result) {
+                completed.incrementAndGet();
+                resultTimes.add(result.get(CaptureResult.SENSOR_TIMESTAMP));
+                lastFrame.set(result.getFrameNumber());
+            }
+
+            @Override
+            public void onCaptureSequenceCompleted(CameraCaptureSession s, int id, long frame) {
+                sequence.set(id + ":" + (frame == lastFrame.get()));
+                stopped.countDown();
+            }
+        }, mHandler);
+        boolean got = frames.await(15, TimeUnit.SECONDS);
+        session.stopRepeating();
+        stopped.await(5, TimeUnit.SECONDS);
+        boolean increasing = true;
+        synchronized (imageTimes) {
+            for (int i = 1; i < imageTimes.size(); i++) {
+                increasing &= imageTimes.get(i) > imageTimes.get(i - 1);
+            }
+        }
+        boolean matched = !imageTimes.isEmpty() && resultTimes.containsAll(imageTimes);
+        log("yuv frames=" + got + " " + planes.get() + " increasing=" + increasing
+                + " results=" + (started.get() >= 5 && completed.get() >= 5) + " matched=" + matched
+                + " sequence=" + seq + "/" + sequence.get());
+        log("yuv content " + content.get());
+        session.close();
+        device.close();
+        reader.close();
+        Thread.sleep(200);
+        log("yuv events=" + events);
+    }
+
+    /** What an NV21-layout image shows, per {@code camera.expect}. */
+    private String describe(Image image) {
+        Image.Plane[] p = image.getPlanes();
+        ByteBuffer y = p[0].getBuffer();
+        ByteBuffer v = p[2].getBuffer();
+        int w = image.getWidth();
+        int h = image.getHeight();
+        int corner = y.get(2 * w + 2) & 0xff;
+        int center = y.get((h / 2) * w + w / 2) & 0xff;
+        int minChroma = 255;
+        int maxChroma = 0;
+        for (int i = 0; i < v.remaining(); i++) {
+            int c = v.get(i) & 0xff;
+            minChroma = Math.min(minChroma, c);
+            maxChroma = Math.max(maxChroma, c);
+        }
+        if ("placeholder".equals(mExpect)) {
+            return "corner=" + corner + " center=" + center + " gray="
+                    + (minChroma == 128 && maxChroma == 128);
+        }
+        // The test source: 75% color bars (white, yellow, cyan, green, magenta, red, blue)
+        // across the top, in BT.601 Y/U/V.
+        int[][] bars = {{180, 128, 128}, {162, 44, 142}, {131, 156, 44}, {112, 72, 58},
+                {84, 184, 198}, {65, 100, 212}, {35, 212, 114}};
+        boolean match = true;
+        int row = h / 4;
+        ByteBuffer u = p[1].getBuffer();
+        for (int i = 0; i < bars.length; i++) {
+            int col = (2 * i + 1) * w / 14;
+            int c = (row / 2) * w + (col / 2) * 2;
+            match &= near(y.get(row * w + col) & 0xff, bars[i][0])
+                    && near(u.get(c) & 0xff, bars[i][1]) && near(v.get(c) & 0xff, bars[i][2]);
+        }
+        return "bars=" + match + " colors=" + (maxChroma - minChroma > 64);
+    }
+
+    /** A YUV preview plus a JPEG still from capture(). */
+    private void camera2Jpeg(CameraManager manager) throws Exception {
+        List<String> events = Collections.synchronizedList(new ArrayList<>());
+        CameraDevice device = open(manager, events);
+        ImageReader preview = ImageReader.newInstance(320, 240, ImageFormat.YUV_420_888, 2);
+        preview.setOnImageAvailableListener(r -> {
+            Image i = r.acquireLatestImage();
+            if (i != null) {
+                i.close();
+            }
+        }, mHandler);
+        ImageReader still = ImageReader.newInstance(640, 480, ImageFormat.JPEG, 1);
+        CountDownLatch done = new CountDownLatch(1);
+        AtomicReference<String> jpeg = new AtomicReference<>();
+        still.setOnImageAvailableListener(r -> {
+            Image i = r.acquireNextImage();
+            ByteBuffer b = i.getPlanes()[0].getBuffer();
+            byte[] bytes = new byte[b.remaining()];
+            b.get(bytes);
+            Bitmap bm = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+            jpeg.set("format=" + i.getFormat() + " planes=" + i.getPlanes().length
+                    + " soi=" + ((bytes[0] & 0xff) == 0xff && (bytes[1] & 0xff) == 0xd8)
+                    + " decoded=" + (bm != null ? bm.getWidth() + "x" + bm.getHeight() : "null"));
+            i.close();
+            done.countDown();
+        }, mHandler);
+        CameraCaptureSession session = session(device,
+                Arrays.asList(preview.getSurface(), still.getSurface()), events, true);
+        CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+        b.addTarget(preview.getSurface());
+        session.setRepeatingRequest(b.build(), null, null);
+        Thread.sleep(300);
+        CaptureRequest.Builder s = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
+        s.addTarget(still.getSurface());
+        s.set(CaptureRequest.JPEG_QUALITY, (byte) 90);
+        String foreign;
+        try {
+            CaptureRequest.Builder bad = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+            bad.addTarget(ImageReader.newInstance(8, 8, ImageFormat.YUV_420_888, 1).getSurface());
+            session.capture(bad.build(), null, null);
+            foreign = "accepted";
+        } catch (IllegalArgumentException e) {
+            foreign = "IllegalArgumentException";
+        }
+        session.capture(s.build(), null, null);
+        boolean got = done.await(10, TimeUnit.SECONDS);
+        session.abortCaptures();
+        session.close();
+        device.close();
+        preview.close();
+        still.close();
+        log("jpeg got=" + got + " " + jpeg.get() + " foreignTarget=" + foreign);
+    }
+
+    /** Preview into a SurfaceTexture bound to a GL external texture, sampled by a shader. */
+    private void camera2Gl(CameraManager manager) throws Exception {
+        HandlerThread glThread = new HandlerThread("GL");
+        glThread.start();
+        Handler gl = new Handler(glThread.getLooper());
+        AtomicReference<GlTarget> target = new AtomicReference<>();
+        CountDownLatch ready = new CountDownLatch(1);
+        gl.post(() -> {
+            target.set(new GlTarget(320, 240));
+            ready.countDown();
+        });
+        ready.await(5, TimeUnit.SECONDS);
+        GlTarget t = target.get();
+        if (t == null || t.error != null) {
+            log("gl skipped: " + (t == null ? "no context" : t.error));
+            glThread.quitSafely();
+            return;
+        }
+        CountDownLatch frames = new CountDownLatch(3);
+        AtomicReference<String> result = new AtomicReference<>();
+        t.texture.setOnFrameAvailableListener(st -> {
+            st.updateTexImage();
+            if (frames.getCount() == 1) {
+                result.set(t.sample(st));
+            }
+            frames.countDown();
+        }, gl);
+        List<String> events = Collections.synchronizedList(new ArrayList<>());
+        CameraDevice device = open(manager, events);
+        CameraCaptureSession session = session(device, Collections.singletonList(t.surface),
+                events, false);
+        CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
+        b.addTarget(t.surface);
+        session.setRepeatingRequest(b.build(), null, null);
+        boolean got = frames.await(10, TimeUnit.SECONDS);
+        session.close();
+        device.close();
+        log("gl frames=" + got + " " + result.get());
+        CountDownLatch released = new CountDownLatch(1);
+        gl.post(() -> {
+            t.release();
+            released.countDown();
+        });
+        released.await(5, TimeUnit.SECONDS);
+        glThread.quitSafely();
+    }
+
+    /** A headless GL context with an external texture, a SurfaceTexture on it, and an FBO. */
+    private final class GlTarget {
+        final int width;
+        final int height;
+        String error;
+        EGLDisplay display;
+        EGLContext context;
+        EGLSurface pbuffer;
+        int oes;
+        int program;
+        SurfaceTexture texture;
+        Surface surface;
+
+        GlTarget(int w, int h) {
+            width = w;
+            height = h;
+            display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+            int[] version = new int[2];
+            if (!EGL14.eglInitialize(display, version, 0, version, 1)) {
+                error = "eglInitialize";
+                return;
+            }
+            int[] attrs = {EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                    EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+                    EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
+                    EGL14.EGL_NONE};
+            EGLConfig[] configs = new EGLConfig[1];
+            int[] n = new int[1];
+            if (!EGL14.eglChooseConfig(display, attrs, 0, configs, 0, 1, n, 0) || n[0] == 0) {
+                error = "eglChooseConfig";
+                return;
+            }
+            context = EGL14.eglCreateContext(display, configs[0], EGL14.EGL_NO_CONTEXT,
+                    new int[] {EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE}, 0);
+            pbuffer = EGL14.eglCreatePbufferSurface(display, configs[0],
+                    new int[] {EGL14.EGL_WIDTH, w, EGL14.EGL_HEIGHT, h, EGL14.EGL_NONE}, 0);
+            if (!EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)) {
+                error = "eglMakeCurrent";
+                return;
+            }
+            int[] tex = new int[1];
+            GLES20.glGenTextures(1, tex, 0);
+            oes = tex[0];
+            GLES20.glBindTexture(GL_TEXTURE_EXTERNAL_OES, oes);
+            GLES20.glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST);
+            GLES20.glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST);
+            program = program(
+                    "attribute vec2 p; uniform mat4 m; varying vec2 t;"
+                    + "void main() { t = (m * vec4((p + 1.0) * 0.5, 0.0, 1.0)).xy;"
+                    + " gl_Position = vec4(p, 0.0, 1.0); }",
+                    "#extension GL_OES_EGL_image_external : require\n"
+                    + "precision mediump float; varying vec2 t; uniform samplerExternalOES s;"
+                    + "void main() { gl_FragColor = texture2D(s, t); }");
+            texture = new SurfaceTexture(oes);
+            texture.setDefaultBufferSize(w, h);
+            surface = new Surface(texture);
+        }
+
+        private int program(String vs, String fs) {
+            int p = GLES20.glCreateProgram();
+            for (int i = 0; i < 2; i++) {
+                int s = GLES20.glCreateShader(i == 0 ? GLES20.GL_VERTEX_SHADER : GLES20.GL_FRAGMENT_SHADER);
+                GLES20.glShaderSource(s, i == 0 ? vs : fs);
+                GLES20.glCompileShader(s);
+                int[] ok = new int[1];
+                GLES20.glGetShaderiv(s, GLES20.GL_COMPILE_STATUS, ok, 0);
+                if (ok[0] == 0) {
+                    error = "shader: " + GLES20.glGetShaderInfoLog(s);
+                }
+                GLES20.glAttachShader(p, s);
+            }
+            GLES20.glBindAttribLocation(p, 0, "p");
+            GLES20.glLinkProgram(p);
+            return p;
+        }
+
+        /** Draws the texture full screen and reads pixels back. */
+        String sample(SurfaceTexture st) {
+            float[] m = new float[16];
+            st.getTransformMatrix(m);
+            GLES20.glViewport(0, 0, width, height);
+            GLES20.glUseProgram(program);
+            GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "m"), 1, false, m, 0);
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "s"), 0);
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+            GLES20.glBindTexture(GL_TEXTURE_EXTERNAL_OES, oes);
+            ByteBuffer quad = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder());
+            quad.asFloatBuffer().put(new float[] {-1, -1, 1, -1, -1, 1, 1, 1});
+            GLES20.glVertexAttribPointer(0, 2, GLES20.GL_FLOAT, false, 0, quad);
+            GLES20.glEnableVertexAttribArray(0);
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+            ByteBuffer px = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.nativeOrder());
+            GLES20.glReadPixels(0, 0, width, height, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, px);
+            int err = GLES20.glGetError();
+            // GL rows are bottom up: the image's top-left corner is at (2, height - 3).
+            int corner = px.get(((height - 3) * width + 2) * 4) & 0xff;
+            int center = px.get(((height / 2) * width + width / 2) * 4) & 0xff;
+            String flip = "flip=" + (m[5] == -1f && m[13] == 1f);
+            String ts = "timestamp=" + (st.getTimestamp() > 0);
+            if ("placeholder".equals(mExpect)) {
+                return ts + " " + flip + " err=" + err + " corner=" + near(corner, 48)
+                        + " center=" + near(center, 95);
+            }
+            int lo = 255;
+            int hi = 0;
+            for (int i = 0; i < width * height; i += 97) {
+                int g = px.get(i * 4 + 1) & 0xff;
+                lo = Math.min(lo, g);
+                hi = Math.max(hi, g);
+            }
+            return ts + " " + flip + " err=" + err + " varied=" + (hi - lo > 64);
+        }
+
+        void release() {
+            surface.release();
+            texture.release();
+            EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE,
+                    EGL14.EGL_NO_CONTEXT);
+            EGL14.eglDestroySurface(display, pbuffer);
+            EGL14.eglDestroyContext(display, context);
+        }
+    }
+
+    private static boolean near(int value, int want) {
+        return Math.abs(value - want) <= 6;
+    }
+
+    /** The old API: parameters, NV21 preview callbacks in our buffers, a JPEG picture. */
+    private void camera1() throws Exception {
+        Camera camera = Camera.open(0);
+        Camera.Parameters p = camera.getParameters();
+        boolean has320 = false;
+        for (Camera.Size s : p.getSupportedPreviewSizes()) {
+            has320 |= s.width == 320 && s.height == 240;
+        }
+        List<int[]> ranges = p.getSupportedPreviewFpsRange();
+        int[] top = ranges.get(ranges.size() - 1);
+        p.setPreviewSize(320, 240);
+        p.setPreviewFpsRange(top[0], top[1]);
+        p.setPictureSize(640, 480);
+        camera.setParameters(p);
+        String rejected;
+        try {
+            Camera.Parameters bad = camera.getParameters();
+            bad.setPreviewSize(123, 45);
+            camera.setParameters(bad);
+            rejected = "accepted";
+        } catch (RuntimeException e) {
+            rejected = "RuntimeException";
+        }
+        SurfaceTexture preview = new SurfaceTexture(false);
+        camera.setPreviewTexture(preview);
+        int bytes = 320 * 240 * ImageFormat.getBitsPerPixel(ImageFormat.NV21) / 8;
+        camera.addCallbackBuffer(new byte[bytes]);
+        camera.addCallbackBuffer(new byte[bytes]);
+        CountDownLatch frames = new CountDownLatch(4);
+        AtomicReference<String> first = new AtomicReference<>();
+        camera.setPreviewCallbackWithBuffer((data, cam) -> {
+            if (first.get() == null) {
+                int corner = data[2 * 320 + 2] & 0xff;
+                first.set("len=" + data.length + " " + ("placeholder".equals(mExpect)
+                        ? "corner=" + corner + " vu=" + (data[320 * 240] & 0xff)
+                        : "nonzero=" + (corner != 0 || (data[320 * 240] & 0xff) != 0)));
+            }
+            frames.countDown();
+            cam.addCallbackBuffer(data);
+        });
+        camera.startPreview();
+        boolean got = frames.await(10, TimeUnit.SECONDS);
+        CountDownLatch picture = new CountDownLatch(1);
+        AtomicReference<String> jpeg = new AtomicReference<>();
+        AtomicInteger shutter = new AtomicInteger();
+        camera.takePicture(shutter::incrementAndGet, null, (data, cam) -> {
+            Bitmap bm = data != null ? BitmapFactory.decodeByteArray(data, 0, data.length) : null;
+            jpeg.set(bm != null ? bm.getWidth() + "x" + bm.getHeight() : "null");
+            picture.countDown();
+        });
+        boolean took = picture.await(10, TimeUnit.SECONDS);
+        camera.stopPreview();
+        camera.release();
+        preview.release();
+        log("camera1 has320=" + has320 + " fps=" + top[0] + "-" + top[1] + " format="
+                + p.getPreviewFormat() + " focus=" + p.getFocusMode() + " badSize=" + rejected
+                + " frames=" + got + " " + first.get());
+        log("camera1 picture=" + took + " jpeg=" + jpeg.get() + " shutter=" + shutter.get());
+    }
+
+    /** Frame latency (capture to listener) and process CPU per frame at 640x480. */
+    private void perf(CameraManager manager) throws Exception {
+        List<String> events = Collections.synchronizedList(new ArrayList<>());
+        CameraDevice device = open(manager, events);
+        ImageReader reader = ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 3);
+        int n = 60;
+        CountDownLatch frames = new CountDownLatch(n);
+        AtomicLong latency = new AtomicLong();
+        reader.setOnImageAvailableListener(r -> {
+            Image i = r.acquireLatestImage();
+            if (i == null) {
+                return;
+            }
+            latency.addAndGet(System.nanoTime() - i.getTimestamp());
+            i.close();
+            frames.countDown();
+        }, mHandler);
+        CameraCaptureSession session = session(device, Collections.singletonList(reader.getSurface()),
+                events, false);
+        CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
+        b.addTarget(reader.getSurface());
+        session.setRepeatingRequest(b.build(), null, null);
+        Thread.sleep(500);
+        long cpu0 = cpuNanos();
+        long t0 = System.nanoTime();
+        long lat0 = latency.get();
+        long left0 = frames.getCount();
+        frames.await(20, TimeUnit.SECONDS);
+        long done = left0 - frames.getCount();
+        long cpu = cpuNanos() - cpu0;
+        long wall = System.nanoTime() - t0;
+        session.close();
+        device.close();
+        reader.close();
+        Log.d("CameraPerf", String.format("640x480 frames=%d fps=%.1f latency=%.2fms cpu/frame=%.2fms",
+                done, done * 1e9 / wall, (latency.get() - lat0) / 1e6 / Math.max(1, done),
+                cpu / 1e6 / Math.max(1, done)));
+    }
+
+    /** This process's CPU time (user + system), from /proc. */
+    private static long cpuNanos() {
+        try {
+            String stat = new String(java.nio.file.Files.readAllBytes(
+                    java.nio.file.Paths.get("/proc/self/stat")));
+            String[] f = stat.substring(stat.lastIndexOf(')') + 2).split(" ");
+            return (Long.parseLong(f[11]) + Long.parseLong(f[12])) * 10_000_000L;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+}

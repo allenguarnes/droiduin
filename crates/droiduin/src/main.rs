@@ -16,6 +16,7 @@ mod a11y;
 mod apk_set;
 mod audio;
 mod bus_thread;
+mod camera;
 mod cds;
 mod dbus_proxy;
 mod desktop;
