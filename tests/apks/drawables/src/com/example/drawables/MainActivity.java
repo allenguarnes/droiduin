@@ -106,6 +106,11 @@ public class MainActivity extends Activity {
         rounded.setBounds(40, 0, 120, 80);
         rounded.draw(c);
 
+        // A theme attribute the theme doesn't set reads as unset, as AOSP's extractThemeAttrs.
+        Drawable unset = getDrawable(R.drawable.unset_attr);
+        Log.d(TAG, "unsetAttr " + unset.getClass().getSimpleName() + " color="
+                + ((android.graphics.drawable.GradientDrawable) unset).getColor());
+
         // <selector>: two instances from one cached state keep separate states.
         StateListDrawable normal = (StateListDrawable) getDrawable(R.drawable.selector);
         StateListDrawable pressed = (StateListDrawable) getDrawable(R.drawable.selector);

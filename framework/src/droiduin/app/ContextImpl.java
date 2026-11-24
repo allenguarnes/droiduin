@@ -24,6 +24,11 @@ public final class ContextImpl extends Context {
     private final Looper mMainLooper;
     private final SharedResources mResources;
     private Context mApplication;
+    /**
+     * The component this context is the base of (AOSP {@code getOuterContext}): services such
+     * as the layout inflater are bound to it, so its {@code getResources} override applies.
+     */
+    private Context mOuterContext = this;
     private int mThemeResource;
     private android.content.res.Resources.Theme mTheme;
     /** The in-process {@link android.content.ContentResolver}; made on first use. */
@@ -183,6 +188,11 @@ public final class ContextImpl extends Context {
     /** Makes this an Activity's base context: a UI context. */
     void setActivityContext() {
         mUiContext = true;
+    }
+
+    /** Sets the component wrapping this context, once it is attached (AOSP). */
+    void setOuterContext(Context outer) {
+        mOuterContext = outer;
     }
 
     /** What {@link #getApplicationContext} returns, once the Application exists. */
@@ -793,7 +803,7 @@ public final class ContextImpl extends Context {
 
     static {
         service(LAYOUT_INFLATER_SERVICE, android.view.LayoutInflater.class, true,
-                droiduin.view.PhoneLayoutInflater::new);
+                c -> new droiduin.view.PhoneLayoutInflater(c.mOuterContext));
         service(WINDOW_SERVICE, android.view.WindowManager.class, true,
                 android.view.WindowManagerImpl::new);
         service(ACCESSIBILITY_SERVICE, android.view.accessibility.AccessibilityManager.class,

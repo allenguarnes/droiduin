@@ -13,7 +13,7 @@
 # the inert launcher-apps service and media routers (an app's own user route added, selected,
 # its volume asked, removed), and a MediaBrowser on the app's own MediaBrowserService (root
 # hints, a paged detached subscription, a missing item). A <queries> <provider> is not
-# installed.
+# installed. The app's and a service's layout inflaters are bound to the component itself.
 set -eu
 cd "$(dirname "$0")/../.."
 # Installs never reach the user's ~/.local/share; keep the gate's own target/ dir.
@@ -42,7 +42,7 @@ D/Components: provider attach Data order=5 appContext=true
 D/Components: provider onCreate Data context=true
 D/Components: provider attach Files order=0 appContext=true
 D/Components: provider onCreate Files context=true
-D/Components: app onCreate
+D/Components: app onCreate inflater=true
 D/Components: provider insert=content://com.example.components.data/names/1 rows=1=ada 2=bob bob=1 type=vnd.android.cursor.dir/vnd.example.name changes=1 call=hi:x
 D/Components: provider async token=7 cookie=c rows=2 looper=true
 D/Components: provider unknown query=null type=null insert=IllegalArgument disabled=null
@@ -57,7 +57,7 @@ D/Components: media router2 routes=0 same=true features=[android.media.route.fea
 D/Components: media user routes=2 categories=2 type=1 selected=true asked=7 after=1/null events added:Kitchen selected:Kitchen volume:7 unselected:Kitchen removed:Kitchen
 D/Components: importance resumed=100
 D/Components: startService returned .Services$Started missing=null
-D/Components: started onCreate app=true
+D/Components: started onCreate app=true inflater=true
 D/Components: started onStartCommand id=1 n=1
 D/Components: started onStartCommand id=2 n=2
 D/Components: started stopSelfResult(1)=false

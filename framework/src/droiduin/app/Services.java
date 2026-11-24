@@ -308,7 +308,9 @@ public final class Services {
             throw new RuntimeException("Unable to instantiate service " + r.info.name + ": " + e,
                     e);
         }
-        s.attach(sAppContext.newComponentContext(), sApp);
+        final ContextImpl base = sAppContext.newComponentContext();
+        s.attach(base, sApp);
+        base.setOuterContext(s);
         synchronized (sLock) {
             r.service = s;
         }

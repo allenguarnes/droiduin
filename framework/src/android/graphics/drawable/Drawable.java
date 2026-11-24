@@ -613,13 +613,17 @@ public abstract class Drawable {
         mVisible = attrs.getBoolean(visibleAttr, mVisible);
     }
 
-    /** Attributes of the current tag, resolved through {@code theme} when there is one. */
+    /**
+     * Attributes of the current tag, resolved through {@code theme} when there is one. As
+     * AOSP's inflaters do with {@link TypedArray#extractThemeAttrs}, theme attributes left
+     * unresolved read as unset (AOSP resolves them in a later {@link #applyTheme}).
+     */
     static TypedArray obtainAttributes(Resources res, Resources.Theme theme, AttributeSet set,
             int[] attrs) {
-        if (theme == null) {
-            return res.obtainAttributes(set, attrs);
-        }
-        return theme.obtainStyledAttributes(set, attrs, 0, 0);
+        final TypedArray a = theme == null ? res.obtainAttributes(set, attrs)
+                : theme.obtainStyledAttributes(set, attrs, 0, 0);
+        a.extractThemeAttrs();
+        return a;
     }
 
     /**
