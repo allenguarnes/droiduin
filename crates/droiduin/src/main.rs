@@ -33,6 +33,7 @@ mod manifest;
 mod mpris;
 mod natives;
 mod ndk;
+mod pipewire_loop;
 mod run;
 mod sandbox;
 mod setup;

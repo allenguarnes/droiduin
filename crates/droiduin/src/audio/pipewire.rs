@@ -8,7 +8,7 @@
 //! play drains (`pw_stream_flush(drain)`) and is deactivated from the main loop, so idle
 //! players cost no wakeups.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, sync::atomic::Ordering, thread};
+use std::{cell::RefCell, collections::HashMap, sync::Arc, sync::atomic::Ordering};
 
 use pipewire as pw;
 use pw::{properties::properties, spa};
@@ -48,15 +48,14 @@ struct Streams {
 impl Output {
     /// Starts the PipeWire thread and connects to the daemon; fails without one.
     pub(super) fn connect() -> Result<Self, String> {
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-        let (tx, rx) = pw::channel::channel();
-        thread::Builder::new()
-            .name("droiduin-audio".into())
-            .spawn(move || run(rx, &ready_tx))
-            .map_err(|e| e.to_string())?;
-        ready_rx
-            .recv()
-            .map_err(|_| "PipeWire thread exited".to_owned())??;
+        let tx = crate::pipewire_loop::spawn(
+            "droiduin-audio",
+            |_, context| {
+                let core = context.connect_rc(None).map_err(|e| e.to_string())?;
+                Ok((core, RefCell::new(Streams::default())))
+            },
+            |command, (core, streams)| handle(command, core, streams),
+        )?;
         Ok(Self { tx })
     }
 
@@ -79,29 +78,6 @@ impl Output {
     pub(super) fn remove(&self, id: u32) {
         let _ = self.tx.send(Command::Remove(id));
     }
-}
-
-fn run(rx: pw::channel::Receiver<Command>, ready: &std::sync::mpsc::Sender<Result<(), String>>) {
-    pw::init();
-    let setup = || -> Result<_, pw::Error> {
-        let mainloop = pw::main_loop::MainLoopRc::new(None)?;
-        let context = pw::context::ContextRc::new(&mainloop, None)?;
-        let core = context.connect_rc(None)?;
-        Ok((mainloop, context, core))
-    };
-    let (mainloop, _context, core) = match setup() {
-        Ok(parts) => parts,
-        Err(e) => {
-            let _ = ready.send(Err(e.to_string()));
-            return;
-        }
-    };
-    let _ = ready.send(Ok(()));
-    let streams: Rc<RefCell<Streams>> = Rc::default();
-    let _receiver = rx.attach(mainloop.loop_(), move |command| {
-        handle(command, &core, &streams);
-    });
-    mainloop.run();
 }
 
 fn handle(command: Command, core: &pw::core::CoreRc, streams: &RefCell<Streams>) {
