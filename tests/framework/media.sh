@@ -13,7 +13,8 @@
 # - getType, reading a file, image and video thumbnails;
 # - insert with IS_PENDING (a hidden .pending- file), write, publish (the file lands in the
 #   host Pictures/Saved folder), observers, generation and version;
-# - a file written outside MediaStore appears (inotify) and observers hear it; scanFile;
+# - a file written outside MediaStore appears (inotify) and observers hear it; one still
+#   being written is read again when closed (same size and time); scanFile;
 # - deleting another's item throws RecoverableSecurityException and deletes nothing (also
 #   by selection), its delete request comes back RESULT_CANCELED; the app's own items can be
 #   renamed, favorited by request (RESULT_OK) and deleted; insertImage;
@@ -157,6 +158,8 @@ owner=$pkg
 observer true
 generation true version=true
 outside heard=true listed=true
+slow open 0x0 size=ok
+slow closed 20x10 size=ok
 scan true downloads=dl.png,scanned.png
 delete other=RecoverableSecurityException action=true
 delete other by selection=0
