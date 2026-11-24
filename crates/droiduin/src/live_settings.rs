@@ -232,6 +232,20 @@ fn revoked(prev: &Permissions, next: &Permissions) -> Vec<Group> {
 fn on_change(next: &Snapshot) {
     let (settings, revoked, identity) = {
         let mut current = CURRENT.write().unwrap_or_else(|e| e.into_inner());
+        // `next` was read before this lock: a `put` or permission edit that committed since
+        // (it writes the file, then updates CURRENT under this lock) would be undone. Read the
+        // files again under the lock, so the app always reads back its own writes.
+        let mut next = next.clone();
+        if let Some(path) = STORE_PATH.get()
+            && let Ok(store) = Store::load(path)
+        {
+            next.effective = Effective::resolve(&store, &next.host);
+            next.store = store;
+        }
+        if let Ok(permissions) = permissions_path().and_then(|p| Permissions::load(&p)) {
+            next.permissions = permissions;
+        }
+        let next = &next;
         let out = match current.as_ref() {
             Some(prev) => (
                 next.settings_differ(prev)
