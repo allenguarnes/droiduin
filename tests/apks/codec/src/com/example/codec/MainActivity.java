@@ -57,6 +57,7 @@ public class MainActivity extends Activity {
         async();
         player();
         retriever();
+        thumbnails();
         perf();
     }
 
@@ -454,6 +455,42 @@ public class MainActivity extends Activity {
                 + " noCover=" + (noCover == null) + " dataSource~1s="
                 + (Math.abs(coverMs - 1000) < 60) + " tags=" + tags + " cover=" + (cover != null
                         && (cover[0] & 0xff) == 0xff && (cover[1] & 0xff) == 0xd8));
+    }
+
+    /** ThumbnailUtils over the retriever and ExifInterface over a JPEG it writes. */
+    private void thumbnails() throws Exception {
+        java.io.File mp4 = new java.io.File(getCacheDir(), "red.mp4");
+        try (java.io.InputStream in = getAssets().open("red.mp4");
+                java.io.OutputStream out = new java.io.FileOutputStream(mp4)) {
+            byte[] buf = new byte[8192];
+            for (int n; (n = in.read(buf)) > 0; ) {
+                out.write(buf, 0, n);
+            }
+        }
+        android.graphics.Bitmap video = android.media.ThumbnailUtils.createVideoThumbnail(mp4,
+                new android.util.Size(160, 160), null);
+        java.io.File jpg = new java.io.File(getCacheDir(), "photo.jpg");
+        android.graphics.Bitmap photo = android.graphics.Bitmap.createBitmap(80, 40,
+                android.graphics.Bitmap.Config.ARGB_8888);
+        photo.eraseColor(android.graphics.Color.GREEN);
+        try (java.io.OutputStream out = new java.io.FileOutputStream(jpg)) {
+            photo.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out);
+        }
+        android.media.ExifInterface exif = new android.media.ExifInterface(jpg.getPath());
+        exif.setAttribute(android.media.ExifInterface.TAG_ORIENTATION,
+                Integer.toString(android.media.ExifInterface.ORIENTATION_ROTATE_90));
+        exif.setAttribute(android.media.ExifInterface.TAG_MAKE, "Droiduin");
+        exif.saveAttributes();
+        exif = new android.media.ExifInterface(jpg.getPath());
+        android.graphics.Bitmap thumb = android.media.ThumbnailUtils.createImageThumbnail(jpg,
+                new android.util.Size(40, 40), null);
+        android.graphics.Bitmap center = android.media.ThumbnailUtils.extractThumbnail(photo,
+                20, 20);
+        Log.d(TAG, "thumbnails video=" + video.getWidth() + "x" + video.getHeight()
+                + " exif=" + exif.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 0)
+                + "," + exif.getAttribute(android.media.ExifInterface.TAG_MAKE) + " image40="
+                + (Math.max(thumb.getWidth(), thumb.getHeight()) == 40) + " extract=" + center.getWidth()
+                + "x" + center.getHeight());
     }
 
     /** µs per decoded frame over the perf fixtures, decode only (no rendering). */

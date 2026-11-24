@@ -5,7 +5,8 @@
 # MediaExtractor seeks; H.264 decodes to frames of the right size with the right YUV planes,
 # drawn to a Surface; asynchronous callback mode matches the synchronous output; MediaPlayer
 # plays M4A to completion; MediaMetadataRetriever reads Opus, an H.264 file's size, duration
-# and frames, and an M4A's tags and cover art through a MediaDataSource. Fixtures are generated into
+# and frames, and an M4A's tags and cover art through a MediaDataSource; ThumbnailUtils
+# thumbnails a video and a JPEG whose EXIF tags ExifInterface writes and reads back. Fixtures are generated into
 # target/ with the ffmpeg CLI. Skips when FFmpeg (libavcodec.so.61-63 or the CLI) is missing.
 # Timings (D/CodecPerf: µs per frame) are printed, not compared.
 set -eu
@@ -68,6 +69,7 @@ D/Codec: video mime=video/avc csd=true,true size=320x240 frames=10 planes=ok,ok,
 D/Codec: async finished=true sameFrames=true formats=1 sine=true onHandler=true
 D/Codec: mediaplayer m4a duration~1s=true completed=true paced=true opusRetriever~1s=true
 D/Codec: retriever video=yes 320x240 duration~1s=true frame=320x240 red=true scaled=160x120 frames=3 noCover=true dataSource~1s=true tags=Sine/Droiduin/null cover=true
+D/Codec: thumbnails video=160x120 exif=6,Droiduin image40=true extract=20x20
 D/Codec: done
 WANT
 )
