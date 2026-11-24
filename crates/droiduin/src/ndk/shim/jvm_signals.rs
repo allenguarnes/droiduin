@@ -9,9 +9,9 @@
 //! installed, the JVM's action is saved and a dispatcher takes its place; the library's
 //! action is only recorded (and reported back as the old action, starting with the JVM's).
 //! The dispatcher hands a signal to the library's handler when it was sent by a process or
-//! thread (`si_code <= 0`) or the faulting instruction is in a library our loader mapped,
-//! and to the JVM's handler otherwise (and when the library's action is `SIG_DFL`, so the
-//! JVM reports the crash). The library's `sa_mask` is not applied; `SA_RESETHAND` is.
+//! thread (`si_code <= 0`), is a trap instruction (see [`is_trap`]) or the faulting
+//! instruction is in a library our loader mapped, and to the JVM's handler otherwise (and
+//! when the library's action is `SIG_DFL`, so the JVM reports the crash). The library's `sa_mask` is not applied; `SA_RESETHAND` is.
 //!
 //! Spec reference: bionic `libc/include/bits/signal_types.h`; ART `sigchainlib/sigchain.cc`
 //! @ android-15.0.0_r36 (the behavior emulated).
@@ -141,6 +141,17 @@ unsafe fn fault_pc(uc: *mut c_void) -> usize {
     }
 }
 
+/// Was the fault a trap instruction (a privileged one such as `sti`, `ud2`, `int3`)? HotSpot
+/// on x86_64 never expects one, while NDK libraries hook host functions with them: Meta's
+/// write `sti` over the first byte of libc's `signal` and `abort` (and our `sigaction`
+/// shim) and their SIGSEGV handler moves the thread into the hook. Any thread can call a
+/// hooked function, a host driver's thread included, so the PC tells nothing here.
+fn is_trap(sig: c_int, code: c_int) -> bool {
+    sig == ::libc::SIGILL
+        || sig == ::libc::SIGTRAP
+        || (sig == ::libc::SIGSEGV && code == ::libc::SI_KERNEL)
+}
+
 /// The handler installed in place of the JVM's: see the module docs.
 ///
 /// # Safety
@@ -150,8 +161,10 @@ unsafe extern "C" fn dispatch(sig: c_int, info: *mut ::libc::siginfo_t, uc: *mut
     let jvm = slot.jvm_handler.load(Ordering::Relaxed);
     let app = slot.app_handler.load(Ordering::Acquire);
     // SAFETY: the kernel's siginfo and context.
-    let from_app =
-        unsafe { (*info).si_code <= 0 || crate::ndk::in_library_nonblocking(fault_pc(uc)) };
+    let from_app = unsafe {
+        let code = (*info).si_code;
+        code <= 0 || is_trap(sig, code) || crate::ndk::in_library_nonblocking(fault_pc(uc))
+    };
     if from_app && app != jvm && app != ::libc::SIG_DFL {
         if app == ::libc::SIG_IGN {
             return;

@@ -271,6 +271,44 @@ extern "C" jstring Java_com_example_ndk_MainActivity_libc(JNIEnv *env, jclass) {
     return NewStringUTF(env, buf);
 }
 
+// A trap hook as Meta's libraries install them on host libc: the function's first byte
+// becomes `sti` (privileged: SIGSEGV with si_code SI_KERNEL) and the library's SIGSEGV
+// handler moves the thread to the replacement. labs resolves to the host's libc.
+extern "C" {
+long labs(long);
+int mprotect(void *, size_t, int);
+struct bionic_sigaction { int flags; void *handler; unsigned long mask; void *restorer; };
+int sigaction(int, const bionic_sigaction *, bionic_sigaction *);
+}
+static unsigned char *trap_at;
+static long trap_hook(long x) { return x + 1000; }
+static void trap_handler(int, void *, void *uc) {
+    // ucontext_t: uc_flags, uc_link, uc_stack (24 bytes), then gregs; REG_RIP is 16.
+    long *rip = (long *)((char *)uc + 40 + 16 * 8);
+    if (*rip == (long)trap_at) *rip = (long)trap_hook;
+}
+static void trap_patch(unsigned char byte) {
+    void *page = (void *)((long)trap_at & ~4095L);
+    mprotect(page, 8192, 7);
+    *trap_at = byte;
+    mprotect(page, 8192, 5);
+}
+
+extern "C" jstring Java_com_example_ndk_MainActivity_trapHook(JNIEnv *env, jclass) {
+    long (*volatile f)(long) = labs;
+    trap_at = (unsigned char *)f;
+    bionic_sigaction act = {4 /* SA_SIGINFO */, (void *)trap_handler, 0, 0}, old;
+    sigaction(11, &act, &old);
+    unsigned char first = *trap_at;
+    trap_patch(0xfb);
+    long hooked = f(-5);
+    trap_patch(first);
+    sigaction(11, &old, 0);
+    char buf[64];
+    snprintf(buf, sizeof buf, "hooked %ld after %ld", hooked, f(-5));
+    return NewStringUTF(env, buf);
+}
+
 extern "C" jstring Java_com_example_ndk_MainActivity_asset(JNIEnv *env, jclass, jobject assets, jstring name) {
     const char *nm = GetStringUTFChars(env, name);
     AAsset *a = AAssetManager_open(AAssetManager_fromJava(env, assets), nm, 0);
