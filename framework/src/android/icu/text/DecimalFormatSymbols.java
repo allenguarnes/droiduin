@@ -2,8 +2,10 @@ package android.icu.text;
 
 /**
  * ICU number symbols over {@link java.text.DecimalFormatSymbols} (the JDK's CLDR data):
- * separators, signs, digits and currency symbols. Currency objects and currency spacing are
- * not implemented.
+ * separators, signs, digits and currency symbols, plus the ICU-only ones (plus sign, pad escape,
+ * significant digit, exponent multiplication sign, currency spacing) from CLDR. Multi-char
+ * symbol strings are kept for their getters; {@link DecimalFormat} formats with the JDK's
+ * single chars. Currency objects and numbering systems are not implemented.
  */
 public class DecimalFormatSymbols implements java.lang.Cloneable, java.io.Serializable {
     public static final int CURRENCY_SPC_CURRENCY_MATCH = 0;
@@ -22,6 +24,7 @@ public class DecimalFormatSymbols implements java.lang.Cloneable, java.io.Serial
         try {
             DecimalFormatSymbols other = (DecimalFormatSymbols) super.clone();
             other.mJdk = (java.text.DecimalFormatSymbols) mJdk.clone();
+            other.mCurrencySpacing = mCurrencySpacing.clone();
             return other;
         } catch (CloneNotSupportedException e) {
             throw new AssertionError(e);
@@ -37,7 +40,12 @@ public class DecimalFormatSymbols implements java.lang.Cloneable, java.io.Serial
         return java.text.DecimalFormatSymbols.getAvailableLocales();
     }
     public static android.icu.util.ULocale[] getAvailableULocales() {
-        throw new droiduin.NotImplemented("android.icu.text.DecimalFormatSymbols#getAvailableULocales()");
+        java.util.Locale[] locales = getAvailableLocales();
+        android.icu.util.ULocale[] out = new android.icu.util.ULocale[locales.length];
+        for (int i = 0; i < locales.length; i++) {
+            out[i] = android.icu.util.ULocale.forLocale(locales[i]);
+        }
+        return out;
     }
     public android.icu.util.Currency getCurrency() {
         throw new droiduin.NotImplemented("android.icu.text.DecimalFormatSymbols#getCurrency()");
@@ -49,7 +57,7 @@ public class DecimalFormatSymbols implements java.lang.Cloneable, java.io.Serial
         return mJdk.getDecimalSeparator();
     }
     public String getDecimalSeparatorString() {
-        return String.valueOf(mJdk.getDecimalSeparator());
+        return mDecimalString != null ? mDecimalString : String.valueOf(mJdk.getDecimalSeparator());
     }
     public char getDigit() {
         return mJdk.getDigit();
@@ -71,7 +79,7 @@ public class DecimalFormatSymbols implements java.lang.Cloneable, java.io.Serial
         return digits;
     }
     public String getExponentMultiplicationSign() {
-        throw new droiduin.NotImplemented("android.icu.text.DecimalFormatSymbols#getExponentMultiplicationSign()");
+        return mExponentMultiplicationSign;
     }
     public String getExponentSeparator() {
         return mJdk.getExponentSeparator();
@@ -80,7 +88,7 @@ public class DecimalFormatSymbols implements java.lang.Cloneable, java.io.Serial
         return mJdk.getGroupingSeparator();
     }
     public String getGroupingSeparatorString() {
-        return String.valueOf(mJdk.getGroupingSeparator());
+        return mGroupingString != null ? mGroupingString : String.valueOf(mJdk.getGroupingSeparator());
     }
     public String getInfinity() {
         return mJdk.getInfinity();
@@ -104,28 +112,33 @@ public class DecimalFormatSymbols implements java.lang.Cloneable, java.io.Serial
         return mJdk.getMinusSign();
     }
     public String getMinusSignString() {
-        return String.valueOf(mJdk.getMinusSign());
+        return mMinusString != null ? mMinusString : String.valueOf(mJdk.getMinusSign());
     }
     public char getMonetaryDecimalSeparator() {
         return mJdk.getMonetaryDecimalSeparator();
     }
     public String getMonetaryDecimalSeparatorString() {
-        return String.valueOf(mJdk.getMonetaryDecimalSeparator());
+        return mMonetaryDecimalString != null ? mMonetaryDecimalString
+                : String.valueOf(mJdk.getMonetaryDecimalSeparator());
     }
     public char getMonetaryGroupingSeparator() {
         return mJdk.getMonetaryGroupingSeparator();
     }
     public String getMonetaryGroupingSeparatorString() {
-        return String.valueOf(mJdk.getMonetaryGroupingSeparator());
+        return mMonetaryGroupingString != null ? mMonetaryGroupingString
+                : String.valueOf(mJdk.getMonetaryGroupingSeparator());
     }
     public String getNaN() {
         return mJdk.getNaN();
     }
     public char getPadEscape() {
-        throw new droiduin.NotImplemented("android.icu.text.DecimalFormatSymbols#getPadEscape()");
+        return mPadEscape;
     }
     public String getPatternForCurrencySpacing(int p0, boolean p1) {
-        throw new droiduin.NotImplemented("android.icu.text.DecimalFormatSymbols#getPatternForCurrencySpacing(int,boolean)");
+        if (p0 < CURRENCY_SPC_CURRENCY_MATCH || p0 > CURRENCY_SPC_INSERT) {
+            throw new IllegalArgumentException("unknown currency spacing: " + p0);
+        }
+        return mCurrencySpacing[(p1 ? 0 : 3) + p0];
     }
     public char getPatternSeparator() {
         return mJdk.getPatternSeparator();
@@ -134,22 +147,22 @@ public class DecimalFormatSymbols implements java.lang.Cloneable, java.io.Serial
         return mJdk.getPerMill();
     }
     public String getPerMillString() {
-        return String.valueOf(mJdk.getPerMill());
+        return mPerMillString != null ? mPerMillString : String.valueOf(mJdk.getPerMill());
     }
     public char getPercent() {
         return mJdk.getPercent();
     }
     public String getPercentString() {
-        return String.valueOf(mJdk.getPercent());
+        return mPercentString != null ? mPercentString : String.valueOf(mJdk.getPercent());
     }
     public char getPlusSign() {
-        throw new droiduin.NotImplemented("android.icu.text.DecimalFormatSymbols#getPlusSign()");
+        return mPlusSign;
     }
     public String getPlusSignString() {
-        throw new droiduin.NotImplemented("android.icu.text.DecimalFormatSymbols#getPlusSignString()");
+        return mPlusString;
     }
     public char getSignificantDigit() {
-        throw new droiduin.NotImplemented("android.icu.text.DecimalFormatSymbols#getSignificantDigit()");
+        return mSignificantDigit;
     }
     public android.icu.util.ULocale getULocale() {
         return android.icu.util.ULocale.forLocale(mLocale);
@@ -165,9 +178,12 @@ public class DecimalFormatSymbols implements java.lang.Cloneable, java.io.Serial
     }
     public void setDecimalSeparator(char p0) {
         mJdk.setDecimalSeparator(p0);
+        mDecimalString = null;
     }
     public void setDecimalSeparatorString(String p0) {
-        throw new droiduin.NotImplemented("android.icu.text.DecimalFormatSymbols#setDecimalSeparatorString(java.lang.String)");
+        if (p0 == null) throw new NullPointerException("The input decimal separator is null");
+        mJdk.setDecimalSeparator(p0.length() == 1 ? p0.charAt(0) : '.');
+        mDecimalString = p0;
     }
     public void setDigit(char p0) {
         mJdk.setDigit(p0);
@@ -182,16 +198,19 @@ public class DecimalFormatSymbols implements java.lang.Cloneable, java.io.Serial
         mJdk.setZeroDigit(p0[0].charAt(0));
     }
     public void setExponentMultiplicationSign(String p0) {
-        throw new droiduin.NotImplemented("android.icu.text.DecimalFormatSymbols#setExponentMultiplicationSign(java.lang.String)");
+        mExponentMultiplicationSign = p0;
     }
     public void setExponentSeparator(String p0) {
         mJdk.setExponentSeparator(p0);
     }
     public void setGroupingSeparator(char p0) {
         mJdk.setGroupingSeparator(p0);
+        mGroupingString = null;
     }
     public void setGroupingSeparatorString(String p0) {
-        throw new droiduin.NotImplemented("android.icu.text.DecimalFormatSymbols#setGroupingSeparatorString(java.lang.String)");
+        if (p0 == null) throw new NullPointerException("The input grouping separator is null");
+        mJdk.setGroupingSeparator(p0.length() == 1 ? p0.charAt(0) : ',');
+        mGroupingString = p0;
     }
     public void setInfinity(String p0) {
         mJdk.setInfinity(p0);
@@ -201,54 +220,75 @@ public class DecimalFormatSymbols implements java.lang.Cloneable, java.io.Serial
     }
     public void setMinusSign(char p0) {
         mJdk.setMinusSign(p0);
+        mMinusString = null;
     }
     public void setMinusSignString(String p0) {
-        throw new droiduin.NotImplemented("android.icu.text.DecimalFormatSymbols#setMinusSignString(java.lang.String)");
+        if (p0 == null) throw new NullPointerException("The input minus sign is null");
+        mJdk.setMinusSign(p0.length() == 1 ? p0.charAt(0) : '-');
+        mMinusString = p0;
     }
     public void setMonetaryDecimalSeparator(char p0) {
         mJdk.setMonetaryDecimalSeparator(p0);
+        mMonetaryDecimalString = null;
     }
     public void setMonetaryDecimalSeparatorString(String p0) {
-        throw new droiduin.NotImplemented("android.icu.text.DecimalFormatSymbols#setMonetaryDecimalSeparatorString(java.lang.String)");
+        if (p0 == null) throw new NullPointerException("The input monetary decimal separator is null");
+        mJdk.setMonetaryDecimalSeparator(p0.length() == 1 ? p0.charAt(0) : '.');
+        mMonetaryDecimalString = p0;
     }
     public void setMonetaryGroupingSeparator(char p0) {
         mJdk.setMonetaryGroupingSeparator(p0);
+        mMonetaryGroupingString = null;
     }
     public void setMonetaryGroupingSeparatorString(String p0) {
-        throw new droiduin.NotImplemented("android.icu.text.DecimalFormatSymbols#setMonetaryGroupingSeparatorString(java.lang.String)");
+        if (p0 == null) throw new NullPointerException("The input monetary grouping separator is null");
+        mJdk.setMonetaryGroupingSeparator(p0.length() == 1 ? p0.charAt(0) : ',');
+        mMonetaryGroupingString = p0;
     }
     public void setNaN(String p0) {
         mJdk.setNaN(p0);
     }
     public void setPadEscape(char p0) {
-        throw new droiduin.NotImplemented("android.icu.text.DecimalFormatSymbols#setPadEscape(char)");
+        mPadEscape = p0;
     }
     public void setPatternForCurrencySpacing(int p0, boolean p1, String p2) {
-        throw new droiduin.NotImplemented("android.icu.text.DecimalFormatSymbols#setPatternForCurrencySpacing(int,boolean,java.lang.String)");
+        if (p0 < CURRENCY_SPC_CURRENCY_MATCH || p0 > CURRENCY_SPC_INSERT) {
+            throw new IllegalArgumentException("unknown currency spacing: " + p0);
+        }
+        mCurrencySpacing[(p1 ? 0 : 3) + p0] = p2;
     }
     public void setPatternSeparator(char p0) {
         mJdk.setPatternSeparator(p0);
     }
     public void setPerMill(char p0) {
         mJdk.setPerMill(p0);
+        mPerMillString = null;
     }
     public void setPerMillString(String p0) {
-        throw new droiduin.NotImplemented("android.icu.text.DecimalFormatSymbols#setPerMillString(java.lang.String)");
+        if (p0 == null) throw new NullPointerException("The input permille string is null");
+        mJdk.setPerMill(p0.length() == 1 ? p0.charAt(0) : '\u2030');
+        mPerMillString = p0;
     }
     public void setPercent(char p0) {
         mJdk.setPercent(p0);
+        mPercentString = null;
     }
     public void setPercentString(String p0) {
-        throw new droiduin.NotImplemented("android.icu.text.DecimalFormatSymbols#setPercentString(java.lang.String)");
+        if (p0 == null) throw new NullPointerException("The input percent sign is null");
+        mJdk.setPercent(p0.length() == 1 ? p0.charAt(0) : '%');
+        mPercentString = p0;
     }
     public void setPlusSign(char p0) {
-        throw new droiduin.NotImplemented("android.icu.text.DecimalFormatSymbols#setPlusSign(char)");
+        mPlusSign = p0;
+        mPlusString = String.valueOf(p0);
     }
     public void setPlusSignString(String p0) {
-        throw new droiduin.NotImplemented("android.icu.text.DecimalFormatSymbols#setPlusSignString(java.lang.String)");
+        if (p0 == null) throw new NullPointerException("The input plus sign is null");
+        mPlusSign = p0.length() == 1 ? p0.charAt(0) : '+';
+        mPlusString = p0;
     }
     public void setSignificantDigit(char p0) {
-        throw new droiduin.NotImplemented("android.icu.text.DecimalFormatSymbols#setSignificantDigit(char)");
+        mSignificantDigit = p0;
     }
     public void setZeroDigit(char p0) {
         mJdk.setZeroDigit(p0);
@@ -256,10 +296,35 @@ public class DecimalFormatSymbols implements java.lang.Cloneable, java.io.Serial
 
     private java.text.DecimalFormatSymbols mJdk;
     private final java.util.Locale mLocale;
+    // ICU-only symbols (CLDR values; the JDK has none of them), and string forms of the JDK's
+    // char symbols when set to something longer than one char (null: the char's own string).
+    private char mPadEscape = '*';
+    private char mSignificantDigit = '@';
+    private char mPlusSign = '+';
+    private String mPlusString;
+    private String mExponentMultiplicationSign;
+    private String[] mCurrencySpacing = {
+        "[[:^S:]&[:^Z:]]", "[:digit:]", "\u00a0", "[[:^S:]&[:^Z:]]", "[:digit:]", "\u00a0",
+    };
+    private String mDecimalString, mGroupingString, mMinusString, mMonetaryDecimalString,
+            mMonetaryGroupingString, mPerMillString, mPercentString;
 
     DecimalFormatSymbols(java.text.DecimalFormatSymbols jdk, java.util.Locale locale) {
         mJdk = (java.text.DecimalFormatSymbols) jdk.clone();
         mLocale = locale;
+        String lang = locale.getLanguage();
+        mPlusString = switch (lang) {
+            case "ar", "fa", "he", "iw", "ur" -> "\u200e+";
+            case "ks", "lrc", "mzn", "ps" -> "\u200e+\u200e";
+            case "ckb" -> "\u200f+";
+            case "sd" -> "\u061c+";
+            default -> "+";
+        };
+        mExponentMultiplicationSign = switch (lang) {
+            case "de", "dsb", "hsb", "se" -> "\u00b7";
+            case "brx" -> "x";
+            default -> "\u00d7";
+        };
     }
 
     /** A copy of the JDK symbols, for {@link DecimalFormat}. */
@@ -269,7 +334,14 @@ public class DecimalFormatSymbols implements java.lang.Cloneable, java.io.Serial
 
     @Override
     public boolean equals(Object obj) {
-        return obj instanceof DecimalFormatSymbols other && mJdk.equals(other.mJdk);
+        return obj instanceof DecimalFormatSymbols other && mJdk.equals(other.mJdk)
+                && mPlusString.equals(other.mPlusString) && mPadEscape == other.mPadEscape
+                && mSignificantDigit == other.mSignificantDigit
+                && mExponentMultiplicationSign.equals(other.mExponentMultiplicationSign)
+                && java.util.Arrays.equals(mCurrencySpacing, other.mCurrencySpacing)
+                && getDecimalSeparatorString().equals(other.getDecimalSeparatorString())
+                && getGroupingSeparatorString().equals(other.getGroupingSeparatorString())
+                && getMinusSignString().equals(other.getMinusSignString());
     }
 
     @Override
