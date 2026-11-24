@@ -40,13 +40,24 @@ final class Bridge {
 
     /**
      * Opens a toplevel for {@code window} of app {@code packageName} (its {@code app_id} is
-     * the app's desktop file id), {@code widthDp} x {@code heightDp}, at least
-     * {@code minWidthDp} x {@code minHeightDp}; returns its id, or -1.
+     * the app's desktop file id), sized by the app's size mode and the window defaults the
+     * Hub sets: {@code widthDp} x {@code heightDp} is its remembered size (0 x 0: none),
+     * {@code maximized} whether it was maximized then. Returns its id, or -1.
      */
     static int createWindow(Window window, String title, String packageName, int widthDp,
-            int heightDp, int minWidthDp, int minHeightDp, boolean maximized) {
-        return register(nCreateWindow(title, packageName, widthDp, heightDp, minWidthDp,
-                minHeightDp, maximized), window);
+            int heightDp, boolean maximized) {
+        return register(nCreateWindow(title, packageName, widthDp, heightDp, maximized),
+                window);
+    }
+
+    /**
+     * Locks toplevel {@code id} to the shape the app's size mode gives an activity with these
+     * {@code ActivityInfo} values. Returns the window's new {@code [width, height]} px when
+     * its size changed, else null; with {@code notify} the change also arrives as a configure.
+     */
+    static int[] setShape(int id, int orientation, float minAspect, float maxAspect,
+            boolean resizeable, boolean notify) {
+        return nSetShape(id, orientation, minAspect, maxAspect, resizeable, notify);
     }
 
     /**
@@ -356,7 +367,10 @@ final class Bridge {
     private static native void nDisconnect();
 
     private static native int nCreateWindow(String title, String packageName, int widthDp,
-            int heightDp, int minWidthDp, int minHeightDp, boolean maximized);
+            int heightDp, boolean maximized);
+
+    private static native int[] nSetShape(int id, int orientation, float minAspect,
+            float maxAspect, boolean resizeable, boolean notify);
 
     private static native void nSetTitle(int id, String title);
 

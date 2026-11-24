@@ -44,16 +44,19 @@ import droiduin.view.ViewRoot;
  *
  * <p>Desktop integration: the toplevel's {@code app_id} is the app's desktop file id; its
  * title follows the attached Activity's title ({@link #titleChanged}, else its label), and
- * dialogs take their own title or the app label. The window opens at the size it last had
- * (in dp, kept in the app's data directory), else {@link #DEFAULT_WIDTH_DP} x
- * {@link #DEFAULT_HEIGHT_DP}, and cannot shrink below {@link #MIN_SIZE_DP}.
+ * dialogs take their own title or the app label.
+ *
+ * <p>Size: the display layer opens the window at the app's locked size (its size mode in the
+ * Hub), else at the size it last had (in dp, kept in the app's data directory, when the Hub
+ * remembers sizes), else at the Hub's default size, never below {@link #MIN_SIZE_DP}. The
+ * shown activity's manifest shape ({@link #setShape}: its requested orientation, aspect ratio
+ * limits, resizeability) may lock the window's shape: a floating window keeps it, a window
+ * whose size the compositor forces is letterboxed. The configured size is the content's in
+ * both cases, so the app's display size is never the bars'.
  */
 public final class Window extends Surface implements FrameSink {
     private static final String TAG = "Window";
-    /** Initial window size in dp: a phone-sized portrait window. */
-    public static final int DEFAULT_WIDTH_DP = 420;
-    public static final int DEFAULT_HEIGHT_DP = 900;
-    /** Smallest window size in dp, both ways. */
+    /** Smallest window size in dp, both ways (the display layer's minimum too). */
     public static final int MIN_SIZE_DP = 200;
     /** Largest remembered size in dp: larger values in the size file are ignored. */
     private static final int MAX_SIZE_DP = 16384;
@@ -210,8 +213,7 @@ public final class Window extends Surface implements FrameSink {
         int[] size = readSize(w.mSizeFile);
         w.mFloatingWidthDp = size[0];
         w.mFloatingHeightDp = size[1];
-        w.mId = Bridge.createWindow(w, title, packageName, size[0], size[1], MIN_SIZE_DP,
-                MIN_SIZE_DP, size[2] != 0);
+        w.mId = Bridge.createWindow(w, title, packageName, size[0], size[1], size[2] != 0);
         if (w.mId < 0) {
             Bridge.disconnect();
             return null;
@@ -241,11 +243,11 @@ public final class Window extends Surface implements FrameSink {
     }
 
     /**
-     * The remembered size: width and height in dp and 1 if maximized, else the default size.
-     * The file holds {@code "<width> <height> <maximized 0|1>"}.
+     * The remembered size: width and height in dp and 1 if maximized, else zeros. The file
+     * holds {@code "<width> <height> <maximized 0|1>"}.
      */
     private static int[] readSize(java.io.File file) {
-        int[] size = {DEFAULT_WIDTH_DP, DEFAULT_HEIGHT_DP, 0};
+        int[] size = {0, 0, 0};
         try {
             String[] v = new String(java.nio.file.Files.readAllBytes(file.toPath()),
                     java.nio.charset.StandardCharsets.UTF_8).trim().split(" ");
@@ -381,6 +383,23 @@ public final class Window extends Surface implements FrameSink {
         }
         if (mCloseRequested) {
             finish.run();
+        }
+    }
+
+    /**
+     * The window now shows an activity with these {@code ActivityInfo} values (its requested
+     * orientation, aspect ratio limits, resizeability): the app's size mode may lock the
+     * window's shape for it. With {@code now} (an activity about to be created), a size change
+     * applies before this returns; otherwise it arrives as a configure, like any resize.
+     */
+    public void setShape(int orientation, float minAspect, float maxAspect, boolean resizeable,
+            boolean now) {
+        if (mId < 0) {
+            return;
+        }
+        int[] size = Bridge.setShape(mId, orientation, minAspect, maxAspect, resizeable, !now);
+        if (size != null && now) {
+            onConfigure(size[0], size[1], mResources.getDisplayMetrics().density);
         }
     }
 

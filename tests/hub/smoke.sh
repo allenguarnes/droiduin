@@ -16,6 +16,10 @@
 # for its notifications and Remove for a folder it
 # keeps from the file chooser, then on the Privacy page "Ask each time" for new
 # requests and Tokyo as the custom location reach permissions.toml.
+# Run 7 (after run 4): on the Windows page, "Remember each app's last size" off and
+# Tablet as the default size; on hello's page, Locked ratio, then 16:9: permissions.toml
+# has them, and hello then opens (in cage, which holds it at 1100x700) as the runtime reads
+# them: 960x540 dp (the Tablet's long side at 16:9), letterboxed to 1100x619.
 # Run 6 (after run 2): hello's page offers the languages in its data/app/<pkg>/locales
 # (written here: hello has no translations) under Language; Deutsch reaches
 # permissions.toml as the app's locales, and the row then says so.
@@ -97,8 +101,8 @@ run_hub() {
     }
 }
 
-# Coordinates: the sidebar items (Apps, Privacy, Links, Appearance, Developer,
-# Components, About) sit at y=74/110/146/182/218/254/290. Page content is a
+# Coordinates: the sidebar items (Apps, Privacy, Links, Appearance, Windows, Developer,
+# Components, About) sit at y=74/110/146/182/218/254/290/326. Page content is a
 # column 696 px wide from x=329, controls at its right edge (x≈1008). The first
 # app row is centered at y=204; One (an add-on: no desktop entry in this prefix)
 # has its Uninstall… at (963,433) on its page; the dialog's "Keep app data" is
@@ -131,9 +135,9 @@ click 982 158
 wait-log "^hub: settings saved: .*night_mode: Dark"
 wait 500
 expect-pixel 700 600 #0a0a0a 8
-click 75 218
+click 75 254
 wait-log "^hub: page Developer"
-click 62 290
+click 62 326
 wait-log "^hub: page About"
 screenshot $root/about.png
 EOF
@@ -226,6 +230,60 @@ for line in 'new_requests = "ask"' 'stand_in_place = "Tokyo"' 'stand_in_location
     'notifications = "deny"' 'install_packages = "true"' 'device = "galaxy_s24"'; do
     grep -qF "$line" "$perms" || { echo "FAIL: permissions.toml lacks $line" >&2; cat "$perms" >&2; exit 1; }
 done
+# Run 7: window sizes. On Windows, the Remember switch is at (990,343) and Tablet at
+# (820,258); hello is the only app in the list, at y=204. Its page scrolled to the end
+# shows the Window section's Locked ratio at (958,355), and once it is chosen, the ratio
+# chips under it, 16:9 at (451,390).
+cat > "$root/windows.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait 500
+click 990 343
+wait-log "^hub: remember window sizes = false"
+click 820 258
+wait-log "^hub: default window size = tablet"
+wait 300
+screenshot $root/windows.png
+click 75 74
+wait-log "^hub: page Apps"
+wait 300
+click 600 204
+wait-log "^hub: app page com.example.hello"
+wait 500
+scroll 600 400 0 30
+wait 500
+click 958 355
+wait-log "^hub: com.example.hello window = ratio:9:16"
+wait 300
+scroll 600 400 0 30
+wait 500
+click 451 390
+wait-log "^hub: com.example.hello window = ratio:16:9"
+wait 300
+screenshot $root/app-window.png
+EOF
+run_hub windows --page windows
+for line in 'window_size = "tablet"' 'window_remember = "false"' 'window = "ratio:16:9"'; do
+    grep -qF "$line" "$perms" || { echo "FAIL: permissions.toml lacks $line" >&2; cat "$perms" >&2; exit 1; }
+done
+# hello as the runtime opens it with those settings, in a cage that holds it at 1100x700.
+echo 'wait-log "^I/Window: First frame on screen" 30000' > "$root/hello-window.steps"
+target/debug/wl-inject --size 1100x700 --log "$root/hello-window.log" --script "$root/hello-window.steps" -- \
+    env DROIDUIN_HOST=none DROIDUIN_ROOT="$root/prefix" XDG_DATA_HOME="$root/xdg" \
+    target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
+    tests/apks/hello/build/hello.apk || {
+    echo "FAIL: hello with its window settings:" >&2
+    grep -v '\[INFO\]' "$root/hello-window.log" >&2 || true
+    exit 1
+}
+for line in 'I/droiduin: window 0: toplevel .* size=960x540 ' \
+    'I/droiduin: window 0: size mode ratio:16:9, lock Ratio' \
+    'I/droiduin: window 0: letterbox 1100x619 at 0,40 in 1100x700 logical'; do
+    grep -q "^$line" "$root/hello-window.log" || {
+        echo "FAIL: hello's window: no line matches $line:" >&2
+        grep '^I/droiduin: window' "$root/hello-window.log" >&2
+        exit 1
+    }
+done
 # Run 3: the menu entry's `--install %f` without a file opens the hub; a second
 # droiduin-hub (opening an APK from the file manager) hands its APK to it and exits.
 sh tests/apks/intents/build.sh > /dev/null
@@ -256,7 +314,7 @@ grep -q '^com\.example\.intents	' "$root/prefix/data/system/packages.list" || {
 }
 # Run 5: links. On Link B's page scrolled to its end, examplescheme's Make
 # default is at (955,378); on the Links page, the Default button of the first
-# app's row covers (1003,247), the second's (1003,304).
+# app's row covers (1003,270), the second's (1003,327).
 links=$root/links
 mkdir -p "$links/prefix/data/system" "$links/xdg/applications" "$links/config"
 for p in A B; do
@@ -279,8 +337,8 @@ wait-log "^hub: links: examplescheme now opened by Some..droiduin-org.example.li
 click 82 146
 wait-log "^hub: page Links"
 wait 500
-expect-pixel 1003 304 #0a0a0a 8
-expect-pixel 1003 247 #ffffff 8
+expect-pixel 1003 327 #0a0a0a 8
+expect-pixel 1003 270 #ffffff 8
 screenshot $root/links.png
 EOF
 hub_env="$hub_env DROIDUIN_ROOT=$links/prefix XDG_DATA_HOME=$links/xdg XDG_CONFIG_HOME=$links/config"

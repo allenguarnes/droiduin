@@ -7,6 +7,8 @@
 //! stand_in_place = "Paris"
 //! stand_in_location = "48.8566,2.3522"
 //! device = "pixel_9"
+//! window_size = "tablet"
+//! window_remember = "false"
 //!
 //! [storage]
 //! download = "/home/me/Downloads"
@@ -21,6 +23,7 @@
 //! device = "droiduin"
 //! locales = "de-DE,fr"
 //! locale_config = "en,de-DE,fr"
+//! window = "ratio:16:9"
 //! ```
 //!
 //! Permissions are handled per [`Group`], AOSP's runtime permission groups
@@ -38,7 +41,8 @@
 //! (Android 13's per-app language, `LocaleManager.setApplicationLocales`), BCP-47 tags in
 //! priority order ahead of the system's; `locale_config` is the list of languages the app
 //! said it supports with `LocaleManager.setOverrideLocaleConfig` (possibly empty), in place
-//! of its manifest's. Quoted keys
+//! of its manifest's. `window` is the app's [`SizeMode`]; `window_size` and
+//! `window_remember` in `[default]` are the [`WindowDefaults`] ([`crate::window`]). Quoted keys
 //! starting with `/` in an app's table are the files and folders it keeps from the file
 //! chooser ([`crate::documents`]).
 //!
@@ -64,6 +68,7 @@ use crate::storage::{Folder, Mapping};
 use crate::store::{
     is_bare_key, is_blank_or_comment, parse_entry, parse_string, push_quoted, write_atomic,
 };
+use crate::window::{Preset, SizeMode, WindowDefaults};
 
 /// A runtime permission group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -367,6 +372,8 @@ pub struct AppPermissions {
     /// The languages it declared supported at run time (`setOverrideLocaleConfig`); `None`
     /// keeps its manifest's.
     pub locale_config: Option<Vec<String>>,
+    /// How its window may be sized; `None` is [`SizeMode::Auto`].
+    pub window: Option<SizeMode>,
 }
 
 /// The runtime permissions of one prefix.
@@ -376,6 +383,8 @@ pub struct Permissions {
     pub stand_in: Place,
     /// The device identity of apps without their own choice.
     pub default_device: Identity,
+    /// The size new windows open at, and whether each app's last size is remembered.
+    pub window_defaults: WindowDefaults,
     /// Shared folder mappings; a missing folder has the default one.
     pub folders: BTreeMap<Folder, Mapping>,
     pub apps: BTreeMap<String, AppPermissions>,
@@ -423,6 +432,14 @@ impl Permissions {
             .get(package)
             .and_then(|a| a.device)
             .unwrap_or(self.default_device)
+    }
+
+    /// How `package`'s window may be sized.
+    pub fn window(&self, package: &str) -> SizeMode {
+        self.apps
+            .get(package)
+            .and_then(|a| a.window)
+            .unwrap_or_default()
     }
 
     /// The languages `package` chose for itself; empty when it follows the system's.
@@ -500,6 +517,12 @@ impl Permissions {
                             out.default_device = i;
                         }
                     }
+                    "window_size" => {
+                        if let Some(p) = Preset::from_key(&value) {
+                            out.window_defaults.size = p;
+                        }
+                    }
+                    "window_remember" => out.window_defaults.remember = value != "false",
                     "stand_in_location" => {
                         if let Some((lat, lon)) = parse_coordinates(&value) {
                             (out.stand_in.latitude, out.stand_in.longitude) = (lat, lon);
@@ -525,6 +548,8 @@ impl Permissions {
                         app.install_packages = value == "true";
                     } else if key == "device" {
                         app.device = Identity::from_key(&value);
+                    } else if key == "window" {
+                        app.window = SizeMode::from_key(&value);
                     } else if key == "locales" {
                         app.locales = parse_locale_tags(&value).unwrap_or_default();
                     } else if key == "locale_config" {
@@ -560,6 +585,13 @@ impl Permissions {
         if self.default_device != Identity::Droiduin {
             let _ = writeln!(out, "device = \"{}\"", self.default_device.key());
         }
+        let window = self.window_defaults;
+        if window.size != Preset::default() {
+            let _ = writeln!(out, "window_size = \"{}\"", window.size.key());
+        }
+        if !window.remember {
+            out.push_str("window_remember = \"false\"\n");
+        }
         if !self.folders.is_empty() {
             out.push_str("\n[storage]\n");
             for (folder, mapping) in &self.folders {
@@ -579,6 +611,7 @@ impl Permissions {
                 && app.device.is_none()
                 && app.locales.is_empty()
                 && app.locale_config.is_none()
+                && app.window.is_none()
             {
                 continue;
             }
@@ -604,6 +637,9 @@ impl Permissions {
             }
             if let Some(tags) = &app.locale_config {
                 let _ = writeln!(out, "locale_config = \"{}\"", tags.join(","));
+            }
+            if let Some(mode) = app.window {
+                let _ = writeln!(out, "window = \"{}\"", mode.key());
             }
             for d in &app.documents {
                 push_quoted(&mut out, &d.path.to_string_lossy());
@@ -830,6 +866,11 @@ mod tests {
         p.apps.entry("org.x".into()).or_default().install_packages = true;
         p.apps.entry("org.x".into()).or_default().device = Identity::from_key("droiduin");
         p.default_device = Identity::from_key("pixel_9").unwrap();
+        p.window_defaults = WindowDefaults {
+            size: Preset::Custom(500, 800),
+            remember: false,
+        };
+        p.apps.entry("org.x".into()).or_default().window = Some(SizeMode::Ratio(16, 9));
         p.persist_document(
             "org.x",
             DocumentGrant {
@@ -860,6 +901,13 @@ mod tests {
         assert!(text.contains("\ndevice = \"pixel_9\"\n"), "{text}");
         assert_eq!(p.device("org.x"), Identity::Droiduin);
         assert_eq!(p.device("com.example.maps").key(), "pixel_9");
+        assert!(
+            text.contains("\nwindow_size = \"500x800\"\nwindow_remember = \"false\"\n"),
+            "{text}"
+        );
+        assert!(text.contains("\nwindow = \"ratio:16:9\"\n"), "{text}");
+        assert_eq!(p.window("org.x"), SizeMode::Ratio(16, 9));
+        assert_eq!(p.window("com.example.maps"), SizeMode::Auto);
         assert!(
             text.contains("\"/home/u/Manga \\\"x\\\"\" = \"tree write 5\"\n"),
             "{text}"

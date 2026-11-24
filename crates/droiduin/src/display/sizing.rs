@@ -1,0 +1,653 @@
+//! Window shape policy: which [`Lock`] an app's toplevel gets (from the app's size mode and
+//! the shown activity's manifest [`Shape`]), the size it opens at, and how a locked window
+//! answers configures ([`fit`]).
+//!
+//! xdg-shell has no aspect-ratio hint, so a ratio is kept by answering: a floating window's
+//! client chooses its size inside the proposal (a 0x0 proposal leaves the choice entirely to
+//! the client), and during an interactive resize (`resizing` state) the edge the user drags
+//! drives the size and the other side follows. The protocol calls the resizing proposal a
+//! maximum, but a single dragged edge could never grow a ratio-locked window inside it;
+//! compositors take the larger answer, as they do for other aspect-keeping clients.
+//!
+//! When the compositor forces the size (maximized, fullscreen or tiled states, or a
+//! [`Negotiation`] that shows it ignores our answers), the window takes that size and the
+//! content is letterboxed: the largest rect of the locked shape, centered. A ratio within
+//! [`RATIO_SLACK`] of the forced size takes the whole window instead: a few px of bars help
+//! nobody.
+//!
+//! Spec: xdg-shell (`xdg_toplevel.configure` states, `set_min_size`/`set_max_size`), AOSP
+//! `ActivityInfo` (`screenOrientation`, `minAspectRatio`/`maxAspectRatio`, `resizeMode`).
+
+use settings::{SizeMode, WindowDefaults};
+
+/// How far (relative) a size may be from the locked ratio and still count as that ratio.
+const RATIO_SLACK: f32 = 0.02;
+
+/// What the shown activity asks for (`ActivityInfo`): its requested orientation
+/// (`SCREEN_ORIENTATION_*`), aspect ratio limits (long side / short side; 0 when unset) and
+/// whether it is resizeable.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shape {
+    pub orientation: i32,
+    pub min_aspect: f32,
+    pub max_aspect: f32,
+    pub resizeable: bool,
+}
+
+/// The app's size mode and window defaults, read at launch.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Policy {
+    pub mode: SizeMode,
+    pub defaults: WindowDefaults,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Orientation {
+    Any,
+    Portrait,
+    Landscape,
+}
+
+/// `SCREEN_ORIENTATION_*`: the portrait and landscape families fix it; the rest (unspecified,
+/// user, behind, sensor, nosensor, full sensor, full user, locked) leave it free.
+fn orientation(value: i32) -> Orientation {
+    match value {
+        0 | 6 | 8 | 11 => Orientation::Landscape,
+        1 | 7 | 9 | 12 => Orientation::Portrait,
+        _ => Orientation::Any,
+    }
+}
+
+/// A width : height shape, both terms non-zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Ratio {
+    pub w: u32,
+    pub h: u32,
+}
+
+impl Ratio {
+    fn of((w, h): (u32, u32)) -> Ratio {
+        Ratio {
+            w: w.max(1),
+            h: h.max(1),
+        }
+    }
+
+    fn portrait(self) -> bool {
+        self.h > self.w
+    }
+
+    /// Long side over short side.
+    fn aspect(self) -> f32 {
+        self.w.max(self.h) as f32 / self.w.min(self.h) as f32
+    }
+
+    /// Turned to `o` (unchanged for [`Orientation::Any`]).
+    fn turned(self, o: Orientation) -> Ratio {
+        let flip = match o {
+            Orientation::Any => false,
+            Orientation::Portrait => self.w > self.h,
+            Orientation::Landscape => self.h > self.w,
+        };
+        if flip {
+            Ratio {
+                w: self.h,
+                h: self.w,
+            }
+        } else {
+            self
+        }
+    }
+
+    /// `width` for `height` in this shape, and the other way round.
+    fn width(self, height: u32) -> u32 {
+        ((height as u64 * self.w as u64 + self.h as u64 / 2) / self.h as u64).max(1) as u32
+    }
+
+    fn height(self, width: u32) -> u32 {
+        ((width as u64 * self.h as u64 + self.w as u64 / 2) / self.w as u64).max(1) as u32
+    }
+
+    /// Whether `size` has this shape, within [`RATIO_SLACK`].
+    fn matches(self, (w, h): (u32, u32)) -> bool {
+        let want = self.w as f32 / self.h as f32;
+        let got = w.max(1) as f32 / h.max(1) as f32;
+        (got / want - 1.0).abs() <= RATIO_SLACK
+    }
+
+    /// The largest size of this shape inside `avail`.
+    fn inside(self, (w, h): (u32, u32)) -> (u32, u32) {
+        let by_height = self.width(h);
+        if by_height <= w {
+            (by_height, h)
+        } else {
+            (w, self.height(w).min(h))
+        }
+    }
+
+    /// `size` reshaped to this shape, keeping its long side.
+    fn reshape(self, (w, h): (u32, u32)) -> (u32, u32) {
+        let long = w.max(h);
+        if self.portrait() {
+            (self.width(long), long)
+        } else {
+            (long, self.height(long))
+        }
+    }
+
+    /// The smallest size of this shape whose short side is `min`.
+    fn at_least(self, min: u32) -> (u32, u32) {
+        if self.portrait() {
+            (min, self.height(min))
+        } else {
+            (self.width(min), min)
+        }
+    }
+}
+
+/// What keeps a window's shape. Sizes in dp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum Lock {
+    /// Any size.
+    #[default]
+    Free,
+    /// This shape; any size.
+    Ratio(Ratio),
+    /// This size.
+    Size(u32, u32),
+}
+
+/// The lock `policy` gives a window showing an activity of `shape` (`None` until one is
+/// shown). An explicit ratio or size turns with the activity's requested orientation; Auto
+/// locks only an activity that fixes its orientation, limits its aspect ratio or is not
+/// resizeable, to the default preset's shape turned and clamped to what it asks.
+pub(super) fn resolve(policy: Policy, shape: Option<Shape>) -> Lock {
+    let o = shape.map_or(Orientation::Any, |s| orientation(s.orientation));
+    match policy.mode {
+        SizeMode::Resizable => Lock::Free,
+        SizeMode::Size(w, h) => {
+            let r = Ratio::of((w, h)).turned(o);
+            Lock::Size(r.w, r.h)
+        }
+        SizeMode::Ratio(w, h) => Lock::Ratio(Ratio::of((w, h)).turned(o)),
+        SizeMode::Auto => {
+            let Some(s) = shape else {
+                return Lock::Free;
+            };
+            let limited = s.min_aspect >= 1.0 || s.max_aspect >= 1.0;
+            if o == Orientation::Any && !limited && s.resizeable {
+                return Lock::Free;
+            }
+            let base = Ratio::of(policy.defaults.size.size_dp());
+            let o = match o {
+                Orientation::Any if base.portrait() => Orientation::Portrait,
+                Orientation::Any => Orientation::Landscape,
+                o => o,
+            };
+            let mut aspect = base.aspect();
+            if s.max_aspect >= 1.0 {
+                aspect = aspect.min(s.max_aspect);
+            }
+            if s.min_aspect >= 1.0 {
+                aspect = aspect.max(s.min_aspect);
+            }
+            let r = if aspect == base.aspect() {
+                base
+            } else {
+                Ratio {
+                    w: (aspect * 1000.0).round() as u32,
+                    h: 1000,
+                }
+            };
+            Lock::Ratio(r.turned(o))
+        }
+    }
+}
+
+/// The size in dp a window opens at: its locked size, else its remembered size (when the
+/// defaults remember sizes) or the default preset, reshaped to a locked ratio.
+pub(super) fn initial_dp(
+    lock: Lock,
+    defaults: WindowDefaults,
+    remembered: Option<(u32, u32)>,
+) -> (u32, u32) {
+    let base = remembered
+        .filter(|_| defaults.remember)
+        .unwrap_or(defaults.size.size_dp());
+    match lock {
+        Lock::Free => base,
+        Lock::Ratio(r) => r.reshape(base),
+        Lock::Size(w, h) => (w, h),
+    }
+}
+
+/// A lock in logical units (Wayland surface coordinates), for one density factor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum Logical {
+    #[default]
+    Free,
+    Ratio(Ratio),
+    Size(u32, u32),
+}
+
+impl Logical {
+    pub(super) fn of(lock: Lock, dp_to_logical: impl Fn(u32) -> u32) -> Logical {
+        match lock {
+            Lock::Free => Logical::Free,
+            Lock::Ratio(r) => Logical::Ratio(r),
+            Lock::Size(w, h) => Logical::Size(dp_to_logical(w), dp_to_logical(h)),
+        }
+    }
+
+    /// `xdg_toplevel` min and max size (0 = none) for a smallest side of `min`.
+    pub(super) fn hints(self, min: u32) -> ((u32, u32), (u32, u32)) {
+        match self {
+            Logical::Free => ((min, min), (0, 0)),
+            Logical::Ratio(r) => (r.at_least(min), (0, 0)),
+            Logical::Size(w, h) => ((w, h), (w, h)),
+        }
+    }
+
+    /// The size a floating window takes when its lock changes (the app turned, or its first
+    /// activity has a lock), from `current`: `None` when it keeps its size.
+    pub(super) fn relock(self, current: (u32, u32), min: u32) -> Option<(u32, u32)> {
+        let size = match self {
+            Logical::Free => return None,
+            Logical::Ratio(r) if r.matches(current) => return None,
+            Logical::Ratio(r) => at_least(r.reshape(current), r, min),
+            Logical::Size(w, h) => (w, h),
+        };
+        (size != current).then_some(size)
+    }
+}
+
+/// A configure, as far as sizing cares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Proposal {
+    /// The proposed size; `None`: the client chooses.
+    pub size: Option<(u32, u32)>,
+    /// The compositor holds the window at `size` (maximized, fullscreen, tiled, or it
+    /// ignored our answer).
+    pub forced: bool,
+    /// The user is resizing the window interactively.
+    pub resizing: bool,
+}
+
+/// How a window answers a configure. Logical sizes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Fit {
+    /// The window, and its content, take this size.
+    Window((u32, u32)),
+    /// The window takes `outer`; the content is `content`, centered, with bars around it.
+    Letterbox {
+        outer: (u32, u32),
+        content: (u32, u32),
+    },
+}
+
+impl Fit {
+    /// The content's offset in the window.
+    pub(super) fn offset(self) -> (u32, u32) {
+        match self {
+            Fit::Window(_) => (0, 0),
+            Fit::Letterbox { outer, content } => {
+                ((outer.0 - content.0) / 2, (outer.1 - content.1) / 2)
+            }
+        }
+    }
+
+    pub(super) fn content(self) -> (u32, u32) {
+        match self {
+            Fit::Window(size) => size,
+            Fit::Letterbox { content, .. } => content,
+        }
+    }
+}
+
+/// The answer of a window locked by `lock`, now `current` in size, to `p`; `min` is its
+/// smallest side.
+pub(super) fn fit(lock: Logical, p: Proposal, current: (u32, u32), min: u32) -> Fit {
+    let Some(size) = p.size else {
+        // The client chooses: keep the size, reshaped to the lock.
+        return Fit::Window(lock.relock(current, min).unwrap_or(current));
+    };
+    if p.forced {
+        let content = match lock {
+            Logical::Free => size,
+            Logical::Ratio(r) if r.matches(size) => size,
+            Logical::Ratio(r) => r.inside(size),
+            Logical::Size(w, h) if w <= size.0 && h <= size.1 => (w, h),
+            Logical::Size(w, h) => Ratio::of((w, h)).inside(size),
+        };
+        return if content == size {
+            Fit::Window(size)
+        } else {
+            Fit::Letterbox {
+                outer: size,
+                content,
+            }
+        };
+    }
+    Fit::Window(match lock {
+        Logical::Free => size,
+        Logical::Size(w, h) => (w, h),
+        Logical::Ratio(r) if r.matches(size) => size,
+        Logical::Ratio(r) if p.resizing => at_least(drag(r, size, current), r, min),
+        Logical::Ratio(r) => at_least(r.inside(size), r, min),
+    })
+}
+
+/// The size of shape `r` that follows an interactive resize from `current` to `size`: the
+/// side that changed more (relative to its length) drives.
+fn drag(r: Ratio, size: (u32, u32), current: (u32, u32)) -> (u32, u32) {
+    let change = |to: u32, from: u32| to.abs_diff(from) as f32 / from.max(1) as f32;
+    if change(size.0, current.0) >= change(size.1, current.1) {
+        (size.0, r.height(size.0))
+    } else {
+        (r.width(size.1), size.1)
+    }
+}
+
+/// `size` grown to `r`'s minimum when its short side is under `min`.
+fn at_least(size: (u32, u32), r: Ratio, min: u32) -> (u32, u32) {
+    if size.0.min(size.1) < min {
+        r.at_least(min)
+    } else {
+        size
+    }
+}
+
+/// Tells whether a compositor that sets no tiled state still forces a floating window's size
+/// (tiling or scrolling compositors that ignore the answer): it proposed a size, we answered
+/// with another one and showed it, and it proposed the same size again.
+#[derive(Debug, Default)]
+pub(super) struct Negotiation {
+    proposed: Option<(u32, u32)>,
+    answered: Option<(u32, u32)>,
+    /// A frame at `answered` reached the screen since it was answered.
+    shown: bool,
+    forced: bool,
+}
+
+impl Negotiation {
+    /// Whether the floating proposal `size` is in fact forced.
+    pub(super) fn forced(&mut self, size: Option<(u32, u32)>, resizing: bool) -> bool {
+        let Some(size) = size.filter(|_| !resizing) else {
+            self.proposed = None;
+            self.forced = false;
+            return false;
+        };
+        if self.proposed == Some(size) {
+            if self.shown && self.answered.is_some_and(|a| a != size) {
+                self.forced = true;
+            }
+        } else {
+            self.proposed = Some(size);
+            self.forced = false;
+        }
+        self.forced
+    }
+
+    /// The window took `size`.
+    pub(super) fn answered(&mut self, size: (u32, u32)) {
+        if self.answered != Some(size) {
+            self.answered = Some(size);
+            self.shown = false;
+        }
+    }
+
+    /// A frame callback fired: the last answer is on screen.
+    pub(super) fn frame(&mut self) {
+        self.shown = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use settings::Preset;
+
+    use super::*;
+
+    const PORTRAIT: i32 = 1;
+    const LANDSCAPE: i32 = 0;
+    const SENSOR_LANDSCAPE: i32 = 6;
+    const UNSPECIFIED: i32 = -1;
+
+    fn shape(orientation: i32) -> Shape {
+        Shape {
+            orientation,
+            min_aspect: 0.0,
+            max_aspect: 0.0,
+            resizeable: true,
+        }
+    }
+
+    fn policy(mode: SizeMode) -> Policy {
+        Policy {
+            mode,
+            defaults: WindowDefaults::default(),
+        }
+    }
+
+    fn ratio(w: u32, h: u32) -> Lock {
+        Lock::Ratio(Ratio { w, h })
+    }
+
+    #[test]
+    fn auto_follows_the_manifest() {
+        let auto = policy(SizeMode::Auto);
+        assert_eq!(resolve(auto, None), Lock::Free);
+        assert_eq!(resolve(auto, Some(shape(UNSPECIFIED))), Lock::Free);
+        // Orientation: the default preset's shape (420x900), turned.
+        assert_eq!(resolve(auto, Some(shape(PORTRAIT))), ratio(420, 900));
+        assert_eq!(resolve(auto, Some(shape(LANDSCAPE))), ratio(900, 420));
+        assert_eq!(
+            resolve(auto, Some(shape(SENSOR_LANDSCAPE))),
+            ratio(900, 420)
+        );
+        // Not resizeable: the preset's own shape.
+        let fixed = Shape {
+            resizeable: false,
+            ..shape(UNSPECIFIED)
+        };
+        assert_eq!(resolve(auto, Some(fixed)), ratio(420, 900));
+        // An aspect limit clamps the preset's 2.14.
+        let max = Shape {
+            max_aspect: 1.86,
+            ..shape(LANDSCAPE)
+        };
+        assert_eq!(resolve(auto, Some(max)), ratio(1860, 1000));
+        let min = Shape {
+            min_aspect: 2.4,
+            ..shape(PORTRAIT)
+        };
+        assert_eq!(resolve(auto, Some(min)), ratio(1000, 2400));
+        // A landscape default preset gives orientation-free locks its landscape shape.
+        let wide = Policy {
+            mode: SizeMode::Auto,
+            defaults: WindowDefaults {
+                size: Preset::Landscape,
+                remember: true,
+            },
+        };
+        assert_eq!(resolve(wide, Some(fixed)), ratio(1024, 576));
+        assert_eq!(resolve(wide, Some(shape(PORTRAIT))), ratio(576, 1024));
+    }
+
+    #[test]
+    fn the_app_mode_wins_and_turns_with_the_activity() {
+        let r = policy(SizeMode::Ratio(9, 16));
+        assert_eq!(resolve(r, None), ratio(9, 16));
+        assert_eq!(resolve(r, Some(shape(LANDSCAPE))), ratio(16, 9));
+        assert_eq!(resolve(r, Some(shape(UNSPECIFIED))), ratio(9, 16));
+        let s = policy(SizeMode::Size(400, 700));
+        assert_eq!(resolve(s, Some(shape(LANDSCAPE))), Lock::Size(700, 400));
+        assert_eq!(
+            resolve(policy(SizeMode::Resizable), Some(shape(PORTRAIT))),
+            Lock::Free
+        );
+    }
+
+    #[test]
+    fn opening_size_follows_mode_then_memory_then_default() {
+        let d = WindowDefaults::default();
+        let forget = WindowDefaults {
+            remember: false,
+            ..d
+        };
+        assert_eq!(initial_dp(Lock::Free, d, None), (420, 900));
+        assert_eq!(initial_dp(Lock::Free, d, Some((600, 500))), (600, 500));
+        assert_eq!(initial_dp(Lock::Free, forget, Some((600, 500))), (420, 900));
+        assert_eq!(
+            initial_dp(Lock::Size(300, 300), d, Some((600, 500))),
+            (300, 300)
+        );
+        // A ratio keeps the long side.
+        assert_eq!(initial_dp(ratio(16, 9), d, None), (900, 506));
+        assert_eq!(initial_dp(ratio(3, 4), d, Some((600, 500))), (450, 600));
+        let tablet = WindowDefaults {
+            size: Preset::Tablet,
+            remember: true,
+        };
+        assert_eq!(initial_dp(Lock::Free, tablet, None), (720, 960));
+    }
+
+    fn floating(size: Option<(u32, u32)>) -> Proposal {
+        Proposal {
+            size,
+            forced: false,
+            resizing: false,
+        }
+    }
+
+    const R169: Logical = Logical::Ratio(Ratio { w: 16, h: 9 });
+
+    #[test]
+    fn floating_windows_answer_with_the_ratio() {
+        // 0x0: the client chooses; it keeps its long side.
+        assert_eq!(
+            fit(R169, floating(None), (420, 900), 200),
+            Fit::Window((900, 506))
+        );
+        assert_eq!(
+            fit(R169, floating(None), (800, 450), 200),
+            Fit::Window((800, 450))
+        );
+        // A proposal: the largest 16:9 inside it.
+        assert_eq!(
+            fit(R169, floating(Some((1000, 1000))), (800, 450), 200),
+            Fit::Window((1000, 563))
+        );
+        // Interactive resize: the dragged side drives, the other follows.
+        let drag = |size| Proposal {
+            size: Some(size),
+            forced: false,
+            resizing: true,
+        };
+        assert_eq!(
+            fit(R169, drag((900, 450)), (800, 450), 200),
+            Fit::Window((900, 506))
+        );
+        assert_eq!(
+            fit(R169, drag((800, 600)), (800, 450), 200),
+            Fit::Window((1067, 600))
+        );
+        // Never under the minimum (short side 200).
+        assert_eq!(
+            fit(R169, drag((100, 450)), (800, 450), 200),
+            Fit::Window((356, 200))
+        );
+        // A locked size ignores proposals; free windows take them.
+        let size = Logical::Size(300, 500);
+        assert_eq!(
+            fit(size, floating(Some((900, 900))), (300, 500), 200),
+            Fit::Window((300, 500))
+        );
+        assert_eq!(
+            fit(Logical::Free, floating(Some((900, 700))), (300, 500), 200),
+            Fit::Window((900, 700))
+        );
+    }
+
+    #[test]
+    fn forced_sizes_letterbox_unless_the_ratio_nearly_fits() {
+        let forced = |size| Proposal {
+            size: Some(size),
+            forced: true,
+            resizing: false,
+        };
+        let f = fit(R169, forced((420, 900)), (420, 900), 200);
+        assert_eq!(
+            f,
+            Fit::Letterbox {
+                outer: (420, 900),
+                content: (420, 236)
+            }
+        );
+        assert_eq!(f.offset(), (0, 332));
+        // 420x900 is within 2% of 9:19.5: no bars.
+        let phone = Logical::Ratio(Ratio { w: 9, h: 19 });
+        assert_eq!(
+            fit(phone, forced((420, 900)), (1, 1), 200),
+            Fit::Window((420, 900))
+        );
+        // A locked size sits centered at its size, or shrinks to fit keeping its shape.
+        let size = Logical::Size(300, 500);
+        assert_eq!(
+            fit(size, forced((1000, 800)), (300, 500), 200).offset(),
+            (350, 150)
+        );
+        assert_eq!(
+            fit(size, forced((1000, 400)), (300, 500), 200).content(),
+            (240, 400)
+        );
+        assert_eq!(
+            fit(Logical::Free, forced((1000, 400)), (1, 1), 200),
+            Fit::Window((1000, 400))
+        );
+    }
+
+    #[test]
+    fn hints_and_relock() {
+        assert_eq!(Logical::Free.hints(200), ((200, 200), (0, 0)));
+        assert_eq!(R169.hints(200), ((356, 200), (0, 0)));
+        assert_eq!(Logical::Size(300, 500).hints(200), ((300, 500), (300, 500)));
+        // Turning a 16:9 window to 9:16 keeps its long side.
+        let r916 = Logical::Ratio(Ratio { w: 9, h: 16 });
+        assert_eq!(r916.relock((800, 450), 200), Some((450, 800)));
+        assert_eq!(R169.relock((800, 450), 200), None);
+        assert_eq!(Logical::Free.relock((800, 450), 200), None);
+    }
+
+    #[test]
+    fn a_compositor_that_ignores_answers_forces_its_size() {
+        let mut n = Negotiation::default();
+        // Proposed 1000x1000, answered 1000x563, shown, proposed again: forced.
+        assert!(!n.forced(Some((1000, 1000)), false));
+        n.answered((1000, 563));
+        assert!(!n.forced(Some((1000, 1000)), false), "not shown yet");
+        n.frame();
+        assert!(n.forced(Some((1000, 1000)), false));
+        n.answered((1000, 1000));
+        assert!(
+            n.forced(Some((1000, 1000)), false),
+            "stays forced while it insists"
+        );
+        // A new size (or the client's choice) starts over.
+        assert!(!n.forced(Some((800, 800)), false));
+        assert!(!n.forced(None, false));
+        // A compositor that takes the answer proposes it back: never forced.
+        let mut kwin = Negotiation::default();
+        assert!(!kwin.forced(None, false));
+        kwin.answered((900, 506));
+        kwin.frame();
+        assert!(!kwin.forced(Some((900, 506)), false));
+        assert!(!kwin.forced(Some((900, 506)), false));
+        // Interactive resizes never count.
+        let mut drag = Negotiation::default();
+        drag.answered((900, 506));
+        drag.frame();
+        assert!(!drag.forced(Some((950, 506)), true));
+        assert!(!drag.forced(Some((950, 506)), true));
+    }
+}

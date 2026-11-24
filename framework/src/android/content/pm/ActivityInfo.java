@@ -57,6 +57,9 @@ public class ActivityInfo extends android.content.pm.ComponentInfo implements an
                     a.persistableMode = in.readInt();
                     a.colorMode = in.readInt();
                     a.requiredDisplayCategory = in.readString();
+                    a.maxAspectRatio = in.readFloat();
+                    a.minAspectRatio = in.readFloat();
+                    a.resizeable = in.readInt() != 0;
                     return a;
                 }
                 @Override
@@ -128,6 +131,21 @@ public class ActivityInfo extends android.content.pm.ComponentInfo implements an
     public int theme;
     public int uiOptions;
     public android.content.pm.ActivityInfo.WindowLayout windowLayout;
+    /**
+     * {@code android:maxAspectRatio} and {@code android:minAspectRatio} (long side over short
+     * side; 0 when unset), the activity's or else the application's. Hidden on Android
+     * ({@code getMaxAspectRatio}); the window sizes by them.
+     */
+    @droiduin.Internal
+    public float maxAspectRatio;
+    @droiduin.Internal
+    public float minAspectRatio;
+    /**
+     * {@code android:resizeableActivity}, the activity's or else the application's; by default
+     * true from target SDK 24 (AOSP {@code resizeMode}).
+     */
+    @droiduin.Internal
+    public boolean resizeable = true;
     public ActivityInfo() {
 
     }
@@ -150,6 +168,9 @@ public class ActivityInfo extends android.content.pm.ComponentInfo implements an
         theme = p0.theme;
         uiOptions = p0.uiOptions;
         windowLayout = p0.windowLayout;
+        maxAspectRatio = p0.maxAspectRatio;
+        minAspectRatio = p0.minAspectRatio;
+        resizeable = p0.resizeable;
     }
     public int describeContents() {
         return 0;
@@ -180,6 +201,9 @@ public class ActivityInfo extends android.content.pm.ComponentInfo implements an
         p0.writeInt(persistableMode);
         p0.writeInt(colorMode);
         p0.writeString(requiredDisplayCategory);
+        p0.writeFloat(maxAspectRatio);
+        p0.writeFloat(minAspectRatio);
+        p0.writeInt(resizeable ? 1 : 0);
     }
     public void dump(android.util.Printer p0, String p1) {
         throw new droiduin.NotImplemented("android.content.pm.ActivityInfo#dump(android.util.Printer,java.lang.String)");

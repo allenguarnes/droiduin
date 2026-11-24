@@ -233,8 +233,14 @@ pub fn run(args: &[String]) -> Result<()> {
     let window = display.create_window(
         "Droiduin demo",
         "dev.droiduin.Demo",
-        (480, 320),
-        (200, 200),
+        super::Policy {
+            mode: settings::SizeMode::Resizable,
+            defaults: settings::WindowDefaults {
+                size: settings::Preset::Custom(480, 320),
+                remember: false,
+            },
+        },
+        None,
         false,
     )?;
     debug_assert_eq!(window, WIN);

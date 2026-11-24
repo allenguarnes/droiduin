@@ -338,11 +338,19 @@ public final class ManifestInfo {
             // Components are children of <application>; <queries> holds same-named elements
             // that only declare visibility.
             boolean inApplication = false;
+            // The application's window shape attributes, the default of its activities.
+            android.content.pm.ActivityInfo appShape = new android.content.pm.ActivityInfo();
+            appShape.resizeable = app.targetSdkVersion >= 24;
             int type;
             while ((type = p.next()) != XmlPullParser.END_DOCUMENT) {
                 int depth = p.getDepth();
                 if (depth == 2 && type == XmlPullParser.START_TAG) {
                     inApplication = p.getName().equals("application");
+                    if (inApplication && aliases != null) {
+                        for (int i = 0; i < p.getAttributeCount(); i++) {
+                            shapeAttribute(p, i, appShape);
+                        }
+                    }
                 } else if (depth == 2 && type == XmlPullParser.END_TAG) {
                     inApplication = false;
                 }
@@ -372,7 +380,11 @@ public final class ManifestInfo {
                     info.processName = app.processName;
                     if (aliases != null) {
                         aliases.add(alias);
-                        ((android.content.pm.ActivityInfo) info).taskAffinity = app.packageName;
+                        android.content.pm.ActivityInfo a = (android.content.pm.ActivityInfo) info;
+                        a.taskAffinity = app.packageName;
+                        a.maxAspectRatio = appShape.maxAspectRatio;
+                        a.minAspectRatio = appShape.minAspectRatio;
+                        a.resizeable = appShape.resizeable;
                     }
                     exported = null;
                     filters.clear();
@@ -623,7 +635,31 @@ public final class ManifestInfo {
             }
             case android.R.attr.parentActivityName ->
                     info.parentActivityName = className(pkg, p.getAttributeValue(i));
+            default -> shapeAttribute(p, i, info);
+        }
+    }
+
+    /**
+     * {@code resizeableActivity}, {@code maxAspectRatio} or {@code minAspectRatio} of an
+     * {@code <activity>} or the {@code <application>}; other attributes are ignored.
+     */
+    private static void shapeAttribute(XmlResourceParser p, int i,
+            android.content.pm.ActivityInfo info) {
+        switch (p.getAttributeNameResource(i)) {
+            case android.R.attr.resizeableActivity ->
+                    info.resizeable = p.getAttributeBooleanValue(i, true);
+            case android.R.attr.maxAspectRatio -> info.maxAspectRatio = floatValue(p, i);
+            case android.R.attr.minAspectRatio -> info.minAspectRatio = floatValue(p, i);
             default -> { }
+        }
+    }
+
+    /** A float attribute; 0 (unset) when it is a reference or another type. */
+    private static float floatValue(XmlResourceParser p, int i) {
+        try {
+            return p.getAttributeFloatValue(i, 0f);
+        } catch (RuntimeException e) {
+            return 0f;
         }
     }
 

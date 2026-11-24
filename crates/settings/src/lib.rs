@@ -16,6 +16,8 @@
 //!   [`update_permissions`].
 //! - [`Identity`]: the device an app sees, Droiduin's own or one of the phone [`Profile`]s
 //!   ([`profiles`]), chosen per app in [`Permissions`].
+//! - [`WindowDefaults`], [`Preset`] and [`SizeMode`]: the size app windows open at and how
+//!   each app's window may be sized, kept in [`Permissions`] ([`crate::window`]).
 //! - [`watch`]: a background thread that reports each new [`Snapshot`] after the store or
 //!   the host changes.
 //! - [`Palette`]: the 65 `system_accent{1,2,3}_*` / `system_neutral{1,2}_*` colors from a
@@ -81,6 +83,7 @@ mod permissions;
 mod storage;
 mod store;
 mod watch;
+pub mod window;
 
 pub use device::{Identity, Profile, profiles};
 pub use documents::DocumentGrant;
@@ -95,3 +98,4 @@ pub use permissions::{
 pub use storage::{Folder, Mapping, UserDirs};
 pub use store::{Namespace, NightMode, Pref, Renderer, Store, TimeFormat, store_path};
 pub use watch::{Snapshot, Watcher, watch};
+pub use window::{Preset, SizeMode, WindowDefaults};

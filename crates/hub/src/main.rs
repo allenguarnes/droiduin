@@ -2,13 +2,14 @@
 //! and the prefix's Android global settings. Pages: Apps (`apps`, with each app's
 //! permissions), Privacy (`privacy`: runtime permission defaults, the custom location, apps per
 //! permission), Links (`links`: schemes several apps open, and the desktop's default for
-//! each), Appearance and Developer (`preferences`), Components (`components`: the WebView
+//! each), Appearance and Developer (`preferences`), Windows (`windows`: the size app windows
+//! open at), Components (`components`: the WebView
 //! engine), About (`about`). The theme follows the effective night mode and font
 //! scale.
 //!
 //! `droiduin-hub --install APK` opens the hub and installs `APK` as if it had been picked
 //! with "Install APK…" (for "open with" and headless tests, where the portal file chooser
-//! is unavailable). `--page apps|app:<package>|privacy|links|preferences|developer|components|about`
+//! is unavailable). `--page apps|app:<package>|privacy|links|preferences|windows|developer|components|about`
 //! opens that page (`app:<package>`: the app's own page under Apps); apps' Android settings intents
 //! (`Settings.ACTION_*`) arrive this way. `--install` without an APK (the desktop entry's
 //! `--install %f` launched from the menu) opens the hub.
@@ -34,6 +35,7 @@ mod privacy;
 mod running;
 mod sandbox;
 mod ui;
+mod windows;
 
 use std::{ffi::OsString, path::PathBuf};
 
@@ -56,6 +58,7 @@ use crate::{
     preferences::{AppearancePage, DeveloperPage},
     prefs::Prefs,
     privacy::PrivacyPage,
+    windows::WindowsPage,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -64,17 +67,19 @@ enum Page {
     Privacy,
     Links,
     Appearance,
+    Windows,
     Developer,
     Components,
     About,
 }
 
 impl Page {
-    const ALL: [Page; 7] = [
+    const ALL: [Page; 8] = [
         Page::Apps,
         Page::Privacy,
         Page::Links,
         Page::Appearance,
+        Page::Windows,
         Page::Developer,
         Page::Components,
         Page::About,
@@ -86,6 +91,7 @@ impl Page {
             Page::Privacy => "Privacy",
             Page::Links => "Links",
             Page::Appearance => "Appearance",
+            Page::Windows => "Windows",
             Page::Developer => "Developer",
             Page::Components => "Components",
             Page::About => "About",
@@ -98,6 +104,7 @@ impl Page {
             Page::Privacy => IconName::EyeOff,
             Page::Links => IconName::ExternalLink,
             Page::Appearance => IconName::Palette,
+            Page::Windows => IconName::WindowRestore,
             Page::Developer => IconName::SquareTerminal,
             Page::Components => IconName::Globe,
             Page::About => IconName::Info,
@@ -111,6 +118,7 @@ struct Hub {
     privacy: Entity<PrivacyPage>,
     links: Entity<LinksPage>,
     appearance: Entity<AppearancePage>,
+    windows: Entity<WindowsPage>,
     developer: Entity<DeveloperPage>,
     components: Entity<ComponentsPage>,
     about: Entity<AboutPage>,
@@ -161,6 +169,7 @@ impl Render for Hub {
             Page::Privacy => self.privacy.clone().into_any_element(),
             Page::Links => self.links.clone().into_any_element(),
             Page::Appearance => self.appearance.clone().into_any_element(),
+            Page::Windows => self.windows.clone().into_any_element(),
             Page::Developer => self.developer.clone().into_any_element(),
             Page::Components => self.components.clone().into_any_element(),
             Page::About => self.about.clone().into_any_element(),
@@ -219,7 +228,7 @@ fn apply_theme(prefs: &Entity<Prefs>, base: BaseFontSizes, cx: &mut App) {
 }
 
 const USAGE: &str = "usage: droiduin-hub [--install APK] \
-    [--page apps|app:<package>|privacy|links|preferences|developer|components|about]";
+    [--page apps|app:<package>|privacy|links|preferences|windows|developer|components|about]";
 
 /// What the command line asks for.
 #[derive(Debug, Default, PartialEq)]
@@ -236,6 +245,7 @@ fn parse_page(name: &str) -> Result<(Page, Option<String>), String> {
         "privacy" => (Page::Privacy, None),
         "links" => (Page::Links, None),
         "preferences" | "appearance" => (Page::Appearance, None),
+        "windows" => (Page::Windows, None),
         "developer" => (Page::Developer, None),
         "components" => (Page::Components, None),
         "about" => (Page::About, None),
@@ -280,6 +290,7 @@ fn message(args: &Args) -> Vec<String> {
             (Page::Privacy, None) => "privacy".into(),
             (Page::Links, None) => "links".into(),
             (Page::Appearance, None) => "preferences".into(),
+            (Page::Windows, None) => "windows".into(),
             (Page::Developer, None) => "developer".into(),
             (Page::Components, None) => "components".into(),
             (Page::About, None) => "about".into(),
@@ -383,6 +394,7 @@ fn main() {
                         .new(|cx| PrivacyPage::new(prefix.clone(), prefs.clone(), window, cx)),
                     links: cx.new(|_| LinksPage::new(prefix.clone())),
                     appearance: cx.new(|cx| AppearancePage::new(prefs.clone(), window, cx)),
+                    windows: cx.new(|cx| WindowsPage::new(prefs.clone(), window, cx)),
                     developer: cx.new(|cx| DeveloperPage::new(prefs.clone(), window, cx)),
                     components: cx.new(|cx| ComponentsPage::new(&prefix, cx)),
                     about: cx.new(|_| AboutPage::new(&prefix)),
@@ -457,6 +469,7 @@ mod tests {
             &["--page", "developer"],
             &["--page", "privacy"],
             &["--page", "links"],
+            &["--page", "windows"],
             &[],
         ] {
             let parsed = parse(args).unwrap();
