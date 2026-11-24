@@ -450,7 +450,11 @@ mod tests {
 
         // NVIDIA: the kernel driver's version line and the versioned NVENC library.
         let version = dir.join("version");
-        assert_eq!(nvidia(&version, std::slice::from_ref(&lib)), "", "no driver");
+        assert_eq!(
+            nvidia(&version, std::slice::from_ref(&lib)),
+            "",
+            "no driver"
+        );
         fs::write(
             &version,
             "NVRM version: NVIDIA UNIX Open Kernel Module  615.78.08\nGCC\n",
@@ -473,7 +477,11 @@ mod tests {
             "NVRM version: NVIDIA UNIX Open Kernel Module  620.1\n",
         )
         .unwrap();
-        assert_ne!(nvidia(&version, std::slice::from_ref(&lib)), before, "driver update");
+        assert_ne!(
+            nvidia(&version, std::slice::from_ref(&lib)),
+            before,
+            "driver update"
+        );
     }
 
     #[test]
