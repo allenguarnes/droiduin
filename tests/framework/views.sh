@@ -31,7 +31,12 @@
 # members (window ids, transition alpha/visibility and the animation matrix as drawing cache
 # pixels, ListView headers found before layout, getLayout of a measured TextView not laid out,
 # TextView errors, key events for characters, the circular reveal's outline clip, the
-# magnifier never shown, a floating window's title layout and pixel format), mouse hover exit (moving
+# magnifier never shown, a floating window's title layout and pixel format, drag and drop
+# refused with DragEvent and the shadow builder as values, no display cutout or rounded corners
+# on a window with app-made ones as values, ContentInfo through a Parcel, an ActionProvider on
+# a menu item, temporary detach through a group, overscroll clamping, fading edge flags, the
+# visible rect walk, views by content description, ViewConfiguration handwriting sizes,
+# ImageView.setFrame from a subclass, a KeyEvent through a Parcel), mouse hover exit (moving
 # off a view, leaving the window), SeekBar (arrow keys,
 # a synthetic drag, listener order), RatingBar (star tints), a synthetic
 # tap on a plain view (not handled) and on the Button (click), window focus, Tab and Enter
@@ -176,6 +181,13 @@ D/Views: keyEvents aB=29d 29u 59ds 30ds 30us 59u none=null
 D/Views: reveal clip=true,false start=Rect(0, 0 - 0, 0) provider=true
 D/Views: magnifier position=null size=80x40 zoom=1.25 source=64
 D/Views: dialogTitle title=Titled format=-3
+D/Views: drag started=false shadow=230x100@115,50 view=true event=3,12.5,7.0,true,text,label,null permissions=null
+D/Views: cutout window=null,null top=80 rects=[Rect(400, 0 - 680, 80)] left=true waterfall=Insets{left=0, top=0, right=0, bottom=0} path=null old=60,300 built=false,true corner=1,40,Point(1040, 40)
+D/Views: contentInfo 1,1,https://x.org/a,3 parcel=pasted,1,https://x.org/a,3 copy=0,true badSource=IllegalArgument
+D/Views: actionProvider view=true subMenu=false default=false changes=false itemVisible=false itemView=true
+D/Views: detachAndScroll detach=start:true finish:false now=false overScroll=true,0,120,01 fading=true,false found=1 visibleRect=true,true,Point(20, 20) overlapping=false,true handwriting=true,true cache=true
+D/Views: imageFrame changed=true,false size=40x30 drawable=Rect(0, 0 - 40, 30)
+D/Views: keyParcel 5,9,0,96,2,1,3,40,8,1025 gamepad=true,false media=true,false
 D/Views: hover enter=true moved=false back=true leave=false
 D/Views: tap w1 at 135,70 handled=false,false pressed=false
 D/Views: tap button at 420,574 handled=true,true pressed=true

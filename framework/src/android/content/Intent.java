@@ -1,10 +1,28 @@
+/*
+ * Copyright (C) 2006 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// Derived from AOSP frameworks/base/core/java/android/content/Intent.java @ android-15.0.0_r36
+
 package android.content;
 
 /**
  * A description of an operation to perform. Holds action, data, type, package, component,
  * categories, flags, extras (a {@link android.os.Bundle}, kept in process), identifier,
  * selector, clip data and source bounds. Parcels as AOSP does, extras through the Bundle (fields
- * Droiduin lacks left out). URI forms throw {@link droiduin.NotImplemented}.
+ * Droiduin lacks left out), and to and from URIs ({@link #toUri}, {@link #parseUri}) as AOSP.
  */
 public class Intent implements java.lang.Cloneable, android.os.Parcelable {
     public static final String ACTION_AIRPLANE_MODE_CHANGED = "android.intent.action.AIRPLANE_MODE";
@@ -422,17 +440,37 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         return filter;
     }
     public static android.content.Intent createChooser(android.content.Intent p0, CharSequence p1) {
-        Intent chooser = new Intent(ACTION_CHOOSER);
-        chooser.putExtra(EXTRA_INTENT, p0);
-        if (p1 != null) {
-            chooser.putExtra(EXTRA_TITLE, p1);
-        }
-        chooser.addFlags(p0.getFlags() & (FLAG_GRANT_READ_URI_PERMISSION
-                | FLAG_GRANT_WRITE_URI_PERMISSION));
-        return chooser;
+        return createChooser(p0, p1, null);
     }
     public static android.content.Intent createChooser(android.content.Intent p0, CharSequence p1, android.content.IntentSender p2) {
-        throw new droiduin.NotImplemented("android.content.Intent#createChooser(android.content.Intent,java.lang.CharSequence,android.content.IntentSender)");
+        Intent intent = new Intent(ACTION_CHOOSER);
+        intent.putExtra(EXTRA_INTENT, p0);
+        if (p1 != null) {
+            intent.putExtra(EXTRA_TITLE, p1);
+        }
+        if (p2 != null) {
+            intent.putExtra(EXTRA_CHOOSER_RESULT_INTENT_SENDER, p2);
+        }
+        // Migrate any clip data and flags from target.
+        int permFlags = p0.getFlags() & IMMUTABLE_FLAGS;
+        if (permFlags != 0) {
+            ClipData targetClipData = p0.getClipData();
+            if (targetClipData == null && p0.getData() != null) {
+                ClipData.Item item = new ClipData.Item(p0.getData());
+                String[] mimeTypes;
+                if (p0.getType() != null) {
+                    mimeTypes = new String[] { p0.getType() };
+                } else {
+                    mimeTypes = new String[] { };
+                }
+                targetClipData = new ClipData(null, mimeTypes, item);
+            }
+            if (targetClipData != null) {
+                intent.setClipData(targetClipData);
+                intent.addFlags(permFlags);
+            }
+        }
+        return intent;
     }
     public int describeContents() {
         return 0;
@@ -586,10 +624,10 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         return mExtras == null ? null : mExtras.getIntegerArrayList(p0);
     }
     @Deprecated public static android.content.Intent getIntent(String p0) throws java.net.URISyntaxException {
-        throw new droiduin.NotImplemented("android.content.Intent#getIntent(java.lang.String)");
+        return parseUri(p0, 0);
     }
     public static android.content.Intent getIntentOld(String p0) throws java.net.URISyntaxException {
-        throw new droiduin.NotImplemented("android.content.Intent#getIntentOld(java.lang.String)");
+        return getIntentOld(p0, 0);
     }
     public long[] getLongArrayExtra(String p0) {
         return mExtras == null ? null : mExtras.getLongArray(p0);
@@ -658,7 +696,7 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         return mExtras != null && mExtras.containsKey(p0);
     }
     public boolean hasFileDescriptors() {
-        throw new droiduin.NotImplemented("android.content.Intent#hasFileDescriptors()");
+        return mExtras != null && mExtras.hasFileDescriptors();
     }
     public boolean isMismatchingFilter() {
         throw new droiduin.NotImplemented("android.content.Intent#isMismatchingFilter()");
@@ -670,7 +708,13 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         return intent;
     }
     public static android.content.Intent makeMainSelectorActivity(String p0, String p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#makeMainSelectorActivity(java.lang.String,java.lang.String)");
+        Intent intent = new Intent(ACTION_MAIN);
+        intent.addCategory(CATEGORY_LAUNCHER);
+        Intent selector = new Intent();
+        selector.setAction(p0);
+        selector.addCategory(p1);
+        intent.setSelector(selector);
+        return intent;
     }
     public static android.content.Intent makeRestartActivityTask(android.content.ComponentName p0) {
         Intent intent = makeMainActivity(p0);
@@ -678,7 +722,15 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         return intent;
     }
     public static String normalizeMimeType(String p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#normalizeMimeType(java.lang.String)");
+        if (p0 == null) {
+            return null;
+        }
+        String type = p0.trim().toLowerCase(java.util.Locale.ROOT);
+        final int semicolonIndex = type.indexOf(';');
+        if (semicolonIndex != -1) {
+            type = type.substring(0, semicolonIndex);
+        }
+        return type;
     }
     // Derived from AOSP frameworks/base/core/java/android/content/Intent.java @ android-15.0.0_r36
     // (parseIntent), with Resources.parseBundleExtra and XmlUtils.skipCurrentTag inlined.
@@ -780,7 +832,7 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         }
     }
     public static android.content.Intent parseUri(String p0, int p1) throws java.net.URISyntaxException {
-        throw new droiduin.NotImplemented("android.content.Intent#parseUri(java.lang.String,int)");
+        return parseUriInternal(p0, p1);
     }
     public android.content.Intent putCharSequenceArrayListExtra(String p0, java.util.ArrayList<java.lang.CharSequence> p1) {
         extras().putCharSequenceArrayList(p0, p1);
@@ -1023,7 +1075,7 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         return this;
     }
     public android.content.Intent setDataAndNormalize(android.net.Uri p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#setDataAndNormalize(android.net.Uri)");
+        return setData(p0.normalizeScheme());
     }
     public android.content.Intent setDataAndType(android.net.Uri data, String type) {
         mData = data;
@@ -1031,7 +1083,7 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         return this;
     }
     public android.content.Intent setDataAndTypeAndNormalize(android.net.Uri p0, String p1) {
-        throw new droiduin.NotImplemented("android.content.Intent#setDataAndTypeAndNormalize(android.net.Uri,java.lang.String)");
+        return setDataAndType(p0.normalizeScheme(), normalizeMimeType(p1));
     }
     public void setExtrasClassLoader(ClassLoader p0) {
         if (mExtras != null) {
@@ -1071,13 +1123,85 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         return this;
     }
     public android.content.Intent setTypeAndNormalize(String p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#setTypeAndNormalize(java.lang.String)");
+        return setType(normalizeMimeType(p0));
     }
     @Deprecated public String toURI() {
-        throw new droiduin.NotImplemented("android.content.Intent#toURI()");
+        return toUri(0);
     }
     public String toUri(int p0) {
-        throw new droiduin.NotImplemented("android.content.Intent#toUri(int)");
+        StringBuilder uri = new StringBuilder(128);
+        if ((p0 & URI_ANDROID_APP_SCHEME) != 0) {
+            if (mPackage == null) {
+                throw new IllegalArgumentException(
+                        "Intent must include an explicit package name to build an android-app: "
+                        + this);
+            }
+            uri.append("android-app://");
+            uri.append(android.net.Uri.encode(mPackage));
+            String scheme = null;
+            if (mData != null) {
+                // All values here must be wrapped with Uri#encodeIfNotEncoded because it is
+                // possible to exploit the Uri API to return a raw unencoded value, which will
+                // not deserialize properly and may cause the resulting Intent to be transformed
+                // to a malicious value.
+                scheme = android.net.Uri.encodeIfNotEncoded(mData.getScheme(), null);
+                if (scheme != null) {
+                    uri.append('/');
+                    uri.append(scheme);
+                    String authority = android.net.Uri.encodeIfNotEncoded(mData.getEncodedAuthority(), null);
+                    if (authority != null) {
+                        uri.append('/');
+                        uri.append(authority);
+                        // Multiple path segments are allowed, don't encode the path / separator
+                        String path = android.net.Uri.encodeIfNotEncoded(mData.getEncodedPath(), "/");
+                        if (path != null) {
+                            uri.append(path);
+                        }
+                        String queryParams = android.net.Uri.encodeIfNotEncoded(mData.getEncodedQuery(), null);
+                        if (queryParams != null) {
+                            uri.append('?');
+                            uri.append(queryParams);
+                        }
+                        String fragment = android.net.Uri.encodeIfNotEncoded(mData.getEncodedFragment(), null);
+                        if (fragment != null) {
+                            uri.append('#');
+                            uri.append(fragment);
+                        }
+                    }
+                }
+            }
+            toUriFragment(uri, null, scheme == null ? Intent.ACTION_MAIN : Intent.ACTION_VIEW,
+                    mPackage, p0);
+            return uri.toString();
+        }
+        String scheme = null;
+        if (mData != null) {
+            String data = mData.toString();
+            if ((p0 & URI_INTENT_SCHEME) != 0) {
+                final int n = data.length();
+                for (int i = 0; i < n; i++) {
+                    char c = data.charAt(i);
+                    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                            || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '+') {
+                        continue;
+                    }
+                    if (c == ':' && i > 0) {
+                        // Valid scheme.
+                        scheme = data.substring(0, i);
+                        uri.append("intent:");
+                        data = data.substring(i + 1);
+                        break;
+                    }
+                    // No scheme.
+                    break;
+                }
+            }
+            uri.append(data);
+        } else if ((p0 & URI_INTENT_SCHEME) != 0) {
+            uri.append("intent:");
+        }
+        toUriFragment(uri, scheme, Intent.ACTION_VIEW, null, p0);
+        return uri.toString();
     }
     /** AOSP {@code Intent.writeToParcel}, for the fields Droiduin has. */
     public void writeToParcel(android.os.Parcel p0, int p1) {
@@ -1117,28 +1241,502 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
         p0.writeBundle(mExtras);
     }
     public static final class FilterComparison {
+        private final Intent mIntent;
+        private final int mHashCode;
+
         public FilterComparison(android.content.Intent p0) {
-            throw new droiduin.NotImplemented("android.content.Intent.FilterComparison#<init>(android.content.Intent)");
+            mIntent = p0;
+            mHashCode = p0.filterHashCode();
         }
         public android.content.Intent getIntent() {
-            throw new droiduin.NotImplemented("android.content.Intent.FilterComparison#getIntent()");
+            return mIntent;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            if (obj instanceof FilterComparison other) {
+                return mIntent.filterEquals(other.mIntent);
+            }
+            return false;
+        }
+
+        @Override
+        public int hashCode() {
+            return mHashCode;
         }
     }
     public static class ShortcutIconResource implements android.os.Parcelable {
-        public static final android.os.Parcelable.Creator<android.content.Intent.ShortcutIconResource> CREATOR = null;
+        public static final android.os.Parcelable.Creator<android.content.Intent.ShortcutIconResource> CREATOR =
+                new android.os.Parcelable.Creator<ShortcutIconResource>() {
+            public ShortcutIconResource createFromParcel(android.os.Parcel source) {
+                ShortcutIconResource icon = new ShortcutIconResource();
+                icon.packageName = source.readString();
+                icon.resourceName = source.readString();
+                return icon;
+            }
+
+            public ShortcutIconResource[] newArray(int size) {
+                return new ShortcutIconResource[size];
+            }
+        };
         public String packageName;
         public String resourceName;
         public ShortcutIconResource() {
-            throw new droiduin.NotImplemented("android.content.Intent.ShortcutIconResource#<init>()");
         }
         public int describeContents() {
-            throw new droiduin.NotImplemented("android.content.Intent.ShortcutIconResource#describeContents()");
+            return 0;
         }
         public static android.content.Intent.ShortcutIconResource fromContext(android.content.Context p0, int p1) {
-            throw new droiduin.NotImplemented("android.content.Intent.ShortcutIconResource#fromContext(android.content.Context,int)");
+            ShortcutIconResource icon = new ShortcutIconResource();
+            icon.packageName = p0.getPackageName();
+            icon.resourceName = p0.getResources().getResourceName(p1);
+            return icon;
         }
         public void writeToParcel(android.os.Parcel p0, int p1) {
-            throw new droiduin.NotImplemented("android.content.Intent.ShortcutIconResource#writeToParcel(android.os.Parcel,int)");
+            p0.writeString(packageName);
+            p0.writeString(resourceName);
+        }
+
+        @Override
+        public String toString() {
+            return resourceName;
+        }
+    }
+
+    /** AOSP's hidden IMMUTABLE_FLAGS: the URI grant flags. */
+    private static final int IMMUTABLE_FLAGS = FLAG_GRANT_READ_URI_PERMISSION
+            | FLAG_GRANT_WRITE_URI_PERMISSION | FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            | FLAG_GRANT_PREFIX_URI_PERMISSION;
+
+    private static Intent parseUriInternal(String uri, int flags)
+            throws java.net.URISyntaxException {
+        int i = 0;
+        try {
+            final boolean androidApp = uri.startsWith("android-app:");
+
+            // Validate intent scheme if requested.
+            if ((flags & (URI_INTENT_SCHEME | URI_ANDROID_APP_SCHEME)) != 0) {
+                if (!uri.startsWith("intent:") && !androidApp) {
+                    Intent intent = new Intent(ACTION_VIEW);
+                    try {
+                        intent.setData(android.net.Uri.parse(uri));
+                    } catch (IllegalArgumentException e) {
+                        throw new java.net.URISyntaxException(uri, e.getMessage());
+                    }
+                    return intent;
+                }
+            }
+
+            i = uri.lastIndexOf("#");
+            // simple case
+            if (i == -1) {
+                if (!androidApp) {
+                    return new Intent(ACTION_VIEW, android.net.Uri.parse(uri));
+                }
+
+            // old format Intent URI
+            } else if (!uri.startsWith("#Intent;", i)) {
+                if (!androidApp) {
+                    return getIntentOld(uri, flags);
+                } else {
+                    i = -1;
+                }
+            }
+
+            // new format
+            Intent intent = new Intent(ACTION_VIEW);
+            Intent baseIntent = intent;
+            boolean explicitAction = false;
+            boolean inSelector = false;
+
+            // fetch data part, if present
+            String scheme = null;
+            String data;
+            if (i >= 0) {
+                data = uri.substring(0, i);
+                i += 8; // length of "#Intent;"
+            } else {
+                data = uri;
+            }
+
+            // loop over contents of Intent, all name=value;
+            while (i >= 0 && !uri.startsWith("end", i)) {
+                int eq = uri.indexOf('=', i);
+                if (eq < 0) eq = i - 1;
+                int semi = uri.indexOf(';', i);
+                if (semi < 0) {
+                    throw new java.net.URISyntaxException(uri, "uri end not found");
+                }
+                String value = eq < semi ? android.net.Uri.decode(uri.substring(eq + 1, semi)) : "";
+
+                if (uri.startsWith("action=", i)) {
+                    intent.setAction(value);
+                    if (!inSelector) {
+                        explicitAction = true;
+                    }
+                } else if (uri.startsWith("category=", i)) {
+                    intent.addCategory(value);
+                } else if (uri.startsWith("type=", i)) {
+                    intent.mType = value;
+                } else if (uri.startsWith("identifier=", i)) {
+                    intent.mIdentifier = value;
+                } else if (uri.startsWith("launchFlags=", i)) {
+                    intent.mFlags = decodeInteger(value);
+                    if ((flags & URI_ALLOW_UNSAFE) == 0) {
+                        intent.mFlags &= ~IMMUTABLE_FLAGS;
+                    }
+                } else if (uri.startsWith("extendedLaunchFlags=", i)) {
+                    // Hidden extended flags: none exist here.
+                } else if (uri.startsWith("package=", i)) {
+                    intent.mPackage = value;
+                } else if (uri.startsWith("component=", i)) {
+                    intent.mComponent = ComponentName.unflattenFromString(value);
+                } else if (uri.startsWith("scheme=", i)) {
+                    if (inSelector) {
+                        intent.mData = android.net.Uri.parse(value + ":");
+                    } else {
+                        scheme = value;
+                    }
+                } else if (uri.startsWith("sourceBounds=", i)) {
+                    intent.mSourceBounds = android.graphics.Rect.unflattenFromString(value);
+                } else if (semi == (i + 3) && uri.startsWith("SEL", i)) {
+                    intent = new Intent();
+                    inSelector = true;
+                } else {
+                    // extra
+                    String key = android.net.Uri.decode(uri.substring(i + 2, eq));
+                    android.os.Bundle b = intent.extras();
+                    if      (uri.startsWith("S.", i)) b.putString(key, value);
+                    else if (uri.startsWith("B.", i)) b.putBoolean(key, Boolean.parseBoolean(value));
+                    else if (uri.startsWith("b.", i)) b.putByte(key, Byte.parseByte(value));
+                    else if (uri.startsWith("c.", i)) b.putChar(key, value.charAt(0));
+                    else if (uri.startsWith("d.", i)) b.putDouble(key, Double.parseDouble(value));
+                    else if (uri.startsWith("f.", i)) b.putFloat(key, Float.parseFloat(value));
+                    else if (uri.startsWith("i.", i)) b.putInt(key, Integer.parseInt(value));
+                    else if (uri.startsWith("l.", i)) b.putLong(key, Long.parseLong(value));
+                    else if (uri.startsWith("s.", i)) b.putShort(key, Short.parseShort(value));
+                    else throw new java.net.URISyntaxException(uri, "unknown EXTRA type", i);
+                }
+
+                // move to the next item
+                i = semi + 1;
+            }
+
+            if (inSelector) {
+                // The Intent had a selector; fix it up.
+                if (baseIntent.mPackage == null) {
+                    baseIntent.setSelector(intent);
+                }
+                intent = baseIntent;
+            }
+
+            if (data != null) {
+                if (data.startsWith("intent:")) {
+                    data = data.substring(7);
+                    if (scheme != null) {
+                        data = scheme + ':' + data;
+                    }
+                } else if (data.startsWith("android-app:")) {
+                    if (data.charAt(12) == '/' && data.charAt(13) == '/') {
+                        // Correctly formed android-app, first part is package name.
+                        int end = data.indexOf('/', 14);
+                        if (end < 0) {
+                            // All we have is a package name.
+                            intent.mPackage = android.net.Uri.decodeIfNeeded(data.substring(14));
+                            if (!explicitAction) {
+                                intent.setAction(ACTION_MAIN);
+                            }
+                            data = "";
+                        } else {
+                            // Target the Intent at the given package name always.
+                            String authority = null;
+                            intent.mPackage = android.net.Uri.decodeIfNeeded(data.substring(14, end));
+                            int newEnd;
+                            if ((end + 1) < data.length()) {
+                                if ((newEnd = data.indexOf('/', end + 1)) >= 0) {
+                                    // Found a scheme, remember it.
+                                    scheme = android.net.Uri.decodeIfNeeded(data.substring(end + 1, newEnd));
+                                    end = newEnd;
+                                    if (end < data.length() && (newEnd = data.indexOf('/', end + 1)) >= 0) {
+                                        // Found a authority, remember it.
+                                        authority = android.net.Uri.decodeIfNeeded(
+                                                data.substring(end + 1, newEnd));
+                                        end = newEnd;
+                                    }
+                                } else {
+                                    // All we have is a scheme.
+                                    scheme = android.net.Uri.decodeIfNeeded(data.substring(end + 1));
+                                }
+                            }
+                            if (scheme == null) {
+                                // If there was no scheme, then this just targets the package.
+                                if (!explicitAction) {
+                                    intent.setAction(ACTION_MAIN);
+                                }
+                                data = "";
+                            } else if (authority == null) {
+                                data = scheme + ":";
+                            } else {
+                                data = scheme + "://" + authority + data.substring(end);
+                            }
+                        }
+                    } else {
+                        data = "";
+                    }
+                }
+
+                if (data.length() > 0) {
+                    try {
+                        intent.mData = android.net.Uri.parse(data);
+                    } catch (IllegalArgumentException e) {
+                        throw new java.net.URISyntaxException(uri, e.getMessage());
+                    }
+                }
+            }
+
+            return intent;
+
+        } catch (IndexOutOfBoundsException e) {
+            throw new java.net.URISyntaxException(uri, "illegal Intent URI format", i);
+        }
+    }
+
+    /** The {@code #Intent;}-less legacy URI form, {@code data#action(..)categories(..)...}. */
+    private static Intent getIntentOld(String uri, int flags) throws java.net.URISyntaxException {
+        Intent intent;
+
+        int i = uri.lastIndexOf('#');
+        if (i >= 0) {
+            String action = null;
+            final int intentFragmentStart = i;
+            boolean isIntentFragment = false;
+
+            i++;
+
+            if (uri.regionMatches(i, "action(", 0, 7)) {
+                isIntentFragment = true;
+                i += 7;
+                int j = uri.indexOf(')', i);
+                action = uri.substring(i, j);
+                i = j + 1;
+            }
+
+            intent = new Intent(action);
+
+            if (uri.regionMatches(i, "categories(", 0, 11)) {
+                isIntentFragment = true;
+                i += 11;
+                int j = uri.indexOf(')', i);
+                while (i < j) {
+                    int sep = uri.indexOf('!', i);
+                    if (sep < 0 || sep > j) sep = j;
+                    if (i < sep) {
+                        intent.addCategory(uri.substring(i, sep));
+                    }
+                    i = sep + 1;
+                }
+                i = j + 1;
+            }
+
+            if (uri.regionMatches(i, "type(", 0, 5)) {
+                isIntentFragment = true;
+                i += 5;
+                int j = uri.indexOf(')', i);
+                intent.mType = uri.substring(i, j);
+                i = j + 1;
+            }
+
+            if (uri.regionMatches(i, "launchFlags(", 0, 12)) {
+                isIntentFragment = true;
+                i += 12;
+                int j = uri.indexOf(')', i);
+                intent.mFlags = decodeInteger(uri.substring(i, j));
+                if ((flags & URI_ALLOW_UNSAFE) == 0) {
+                    intent.mFlags &= ~IMMUTABLE_FLAGS;
+                }
+                i = j + 1;
+            }
+
+            if (uri.regionMatches(i, "component(", 0, 10)) {
+                isIntentFragment = true;
+                i += 10;
+                int j = uri.indexOf(')', i);
+                int sep = uri.indexOf('!', i);
+                if (sep >= 0 && sep < j) {
+                    String pkg = uri.substring(i, sep);
+                    String cls = uri.substring(sep + 1, j);
+                    intent.mComponent = new ComponentName(pkg, cls);
+                }
+                i = j + 1;
+            }
+
+            if (uri.regionMatches(i, "extras(", 0, 7)) {
+                isIntentFragment = true;
+                i += 7;
+
+                final int closeParen = uri.indexOf(')', i);
+                if (closeParen == -1) throw new java.net.URISyntaxException(uri,
+                        "EXTRA missing trailing ')'", i);
+
+                while (i < closeParen) {
+                    // fetch the key value
+                    int j = uri.indexOf('=', i);
+                    if (j <= i + 1 || i >= closeParen) {
+                        throw new java.net.URISyntaxException(uri, "EXTRA missing '='", i);
+                    }
+                    char type = uri.charAt(i);
+                    i++;
+                    String key = uri.substring(i, j);
+                    i = j + 1;
+
+                    // get type-value
+                    j = uri.indexOf('!', i);
+                    if (j == -1 || j >= closeParen) j = closeParen;
+                    if (i >= j) throw new java.net.URISyntaxException(uri, "EXTRA missing '!'", i);
+                    String value = uri.substring(i, j);
+                    i = j;
+
+                    android.os.Bundle b = intent.extras();
+                    try {
+                        switch (type) {
+                            case 'S' -> b.putString(key, android.net.Uri.decode(value));
+                            case 'B' -> b.putBoolean(key, Boolean.parseBoolean(value));
+                            case 'b' -> b.putByte(key, Byte.parseByte(value));
+                            case 'c' -> b.putChar(key, android.net.Uri.decode(value).charAt(0));
+                            case 'd' -> b.putDouble(key, Double.parseDouble(value));
+                            case 'f' -> b.putFloat(key, Float.parseFloat(value));
+                            case 'i' -> b.putInt(key, Integer.parseInt(value));
+                            case 'l' -> b.putLong(key, Long.parseLong(value));
+                            case 's' -> b.putShort(key, Short.parseShort(value));
+                            default -> throw new java.net.URISyntaxException(uri,
+                                    "EXTRA has unknown type", i);
+                        }
+                    } catch (NumberFormatException e) {
+                        throw new java.net.URISyntaxException(uri, "EXTRA value can't be parsed", i);
+                    }
+
+                    char ch = uri.charAt(i);
+                    if (ch == ')') break;
+                    if (ch != '!') throw new java.net.URISyntaxException(uri, "EXTRA missing '!'", i);
+                    i++;
+                }
+            }
+
+            if (isIntentFragment) {
+                intent.mData = android.net.Uri.parse(uri.substring(0, intentFragmentStart));
+            } else {
+                intent.mData = android.net.Uri.parse(uri);
+            }
+
+            if (intent.mAction == null) {
+                // By default, if no action is specified, then use VIEW.
+                intent.mAction = ACTION_VIEW;
+            }
+
+        } else {
+            intent = new Intent(ACTION_VIEW, android.net.Uri.parse(uri));
+        }
+
+        return intent;
+    }
+
+    private static Integer decodeInteger(String value) {
+        try {
+            return Integer.decode(value);
+        } catch (NumberFormatException e) {
+            try {
+                if (value != null && value.startsWith("0x")) {
+                    // In toUriInner, we do "0x".append(Integer.toHexString).
+                    // Sometimes "decode" fails to parse, e.g. 0x90000000.
+                    return Integer.parseUnsignedInt(value.substring(2), 16);
+                }
+            } catch (NumberFormatException ignored) {
+                // ignored, throw the original exception
+            }
+            throw e;
+        }
+    }
+
+    private void toUriFragment(StringBuilder uri, String scheme, String defAction,
+            String defPackage, int flags) {
+        StringBuilder frag = new StringBuilder(128);
+
+        toUriInner(frag, scheme, defAction, defPackage, flags);
+        if (mSelector != null) {
+            frag.append("SEL;");
+            // Note that for now we are not going to try to handle the
+            // data part; not clear how to represent this as a URI, and
+            // not much utility in it.
+            mSelector.toUriInner(frag, mSelector.mData != null ? mSelector.mData.getScheme() : null,
+                    null, null, flags);
+        }
+
+        if (frag.length() > 0) {
+            uri.append("#Intent;");
+            uri.append(frag);
+            uri.append("end");
+        }
+    }
+
+    private void toUriInner(StringBuilder uri, String scheme, String defAction,
+            String defPackage, int flags) {
+        if (scheme != null) {
+            uri.append("scheme=").append(android.net.Uri.encode(scheme)).append(';');
+        }
+        if (mAction != null && !mAction.equals(defAction)) {
+            uri.append("action=").append(android.net.Uri.encode(mAction)).append(';');
+        }
+        if (mCategories != null) {
+            for (String category : mCategories) {
+                uri.append("category=").append(android.net.Uri.encode(category)).append(';');
+            }
+        }
+        if (mType != null) {
+            uri.append("type=").append(android.net.Uri.encode(mType, "/")).append(';');
+        }
+        if (mIdentifier != null) {
+            uri.append("identifier=").append(android.net.Uri.encode(mIdentifier, "/")).append(';');
+        }
+        if (mFlags != 0) {
+            uri.append("launchFlags=0x").append(Integer.toHexString(mFlags)).append(';');
+        }
+        if (mPackage != null && !mPackage.equals(defPackage)) {
+            uri.append("package=").append(android.net.Uri.encode(mPackage)).append(';');
+        }
+        if (mComponent != null) {
+            uri.append("component=").append(android.net.Uri.encode(
+                    mComponent.flattenToShortString(), "/")).append(';');
+        }
+        if (mSourceBounds != null) {
+            uri.append("sourceBounds=")
+                    .append(android.net.Uri.encode(mSourceBounds.flattenToString()))
+                    .append(';');
+        }
+        if (mExtras != null) {
+            for (String key : mExtras.keySet()) {
+                @SuppressWarnings("deprecation")
+                final Object value = mExtras.get(key);
+                char entryType =
+                        value instanceof String    ? 'S' :
+                        value instanceof Boolean   ? 'B' :
+                        value instanceof Byte      ? 'b' :
+                        value instanceof Character ? 'c' :
+                        value instanceof Double    ? 'd' :
+                        value instanceof Float     ? 'f' :
+                        value instanceof Integer   ? 'i' :
+                        value instanceof Long      ? 'l' :
+                        value instanceof Short     ? 's' :
+                        '\0';
+
+                if (entryType != '\0') {
+                    uri.append(entryType);
+                    uri.append('.');
+                    uri.append(android.net.Uri.encode(key));
+                    uri.append('=');
+                    uri.append(android.net.Uri.encode(value.toString()));
+                    uri.append(';');
+                }
+            }
         }
     }
 

@@ -70,6 +70,17 @@ public class IntentSender implements android.os.Parcelable {
         }
         sendIntent(p0, p1, p2, p6, handler, p3);
     }
+    /** {@code Activity.startIntentSenderForResult}: see {@link android.app.PendingIntent#sendForResult}. */
+    @droiduin.Internal
+    public void sendForResult(android.app.Activity resultTo, int requestCode,
+            android.content.Intent fillIn, int flagsMask, int flagsValues)
+            throws SendIntentException {
+        try {
+            mTarget.sendForResult(resultTo, requestCode, fillIn, flagsMask, flagsValues);
+        } catch (android.app.PendingIntent.CanceledException e) {
+            throw new SendIntentException(e);
+        }
+    }
     public static void writeIntentSenderOrNullToParcel(android.content.IntentSender p0, android.os.Parcel p1) {
         throw new droiduin.NotImplemented("android.content.IntentSender#writeIntentSenderOrNullToParcel(android.content.IntentSender,android.os.Parcel)");
     }

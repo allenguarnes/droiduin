@@ -28,7 +28,19 @@ public class KeyEvent extends android.view.InputEvent implements android.os.Parc
     public static final int ACTION_DOWN = 0;
     @Deprecated public static final int ACTION_MULTIPLE = 2;
     public static final int ACTION_UP = 1;
-    public static final android.os.Parcelable.Creator<android.view.KeyEvent> CREATOR = null;
+    public static final android.os.Parcelable.Creator<android.view.KeyEvent> CREATOR =
+            new android.os.Parcelable.Creator<KeyEvent>() {
+        @Override
+        public KeyEvent createFromParcel(android.os.Parcel in) {
+            in.readInt(); // skip token, we already know this is a KeyEvent
+            return createFromParcelBody(in);
+        }
+
+        @Override
+        public KeyEvent[] newArray(int size) {
+            return new KeyEvent[size];
+        }
+    };
     public static final int FLAG_CANCELED = 32;
     public static final int FLAG_CANCELED_LONG_PRESS = 256;
     public static final int FLAG_EDITOR_ACTION = 16;
@@ -1041,14 +1053,100 @@ public class KeyEvent extends android.view.InputEvent implements android.os.Parc
     public char getMatch(char[] p0, int p1) {
         return getKeyCharacterMap().getMatch(mKeyCode, p0, p1);
     }
-    public static final boolean isGamepadButton(int p0) {
-        throw new droiduin.NotImplemented("android.view.KeyEvent#isGamepadButton(int)");
+    public static final boolean isGamepadButton(int keyCode) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_BUTTON_A:
+            case KeyEvent.KEYCODE_BUTTON_B:
+            case KeyEvent.KEYCODE_BUTTON_C:
+            case KeyEvent.KEYCODE_BUTTON_X:
+            case KeyEvent.KEYCODE_BUTTON_Y:
+            case KeyEvent.KEYCODE_BUTTON_Z:
+            case KeyEvent.KEYCODE_BUTTON_L1:
+            case KeyEvent.KEYCODE_BUTTON_R1:
+            case KeyEvent.KEYCODE_BUTTON_L2:
+            case KeyEvent.KEYCODE_BUTTON_R2:
+            case KeyEvent.KEYCODE_BUTTON_THUMBL:
+            case KeyEvent.KEYCODE_BUTTON_THUMBR:
+            case KeyEvent.KEYCODE_BUTTON_START:
+            case KeyEvent.KEYCODE_BUTTON_SELECT:
+            case KeyEvent.KEYCODE_BUTTON_MODE:
+            case KeyEvent.KEYCODE_BUTTON_1:
+            case KeyEvent.KEYCODE_BUTTON_2:
+            case KeyEvent.KEYCODE_BUTTON_3:
+            case KeyEvent.KEYCODE_BUTTON_4:
+            case KeyEvent.KEYCODE_BUTTON_5:
+            case KeyEvent.KEYCODE_BUTTON_6:
+            case KeyEvent.KEYCODE_BUTTON_7:
+            case KeyEvent.KEYCODE_BUTTON_8:
+            case KeyEvent.KEYCODE_BUTTON_9:
+            case KeyEvent.KEYCODE_BUTTON_10:
+            case KeyEvent.KEYCODE_BUTTON_11:
+            case KeyEvent.KEYCODE_BUTTON_12:
+            case KeyEvent.KEYCODE_BUTTON_13:
+            case KeyEvent.KEYCODE_BUTTON_14:
+            case KeyEvent.KEYCODE_BUTTON_15:
+            case KeyEvent.KEYCODE_BUTTON_16:
+                return true;
+            default:
+                return false;
+        }
     }
-    public static final boolean isMediaSessionKey(int p0) {
-        throw new droiduin.NotImplemented("android.view.KeyEvent#isMediaSessionKey(int)");
+    public static final boolean isMediaSessionKey(int keyCode) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_MEDIA_PLAY:
+            case KeyEvent.KEYCODE_MEDIA_PAUSE:
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+            case KeyEvent.KEYCODE_HEADSETHOOK:
+            case KeyEvent.KEYCODE_MEDIA_STOP:
+            case KeyEvent.KEYCODE_MEDIA_NEXT:
+            case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+            case KeyEvent.KEYCODE_MEDIA_REWIND:
+            case KeyEvent.KEYCODE_MEDIA_RECORD:
+            case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
+                return true;
+        }
+        return false;
     }
-    public void writeToParcel(android.os.Parcel p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.KeyEvent#writeToParcel(android.os.Parcel,int)");
+    /** AOSP's layout; there are no input event ids, display ids or HMACs (0, -1, none). */
+    public void writeToParcel(android.os.Parcel out, int flags) {
+        out.writeInt(PARCEL_TOKEN_KEY_EVENT);
+        out.writeInt(0); // id
+        out.writeInt(mDeviceId);
+        out.writeInt(mSource);
+        out.writeInt(-1); // display id: INVALID_DISPLAY
+        out.writeByteArray(null); // HMAC
+        out.writeInt(mAction);
+        out.writeInt(mKeyCode);
+        out.writeInt(mRepeatCount);
+        out.writeInt(mMetaState);
+        out.writeInt(mScanCode);
+        out.writeInt(mFlags);
+        out.writeLong(mDownTime);
+        out.writeLong(mEventTime);
+        out.writeString(mCharacters);
+    }
+
+    /** InputEvent's parcel token for a KeyEvent. */
+    private static final int PARCEL_TOKEN_KEY_EVENT = 2;
+
+    private static KeyEvent createFromParcelBody(android.os.Parcel in) {
+        in.readInt(); // id
+        int deviceId = in.readInt();
+        int source = in.readInt();
+        in.readInt(); // display id
+        in.createByteArray(); // HMAC
+        int action = in.readInt();
+        int keyCode = in.readInt();
+        int repeatCount = in.readInt();
+        int metaState = in.readInt();
+        int scanCode = in.readInt();
+        int flags = in.readInt();
+        long downTime = in.readLong();
+        long eventTime = in.readLong();
+        KeyEvent event = new KeyEvent(downTime, eventTime, action, keyCode, repeatCount,
+                metaState, deviceId, scanCode, flags, source);
+        event.mCharacters = in.readString();
+        return event;
     }
     public static interface Callback {
         public boolean onKeyDown(int p0, android.view.KeyEvent p1);

@@ -609,6 +609,40 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     }
 
     @Override
+    public void findViewsWithText(java.util.ArrayList<View> outViews, CharSequence text, int flags) {
+        super.findViewsWithText(outViews, text, flags);
+        final int childrenCount = mChildrenCount;
+        final View[] children = mChildren;
+        for (int i = 0; i < childrenCount; i++) {
+            View child = children[i];
+            if ((child.mViewFlags & F_VISIBILITY_MASK) == VISIBLE
+                    && (child.mPrivateFlags & PFLAG_IS_ROOT_NAMESPACE) == 0) {
+                child.findViewsWithText(outViews, text, flags);
+            }
+        }
+    }
+
+    @Override
+    public void dispatchStartTemporaryDetach() {
+        super.dispatchStartTemporaryDetach();
+        final int count = mChildrenCount;
+        final View[] children = mChildren;
+        for (int i = 0; i < count; i++) {
+            children[i].dispatchStartTemporaryDetach();
+        }
+    }
+
+    @Override
+    public void dispatchFinishTemporaryDetach() {
+        super.dispatchFinishTemporaryDetach();
+        final int count = mChildrenCount;
+        final View[] children = mChildren;
+        for (int i = 0; i < count; i++) {
+            children[i].dispatchFinishTemporaryDetach();
+        }
+    }
+
+    @Override
     @droiduin.Internal
     @SuppressWarnings("unchecked")
     protected <T extends View> T findViewWithTagTraversal(Object tag) {
@@ -2560,7 +2594,33 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         return false;
     }
     public boolean getChildVisibleRect(android.view.View p0, android.graphics.Rect p1, android.graphics.Point p2) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#getChildVisibleRect(android.view.View,android.graphics.Rect,android.graphics.Point)");
+        // AOSP's walk with translation-only child transforms: r (in the child's coordinates)
+        // moves into this group's, is cut by its bounds, padding and clip bounds, and goes
+        // up to the parent.
+        int dx = p0.mLeft - mScrollX + (int) p0.getTranslationX();
+        int dy = p0.mTop - mScrollY + (int) p0.getTranslationY();
+        p1.offset(dx, dy);
+        if (p2 != null) {
+            p2.offset(dx, dy);
+        }
+        final int width = mRight - mLeft;
+        final int height = mBottom - mTop;
+        boolean rectIsVisible = true;
+        if (mParent == null || (mParent instanceof ViewGroup && ((ViewGroup) mParent).getClipChildren())) {
+            rectIsVisible = p1.intersect(0, 0, width, height);
+        }
+        if (rectIsVisible && getClipToPadding()) {
+            rectIsVisible = p1.intersect(mPaddingLeft, mPaddingTop,
+                    width - mPaddingRight, height - mPaddingBottom);
+        }
+        android.graphics.Rect clip = getClipBounds();
+        if (rectIsVisible && clip != null) {
+            rectIsVisible = p1.intersect(clip);
+        }
+        if (rectIsVisible && mParent != null) {
+            rectIsVisible = mParent.getChildVisibleRect(this, p1, p2);
+        }
+        return rectIsVisible;
     }
     public android.view.animation.LayoutAnimationController getLayoutAnimation() {
         return mLayoutAnimationController;

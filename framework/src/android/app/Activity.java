@@ -84,16 +84,48 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         return onTouchEvent(p0);
     }
     public boolean dispatchTrackballEvent(android.view.MotionEvent p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#dispatchTrackballEvent(android.view.MotionEvent)");
+        onUserInteraction();
+        if (getWindow().superDispatchTrackballEvent(p0)) {
+            return true;
+        }
+        return onTrackballEvent(p0);
     }
+    /**
+     * AOSP's state dump: lifecycle flags and configuration (not the framework fragments, whose
+     * FragmentManager dump is not implemented).
+     */
     public void dump(String p0, java.io.FileDescriptor p1, java.io.PrintWriter p2, String[] p3) {
-        throw new droiduin.NotImplemented("android.app.Activity#dump(java.lang.String,java.io.FileDescriptor,java.io.PrintWriter,java.lang.String[])");
+        p2.print(p0);
+        p2.print("Local Activity ");
+        p2.print(Integer.toHexString(System.identityHashCode(this)));
+        p2.println(" State:");
+        String inner = p0 + "  ";
+        p2.print(inner);
+        p2.print("mResumed=");
+        p2.print(mResumed);
+        p2.print(" mStopped=");
+        p2.print(mStarted ? "false" : "true");
+        p2.print(" mFinished=");
+        p2.println(mFinished);
+        p2.print(inner);
+        p2.print("mIsInMultiWindowMode=false mIsInPictureInPictureMode=false");
+        p2.println();
+        p2.print(inner);
+        p2.print("mChangingConfigurations=");
+        p2.println(mChangingConfigurations);
+        p2.print(inner);
+        p2.print("mCurrentConfig=");
+        p2.println(getResources().getConfiguration());
     }
+    /** Does nothing: see {@link #enterPictureInPictureMode(PictureInPictureParams)}. */
     @Deprecated public void enterPictureInPictureMode() {
-        throw new droiduin.NotImplemented("android.app.Activity#enterPictureInPictureMode()");
     }
+    /**
+     * False, as AOSP answers on a device without {@code FEATURE_PICTURE_IN_PICTURE}: desktop
+     * windows have no picture-in-picture mode (the window manager can tile or minimize them).
+     */
     public boolean enterPictureInPictureMode(android.app.PictureInPictureParams p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#enterPictureInPictureMode(android.app.PictureInPictureParams)");
+        return false;
     }
     public <T extends android.view.View> T findViewById(int p0) {
         return getWindow().findViewById(p0);
@@ -199,8 +231,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         }
         return cls.substring(packageLen + 1);
     }
+    /** AOSP's default {@code config_pictureInPictureMaxNumActions}; never used without PiP. */
     public int getMaxNumPictureInPictureActions() {
-        throw new droiduin.NotImplemented("android.app.Activity#getMaxNumPictureInPictureActions()");
+        return 3;
     }
     public final android.media.session.MediaController getMediaController() {
         throw new droiduin.NotImplemented("android.app.Activity#getMediaController()");
@@ -235,7 +268,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         }
     }
     public android.content.SharedPreferences getPreferences(int p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#getPreferences(int)");
+        return getSharedPreferences(getLocalClassName(), p0);
     }
     /**
      * As AOSP: the intent's EXTRA_REFERRER or EXTRA_REFERRER_NAME, else the calling package
@@ -271,8 +304,30 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public final android.view.SearchEvent getSearchEvent() {
         return mSearchEvent;
     }
+    /**
+     * This activity's splash screen. None is drawn here (the window shows the activity's
+     * content at once), so as on Android when none was shown, the exit listener is never called.
+     */
     public final android.window.SplashScreen getSplashScreen() {
-        throw new droiduin.NotImplemented("android.app.Activity#getSplashScreen()");
+        synchronized (this) {
+            if (mSplashScreen == null) {
+                mSplashScreen = new android.window.SplashScreen() {
+                    @Override
+                    public void setOnExitAnimationListener(android.window.SplashScreen.OnExitAnimationListener listener) {
+                        java.util.Objects.requireNonNull(listener);
+                    }
+
+                    @Override
+                    public void clearOnExitAnimationListener() {
+                    }
+
+                    @Override
+                    public void setSplashScreenTheme(int themeId) {
+                    }
+                };
+            }
+            return mSplashScreen;
+        }
     }
     public int getTaskId() {
         return droiduin.app.ActivityTask.TASK_ID;
@@ -283,8 +338,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public final int getTitleColor() {
         return mTitleColor;
     }
+    /** Null: no voice interaction service starts activities here. */
     public android.app.VoiceInteractor getVoiceInteractor() {
-        throw new droiduin.NotImplemented("android.app.Activity#getVoiceInteractor()");
+        return null;
     }
     public final int getVolumeControlStream() {
         return mVolumeControlStream;
@@ -320,7 +376,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         return mFinished;
     }
     public boolean isImmersive() {
-        throw new droiduin.NotImplemented("android.app.Activity#isImmersive()");
+        return mImmersive != null ? mImmersive
+                : mActivityInfo != null
+                        && (mActivityInfo.flags & android.content.pm.ActivityInfo.FLAG_IMMERSIVE) != 0;
     }
     public boolean isInMultiWindowMode() {
         return false; // one window per Activity, never split
@@ -328,20 +386,22 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public boolean isInPictureInPictureMode() {
         return false;
     }
+    /** False: no notification bubbles launch activities here. */
     public boolean isLaunchedFromBubble() {
-        throw new droiduin.NotImplemented("android.app.Activity#isLaunchedFromBubble()");
+        return false;
     }
+    /** False: there is no voice interaction service. */
     public boolean isLocalVoiceInteractionSupported() {
-        throw new droiduin.NotImplemented("android.app.Activity#isLocalVoiceInteractionSupported()");
+        return false;
     }
     public boolean isTaskRoot() {
         return droiduin.app.ActivityTask.isTaskRoot(this);
     }
     public boolean isVoiceInteraction() {
-        throw new droiduin.NotImplemented("android.app.Activity#isVoiceInteraction()");
+        return false;
     }
     public boolean isVoiceInteractionRoot() {
-        throw new droiduin.NotImplemented("android.app.Activity#isVoiceInteractionRoot()");
+        return false;
     }
     @Deprecated public final android.database.Cursor managedQuery(android.net.Uri p0, String[] p1, String p2, String[] p3, String p4) {
         throw new droiduin.NotImplemented("android.app.Activity#managedQuery(android.net.Uri,java.lang.String[],java.lang.String,java.lang.String[],java.lang.String)");
@@ -369,7 +429,6 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public void onActionModeStarted(android.view.ActionMode mode) {
     }
     public void onActivityReenter(int p0, android.content.Intent p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#onActivityReenter(int,android.content.Intent)");
     }
     protected void onActivityResult(int requestCode, int resultCode, android.content.Intent data) {
     }
@@ -377,7 +436,6 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         onActivityResult(requestCode, resultCode, data);
     }
     @Deprecated public void onAttachFragment(android.app.Fragment p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onAttachFragment(android.app.Fragment)");
     }
     public void onAttachedToWindow() {
     }
@@ -386,7 +444,6 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         finish();
     }
     protected void onChildTitleChanged(android.app.Activity p0, CharSequence p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#onChildTitleChanged(android.app.Activity,java.lang.CharSequence)");
     }
     public void onConfigurationChanged(android.content.res.Configuration p0) {
         mCalled = true;
@@ -408,7 +465,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public void onCreateContextMenu(android.view.ContextMenu p0, android.view.View p1, android.view.ContextMenu.ContextMenuInfo p2) {
     }
     public CharSequence onCreateDescription() {
-        throw new droiduin.NotImplemented("android.app.Activity#onCreateDescription()");
+        return null;
     }
     @Deprecated protected android.app.Dialog onCreateDialog(int id) {
         return null;
@@ -435,7 +492,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         return null;
     }
     @Deprecated public boolean onCreateThumbnail(android.graphics.Bitmap p0, android.graphics.Canvas p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#onCreateThumbnail(android.graphics.Bitmap,android.graphics.Canvas)");
+        return false;
     }
     public android.view.View onCreateView(String p0, android.content.Context p1, android.util.AttributeSet p2) {
         return null;
@@ -462,13 +519,12 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public void onDetachedFromWindow() {
     }
     public void onEnterAnimationComplete() {
-        throw new droiduin.NotImplemented("android.app.Activity#onEnterAnimationComplete()");
     }
     public boolean onGenericMotionEvent(android.view.MotionEvent p0) {
         return false;
     }
     public void onGetDirectActions(android.os.CancellationSignal p0, java.util.function.Consumer<java.util.List<android.app.DirectAction>> p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#onGetDirectActions(android.os.CancellationSignal,java.util.function.Consumer)");
+        p1.accept(java.util.Collections.emptyList());
     }
     /**
      * Back is tracked for {@link #onKeyUp}; other keys get the {@link #setDefaultKeyMode}
@@ -525,10 +581,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         return false;
     }
     public void onLocalVoiceInteractionStarted() {
-        throw new droiduin.NotImplemented("android.app.Activity#onLocalVoiceInteractionStarted()");
     }
     public void onLocalVoiceInteractionStopped() {
-        throw new droiduin.NotImplemented("android.app.Activity#onLocalVoiceInteractionStopped()");
     }
     /** Never delivered here; an override's super call is a no-op. */
     public void onLowMemory() {
@@ -610,7 +664,6 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         mCalled = true;
     }
     public void onPerformDirectAction(String p0, android.os.Bundle p1, android.os.CancellationSignal p2, java.util.function.Consumer<android.os.Bundle> p3) {
-        throw new droiduin.NotImplemented("android.app.Activity#onPerformDirectAction(java.lang.String,android.os.Bundle,android.os.CancellationSignal,java.util.function.Consumer)");
     }
     public void onPictureInPictureModeChanged(boolean p0, android.content.res.Configuration p1) {
         onPictureInPictureModeChanged(p0);
@@ -618,10 +671,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     @Deprecated public void onPictureInPictureModeChanged(boolean p0) {
     }
     public boolean onPictureInPictureRequested() {
-        throw new droiduin.NotImplemented("android.app.Activity#onPictureInPictureRequested()");
+        return false;
     }
     public void onPictureInPictureUiStateChanged(android.app.PictureInPictureUiState p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onPictureInPictureUiStateChanged(android.app.PictureInPictureUiState)");
     }
     protected void onPostCreate(android.os.Bundle savedInstanceState) {
         mCalled = true;
@@ -652,10 +704,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         return goodToGo;
     }
     public void onProvideAssistContent(android.app.assist.AssistContent p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onProvideAssistContent(android.app.assist.AssistContent)");
     }
     public void onProvideAssistData(android.os.Bundle p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onProvideAssistData(android.os.Bundle)");
     }
     /** AOSP: the menu's items with an alphabetic shortcut, as one group named for the app. */
     public void onProvideKeyboardShortcuts(java.util.List<android.view.KeyboardShortcutGroup> data, android.view.Menu menu, int deviceId) {
@@ -686,7 +736,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public void onPointerCaptureChanged(boolean hasCapture) {
     }
     public android.net.Uri onProvideReferrer() {
-        throw new droiduin.NotImplemented("android.app.Activity#onProvideReferrer()");
+        return null;
     }
     public void onRequestPermissionsResult(int requestCode, String[] permissions,
             int[] grantResults) {
@@ -765,7 +815,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         return false;
     }
     public boolean onTrackballEvent(android.view.MotionEvent p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#onTrackballEvent(android.view.MotionEvent)");
+        return false;
     }
     /** Never delivered here (no memory pressure signal); an override's super call is a no-op. */
     public void onTrimMemory(int p0) {
@@ -776,7 +826,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     protected void onUserLeaveHint() {
     }
     @Deprecated public void onVisibleBehindCanceled() {
-        throw new droiduin.NotImplemented("android.app.Activity#onVisibleBehindCanceled()");
+        mCalled = true;
     }
     public void onWindowAttributesChanged(android.view.WindowManager.LayoutParams p0) {
         android.view.View decor = mWindow != null ? mWindow.peekDecorView() : null;
@@ -862,8 +912,12 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
             android.util.Log.i("Activity", "Fully drawn " + getComponentName().flattenToShortString());
         }
     }
+    /**
+     * Null, as AOSP answers for a drag that carries no URI grants: none here does (drag and
+     * drop does not start, see {@link android.view.View#startDragAndDrop}).
+     */
     public android.view.DragAndDropPermissions requestDragAndDropPermissions(android.view.DragEvent p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#requestDragAndDropPermissions(android.view.DragEvent)");
+        return null;
     }
     public void requestFullscreenMode(int p0, android.os.OutcomeReceiver<java.lang.Void, java.lang.Throwable> p1) {
         throw new droiduin.NotImplemented("android.app.Activity#requestFullscreenMode(int,android.os.OutcomeReceiver)");
@@ -894,7 +948,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#requestShowKeyboardShortcuts()");
     }
     @Deprecated public boolean requestVisibleBehind(boolean p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#requestVisibleBehind(boolean)");
+        return false;
     }
     public final boolean requestWindowFeature(int p0) {
         return getWindow().requestFeature(p0);
@@ -975,8 +1029,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
      */
     public void setFinishOnTouchOutside(boolean p0) {
     }
+    /** Kept for {@link #isImmersive}; desktop windows have no system UI to hide for it. */
     public void setImmersive(boolean p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#setImmersive(boolean)");
+        mImmersive = p0;
     }
     /** No-op, as {@link #setShowWhenLocked}. */
     public void setInheritShowWhenLocked(boolean p0) {
@@ -987,14 +1042,17 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public void setIntent(android.content.Intent p0, android.app.ComponentCaller p1) {
         throw new droiduin.NotImplemented("android.app.Activity#setIntent(android.content.Intent,android.app.ComponentCaller)");
     }
+    /**
+     * No-op: locus ids link activities to shortcuts and content capture in system UI, which the
+     * desktop does not have.
+     */
     public void setLocusContext(android.content.LocusId p0, android.os.Bundle p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#setLocusContext(android.content.LocusId,android.os.Bundle)");
     }
     public final void setMediaController(android.media.session.MediaController p0) {
         throw new droiduin.NotImplemented("android.app.Activity#setMediaController(android.media.session.MediaController)");
     }
+    /** Ignored, as AOSP ignores it on a device without picture-in-picture. */
     public void setPictureInPictureParams(android.app.PictureInPictureParams p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#setPictureInPictureParams(android.app.PictureInPictureParams)");
     }
     @Deprecated public final void setProgress(int p0) {
         throw new droiduin.NotImplemented("android.app.Activity#setProgress(int)");
@@ -1007,8 +1065,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     }
     @Deprecated public final void setProgressBarVisibility(boolean p0) {
     }
+    /** No-op: the desktop takes no recents screenshots of the window. */
     public void setRecentsScreenshotEnabled(boolean p0) {
-        throw new droiduin.NotImplemented("android.app.Activity#setRecentsScreenshotEnabled(boolean)");
     }
     /** Stored only: a desktop window does not rotate. */
     public void setRequestedOrientation(int p0) {
@@ -1210,10 +1268,14 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         return true;
     }
     public void startIntentSenderForResult(android.content.IntentSender p0, int p1, android.content.Intent p2, int p3, int p4, int p5) throws android.content.IntentSender.SendIntentException {
-        throw new droiduin.NotImplemented("android.app.Activity#startIntentSenderForResult(android.content.IntentSender,int,android.content.Intent,int,int,int)");
+        startIntentSenderForResult(p0, p1, p2, p3, p4, p5, null);
     }
+    /**
+     * As AOSP: an activity sender starts its activity for this one's result under {@code p1};
+     * any other is sent as {@link IntentSender#sendIntent} would.
+     */
     public void startIntentSenderForResult(android.content.IntentSender p0, int p1, android.content.Intent p2, int p3, int p4, int p5, android.os.Bundle p6) throws android.content.IntentSender.SendIntentException {
-        throw new droiduin.NotImplemented("android.app.Activity#startIntentSenderForResult(android.content.IntentSender,int,android.content.Intent,int,int,int,android.os.Bundle)");
+        p0.sendForResult(this, p1, p2, p3, p4);
     }
     @Deprecated public void startIntentSenderFromChild(android.app.Activity p0, android.content.IntentSender p1, int p2, android.content.Intent p3, int p4, int p5, int p6) throws android.content.IntentSender.SendIntentException {
         throw new droiduin.NotImplemented("android.app.Activity#startIntentSenderFromChild(android.app.Activity,android.content.IntentSender,int,android.content.Intent,int,int,int)");
@@ -1285,6 +1347,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     private android.content.Intent mIntent;
     private android.content.ComponentName mComponent;
     private boolean mReportedFullyDrawn;
+    /** {@link #setImmersive}; null for the manifest's FLAG_IMMERSIVE. */
+    private Boolean mImmersive;
+    private android.window.SplashScreen mSplashScreen;
     /** The last {@link #setTaskDescription}; null until then. */
     private android.app.ActivityManager.TaskDescription mTaskDescription;
     /** This Activity's manifest entry; null if the manifest lacks it. */

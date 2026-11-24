@@ -34,6 +34,8 @@ public final class ContextImpl extends Context {
     private boolean mDeviceProtected;
     /** An Activity's or window context ({@link #isUiContext}); derived contexts keep it. */
     private boolean mUiContext;
+    /** The tag {@link #createAttributionContext} gave this context, else null. */
+    private String mAttributionTag;
 
     ContextImpl(String packageName, String apkPath, File dataDir, ClassLoader classLoader,
             Looper mainLooper, SharedResources resources) {
@@ -254,6 +256,27 @@ public final class ContextImpl extends Context {
         return Services.bind(p0, p4, p1, p3);
     }
 
+    /** One user: binding as the app's own user is a plain bind; another user's is refused. */
+    @Override
+    public boolean bindServiceAsUser(android.content.Intent p0, android.content.ServiceConnection p1, int p2, android.os.UserHandle p3) {
+        checkOwnUser(p3);
+        return bindService(p0, p1, p2);
+    }
+
+    @Override
+    public boolean bindServiceAsUser(android.content.Intent p0, android.content.ServiceConnection p1, android.content.Context.BindServiceFlags p2, android.os.UserHandle p3) {
+        return bindServiceAsUser(p0, p1, (int) p2.getValue(), p3);
+    }
+
+    /** AOSP's answer to an app without INTERACT_ACROSS_USERS acting for another user. */
+    private static void checkOwnUser(android.os.UserHandle user) {
+        if (user == null) throw new NullPointerException("user");
+        if (!user.equals(android.os.Process.myUserHandle())) {
+            throw new SecurityException("Permission Denial: acting as user "
+                    + user.getIdentifier() + " requires INTERACT_ACROSS_USERS");
+        }
+    }
+
     private int ownUid() {
         return getApplicationInfo().uid;
     }
@@ -343,6 +366,7 @@ public final class ContextImpl extends Context {
         c.mApplication = mApplication;
         c.mResourcesOverride = mResources.forConfiguration(config);
         c.mUiContext = mUiContext;
+        c.mAttributionTag = mAttributionTag;
         return c;
     }
 
@@ -364,6 +388,7 @@ public final class ContextImpl extends Context {
         c.mThemeResource = mThemeResource;
         c.mDeviceProtected = true;
         c.mUiContext = mUiContext;
+        c.mAttributionTag = mAttributionTag;
         return c;
     }
 
@@ -399,7 +424,34 @@ public final class ContextImpl extends Context {
         c.mThemeResource = mThemeResource;
         c.mDeviceProtected = mDeviceProtected;
         c.mUiContext = ui;
+        c.mAttributionTag = mAttributionTag;
         return c;
+    }
+
+    /** A context like this one whose app ops and attribution source carry {@code p0}. */
+    @Override
+    public android.content.Context createAttributionContext(String p0) {
+        ContextImpl c = derived(mUiContext);
+        c.mAttributionTag = p0;
+        return c;
+    }
+
+    @Override
+    public String getAttributionTag() {
+        return mAttributionTag;
+    }
+
+    /**
+     * A context for device {@code p0}. Only the default device exists (no virtual devices), so
+     * any other id is refused with AOSP's IllegalArgumentException.
+     */
+    @Override
+    public android.content.Context createDeviceContext(int p0) {
+        if (p0 != DEVICE_ID_DEFAULT) {
+            throw new IllegalArgumentException(
+                    "Not a valid ID of the default device or any virtual device: " + p0);
+        }
+        return derived(mUiContext);
     }
 
     /** The one (default) device: no virtual devices here. */
@@ -1071,6 +1123,23 @@ public final class ContextImpl extends Context {
     @Override
     public void sendOrderedBroadcast(android.content.Intent p0, String p1, android.content.BroadcastReceiver p2, android.os.Handler p3, int p4, String p5, android.os.Bundle p6) {
         Broadcasts.sendOrdered(this, p0, p2, p3, p4, p5, p6);
+    }
+
+    /** The options ({@code BroadcastOptions}) change nothing for the app's own receivers. */
+    @Override
+    public void sendOrderedBroadcast(android.content.Intent p0, String p1, android.os.Bundle p2) {
+        sendOrderedBroadcast(p0, p1);
+    }
+
+    @Override
+    public void sendOrderedBroadcast(android.content.Intent p0, String p1, android.os.Bundle p2, android.content.BroadcastReceiver p3, android.os.Handler p4, int p5, String p6, android.os.Bundle p7) {
+        Broadcasts.sendOrdered(this, p0, p3, p4, p5, p6, p7);
+    }
+
+    /** App ops never deny the app's own receivers. */
+    @Override
+    public void sendOrderedBroadcast(android.content.Intent p0, String p1, String p2, android.content.BroadcastReceiver p3, android.os.Handler p4, int p5, String p6, android.os.Bundle p7) {
+        Broadcasts.sendOrdered(this, p0, p3, p4, p5, p6, p7);
     }
 
     @Override

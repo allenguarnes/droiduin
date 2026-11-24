@@ -111,6 +111,24 @@ public final class PendingIntent implements android.os.Parcelable {
         send(p0, p1, p2, p3, p4, p5, null);
     }
     public void send(android.content.Context p0, int p1, android.content.Intent p2, android.app.PendingIntent.OnFinished p3, android.os.Handler p4, String p5, android.os.Bundle p6) throws android.app.PendingIntent.CanceledException {
+        send(p1, p2, p3, p4, p5, null, -1, 0, 0);
+    }
+
+    /**
+     * {@code Activity.startIntentSenderForResult}: sends this as {@link #send}, an activity
+     * one with its result to {@code resultTo} under {@code requestCode}; {@code flagsValues}
+     * replace the fill-in intent's flags in {@code flagsMask} (not URI grant flags), as AOSP.
+     */
+    @droiduin.Internal
+    public void sendForResult(android.app.Activity resultTo, int requestCode,
+            android.content.Intent fillIn, int flagsMask, int flagsValues)
+            throws CanceledException {
+        send(0, fillIn, null, null, null, resultTo, requestCode, flagsMask, flagsValues);
+    }
+
+    private void send(int p1, android.content.Intent p2, OnFinished p3, android.os.Handler p4,
+            String p5, android.app.Activity resultTo, int requestCode, int flagsMask,
+            int flagsValues) throws CanceledException {
         final android.content.Intent[] intents;
         synchronized (sAll) {
             if (mCanceled) {
@@ -129,10 +147,21 @@ public final class PendingIntent implements android.os.Parcelable {
         if (p2 != null && !isImmutable()) {
             intent.fillIn(p2, mFlags);
         }
+        int mask = flagsMask & ~(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | android.content.Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                | android.content.Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        intent.setFlags((intent.getFlags() & ~mask) | (flagsValues & mask));
         final int code = p1;
         final OnFinished finished = p3;
         switch (mKind) {
-            case KIND_ACTIVITY -> mContext.startActivities(intents);
+            case KIND_ACTIVITY -> {
+                if (resultTo != null) {
+                    droiduin.app.ActivityTask.startActivities(resultTo, intents, requestCode);
+                } else {
+                    mContext.startActivities(intents);
+                }
+            }
             case KIND_SERVICE -> mContext.startService(intent);
             case KIND_FOREGROUND_SERVICE -> mContext.startForegroundService(intent);
             default -> {
