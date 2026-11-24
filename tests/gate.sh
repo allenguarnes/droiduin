@@ -4,6 +4,15 @@
 # Corpus tests (T4) stay opt-in: pass --corpus to include them.
 set -eu
 cd "$(dirname "$0")/.."
+# One build or test run per checkout at a time: a second one waits here instead of rebuilding
+# target/ under the first (a concurrent install.sh and tests/gate.sh broke both). flock -o
+# holds the lock itself, so daemons the run starts (sccache) don't inherit it.
+if [ -z "${DROIDUIN_BUILD_LOCK:-}" ]; then
+    mkdir -p target
+    flock -n target/.build.lock true ||
+        echo "Waiting for another build or test run in this checkout to finish..." >&2
+    DROIDUIN_BUILD_LOCK=1 exec flock -o target/.build.lock sh tests/gate.sh "$@"
+fi
 log=target/gate
 mkdir -p "$log"
 # Safety net: nothing a test installs may land in the user's ~/.local/share (app menu).
