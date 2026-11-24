@@ -341,14 +341,24 @@ fn list(
     let cameras = nodes
         .into_iter()
         .filter_map(|(serial, name, _node, _listener, params)| {
-            let modes = modes(&params.borrow());
+            let params = params.borrow();
+            let modes = modes(&params);
+            if modes.is_empty() {
+                eprintln!(
+                    "I/droiduin: camera: {name}: no raw mode among {} formats",
+                    params.len()
+                );
+            }
             (!modes.is_empty()).then_some(Camera {
                 name,
                 node: Some(serial),
                 modes,
             })
         })
-        .collect();
+        .collect::<Vec<_>>();
+    if found.is_empty() {
+        eprintln!("I/droiduin: camera: the portal's remote lists no camera node");
+    }
     Ok((registry, cameras))
 }
 

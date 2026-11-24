@@ -115,6 +115,13 @@ public final class Cameras {
         }
         sList = list;
         sListReal = allowed();
+        StringBuilder names = new StringBuilder();
+        for (Info info : list) {
+            names.append(names.length() == 0 ? ": " : ", ").append(info.name).append(" (")
+                    .append(info.sizes.length).append(" sizes)");
+        }
+        android.util.Log.i("CameraManager", list.length + (real ? " real" : " stand-in")
+                + " camera(s), present=" + sPresent + names);
         return list;
     }
 
