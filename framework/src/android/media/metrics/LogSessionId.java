@@ -1,6 +1,6 @@
 package android.media.metrics;
 
-/** A metrics session id. No metrics service exists, so only {@link #LOG_SESSION_ID_NONE} is used. */
+/** A metrics session id: {@link #LOG_SESSION_ID_NONE}, or a MediaMetricsManager session's. */
 public final class LogSessionId {
     public static final android.media.metrics.LogSessionId LOG_SESSION_ID_NONE = new LogSessionId("");
     private final String mSessionId;
