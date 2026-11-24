@@ -820,6 +820,9 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
             names.add(FEATURE_CAMERA_ANY);
             names.add(FEATURE_CAMERA_FRONT);
         }
+        if (android.print.PrintManager.available()) {
+            names.add(FEATURE_PRINTING);
+        }
         final android.content.pm.FeatureInfo[] out =
                 new android.content.pm.FeatureInfo[names.size()];
         int i = 0;
@@ -898,7 +901,8 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
      * permissions location, Bluetooth permissions bluetooth (an adapter that is always off,
      * BluetoothAdapter), RECORD_AUDIO microphone (AudioRecord). The camera features (any, front:
      * the first camera faces the user, {@code android.hardware.camera2.impl.Cameras}) come and
-     * go with the PC's camera ({@link #cameraFeature}). No telephony, sensors or other
+     * go with the PC's camera ({@link #cameraFeature}), printing with the desktop's print
+     * portal ({@code android.print.PrintManager#available}). No telephony, sensors or other
      * hardware the framework can't serve, and no versioned features.
      */
     private static final java.util.Set<String> FEATURES = java.util.Set.of(
@@ -922,6 +926,9 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         }
         if (p1 == 0 && cameraFeature(p0)) {
             return android.hardware.camera2.impl.Cameras.present();
+        }
+        if (p1 == 0 && FEATURE_PRINTING.equals(p0)) {
+            return android.print.PrintManager.available();
         }
         return p1 == 0 && FEATURES.contains(p0);
     }

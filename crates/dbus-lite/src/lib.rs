@@ -59,6 +59,8 @@ pub struct MethodCall {
     pub interface: Option<String>,
     pub member: String,
     pub body: Vec<Value>,
+    /// The fds that came with the call (its `h` values index them).
+    pub fds: Vec<OwnedFd>,
 }
 
 pub struct Connection {
@@ -142,7 +144,20 @@ impl Connection {
         member: &str,
         args: &[Arg],
     ) -> io::Result<(Vec<Value>, Vec<OwnedFd>)> {
-        let serial = self.send(
+        self.call_with_fds(destination, path, interface, member, args, &[])
+    }
+
+    /// [`Connection::call_fds`], sending `fds` with the call (its `h` arguments index them).
+    pub fn call_with_fds(
+        &mut self,
+        destination: &str,
+        path: &str,
+        interface: &str,
+        member: &str,
+        args: &[Arg],
+        fds: &[BorrowedFd],
+    ) -> io::Result<(Vec<Value>, Vec<OwnedFd>)> {
+        let serial = self.send_fds(
             Header {
                 kind: METHOD_CALL,
                 path: Some(path),
@@ -152,6 +167,7 @@ impl Connection {
                 ..Header::default()
             },
             args,
+            fds,
         )?;
         loop {
             let reply = self
@@ -400,6 +416,7 @@ impl Connection {
                 interface: msg.interface,
                 member,
                 body: msg.body,
+                fds: msg.fds,
             }),
             _ => {}
         }

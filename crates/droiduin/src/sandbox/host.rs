@@ -44,16 +44,31 @@
 //!   - `camera-present` (answers `yes` or `no`): whether the PC has a camera (the camera
 //!     portal's `IsCameraPresent`);
 //!   - `camera`: when the app's camera answer is Allow, asks the camera portal for access
-//!     and answers `ok` with the PipeWire remote's fd (`crate::camera::portal`).
+//!     and answers `ok` with the PipeWire remote's fd (`crate::camera::portal`);
+//!   - `print-present` (answers `yes` or `no`): whether the desktop's portal prints
+//!     (`crate::print`);
+//!   - `print-prepare <title>`: the desktop's print dialog (`PreparePrint`); the answer is
+//!     `ok` followed by `token=<n>`, then `settings.<key>=<value>` and
+//!     `page-setup.<key>=<value>` for what the user chose (nothing when cancelled);
+//!   - `print <title> <token> <path>`: sends a file to the printer chosen in the dialog
+//!     `token` came from (`Print`), only a PDF (it starts with `%PDF-`) of the app's own (as
+//!     `install` takes), opened without following a symlink and checked once open, so the
+//!     app can't swap it for another file meanwhile; the answer is `ok` and `printed` or
+//!     `cancelled`.
 //! - Watches the permissions: when storage or location stops being Allow, or the folder
 //!   mapping changes while storage is Allow, it signals `run` (SIGUSR1), which ends the app.
 
 use std::{
     env,
+    fs::{self, File},
     io::{self, Write as _},
     os::{
-        fd::{AsRawFd as _, FromRawFd as _, OwnedFd},
-        unix::{net::UnixListener, process::CommandExt as _},
+        fd::{AsFd as _, AsRawFd as _, FromRawFd as _, OwnedFd},
+        unix::{
+            fs::{FileExt as _, OpenOptionsExt as _},
+            net::UnixListener,
+            process::CommandExt as _,
+        },
     },
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -347,6 +362,23 @@ impl Host {
                 );
                 Ok(vec![if found { "yes" } else { "no" }.to_owned()])
             }
+            ["print-present"] => {
+                let present = crate::print::present_on_bus().unwrap_or(false);
+                Ok(vec![if present { "yes" } else { "no" }.to_owned()])
+            }
+            ["print-prepare", title] => {
+                Ok(crate::print::prepare_on_bus(title)?.unwrap_or_default())
+            }
+            ["print", title, token, path] => {
+                let token: u32 = token
+                    .parse()
+                    .map_err(|_| io::Error::other("malformed print token"))?;
+                let pdf = self.own_pdf(Path::new(path))?;
+                let printed = crate::print::print_on_bus(title, pdf.as_fd(), token)?;
+                Ok(vec![
+                    if printed { "printed" } else { "cancelled" }.to_owned(),
+                ])
+            }
             ["camera-present"] => {
                 let present = crate::camera::portal::present_on_bus().unwrap_or(false);
                 Ok(vec![if present { "yes" } else { "no" }.to_owned()])
@@ -401,6 +433,26 @@ impl Host {
             false => Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "not a file of the app's own",
+            )),
+        }
+    }
+
+    /// The app's own PDF at `path` ([`Host::own_file`]), opened: without following a symlink,
+    /// and still that file and a PDF once open, so the app can't swap it meanwhile.
+    fn own_pdf(&self, path: &Path) -> io::Result<File> {
+        let host = self.own_file(path)?;
+        let file = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&host)?;
+        let opened = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+        let mut magic = [0; 5];
+        let pdf = file.read_exact_at(&mut magic, 0).is_ok() && &magic == b"%PDF-";
+        match opened == host && pdf {
+            true => Ok(file),
+            false => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "not a PDF of the app's own",
             )),
         }
     }
@@ -719,6 +771,41 @@ mod tests {
         ] {
             assert!(!openable(uri), "{uri}");
         }
+    }
+
+    #[test]
+    fn prints_only_pdfs_of_the_apps_own() {
+        let root = env::temp_dir().join(format!("droiduin-own-pdf-{}", std::process::id()));
+        let data = root.join("data/data/a.b/cache");
+        let other = root.join("data/data/c.d");
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        fs::write(data.join("doc.pdf"), b"%PDF-1.4\n").unwrap();
+        fs::write(data.join("text.pdf"), b"hello").unwrap();
+        fs::write(other.join("theirs.pdf"), b"%PDF-1.4\n").unwrap();
+        std::os::unix::fs::symlink(other.join("theirs.pdf"), data.join("link.pdf")).unwrap();
+        let host = Host {
+            package: "a.b".into(),
+            prefix: Prefix { root: root.clone() },
+            props: Vec::new(),
+            picked: Mutex::new(Vec::new()),
+        };
+        // As the sandboxed app names them, and as the host does.
+        assert!(
+            host.own_pdf(Path::new("/data/data/a.b/cache/doc.pdf"))
+                .is_ok()
+        );
+        assert!(host.own_pdf(&data.join("doc.pdf")).is_ok());
+        for refused in [
+            "/data/data/a.b/cache/text.pdf",
+            "/data/data/a.b/cache/link.pdf",
+            "/data/data/c.d/theirs.pdf",
+            "/data/data/a.b/cache/../../c.d/theirs.pdf",
+            "/data/data/a.b/cache",
+        ] {
+            assert!(host.own_pdf(Path::new(refused)).is_err(), "{refused}");
+        }
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

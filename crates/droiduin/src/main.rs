@@ -36,6 +36,7 @@ mod mpris;
 mod natives;
 mod ndk;
 mod pipewire_loop;
+mod print;
 mod run;
 mod sandbox;
 mod setup;

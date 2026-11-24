@@ -16,7 +16,10 @@
 use std::{
     env, fs,
     io::{self, ErrorKind},
-    os::{fd::AsRawFd as _, unix::ffi::OsStrExt as _},
+    os::{
+        fd::{AsRawFd as _, BorrowedFd},
+        unix::ffi::OsStrExt as _,
+    },
     path::{Path, PathBuf},
     sync::atomic::{AtomicU32, Ordering},
 };
@@ -145,18 +148,6 @@ fn suggested_folder(mime_types: &[String]) -> Option<&'static str> {
 /// chosen to save to is created empty); none when the user cancelled.
 pub(crate) fn choose(request: &Request) -> io::Result<Vec<PathBuf>> {
     let mut conn = connect()?;
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let token = format!(
-        "droiduin{}_{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    );
-    // The request object's path is known before the call, so the answer can't be missed.
-    let sender = conn.unique_name().trim_start_matches(':').replace('.', "_");
-    let expected = format!("{PATH}/request/{sender}/{token}");
-    conn.add_match(&format!(
-        "type='signal',interface='{REQUEST}',member='Response',path='{expected}'"
-    ))?;
     let filters: Vec<(String, String)> = request
         .mime_types
         .iter()
@@ -172,10 +163,7 @@ pub(crate) fn choose(request: &Request) -> io::Result<Vec<PathBuf>> {
             ])
         })
         .collect();
-    let mut options = vec![
-        ("handle_token", Arg::Str(&token)),
-        ("modal", Arg::Bool(true)),
-    ];
+    let mut options = vec![("modal", Arg::Bool(true))];
     // A NUL-terminated byte array.
     let folder = request.current_folder.as_ref().map(|f| {
         let mut bytes = f.as_os_str().as_bytes().to_vec();
@@ -211,23 +199,14 @@ pub(crate) fn choose(request: &Request) -> io::Result<Vec<PathBuf>> {
             "SaveFile"
         }
     };
-    let reply = conn.call(
-        DESTINATION,
-        PATH,
+    let (code, results) = portal_request(
+        &mut conn,
         INTERFACE,
         method,
-        &[Arg::Str(""), Arg::Str(&request.title), Arg::Dict(options)],
+        vec![Arg::Str(""), Arg::Str(&request.title)],
+        options,
+        &[],
     )?;
-    let handle = match reply.first() {
-        Some(Value::Str(h)) => h.clone(),
-        _ => expected.clone(),
-    };
-    if handle != expected {
-        conn.add_match(&format!(
-            "type='signal',interface='{REQUEST}',member='Response',path='{handle}'"
-        ))?;
-    }
-    let (code, results) = wait_response(&mut conn, &expected, &handle)?;
     if code != 0 {
         return Ok(Vec::new());
     }
@@ -279,7 +258,7 @@ pub(crate) fn choose(request: &Request) -> io::Result<Vec<PathBuf>> {
 }
 
 /// The portal's bus: never the desktop's under `DROIDUIN_HOST=none`. Also the camera's
-/// (`crate::camera::portal`).
+/// (`crate::camera::portal`) and printing's (`crate::print`).
 pub(crate) fn connect() -> io::Result<Connection> {
     if let Some(address) = env::var("DROIDUIN_PORTAL_BUS")
         .ok()
@@ -293,6 +272,48 @@ pub(crate) fn connect() -> io::Result<Connection> {
         ));
     }
     Connection::session()
+}
+
+/// Calls `method` of the portal's `interface` with `args`, then an options dict of `options`
+/// and a fresh `handle_token`, sending `fds` along (`Arg::Fd` indexes them), and waits for its
+/// Request to answer: the response code (0 done, 1 cancelled by the user, 2 failed) and
+/// results.
+pub(crate) fn portal_request(
+    conn: &mut Connection,
+    interface: &str,
+    method: &str,
+    args: Vec<Arg>,
+    options: Vec<(&str, Arg)>,
+    fds: &[BorrowedFd],
+) -> io::Result<(u64, Vec<Value>)> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let token = format!(
+        "droiduin{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    // The request object's path is known before the call, so the answer can't be missed.
+    let sender = conn.unique_name().trim_start_matches(':').replace('.', "_");
+    let expected = format!("{PATH}/request/{sender}/{token}");
+    conn.add_match(&format!(
+        "type='signal',interface='{REQUEST}',member='Response',path='{expected}'"
+    ))?;
+    // Shorter-lived copies, to hold the token.
+    let mut args: Vec<Arg> = args;
+    let mut options: Vec<(&str, Arg)> = options;
+    options.push(("handle_token", Arg::Str(&token)));
+    args.push(Arg::Dict(options));
+    let (reply, _) = conn.call_with_fds(DESTINATION, PATH, interface, method, &args, fds)?;
+    let handle = match reply.first() {
+        Some(Value::Str(h)) => h.clone(),
+        _ => expected.clone(),
+    };
+    if handle != expected {
+        conn.add_match(&format!(
+            "type='signal',interface='{REQUEST}',member='Response',path='{handle}'"
+        ))?;
+    }
+    wait_response(conn, &expected, &handle)
 }
 
 /// Blocks until the request at `expected` (or `handle`) answers: its response code and
