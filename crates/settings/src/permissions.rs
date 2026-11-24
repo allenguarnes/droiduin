@@ -6,6 +6,7 @@
 //! new_requests = "allow_privately"
 //! stand_in_place = "Paris"
 //! stand_in_location = "48.8566,2.3522"
+//! device = "pixel_9"
 //!
 //! [storage]
 //! download = "/home/me/Downloads"
@@ -17,6 +18,7 @@
 //! notifications = "deny"
 //! full_access = "true"
 //! install_packages = "true"
+//! device = "droiduin"
 //! ```
 //!
 //! Permissions are handled per [`Group`], AOSP's runtime permission groups
@@ -28,7 +30,9 @@
 //! `[storage]` maps the shared folders ([`crate::storage`]); `full_access` turns an app's
 //! sandbox off (no filesystem hiding, no D-Bus filter) from its next launch;
 //! `install_packages` is Android's "install unknown apps" special access
-//! (`REQUEST_INSTALL_PACKAGES`), which lets the app install other packages. Quoted keys
+//! (`REQUEST_INSTALL_PACKAGES`), which lets the app install other packages. `device` is the
+//! [`Identity`] the app sees (Droiduin's own or a phone profile), read at launch; the one in
+//! `[default]` applies to apps without their own. Quoted keys
 //! starting with `/` in an app's table are the files and folders it keeps from the file
 //! chooser ([`crate::documents`]).
 //!
@@ -48,6 +52,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::device::Identity;
 use crate::documents::DocumentGrant;
 use crate::storage::{Folder, Mapping};
 use crate::store::{
@@ -347,6 +352,8 @@ pub struct AppPermissions {
     pub install_packages: bool,
     /// Files and folders it keeps from the file chooser, by path.
     pub documents: Vec<DocumentGrant>,
+    /// The device identity it sees; `None` follows [`Permissions::default_device`].
+    pub device: Option<Identity>,
 }
 
 /// The runtime permissions of one prefix.
@@ -354,6 +361,8 @@ pub struct AppPermissions {
 pub struct Permissions {
     pub new_requests: NewRequests,
     pub stand_in: Place,
+    /// The device identity of apps without their own choice.
+    pub default_device: Identity,
     /// Shared folder mappings; a missing folder has the default one.
     pub folders: BTreeMap<Folder, Mapping>,
     pub apps: BTreeMap<String, AppPermissions>,
@@ -393,6 +402,14 @@ impl Permissions {
     /// Whether `package` may install other packages.
     pub fn install_packages(&self, package: &str) -> bool {
         self.apps.get(package).is_some_and(|a| a.install_packages)
+    }
+
+    /// The device identity `package` sees: its own choice, else the default.
+    pub fn device(&self, package: &str) -> Identity {
+        self.apps
+            .get(package)
+            .and_then(|a| a.device)
+            .unwrap_or(self.default_device)
     }
 
     /// The files and folders `package` keeps from the file chooser.
@@ -455,6 +472,11 @@ impl Permissions {
                         }
                     }
                     "stand_in_place" => out.stand_in.name = value,
+                    "device" => {
+                        if let Some(i) = Identity::from_key(&value) {
+                            out.default_device = i;
+                        }
+                    }
                     "stand_in_location" => {
                         if let Some((lat, lon)) = parse_coordinates(&value) {
                             (out.stand_in.latitude, out.stand_in.longitude) = (lat, lon);
@@ -478,6 +500,8 @@ impl Permissions {
                         app.full_access = value == "true";
                     } else if key == "install_packages" {
                         app.install_packages = value == "true";
+                    } else if key == "device" {
+                        app.device = Identity::from_key(&value);
                     } else if DocumentGrant::is_key(&key) {
                         if let Some(d) = DocumentGrant::parse(&key, &value) {
                             app.documents.retain(|o| o.path != d.path);
@@ -506,6 +530,9 @@ impl Permissions {
         );
         push_quoted(&mut out, &self.stand_in.name);
         out.push('\n');
+        if self.default_device != Identity::Droiduin {
+            let _ = writeln!(out, "device = \"{}\"", self.default_device.key());
+        }
         if !self.folders.is_empty() {
             out.push_str("\n[storage]\n");
             for (folder, mapping) in &self.folders {
@@ -522,6 +549,7 @@ impl Permissions {
                 && !app.full_access
                 && !app.install_packages
                 && app.documents.is_empty()
+                && app.device.is_none()
             {
                 continue;
             }
@@ -538,6 +566,9 @@ impl Permissions {
             }
             if app.install_packages {
                 out.push_str("install_packages = \"true\"\n");
+            }
+            if let Some(d) = app.device {
+                let _ = writeln!(out, "device = \"{}\"", d.key());
             }
             for d in &app.documents {
                 push_quoted(&mut out, &d.path.to_string_lossy());
@@ -738,6 +769,8 @@ mod tests {
         p.set_grant("org.x", Group::Contacts, Some(Grant::Private));
         p.apps.entry("org.x".into()).or_default().full_access = true;
         p.apps.entry("org.x".into()).or_default().install_packages = true;
+        p.apps.entry("org.x".into()).or_default().device = Identity::from_key("droiduin");
+        p.default_device = Identity::from_key("pixel_9").unwrap();
         p.persist_document(
             "org.x",
             DocumentGrant {
@@ -765,6 +798,9 @@ mod tests {
         assert!(p.full_access("org.x") && !p.full_access("com.example.maps"));
         assert!(p.install_packages("org.x") && !p.install_packages("com.example.maps"));
         assert_eq!(p.folder(Folder::Movies), Mapping::Default);
+        assert!(text.contains("\ndevice = \"pixel_9\"\n"), "{text}");
+        assert_eq!(p.device("org.x"), Identity::Droiduin);
+        assert_eq!(p.device("com.example.maps").key(), "pixel_9");
         assert!(
             text.contains("\"/home/u/Manga \\\"x\\\"\" = \"tree write 5\"\n"),
             "{text}"

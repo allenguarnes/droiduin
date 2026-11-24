@@ -2,9 +2,12 @@ package android.os;
 
 /**
  * Device and release identity. Droiduin presents itself as an Android 15 (API 35) x86_64
- * desktop device; strings name Droiduin rather than imitate a real product. The values are
- * plain {@code static final} fields, so framework code compiled against them inlines them,
- * while apps read them at run time as they do on Android.
+ * desktop device whose strings name Droiduin, unless the user chose a phone profile for the
+ * app in the hub. As on Android, the identity fields come from system properties
+ * ({@link SystemProperties}, {@code ro.product.model} and so on), read once when the class
+ * initializes, so they are not compile-time constants: framework code reads them at run time
+ * like apps do. The literals are Droiduin's own values, for a JVM without the runtime's
+ * natives. The release, SDK level and ABIs never change.
  */
 
 public class Build {
@@ -13,35 +16,40 @@ public class Build {
     public static final int BACKPORTED_FIX_STATUS_NOT_APPLICABLE = 2;
     public static final int BACKPORTED_FIX_STATUS_NOT_FIXED = 3;
     public static final int BACKPORTED_FIX_STATUS_UNKNOWN = 0;
-    public static final String BOARD = "droiduin";
-    public static final String BOOTLOADER = UNKNOWN;
-    public static final String BRAND = "droiduin";
+    public static final String BOARD = getString("ro.product.board", "droiduin");
+    public static final String BOOTLOADER = getString("ro.bootloader", UNKNOWN);
+    public static final String BRAND = getString("ro.product.brand", "droiduin");
     @Deprecated public static final String CPU_ABI = "x86_64";
     @Deprecated public static final String CPU_ABI2 = "";
-    public static final String DEVICE = "droiduin";
-    public static final String DISPLAY = "droiduin";
-    public static final String FINGERPRINT = "droiduin/droiduin/droiduin:15/AP4A/0:user/release-keys";
-    public static final String HARDWARE = "droiduin";
-    public static final String HOST = "localhost";
-    public static final String ID = "AP4A";
-    public static final String MANUFACTURER = "Droiduin";
-    public static final String MODEL = "Droiduin";
+    public static final String DEVICE = getString("ro.product.device", "droiduin");
+    public static final String DISPLAY = getString("ro.build.display.id", "droiduin");
+    public static final String FINGERPRINT = getString("ro.build.fingerprint",
+            "droiduin/droiduin/droiduin:15/AP4A/0:user/release-keys");
+    public static final String HARDWARE = getString("ro.hardware", "droiduin");
+    public static final String HOST = getString("ro.build.host", "localhost");
+    public static final String ID = getString("ro.build.id", "AP4A");
+    public static final String MANUFACTURER = getString("ro.product.manufacturer", "Droiduin");
+    public static final String MODEL = getString("ro.product.model", "Droiduin");
     public static final String ODM_SKU = UNKNOWN;
-    public static final String PRODUCT = "droiduin";
+    public static final String PRODUCT = getString("ro.product.name", "droiduin");
     @Deprecated public static final String RADIO = UNKNOWN;
     @Deprecated public static final String SERIAL = UNKNOWN;
     public static final String SKU = UNKNOWN;
-    public static final String SOC_MANUFACTURER = UNKNOWN;
-    public static final String SOC_MODEL = UNKNOWN;
+    public static final String SOC_MANUFACTURER = getString("ro.soc.manufacturer", UNKNOWN);
+    public static final String SOC_MODEL = getString("ro.soc.model", UNKNOWN);
     public static final String[] SUPPORTED_32_BIT_ABIS = {};
     public static final String[] SUPPORTED_64_BIT_ABIS = {"x86_64"};
     public static final String[] SUPPORTED_ABIS = {"x86_64"};
-    public static final String TAGS = "release-keys";
+    public static final String TAGS = getString("ro.build.tags", "release-keys");
     public static final long TIME = 0L;
-    public static final String TYPE = "user";
-    public static final String USER = "droiduin";
+    public static final String TYPE = getString("ro.build.type", "user");
+    public static final String USER = getString("ro.build.user", "droiduin");
     public Build() {
         throw new droiduin.NotImplemented("android.os.Build#<init>()");
+    }
+    /** System property {@code property}, or {@code def} when it is unset. */
+    private static String getString(String property, String def) {
+        return SystemProperties.get(property, def);
     }
     public static int getBackportedFixStatus(long p0) {
         throw new droiduin.NotImplemented("android.os.Build#getBackportedFixStatus(long)");
@@ -76,9 +84,10 @@ public class Build {
         }
     }
     public static class VERSION {
-        public static final String BASE_OS = "";
+        public static final String BASE_OS = Build.getString("ro.build.version.base_os", "");
         public static final String CODENAME = "REL";
-        public static final String INCREMENTAL = "0";
+        public static final String INCREMENTAL =
+                Build.getString("ro.build.version.incremental", "0");
         public static final int MEDIA_PERFORMANCE_CLASS = 0;
         public static final int PREVIEW_SDK_INT = 0;
         public static final String RELEASE = "15";
@@ -87,7 +96,8 @@ public class Build {
         @Deprecated public static final String SDK = "35";
         public static final int SDK_INT = 35;
         public static final int SDK_INT_FULL = 3500000;
-        public static final String SECURITY_PATCH = "2026-11-01";
+        public static final String SECURITY_PATCH =
+                Build.getString("ro.build.version.security_patch", "2026-11-01");
         public VERSION() {
             throw new droiduin.NotImplemented("android.os.Build.VERSION#<init>()");
         }

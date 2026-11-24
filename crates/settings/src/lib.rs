@@ -13,6 +13,8 @@
 //!   resolved against the XDG [`UserDirs`]), each app's sandbox switch and the files and
 //!   folders it keeps from the file chooser ([`DocumentGrant`]); written with
 //!   [`update_permissions`].
+//! - [`Identity`]: the device an app sees, Droiduin's own or one of the phone [`Profile`]s
+//!   ([`profiles`]), chosen per app in [`Permissions`].
 //! - [`watch`]: a background thread that reports each new [`Snapshot`] after the store or
 //!   the host changes.
 //! - [`Palette`]: the 65 `system_accent{1,2,3}_*` / `system_neutral{1,2}_*` colors from a
@@ -69,6 +71,7 @@
 //! The GUI hub uses the same API: [`Store`] typed setters plus [`Store::save`] to edit,
 //! [`Snapshot::host`] to show what `follow_host` resolves to, and [`watch`] to stay current.
 
+mod device;
 mod documents;
 mod effective;
 mod host;
@@ -78,6 +81,7 @@ mod storage;
 mod store;
 mod watch;
 
+pub use device::{Identity, Profile, profiles};
 pub use documents::DocumentGrant;
 pub use effective::{Effective, UI_MODE_NIGHT_NO, UI_MODE_NIGHT_YES};
 pub use host::Host;

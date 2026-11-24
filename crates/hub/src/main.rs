@@ -22,6 +22,7 @@ mod ago;
 mod apps;
 mod brand;
 mod components;
+mod device;
 mod documents;
 mod links;
 mod packages;

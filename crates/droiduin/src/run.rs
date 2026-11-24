@@ -19,7 +19,8 @@
 //! Class data sharing: see `cds`.
 //!
 //! The settings (`live_settings`) resolve on their own thread while the VM starts; the
-//! launcher waits for them only before handing over to the framework.
+//! launcher waits for them only before handing over to the framework, then fixes the app's
+//! device identity (`device`) from them.
 //!
 //! The sandbox (`sandbox`): before any thread starts, the process enters its own user,
 //! mount and PID namespaces, where the host's personal data is hidden and `/data`, `/sdcard`,
@@ -256,6 +257,11 @@ pub fn run(args: &[String]) -> Result<()> {
         "I/droiduin: settings {} us (waited {} us)",
         settings_took.as_micros(),
         t0.elapsed().as_micros()
+    );
+    // Before the framework initializes android.os.Build, which reads it once.
+    live_settings::set_package(manifest.package.clone());
+    crate::device::init(
+        live_settings::with(|s| s.permissions.device(&manifest.package)).unwrap_or_default(),
     );
 
     let mut launcher_args = vec![

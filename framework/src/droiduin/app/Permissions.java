@@ -247,6 +247,15 @@ public final class Permissions {
         android.os.Process.killProcess(android.os.Process.myPid());
     }
 
+    /**
+     * The runtime calls this when the user changed the app's device identity in the hub: it
+     * is fixed at launch ({@link android.os.Build}), so the app stops like after a revoke.
+     */
+    static void onIdentityChanged() {
+        Log.i(TAG, "Device identity changed; stopping the app");
+        android.os.Process.killProcess(android.os.Process.myPid());
+    }
+
     private static native void nativeInit(String packageName);
 
     private static native void nativeDeclare(String[] permissions);

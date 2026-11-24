@@ -492,7 +492,8 @@ impl AppsPage {
                     .child(
                         Card::new()
                             .child(privacy::install_apps(&self.prefs, &p.name, cx))
-                            .child(sandbox::full_access(&self.prefs, &p.name, cx)),
+                            .child(sandbox::full_access(&self.prefs, &p.name, cx))
+                            .child(crate::device::app_row(&self.prefs, &p.name, cx)),
                     ),
             )
         })
