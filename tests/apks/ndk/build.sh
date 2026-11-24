@@ -9,6 +9,7 @@
 # Unsigned.
 set -eu
 cd "$(dirname "$0")"
+. ../once.sh
 root=$(cd ../../.. && pwd)
 sdk=${ANDROID_HOME:-$HOME/Android/Sdk}
 bt=$sdk/build-tools/${BUILD_TOOLS:-36.0.0}

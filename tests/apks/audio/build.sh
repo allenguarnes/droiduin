@@ -4,6 +4,7 @@
 # raw resource R.raw.beep. FLAC is stored uncompressed so it has an asset descriptor.
 set -eu
 cd "$(dirname "$0")"
+. ../once.sh
 sdk=${ANDROID_HOME:-$HOME/Android/Sdk}
 bt=$sdk/build-tools/${BUILD_TOOLS:-36.0.0}
 jar=$sdk/platforms/${PLATFORM:-android-37.0}/android.jar

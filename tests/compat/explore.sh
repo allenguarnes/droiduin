@@ -209,7 +209,7 @@ confirm() {
     export DROIDUIN_ROOT=$PWD/$dir/prefix XDG_DATA_HOME=$PWD/$dir/xdg
     x=$(crash_line "$pkg" "$n")
     [ -n "$x" ] || { echo "$pkg: no crash $n" >&2; exit 1; }
-    cargo build -q -p wl-inject
+    cargo build -q -p droiduin -p wl-inject
     script=$dir/confirm-$n.steps
     printf '%s\n' "$x" | cut -f7 | awk '
         BEGIN { print "wait-log \"^I/Window: First frame on screen\" 30000"; print "wait 500" }
