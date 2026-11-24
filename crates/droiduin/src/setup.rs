@@ -105,6 +105,10 @@ pub fn run(args: &[String]) -> Result<()> {
             );
         }
     }
+    // Probed now, so the first app to list media codecs doesn't wait for it.
+    if let Err(e) = crate::ffmpeg::encoder_cache::refresh(&prefix) {
+        eprintln!("droiduin: media encoders were not probed: {e}");
+    }
     // The `droiduin` a shell runs: the first on PATH. Another one (an old `cargo install`)
     // there would shadow this installation.
     let first = env::var_os("PATH").and_then(|p| {

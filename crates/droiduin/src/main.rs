@@ -100,6 +100,8 @@ fn main() {
         Some("exec-native") => ndk::exec::run(&args[1..]),
         Some("install") => install::install(&args[1..]),
         Some("list") => install::list(&args[1..]),
+        // Internal: the sandbox host runs it when an app's encoder cache is stale.
+        Some("media-codecs") => ffmpeg::encoder_cache::run(&args[1..]),
         Some("run") => run::run(&args[1..]),
         // Internal: `run` starts it for a sandboxed app.
         Some("sandbox-host") => sandbox::host_main(&args[1..]),
