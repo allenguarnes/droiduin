@@ -5,7 +5,7 @@
 # jar), and it POSTs an InputStreamEntity through DefaultHttpClient to a local server; an app
 # targeting API 27 gets the library without declaring it; one targeting 35 without it gets
 # ClassNotFoundException; one requiring a library we lack fails to install. Every app sees
-# getSystemSharedLibraryNames list what we ship.
+# getSystemSharedLibraryNames and getSharedLibraries list what we ship.
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
@@ -45,11 +45,11 @@ run() {
 }
 mkdir -p "$t"
 
-check uses "D/SharedLibs: system=[org.apache.http.legacy] files=[org.apache.http.legacy.jar]
+check uses "D/SharedLibs: system=[org.apache.http.legacy] libs=org.apache.http.legacy:0:android files=[org.apache.http.legacy.jar]
 D/SharedLibs: http 200 got hello" "$(run uses)"
-check legacy "D/SharedLibs: system=[org.apache.http.legacy] files=[org.apache.http.legacy.jar]
+check legacy "D/SharedLibs: system=[org.apache.http.legacy] libs=org.apache.http.legacy:0:android files=[org.apache.http.legacy.jar]
 D/SharedLibs: http 200 got hello" "$(run legacy)"
-check none "D/SharedLibs: system=[org.apache.http.legacy] files=null
+check none "D/SharedLibs: system=[org.apache.http.legacy] libs=org.apache.http.legacy:0:android files=null
 D/SharedLibs: InputStreamEntity ClassNotFoundException
 partial translation" "$(run none)"
 

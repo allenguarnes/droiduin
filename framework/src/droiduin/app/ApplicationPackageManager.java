@@ -776,8 +776,13 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     }
 
     @Override
+    /** The built-in libraries of {@link #getSystemSharedLibraryNames}; the flags filter nothing. */
     public java.util.List<android.content.pm.SharedLibraryInfo> getSharedLibraries(int p0) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#getSharedLibraries(int)");
+        java.util.List<android.content.pm.SharedLibraryInfo> out = new java.util.ArrayList<>();
+        for (String name : getSystemSharedLibraryNames()) {
+            out.add(new android.content.pm.SharedLibraryInfo(name));
+        }
+        return out;
     }
 
     @Override
@@ -801,7 +806,7 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     }
 
     @Override
-    /** None: the framework provides no optional {@code <uses-library>} libraries. */
+    /** The optional {@code <uses-library>} libraries the framework ships. */
     public String[] getSystemSharedLibraryNames() {
         // Each optional shared library is <name>.jar beside framework.jar (framework/build.sh).
         String res = System.getProperty("droiduin.framework_res");

@@ -27,8 +27,13 @@ public class MainActivity extends Activity {
             }
             names = Arrays.toString(n);
         }
+        StringBuilder libs = new StringBuilder();
+        for (android.content.pm.SharedLibraryInfo l : getPackageManager().getSharedLibraries(0)) {
+            libs.append(l.getName()).append(':').append(l.getType()).append(':')
+                    .append(l.getDeclaringPackage().getPackageName());
+        }
         Log.d(TAG, "system=" + Arrays.toString(getPackageManager().getSystemSharedLibraryNames())
-                + " files=" + names);
+                + " libs=" + libs + " files=" + names);
         boolean loads;
         try {
             Class.forName("org.apache.http.entity.InputStreamEntity");
