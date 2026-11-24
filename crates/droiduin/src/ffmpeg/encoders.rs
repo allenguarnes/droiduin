@@ -344,7 +344,7 @@ pub(crate) fn available() -> &'static [&'static Backend] {
 
 /// How long the whole probe may take (normally 1-3 s, most of it a hardware runtime's
 /// start). A type still probing then has no encoder.
-const PROBE_LIMIT: Duration = Duration::from_secs(20);
+pub(super) const PROBE_LIMIT: Duration = Duration::from_secs(20);
 
 /// Tries the candidates: per type, the first hardware encoder that works, then the first
 /// software one, in [`BACKENDS`] order. Types not answered within [`PROBE_LIMIT`] are left

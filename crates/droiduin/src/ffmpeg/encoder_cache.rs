@@ -132,6 +132,15 @@ pub(crate) fn run(args: &[String]) -> crate::Result<()> {
     if !args.is_empty() {
         return Err(crate::USAGE.into());
     }
+    // Backstop: under load a probe thread has spun in a driver while this process hung
+    // somewhere the probe's own time limit doesn't cover, and the host waited on it for good.
+    // Whatever the state, leave after the limit plus room to write the cache.
+    std::thread::spawn(|| {
+        std::thread::sleep(encoders::PROBE_LIMIT + std::time::Duration::from_secs(20));
+        eprintln!("W/droiduin: media codecs: the probe did not finish; giving up");
+        // SAFETY: ends the process; nothing after this needs cleanup.
+        unsafe { ::libc::_exit(3) }
+    });
     refresh(&Prefix::from_env()?)?;
     // A probe thread stuck in a driver (see `encoders::probe`) can hold a lock the driver's
     // exit handlers wait for, so a normal exit would hang the host waiting for this process.
