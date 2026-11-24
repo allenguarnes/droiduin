@@ -40,6 +40,7 @@
 
 mod display;
 mod readback;
+mod texture;
 mod window;
 
 use std::ffi::{CStr, c_void};
@@ -88,6 +89,7 @@ const PLATFORM_DEVICE_EXT: u32 = 0x313F;
 const TRACK_REFERENCES_KHR: isize = 0x3352;
 
 pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
+    texture::register(env)?;
     let class = match env.find_class(CLASS) {
         Ok(class) => class,
         Err(jni::errors::Error::JavaException) => return env.exception_clear(),

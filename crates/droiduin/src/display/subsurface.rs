@@ -341,6 +341,23 @@ impl Subsurface {
     /// (px) is drawn and damaged, and the rest keeps the last frame. `Ok(false)`: the surface
     /// is gone or no buffer came free; the frame is dropped.
     pub fn post(&self, picture: &Picture, dirty: Option<IRect>) -> io::Result<bool> {
+        self.post_with(dirty, |pixels, size, dirty| {
+            draw(pixels, size, picture, dirty)
+        })
+    }
+
+    /// Writes the next frame's pixels (BGRA premultiplied rows of the buffer size, top first;
+    /// `fill` gets the rows and the size) and commits it, as [`Subsurface::post`] does with a
+    /// picture (camera frames).
+    pub fn post_pixels(&self, fill: impl FnOnce(&mut [u8], (i32, i32))) -> io::Result<bool> {
+        self.post_with(None, |pixels, size, _| fill(pixels, size))
+    }
+
+    fn post_with(
+        &self,
+        dirty: Option<IRect>,
+        paint: impl FnOnce(&mut [u8], (i32, i32), Option<IRect>),
+    ) -> io::Result<bool> {
         if self.dead.load(Ordering::Acquire) {
             return Ok(false);
         }
@@ -349,7 +366,7 @@ impl Subsurface {
         let mut io = self.lock();
         let io = &mut *io;
         let Some(wl) = &self.wl else {
-            draw(heap(&mut io.pixels, size), size, picture, dirty);
+            paint(heap(&mut io.pixels, size), size, dirty);
             self.frames.fetch_add(1, Ordering::AcqRel);
             return Ok(true);
         };
@@ -391,7 +408,7 @@ impl Subsurface {
                 std::ptr::copy_nonoverlapping(base.add(front * one), base.add(i * one), one);
             }
         }
-        draw(bufs.pixels(i), size, picture, dirty);
+        paint(bufs.pixels(i), size, dirty);
         let s = &wl.surface;
         s.attach(Some(&bufs.buffers[i]), 0, 0);
         match dirty {

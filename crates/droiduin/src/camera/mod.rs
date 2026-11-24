@@ -1,0 +1,313 @@
+//! The PC's webcams behind Android's camera APIs (`android.hardware.camera2` and the old
+//! `android.hardware.Camera`; natives in `natives/camera.rs`).
+//!
+//! Cameras come from xdg-desktop-portal's Camera interface ([`portal`]): `IsCameraPresent`
+//! decides whether apps see a camera at all (and the camera features), `AccessCamera` asks
+//! the desktop's consent, and `OpenPipeWireRemote` gives a PipeWire connection that shows only
+//! camera nodes. In the sandbox the host process makes those calls, after checking that the
+//! app's camera answer is Allow, and passes the remote's fd in, so the app's own process never
+//! reaches the portal.
+//!
+//! What an app sees, by its camera answer:
+//! - Allow: one camera per PipeWire camera node of the remote, with the sizes and frame rates
+//!   the node offers in a raw format ([`capture`]);
+//! - Allow privately: when the PC has a camera, one stand-in camera with the same API surface,
+//!   showing a plain placeholder picture at whatever size and rate the app asks
+//!   ([`placeholder`]), without opening the portal or the device;
+//! - Don't allow: the stand-in's description (Android lists cameras without the permission);
+//!   opening is refused by the framework.
+//!
+//! The first camera faces the front (a PC webcam faces the user, and video call apps look for
+//! a front camera); any other is external. Sensor orientation is 0: frames are upright on a
+//! landscape screen.
+//!
+//! Frames: a source converts what it gets into I420 in a [`Feed`] (three buffers that rotate,
+//! no allocation once sized); the consumer (the framework's capture thread) takes the newest
+//! frame and converts it once per output ([`convert`]).
+
+mod capture;
+pub(crate) mod convert;
+mod placeholder;
+pub(crate) mod portal;
+
+use std::{
+    io,
+    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock},
+    time::Duration,
+};
+
+/// A camera as apps see it.
+#[derive(Debug, Clone)]
+pub(crate) struct Camera {
+    pub(crate) name: String,
+    /// The PipeWire node's `object.serial` (real cameras).
+    node: Option<u32>,
+    pub(crate) modes: Vec<Mode>,
+}
+
+/// A size the camera streams at, with its frame rates (ascending).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Mode {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) fps: Vec<u32>,
+    /// How the camera sends it (real cameras).
+    layout: Option<convert::Layout>,
+}
+
+/// The stand-in camera's sizes; any is served at 15 or 30 frames per second.
+const STAND_IN_SIZES: [(u32, u32); 4] = [(1280, 720), (640, 480), (640, 360), (320, 240)];
+
+fn stand_in() -> Camera {
+    Camera {
+        name: "Camera".into(),
+        node: None,
+        modes: STAND_IN_SIZES
+            .iter()
+            .map(|&(width, height)| Mode {
+                width,
+                height,
+                fps: vec![15, 30],
+                layout: None,
+            })
+            .collect(),
+    }
+}
+
+/// Whether the PC has a camera (the portal's `IsCameraPresent`), asked once per run.
+pub(crate) fn present() -> bool {
+    static PRESENT: OnceLock<bool> = OnceLock::new();
+    *PRESENT.get_or_init(|| {
+        portal::present().unwrap_or_else(|e| {
+            eprintln!("I/droiduin: camera: no camera portal ({e})");
+            false
+        })
+    })
+}
+
+/// The cameras the app sees: the real ones through the portal with `real` (the answer is
+/// Allow), else the stand-in when the PC has a camera.
+pub(crate) fn cameras(real: bool) -> io::Result<Vec<Camera>> {
+    if !present() {
+        return Ok(Vec::new());
+    }
+    if real {
+        return capture::cameras();
+    }
+    Ok(vec![stand_in()])
+}
+
+/// One frame in I420 (Y plane, then U, then V; chroma at half size, rounded up).
+#[derive(Debug, Default)]
+pub(crate) struct Frame {
+    pub(crate) data: Vec<u8>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    /// When it was captured, `CLOCK_MONOTONIC` ns (`System.nanoTime`).
+    pub(crate) timestamp: i64,
+}
+
+/// What [`Feed::take`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Next {
+    Frame,
+    /// Nothing new in time, or woken by [`Feed::interrupt`].
+    Timeout,
+    /// The camera went away (unplugged, or the desktop took access back).
+    Closed,
+}
+
+/// The newest frame of a source, handed from its thread to the consumer.
+#[derive(Default)]
+pub(crate) struct Feed {
+    slot: Mutex<Slot>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Slot {
+    frame: Frame,
+    fresh: bool,
+    closed: bool,
+    woken: bool,
+}
+
+impl Feed {
+    fn lock(&self) -> MutexGuard<'_, Slot> {
+        self.slot.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Hands `work` (a complete frame) over; `work` gets an older buffer back to fill next.
+    pub(crate) fn publish(&self, work: &mut Frame) {
+        let mut slot = self.lock();
+        std::mem::swap(&mut slot.frame, work);
+        slot.fresh = true;
+        drop(slot);
+        self.changed.notify_all();
+    }
+
+    /// The source is gone for good.
+    pub(crate) fn close(&self) {
+        self.lock().closed = true;
+        self.changed.notify_all();
+    }
+
+    /// Wakes a consumer waiting in [`Feed::take`].
+    pub(crate) fn interrupt(&self) {
+        self.lock().woken = true;
+        self.changed.notify_all();
+    }
+
+    /// Waits up to `timeout` for a frame newer than the last one taken and swaps it into
+    /// `into` (whose buffer goes back to the source).
+    pub(crate) fn take(&self, into: &mut Frame, timeout: Duration) -> Next {
+        let slot = self.lock();
+        let (mut slot, _) = self
+            .changed
+            .wait_timeout_while(slot, timeout, |s| !s.fresh && !s.closed && !s.woken)
+            .unwrap_or_else(|e| e.into_inner());
+        slot.woken = false;
+        if slot.fresh {
+            std::mem::swap(&mut slot.frame, into);
+            slot.fresh = false;
+            return Next::Frame;
+        }
+        if slot.closed {
+            return Next::Closed;
+        }
+        Next::Timeout
+    }
+}
+
+/// An open camera: a source feeding frames while started.
+pub(crate) struct Session {
+    camera: Camera,
+    feed: Arc<Feed>,
+    source: Option<Source>,
+    /// The frame outputs read, the newest taken.
+    pub(crate) frame: Frame,
+}
+
+enum Source {
+    Capture(capture::Stream),
+    Placeholder(placeholder::Source),
+}
+
+impl Session {
+    /// Opens camera `index` of [`cameras`]`(real)`.
+    pub(crate) fn open(real: bool, index: usize) -> io::Result<Session> {
+        let camera = cameras(real)?
+            .into_iter()
+            .nth(index)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such camera"))?;
+        Ok(Session {
+            camera,
+            feed: Arc::default(),
+            source: None,
+            frame: Frame::default(),
+        })
+    }
+
+    /// Starts streaming the mode closest to `width` x `height` at `fps`, or switches to it;
+    /// returns the size streamed.
+    pub(crate) fn start(&mut self, width: u32, height: u32, fps: u32) -> io::Result<(u32, u32)> {
+        self.stop();
+        let feed = self.feed.clone();
+        let (source, size) = match self.camera.node {
+            Some(node) => {
+                let mode = closest(&self.camera.modes, width, height);
+                let rate = closest_rate(&mode.fps, fps);
+                let size = (mode.width, mode.height);
+                let layout = mode.layout.unwrap_or(convert::Layout::I420);
+                let stream = capture::Stream::start(node, size, rate, layout, feed)?;
+                (Source::Capture(stream), size)
+            }
+            None => {
+                let rate = closest_rate(&[15, 30], fps);
+                let size = (width.clamp(2, 4096) & !1, height.clamp(2, 4096) & !1);
+                (
+                    Source::Placeholder(placeholder::Source::start(size, rate, feed)?),
+                    size,
+                )
+            }
+        };
+        self.source = Some(source);
+        Ok(size)
+    }
+
+    /// Stops streaming (the frame last taken stays).
+    pub(crate) fn stop(&mut self) {
+        match self.source.take() {
+            Some(Source::Capture(s)) => s.stop(),
+            Some(Source::Placeholder(s)) => s.stop(),
+            None => {}
+        }
+    }
+
+    /// Waits up to `timeout` for a new frame into [`Session::frame`].
+    pub(crate) fn next(&mut self, timeout: Duration) -> Next {
+        self.feed.take(&mut self.frame, timeout)
+    }
+
+    pub(crate) fn feed(&self) -> &Arc<Feed> {
+        &self.feed
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// The smallest mode that covers `width` x `height`, else the largest.
+fn closest(modes: &[Mode], width: u32, height: u32) -> &Mode {
+    let area = |m: &Mode| u64::from(m.width) * u64::from(m.height);
+    modes
+        .iter()
+        .filter(|m| m.width >= width && m.height >= height)
+        .min_by_key(|m| area(m))
+        .or_else(|| modes.iter().max_by_key(|m| area(m)))
+        .expect("a camera has modes")
+}
+
+/// The rate of `rates` nearest `fps`, the higher on a tie.
+fn closest_rate(rates: &[u32], fps: u32) -> u32 {
+    rates
+        .iter()
+        .copied()
+        .min_by_key(|&r| (r.abs_diff(fps), u32::MAX - r))
+        .unwrap_or(30)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modes_and_rates() {
+        let cam = stand_in();
+        assert_eq!(closest(&cam.modes, 640, 480).width, 640);
+        assert_eq!(closest(&cam.modes, 600, 400), &cam.modes[1]);
+        assert_eq!(closest(&cam.modes, 1920, 1080).width, 1280);
+        assert_eq!(closest_rate(&[15, 30], 24), 30);
+        assert_eq!(closest_rate(&[15, 30], 20), 15);
+    }
+
+    #[test]
+    fn feed_hands_over_the_newest_frame() {
+        let feed = Feed::default();
+        let mut work = Frame::default();
+        let mut got = Frame::default();
+        assert_eq!(feed.take(&mut got, Duration::ZERO), Next::Timeout);
+        work.timestamp = 1;
+        feed.publish(&mut work);
+        work.timestamp = 2;
+        feed.publish(&mut work);
+        assert_eq!(feed.take(&mut got, Duration::ZERO), Next::Frame);
+        assert_eq!(got.timestamp, 2);
+        assert_eq!(feed.take(&mut got, Duration::ZERO), Next::Timeout);
+        feed.close();
+        assert_eq!(feed.take(&mut got, Duration::ZERO), Next::Closed);
+    }
+}

@@ -36,7 +36,11 @@
 //!     with its "install unknown apps" access (`crate::install::install_for`), then binds
 //!     the new package's app dir into the sandbox (it installed it, so it sees it); the
 //!     answer is `ok` and the package name;
-//!   - `uninstall <package>`: uninstalls a package the app installed.
+//!   - `uninstall <package>`: uninstalls a package the app installed;
+//!   - `camera-present` (answers `yes` or `no`): whether the PC has a camera (the camera
+//!     portal's `IsCameraPresent`);
+//!   - `camera`: when the app's camera answer is Allow, asks the camera portal for access
+//!     and answers `ok` with the PipeWire remote's fd (`crate::camera::portal`).
 //! - Watches the permissions: when storage or location stops being Allow, or the folder
 //!   mapping changes while storage is Allow, it signals `run` (SIGUSR1), which ends the app.
 
@@ -249,6 +253,14 @@ fn serve(listener: UnixListener, host: Host) {
         let host = host.clone();
         thread::spawn(move || {
             let request = super::receive(&mut stream).unwrap_or_default();
+            if request == ["camera"] {
+                let answer = host.camera();
+                if let Err(e) = &answer {
+                    eprintln!("W/droiduin: sandbox host refused the camera: {e}");
+                }
+                let _ = super::answer_fd(&stream, answer);
+                return;
+            }
             let reply = match host.handle(&request) {
                 Ok(values) => {
                     let mut reply = "ok".to_owned();
@@ -269,6 +281,19 @@ fn serve(listener: UnixListener, host: Host) {
 }
 
 impl Host {
+    /// The camera portal's PipeWire remote, when the app's camera answer is Allow.
+    fn camera(&self) -> io::Result<OwnedFd> {
+        let path = settings::permissions_path(&self.prefix.root);
+        let permissions = Permissions::load(&path).map_err(io::Error::other)?;
+        if permissions.grant(&self.package, Group::Camera) != Some(Grant::Allow) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the camera is not allowed",
+            ));
+        }
+        crate::camera::portal::open_remote_on_bus()
+    }
+
     fn prop(&self, name: &str) -> Option<&str> {
         self.props
             .iter()
@@ -317,6 +342,10 @@ impl Host {
                     &mimeapps::desktop_id(&self.package),
                 );
                 Ok(vec![if found { "yes" } else { "no" }.to_owned()])
+            }
+            ["camera-present"] => {
+                let present = crate::camera::portal::present_on_bus().unwrap_or(false);
+                Ok(vec![if present { "yes" } else { "no" }.to_owned()])
             }
             ["persist-document", path, kind, write] => {
                 self.persist(Path::new(path), kind == "tree", write == "write")?;

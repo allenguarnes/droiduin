@@ -15,9 +15,11 @@ import java.util.ArrayList;
  * renders to a pbuffer that each swap reads back into it, so the consumer gets pixels, not a
  * GL texture. Each frame calls the {@link OnFrameAvailableListener} on its handler's thread.
  *
- * <p>Not supported: consuming frames as a GL external texture ({@link #updateTexImage} binding
- * {@code GL_TEXTURE_EXTERNAL_OES}, {@link #attachToGLContext}), as camera and video GL
- * pipelines do.
+ * <p>Made with a texture name (or attached to a GL context), it is also a GL consumer:
+ * {@link #updateTexImage}, on the thread whose EGL context owns the texture, uploads the
+ * newest frame into that {@code GL_TEXTURE_EXTERNAL_OES} texture (Rust
+ * {@code natives/egl/texture.rs}), as camera and video GL pipelines expect; its transform
+ * matrix then flips rows, since frames are stored top row first.
  */
 public class SurfaceTexture {
     /** Live instances, for frame callbacks by native handle (few at a time). */
@@ -32,6 +34,11 @@ public class SurfaceTexture {
     private Handler mHandler;
     private long mTimestamp;
     private volatile long mProducedAt;
+    /** The GL texture frames go to, when attached to a GL context. */
+    private boolean mAttached;
+    private int mTexName;
+    /** Native GL state of the attachment, 0 before the first latch. */
+    private long mLatch;
 
     private final Runnable mFrameAvailable = new Runnable() {
         @Override
@@ -47,11 +54,13 @@ public class SurfaceTexture {
     };
 
     public SurfaceTexture(int texName) {
-        this(false);
+        this(texName, false);
     }
 
     public SurfaceTexture(int texName, boolean singleBufferMode) {
         this(singleBufferMode);
+        mAttached = true;
+        mTexName = texName;
     }
 
     public SurfaceTexture(boolean singleBufferMode) {
@@ -61,12 +70,35 @@ public class SurfaceTexture {
         }
     }
 
+    /** Frames go to {@code texName} of the calling thread's GL context from now on. */
     public void attachToGLContext(int texName) {
-        throw new droiduin.NotImplemented("android.graphics.SurfaceTexture#attachToGLContext(int)");
+        synchronized (mLock) {
+            if (mAttached) {
+                throw new RuntimeException("Error during attachToGLContext (see logcat for details)");
+            }
+            mAttached = true;
+            mTexName = texName;
+        }
     }
 
+    /** Frees the GL objects (on the owning context's thread) and stops uploading. */
     public void detachFromGLContext() {
-        throw new droiduin.NotImplemented("android.graphics.SurfaceTexture#detachFromGLContext()");
+        long latch;
+        synchronized (mLock) {
+            if (!mAttached) {
+                throw new RuntimeException("Error during detachFromGLContext (see logcat for details)");
+            }
+            mAttached = false;
+            latch = mLatch;
+            mLatch = 0;
+        }
+        freeLatch(latch);
+    }
+
+    private static void freeLatch(long latch) {
+        if (latch != 0) {
+            nFreeLatch(latch);
+        }
     }
 
     /** {@code DataSpace.DATASPACE_UNKNOWN}. */
@@ -79,13 +111,24 @@ public class SurfaceTexture {
         return mTimestamp;
     }
 
-    /** Identity: frames are stored top row first, already oriented. */
+    /**
+     * For a GL consumer, a vertical flip (frames are uploaded top row first, GL samples the
+     * first row at t = 0), as Android's buffers need; otherwise the identity.
+     */
     public void getTransformMatrix(float[] mtx) {
         if (mtx.length != 16) {
             throw new IllegalArgumentException();
         }
         for (int i = 0; i < 16; i++) {
             mtx[i] = i % 5 == 0 ? 1 : 0;
+        }
+        boolean attached;
+        synchronized (mLock) {
+            attached = mAttached;
+        }
+        if (attached) {
+            mtx[5] = -1;
+            mtx[13] = 1;
         }
     }
 
@@ -98,10 +141,14 @@ public class SurfaceTexture {
     /** Frees the native surface; producers' Surfaces keep theirs until released. */
     public void release() {
         long handle;
+        long latch;
         synchronized (mLock) {
             handle = mHandle;
             mHandle = 0;
+            latch = mLatch;
+            mLatch = 0;
         }
+        freeLatch(latch);
         synchronized (sLive) {
             sLive.remove(this);
         }
@@ -152,17 +199,35 @@ public class SurfaceTexture {
     }
 
     /**
-     * Latches the newest frame's timestamp. Frames reach TextureView as pixels, not as a GL
-     * texture, so a GL consumer's {@code samplerExternalOES} sees nothing.
+     * Latches the newest frame's timestamp; attached to a GL context, also uploads the frame
+     * into the texture (calling thread's context).
      */
     public void updateTexImage() {
+        long handle;
+        boolean attached;
+        int texName;
+        long latch;
         synchronized (mLock) {
             if (mHandle == 0) {
                 throw new IllegalStateException("updateTexImage on a released SurfaceTexture");
             }
+            handle = mHandle;
+            attached = mAttached;
+            texName = mTexName;
+            latch = mLatch;
         }
         mTimestamp = mProducedAt;
+        if (attached) {
+            latch = nLatch(handle, texName, latch);
+            synchronized (mLock) {
+                mLatch = latch;
+            }
+        }
     }
+
+    private static native long nLatch(long handle, int texName, long latch);
+
+    private static native void nFreeLatch(long latch);
 
     /** The native texture surface, 0 once released. */
     @Internal

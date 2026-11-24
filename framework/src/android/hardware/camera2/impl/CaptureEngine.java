@@ -1,0 +1,229 @@
+package android.hardware.camera2.impl;
+
+/**
+ * One open camera and its capture thread, shared by Camera2 ({@code CameraDevice}) and the old
+ * {@code android.hardware.Camera}. While a {@link Sink} is set and a stream is configured, the
+ * thread streams from the camera and calls the sink for each frame; the sink delivers the
+ * frame to its outputs with {@link #toSurface}, {@link #toNv21} and {@link #jpeg} (each one
+ * native pass, no allocation but JPEG stills) before the next frame is taken. Without a sink
+ * the camera stops streaming.
+ */
+@droiduin.Internal
+public final class CaptureEngine {
+    /** Called on the capture thread. */
+    @droiduin.Internal
+    public interface Sink {
+        /** A new frame, captured at {@code timestampNs} ({@link System#nanoTime} base). */
+        void onFrame(CaptureEngine engine, long timestampNs);
+
+        /** The camera went away; no frames follow. */
+        void onDisconnected(CaptureEngine engine);
+    }
+
+    private final Object mLock = new Object();
+    private final Cameras.Info mInfo;
+    private final long mHandle;
+    private final Thread mThread;
+    private Sink mSink;
+    private int mWidth;
+    private int mHeight;
+    private int mFps;
+    /** The stream asked differs from the one running. */
+    private boolean mDirty;
+    private boolean mClosed;
+    /** Capture thread only. */
+    private boolean mStreaming;
+    private volatile android.util.Size mStreamSize = new android.util.Size(0, 0);
+
+    private CaptureEngine(Cameras.Info info, long handle) {
+        mInfo = info;
+        mHandle = handle;
+        mThread = new Thread(this::run, "CameraCapture-" + info.index);
+        mThread.setDaemon(true);
+        mThread.start();
+    }
+
+    /** Opens {@code info}: the real camera with {@code real}, else the stand-in. */
+    public static CaptureEngine open(Cameras.Info info, boolean real) throws java.io.IOException {
+        return new CaptureEngine(info, CameraNative.nOpen(real, info.index));
+    }
+
+    public Cameras.Info info() {
+        return mInfo;
+    }
+
+    /** Streams at (near) {@code w} x {@code h} and {@code fps} while a sink is set. */
+    public void configure(int w, int h, int fps) {
+        synchronized (mLock) {
+            if (mClosed || (w == mWidth && h == mHeight && fps == mFps)) {
+                return;
+            }
+            mWidth = w;
+            mHeight = h;
+            mFps = fps;
+            mDirty = true;
+            wake();
+        }
+    }
+
+    /**
+     * Wakes the capture thread; under {@link #mLock} and not closed, so the handle is live
+     * (the thread frees it only after seeing {@link #mClosed}).
+     */
+    private void wake() {
+        mLock.notifyAll();
+        CameraNative.nInterrupt(mHandle);
+    }
+
+    /** Frames go to {@code sink}; null stops streaming. */
+    public void setSink(Sink sink) {
+        synchronized (mLock) {
+            if (mClosed) {
+                return;
+            }
+            mSink = sink;
+            wake();
+        }
+    }
+
+    /** Stops streaming if {@code sink} is still the one set. */
+    public void removeSink(Sink sink) {
+        synchronized (mLock) {
+            if (mSink != sink || mClosed) {
+                return;
+            }
+            mSink = null;
+            wake();
+        }
+    }
+
+    /** Stops for good; waits for the capture thread unless called on it. */
+    public void close() {
+        synchronized (mLock) {
+            if (mClosed) {
+                return;
+            }
+            mClosed = true;
+            mSink = null;
+            // The thread frees the handle once it sees mClosed, which needs mLock: still live.
+            CameraNative.nInterrupt(mHandle);
+            mLock.notifyAll();
+        }
+        if (Thread.currentThread() != mThread) {
+            boolean interrupted = false;
+            while (true) {
+                try {
+                    mThread.join();
+                    break;
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    /** The size the camera streams at (0 x 0 before it started). */
+    public android.util.Size streamSize() {
+        return mStreamSize;
+    }
+
+    // ---- capture thread: the current frame into outputs ----
+
+    /**
+     * Draws the frame into {@code surface}'s native surface at its buffer size (SurfaceView,
+     * SurfaceTexture); front camera previews are mirrored, as Android's are. False for a
+     * Surface without one.
+     */
+    public boolean toSurface(android.view.Surface surface, boolean mirror) {
+        long native_ = surface.nativeHandle();
+        if (native_ == 0 || !CameraNative.nToSurface(mHandle, native_, mirror)) {
+            return false;
+        }
+        android.graphics.SurfaceTexture.onNativeFrame(native_);
+        return true;
+    }
+
+    /** The frame as NV21 of {@code w} x {@code h} into {@code dst} (direct) from its start. */
+    public boolean toNv21(java.nio.ByteBuffer dst, int w, int h) {
+        return CameraNative.nToNv21(mHandle, dst, w, h);
+    }
+
+    public boolean toNv21(byte[] dst, int w, int h) {
+        return CameraNative.nToNv21Array(mHandle, dst, w, h);
+    }
+
+    /** The frame as a JPEG of {@code w} x {@code h}, or null. */
+    public byte[] jpeg(int w, int h, int quality) {
+        return CameraNative.nJpeg(mHandle, w, h, quality);
+    }
+
+    private void run() {
+        try {
+            loop();
+        } finally {
+            if (mStreaming) {
+                CameraNative.nStop(mHandle);
+            }
+            CameraNative.nClose(mHandle);
+        }
+    }
+
+    private void loop() {
+        boolean gone = false;
+        while (true) {
+            Sink sink;
+            boolean restart;
+            int w;
+            int h;
+            int fps;
+            synchronized (mLock) {
+                while (!mClosed && (gone || mSink == null || mWidth == 0)) {
+                    if (mStreaming) {
+                        CameraNative.nStop(mHandle);
+                        mStreaming = false;
+                    }
+                    try {
+                        mLock.wait();
+                    } catch (InterruptedException e) {
+                        // Only close ends the thread.
+                    }
+                }
+                if (mClosed) {
+                    return;
+                }
+                sink = mSink;
+                restart = mDirty || !mStreaming;
+                mDirty = false;
+                w = mWidth;
+                h = mHeight;
+                fps = mFps;
+            }
+            if (restart) {
+                try {
+                    long size = CameraNative.nStart(mHandle, w, h, fps);
+                    mStreamSize = new android.util.Size((int) (size >>> 32), (int) size);
+                    mStreaming = true;
+                } catch (java.io.IOException e) {
+                    android.util.Log.w("Camera", "Camera " + mInfo.index + " failed: " + e.getMessage());
+                    gone = true;
+                    sink.onDisconnected(this);
+                    continue;
+                }
+            }
+            long timestamp = CameraNative.nNext(mHandle, 200);
+            if (timestamp < 0) {
+                gone = true;
+                sink.onDisconnected(this);
+            } else if (timestamp > 0) {
+                try {
+                    sink.onFrame(this, timestamp);
+                } catch (RuntimeException e) {
+                    android.util.Log.e("Camera", "Frame delivery failed", e);
+                }
+            }
+        }
+    }
+}

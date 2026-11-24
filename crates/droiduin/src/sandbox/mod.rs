@@ -777,6 +777,71 @@ pub(crate) fn request_values(request: &[&str], wait_user: bool) -> io::Result<Ve
     }
 }
 
+/// [`request`], for one that answers `ok` with an fd (`SCM_RIGHTS`): the fd.
+pub(crate) fn request_fd(request: &[&str]) -> io::Result<OwnedFd> {
+    use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg};
+    let socket = host_socket().ok_or_else(|| io::Error::other("not sandboxed"))?;
+    let mut stream = UnixStream::connect(socket)?;
+    // The host may wait on the desktop's consent dialog.
+    stream.set_read_timeout(None)?;
+    for s in request {
+        stream.write_all(s.as_bytes())?;
+        stream.write_all(b"\0")?;
+    }
+    stream.shutdown(std::net::Shutdown::Write)?;
+    let mut reply = Vec::new();
+    let mut fd = None;
+    loop {
+        let mut buf = [0u8; 512];
+        let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+        let mut control = RecvAncillaryBuffer::new(&mut space);
+        let got = recvmsg(
+            &stream,
+            &mut [io::IoSliceMut::new(&mut buf)],
+            &mut control,
+            RecvFlags::CMSG_CLOEXEC,
+        )?;
+        for message in control.drain() {
+            if let RecvAncillaryMessage::ScmRights(mut fds) = message {
+                fd = fd.or_else(|| fds.next());
+            }
+        }
+        if got.bytes == 0 {
+            break;
+        }
+        reply.extend_from_slice(&buf[..got.bytes]);
+    }
+    match (reply.as_slice(), fd) {
+        (b"ok", Some(fd)) => Ok(fd),
+        _ => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            String::from_utf8_lossy(&reply).into_owned(),
+        )),
+    }
+}
+
+/// Answers a [`request_fd`]: `ok` with `fd`, or the error.
+pub(super) fn answer_fd(stream: &UnixStream, answer: io::Result<OwnedFd>) -> io::Result<()> {
+    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
+    use std::os::fd::AsFd as _;
+    match answer {
+        Ok(fd) => {
+            let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+            let mut control = SendAncillaryBuffer::new(&mut space);
+            let fds = [fd.as_fd()];
+            control.push(SendAncillaryMessage::ScmRights(&fds));
+            sendmsg(
+                stream,
+                &[io::IoSlice::new(b"ok")],
+                &mut control,
+                SendFlags::NOSIGNAL,
+            )?;
+            Ok(())
+        }
+        Err(e) => (&*stream).write_all(e.to_string().as_bytes()),
+    }
+}
+
 /// How long a request may take to answer.
 const SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
