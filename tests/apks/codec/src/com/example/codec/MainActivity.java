@@ -58,6 +58,7 @@ public class MainActivity extends Activity {
         player();
         retriever();
         thumbnails();
+        new Encoding(this).run();
         perf();
     }
 
@@ -80,10 +81,10 @@ public class MainActivity extends Activity {
         }
         String encoder;
         try {
-            MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
+            MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).release();
             encoder = "created";
-        } catch (java.io.IOException e) {
-            encoder = "IOException";
+        } catch (IllegalArgumentException | java.io.IOException e) {
+            encoder = e.getClass().getSimpleName();
         }
         Log.d(TAG, "list aac=" + aac + " avc=" + avc + " listed=" + listed
                 + " rate48k=" + (caps != null && caps.getAudioCapabilities()

@@ -55,6 +55,75 @@ pub(crate) fn from_extradata(codec: &str, extra: &[u8]) -> Vec<Vec<u8>> {
     }
 }
 
+/// Android's csd buffers from an encoder's global header `extra` (codec `codec`): H.264 SPS
+/// and PPS as csd-0 and csd-1, every HEVC parameter set in csd-0, Annex-B with start codes;
+/// Opus as `from_extradata`; anything else (AAC's AudioSpecificConfig, AV1's sequence header)
+/// as one buffer.
+pub(crate) fn from_encoder(codec: &str, extra: &[u8]) -> Vec<Vec<u8>> {
+    if extra.first() == Some(&1) || !matches!(codec, "h264" | "hevc") {
+        return from_extradata(codec, extra);
+    }
+    let mut sets = [Vec::new(), Vec::new()];
+    for nal in annexb_units(extra) {
+        let Some(&head) = nal.first() else { continue };
+        let slot = match codec {
+            "h264" => match head & 0x1f {
+                7 => 0,
+                8 => 1,
+                _ => continue,
+            },
+            _ => match (head >> 1) & 0x3f {
+                32..=34 => 0,
+                _ => continue,
+            },
+        };
+        sets[slot].extend_from_slice(&[0, 0, 0, 1]);
+        sets[slot].extend_from_slice(nal);
+    }
+    sets.into_iter().filter(|s| !s.is_empty()).collect()
+}
+
+/// The codec-config output buffer an encoder emits first: the csd as one bitstream (H.264 SPS
+/// then PPS; otherwise csd-0, since later Opus csd are not bitstream).
+pub(crate) fn config_buffer(codec: &str, csd: &[Vec<u8>]) -> Vec<u8> {
+    match (codec, csd) {
+        ("h264", _) => csd.concat(),
+        (_, [first, ..]) => first.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// The NAL units of an Annex-B stream, without start codes.
+pub(crate) fn annexb_units(b: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut starts = Vec::new();
+    let mut i = 0;
+    while i + 3 <= b.len() {
+        if b[i] == 0 && b[i + 1] == 0 && b[i + 2] == 1 {
+            starts.push(i + 3);
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    let ends: Vec<usize> = starts
+        .iter()
+        .skip(1)
+        .map(|&s| {
+            // The next unit's start code, and a fourth zero byte before it.
+            let mut e = s - 3;
+            while e > 0 && b[e - 1] == 0 {
+                e -= 1;
+            }
+            e
+        })
+        .chain(std::iter::once(b.len()))
+        .collect();
+    starts
+        .into_iter()
+        .zip(ends)
+        .map(move |(s, e)| &b[s..e.max(s)])
+}
+
 /// The NAL length size of length-prefixed H.264/HEVC samples, from avcC/hvcC extradata.
 pub(crate) fn nal_length_size(codec: &str, extra: &[u8]) -> Option<usize> {
     let at = match codec {
@@ -207,6 +276,35 @@ mod tests {
         let h = [0xff, 0xf1, 0x50, 0x80, 0x2e, 0x7f, 0xfc];
         assert_eq!(adts(&h), Some((7, [0x12, 0x10])));
         assert_eq!(adts(b"OggS\0\0\0"), None);
+    }
+
+    #[test]
+    fn encoder_annexb_headers_split_into_csd() {
+        // x264's global header: SPS, PPS, then an SEI.
+        let extra = [
+            0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x06, 9,
+        ];
+        let csd = from_encoder("h264", &extra);
+        assert_eq!(
+            csd,
+            vec![vec![0, 0, 0, 1, 0x67, 1, 2], vec![0, 0, 0, 1, 0x68, 3]]
+        );
+        assert_eq!(
+            config_buffer("h264", &csd),
+            [0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x68, 3]
+        );
+        // HEVC: VPS, SPS, PPS kept in csd-0; prefix SEI dropped.
+        let hevc = [
+            0, 0, 1, 0x40, 1, 0, 0, 1, 0x42, 1, 0, 0, 1, 0x44, 1, 0, 0, 1, 0x4e, 1,
+        ];
+        assert_eq!(
+            from_encoder("hevc", &hevc),
+            vec![vec![
+                0, 0, 0, 1, 0x40, 1, 0, 0, 0, 1, 0x42, 1, 0, 0, 0, 1, 0x44, 1
+            ]]
+        );
+        assert_eq!(from_encoder("aac", &[0x12, 0x10]), vec![vec![0x12, 0x10]]);
+        assert!(from_encoder("vp8", &[]).is_empty());
     }
 
     #[test]

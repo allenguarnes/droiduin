@@ -132,7 +132,7 @@ impl Demuxer {
                 0,
                 opaque,
                 Some(read),
-                std::ptr::null_mut(),
+                None,
                 if seekable { Some(seek) } else { None },
             );
             let d = Self {
@@ -219,8 +219,10 @@ impl Demuxer {
                     video,
                     mime,
                     csd: csd::from_extradata(name, extra),
+                    // Matroska has only the segment's: Android's extractor gives it per track.
                     duration_us: (duration != api::NOPTS && duration > 0)
-                        .then(|| rescale(duration, time_base)),
+                        .then(|| rescale(duration, time_base))
+                        .or_else(|| self.duration_us()),
                     rate: layout::get(par, layout::par::SAMPLE_RATE),
                     channels: layout::get(par, layout::par::CH_LAYOUT + 4),
                     width: layout::get(par, layout::par::WIDTH),

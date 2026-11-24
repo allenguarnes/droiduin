@@ -128,6 +128,34 @@ public class MainActivity extends Activity {
         Camera.getCameraInfo(0, info);
         log("camera1 count=" + Camera.getNumberOfCameras() + " facing=" + info.facing
                 + " orientation=" + info.orientation + " openBack=" + Camera.open());
+        // Camcorder profiles exist exactly when the system FFmpeg has H.264 and AAC encoders.
+        android.media.MediaCodecList list =
+                new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS);
+        boolean encoders = list.findEncoderForFormat(android.media.MediaFormat.createVideoFormat(
+                android.media.MediaFormat.MIMETYPE_VIDEO_AVC, 320, 240)) != null
+                && list.findEncoderForFormat(android.media.MediaFormat.createAudioFormat(
+                        android.media.MediaFormat.MIMETYPE_AUDIO_AAC, 48000, 1)) != null;
+        boolean qvga = android.media.CamcorderProfile.hasProfile(0,
+                android.media.CamcorderProfile.QUALITY_QVGA);
+        boolean qvgaOk = !qvga;
+        if (qvga) {
+            android.media.CamcorderProfile p = android.media.CamcorderProfile.get(0,
+                    android.media.CamcorderProfile.QUALITY_QVGA);
+            android.media.EncoderProfiles all = android.media.CamcorderProfile.getAll("0",
+                    android.media.CamcorderProfile.QUALITY_HIGH);
+            qvgaOk = p.videoFrameWidth == 320 && p.videoFrameHeight == 240
+                    && p.videoCodec == android.media.MediaRecorder.VideoEncoder.H264
+                    && p.fileFormat == android.media.MediaRecorder.OutputFormat.MPEG_4
+                    && p.videoFrameRate > 0 && p.audioCodec
+                            == android.media.MediaRecorder.AudioEncoder.AAC
+                    && all.getVideoProfiles().size() == 1
+                    && all.getAudioProfiles().get(0).getSampleRate() == 48000;
+        }
+        log("camcorder matchesEncoders=" + (qvga == encoders) + " qvga=" + qvgaOk
+                + " back=" + android.media.CamcorderProfile.hasProfile(
+                        android.media.CamcorderProfile.QUALITY_HIGH)
+                + " highSpeed=" + android.media.CamcorderProfile.hasProfile(0,
+                        android.media.CamcorderProfile.QUALITY_HIGH_SPEED_HIGH));
     }
 
     private void denied(CameraManager manager) {

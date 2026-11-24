@@ -11,8 +11,8 @@ use wayland_client::Connection;
 
 use super::{
     B, Dpy, EXTENSIONS, Handle, NONE, NOT_INITIALIZED, PBUFFER_BIT, PLATFORM_DEVICE_EXT,
-    PLATFORM_SURFACELESS_MESA, PLATFORM_WAYLAND_KHR, SURFACE_TYPE, TRACK_REFERENCES_KHR,
-    WINDOW_BIT, window::fail,
+    PLATFORM_SURFACELESS_MESA, PLATFORM_WAYLAND_KHR, RECORDABLE_ANDROID, SURFACE_TYPE,
+    TRACK_REFERENCES_KHR, WINDOW_BIT, window::fail,
 };
 
 macro_rules! egl_fns {
@@ -244,8 +244,21 @@ pub(in crate::natives) fn terminate_display(dpy: usize) -> B {
 /// Adjusts `eglChooseConfig` attributes (`EGL_NONE`-terminated) for `dpy`. For the NDK
 /// shim too.
 pub(in crate::natives) fn config_attribs(dpy: usize, attrs: &mut Vec<i32>) {
+    drop_recordable(attrs);
     if kind_of(dpy as Dpy) == Some(Kind::Headless) {
         pbuffer_configs(attrs);
+    }
+}
+
+/// Drops `EGL_RECORDABLE_ANDROID`, which desktop drivers reject: every config can feed a
+/// MediaCodec input Surface here, since its frames are read back.
+fn drop_recordable(attrs: &mut Vec<i32>) {
+    let end = attrs.len() - 1;
+    if let Some(i) = (0..end)
+        .step_by(2)
+        .find(|&i| attrs[i] == RECORDABLE_ANDROID)
+    {
+        attrs.drain(i..i + 2);
     }
 }
 
@@ -269,6 +282,16 @@ fn pbuffer_configs(attrs: &mut Vec<i32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recordable_is_dropped() {
+        let mut a = vec![0x3024, 8, RECORDABLE_ANDROID, 1, NONE];
+        drop_recordable(&mut a);
+        assert_eq!(a, [0x3024, 8, NONE]);
+        let mut a = vec![0x3024, RECORDABLE_ANDROID, NONE];
+        drop_recordable(&mut a);
+        assert_eq!(a, [0x3024, RECORDABLE_ANDROID, NONE], "a value, not a key");
+    }
 
     #[test]
     fn headless_configs_ask_for_pbuffers() {

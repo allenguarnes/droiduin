@@ -53,7 +53,7 @@ use jni::{
 
 use self::{
     display::fns,
-    window::{PENDING, fail},
+    window::{PENDING, fail, set_presentation_time},
 };
 pub(super) use self::{
     display::{
@@ -87,6 +87,7 @@ const PLATFORM_WAYLAND_KHR: u32 = 0x31D8;
 const PLATFORM_SURFACELESS_MESA: u32 = 0x31DD;
 const PLATFORM_DEVICE_EXT: u32 = 0x313F;
 const TRACK_REFERENCES_KHR: isize = 0x3352;
+const RECORDABLE_ANDROID: i32 = 0x3142;
 
 pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     texture::register(env)?;
@@ -151,6 +152,11 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             n("nWaitGL", "()Z", wait_gl as *mut c_void),
             n("nWaitNative", "(I)Z", wait_native as *mut c_void),
             n("nSwapBuffers", "(JJ)Z", swap_buffers as *mut c_void),
+            n(
+                "nPresentationTime",
+                "(JJ)Z",
+                presentation_time as *mut c_void,
+            ),
         ],
     )
 }
@@ -349,6 +355,11 @@ extern "system" fn get_config_attrib(
     let Some(f) = fns() else {
         return fail(NOT_INITIALIZED);
     };
+    if attr == RECORDABLE_ANDROID {
+        // Every config is recordable: input Surface frames are read back.
+        put_ints(&mut env, &out, &[1]);
+        return 1;
+    }
     let mut v = 0;
     // SAFETY: one out-param.
     let ok = unsafe { (f.eglGetConfigAttrib)(p(dpy), p(config), attr, &mut v) };
@@ -570,4 +581,14 @@ extern "system" fn swap_buffers(
     surface: jlong,
 ) -> jboolean {
     z(swap(&mut env, dpy as usize, surface as usize))
+}
+
+/// `eglPresentationTimeANDROID`: the time (ns) of the surface's next frame, for consumers that
+/// take timestamps (MediaCodec input Surfaces, SurfaceTexture).
+extern "system" fn presentation_time(_: JNIEnv, _: JClass, surface: jlong, ns: jlong) -> jboolean {
+    if surface == 0 {
+        return fail(BAD_SURFACE);
+    }
+    set_presentation_time(surface as usize, ns);
+    1
 }
