@@ -14,6 +14,10 @@
 # under a hover point), TextView auto-size (XML attributes, the largest size fitting a fixed
 # box, presets) and paint flags, ViewStub (inflating on visibility, listener, inflated id), TextAppearanceSpan (styles, paint, parcel),
 # TextView marquee limit, cursor drawable and IME action label (stored, in the EditorInfo), line height and letter spacing (measured), OrientationEventListener (no sensors),
+# TextView ems bounds and text scale X (measured widths), first/last baseline heights (as padding), justification,
+# locales, size unit and text metrics params, IME private options and extras (in the EditorInfo), stored
+# callbacks, select handles, highlights and search results, setTextKeepState and the onTextChanged and
+# onSelectionChanged hooks,
 # TextView bringPointIntoView
 # (sideways and down), SearchView (expand, query change and submit, close), dialog dim (theme
 # flag and amount, the scrim over the Activity window as pixel probes; the decor inset gone
@@ -144,6 +148,13 @@ D/Views: textMembers imeAction=Add,42 editorInfo=Add,42,2
 D/Views: textMembers marquee=3,-1 cursor=true,true,null orientation=false hintOffset=0
 D/Views: textMembers scrollFeedback=true
 D/Views: textMembers exclusion=[Rect(1, 2 - 3, 4)] keepClear=true,[] webviewLoader=true,noGlue
+D/Views: textLayout ems max=true min=true both=true modes=4,4,-1,-1 pixels=4,-1,30 minWins=true
+D/Views: textLayout scaleX=2.0 width x2.0
+D/Views: textLayout baselines first=50,53 last=30,31 negative=IllegalArgument
+D/Views: textLayout justify=1,1 elegant=true locale=ja-JP,2,ja-JP unit=0,2
+D/Views: textLayout params size=20.0 scaleX=1.5 break=0 hyphenation=2 lineBreak=0 copy=true applied=20.0,1.5,0,2 equal=true
+D/Views: textState hooks=sel:0-0 text: sel:0-0 text:hello sel:2-4 text:hello! sel:0-0 text:hey sel:2-3 kept=2-3 ime=com.example.views.noMic,com.example.views.noMic extras=true,7 suggestions=true,false imeTarget=false
+D/Views: textState callbacks=true,true,true handles=true,true classifier=true highlights=2,[5, 8, 9, 13] search=-1,[5, 8, 15, 18],1,ff112233,ffff9632 badIndex=IllegalArgument touchFocus=false
 D/Views: scroll single end=true,true start=true,0 again=false scrollable=true multi y=true scrollable=false,true padding=0,0
 D/Views: searchView iconified=true expanded=true hint=Find textHint=true query=typed events=open change:abc change:abcd submit:abcd change:typed submit:typed change: close after=true searchButton=true
 D/Views: dim before=ffeeedf4 flag=true amount=0.6 dimmed=ff5f5f62 quarter=ffb2b1b7 after=ffeeedf4 cleared=ffeeedf4 inset=32,32/0,0

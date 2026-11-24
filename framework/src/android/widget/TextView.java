@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-// Derived from AOSP frameworks/base/core/java/android/widget/TextView.java @ android-15.0.0_r36 (bringPointIntoView, extended paddings, getVerticalOffset)
+// Derived from AOSP frameworks/base/core/java/android/widget/TextView.java @ android-15.0.0_r36 (bringPointIntoView, extended paddings, getVerticalOffset, ems widths, baseline heights, search results, moveCursorToVisibleOffset, setExtractedText, isSuggestionsEnabled)
 
 package android.widget;
 
@@ -104,6 +104,24 @@ public class TextView extends android.view.View implements android.view.ViewTree
         android.R.attr.imeOptions,
         android.R.attr.imeActionLabel,
         android.R.attr.imeActionId,
+        android.R.attr.ems,
+        android.R.attr.minEms,
+        android.R.attr.maxEms,
+        android.R.attr.width,
+        android.R.attr.minWidth,
+        android.R.attr.maxWidth,
+        android.R.attr.height,
+        android.R.attr.minHeight,
+        android.R.attr.maxHeight,
+        android.R.attr.firstBaselineToTopHeight,
+        android.R.attr.lastBaselineToBottomHeight,
+        android.R.attr.justificationMode,
+        android.R.attr.textScaleX,
+        android.R.attr.elegantTextHeight,
+        android.R.attr.privateImeOptions,
+        android.R.attr.textSelectHandle,
+        android.R.attr.textSelectHandleLeft,
+        android.R.attr.textSelectHandleRight,
     };
     private static final int A_TEXT_APPEARANCE = 0;
     private static final int A_TEXT_SIZE = 1;
@@ -147,6 +165,24 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private static final int A_IME_OPTIONS = 39;
     private static final int A_IME_ACTION_LABEL = 40;
     private static final int A_IME_ACTION_ID = 41;
+    private static final int A_EMS = 42;
+    private static final int A_MIN_EMS = 43;
+    private static final int A_MAX_EMS = 44;
+    private static final int A_WIDTH = 45;
+    private static final int A_MIN_WIDTH = 46;
+    private static final int A_MAX_WIDTH = 47;
+    private static final int A_HEIGHT = 48;
+    private static final int A_MIN_HEIGHT = 49;
+    private static final int A_MAX_HEIGHT = 50;
+    private static final int A_FIRST_BASELINE_TO_TOP_HEIGHT = 51;
+    private static final int A_LAST_BASELINE_TO_BOTTOM_HEIGHT = 52;
+    private static final int A_JUSTIFICATION_MODE = 53;
+    private static final int A_TEXT_SCALE_X = 54;
+    private static final int A_ELEGANT_TEXT_HEIGHT = 55;
+    private static final int A_PRIVATE_IME_OPTIONS = 56;
+    private static final int A_TEXT_SELECT_HANDLE = 57;
+    private static final int A_TEXT_SELECT_HANDLE_LEFT = 58;
+    private static final int A_TEXT_SELECT_HANDLE_RIGHT = 59;
     /** Content width of a horizontally scrolling line when auto-sizing (AOSP). */
     private static final int VERY_WIDE = 1024 * 1024;
     private static final android.text.InputFilter[] NO_FILTERS = new android.text.InputFilter[0];
@@ -181,7 +217,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private boolean mAllCaps;
     private android.text.method.KeyListener mKeyListener;
     private int mInputType = -1;
-    private java.util.Locale mTextLocale;
+    /** {@link #setTextLocales}; null follows the default locales. */
+    private android.os.LocaleList mTextLocales;
     private boolean mShowSoftInputOnFocus = true;
     private int mImeOptions;
     private android.os.LocaleList mImeHintLocales;
@@ -192,9 +229,12 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private int mBatchEditNesting;
     private boolean mImeUpdatePending;
     private OnEditorActionListener mEditorActionListener;
-    /** Pixel width and height bounds (AOSP's PIXELS mode); ems and lines modes are separate. */
-    private int mMinWidthPx;
-    private int mMaxWidthPx = Integer.MAX_VALUE;
+    /** Width bounds, in pixels or, when the matching flag is set, in ems (line heights). */
+    private int mMinWidth;
+    private int mMaxWidth = Integer.MAX_VALUE;
+    private boolean mMinWidthEms;
+    private boolean mMaxWidthEms;
+    /** Height bounds in pixels; the lines mode is mMinLines/mMaxLines. */
     private int mMinHeightPx;
     private int mMaxHeightPx = Integer.MAX_VALUE;
     private CharSequence mHint;
@@ -206,6 +246,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private int mCurTextColor;
     private int mCurHintTextColor;
     private float mTextSize = DEFAULT_TEXT_SIZE_PX;
+    /** The unit the text size was last set in ({@link TypedValue} COMPLEX_UNIT_*), or -1. */
+    private int mTextSizeUnit = -1;
     private int mGravity = Gravity.TOP | Gravity.START;
     private int mMaxLines = Integer.MAX_VALUE;
     private int mMinLines;
@@ -221,6 +263,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private float mLetterSpacing;
     private int mBreakStrategy = Layout.BREAK_STRATEGY_HIGH_QUALITY;
     private int mHyphenationFrequency = Layout.HYPHENATION_FREQUENCY_NONE;
+    private int mJustificationMode = Layout.JUSTIFICATION_MODE_NONE;
     private boolean mIncludePad = true;
     /** AOSP: on for apps targeting API 28 and later; line heights cover fallback fonts. */
     private boolean mUseFallbackLineSpacing;
@@ -277,6 +320,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
         int inputType = -1;
         int lines = -1;
         int lineHeight = -1;
+        int firstBaselineToTopHeight = -1;
+        int lastBaselineToBottomHeight = -1;
         boolean singleLine = false;
         boolean selectable = false;
         int autoSizeType = AUTO_SIZE_TEXT_TYPE_NONE;
@@ -404,6 +449,60 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 case A_IME_ACTION_ID:
                     mImeActionId = a.getInt(attr, mImeActionId);
                     break;
+                case A_EMS:
+                    setEms(a.getInt(attr, -1));
+                    break;
+                case A_MIN_EMS:
+                    setMinEms(a.getInt(attr, -1));
+                    break;
+                case A_MAX_EMS:
+                    setMaxEms(a.getInt(attr, -1));
+                    break;
+                case A_WIDTH:
+                    setWidth(a.getDimensionPixelSize(attr, -1));
+                    break;
+                case A_MIN_WIDTH:
+                    setMinWidth(a.getDimensionPixelSize(attr, -1));
+                    break;
+                case A_MAX_WIDTH:
+                    setMaxWidth(a.getDimensionPixelSize(attr, -1));
+                    break;
+                case A_HEIGHT:
+                    setHeight(a.getDimensionPixelSize(attr, -1));
+                    break;
+                case A_MIN_HEIGHT:
+                    setMinHeight(a.getDimensionPixelSize(attr, -1));
+                    break;
+                case A_MAX_HEIGHT:
+                    setMaxHeight(a.getDimensionPixelSize(attr, -1));
+                    break;
+                case A_FIRST_BASELINE_TO_TOP_HEIGHT:
+                    firstBaselineToTopHeight = a.getDimensionPixelSize(attr, -1);
+                    break;
+                case A_LAST_BASELINE_TO_BOTTOM_HEIGHT:
+                    lastBaselineToBottomHeight = a.getDimensionPixelSize(attr, -1);
+                    break;
+                case A_JUSTIFICATION_MODE:
+                    mJustificationMode = a.getInt(attr, Layout.JUSTIFICATION_MODE_NONE);
+                    break;
+                case A_TEXT_SCALE_X:
+                    setTextScaleX(a.getFloat(attr, 1.0f));
+                    break;
+                case A_ELEGANT_TEXT_HEIGHT:
+                    setElegantTextHeight(a.getBoolean(attr, false));
+                    break;
+                case A_PRIVATE_IME_OPTIONS:
+                    setPrivateImeOptions(a.getString(attr));
+                    break;
+                case A_TEXT_SELECT_HANDLE:
+                    mTextSelectHandleRes = a.getResourceId(attr, 0);
+                    break;
+                case A_TEXT_SELECT_HANDLE_LEFT:
+                    mTextSelectHandleLeftRes = a.getResourceId(attr, 0);
+                    break;
+                case A_TEXT_SELECT_HANDLE_RIGHT:
+                    mTextSelectHandleRightRes = a.getResourceId(attr, 0);
+                    break;
                 case A_AUTO_SIZE_PRESET_SIZES: {
                     final int id = a.getResourceId(attr, 0);
                     if (id > 0) {
@@ -431,6 +530,12 @@ public class TextView extends android.view.View implements android.view.ViewTree
         }
         if (lineHeight >= 0) {
             setLineHeight(lineHeight);
+        }
+        if (firstBaselineToTopHeight >= 0) {
+            setFirstBaselineToTopHeight(firstBaselineToTopHeight);
+        }
+        if (lastBaselineToBottomHeight >= 0) {
+            setLastBaselineToBottomHeight(lastBaselineToBottomHeight);
         }
         if (singleLine) {
             mSingleLine = true;
@@ -484,6 +589,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         }
         if (a.hasValue(size)) {
             mTextSize = a.getDimensionPixelSize(size, (int) mTextSize);
+            mTextSizeUnit = a.peekValue(size).getComplexUnit();
         }
         if (a.hasValue(color)) {
             mTextColor = a.getColorStateList(color);
@@ -559,6 +665,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         }
         textChanged();
         sendOnTextChanged(text, 0, oldLength, text.length());
+        onTextChanged(text, 0, oldLength, text.length());
         sendAfterTextChanged(text);
         if (mText instanceof android.text.Editable) {
             sendTextChangedEvent(old, 0, oldLength, text.length());
@@ -614,6 +721,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         public void onTextChanged(CharSequence s, int start, int before, int count) {
             textChanged();
             sendOnTextChanged(s, start, before, count);
+            TextView.this.onTextChanged(s, start, before, count);
             imeChanged();
             if (mBeforeText != null) {
                 sendTextChangedEvent(mBeforeText, start, before, count);
@@ -628,21 +736,21 @@ public class TextView extends android.view.View implements android.view.ViewTree
 
         @Override
         public void onSpanAdded(android.text.Spannable text, Object what, int start, int end) {
-            spanChanged(what);
+            spanChanged(text, what);
         }
 
         @Override
         public void onSpanRemoved(android.text.Spannable text, Object what, int start, int end) {
-            spanChanged(what);
+            spanChanged(text, what);
         }
 
         @Override
         public void onSpanChanged(android.text.Spannable text, Object what, int ostart, int oend,
                 int nstart, int nend) {
-            spanChanged(what);
+            spanChanged(text, what);
         }
 
-        private void spanChanged(Object what) {
+        private void spanChanged(android.text.Spannable text, Object what) {
             if (what == android.text.Selection.SELECTION_END
                     || what == android.text.Selection.SELECTION_START) {
                 if (mEditor != null) {
@@ -650,9 +758,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 }
                 invalidate();
                 imeChanged();
-                // AOSP onSelectionChanged.
-                sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent
-                        .TYPE_VIEW_TEXT_SELECTION_CHANGED);
+                // AOSP: once both ends are set (Selection sets the start as intermediate).
+                if ((text.getSpanFlags(what) & android.text.Spanned.SPAN_INTERMEDIATE) == 0) {
+                    onSelectionChanged(getSelectionStart(), getSelectionEnd());
+                }
             } else if (what instanceof android.text.style.UpdateLayout
                     || what instanceof android.text.style.ParagraphStyle
                     || what instanceof android.text.style.MetricAffectingSpan) {
@@ -766,6 +875,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
         outAttrs.hintLocales = mImeHintLocales;
         outAttrs.actionId = mImeActionId;
         outAttrs.hintText = getHint();
+        outAttrs.privateImeOptions = mPrivateImeOptions;
+        outAttrs.extras = mInputExtras;
         outAttrs.initialSelStart = getSelectionStart();
         outAttrs.initialSelEnd = getSelectionEnd();
         return new droiduin.view.EditableInputConnection(this);
@@ -791,6 +902,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         if (mAutoSizer.isEnabled()) {
             return;
         }
+        mTextSizeUnit = unit;
         float px = TypedValue.applyDimension(unit, size,
                 getContext().getResources().getDisplayMetrics());
         if (px != mTextSize) {
@@ -1169,6 +1281,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private TextPaint paint() {
         if (mPaint == null) {
             mPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+            if (mTextLocales != null) {
+                mPaint.setTextLocales(mTextLocales);
+            }
         }
         if (mPaintDirty) {
             mPaint.setTextSize(mTextSize);
@@ -1280,6 +1395,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 .setUseLineSpacingFromFallbacks(mUseFallbackLineSpacing)
                 .setBreakStrategy(mBreakStrategy)
                 .setHyphenationFrequency(mHyphenationFrequency)
+                .setJustificationMode(mJustificationMode)
                 .setMaxLines(mMaxLines);
         if (ellipsize) {
             b.setEllipsize(mEllipsize).setEllipsizedWidth(width);
@@ -1322,7 +1438,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 }
             }
             width += hPad;
-            width = Math.min(Math.max(width, mMinWidthPx), mMaxWidthPx);
+            // AOSP: the maximum first, so the minimum wins; ems count line heights.
+            width = Math.min(width, mMaxWidthEms ? mMaxWidth * getLineHeight() : mMaxWidth);
+            width = Math.max(width, mMinWidthEms ? mMinWidth * getLineHeight() : mMinWidth);
             width = Math.max(width, getSuggestedMinimumWidth());
             if (widthMode == MeasureSpec.AT_MOST) {
                 width = Math.min(widthSize, width);
@@ -1430,6 +1548,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 getScrollX() + getWidth() - getCompoundPaddingRight(),
                 getScrollY() + getHeight() - getCompoundPaddingBottom());
         canvas.translate(left, top + verticalOffset());
+        drawHighlights(canvas);
         if (mEditor != null) {
             mEditor.drawHighlight(canvas, mLayout, paint, mHighlightColor);
             paint.setColor(mText.length() == 0 ? getCurrentHintTextColor() : mCurTextColor);
@@ -1460,6 +1579,17 @@ public class TextView extends android.view.View implements android.view.ViewTree
             end = t;
         }
         paint.setColor(mHighlightColor);
+        drawRange(canvas, start, end, paint);
+    }
+
+    /** Fills the text from {@code start} to {@code end}, line by line, with {@code paint}. */
+    private void drawRange(android.graphics.Canvas canvas, int start, int end, Paint paint) {
+        final int length = mLayout.getText().length();
+        start = Math.max(0, Math.min(start, length));
+        end = Math.max(0, Math.min(end, length));
+        if (start >= end) {
+            return;
+        }
         int first = mLayout.getLineForOffset(start);
         int last = mLayout.getLineForOffset(end);
         for (int line = first; line <= last; line++) {
@@ -1469,6 +1599,33 @@ public class TextView extends android.view.View implements android.view.ViewTree
                     : mLayout.getLineRight(line);
             canvas.drawRect(Math.min(left, right), mLayout.getLineTop(line),
                     Math.max(left, right), mLayout.getLineBottom(line), paint);
+        }
+    }
+
+    /** AOSP: {@link #setHighlights} ranges, then search results, behind the text. */
+    private void drawHighlights(android.graphics.Canvas canvas) {
+        if (mText.length() == 0) {
+            return;
+        }
+        if (mHighlights != null) {
+            for (int i = 0; i < mHighlights.getSize(); i++) {
+                final int[] ranges = mHighlights.getRanges(i);
+                for (int j = 0; j + 1 < ranges.length; j += 2) {
+                    drawRange(canvas, ranges[j], ranges[j + 1], mHighlights.getPaint(i));
+                }
+            }
+        }
+        if (mSearchResultHighlights != null) {
+            if (mSearchResultPaint == null) {
+                mSearchResultPaint = new Paint();
+            }
+            final Paint paint = mSearchResultPaint;
+            for (int j = 0; j + 1 < mSearchResultHighlights.length; j += 2) {
+                paint.setColor(j / 2 == mFocusedSearchResultIndex
+                        ? mFocusedSearchResultHighlightColor : mSearchResultHighlightColor);
+                drawRange(canvas, mSearchResultHighlights[j], mSearchResultHighlights[j + 1],
+                        paint);
+            }
         }
     }
 
@@ -1643,6 +1800,13 @@ public class TextView extends android.view.View implements android.view.ViewTree
         if (focused && mMovement != null && mText instanceof android.text.Spannable sp) {
             mMovement.onTakeFocus(this, sp, direction);
         }
+        // AOSP Editor.onFocusChanged.
+        if (focused) {
+            if (mSelectAllOnFocus && mText instanceof android.text.Spannable sp) {
+                android.text.Selection.setSelection(sp, 0, sp.length());
+            }
+            mTouchFocusSelected = true;
+        }
         if (mEditor != null) {
             if (focused) {
                 mEditor.makeBlink();
@@ -1674,6 +1838,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
 
     @Override
     public boolean onTouchEvent(android.view.MotionEvent event) {
+        if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
+            // AOSP Editor: set again if this touch gives the view focus.
+            mTouchFocusSelected = false;
+        }
         final boolean superResult = super.onTouchEvent(event);
         // AOSP: links in selectable (non-editable) text are tapped through the movement
         // method, before the editor's text selection sees the touch.
@@ -1709,7 +1877,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
         mListeners.add(p0);
     }
     public void beginBatchEdit() {
-        mBatchEditNesting++;
+        if (++mBatchEditNesting == 1) {
+            onBeginBatchEdit();
+        }
     }
     public boolean bringPointIntoView(int offset) {
         return bringPointIntoView(offset, false);
@@ -1830,13 +2000,22 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return changed;
     }
     public void clearComposingText() {
-        throw new droiduin.NotImplemented("android.widget.TextView#clearComposingText()");
+        if (mText instanceof android.text.Spannable sp) {
+            android.view.inputmethod.BaseInputConnection.removeComposingSpans(sp);
+        }
     }
+    /** AOSP: logs the frame, scroll, text and layout size at the given indent depth. */
     public void debug(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#debug(int)");
+        String output = "  ".repeat(Math.max(0, p0)) + "frame={" + getLeft() + ", " + getTop()
+                + ", " + getRight() + ", " + getBottom() + "} scroll={" + getScrollX() + ", "
+                + getScrollY() + "} mText=\"" + mText + "\" ";
+        if (mLayoutWidth >= 0 && mLayout != null) {
+            output += "mLayout width=" + mLayout.getWidth() + " height=" + mLayout.getHeight();
+        }
+        android.util.Log.d("View", output);
     }
     public boolean didTouchFocusSelect() {
-        throw new droiduin.NotImplemented("android.widget.TextView#didTouchFocusSelect()");
+        return mTouchFocusSelected;
     }
     public void endBatchEdit() {
         if (mBatchEditNesting > 0 && --mBatchEditNesting == 0) {
@@ -1923,10 +2102,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return getPaddingTop() + (d == null ? 0 : d.getBounds().height() + mDrawablePadding);
     }
     public android.view.ActionMode.Callback getCustomInsertionActionModeCallback() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getCustomInsertionActionModeCallback()");
+        return mCustomInsertionActionModeCallback;
     }
     public android.view.ActionMode.Callback getCustomSelectionActionModeCallback() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getCustomSelectionActionModeCallback()");
+        return mCustomSelectionActionModeCallback;
     }
     protected boolean getDefaultEditable() {
         return false;
@@ -1981,13 +2160,13 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return mFilters;
     }
     public int getFirstBaselineToTopHeight() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getFirstBaselineToTopHeight()");
+        return getPaddingTop() - paint().getFontMetricsInt().top;
     }
     public int getFocusedSearchResultHighlightColor() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getFocusedSearchResultHighlightColor()");
+        return mFocusedSearchResultHighlightColor;
     }
     public int getFocusedSearchResultIndex() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getFocusedSearchResultIndex()");
+        return mFocusedSearchResultIndex;
     }
     public String getFontFeatureSettings() {
         return paint().getFontFeatureSettings();
@@ -2002,7 +2181,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return mHighlightColor;
     }
     public android.text.Highlights getHighlights() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getHighlights()");
+        return mHighlights;
     }
     public final android.content.res.ColorStateList getHintTextColors() {
         return mHintTextColor;
@@ -2022,8 +2201,12 @@ public class TextView extends android.view.View implements android.view.ViewTree
     public int getImeOptions() {
         return mImeOptions;
     }
+    /** AOSP: the extras reported in the EditorInfo, created when {@code p0} asks. */
     public android.os.Bundle getInputExtras(boolean p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#getInputExtras(boolean)");
+        if (mInputExtras == null && p0) {
+            mInputExtras = new android.os.Bundle();
+        }
+        return mInputExtras;
     }
     public int getInputType() {
         if (mInputType < 0) {
@@ -2034,13 +2217,13 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return mInputType;
     }
     public int getJustificationMode() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getJustificationMode()");
+        return mJustificationMode;
     }
     public final android.text.method.KeyListener getKeyListener() {
         return mKeyListener;
     }
     public int getLastBaselineToBottomHeight() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getLastBaselineToBottomHeight()");
+        return getPaddingBottom() + paint().getFontMetricsInt().bottom;
     }
     public float getLetterSpacing() {
         return mLetterSpacing;
@@ -2074,22 +2257,22 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return mMarqueeRepeatLimit;
     }
     public int getMaxEms() {
-        return -1; // AOSP: -1 unless the maximum width is in ems (setMaxEms is not supported yet)
+        return mMaxWidthEms ? mMaxWidth : -1;
     }
     public int getMaxHeight() {
         return mMaxHeightPx;
     }
     public int getMaxWidth() {
-        return mMaxWidthPx;
+        return mMaxWidthEms ? -1 : mMaxWidth;
     }
     public int getMinEms() {
-        return -1; // AOSP: -1 unless the minimum width is in ems (setMinEms is not supported yet)
+        return mMinWidthEms ? mMinWidth : -1;
     }
     public int getMinHeight() {
         return mMinHeightPx;
     }
     public int getMinWidth() {
-        return mMinWidthPx;
+        return mMinWidthEms ? -1 : mMinWidth;
     }
     public android.graphics.Paint.FontMetrics getMinimumFontMetrics() {
         return mMinimumFontMetrics;
@@ -2116,13 +2299,13 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return paint().getFlags();
     }
     public String getPrivateImeOptions() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getPrivateImeOptions()");
+        return mPrivateImeOptions;
     }
     public int getSearchResultHighlightColor() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getSearchResultHighlightColor()");
+        return mSearchResultHighlightColor;
     }
     public int[] getSearchResultHighlights() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getSearchResultHighlights()");
+        return mSearchResultHighlights;
     }
     public int getSelectionEnd() {
         return android.text.Selection.getSelectionEnd(mText);
@@ -2148,9 +2331,34 @@ public class TextView extends android.view.View implements android.view.ViewTree
     public final boolean getShowSoftInputOnFocus() {
         return mShowSoftInputOnFocus;
     }
+    /** The classifier set, else {@code TextClassifier.NO_OP}: there is no classification service. */
     public android.view.textclassifier.TextClassifier getTextClassifier() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getTextClassifier()");
+        return mTextClassifier != null ? mTextClassifier
+                : android.view.textclassifier.TextClassifier.NO_OP;
     }
+    private android.view.ActionMode.Callback mCustomSelectionActionModeCallback;
+    private android.view.ActionMode.Callback mCustomInsertionActionModeCallback;
+    private String mPrivateImeOptions;
+    private android.os.Bundle mInputExtras;
+    private android.view.textclassifier.TextClassifier mTextClassifier;
+    /** Select handles, loaded from their resources when first asked for (AOSP). */
+    private android.graphics.drawable.Drawable mTextSelectHandle;
+    private android.graphics.drawable.Drawable mTextSelectHandleLeft;
+    private android.graphics.drawable.Drawable mTextSelectHandleRight;
+    private int mTextSelectHandleRes;
+    private int mTextSelectHandleLeftRes;
+    private int mTextSelectHandleRightRes;
+    /** {@link #setHighlights} and search results, drawn behind the text (AOSP colors). */
+    private android.text.Highlights mHighlights;
+    private int[] mSearchResultHighlights;
+    private int mFocusedSearchResultIndex = FOCUSED_SEARCH_RESULT_INDEX_NONE;
+    private int mSearchResultHighlightColor = 0xFFFFFF00;
+    private int mFocusedSearchResultHighlightColor = 0xFFFF9632;
+    private Paint mSearchResultPaint;
+    /** {@link #setSelectAllOnFocus}; whether focus last came with a touch (AOSP Editor). */
+    private boolean mSelectAllOnFocus;
+    private boolean mTouchFocusSelected;
+    private android.widget.Scroller mScroller;
     /** The cursor drawable; stored only (the cursor is drawn as a line). */
     private android.graphics.drawable.Drawable mCursorDrawable;
     /** Whether the app set the cursor drawable, so the theme's no longer applies. */
@@ -2173,28 +2381,45 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return android.text.TextDirectionHeuristics.FIRSTSTRONG_LTR;
     }
     public java.util.Locale getTextLocale() {
-        return mTextLocale != null ? mTextLocale : java.util.Locale.getDefault();
+        return getTextLocales().get(0);
     }
     public android.os.LocaleList getTextLocales() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getTextLocales()");
+        return mTextLocales != null ? mTextLocales : android.os.LocaleList.getDefault();
     }
+    /** AOSP: a copy of the paint with the line breaking, direction and hyphenation. */
     public android.text.PrecomputedText.Params getTextMetricsParams() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getTextMetricsParams()");
+        return new android.text.PrecomputedText.Params.Builder(new TextPaint(paint()))
+                .setLineBreakConfig(new android.graphics.text.LineBreakConfig.Builder()
+                        .setLineBreakStyle(mLineBreakStyle)
+                        .setLineBreakWordStyle(mLineBreakWordStyle).build())
+                .setTextDirection(getTextDirectionHeuristic())
+                .setBreakStrategy(mBreakStrategy)
+                .setHyphenationFrequency(mHyphenationFrequency)
+                .build();
     }
     public float getTextScaleX() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getTextScaleX()");
+        return paint().getTextScaleX();
     }
     public android.graphics.drawable.Drawable getTextSelectHandle() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getTextSelectHandle()");
+        if (mTextSelectHandle == null && mTextSelectHandleRes != 0) {
+            mTextSelectHandle = getContext().getDrawable(mTextSelectHandleRes);
+        }
+        return mTextSelectHandle;
     }
     public android.graphics.drawable.Drawable getTextSelectHandleLeft() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getTextSelectHandleLeft()");
+        if (mTextSelectHandleLeft == null && mTextSelectHandleLeftRes != 0) {
+            mTextSelectHandleLeft = getContext().getDrawable(mTextSelectHandleLeftRes);
+        }
+        return mTextSelectHandleLeft;
     }
     public android.graphics.drawable.Drawable getTextSelectHandleRight() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getTextSelectHandleRight()");
+        if (mTextSelectHandleRight == null && mTextSelectHandleRightRes != 0) {
+            mTextSelectHandleRight = getContext().getDrawable(mTextSelectHandleRightRes);
+        }
+        return mTextSelectHandleRight;
     }
     public int getTextSizeUnit() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getTextSizeUnit()");
+        return mTextSizeUnit;
     }
     public int getTotalPaddingBottom() {
         return getCompoundPaddingBottom();
@@ -2240,8 +2465,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
     public boolean isCursorVisible() {
         return mCursorVisible;
     }
+    @SuppressWarnings("deprecation")
     public boolean isElegantTextHeight() {
-        throw new droiduin.NotImplemented("android.widget.TextView#isElegantTextHeight()");
+        return paint().isElegantTextHeight();
     }
     public boolean isFallbackLineSpacing() {
         return mUseFallbackLineSpacing;
@@ -2249,8 +2475,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
     public final boolean isHorizontallyScrollable() {
         return mHorizontallyScrolling;
     }
+    /** AOSP: whether the input method is connected to this view. */
     public boolean isInputMethodTarget() {
-        throw new droiduin.NotImplemented("android.widget.TextView#isInputMethodTarget()");
+        return android.view.inputmethod.InputMethodManager.get().isActive(this);
     }
     public boolean isLocalePreferredLineHeightForMinimumUsed() {
         return mLocalePreferredLineHeightForMinimumUsed;
@@ -2258,23 +2485,73 @@ public class TextView extends android.view.View implements android.view.ViewTree
     public boolean isSingleLine() {
         return mSingleLine;
     }
+    /** AOSP: editable text of a plain-text variation without the no-suggestions flag. */
     public boolean isSuggestionsEnabled() {
-        throw new droiduin.NotImplemented("android.widget.TextView#isSuggestionsEnabled()");
+        if (mEditor == null) {
+            return false;
+        }
+        final int type = getInputType();
+        if ((type & android.text.InputType.TYPE_MASK_CLASS)
+                != android.text.InputType.TYPE_CLASS_TEXT) {
+            return false;
+        }
+        if ((type & android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) > 0) {
+            return false;
+        }
+        final int variation = type & android.text.InputType.TYPE_MASK_VARIATION;
+        return variation == android.text.InputType.TYPE_TEXT_VARIATION_NORMAL
+                || variation == android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_SUBJECT
+                || variation == android.text.InputType.TYPE_TEXT_VARIATION_LONG_MESSAGE
+                || variation == android.text.InputType.TYPE_TEXT_VARIATION_SHORT_MESSAGE
+                || variation == android.text.InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT;
     }
     public boolean isTextSelectable() {
         return mEditor != null && mEditor.mTextIsSelectable;
     }
+    /** AOSP: moves a collapsed cursor onto the visible part of the text; true if it moved. */
     public boolean moveCursorToVisibleOffset() {
-        throw new droiduin.NotImplemented("android.widget.TextView#moveCursorToVisibleOffset()");
+        if (!(mText instanceof android.text.Spannable sp)) {
+            return false;
+        }
+        final int start = getSelectionStart();
+        if (start != getSelectionEnd() || getLayout() == null) {
+            return false;
+        }
+        final Layout layout = mLayout;
+        int line = layout.getLineForOffset(start);
+        final int top = layout.getLineTop(line);
+        final int bottom = layout.getLineTop(line + 1);
+        final int vspace = getHeight() - getExtendedPaddingTop() - getExtendedPaddingBottom();
+        int vslack = (bottom - top) / 2;
+        if (vslack > vspace / 4) {
+            vslack = vspace / 4;
+        }
+        final int vs = getScrollY();
+        if (top < vs + vslack) {
+            line = layout.getLineForVertical(vs + vslack + (bottom - top));
+        } else if (bottom > vspace + vs - vslack) {
+            line = layout.getLineForVertical(vspace + vs - vslack - (bottom - top));
+        }
+        final int hspace = getWidth() - getCompoundPaddingLeft() - getCompoundPaddingRight();
+        final int hs = getScrollX();
+        final int leftChar = layout.getOffsetForHorizontal(line, hs);
+        final int rightChar = layout.getOffsetForHorizontal(line, hspace + hs);
+        final int newStart = Math.max(Math.min(leftChar, rightChar),
+                Math.min(start, Math.max(leftChar, rightChar)));
+        if (newStart != start) {
+            android.text.Selection.setSelection(sp, newStart);
+            return true;
+        }
+        return false;
     }
+    /** Called when the first batch edit opens; does nothing by default. */
     public void onBeginBatchEdit() {
-        throw new droiduin.NotImplemented("android.widget.TextView#onBeginBatchEdit()");
     }
+    /** Does nothing by default, as in AOSP (AutoCompleteTextView overrides it). */
     public void onCommitCompletion(android.view.inputmethod.CompletionInfo p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#onCommitCompletion(android.view.inputmethod.CompletionInfo)");
     }
+    /** AOSP flashes the corrected range; nothing is drawn for it here. */
     public void onCommitCorrection(android.view.inputmethod.CorrectionInfo p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#onCommitCorrection(android.view.inputmethod.CorrectionInfo)");
     }
     /** AOSP: the listener first; else Next/Previous move focus. There is no soft keyboard. */
     public void onEditorAction(int actionCode) {
@@ -2298,7 +2575,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
     public void onEndBatchEdit() {
     }
     public boolean onPrivateIMECommand(String p0, android.os.Bundle p1) {
-        throw new droiduin.NotImplemented("android.widget.TextView#onPrivateIMECommand(java.lang.String,android.os.Bundle)");
+        return false;
     }
     public void onRestoreInstanceState(android.os.Parcelable p0) {
         if (!(p0 instanceof SavedState ss)) {
@@ -2337,11 +2614,13 @@ public class TextView extends android.view.View implements android.view.ViewTree
         ss.frozenWithFocus = isFocused() && start >= 0 && end >= 0;
         return ss;
     }
+    /** AOSP: tells assistive technologies; subclasses override it to follow the selection. */
     protected void onSelectionChanged(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.widget.TextView#onSelectionChanged(int,int)");
+        sendAccessibilityEvent(
+                android.view.accessibility.AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED);
     }
+    /** Called after the text changed and the text watchers heard of it; empty by default. */
     protected void onTextChanged(CharSequence p0, int p1, int p2, int p3) {
-        throw new droiduin.NotImplemented("android.widget.TextView#onTextChanged(java.lang.CharSequence,int,int,int)");
     }
     public boolean onTextContextMenuItem(int p0) {
         return mEditor != null && mEditor.onTextContextMenuItem(p0);
@@ -2418,6 +2697,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         final float optimal = mAutoSizer.autoSize(availableWidth, availableHeight);
         if (optimal > 0 && optimal != mTextSize) {
             mTextSize = optimal;
+            mTextSizeUnit = TypedValue.COMPLEX_UNIT_PX;
             mPaintDirty = true;
             mLayoutWidth = -1; // Laid out again when drawn or queried.
             invalidate();
@@ -2540,21 +2820,30 @@ public class TextView extends android.view.View implements android.view.ViewTree
             invalidate();
         }
     }
+    /** Stored only: there is no text action mode (floating toolbar) to customize. */
     public void setCustomInsertionActionModeCallback(android.view.ActionMode.Callback p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setCustomInsertionActionModeCallback(android.view.ActionMode.Callback)");
+        mCustomInsertionActionModeCallback = p0;
     }
+    /** Stored only: there is no text action mode (floating toolbar) to customize. */
     public void setCustomSelectionActionModeCallback(android.view.ActionMode.Callback p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setCustomSelectionActionModeCallback(android.view.ActionMode.Callback)");
+        mCustomSelectionActionModeCallback = p0;
     }
     public final void setEditableFactory(android.text.Editable.Factory p0) {
         mEditableFactory = p0;
         setText(mText);
     }
+    @SuppressWarnings("deprecation")
     public void setElegantTextHeight(boolean p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setElegantTextHeight(boolean)");
+        if (p0 != paint().isElegantTextHeight()) {
+            mPaint.setElegantTextHeight(p0);
+            textChanged();
+        }
     }
     public void setEms(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setEms(int)");
+        mMinWidth = mMaxWidth = p0;
+        mMinWidthEms = mMaxWidthEms = true;
+        requestLayout();
+        invalidate();
     }
     /** {@link #setError(CharSequence, Drawable)} with the framework's error icon. */
     public void setError(CharSequence p0) {
@@ -2590,8 +2879,43 @@ public class TextView extends android.view.View implements android.view.ViewTree
         setCompoundDrawables(mDrawables[0], mDrawables[1], right, mDrawables[3]);
         setTooltipText(tooltip);
     }
+    /** AOSP: an input method's edit of the extracted text, then its selection. */
     public void setExtractedText(android.view.inputmethod.ExtractedText p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setExtractedText(android.view.inputmethod.ExtractedText)");
+        final android.text.Editable content = getEditableText();
+        if (p0.text != null) {
+            if (content == null) {
+                setText(p0.text, BufferType.EDITABLE);
+            } else {
+                int start = 0;
+                int end = content.length();
+                if (p0.partialStartOffset >= 0) {
+                    start = Math.min(p0.partialStartOffset, end);
+                    end = Math.min(p0.partialEndOffset, end);
+                }
+                if (TextUtils.equals(content.subSequence(start, end), p0.text)) {
+                    if (p0.text instanceof android.text.Spanned spanned) {
+                        TextUtils.copySpansFrom(spanned, 0, end - start, Object.class, content,
+                                start);
+                    }
+                } else {
+                    content.replace(start, end, p0.text);
+                }
+            }
+        }
+        if (mText instanceof android.text.Spannable sp) {
+            final int n = sp.length();
+            android.text.Selection.setSelection(sp,
+                    Math.max(0, Math.min(p0.selectionStart, n)),
+                    Math.max(0, Math.min(p0.selectionEnd, n)));
+            if ((p0.flags & android.view.inputmethod.ExtractedText.FLAG_SELECTING) != 0) {
+                android.text.method.MetaKeyKeyListener.startSelecting(this, sp);
+            } else {
+                android.text.method.MetaKeyKeyListener.stopSelecting(this, sp);
+            }
+        }
+        if (p0.hint != null || mHint != null) {
+            setHint(p0.hint);
+        }
     }
     public void setFallbackLineSpacing(boolean p0) {
         if (mUseFallbackLineSpacing != p0) {
@@ -2608,14 +2932,32 @@ public class TextView extends android.view.View implements android.view.ViewTree
             e.setFilters(p0);
         }
     }
+    /** AOSP: the top padding that puts the first baseline {@code p0} px below the top. */
     public void setFirstBaselineToTopHeight(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setFirstBaselineToTopHeight(int)");
+        if (p0 < 0) {
+            throw new IllegalArgumentException("value must not be negative");
+        }
+        final Paint.FontMetricsInt fm = paint().getFontMetricsInt();
+        final int fontMetricsTop = mIncludePad ? fm.top : fm.ascent;
+        if (p0 > Math.abs(fontMetricsTop)) {
+            setPadding(getPaddingLeft(), p0 + fontMetricsTop, getPaddingRight(),
+                    getPaddingBottom());
+        }
     }
     public void setFocusedSearchResultHighlightColor(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setFocusedSearchResultHighlightColor(int)");
+        mFocusedSearchResultHighlightColor = p0;
     }
     public void setFocusedSearchResultIndex(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setFocusedSearchResultIndex(int)");
+        if (mSearchResultHighlights == null) {
+            throw new IllegalArgumentException("Search result range must be set beforehand.");
+        }
+        if (p0 < -1 || p0 >= mSearchResultHighlights.length / 2) {
+            throw new IllegalArgumentException("Focused index(" + p0 + ") must be larger than "
+                    + "-1 and less than range count(" + (mSearchResultHighlights.length / 2)
+                    + ")");
+        }
+        mFocusedSearchResultIndex = p0;
+        invalidate();
     }
     public void setFontFeatureSettings(String p0) {
         // As AOSP: straight on the paint, then a new layout.
@@ -2655,7 +2997,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
         }
     }
     public void setHighlights(android.text.Highlights p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setHighlights(android.text.Highlights)");
+        mHighlights = p0;
+        invalidate();
     }
     public void setHorizontallyScrolling(boolean whether) {
         if (mHorizontallyScrolling != whether) {
@@ -2679,8 +3022,11 @@ public class TextView extends android.view.View implements android.view.ViewTree
     public void setImeOptions(int p0) {
         mImeOptions = p0;
     }
+    /** AOSP: the extras from an {@code <input-extras>} XML resource. */
     public void setInputExtras(int p0) throws java.io.IOException, org.xmlpull.v1.XmlPullParserException {
-        throw new droiduin.NotImplemented("android.widget.TextView#setInputExtras(int)");
+        final android.content.res.XmlResourceParser parser = getResources().getXml(p0);
+        mInputExtras = new android.os.Bundle();
+        getResources().parseBundleExtras(parser, mInputExtras);
     }
     /** AOSP setInputType: also picks the key listener of the input class. */
     public void setInputType(int p0) {
@@ -2729,8 +3075,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
             setTransformationMethod(null);
         }
     }
+    /** Reaches the StaticLayout, which reports the mode but does not stretch lines yet. */
     public void setJustificationMode(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setJustificationMode(int)");
+        mJustificationMode = p0;
+        textChanged();
     }
     public void setKeyListener(android.text.method.KeyListener p0) {
         mKeyListener = p0;
@@ -2747,8 +3095,17 @@ public class TextView extends android.view.View implements android.view.ViewTree
             setClickable(true);
         }
     }
+    /** AOSP: the bottom padding that puts the last baseline {@code p0} px above the bottom. */
     public void setLastBaselineToBottomHeight(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setLastBaselineToBottomHeight(int)");
+        if (p0 < 0) {
+            throw new IllegalArgumentException("value must not be negative");
+        }
+        final Paint.FontMetricsInt fm = paint().getFontMetricsInt();
+        final int fontMetricsBottom = mIncludePad ? fm.bottom : fm.descent;
+        if (p0 > Math.abs(fontMetricsBottom)) {
+            setPadding(getPaddingLeft(), getPaddingTop(), getPaddingRight(),
+                    p0 - fontMetricsBottom);
+        }
     }
     public void setLetterSpacing(float p0) {
         if (p0 != mLetterSpacing) {
@@ -2808,7 +3165,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
         mMarqueeRepeatLimit = p0;
     }
     public void setMaxEms(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setMaxEms(int)");
+        mMaxWidth = p0;
+        mMaxWidthEms = true;
+        requestLayout();
+        invalidate();
     }
     public void setMaxHeight(int p0) {
         mMaxHeightPx = p0;
@@ -2816,12 +3176,16 @@ public class TextView extends android.view.View implements android.view.ViewTree
         invalidate();
     }
     public void setMaxWidth(int p0) {
-        mMaxWidthPx = p0;
+        mMaxWidth = p0;
+        mMaxWidthEms = false;
         requestLayout();
         invalidate();
     }
     public void setMinEms(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setMinEms(int)");
+        mMinWidth = p0;
+        mMinWidthEms = true;
+        requestLayout();
+        invalidate();
     }
     public void setMinHeight(int p0) {
         mMinHeightPx = p0;
@@ -2829,7 +3193,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
         invalidate();
     }
     public void setMinWidth(int p0) {
-        mMinWidthPx = p0;
+        mMinWidth = p0;
+        mMinWidthEms = false;
         requestLayout();
         invalidate();
     }
@@ -2861,23 +3226,53 @@ public class TextView extends android.view.View implements android.view.ViewTree
             textChanged();
         }
     }
+    /** Reported to the input method in {@link android.view.inputmethod.EditorInfo}. */
     public void setPrivateImeOptions(String p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setPrivateImeOptions(java.lang.String)");
+        mPrivateImeOptions = p0;
     }
     public void setRawInputType(int p0) {
         mInputType = p0;
     }
+    /** AOSP: a scroller that {@link #computeScroll} follows. */
     public void setScroller(android.widget.Scroller p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setScroller(android.widget.Scroller)");
+        mScroller = p0;
+    }
+
+    @Override
+    public void computeScroll() {
+        if (mScroller != null && mScroller.computeScrollOffset()) {
+            scrollTo(mScroller.getCurrX(), mScroller.getCurrY());
+            postInvalidate();
+        }
     }
     public void setSearchResultHighlightColor(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setSearchResultHighlightColor(int)");
+        mSearchResultHighlightColor = p0;
     }
+    /** Flattened {start, end, ...} ranges drawn behind the text; the focused one stands out. */
     public void setSearchResultHighlights(int... p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setSearchResultHighlights(int...)");
+        if (p0 == null) {
+            mSearchResultHighlights = null;
+            return;
+        }
+        if (p0.length % 2 == 1) {
+            throw new IllegalArgumentException("Flatten ranges must have even numbered elements");
+        }
+        for (int j = 0; j < p0.length / 2; ++j) {
+            if (p0[j * 2] > p0[j * 2 + 1]) {
+                throw new IllegalArgumentException("Reverse range found in the flatten range: "
+                        + p0[j * 2] + ", " + p0[j * 2 + 1] + " at " + j + "-th range");
+            }
+        }
+        mSearchResultHighlights = p0;
+        mFocusedSearchResultIndex = FOCUSED_SEARCH_RESULT_INDEX_NONE;
+        invalidate();
     }
+    /** AOSP: the whole text is selected when the view gains focus. */
     public void setSelectAllOnFocus(boolean p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setSelectAllOnFocus(boolean)");
+        mSelectAllOnFocus = p0;
+        if (p0 && !(mText instanceof android.text.Spannable)) {
+            setText(mText, BufferType.SPANNABLE);
+        }
     }
     public void setShadowLayer(float p0, float p1, float p2, int p3) {
         mShadowRadius = p0;
@@ -2916,7 +3311,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         }
     }
     public void setTextClassifier(android.view.textclassifier.TextClassifier p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setTextClassifier(android.view.textclassifier.TextClassifier)");
+        mTextClassifier = p0;
     }
     public void setTextCursorDrawable(android.graphics.drawable.Drawable p0) {
         mCursorDrawable = p0;
@@ -2946,41 +3341,99 @@ public class TextView extends android.view.View implements android.view.ViewTree
         setText(mText, selectable ? BufferType.SPANNABLE : BufferType.NORMAL);
     }
     public final void setTextKeepState(CharSequence p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setTextKeepState(java.lang.CharSequence)");
+        setTextKeepState(p0, BufferType.NORMAL);
     }
+    /** AOSP: sets the text and keeps the selection, clamped to the new length. */
     public final void setTextKeepState(CharSequence p0, android.widget.TextView.BufferType p1) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setTextKeepState(java.lang.CharSequence,android.widget.TextView.BufferType)");
+        final int start = getSelectionStart();
+        final int end = getSelectionEnd();
+        final int len = p0.length();
+        setText(p0, p1);
+        if ((start >= 0 || end >= 0) && mText instanceof android.text.Spannable sp) {
+            android.text.Selection.setSelection(sp, Math.max(0, Math.min(start, len)),
+                    Math.max(0, Math.min(end, len)));
+        }
     }
     public void setTextLocale(java.util.Locale p0) {
-        mTextLocale = p0;
+        if (p0 == null) {
+            throw new IllegalArgumentException("locale cannot be null");
+        }
+        setTextLocales(new android.os.LocaleList(p0));
+    }
+    /** As AOSP: on the paint (it measures and shapes with them), then a new layout. */
+    public void setTextLocales(android.os.LocaleList p0) {
+        if (p0 == null || p0.isEmpty()) {
+            throw new IllegalArgumentException("locales cannot be null or empty");
+        }
+        mTextLocales = p0;
+        if (mPaint != null) {
+            mPaint.setTextLocales(p0);
+        }
         textChanged();
     }
-    public void setTextLocales(android.os.LocaleList p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setTextLocales(android.os.LocaleList)");
-    }
+    /**
+     * AOSP: the paint, break strategy, hyphenation and line breaking styles from the params.
+     * The text direction is not kept: this TextView lays text out left to right.
+     */
     public void setTextMetricsParams(android.text.PrecomputedText.Params p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setTextMetricsParams(android.text.PrecomputedText.Params)");
+        final TextPaint paint = paint();
+        paint.set(p0.getTextPaint());
+        mTextSize = paint.getTextSize();
+        mLetterSpacing = paint.getLetterSpacing();
+        mTextLocales = paint.getTextLocales();
+        mBreakStrategy = p0.getBreakStrategy();
+        mHyphenationFrequency = p0.getHyphenationFrequency();
+        final android.graphics.text.LineBreakConfig config = p0.getLineBreakConfig();
+        mLineBreakStyle = Math.max(config.getLineBreakStyle(),
+                android.graphics.text.LineBreakConfig.LINE_BREAK_STYLE_NONE);
+        mLineBreakWordStyle = Math.max(config.getLineBreakWordStyle(),
+                android.graphics.text.LineBreakConfig.LINE_BREAK_WORD_STYLE_NONE);
+        textChanged();
     }
     public void setTextScaleX(float p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setTextScaleX(float)");
+        if (p0 != paint().getTextScaleX()) {
+            mPaint.setTextScaleX(p0);
+            textChanged();
+        }
     }
+    /** Stored only: selection handles are not drawn. */
     public void setTextSelectHandle(android.graphics.drawable.Drawable p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setTextSelectHandle(android.graphics.drawable.Drawable)");
+        mTextSelectHandle = java.util.Objects.requireNonNull(p0,
+                "The text select handle should not be null.");
+        mTextSelectHandleRes = 0;
     }
     public void setTextSelectHandle(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setTextSelectHandle(int)");
+        if (p0 == 0) {
+            throw new IllegalArgumentException(
+                    "The text select handle should be a valid drawable resource id.");
+        }
+        setTextSelectHandle(getContext().getDrawable(p0));
     }
+    /** Stored only: selection handles are not drawn. */
     public void setTextSelectHandleLeft(android.graphics.drawable.Drawable p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setTextSelectHandleLeft(android.graphics.drawable.Drawable)");
+        mTextSelectHandleLeft = java.util.Objects.requireNonNull(p0,
+                "The text select handle should not be null.");
+        mTextSelectHandleLeftRes = 0;
     }
     public void setTextSelectHandleLeft(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setTextSelectHandleLeft(int)");
+        if (p0 == 0) {
+            throw new IllegalArgumentException(
+                    "The text select handle should be a valid drawable resource id.");
+        }
+        setTextSelectHandleLeft(getContext().getDrawable(p0));
     }
+    /** Stored only: selection handles are not drawn. */
     public void setTextSelectHandleRight(android.graphics.drawable.Drawable p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setTextSelectHandleRight(android.graphics.drawable.Drawable)");
+        mTextSelectHandleRight = java.util.Objects.requireNonNull(p0,
+                "The text select handle should not be null.");
+        mTextSelectHandleRightRes = 0;
     }
     public void setTextSelectHandleRight(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setTextSelectHandleRight(int)");
+        if (p0 == 0) {
+            throw new IllegalArgumentException(
+                    "The text select handle should be a valid drawable resource id.");
+        }
+        setTextSelectHandleRight(getContext().getDrawable(p0));
     }
     public final void setTransformationMethod(android.text.method.TransformationMethod p0) {
         if (p0 == mTransformation) {
@@ -3014,7 +3467,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
         mUseBoundsForWidth = p0;
     }
     public void setWidth(int p0) {
-        mMinWidthPx = mMaxWidthPx = p0;
+        mMinWidth = mMaxWidth = p0;
+        mMinWidthEms = mMaxWidthEms = false;
         requestLayout();
         invalidate();
     }
