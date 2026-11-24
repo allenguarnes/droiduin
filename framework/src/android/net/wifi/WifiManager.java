@@ -7,7 +7,7 @@ package android.net.wifi;
  * BSSID only when the app holds the location permission Android asks for (fine from API 29,
  * coarse or fine before), with real data (not "Allow privately") and location on; otherwise
  * they are redacted as on Android. {@link #WIFI_STATE_CHANGED_ACTION} and
- * {@link #NETWORK_STATE_CHANGED_ACTION} reach the app's receivers when the radio or the
+ * {@link #NETWORK_STATE_CHANGED_ACTION} (sticky) reach the app's receivers when the radio or the
  * connection changes. Apps can't control Wi-Fi (as from Android 10): scans find nothing, no
  * band or feature is reported as supported, and calls that would change state return false
  * and do nothing. Wi-Fi and multicast locks only keep their reference counts.
@@ -106,6 +106,10 @@ public class WifiManager {
         synchronized (WifiManager.class) {
             if (!sWatching) {
                 sWatching = true;
+                // The current state, sticky for receivers registered from now on.
+                android.net.HostNetwork.State s = android.net.HostNetwork.current();
+                droiduin.app.Broadcasts.stick(stateIntent(s, WIFI_STATE_UNKNOWN));
+                droiduin.app.Broadcasts.stick(networkIntent(s));
                 android.net.HostNetwork.addListener(WifiManager::onChange);
             }
         }
@@ -116,7 +120,7 @@ public class WifiManager {
         return s.wifiEnabled ? WIFI_STATE_ENABLED : WIFI_STATE_DISABLED;
     }
 
-    /** Sends the Wi-Fi broadcasts for a change of the host. */
+    /** Sends the Wi-Fi broadcasts (sticky, as Android's Wi-Fi service does) for a change. */
     @SuppressWarnings("deprecation")
     private static void onChange(android.net.HostNetwork.State old,
             android.net.HostNetwork.State next) {
@@ -125,22 +129,31 @@ public class WifiManager {
             return;
         }
         if (old.wifiEnabled != next.wifiEnabled) {
-            android.content.Intent intent = new android.content.Intent(WIFI_STATE_CHANGED_ACTION);
-            intent.putExtra(EXTRA_WIFI_STATE, state(next));
-            intent.putExtra(EXTRA_PREVIOUS_WIFI_STATE, state(old));
-            app.sendBroadcast(intent);
+            app.sendStickyBroadcast(stateIntent(next, state(old)));
         }
         if ((old.wifiIface != null) != (next.wifiIface != null)) {
-            android.net.NetworkInfo info = new android.net.NetworkInfo(
-                    android.net.ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
-            info.setDetailedState(next.wifiIface != null
-                    ? android.net.NetworkInfo.DetailedState.CONNECTED
-                    : android.net.NetworkInfo.DetailedState.DISCONNECTED, null, null);
-            android.content.Intent intent =
-                    new android.content.Intent(NETWORK_STATE_CHANGED_ACTION);
-            intent.putExtra(EXTRA_NETWORK_INFO, info);
-            app.sendBroadcast(intent);
+            app.sendStickyBroadcast(networkIntent(next));
         }
+    }
+
+    private static android.content.Intent stateIntent(android.net.HostNetwork.State s,
+            int previous) {
+        android.content.Intent intent = new android.content.Intent(WIFI_STATE_CHANGED_ACTION);
+        intent.putExtra(EXTRA_WIFI_STATE, state(s));
+        intent.putExtra(EXTRA_PREVIOUS_WIFI_STATE, previous);
+        return intent;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static android.content.Intent networkIntent(android.net.HostNetwork.State s) {
+        android.net.NetworkInfo info = new android.net.NetworkInfo(
+                android.net.ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
+        info.setDetailedState(s.wifiIface != null
+                ? android.net.NetworkInfo.DetailedState.CONNECTED
+                : android.net.NetworkInfo.DetailedState.DISCONNECTED, null, null);
+        android.content.Intent intent = new android.content.Intent(NETWORK_STATE_CHANGED_ACTION);
+        intent.putExtra(EXTRA_NETWORK_INFO, info);
+        return intent;
     }
 
     /**

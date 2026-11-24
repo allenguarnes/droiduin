@@ -223,7 +223,8 @@ fi
 
 # The network, in a user, mount and network namespace of the test's own (the host's links,
 # routes and rfkill are never touched): offline at first; then a dummy link with an address
-# and a default route (Ethernet: the default-network callback, CONNECTIVITY_ACTION, a
+# and a default route (Ethernet: the default-network callback, CONNECTIVITY_ACTION (sticky:
+# the offline state arrives at registration as the initial sticky broadcast), a
 # Wi-Fi-only request left unsatisfied); a second address (link properties); the link down
 # (lost). sysfs is mounted again so it shows only the namespace's links (so no Wi-Fi), IPv6
 # is off (no link-local address appearing late) and resolv.conf is a fixture.
@@ -247,7 +248,7 @@ DROIDUIN_ROOT=$root NET_LOG=$net NET_RESOLV=$root/resolv.conf NET_APK=$apk \
             sleep 0.05
         done
     }
-    wait_for "^D/System: net ready"
+    wait_for "^D/System: net broadcast connected=false type=9 none=true initial=true"
     ip link add d0 type dummy
     ip addr add 10.9.0.2/24 dev d0
     ip link set d0 up
@@ -261,15 +262,16 @@ DROIDUIN_ROOT=$root NET_LOG=$net NET_RESOLV=$root/resolv.conf NET_APK=$apk \
 code=$?
 set -e
 want='D/System: net initial active=null info=null wifi=false ethernet=false mobile=null all=0 radio=false,1 conn=DISCONNECTED,-1,<unknown ssid>,null,02:00:00:00:00:00 set=false
-D/System: net ready
+D/System: net ready sticky=android.net.conn.CONNECTIVITY_CHANGE
+D/System: net broadcast connected=false type=9 none=true initial=true
 D/System: net available 100 active=true type=ETHERNET metered=false
 D/System: net caps 100 ethernet=true wifi=false vpn=false internet=true notVpn=true notMetered=true
 D/System: net link 100 d0 addrs=[10.9.0.2/24] dns=[/10.9.0.53] domains=test.example mtu=1500 same=true
 D/System: net blocked 100 false
-D/System: net broadcast connected=true type=9 none=false
+D/System: net broadcast connected=true type=9 none=false initial=false
 D/System: net link 100 d0 addrs=[10.9.0.3/24, 10.9.0.2/24] dns=[/10.9.0.53] domains=test.example mtu=1500 same=true
 D/System: net lost 100 active=null caps=null ethernet=false
-D/System: net broadcast connected=false type=9 none=true'
+D/System: net broadcast connected=false type=9 none=true initial=false'
 got=$(grep '^D/System: net' "$net" || true)
 if [ $code -ne 0 ] || [ "$got" != "$want" ]; then
     echo "FAIL: network: exit $code" >&2
