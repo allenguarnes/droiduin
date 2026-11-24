@@ -1,22 +1,31 @@
 #!/bin/sh
-# Steady-state scroll benchmark (not part of the gate). Each app runs live in a headless cage
+# Scroll and screen-transition benchmark (not part of the gate). Each app runs live in a headless cage
 # through tools/wl-inject (release build, density 1), is brought to a scrolling list, then measured
-# over three segments bounded by F12 marks (the framework swallows F12 while
+# over segments bounded by F12 marks (the framework swallows F12 while
 # -Ddroiduin.framestats is set):
 #   first: the first pass of the gesture pattern (cold: interpreted code, first binds);
 #   drag: touch-style drags up and down the list, each released into a fling (Compose ignores
-#         mouse drags, PointerType.Mouse, so Compose apps only scroll in the wheel segment);
+#         mouse drags, PointerType.Mouse, so Compose apps don't scroll in the drag segments);
+#   drag500: the same drags at 500 motion events a second (a gaming mouse; drag is 60);
+#   swipe: touchpad scrolls (finger axis events at 120 Hz, then an axis stop);
 #   wheel: bursts of mouse-wheel notches 16 ms apart.
+# Transition apps (*-nav) instead open a screen and go back (Escape) repeatedly, one F12-bounded
+# segment each: the first open/back pair is cold (open1/back1), the rest pooled (open/back).
 # Prints per segment: main-thread ms per frame (input dispatch + animation + layout + record +
 # submit), render-thread replay+present ms, frame-to-frame intervals and missed frames, main
 # thread allocation, and the GC log's pause total.
 #
-#   tests/bench/scroll.sh [--renderer pixman|gles2] [--hidpi] [--jfr] [--debug] [app...]
+#   tests/bench/scroll.sh [--renderer pixman|gles2] [--hidpi] [--cold] [--jfr] [--debug] [app...]
 #
+# JFLAGS adds launcher options to every launch (e.g. JFLAGS=-J-XX:+UseZGC to compare VM flags).
+# Each app first launches until its CDS archives exist (what every launch after the first sees);
+# --cold measures the first launch of a fresh prefix instead (no archives, class list dump).
+# Prints the launch-to-first-frame time of the measured launch.
 # --hidpi runs at output scale 2 (840x1800 px, density 2, the same 420x900 dp layout) instead of
 # 420x900 px at density 1.
 # Apps: lists (tests/apks/lists), views-scroll and views-list (tests/bench/scrollapp),
-# fossify-files, fossify-settings, libresudoku, readyou (APKs from
+# fossify-files, fossify-settings, libresudoku, readyou; transitions files-nav (open a folder),
+# settings-nav (the settings activity), readyou-nav (search) (APKs from
 # target/apks/compat/, see tests/compat/survey.sh; missing ones are skipped). --renderer gles2
 # runs cage on the GPU, where droiduin picks Vulkan. --jfr also records a JFR profile
 # (target/bench/scroll/<app>/frames.txt.jfr, dumped at the last mark). Outputs under target/bench/scroll/<app>/.
@@ -25,12 +34,14 @@ cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
 renderer=pixman
 jfr=
+cold=
 hidpi=
 profile=release
 while [ $# -gt 0 ]; do
     case $1 in
         --renderer) renderer=$2; shift 2 ;;
         --jfr) jfr=1; shift ;;
+        --cold) cold=1; shift ;;
         --debug) profile=debug; shift ;;
         --hidpi) hidpi=1; shift ;;
         *) break ;;
@@ -51,12 +62,20 @@ base=target/bench/scroll
 mkdir -p "$base"
 export XDG_DATA_HOME=$PWD/$base/xdg
 
-# gestures <x> <top> <bottom> <rounds>: drags (released into flings) and wheel bursts.
+# gestures <x> <top> <bottom> <rounds> [hz]: drags (released into flings), wheel bursts, and
+# touchpad swipes.
 drags() {
     i=0
     while [ "$i" -lt "$4" ]; do
-        printf 'drag %s %s %s %s 250\nwait 700\n' "$1" "$3" "$1" "$2"
-        printf 'drag %s %s %s %s 250\nwait 700\n' "$1" "$2" "$1" "$3"
+        printf 'drag %s %s %s %s 250 %s\nwait 700\n' "$1" "$3" "$1" "$2" "${5:-60}"
+        printf 'drag %s %s %s %s 250 %s\nwait 700\n' "$1" "$2" "$1" "$3" "${5:-60}"
+        i=$((i + 1))
+    done
+}
+swipes() {
+    i=0
+    while [ "$i" -lt "$3" ]; do
+        printf 'swipe %s %s 600 300\nwait 400\nswipe %s %s -600 300\nwait 400\n' "$1" "$2" "$1" "$2"
         i=$((i + 1))
     done
 }
@@ -86,45 +105,65 @@ run() {
         return 1
     }
     if [ "${populate:-}" = fossify ]; then
-        m=$dir/prefix/data/media/0
+        # Shared storage without the storage permission (see crates/droiduin/src/sandbox).
+        m=$dir/prefix/data/media/private/$3
         for i in $(seq -w 1 150); do
             mkdir -p "$m/Folder $i"
             echo note > "$m/note-$i.txt"
         done
     fi
-    {
+    labels="first drag drag500 swipe wheel"
+    if [ -n "${nav:-}" ]; then
+        # nav=<x> <y>: open by a click there, back with Escape; 1 cold + 8 measured pairs.
+        labels="open1 back1 $(printf 'open back %.0s' 1 2 3 4 5 6 7 8)"
+        {
+            printf '%s\nscreenshot %s\n' "$4" "$PWD/$dir/setup.png"
+            for i in 0 1 2 3 4 5 6 7 8; do
+                printf 'key F12\nclick %s\nwait 2000\n' "$nav"
+                [ "$i" = 0 ] || [ "$i" = 8 ] && printf 'screenshot %s\n' "$PWD/$dir/open$i.png"
+                printf 'key F12\nkey Escape\nwait 2000\n'
+            done
+            printf 'key F12\nwait 300\nkey Escape\nwait 1000\nkey Escape\nwait 1000\nkey Escape\nwait-exit 20000\n'
+        } > "$dir/steps.dp"
+    else {
         printf '%s\nscreenshot %s\nkey F12\n' "$4" "$PWD/$dir/setup.png"
         drags "$5" "$6" "$7" "${warmdrags:-2}"
         wheel "$5" "$(( ($6 + $7) / 2 ))" 1
         printf 'wait 500\nkey F12\n'
         drags "$5" "$6" "$7" "${measdrags:-5}"
         printf 'wait 500\nkey F12\n'
+        drags "$5" "$6" "$7" "${measdrags:-5}" 500
+        printf 'wait 500\nkey F12\n'
+        swipes "$5" "$(( ($6 + $7) / 2 ))" 5
+        printf 'wait 500\nkey F12\n'
         wheel "$5" "$(( ($6 + $7) / 2 ))" 4
         printf 'wait 500\nkey F12\nwait 300\nkey Escape\nwait 1000\nkey Escape\nwait 1000\nkey Escape\nwait-exit 20000\n'
     } > "$dir/steps.dp"
+    fi
     if [ -n "$hidpi" ]; then
         size="--size 840x1800 --scale 2"
         density=
         # Pointer coordinates are output px: twice the dp ones.
         awk '$1 == "click" || $1 == "move" { $2 *= 2; $3 *= 2 }
             $1 == "drag" { $2 *= 2; $3 *= 2; $4 *= 2; $5 *= 2 }
-            $1 == "scroll" { $2 *= 2; $3 *= 2 } { print }' "$dir/steps.dp" > "$dir/steps"
+            $1 == "scroll" { $2 *= 2; $3 *= 2 }
+            $1 == "swipe" { $2 *= 2; $3 *= 2; $4 *= 2 } { print }' "$dir/steps.dp" > "$dir/steps"
     else
         size="--size 420x900"
         density=-J-Ddroiduin.density=1
         cp "$dir/steps.dp" "$dir/steps"
     fi
     flags=
-    if [ -n "$jfr" ]; then
-        flags="-J-XX:StartFlightRecording=settings=${JFC:-profile},method-profiling=max"
-        # JFR stays off while droiduin dumps CDS archives (the first runs of a prefix): launch
-        # until the base and app archives exist and JFR starts.
+    [ -n "$jfr" ] && flags="-J-XX:StartFlightRecording=settings=${JFC:-profile},method-profiling=max"
+    if [ -z "$cold" ]; then
+        # Launch until the base and app CDS archives exist (JFR stays off while droiduin dumps
+        # them, so a JFR run also waits for JFR to start).
         printf 'wait-log "^I/Window: First frame on screen" 60000\nwait 1500\nkey Escape\nwait-exit 20000\n' > "$dir/warm"
         for _ in 1 2 3 4 5; do
             # shellcheck disable=SC2086
             timeout -k 5 120 "$bin/wl-inject" $size --log "$dir/warm.log" --script "$dir/warm" \
                 2> /dev/null -- "$bin/droiduin" run --framework target/framework $density \
-                $flags ${extra:-} "$3" || true
+                $flags ${extra:-} ${JFLAGS:-} "$3" || true
             sleep 3
             grep -q "JFR will be disabled\|CDS: building\|cannot be used" "$dir/warm.log" || break
         done
@@ -135,7 +174,8 @@ run() {
     DROIDUIN_FRAMESTATS=$stats.render timeout -k 5 300 "$bin/wl-inject" --renderer "$renderer" \
         $size --log "$dir/live.log" --script "$dir/steps" 2> "$dir/steps.log" -- \
         "$bin/droiduin" run --framework target/framework $density \
-        "-J-Ddroiduin.framestats=$stats" "-J-Xlog:gc:file=$PWD/$dir/gc.log" $flags ${extra:-} "$3"
+        "-J-Ddroiduin.framestats=$stats" "-J-Xlog:gc:file=$PWD/$dir/gc.log" $flags ${extra:-} \
+        ${JFLAGS:-} "$3"
     status=$?
     set -e
     if [ ! -f "$stats" ]; then
@@ -145,7 +185,9 @@ run() {
     fi
     cat "$stats.render" >> "$stats" 2>/dev/null || true
     echo "$1 ($renderer${hidpi:+ hidpi}, $(grep -o 'renderer [A-Za-z]* on [^(]*' "$dir/live.log" | head -n 1)):"
-    java tests/bench/FrameReport.java "$stats" first drag wheel
+    grep -o 'First frame on screen [0-9]* ms' "$dir/live.log" | sed 's/^/  launch: /'
+    # shellcheck disable=SC2086
+    java tests/bench/FrameReport.java "$stats" $labels
     gc=$(grep -o 'Pause[^)]*) [0-9.]*ms' "$dir/gc.log" | awk '{ n++; s += $NF } END { printf "%d pauses, %.1f ms", n, s }')
     echo "  GC over the run: $gc"
 }
@@ -191,6 +233,23 @@ click 348 856
 wait 6000
 click 200 225
 wait 3000" 210 200 820 ;;
+        files-nav)
+            # Open a folder of the 300-entry listing and go back.
+            populate=fossify nav="210 200" run files-nav "$apks/org.fossify.filemanager_16.apk" \
+                org.fossify.filemanager "$W" 0 0 0 ;;
+        settings-nav)
+            # The settings activity from the overflow menu, and back.
+            nav="377 32
+wait 1200
+click 215 176" run settings-nav "$apks/org.fossify.filemanager_16.apk" \
+                org.fossify.filemanager "$W" 0 0 0 ;;
+        readyou-nav)
+            # Search from the Unread list (see readyou), and back.
+            nav="391 32" run readyou-nav "$apks/me.ash.reader_47.apk" me.ash.reader "$W
+click 348 856
+wait 6000
+click 200 225
+wait 3000" 0 0 0 ;;
         *) echo "unknown app $app" >&2; exit 2 ;;
     esac
 done
