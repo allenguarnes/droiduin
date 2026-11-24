@@ -348,7 +348,11 @@ mod tests {
             };
             thread::sleep(Duration::from_millis(30));
             c.push(&[3; 40], 1);
-            thread::sleep(Duration::from_millis(30));
+            // The reader took the bytes and is blocked for more (not just late to start).
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while c.ring.available() > 0 && std::time::Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(1));
+            }
             if release {
                 c.release();
             } else {
