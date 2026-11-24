@@ -1,14 +1,14 @@
 //! The CEF client of a [`View`] and its handlers: render (geometry, painting, popups),
 //! display (title, console, progress, cursor), load, life span, request (navigation decisions;
 //! resources are `resource`, certificate errors and authentication `prompts`), find, JS
-//! dialogs (`prompts`), and the DevTools observer that answers `evaluateJavascript`. Each
+//! dialogs (`prompts`), context menu (`editing`), and the DevTools observer that answers `evaluateJavascript`. Each
 //! handler object holds its view.
 
 use std::sync::Arc;
 
 use webview::protocol::{Event, Request};
 
-use super::{View, load, prompts};
+use super::{View, editing, load, prompts};
 use crate::{
     cef::{self, Object, Ref, call, string, userfree, *},
     devtools,
@@ -40,6 +40,7 @@ struct Client {
     request: *mut cef_request_handler_t,
     find: *mut cef_find_handler_t,
     jsdialog: *mut cef_jsdialog_handler_t,
+    context_menu: *mut cef_context_menu_handler_t,
 }
 
 // SAFETY: the handler pointers are our own objects, reference counted atomically.
@@ -57,6 +58,7 @@ impl Drop for Client {
             Object::<_, Arc<View>>::unref(self.request);
             Object::<_, Arc<View>>::unref(self.find);
             Object::<_, Arc<View>>::unref(self.jsdialog);
+            Object::<_, Arc<View>>::unref(self.context_menu);
         }
     }
 }
@@ -78,6 +80,11 @@ getter!(get_life_span_handler, life_span, cef_life_span_handler_t);
 getter!(get_request_handler, request, cef_request_handler_t);
 getter!(get_find_handler, find, cef_find_handler_t);
 getter!(get_jsdialog_handler, jsdialog, cef_jsdialog_handler_t);
+getter!(
+    get_context_menu_handler,
+    context_menu,
+    cef_context_menu_handler_t
+);
 
 pub(super) fn new(view: &Arc<View>) -> *mut cef_client_t {
     let client = Client {
@@ -88,6 +95,7 @@ pub(super) fn new(view: &Arc<View>) -> *mut cef_client_t {
                 on_popup_show: Some(on_popup_show),
                 on_popup_size: Some(on_popup_size),
                 on_paint: Some(on_paint),
+                on_text_selection_changed: Some(editing::on_text_selection_changed),
                 ..Default::default()
             },
             view.clone(),
@@ -148,6 +156,13 @@ pub(super) fn new(view: &Arc<View>) -> *mut cef_client_t {
             },
             view.clone(),
         ),
+        context_menu: Object::create(
+            cef_context_menu_handler_t {
+                run_context_menu: Some(editing::run_context_menu),
+                ..Default::default()
+            },
+            view.clone(),
+        ),
     };
     Object::create(
         cef_client_t {
@@ -158,6 +173,7 @@ pub(super) fn new(view: &Arc<View>) -> *mut cef_client_t {
             get_request_handler: Some(get_request_handler),
             get_find_handler: Some(get_find_handler),
             get_jsdialog_handler: Some(get_jsdialog_handler),
+            get_context_menu_handler: Some(get_context_menu_handler),
             ..Default::default()
         },
         client,

@@ -1100,6 +1100,55 @@ pub type cef_touch_event_t = __BindgenOpaqueArray<[u32; 10usize]>;
 pub const PET_VIEW: cef_paint_element_type_t = 0;
 pub const PET_POPUP: cef_paint_element_type_t = 1;
 pub type cef_paint_element_type_t = ::std::os::raw::c_uint;
+pub const CM_TYPEFLAG_NONE: cef_context_menu_type_flags_t = 0;
+pub const CM_TYPEFLAG_PAGE: cef_context_menu_type_flags_t = 1;
+pub const CM_TYPEFLAG_FRAME: cef_context_menu_type_flags_t = 2;
+pub const CM_TYPEFLAG_LINK: cef_context_menu_type_flags_t = 4;
+pub const CM_TYPEFLAG_MEDIA: cef_context_menu_type_flags_t = 8;
+pub const CM_TYPEFLAG_SELECTION: cef_context_menu_type_flags_t = 16;
+pub const CM_TYPEFLAG_EDITABLE: cef_context_menu_type_flags_t = 32;
+pub type cef_context_menu_type_flags_t = ::std::os::raw::c_uint;
+pub const CM_MEDIATYPE_NONE: cef_context_menu_media_type_t = 0;
+pub const CM_MEDIATYPE_IMAGE: cef_context_menu_media_type_t = 1;
+pub const CM_MEDIATYPE_VIDEO: cef_context_menu_media_type_t = 2;
+pub const CM_MEDIATYPE_AUDIO: cef_context_menu_media_type_t = 3;
+pub const CM_MEDIATYPE_CANVAS: cef_context_menu_media_type_t = 4;
+pub const CM_MEDIATYPE_FILE: cef_context_menu_media_type_t = 5;
+pub const CM_MEDIATYPE_PLUGIN: cef_context_menu_media_type_t = 6;
+pub const CM_MEDIATYPE_NUM_VALUES: cef_context_menu_media_type_t = 7;
+pub type cef_context_menu_media_type_t = ::std::os::raw::c_uint;
+pub const CM_MEDIAFLAG_NONE: cef_context_menu_media_state_flags_t = 0;
+pub const CM_MEDIAFLAG_IN_ERROR: cef_context_menu_media_state_flags_t = 1;
+pub const CM_MEDIAFLAG_PAUSED: cef_context_menu_media_state_flags_t = 2;
+pub const CM_MEDIAFLAG_MUTED: cef_context_menu_media_state_flags_t = 4;
+pub const CM_MEDIAFLAG_LOOP: cef_context_menu_media_state_flags_t = 8;
+pub const CM_MEDIAFLAG_CAN_SAVE: cef_context_menu_media_state_flags_t = 16;
+pub const CM_MEDIAFLAG_HAS_AUDIO: cef_context_menu_media_state_flags_t = 32;
+pub const CM_MEDIAFLAG_CAN_TOGGLE_CONTROLS: cef_context_menu_media_state_flags_t = 64;
+pub const CM_MEDIAFLAG_CONTROLS: cef_context_menu_media_state_flags_t = 128;
+pub const CM_MEDIAFLAG_CAN_PRINT: cef_context_menu_media_state_flags_t = 256;
+pub const CM_MEDIAFLAG_CAN_ROTATE: cef_context_menu_media_state_flags_t = 512;
+pub const CM_MEDIAFLAG_CAN_PICTURE_IN_PICTURE: cef_context_menu_media_state_flags_t = 1024;
+pub const CM_MEDIAFLAG_PICTURE_IN_PICTURE: cef_context_menu_media_state_flags_t = 2048;
+pub const CM_MEDIAFLAG_CAN_LOOP: cef_context_menu_media_state_flags_t = 4096;
+pub type cef_context_menu_media_state_flags_t = ::std::os::raw::c_uint;
+pub const CM_EDITFLAG_NONE: cef_context_menu_edit_state_flags_t = 0;
+pub const CM_EDITFLAG_CAN_UNDO: cef_context_menu_edit_state_flags_t = 1;
+pub const CM_EDITFLAG_CAN_REDO: cef_context_menu_edit_state_flags_t = 2;
+pub const CM_EDITFLAG_CAN_CUT: cef_context_menu_edit_state_flags_t = 4;
+pub const CM_EDITFLAG_CAN_COPY: cef_context_menu_edit_state_flags_t = 8;
+pub const CM_EDITFLAG_CAN_PASTE: cef_context_menu_edit_state_flags_t = 16;
+pub const CM_EDITFLAG_CAN_DELETE: cef_context_menu_edit_state_flags_t = 32;
+pub const CM_EDITFLAG_CAN_SELECT_ALL: cef_context_menu_edit_state_flags_t = 64;
+pub const CM_EDITFLAG_CAN_TRANSLATE: cef_context_menu_edit_state_flags_t = 128;
+pub const CM_EDITFLAG_CAN_EDIT_RICHLY: cef_context_menu_edit_state_flags_t = 256;
+pub type cef_context_menu_edit_state_flags_t = ::std::os::raw::c_uint;
+pub const QM_EDITFLAG_NONE: cef_quick_menu_edit_state_flags_t = 0;
+pub const QM_EDITFLAG_CAN_ELLIPSIS: cef_quick_menu_edit_state_flags_t = 1;
+pub const QM_EDITFLAG_CAN_CUT: cef_quick_menu_edit_state_flags_t = 2;
+pub const QM_EDITFLAG_CAN_COPY: cef_quick_menu_edit_state_flags_t = 4;
+pub const QM_EDITFLAG_CAN_PASTE: cef_quick_menu_edit_state_flags_t = 8;
+pub type cef_quick_menu_edit_state_flags_t = ::std::os::raw::c_uint;
 #[repr(C)]
 pub struct _cef_key_event_t {
     pub size: usize,
@@ -2679,9 +2728,176 @@ pub struct _cef_command_handler_t {
 #[repr(C)]
 #[repr(align(8))]
 #[derive(Default)]
-pub struct _cef_context_menu_handler_t {
-    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 96usize]>,
+pub struct _cef_menu_model_t {
+    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 488usize]>,
 }
+#[repr(C)]
+#[derive(Default)]
+pub struct _cef_run_context_menu_callback_t {
+    pub base: cef_base_ref_counted_t,
+    pub cont: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_run_context_menu_callback_t,
+            command_id: ::std::os::raw::c_int,
+            event_flags: cef_event_flags_t,
+        ),
+    >,
+    pub cancel:
+        ::std::option::Option<unsafe extern "C" fn(self_: *mut _cef_run_context_menu_callback_t)>,
+}
+pub type cef_run_context_menu_callback_t = _cef_run_context_menu_callback_t;
+#[repr(C)]
+#[repr(align(8))]
+#[derive(Default)]
+pub struct _cef_run_quick_menu_callback_t {
+    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 56usize]>,
+}
+#[repr(C)]
+#[derive(Default)]
+pub struct _cef_context_menu_handler_t {
+    pub base: cef_base_ref_counted_t,
+    pub on_before_context_menu: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_context_menu_handler_t,
+            browser: *mut _cef_browser_t,
+            frame: *mut _cef_frame_t,
+            params: *mut _cef_context_menu_params_t,
+            model: *mut _cef_menu_model_t,
+        ),
+    >,
+    pub run_context_menu: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_context_menu_handler_t,
+            browser: *mut _cef_browser_t,
+            frame: *mut _cef_frame_t,
+            params: *mut _cef_context_menu_params_t,
+            model: *mut _cef_menu_model_t,
+            callback: *mut _cef_run_context_menu_callback_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub on_context_menu_command: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_context_menu_handler_t,
+            browser: *mut _cef_browser_t,
+            frame: *mut _cef_frame_t,
+            params: *mut _cef_context_menu_params_t,
+            command_id: ::std::os::raw::c_int,
+            event_flags: cef_event_flags_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub on_context_menu_dismissed: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_context_menu_handler_t,
+            browser: *mut _cef_browser_t,
+            frame: *mut _cef_frame_t,
+        ),
+    >,
+    pub run_quick_menu: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_context_menu_handler_t,
+            browser: *mut _cef_browser_t,
+            frame: *mut _cef_frame_t,
+            location: *const cef_point_t,
+            size: *const cef_size_t,
+            edit_state_flags: cef_quick_menu_edit_state_flags_t,
+            callback: *mut _cef_run_quick_menu_callback_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub on_quick_menu_command: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_context_menu_handler_t,
+            browser: *mut _cef_browser_t,
+            frame: *mut _cef_frame_t,
+            command_id: ::std::os::raw::c_int,
+            event_flags: cef_event_flags_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub on_quick_menu_dismissed: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_context_menu_handler_t,
+            browser: *mut _cef_browser_t,
+            frame: *mut _cef_frame_t,
+        ),
+    >,
+}
+pub type cef_context_menu_handler_t = _cef_context_menu_handler_t;
+#[repr(C)]
+#[derive(Default)]
+pub struct _cef_context_menu_params_t {
+    pub base: cef_base_ref_counted_t,
+    pub get_xcoord: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_context_menu_params_t) -> ::std::os::raw::c_int,
+    >,
+    pub get_ycoord: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_context_menu_params_t) -> ::std::os::raw::c_int,
+    >,
+    pub get_type_flags: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_context_menu_params_t,
+        ) -> cef_context_menu_type_flags_t,
+    >,
+    pub get_link_url: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_context_menu_params_t) -> cef_string_userfree_t,
+    >,
+    pub get_unfiltered_link_url: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_context_menu_params_t) -> cef_string_userfree_t,
+    >,
+    pub get_source_url: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_context_menu_params_t) -> cef_string_userfree_t,
+    >,
+    pub has_image_contents: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_context_menu_params_t) -> ::std::os::raw::c_int,
+    >,
+    pub get_title_text: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_context_menu_params_t) -> cef_string_userfree_t,
+    >,
+    pub get_page_url: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_context_menu_params_t) -> cef_string_userfree_t,
+    >,
+    pub get_frame_url: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_context_menu_params_t) -> cef_string_userfree_t,
+    >,
+    pub get_frame_charset: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_context_menu_params_t) -> cef_string_userfree_t,
+    >,
+    pub get_media_type: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_context_menu_params_t,
+        ) -> cef_context_menu_media_type_t,
+    >,
+    pub get_media_state_flags: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_context_menu_params_t,
+        ) -> cef_context_menu_media_state_flags_t,
+    >,
+    pub get_selection_text: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_context_menu_params_t) -> cef_string_userfree_t,
+    >,
+    pub get_misspelled_word: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_context_menu_params_t) -> cef_string_userfree_t,
+    >,
+    pub get_dictionary_suggestions: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_context_menu_params_t,
+            suggestions: cef_string_list_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub is_editable: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_context_menu_params_t) -> ::std::os::raw::c_int,
+    >,
+    pub is_spell_check_enabled: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_context_menu_params_t) -> ::std::os::raw::c_int,
+    >,
+    pub get_edit_state_flags: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_context_menu_params_t,
+        ) -> cef_context_menu_edit_state_flags_t,
+    >,
+    pub is_custom_menu: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_context_menu_params_t) -> ::std::os::raw::c_int,
+    >,
+}
+pub type cef_context_menu_params_t = _cef_context_menu_params_t;
 #[repr(C)]
 #[repr(align(8))]
 #[derive(Default)]
@@ -4139,6 +4355,11 @@ pub struct Cef {
         threadId: cef_thread_id_t,
         task: *mut cef_task_t,
     ) -> ::std::os::raw::c_int,
+    pub cef_post_delayed_task: unsafe extern "C" fn(
+        threadId: cef_thread_id_t,
+        task: *mut cef_task_t,
+        delay_ms: i64,
+    ) -> ::std::os::raw::c_int,
     pub cef_v8_value_create_undefined: unsafe extern "C" fn() -> *mut cef_v8_value_t,
     pub cef_v8_value_create_null: unsafe extern "C" fn() -> *mut cef_v8_value_t,
     pub cef_v8_value_create_bool:
@@ -4209,6 +4430,8 @@ impl Cef {
         let cef_response_create =
             unsafe { __library.get(b"cef_response_create\0") }.map(|sym| *sym)?;
         let cef_post_task = unsafe { __library.get(b"cef_post_task\0") }.map(|sym| *sym)?;
+        let cef_post_delayed_task =
+            unsafe { __library.get(b"cef_post_delayed_task\0") }.map(|sym| *sym)?;
         let cef_v8_value_create_undefined =
             unsafe { __library.get(b"cef_v8_value_create_undefined\0") }.map(|sym| *sym)?;
         let cef_v8_value_create_null =
@@ -4247,6 +4470,7 @@ impl Cef {
             cef_browser_host_create_browser,
             cef_response_create,
             cef_post_task,
+            cef_post_delayed_task,
             cef_v8_value_create_undefined,
             cef_v8_value_create_null,
             cef_v8_value_create_bool,
@@ -4336,6 +4560,14 @@ impl Cef {
         task: *mut cef_task_t,
     ) -> ::std::os::raw::c_int {
         unsafe { (self.cef_post_task)(threadId, task) }
+    }
+    pub unsafe fn cef_post_delayed_task(
+        &self,
+        threadId: cef_thread_id_t,
+        task: *mut cef_task_t,
+        delay_ms: i64,
+    ) -> ::std::os::raw::c_int {
+        unsafe { (self.cef_post_delayed_task)(threadId, task, delay_ms) }
     }
     pub unsafe fn cef_v8_value_create_undefined(&self) -> *mut cef_v8_value_t {
         unsafe { (self.cef_v8_value_create_undefined)() }

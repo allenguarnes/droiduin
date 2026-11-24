@@ -371,6 +371,25 @@ pub mod dialog {
     pub const BEFORE_UNLOAD: u8 = 3;
 }
 
+/// [`Request::Edit`] commands, on the focused frame.
+pub mod edit {
+    /// Sends the selection to the app ([`super::Event::Copied`]), then deletes it.
+    pub const CUT: u8 = 0;
+    /// Sends the selection to the app ([`super::Event::Copied`]).
+    pub const COPY: u8 = 1;
+    /// Inserts the request's text (the app's clipboard) as typed text.
+    pub const PASTE: u8 = 2;
+    pub const SELECT_ALL: u8 = 3;
+}
+
+/// [`Event::ContextMenu`] flags.
+pub mod menu {
+    /// The menu is over an editable field.
+    pub const EDITABLE: u32 = 1;
+    /// The page has a selection.
+    pub const SELECTION: u32 = 2;
+}
+
 /// `meta` bits of input events: Android's `KeyEvent.META_*` values.
 pub mod meta {
     pub const SHIFT: u32 = 0x1;
@@ -450,6 +469,9 @@ messages! {
         /// `height` inches with these margins (inches); answered by [`Event::Pdf`] with the
         /// same `id`.
         32 PrintPdf { view: u32, id: u32, width: f32, height: f32, top: f32, bottom: f32, left: f32, right: f32 },
+        /// One of [`edit`]; `text` is what [`edit::PASTE`] inserts, empty otherwise. (The
+        /// clipboard is the app's: Chromium's in the helper is its own, not the desktop's.)
+        33 Edit { view: u32, op: u8, text: String },
     }
 }
 
@@ -503,6 +525,12 @@ messages! {
         21 History { view: u32, current: i32, urls: Vec<String>, original_urls: Vec<String>, titles: Vec<String>, certificate: Vec<u8> },
         /// The PDF of [`Request::PrintPdf`] `id`, or why there is none (`data` empty).
         22 Pdf { view: u32, id: u32, data: Vec<u8>, error: String },
+        /// The page's selection was copied or cut (its copy and cut keys, or
+        /// [`Request::Edit`]): the app puts it on its clipboard.
+        23 Copied { view: u32, text: String },
+        /// The user asked for the page's context menu (a right click) at `x, y` px, with
+        /// [`menu`] flags; the app shows it, and its commands come back as [`Request::Edit`].
+        24 ContextMenu { view: u32, x: i32, y: i32, flags: u32 },
     }
 }
 
@@ -637,6 +665,11 @@ mod tests {
                 left: 0.0,
                 right: 1.0,
             },
+            Request::Edit {
+                view: 8,
+                op: edit::PASTE,
+                text: "pasted ü\n".into(),
+            },
         ];
         let mut buf = Vec::new();
         for r in &all {
@@ -670,6 +703,16 @@ mod tests {
                 original_urls: vec!["https://a/".into(), "https://c/".into()],
                 titles: vec!["A".into(), String::new()],
                 certificate: vec![0x30, 0x82],
+            },
+            Event::Copied {
+                view: 1,
+                text: "copied".into(),
+            },
+            Event::ContextMenu {
+                view: 1,
+                x: 10,
+                y: -2,
+                flags: menu::EDITABLE | menu::SELECTION,
             },
         ];
         for e in all {
@@ -755,8 +798,8 @@ mod tests {
         e.encode(&mut buf);
         assert_eq!(u16::from_le_bytes([buf[4], buf[5]]), e.kind());
         assert!(Event::KINDS.contains(&(e.kind(), "Progress")));
-        assert_eq!(Request::KINDS.len(), 32);
-        assert_eq!(Event::KINDS.len(), 22);
+        assert_eq!(Request::KINDS.len(), 33);
+        assert_eq!(Event::KINDS.len(), 24);
     }
 
     #[test]

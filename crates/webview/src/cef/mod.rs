@@ -272,6 +272,22 @@ type Job = Mutex<Option<Box<dyn FnOnce() + Send>>>;
 /// Runs `f` on the CEF thread `thread` (`TID_UI`, `TID_IO`). False if CEF refused it (it is
 /// shutting down).
 pub fn post(thread: cef_thread_id_t, f: impl FnOnce() + Send + 'static) -> bool {
+    // SAFETY: cef_post_task takes the reference the task carries.
+    unsafe { lib().cef_post_task(thread, task(f)) != 0 }
+}
+
+/// [`post`], `delay_ms` milliseconds from now.
+pub fn post_delayed(
+    thread: cef_thread_id_t,
+    delay_ms: i64,
+    f: impl FnOnce() + Send + 'static,
+) -> bool {
+    // SAFETY: cef_post_delayed_task takes the reference the task carries.
+    unsafe { lib().cef_post_delayed_task(thread, task(f), delay_ms) != 0 }
+}
+
+/// A task running `f`, with one reference.
+fn task(f: impl FnOnce() + Send + 'static) -> *mut cef_task_t {
     unsafe extern "C" fn execute(task: *mut cef_task_t) {
         // SAFETY: CEF runs a task it holds a reference to.
         let job = unsafe { Object::<cef_task_t, Job>::state(task) };
@@ -279,15 +295,13 @@ pub fn post(thread: cef_thread_id_t, f: impl FnOnce() + Send + 'static) -> bool 
             f();
         }
     }
-    let task = Object::create(
+    Object::create(
         cef_task_t {
             execute: Some(execute),
             ..Default::default()
         },
         Mutex::new(Some(Box::new(f) as Box<dyn FnOnce() + Send>)),
-    );
-    // SAFETY: cef_post_task takes the reference `task` carries.
-    unsafe { lib().cef_post_task(thread, task) != 0 }
+    )
 }
 
 /// `argv` for `cef_main_args_t`, kept alive with it.

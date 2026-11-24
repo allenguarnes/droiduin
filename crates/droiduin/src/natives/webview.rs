@@ -129,6 +129,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 post_url as *mut c_void,
             ),
             native("nFind", "(ILjava/lang/String;ZZ)V", find as *mut c_void),
+            native("nEdit", "(IILjava/lang/String;)V", edit as *mut c_void),
             native("nStopFinding", "(IZ)V", stop_finding as *mut c_void),
             native("nZoom", "(IF)V", zoom as *mut c_void),
             native(
@@ -499,6 +500,15 @@ extern "system" fn post_url(
         view: view as u32,
         url,
         data,
+    });
+}
+
+extern "system" fn edit(mut env: JNIEnv, _: JClass, view: jint, op: jint, text: JString) {
+    let text = string(&mut env, &text);
+    webview::send(&Request::Edit {
+        view: view as u32,
+        op: op as u8,
+        text,
     });
 }
 
@@ -918,6 +928,8 @@ fn java_exception(env: &mut JNIEnv) -> Option<String> {
 /// | FindResult | ordinal | count << 1, 1 once done | | |
 /// | JsDialog | id | kind | message | default text |
 /// | HttpAuth | id | proxy | host | realm |
+/// | Copied | | | text | |
+/// | ContextMenu | flags | x << 16 \| y (clamped to 0..65535) | | |
 ///
 /// `SslError` and `History` carry bytes and lists: they go to `WebViewHost.onSslError` and
 /// `onHistory` instead.
@@ -1098,6 +1110,11 @@ fn deliver(event: Event) {
             realm,
             proxy,
         } => (*view, *id as i32, i32::from(*proxy), Some(host), realm),
+        Event::Copied { view, text } => (*view, 0, 0, Some(text), ""),
+        Event::ContextMenu { view, x, y, flags } => {
+            let c = |v: &i32| (*v).clamp(0, 0xffff);
+            (*view, *flags as i32, c(x) << 16 | c(y), None, "")
+        }
         Event::Buffer { .. }
         | Event::Cookies { .. }
         | Event::CookieSet { .. }
@@ -1156,7 +1173,7 @@ fn report_failure(env: &mut JNIEnv, result: jni::errors::Result<()>) {
 
 #[cfg(test)]
 mod tests {
-    use ::webview::protocol::{Event, dialog, key, mouse, nav, settings};
+    use ::webview::protocol::{Event, dialog, edit, key, menu, mouse, nav, settings};
 
     const JAVA: &str = include_str!("../../../../framework/src/android/webkit/WebViewHost.java");
 
@@ -1212,6 +1229,12 @@ mod tests {
             ("DIALOG_CONFIRM", u32::from(dialog::CONFIRM)),
             ("DIALOG_PROMPT", u32::from(dialog::PROMPT)),
             ("DIALOG_BEFORE_UNLOAD", u32::from(dialog::BEFORE_UNLOAD)),
+            ("EDIT_CUT", u32::from(edit::CUT)),
+            ("EDIT_COPY", u32::from(edit::COPY)),
+            ("EDIT_PASTE", u32::from(edit::PASTE)),
+            ("EDIT_SELECT_ALL", u32::from(edit::SELECT_ALL)),
+            ("MENU_EDITABLE", menu::EDITABLE),
+            ("MENU_SELECTION", menu::SELECTION),
         ];
         for (name, value) in expected {
             assert_eq!(

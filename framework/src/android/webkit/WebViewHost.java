@@ -53,6 +53,8 @@ final class WebViewHost {
     static final int EV_JS_DIALOG = 18;
     static final int EV_HTTP_AUTH = 20;
     static final int EV_PDF = 22;
+    static final int EV_COPIED = 23;
+    static final int EV_CONTEXT_MENU = 24;
 
     // Request constants (webview::protocol::{nav, mouse, key}).
     static final int NAV_RELOAD = 0;
@@ -83,6 +85,13 @@ final class WebViewHost {
     static final int DIALOG_CONFIRM = 1;
     static final int DIALOG_PROMPT = 2;
     static final int DIALOG_BEFORE_UNLOAD = 3;
+    // Edit commands and context menu flags (webview::protocol::{edit, menu}).
+    static final int EDIT_CUT = 0;
+    static final int EDIT_COPY = 1;
+    static final int EDIT_PASTE = 2;
+    static final int EDIT_SELECT_ALL = 3;
+    static final int MENU_EDITABLE = 1;
+    static final int MENU_SELECTION = 2;
 
     /** JavaScript's {@code undefined} on the bridge (and what void methods return). */
     static final Object UNDEFINED = new Object();
@@ -388,6 +397,7 @@ final class WebViewHost {
             float top, float bottom, float left, float right);
     static native void nBridgeServe();
     static native void nPostUrl(int view, String url, byte[] data);
+    static native void nEdit(int view, int op, String text);
     static native void nFind(int view, String text, boolean forward, boolean findNext);
     static native void nStopFinding(int view, boolean clear);
     static native void nZoom(int view, float pageScale);
