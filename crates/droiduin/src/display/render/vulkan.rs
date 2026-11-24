@@ -8,12 +8,17 @@
 //! and an `acquired` one, swapped in from a spare after `vkAcquireNextImageKHR` returns its
 //! index. Re-acquiring an image proves its previous present (and so the GPU work that waited
 //! on its old `acquired` semaphore) finished, which makes the swap safe without fences.
+//!
+//! `vkCreateInstance` (loader, layer and driver discovery) takes 150-200 ms and needs no
+//! display, so [`prewarm`] starts it while the VM boots and [`Vulkan::new`] takes it over.
 
 use std::{
     ffi::{CStr, c_void},
     io,
     mem::ManuallyDrop,
     ptr,
+    sync::Mutex,
+    thread::JoinHandle,
 };
 
 use ash::{Device, Entry, Instance, khr, vk, vk::Handle};
@@ -28,6 +33,53 @@ use skia_safe::{
 use wayland_client::{Proxy, protocol::wl_surface::WlSurface};
 
 use super::Backend;
+
+type Created = Result<(Entry, Instance), String>;
+
+/// The instance [`prewarm`] is creating, until [`Vulkan::new`] or [`discard`] takes it.
+static EARLY: Mutex<Option<JoinHandle<Created>>> = Mutex::new(None);
+
+/// Starts creating the instance on a thread of its own.
+pub(super) fn prewarm() {
+    let thread = std::thread::Builder::new()
+        .name("droiduin-vk-init".into())
+        .spawn(create_instance);
+    if let Ok(t) = thread {
+        *EARLY.lock().unwrap_or_else(|e| e.into_inner()) = Some(t);
+    }
+}
+
+/// Destroys a prewarmed instance that no backend took (another renderer was chosen), on its
+/// own thread: the caller doesn't wait for a creation still running.
+pub(super) fn discard() {
+    let early = EARLY.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(early) = early {
+        std::thread::spawn(move || {
+            if let Ok(Ok((_entry, instance))) = early.join() {
+                // SAFETY: nothing was created from this instance.
+                unsafe { instance.destroy_instance(None) };
+            }
+        });
+    }
+}
+
+fn create_instance() -> Created {
+    // SAFETY: loads the system Vulkan loader; its entry points follow the Vulkan ABI.
+    let entry = unsafe { Entry::load() }.map_err(|e| e.to_string())?;
+    let app = vk::ApplicationInfo::default()
+        .application_name(c"droiduin")
+        .api_version(vk::API_VERSION_1_1);
+    let exts = [
+        khr::surface::NAME.as_ptr(),
+        khr::wayland_surface::NAME.as_ptr(),
+    ];
+    let info = vk::InstanceCreateInfo::default()
+        .application_info(&app)
+        .enabled_extension_names(&exts);
+    // SAFETY: valid create info.
+    let instance = unsafe { entry.create_instance(&info, None) }.map_err(|e| e.to_string())?;
+    Ok((entry, instance))
+}
 
 fn vk_err(e: vk::Result) -> io::Error {
     io::Error::other(format!("vulkan: {e}"))
@@ -79,20 +131,12 @@ impl Vulkan {
     /// Instance, device and Skia context for `display` (`wl_display*`). Returns the backend
     /// and a device description for the log.
     pub(super) fn new(display: *mut c_void) -> Result<(Vulkan, String), String> {
-        // SAFETY: loads the system Vulkan loader; its entry points follow the Vulkan ABI.
-        let entry = unsafe { Entry::load() }.map_err(|e| e.to_string())?;
-        let app = vk::ApplicationInfo::default()
-            .application_name(c"droiduin")
-            .api_version(vk::API_VERSION_1_1);
-        let exts = [
-            khr::surface::NAME.as_ptr(),
-            khr::wayland_surface::NAME.as_ptr(),
-        ];
-        let info = vk::InstanceCreateInfo::default()
-            .application_info(&app)
-            .enabled_extension_names(&exts);
-        // SAFETY: valid create info; the instance is destroyed on every error path below.
-        let instance = unsafe { entry.create_instance(&info, None) }.map_err(|e| e.to_string())?;
+        let early = EARLY.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let (entry, instance) = match early.map(JoinHandle::join) {
+            Some(Ok(created)) => created?,
+            Some(Err(_)) | None => create_instance()?,
+        };
+        // The instance is destroyed on every error path below.
         // SAFETY: `instance` was created above and nothing else uses it yet.
         unsafe { Self::with_instance(entry, instance, display) }.map_err(|err| {
             let (instance, e) = *err;
