@@ -41,6 +41,9 @@ public class SurfaceView extends View {
     private final Surface mSurface = new Surface();
     private final Rect mSurfaceFrame = new Rect();
     private final int[] mLocation = new int[2];
+    /** The view's visible rect in the window (cut by its ancestors); empty when none. */
+    private final Rect mVisible = new Rect();
+    private final Rect mPlacedVisible = new Rect();
 
     /** Native surface; 0 when there is none. */
     private long mNative;
@@ -196,6 +199,11 @@ public class SurfaceView extends View {
             return;
         }
         getLocationInWindow(mLocation);
+        // Wayland doesn't clip a subsurface to its window (the window grows instead), nor to
+        // the view's ancestors: the surface shows only this part.
+        if (!getGlobalVisibleRect(mVisible)) {
+            mVisible.setEmpty();
+        }
         final int bufferWidth = mRequestedWidth > 0 ? mRequestedWidth : width;
         final int bufferHeight = mRequestedHeight > 0 ? mRequestedHeight : height;
         final boolean created = mNative == 0;
@@ -209,9 +217,10 @@ public class SurfaceView extends View {
         final boolean opaque = !PixelFormat.formatHasAlpha(mFormat);
         if (created || resized || mLocation[0] != mPlacedX || mLocation[1] != mPlacedY
                 || width != mPlacedWidth || height != mPlacedHeight || mZOnTop != mPlacedAbove
-                || opaque != mPlacedOpaque) {
+                || opaque != mPlacedOpaque || !mVisible.equals(mPlacedVisible)) {
             Subsurface.place(mNative, mRoot, mLocation[0], mLocation[1], width, height,
-                    bufferWidth, bufferHeight, mZOnTop, opaque);
+                    bufferWidth, bufferHeight, mZOnTop, opaque, mVisible);
+            mPlacedVisible.set(mVisible);
             mPlacedOpaque = opaque;
             mPlacedX = mLocation[0];
             mPlacedY = mLocation[1];

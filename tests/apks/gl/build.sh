@@ -1,8 +1,8 @@
 #!/bin/sh
 # Builds build/gl.apk, the SurfaceView/GLES test app run by tests/framework/gl.sh:
-# a SurfaceView drawn with lockCanvas from a thread and a GLSurfaceView (GLES 2 + GLUtils), and
-# TextureViews (EGL14 and lockCanvas). Compiles against framework.jar too for droiduin's
-# frame copy (timed by the app).
+# a SurfaceView drawn with lockCanvas from a thread and a GLSurfaceView (GLES 2 + GLUtils), an
+# on-top SurfaceView larger than its parent, and TextureViews (EGL14 and lockCanvas). Compiles
+# against framework.jar too for droiduin's frame copy (timed by the app).
 set -eu
 cd "$(dirname "$0")"
 . ../once.sh

@@ -253,20 +253,20 @@ pub(in crate::natives) fn swap(env: &mut JNIEnv, dpy: usize, surface: usize) -> 
             notify_frame(env, &plan.sub);
         }
     }
-    if plan.pbuffer {
-        if plan.interval > 0
-            && plan.sub.is_paced()
-            && let Some(last) = plan.last_swap
-        {
-            std::thread::sleep(HEADLESS_FRAME.saturating_sub(last.elapsed()));
-        }
-    } else {
-        plan.sub.before_swap(plan.interval > 0);
+    let swap = || {
+        // SAFETY: the driver validates the handles.
+        unsafe { (f.eglSwapBuffers)(p(dpy), p(surface)) }
+    };
+    if !plan.pbuffer {
+        return plan.sub.swap(plan.interval > 0, swap);
     }
-    // SAFETY: the driver validates the handles.
-    let ok = unsafe { (f.eglSwapBuffers)(p(dpy), p(surface)) };
-    plan.sub.after_swap();
-    ok
+    if plan.interval > 0
+        && plan.sub.is_paced()
+        && let Some(last) = plan.last_swap
+    {
+        std::thread::sleep(HEADLESS_FRAME.saturating_sub(last.elapsed()));
+    }
+    swap()
 }
 
 #[cfg(test)]

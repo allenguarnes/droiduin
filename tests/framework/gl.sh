@@ -21,6 +21,10 @@
 #    pixman (no dmabuf), so Mesa presents the GL surface through its wl_shm software path;
 #    the screenshot is probed at both views. Then Space hides the SurfaceView: its surface is
 #    destroyed, and the GLSurfaceView's subsurface and hole move up into its place.
+# 2a. Clipping (-Dgl.clip=1), headless snapshot then live in cage: an on-top 600x300
+#    SurfaceView in a 200x150 parent, wider than the window too. Only the parent's part of it
+#    shows, uncropped and unscaled; scrolling the parent re-crops the static frame, scrolling it
+#    out of view hides the surface, and scrolling back shows it again.
 # 3. TextureViews (-Dgl.texture=1), headless then live in cage: one an EGL14 thread renders
 #    into through its SurfaceTexture (purple, top half yellow: the read back keeps the frame
 #    upright), one filled through lockCanvas and drawn with a transform squeezing it into its
@@ -170,6 +174,55 @@ target/debug/wl-inject --size 420x900 --log "$log" --script "$root/steps" -- \
     -J-Ddroiduin.density=1 "$apk" || fail "wl-inject failed" "$log"
 cat "$headless" "$root/snapshot.log" "$es1" >> "$log"
 
+# ---- 2a. a SurfaceView clipped by its parent and the window ----
+# Parent (20,20) 200x150 (#9e9e9e); frame blue x<100, orange 100..200, magenta beyond.
+clipsnap=$root/clip-snapshot.png
+DROIDUIN_ROOT="$root/prefix" timeout 60 target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 -J-Dgl.clip=1 \
+    "-J-Ddroiduin.snapshot=$PWD/$clipsnap" "$apk" > "$root/clip-snapshot.log" 2>&1 ||
+    fail "clip snapshot run" "$root/clip-snapshot.log"
+java "$root/Probe.java" "$clipsnap" 70 95 '#1565c0' 170 95 '#ff9800' 300 95 '#fafafa' \
+    70 250 '#fafafa' || fail "snapshot shows the SurfaceView outside its parent" \
+    "$root/clip-snapshot.log"
+cat > "$root/steps-clip" <<STEPS
+wait-log "^I/Window: First frame on screen" 30000
+wait-log "^D/Gl: clip drawn 600x300" 15000
+wait 1000
+screenshot $root/clip.png
+expect-pixel 70 95 #1565c0 4
+expect-pixel 170 95 #ff9800 4
+expect-pixel 300 95 #fafafa 4
+expect-pixel 410 95 #fafafa 4
+expect-pixel 70 250 #fafafa 4
+key space
+wait-log "^D/Gl: clip scrolled 100,0"
+wait 1000
+screenshot $root/clip-scrolled.png
+expect-pixel 70 95 #ff9800 4
+expect-pixel 170 95 #e91e63 4
+expect-pixel 300 95 #fafafa 4
+key space
+wait-log "^D/Gl: clip scrolled 100,400"
+wait 1000
+screenshot $root/clip-hidden.png
+expect-pixel 70 95 #9e9e9e 4
+expect-pixel 300 95 #fafafa 4
+key space
+wait-log "^D/Gl: clip scrolled 0,0"
+wait 1000
+screenshot $root/clip-back.png
+expect-pixel 70 95 #1565c0 4
+expect-pixel 170 95 #ff9800 4
+expect-pixel 300 95 #fafafa 4
+key Escape
+wait-exit 10000
+STEPS
+clip=$root/clip.log
+target/debug/wl-inject --size 420x900 --log "$clip" --script "$root/steps-clip" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dgl.clip=1 "$apk" || fail "live clipped SurfaceView" "$clip"
+cat "$root/clip-snapshot.log" "$clip" >> "$log"
+
 # ---- 3. TextureView ----
 texture=$root/texture.log
 DROIDUIN_ROOT="$root/prefix" timeout 60 target/debug/droiduin run --framework target/framework \
@@ -228,4 +281,4 @@ canvas=$(sed -n 's/^D\/Gl: canvas posted \(.*\)$/\1/p' "$root/app.log" | head -1
 sed -n 's/^I\/Gl: \(texture 1080x1920.*\)$/  debug natives: \1/p' "$texture"
 sed -n 's/^I\/Gl: \(es1 GL10 calls.*\)$/  debug natives: \1/p' "$es1"
 echo "ok: gl (headless canvas + GL readback; snapshot composites surfaces; $es1_result; live subsurfaces in cage: $renderer; canvas" \
-    "$canvas; hide + move; TextureView GL + lockCanvas + transform, headless and live)"
+    "$canvas; hide + move; clipped to parent and window; TextureView GL + lockCanvas + transform, headless and live)"
