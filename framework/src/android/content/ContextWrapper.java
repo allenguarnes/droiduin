@@ -289,6 +289,11 @@ public class ContextWrapper extends android.content.Context {
     public void sendBroadcast(android.content.Intent p0, String p1) {
         mBase.sendBroadcast(p0, p1);
     }
+    /** AOSP overrides it to forward too (Context's own throws). */
+    @Override
+    public void sendBroadcast(android.content.Intent p0, String p1, android.os.Bundle p2) {
+        mBase.sendBroadcast(p0, p1, p2);
+    }
     public void sendBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1) {
         mBase.sendBroadcastAsUser(p0, p1);
     }

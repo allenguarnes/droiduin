@@ -1047,6 +1047,12 @@ public final class ContextImpl extends Context {
         Broadcasts.send(p0);
     }
 
+    /** The options ({@code BroadcastOptions}) change nothing for the app's own receivers. */
+    @Override
+    public void sendBroadcast(android.content.Intent p0, String p1, android.os.Bundle p2) {
+        Broadcasts.send(p0);
+    }
+
     @Override
     public void sendBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1) {
         throw new droiduin.NotImplemented("android.content.Context#sendBroadcastAsUser(android.content.Intent,android.os.UserHandle)");

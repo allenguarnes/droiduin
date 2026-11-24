@@ -125,7 +125,15 @@ public class MainActivity extends Activity {
                 + " cells=" + tm.getAllCellInfo().size() + " sms=" + tm.isDeviceSmsCapable()
                 + " playback=" + am.getActivePlaybackConfigurations().size()
                 + " localeMin=" + shadow.isLocalePreferredLineHeightForMinimumUsed()
-                + " bounds=" + shadow.getUseBoundsForWidth());
+                + " bounds=" + shadow.getUseBoundsForWidth()
+                + " replace=" + android.text.TextUtils.replace("^1 and ^2 ^1",
+                        new String[] {"^1", "^2"}, new CharSequence[] {"^2", "y"})
+                + " broadcastOptions=" + android.app.BroadcastOptions.fromBundle(
+                        android.app.BroadcastOptions.makeBasic()
+                                .setDeliveryGroupPolicy(1).setDeliveryGroupMatchingKey("ns", "k")
+                                .toBundle()).getDeliveryGroupMatchingKey());
+        sendBroadcast(new android.content.Intent("com.example.system.NOBODY"), null,
+                android.app.BroadcastOptions.makeBasic().toBundle());
         handlerThread();
         overrideConfiguration();
         transitions();
