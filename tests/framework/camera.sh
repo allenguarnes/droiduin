@@ -10,7 +10,8 @@
 # - Allow: the camera features, Camera2 characteristics, a YUV ImageReader preview (NV21
 #   planes, timestamps that match the capture results, the source's colors), a JPEG still
 #   next to a preview, a SurfaceTexture bound to a GL external texture sampled by a shader,
-#   and the old Camera API (NV21 preview callbacks in the app's buffers, a JPEG picture); the
+#   and the old Camera API (NV21 preview callbacks in the app's buffers, a JPEG picture, a
+#   preview into a GL external texture as Telegram's camera views use it); the
 #   portal is asked for access and a PipeWire remote; in every run with a camera, camcorder
 #   profiles exist exactly when the system FFmpeg has H.264 and AAC encoders;
 # - Allow privately: the same calls see the stand-in camera's placeholder picture, and the
@@ -162,6 +163,7 @@ jpeg got=true format=256 planes=1 soi=true decoded=640x480 foreignTarget=Illegal
 gl frames=true timestamp=true flip=true err=0 varied=true
 camera1 has320=true fps=15000-30000 format=17 focus=fixed badSize=RuntimeException frames=true len=115200 nonzero=true
 camera1 picture=true jpeg=640x480 shutter=1
+camera1 gl frames=true timestamp=true flip=true err=0 varied=true
 done"
 grep -q 'AccessCamera' "$root/allow.portal" && grep -q 'OpenPipeWireRemote' "$root/allow.portal" || {
     echo "FAIL: Allow did not ask the portal for the camera: $(cat "$root/allow.portal")" >&2
@@ -181,6 +183,7 @@ jpeg got=true format=256 planes=1 soi=true decoded=640x480 foreignTarget=Illegal
 gl frames=true timestamp=true flip=true err=0 corner=true center=true
 camera1 has320=true fps=15000-30000 format=17 focus=fixed badSize=RuntimeException frames=true len=115200 corner=57 vu=128
 camera1 picture=true jpeg=640x480 shutter=1
+camera1 gl frames=true timestamp=true flip=true err=0 corner=true center=true
 done"
 if grep -q 'AccessCamera\|OpenPipeWireRemote' "$root/private.portal"; then
     echo "FAIL: Allow privately reached the camera portal: $(cat "$root/private.portal")" >&2
