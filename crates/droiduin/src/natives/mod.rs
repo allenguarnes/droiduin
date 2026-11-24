@@ -28,7 +28,7 @@ mod os;
 mod packages;
 mod permissions;
 mod processes;
-mod resources;
+pub(crate) mod resources;
 mod settings;
 mod sqlite;
 mod surface;

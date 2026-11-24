@@ -881,6 +881,8 @@ public final class ContextImpl extends Context {
                 c -> android.app.role.RoleManager.get());
         service(GRAMMATICAL_INFLECTION_SERVICE, android.app.GrammaticalInflectionManager.class,
                 false, c -> android.app.GrammaticalInflectionManager.get());
+        service(LOCALE_SERVICE, android.app.LocaleManager.class, true,
+                android.app.LocaleManager::create);
         service(DOMAIN_VERIFICATION_SERVICE,
                 android.content.pm.verify.domain.DomainVerificationManager.class, false,
                 c -> android.content.pm.verify.domain.DomainVerificationManager.create(

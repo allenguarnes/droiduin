@@ -8,7 +8,9 @@
 //! is the app's `nativeLibraryDir`). Installing a package again upgrades it in place:
 //! its data dir is kept, and the translation and CDS archive are redone if the dex changed.
 //! The APK's signer certificates go to `data/app/<pkg>/signatures` ([`crate::signers::store_signers`]), where
-//! the framework's PackageManager reads them; signatures are parsed, never verified.
+//! the framework's PackageManager reads them; signatures are parsed, never verified. The
+//! languages the app supports go to `data/app/<pkg>/locales` (`crate::app_locales`), for
+//! the hub.
 //!
 //! An APK without a launcher activity (an app's plugin or a library, such as a manga
 //! reader's source extension) is installed the same way but gets no desktop entry or icons.
@@ -280,6 +282,7 @@ fn install_files(
         remove_dir(&prefix.data_dir(package).join("code_cache/dex2class"))?;
     }
     extract_native_libs(&base, app_dir)?;
+    crate::app_locales::record(&base, manifest, app_dir)?;
 
     let class_path = crate::run::class_path(framework, libraries);
     let vm = app_vm(

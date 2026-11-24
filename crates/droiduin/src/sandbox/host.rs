@@ -23,6 +23,8 @@
 //!     permissions. The app may answer anything but Allow; Allow for storage or location,
 //!     which open the sandbox at the next launch, only stands in for a dialog the user saw:
 //!     when new requests are asked and the group was not answered or denied;
+//!   - `locales <tags>`, `locale-config [<tags>]`: the app's own languages and the ones it
+//!     says it supports (`LocaleManager`), comma-separated BCP-47 tags;
 //!   - `pick <open|tree|save> <multiple|single> <write|read> <title> <name> <initial>
 //!     <mime>...`: the desktop's file chooser (`crate::file_chooser`), opening in `initial`
 //!     (a host path; empty for none) only when the app holds a grant for it, else where
@@ -589,6 +591,30 @@ impl Host {
                     }
                 })?;
                 refused.map_or(Ok(()), refuse)
+            }
+            ["locales", tags] => {
+                let tags = settings::parse_locale_tags(tags)
+                    .ok_or_else(|| io::Error::other("malformed language tags"))?;
+                settings::update_permissions(&permissions, |p| {
+                    p.apps.entry(self.package.clone()).or_default().locales = tags
+                })
+                .map(drop)
+            }
+            ["locale-config", ref tags @ ..] if tags.len() <= 1 => {
+                let tags = match tags.first() {
+                    Some(t) => Some(
+                        settings::parse_locale_tags(t)
+                            .ok_or_else(|| io::Error::other("malformed language tags"))?,
+                    ),
+                    None => None,
+                };
+                settings::update_permissions(&permissions, |p| {
+                    p.apps
+                        .entry(self.package.clone())
+                        .or_default()
+                        .locale_config = tags
+                })
+                .map(drop)
             }
             ["access", group] => {
                 let group =

@@ -20,6 +20,10 @@
 //! (`crate::device`, fixed at launch) stops it the same way, through
 //! `Permissions.onIdentityChanged()`.
 //!
+//! The app's own languages (`LocaleManager`) live in the permissions file too; a change of
+//! them, by the app or in the hub, reaches the framework like a settings change, as
+//! `SystemSettings.onChanged` with no keys, which applies it as a configuration change.
+//!
 //! In the sandbox the store and the permissions are read-only; the app's writes go through
 //! the host process (`crate::sandbox::request`), which checks them.
 
@@ -195,6 +199,30 @@ pub(crate) fn edit_permissions(
     Ok(())
 }
 
+/// Sets the app's own languages (BCP-47 tags in priority order, empty for the system's),
+/// and updates the snapshot at once so the app reads its own write.
+pub(crate) fn set_locales(tags: Vec<String>) -> io::Result<()> {
+    let package = package().ok_or_else(|| io::Error::other("no package"))?;
+    let joined = tags.join(",");
+    edit_permissions(&["locales", &joined], |p| {
+        p.apps.entry(package.to_owned()).or_default().locales = tags
+    })
+}
+
+/// Sets (or with `None`, removes) the languages the app says it supports
+/// (`LocaleManager.setOverrideLocaleConfig`).
+pub(crate) fn set_locale_config(tags: Option<Vec<String>>) -> io::Result<()> {
+    let package = package().ok_or_else(|| io::Error::other("no package"))?;
+    let joined = tags.as_ref().map(|t| t.join(","));
+    let request: &[&str] = match &joined {
+        Some(j) => &["locale-config", j],
+        None => &["locale-config"],
+    };
+    edit_permissions(request, |p| {
+        p.apps.entry(package.to_owned()).or_default().locale_config = tags
+    })
+}
+
 /// Records a real access to `group` for the hub's recent access list.
 pub(crate) fn record_access(group: Group) -> io::Result<()> {
     let package = package().ok_or_else(|| io::Error::other("no package"))?;
@@ -248,8 +276,14 @@ fn on_change(next: &Snapshot) {
         let next = &next;
         let out = match current.as_ref() {
             Some(prev) => (
-                next.settings_differ(prev)
-                    .then(|| next.changed_settings(prev)),
+                if next.settings_differ(prev) {
+                    Some(next.changed_settings(prev))
+                } else {
+                    // The app's languages are a configuration change with no Settings key.
+                    package()
+                        .is_some_and(|p| prev.permissions.locales(p) != next.permissions.locales(p))
+                        .then(Vec::new)
+                },
                 revoked(&prev.permissions, &next.permissions),
                 package().is_some_and(|p| prev.permissions.device(p) != next.permissions.device(p)),
             ),

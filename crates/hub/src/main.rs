@@ -24,6 +24,7 @@ mod brand;
 mod components;
 mod device;
 mod documents;
+mod language;
 mod links;
 mod packages;
 mod paths;

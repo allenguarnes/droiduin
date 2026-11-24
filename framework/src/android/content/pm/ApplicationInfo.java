@@ -80,6 +80,12 @@ public class ApplicationInfo extends android.content.pm.PackageItemInfo implemen
      */
     @droiduin.Internal
     public String primaryCpuAbi;
+    /**
+     * AOSP's hidden field: the {@code <application android:localeConfig>} XML resource, 0
+     * if none ({@link android.app.LocaleConfig} reads it).
+     */
+    @droiduin.Internal
+    public int localeConfigRes;
     public String permission;
     public String processName;
     public String publicSourceDir;
@@ -116,6 +122,7 @@ public class ApplicationInfo extends android.content.pm.PackageItemInfo implemen
         minSdkVersion = p0.minSdkVersion;
         nativeLibraryDir = p0.nativeLibraryDir;
         primaryCpuAbi = p0.primaryCpuAbi;
+        localeConfigRes = p0.localeConfigRes;
         permission = p0.permission;
         processName = p0.processName;
         publicSourceDir = p0.publicSourceDir;
@@ -168,6 +175,11 @@ public class ApplicationInfo extends android.content.pm.PackageItemInfo implemen
     }
     public java.util.Set<java.lang.String> getKnownActivityEmbeddingCerts() {
         return java.util.Collections.emptySet();
+    }
+    /** AOSP's hidden {@code getLocaleConfigRes}: {@link #localeConfigRes}. */
+    @droiduin.Internal
+    public int getLocaleConfigRes() {
+        return localeConfigRes;
     }
     public int getMemtagMode() {
         return MEMTAG_DEFAULT;

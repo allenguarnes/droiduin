@@ -11,7 +11,8 @@
 //!   ([`permissions_path`]): each app's answer per permission [`Group`], the default for new
 //!   requests and the stand-in location, the shared folder mappings ([`Folder`], [`Mapping`],
 //!   resolved against the XDG [`UserDirs`]), each app's sandbox switch and the files and
-//!   folders it keeps from the file chooser ([`DocumentGrant`]); written with
+//!   folders it keeps from the file chooser ([`DocumentGrant`]), its own languages
+//!   (Android 13's per-app language) and the ones it says it supports; written with
 //!   [`update_permissions`].
 //! - [`Identity`]: the device an app sees, Droiduin's own or one of the phone [`Profile`]s
 //!   ([`profiles`]), chosen per app in [`Permissions`].
@@ -88,7 +89,8 @@ pub use host::Host;
 pub use palette::{DynamicColors, NAMES as PALETTE_NAMES, Palette, SHADES as PALETTE_SHADES};
 pub use permissions::{
     AccessLog, AppPermissions, Grant, Group, NewRequests, Permissions, Place, access_log_path,
-    forget_app, parse_coordinates, permissions_path, update as update_permissions,
+    forget_app, parse_coordinates, parse_locale_tags, permissions_path,
+    update as update_permissions,
 };
 pub use storage::{Folder, Mapping, UserDirs};
 pub use store::{Namespace, NightMode, Pref, Renderer, Store, TimeFormat, store_path};

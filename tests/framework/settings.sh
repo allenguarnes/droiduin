@@ -8,6 +8,14 @@
 #   2. live: while the app runs, the script switches the store to light with accent
 #      #cc3366; the Activity relaunches for uiMode + assets (0x80000200) with the light
 #      background and the new palette, and the Secure.ui_night_mode observer fires.
+#   3. per-app languages (LocaleManager): the app (values-de, values-fr, a localeConfig of
+#      en/de/fr) reads its LocaleConfig, is refused another package's languages (unknown:
+#      IllegalArgument; com.example.hello, installed here but not by it: Security), sets and
+#      removes an override LocaleConfig, then sets German: the Activity relaunches for
+#      locale + layout direction (0x2004) with de,en-US and the German string, and gets
+#      ACTION_LOCALE_CHANGED. permissions.toml keeps it, the next launch starts in German,
+#      and an edit of the file as the hub makes it switches the running app to French.
+#      `run` recorded the supported languages for the hub (data/app/<pkg>/locales).
 set -eu
 cd "$(dirname "$0")/../.."
 [ -f target/framework/framework.jar ] || sh framework/build.sh
@@ -102,7 +110,51 @@ case $light in
     *"accent1_500=$light_accent "*"bg=#ffe"*|*"accent1_500=$light_accent "*"bg=#fff"*) ;;
     *) fail "after the change: '$light', want accent1_500=$light_accent and a light bg" "$log" ;;
 esac
+# 3. Per-app languages.
+export XDG_DATA_HOME="$PWD/$root/xdg-data" XDG_CONFIG_HOME="$PWD/$root/xdg-config"
+sh tests/apks/hello/build.sh > /dev/null
+log=$root/install.log
+target/debug/droiduin install --framework target/framework tests/apks/hello/build/hello.apk \
+    > "$log" 2>&1 || fail "installing hello" "$log"
+perms=$root/prefix/data/system/permissions.toml
+log=$root/locales.log
+target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 \
+    -J-Dsettings.locales=set "$apk" > "$log" 2>&1 &
+pid=$!
+trap 'kill $pid 2> /dev/null || true' EXIT
+wait_log '^D/Settings: locale broadcast'
+kill $pid
+wait $pid 2> /dev/null || true
+want='D/Settings: locale app= own= config=en-US default=en-US system=en-US hello=Hello supported=de/en/fr,0,en
+D/Settings: locale missing=IllegalArgument other=Security override=de/fr,de/fr,de/en/fr removed=null
+D/Settings: locale set app=de
+I/Launcher: Relaunching com.example.settings/.MainActivity for config changes 0x2004
+D/Settings: locale app=de own=de config=de,en-US default=de,en-US system=en-US hello=Hallo supported=de/en/fr,0,en
+D/Settings: locale broadcast com.example.settings de'
+got=$(grep '^D/Settings: locale\|^I/Launcher: Relaunching' "$log")
+[ "$got" = "$want" ] || fail "per-app languages: got
+$got
+want
+$want" "$log"
+grep -q '^locales = "de"$' "$perms" || fail "the app's languages are not in $perms" "$log"
+supported=$(tr '\n' ' ' < "$root/prefix/data/app/com.example.settings/locales")
+[ "$supported" = "de en fr " ] || fail "supported languages for the hub: '$supported'" "$log"
+
+log=$root/locales-restart.log
+target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 \
+    -J-Dsettings.locales=1 "$apk" > "$log" 2>&1 &
+pid=$!
+wait_log '^D/Settings: locale app=de own=de config=de,en-US .* hello=Hallo '
+sed 's/^locales = "de"$/locales = "fr"/' "$perms" > "$perms.tmp"
+mv "$perms.tmp" "$perms"
+wait_log '^D/Settings: locale app=fr own=fr config=fr,en-US .* hello=Bonjour '
+kill $pid
+trap - EXIT
+wait $pid 2> /dev/null || true
+grep -q '^I/Launcher: Relaunching com.example.settings/.MainActivity for config changes 0x2004$' \
+    "$log" || fail "no relaunch for the hub's language change" "$log"
+
 if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$root"/*.log; then
     fail "framework gaps or uncaught exceptions" "$log"
 fi
-echo "ok: settings (night, fontScale, Material You accent, TIME_12_24, writes; live relaunch to light + new palette, observer)"
+echo "ok: settings (night, fontScale, Material You accent, TIME_12_24, writes; live relaunch to light + new palette, observer; per-app languages)"

@@ -293,6 +293,8 @@ public final class ManifestInfo {
                         p.getAttributeBooleanValue(i, false));
                 case android.R.attr.hasCode -> flag(info, ApplicationInfo.FLAG_HAS_CODE,
                         p.getAttributeBooleanValue(i, true));
+                case android.R.attr.localeConfig ->
+                        info.localeConfigRes = p.getAttributeResourceValue(i, 0);
                 default -> { }
             }
         }

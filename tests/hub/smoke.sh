@@ -16,6 +16,9 @@
 # for its notifications and Remove for a folder it
 # keeps from the file chooser, then on the Privacy page "Ask each time" for new
 # requests and Tokyo as the custom location reach permissions.toml.
+# Run 6 (after run 2): hello's page offers the languages in its data/app/<pkg>/locales
+# (written here: hello has no translations) under Language; Deutsch reaches
+# permissions.toml as the app's locales, and the row then says so.
 # Run 5: links, in a prefix of its own: two apps whose desktop entries claim
 # examplescheme:, the first the default in mimeapps.list. Make default on the
 # second's page writes it to $XDG_CONFIG_HOME/mimeapps.list, and the Links page
@@ -156,6 +159,30 @@ grep -q '^hub: droiduin install: done' "$root/install.log" || {
 }
 grep -q '^com\.example\.hello	' "$root/prefix/data/system/packages.list" || {
     echo "FAIL: hello not in packages.list" >&2
+    exit 1
+}
+# Run 6: language. On hello's page scrolled 5 notches, the App language menu
+# button is at (940,450); its menu lists System default, Deutsch, Français and 日本語
+# downward, Deutsch at (924,510).
+printf 'de\nfr\nja\n' > "$root/prefix/data/app/com.example.hello/locales"
+cat > "$root/language.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait-log "^hub: app page com.example.hello"
+wait 500
+scroll 600 400 0 5
+wait 500
+click 940 450
+wait 500
+screenshot $root/language-menu.png
+click 924 510
+wait-log "^hub: com.example.hello locales = de"
+wait 300
+screenshot $root/language.png
+EOF
+run_hub language --page app:com.example.hello
+grep -qx 'locales = "de"' "$root/prefix/data/system/permissions.toml" || {
+    echo "FAIL: permissions.toml lacks the app's language" >&2
+    cat "$root/prefix/data/system/permissions.toml" >&2
     exit 1
 }
 # Run 4: permissions. On hello's page, the "Install other apps" switch is at

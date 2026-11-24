@@ -221,7 +221,8 @@ fn text_attr(p: &XmlParser, table: &ResourceTable, id: u32, name: &str) -> Resul
     }
 }
 
-fn resource_string(table: &ResourceTable, id: u32) -> Result<Option<String>> {
+/// The string value of resource `id` (a file resource's path) under the table's config.
+pub(crate) fn resource_string(table: &ResourceTable, id: u32) -> Result<Option<String>> {
     let Some(entry) = table.entry(id)? else {
         return Ok(None);
     };
