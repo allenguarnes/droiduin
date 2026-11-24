@@ -143,17 +143,17 @@ public abstract class Context {
         throw new droiduin.NotImplemented("android.content.Context#bindIsolatedService(android.content.Intent,int,java.lang.String,java.util.concurrent.Executor,android.content.ServiceConnection)");
     }
     public boolean bindIsolatedService(android.content.Intent p0, android.content.Context.BindServiceFlags p1, String p2, java.util.concurrent.Executor p3, android.content.ServiceConnection p4) {
-        throw new droiduin.NotImplemented("android.content.Context#bindIsolatedService(android.content.Intent,android.content.Context.BindServiceFlags,java.lang.String,java.util.concurrent.Executor,android.content.ServiceConnection)");
+        return bindIsolatedService(p0, p1.intValue(), p2, p3, p4);
     }
     public abstract boolean bindService(android.content.Intent p0, android.content.ServiceConnection p1, int p2);
     public boolean bindService(android.content.Intent p0, android.content.ServiceConnection p1, android.content.Context.BindServiceFlags p2) {
-        throw new droiduin.NotImplemented("android.content.Context#bindService(android.content.Intent,android.content.ServiceConnection,android.content.Context.BindServiceFlags)");
+        return bindService(p0, p1, p2.intValue());
     }
     public boolean bindService(android.content.Intent p0, int p1, java.util.concurrent.Executor p2, android.content.ServiceConnection p3) {
         throw new droiduin.NotImplemented("android.content.Context#bindService(android.content.Intent,int,java.util.concurrent.Executor,android.content.ServiceConnection)");
     }
     public boolean bindService(android.content.Intent p0, android.content.Context.BindServiceFlags p1, java.util.concurrent.Executor p2, android.content.ServiceConnection p3) {
-        throw new droiduin.NotImplemented("android.content.Context#bindService(android.content.Intent,android.content.Context.BindServiceFlags,java.util.concurrent.Executor,android.content.ServiceConnection)");
+        return bindService(p0, p1.intValue(), p2, p3);
     }
     public boolean bindServiceAsUser(android.content.Intent p0, android.content.ServiceConnection p1, int p2, android.os.UserHandle p3) {
         throw new droiduin.NotImplemented("android.content.Context#bindServiceAsUser(android.content.Intent,android.content.ServiceConnection,int,android.os.UserHandle)");
@@ -217,8 +217,9 @@ public abstract class Context {
     public abstract android.content.Context getApplicationContext();
     public abstract android.content.pm.ApplicationInfo getApplicationInfo();
     public abstract android.content.res.AssetManager getAssets();
+    /** This process's uid and pid with the context's op package and attribution tag. */
     public android.content.AttributionSource getAttributionSource() {
-        throw new droiduin.NotImplemented("android.content.Context#getAttributionSource()");
+        return AttributionSource.of(getOpPackageName(), getAttributionTag());
     }
     public String getAttributionTag() {
         return null; // AOSP: no attribution context was created
@@ -404,11 +405,26 @@ public abstract class Context {
     public void updateServiceGroup(android.content.ServiceConnection p0, int p1, int p2) {
         throw new droiduin.NotImplemented("android.content.Context#updateServiceGroup(android.content.ServiceConnection,int,int)");
     }
+    /**
+     * {@code BIND_*} flags as a long. The int overloads they go to keep the low 32 bits: the
+     * long-only flags (isolated-process sharing) have no meaning with every service in-process.
+     */
     public static final class BindServiceFlags {
-        BindServiceFlags() {
+        private final long mValue;
+
+        BindServiceFlags(long value) {
+            mValue = value;
         }
         public static android.content.Context.BindServiceFlags of(long p0) {
-            throw new droiduin.NotImplemented("android.content.Context.BindServiceFlags#of(long)");
+            return new BindServiceFlags(p0);
+        }
+        /** The flags. Hidden on Android. */
+        @droiduin.Internal
+        public long getValue() {
+            return mValue;
+        }
+        int intValue() {
+            return (int) mValue;
         }
     }
 }

@@ -83,6 +83,7 @@ public class NotificationManager {
     private static NotificationManager sInstance;
 
     private final android.content.Context mContext;
+    private volatile String mDelegate;
     private final android.os.Handler mHandler =
             new android.os.Handler(android.os.Looper.getMainLooper());
     private final java.util.LinkedHashMap<String, NotificationChannel> mChannels =
@@ -644,8 +645,9 @@ public class NotificationManager {
     public synchronized java.util.List<android.app.NotificationChannel> getNotificationChannels() {
         return new java.util.ArrayList<>(mChannels.values());
     }
+    /** The package last allowed to post for this app ({@link #setNotificationDelegate}). */
     public String getNotificationDelegate() {
-        return null;
+        return mDelegate;
     }
     public android.app.NotificationManager.Policy getNotificationPolicy() {
         throw new droiduin.NotImplemented("android.app.NotificationManager#getNotificationPolicy()");
@@ -711,8 +713,12 @@ public class NotificationManager {
     public final void setInterruptionFilter(int p0) {
         throw new droiduin.NotImplemented("android.app.NotificationManager#setInterruptionFilter(int)");
     }
+    /**
+     * Records the package allowed to post for this app, null to revoke. No other app's process
+     * posts here, so the delegate is remembered for {@link #getNotificationDelegate} only.
+     */
     public void setNotificationDelegate(String p0) {
-        throw new droiduin.NotImplemented("android.app.NotificationManager#setNotificationDelegate(java.lang.String)");
+        mDelegate = p0;
     }
     public void setNotificationPolicy(android.app.NotificationManager.Policy p0) {
         throw new droiduin.NotImplemented("android.app.NotificationManager#setNotificationPolicy(android.app.NotificationManager.Policy)");

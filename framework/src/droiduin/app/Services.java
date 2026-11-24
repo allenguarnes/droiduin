@@ -30,7 +30,8 @@ import java.util.concurrent.Executor;
  * objects: {@code onServiceConnected} hands over exactly what {@code onBind} returned.
  * Services live as long as the process; nothing restarts them. A service of another of the
  * app's processes ({@link Processes}) is started there if that process runs; binding and
- * stopping stay in this process.
+ * stopping stay in this process. Services declared {@code android:isolatedProcess} are
+ * refused (start returns null, bind false): see {@link #refuseIsolated}.
  */
 public final class Services {
     private static final String TAG = "Services";
@@ -118,6 +119,21 @@ public final class Services {
         return found.isEmpty() ? null : found.get(0).serviceInfo;
     }
 
+    /**
+     * Whether {@code info} is an {@code android:isolatedProcess} service, which can't run: its
+     * code expects a disposable, sandboxed process of its own (it may install a seccomp filter
+     * or end its process), and no such process exists here, so starting it in the app's
+     * process could take the app down. Logs the refusal.
+     */
+    private static boolean refuseIsolated(ServiceInfo info, String what, Intent intent) {
+        if ((info.flags & ServiceInfo.FLAG_ISOLATED_PROCESS) == 0) {
+            return false;
+        }
+        Log.w(TAG, "Unable to " + what + " service " + intent
+                + ": isolated processes are not supported");
+        return true;
+    }
+
     private static Record record(ServiceInfo info) {
         Record r = sRecords.get(info.name);
         if (r == null) {
@@ -134,6 +150,9 @@ public final class Services {
         ServiceInfo info = resolve(intent);
         if (info == null) {
             Log.w(TAG, "Unable to start service " + intent + ": not found");
+            return null;
+        }
+        if (refuseIsolated(info, "start", intent)) {
             return null;
         }
         final Intent copy = new Intent(intent).setComponent(
@@ -209,6 +228,9 @@ public final class Services {
         ServiceInfo info = resolve(intent);
         if (info == null) {
             Log.w(TAG, "Unable to bind service " + intent + ": not found");
+            return false;
+        }
+        if (refuseIsolated(info, "bind", intent)) {
             return false;
         }
         final Record r;

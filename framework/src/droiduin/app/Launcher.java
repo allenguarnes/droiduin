@@ -238,14 +238,40 @@ public final class Launcher {
         }
     }
 
-    /** Makes the resumed Activity's decor the window's content. */
+    /**
+     * Makes the resumed Activity's decor the window's content. An Activity that is not visible
+     * yet ({@code setVisible(false)}, a {@code windowNoDisplay} theme) gets it once it adds its
+     * window ({@code setVisible(true)}).
+     */
     private void show() {
+        if (mWindow == null) {
+            return;
+        }
         // Activity.performResume attached the decor to its window root.
         android.view.View decor = mActivity.getWindow().peekDecorView();
-        if (mWindow != null && decor != null
-                && decor.getParent() instanceof droiduin.view.ViewRoot) {
-            mWindow.attach((droiduin.view.ViewRoot) decor.getParent(), mTask.closeRequest());
+        if (decor != null && decor.getParent() instanceof droiduin.view.ViewRoot root) {
+            mWindow.attach(root, mTask.closeRequest());
+            return;
         }
+        if (mActivity.isFinishing()) {
+            return;
+        }
+        final Activity activity = mActivity;
+        activity.getWindow().getDecorView().addOnAttachStateChangeListener(
+                new android.view.View.OnAttachStateChangeListener() {
+                    @Override
+                    public void onViewAttachedToWindow(android.view.View v) {
+                        v.removeOnAttachStateChangeListener(this);
+                        if (mActivity == activity && mWindow != null
+                                && v.getParent() instanceof droiduin.view.ViewRoot root) {
+                            mWindow.attach(root, mTask.closeRequest());
+                        }
+                    }
+
+                    @Override
+                    public void onViewDetachedFromWindow(android.view.View v) {
+                    }
+                });
     }
 
     /**
@@ -479,6 +505,7 @@ public final class Launcher {
         // dataDir is <prefix>/data/data/<package>.
         android.os.Environment.setDataDirectory(dataDir.getAbsoluteFile().getParentFile()
                 .getParentFile());
+        droiduin.security.KeystoreProvider.install(dataDir);
         final String applicationClass = args[4].isEmpty() ? null : args[4];
         final int theme = Integer.decode(args[5]);
         final String label = args[6];
