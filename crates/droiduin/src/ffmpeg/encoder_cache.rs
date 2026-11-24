@@ -12,10 +12,15 @@
 //! `VK_ICD_FILENAMES`). Only system paths count, which the sandbox shows as the host does.
 //! A missing, corrupt or stale file means a new probe, which rewrites it (atomically).
 //!
-//! Inside the sandbox the prefix's `data/system` is read-only: a stale cache there asks the
-//! host process, which runs `droiduin media-codecs` outside the sandbox to probe and write it,
-//! then reads the result. The host never takes a list from the app, so one app can't change
-//! the codecs another one sees. `droiduin setup` writes the cache too.
+//! The probe itself always runs in a helper process, `droiduin media-codecs`, which its parent
+//! kills after [`HELPER_LIMIT`] ([`probe_in_helper`]): a hardware runtime stuck in its driver
+//! can keep process-wide locks (the dynamic loader's) for good, which would hang whichever
+//! process probed, even at exit. Outside the sandbox the app starts the helper itself; inside
+//! it the prefix's `data/system` is read-only, so the app asks the host process, which runs
+//! the helper outside the sandbox, then reads the result. The host never takes a list from
+//! the app, so one app can't change the codecs another one sees. `droiduin setup` runs the
+//! helper too. When the helper fails, the app probes software encoders only, in-process: they
+//! touch no driver.
 //!
 //! Decoders need no cache: `codec::available` only looks them up, without opening any.
 
@@ -27,7 +32,8 @@ use std::{
     hash::{Hash, Hasher},
     io,
     path::{Path, PathBuf},
-    time::{Instant, UNIX_EPOCH},
+    process::{Command, Stdio},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 use prefix::Prefix;
@@ -87,12 +93,19 @@ impl Key {
     }
 }
 
-/// The encoders that open here: from the cache when it is current, else probed (and the
-/// cache rewritten). Logs which, with the time it took.
+/// How long a helper may take before its parent kills it: the probe's own limit, plus room to
+/// start, load FFmpeg and write the cache.
+pub(crate) const HELPER_LIMIT: Duration =
+    encoders::PROBE_LIMIT.saturating_add(Duration::from_secs(10));
+
+/// The encoders that open here: from the cache when it is current, else probed by a helper
+/// process (which rewrites the cache), else the software ones probed here. Logs which, with
+/// the time it took.
 pub(super) fn encoders(api: &'static Api) -> Vec<&'static Backend> {
     let t0 = Instant::now();
     let key = Key::of(api);
-    let path = Prefix::from_env().ok().map(|p| p.media_codecs());
+    let prefix = Prefix::from_env().ok();
+    let path = prefix.as_ref().map(Prefix::media_codecs);
     let cached = || path.as_deref().and_then(|p| read(p, &key));
     let log = |how: &str| {
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -102,56 +115,94 @@ pub(super) fn encoders(api: &'static Api) -> Vec<&'static Backend> {
         log("from cache");
         return list;
     }
-    let sandboxed = crate::sandbox::host_socket().is_some();
-    if sandboxed {
-        match crate::sandbox::request(&["media-codecs"]) {
-            Ok(()) => match cached() {
-                Some(list) => {
-                    log("probed by the host process");
-                    return list;
-                }
-                None => eprintln!("W/droiduin: media codecs: the host's probe has another key"),
-            },
-            Err(e) => eprintln!("W/droiduin: media codecs: the host didn't probe: {e}"),
-        }
+    let (probed, by) = match &prefix {
+        // The host bounds its helper, so wait for it a little longer than that.
+        _ if crate::sandbox::host_socket().is_some() => (
+            crate::sandbox::request_within(
+                &["media-codecs"],
+                HELPER_LIMIT + Duration::from_secs(5),
+            ),
+            "the host process",
+        ),
+        Some(prefix) => (probe_in_helper(&prefix.root), "a helper process"),
+        None => (Err(io::Error::other("no prefix")), "a helper process"),
+    };
+    match probed {
+        Ok(()) => match cached() {
+            Some(list) => {
+                log(&format!("probed by {by}"));
+                return list;
+            }
+            None => eprintln!("W/droiduin: media codecs: {by} probed with another key"),
+        },
+        Err(e) => eprintln!("W/droiduin: media codecs: {by} didn't probe: {e}"),
     }
-    let list = encoders::probe(api);
-    if !sandboxed
-        && let Some(p) = &path
-        && let Err(e) = write(p, &key, &list)
-    {
-        eprintln!("W/droiduin: media codecs: {}: {e}", p.display());
-    }
-    log("probed");
+    let list = encoders::probe(api, false);
+    log("probed here, software only");
     list
 }
 
-/// `droiduin media-codecs` (internal; the sandbox host and `setup` run it): probes and writes
-/// the prefix's cache unless it is current.
+/// Runs `droiduin media-codecs` for the prefix at `root` and waits for it, killing it after
+/// [`HELPER_LIMIT`]; `Ok` when it wrote the cache (or found it current).
+pub(crate) fn probe_in_helper(root: &Path) -> io::Result<()> {
+    let mut child = Command::new(std::env::current_exe()?)
+        .arg("media-codecs")
+        .env("DROIDUIN_ROOT", root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()?;
+    let deadline = Instant::now() + HELPER_LIMIT;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return match status.success() {
+                true => Ok(()),
+                false => Err(io::Error::other(format!("media-codecs: {status}"))),
+            };
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "media-codecs did not finish in {} s; killed",
+                    HELPER_LIMIT.as_secs()
+                ),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// `droiduin media-codecs` (internal; [`probe_in_helper`] runs it): probes and writes the
+/// prefix's cache unless it is current.
 pub(crate) fn run(args: &[String]) -> crate::Result<()> {
     if !args.is_empty() {
         return Err(crate::USAGE.into());
     }
-    // Backstop: under load a probe thread has spun in a driver while this process hung
-    // somewhere the probe's own time limit doesn't cover, and the host waited on it for good.
-    // Whatever the state, leave after the limit plus room to write the cache.
+    // The parent kills this process at the limit; this covers a parent that died first. Only
+    // a raw write and `_exit` after the sleep: a stuck probe thread can hold the loader's and
+    // the allocator's locks.
     std::thread::spawn(|| {
-        std::thread::sleep(encoders::PROBE_LIMIT + std::time::Duration::from_secs(20));
-        eprintln!("W/droiduin: media codecs: the probe did not finish; giving up");
-        // SAFETY: ends the process; nothing after this needs cleanup.
-        unsafe { ::libc::_exit(3) }
+        std::thread::sleep(HELPER_LIMIT);
+        let msg = b"W/droiduin: media codecs: the probe did not finish; giving up\n";
+        // SAFETY: write(2) of a static buffer, then ends the process with nothing to clean up.
+        unsafe {
+            ::libc::write(2, msg.as_ptr().cast(), msg.len());
+            ::libc::_exit(3)
+        }
     });
     refresh(&Prefix::from_env()?)?;
-    // A probe thread stuck in a driver (see `encoders::probe`) can hold a lock the driver's
-    // exit handlers wait for, so a normal exit would hang the host waiting for this process.
-    // The cache is written: leave without running them.
+    // A probe thread stuck in a driver (see `encoders::probe`) can hold a lock the exit
+    // handlers wait for, so a normal exit could hang. The cache is written: leave without
+    // running them.
     // SAFETY: ends the process; nothing after this needs cleanup.
     unsafe { ::libc::_exit(0) }
 }
 
 /// Probes and writes `prefix`'s cache unless it is current; nothing without FFmpeg. Silences
 /// FFmpeg's log for the rest of the process.
-pub(crate) fn refresh(prefix: &Prefix) -> io::Result<()> {
+fn refresh(prefix: &Prefix) -> io::Result<()> {
     let Some(api) = api::api() else {
         return Ok(());
     };
@@ -161,7 +212,7 @@ pub(crate) fn refresh(prefix: &Prefix) -> io::Result<()> {
         // This process only probes: the failures FFmpeg reports are the expected answers.
         // SAFETY: sets a global level; AV_LOG_QUIET.
         unsafe { (api.av_log_set_level)(-8) };
-        write(&path, &key, &encoders::probe(api))?;
+        write(&path, &key, &encoders::probe(api, true))?;
     }
     Ok(())
 }

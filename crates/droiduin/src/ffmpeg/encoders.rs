@@ -3,12 +3,13 @@
 //! order of preference. [`probe`] keeps the first hardware and the first software encoder of
 //! each type that opens at a small size and turns a test frame into a packet (some drivers
 //! open an encoder and then fail on the first frame, or encode nothing: NVIDIA's VA-API driver
-//! only decodes), so the list shows only encoders that work on this machine. The types are
-//! probed in parallel; within one, a candidate is tried only when the ones before it failed
-//! (some print to stderr when they open). A candidate that hangs in its driver does not hold
-//! the probe: after [`PROBE_LIMIT`] the types still probing count as having none, and the
-//! hung candidates are named in the log. [`available`] takes the result from the prefix's
-//! cache (`encoder_cache.rs`), probing only when the machine's configuration changed.
+//! only decodes), so the list shows only encoders that work on this machine. Within a type, a
+//! candidate is tried only when the ones before it failed (some print to stderr when they
+//! open). Software types are probed in parallel; hardware ones one after another on one
+//! thread, because two driver runtimes starting at once can deadlock (see [`probe`]). After
+//! [`PROBE_LIMIT`] the types still probing count as having none, and the candidates they are
+//! stuck on are named in the log. [`available`] takes the result from the prefix's cache
+//! (`encoder_cache.rs`), which a separate process probes, never the app's own.
 
 use std::{
     ffi::CStr,
@@ -342,14 +343,23 @@ pub(crate) fn available() -> &'static [&'static Backend] {
     LIST.get_or_init(|| api::api().map(encoder_cache::encoders).unwrap_or_default())
 }
 
-/// How long the whole probe may take (normally 1-3 s, most of it a hardware runtime's
+/// How long the whole probe may take (normally 1-3 s, most of it the hardware runtimes'
 /// start). A type still probing then has no encoder.
 pub(super) const PROBE_LIMIT: Duration = Duration::from_secs(20);
 
 /// Tries the candidates: per type, the first hardware encoder that works, then the first
-/// software one, in [`BACKENDS`] order. Types not answered within [`PROBE_LIMIT`] are left
-/// out; their threads are abandoned (the probing process exits, or keeps them parked).
-pub(super) fn probe(api: &'static Api) -> Vec<&'static Backend> {
+/// software one, in [`BACKENDS`] order; with `hardware` false, only the software ones. Types
+/// not answered within [`PROBE_LIMIT`] are left out; their threads are abandoned.
+///
+/// Hardware types are probed in sequence on one thread. In parallel, NVIDIA's runtimes
+/// deadlocked: NVIDIA's VA-API driver calls `cuInit` from its library constructor, inside
+/// `dlopen` (holding the loader lock), and spun waiting for an NVENC open on another thread
+/// that was itself inside `cuInit`, waiting for that lock to `dlopen`. The stuck thread then
+/// keeps the loader lock for good, and the process can't even register a thread-local
+/// destructor (which the main thread's first blocking channel receive does): so only the
+/// helper process runs the hardware probe (`encoder_cache::probe_in_helper`), and its parent
+/// kills it at a hard limit.
+pub(super) fn probe(api: &'static Api, hardware: bool) -> Vec<&'static Backend> {
     let opens = move |backend: &'static Backend| {
         // SAFETY: a plain lookup.
         let present =
@@ -360,22 +370,37 @@ pub(super) fn probe(api: &'static Api) -> Vec<&'static Backend> {
     let groups: Vec<_> = BACKENDS
         .chunk_by(|a, b| a.mime == b.mime && a.is_hardware() == b.is_hardware())
         .collect();
+    // One thread per software group, one for all hardware groups.
+    let (hw, sw): (Vec<usize>, Vec<usize>) =
+        (0..groups.len()).partition(|&i| groups[i][0].is_hardware());
+    let mut jobs: Vec<Vec<usize>> = sw.into_iter().map(|i| vec![i]).collect();
+    if hardware && !hw.is_empty() {
+        jobs.push(hw);
+    }
     let (tx, rx) = mpsc::channel();
     // The candidate each group is trying, to name it if it hangs.
     let trying: Vec<_> = groups.iter().map(|_| Arc::new(Mutex::new(None))).collect();
-    for (i, &group) in groups.iter().enumerate() {
-        let (sender, trying) = (tx.clone(), trying[i].clone());
+    for job in jobs {
+        let (sender, trying) = (tx.clone(), trying.clone());
+        let groups = groups.clone();
         let spawned = std::thread::Builder::new()
             .name("encoder-probe".into())
-            .spawn(move || {
-                let found = group.iter().find(|&b| {
-                    *trying.lock().unwrap_or_else(|e| e.into_inner()) = Some(b.ffmpeg);
-                    opens(b)
-                });
-                let _ = sender.send((i, found));
+            .spawn({
+                let job = job.clone();
+                move || {
+                    for i in job {
+                        let found = groups[i].iter().find(|&b| {
+                            *trying[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(b.ffmpeg);
+                            opens(b)
+                        });
+                        let _ = sender.send((i, found));
+                    }
+                }
             });
         if spawned.is_err() {
-            let _ = tx.send((i, None));
+            for i in job {
+                let _ = tx.send((i, None));
+            }
         }
     }
     drop(tx);
