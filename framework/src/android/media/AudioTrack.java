@@ -246,7 +246,9 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
         this(p0, p1, p2, p3, p4, PERFORMANCE_MODE_NONE);
     }
     public void addOnCodecFormatChangedListener(java.util.concurrent.Executor p0, android.media.AudioTrack.OnCodecFormatChangedListener p1) {
-        throw new droiduin.NotImplemented("android.media.AudioTrack#addOnCodecFormatChangedListener(java.util.concurrent.Executor,android.media.AudioTrack.OnCodecFormatChangedListener)");
+        java.util.Objects.requireNonNull(p0);
+        java.util.Objects.requireNonNull(p1);
+        // PCM only: there is no codec format to change.
     }
     public void addOnRoutingChangedListener(android.media.AudioRouting.OnRoutingChangedListener p0, android.os.Handler p1) {
         // The output never changes route.
@@ -255,7 +257,11 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
         // The output never changes route.
     }
     public int attachAuxEffect(int p0) {
-        throw new droiduin.NotImplemented("android.media.AudioTrack#attachAuxEffect(int)");
+        if (mState == STATE_UNINITIALIZED) {
+            return ERROR_INVALID_OPERATION;
+        }
+        // No effects exist (AudioEffect): only detaching (id 0) is valid.
+        return p0 == 0 ? SUCCESS : ERROR_BAD_VALUE;
     }
     public android.media.VolumeShaper createVolumeShaper(android.media.VolumeShaper.Configuration p0) {
         throw new droiduin.NotImplemented("android.media.AudioTrack#createVolumeShaper(android.media.VolumeShaper.Configuration)");
@@ -276,7 +282,7 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
         return mAttributes;
     }
     public float getAudioDescriptionMixLeveldB() {
-        throw new droiduin.NotImplemented("android.media.AudioTrack#getAudioDescriptionMixLeveldB()");
+        return Float.NEGATIVE_INFINITY;
     }
     public int getAudioFormat() {
         return mEncoding;
@@ -297,7 +303,7 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
         return mChannelCount;
     }
     public int getDualMonoMode() {
-        throw new droiduin.NotImplemented("android.media.AudioTrack#getDualMonoMode()");
+        return DUAL_MONO_MODE_OFF;
     }
     public android.media.AudioFormat getFormat() {
         return mFormat;
@@ -311,7 +317,7 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
         return 1.0f;
     }
     public android.os.PersistableBundle getMetrics() {
-        throw new droiduin.NotImplemented("android.media.AudioTrack#getMetrics()");
+        return new android.os.PersistableBundle();
     }
     public static int getMinBufferSize(int p0, int p1, int p2) {
         int channels = AudioFormat.channelCountFromOutMask(p1);
@@ -337,10 +343,12 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
         return mMarker;
     }
     public int getOffloadDelay() {
-        throw new droiduin.NotImplemented("android.media.AudioTrack#getOffloadDelay()");
+        // Tracks are never offloaded (offload is unsupported), so AOSP's non-offloaded answer.
+        throw new IllegalStateException("Illegal query of delay on non-offloaded track");
     }
     public int getOffloadPadding() {
-        throw new droiduin.NotImplemented("android.media.AudioTrack#getOffloadPadding()");
+        // Tracks are never offloaded (offload is unsupported), so AOSP's non-offloaded answer.
+        throw new IllegalStateException("Illegal query of padding on non-offloaded track");
     }
     public int getPerformanceMode() {
         return mPerformanceMode;
@@ -356,7 +364,9 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
         }
     }
     public android.media.PlaybackParams getPlaybackParams() {
-        throw new droiduin.NotImplemented("android.media.AudioTrack#getPlaybackParams()");
+        // The output plays at the track's own rate: speed and pitch stay 1.
+        return new PlaybackParams().setSpeed(1f).setPitch(1f)
+                .setAudioFallbackMode(PlaybackParams.AUDIO_FALLBACK_MODE_DEFAULT);
     }
     public int getPlaybackRate() {
         return mSampleRate;
@@ -433,7 +443,11 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
         schedulePoll();
     }
     public void registerStreamEventCallback(java.util.concurrent.Executor p0, android.media.AudioTrack.StreamEventCallback p1) {
-        throw new droiduin.NotImplemented("android.media.AudioTrack#registerStreamEventCallback(java.util.concurrent.Executor,android.media.AudioTrack.StreamEventCallback)");
+        if (p1 == null) {
+            throw new IllegalArgumentException("Illegal null StreamEventCallback");
+        }
+        // Tracks are never offloaded (offload is unsupported), so AOSP's non-offloaded answer.
+        throw new IllegalStateException("Cannot register StreamEventCallback on non-offloaded AudioTrack");
     }
     public void release() {
         long h;
@@ -469,7 +483,7 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
         }
     }
     public void removeOnCodecFormatChangedListener(android.media.AudioTrack.OnCodecFormatChangedListener p0) {
-        throw new droiduin.NotImplemented("android.media.AudioTrack#removeOnCodecFormatChangedListener(android.media.AudioTrack.OnCodecFormatChangedListener)");
+        java.util.Objects.requireNonNull(p0);
     }
     public void removeOnRoutingChangedListener(android.media.AudioRouting.OnRoutingChangedListener p0) {
         // The output never changes route.
@@ -478,10 +492,16 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
         // The output never changes route.
     }
     public boolean setAudioDescriptionMixLeveldB(float p0) {
-        throw new droiduin.NotImplemented("android.media.AudioTrack#setAudioDescriptionMixLeveldB(float)");
+        if (Float.isNaN(p0) || p0 > 48.0f) {
+            throw new IllegalArgumentException("level is out of range" + p0);
+        }
+        return false; // No audio description mixing.
     }
     public int setAuxEffectSendLevel(float p0) {
-        throw new droiduin.NotImplemented("android.media.AudioTrack#setAuxEffectSendLevel(float)");
+        if (mState == STATE_UNINITIALIZED) {
+            return ERROR_INVALID_OPERATION;
+        }
+        return p0 < 0 ? ERROR : SUCCESS;
     }
     public int setBufferSizeInFrames(int p0) {
         if (mMode == MODE_STATIC || mState == STATE_UNINITIALIZED) {
@@ -494,7 +514,10 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
         return getBufferSizeInFrames();
     }
     public boolean setDualMonoMode(int p0) {
-        throw new droiduin.NotImplemented("android.media.AudioTrack#setDualMonoMode(int)");
+        if (p0 < DUAL_MONO_MODE_OFF || p0 > DUAL_MONO_MODE_RR) {
+            throw new IllegalArgumentException("Invalid Dual Mono mode " + p0);
+        }
+        return false; // The output has no dual mono handling.
     }
     public void setLogSessionId(android.media.metrics.LogSessionId p0) {
         // Playback metrics are not collected; the id is only kept.
@@ -530,10 +553,18 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
         return SUCCESS;
     }
     public void setOffloadDelayPadding(int p0, int p1) {
-        throw new droiduin.NotImplemented("android.media.AudioTrack#setOffloadDelayPadding(int,int)");
+        if (p1 < 0) {
+            throw new IllegalArgumentException("Illegal negative padding");
+        }
+        if (p0 < 0) {
+            throw new IllegalArgumentException("Illegal negative delay");
+        }
+        // Tracks are never offloaded (offload is unsupported), so AOSP's non-offloaded answer.
+        throw new IllegalStateException("Illegal use of delay/padding on non-offloaded track");
     }
     public void setOffloadEndOfStream() {
-        throw new droiduin.NotImplemented("android.media.AudioTrack#setOffloadEndOfStream()");
+        // Tracks are never offloaded (offload is unsupported), so AOSP's non-offloaded answer.
+        throw new IllegalStateException("EOS not supported on non-offloaded track");
     }
     public int setPlaybackHeadPosition(int p0) {
         synchronized (this) {
@@ -545,7 +576,14 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
         }
     }
     public void setPlaybackParams(android.media.PlaybackParams p0) {
-        throw new droiduin.NotImplemented("android.media.AudioTrack#setPlaybackParams(android.media.PlaybackParams)");
+        if (p0 == null) {
+            throw new IllegalArgumentException("params is null");
+        }
+        // ponytail: no resampler or time stretch in the stream; only speed and pitch 1 are
+        // accepted (AOSP's answer for a rate the track can't play). Add with a native one.
+        if (p0.getSpeed() != 1f || p0.getPitch() != 1f) {
+            throw new IllegalArgumentException("arguments out of range");
+        }
     }
     public void setPlaybackPositionUpdateListener(android.media.AudioTrack.OnPlaybackPositionUpdateListener p0) {
         setPlaybackPositionUpdateListener(p0, null);
@@ -562,7 +600,14 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
         schedulePoll();
     }
     public int setPlaybackRate(int p0) {
-        throw new droiduin.NotImplemented("android.media.AudioTrack#setPlaybackRate(int)");
+        if (mState != STATE_INITIALIZED) {
+            return ERROR_INVALID_OPERATION;
+        }
+        if (p0 <= 0) {
+            return ERROR_BAD_VALUE;
+        }
+        // See setPlaybackParams: only the track's own rate plays.
+        return p0 == mSampleRate ? SUCCESS : ERROR_BAD_VALUE;
     }
     public int setPositionNotificationPeriod(int p0) {
         if (mState == STATE_UNINITIALIZED) {
@@ -580,7 +625,10 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
         return p0 == null;
     }
     public int setPresentation(android.media.AudioPresentation p0) {
-        throw new droiduin.NotImplemented("android.media.AudioTrack#setPresentation(android.media.AudioPresentation)");
+        if (p0 == null) {
+            throw new IllegalArgumentException("audio presentation is null");
+        }
+        return ERROR_INVALID_OPERATION; // PCM only: no presentations to select.
     }
     public int setStartThresholdInFrames(int p0) {
         if (p0 < 1) {
@@ -617,7 +665,10 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
         }
     }
     public void unregisterStreamEventCallback(android.media.AudioTrack.StreamEventCallback p0) {
-        throw new droiduin.NotImplemented("android.media.AudioTrack#unregisterStreamEventCallback(android.media.AudioTrack.StreamEventCallback)");
+        if (p0 == null) {
+            throw new IllegalArgumentException("Illegal null StreamEventCallback");
+        }
+        throw new IllegalStateException("No StreamEventCallback on non-offloaded AudioTrack");
     }
     public int write(byte[] p0, int p1, int p2) {
         return write(p0, p1, p2, WRITE_BLOCKING);
@@ -775,7 +826,11 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
             return this;
         }
         public android.media.AudioTrack.Builder setEncapsulationMode(int p0) {
-            throw new droiduin.NotImplemented("android.media.AudioTrack.Builder#setEncapsulationMode(int)");
+            if (p0 < ENCAPSULATION_MODE_NONE || p0 > ENCAPSULATION_MODE_ELEMENTARY_STREAM) {
+                throw new IllegalArgumentException("Invalid encapsulation mode " + p0);
+            }
+            // Encapsulation applies to offloaded or tunneled outputs, which don't exist here.
+            return this;
         }
         public android.media.AudioTrack.Builder setOffloadedPlayback(boolean p0) {
             mOffload = p0;
@@ -828,13 +883,10 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
         public StreamEventCallback() {
         }
         public void onDataRequest(android.media.AudioTrack p0, int p1) {
-            throw new droiduin.NotImplemented("android.media.AudioTrack.StreamEventCallback#onDataRequest(android.media.AudioTrack,int)");
         }
         public void onPresentationEnded(android.media.AudioTrack p0) {
-            throw new droiduin.NotImplemented("android.media.AudioTrack.StreamEventCallback#onPresentationEnded(android.media.AudioTrack)");
         }
         public void onTearDown(android.media.AudioTrack p0) {
-            throw new droiduin.NotImplemented("android.media.AudioTrack.StreamEventCallback#onTearDown(android.media.AudioTrack)");
         }
     }
 }

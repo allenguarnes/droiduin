@@ -57,6 +57,11 @@ public final class Mpris {
         }
     }
 
+    /** The most recently activated session, or null (AudioManager media key dispatch). */
+    public static synchronized MediaSession current() {
+        return sActive.isEmpty() ? null : sActive.get(sActive.size() - 1);
+    }
+
     public static synchronized void changed(MediaSession session) {
         if (session == sExported) export(session);
     }

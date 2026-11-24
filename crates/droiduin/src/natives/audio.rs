@@ -77,7 +77,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             native("nSetStreamGain", "(IF)V", set_stream_gain as *mut c_void),
             native(
                 "nMedia",
-                "(Ljava/lang/String;Ljava/io/FileDescriptor;JJLjava/io/InputStream;)J",
+                "(Ljava/lang/String;Ljava/io/FileDescriptor;JJLjava/lang/Object;)J",
                 open_media as *mut c_void,
             ),
             native("nMediaFree", "(J)V", free_media as *mut c_void),
@@ -445,16 +445,22 @@ impl Read for JavaStream {
                 return Err(io::Error::other("InputStream.read failed"));
             }
         };
-        if got <= 0 {
-            return Ok(0);
-        }
-        let array = <&JByteArray>::from(self.buf.as_obj());
-        // SAFETY: u8 and i8 have the same layout.
-        let dst = unsafe { &mut *(ptr::from_mut(&mut out[..got as usize]) as *mut [i8]) };
-        env.get_byte_array_region(array, 0, dst)
-            .map_err(io::Error::other)?;
-        Ok(got as usize)
+        copy_chunk(&mut env, &self.buf, out, got)
     }
+}
+
+/// Copies the first `got` bytes of the Java chunk buffer `buf` into `out` (0 at the end).
+fn copy_chunk(env: &mut JNIEnv, buf: &GlobalRef, out: &mut [u8], got: jint) -> io::Result<usize> {
+    if got <= 0 {
+        return Ok(0);
+    }
+    let got = (got as usize).min(out.len());
+    let array = <&JByteArray>::from(buf.as_obj());
+    // SAFETY: u8 and i8 have the same layout.
+    let dst = unsafe { &mut *(ptr::from_mut(&mut out[..got]) as *mut [i8]) };
+    env.get_byte_array_region(array, 0, dst)
+        .map_err(io::Error::other)?;
+    Ok(got)
 }
 
 impl Seek for JavaStream {
@@ -472,7 +478,64 @@ impl Media for JavaStream {
     }
 }
 
-/// A [`Media`] from a path, a `FileDescriptor` window or an `InputStream` (first non-null).
+/// An `android.media.MediaDataSource`: random access through `readAt`, on the calling Java
+/// thread.
+struct DataSource {
+    vm: JavaVM,
+    source: GlobalRef,
+    buf: GlobalRef,
+    pos: u64,
+    /// `getSize()`, `None` when the source doesn't know it (-1).
+    size: Option<u64>,
+}
+
+impl Read for DataSource {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let mut env = self.vm.get_env().map_err(io::Error::other)?;
+        let n = out.len().min(JAVA_CHUNK) as jint;
+        let got = env
+            .call_method(
+                &self.source,
+                "readAt",
+                "(J[BII)I",
+                &[
+                    JValue::Long(self.pos as jlong),
+                    JValue::Object(&self.buf),
+                    JValue::Int(0),
+                    JValue::Int(n),
+                ],
+            )
+            .and_then(|v| v.i());
+        let Ok(got) = got else {
+            let _ = env.exception_clear();
+            return Err(io::Error::other("MediaDataSource.readAt failed"));
+        };
+        let got = copy_chunk(&mut env, &self.buf, out, got)?;
+        self.pos += got as u64;
+        Ok(got)
+    }
+}
+
+impl Seek for DataSource {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let pos = match to {
+            SeekFrom::Start(p) => Some(p),
+            SeekFrom::Current(d) => self.pos.checked_add_signed(d),
+            SeekFrom::End(d) => self.size.and_then(|s| s.checked_add_signed(d)),
+        };
+        self.pos = pos.ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        Ok(self.pos)
+    }
+}
+
+impl Media for DataSource {
+    fn seekable(&self) -> bool {
+        true
+    }
+}
+
+/// A [`Media`] from a path, a `FileDescriptor` window, a `MediaDataSource` or an `InputStream`
+/// (first non-null).
 fn media(
     env: &mut JNIEnv,
     path: &JString,
@@ -509,6 +572,25 @@ fn media(
         let buf = env
             .new_byte_array(JAVA_CHUNK as jint)
             .map_err(|e| e.to_string())?;
+        if env
+            .is_instance_of(input, "android/media/MediaDataSource")
+            .map_err(|e| e.to_string())?
+        {
+            let size = env
+                .call_method(input, "getSize", "()J", &[])
+                .and_then(|v| v.j());
+            let Ok(size) = size else {
+                let _ = env.exception_clear();
+                return Err("MediaDataSource.getSize failed".into());
+            };
+            return Ok(Box::new(DataSource {
+                vm: env.get_java_vm().map_err(|e| e.to_string())?,
+                source: env.new_global_ref(input).map_err(|e| e.to_string())?,
+                buf: env.new_global_ref(buf).map_err(|e| e.to_string())?,
+                pos: 0,
+                size: (size >= 0).then_some(size as u64),
+            }));
+        }
         return Ok(Box::new(JavaStream {
             vm: env.get_java_vm().map_err(|e| e.to_string())?,
             stream: env.new_global_ref(input).map_err(|e| e.to_string())?,
@@ -519,7 +601,8 @@ fn media(
 }
 
 /// Opens a source now (so a caller may close its descriptor right after): a path, else a
-/// `FileDescriptor` window (dup'd), else an `InputStream`. Throws IOException.
+/// `FileDescriptor` window (dup'd), else a `MediaDataSource` or `InputStream`. Throws
+/// IOException.
 extern "system" fn open_media(
     mut env: JNIEnv,
     _: JClass,

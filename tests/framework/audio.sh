@@ -7,7 +7,10 @@
 # rate / 2), SoundPool loads (raw resource, asset fds; AAC through the system FFmpeg, or failing
 # without it) and plays, MediaPlayer prepareAsync -> start -> completion for WAV/Ogg/MP3/FLAC
 # plus seekTo, replay and stop/prepare, AAC (plays through FFmpeg; without FFmpeg, the error
-# paths), MediaMetadataRetriever and stream volumes, and AudioRecord: with RECORD_AUDIO on
+# paths), MediaMetadataRetriever and stream volumes, the answers of a device without DRM,
+# effects, encoders or offload (MediaDrm, Equalizer, MediaRecorder, MediaMuxer, AudioTrack
+# offload and speed), media metrics, the MediaRouter2 system controller, stream mute, and
+# AudioRecord (with its recording configurations): with RECORD_AUDIO on
 # Allow privately (the default) it records silence paced in real time (16-bit mono and float
 # stereo from the Builder), denied it stays uninitialized, and allowed it records the default
 # source of a private PipeWire the test starts (its own socket and config, with a test tone as
@@ -73,8 +76,10 @@ D/Audio: aac start $aac_start
 D/Audio: create missing=null
 D/Audio: retriever ogg=500/Droiduin Sine wav=500/null
 D/Audio: volume low=2 back=5 focus=1
+D/Audio: platform drm=unsupported,false effect=IAE dpBands=4 metricsId=16 recorder=IOException muxer=IOException camcorder=false route=2,1 offload=ISE fast=IAE speed=1.0 mute=true,false vibrate=false profiles=2
 D/Audio: record minBuffer ok=true bad=-2 state=1 recState=1 routed=15 inputs=1:15 session>0=true feature=true
 D/Audio: record read=8000 paced=true zeros=true nonblocking<buffer=true recState=3 timestamp=0 tsFrames=true floatRead=-3 badMode=-2
+D/Audio: record configs active=1 source=1 silenced=true own=true rate=16000 callback=0 afterStop=0,null
 D/Audio: record stopped recState=1 read=0 timestamp=-3
 D/Audio: record released state=0 read=-3
 D/Audio: record float channels=2 rate=44100 format=4 frames=1764 read=8820 zeros=true direct=800 pos=0 shortRead=-3 sensitive=true

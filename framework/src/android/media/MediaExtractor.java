@@ -245,7 +245,15 @@ public final class MediaExtractor {
         return mLogSessionId;
     }
     public void setDataSource(android.media.MediaDataSource p0) throws java.io.IOException {
-        throw new droiduin.NotImplemented("android.media.MediaExtractor#setDataSource(android.media.MediaDataSource)");
+        if (p0 == null) {
+            throw new IllegalArgumentException("null data source");
+        }
+        open(NativeAudio.nMedia(null, null, 0, -1, p0), null);
+    }
+
+    /** A container or first-stream metadata value (FFmpeg key: "title", "artist", ...). */
+    String metadata(String key) {
+        return NativeCodec.nMetadata(handle(), key);
     }
     public void setLogSessionId(android.media.metrics.LogSessionId p0) {
         mLogSessionId = java.util.Objects.requireNonNull(p0);

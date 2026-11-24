@@ -59,9 +59,12 @@ final class NativeAudio {
     static native boolean nSetHead(long stream, int frame);
     static native void nSetStreamGain(int streamType, float gain);
 
-    /** Opens a source now (path, else fd window, else stream); length -1 = to the end. */
+    /**
+     * Opens a source now (path, else fd window, else {@code in}: a MediaDataSource, read with
+     * random access, or an InputStream); length -1 = to the end.
+     */
     static native long nMedia(String path, java.io.FileDescriptor fd, long offset, long length,
-            java.io.InputStream in) throws java.io.IOException;
+            Object in) throws java.io.IOException;
     static native void nMediaFree(long media);
     /** Decodes a whole source, consuming the media handle. */
     static native long nDecodeSample(long media) throws java.io.IOException;

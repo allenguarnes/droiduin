@@ -1,3 +1,20 @@
+/*
+ * Copyright (C) 2012 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// Derived from AOSP frameworks/base/media/java/android/media/MediaCodecInfo.java @ android-15.0.0_r36 (VideoCapabilities.PerformancePoint)
+
 package android.media;
 
 public final class MediaCodecInfo {
@@ -49,15 +66,45 @@ public final class MediaCodecInfo {
         private static final int[] RATES = {8000, 11025, 12000, 16000, 22050, 24000, 32000,
                 44100, 48000, 64000, 88200, 96000};
         private final int mMaxChannels;
+        private final android.util.Range<Integer> mBitrates;
 
-        AudioCapabilities(int maxChannels) {
+        AudioCapabilities(String mime, int maxChannels) {
             mMaxChannels = maxChannels;
+            mBitrates = bitrates(mime);
+        }
+
+        /** AOSP's platform bitrate limits per type (AudioCapabilities.applyLevelLimits). */
+        private static android.util.Range<Integer> bitrates(String mime) {
+            switch (mime) {
+                case MediaFormat.MIMETYPE_AUDIO_MPEG:
+                    return android.util.Range.create(8000, 320000);
+                case MediaFormat.MIMETYPE_AUDIO_AMR_NB:
+                    return android.util.Range.create(4750, 12200);
+                case MediaFormat.MIMETYPE_AUDIO_AMR_WB:
+                    return android.util.Range.create(6600, 23850);
+                case MediaFormat.MIMETYPE_AUDIO_AAC:
+                    return android.util.Range.create(8000, 510000);
+                case MediaFormat.MIMETYPE_AUDIO_VORBIS:
+                    return android.util.Range.create(32000, 500000);
+                case MediaFormat.MIMETYPE_AUDIO_OPUS:
+                    return android.util.Range.create(6000, 510000);
+                case MediaFormat.MIMETYPE_AUDIO_RAW:
+                    return android.util.Range.create(1, 10000000);
+                case MediaFormat.MIMETYPE_AUDIO_G711_ALAW:
+                case MediaFormat.MIMETYPE_AUDIO_G711_MLAW:
+                    return android.util.Range.create(64000, 64000);
+                case MediaFormat.MIMETYPE_AUDIO_MSGSM:
+                    return android.util.Range.create(13000, 13000);
+                default:
+                    return android.util.Range.create(0, Integer.MAX_VALUE);
+            }
         }
         public android.util.Range<java.lang.Integer> getBitrateRange() {
-            throw new droiduin.NotImplemented("android.media.MediaCodecInfo.AudioCapabilities#getBitrateRange()");
+            return mBitrates;
         }
+        @SuppressWarnings("unchecked")
         public android.util.Range<java.lang.Integer>[] getInputChannelCountRanges() {
-            throw new droiduin.NotImplemented("android.media.MediaCodecInfo.AudioCapabilities#getInputChannelCountRanges()");
+            return new android.util.Range[] {android.util.Range.create(1, mMaxChannels)};
         }
         public int getMaxInputChannelCount() {
             return mMaxChannels;
@@ -65,8 +112,10 @@ public final class MediaCodecInfo {
         public int getMinInputChannelCount() {
             return 1;
         }
+        @SuppressWarnings("unchecked")
         public android.util.Range<java.lang.Integer>[] getSupportedSampleRateRanges() {
-            throw new droiduin.NotImplemented("android.media.MediaCodecInfo.AudioCapabilities#getSupportedSampleRateRanges()");
+            // The FFmpeg decoders take any rate isSampleRateSupported accepts.
+            return new android.util.Range[] {android.util.Range.create(1, 192000)};
         }
         public int[] getSupportedSampleRates() {
             return RATES.clone();
@@ -166,7 +215,7 @@ public final class MediaCodecInfo {
                     ? new int[] {COLOR_FormatYUV420Flexible, COLOR_FormatYUV420Planar}
                     : new int[0];
             mAudio = mime != null && mime.startsWith("audio/")
-                    ? new AudioCapabilities(mime.equals("audio/3gpp")
+                    ? new AudioCapabilities(mime, mime.equals("audio/3gpp")
                             || mime.equals("audio/amr-wb") ? 1 : 8)
                     : null;
             mVideo = video ? new VideoCapabilities() : null;
@@ -587,41 +636,57 @@ public final class MediaCodecInfo {
     public static final class VideoCapabilities {
         /** Largest frame we claim (8K), in pixels per side. */
         private static final int MAX_SIZE = 8192;
+        /** Highest frame rate we claim. */
+        private static final int MAX_RATE = 960;
 
         VideoCapabilities() {
         }
         public boolean areSizeAndRateSupported(int p0, int p1, double p2) {
-            return isSizeSupported(p0, p1) && p2 >= 0 && p2 <= 960;
+            return isSizeSupported(p0, p1) && p2 >= 0 && p2 <= MAX_RATE;
         }
         public android.util.Range<java.lang.Double> getAchievableFrameRatesFor(int p0, int p1) {
-            throw new droiduin.NotImplemented("android.media.MediaCodecInfo.VideoCapabilities#getAchievableFrameRatesFor(int,int)");
+            if (!isSizeSupported(p0, p1)) {
+                throw new IllegalArgumentException("unsupported size");
+            }
+            // AOSP: null when the codec published no measurements, as ours don't.
+            return null;
         }
         public android.util.Range<java.lang.Integer> getBitrateRange() {
-            throw new droiduin.NotImplemented("android.media.MediaCodecInfo.VideoCapabilities#getBitrateRange()");
+            // AOSP's platform limit (VideoCapabilities.BITRATE_RANGE).
+            return android.util.Range.create(0, 500000000);
         }
         public int getHeightAlignment() {
             return 2;
         }
         public android.util.Range<java.lang.Integer> getSupportedFrameRates() {
-            throw new droiduin.NotImplemented("android.media.MediaCodecInfo.VideoCapabilities#getSupportedFrameRates()");
+            return android.util.Range.create(0, MAX_RATE);
         }
         public android.util.Range<java.lang.Double> getSupportedFrameRatesFor(int p0, int p1) {
-            throw new droiduin.NotImplemented("android.media.MediaCodecInfo.VideoCapabilities#getSupportedFrameRatesFor(int,int)");
+            if (!isSizeSupported(p0, p1)) {
+                throw new IllegalArgumentException("unsupported size");
+            }
+            return android.util.Range.create(0.0, (double) MAX_RATE);
         }
         public android.util.Range<java.lang.Integer> getSupportedHeights() {
-            throw new droiduin.NotImplemented("android.media.MediaCodecInfo.VideoCapabilities#getSupportedHeights()");
+            return android.util.Range.create(2, MAX_SIZE);
         }
         public android.util.Range<java.lang.Integer> getSupportedHeightsFor(int p0) {
-            throw new droiduin.NotImplemented("android.media.MediaCodecInfo.VideoCapabilities#getSupportedHeightsFor(int)");
+            if (!isSizeSupported(p0, 2)) {
+                throw new IllegalArgumentException("unsupported width");
+            }
+            return getSupportedHeights();
         }
         public java.util.List<android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint> getSupportedPerformancePoints() {
             return null;
         }
         public android.util.Range<java.lang.Integer> getSupportedWidths() {
-            throw new droiduin.NotImplemented("android.media.MediaCodecInfo.VideoCapabilities#getSupportedWidths()");
+            return android.util.Range.create(2, MAX_SIZE);
         }
         public android.util.Range<java.lang.Integer> getSupportedWidthsFor(int p0) {
-            throw new droiduin.NotImplemented("android.media.MediaCodecInfo.VideoCapabilities#getSupportedWidthsFor(int)");
+            if (!isSizeSupported(2, p0)) {
+                throw new IllegalArgumentException("unsupported height");
+            }
+            return getSupportedWidths();
         }
         public int getWidthAlignment() {
             return 2;
@@ -631,48 +696,297 @@ public final class MediaCodecInfo {
                     && p0 % 2 == 0 && p1 % 2 == 0;
         }
         public static final class PerformancePoint {
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint FHD_100 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint FHD_120 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint FHD_200 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint FHD_24 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint FHD_240 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint FHD_25 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint FHD_30 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint FHD_50 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint FHD_60 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint HD_100 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint HD_120 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint HD_200 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint HD_24 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint HD_240 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint HD_25 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint HD_30 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint HD_50 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint HD_60 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint SD_24 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint SD_25 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint SD_30 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint SD_48 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint SD_50 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint SD_60 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint UHD_100 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint UHD_120 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint UHD_200 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint UHD_24 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint UHD_240 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint UHD_25 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint UHD_30 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint UHD_50 = null;
-            public static final android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint UHD_60 = null;
-            public PerformancePoint(int p0, int p1, int p2) {
-                throw new droiduin.NotImplemented("android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint#<init>(int,int,int)");
+
+            private static int divUp(int num, int den) {
+                return (num + den - 1) / den;
             }
-            public boolean covers(android.media.MediaFormat p0) {
-                throw new droiduin.NotImplemented("android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint#covers(android.media.MediaFormat)");
+
+            private static long divUp(long num, int den) {
+                return (num + den - 1) / den;
             }
-            public boolean covers(android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint p0) {
-                throw new droiduin.NotImplemented("android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint#covers(android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint)");
+
+            private static int checkPowerOfTwo(int value, String message) {
+                if ((value & (value - 1)) != 0) {
+                    throw new IllegalArgumentException(message);
+                }
+                return value;
             }
+            private android.util.Size mBlockSize; // codec block size in macroblocks
+            private int mWidth; // width in macroblocks
+            private int mHeight; // height in macroblocks
+            private int mMaxFrameRate; // max frames per second
+            private long mMaxMacroBlockRate; // max macro block rate
+
+            /**
+             * Maximum number of macroblocks in the frame.
+             *
+             * Video frames are conceptually divided into 16-by-16 pixel blocks called macroblocks.
+             * Most coding standards operate on these 16-by-16 pixel blocks; thus, codec performance
+             * is characterized using such blocks.
+             *
+             * @hide
+             */
+            int getMaxMacroBlocks() {
+                return saturateLongToInt(mWidth * (long)mHeight);
+            }
+
+            /**
+             * Maximum frame rate in frames per second.
+             *
+             * @hide
+             */
+            int getMaxFrameRate() {
+                return mMaxFrameRate;
+            }
+
+            /**
+             * Maximum number of macroblocks processed per second.
+             *
+             * @hide
+             */
+            long getMaxMacroBlockRate() {
+                return mMaxMacroBlockRate;
+            }
+
+            /** Convert to a debug string */
+            public String toString() {
+                int blockWidth = 16 * mBlockSize.getWidth();
+                int blockHeight = 16 * mBlockSize.getHeight();
+                int origRate = (int)divUp(mMaxMacroBlockRate, getMaxMacroBlocks());
+                String info = (mWidth * 16) + "x" + (mHeight * 16) + "@" + origRate;
+                if (origRate < mMaxFrameRate) {
+                    info += ", max " + mMaxFrameRate + "fps";
+                }
+                if (blockWidth > 16 || blockHeight > 16) {
+                    info += ", " + blockWidth + "x" + blockHeight + " blocks";
+                }
+                return "PerformancePoint(" + info + ")";
+            }
+
+            @Override
+            public int hashCode() {
+                // only max frame rate must equal between performance points that equal to one
+                // another
+                return mMaxFrameRate;
+            }
+
+            /**
+             * Create a detailed performance point with custom max frame rate and macroblock size.
+             *
+             * @param width  frame width in pixels
+             * @param height frame height in pixels
+             * @param frameRate frames per second for frame width and height
+             * @param maxFrameRate maximum frames per second for any frame size
+             * @param blockSize block size for codec implementation. Must be powers of two in both
+             *        width and height.
+             *
+             * @throws IllegalArgumentException if the blockSize dimensions are not powers of two.
+             *
+             * @hide
+             */
+            PerformancePoint(
+                    int width, int height, int frameRate, int maxFrameRate,
+                    android.util.Size blockSize) {
+                checkPowerOfTwo(blockSize.getWidth(), "block width");
+                checkPowerOfTwo(blockSize.getHeight(), "block height");
+
+                mBlockSize = new android.util.Size(divUp(blockSize.getWidth(), 16),
+                                      divUp(blockSize.getHeight(), 16));
+                // these are guaranteed not to overflow as we decimate by 16
+                mWidth = (int)(divUp(Math.max(1L, width),
+                                           Math.max(blockSize.getWidth(), 16))
+                               * mBlockSize.getWidth());
+                mHeight = (int)(divUp(Math.max(1L, height),
+                                            Math.max(blockSize.getHeight(), 16))
+                                * mBlockSize.getHeight());
+                mMaxFrameRate = Math.max(1, Math.max(frameRate, maxFrameRate));
+                mMaxMacroBlockRate = Math.max(1, frameRate) * getMaxMacroBlocks();
+            }
+
+            /**
+             * Convert a performance point to a larger blocksize.
+             *
+             * @param pp performance point
+             * @param blockSize block size for codec implementation
+             *
+             * @hide
+             */
+            PerformancePoint(PerformancePoint pp, android.util.Size newBlockSize) {
+                this(
+                        pp.mWidth * 16, pp.mHeight * 16,
+                        // guaranteed not to overflow as these were multiplied at construction
+                        (int)divUp(pp.mMaxMacroBlockRate, pp.getMaxMacroBlocks()),
+                        pp.mMaxFrameRate,
+                        new android.util.Size(Math.max(newBlockSize.getWidth(), pp.mBlockSize.getWidth() * 16),
+                                 Math.max(newBlockSize.getHeight(), pp.mBlockSize.getHeight() * 16))
+                );
+            }
+
+            /**
+             * Create a performance point for a given frame size and frame rate.
+             *
+             * @param width width of the frame in pixels
+             * @param height height of the frame in pixels
+             * @param frameRate frame rate in frames per second
+             */
+            public PerformancePoint(int width, int height, int frameRate) {
+                this(width, height, frameRate, frameRate /* maxFrameRate */, new android.util.Size(16, 16));
+            }
+
+            /** Saturates a long value to int */
+            private int saturateLongToInt(long value) {
+                if (value < Integer.MIN_VALUE) {
+                    return Integer.MIN_VALUE;
+                } else if (value > Integer.MAX_VALUE) {
+                    return Integer.MAX_VALUE;
+                } else {
+                    return (int)value;
+                }
+            }
+
+            /* This method may overflow */
+            private int align(int value, int alignment) {
+                return divUp(value, alignment) * alignment;
+            }
+
+            /** Checks that value is a power of two. */
+            private void checkPowerOfTwo2(int value, String description) {
+                if (value == 0 || (value & (value - 1)) != 0) {
+                    throw new IllegalArgumentException(
+                            description + " (" + value + ") must be a power of 2");
+                }
+            }
+
+            /**
+             * Checks whether the performance point covers a media format.
+             *
+             * @param format Stream format considered
+             *
+             * @return {@code true} if the performance point covers the format.
+             */
+            public boolean covers(MediaFormat format) {
+                PerformancePoint other = new PerformancePoint(
+                        format.getInteger(MediaFormat.KEY_WIDTH, 0),
+                        format.getInteger(MediaFormat.KEY_HEIGHT, 0),
+                        // safely convert ceil(double) to int through float cast and Math.round
+                        Math.round((float)(
+                                Math.ceil(format.getNumber(MediaFormat.KEY_FRAME_RATE, 0)
+                                        .doubleValue()))));
+                return covers(other);
+            }
+
+            /**
+             * Checks whether the performance point covers another performance point. Use this
+             * method to determine if a performance point advertised by a codec covers the
+             * performance point required. This method can also be used for loose ordering as this
+             * method is transitive.
+             *
+             * @param other other performance point considered
+             *
+             * @return {@code true} if the performance point covers the other.
+             */
+            public boolean covers(PerformancePoint other) {
+                // convert performance points to common block size
+                android.util.Size commonSize = getCommonBlockSize(other);
+                PerformancePoint aligned = new PerformancePoint(this, commonSize);
+                PerformancePoint otherAligned = new PerformancePoint(other, commonSize);
+
+                return (aligned.getMaxMacroBlocks() >= otherAligned.getMaxMacroBlocks()
+                        && aligned.mMaxFrameRate >= otherAligned.mMaxFrameRate
+                        && aligned.mMaxMacroBlockRate >= otherAligned.mMaxMacroBlockRate);
+            }
+
+            private android.util.Size getCommonBlockSize(PerformancePoint other) {
+                return new android.util.Size(
+                        Math.max(mBlockSize.getWidth(), other.mBlockSize.getWidth()) * 16,
+                        Math.max(mBlockSize.getHeight(), other.mBlockSize.getHeight()) * 16);
+            }
+
+            @Override
+            public boolean equals(Object o) {
+                if (o instanceof PerformancePoint) {
+                    // convert performance points to common block size
+                    PerformancePoint other = (PerformancePoint)o;
+                    android.util.Size commonSize = getCommonBlockSize(other);
+                    PerformancePoint aligned = new PerformancePoint(this, commonSize);
+                    PerformancePoint otherAligned = new PerformancePoint(other, commonSize);
+
+                    return (aligned.getMaxMacroBlocks() == otherAligned.getMaxMacroBlocks()
+                            && aligned.mMaxFrameRate == otherAligned.mMaxFrameRate
+                            && aligned.mMaxMacroBlockRate == otherAligned.mMaxMacroBlockRate);
+                }
+                return false;
+            }
+
+            /** 480p 24fps */
+            public static final PerformancePoint SD_24 = new PerformancePoint(720, 480, 24);
+            /** 576p 25fps */
+            public static final PerformancePoint SD_25 = new PerformancePoint(720, 576, 25);
+            /** 480p 30fps */
+            public static final PerformancePoint SD_30 = new PerformancePoint(720, 480, 30);
+            /** 480p 48fps */
+            public static final PerformancePoint SD_48 = new PerformancePoint(720, 480, 48);
+            /** 576p 50fps */
+            public static final PerformancePoint SD_50 = new PerformancePoint(720, 576, 50);
+            /** 480p 60fps */
+            public static final PerformancePoint SD_60 = new PerformancePoint(720, 480, 60);
+
+            /** 720p 24fps */
+            public static final PerformancePoint HD_24 = new PerformancePoint(1280, 720, 24);
+            /** 720p 25fps */
+            public static final PerformancePoint HD_25 = new PerformancePoint(1280, 720, 25);
+            /** 720p 30fps */
+            public static final PerformancePoint HD_30 = new PerformancePoint(1280, 720, 30);
+            /** 720p 50fps */
+            public static final PerformancePoint HD_50 = new PerformancePoint(1280, 720, 50);
+            /** 720p 60fps */
+            public static final PerformancePoint HD_60 = new PerformancePoint(1280, 720, 60);
+            /** 720p 100fps */
+            public static final PerformancePoint HD_100 = new PerformancePoint(1280, 720, 100);
+            /** 720p 120fps */
+            public static final PerformancePoint HD_120 = new PerformancePoint(1280, 720, 120);
+            /** 720p 200fps */
+            public static final PerformancePoint HD_200 = new PerformancePoint(1280, 720, 200);
+            /** 720p 240fps */
+            public static final PerformancePoint HD_240 = new PerformancePoint(1280, 720, 240);
+
+            /** 1080p 24fps */
+            public static final PerformancePoint FHD_24 = new PerformancePoint(1920, 1080, 24);
+            /** 1080p 25fps */
+            public static final PerformancePoint FHD_25 = new PerformancePoint(1920, 1080, 25);
+            /** 1080p 30fps */
+            public static final PerformancePoint FHD_30 = new PerformancePoint(1920, 1080, 30);
+            /** 1080p 50fps */
+            public static final PerformancePoint FHD_50 = new PerformancePoint(1920, 1080, 50);
+            /** 1080p 60fps */
+            public static final PerformancePoint FHD_60 = new PerformancePoint(1920, 1080, 60);
+            /** 1080p 100fps */
+            public static final PerformancePoint FHD_100 = new PerformancePoint(1920, 1080, 100);
+            /** 1080p 120fps */
+            public static final PerformancePoint FHD_120 = new PerformancePoint(1920, 1080, 120);
+            /** 1080p 200fps */
+            public static final PerformancePoint FHD_200 = new PerformancePoint(1920, 1080, 200);
+            /** 1080p 240fps */
+            public static final PerformancePoint FHD_240 = new PerformancePoint(1920, 1080, 240);
+
+            /** 2160p 24fps */
+            public static final PerformancePoint UHD_24 = new PerformancePoint(3840, 2160, 24);
+            /** 2160p 25fps */
+            public static final PerformancePoint UHD_25 = new PerformancePoint(3840, 2160, 25);
+            /** 2160p 30fps */
+            public static final PerformancePoint UHD_30 = new PerformancePoint(3840, 2160, 30);
+            /** 2160p 50fps */
+            public static final PerformancePoint UHD_50 = new PerformancePoint(3840, 2160, 50);
+            /** 2160p 60fps */
+            public static final PerformancePoint UHD_60 = new PerformancePoint(3840, 2160, 60);
+            /** 2160p 100fps */
+            public static final PerformancePoint UHD_100 = new PerformancePoint(3840, 2160, 100);
+            /** 2160p 120fps */
+            public static final PerformancePoint UHD_120 = new PerformancePoint(3840, 2160, 120);
+            /** 2160p 200fps */
+            public static final PerformancePoint UHD_200 = new PerformancePoint(3840, 2160, 200);
+            /** 2160p 240fps */
+            public static final PerformancePoint UHD_240 = new PerformancePoint(3840, 2160, 240);
         }
     }
 }

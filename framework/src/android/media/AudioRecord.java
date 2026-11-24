@@ -21,6 +21,10 @@ public class AudioRecord implements android.media.AudioRecordingMonitor, android
     // PCM only; 8/24/32-bit integer PCM is rejected.
     private static final String TAG = "AudioRecord";
     private static final java.lang.ref.Cleaner CLEANER = java.lang.ref.Cleaner.create();
+    /** This process's recording recorders, oldest first (recording configurations). */
+    private static final java.util.List<AudioRecord> ACTIVE = new java.util.ArrayList<>();
+    private final java.util.Map<AudioManager.AudioRecordingCallback, java.util.concurrent.Executor>
+            mRecordingCallbacks = new java.util.LinkedHashMap<>();
     private final Object mReadLock = new Object();
     private final NativeAudioRecord.Ref mRef;
     private final AudioFormat mFormat;
@@ -196,10 +200,55 @@ public class AudioRecord implements android.media.AudioRecordingMonitor, android
         // Native resources are freed by a Cleaner.
     }
     public java.util.List<android.media.MicrophoneInfo> getActiveMicrophones() throws java.io.IOException {
-        throw new droiduin.NotImplemented("android.media.AudioRecord#getActiveMicrophones()");
+        // No microphone characteristics are published (AudioManager.getMicrophones).
+        return new java.util.ArrayList<>();
     }
     public android.media.AudioRecordingConfiguration getActiveRecordingConfiguration() {
-        throw new droiduin.NotImplemented("android.media.AudioRecord#getActiveRecordingConfiguration()");
+        synchronized (ACTIVE) {
+            return ACTIVE.contains(this) ? configuration() : null;
+        }
+    }
+
+    private AudioRecordingConfiguration configuration() {
+        long h = mRef.handle;
+        return new AudioRecordingConfiguration(mSource, mSessionId, mFormat,
+                h == 0 || !NativeAudioRecord.nLive(h));
+    }
+
+    /** The configurations of this process's recording recorders. */
+    static java.util.List<AudioRecordingConfiguration> activeConfigurations() {
+        java.util.List<AudioRecordingConfiguration> out = new java.util.ArrayList<>();
+        synchronized (ACTIVE) {
+            for (AudioRecord r : ACTIVE) {
+                out.add(r.configuration());
+            }
+        }
+        return out;
+    }
+
+    /** Adds or removes this recorder from the active ones and tells the callbacks. */
+    private void setActive(boolean active) {
+        synchronized (ACTIVE) {
+            if (active == ACTIVE.contains(this)) {
+                return;
+            }
+            if (active) {
+                ACTIVE.add(this);
+            } else {
+                ACTIVE.remove(this);
+            }
+        }
+        java.util.List<AudioRecordingConfiguration> mine = new java.util.ArrayList<>();
+        if (active) {
+            mine.add(configuration());
+        }
+        java.util.Map<AudioManager.AudioRecordingCallback, java.util.concurrent.Executor> callbacks;
+        synchronized (mRecordingCallbacks) {
+            callbacks = new java.util.LinkedHashMap<>(mRecordingCallbacks);
+        }
+        callbacks.forEach((cb, executor) -> executor.execute(
+                () -> cb.onRecordingConfigChanged(mine)));
+        AudioManager.get().recordingChanged(activeConfigurations());
     }
     public int getAudioFormat() {
         return mEncoding;
@@ -226,7 +275,7 @@ public class AudioRecord implements android.media.AudioRecordingMonitor, android
         return mLogSessionId;
     }
     public android.os.PersistableBundle getMetrics() {
-        throw new droiduin.NotImplemented("android.media.AudioRecord#getMetrics()");
+        return new android.os.PersistableBundle();
     }
     public static int getMinBufferSize(int p0, int p1, int p2) {
         int channels = p1 == AudioFormat.CHANNEL_INVALID ? 0 : channelCount(p1);
@@ -369,9 +418,21 @@ public class AudioRecord implements android.media.AudioRecordingMonitor, android
         }
     }
     public void registerAudioRecordingCallback(java.util.concurrent.Executor p0, android.media.AudioManager.AudioRecordingCallback p1) {
-        throw new droiduin.NotImplemented("android.media.AudioRecord#registerAudioRecordingCallback(java.util.concurrent.Executor,android.media.AudioManager.AudioRecordingCallback)");
+        if (p0 == null) {
+            throw new IllegalArgumentException("Illegal null Executor");
+        }
+        if (p1 == null) {
+            throw new IllegalArgumentException("Illegal null AudioRecordingCallback");
+        }
+        synchronized (mRecordingCallbacks) {
+            if (mRecordingCallbacks.containsKey(p1)) {
+                throw new IllegalStateException("AudioRecordingCallback already registered");
+            }
+            mRecordingCallbacks.put(p1, p0);
+        }
     }
     public void release() {
+        setActive(false);
         long h;
         synchronized (this) {
             h = handle();
@@ -454,6 +515,7 @@ public class AudioRecord implements android.media.AudioRecordingMonitor, android
                 }
             }
         }
+        setActive(true);
     }
     public void startRecording(android.media.MediaSyncEvent p0) throws java.lang.IllegalStateException {
         // No sync events: recording starts at once.
@@ -467,9 +529,17 @@ public class AudioRecord implements android.media.AudioRecordingMonitor, android
             mRecordState = RECORDSTATE_STOPPED;
             NativeAudioRecord.nStop(handle());
         }
+        setActive(false);
     }
     public void unregisterAudioRecordingCallback(android.media.AudioManager.AudioRecordingCallback p0) {
-        throw new droiduin.NotImplemented("android.media.AudioRecord#unregisterAudioRecordingCallback(android.media.AudioManager.AudioRecordingCallback)");
+        if (p0 == null) {
+            throw new IllegalArgumentException("Illegal null AudioRecordingCallback argument");
+        }
+        synchronized (mRecordingCallbacks) {
+            if (mRecordingCallbacks.remove(p0) == null) {
+                throw new IllegalArgumentException("AudioRecordingCallback was not registered");
+            }
+        }
     }
     public static class Builder {
         private int mSource = MediaRecorder.AudioSource.DEFAULT;

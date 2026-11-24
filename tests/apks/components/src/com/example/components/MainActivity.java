@@ -633,9 +633,63 @@ public class MainActivity extends Activity {
                         + copy.minWidth + " user=" + copy.getProfile().equals(android.os.Process.myUserHandle()));
                 break;
             }
+            case 9: {
+                android.os.Bundle hints = new android.os.Bundle();
+                hints.putBoolean(android.service.media.MediaBrowserService.BrowserRoot.EXTRA_RECENT,
+                        true);
+                final android.media.browse.MediaBrowser[] b = new android.media.browse.MediaBrowser[1];
+                b[0] = new android.media.browse.MediaBrowser(this,
+                        new android.content.ComponentName(this, Services.Browser.class),
+                        new android.media.browse.MediaBrowser.ConnectionCallback() {
+                            @Override
+                            public void onConnected() {
+                                browse(b[0]);
+                            }
+
+                            @Override
+                            public void onConnectionFailed() {
+                                Log.d(TAG, "browser connection failed");
+                                next();
+                            }
+                        }, hints);
+                b[0].connect();
+                break;
+            }
             default:
                 Log.d(TAG, "done");
                 finish();
         }
+    }
+
+    /** A connected browser: root, a paged subscription, then an item the service lacks. */
+    private void browse(android.media.browse.MediaBrowser mb) {
+        Log.d(TAG, "browser connected root=" + mb.getRoot() + " recent=" + mb.getExtras()
+                .getBoolean(android.service.media.MediaBrowserService.BrowserRoot.EXTRA_RECENT)
+                + " token=" + mb.getSessionToken());
+        Bundle page = new Bundle();
+        page.putInt(android.media.browse.MediaBrowser.EXTRA_PAGE, 1);
+        page.putInt(android.media.browse.MediaBrowser.EXTRA_PAGE_SIZE, 2);
+        mb.subscribe("root", page, new android.media.browse.MediaBrowser.SubscriptionCallback() {
+            @Override
+            public void onChildrenLoaded(String parentId,
+                    java.util.List<android.media.browse.MediaBrowser.MediaItem> items,
+                    Bundle options) {
+                StringBuilder ids = new StringBuilder();
+                for (android.media.browse.MediaBrowser.MediaItem item : items) {
+                    ids.append(item.getMediaId()).append(item.isPlayable() ? "+" : "-");
+                }
+                Log.d(TAG, "browser children " + parentId + " page=" + ids + " main="
+                        + (Looper.myLooper() == Looper.getMainLooper()));
+                mb.getItem("a", new android.media.browse.MediaBrowser.ItemCallback() {
+                    @Override
+                    public void onError(String mediaId) {
+                        mb.disconnect();
+                        Log.d(TAG, "browser item " + mediaId + " error connected="
+                                + mb.isConnected());
+                        next();
+                    }
+                });
+            }
+        });
     }
 }

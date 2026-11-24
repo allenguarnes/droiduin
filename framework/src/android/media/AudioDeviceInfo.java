@@ -53,10 +53,16 @@ public final class AudioDeviceInfo {
         return "";
     }
     public java.util.List<android.media.AudioDescriptor> getAudioDescriptors() {
-        throw new droiduin.NotImplemented("android.media.AudioDeviceInfo#getAudioDescriptors()");
+        // No EDID or short audio descriptors: neither device is HDMI.
+        return new java.util.ArrayList<>();
     }
     public java.util.List<android.media.AudioProfile> getAudioProfiles() {
-        throw new droiduin.NotImplemented("android.media.AudioDeviceInfo#getAudioProfiles()");
+        java.util.List<AudioProfile> out = new java.util.ArrayList<>();
+        for (int encoding : getEncodings()) {
+            out.add(new AudioProfile(encoding, getSampleRates(), getChannelMasks(),
+                    getChannelIndexMasks(), AudioProfile.AUDIO_ENCAPSULATION_TYPE_NONE));
+        }
+        return out;
     }
     public int[] getChannelCounts() {
         return new int[] {1, 2};
@@ -70,10 +76,10 @@ public final class AudioDeviceInfo {
                 : new int[] {AudioFormat.CHANNEL_OUT_MONO, AudioFormat.CHANNEL_OUT_STEREO};
     }
     public int[] getEncapsulationMetadataTypes() {
-        throw new droiduin.NotImplemented("android.media.AudioDeviceInfo#getEncapsulationMetadataTypes()");
+        return new int[0];
     }
     public int[] getEncapsulationModes() {
-        throw new droiduin.NotImplemented("android.media.AudioDeviceInfo#getEncapsulationModes()");
+        return new int[0];
     }
     public int[] getEncodings() {
         return new int[] {AudioFormat.ENCODING_PCM_16BIT, AudioFormat.ENCODING_PCM_FLOAT};
@@ -89,7 +95,7 @@ public final class AudioDeviceInfo {
         return new int[0];
     }
     public int getSpeakerLayoutChannelMask() {
-        throw new droiduin.NotImplemented("android.media.AudioDeviceInfo#getSpeakerLayoutChannelMask()");
+        return mSource ? AudioFormat.CHANNEL_INVALID : AudioFormat.CHANNEL_OUT_STEREO;
     }
     public int getType() {
         return mType;

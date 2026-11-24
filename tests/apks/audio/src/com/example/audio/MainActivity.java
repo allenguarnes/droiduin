@@ -78,6 +78,7 @@ public class MainActivity extends Activity {
         aac();
         retriever(wav);
         volume();
+        platform();
         record();
     }
 
@@ -539,6 +540,93 @@ public class MainActivity extends Activity {
                         AudioManager.AUDIOFOCUS_GAIN));
     }
 
+    /** The answers of a device without DRM, effects, encoders or offload. */
+    private void platform() throws Exception {
+        java.util.UUID widevine = new java.util.UUID(0xEDEF8BA979D64ACEL, 0xA3C827DCD51D21EDL);
+        String drm;
+        try {
+            new android.media.MediaDrm(widevine);
+            drm = "created";
+        } catch (android.media.UnsupportedSchemeException e) {
+            drm = "unsupported";
+        }
+        String effect;
+        try {
+            new android.media.audiofx.Equalizer(0, 0);
+            effect = "created";
+        } catch (IllegalArgumentException e) {
+            effect = "IAE";
+        }
+        android.media.audiofx.DynamicsProcessing.Config dp =
+                new android.media.audiofx.DynamicsProcessing.Config.Builder(
+                        android.media.audiofx.DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                        2, true, 4, true, 4, true, 4, true).build();
+        android.media.metrics.MediaMetricsManager mm = (android.media.metrics.MediaMetricsManager)
+                getSystemService(MEDIA_METRICS_SERVICE);
+        android.media.metrics.PlaybackSession ps = mm.createPlaybackSession();
+        ps.reportPlaybackStateEvent(new android.media.metrics.PlaybackStateEvent.Builder()
+                .setState(android.media.metrics.PlaybackStateEvent.STATE_PLAYING).build());
+        String sid = ps.getSessionId().getStringId();
+        ps.close();
+        MediaRecorder rec = new MediaRecorder();
+        rec.setAudioSource(MediaRecorder.AudioSource.MIC);
+        rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+        rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+        rec.setOutputFile(new File(getCacheDir(), "rec.m4a").getPath());
+        String prepare;
+        try {
+            rec.prepare();
+            prepare = "prepared";
+        } catch (IOException e) {
+            prepare = "IOException";
+        }
+        rec.release();
+        String muxer;
+        try {
+            new android.media.MediaMuxer(new File(getCacheDir(), "mux.mp4").getPath(),
+                    android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            muxer = "created";
+        } catch (IOException e) {
+            muxer = "IOException";
+        }
+        android.media.MediaRouter2.RoutingController sys =
+                android.media.MediaRouter2.getInstance(this).getSystemController();
+        AudioTrack t = new AudioTrack.Builder().setAudioFormat(new AudioFormat.Builder()
+                .setSampleRate(48000).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build()).build();
+        String offload;
+        try {
+            t.setOffloadEndOfStream();
+            offload = "ok";
+        } catch (IllegalStateException e) {
+            offload = "ISE";
+        }
+        String fast;
+        try {
+            t.setPlaybackParams(new android.media.PlaybackParams().setSpeed(2f));
+            fast = "ok";
+        } catch (IllegalArgumentException e) {
+            fast = "IAE";
+        }
+        float speed = t.getPlaybackParams().getSpeed();
+        t.release();
+        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0);
+        boolean muted = am.isStreamMute(AudioManager.STREAM_MUSIC);
+        am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0);
+        Log.d(TAG, "platform drm=" + drm + "," + android.media.MediaDrm.isCryptoSchemeSupported(
+                widevine) + " effect=" + effect + " dpBands=" + dp.getPreEqBandCount()
+                + " metricsId=" + sid.length() + " recorder=" + prepare + " muxer=" + muxer
+                + " camcorder=" + android.media.CamcorderProfile.hasProfile(0,
+                        android.media.CamcorderProfile.QUALITY_HIGH)
+                + " route=" + sys.getSelectedRoutes().get(0).getType() + ","
+                + sys.getRoutingSessionInfo().getSelectedRoutes().size() + " offload=" + offload
+                + " fast=" + fast + " speed=" + speed + " mute=" + muted + ","
+                + am.isStreamMute(AudioManager.STREAM_MUSIC) + " vibrate="
+                + am.shouldVibrate(AudioManager.VIBRATE_TYPE_RINGER) + " profiles="
+                + am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)[0].getAudioProfiles().size());
+    }
+
     // ---- AudioRecord (RECORD_AUDIO: Allow privately by default, so silence) ----
 
     private static boolean allZero(short[] a, int n) {
@@ -569,7 +657,20 @@ public class MainActivity extends Activity {
 
         // Blocking reads of 0.5 s take 0.5 s and give zeros.
         short[] pcm = new short[rate / 2];
+        final java.util.List<android.media.AudioRecordingConfiguration>[] seen =
+                new java.util.List[1];
+        rec.registerAudioRecordingCallback(Runnable::run,
+                new AudioManager.AudioRecordingCallback() {
+                    @Override
+                    public void onRecordingConfigChanged(
+                            java.util.List<android.media.AudioRecordingConfiguration> c) {
+                        seen[0] = c;
+                    }
+                });
         rec.startRecording();
+        java.util.List<android.media.AudioRecordingConfiguration> active =
+                am.getActiveRecordingConfigurations();
+        android.media.AudioRecordingConfiguration own = rec.getActiveRecordingConfiguration();
         long t0 = SystemClock.elapsedRealtime();
         int n = rec.read(pcm, 0, pcm.length);
         long ms = SystemClock.elapsedRealtime() - t0;
@@ -585,6 +686,12 @@ public class MainActivity extends Activity {
                 + rec.read(pcm, 0, 4, 7));
         Log.d("AudioPerf", "record 0.5 s blocking read " + ms + " ms");
         rec.stop();
+        Log.d(TAG, "record configs active=" + active.size() + " source="
+                + active.get(0).getClientAudioSource() + " silenced="
+                + active.get(0).isClientSilenced() + " own=" + active.get(0).equals(own)
+                + " rate=" + own.getClientFormat().getSampleRate() + " callback=" + seen[0].size()
+                + " afterStop=" + am.getActiveRecordingConfigurations().size() + ","
+                + rec.getActiveRecordingConfiguration());
         Log.d(TAG, "record stopped recState=" + rec.getRecordingState() + " read="
                 + rec.read(pcm, 0, pcm.length) + " timestamp="
                 + rec.getTimestamp(ts, android.media.AudioTimestamp.TIMEBASE_MONOTONIC));
