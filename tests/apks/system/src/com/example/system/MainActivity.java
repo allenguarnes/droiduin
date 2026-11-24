@@ -110,6 +110,8 @@ public class MainActivity extends Activity {
         android.widget.TextView shadow = new android.widget.TextView(this);
         shadow.setShadowLayer(2f, 1f, 3f, 0xff112233);
         shadow.setSingleLine(true);
+        shadow.setLocalePreferredLineHeightForMinimumUsed(false);
+        shadow.setUseBoundsForWidth(true);
         android.telephony.TelephonyManager tm = getSystemService(
                 android.telephony.TelephonyManager.class);
         android.media.AudioManager.AudioPlaybackCallback playback =
@@ -121,7 +123,9 @@ public class MainActivity extends Activity {
                 + shadow.getShadowDy() + "," + Integer.toHexString(shadow.getShadowColor())
                 + " single=" + shadow.isSingleLine() + " hint=" + (shadow.getHintTextColors() != null)
                 + " cells=" + tm.getAllCellInfo().size() + " sms=" + tm.isDeviceSmsCapable()
-                + " playback=" + am.getActivePlaybackConfigurations().size());
+                + " playback=" + am.getActivePlaybackConfigurations().size()
+                + " localeMin=" + shadow.isLocalePreferredLineHeightForMinimumUsed()
+                + " bounds=" + shadow.getUseBoundsForWidth());
         handlerThread();
         overrideConfiguration();
         transitions();

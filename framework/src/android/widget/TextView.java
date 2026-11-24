@@ -2056,10 +2056,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return baseline + voffset;
     }
     public int getLineBreakStyle() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getLineBreakStyle()");
+        return mLineBreakStyle;
     }
     public int getLineBreakWordStyle() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getLineBreakWordStyle()");
+        return mLineBreakWordStyle;
     }
     public final android.content.res.ColorStateList getLinkTextColors() {
         return mLinkTextColor;
@@ -2092,7 +2092,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return mMinWidthPx;
     }
     public android.graphics.Paint.FontMetrics getMinimumFontMetrics() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getMinimumFontMetrics()");
+        return mMinimumFontMetrics;
     }
     public final android.text.method.MovementMethod getMovementMethod() {
         return mMovement;
@@ -2143,7 +2143,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return mShadowRadius;
     }
     public boolean getShiftDrawingOffsetForStartOverhang() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getShiftDrawingOffsetForStartOverhang()");
+        return mShiftDrawingOffsetForStartOverhang;
     }
     public final boolean getShowSoftInputOnFocus() {
         return mShowSoftInputOnFocus;
@@ -2227,7 +2227,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return new android.text.style.URLSpan[0];
     }
     public boolean getUseBoundsForWidth() {
-        throw new droiduin.NotImplemented("android.widget.TextView#getUseBoundsForWidth()");
+        return mUseBoundsForWidth;
     }
     public boolean hasSelection() {
         int start = getSelectionStart();
@@ -2253,7 +2253,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         throw new droiduin.NotImplemented("android.widget.TextView#isInputMethodTarget()");
     }
     public boolean isLocalePreferredLineHeightForMinimumUsed() {
-        throw new droiduin.NotImplemented("android.widget.TextView#isLocalePreferredLineHeightForMinimumUsed()");
+        return mLocalePreferredLineHeightForMinimumUsed;
     }
     public boolean isSingleLine() {
         return mSingleLine;
@@ -2758,10 +2758,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
         }
     }
     public void setLineBreakStyle(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setLineBreakStyle(int)");
+        mLineBreakStyle = p0;
     }
     public void setLineBreakWordStyle(int p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setLineBreakWordStyle(int)");
+        mLineBreakWordStyle = p0;
     }
     public void setLineHeight(int p0) {
         setLineHeightPx(p0);
@@ -2792,8 +2792,17 @@ public class TextView extends android.view.View implements android.view.ViewTree
     public final void setLinksClickable(boolean whether) {
         mLinksClickable = whether;
     }
+    // ponytail: Android 15 line-layout options, stored only: line breaking, the minimum line
+    // height (locale-preferred or given font metrics), bounds-based width and start-overhang
+    // offsets don't change our layout yet.
+    private int mLineBreakStyle;
+    private int mLineBreakWordStyle;
+    private boolean mLocalePreferredLineHeightForMinimumUsed = true;
+    private android.graphics.Paint.FontMetrics mMinimumFontMetrics;
+    private boolean mShiftDrawingOffsetForStartOverhang;
+    private boolean mUseBoundsForWidth;
     public void setLocalePreferredLineHeightForMinimumUsed(boolean p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setLocalePreferredLineHeightForMinimumUsed(boolean)");
+        mLocalePreferredLineHeightForMinimumUsed = p0;
     }
     public void setMarqueeRepeatLimit(int p0) {
         mMarqueeRepeatLimit = p0;
@@ -2825,7 +2834,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         invalidate();
     }
     public void setMinimumFontMetrics(android.graphics.Paint.FontMetrics p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setMinimumFontMetrics(android.graphics.Paint.FontMetrics)");
+        mMinimumFontMetrics = p0;
     }
     public final void setMovementMethod(android.text.method.MovementMethod p0) {
         if (mMovement != p0) {
@@ -2879,7 +2888,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         invalidate();
     }
     public void setShiftDrawingOffsetForStartOverhang(boolean p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setShiftDrawingOffsetForStartOverhang(boolean)");
+        mShiftDrawingOffsetForStartOverhang = p0;
     }
     public final void setShowSoftInputOnFocus(boolean p0) {
         // There is no soft input method; stored for the getter.
@@ -3002,7 +3011,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         }
     }
     public void setUseBoundsForWidth(boolean p0) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setUseBoundsForWidth(boolean)");
+        mUseBoundsForWidth = p0;
     }
     public void setWidth(int p0) {
         mMinWidthPx = mMaxWidthPx = p0;
