@@ -19,7 +19,7 @@
 //! app process does: a run that hands its intent to a running one leaves that process's log
 //! alone.
 //!
-//! Class data sharing: see `cds`.
+//! The app's AOT cache (class data sharing): see `cds`.
 //!
 //! The settings (`live_settings`) resolve on their own thread while the VM starts; the
 //! launcher waits for them only before handing over to the framework, then fixes the app's
@@ -30,7 +30,7 @@
 //! `/storage/emulated/0`, `/storage/self/primary` and `/system` come from the prefix, so
 //! apps and their native code that open those paths directly reach the prefix, as
 //! `android.os.Environment.hostPath` maps them on the Java side. Everything that needs the
-//! host (CDS options, native libraries, the translation's paths) is settled before. Without
+//! host (AOT cache options, native libraries, the translation's paths) is settled before. Without
 //! unprivileged user namespaces the app runs on the host with a warning.
 
 use std::{
@@ -164,12 +164,6 @@ pub fn run(args: &[String]) -> Result<()> {
     let class_path = class_path(&framework, &libraries);
 
     let mut jar = AppJar::check(&apk, &app_dir, &libraries)?;
-    let archive = app_dir.join("app.jsa");
-    if !jar.current {
-        // The archive holds the old app classes, which would never match again; without
-        // it the VM creates a fresh one at exit.
-        let _ = fs::remove_file(&archive);
-    }
     fs::create_dir_all(&app_dir)?;
     install::extract_native_libs(&apk, &app_dir)?;
     install::link_lib_dir(&app_dir.join("lib"), &data_dir)?;
@@ -177,21 +171,16 @@ pub fn run(args: &[String]) -> Result<()> {
 
     let headless = vm_args.opts.iter().any(|o| o == "-Ddroiduin.headless=1")
         || env::var_os("WAYLAND_DISPLAY").is_none();
-    // A base archive only for the JDK it is built with: another --vm would reject it.
-    let base = match vm_args.lib {
-        None => cds::BaseArchive::new(&prefix, &framework),
-        Some(_) => None,
+    let java_home = match &vm_args.lib {
+        Some(lib) => jvm::home_of(lib)
+            .ok_or("--vm: not a JDK's libjvm.so")?
+            .to_owned(),
+        None => jvm::find_java_home()?,
     };
-    // The JDK's own archive, beside the libjvm.so that runs.
-    let jdk_base = match &vm_args.lib {
-        Some(lib) => Ok(lib.clone()),
-        None => jvm::find_libjvm(),
-    }
-    .ok()
-    .map(|lib| lib.with_file_name("classes.jsa"))
-    .filter(|p| p.is_file());
-    let (mut opts, cds) =
-        cds::archive_opts(base.as_ref(), jdk_base, &archive, headless, &framework)?;
+    // Before the cache, which would otherwise record for a JDK that cannot run the app.
+    jvm::check_version(&java_home)?;
+    let aot = cds::AotCache::new(&app_dir, &java_home, &class_path, &jar.path, &vm_args.opts);
+    let (mut opts, cds) = aot.opts(jar.current, headless)?;
     // Wall-clock launch time, for the framework's time-to-first-frame log.
     opts.push(format!("-Ddroiduin.launch_ms={}", launched.as_millis()));
     // The app's native library directory (ApplicationInfo.nativeLibraryDir), where
@@ -204,21 +193,7 @@ pub fn run(args: &[String]) -> Result<()> {
     for apk in crate::apk_set::app_apks(&apk)? {
         ro.push(apk.canonicalize()?);
     }
-    ro.extend(match &vm_args.lib {
-        Some(lib) => lib.ancestors().nth(3).map(Path::to_owned),
-        None => jvm::find_java_home().ok(),
-    });
-    // A class list this run dumps for the shared archive, which is otherwise read-only.
-    let mut rw = Vec::new();
-    for opt in &opts {
-        if let Some(list) = opt.strip_prefix("-XX:DumpLoadedClassList=") {
-            fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(list)?;
-            rw.push(PathBuf::from(list));
-        }
-    }
+    ro.push(java_home);
     let storage_props = sandbox.storage_props();
     let packages = crate::visibility::visible(&prefix, &manifest)
         .unwrap_or_default()
@@ -230,14 +205,13 @@ pub fn run(args: &[String]) -> Result<()> {
     processes.truncate(supervisor::MAX_PROCESSES);
     let (entered, role) = sandbox.enter(sandbox::Setup {
         ro,
-        rw,
         packages,
         vm_opts: &vm_args.opts,
         headless,
         processes: &processes,
         listener: Some(std::os::fd::AsFd::as_fd(&primary)),
     });
-    let primary = process_setup(role, primary, &processes, &mut opts, &mut intent, &archive)?;
+    let primary = process_setup(role, primary, &processes, &mut opts, &mut intent)?;
     if role.start != Start::First {
         // Translated by the first process, unless that failed.
         jar = AppJar::check(&apk, &app_dir, &libraries)?;
@@ -313,14 +287,13 @@ fn process_setup(
     processes: &[String],
     opts: &mut Vec<String>,
     intent: &mut launch::Intent,
-    archive: &Path,
 ) -> Result<Option<Primary>> {
     opts.push(format!("-Ddroiduin.processes={}", processes.join(",")));
     opts.push(format!("-Ddroiduin.process={}", role.index));
     if role.start == Start::First {
         return Ok(Some(primary));
     }
-    *opts = cds::later_process(std::mem::take(opts), role.index == 0, archive);
+    *opts = cds::later_process(std::mem::take(opts));
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     opts.push(format!(
         "-Ddroiduin.launch_ms={}",
@@ -393,7 +366,7 @@ fn resolve_target(prefix: &Prefix, target: &str) -> Result<PathBuf> {
 
 /// The class path of an app's VM: `framework/framework.jar`, then the jars of the shared
 /// `libraries` it uses (the framework's `ApplicationInfo.sharedLibraryFiles` reads them back
-/// from it). framework.jar comes first, so the framework's CDS base archive still applies.
+/// from it).
 pub(crate) fn class_path(framework: &Path, libraries: &[PathBuf]) -> OsString {
     let mut path = framework.join("framework.jar").into_os_string();
     for jar in libraries {
@@ -433,7 +406,7 @@ pub(crate) fn app_vm(
 }
 
 /// Ends the process through `System.exit(0)`, so the VM runs its exit work: shutdown hooks,
-/// and writing the dynamic CDS archive on a first run.
+/// and writing the AOT cache's training data on a recording run (`cds`).
 fn exit_vm(env: &mut JNIEnv) -> Result<()> {
     env.call_static_method("java/lang/System", "exit", "(I)V", &[JValue::Int(0)])?;
     Ok(())

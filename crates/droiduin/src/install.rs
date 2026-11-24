@@ -6,7 +6,7 @@
 //! desktop entry and icons (see `desktop`). The APK's x86_64 native libraries are extracted
 //! to `data/app/<pkg>/lib/`, which `data/data/<pkg>/lib` links to (as on Android, where it
 //! is the app's `nativeLibraryDir`). Installing a package again upgrades it in place:
-//! its data dir is kept, and the translation and CDS archive are redone if the dex changed.
+//! its data dir is kept, and the translation and AOT cache are redone if the dex changed.
 //! The APK's signer certificates go to `data/app/<pkg>/signatures` ([`crate::signers::store_signers`]), where
 //! the framework's PackageManager reads them; signatures are parsed, never verified. The
 //! languages the app supports go to `data/app/<pkg>/locales` (`crate::app_locales`), for
@@ -85,7 +85,7 @@ pub fn install(args: &[String]) -> Result<()> {
     }
     // A first install builds the app dir under a temporary name and renames it into place
     // at the end, so a failure (say, a dex that does not translate) leaves nothing behind.
-    // An upgrade works in place: its translation and CDS archive may still be current.
+    // An upgrade works in place: its translation and AOT cache may still be current.
     let stage = (!app_dir.exists())
         .then(|| app_dir.with_file_name(format!(".{package}.staging-{}", std::process::id())));
     let work_dir = stage.as_deref().unwrap_or(&app_dir);
@@ -276,7 +276,7 @@ fn install_files(
     store_signers(&base, app_dir)?;
     let mut jar = AppJar::check(&base, app_dir, libraries)?;
     if !jar.current {
-        let _ = fs::remove_file(app_dir.join("app.jsa"));
+        crate::cds::remove_caches(app_dir, None);
         // Runtime-loaded dex was translated against the old app classes (which of them
         // are interfaces): translate it again.
         remove_dir(&prefix.data_dir(package).join("code_cache/dex2class"))?;

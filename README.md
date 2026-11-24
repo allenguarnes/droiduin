@@ -82,7 +82,7 @@ flowchart TB
 In plain words:
 
 1. **Install.** Android apps are written for Android's own virtual machine. Droiduin's translator rewrites the app's code into standard Java bytecode, once, and saves the result. It also unpacks the app's resources and icons and adds the app to your desktop's menu.
-2. **Run.** Droiduin starts the regular OpenJDK Java runtime, loads the translated app, and loads Droiduin's own version of Android's framework, the `android.*` APIs every app is built on. A startup snapshot made the first time the app runs makes later starts quick.
+2. **Run.** Droiduin starts the regular OpenJDK Java runtime, loads the translated app, and loads Droiduin's own version of Android's framework, the `android.*` APIs every app is built on. A startup snapshot of the app, recorded the first time it runs and built in the background after it closes, makes later starts quick.
 3. **Draw, listen, play.** When the app draws a button, plays a sound or shows a notification, the framework hands the work to Droiduin's runtime, written in Rust. The runtime draws with Skia (the same graphics engine Android and Chrome use) on your GPU, opens Wayland windows, reads your keyboard, mouse and touch input, plays audio through PipeWire, decodes and encodes video with your system's FFmpeg, and talks to your desktop's services over D-Bus.
 4. **Native code.** Many apps ship parts written in C or C++. Droiduin has its own loader that runs these x86_64 libraries directly, translating Android's C library calls to Linux's.
 5. **Web pages.** Apps that show web content get a real Chromium engine (CEF), kept in its own sandboxed process so a crash there can't take the app down. The Hub downloads it and keeps it up to date.
@@ -119,7 +119,7 @@ Droiduin doesn't have release packages yet. Building from source is the way to i
 ### Requirements
 
 - Linux on x86_64, with a **Wayland** desktop (GNOME, KDE Plasma, Sway, Hyprland, ...).
-- **JDK 21**, with `javac` and `java` on your `PATH`.
+- **JDK 25** or newer, with `javac` and `java` on your `PATH`. Droiduin runs apps on the JDK that `JAVA_HOME` names, else the one of `java` on your `PATH`; apps started from the app menu look it up the same way, so set it for your whole desktop session, not only in a terminal.
 - **Rust**, stable, through [rustup](https://rustup.rs).
 - **Android SDK build-tools 36.0.0**, for the `aapt2` tool that builds Android's system resources. The build looks in `~/Android/Sdk/build-tools/36.0.0/`; set `ANDROID_HOME` (or `AAPT2`) if yours is elsewhere. You can get it with Android Studio or the command-line `sdkmanager "build-tools;36.0.0"`.
 - Optional: **FFmpeg** 7 or newer (libavcodec 61, 62 or 63) for audio and video, and **PipeWire** for sound.

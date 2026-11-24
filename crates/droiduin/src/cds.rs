@@ -1,27 +1,38 @@
-//! Class data sharing for `droiduin run` (no zygote, but archives that make a cold VM cheap):
-//! - The **base archive** `data/dalvik-cache/framework-<path>-<id>.jsa` is a static CDS
-//!   archive of the JDK and framework classes apps load, shared by every app. `<path>`
-//!   hashes framework.jar's path, `<id>` the JDK's identity and framework.jar's size and
-//!   mtime, so a framework update (`droiduin setup`) or a JDK upgrade names another file;
-//!   building the new one deletes the old. Its class list (`framework-<path>.classlist`)
-//!   is what the first run for that framework loaded (`-XX:DumpLoadedClassList`); a live
-//!   run dumps it again over one taken headless, which then lacks the display classes.
-//!   The run after that builds the archive in a detached `droiduin cds-base` (`java
-//!   -Xshare:dump`, ~0.8 s at nice 10), so no launch waits for it, and every framework
-//!   location (the prefix's, a --framework dir) gets one without a setup step.
-//! - The **app archive** `data/app/<pkg>/app.jsa` is a dynamic archive on top of the base
-//!   (`-XX:SharedArchiveFile=<base>:<app> -XX:+AutoCreateSharedArchive`): HotSpot creates
-//!   it when the VM exits, and recreates it when it no longer matches its base or class
-//!   path. Until a base exists, the JDK's default archive is the base, named explicitly so
-//!   an app archive left on top of a stale base is recreated rather than disabling CDS.
-//!   An archive captured headless (icon rendering, tests) lacks the display classes: the
-//!   first live run drops it once (marker `app.jsa.headless`) and recaptures it.
-//! - An app's **later processes** (`crate::supervisor`) only read the archives (see
-//!   [`later_process`]).
+//! The app's ahead-of-time cache for `droiduin run` (no zygote, but a cache that makes a cold
+//! VM cheap): a JDK 25 AOT cache (JEP 483, 514, 515), which holds the JDK, framework and app
+//! classes an app's runs load, already parsed, linked and partly initialized, plus method
+//! profiles from its first run, so the JIT starts from them.
 //!
+//! Files, all in the app dir (`data/app/<pkg>/`):
+//! - `aot-<id>.aot`, the cache. `<id>` hashes what HotSpot checks it against: the JDK's
+//!   identity, the class path (framework.jar and the shared libraries' jars), the app's
+//!   translation (`classes.jar`, rewritten when the APK or the translator changes) and the
+//!   VM flags that shape it (`-XX:` and heap options given with `-J`). Anything else names
+//!   another file, so a stale cache is never mapped (HotSpot would print errors and run
+//!   without any class sharing).
+//! - `aot.aotconf`, the training data of the run that recorded it (`-XX:AOTMode=record`),
+//!   which HotSpot writes when the VM exits.
+//! - `aot.lock`: held by a recording run's processes for their lifetime and by the creation.
+//! - `aot.headless`: the cache was recorded headless (icon rendering, tests) and lacks the
+//!   display classes, so the first live run records it again.
+//! - `aot.failed`: the `<id>` whose creation failed, so launches stop recording for it.
+//! - `aot.log`: the last creation's output.
+//!
+//! Lifecycle: a launch maps the cache when it exists. Otherwise the first process of a run
+//! records, holding the lock, and starts `droiduin aot-cache` detached beforehand, which
+//! waits for that lock, so the cache is created (`java -XX:AOTMode=create`, ~1-2 s at
+//! nice 10) only once the app has exited and no launch ever waits for it. It names the cache
+//! from the files as they are then (a run that translated the app rewrote `classes.jar`),
+//! renames it into place only if they did not change meanwhile, and deletes older caches and
+//! the CDS archives of older Droiduin versions. A launch while the creation runs, or after it
+//! failed, starts without a cache: the cache never fails a launch.
+//!
+//! An app's **later processes** (`crate::supervisor`) never record (see [`later_process`]).
+//! While the first process records, no cache exists yet, so they start without one.
 
 use std::{
     env,
+    ffi::OsStr,
     fs::{self, File},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
@@ -33,274 +44,350 @@ use prefix::Prefix;
 
 use crate::{Result, USAGE, jvm};
 
-/// The VM options that map the base and app archives (see the module docs), and a summary
-/// for the log. May start the base archive build in the background. `jdk_base` is the
-/// JDK's default archive, the base until the framework's exists.
-pub(crate) fn archive_opts(
-    base: Option<&BaseArchive>,
-    jdk_base: Option<PathBuf>,
-    app: &Path,
-    headless: bool,
-    framework: &Path,
-) -> Result<(Vec<String>, String)> {
-    let mut opts = Vec::new();
-    let mut summary = String::new();
-    let marker = app.with_extension("jsa.headless");
-    if app.is_file() && !headless && marker.exists() {
-        let _ = fs::remove_file(app);
-        eprintln!("I/droiduin: CDS: the app archive was captured headless; recapturing it live");
-    }
-    if !app.is_file() {
-        match headless {
-            true => fs::write(&marker, "")?,
-            false => drop(fs::remove_file(&marker)),
-        }
-        summary.push_str("capturing ");
-    }
-    let base_path = match base {
-        Some(base) => {
-            let dumping = base.dump_list(headless, &mut opts)?;
-            if !base.is_current() && !dumping && base.list.is_file() {
-                base.build_in_background(framework);
-            }
-            // One built from an older (headless) list still serves until it is rebuilt.
-            base.path.is_file().then(|| base.path.clone())
-        }
-        None => None,
-    };
-    summary.push_str(match base_path {
-        Some(_) => "app on framework base",
-        None => "app on JDK base",
-    });
-    let base_path = base_path.or(jdk_base);
-    let mut files = base_path.map(|b| b.into_os_string()).unwrap_or_default();
-    if !files.is_empty() {
-        files.push(":");
-    }
-    files.push(app);
-    opts.push(format!("-XX:SharedArchiveFile={}", files.display()));
-    opts.push("-XX:+AutoCreateSharedArchive".to_owned());
-    Ok((opts, summary))
+/// Prefix of the cache's file name, `aot-<id>.aot`.
+const CACHE_PREFIX: &str = "aot-";
+
+/// What an app's cache depends on: see the module docs.
+pub(crate) struct AotCache {
+    app_dir: PathBuf,
+    java_home: PathBuf,
+    class_path: PathBuf,
+    app_jar: PathBuf,
+    /// The `-J` options that shape the cache, also given to the creation.
+    flags: Vec<String>,
 }
 
-/// [`archive_opts`]' options for an app process after the first: only the first dumps the
-/// class list, and only a main process creates the app archive at exit (another process may
-/// map it meanwhile); a secondary process maps the app archive only once it exists.
-pub(crate) fn later_process(opts: Vec<String>, main: bool, app: &Path) -> Vec<String> {
-    let app_files = format!(":{}", app.display());
-    opts.into_iter()
-        .filter(|o| !o.starts_with("-XX:DumpLoadedClassList="))
-        .filter(|o| main || o != "-XX:+AutoCreateSharedArchive")
-        .filter_map(|o| match o.strip_prefix("-XX:SharedArchiveFile=") {
-            Some(files) if !main && !app.is_file() => files
-                .strip_suffix(&app_files)
-                .map(|base| format!("-XX:SharedArchiveFile={base}")),
-            _ => Some(o),
-        })
-        .collect()
-}
-
-/// The shared static CDS archive for one framework.jar and the host JDK (module docs).
-pub(crate) struct BaseArchive {
-    jar: PathBuf,
-    /// `framework-<path>-<id>.jsa`.
-    path: PathBuf,
-    /// `framework-<path>.classlist`, with a `.headless` marker beside it when a headless run
-    /// dumped it.
-    list: PathBuf,
-    /// `framework-<path>.lock`: held by a run dumping the class list (for its lifetime) and
-    /// by the build, so neither reads a list being written.
-    lock: PathBuf,
-}
-
-impl BaseArchive {
-    /// `None` when the JDK or framework.jar cannot be identified.
-    pub(crate) fn new(prefix: &Prefix, framework: &Path) -> Option<BaseArchive> {
-        let jar = framework.join("framework.jar");
-        let dir = prefix.dalvik_cache();
-        let group = format!(
-            "framework-{:016x}",
-            jvm::fnv1a(jar.as_os_str().as_encoded_bytes())
-        );
-        let mut id = jvm::jdk_id()?;
-        jvm::content_id(&jar, &mut id).ok()?;
-        Some(BaseArchive {
-            path: dir.join(format!("{group}-{:016x}.jsa", jvm::fnv1a(&id))),
-            list: dir.join(format!("{group}.classlist")),
-            lock: dir.join(format!("{group}.lock")),
-            jar,
-        })
-    }
-
-    /// Built, and from the current class list (not an older, headless one).
-    fn is_current(&self) -> bool {
-        let mtime = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
-        match (mtime(&self.path), mtime(&self.list)) {
-            (Some(built), Some(list)) => built >= list,
-            (built, _) => built.is_some(),
+impl AotCache {
+    /// The cache of the app in `app_dir`, whose VM runs JDK `java_home` with `class_path`
+    /// (`:`-separated) and VM options `vm_opts`, and loads its classes from `app_jar`.
+    pub(crate) fn new(
+        app_dir: &Path,
+        java_home: &Path,
+        class_path: &OsStr,
+        app_jar: &Path,
+        vm_opts: &[String],
+    ) -> AotCache {
+        AotCache {
+            app_dir: app_dir.to_owned(),
+            java_home: java_home.to_owned(),
+            class_path: class_path.into(),
+            app_jar: app_jar.to_owned(),
+            flags: vm_opts
+                .iter()
+                .filter(|o| shapes_cache(o))
+                .cloned()
+                .collect(),
         }
     }
 
-    /// Adds `-XX:DumpLoadedClassList` when the class list is missing, or headless while this
-    /// run is live, and no other process holds the lock. Returns whether it did.
-    fn dump_list(&self, headless: bool, opts: &mut Vec<String>) -> Result<bool> {
-        let marker = self.list.with_extension("classlist.headless");
-        if self.list.is_file() && (headless || !marker.exists()) {
-            return Ok(false);
+    fn file(&self, name: &str) -> PathBuf {
+        self.app_dir.join(name)
+    }
+
+    /// `aot-<id>.aot` for the files as they are now; `None` when one cannot be identified.
+    fn path(&self) -> Option<PathBuf> {
+        let mut id = jvm::jdk_id(&self.java_home)?;
+        for entry in env::split_paths(&self.class_path).chain([self.app_jar.clone()]) {
+            id.push(0);
+            jvm::content_id(&entry, &mut id).ok()?;
         }
-        fs::create_dir_all(self.lock.parent().unwrap())?;
-        let lock = File::create(&self.lock)?;
+        for flag in &self.flags {
+            id.push(0);
+            id.extend_from_slice(flag.as_bytes());
+        }
+        Some(self.file(&format!("{CACHE_PREFIX}{:016x}.aot", jvm::fnv1a(&id))))
+    }
+
+    /// The VM options for the first process of a run, and a summary for the log. `current`:
+    /// whether the app's translation is current (else this run rewrites `classes.jar`, and no
+    /// cache made from the old one may be mapped). May take the lock for this process's
+    /// lifetime and start the creation (see the module docs).
+    pub(crate) fn opts(&self, current: bool, headless: bool) -> Result<(Vec<String>, String)> {
+        let path = self.path().filter(|_| current);
+        if let Some(path) = &path
+            && path.is_file()
+            && (headless || !self.file("aot.headless").exists())
+        {
+            return Ok((
+                vec![format!("-XX:AOTCache={}", path.display())],
+                "AOT cache".to_owned(),
+            ));
+        }
+        let failed = fs::read_to_string(self.file("aot.failed")).ok();
+        if let (Some(path), Some(failed)) = (&path, failed)
+            && path.file_name().is_some_and(|n| *n == *failed)
+        {
+            return Ok((Vec::new(), "no AOT cache: its creation failed".to_owned()));
+        }
+        fs::create_dir_all(&self.app_dir)?;
+        let lock = File::create(self.file("aot.lock"))?;
         if lock.try_lock().is_err() {
-            return Ok(false);
+            return Ok((Vec::new(), "no AOT cache yet: creating it".to_owned()));
         }
-        // Held until the process exits, when the list is complete.
+        let config = self.file("aot.aotconf");
+        // An older run's training data (it was never turned into a cache).
+        let _ = fs::remove_file(&config);
+        if let Err(e) = self.create_in_background(headless) {
+            eprintln!("W/droiduin: AOT cache: cannot start its creation: {e}");
+            return Ok((Vec::new(), "no AOT cache".to_owned()));
+        }
+        // Held until every process of this run has exited (forked ones inherit it).
         std::mem::forget(lock);
-        match headless {
-            true => fs::write(&marker, "")?,
-            false => drop(fs::remove_file(&marker)),
-        }
-        opts.push(format!("-XX:DumpLoadedClassList={}", self.list.display()));
-        eprintln!("I/droiduin: CDS: dumping the framework class list");
-        Ok(true)
+        Ok((
+            vec![
+                "-XX:AOTMode=record".to_owned(),
+                format!("-XX:AOTConfiguration={}", config.display()),
+            ],
+            "recording the AOT cache".to_owned(),
+        ))
     }
 
-    /// Starts `droiduin cds-base <framework>` detached (its own process group, so a terminal's
-    /// Ctrl-C to the app spares it); it logs to `<group>.log`.
-    fn build_in_background(&self, framework: &Path) {
-        let started = (|| -> std::io::Result<()> {
-            let log = File::create(self.list.with_extension("log"))?;
-            Command::new(env::current_exe()?)
-                .arg("cds-base")
-                .arg(framework)
-                .stdin(Stdio::null())
-                .stdout(log.try_clone()?)
-                .stderr(log)
-                .process_group(0)
-                .spawn()?;
-            Ok(())
-        })();
-        match started {
-            Ok(()) => eprintln!("I/droiduin: CDS: building the framework base archive"),
-            Err(e) => eprintln!("W/droiduin: CDS: cannot start the base archive build: {e}"),
-        }
+    /// Starts `droiduin aot-cache` detached (its own process group, so a terminal's Ctrl-C
+    /// to the app spares it); it logs to `aot.log`.
+    fn create_in_background(&self, headless: bool) -> std::io::Result<()> {
+        let log = File::create(self.file("aot.log"))?;
+        let mut cmd = Command::new(env::current_exe()?);
+        cmd.arg("aot-cache")
+            .arg(if headless { "headless" } else { "live" })
+            .arg(&self.app_dir)
+            .arg(&self.java_home)
+            .arg(&self.class_path)
+            .arg(&self.app_jar)
+            .args(&self.flags)
+            .stdin(Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .process_group(0)
+            .spawn()?;
+        Ok(())
     }
 
-    /// Builds the archive from the class list unless it is current or another process
-    /// holds the lock. Renames it into place only if framework.jar and the JDK did not change
-    /// meanwhile (HotSpot would reject it, disabling CDS altogether), then deletes the
-    /// archives of older frameworks and JDKs.
-    fn build(&self) -> Result<()> {
-        let lock = File::create(&self.lock)?;
-        if lock.try_lock().is_err() || self.is_current() || !self.list.is_file() {
+    /// Waits for the recording run to exit, then creates the cache from its training data
+    /// (module docs).
+    fn create(&self, headless: bool) -> Result<()> {
+        let lock = File::create(self.file("aot.lock"))?;
+        lock.lock()?;
+        let config = self.file("aot.aotconf");
+        if !fs::metadata(&config).is_ok_and(|m| m.len() > 0) {
+            // The recording run ended without the VM's exit work (killed, crashed).
             return Ok(());
         }
-        // Classes of app class loaders (`source:` lines) belong in app archives.
-        let list: String = fs::read_to_string(&self.list)?
-            .lines()
-            .filter(|l| !l.contains(" source: "))
-            .flat_map(|l| [l, "\n"])
-            .collect();
-        let tmp_list = self.list.with_extension("classlist.tmp");
-        let tmp = self.path.with_extension("jsa.tmp");
-        fs::write(&tmp_list, list)?;
-        let java = jvm::find_java_home()?.join("bin/java");
+        let path = self
+            .path()
+            .ok_or("cannot identify the JDK or the class path")?;
+        let tmp = path.with_extension("aot.tmp");
         let t0 = Instant::now();
         // SAFETY: plain libc call; lowers this process's priority, which java inherits.
         unsafe { libc::nice(10) };
-        let status = Command::new(java)
-            .arg("-Xshare:dump")
-            .arg(format!("-XX:SharedClassListFile={}", tmp_list.display()))
-            .arg(format!("-XX:SharedArchiveFile={}", tmp.display()))
-            // Exactly the class path `app_vm` gives apps: CDS checks it.
-            .arg(format!("-Djava.class.path={}", self.jar.display()))
+        let status = Command::new(self.java_home.join("bin/java"))
+            .env_remove("JDK_JAVA_OPTIONS")
+            .arg("-XX:AOTMode=create")
+            .arg(format!("-XX:AOTConfiguration={}", config.display()))
+            .arg(format!("-XX:AOTCache={}", tmp.display()))
+            // Exactly the class path `run::app_vm` gives apps: HotSpot checks it.
+            .arg(format!("-Djava.class.path={}", self.class_path.display()))
+            .args(&self.flags)
             .status();
-        let _ = fs::remove_file(&tmp_list);
-        if !status.as_ref().is_ok_and(|s| s.success()) {
+        let _ = fs::remove_file(&config);
+        let created = status.as_ref().is_ok_and(|s| s.success()) && tmp.is_file();
+        if !created || self.path().as_ref() != Some(&path) {
             let _ = fs::remove_file(&tmp);
-            // Dump the list again on the next run: it may be what failed.
-            let _ = fs::remove_file(&self.list);
-            return Err(format!("java -Xshare:dump failed: {status:?}").into());
+            if !created {
+                let name = path.file_name().unwrap_or_default();
+                fs::write(self.file("aot.failed"), name.as_encoded_bytes())?;
+                return Err(format!("java -XX:AOTMode=create failed: {status:?}").into());
+            }
+            return Err("the JDK, class path or app changed during the creation".into());
         }
-        let framework = self.jar.parent().ok_or("framework.jar has no dir")?;
-        let now = BaseArchive::new(&Prefix::from_env()?, framework);
-        if now.as_ref().map(|b| &b.path) != Some(&self.path) {
-            let _ = fs::remove_file(&tmp);
-            return Err("framework.jar or the JDK changed during the build".into());
+        fs::rename(&tmp, &path)?;
+        match headless {
+            true => fs::write(self.file("aot.headless"), "")?,
+            false => drop(fs::remove_file(self.file("aot.headless"))),
         }
-        fs::rename(&tmp, &self.path)?;
-        jvm::prune_stale(&self.path, "");
+        let _ = fs::remove_file(self.file("aot.failed"));
+        remove_caches(&self.app_dir, Some(&path));
+        // The class data sharing archives of earlier versions: a framework base archive
+        // shared by all apps, and one per app.
+        if let Ok(prefix) = Prefix::from_env() {
+            let _ = fs::remove_dir_all(prefix.root.join("data/dalvik-cache"));
+        }
         eprintln!(
-            "I/droiduin: CDS: built {} in {} ms",
-            self.path.display(),
+            "I/droiduin: AOT cache: created {} ({} MB) in {} ms",
+            path.display(),
+            fs::metadata(&path).map_or(0, |m| m.len() >> 20),
             t0.elapsed().as_millis()
         );
         Ok(())
     }
 }
 
-/// `droiduin cds-base <framework-dir>` (internal; `run` starts it): builds the framework's
-/// base archive in the prefix.
-pub fn build_base(args: &[String]) -> Result<()> {
-    let [framework] = args else {
+/// Whether VM option `opt` shapes the cache (HotSpot checks GC, heap and object layout
+/// flags): `-XX:` flags but the flight recorder's, and heap sizes. Properties and logging
+/// don't.
+fn shapes_cache(opt: &str) -> bool {
+    (opt.starts_with("-XX:")
+        && !opt.starts_with("-XX:StartFlightRecording")
+        && !opt.starts_with("-XX:FlightRecorder"))
+        || opt.starts_with("-Xm")
+}
+
+/// [`AotCache::opts`]' options for an app process after the first: it never records.
+pub(crate) fn later_process(opts: Vec<String>) -> Vec<String> {
+    opts.into_iter()
+        .filter(|o| o != "-XX:AOTMode=record" && !o.starts_with("-XX:AOTConfiguration="))
+        .collect()
+}
+
+/// Deletes the AOT caches in `app_dir` but `keep`, and the CDS archive of earlier versions
+/// (`app.jsa` and its marker).
+pub(crate) fn remove_caches(app_dir: &Path, keep: Option<&Path>) {
+    let Ok(entries) = fs::read_dir(app_dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        let cache = name.starts_with(CACHE_PREFIX) && name.contains(".aot");
+        if (cache || name.starts_with("app.jsa")) && keep != Some(&e.path()) {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+}
+
+/// `droiduin aot-cache headless|live <app-dir> <java-home> <class-path> <app-jar> [flag...]`
+/// (internal; `run` starts it): creates the app's AOT cache once the recording run exits.
+pub fn create(args: &[String]) -> Result<()> {
+    let [mode, app_dir, java_home, class_path, app_jar, flags @ ..] = args else {
         return Err(USAGE.into());
     };
-    let prefix = Prefix::from_env()?;
-    let framework = prefix.framework_dir(Some(Path::new(framework)))?;
-    BaseArchive::new(&prefix, &framework)
-        .ok_or("cannot identify the JDK or framework.jar")?
-        .build()
+    let cache = AotCache::new(
+        Path::new(app_dir),
+        Path::new(java_home),
+        OsStr::new(class_path),
+        Path::new(app_jar),
+        flags,
+    );
+    cache.create(mode == "headless")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn headless_app_archive_is_recaptured_once_live() {
-        let dir =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/droiduin-tests/app-archive");
+    fn test_dir(name: &str) -> PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/droiduin-tests")
+            .join(name);
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let app = dir.join("app.jsa");
-        let summary = |headless| archive_opts(None, None, &app, headless, &dir).unwrap().1;
-        // Headless capture: marked. (The VM would write app.jsa at exit.)
-        assert_eq!(summary(true), "capturing app on JDK base");
-        fs::write(&app, "").unwrap();
-        assert_eq!(summary(true), "app on JDK base");
-        assert!(app.is_file());
-        // The first live run drops it and captures again, unmarked.
-        assert_eq!(summary(false), "capturing app on JDK base");
-        assert!(!app.exists() && !app.with_extension("jsa.headless").exists());
-        fs::write(&app, "").unwrap();
-        assert_eq!(summary(false), "app on JDK base");
-        assert!(app.is_file());
+        dir
+    }
+
+    /// A cache over files in `dir`, made once (no JDK: `java_home` is `dir`, with a
+    /// `lib/modules`).
+    fn cache(dir: &Path, flags: &[&str]) -> AotCache {
+        fs::create_dir_all(dir.join("lib")).unwrap();
+        for file in ["lib/modules", "framework.jar", "classes.jar"] {
+            if !dir.join(file).exists() {
+                fs::write(dir.join(file), "x").unwrap();
+            }
+        }
+        let flags: Vec<String> = flags.iter().map(|f| f.to_string()).collect();
+        AotCache::new(
+            dir,
+            dir,
+            dir.join("framework.jar").as_os_str(),
+            &dir.join("classes.jar"),
+            &flags,
+        )
+    }
+
+    #[test]
+    fn cache_name_follows_jars_and_shaping_flags() {
+        let dir = test_dir("aot-name");
+        let path = cache(&dir, &[]).path().unwrap();
+        assert!(
+            path.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("aot-")
+        );
+        let props = [
+            "-Ddroiduin.headless=1",
+            "-Xlog:gc",
+            "-XX:StartFlightRecording",
+        ];
+        assert_eq!(cache(&dir, &props).path().unwrap(), path);
+        assert_ne!(cache(&dir, &["-XX:+UseSerialGC"]).path().unwrap(), path);
+        assert_ne!(cache(&dir, &["-Xmx64g"]).path().unwrap(), path);
+        let same = cache(&dir, &[]);
+        fs::write(dir.join("classes.jar"), "retranslated").unwrap();
+        assert_ne!(same.path().unwrap(), path);
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn later_processes_only_read_archives() {
-        let app = Path::new("/nonexistent/app.jsa");
-        let opts = || {
-            [
-                "-XX:DumpLoadedClassList=/l",
-                "-XX:SharedArchiveFile=/b.jsa:/nonexistent/app.jsa",
-                "-XX:+AutoCreateSharedArchive",
-                "-Dx=1",
-            ]
-            .map(String::from)
-            .to_vec()
-        };
-        assert_eq!(
-            later_process(opts(), true, app),
-            [
-                "-XX:SharedArchiveFile=/b.jsa:/nonexistent/app.jsa",
-                "-XX:+AutoCreateSharedArchive",
-                "-Dx=1"
-            ]
-        );
-        assert_eq!(
-            later_process(opts(), false, app),
-            ["-XX:SharedArchiveFile=/b.jsa", "-Dx=1"]
-        );
+    fn launch_maps_records_or_waits() {
+        let dir = test_dir("aot-launch");
+        let c = cache(&dir, &[]);
+        let path = c.path().unwrap();
+        fs::write(&path, "").unwrap();
+        let summary = |current, headless| c.opts(current, headless).unwrap().1;
+        assert_eq!(summary(true, false), "AOT cache");
+        // A headless cache serves headless runs only.
+        fs::write(dir.join("aot.headless"), "").unwrap();
+        assert_eq!(summary(true, true), "AOT cache");
+        // A creation in progress holds the lock.
+        let lock = File::create(dir.join("aot.lock")).unwrap();
+        lock.lock().unwrap();
+        assert_eq!(summary(true, false), "no AOT cache yet: creating it");
+        assert_eq!(summary(false, true), "no AOT cache yet: creating it");
+        drop(lock);
+        // A failed creation stops recording for that cache only.
+        fs::remove_file(&path).unwrap();
+        fs::write(
+            dir.join("aot.failed"),
+            path.file_name().unwrap().as_encoded_bytes(),
+        )
+        .unwrap();
+        assert_eq!(summary(true, false), "no AOT cache: its creation failed");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn later_processes_never_record() {
+        let opts = [
+            "-XX:AOTMode=record",
+            "-XX:AOTConfiguration=/a/aot.aotconf",
+            "-XX:AOTCache=/a/aot-1.aot",
+            "-Dx=1",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(later_process(opts), ["-XX:AOTCache=/a/aot-1.aot", "-Dx=1"]);
+    }
+
+    #[test]
+    fn remove_caches_keeps_one_and_other_files() {
+        let dir = test_dir("aot-remove");
+        for n in [
+            "aot-01.aot",
+            "aot-02.aot",
+            "aot-03.aot.tmp",
+            "app.jsa",
+            "app.jsa.headless",
+        ] {
+            fs::write(dir.join(n), "").unwrap();
+        }
+        fs::write(dir.join("classes.jar"), "").unwrap();
+        remove_caches(&dir, Some(&dir.join("aot-02.aot")));
+        let mut left: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["aot-02.aot", "classes.jar"]);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

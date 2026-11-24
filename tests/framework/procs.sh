@@ -116,7 +116,7 @@ EOF
     before "crash screen pid" "main onCreate stage=2"
     # Every process's exit is in the log when the outer run returns (the step set above), and
     # the crash screen comes after the crash: the crashing process may still be exiting (its
-    # VM writes the CDS archive), as on Android.
+    # VM writes the AOT cache's training data), as on Android.
     before "crashed: stage 1 crash" "crash screen pid"
     # Lines of other processes than the main one carry their name.
     check "$mode" "the crash screen's lines carry its name" 1 \

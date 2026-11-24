@@ -19,6 +19,14 @@ mkdir -p "$log"
 export XDG_DATA_HOME="$PWD/$log/xdg"
 mkdir -p "$XDG_DATA_HOME"
 failed=""
+# Droiduin and the test scripts need JDK 25 (JAVA_HOME, else java on PATH): fail at once
+# instead of in every step.
+jdk_home=${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")}
+jdk=$(sed -n 's/^JAVA_VERSION="\([0-9]*\).*/\1/p' "$jdk_home/release" 2>/dev/null)
+if [ "${jdk:-0}" -lt 25 ]; then
+    echo "gate: $jdk_home is JDK ${jdk:-?}; Droiduin needs JDK 25 or newer (set JAVA_HOME and PATH)"
+    exit 1
+fi
 
 step() {
     name=$1

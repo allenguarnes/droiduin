@@ -20,7 +20,7 @@ import java.util.Enumeration;
  * means the framework (Android's boot class path).
  *
  * <p>Classes are defined with the translated jar as their code source, so they can be
- * stored in and mapped from the app's dynamic CDS archive. Their bytes come from the mapped
+ * stored in and mapped from the app's AOT cache. Their bytes come from the mapped
  * jar ({@link ClassJar}); the VM still needs them for an archived class (the CDS checksum).
  */
 public class BaseDexClassLoader extends ClassLoader {

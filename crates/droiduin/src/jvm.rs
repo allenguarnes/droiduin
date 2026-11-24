@@ -28,6 +28,9 @@ use crate::Result;
 type CreateJavaVm =
     unsafe extern "system" fn(*mut *mut sys::JavaVM, *mut *mut c_void, *mut c_void) -> jint;
 
+/// The oldest JDK droiduin runs on: the AOT cache (`crate::cds`) needs JDK 25.
+const MIN_JDK: u32 = 25;
+
 /// The host JVM: `$JAVA_HOME/lib/server/libjvm.so`, else the JDK that `java` on `PATH` belongs to.
 pub fn find_libjvm() -> Result<PathBuf> {
     let lib = find_java_home()?.join("lib/server/libjvm.so");
@@ -56,8 +59,39 @@ pub(crate) fn find_java_home() -> Result<PathBuf> {
     })
 }
 
-/// Loads `lib` and calls its `JNI_CreateJavaVM`. A process can create only one VM.
+/// The JDK home of `lib`, `<home>/lib/server/libjvm.so`.
+pub(crate) fn home_of(lib: &Path) -> Option<&Path> {
+    lib.ancestors().nth(3)
+}
+
+/// An error when the JDK at `home` is older than [`MIN_JDK`] by its `release` file (a JDK
+/// without one is left to fail on the options it does not know).
+pub(crate) fn check_version(home: &Path) -> Result<()> {
+    let Ok(release) = fs::read_to_string(home.join("release")) else {
+        return Ok(());
+    };
+    let version = release
+        .lines()
+        .find_map(|l| l.strip_prefix("JAVA_VERSION="))
+        .map(|v| v.trim_matches('"'));
+    let major = version.and_then(|v| v.split(['.', '-', '+']).next()?.parse::<u32>().ok());
+    match (version, major) {
+        (Some(version), Some(major)) if major < MIN_JDK => Err(format!(
+            "droiduin needs JDK {MIN_JDK} or newer, but {} is JDK {version}: set JAVA_HOME \
+             to a JDK {MIN_JDK} (or newer) home",
+            home.display()
+        )
+        .into()),
+        _ => Ok(()),
+    }
+}
+
+/// Loads `lib` and calls its `JNI_CreateJavaVM`. A process can create only one VM. Fails
+/// when `lib` belongs to a JDK older than [`MIN_JDK`].
 pub fn create_vm(lib: &Path, opts: &[String]) -> Result<JavaVM> {
+    if let Some(home) = home_of(lib) {
+        check_version(home)?;
+    }
     // The VM lives until process exit, so the library must never be unloaded.
     let lib: &'static libloading::Library = Box::leak(Box::new(
         unsafe { libloading::Library::new(lib) }
@@ -525,7 +559,7 @@ fn cache_path(classpath: Option<&OsStr>) -> Option<PathBuf> {
         Some(d) => PathBuf::from(d),
         None => PathBuf::from(env::var_os("HOME")?).join(".cache"),
     };
-    let mut id = jdk_id()?;
+    let mut id = jdk_id(&find_java_home().ok()?)?;
     let cp = classpath.map_or(&[][..], OsStr::as_encoded_bytes);
     for entry in classpath.map(env::split_paths).into_iter().flatten() {
         id.push(0);
@@ -538,10 +572,10 @@ fn cache_path(classpath: Option<&OsStr>) -> Option<PathBuf> {
     )))
 }
 
-/// What identifies the host JDK: its home, `release` file and `lib/modules` mtime. `None`
-/// when no JDK is found.
-pub(crate) fn jdk_id() -> Option<Vec<u8>> {
-    let home = find_java_home().ok()?.canonicalize().ok()?;
+/// What identifies the JDK at `home`: its canonical path, `release` file and `lib/modules`
+/// mtime. `None` when it is not a JDK.
+pub(crate) fn jdk_id(home: &Path) -> Option<Vec<u8>> {
+    let home = home.canonicalize().ok()?;
     let modules = fs::metadata(home.join("lib/modules"))
         .and_then(|m| m.modified())
         .ok()?
@@ -558,7 +592,7 @@ pub(crate) fn jdk_id() -> Option<Vec<u8>> {
 
 /// Deletes the files beside `keep` named like it up to its last `-` (the same group with
 /// another id), and those starting with `legacy` (a retired naming; empty for none).
-pub(crate) fn prune_stale(keep: &Path, legacy: &str) {
+fn prune_stale(keep: &Path, legacy: &str) {
     let (Some(dir), Some(name)) = (keep.parent(), keep.file_name().and_then(|n| n.to_str())) else {
         return;
     };
@@ -622,6 +656,25 @@ pub(crate) fn fnv1a(bytes: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_jdks_are_refused() {
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/droiduin-tests/jdk-version");
+        fs::create_dir_all(&dir).unwrap();
+        let check = |version: &str| {
+            fs::write(dir.join("release"), format!("JAVA_VERSION=\"{version}\"\n")).unwrap();
+            check_version(&dir)
+        };
+        assert!(check("25.0.5.1").is_ok() && check("26-ea").is_ok() && check("25").is_ok());
+        let err = check("21.0.5").unwrap_err().to_string();
+        assert!(
+            err.contains("JDK 25 or newer") && err.contains("JDK 21.0.5"),
+            "{err}"
+        );
+        assert!(check("1.8.0_402").is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn cache_lines() {

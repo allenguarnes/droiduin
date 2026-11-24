@@ -5,9 +5,8 @@
 //! bin/                   droiduin, droiduin-hub, droiduin-webview (written by `droiduin setup`)
 //! components/<name>/     hub-managed components, e.g. cef/ (see `components`)
 //! system/framework/      framework.jar, framework-res.apk, fonts/ (unless --framework names another dir)
-//! data/app/<pkg>/        base.apk (installed apps), classes.jar + its stamp, app.jsa (AppCDS)
+//! data/app/<pkg>/        base.apk (installed apps), classes.jar + its stamp, aot-<id>.aot (droiduin's AOT cache)
 //! data/data/<pkg>/       the app's own files
-//! data/dalvik-cache/     the shared framework CDS archive and its class list (see droiduin `run`)
 //! data/system/packages.list   installed packages (see `packages`)
 //! data/system/sandbox_status  whether the app sandbox works on this system
 //! data/system/media_codecs.toml  the media encoders that open on this machine (droiduin's probe)
@@ -88,7 +87,7 @@ impl Prefix {
         Ok(dir)
     }
 
-    /// `data/app/<pkg>`: the APK, its translation and its CDS archive.
+    /// `data/app/<pkg>`: the APK, its translation and its AOT cache.
     pub fn app_dir(&self, package: &str) -> PathBuf {
         self.root.join("data/app").join(package)
     }
@@ -101,11 +100,6 @@ impl Prefix {
     /// Where `run --log` writes the app's output.
     pub fn log_file(&self, package: &str) -> PathBuf {
         self.root.join("log").join(format!("{package}.log"))
-    }
-
-    /// `data/dalvik-cache`: archives shared by all apps (the framework CDS base archive).
-    pub fn dalvik_cache(&self) -> PathBuf {
-        self.root.join("data/dalvik-cache")
     }
 
     /// `data/system/sandbox_status`: `ok`, or `unavailable: <why>` when the last launch
