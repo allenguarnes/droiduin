@@ -1329,8 +1329,38 @@ public abstract class Layout {
     public android.graphics.Paint.FontMetrics getMinimumFontMetrics() {
         throw new droiduin.NotImplemented("android.text.Layout#getMinimumFontMetrics()");
     }
+    /**
+     * The text range whose segments the strategy finds inside {@code area}: every line the area
+     * overlaps vertically is walked segment by segment, each segment's box spanning the line
+     * height and its offsets' horizontal positions. Returns {start, end} or null.
+     */
     public int[] getRangeForRect(android.graphics.RectF p0, android.text.SegmentFinder p1, android.text.Layout.TextInclusionStrategy p2) {
-        throw new droiduin.NotImplemented("android.text.Layout#getRangeForRect(android.graphics.RectF,android.text.SegmentFinder,android.text.Layout.TextInclusionStrategy)");
+        int start = -1, end = -1;
+        android.graphics.RectF box = new android.graphics.RectF();
+        for (int line = 0; line < getLineCount(); line++) {
+            int top = getLineTop(line), bottom = getLineBottom(line);
+            if (bottom <= p0.top || top >= p0.bottom) continue;
+            int lineStart = getLineStart(line), lineEnd = getLineEnd(line);
+            int seg = p1.previousStartBoundary(lineStart + 1);
+            if (seg == SegmentFinder.DONE || seg < lineStart) seg = p1.nextStartBoundary(lineStart);
+            while (seg != SegmentFinder.DONE && seg < lineEnd) {
+                int segEnd = p1.nextEndBoundary(seg);
+                if (segEnd == SegmentFinder.DONE) break;
+                int a = seg, b = Math.min(segEnd, lineEnd);
+                float x1 = getPrimaryHorizontal(a);
+                float x2 = b == lineEnd ? getLineRight(line) : getPrimaryHorizontal(b);
+                if (isRtlCharAt(a)) {
+                    x2 = b == lineEnd ? getLineLeft(line) : x2;
+                }
+                box.set(Math.min(x1, x2), top, Math.max(x1, x2), bottom);
+                if (p2.isSegmentInside(box, p0)) {
+                    if (start < 0 || a < start) start = a;
+                    if (b > end) end = b;
+                }
+                seg = p1.nextStartBoundary(seg);
+            }
+        }
+        return start < 0 ? null : new int[] {start, end};
     }
 
     // ---- natives (ICU through Skia's prebuilt) ----
