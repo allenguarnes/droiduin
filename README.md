@@ -34,7 +34,7 @@ That means an Android app under Droiduin:
 | What runs | Just the app, as a Linux process | A full Android system in a container | A full Android system in a virtual machine |
 | Setup | Install a program | Kernel modules (binder), an Android image, a background service | A VM image, hardware virtualization |
 | Windows | One native window per app | Android's own windows, or one window for the whole system | One phone-shaped window |
-| Desktop integration | App menu, file types, notifications, media keys, input methods, screen readers, theme | Partial, through Android's bridge | Minimal |
+| Desktop integration | App menu, file types, notifications, media keys, input methods, screen readers, theme, printing | Partial, through Android's bridge | Minimal |
 | Memory when idle | Nothing runs until you open an app | The Android system stays running | The VM stays running |
 | Apps with ARM-only native code | Not supported | Supported with an extra ARM translation layer | Supported |
 | Google Play Services | Not supported | Possible with extra setup | Supported with Google images |
@@ -93,7 +93,7 @@ In plain words:
 - **Android 15 (API level 35)** is the target. Apps built with classic Android views and with Jetpack Compose both run.
 - **Graphics:** GPU drawing, animations, vector graphics, custom fonts, OpenGL ES and Vulkan games through the native-code loader.
 - **Media:** audio playback and recording, video and audio decoding through your system's FFmpeg, media controls on your desktop.
-- **Desktop:** notifications, clipboard, input methods (IBus, Fcitx), screen readers (AT-SPI), location (GeoClue), dark mode and accent color sync, file and link handlers, including links between apps (an app's link opens in whichever app or program your desktop has for it, other Droiduin apps included), with the default for each kind of link chosen in the Hub; app shortcuts; opening and saving files and picking folders through your desktop's file chooser (Android's document picker), where an app keeps only what you picked and the Hub lists it per app with a Remove button.
+- **Desktop:** notifications, clipboard, input methods (IBus, Fcitx), screen readers (AT-SPI), location (GeoClue), dark mode and accent color sync, file and link handlers, including links between apps (an app's link opens in whichever app or program your desktop has for it, other Droiduin apps included), with the default for each kind of link chosen in the Hub; app shortcuts; opening and saving files and picking folders through your desktop's file chooser (Android's document picker), where an app keeps only what you picked and the Hub lists it per app with a Remove button; printing through your desktop's print dialog (Android's print APIs, WebView pages included).
 - **Camera:** the PC's webcam through Android's camera APIs (Camera2, which CameraX uses, and the older Camera), reached through your desktop's camera portal. Allowed privately, apps see a placeholder picture instead of your camera.
 - **Keys:** Android's app keystore (`AndroidKeyStore`) keeps each app's keys in its own data folder. They aren't backed by secure hardware: the sandbox and file permissions protect them.
 - **Network:** apps see the PC's real connection (Ethernet, Wi-Fi, a VPN, or none when offline) and are told when it changes. Wi-Fi shows as on when the PC has a wireless adapter that isn't switched off. Only apps you allow to use your location see the Wi-Fi network's name. Connections are always reported as unmetered.
@@ -178,6 +178,7 @@ Droiduin stands on the work of these projects:
 - **[Skia](https://skia.org)**, through [rust-skia](https://github.com/rust-skia/rust-skia): all drawing and text.
 - **[Chromium Embedded Framework](https://bitbucket.org/chromiumembedded/cef):** the engine behind `WebView`.
 - **[FFmpeg](https://ffmpeg.org):** audio and video decoding.
+- **[hayro](https://github.com/LaurenzV/hayro)** (Apache-2.0/MIT): PDF page rendering (Android's PdfRenderer).
 - **[GPUI](https://www.gpui.rs)** and [gpui-component](https://github.com/longbridge/gpui-component): Droiduin Hub's interface.
 - **[Smithay Client Toolkit](https://github.com/Smithay/client-toolkit)** and [wayland-rs](https://github.com/Smithay/wayland-rs): windows and input on Wayland.
 - **[PipeWire](https://pipewire.org):** audio output.
