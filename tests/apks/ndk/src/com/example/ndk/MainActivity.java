@@ -53,6 +53,9 @@ public class MainActivity extends Activity {
     /** malloc, snprintf, pthread_create, __android_log_print, C++ exception and string. */
     static native String libc();
 
+    /** A trap hook on a host libc function, as Meta's libraries install them. */
+    static native String trapHook();
+
     static native String asset(AssetManager assets, String name);
 
     /** AndroidBitmap_getInfo/lockPixels/unlockPixels: reads and writes pixels. */
@@ -138,6 +141,7 @@ public class MainActivity extends Activity {
         Log.d(TAG, "twice " + twice(21) + " " + twice("abc"));
         Log.d(TAG, "add " + add(40, 2));
         Log.d(TAG, "libc " + libc());
+        Log.d(TAG, "trap " + trapHook());
         Log.d(TAG, "asset " + asset(getAssets(), "greeting.txt") + " missing="
                 + asset(getAssets(), "nope.txt"));
         Bitmap b = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888);
