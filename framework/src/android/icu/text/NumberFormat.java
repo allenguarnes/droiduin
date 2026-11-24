@@ -70,7 +70,11 @@ public abstract class NumberFormat extends android.icu.text.UFormat {
         throw new droiduin.NotImplemented("android.icu.text.NumberFormat#getContext(android.icu.text.DisplayContext.Type)");
     }
     public android.icu.util.Currency getCurrency() {
-        throw new droiduin.NotImplemented("android.icu.text.NumberFormat#getCurrency()");
+        if (mCurrency != null) {
+            return mCurrency;
+        }
+        java.util.Currency c = mJdk == null ? null : mJdk.getCurrency();
+        return c == null ? null : android.icu.util.Currency.fromJavaCurrency(c);
     }
     public static final android.icu.text.NumberFormat getCurrencyInstance() {
         return getInstance(java.util.Locale.getDefault(java.util.Locale.Category.FORMAT), CURRENCYSTYLE);
@@ -193,7 +197,14 @@ public abstract class NumberFormat extends android.icu.text.UFormat {
         throw new droiduin.NotImplemented("android.icu.text.NumberFormat#setContext(android.icu.text.DisplayContext)");
     }
     public void setCurrency(android.icu.util.Currency p0) {
-        throw new droiduin.NotImplemented("android.icu.text.NumberFormat#setCurrency(android.icu.util.Currency)");
+        mCurrency = p0;
+        if (mJdk != null && p0 != null) {
+            try {
+                mJdk.setCurrency(p0.toJavaCurrency());
+            } catch (IllegalArgumentException e) {
+                // A code the JDK does not know: formats keep the previous currency's symbol.
+            }
+        }
     }
     public void setGroupingUsed(boolean p0) {
         jdk("setGroupingUsed(boolean)").setGroupingUsed(p0);
@@ -243,6 +254,9 @@ public abstract class NumberFormat extends android.icu.text.UFormat {
 
     /** The JDK format behind this one, or null for formats it did not create. */
     java.text.NumberFormat mJdk;
+
+    /** The currency set with {@link #setCurrency}, or null for the locale's. */
+    private android.icu.util.Currency mCurrency;
 
     /** {@link #mJdk}, which {@code member} needs. */
     final java.text.NumberFormat jdk(String member) {

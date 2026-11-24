@@ -131,6 +131,7 @@ D/System: addView guarded=true
 D/System: handlerThread before=true prepared=true own=true ran=Worker tid=true quit=true alive=false after=true
 D/System: override wrapper=true base=false created=true again=IllegalState
 D/System: transitions feature=true return=Fade reenter=Slide auto=3 sequential
+D/System: transitionXml count=5 ordering=1 duration=250 fade=2 delay=10 clip=true target=true edge=3 reparent=false arc=45.0 scene=true,true,true same=true
 D/System: jobs schedule=true pending=(job:7/com.example.system/.Jobs) all=1 reason=9 period=900000 same=true cancelled=null sync=1 all=0
 D/System: wifi scans=0 scan=false ssid=<unknown ssid> mac=02:00:00:00:00:00 5ghz=false locks=true,false,under,false
 D/System: bluetooth same=true feature=true le=false enabled=false state=10 enable=false discovery=false,false bonded=0 address=02:00:00:00:00:00 scanner=null valid=true,false device=00:11:22:AA:BB:CC,null,10 socket=IOException parcel=true gatt=0
@@ -224,6 +225,8 @@ D/System: appCore download text=hello world row=Hello,11,text/plain,hello.txt fa
 D/System: longTail pfd before=ok read=hi after=IOException:Remote error: boom closed=ok detached=FileDescriptorDetachedException:null detects=true socket=true datagram=true unconnected=null listener=ok
 D/System: longTail gnss gpsStatus=Unsupported measurements=true nmea=false
 D/System: longTail notification small=Title/Short big=Big title/Long text headsUp=Title/Short
+D/System: longTail health type=UidHealthStats cpu=true measurements=2 timers=0 gps=IndexOutOfBounds other=Security
+D/System: longTail memoryFile length=16 back=hello stream=h purging=false closed=IOException
 D/System: crashHandler=true
 D/System: loader 1 finished first@background onMain=true started=true
 D/System: loader 1 finished second@background onMain=true started=true

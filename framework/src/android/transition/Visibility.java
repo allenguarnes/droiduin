@@ -9,7 +9,14 @@ public abstract class Visibility extends android.transition.Transition {
     public Visibility() {
     }
     public Visibility(android.content.Context p0, android.util.AttributeSet p1) {
-        throw new droiduin.NotImplemented("android.transition.Visibility#<init>(android.content.Context,android.util.AttributeSet)");
+        super(p0, p1);
+        android.content.res.TypedArray a = p0.obtainStyledAttributes(p1,
+                new int[] {android.R.attr.transitionVisibilityMode});
+        int mode = a.getInt(0, 0);
+        if (mode != 0) {
+            setMode(mode);
+        }
+        a.recycle();
     }
     public void captureEndValues(android.transition.TransitionValues p0) {
         // Never captured.

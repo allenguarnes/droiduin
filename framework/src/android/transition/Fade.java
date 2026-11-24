@@ -9,6 +9,10 @@ public class Fade extends android.transition.Visibility {
         setMode(p0);
     }
     public Fade(android.content.Context p0, android.util.AttributeSet p1) {
-        throw new droiduin.NotImplemented("android.transition.Fade#<init>(android.content.Context,android.util.AttributeSet)");
+        super(p0, p1);
+        android.content.res.TypedArray a = p0.obtainStyledAttributes(p1,
+                new int[] {android.R.attr.fadingMode});
+        setMode(a.getInt(0, getMode()));
+        a.recycle();
     }
 }

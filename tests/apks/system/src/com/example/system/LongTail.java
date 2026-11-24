@@ -26,7 +26,8 @@ import java.util.concurrent.TimeUnit;
 /**
  * Scan-ranked members apps call that need the runtime: reliable descriptor pairs and socket
  * descriptors, GNSS answers without a receiver, standard notification views, vsync callbacks,
- * speech recognition without a recognition service (ERROR_CLIENT), frame commit callbacks.
+ * speech recognition without a recognition service (ERROR_CLIENT), frame commit callbacks,
+ * health snapshots of the own uid, MemoryFile.
  */
 final class LongTail {
     private LongTail() {
@@ -39,6 +40,55 @@ final class LongTail {
         vsync();
         speech(context);
         frameCommit(context);
+        health(context);
+        memoryFile();
+    }
+
+    private static void health(Context context) {
+        android.os.health.SystemHealthManager m =
+                context.getSystemService(android.os.health.SystemHealthManager.class);
+        android.os.health.HealthStats s = m.takeMyUidSnapshot();
+        int user = android.os.health.UidHealthStats.MEASUREMENT_USER_CPU_TIME_MS;
+        String other;
+        try {
+            m.takeUidSnapshot(android.os.Process.myUid() + 1);
+            other = "none";
+        } catch (SecurityException e) {
+            other = "Security";
+        }
+        String missing;
+        try {
+            s.getTimer(android.os.health.UidHealthStats.TIMER_GPS_SENSOR);
+            missing = "none";
+        } catch (IndexOutOfBoundsException e) {
+            missing = "IndexOutOfBounds";
+        }
+        Log.d(MainActivity.TAG, "longTail health type=" + s.getDataType() + " cpu="
+                + (s.hasMeasurement(user) && s.getMeasurement(user) > 0) + " measurements="
+                + s.getMeasurementKeyCount() + " timers=" + s.getTimerKeyCount() + " gps="
+                + missing + " other=" + other);
+    }
+
+    private static void memoryFile() throws IOException {
+        android.os.MemoryFile f = new android.os.MemoryFile("tail", 16);
+        f.writeBytes("hello".getBytes(), 0, 3, 5);
+        byte[] back = new byte[5];
+        f.readBytes(back, 3, 0, 5);
+        java.io.InputStream in = f.getInputStream();
+        in.skip(3);
+        int h = in.read();
+        int length = f.length();
+        f.close();
+        String closed;
+        try {
+            f.readBytes(back, 0, 0, 1);
+            closed = "none";
+        } catch (IOException e) {
+            closed = "IOException";
+        }
+        Log.d(MainActivity.TAG, "longTail memoryFile length=" + length + " back="
+                + new String(back) + " stream=" + (char) h + " purging=" + f.isPurgingAllowed()
+                + " closed=" + closed);
     }
 
     private static void speech(Context context) {

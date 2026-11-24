@@ -6,7 +6,11 @@ public class ChangeBounds extends android.transition.Transition {
     public ChangeBounds() {
     }
     public ChangeBounds(android.content.Context p0, android.util.AttributeSet p1) {
-        throw new droiduin.NotImplemented("android.transition.ChangeBounds#<init>(android.content.Context,android.util.AttributeSet)");
+        super(p0, p1);
+        android.content.res.TypedArray a = p0.obtainStyledAttributes(p1,
+                new int[] {android.R.attr.resizeClip});
+        setResizeClip(a.getBoolean(0, false));
+        a.recycle();
     }
     public void captureEndValues(android.transition.TransitionValues p0) {
         // Never captured.

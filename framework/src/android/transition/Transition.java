@@ -31,8 +31,61 @@ public abstract class Transition implements java.lang.Cloneable {
     public Transition() {
     }
     public Transition(android.content.Context p0, android.util.AttributeSet p1) {
-        throw new droiduin.NotImplemented("android.transition.Transition#<init>(android.content.Context,android.util.AttributeSet)");
+        // AOSP R.styleable.Transition, by attribute id: interpolator, duration, startDelay,
+        // matchOrder.
+        android.content.res.TypedArray a = p0.obtainStyledAttributes(p1, new int[] {
+                android.R.attr.interpolator, android.R.attr.duration, android.R.attr.startDelay,
+                android.R.attr.matchOrder});
+        long duration = a.getInt(1, -1);
+        if (duration >= 0) {
+            setDuration(duration);
+        }
+        long startDelay = a.getInt(2, -1);
+        if (startDelay > 0) {
+            setStartDelay(startDelay);
+        }
+        int interpolator = a.getResourceId(0, 0);
+        if (interpolator > 0) {
+            setInterpolator(android.view.animation.AnimationUtils.loadInterpolator(p0,
+                    interpolator));
+        }
+        String matchOrder = a.getString(3);
+        a.recycle();
+        if (matchOrder != null) {
+            setMatchOrder(parseMatchOrder(matchOrder));
+        }
     }
+    /** AOSP parseMatchOrder: the matchOrder attribute's comma-separated match types. */
+    private static int[] parseMatchOrder(String matchOrder) {
+        java.util.StringTokenizer st = new java.util.StringTokenizer(matchOrder, ",");
+        int[] matches = new int[st.countTokens()];
+        int index = 0;
+        while (st.hasMoreTokens()) {
+            String token = st.nextToken().trim();
+            if ("id".equalsIgnoreCase(token)) {
+                matches[index] = MATCH_ID;
+            } else if ("instance".equalsIgnoreCase(token)) {
+                matches[index] = MATCH_INSTANCE;
+            } else if ("name".equalsIgnoreCase(token)) {
+                matches[index] = MATCH_NAME;
+            } else if ("viewName".equalsIgnoreCase(token)) {
+                matches[index] = MATCH_NAME;
+            } else if ("itemId".equalsIgnoreCase(token)) {
+                matches[index] = MATCH_ITEM_ID;
+            } else if (token.isEmpty()) {
+                int[] smallerMatches = new int[matches.length - 1];
+                System.arraycopy(matches, 0, smallerMatches, 0, index);
+                matches = smallerMatches;
+                index--;
+            } else {
+                throw new android.view.InflateException(
+                        "Unknown match type in matchOrder: '" + token + "'");
+            }
+            index++;
+        }
+        return matches;
+    }
+
     public android.transition.Transition addListener(android.transition.Transition.TransitionListener p0) {
         mListeners = add(mListeners, p0);
         return this;
