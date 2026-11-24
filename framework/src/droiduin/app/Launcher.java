@@ -570,7 +570,7 @@ public final class Launcher {
                 new File(apkPath), Launcher.class.getClassLoader());
         Thread.currentThread().setContextClassLoader(loader);
 
-        droiduin.settings.SystemSettings.init(packageName);
+        droiduin.settings.SystemSettings.init(packageName, dataDir);
         warmJdkCaches();
         final ContextImpl.SharedResources resources = new ContextImpl.SharedResources(apkPath,
                 System.getProperty("droiduin.framework_res"), defaultMetrics());

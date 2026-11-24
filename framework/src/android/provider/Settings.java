@@ -562,6 +562,10 @@ public final class Settings {
             v = droiduin.settings.SystemSettings.get(droiduin.settings.SystemSettings.GLOBAL,
                     name);
         }
+        if (v == null && ns == droiduin.settings.SystemSettings.SECURE
+                && Secure.ANDROID_ID.equals(name)) {
+            v = droiduin.settings.SystemSettings.androidId();
+        }
         return v;
     }
 

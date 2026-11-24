@@ -51,17 +51,23 @@ public final class SystemSettings {
     private static float sAnimatorScale = 1f;
     private static String sPalette = "";
     private static Listener sListener;
+    /** The app's data dir; null until {@link #init}. */
+    private static java.io.File sDataDir;
+    private static String sAndroidId;
     /** Delivers {@code content://settings} changes to registered observers. */
     private static final ContentResolver sResolver = new ContentResolver(null) {};
 
     private SystemSettings() {}
 
     /**
-     * Reads the settings of app {@code packageName}; the launcher calls this before anything
-     * uses them. (Not a static initializer: registering the natives initializes this class
-     * before they are bound.)
+     * Reads the settings of app {@code packageName}, whose data lives in {@code dataDir}; the
+     * launcher calls this before anything uses them. (Not a static initializer: registering
+     * the natives initializes this class before they are bound.)
      */
-    public static void init(String packageName) {
+    public static void init(String packageName, java.io.File dataDir) {
+        synchronized (SystemSettings.class) {
+            sDataDir = dataDir;
+        }
         try {
             nativeInit(packageName);
         } catch (UnsatisfiedLinkError e) {
@@ -155,6 +161,39 @@ public final class SystemSettings {
     /** {@code Settings.Global.ANIMATOR_DURATION_SCALE}. */
     public static float animatorDurationScale() {
         return sAnimatorScale;
+    }
+
+    /**
+     * {@code Settings.Secure.ANDROID_ID}: 64 random bits as 16 hex digits, made on first use
+     * and kept in the app's data dir. Apps store it without a null check (Spotify's metrics
+     * crash on null). ponytail: per app and reset by uninstall or clear data; Android keys it
+     * by signing key and keeps it across both. Without {@link #init}, one per process.
+     */
+    public static synchronized String androidId() {
+        if (sAndroidId != null) {
+            return sAndroidId;
+        }
+        java.nio.file.Path file = sDataDir == null ? null
+                : sDataDir.toPath().resolve(".droiduin_android_id");
+        String id = String.format("%016x", new java.security.SecureRandom().nextLong());
+        if (file != null) {
+            try {
+                // CREATE_NEW: another process of the app may have written it first.
+                java.nio.file.Files.writeString(file, id,
+                        java.nio.file.StandardOpenOption.CREATE_NEW,
+                        java.nio.file.StandardOpenOption.WRITE);
+            } catch (java.io.IOException e) {
+                try {
+                    String stored = java.nio.file.Files.readString(file).trim();
+                    if (stored.matches("[0-9a-f]{16}")) {
+                        id = stored;
+                    }
+                } catch (java.io.IOException ignored) {
+                    // Unreadable: this process keeps its own.
+                }
+            }
+        }
+        return sAndroidId = id;
     }
 
     /** {@code Settings.<ns>.getString(key)}; null when unset. */
