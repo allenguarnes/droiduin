@@ -58,6 +58,7 @@ D/Drawables: rounded GradientDrawable padding Rect(6, 8 - 10, 12)
 D/Drawables: selector stateful=true states=2 current normal=ff0000ff pressed=ffff0000
 D/Drawables: layers count=3 strip found=true accent resolved=true
 D/Drawables: patch 8x8 padding Rect(2, 2 - 2, 2)
+D/Drawables: built patch chunk=true 8x8 padding Rect(1, 2 - 3, 4)
 D/Drawables: bitmap pixel00=ffff00ff pixel33=80000000 pixel12=ff00ffff bytes=64
 D/Drawables: shapes oval width=40 padding=true[1,2][3,4] paint shape=RoundRectShape mutate=true
 D/Drawables: button background RippleDrawable > InsetDrawable > GradientDrawable padding 24,20,24,20 size 240x96

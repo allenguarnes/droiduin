@@ -134,6 +134,24 @@ public class MainActivity extends Activity {
         Log.d(TAG, "patch " + size(patch) + " padding " + pad);
         patch.setBounds(240, 0, 280, 20);
         patch.draw(c);
+        // A chunk built in code with zero offsets (Telegram, NinePatchBitmapFactory): Android
+        // ignores the stored offsets.
+        java.nio.ByteBuffer chunk = java.nio.ByteBuffer.allocate(32 + 4 * 4 + 9 * 4)
+                .order(java.nio.ByteOrder.nativeOrder());
+        chunk.put((byte) 1).put((byte) 2).put((byte) 2).put((byte) 9);
+        chunk.putInt(0).putInt(0);
+        chunk.putInt(1).putInt(3).putInt(2).putInt(4); // padding left, right, top, bottom
+        chunk.putInt(0);
+        chunk.putInt(3).putInt(5).putInt(2).putInt(6); // x divs, y divs
+        for (int i = 0; i < 9; i++) {
+            chunk.putInt(1); // NO_COLOR
+        }
+        Bitmap patchBitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888);
+        NinePatchDrawable built = new NinePatchDrawable(getResources(), patchBitmap,
+                chunk.array(), new Rect(1, 2, 3, 4), null);
+        built.getPadding(pad);
+        Log.d(TAG, "built patch chunk=" + android.graphics.NinePatch.isNinePatchChunk(chunk.array())
+                + " " + size(built) + " padding " + pad);
 
         // A created bitmap, drawn scaled with the nearest sampling of a null paint.
         Bitmap bm = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888);

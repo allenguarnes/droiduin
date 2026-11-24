@@ -5,7 +5,9 @@ import droiduin.Internal;
 /**
  * A bitmap with a nine-patch chunk, drawn as a Skia image lattice in one op. The chunk is the
  * serialized {@code Res_png_9patch} that decoding produces (little-endian, see
- * {@code natives/graphics/ninepatch.rs}); its divs are already scaled with the pixels.
+ * {@code natives/graphics/ninepatch.rs}); its divs are already scaled with the pixels. As
+ * AOSP's {@code Res_png_9patch::deserialize}, the stored offsets are ignored: the x divs follow
+ * the 32-byte header, then the y divs (apps build chunks in code with zero offsets).
  */
 public class NinePatch {
     private static final int HEADER = 32;
@@ -28,11 +30,14 @@ public class NinePatch {
         }
         mBitmap = bitmap;
         mName = srcName;
-        mNumX = chunk[1];
-        mNumY = chunk[2];
+        mNumX = chunk[1] & 0xFF;
+        mNumY = chunk[2] & 0xFF;
+        if (chunk.length < HEADER + 4L * (mNumX + mNumY)) {
+            throw new IllegalArgumentException("Array too small for chunk.");
+        }
         mDivs = new int[mNumX + mNumY];
-        int xOff = readInt(chunk, 4);
-        int yOff = readInt(chunk, 8);
+        int xOff = HEADER;
+        int yOff = HEADER + 4 * mNumX;
         for (int i = 0; i < mNumX; i++) {
             mDivs[i] = readInt(chunk, xOff + 4 * i);
         }
@@ -46,21 +51,12 @@ public class NinePatch {
                 | (b[at + 3] & 0xFF) << 24;
     }
 
-    /** Whether {@code chunk} is a well-formed serialized nine-patch chunk. */
+    /**
+     * Whether {@code chunk} is a nine-patch chunk: AOSP checks only its size and that it is
+     * not a deserialized in-memory one ({@code wasDeserialized} = -1).
+     */
     public static boolean isNinePatchChunk(byte[] chunk) {
-        if (chunk == null || chunk.length < HEADER) {
-            return false;
-        }
-        int nx = chunk[1];
-        int ny = chunk[2];
-        int nc = chunk[3];
-        if (nx < 0 || ny < 0 || nc < 0 || (nx & 1) != 0 || (ny & 1) != 0) {
-            return false;
-        }
-        int xOff = readInt(chunk, 4);
-        int yOff = readInt(chunk, 8);
-        return xOff >= HEADER && yOff >= HEADER && xOff + 4L * nx <= chunk.length
-                && yOff + 4L * ny <= chunk.length;
+        return chunk != null && chunk.length >= HEADER && chunk[0] != -1;
     }
 
     /** The chunk's padding into {@code out} (left, top, right, bottom). */
