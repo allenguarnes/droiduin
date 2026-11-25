@@ -7,7 +7,8 @@
 # lists TTS engines), three sentences queued with utterance ids whose start, word ranges and
 # done come in order, a QUEUE_FLUSH mid-sentence (the interrupted sentence and a queued one
 # report onStop), silence, synthesizeToFile failing on an engine that plays itself, and
-# ACTION_CHECK_TTS_DATA. The fake server's log shows the rate, voice and volume the engine
+# ACTION_CHECK_TTS_DATA, then ACTION_INSTALL_TTS_DATA and the TTS settings opening the hub's
+# Speech page (headless: logged, not run). The fake server's log shows the rate, voice and volume the engine
 # set. Runs sandboxed (the host process starts the helper) and unsandboxed.
 #
 # Then audio returned to the app, with the helper's test engine (DROIDUIN_SPEECH_FAKE_ENGINE=1:
@@ -15,7 +16,9 @@
 # app's AudioTrack on the null sink (which plays in real time, so three words take their
 # 0.75 s), a QUEUE_FLUSH silencing a 5 s utterance at once, synthesizeToFile writing a WAV of
 # exactly one second for four words, and setPitch(1.5) raising the tone from 440 to 660 Hz
-# at the same length (the helper's pitch stage).
+# at the same length (the helper's pitch stage). The prefix's settings (the hub's Speech page)
+# hold a default rate of 1.5, which reaches the engine for every utterance (the app sets
+# none), while the app's own setPitch(1.5) overrides the default pitch only where it set it.
 #
 # Opt-in (DROIDUIN_TEST_KOKORO=1): Natural voices (Kokoro) for real, when its component is
 # installed in target/kokoro-prefix (cargo run --release -p speech --example kokoro_say); three
@@ -60,6 +63,7 @@ run() {
     env "$@" DROIDUIN_SPEECHD_SOCKET="$speechd" DROIDUIN_ROOT="$prefix" \
         XDG_DATA_HOME="$prefix/xdg-data" timeout 120 \
         target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 \
+        -J-Ddroiduin.hub=/nonexistent/droiduin-hub \
         "$apk" > "$root/$name.log" 2>&1 || {
         echo "FAIL: droiduin run ($name) exited nonzero:" >&2
         cat "$root/$name.log" >&2
@@ -127,14 +131,31 @@ for mode in sandboxed unsandboxed; do
         echo "want: $want_ssip" >&2
         exit 1
     fi
+    [ "$(grep -c '^I/HostIntents: Headless: not running /nonexistent/droiduin-hub --page speech$' "$root/$mode.log")" = 2 ] || {
+        echo "FAIL: $mode: the TTS install and settings intents didn't open the Speech page:" >&2
+        grep '^I/HostIntents' "$root/$mode.log" >&2
+        exit 1
+    }
     grep -q '^set VOLUME 0$' "$root/speechd.log" || {
         echo "FAIL: $mode: no half volume for the second sentence" >&2
         exit 1
     }
-    checks=$((checks + 2))
+    checks=$((checks + 3))
 done
-# Audio returned to the app, from the test engine.
-run audio DROIDUIN_SPEECH_FAKE_ENGINE=1
+# Audio returned to the app, from the test engine, with a default rate in the settings.
+mkdir -p "$root/audio/data/system"
+printf '[droiduin]\ntts_rate = "1.5"\n' > "$root/audio/data/system/settings.toml"
+run audio DROIDUIN_SPEECH_FAKE_ENGINE=1 DROIDUIN_VERBOSE=1
+# What the engine got (the helper's log in the prefix): the stored rate for all five
+# utterances, the app's pitch only for "high".
+got=$(grep '^I/droiduin-speech: fake: ' "$root/audio/speech.log" | sed 's/^I\/droiduin-speech: fake: //' |
+    sort | uniq -c | sed 's/^ *//' | tr '\n' '|')
+want_fake="4 rate 1.5 pitch 1|1 rate 1.5 pitch 1.5|"
+if [ "$got" != "$want_fake" ]; then
+    echo "FAIL: the test engine got: $got (want $want_fake)" >&2
+    exit 1
+fi
+checks=$((checks + 1))
 expect audio "init=0 main=true
 engines=droiduin.speech.speechd:Droiduin System voices droiduin.speech.fake:Droiduin test voices default=droiduin.speech.speechd
 services=[droiduin.speech.speechd/droiduin.speech.speechd.TextToSpeechService:Droiduin System voices, droiduin.speech.fake/droiduin.speech.fake.TextToSpeechService:Droiduin test voices]

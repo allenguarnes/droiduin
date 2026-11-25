@@ -5,6 +5,12 @@
 //! service started) after the helper did appears without a restart. A newly found engine
 //! gets its queue; one that went away, or whose backing changed, has its queue closed.
 //!
+//! A `Speak` without a rate or pitch (0) gets the user's defaults, and one without a voice
+//! the user's voice for that engine when it speaks the requested language
+//! (`droiduin.tts_rate`, `tts_pitch`, `tts_voice_<engine>`, read at each utterance, so a
+//! change in the hub applies to the next one), as Android's engine services fill in
+//! `Settings.Secure.TTS_DEFAULT_*` for what an app leaves unset.
+//!
 //! Each client's events are written under its own lock, with a write timeout: a client that
 //! stops reading is shut down rather than stalling an engine. When no client has been
 //! connected for [`IDLE`], the helper takes the prefix's lock (`speech::connect`), and leaves
@@ -24,7 +30,7 @@ use std::{
 
 use speech::{
     engine::{Finder, Found, Request},
-    protocol::{self, Call, EngineInfo, Event, VoiceInfo},
+    protocol::{self, Call, EngineInfo, Event, Speak, VoiceInfo},
 };
 
 use crate::queue::{Client, Outbox, Queue};
@@ -230,16 +236,11 @@ impl Helper {
             }),
             Call::Speak(s) => match engines.slot(&s.engine) {
                 Some(slot) => {
-                    let some = |v: String| (!v.is_empty()).then_some(v);
-                    let req = Request {
-                        text: s.text,
-                        voice: some(s.voice),
-                        language: some(s.language),
-                        rate: s.rate,
-                        pitch: s.pitch,
-                        volume: s.volume,
-                    };
-                    slot.queue.speak(client, s.id, req, s.flush);
+                    let (id, flush) = (s.id, s.flush);
+                    let store = settings::Store::load(&settings::store_path(&self.prefix))
+                        .unwrap_or_default();
+                    let req = request(s, &store, &slot.voices);
+                    slot.queue.speak(client, id, req, flush);
                 }
                 None => (client.out)(Event::Failed {
                     id: s.id,
@@ -278,5 +279,84 @@ impl Helper {
     }
 }
 
+/// The engine's request for `s`, with the user's defaults for what it leaves unset.
+fn request(s: Speak, store: &settings::Store, voices: &[VoiceInfo]) -> Request {
+    let some = |v: String| (!v.is_empty()).then_some(v);
+    let factor = |v: f32, default: Option<f32>| match v > 0.0 && v.is_finite() {
+        true => v,
+        false => default.unwrap_or(1.0),
+    };
+    let voice = some(s.voice).or_else(|| {
+        let name = store.tts_voice(&s.engine)?;
+        let voice = voices.iter().find(|v| v.name == name)?;
+        let language = |tag: &str| {
+            tag.split(['-', '_'])
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+        };
+        (s.language.is_empty() || language(&s.language) == language(&voice.locale))
+            .then(|| name.to_owned())
+    });
+    Request {
+        text: s.text,
+        voice,
+        language: some(s.language),
+        rate: factor(s.rate, store.tts_rate()),
+        pitch: factor(s.pitch, store.tts_pitch()),
+        volume: s.volume,
+    }
+}
+
 /// Android's `TextToSpeech.ERROR_SERVICE`.
 const ERROR_SERVICE: i32 = -4;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn speak(voice: &str, language: &str, rate: f32, pitch: f32) -> Speak {
+        Speak {
+            id: 1,
+            engine: "kokoro".into(),
+            flush: false,
+            text: "Hi.".into(),
+            voice: voice.into(),
+            language: language.into(),
+            rate,
+            pitch,
+            volume: 1.0,
+        }
+    }
+
+    #[test]
+    fn unset_values_take_the_users_defaults() {
+        let voices = [VoiceInfo {
+            name: "bf_emma".into(),
+            locale: "en-GB".into(),
+            ..Default::default()
+        }];
+        let mut store = settings::Store::default();
+        // Nothing stored: Android's normal rate and pitch, the engine's voice.
+        let r = request(speak("", "en-US", 0.0, 0.0), &store, &voices);
+        assert_eq!((r.rate, r.pitch, r.voice), (1.0, 1.0, None));
+        store.set_tts_rate(Some(1.5));
+        store.set_tts_pitch(Some(0.8));
+        store.set_tts_voice("kokoro", Some("bf_emma"));
+        let r = request(speak("", "en-US", 0.0, 0.0), &store, &voices);
+        assert_eq!((r.rate, r.pitch), (1.5, 0.8));
+        assert_eq!(r.voice.as_deref(), Some("bf_emma"));
+        // What the app set wins, as on Android (not multiplied).
+        let r = request(speak("af_heart", "en-US", 2.0, 1.0), &store, &voices);
+        assert_eq!((r.rate, r.pitch), (2.0, 1.0));
+        assert_eq!(r.voice.as_deref(), Some("af_heart"));
+        // The default voice only for its own language, and only one the engine has.
+        let r = request(speak("", "de-DE", 0.0, 0.0), &store, &voices);
+        assert_eq!(r.voice, None);
+        store.set_tts_voice("kokoro", Some("gone"));
+        assert_eq!(
+            request(speak("", "", 0.0, 0.0), &store, &voices).voice,
+            None
+        );
+    }
+}

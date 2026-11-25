@@ -9,15 +9,30 @@ publish = false
 [[bin]]
 name = "droiduin-speech"
 path = "src/main.rs"
+required-features = ["engines"]
+
+[[example]]
+name = "kokoro_say"
+required-features = ["engines"]
+
+[[test]]
+name = "helper"
+required-features = ["engines"]
+
+[features]
+default = ["engines"]
+# The engines (speech::engine) and what they need, ONNX Runtime bindings among them: for the
+# helper binary and the hub. Clients that only talk the protocol (droiduin) leave it off.
+engines = ["dep:ort", "dep:sha2", "dep:zip"]
 
 [dependencies]
 # Kokoro: ONNX Runtime loaded at run time from the downloaded component (no linking).
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-22"] }
+ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "load-dynamic", "api-22"] }
 prefix = { version = "0.1.0", path = "../prefix" }
 rustix = { version = "1.1.6", default-features = false, features = ["event", "fs", "process", "std"] }
 settings = { version = "0.1.0", path = "../settings" }
-sha2 = { version = "0.10.9", default-features = false, features = ["std"] }
-zip = { version = "9", default-features = false, features = ["deflate"] }
+sha2 = { version = "0.10.9", optional = true, default-features = false, features = ["std"] }
+zip = { version = "9", optional = true, default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 hound = { version = "3.5.1", default-features = false }

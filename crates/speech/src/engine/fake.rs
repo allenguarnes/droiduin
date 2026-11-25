@@ -6,7 +6,8 @@
 //! Each whitespace-separated word is [`WORD_FRAMES`] of 16 kHz mono audio: a 440 Hz tone for
 //! the first four fifths, then silence, with the word's range reported at its first frame.
 //! Rate is ignored, so durations are exact: n words are n × 0.25 s. It has no pitch of its
-//! own: the helper shifts its audio (`crate::pitch` in the helper), as Kokoro's.
+//! own: the helper shifts its audio (`crate::pitch` in the helper), as Kokoro's. With
+//! diagnostic lines on, it logs each request's rate and pitch.
 
 use super::{Capabilities, Engine, EngineError, Request, Sink, VoiceInfo};
 
@@ -55,6 +56,12 @@ impl Engine for Fake {
     fn synthesize(&mut self, req: &Request, sink: &mut dyn Sink) -> Result<(), EngineError> {
         if req.voice.as_deref().is_some_and(|v| v != "fake-tone") {
             return Err(EngineError::InvalidRequest("no such voice".into()));
+        }
+        if crate::verbose() {
+            eprintln!(
+                "I/droiduin-speech: fake: rate {} pitch {}",
+                req.rate, req.pitch
+            );
         }
         if !sink.begin(SAMPLE_RATE, 1) {
             return Ok(());

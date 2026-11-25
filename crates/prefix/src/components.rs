@@ -108,6 +108,24 @@ impl Component {
         }
     }
 
+    /// Removes every installed version and the pointers to them; anything else in the
+    /// component's directory (the hub's update state) stays.
+    pub fn remove_all(&self) -> io::Result<()> {
+        for name in ["current", "previous"] {
+            match fs::remove_file(self.dir.join(name)) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        for version in self.versions() {
+            match fs::remove_dir_all(self.version_dir(&version)) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// Installed version directories (names), in no particular order.
     pub fn versions(&self) -> Vec<String> {
         let Ok(entries) = fs::read_dir(&self.dir) else {

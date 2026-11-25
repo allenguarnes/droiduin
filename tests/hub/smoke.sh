@@ -32,6 +32,14 @@
 # Run 6 (after run 2): hello's page offers the languages in its data/app/<pkg>/locales
 # (written here: hello has no translations) under Language; Deutsch reaches
 # permissions.toml as the app's locales, and the row then says so.
+# Run 9 (after run 8): the Speech page, with the helper's test engine offered, no
+# speech-dispatcher (a socket path nobody listens on, never the desktop's), the null audio
+# sink, and Natural voices downloaded from a stand-in release (three small files with pinned
+# SHA-256, DROIDUIN_KOKORO_RELEASE) served by a local HTTP server (python3; the run skips
+# without it). Download installs and verifies them and, with no default engine chosen, makes
+# Natural voices the default; then the test voices are made the default, a rate and their
+# voice chosen, Listen (the preview plays through the hub to its end), Check files, and
+# Remove. settings.toml and the component directory show each.
 # Run 5: links, in a prefix of its own: two apps whose desktop entries claim
 # examplescheme:, the first the default in mimeapps.list. Make default on the
 # second's page writes it to $XDG_CONFIG_HOME/mimeapps.list, and the Links page
@@ -57,7 +65,7 @@ if [ -z "${HUB_SMOKE_SESSION:-}" ] && [ -n "$registryd" ] && command -v dbus-run
     HUB_SMOKE_SESSION=1 exec dbus-run-session --config-file=tests/hub/bus.conf -- sh "$self"
 fi
 
-cargo build -q -p hub -p droiduin -p wl-inject
+cargo build -q -p hub -p droiduin -p speech -p wl-inject
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/hello/build.sh > /dev/null
@@ -80,7 +88,11 @@ mkdir -p "$root/config" "$root/config-dirs"
 hub_env="DROIDUIN_HOST=none DROIDUIN_ROOT=$root/prefix XDG_DATA_HOME=$root/xdg \
     XDG_CONFIG_HOME=$root/config XDG_CONFIG_DIRS=$root/config-dirs"
 pids=
-trap 'kill $pids 2> /dev/null || true' EXIT
+# Also the speech helper the hub starts for the Speech page (detached; found by its prefix).
+trap 'kill $pids 2> /dev/null || true
+    for p in $(pgrep -f "droiduin-speech --listen-fd [0-9]* --prefix $root/" || true); do
+        kill "$p" 2> /dev/null || true
+    done' EXIT
 # wait_for FILE PATTERN: waits up to 10 s for a line matching PATTERN in FILE.
 wait_for() {
     i=0
@@ -118,8 +130,8 @@ run_hub() {
     }
 }
 
-# Coordinates: the sidebar items (Apps, Privacy, Links, Appearance, Windows, Developer,
-# Components, About) sit at y=74/110/146/182/218/254/290/326. Page content is a
+# Coordinates: the sidebar items (Apps, Privacy, Links, Appearance, Windows, Speech,
+# Developer, Components, About) sit at y=74/110/146/182/218/254/290/326/362. Page content is a
 # column 696 px wide from x=329, controls at its right edge (x≈1008). The first
 # app row is centered at y=204; One (an add-on: no desktop entry in this prefix)
 # has its Uninstall… at (963,433) on its page; the dialog's "Keep app data" is
@@ -153,14 +165,14 @@ click 982 158
 wait-log "^hub: settings saved: .*night_mode: Dark"
 wait 500
 expect-pixel 700 600 #0a0a0a 8
-click 75 254
+click 75 290
 wait-log "^hub: page Developer"
 scroll 700 500 0 10
 wait 500
 click 989 611
 wait 700
 screenshot $root/developer.png
-click 62 326
+click 62 362
 wait-log "^hub: page About"
 screenshot $root/about.png
 EOF
@@ -390,6 +402,76 @@ for pkg in com.example.hello org.example.two; do
     [ ! -e "$root/prefix/data/data/$pkg/.droiduin_window" ] ||
         { echo "FAIL: $pkg still remembers its window size" >&2; exit 1; }
 done
+# Run 9: speech. At the page's top, the test voices' "Make default" is at (956,381), the
+# rate slider's track from x=752 to 952 at y=601 (802: 1.2), the voice menu at (955,540) with
+# fake-tone at (930,601). Scrolled to the end, Download is at (409,338); once installed,
+# scrolled to the end again, Listen is at (970,20), Check files at (377,304), Remove at
+# (471,304).
+if command -v python3 > /dev/null; then
+    release=$root/release
+    mkdir -p "$release/files/voices"
+    printf 'fake model' > "$release/files/model.onnx"
+    printf 'HELLO  HH AH0 L OW1\n' > "$release/files/cmudict.dict"
+    printf 'pack' > "$release/files/voices/af_heart.bin"
+    python3 -I -u -m http.server 0 --bind 127.0.0.1 --directory "$release/files" > "$release/http.log" 2>&1 &
+    pids="$pids $!"
+    wait_for "$release/http.log" ' port [0-9]'
+    port=$(sed -n 's/.* port \([0-9]*\) .*/\1/p' "$release/http.log" | head -1)
+    for f in model.onnx cmudict.dict voices/af_heart.bin; do
+        echo "$f $(stat -c %s "$release/files/$f") $(sha256sum "$release/files/$f" | cut -d' ' -f1) http://127.0.0.1:$port/$f"
+    done > "$release/release"
+    cat > "$root/speech.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait-log "^hub: speech: engines .fake. default fake" 20000
+wait 300
+screenshot $root/speech.png
+scroll 700 400 0 30
+wait 400
+click 409 338
+wait-log "^hub: speech: Natural voices installed" 20000
+wait-log "^hub: speech: Natural voices are now the default"
+wait-log "^hub: speech: engines .kokoro fake. default kokoro" 20000
+wait 500
+screenshot $root/speech-installed.png
+scroll 700 400 0 -30
+wait 400
+click 956 381
+wait-log "^hub: speech: default engine = fake"
+click 802 601
+wait-log "^hub: speech: rate = 1.2$"
+click 955 540
+wait 500
+click 930 601
+wait-log "^hub: speech: voice for fake = fake-tone"
+wait 300
+screenshot $root/speech-voice.png
+scroll 700 400 0 30
+wait 400
+click 970 20
+wait-log "^hub: speech: preview done [(]28000 frames[)]" 20000
+click 377 304
+wait-log "^hub: speech: All files are intact" 20000
+click 471 304
+wait-log "^hub: speech: Natural voices removed"
+wait 500
+screenshot $root/speech-removed.png
+EOF
+    saved_env=$hub_env
+    hub_env="$hub_env DROIDUIN_AUDIO=null DROIDUIN_SPEECH_FAKE_ENGINE=1 \
+        DROIDUIN_SPEECHD_SOCKET=$root/no-speechd.sock DROIDUIN_KOKORO_RELEASE=$release/release"
+    run_hub speech --page speech
+    hub_env=$saved_env
+    for line in 'tts_engine = "fake"' 'tts_rate = "1.2"' 'tts_voice_fake = "fake-tone"'; do
+        grep -qF "$line" "$settings" || { echo "FAIL: settings.toml lacks $line" >&2; cat "$settings" >&2; exit 1; }
+    done
+    kokoro=$root/prefix/components/speech/kokoro
+    [ ! -e "$kokoro/current" ] && [ -z "$(find "$kokoro" -mindepth 1 -maxdepth 1 -type d)" ] ||
+        { echo "FAIL: Natural voices not removed:" >&2; ls -la "$kokoro" >&2; exit 1; }
+    grep -q '^hub: speech: preview .*rate: 1.2' "$root/speech.log" ||
+        { echo "FAIL: the preview did not use the stored rate" >&2; exit 1; }
+else
+    echo "skip: speech run (no python3 for the local release server)"
+fi
 # Run 3: the menu entry's `--install %f` without a file opens the hub; a second
 # droiduin-hub (opening an APK from the file manager) hands its APK to it and exits.
 sh tests/apks/intents/build.sh > /dev/null

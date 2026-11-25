@@ -140,8 +140,13 @@ public class TextToSpeech {
     private List<Voice> mVoices;
     private boolean mShutdown;
     private volatile UtteranceProgressListener mProgress;
-    private float mRate = 1f;
-    private float mPitch = 1f;
+    /**
+     * What {@link #setSpeechRate} and {@link #setPitch} set; 0 until then, which the helper
+     * reads as the user's defaults (the hub's Speech page), as Android's engine services fill
+     * in {@code Settings.Secure.TTS_DEFAULT_RATE}/{@code _PITCH} for an app that sets none.
+     */
+    private float mRate;
+    private float mPitch;
     /** The chosen voice ({@link #setVoice}, {@link #setLanguage}); null for the default. */
     private Voice mVoice;
     private AudioAttributes mAttributes;

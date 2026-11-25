@@ -3138,11 +3138,13 @@ dependencies = [
  "gpui-kit-assets",
  "gpui-pre",
  "gpui-pre-platform",
+ "pipewire",
  "prefix",
  "rustix",
  "serde_json",
  "settings",
  "sha1_smol",
+ "speech",
  "tar",
  "ureq",
 ]

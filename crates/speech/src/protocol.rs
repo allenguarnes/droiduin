@@ -52,7 +52,9 @@
 //! Text ranges (`Range`, `start..end`) count UTF-16 code units of the utterance's text, as
 //! Java strings do; `frame` is the audio frame (from the utterance's first) where that range
 //! is heard, 0 for an engine that plays itself. `rate` and `pitch` are Android's (1.0 is
-//! normal), `volume` 0.0 to 1.0; empty `voice`/`language` mean the engine's choice.
+//! normal; 0 for the user's default, as an app that never set one gets on Android), `volume`
+//! 0.0 to 1.0; an empty `voice` means the user's voice for the engine (when it speaks
+//! `language`), else the engine's choice; an empty `language` the engine's choice.
 //! Voice `quality` and `latency` are Android's `Voice` constants (100 to 500); `locale` is a
 //! BCP-47 tag. Unknown tags end the connection.
 

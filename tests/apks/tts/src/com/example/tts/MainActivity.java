@@ -23,7 +23,8 @@ import java.util.concurrent.TimeUnit;
  * Text-to-speech as an e-book reader uses it: sentences queued with QUEUE_ADD and utterance
  * ids, progress callbacks (start, word ranges, done) in order, a flush mid-sentence (the
  * interrupted sentence and a queued one report onStop), silence, synthesizeToFile on an
- * engine that plays itself (ERROR), the deprecated HashMap API, ACTION_CHECK_TTS_DATA, and
+ * engine that plays itself (ERROR), the deprecated HashMap API, ACTION_CHECK_TTS_DATA (then
+ * ACTION_INSTALL_TTS_DATA and the TTS settings, which open the hub's Speech page), and
  * the engines as PackageManager lists their services.
  *
  * <p>With the helper's test engine offered ({@code droiduin.speech.fake}, a tone per word) it
@@ -192,6 +193,10 @@ public class MainActivity extends Activity {
                 + data.getStringArrayListExtra(TextToSpeech.Engine.EXTRA_AVAILABLE_VOICES)
                 + " unavailable="
                 + data.getStringArrayListExtra(TextToSpeech.Engine.EXTRA_UNAVAILABLE_VOICES));
+        // Voice data and the system's TTS settings: the hub's Speech page (headless here, so
+        // only logged).
+        startActivity(new Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA));
+        startActivity(new Intent("com.android.settings.TTS_SETTINGS"));
         mTts.shutdown();
         log("after shutdown speak=" + mTts.speak("x", TextToSpeech.QUEUE_ADD, null, "x"));
         log("done");

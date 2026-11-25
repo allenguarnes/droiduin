@@ -109,6 +109,8 @@ pub(crate) const RENDERER: (Namespace, &str) = (Namespace::Droiduin, "renderer")
 pub(crate) const DENSITY_FACTOR: (Namespace, &str) = (Namespace::Droiduin, "density_factor");
 const DETAILED_LOGS: (Namespace, &str) = (Namespace::Droiduin, "detailed_logs");
 const TTS_ENGINE: (Namespace, &str) = (Namespace::Droiduin, "tts_engine");
+const TTS_RATE: (Namespace, &str) = (Namespace::Droiduin, "tts_rate");
+const TTS_PITCH: (Namespace, &str) = (Namespace::Droiduin, "tts_pitch");
 pub(crate) const FONT_SCALE: (Namespace, &str) = (Namespace::System, "font_scale");
 pub(crate) const TIME_12_24: (Namespace, &str) = (Namespace::System, "time_12_24");
 pub(crate) const ANIMATOR_DURATION_SCALE: (Namespace, &str) =
@@ -319,6 +321,58 @@ impl Store {
         self.get(TTS_ENGINE.0, TTS_ENGINE.1)
             .map(str::trim)
             .filter(|e| !e.is_empty())
+    }
+
+    pub fn set_tts_engine(&mut self, id: Option<&str>) {
+        self.set_or_remove(TTS_ENGINE, id.map(str::to_owned));
+    }
+
+    /// `droiduin.tts_rate`: the speech rate apps get when they don't set one (Android's
+    /// `Settings.Secure.TTS_DEFAULT_RATE`, as a multiplier: 1.0 is normal); `None` for normal.
+    pub fn tts_rate(&self) -> Option<f32> {
+        self.tts_factor(TTS_RATE)
+    }
+
+    pub fn set_tts_rate(&mut self, rate: Option<f32>) {
+        self.set_or_remove(TTS_RATE, rate.map(|r| r.to_string()));
+    }
+
+    /// `droiduin.tts_pitch`: the pitch apps get when they don't set one (Android's
+    /// `Settings.Secure.TTS_DEFAULT_PITCH`, as a multiplier); `None` for normal.
+    pub fn tts_pitch(&self) -> Option<f32> {
+        self.tts_factor(TTS_PITCH)
+    }
+
+    pub fn set_tts_pitch(&mut self, pitch: Option<f32>) {
+        self.set_or_remove(TTS_PITCH, pitch.map(|p| p.to_string()));
+    }
+
+    /// `droiduin.tts_voice_<engine>`: the voice of `engine` that apps get when they choose
+    /// none.
+    pub fn tts_voice(&self, engine: &str) -> Option<&str> {
+        self.get(Namespace::Droiduin, &format!("tts_voice_{engine}"))
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+    }
+
+    pub fn set_tts_voice(&mut self, engine: &str, voice: Option<&str>) {
+        let key = format!("tts_voice_{engine}");
+        self.set_or_remove((Namespace::Droiduin, &key), voice.map(str::to_owned));
+    }
+
+    fn tts_factor(&self, (ns, key): (Namespace, &str)) -> Option<f32> {
+        self.get(ns, key)
+            .and_then(|v| parse_float(v.trim()))
+            .filter(|f| *f > 0.0)
+    }
+
+    fn set_or_remove(&mut self, (ns, key): (Namespace, &str), value: Option<String>) {
+        match value {
+            Some(v) => self.set(ns, key, v),
+            None => {
+                self.remove(ns, key);
+            }
+        }
     }
 
     fn pref<T>(&self, (ns, key): (Namespace, &str), parse: impl Fn(&str) -> Option<T>) -> Pref<T> {
@@ -619,6 +673,30 @@ accent = "#4285f4"
         store.set_renderer(Renderer::Auto);
         assert_eq!(store.get(Namespace::Droiduin, "night_mode"), None);
         assert_eq!(store.get(Namespace::Droiduin, "renderer"), None);
+    }
+
+    #[test]
+    fn speech_defaults_round_trip() {
+        let mut store = Store::default();
+        assert_eq!((store.tts_rate(), store.tts_pitch()), (None, None));
+        store.set_tts_engine(Some("kokoro"));
+        store.set_tts_rate(Some(1.5));
+        store.set_tts_pitch(Some(0.75));
+        store.set_tts_voice("kokoro", Some("bf_emma"));
+        let back = Store::parse(&store.format());
+        assert_eq!(back.tts_engine(), Some("kokoro"));
+        assert_eq!(back.tts_rate(), Some(1.5));
+        assert_eq!(back.tts_pitch(), Some(0.75));
+        assert_eq!(back.tts_voice("kokoro"), Some("bf_emma"));
+        assert_eq!(back.tts_voice("speechd"), None);
+        store.set_tts_engine(None);
+        store.set_tts_rate(None);
+        store.set_tts_voice("kokoro", None);
+        assert_eq!(store.get(Namespace::Droiduin, "tts_engine"), None);
+        assert_eq!(store.get(Namespace::Droiduin, "tts_rate"), None);
+        assert_eq!(store.tts_voice("kokoro"), None);
+        store.set(Namespace::Droiduin, "tts_pitch", "0");
+        assert_eq!(store.tts_pitch(), None);
     }
 
     #[test]
