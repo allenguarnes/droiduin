@@ -23,7 +23,11 @@
 #    below. Each step is checked in the app's log and in screenshots by pixel probes.
 # 2b. A MediaController over a fake player: headless, Back and its timeout hide it, its
 #    buttons and a media key reach the player and next listener, and the snapshot shows its bar
-#    over the bottom of the window; live, a click on play reaches the player and Escape hides it.
+#    over the bottom of the window, and its screen location (from its attach on) puts it on
+#    the anchor's bottom; live, a click on play reaches the player and Escape hides it.
+# 2c. Screen locations in popups, headless and live: drop-down, nested drop-down and fixed
+#    PopupWindows report their anchor's location plus offsets (pixels probed live there), and
+#    the visible display frame is in screen coordinates in every window.
 # 3. Live again with the dialog opened from onCreate: it must wait for the Activity window
 #    to be mapped (else the compositor sees no parent and maximizes it), then OK closes it.
 # 4. The framework action bar (-Dpopup.actionbar=1, Theme.Material.Light): headless, the
@@ -265,7 +269,9 @@ target/debug/wl-inject --size 420x900 --log "$log" --script "$root/steps" -- \
 
 # ---- 2b. MediaController ----
 # Headless: Back and a timeout hide it; shown again, its play/pause button, a pause key, fast
-# forward (+15 s) and next reach the player and listener. The snapshot (taken after the steps,
+# forward (+15 s) and next reach the player and listener; its screen location, when shown
+# again (attached, before its window's first measure) and once laid out, is on the anchor's
+# bottom. The snapshot (taken after the steps,
 # hence the longer settle) shows its bar (#cc000000 over #fafafa) at the bottom of the window,
 # y 812..900, with the play icon (white) at (209,842).
 DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
@@ -281,7 +287,9 @@ media button=Pause
 media pause
 media seek 80000
 media next
-media button=Play'
+media button=Play
+media at=0,812 anchor bottom=900
+media at=0,812 anchor bottom=900'
 [ "$got" = "$want" ] || {
     printf 'want:\n%s\ngot:\n%s\n' "$want" "$got" >&2
     fail "media controller steps" "$root/media.log"
@@ -309,6 +317,50 @@ target/debug/wl-inject --size 420x900 --log "$media" --script "$root/steps-media
     env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
     -J-Ddroiduin.density=1 -J-Dpopup.media=live "$apk" || fail "live media controller" "$media"
 cat "$media" >> "$log"
+
+# ---- 2c. screen locations of views in popups ----
+# A red popup dropped down at (10, 7) below the Menu button (24,104 56 px high), a blue one
+# at (5, 3) below the red one (40 px high), a green one at (30, 40) of the window: on screen
+# each is its anchor's location plus the offsets (nested popups add up), in its window at
+# 0,0, and every window's visible display frame is the Activity window in screen coordinates.
+# Headless the log is checked (the snapshot, after the popups are up, ends the run); live,
+# the pixels at the reported places too (the Activity
+# window fills cage's output, so its screen is the output's).
+want='location anchor screen=24,104 window=24,104 frame=[0,0][420,900]
+location drop screen=34,167 window=0,0 frame=[0,0][420,900]
+location nested screen=39,210 window=0,0 frame=[0,0][420,900]
+location fixed screen=30,40 window=0,0 frame=[0,0][420,900]'
+DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 -J-Dpopup.location=1 \
+    -J-Ddroiduin.snapshot_settle_ms=1500 -J-Ddroiduin.snapshot="$PWD/$root/location.png" "$apk" \
+    > "$root/location.log" 2>&1 || fail "headless location run" "$root/location.log"
+got=$(grep '^D/Popup: location [a-z]* ' "$root/location.log" | sed 's/^D\/Popup: //')
+[ "$got" = "$want" ] || {
+    printf 'want:\n%s\ngot:\n%s\n' "$want" "$got" >&2
+    fail "headless popup locations" "$root/location.log"
+}
+location=$root/location-live.log
+cat > "$root/steps-location" <<STEPS
+wait-log "^D/Popup: location done" 30000
+wait 300
+expect-pixel 35 168 #ff0000 6
+expect-pixel 133 206 #ff0000 6
+expect-pixel 40 211 #0000ff 6
+expect-pixel 98 239 #0000ff 6
+expect-pixel 31 41 #00ff00 6
+expect-pixel 79 59 #00ff00 6
+key Escape
+wait-exit 30000
+STEPS
+target/debug/wl-inject --size 420x900 --log "$location" --script "$root/steps-location" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dpopup.location=1 "$apk" || fail "live popup locations" "$location"
+got=$(grep '^D/Popup: location [a-z]* ' "$location" | sed 's/^D\/Popup: //')
+[ "$got" = "$want" ] || {
+    printf 'want:\n%s\ngot:\n%s\n' "$want" "$got" >&2
+    fail "live popup locations" "$location"
+}
+cat "$location" >> "$log"
 
 # ---- 3. a dialog shown before the Activity window is mapped ----
 early=$root/early.log
@@ -690,7 +742,7 @@ fi
 shown=$(sed -n 's/^D\/Popup: toast hidden after \([0-9]*\) ms$/\1/p' "$log")
 [ "$shown" -ge 1900 ] && [ "$shown" -le 2600 ] || fail "toast shown for $shown ms" "$log"
 echo "ok: popup (headless dialog snapshot; dialog centered/dim/OK/Escape/outside click, dialog typing and Spinner popup, menu item/Escape, popup outside" \
-    "click, context menu item/Escape, right-click context menu, toast ${shown} ms; media controller headless/live; dialog from onCreate; action bar" \
+    "click, context menu item/Escape, right-click context menu, toast ${shown} ms; media controller headless/live; popup screen locations headless/live; dialog from onCreate; action bar" \
     "snapshot, up/action/overflow item; date picker day/month/year, time picker clock and text input;" \
     "preferences: defaults, inflation, listeners, dependency, headers, list dialog, nested screen, ringtone, Back, two panes;" \
     "permission dialog answers)"
