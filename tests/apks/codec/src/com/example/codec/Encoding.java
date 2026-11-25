@@ -3,6 +3,7 @@ package com.example.codec;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.media.AudioFormat;
 import android.media.Image;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
@@ -33,7 +34,8 @@ import java.util.List;
  * Encoders and MediaMuxer: the encoder list (every listed encoder opens; hardware ones are
  * flagged as such and listed first), a video round trip (ByteBuffer and Image input,
  * request-sync, muxed to MP4 or WebM, read back with MediaExtractor and decoded) on the
- * software encoder and, for AVC, again on the hardware one when one is listed, AAC to MP4 and
+ * software encoder and, for AVC, again on the hardware one when one is listed, AAC to MP4 (with
+ * a camera app's recording keys: AACObjectMain, max-input-size and pcm-encoding) and
  * Opus to Ogg, an input Surface drawn with GL
  * (with eglPresentationTimeANDROID timestamps) and a persistent one drawn with Canvas. Video
  * uses AVC, or VP8 when the system FFmpeg has no AVC encoder; "skip:" lines name what is
@@ -629,6 +631,15 @@ final class Encoding {
         }
         MediaFormat fmt = MediaFormat.createAudioFormat(mime, rate, 1);
         fmt.setInteger(MediaFormat.KEY_BIT_RATE, 96_000);
+        if (mime.equals(MediaFormat.MIMETYPE_AUDIO_AAC)) {
+            // Instagram's Reels recording: AAC Main, which Android's encoder takes (and
+            // encodes as LC), a 4 KiB max-input-size and 16-bit PCM.
+            fmt.setInteger(MediaFormat.KEY_AAC_PROFILE,
+                    MediaCodecInfo.CodecProfileLevel.AACObjectMain);
+            fmt.setInteger(MediaFormat.KEY_BIT_RATE, 64_000);
+            fmt.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 4096);
+            fmt.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT);
+        }
         enc.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
         enc.start();
         Encoded e = new Encoded();
