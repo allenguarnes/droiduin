@@ -483,16 +483,24 @@ public class MainActivity extends Activity {
 
     /** Runs frames every 50 ms from {@code t} until {@code set} ends; returns the end time. */
     private long runSet(Animator set, long t, long[] now) {
+        return t + runSetFrom(set, mBase + t * 1_000_000L, now);
+    }
+
+    /**
+     * Runs frames every 50 ms from the frame time {@code startNanos} until {@code set} ends;
+     * returns the milliseconds run.
+     */
+    private long runSetFrom(Animator set, long startNanos, long[] now) {
         long ms = 0;
         now[0] = 0;
         set.start();
-        frame(t);
+        Frames.doFrame(startNanos);
         while (set.isStarted() && ms < 5000) {
             ms += 50;
             now[0] = ms;
-            frame(t + ms);
+            Frames.doFrame(startNanos + ms * 1_000_000L);
         }
-        return t + ms;
+        return ms;
     }
 
     private long sets(long t) {
@@ -523,7 +531,10 @@ public class MainActivity extends Activity {
         late.setStartDelay(100);
         together.playTogether(named("p", 100, ev, now), late);
         together.setStartDelay(50);
-        t = runSet(together, t + 500, now);
+        // At a fixed frame time past 2^24 ms (float has 2 ms steps there) with an odd first
+        // frame, whatever the machine's uptime: the frame exactly at the end of the start
+        // delay must start the children.
+        runSetFrom(together, ((1L << 24) + 3) * 1_000_000L, now);
         log("set together " + ev);
 
         ev.clear();

@@ -1159,16 +1159,20 @@ public final class AnimatorSet extends Animator implements AnimationHandler.Anim
         // Continue at seeked position
         if (mSeekState.isActive()) {
             mSeekState.updateSeekDirection(mReversing);
+            // Droiduin: scaled offsets in float, subtracted in long. AOSP subtracts in float,
+            // which has 2 ms steps once uptime passes 2^24 ms (4.7 hours).
             if (mReversing) {
-                mFirstFrame = (long) (frameTime - mSeekState.getPlayTime() * durationScale);
+                mFirstFrame = frameTime - (long) (mSeekState.getPlayTime() * durationScale);
             } else {
-                mFirstFrame = (long) (frameTime - (mSeekState.getPlayTime() + mStartDelay)
+                mFirstFrame = frameTime - (long) ((mSeekState.getPlayTime() + mStartDelay)
                         * durationScale);
             }
             mSeekState.reset();
         }
 
-        if (!mReversing && frameTime < mFirstFrame + mStartDelay * durationScale) {
+        // Droiduin: compares the elapsed time, not absolute times in float (see above): with
+        // an odd first frame time, the frame exactly at the delay's end counted as early.
+        if (!mReversing && frameTime - mFirstFrame < mStartDelay * durationScale) {
             // Still during start delay in a forward playing case.
             return false;
         }
