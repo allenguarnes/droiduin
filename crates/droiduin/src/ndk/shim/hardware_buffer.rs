@@ -115,6 +115,8 @@ impl Buffer {
     ///
     /// # Safety
     /// No other Rust reference to the memory is live (C code may hold pointers).
+    // The memory is raw and shared with C (like an UnsafeCell); the contract above is the guard.
+    #[allow(clippy::mut_from_ref)]
     unsafe fn layer0(&self) -> &mut [u8] {
         let len = layer_bytes(&self.desc).unwrap_or(0);
         // SAFETY: the allocation holds at least one layer; per the contract.
