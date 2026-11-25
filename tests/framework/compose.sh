@@ -78,6 +78,15 @@ headless() {
 live() {
     dir=$root/$1
     rm -rf "$dir/prefix/data/data/$2" "$dir/xdg"
+    # Default window size = the cage's output, so Automatic locks a portrait app to the
+    # output's shape (no letterbox bars under the coordinates below).
+    perms=$dir/prefix/data/system/permissions.toml
+    if grep -q '^\[default\]' "$perms" 2>/dev/null; then
+        grep -q '^window_size' "$perms" || sed -i '/^\[default\]/a window_size = "420x900"' "$perms"
+    else
+        mkdir -p "${perms%/*}"
+        printf '[default]\nwindow_size = "420x900"\n' >> "$perms"
+    fi
     target/debug/wl-inject --size 420x900 --log "$dir/live.log" --script "$3" -- \
         env DROIDUIN_ROOT="$dir/prefix" XDG_DATA_HOME="$dir/xdg" target/debug/droiduin run \
         --framework target/framework -J-Ddroiduin.density=1 "$2" \
