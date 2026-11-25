@@ -412,7 +412,9 @@ impl AppsPage {
                 .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, _, cx| {
                     let dir = prefix.data_dir(&name);
-                    let result = prefix.clear_data(&name);
+                    let result = prefix.clear_data(&name).and_then(|()| {
+                        settings::reset_app(&settings::permissions_path(&prefix.root), &name)
+                    });
                     eprintln!("hub: cleared {}: {result:?}", dir.display());
                     this.update(cx, |p, cx| {
                         p.output = Some(match result {

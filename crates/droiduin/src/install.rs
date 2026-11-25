@@ -136,8 +136,10 @@ pub fn install(args: &[String]) -> Result<()> {
         );
     }
 
-    packages::update(&prefix.packages_list(), |installed| {
+    let first = packages::update(&prefix.packages_list(), |installed| {
+        let before = installed.len();
         installed.retain(|p| &p.name != package);
+        let first = installed.len() == before;
         installed.push(Package {
             name: package.clone(),
             version_code: manifest.version_code,
@@ -149,8 +151,14 @@ pub fn install(args: &[String]) -> Result<()> {
                 .map_or(0, |d| d.as_millis() as u64),
         });
         installed.sort_by(|a, b| a.name.cmp(&b.name));
+        first
     })?;
-    settings::update_permissions(&settings::permissions_path(&prefix.root), |p| {
+    let permissions = settings::permissions_path(&prefix.root);
+    if first {
+        // Nothing an earlier install left (say, of a version that kept it on uninstall).
+        settings::forget_app(&permissions, package)?;
+    }
+    settings::update_permissions(&permissions, |p| {
         p.apps.entry(package.clone()).or_default().declared =
             settings::Group::declared_by(manifest.permissions.iter().map(String::as_str));
     })?;
@@ -393,8 +401,10 @@ pub fn uninstall(args: &[String]) -> Result<()> {
         remove_dir(&prefix.data_dir(package))?;
         // Its shared storage of its own (see `sandbox`), as Android drops it with the app.
         remove_dir(&prefix.root.join("data/media/private").join(package))?;
-        settings::forget_app(&settings::permissions_path(&prefix.root), package)?;
     }
+    // Its permissions and the hub's choices for it go even when its data stays, as Android
+    // drops an app's grants with it.
+    settings::forget_app(&settings::permissions_path(&prefix.root), package)?;
     println!("Uninstalled {package}");
     Ok(())
 }
@@ -481,6 +491,7 @@ pub fn clear_data(args: &[String]) -> Result<()> {
         return Err(format!("{package}: not installed").into());
     }
     prefix.clear_data(package)?;
+    settings::reset_app(&settings::permissions_path(&prefix.root), package)?;
     println!("Cleared data of {package}");
     Ok(())
 }

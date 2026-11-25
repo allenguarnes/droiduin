@@ -297,7 +297,10 @@ impl Render for PrivacyPage {
             let apps: Vec<_> = perms
                 .apps
                 .iter()
-                .filter(|(_, a)| a.declared.contains(&group))
+                // Only installed apps: an app's entry can outlive it (see `prefs`).
+                .filter(|(pkg, a)| {
+                    a.declared.contains(&group) && installed.iter().any(|p| &p.name == *pkg)
+                })
                 .collect();
             if apps.is_empty() {
                 return None;

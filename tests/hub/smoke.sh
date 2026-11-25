@@ -2,8 +2,10 @@
 # Opt-in smoke test of droiduin-hub inside a headless cage (tools/wl-inject),
 # 1100x700, in a prefix under target/ with host settings off (DROIDUIN_HOST=none).
 #
-# Run 1: opens a listed package's page and uninstalls it through the confirm dialog
-# (the CLI rewrites packages.list and the hub reloads it), clicks a control right after a page
+# Run 1: at start, forgets the permissions of a package no longer installed (an older
+# uninstall left them); opens a listed package's page and uninstalls it through the confirm
+# dialog with its data kept (the CLI rewrites packages.list, forgets its permissions all the
+# same, and the hub reloads the list), clicks a control right after a page
 # switch (a click that arrives before the next frame must hit the new page),
 # turns off "follow host" for the accent color and switches night mode, checking
 # the log, the window background and settings.toml, then visits every page.
@@ -57,6 +59,12 @@ rm -rf "$root" && mkdir -p "$root/prefix/data/system" "$root/prefix/system"
 printf 'org.example.one\t1\t1.0\tOne\t/nonexistent.apk\t1\norg.example.two\t2\t2.0\tTwo\t/nonexistent.apk\t1\n' \
     > "$root/prefix/data/system/packages.list"
 mkdir -p "$root/prefix/data/app/org.example.one"
+# Answers of both listed packages, and of one uninstalled before uninstalls forgot them
+# (One declares nothing, which keeps its page's layout).
+for pkg in org.example.one org.example.two org.example.gone; do
+    printf '\n[app."%s"]\nlocation = "allow"\n' "$pkg"
+    [ $pkg = org.example.one ] || printf 'declared = "location"\n'
+done > "$root/prefix/data/system/permissions.toml"
 ln -s "$PWD/target/framework" "$root/prefix/system/framework"
 
 # wl-inject drops the inherited session bus; the hub gets the private one only.
@@ -148,6 +156,15 @@ for line in 'night_mode = "dark"' 'accent = "#4285F4"'; do
     grep -qF "$line" "$settings" || { echo "FAIL: settings.toml lacks $line" >&2; exit 1; }
 done
 [ -d "$root/prefix/data/app/org.example.one" ] && { echo "FAIL: app dir not removed" >&2; exit 1; }
+grep -q '^hub: forgot the permissions of org.example.gone' "$root/ui.log" ||
+    { echo "FAIL: the hub kept an uninstalled package's permissions" >&2; exit 1; }
+perms=$root/prefix/data/system/permissions.toml
+grep -q 'org\.example\.\(one\|gone\)' "$perms" && {
+    echo "FAIL: permissions of uninstalled packages left:" >&2
+    cat "$perms" >&2
+    exit 1
+}
+grep -q 'org\.example\.two' "$perms" || { echo "FAIL: an installed package's permissions dropped" >&2; exit 1; }
 
 cat > "$root/install.steps" << EOF
 wait-log "^hub: first frame" 20000
