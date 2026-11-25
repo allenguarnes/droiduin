@@ -9,7 +9,7 @@
 use std::{
     ffi::c_void,
     sync::{Arc, Mutex, MutexGuard},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use jni::{
@@ -20,7 +20,7 @@ use jni::{
 use skia_safe::{AlphaType, ColorType, ImageInfo, Pixmap, jpeg_encoder};
 
 use super::surface::subsurface;
-use crate::camera::{self, Feed, Next, Session, convert::View};
+use crate::camera::{self, Feed, Next, Session, convert::View, perf::Output};
 
 const CLASS: &str = "android/hardware/camera2/impl/CameraNative";
 const IO_EXCEPTION: &str = "java/io/IOException";
@@ -53,7 +53,8 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 to_nv21 as *mut c_void,
             ),
             native("nToNv21Array", "(J[BIII)Z", to_nv21_array as *mut c_void),
-            native("nJpeg", "(JIIIII)[B", jpeg as *mut c_void),
+            native("nStill", "(JIIII)J", still as *mut c_void),
+            native("nEncodeJpeg", "(JI)[B", encode_jpeg as *mut c_void),
             native("nInterrupt", "(J)V", interrupt as *mut c_void),
             native("nClose", "(J)V", close as *mut c_void),
         ],
@@ -64,8 +65,13 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
 struct Handle {
     feed: Arc<Feed>,
     session: Mutex<Session>,
-    /// BGRA scratch for JPEG stills.
-    pixels: Mutex<Vec<u8>>,
+}
+
+/// A still picture to encode (`nStill`, then `nEncodeJpeg` frees it): opaque BGRA rows.
+struct Still {
+    pixels: Vec<u8>,
+    width: usize,
+    height: usize,
 }
 
 fn handle<'a>(h: jlong) -> &'a Handle {
@@ -127,7 +133,6 @@ extern "system" fn open(mut env: JNIEnv, _: JClass, real: jboolean, index: jint)
         Ok(session) => Box::into_raw(Box::new(Handle {
             feed: session.feed().clone(),
             session: Mutex::new(session),
-            pixels: Mutex::default(),
         })) as jlong,
         Err(e) => {
             throw(&mut env, &e.to_string());
@@ -199,10 +204,11 @@ extern "system" fn to_surface(
     let Some(sub) = subsurface(surface) else {
         return 0;
     };
-    let s = session(h);
+    let mut s = session(h);
     if s.frame.width == 0 {
         return 0;
     }
+    let start = Instant::now();
     let posted = sub.post_pixels(|pixels, (w, hh)| {
         let (w, hh) = (w as usize, hh as usize);
         let sensor = if sensor_w > 0 && sensor_h > 0 {
@@ -219,6 +225,7 @@ extern "system" fn to_surface(
         );
         s.frame.to_bgra(pixels, w, hh, view)
     });
+    s.perf.output(Output::Surface, start);
     match posted {
         Ok(shown) => shown.into(),
         Err(e) => {
@@ -252,14 +259,16 @@ extern "system" fn to_nv21(
     ) else {
         return 0;
     };
-    let s = session(h);
+    let mut s = session(h);
     if cap < w * hgt * 3 / 2 || s.frame.width == 0 {
         return 0;
     }
     // SAFETY: the engine's own direct buffer of `cap` bytes, not in the app's hands now.
     let dst = unsafe { std::slice::from_raw_parts_mut(p, cap) };
+    let start = Instant::now();
     s.frame
         .to_nv21(dst, w, hgt, sensor_view(w, hgt, orientation));
+    s.perf.output(Output::Nv21, start);
     1
 }
 
@@ -275,10 +284,11 @@ extern "system" fn to_nv21_array(
     orientation: jint,
 ) -> jboolean {
     let (w, hgt) = (w.max(0) as usize & !1, hgt.max(0) as usize & !1);
-    let s = session(h);
+    let mut s = session(h);
     if s.frame.width == 0 {
         return 0;
     }
+    let start = Instant::now();
     // SAFETY: no JNI calls while the elements are held.
     let Ok(mut bytes) =
         (unsafe { env.get_array_elements_critical(&dst, jni::objects::ReleaseMode::CopyBack) })
@@ -293,42 +303,60 @@ extern "system" fn to_nv21_array(
         unsafe { std::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<u8>(), bytes.len()) };
     s.frame
         .to_nv21(out, w, hgt, sensor_view(w, hgt, orientation));
+    drop(bytes);
+    s.perf.output(Output::Nv21, start);
     1
 }
 
-/// The frame as a JPEG at `quality`; null when there is none. The picture is `w` x `h` in the
+/// The frame as a still picture for [`encode_jpeg`] (0 when there is none): `w` x `h` in the
 /// sensor layout of a camera turned `orientation` degrees, turned `rotation` degrees
-/// clockwise (the app's JPEG rotation; a quarter turn swaps the JPEG's width and height).
-extern "system" fn jpeg(
-    env: JNIEnv,
+/// clockwise (the app's JPEG rotation; a quarter turn swaps the picture's width and height).
+/// Only the conversion happens here, on the capture thread; encoding is left to another.
+extern "system" fn still(
+    _: JNIEnv,
     _: JClass,
     h: jlong,
     w: jint,
     hgt: jint,
-    quality: jint,
     orientation: jint,
     rotation: jint,
-) -> jbyteArray {
+) -> jlong {
     let (sw, sh) = (w.max(1) as usize, hgt.max(1) as usize);
     let (q, r) = (quarters(orientation), quarters(rotation));
     let view = View::sensor(sw, sh, q, (4 + r - q) % 4, false);
-    let (w, hgt) = if r % 2 == 1 { (sh, sw) } else { (sw, sh) };
-    let s = session(h);
+    let (width, height) = if r % 2 == 1 { (sh, sw) } else { (sw, sh) };
+    let mut s = session(h);
     if s.frame.width == 0 {
+        return 0;
+    }
+    let start = Instant::now();
+    let mut pixels = vec![0; width * height * 4];
+    s.frame.to_bgra(&mut pixels, width, height, view);
+    s.perf.output(Output::Still, start);
+    Box::into_raw(Box::new(Still {
+        pixels,
+        width,
+        height,
+    })) as jlong
+}
+
+/// Encodes a still from [`still`] as a JPEG at `quality` and frees it; null when encoding
+/// failed. Any thread.
+extern "system" fn encode_jpeg(env: JNIEnv, _: JClass, still: jlong, quality: jint) -> jbyteArray {
+    if still == 0 {
         return std::ptr::null_mut();
     }
-    let mut pixels = handle(h).pixels.lock().unwrap_or_else(|e| e.into_inner());
-    pixels.resize(w * hgt * 4, 0);
-    s.frame.to_bgra(&mut pixels, w, hgt, view);
-    drop(s);
+    // SAFETY: from `still`, handed back once.
+    let mut still = unsafe { Box::from_raw(still as *mut Still) };
     let info = ImageInfo::new(
-        (w as i32, hgt as i32),
+        (still.width as i32, still.height as i32),
         ColorType::BGRA8888,
         AlphaType::Opaque,
         None,
     );
     let mut out = Vec::new();
-    let encoded = Pixmap::new(&info, &mut pixels, w * 4).is_some_and(|pixmap| {
+    let row = still.width * 4;
+    let encoded = Pixmap::new(&info, &mut still.pixels, row).is_some_and(|pixmap| {
         let options = jpeg_encoder::Options {
             quality: quality.clamp(1, 100) as u32,
             ..Default::default()

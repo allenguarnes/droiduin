@@ -6,7 +6,8 @@ import android.hardware.camera2.params.OutputConfiguration;
 /**
  * A capture session: its requests (queued single captures first, else the repeating one) are
  * matched one to one with the camera's frames on the capture thread. Each frame goes to the
- * request's targets: ImageReaders get NV21 or a JPEG in one of their buffers, other Surfaces
+ * request's targets: ImageReaders get NV21 or a JPEG in one of their buffers (the JPEG
+ * encoded on a thread of its own, so stills don't hold up the stream), other Surfaces
  * (SurfaceView, SurfaceTexture) the frame drawn at their buffer size, mirrored for a front
  * camera as Android's previews are. The camera streams at the largest output's size (as
  * close as the camera has) and the request's top target frame rate, and stops while no
@@ -267,21 +268,39 @@ final class CameraCaptureSessionImpl extends CameraCaptureSession implements Cap
             case android.graphics.ImageFormat.JPEG: {
                 Byte q = request.get(CaptureRequest.JPEG_QUALITY);
                 Integer o = request.get(CaptureRequest.JPEG_ORIENTATION);
-                byte[] jpeg = mEngine.jpeg(w, h, q != null ? q & 0xff : 95,
-                        o != null ? o : 0);
-                if (jpeg == null) {
+                long still = mEngine.still(w, h, o != null ? o : 0);
+                if (still == 0) {
                     break;
                 }
-                java.nio.ByteBuffer b = reader.dequeueFrame(jpeg.length);
-                if (b != null) {
-                    b.put(jpeg);
-                    reader.queueFrame(b, jpeg.length, timestamp);
-                }
+                int quality = q != null ? q & 0xff : 95;
+                // Encoding takes several frames' time: off the capture thread, so the preview
+                // and other outputs keep their rate.
+                Stills.ENCODER.execute(() -> {
+                    byte[] jpeg = CaptureEngine.encodeJpeg(still, quality);
+                    if (jpeg == null) {
+                        return;
+                    }
+                    java.nio.ByteBuffer b = reader.dequeueFrame(jpeg.length);
+                    if (b != null) {
+                        b.put(jpeg);
+                        reader.queueFrame(b, jpeg.length, timestamp);
+                    }
+                });
                 break;
             }
             default:
                 // PRIVATE and other GPU formats have no CPU frame to fill.
         }
+    }
+
+    /** The thread that encodes JPEG stills, in capture order (made on first use). */
+    private static final class Stills {
+        static final java.util.concurrent.Executor ENCODER =
+                java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                    Thread t = new Thread(r, "CameraStills");
+                    t.setDaemon(true);
+                    return t;
+                });
     }
 
     @Override

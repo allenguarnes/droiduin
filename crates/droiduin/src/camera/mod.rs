@@ -23,10 +23,12 @@
 //!
 //! Frames: a source converts what it gets into I420 in a [`Feed`] (three buffers that rotate,
 //! no allocation once sized); the consumer (the framework's capture thread) takes the newest
-//! frame and converts it once per output ([`convert`]).
+//! frame, so a busy consumer drops frames rather than holding up the source, and converts it
+//! once per output ([`convert`]). Each stage is timed ([`perf`]).
 
 mod capture;
 pub(crate) mod convert;
+pub(crate) mod perf;
 mod placeholder;
 pub(crate) mod portal;
 
@@ -105,6 +107,8 @@ pub(crate) struct Frame {
     pub(crate) height: u32,
     /// When it was captured, `CLOCK_MONOTONIC` ns (`System.nanoTime`).
     pub(crate) timestamp: i64,
+    /// What making it cost the source thread (decode, conversion), ns.
+    pub(crate) cost_ns: u32,
 }
 
 /// What [`Feed::take`] found.
@@ -127,6 +131,8 @@ pub(crate) struct Feed {
 #[derive(Default)]
 struct Slot {
     frame: Frame,
+    /// Frames published so far.
+    published: u64,
     fresh: bool,
     closed: bool,
     woken: bool,
@@ -141,9 +147,15 @@ impl Feed {
     pub(crate) fn publish(&self, work: &mut Frame) {
         let mut slot = self.lock();
         std::mem::swap(&mut slot.frame, work);
+        slot.published += 1;
         slot.fresh = true;
         drop(slot);
         self.changed.notify_all();
+    }
+
+    /// How many frames the source published so far.
+    pub(crate) fn published(&self) -> u64 {
+        self.lock().published
     }
 
     /// The source is gone for good.
@@ -186,6 +198,7 @@ pub(crate) struct Session {
     source: Option<Source>,
     /// The frame outputs read, the newest taken.
     pub(crate) frame: Frame,
+    pub(crate) perf: perf::Perf,
 }
 
 enum Source {
@@ -205,6 +218,7 @@ impl Session {
             feed: Arc::default(),
             source: None,
             frame: Frame::default(),
+            perf: perf::Perf::default(),
         })
     }
 
@@ -246,7 +260,14 @@ impl Session {
 
     /// Waits up to `timeout` for a new frame into [`Session::frame`].
     pub(crate) fn next(&mut self, timeout: Duration) -> Next {
-        self.feed.take(&mut self.frame, timeout)
+        self.perf.waiting();
+        let next = self.feed.take(&mut self.frame, timeout);
+        if next == Next::Frame {
+            self.perf.taken(self.frame.cost_ns);
+            let size = (self.frame.width, self.frame.height);
+            self.perf.report(self.feed.published(), size);
+        }
+        next
     }
 
     pub(crate) fn feed(&self) -> &Arc<Feed> {

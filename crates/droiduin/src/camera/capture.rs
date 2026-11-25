@@ -285,6 +285,7 @@ impl Capture {
         };
         if filled {
             self.work.timestamp = now;
+            self.work.cost_ns = (monotonic_nanos() - now).clamp(0, i64::from(u32::MAX)) as u32;
             self.feed.publish(&mut self.work);
         }
     }

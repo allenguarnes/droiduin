@@ -4,8 +4,9 @@ package android.hardware.camera2.impl;
  * One open camera and its capture thread, shared by Camera2 ({@code CameraDevice}) and the old
  * {@code android.hardware.Camera}. While a {@link Sink} is set and a stream is configured, the
  * thread streams from the camera and calls the sink for each frame; the sink delivers the
- * frame to its outputs with {@link #toSurface}, {@link #toNv21} and {@link #jpeg} (each one
- * native pass, no allocation but JPEG stills) before the next frame is taken. Without a sink
+ * frame to its outputs with {@link #toSurface}, {@link #toNv21} and {@link #jpeg} or
+ * {@link #still} (each one native pass, no allocation but stills) before the next frame is
+ * taken. Without a sink
  * the camera stops streaming.
  */
 @droiduin.Internal
@@ -177,7 +178,20 @@ public final class CaptureEngine {
      * JPEG's width and height), or null.
      */
     public byte[] jpeg(int w, int h, int quality, int rotation) {
-        return CameraNative.nJpeg(mHandle, w, h, quality, mOrientation, rotation);
+        return encodeJpeg(still(w, h, rotation), quality);
+    }
+
+    /**
+     * The frame as a still for {@link #encodeJpeg} (0 when there is none), as {@link #jpeg}
+     * pictures it: the conversion only, so the capture thread need not wait for the encoder.
+     */
+    public long still(int w, int h, int rotation) {
+        return CameraNative.nStill(mHandle, w, h, mOrientation, rotation);
+    }
+
+    /** Encodes a {@link #still} (any thread, once), or null when it is 0 or fails. */
+    public static byte[] encodeJpeg(long still, int quality) {
+        return still == 0 ? null : CameraNative.nEncodeJpeg(still, quality);
     }
 
     private void run() {
