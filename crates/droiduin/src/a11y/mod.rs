@@ -524,6 +524,7 @@ impl Bridged {
     fn window_focus(&mut self, root: u64, focused: bool) -> io::Result<()> {
         tree::invalidate();
         let member = if focused { "Activate" } else { "Deactivate" };
+        self.tree.refresh();
         let title = self
             .tree
             .get(root)

@@ -333,6 +333,30 @@ pub(crate) mod tests {
         }
     }
 
+    /// The framework encoding of plain view nodes, given as (id, parent, children).
+    pub(crate) fn encode(nodes: &[(u64, u64, &[u64])]) -> Vec<u8> {
+        let mut b = Vec::new();
+        let i32s = |b: &mut Vec<u8>, v: &[i32]| v.iter().for_each(|v| b.extend(v.to_be_bytes()));
+        i32s(&mut b, &[nodes.len() as i32]);
+        for &(id, parent, children) in nodes {
+            b.extend(id.to_be_bytes());
+            b.extend(parent.to_be_bytes());
+            i32s(
+                &mut b,
+                &[0, flag::ENABLED as i32, 0, 0, 0, 10, 10, -1, -1, 0],
+            );
+            for _ in 0..9 {
+                put_str(&mut b, None);
+            }
+            i32s(&mut b, &[0, children.len() as i32]);
+            children.iter().for_each(|c| b.extend(c.to_be_bytes()));
+            i32s(&mut b, &[-1, 0, 0, 0, -1, 0, 0, -1, 0]);
+            b.extend(NONE.to_be_bytes());
+            b.extend(NONE.to_be_bytes());
+        }
+        b
+    }
+
     fn put_str(out: &mut Vec<u8>, s: Option<&str>) {
         match s {
             Some(s) => {
