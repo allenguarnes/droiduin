@@ -121,7 +121,7 @@ public final class MediaExtractor {
         if (index < 0 || index >= NativeCodec.nTrackCount(h)) {
             throw new IllegalArgumentException("bad track index " + index);
         }
-        long[] v = new long[8];
+        long[] v = new long[13];
         MediaFormat f = new MediaFormat();
         f.setString(MediaFormat.KEY_MIME, NativeCodec.nTrackFormat(h, index, v));
         if (v[0] != 0) {
@@ -130,9 +130,22 @@ public final class MediaExtractor {
             if (v[7] > 0) {
                 f.setInteger(MediaFormat.KEY_FRAME_RATE, (int) ((v[7] + 500) / 1000));
             }
+            String[] color = {MediaFormat.KEY_COLOR_STANDARD, MediaFormat.KEY_COLOR_RANGE,
+                    MediaFormat.KEY_COLOR_TRANSFER};
+            for (int i = 0; i < color.length; i++) {
+                if (v[10 + i] != 0) {
+                    f.setInteger(color[i], (int) v[10 + i]);
+                }
+            }
         } else {
             f.setInteger(MediaFormat.KEY_SAMPLE_RATE, (int) v[2]);
             f.setInteger(MediaFormat.KEY_CHANNEL_COUNT, (int) v[3]);
+        }
+        if (v[8] != 0) {
+            f.setInteger(MediaFormat.KEY_PROFILE, (int) v[8]);
+            if (v[9] != 0) {
+                f.setInteger(MediaFormat.KEY_LEVEL, (int) v[9]);
+            }
         }
         if (v[1] >= 0) {
             f.setLong(MediaFormat.KEY_DURATION, v[1]);

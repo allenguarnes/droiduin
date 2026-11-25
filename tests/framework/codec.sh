@@ -11,6 +11,10 @@
 # plays M4A to completion; MediaMetadataRetriever reads Opus, an H.264 file's size, duration
 # and frames, and an M4A's tags and cover art through a MediaDataSource; ThumbnailUtils
 # thumbnails a video and a JPEG whose EXIF tags ExifInterface writes and reads back.
+# MediaMuxer from fixture samples (no encoder): video at 15 h of uptime and audio 36 ms later,
+# audio written first, reads back with video at 0 and audio at 36 ms (an MP4 edit list); the
+# profile, level and color keys MediaExtractor reports for H.264 and HEVC (libx265 fixture,
+# when the ffmpeg CLI has it) survive a remux with the same csd and samples.
 # Encoders and MediaMuxer: every encoder MediaCodecList lists configures and starts, and the
 # hardware ones (NVENC, Vulkan Video, VA-API, QSV: whichever encodes on this machine) are
 # flagged and listed first; H.264 (I420 buffers and Images, request-sync) to MP4 through a
@@ -99,6 +103,10 @@ for size in 720x1280 1080x1920; do
     optional "surf-av1-$size.mp4" -f lavfi -i "$src" -c:v libsvtav1 -preset 12 \
         -pix_fmt yuv420p
 done
+# HEVC with BT.601 color aspects, for the extractor's profile, level and color keys.
+optional hevc.mp4 -f lavfi -i color=c=red:s=320x240:r=10:d=1 -c:v libx265 -preset ultrafast \
+    -x265-params log-level=error:colorprim=smpte170m:transfer=smpte170m:colormatrix=smpte170m:range=limited \
+    -pix_fmt yuv420p
 gen perf1080.mp4 -f lavfi -i testsrc2=s=1920x1080:r=30:d=4 -c:v libx264 -pix_fmt yuv420p \
     -preset veryfast
 # One second each of red, green, blue and white at 10 fps, key frames at 0 and 2 s only.
@@ -198,6 +206,13 @@ LINES
         ;;
     esac
 }
+hevc_keys() {
+    if [ -s "$fx/hevc.mp4" ]; then
+        echo "D/Codec: keys hevc.mp4 video/hevc profile=0x1 level=0x4 color=0x4,0x2,0x3 remux=same"
+    else
+        echo "D/Codec: skip: no hevc.mp4"
+    fi
+}
 if has aac; then aac_encoder=created; else aac_encoder=IllegalArgumentException; fi
 # xHE-AAC is a listed profile with the system FDK AAC decoder only.
 if /sbin/ldconfig -p | grep -q 'libfdk-aac\.so\.2 '; then xhe=true; else xhe=false; fi
@@ -215,6 +230,9 @@ D/Codec: async finished=true sameFrames=true formats=1 sine=true onHandler=true
 D/Codec: mediaplayer m4a duration~1s=true completed=true paced=true opusRetriever~1s=true
 D/Codec: retriever video=yes 320x240 duration~1s=true frame=320x240 red=true scaled=160x120 frames=3 noCover=true dataSource~1s=true tags=Sine/Droiduin/null cover=true
 D/Codec: thumbnails video=160x120 exif=6,Droiduin image40=true extract=20x20
+D/Codec: muxer start video0=0 audio0~36ms=true
+D/Codec: keys red.mp4 video/avc profile=0x8 level=0x8 color=none,none,none remux=same
+$(hevc_keys)
 $(encoding)
 D/Codec: done
 WANT

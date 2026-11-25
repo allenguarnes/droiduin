@@ -10,7 +10,8 @@
 //! - `csd.rs`: codec-specific data and sample framing, Android's form vs FFmpeg's.
 //! - `fdk.rs`: the system's Fraunhofer FDK AAC decoder (also `dlopen`ed), for xHE-AAC, which
 //!   FFmpeg's AAC decoder only partly decodes.
-//! - `format.rs`: demuxing over our own I/O callbacks.
+//! - `format.rs`: demuxing over our own I/O callbacks; `track_meta.rs`: the profile, level and
+//!   color keys of its tracks, as Android reports them.
 //! - `audio.rs`: whole audio files to PCM for MediaPlayer.
 //! - `encoders.rs`: the encoders per Android type, probed once per machine configuration
 //!   (`encoder_cache.rs` keeps the result in the prefix); `encode/`: an encoder fed with raw
@@ -29,3 +30,4 @@ pub(crate) mod format;
 mod layout;
 pub(crate) mod mux;
 mod pixels;
+mod track_meta;

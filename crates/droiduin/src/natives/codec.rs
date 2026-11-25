@@ -412,7 +412,8 @@ extern "system" fn track_count(_: JNIEnv, _: JClass, handle: jlong) -> jint {
 }
 
 /// Track `t`'s MIME type; out = {video, durationUs or -1, rate, channels, width, height,
-/// bitrate, fps x 1000}.
+/// bitrate, fps x 1000, profile, level, color-standard, color-range, color-transfer} (0 for an
+/// unknown profile, level or color key).
 extern "system" fn track_format(
     env: JNIEnv,
     _: JClass,
@@ -432,6 +433,11 @@ extern "system" fn track_format(
         track.height.into(),
         track.bitrate,
         track.fps_milli,
+        track.profile.into(),
+        track.level.into(),
+        track.color[0].into(),
+        track.color[1].into(),
+        track.color[2].into(),
     ];
     let _ = env.set_long_array_region(&out, 0, &values);
     env.new_string(&track.mime)

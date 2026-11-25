@@ -7,9 +7,15 @@
 //! family, H.264 csd becomes an avcC record and samples become length-prefixed NAL units here,
 //! in a reused buffer, as MPEG4Writer stores them; HEVC goes to FFmpeg in Annex-B, which
 //! writes the hvcC and converts the samples itself. Codec-config samples are dropped: the csd
-//! of `addTrack` is the track's setup data. MP4-family samples are written in arrival order
-//! (the index tables don't need interleaving, and nothing is copied); WebM and Ogg go through
-//! libavformat's interleaving.
+//! of `addTrack` is the track's setup data.
+//!
+//! Timestamps are the app's (often `System.nanoTime` based, hours in). Like MPEG4Writer, the
+//! file starts at 0: the earliest first sample over all tracks becomes time 0 and every track
+//! keeps its offset from it, which the MP4 family stores as an edit list (an empty edit for a
+//! track starting later). libavformat does this (`avoid_negative_ts=make_zero`) behind its
+//! interleaving queue, which holds samples until every track has one (at most
+//! `max_interleave_delta`, 10 s), so the first track to arrive needn't be the earliest. WebM
+//! keeps the offsets too, where Android's WebmWriter starts each track at 0 on its own.
 
 use std::{
     ffi::{CString, c_int},
@@ -369,6 +375,15 @@ impl Muxer {
                 let meta = self.ctx.byte_add(layout::format::METADATA).cast::<Ptr>();
                 (api.av_dict_set)(meta, c"location".as_ptr(), iso.as_ptr(), 0);
             }
+            let ret = (api.av_opt_set)(
+                self.ctx,
+                c"avoid_negative_ts".as_ptr(),
+                c"make_zero".as_ptr(),
+                0,
+            );
+            if ret < 0 {
+                return Err(api.error(ret));
+            }
             let ret = (api.avformat_write_header)(self.ctx, std::ptr::null_mut());
             if ret < 0 {
                 return Err(api.error(ret));
@@ -408,7 +423,7 @@ impl Muxer {
         let (pts, dts) = timestamps(track.last_dts, rescale_us(pts_us, track.time_base))?;
         track.last_dts = Some(dts);
         // SAFETY: our packet, pointing at `data` only for the write call (libavformat copies
-        // what it keeps, or writes it out before returning for the ISO muxers).
+        // a packet that isn't reference-counted before queueing it).
         let ret = unsafe {
             let p = self.pkt;
             (api.av_packet_unref)(p);
@@ -418,11 +433,7 @@ impl Muxer {
             layout::set(p, packet::DTS, dts);
             layout::set::<c_int>(p, packet::STREAM_INDEX, t as c_int);
             layout::set::<c_int>(p, packet::FLAGS, if flags & FLAG_KEY != 0 { 1 } else { 0 });
-            let ret = if self.container.iso() {
-                (api.av_write_frame)(self.ctx, p)
-            } else {
-                (api.av_interleaved_write_frame)(self.ctx, p)
-            };
+            let ret = (api.av_interleaved_write_frame)(self.ctx, p);
             layout::set(p, packet::DATA, std::ptr::null_mut::<u8>());
             layout::set(p, packet::SIZE, 0 as c_int);
             ret

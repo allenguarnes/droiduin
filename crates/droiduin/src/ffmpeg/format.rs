@@ -15,6 +15,7 @@ use super::{
     api::{self, Api, Ptr},
     codec, csd,
     layout::{self, packet, stream},
+    track_meta,
 };
 use crate::audio::decode::Media;
 
@@ -38,6 +39,11 @@ pub(crate) struct Track {
     pub(crate) bitrate: i64,
     /// Frames per second x 1000, 0 when unknown.
     pub(crate) fps_milli: i64,
+    /// `profile` and `level` as Android constants, 0 when unknown.
+    pub(crate) profile: i32,
+    pub(crate) level: i32,
+    /// `color-standard`, `color-range` and `color-transfer`, 0 when unknown.
+    pub(crate) color: [i32; 3],
     pub(crate) language: Option<String>,
     time_base: (i32, i32),
     /// Length-prefixed NAL units to rewrite as Annex-B.
@@ -214,11 +220,19 @@ impl Demuxer {
                     str::to_owned,
                 );
                 let framing = self.android_framing;
+                let csd = csd::from_extradata(name, extra);
+                let (profile, level) = track_meta::profile_level(
+                    name,
+                    extra,
+                    &csd,
+                    layout::get(par, layout::par::PROFILE),
+                    layout::get(par, layout::par::LEVEL),
+                );
                 tracks.push(Track {
                     stream: i,
                     video,
                     mime,
-                    csd: csd::from_extradata(name, extra),
+                    csd,
                     // Matroska has only the segment's: Android's extractor gives it per track.
                     duration_us: (duration != api::NOPTS && duration > 0)
                         .then(|| rescale(duration, time_base))
@@ -232,6 +246,18 @@ impl Demuxer {
                         i64::from(fps.0) * 1000 / i64::from(fps.1)
                     } else {
                         0
+                    },
+                    profile,
+                    level,
+                    color: if video {
+                        track_meta::color(
+                            layout::get(par, layout::par::COLOR_PRIMARIES),
+                            layout::get(par, layout::par::COLOR_SPACE),
+                            layout::get(par, layout::par::COLOR_RANGE),
+                            layout::get(par, layout::par::COLOR_TRC),
+                        )
+                    } else {
+                        [0; 3]
                     },
                     language: api.dict_get(layout::get(st, stream::METADATA), c"language"),
                     time_base,
