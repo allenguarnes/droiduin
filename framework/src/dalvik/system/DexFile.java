@@ -2,21 +2,32 @@ package dalvik.system;
 
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.security.ProtectionDomain;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
+import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 /**
- * One dex, jar or APK file, translated when opened. Classes are defined in the loader the
- * caller names. Classes the file does not define are looked up through the thread's
- * context class loader during translation.
+ * One dex, jar or APK file, translated when opened, or a loader's own translated code
+ * ({@code BaseDexClassLoader.pathList}'s elements). Classes are defined in the loader the
+ * caller names; one that loader already has is returned, as ART does. Classes the file does
+ * not define are looked up through the given loader, else the thread's context class
+ * loader, during translation.
  */
 public final class DexFile {
-    private final String mName;
-    private final ZipFile mClasses;
+    /** The file's path; null for dex in memory. */
+    private final String mFileName;
+    /** The translated classes, mapped. */
+    private final ClassJar mClasses;
+    /** The translated jar: the classes' code source, and the source of {@link #entries}. */
+    private final File mJar;
+    private final ProtectionDomain mDomain;
+    /** Which of its loader's buffers dex in memory came from, for {@link #toString}. */
+    private final int mBuffer;
 
     @Deprecated
     public DexFile(File file) throws IOException {
@@ -25,10 +36,32 @@ public final class DexFile {
 
     @Deprecated
     public DexFile(String fileName) throws IOException {
-        mName = fileName;
-        ClassLoader context = Thread.currentThread().getContextClassLoader();
-        mClasses = new ZipFile(DexTranslator.translate(new File[] {new File(fileName)}, null,
-                context != null ? context : BaseDexClassLoader.BOOT));
+        this(fileName, null);
+    }
+
+    /** {@code fileName} translated with {@code loader} (else the context loader) as parent. */
+    DexFile(String fileName, ClassLoader loader) throws IOException {
+        if (loader == null) {
+            loader = Thread.currentThread().getContextClassLoader();
+        }
+        mFileName = fileName;
+        mJar = DexTranslator.translate(new File[] {new File(fileName)}, null,
+                loader != null ? loader : BaseDexClassLoader.BOOT);
+        mClasses = new ClassJar(mJar, false);
+        mDomain = BaseDexClassLoader.domain(mJar);
+        mBuffer = 0;
+    }
+
+    /**
+     * A view of already translated classes: of file {@code fileName}, or (null) of dex in
+     * memory, from its loader's buffer {@code buffer}.
+     */
+    DexFile(String fileName, int buffer, ClassJar classes, File jar, ProtectionDomain domain) {
+        mFileName = fileName;
+        mBuffer = buffer;
+        mClasses = classes;
+        mJar = jar;
+        mDomain = domain;
     }
 
     /** {@code outputName} and {@code flags} are ignored: translations are cached by content. */
@@ -38,28 +71,32 @@ public final class DexFile {
         return new DexFile(sourcePathName);
     }
 
+    /** Nothing to release early: the mapping goes when the file is collected. */
     @Deprecated
     public void close() throws IOException {
-        mClasses.close();
     }
 
     /** The binary names ({@code a.b.C}) of the classes in the file. */
     @Deprecated
     public Enumeration<String> entries() {
         ArrayList<String> names = new ArrayList<>();
-        Enumeration<? extends ZipEntry> entries = mClasses.entries();
-        while (entries.hasMoreElements()) {
-            String n = entries.nextElement().getName();
-            if (n.endsWith(".class")) {
-                names.add(n.substring(0, n.length() - 6).replace('/', '.'));
+        try (ZipFile zip = new ZipFile(mJar)) {
+            Enumeration<? extends ZipEntry> entries = zip.entries();
+            while (entries.hasMoreElements()) {
+                String n = entries.nextElement().getName();
+                if (n.endsWith(".class")) {
+                    names.add(n.substring(0, n.length() - 6).replace('/', '.'));
+                }
             }
+        } catch (IOException e) {
+            // As ART, which lists nothing for a file it cannot read.
         }
         return Collections.enumeration(names);
     }
 
     @Deprecated
     public String getName() {
-        return mName;
+        return mFileName;
     }
 
     /** Always false: there is no ahead-of-time compilation to redo. */
@@ -77,23 +114,36 @@ public final class DexFile {
      */
     @Deprecated
     public Class loadClass(String name, ClassLoader loader) {
-        String path = name.replace('.', '/');
-        ZipEntry entry = mClasses.getEntry(path + ".class");
-        if (entry == null) {
+        return loadClassBinaryName(name, loader, null);
+    }
+
+    /**
+     * Android's hidden variant of {@link #loadClass}: a class that fails to define for want
+     * of another class goes to {@code suppressed} (if not null) and gives null.
+     */
+    @droiduin.Internal
+    public Class loadClassBinaryName(String name, ClassLoader loader, List<Throwable> suppressed) {
+        ByteBuffer bytes = mClasses.find(name);
+        if (bytes == null) {
             return null;
         }
-        byte[] bytes;
-        try (InputStream in = mClasses.getInputStream(entry)) {
-            bytes = in.readAllBytes();
-        } catch (IOException e) {
+        String binary = name.replace('/', '.');
+        try {
+            if (loader instanceof BaseDexClassLoader b) {
+                return b.define(binary, bytes, mDomain);
+            }
+            return DexTranslator.defineClass(loader, binary, bytes);
+        } catch (NoClassDefFoundError e) {
+            if (suppressed != null) {
+                suppressed.add(e);
+            }
             return null;
         }
-        return DexTranslator.defineClass(loader, path.replace('/', '.'), bytes);
     }
 
     @Override
     public String toString() {
-        return mName;
+        return mFileName != null ? mFileName : "InMemoryDexFile[" + mBuffer + "]";
     }
 
     public static final class OptimizationInfo {

@@ -19,6 +19,12 @@ import java.util.Enumeration;
  * serve their other entries as resources. Parent first, as on Android; a null parent
  * means the framework (Android's boot class path).
  *
+ * <p>Classes are looked up through {@link #pathList}, and the parent is {@link #parent}, as
+ * Android's fields of those names, which app code reflects on to add dex at runtime or to
+ * put a loader of its own between this one and its parent (Meta's dextricks;
+ * {@code ClassLoader.parent} reaches this field through
+ * {@code droiduin.runtime.ClassLoaders}).
+ *
  * <p>Classes are defined with the translated jar as their code source, so they can be
  * stored in and mapped from the app's AOT cache. Their bytes come from the mapped
  * jar ({@link ClassJar}); the VM still needs them for an archived class (the CDS checksum).
@@ -31,16 +37,14 @@ public class BaseDexClassLoader extends ClassLoader {
     /** The framework and the JDK: what Android's boot class loader holds. */
     static final ClassLoader BOOT = BaseDexClassLoader.class.getClassLoader();
 
-    /** Android's {@code DexPathList.toString()}, for {@link #toString} and errors. */
-    private final String mPathList;
-    /** The translated classes; null if there is no dex or translation failed. */
-    private final ClassJar mClasses;
-    private final ProtectionDomain mDomain;
-    /** Why there are no classes, reported with {@link ClassNotFoundException}. */
-    private final IOException mError;
+    /**
+     * Android's {@code ClassLoader.parent}: asked first by {@link #loadClass}. Starts as the
+     * JDK parent ({@code getParent()}); app code may replace it.
+     */
+    private volatile ClassLoader parent;
+    private final DexPathList pathList;
     /** The translated jar (its .class entries), then the zip inputs. */
     private final ZipResources[] mResources;
-    private final File[] mLibraryDirs;
 
     public BaseDexClassLoader(String dexPath, File optimizedDirectory, String librarySearchPath,
             ClassLoader parent) {
@@ -59,67 +63,95 @@ public class BaseDexClassLoader extends ClassLoader {
     BaseDexClassLoader(String name, File[] files, byte[][] buffers, File classes,
             boolean javaOnly, String librarySearchPath, ClassLoader parent) {
         super(name, parent != null ? parent : BOOT);
-        mLibraryDirs = files(librarySearchPath);
+        this.parent = getParent();
         // Missing files are left out, as on Android.
         ArrayList<File> existing = new ArrayList<>();
         ArrayList<ZipResources> resources = new ArrayList<>();
-        StringBuilder path = new StringBuilder("DexPathList[[");
         if (files != null) {
             for (File f : files) {
-                if (!f.isFile()) {
-                    continue;
-                }
-                path.append(existing.isEmpty() ? "" : ", ");
-                existing.add(f);
-                if (isZip(f)) {
-                    resources.add(new ZipResources(f, javaOnly));
-                    path.append("zip file \"").append(f.getPath()).append('"');
-                } else {
-                    path.append("dex file \"").append(f.getPath()).append('"');
+                if (f.isFile()) {
+                    existing.add(f);
+                    if (isZip(f)) {
+                        resources.add(new ZipResources(f, javaOnly));
+                    }
                 }
             }
             files = existing.toArray(new File[0]);
-        } else {
-            for (int i = 0; i < buffers.length; i++) {
-                path.append(i > 0 ? ", " : "").append("dex file \"InMemoryDexFile[")
-                        .append(i).append("]\"");
-            }
         }
-        path.append("],nativeLibraryDirectories=[");
-        for (int i = 0; i < mLibraryDirs.length; i++) {
-            path.append(i > 0 ? ", " : "").append(mLibraryDirs[i].getPath());
-        }
-        mPathList = path.append("]]").toString();
+        int inputs = files != null ? files.length : buffers.length;
 
         IOException error = null;
-        if (classes == null && (files != null ? files.length : buffers.length) > 0) {
+        if (classes == null && inputs > 0) {
             try {
-                classes = DexTranslator.translate(files, buffers, getParent());
+                classes = DexTranslator.translate(files, buffers, this.parent);
             } catch (IOException e) {
                 error = e;
-                android.util.Log.w("BaseDexClassLoader", "Cannot load dex " + mPathList + ": "
-                        + e.getMessage());
             }
         }
         ClassJar jar = null;
-        ProtectionDomain domain = null;
         if (classes != null) {
             try {
                 // The app's own loader (javaOnly) is never collected.
                 jar = new ClassJar(classes, javaOnly);
-                domain = new ProtectionDomain(
-                        new CodeSource(classes.toURI().toURL(), (Certificate[]) null), null);
             } catch (IOException e) {
                 error = e;
             }
         }
-        mClasses = jar;
-        mDomain = domain;
-        mError = error;
+        // One element per input, all views of the one translated jar.
+        DexPathList.Element[] elements = new DexPathList.Element[jar != null ? inputs : 0];
+        ProtectionDomain domain = jar != null ? domain(classes) : null;
+        for (int i = 0; i < elements.length; i++) {
+            if (files != null) {
+                DexFile dex = new DexFile(files[i].getPath(), 0, jar, classes, domain);
+                elements[i] = isZip(files[i]) ? new DexPathList.Element(dex, files[i])
+                        : new DexPathList.Element(dex);
+            } else {
+                elements[i] = new DexPathList.Element(new DexFile(null, i, jar, classes, domain));
+            }
+        }
+        pathList = new DexPathList(this, elements, files(librarySearchPath),
+                error != null ? new IOException[] {error} : null);
+        if (error != null) {
+            android.util.Log.w("BaseDexClassLoader", "Cannot load dex " + pathList + ": "
+                    + error.getMessage());
+        }
         if (jar != null) {
             resources.add(0, new ZipResources(classes, jar));
         }
         mResources = resources.toArray(new ZipResources[0]);
+    }
+
+    /** Android's {@code ClassLoader.loadClass}: loaded, else {@link #parent}, else own. */
+    @Override
+    protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+        synchronized (getClassLoadingLock(name)) {
+            Class<?> c = findLoadedClass(name);
+            if (c != null) {
+                return c;
+            }
+            try {
+                return parent.loadClass(name);
+            } catch (ClassNotFoundException e) {
+                // Not the parent's: our own.
+            }
+            return findClass(name);
+        }
+    }
+
+    /** {@link #parent}, for {@code DelegateLastClassLoader}. */
+    final ClassLoader parent() {
+        return parent;
+    }
+
+    /**
+     * Class {@code name} (binary) from {@code bytes}, a class of translated jar
+     * {@code domain}, unless this loader already has it ({@link DexFile}).
+     */
+    final Class<?> define(String name, ByteBuffer bytes, ProtectionDomain domain) {
+        synchronized (getClassLoadingLock(name)) {
+            Class<?> c = findLoadedClass(name);
+            return c != null ? c : defineClass(name, bytes, domain);
+        }
     }
 
     /**
@@ -132,14 +164,15 @@ public class BaseDexClassLoader extends ClassLoader {
         if (name.indexOf('/') >= 0) {
             return loadClass(name.replace('/', '.'));
         }
-        ByteBuffer bytes = mClasses != null ? mClasses.find(name) : null;
-        if (bytes != null) {
-            return defineClass(name, bytes, mDomain);
+        ArrayList<Throwable> suppressed = new ArrayList<>();
+        Class<?> c = pathList.findClass(name, suppressed);
+        if (c != null) {
+            return c;
         }
         ClassNotFoundException e = new ClassNotFoundException(
-                "Didn't find class \"" + name + "\" on path: " + mPathList);
-        if (mError != null) {
-            e.addSuppressed(mError);
+                "Didn't find class \"" + name + "\" on path: " + pathList);
+        for (Throwable t : suppressed) {
+            e.addSuppressed(t);
         }
         throw e;
     }
@@ -173,7 +206,7 @@ public class BaseDexClassLoader extends ClassLoader {
      */
     public String findLibrary(String name) {
         String file = System.mapLibraryName(name);
-        for (File dir : mLibraryDirs) {
+        for (File dir : pathList.nativeLibraryDirectories()) {
             File lib = new File(dir, file);
             if (lib.isFile()) {
                 return lib.getPath();
@@ -184,7 +217,7 @@ public class BaseDexClassLoader extends ClassLoader {
 
     @Override
     public String toString() {
-        return getClass().getName() + "[" + mPathList + "]";
+        return getClass().getName() + "[" + pathList + "]";
     }
 
     /** The files of a path list ({@code a.dex:b.jar}). */
@@ -210,8 +243,18 @@ public class BaseDexClassLoader extends ClassLoader {
         return bytes;
     }
 
+    /** The protection domain of classes from translated jar {@code jar}. */
+    static ProtectionDomain domain(File jar) {
+        try {
+            return new ProtectionDomain(new CodeSource(jar.toURI().toURL(),
+                    (Certificate[]) null), null);
+        } catch (java.net.MalformedURLException e) {
+            throw new IllegalArgumentException(e);
+        }
+    }
+
     /** Whether {@code f} is a zip (jar, APK), not a bare dex. */
-    private static boolean isZip(File f) {
+    static boolean isZip(File f) {
         try (InputStream in = new java.io.FileInputStream(f)) {
             byte[] magic = in.readNBytes(4);
             return magic.length == 4 && magic[0] == 'P' && magic[1] == 'K';

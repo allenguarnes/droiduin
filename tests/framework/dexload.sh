@@ -5,9 +5,13 @@
 # through an interface the app defines, getResource on the jar, findLibrary, toString),
 # reads its own translated classes as resources (served from the mapped translated jar),
 # InMemoryDexClassLoader, DelegateLastClassLoader (own classes before the parent's) and
-# DexFile, and checks its own loader is a PathClassLoader. The first run translates the
-# plugin (two distinct inputs: the jar, and the dex shared by the other loaders); the second
-# finds every translation in the code cache. Prints the translation and loader timings.
+# DexFile, and checks its own loader is a PathClassLoader. Then what Meta's dextricks does
+# through Android's private loader fields: reads BaseDexClassLoader.pathList's dexElements
+# (the app's own dex file), appends an element made with DexPathList.makeDexElements to a
+# loader, and splices a loader in as the app loader's ClassLoader.parent that defines app
+# and plugin classes in the app's loader. The first run translates the plugin (two distinct
+# inputs: the jar, and the dex shared by the other loaders); the second finds every
+# translation in the code cache. Prints the translation and loader timings.
 set -eu
 cd "$(dirname "$0")/../.."
 # Installs never reach the user's ~/.local/share; keep the gate's own target/ dir.
@@ -28,7 +32,9 @@ D/DexLoad: toString dalvik.system.DexClassLoader[DexPathList[[zip file "<files>/
 D/DexLoad: classResource magic=cafebabe length=true jar=true dir=true noDir=null plugin=1
 D/DexLoad: memory plugin greets app (app, greeter) position=0 dalvik.system.InMemoryDexClassLoader[DexPathList[[dex file "InMemoryDexFile[0]"],nativeLibraryDirectories=[]]]
 D/DexLoad: delegateLast plugin greets app (plugin, greeter) shared=true string=true greeter=true parentFirst=app
-D/DexLoad: dexFile [com.example.dexload.Plugin, com.example.dexload.Shared] defined=true missing=null name=true'
+D/DexLoad: dexFile [com.example.dexload.Plugin, com.example.dexload.Shared] defined=true missing=null name=true
+D/DexLoad: dexElements base=true added=1 failed=0 own=true plugin greets app (app, greeter) path=true
+D/DexLoad: splice system=true parent=true plugin=true plugin greets app (app, greeter) late=true seen=true again=true'
 
 # run <n> <cold> <cached>: runs the app, checks its lines and the number of cold and
 # cached translations.
@@ -57,6 +63,6 @@ run() {
         -e 's/^D\/DexLoad: timing/    loaders:/p'
 }
 
-run 1 2 2
-run 2 0 4
+run 1 2 4
+run 2 0 6
 echo "ok: dexload"
