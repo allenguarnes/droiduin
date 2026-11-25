@@ -219,6 +219,9 @@ pub mod settings {
     pub const LOAD_IMAGES: u32 = 4;
     pub const BLOCK_NETWORK_IMAGE: u32 = 8;
     pub const BLOCK_NETWORK_LOADS: u32 = 16;
+    /// `supportMultipleWindows`: new-window requests go to the app ([`super::Event::CreateWindow`])
+    /// instead of loading in the view.
+    pub const MULTIPLE_WINDOWS: u32 = 32;
 }
 
 impl Wire for Settings {
@@ -531,6 +534,10 @@ messages! {
         /// The user asked for the page's context menu (a right click) at `x, y` px, with
         /// [`menu`] flags; the app shows it, and its commands come back as [`Request::Edit`].
         24 ContextMenu { view: u32, x: i32, y: i32, flags: u32 },
+        /// With [`settings::MULTIPLE_WINDOWS`], the page asks for a new window (`window.open`,
+        /// a link or form with a new target) showing `url`: the app's `onCreateWindow` may give
+        /// a WebView, which loads it. `dialog`: a popup with window features.
+        25 CreateWindow { view: u32, url: String, dialog: bool, gesture: bool },
     }
 }
 
@@ -553,8 +560,9 @@ messages! {
 messages! {
     /// App to renderer, over the bridge.
     BridgeReply {
-        /// What a new script context gets: whether DOM storage is on, and the objects.
-        1 Context { dom_storage: bool, objects: Vec<JsObject> },
+        /// What a new script context gets: whether DOM storage is on, whether the view
+        /// supports multiple windows (without, new-window requests load in it), and the objects.
+        1 Context { dom_storage: bool, multiple_windows: bool, objects: Vec<JsObject> },
         2 Value { value: JsValue },
         /// The call failed; the page sees an exception with this message.
         3 Error { message: String },
@@ -714,6 +722,12 @@ mod tests {
                 y: -2,
                 flags: menu::EDITABLE | menu::SELECTION,
             },
+            Event::CreateWindow {
+                view: 1,
+                url: "https://example.org/popup".into(),
+                dialog: true,
+                gesture: false,
+            },
         ];
         for e in all {
             let mut buf = Vec::new();
@@ -748,6 +762,7 @@ mod tests {
         let replies = [
             BridgeReply::Context {
                 dom_storage: true,
+                multiple_windows: false,
                 objects: vec![
                     JsObject {
                         name: "app".into(),
@@ -780,11 +795,12 @@ mod tests {
         let mut buf = Vec::new();
         BridgeReply::Context {
             dom_storage: false,
+            multiple_windows: true,
             objects: vec![],
         }
         .encode(&mut buf);
         let body = &mut buf[4..];
-        body[3..7].copy_from_slice(&u32::MAX.to_le_bytes());
+        body[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(BridgeReply::decode(body).is_err());
     }
 
@@ -799,7 +815,7 @@ mod tests {
         assert_eq!(u16::from_le_bytes([buf[4], buf[5]]), e.kind());
         assert!(Event::KINDS.contains(&(e.kind(), "Progress")));
         assert_eq!(Request::KINDS.len(), 33);
-        assert_eq!(Event::KINDS.len(), 24);
+        assert_eq!(Event::KINDS.len(), 25);
     }
 
     #[test]

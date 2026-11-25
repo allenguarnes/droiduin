@@ -24,6 +24,7 @@ mod browser;
 mod cef;
 mod cookies;
 mod devtools;
+mod diagnostics;
 mod keys;
 mod paint;
 mod renderer;
@@ -264,6 +265,9 @@ unsafe extern "C" fn on_before_command_line_processing(
             ("disable-component-extensions-with-background-pages", ""),
             ("disable-default-apps", ""),
             ("allow-browser-signin", "false"),
+            // Nor FedCM (`IdentityCredential`): with no account chooser to show, a page's
+            // `navigator.credentials.get({identity})` could wait forever.
+            ("disable-features", "FedCm"),
         ]);
         // The browser process knows whether renderers are sandboxed.
         if !sandbox::remote_allowed() {

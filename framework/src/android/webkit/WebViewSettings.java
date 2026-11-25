@@ -69,7 +69,8 @@ final class WebViewSettings extends WebSettings {
                 | (mDomStorageEnabled ? WebViewHost.SET_DOM_STORAGE : 0)
                 | (mLoadsImagesAutomatically ? WebViewHost.SET_LOAD_IMAGES : 0)
                 | (mBlockNetworkImage ? WebViewHost.SET_BLOCK_NETWORK_IMAGE : 0)
-                | (mBlockNetworkLoads ? WebViewHost.SET_BLOCK_NETWORK_LOADS : 0);
+                | (mBlockNetworkLoads ? WebViewHost.SET_BLOCK_NETWORK_LOADS : 0)
+                | (mSupportMultipleWindows ? WebViewHost.SET_MULTIPLE_WINDOWS : 0);
     }
 
     /** Default, default fixed, minimum and minimum logical font sizes. */
@@ -561,7 +562,11 @@ final class WebViewSettings extends WebSettings {
 
     @Override
     public synchronized void setSupportMultipleWindows(boolean p0) {
+        if (mSupportMultipleWindows == p0) {
+            return;
+        }
         mSupportMultipleWindows = p0;
+        mChanged.run();
     }
 
     @Override

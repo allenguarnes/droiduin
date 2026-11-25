@@ -35,6 +35,10 @@
 #    The identity run checks what a page on that TLS server sees of the WebView (Android
 #    WebView's user agent and client hints, X-Requested-With, no window.chrome, no extensions)
 #    and an HttpOnly Secure cookie read back with getCookie in onPageFinished.
+#    The sign-in run walks a flow set up like Aurora Store's Google sign-in across two local
+#    sites: window.open and a target=_blank form POST loading in place, a cross-site frame's
+#    identity, a POST redirect setting a cookie, credential API probes, an unknown scheme,
+#    onCreateWindow, and the helper's I/WebView diagnostic lines (no queries in them).
 #    Then the repaint check: frames drawn straight from the helper's triple-buffered shared
 #    memory stay correct while consecutive frames change different rectangles (180 frames
 #    as fast as Chromium paints; each box must show its last color), followed by 240 timed
@@ -206,6 +210,69 @@ document.getElementById('agree').onclick = function() {
 r('ready');
 </script></body></html>"""
 HTTP = 0
+TLS = 0
+
+# The sign-in run's pages (MainActivity.SignIn): start (TLS, 127.0.0.1), consent (plain,
+# localhost: another site), frame (TLS, inside consent: a cross-site frame).
+START = """<html><head><title>start</title></head><body style=margin:0>
+<button id=agree style="display:block;width:100%;height:100px">I agree</button><script>
+function r(s) { console.log('signin ' + s) }
+document.cookie = 'tp=1; Path=/; Secure; SameSite=None';
+r('apis credentials=' + typeof navigator.credentials + ' publickey=' + typeof window.PublicKeyCredential
+    + ' identity=' + typeof window.IdentityCredential + ' notification=' + typeof window.Notification);
+var probes = 0;
+function probe(name, f) {
+    var settled = false;
+    probes++;
+    function end(s) { settled = true; r('probe ' + name + ' ' + s); if (--probes == 0) r('ready') }
+    try {
+        var p = f();
+    } catch (e) {
+        return end('threw ' + e.name);
+    }
+    setTimeout(function() { if (!settled) end('pending') }, 4000);
+    p.then(function(v) { if (!settled) end('resolved ' + v) },
+           function(e) { if (!settled) end('rejected ' + e.name) });
+}
+probe('uvpaa', function() { return PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable() });
+probe('conditional', function() { return PublicKeyCredential.isConditionalMediationAvailable() });
+probe('webauthn', function() { return navigator.credentials.get({publicKey:
+    {challenge: new Uint8Array(16), timeout: 2000, rpId: '127.0.0.1'}}) });
+probe('password', function() { return navigator.credentials.get({password: true, mediation: 'silent'}) });
+probe('fedcm', function() { return navigator.credentials.get({identity: {providers:
+    [{configURL: location.origin + '/fedcm.json', clientId: 'x'}]}}) });
+probe('notification', function() { return Notification.requestPermission() });
+probe('geolocation', function() { return new Promise(function(ok, no) {
+    navigator.geolocation.getCurrentPosition(function() { ok('position') },
+        function(e) { no({name: 'code' + e.code}) }) }) });
+probe('storage-access', function() { return document.requestStorageAccess() });
+var consent = decodeURIComponent(location.search.split('consent=')[1]);
+document.getElementById('agree').onclick = function() {
+    var w = window.open(consent + 'consent');
+    r('open returned ' + (w === null ? 'null' : w === window ? 'this window' : 'another window'));
+};
+</script></body></html>"""
+CONSENT = """<html><head><title>consent</title></head><body style=margin:0>
+<button id=go style="display:block;width:100%;height:100px">Continue</button>
+<form id=f method=post action=/approve target=_blank><input type=hidden name=consent value=yes></form>
+<script>
+function r(s) { console.log('signin ' + s) }
+var f = document.createElement('iframe');
+f.src = 'https://127.0.0.1:TLS_PORT/sframe';
+document.body.appendChild(f);
+fetch('/xr').then(function(x) { return x.text() })
+    .then(function(t) { r('redirected fetch ' + t) }, function(e) { r('redirected fetch failed ' + e) });
+document.getElementById('go').onclick = function() { document.getElementById('f').submit() };
+f.onload = function() { setTimeout(function() { r('consent ready') }, 500) };
+</script></body></html>"""
+FRAME = b"""<script>
+function r(s) { console.log('signin ' + s) }
+r('frame ua ' + navigator.userAgent);
+var d = navigator.userAgentData;
+r('frame uad ' + (d ? d.platform + ' mobile=' + d.mobile : 'none'));
+r('frame chrome ' + typeof window.chrome);
+r('frame cookie ' + (document.cookie.indexOf('tp=1') >= 0));
+</script>"""
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
@@ -214,6 +281,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/agree":
             cookie = "oauth_token=tok-123; Path=/; Secure; HttpOnly"
             return self.reply(200, b"ok", {"Set-Cookie": cookie})
+        if self.path == "/approve":
+            return self.reply(302, b"", {"Location": "https://127.0.0.1:%d/signed" % TLS})
         self.reply(200, b"<html><head><title>posted</title></head><body>posted</body></html>")
 
     def do_OPTIONS(self):
@@ -232,6 +301,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         global cached
         log.write(self.requestline + "\n" + str(self.headers))
+        if self.path.startswith("/start?"):
+            return self.reply(200, START.encode())
+        if self.path == "/consent":
+            return self.reply(200, CONSENT.replace("TLS_PORT", str(TLS)).encode())
+        if self.path == "/sframe":
+            return self.reply(200, FRAME)
+        if self.path == "/xr":
+            return self.reply(302, b"", {"Location": "http://127.0.0.1:%d/cors" % HTTP})
+        if self.path == "/signed":
+            cookie = "oauth_token=tok-456; Path=/; Secure; HttpOnly"
+            return self.reply(200, b"<html><body>signed in</body></html>", {"Set-Cookie": cookie})
         if self.path == "/id":
             return self.reply(200, ID.replace("HTTP_PORT", str(HTTP)).encode())
         if self.path == "/frame":
@@ -278,7 +358,8 @@ tls = http.server.HTTPServer(("127.0.0.1", 0), Handler)
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 context.load_cert_chain(sys.argv[3], sys.argv[4])
 tls.socket = context.wrap_socket(tls.socket, server_side=True)
-open(sys.argv[5], "w").write(str(tls.server_address[1]))
+TLS = tls.server_address[1]
+open(sys.argv[5], "w").write(str(TLS))
 threading.Thread(target=tls.serve_forever, daemon=True).start()
 server.serve_forever()
 EOF
@@ -509,7 +590,7 @@ echo "ok: webview sweep (find, dialogs, storage, messages, zoom, hit test, POST,
 # What a page sees of the WebView (MainActivity.Identity), as on Android: the user agent with
 # Android WebView's client hints (navigator.userAgentData, in a worker too, and Sec-CH-UA*), no
 # window.chrome (in a subframe too) and no extension scripts, X-Requested-With on navigations
-# and same-origin requests but not on a cross-origin fetch (which it would make preflighted),
+# only (on a fetch it would make a preflight the server may refuse),
 # and no browser sign-in headers; then an HttpOnly Secure cookie set by a button's response,
 # read back with getCookie in onPageFinished as apps that sign in through a WebView do.
 log=$root/identity.log
@@ -549,12 +630,13 @@ check "$log" "cross-origin fetch" '^D/WebTest: identity cors ok$'
 check "$root/server.log" "Sec-CH-UA" '^sec-ch-ua: .*"Android WebView";v="[0-9]*"'
 check "$root/server.log" "Sec-CH-UA-Mobile" '^sec-ch-ua-mobile: ?1$'
 check "$root/server.log" "Sec-CH-UA-Platform" '^sec-ch-ua-platform: "Android"$'
-# Which requests carried X-Requested-With: the navigations and the same-origin POST only
-# (and Chromium's own favicon request, when it makes one).
+# Which requests carried X-Requested-With: the navigations only (a same-origin request
+# that redirects to another origin would need a preflight for it), and Chromium's own
+# favicon request, when it makes one.
 sent=$(awk '/^(GET|POST|OPTIONS) /{r=$1" "$2} /^X-Requested-With: /{print r, $2}' "$root/server.log" |
     grep -v '^GET /favicon.ico ' | sort -u | tr '\n' ',')
 want="GET /agreed com.example.webview,GET /frame com.example.webview,GET /id com.example.webview,"
-[ "$sent" = "${want}POST /agree com.example.webview," ] ||
+[ "$sent" = "$want" ] ||
     fail "X-Requested-With went with: $sent" "$log"
 if grep -q -e '^OPTIONS' -e '^X-Chrome-' "$root/server.log"; then
     fail "a preflight or a Chrome sign-in header reached the server" "$log"
@@ -563,6 +645,69 @@ check "$log" "getCookie" '^D/WebTest: identity finished /agreed cookies oauth_to
 check "$log" "HttpOnly cookie" '^D/WebTest: identity found oauth_token=tok-123 of 1$'
 check "$log" "hidden from the page" '^D/WebTest: identity document.cookie ""$'
 echo "ok: webview identity (Android user agent and client hints, X-Requested-With, no window.chrome or extensions, HttpOnly cookie)"
+
+# A sign-in flow (MainActivity.SignIn) set up as Aurora Store sets up Google's, across two
+# sites (127.0.0.1 over TLS, localhost): no credential or permission API leaves a page waiting
+# (no FedCM, as on Android); "I agree" calls window.open, which without multiple windows loads
+# in the same WebView and returns its window; the next page's cross-site frame sees Android's
+# user agent, client hints and no window.chrome, and gets the third-party cookie; a same-origin
+# fetch that redirects cross-origin works (no preflight); a target=_blank form POSTs in place
+# and its 302 to the other site sets an HttpOnly cookie that getCookie reads; an unknown scheme
+# fails with onReceivedError; with multiple windows on, window.open reaches onCreateWindow and
+# the app's new WebView loads it. The helper's I/WebView lines show each step without
+# queries or fragments.
+log=$root/signin.log
+: > "$root/server.log"
+cat > "$root/steps" <<'EOF'
+wait-log "^D/WebTest: signin ready$" 60000
+wait 300
+click 640 50
+wait-log "^D/WebTest: signin consent ready$" 20000
+wait 300
+click 640 50
+wait-log "^D/WebTest: signin armed$" 20000
+click 640 300
+wait-log "^D/WebTest: signin done$" 20000
+key Escape
+wait-exit 15000
+EOF
+DROIDUIN_AUDIO=null target/debug/wl-inject --log "$log" --script "$root/steps" -- \
+    env DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" \
+    target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
+    "-J-Dwebtest.tls=$tls" "-J-Dwebtest.consent=http://localhost:$(cat "$root/port")/" \
+    -J-Dwebtest.mode=signin "$apk" ||
+    fail "wl-inject failed (signin)" "$log"
+check "$log" "no FedCM" '^D/WebTest: signin apis credentials=object .* identity=undefined '
+check "$log" "FedCM request" '^D/WebTest: signin probe fedcm rejected NotSupportedError$'
+if grep -q '^D/WebTest: signin probe .* pending$' "$log"; then
+    fail "a credential or permission API never settled" "$log"
+fi
+check "$log" "window.open in place" '^D/WebTest: signin open returned this window$'
+check "$log" "redirected fetch" '^D/WebTest: signin redirected fetch ok$'
+check "$log" "cross-site frame user agent" '^D/WebTest: signin frame ua Mozilla/5.0 (Linux; Android .*; wv) '
+check "$log" "cross-site frame client hints" '^D/WebTest: signin frame uad Android mobile=true$'
+check "$log" "cross-site frame window.chrome" '^D/WebTest: signin frame chrome undefined$'
+check "$log" "third-party cookie" '^D/WebTest: signin frame cookie true$'
+check "$root/server.log" "form POST in place" '^body consent=yes$'
+check "$log" "cookie after the POST redirect" '^D/WebTest: signin cookie true$'
+check "$log" "unknown scheme" '^D/WebTest: signin error -10 droiduintest main=true$'
+check "$log" "onCreateWindow" '^D/WebTest: signin create window dialog=true gesture=true$'
+check "$log" "new WebView loads the window" '^D/WebTest: signin popup finished /find$'
+if grep -q '^OPTIONS' "$root/server.log"; then
+    fail "a preflight reached the server" "$log"
+fi
+# The helper's diagnostics.
+check "$log" "log: navigation" '^I/WebView: view 1: navigate GET http://localhost:[0-9]*/consent (user gesture)$'
+check "$log" "log: POST" '^I/WebView: view 1: navigate POST http://localhost:[0-9]*/approve (user gesture)$'
+check "$log" "log: redirect" '^I/WebView: view 1: redirect to GET https://127.0.0.1:[0-9]*/signed (user gesture)$'
+check "$log" "log: commit" '^I/WebView: view 1: commit https://127.0.0.1:[0-9]*/signed$'
+check "$log" "log: finish" '^I/WebView: view 1: finish https://127.0.0.1:[0-9]*/signed HTTP 200$'
+check "$log" "log: load error" '^I/WebView: view 1: load error -302 ERR_UNKNOWN_URL_SCHEME droiduintest://callback/done (main frame)$'
+check "$log" "log: new window" '^I/WebView: view 1: new window https://127.0.0.1:[0-9]*/find (disposition 5, user gesture): asking the app (onCreateWindow)$'
+if grep '^I/WebView: view ' "$log" | grep -q -e 's3cr3t' -e 'consent=' -e '?'; then
+    fail "a diagnostic line shows a query" "$log"
+fi
+echo "ok: webview sign-in flow (window.open in place, cross-site frame, POST redirect cookie, unknown scheme, onCreateWindow)"
 
 # Without user namespaces (pretended): no sandbox, so the server's page is refused with an
 # error page and a load error; the app's own page and the bridge still work.

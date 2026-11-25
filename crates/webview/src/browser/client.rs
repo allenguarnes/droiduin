@@ -6,12 +6,13 @@
 
 use std::sync::Arc;
 
-use webview::protocol::{Event, Request};
+use webview::protocol::{Event, Request, settings};
 
 use super::{View, editing, load, prompts};
 use crate::{
     cef::{self, Object, Ref, call, string, userfree, *},
     devtools,
+    diagnostics::{self, Url},
     paint::Rect,
     resource,
     server::helper,
@@ -461,6 +462,7 @@ unsafe extern "C" fn on_load_start(
     let url = main_frame_url(frame);
     release!(browser, frame);
     if let Some(url) = url {
+        diagnostics::log(view(this).id, format_args!("commit {}", Url(&url)));
         helper().send(&Event::PageStarted {
             view: view(this).id,
             url,
@@ -472,11 +474,20 @@ unsafe extern "C" fn on_load_end(
     this: *mut cef_load_handler_t,
     browser: *mut cef_browser_t,
     frame: *mut cef_frame_t,
-    _: i32,
+    status: i32,
 ) {
     let url = main_frame_url(frame);
     release!(browser, frame);
     if let Some(url) = url {
+        let error = if status >= 400 {
+            " (an HTTP error)"
+        } else {
+            ""
+        };
+        diagnostics::log(
+            view(this).id,
+            format_args!("finish {} HTTP {status}{error}", Url(&url)),
+        );
         helper().send(&Event::PageFinished {
             view: view(this).id,
             url,
@@ -494,13 +505,29 @@ unsafe extern "C" fn on_load_error(
 ) {
     let main = call!(frame, is_main) != 0;
     release!(browser, frame);
+    let url = string(url);
     // An aborted load (a new navigation replaced it) is not an error on Android either.
-    if code == ERR_ABORTED {
+    let aborted = code == ERR_ABORTED;
+    diagnostics::log(
+        view(this).id,
+        format_args!(
+            "load error {code} {} {} ({}{})",
+            string(text),
+            Url(&url),
+            if main { "main frame" } else { "subframe" },
+            if aborted {
+                ", aborted: not reported"
+            } else {
+                ""
+            }
+        ),
+    );
+    if aborted {
         return;
     }
     helper().send(&Event::LoadError {
         view: view(this).id,
-        url: string(url),
+        url,
         code,
         description: string(text),
         main_frame: main,
@@ -540,6 +567,7 @@ unsafe extern "C" fn on_after_created(
         let observer = Object::create(
             cef_dev_tools_message_observer_t {
                 on_dev_tools_method_result: Some(on_dev_tools_method_result),
+                on_dev_tools_event: Some(on_dev_tools_event),
                 ..Default::default()
             },
             v.clone(),
@@ -552,6 +580,7 @@ unsafe extern "C" fn on_after_created(
     v.apply_user_agent(&user_agent);
     v.devtools_call(devtools::enable_page);
     v.devtools_call(devtools::remove_window_chrome);
+    v.devtools_call(devtools::auto_attach);
     let pause = *v.pause.lock().unwrap();
     if pause.frozen {
         v.devtools_call(|id| devtools::set_lifecycle_state(id, true));
@@ -585,14 +614,14 @@ unsafe extern "C" fn on_before_close(
 
 #[allow(clippy::too_many_arguments)]
 unsafe extern "C" fn on_before_popup(
-    _: *mut cef_life_span_handler_t,
+    this: *mut cef_life_span_handler_t,
     browser: *mut cef_browser_t,
     frame: *mut cef_frame_t,
     _: i32,
     target_url: *const cef_string_t,
     _: *const cef_string_t,
-    _: cef_window_open_disposition_t,
-    _: i32,
+    disposition: cef_window_open_disposition_t,
+    gesture: i32,
     _: *const cef_popup_features_t,
     _: *mut cef_window_info_t,
     _: *mut *mut cef_client_t,
@@ -600,9 +629,32 @@ unsafe extern "C" fn on_before_popup(
     _: *mut *mut _cef_dictionary_value_t,
     _: *mut i32,
 ) -> i32 {
-    // Without multiple-window support (Android's default), a new window loads in this view.
+    let v = view(this);
     let url = string(target_url);
-    if !url.is_empty() {
+    let multiple = v.flags() & settings::MULTIPLE_WINDOWS != 0;
+    diagnostics::log(
+        v.id,
+        format_args!(
+            "new window {} (disposition {disposition}{}): {}",
+            Url(&url),
+            if gesture != 0 { ", user gesture" } else { "" },
+            if multiple {
+                "asking the app (onCreateWindow)"
+            } else {
+                "loading it in this view"
+            }
+        ),
+    );
+    if multiple {
+        helper().send(&Event::CreateWindow {
+            view: v.id,
+            url,
+            dialog: disposition == CEF_WOD_NEW_POPUP,
+            gesture: gesture != 0,
+        });
+    } else if !url.is_empty() {
+        // Without multiple-window support (Android's default) a new window loads in this
+        // view; `single_window.js` sends most such requests there before they get here.
         load(browser, &url);
     }
     release!(browser, frame);
@@ -624,14 +676,31 @@ unsafe extern "C" fn on_before_browse(
     let method = userfree(call!(request, get_method));
     let transition = call!(request, get_transition_type);
     release!(browser, frame, request);
+    let id = view(this).id;
+    if main_frame {
+        diagnostics::log(
+            id,
+            format_args!(
+                "{} {method} {}{}",
+                if redirect != 0 {
+                    "redirect to"
+                } else {
+                    "navigate"
+                },
+                Url(&url),
+                if gesture != 0 { " (user gesture)" } else { "" }
+            ),
+        );
+    }
     // As on Android: not for the app's own loads, history navigation or POSTs, and for
     // subframes only on a user gesture.
     let app_initiated = transition & (TT_DIRECT_LOAD_FLAG | TT_FORWARD_BACK_FLAG) != 0;
     if app_initiated || method != "GET" || (!main_frame && gesture == 0) {
         return 0;
     }
+    let shown = Url(&url).to_string();
     let cancel = helper().ask_override(Event::ShouldOverride {
-        view: view(this).id,
+        view: id,
         id: 0,
         url,
         method,
@@ -639,6 +708,12 @@ unsafe extern "C" fn on_before_browse(
         gesture: gesture != 0,
         redirect: redirect != 0,
     });
+    if cancel {
+        diagnostics::log(
+            id,
+            format_args!("cancelled {shown}: the app's shouldOverrideUrlLoading took it"),
+        );
+    }
     i32::from(cancel)
 }
 
@@ -709,6 +784,39 @@ unsafe extern "C" fn on_dev_tools_method_result(
         id,
         json,
     });
+}
+
+unsafe extern "C" fn on_dev_tools_event(
+    this: *mut cef_dev_tools_message_observer_t,
+    browser: *mut cef_browser_t,
+    method: *const cef_string_t,
+    params: *const std::ffi::c_void,
+    size: usize,
+) {
+    release!(browser);
+    let method = string(method);
+    if !method.starts_with("Target.") || params.is_null() {
+        return;
+    }
+    // SAFETY: CEF passes `size` bytes of UTF-8 JSON.
+    let params = unsafe { std::slice::from_raw_parts(params.cast::<u8>(), size) };
+    let params = String::from_utf8_lossy(params);
+    let v = view(this);
+    match &method[..] {
+        "Target.attachedToTarget" => {
+            if let Some((session, frame)) = devtools::attached_target(&params) {
+                // Messages sent from inside this callback never reach the new session.
+                let v = v.clone();
+                cef::post(TID_UI, move || v.attached(session, frame));
+            }
+        }
+        "Target.detachedFromTarget" => {
+            if let Some(session) = devtools::detached_session(&params) {
+                v.detached(&session);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[cfg(test)]

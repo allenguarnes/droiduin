@@ -822,7 +822,8 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
 
     /** See {@link WebViewHost#bridgeContext} (JavaBridge thread). */
     String bridgeContext() {
-        StringBuilder out = new StringBuilder(mSettings.getDomStorageEnabled() ? "1" : "0");
+        StringBuilder out = new StringBuilder(mSettings.getDomStorageEnabled() ? "1" : "0")
+                .append(mSettings.supportMultipleWindows() ? "1" : "0");
         mBridge.describe(out);
         return out.toString();
     }
@@ -1105,6 +1106,9 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
                 }
                 break;
             }
+            case WebViewHost.EV_CREATE_WINDOW:
+                createWindow(s1, (a & 1) != 0, (a & 2) != 0);
+                break;
             case WebViewHost.EV_CONTEXT_MENU:
                 mMenuFlags = a;
                 try {
@@ -1325,6 +1329,33 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
             mHitExtra = mHitImageSrc;
         } else {
             mHitType = editable ? HitTestResult.EDIT_TEXT_TYPE : HitTestResult.UNKNOWN_TYPE;
+        }
+    }
+
+    /**
+     * A page asks for a new window showing {@code url} with multiple windows on: the app's
+     * {@code WebChromeClient.onCreateWindow} may hand back a WebView through the message's
+     * {@link WebViewTransport}, which then loads the URL. Otherwise the window is not opened,
+     * as on Android.
+     */
+    private void createWindow(final String url, boolean dialog, boolean gesture) {
+        final WebViewTransport transport = new WebViewTransport();
+        android.os.Message message = android.os.Message.obtain(
+                new android.os.Handler(android.os.Looper.getMainLooper()) {
+                    @Override
+                    public void handleMessage(android.os.Message m) {
+                        WebView window = transport.getWebView();
+                        if (window == null || window == WebView.this) {
+                            Log.i(TAG, "view " + mId + ": onCreateWindow gave no new WebView");
+                        } else if (!url.isEmpty()) {
+                            window.loadUrl(url);
+                        }
+                    }
+                });
+        message.obj = transport;
+        if (mChromeClient == null || !mChromeClient.onCreateWindow(this, dialog, gesture, message)) {
+            Log.i(TAG, "view " + mId + ": new window not opened: "
+                    + (mChromeClient == null ? "no WebChromeClient" : "onCreateWindow declined it"));
         }
     }
 

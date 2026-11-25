@@ -779,8 +779,8 @@ fn bridge_request(env: &mut JNIEnv, jni: &BridgeJni, request: BridgeRequest) -> 
     })
 }
 
-/// `WebViewHost.bridgeContext(view)`: `1` or `0` for DOM storage, then one line per object,
-/// its name and methods separated by tabs.
+/// `WebViewHost.bridgeContext(view)`: a line of two flags, `1` or `0` for DOM storage then
+/// for multiple windows, then one line per object, its name and methods separated by tabs.
 fn bridge_context(
     env: &mut JNIEnv,
     jni: &BridgeJni,
@@ -797,7 +797,9 @@ fn bridge_context(
     }?;
     let text = string(env, &JString::from(text));
     let mut lines = text.lines();
-    let dom_storage = lines.next() == Some("1");
+    let flags = lines.next().unwrap_or_default().as_bytes();
+    let (dom_storage, multiple_windows) =
+        (flags.first() == Some(&b'1'), flags.get(1) == Some(&b'1'));
     let objects = lines
         .filter_map(|line| {
             let mut parts = line.split('\t');
@@ -810,6 +812,7 @@ fn bridge_context(
         .collect();
     Ok(BridgeReply::Context {
         dom_storage,
+        multiple_windows,
         objects,
     })
 }
@@ -937,6 +940,7 @@ fn java_exception(env: &mut JNIEnv) -> Option<String> {
 /// | HttpAuth | id | proxy | host | realm |
 /// | Copied | | | text | |
 /// | ContextMenu | flags | x << 16 \| y (clamped to 0..65535) | | |
+/// | CreateWindow | dialog 1, gesture 2 | | url | |
 ///
 /// `SslError` and `History` carry bytes and lists: they go to `WebViewHost.onSslError` and
 /// `onHistory` instead.
@@ -1118,6 +1122,12 @@ fn deliver(event: Event) {
             proxy,
         } => (*view, *id as i32, i32::from(*proxy), Some(host), realm),
         Event::Copied { view, text } => (*view, 0, 0, Some(text), ""),
+        Event::CreateWindow {
+            view,
+            url,
+            dialog,
+            gesture,
+        } => (*view, flags(&[*dialog, *gesture]), 0, Some(url), ""),
         Event::ContextMenu { view, x, y, flags } => {
             let c = |v: &i32| (*v).clamp(0, 0xffff);
             (*view, *flags as i32, c(x) << 16 | c(y), None, "")
@@ -1232,6 +1242,7 @@ mod tests {
             ("SET_LOAD_IMAGES", settings::LOAD_IMAGES),
             ("SET_BLOCK_NETWORK_IMAGE", settings::BLOCK_NETWORK_IMAGE),
             ("SET_BLOCK_NETWORK_LOADS", settings::BLOCK_NETWORK_LOADS),
+            ("SET_MULTIPLE_WINDOWS", settings::MULTIPLE_WINDOWS),
             ("DIALOG_ALERT", u32::from(dialog::ALERT)),
             ("DIALOG_CONFIRM", u32::from(dialog::CONFIRM)),
             ("DIALOG_PROMPT", u32::from(dialog::PROMPT)),
