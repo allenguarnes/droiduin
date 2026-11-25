@@ -6,7 +6,7 @@
 // parameters forwards to droiduin.runtime.HiddenApiBypass. The fake behaves the same on a
 // plain JVM, so both halves print the same. A protobuf-like Unsafe holder (getUnsafe, but no
 // ART names) is left alone: if it matched, ready() would throw and the exit code differ.
-//@runtime HiddenApiBypass
+//@runtime HiddenApiBypass ClassLoaders
 import obf.UnsafeHolder;
 import obf.nk3;
 

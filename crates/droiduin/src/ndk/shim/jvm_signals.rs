@@ -13,6 +13,12 @@
 //! instruction is in a library our loader mapped, and to the JVM's handler otherwise (and
 //! when the library's action is `SIG_DFL`, so the JVM reports the crash). The library's `sa_mask` is not applied; `SA_RESETHAND` is.
 //!
+//! As ART's sigchain keeps the signals it claims, these signals cannot be blocked
+//! ([`claimed`]): NDK code that blocks every signal (`sigfillset`, then `pthread_sigmask`;
+//! Hermes, absl and Meta's thread setup do) and then runs a trap-hooked function would
+//! otherwise be killed by the kernel instead of reaching the hook's handler, and would take
+//! the JVM's own null checks with it.
+//!
 //! Spec reference: bionic `libc/include/bits/signal_types.h`; ART `sigchainlib/sigchain.cc`
 //! @ android-15.0.0_r36 (the behavior emulated).
 
@@ -54,6 +60,9 @@ static SLOTS: [Slot; JVM_SIGNALS.len()] = [const {
     }
 }; JVM_SIGNALS.len()];
 
+/// Whether the JVM's handlers are installed, once seen (they stay).
+static JVM_PRESENT: AtomicBool = AtomicBool::new(false);
+
 /// Serializes [`sigaction`] calls (never taken in a signal handler).
 static SETUP: Mutex<()> = Mutex::new(());
 
@@ -81,6 +90,26 @@ fn is_jvm_handler(handler: usize) -> bool {
     unsafe { CStr::from_ptr(info.dli_fname) }
         .to_bytes()
         .ends_with(b"libjvm.so")
+}
+
+/// The signals a thread may not block, as a bionic set: the JVM's when it handles them (ART's
+/// sigchain drops the signals it claims from `SIG_BLOCK` and `SIG_SETMASK` sets the same
+/// way), else none.
+pub(super) fn claimed() -> u64 {
+    if !JVM_PRESENT.load(Ordering::Relaxed) {
+        // SAFETY: zeroed is a valid glibc sigaction; the query only fills it.
+        let mut cur: ::libc::sigaction = unsafe { std::mem::zeroed() };
+        // SAFETY: querying the current action.
+        let ok = unsafe { ::libc::sigaction(::libc::SIGSEGV, std::ptr::null(), &mut cur) } == 0;
+        if !ok
+            || !(is_jvm_handler(cur.sa_sigaction)
+                || cur.sa_sigaction == dispatch as *const () as usize)
+        {
+            return 0;
+        }
+        JVM_PRESENT.store(true, Ordering::Relaxed);
+    }
+    JVM_SIGNALS.iter().fold(0, |set, &s| set | 1 << (s - 1))
 }
 
 /// The bionic `sigaction` for one of the JVM's signals once the JVM handles it: records
@@ -210,6 +239,7 @@ mod tests {
         // The test runner's SIGSEGV handler (Rust's stack-overflow guard) is not the JVM's.
         assert!(sigaction(::libc::SIGSEGV, None, std::ptr::null_mut()).is_none());
         assert!(!is_jvm_handler(dispatch as *const () as usize));
+        assert_eq!(claimed(), 0);
         assert_eq!(narrow(&wide(5)), 5);
     }
 }

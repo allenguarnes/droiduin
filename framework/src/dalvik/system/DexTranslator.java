@@ -2,6 +2,7 @@ package dalvik.system;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 
 /**
  * Dex loaded at runtime, translated to a jar of JVM classes by the install-time translator
@@ -27,8 +28,11 @@ final class DexTranslator {
         return new File(nativeTranslate(paths, buffers, parent, cacheDir().getPath()));
     }
 
-    /** Defines {@code name} (binary name) from {@code bytes} in any {@code loader}. */
-    static Class<?> defineClass(ClassLoader loader, String name, byte[] bytes) {
+    /**
+     * Defines {@code name} (binary name) from {@code bytes} (a direct buffer) in any
+     * {@code loader}, unless that loader already has it.
+     */
+    static Class<?> defineClass(ClassLoader loader, String name, ByteBuffer bytes) {
         return nativeDefineClass(loader, name, bytes);
     }
 
@@ -42,5 +46,5 @@ final class DexTranslator {
             ClassLoader parent, String cacheDir) throws IOException;
 
     private static native Class<?> nativeDefineClass(ClassLoader loader, String name,
-            byte[] bytes);
+            ByteBuffer bytes);
 }

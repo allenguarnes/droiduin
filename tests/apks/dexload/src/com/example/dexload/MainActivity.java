@@ -122,8 +122,115 @@ public class MainActivity extends Activity {
                 + df.getName().equals(dex.getPath()));
         df.close();
 
+        dexTricks(app, dex, jar, files);
+
         Log.d(TAG, "timing dexClassLoader=" + dclNs / 1000 + "us inMemory=" + memNs / 1000
                 + "us");
+    }
+
+    /** Never loaded before {@link #dexTricks} splices its loader in. */
+    static final class Late {
+    }
+
+    /**
+     * A loader spliced between the app's loader and its parent, as Meta's dextricks
+     * (MultiDexClassLoader) does: it defines the classes of the app's own dex and of a
+     * module dex in the app's loader (the putative loader).
+     */
+    static final class Splice extends ClassLoader {
+        final DexFile base;
+        final DexFile module;
+        final ClassLoader putative;
+        final List<String> seen = Collections.synchronizedList(new java.util.ArrayList<>());
+
+        Splice(ClassLoader parent, DexFile base, DexFile module, ClassLoader putative) {
+            super(parent);
+            this.base = base;
+            this.module = module;
+            this.putative = putative;
+        }
+
+        @Override
+        @SuppressWarnings("deprecation")
+        public Class<?> loadClass(String name) throws ClassNotFoundException {
+            try {
+                return getParent().loadClass(name);
+            } catch (ClassNotFoundException e) {
+                // An app or module class.
+            }
+            seen.add(name);
+            Class<?> c = base.loadClass(name, putative);
+            if (c == null) {
+                c = module.loadClass(name, putative);
+            }
+            if (c == null) {
+                throw new ClassNotFoundException(name);
+            }
+            return c;
+        }
+    }
+
+    /**
+     * What Meta's dextricks and MultiDex-style loaders do through Android's private class
+     * loader fields: add a dex element to a loader's {@code pathList}, then splice a loader
+     * in as the app loader's {@code ClassLoader.parent} and load classes through it.
+     */
+    @SuppressWarnings("deprecation")
+    private void dexTricks(ClassLoader app, File dex, File jar, File files) throws Exception {
+        java.lang.reflect.Field pathListField =
+                Class.forName("dalvik.system.BaseDexClassLoader").getDeclaredField("pathList");
+        pathListField.setAccessible(true);
+        Class<?> pathListClass = Class.forName("dalvik.system.DexPathList");
+        java.lang.reflect.Field elementsField = pathListClass.getDeclaredField("dexElements");
+        elementsField.setAccessible(true);
+        Class<?> elementClass = Class.forName("dalvik.system.DexPathList$Element");
+        java.lang.reflect.Field dexFileField = elementClass.getDeclaredField("dexFile");
+        dexFileField.setAccessible(true);
+
+        // The app's own dex: one element, named after the APK.
+        Object[] appElements = (Object[]) elementsField.get(pathListField.get(app));
+        DexFile base = (DexFile) dexFileField.get(appElements[0]);
+        boolean baseOk = appElements.length == 1
+                && base.getName().equals(getApplicationInfo().sourceDir);
+
+        // A dex element added to a loader at runtime (MultiDex, dextricks' OdexSchemeOreo).
+        PathClassLoader grown = new PathClassLoader(new File(files, "none.dex").getPath(), app);
+        java.lang.reflect.Method make = pathListClass.getDeclaredMethod("makeDexElements",
+                List.class, File.class, List.class, ClassLoader.class);
+        make.setAccessible(true);
+        List<java.io.IOException> failed = new java.util.ArrayList<>();
+        Object[] added = (Object[]) make.invoke(null, Collections.singletonList(jar), null,
+                failed, grown);
+        Object grownList = pathListField.get(grown);
+        Object[] old = (Object[]) elementsField.get(grownList);
+        Object[] all = (Object[]) java.lang.reflect.Array.newInstance(elementClass,
+                old.length + added.length);
+        System.arraycopy(old, 0, all, 0, old.length);
+        System.arraycopy(added, 0, all, old.length, added.length);
+        elementsField.set(grownList, all);
+        Class<?> c = grown.loadClass(PLUGIN);
+        Greeter g = (Greeter) c.getDeclaredConstructor().newInstance();
+        Log.d(TAG, "dexElements base=" + baseOk + " added=" + added.length + " failed="
+                + failed.size() + " own=" + (c.getClassLoader() == grown) + " "
+                + g.greet(new AppGreeter()) + " path="
+                + grown.toString().contains("zip file \"" + jar.getPath() + "\""));
+
+        // Splice a loader in as the app loader's parent.
+        java.lang.reflect.Field parentField = ClassLoader.class.getDeclaredField("parent");
+        parentField.setAccessible(true);
+        ClassLoader system = (ClassLoader) parentField.get(app);
+        DexFile module = DexFile.loadDex(dex.getPath(), null, 0);
+        Splice splice = new Splice(system, base, module, app);
+        parentField.set(app, splice);
+        c = Class.forName(PLUGIN, true, app);
+        g = (Greeter) c.getDeclaredConstructor().newInstance();
+        Class<?> late = Class.forName(MainActivity.class.getName() + "$Late", true, app);
+        Log.d(TAG, "splice system=" + (system == app.getParent().getParent()) + " parent="
+                + (app.getParent() == splice) + " plugin=" + (c.getClassLoader() == app) + " "
+                + g.greet(new AppGreeter()) + " late=" + (late.getClassLoader() == app)
+                + " seen=" + splice.seen.contains(late.getName()) + " again="
+                + (Class.forName(PLUGIN, false, app) == c));
+        parentField.set(app, system);
     }
 
     private File copy(String asset, File dir) throws IOException {

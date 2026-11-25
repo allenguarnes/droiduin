@@ -49,7 +49,7 @@ public final class DelegateLastClassLoader extends PathClassLoader {
                 own = e;
             }
             try {
-                return getParent().loadClass(name);
+                return parent().loadClass(name);
             } catch (ClassNotFoundException e) {
                 own.addSuppressed(e);
                 throw own;
@@ -64,7 +64,7 @@ public final class DelegateLastClassLoader extends PathClassLoader {
             url = findResource(name);
         }
         if (url == null && mDelegateResourceLoading) {
-            url = getParent().getResource(name);
+            url = parent().getResource(name);
         }
         return url;
     }
@@ -74,7 +74,7 @@ public final class DelegateLastClassLoader extends PathClassLoader {
         ArrayList<URL> urls = Collections.list(BOOT.getResources(name));
         urls.addAll(Collections.list(findResources(name)));
         if (mDelegateResourceLoading) {
-            urls.addAll(Collections.list(getParent().getResources(name)));
+            urls.addAll(Collections.list(parent().getResources(name)));
         }
         return Collections.enumeration(urls);
     }

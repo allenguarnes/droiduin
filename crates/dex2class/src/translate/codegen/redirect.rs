@@ -16,8 +16,13 @@
 //!   `setFixedLengthStreamingMode`) and `URLConnection.setDoOutput` call `UrlConnections`,
 //!   which applies a streaming mode only once output is on: Android ignores one set on a
 //!   request without a body, where the JDK fails the request.
+//! - **`ClassLoader.parent`** (`Class.getDeclaredField`, `ClassLoader.getParent`) calls
+//!   `ClassLoaders`: HotSpot hides `ClassLoader`'s fields from reflection, and apps rewrite
+//!   Android's private `parent` to splice a loader of their own into the chain (Meta's
+//!   dextricks). The stand-ins give `dalvik.system.BaseDexClassLoader`'s own `parent`
+//!   field, which that loader delegates to, and read it.
 //!
-//! The `Runtime` and connection methods get the receiver as first argument. A bypass call matches on its
+//! The `Runtime`, connection, `Class` and `ClassLoader` methods get the receiver as first argument. A bypass call matches on its
 //! parameter types; its result may be unused, which R8 marks by making the library method
 //! `void`, and the stand-in's result is then popped.
 
@@ -51,6 +56,11 @@ pub(super) fn call(kind: InvokeKind, owner: &str, name: &str, desc: &str) -> Opt
                 table(URL_CONNECTIONS, HTTP_URL_CONNECTION, name, desc)
             }
             "java/net/URLConnection" => table(URL_CONNECTIONS, SET_DO_OUTPUT, name, desc),
+            "java/lang/Class" => table(CLASS_LOADERS, GET_DECLARED_FIELD, name, desc),
+            "java/lang/ClassLoader" => table(CLASS_LOADERS, GET_PARENT, name, desc),
+            _ if owner.starts_with("dalvik/system/") && owner.ends_with("ClassLoader") => {
+                table(CLASS_LOADERS, GET_PARENT, name, desc)
+            }
             _ => None,
         },
         _ => None,
@@ -71,6 +81,8 @@ const NATIVE_LOADER: &str = "droiduin/runtime/NativeLoader";
 const PROCESS_LAUNCHER: &str = "droiduin/runtime/ProcessLauncher";
 /// The class that applies HTTP streaming modes as Android does.
 const URL_CONNECTIONS: &str = "droiduin/runtime/UrlConnections";
+/// The class that stands in for reflection on `ClassLoader.parent`.
+const CLASS_LOADERS: &str = "droiduin/runtime/ClassLoaders";
 /// The stand-in for hidden-API bypass libraries.
 const BYPASS: &str = "droiduin/runtime/HiddenApiBypass";
 
@@ -97,6 +109,18 @@ const PROCESS_BUILDER: Table = &[(
     "start",
     "()Ljava/lang/Process;",
     "(Ljava/lang/ProcessBuilder;)Ljava/lang/Process;",
+)];
+
+const GET_DECLARED_FIELD: Table = &[(
+    "getDeclaredField",
+    "(Ljava/lang/String;)Ljava/lang/reflect/Field;",
+    "(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;",
+)];
+
+const GET_PARENT: Table = &[(
+    "getParent",
+    "()Ljava/lang/ClassLoader;",
+    "(Ljava/lang/ClassLoader;)Ljava/lang/ClassLoader;",
 )];
 
 const SET_DO_OUTPUT: Table = &[("setDoOutput", "(Z)V", "(Ljava/net/URLConnection;Z)V")];
@@ -327,6 +351,35 @@ mod tests {
             None
         );
         assert_eq!(call(InvokeKind::Super, https, "setDoOutput", "(Z)V"), None);
+    }
+
+    #[test]
+    fn class_loader_parent_reflection_takes_the_receiver_first() {
+        let v = InvokeKind::Virtual;
+        let field = "(Ljava/lang/String;)Ljava/lang/reflect/Field;";
+        assert_eq!(
+            call(v, "java/lang/Class", "getDeclaredField", field),
+            to(
+                CLASS_LOADERS,
+                "(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;"
+            )
+        );
+        assert_eq!(call(v, "java/lang/Class", "getField", field), None);
+        let parent = "()Ljava/lang/ClassLoader;";
+        let stand_in = to(
+            CLASS_LOADERS,
+            "(Ljava/lang/ClassLoader;)Ljava/lang/ClassLoader;",
+        );
+        assert_eq!(
+            call(v, "java/lang/ClassLoader", "getParent", parent),
+            stand_in
+        );
+        assert_eq!(
+            call(v, "dalvik/system/PathClassLoader", "getParent", parent),
+            stand_in
+        );
+        // A call naming an app class as owner is not matched (no hierarchy here).
+        assert_eq!(call(v, "com/example/Loader", "getParent", parent), None);
     }
 
     #[test]

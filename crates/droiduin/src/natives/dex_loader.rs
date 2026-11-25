@@ -23,7 +23,7 @@ use std::{
 use dex2class::{TRANSLATOR_VERSION, dex::Dex};
 use jni::{
     JNIEnv, NativeMethod,
-    objects::{JByteArray, JClass, JObject, JObjectArray, JString},
+    objects::{JByteArray, JByteBuffer, JClass, JObject, JObjectArray, JString},
     sys::{jclass, jstring},
 };
 
@@ -54,7 +54,9 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             },
             NativeMethod {
                 name: "nativeDefineClass".into(),
-                sig: "(Ljava/lang/ClassLoader;Ljava/lang/String;[B)Ljava/lang/Class;".into(),
+                sig: "(Ljava/lang/ClassLoader;Ljava/lang/String;Ljava/nio/ByteBuffer;)\
+                      Ljava/lang/Class;"
+                    .into(),
                 fn_ptr: define_class as *mut c_void,
             },
         ],
@@ -97,19 +99,37 @@ extern "system" fn translate<'l>(
     }
 }
 
-/// `loader.defineClass(name, bytes)` for any loader (`DexFile.loadClass`). `name` is
-/// binary (`a.b.C`); throws as `defineClass` does.
+/// `loader.defineClass(name, bytes)` for any loader (`DexFile.loadClass`), or the class
+/// `loader` already has, as ART's `DexFile.defineClassNative` returns it. `name` is binary
+/// (`a.b.C`) and `bytes` a direct buffer; throws as `defineClass` does.
 extern "system" fn define_class<'l>(
     mut env: JNIEnv<'l>,
     _: JClass<'l>,
     loader: JObject<'l>,
     name: JString<'l>,
-    bytes: JByteArray<'l>,
+    bytes: JByteBuffer<'l>,
 ) -> jclass {
     let result = (|| -> jni::errors::Result<_> {
+        if !loader.is_null() {
+            let loaded = env
+                .call_method(
+                    &loader,
+                    "findLoadedClass",
+                    "(Ljava/lang/String;)Ljava/lang/Class;",
+                    &[(&name).into()],
+                )?
+                .l()?;
+            if !loaded.is_null() {
+                return Ok(JClass::from(loaded));
+            }
+        }
         let name = String::from(env.get_string(&name)?).replace('.', "/");
-        let bytes = env.convert_byte_array(&bytes)?;
-        env.define_class(name, &loader, &bytes)
+        let len = env.get_direct_buffer_capacity(&bytes)?;
+        let data = env.get_direct_buffer_address(&bytes)?;
+        // SAFETY: a direct buffer over the class jar's mapping, valid for `len` bytes while
+        // the caller holds the buffer.
+        let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+        env.define_class(name, &loader, bytes)
     })();
     result.map_or(ptr::null_mut(), |c| c.into_raw())
 }
