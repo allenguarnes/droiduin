@@ -2,7 +2,7 @@
 # Builds the APKs of tests/framework/microg.sh with SDK build-tools only (no Gradle):
 # build/gms.apk, a stand-in for microG's GmsCore (core/: package com.google.android.gms,
 # FAKE_PACKAGE_SIGNATURE, Google's certificate as fake-signature meta-data, and an activity
-# checking its own signature); build/spoofer.apk (spoofer/: another package asking for the same);
+# checking its own signature); build/spoofer.apk (spoofer/: another package asking for the same, without code);
 # both signed (v1, v2) with a test key generated once under target/test-keys/, whose certificate
 # SHA-256 goes to build/cert.sha256 (the test's DROIDUIN_MICROG_CERT_PIN); and
 # build/gmscheck.apk (unsigned), the checking app, which carries gms.apk as an asset.
@@ -39,8 +39,6 @@ sign "$out/core/gms.apk" "$out/gms.apk"
 "$bt/aapt2" link -I "$jar" --manifest spoofer/AndroidManifest.xml \
     --min-sdk-version 24 --target-sdk-version 35 --version-code 1 --version-name 1.0 \
     -o "$out/spoofer-unsigned.apk" "$out/res.zip"
-# Some code (the stand-in's, never run): an APK without classes.dex doesn't install yet.
-(cd "$out/core" && zip -q ../spoofer-unsigned.apk classes.dex)
 sign "$out/spoofer-unsigned.apk" "$out/spoofer.apk"
 "$bt/apksigner" verify --print-certs "$out/gms.apk" |
     sed -n 's/^Signer #1 certificate SHA-256 digest: //p' > "$out/cert.sha256"

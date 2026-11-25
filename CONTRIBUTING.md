@@ -95,6 +95,7 @@ crates/system/      droiduin-system, the per-user Binder broker between apps (so
 framework/src/      Droiduin's android.* framework in Java (handwritten and AOSP-derived)
 framework/gen/      generated API stubs (never committed)
 framework/apache-http/ the org.apache.http.legacy shared library (AOSP external/apache-http), a jar beside framework.jar
+framework/location-provider/ the com.android.location.provider shared library (AOSP frameworks/base/location/lib), a jar beside framework.jar
 framework/res/      build of Android's system resources
 framework/fonts/    fetch of the bundled fonts
 tools/wl-inject/    test tool: drives an app inside a headless cage with real Wayland input

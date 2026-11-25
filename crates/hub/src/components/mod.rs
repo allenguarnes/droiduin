@@ -8,7 +8,7 @@
 //! it scrolls to it and highlights it for a few seconds.
 
 mod card;
-mod microg;
+pub mod microg;
 pub mod natural;
 mod webview;
 

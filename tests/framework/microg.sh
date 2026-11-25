@@ -7,7 +7,8 @@
 #   Components page installs microG), the stand-in GmsCore installs; an app checking for
 #   Google Play services as Google's client library does gets SUCCESS (Google's certificate
 #   in signatures, signingInfo and hasSigningCertificate; no installer shown), while another
-#   package requesting FAKE_PACKAGE_SIGNATURE (installed normally) shows its own; GmsCore sees
+#   package requesting FAKE_PACKAGE_SIGNATURE (installed normally; it has no code, which
+#   installs with an empty translation) shows its own; GmsCore sees
 #   Google's certificate for itself, by name and by uid;
 # - the same package recorded without the component's installer (as a tampered or older
 #   packages.list would have it), or with another certificate pinned, shows its own
@@ -75,6 +76,10 @@ check "nothing installed" "" "$(cat "$list" 2> /dev/null || true)"
 export DROIDUIN_MICROG_CERT_PIN="$pin"
 check "component install" ok "$(install --installer droiduin-component $b/gms.apk)"
 check "spoofer install" ok "$(install $b/spoofer.apk)"
+# Without code (android:hasCode="false", no classes.dex): an empty translation.
+# (A zip of no entries is its 22-byte end record.)
+check "spoofer translation" 22 "$(stat -c %s "$t/prefix/data/app/com.example.spoofer/classes.jar")"
+check "spoofer jar" yes "$([ -f "$t/prefix/data/app/com.example.spoofer/classes.jar.stamp" ] && echo yes)"
 check "gmscheck install" ok "$(install $b/gmscheck.apk)"
 check "installer recorded" droiduin-component "$(grep '^com\.google\.android\.gms	' "$list" | cut -f7)"
 

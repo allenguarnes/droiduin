@@ -15,6 +15,10 @@
 //! entries for apps only): it is an add-on, such as a plugin its app installed through its
 //! `PackageInstaller` (the installer in its `packages.list` line names that app). Add-ons
 //! can't be launched.
+//!
+//! Packages a Components entry installed (microG's, installer `droiduin-component`) show with
+//! a Component tag, and their page links to that entry instead of offering Uninstall: the
+//! entry installs, updates and removes them together, and keeps its own record of them.
 
 use std::{
     cell::Cell,
@@ -26,9 +30,9 @@ use std::{
 };
 
 use gpui::{
-    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, prelude::FluentBuilder as _, px,
+    AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
@@ -46,7 +50,7 @@ use gpui_component::{
 use gpui_kit_assets::IconName as Lucide;
 
 use prefix::{
-    Prefix,
+    Prefix, microg,
     packages::{self, Package},
 };
 
@@ -58,6 +62,21 @@ use crate::{
     sandbox,
     ui::{self, AppIcon, Card, Page, Row},
 };
+
+/// Asks for the Components page, opened at this entry.
+pub struct ShowComponent(pub &'static str);
+
+impl EventEmitter<ShowComponent> for AppsPage {}
+
+/// The Components entry that installed `p`, if one did.
+fn component(p: &Package) -> Option<&'static str> {
+    (microg::is_reserved(&p.name) && p.installer.as_deref() == Some(microg::INSTALLER))
+        .then_some(crate::components::microg::KEY)
+}
+
+fn component_tag() -> Tag {
+    Tag::secondary().small().child("Component")
+}
 
 /// What an installed package is.
 #[derive(Debug, Clone, PartialEq)]
@@ -578,6 +597,7 @@ impl AppsPage {
                                     .child(p.label.clone()),
                             )
                             .when(*kind != Kind::App, |d| d.child(add_on_tag()))
+                            .when(component(p).is_some(), |d| d.child(component_tag()))
                             .children(self.state_tag(p)),
                     )
                     .child(ui::muted(details(p, kind), cx).truncate()),
@@ -653,6 +673,7 @@ impl AppsPage {
         )
         .icon(AppIcon::new(&p.name, &p.label, 56.))
         .when(add_on, |page| page.tag(add_on_tag()))
+        .when(component(p).is_some(), |page| page.tag(component_tag()))
         .when_some(self.state_tag(p), |page, tag| page.tag(tag))
         .description(details(p, &kind))
         .when(!add_on, |page| {
@@ -715,8 +736,20 @@ impl AppsPage {
                                     })),
                             ),
                     )
-                    .child(
-                        Row::new("Uninstall")
+                    .child(match component(p) {
+                        Some(entry) => Row::new("Uninstall")
+                            .description("Installed and removed on the Components page.")
+                            .control(
+                                Button::new(SharedString::from(format!("component-{}", p.name)))
+                                    .label("Manage in Components")
+                                    .small()
+                                    .outline()
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        eprintln!("hub: apps: manage {entry} in Components");
+                                        cx.emit(ShowComponent(entry));
+                                    })),
+                            ),
+                        None => Row::new("Uninstall")
                             .description(match add_on {
                                 true => "Removes the add-on.",
                                 false => "Removes the app and its entry in your app menu.",
@@ -730,7 +763,7 @@ impl AppsPage {
                                         this.confirm_uninstall(&uninstall, add_on, window, cx)
                                     })),
                             ),
-                    ),
+                    }),
             ),
         )
     }
@@ -836,12 +869,15 @@ fn kind(has_entry: bool, installer: Option<&str>, packages: &[Package]) -> Kind 
     if has_entry {
         return Kind::App;
     }
-    let by = installer.map(str::trim).filter(|i| !i.is_empty()).map(|i| {
-        packages
-            .iter()
-            .find(|p| p.name == i)
-            .map_or_else(|| i.to_owned(), |p| p.label.clone())
-    });
+    let by = installer
+        .map(str::trim)
+        .filter(|i| !i.is_empty() && *i != microg::INSTALLER)
+        .map(|i| {
+            packages
+                .iter()
+                .find(|p| p.name == i)
+                .map_or_else(|| i.to_owned(), |p| p.label.clone())
+        });
     Kind::AddOn(by)
 }
 
@@ -952,5 +988,18 @@ mod tests {
         );
         assert_eq!(kind(false, None, &packages), Kind::AddOn(None));
         assert_eq!(kind(false, Some(""), &packages), Kind::AddOn(None));
+    }
+
+    #[test]
+    fn components_manage_microgs_packages_only() {
+        let mut gms = package("com.google.android.gms", "microG Settings");
+        assert_eq!(component(&gms), None, "installed some other way");
+        gms.installer = Some(microg::INSTALLER.into());
+        assert_eq!(component(&gms), Some("microg"));
+        let mut other = package("com.example.app", "App");
+        other.installer = Some(microg::INSTALLER.into());
+        assert_eq!(component(&other), None);
+        // The Companion has no launcher: an add-on, installed by no app.
+        assert_eq!(kind(false, Some(microg::INSTALLER), &[]), Kind::AddOn(None));
     }
 }

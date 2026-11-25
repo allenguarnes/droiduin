@@ -57,7 +57,7 @@ use settings::NightMode;
 
 use crate::{
     about::AboutPage,
-    apps::AppsPage,
+    apps::{AppsPage, ShowComponent},
     brand::Logo,
     components::{self as component_page, ComponentsPage},
     links::LinksPage,
@@ -425,7 +425,7 @@ fn main() {
                 .detach();
                 Hub {
                     page,
-                    apps,
+                    apps: apps.clone(),
                     privacy: cx
                         .new(|cx| PrivacyPage::new(prefix.clone(), prefs.clone(), window, cx)),
                     links: cx.new(|_| LinksPage::new(prefix.clone())),
@@ -437,6 +437,11 @@ fn main() {
                     components: components.clone(),
                     about: cx.new(|_| AboutPage::new(&prefix)),
                     _subscriptions: vec![
+                        cx.subscribe_in(&apps, window, |hub, _, e: &ShowComponent, window, cx| {
+                            hub.components.update(cx, |p, cx| p.focus(e.0, cx));
+                            hub.show(Page::Components, cx);
+                            draw_now(window, cx);
+                        }),
                         cx.subscribe_in(
                             &speech,
                             window,

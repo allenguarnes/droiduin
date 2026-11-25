@@ -49,7 +49,9 @@
 # (DROIDUIN_MICROG_RELEASE: tests/apks/gms's test-signed com.google.android.gms, its key
 # pinned with DROIDUIN_MICROG_CERT_PIN) served locally. Download shows the notice first;
 # "I understand, download" installs the package with installer droiduin-component (the
-# hub's log); Check files finds it intact; Remove uninstalls it and forgets the version.
+# hub's log); Check files finds it intact. Then `--page app:com.google.android.gms`: its
+# page offers "Manage in Components" instead of Uninstall, which opens the entry, where
+# Remove uninstalls it and forgets the version.
 # Screenshots: microg*.png.
 # Run 5: links, in a prefix of its own: two apps whose desktop entries claim
 # examplescheme:, the first the default in mimeapps.list. Make default on the
@@ -529,7 +531,8 @@ else
 fi
 # Run 10: microG. Opened at its entry (scrolled to its top), Download is at (410,255); the
 # notice then pushes the card down, its "I understand, download" at (453,473); once
-# installed, Check files is at (377,255), Remove at (471,255).
+# installed, Check files is at (377,255), Remove at (471,255). On microG's app page scrolled
+# to its end, "Manage in Components" (instead of Uninstall) is at (919,622).
 if command -v python3 > /dev/null; then
     release=$root/microg-release
     mkdir -p "$release/files"
@@ -556,6 +559,18 @@ wait 600
 screenshot $root/microg-installed.png
 click 377 255
 wait-log "^hub: components: All files are intact" 20000
+EOF
+    cat > "$root/microg-apps.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait-log "^hub: app page com.google.android.gms"
+wait 600
+scroll 700 400 0 40
+wait 600
+screenshot $root/microg-app-page.png
+click 919 622
+wait-log "^hub: apps: manage microg in Components"
+wait-log "^hub: components: showing microg"
+wait 800
 click 471 255
 wait-log "^hub: components: Google Play services .microG. removed" 60000
 wait 600
@@ -565,6 +580,7 @@ EOF
     hub_env="$hub_env DROIDUIN_MICROG_RELEASE=$release/release \
         DROIDUIN_MICROG_CERT_PIN=$(cat tests/apks/gms/build/cert.sha256)"
     run_hub microg --page components:microg
+    run_hub microg-apps --page app:com.google.android.gms
     hub_env=$saved_env
     grep -q '^hub: components: droiduin install --installer droiduin-component .*/com\.google\.android\.gms\.apk$' \
         "$root/microg.log" || { echo "FAIL: microG not installed by the component" >&2; exit 1; }

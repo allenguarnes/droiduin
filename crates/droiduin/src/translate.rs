@@ -43,7 +43,8 @@ pub fn run(args: &[String]) -> Result<()> {
 /// APK and its installed splits (`apk_set::app_apks`), whose dex
 /// (feature splits) joins the same jar: splits share one class loader, as non-isolated
 /// splits do on Android (`isolatedSplits` gets no loader of its own).
-/// `classes.jar.partial` marks a translation that used classes it could not see.
+/// `classes.jar.partial` marks a translation that used classes it could not see. APKs without
+/// dex get an empty jar.
 pub(crate) struct AppJar {
     pub path: PathBuf,
     pub current: bool,
@@ -99,7 +100,11 @@ impl AppJar {
                 dexes.extend(read_dexes(apk)?);
             }
             if dexes.is_empty() {
-                return Err(format!("{}: no classes*.dex found", apk.display()).into());
+                // No code (`android:hasCode="false"`, or a package of resources only): an
+                // empty jar, so the class path, the AOT cache and other apps' class loaders
+                // need no special case.
+                ZipWriter::new(File::create(&tmp)?).finish()?;
+                return Ok(());
             }
             translate_dexes(&dexes, &tmp, host)
         })();
