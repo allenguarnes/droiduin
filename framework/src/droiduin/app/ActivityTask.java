@@ -256,6 +256,22 @@ public final class ActivityTask {
                 && task.mStack.get(0).activity() == activity;
     }
 
+    /**
+     * {@code Activity.moveTaskToBack(nonRoot)}: as on Android, refused (false) only when
+     * {@code nonRoot} is false and {@code activity} is not the task's root. The task goes to
+     * the back as its window minimizing; the Activities stay as they are.
+     */
+    public static boolean moveTaskToBack(Activity activity, boolean nonRoot) {
+        ActivityTask task = sCurrent;
+        if (task == null || task.indexOf(activity) < 0 || (!nonRoot && !isTaskRoot(activity))) {
+            return false;
+        }
+        if (task.mWindow != null) {
+            task.mWindow.minimize();
+        }
+        return true;
+    }
+
     /** {@code Activity.finishAffinity()}: finishes {@code activity} and those below it. */
     public static void finishAffinity(final Activity activity) {
         final ActivityTask task = sCurrent;

@@ -31,7 +31,9 @@ import android.widget.TextView;
  * changes and the EditText's text are logged (tag {@code Clip}). With
  * {@code interactive.links}, the window shows two link TextViews at the top-left (tag
  * {@code Links}); with {@code interactive.back}, OnBackInvokedCallbacks take Back (tag
- * {@code Back}); with {@code interactive.select}, a selectable (non-editable) TextView fills the
+ * {@code Back}); with {@code interactive.totask}, Back moves the task to the back instead,
+ * as apps do on their root screen, logs the answer and then finishes (tag {@code Back});
+ * with {@code interactive.select}, a selectable (non-editable) TextView fills the
  * window's top-left and clipboard changes are logged (tag {@code Select}). With
  * {@code interactive.awake}, the digit keys 1 to 7 step through wake locks and
  * keep-screen-on (tag {@code Awake}, see {@link #awakeStep}). With {@code interactive.ime}, a
@@ -636,6 +638,13 @@ public class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         Log.d("Back", "onBackPressed");
+        if (System.getProperty("interactive.totask") != null) {
+            // Apps fall back to super.onBackPressed() when this is refused, which loops when
+            // their own Back handling sends them here again.
+            Log.d("Back", "moveTaskToBack " + moveTaskToBack(true));
+            finish();
+            return;
+        }
         super.onBackPressed();
     }
 

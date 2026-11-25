@@ -7,6 +7,8 @@
 #
 # 1. Back: the bar's Back button goes to the app's top OnBackInvokedCallback, Alt+Left to
 #    the next one, and the mouse's side button reaches onBackPressed, which finishes.
+# 1b. Back on a root screen that moves the task to the back: moveTaskToBack(true) answers
+#    true and minimizes the window (apps that get false re-enter their own Back handling).
 # 2. The Hub's switches off: Escape, Alt+Left and the side button do nothing, the bar's Back
 #    still works, and close finishes the app.
 # 3. Window (night mode): the app sees its content below the bar (420x860), a click on the
@@ -107,6 +109,21 @@ keyUp canceled=false
 onBackPressed'
 [ "$got" = "$want" ] || {
     printf 'FAIL: back:\n--- want\n%s\n--- got\n%s\n' "$want" "$got" >&2
+    exit 1
+}
+
+# 1b. Back moving the task to the back.
+cat > "$root/totask.steps" << EOF
+wait-log "^D/Size: " 30000
+wait 300
+click 20 20
+wait-log "^D/Back: moveTaskToBack true$"
+wait-exit 30000
+EOF
+prefix totask
+props="-J-Dinteractive.totask=1 -J-Dinteractive.window=1" run totask always WAYLAND_DEBUG=client
+grep -q 'xdg_toplevel#[0-9]*\.set_minimized()' "$root/totask.log" || {
+    echo "FAIL: totask: moving the task to the back did not minimize the window" >&2
     exit 1
 }
 
@@ -299,4 +316,4 @@ if command -v weston > /dev/null; then
     floating=weston
 fi
 
-echo "ok: caption (Back from the bar, Alt+Left, the side button and a touchpad swipe, each switchable; content and input below the bar; size menu modes stored, Rotate; the Hub's sizes, ratios and default mode in the menu; window buttons; App info; title bar setting; HiDPI; floating: $floating)"
+echo "ok: caption (Back from the bar, Alt+Left, the side button and a touchpad swipe, each switchable; moveTaskToBack minimizes; content and input below the bar; size menu modes stored, Rotate; the Hub's sizes, ratios and default mode in the menu; window buttons; App info; title bar setting; HiDPI; floating: $floating)"

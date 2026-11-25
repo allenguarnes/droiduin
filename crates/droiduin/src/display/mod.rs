@@ -627,6 +627,20 @@ impl Display {
         Ok(())
     }
 
+    /// Asks the compositor to minimize Activity toplevel `id` (`xdg_toplevel.set_minimized`),
+    /// as the title bar's Minimize button does; a request it may ignore.
+    pub fn minimize(&mut self, id: WindowId) -> io::Result<()> {
+        let Some(w) = self.state.win(id) else {
+            return Err(io::Error::other("no such window"));
+        };
+        let window::Shell::Toplevel(window) = &w.shell else {
+            return Err(io::Error::other("not a toplevel"));
+        };
+        window.set_minimized();
+        eprintln!("I/droiduin: window {id}: minimize requested");
+        Ok(())
+    }
+
     /// Registers a new window with the state and the render thread.
     fn add(
         &mut self,

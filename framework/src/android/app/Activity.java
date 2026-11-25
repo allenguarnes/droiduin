@@ -420,9 +420,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         }
         return c;
     }
-    /** The desktop cannot send a window to the back: the task stays, as when not moved. */
+    /** Minimizes the task's window (see {@code ActivityTask.moveTaskToBack}). */
     public boolean moveTaskToBack(boolean p0) {
-        return false;
+        return droiduin.app.ActivityTask.moveTaskToBack(this, p0);
     }
     public boolean navigateUpTo(android.content.Intent upIntent) {
         if (upIntent.getComponent() == null) {
