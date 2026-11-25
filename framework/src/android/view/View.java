@@ -459,6 +459,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         android.R.attr.foregroundGravity,
         android.R.attr.foregroundTint,
         android.R.attr.foregroundTintMode,
+        android.R.attr.layerType,
     };
     private static final int A_ID = 0;
     private static final int A_TAG = 1;
@@ -504,6 +505,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private static final int A_FOREGROUND_GRAVITY = 41;
     private static final int A_FOREGROUND_TINT = 42;
     private static final int A_FOREGROUND_TINT_MODE = 43;
+    private static final int A_LAYER_TYPE = 44;
 
     private static final java.util.concurrent.atomic.AtomicInteger sNextGeneratedId =
             new java.util.concurrent.atomic.AtomicInteger(1);
@@ -585,6 +587,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private int mScrollCaptureHint = SCROLL_CAPTURE_HINT_AUTO;
     private static int sLastAutofillId = Integer.MAX_VALUE / 2; // AOSP LAST_APP_AUTOFILL_ID
     private int mLayerType = LAYER_TYPE_NONE;
+    /** {@link #setLayerType}'s paint; null draws the layer with a default paint. */
+    private Paint mLayerPaint;
+    /** Reused to draw a layer whose paint is combined with the view's alpha. */
+    private Paint mLayerAlphaPaint;
     private int mScrollIndicators;
     private ViewOutlineProvider mOutlineProvider = ViewOutlineProvider.BACKGROUND;
     private String[] mReceiveContentMimeTypes;
@@ -845,6 +851,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
                     setForegroundTintMode(
                             android.graphics.drawable.Drawable.parseTintMode(a.getInt(attr, -1),
                                     null));
+                    break;
+                case A_LAYER_TYPE:
+                    setLayerType(a.getInt(attr, LAYER_TYPE_NONE), null);
                     break;
                 case A_BACKGROUND_TINT:
                     // backgroundTintMode is not read yet: the tint applies SRC_IN.
@@ -1939,7 +1948,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             if (outline != null && z > 0) {
                 drawShadow(canvas, outline, z, alpha, sx, sy);
             }
-            if (alpha < 1f) {
+            if (mLayerType != LAYER_TYPE_NONE) {
+                canvas.saveLayer(sx, sy, sx + w, sy + h, layerPaint(alpha));
+            } else if (alpha < 1f) {
                 canvas.saveLayerAlpha(sx, sy, sx + w, sy + h, (int) (255 * alpha));
             }
             if (mRenderEffect != null) {
@@ -1968,6 +1979,24 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         if (a != null && !more) {
             parent.finishAnimatingView(this, a);
         }
+    }
+
+    /** The paint the view's layer is drawn back with: its layer paint, faded by {@code alpha}. */
+    private Paint layerPaint(float alpha) {
+        if (alpha >= 1f) {
+            return mLayerPaint;
+        }
+        Paint p = mLayerAlphaPaint;
+        if (p == null) {
+            p = mLayerAlphaPaint = new Paint();
+        }
+        if (mLayerPaint != null) {
+            p.set(mLayerPaint);
+        } else {
+            p.reset();
+        }
+        p.setAlpha(Math.round(p.getAlpha() * alpha));
+        return p;
     }
 
     /**
@@ -5401,17 +5430,32 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         accessibility().labelFor = p0;
     }
     /**
-     * Redraws as AOSP does; layers are not drawn apart here, so the paint is not applied (see
-     * {@link #setLayerType}).
+     * The paint the view's layer is drawn back with (its alpha, blend mode and color filter),
+     * as AOSP. Takes effect only while the view has a layer.
      */
     public void setLayerPaint(android.graphics.Paint p0) {
+        mLayerPaint = p0;
         if (getLayerType() != LAYER_TYPE_NONE) {
             invalidate();
         }
     }
+    /**
+     * As AOSP, a view with a layer (software or hardware alike) draws into an offscreen
+     * buffer that is then drawn back with {@code p1}: blend modes inside it, such as an
+     * eraser's CLEAR or a fade's DST_OUT, act on the view's own drawing only, never on what is
+     * beneath it in the window. The layer is redrawn every frame (no caching).
+     */
     public void setLayerType(int p0, android.graphics.Paint p1) {
-        // Layers are a rendering hint; everything draws in one pass.
+        if (p0 < LAYER_TYPE_NONE || p0 > LAYER_TYPE_HARDWARE) {
+            throw new IllegalArgumentException("Layer type can only be one of: LAYER_TYPE_NONE, "
+                    + "LAYER_TYPE_SOFTWARE or LAYER_TYPE_HARDWARE");
+        }
+        boolean changed = p0 != mLayerType || p1 != mLayerPaint;
         mLayerType = p0;
+        mLayerPaint = p1;
+        if (changed) {
+            invalidate();
+        }
     }
     public final void setLeftTopRightBottom(int p0, int p1, int p2, int p3) {
         setFrame(p0, p1, p2, p3);
