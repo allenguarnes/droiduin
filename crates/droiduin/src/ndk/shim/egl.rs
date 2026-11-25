@@ -10,18 +10,31 @@
 //! - `eglSwapBuffers`, `eglSwapInterval`, `eglDestroySurface`, `eglTerminate` and
 //!   `eglGetError` follow our window surfaces; `eglGetProcAddress` answers these too.
 //! - `eglPresentationTimeANDROID` is accepted and ignored.
-//! - `eglGetNativeClientBufferANDROID` fails (`EGL_BAD_PARAMETER`): an `AHardwareBuffer` is
-//!   CPU memory the host's EGL can't import ([`super::hardware_buffer`]).
+//! - `AHardwareBuffer`s as images: `eglGetNativeClientBufferANDROID` returns the buffer
+//!   itself, and `eglCreateImageKHR`/`eglCreateImage` with `EGL_NATIVE_BUFFER_ANDROID` make a
+//!   host image of its texture ([`super::hardware_buffer`]); `eglDestroyImageKHR` drops the
+//!   image's buffer reference. `eglQueryString(EGL_EXTENSIONS)` of a display adds
+//!   [`NATIVE_BUFFER_EXTENSIONS`]. Other image targets are the host's.
 //!
 //! GLES (`libGLESv2.so`, `libGLESv3.so`) is the host's library as is. Extension functions
 //! the host libraries don't export (`eglCreateImageKHR`, `glEGLImageTargetTexture2DOES`)
 //! bind through the host's `eglGetProcAddress`, as Android's libEGL exports them.
 //!
-//! Spec references: EGL 1.5; EGL_KHR_platform_android, EGL_ANDROID_presentation_time.
+//! Spec references: EGL 1.5; EGL_KHR_platform_android, EGL_ANDROID_presentation_time,
+//! EGL_ANDROID_get_native_client_buffer, EGL_ANDROID_image_native_buffer.
 
-use std::ffi::{CStr, c_char, c_void};
+use std::{
+    ffi::{CStr, CString, c_char, c_void},
+    sync::{Mutex, PoisonError},
+};
 
-use super::{SystemLib, android::VM, host_symbol, platform, system_lib, window::window};
+use super::{
+    SystemLib, android::VM, hardware_buffer, host_symbol, platform, system_lib, window::window,
+};
+
+/// The Android extensions our displays add for `AHardwareBuffer` images.
+pub(crate) const NATIVE_BUFFER_EXTENSIONS: &str =
+    "EGL_ANDROID_get_native_client_buffer EGL_ANDROID_image_native_buffer";
 
 type Dpy = usize;
 type B = u32;
@@ -31,6 +44,8 @@ const BAD_NATIVE_WINDOW: i32 = 0x300B;
 const BAD_PARAMETER: i32 = 0x300C;
 const NOT_INITIALIZED: i32 = 0x3001;
 const PLATFORM_ANDROID_KHR: u32 = 0x3141;
+const EXTENSIONS: i32 = 0x3055;
+const NATIVE_BUFFER_ANDROID: u32 = 0x3140;
 
 pub(super) fn lookup(name: &[u8]) -> Option<usize> {
     Some(match name {
@@ -54,6 +69,10 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"eglGetProcAddress" => get_proc_address as *const () as usize,
         b"eglPresentationTimeANDROID" => presentation_time as *const () as usize,
         b"eglGetNativeClientBufferANDROID" => native_client_buffer as *const () as usize,
+        b"eglCreateImageKHR" => create_image_khr as *const () as usize,
+        b"eglCreateImage" => create_image as *const () as usize,
+        b"eglDestroyImageKHR" | b"eglDestroyImage" => destroy_image as *const () as usize,
+        b"eglQueryString" => query_string as *const () as usize,
         _ => return None,
     })
 }
@@ -62,9 +81,11 @@ fn egl_lib() -> &'static SystemLib {
     system_lib("libEGL.so").expect("libEGL.so is a system library")
 }
 
-/// The host libEGL function `name`, as type `F`.
-fn host<F: Copy>(name: &CStr) -> Option<F> {
-    let a = host_symbol(egl_lib(), name.to_bytes())?;
+/// The host libEGL function `name` (or a GLES or extension function, through
+/// `eglGetProcAddress`), as type `F`.
+pub(super) fn host<F: Copy>(name: &CStr) -> Option<F> {
+    let a = host_symbol(egl_lib(), name.to_bytes())
+        .or_else(|| extension(egl_lib(), name.to_bytes()))?;
     // SAFETY: `F` is the C signature of the EGL function `name` (see the callers).
     Some(unsafe { std::mem::transmute_copy::<usize, F>(&a) })
 }
@@ -275,9 +296,102 @@ pub(super) fn extension(lib: &SystemLib, name: &[u8]) -> Option<usize> {
     (a != 0).then_some(a)
 }
 
-/// `eglGetNativeClientBufferANDROID`: our buffers are CPU memory, nothing EGL can import.
-extern "C" fn native_client_buffer(_buffer: *const c_void) -> usize {
-    fail(BAD_PARAMETER)
+/// `eglGetNativeClientBufferANDROID`: the client buffer is the `AHardwareBuffer*` itself.
+extern "C" fn native_client_buffer(buffer: *const c_void) -> usize {
+    if buffer.is_null() {
+        return fail(BAD_PARAMETER);
+    }
+    buffer as usize
+}
+
+/// An image of an `AHardwareBuffer` (`EGL_NATIVE_BUFFER_ANDROID`), `EGL_NO_IMAGE` with
+/// `EGL_BAD_PARAMETER` if it has no GL form.
+///
+/// # Safety
+/// `buffer` is null or a client buffer from [`native_client_buffer`].
+unsafe fn native_image(dpy: Dpy, buffer: *mut c_void) -> usize {
+    // SAFETY: per the contract.
+    match unsafe { hardware_buffer::create_image(dpy, buffer) } {
+        0 => fail(BAD_PARAMETER),
+        image => image,
+    }
+}
+
+unsafe extern "C" fn create_image_khr(
+    dpy: Dpy,
+    ctx: usize,
+    target: u32,
+    buffer: *mut c_void,
+    attrs: *const i32,
+) -> usize {
+    if target == NATIVE_BUFFER_ANDROID {
+        // SAFETY: the app's client buffer for this target.
+        return unsafe { native_image(dpy, buffer) };
+    }
+    type F = unsafe extern "C" fn(Dpy, usize, u32, *mut c_void, *const i32) -> usize;
+    match host::<F>(c"eglCreateImageKHR") {
+        // SAFETY: forwarding the app's arguments.
+        Some(f) => unsafe { f(dpy, ctx, target, buffer, attrs) },
+        None => fail(BAD_PARAMETER),
+    }
+}
+
+unsafe extern "C" fn create_image(
+    dpy: Dpy,
+    ctx: usize,
+    target: u32,
+    buffer: *mut c_void,
+    attrs: *const isize,
+) -> usize {
+    if target == NATIVE_BUFFER_ANDROID {
+        // SAFETY: the app's client buffer for this target.
+        return unsafe { native_image(dpy, buffer) };
+    }
+    type F = unsafe extern "C" fn(Dpy, usize, u32, *mut c_void, *const isize) -> usize;
+    match host::<F>(c"eglCreateImage") {
+        // SAFETY: forwarding the app's arguments.
+        Some(f) => unsafe { f(dpy, ctx, target, buffer, attrs) },
+        None => fail(BAD_PARAMETER),
+    }
+}
+
+unsafe extern "C" fn destroy_image(dpy: Dpy, image: usize) -> B {
+    type F = unsafe extern "C" fn(Dpy, usize) -> B;
+    let Some(f) = host::<F>(c"eglDestroyImageKHR").or_else(|| host::<F>(c"eglDestroyImage")) else {
+        return fail(NOT_INITIALIZED);
+    };
+    // SAFETY: forwarding the app's arguments.
+    let ok = unsafe { f(dpy, image) };
+    if ok != 0 {
+        hardware_buffer::image_destroyed(image);
+    }
+    ok
+}
+
+/// `eglQueryString`; a display's `EGL_EXTENSIONS` also lists [`NATIVE_BUFFER_EXTENSIONS`].
+unsafe extern "C" fn query_string(dpy: Dpy, name: i32) -> *const c_char {
+    type F = unsafe extern "C" fn(Dpy, i32) -> *const c_char;
+    let Some(f) = host::<F>(c"eglQueryString") else {
+        return fail::<usize>(NOT_INITIALIZED) as *const c_char;
+    };
+    // SAFETY: forwarding the app's arguments.
+    let s = unsafe { f(dpy, name) };
+    if s.is_null() || name != EXTENSIONS || dpy == 0 {
+        return s;
+    }
+    // One string per display, kept for the process (EGL's strings live as long as it).
+    static WITH_OURS: Mutex<Vec<(Dpy, CString)>> = Mutex::new(Vec::new());
+    let mut all = WITH_OURS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, ours)) = all.iter().find(|(d, _)| *d == dpy) {
+        return ours.as_ptr();
+    }
+    // SAFETY: a NUL-terminated string from libEGL.
+    let host = unsafe { CStr::from_ptr(s) }.to_string_lossy();
+    let ours =
+        CString::new(format!("{} {NATIVE_BUFFER_EXTENSIONS}", host.trim_end())).unwrap_or_default();
+    let p = ours.as_ptr();
+    all.push((dpy, ours));
+    p
 }
 
 extern "C" fn presentation_time(_dpy: Dpy, _surface: usize, _nanos: i64) -> B {

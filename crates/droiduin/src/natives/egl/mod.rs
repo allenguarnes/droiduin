@@ -262,7 +262,16 @@ extern "system" fn query_string(env: JNIEnv, _: JClass, dpy: jlong, name: jint) 
         return std::ptr::null_mut();
     }
     // SAFETY: a NUL-terminated string owned by libEGL.
-    let s = unsafe { CStr::from_ptr(s) }.to_string_lossy();
+    let mut s = unsafe { CStr::from_ptr(s) }.to_string_lossy();
+    if name == EXTENSIONS && dpy != 0 {
+        // Native code makes AHardwareBuffer images on this display (the NDK shim).
+        s = format!(
+            "{} {}",
+            s.trim_end(),
+            crate::ndk::shim::NATIVE_BUFFER_EXTENSIONS
+        )
+        .into();
+    }
     env.new_string(s)
         .map_or(std::ptr::null_mut(), |s| s.into_raw())
 }

@@ -14,7 +14,9 @@
 # while a MutableCallSite is retargeted) never reaching the app's own SIGILL handler,
 # AAssetManager_open, AndroidBitmap pixels written natively and read in Java, a Java
 # HardwareBuffer written natively through AHardwareBuffer_lock and read back through
-# Bitmap.wrapHardwareBuffer, a native YUV AHardwareBuffer's planes and its Java object, ELF TLS
+# Bitmap.wrapHardwareBuffer, a native YUV AHardwareBuffer's planes and its Java object,
+# AHardwareBuffers as EGLImages on a surfaceless GLES 3 context (cleared through a texture FBO
+# and a renderbuffer FBO and read under a CPU lock; written under a lock and sampled), ELF TLS
 # (__thread through __tls_get_addr and TLS descriptors) on two threads, getaddrinfo, regex,
 # semaphores, an A-law decode through libmediandk's AMediaCodec (an unknown type refused),
 # an OpenSL ES buffer queue played on the null sink, an OpenSL ES recorder (voice
@@ -35,7 +37,7 @@
 # back as Back, which finishes it. Last, its Vulkan variant (VulkanActivity,
 # jni/vulkan_app.c: VK_KHR_android_surface on Wayland) does the same on a GPU cage
 # (--renderer gles2); skipped without a render node, Vulkan headers, a GPU cage or a Vulkan
-# device that presents. Prints the load and AndroidBitmap lock timings.
+# device that presents. Prints the load, AndroidBitmap and 1080p AHardwareBuffer lock timings.
 set -eu
 cd "$(dirname "$0")/../.."
 # Installs never reach the user's ~/.local/share; keep the gate's own target/ dir.
@@ -62,6 +64,7 @@ D/Ndk: jit traps seen=true app=0
 D/Ndk: asset hello from an asset (20 bytes) missing=null
 D/Ndk: bitmap 1080x1920 stride 4320 format 1 first 336699ff java ff112233 80ff0000
 D/Ndk: hardwareBuffer 4x2 format 1 stride 4 unlock 0 fence -1 wrap ff112233 mutable=false closed=true yuv=6x4/35 depth=false
+D/Ndk: hardwareBufferGl ext=1 fbo=8cd5 gpu 336699ff 336699ff rb ff0000ff cpu 00ff00ff 0000ffff destroyed=1 err=0
 D/Ndk: tls main 6 60 thread 5 9 then 77
 D/Ndk: net 127.0.0.1:80 family 2 canon ok
 D/Ndk: regex comp 0 nsub 2 exec 0 [4,10) [4,7) [8,10) miss 1
@@ -82,7 +85,7 @@ log=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework
     exit 1
 }
 # Timings vary; the surface lines come from two callbacks in either order.
-got=$(echo "$log" | grep '^[DI]/Ndk' | grep -v 'lock+unlock\|sles 30 buffers in\|sles record 20 buffers in\|Ndk: window\|Ndk: gl' || true)
+got=$(echo "$log" | grep '^[DI]/Ndk' | grep -v 'lock+unlock\|hardware buffer 1920x1080\|sles 30 buffers in\|sles record 20 buffers in\|Ndk: window\|Ndk: gl' || true)
 if [ "$got" != "$want" ] || ! echo "$log" | grep -qxF "$window" || ! echo "$log" | grep -qxF "$gl"
 then
     echo "FAIL: unexpected output:" >&2
@@ -253,7 +256,7 @@ else
     fi
 fi
 
-echo "$log" | sed -n 's/^I\/droiduin: native /  /p; s/^I\/NdkNative: \(bitmap.*\)/  \1/p'
+echo "$log" | sed -n 's/^I\/droiduin: native /  /p; s/^I\/NdkNative: \(bitmap.*\|hardware buffer.*\)/  \1/p'
 echo "ok: ndk (headless + live cage: ANativeWindow, EGL/GLES, OpenSL ES, TLS, libc translations)"
 echo "ok: ndk NativeActivity (cage: lifecycle, ALooper, AInputQueue, AChoreographer, EGL)"
 echo "$vulkan_result"
