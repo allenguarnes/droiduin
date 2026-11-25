@@ -16,7 +16,8 @@
 //!   `universal.apk` only when there is nothing else.
 //!
 //! An `.xapk`'s expansion files (`Android/obb/<package>/*.obb`) go to the app's OBB dir
-//! (`Context.getObbDir`: `Android/obb/<package>` in the shared storage the app sees now).
+//! (`Context.getObbDir`: `Android/obb/<package>` in `data/media/0`, shown to the app in
+//! every storage mode).
 //! Older `.apkm` files are encrypted: their APKs are not zips, which is refused with a hint.
 
 use std::{

@@ -35,12 +35,10 @@ pub(super) struct Storage {
     pub media0: PathBuf,
     /// The host directory shown there: `media0` itself (storage Allow) or the app's own.
     pub root: PathBuf,
-    /// The app's external files dir (`Android/data/<pkg>` under the shared root), shown in
-    /// every mode.
-    pub ext: PathBuf,
-    /// Its path under `media0`.
-    pub ext_rel: PathBuf,
-    /// Hide other apps' `Android/data` (when `root` is the shared one).
+    /// The app's own dirs (`Android/data/<pkg>`, `Android/obb/<pkg>`), relative: always
+    /// kept in `media0` and shown in every mode.
+    pub own: Vec<PathBuf>,
+    /// Hide other apps' dirs beside them (when `root` is the shared one).
     pub hide_others: bool,
     /// Host folders shown as `<name>` under the storage root (storage Allow).
     pub folders: Vec<(&'static str, PathBuf)>,
@@ -327,28 +325,38 @@ fn dev(dev: &Path) -> io::Result<()> {
 /// Shows the app's storage at `media0` (see [`Storage`]).
 fn storage(root: &Path, s: &Storage) -> io::Result<()> {
     fs::create_dir_all(&s.root)?;
-    fs::create_dir_all(&s.ext)?;
-    // The external files dir is staged first: what is mounted next may cover it.
+    // The app's own dirs are staged first: what is mounted next may cover them.
     let stage = root.join(".stage");
-    fs::create_dir(&stage)?;
-    bind(&s.ext, &stage)?;
+    let staged: Vec<PathBuf> = (0..s.own.len())
+        .map(|i| stage.join(i.to_string()))
+        .collect();
+    for (rel, dir) in s.own.iter().zip(&staged) {
+        let src = s.media0.join(rel);
+        fs::create_dir_all(&src)?;
+        fs::create_dir_all(dir)?;
+        bind(&src, dir)?;
+    }
     let media = at(root, &s.media0);
     fs::create_dir_all(&media)?;
     bind(&s.root, &media)?;
     if s.hide_others {
-        let others = media.join("Android/data");
-        fs::create_dir_all(&others)?;
-        tmpfs(&others, c"mode=0755")?;
+        for others in s.own.iter().filter_map(|rel| rel.parent()) {
+            let others = media.join(others);
+            fs::create_dir_all(&others)?;
+            tmpfs(&others, c"mode=0755")?;
+        }
     }
-    let ext = media.join(&s.ext_rel);
-    fs::create_dir_all(&ext)?;
-    bind(&stage, &ext)?;
-    // SAFETY: umount2(2) of the stage mounted above.
-    check(
-        unsafe { libc::umount2(c(&stage).as_ptr(), libc::MNT_DETACH) },
-        || "unmount the stage".into(),
-    )?;
-    fs::remove_dir(&stage)?;
+    for (rel, dir) in s.own.iter().zip(&staged) {
+        let dst = media.join(rel);
+        fs::create_dir_all(&dst)?;
+        bind(dir, &dst)?;
+        // SAFETY: umount2(2) of the stage mounted above.
+        check(
+            unsafe { libc::umount2(c(dir).as_ptr(), libc::MNT_DETACH) },
+            || "unmount the stage".into(),
+        )?;
+    }
+    fs::remove_dir_all(&stage)?;
     for (name, host) in &s.folders {
         let dst = media.join(name);
         fs::create_dir_all(&dst)?;

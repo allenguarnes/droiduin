@@ -183,10 +183,9 @@ pub fn install(args: &[String]) -> Result<()> {
         manifest.version_name
     );
     if let Some(bundle) = &bundle {
-        // `Context.getObbDir`: in the shared storage the app sees now (see `sandbox`).
-        let perms = settings::Permissions::load(&permissions)?;
-        let (storage, _) = crate::sandbox::shared_storage(&prefix.root, package, &perms);
-        let obb_dir = storage.join("Android/obb").join(package);
+        // `Context.getObbDir`, which stays in `data/media/0` in every storage mode (see
+        // `sandbox`).
+        let obb_dir = prefix.root.join("data/media/0/Android/obb").join(package);
         let obbs = bundle.install_obbs(&obb_dir)?;
         if !obbs.is_empty() {
             println!(
@@ -424,8 +423,12 @@ pub fn uninstall(args: &[String]) -> Result<()> {
     remove_dir(&app_dir)?;
     if !keep_data {
         remove_dir(&prefix.data_dir(package))?;
-        // Its shared storage of its own (see `sandbox`), as Android drops it with the app.
+        // Its shared storage of its own and its dirs in the shared one (see `sandbox`), as
+        // Android drops them with the app.
         remove_dir(&prefix.root.join("data/media/private").join(package))?;
+        for dir in crate::sandbox::OWN_DIRS {
+            remove_dir(&prefix.root.join("data/media/0").join(dir).join(package))?;
+        }
     }
     // Its permissions and the hub's choices for it go even when its data stays, as Android
     // drops an app's grants with it.

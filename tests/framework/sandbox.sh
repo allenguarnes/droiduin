@@ -5,15 +5,18 @@
 # (tests/hub/bus.conf: no service activation) with a fake notifications service on it, and
 # a fake XDG user-dirs whose Download folder lies under target/. Per storage permission:
 # - Allow: Java and native code can't read the secret or list the home; /sdcard/Download is
-#   the mapped host folder (files land there); getExternalFilesDir works; the opened file
+#   the mapped host folder (files land there); getExternalFilesDir works; getObbDir reads an
+#   expansion file in data/media/0 and other apps' OBB dirs are hidden; the opened file
 #   reaches the app, also when the app already runs; D-Bus through the proxy allows
 #   notifications, refuses another name, and the real bus socket is out of reach;
-# - Allow privately: app-only storage, the host folder untouched;
+# - Allow privately: app-only storage, the host folder untouched, the same external files
+#   and OBB dirs;
 # - Don't allow: the same storage, the permission check says denied;
 # - Full access: nothing hidden, no proxy;
 # - two prefixes running the app at once: each run keeps its own per-run dir and host
 #   process, so "open with" and host requests (a setting) of each reach its own prefix;
-# - DROIDUIN_NO_USERNS=1: unsandboxed, with the warning and the hub's status file.
+# - DROIDUIN_NO_USERNS=1: unsandboxed, with the warning and the hub's status file; getObbDir
+#   still reads the expansion file.
 # The bus socket lives in a short dir of its own in $XDG_RUNTIME_DIR (a path under the fake
 # home would pass the sun_path limit), which the sandbox hides as well; the runs use that dir
 # as their XDG_RUNTIME_DIR, so their sockets never land in the inherited one.
@@ -83,11 +86,14 @@ sandboxed() { # sandboxed <storage permission>
 D/Sandbox: home java=0 native=0
 D/Sandbox: download write=ok,ok read=n,j
 D/Sandbox: extfiles write=ok native=x
+D/Sandbox: obb java=o native=o others=1
 D/Sandbox: permission storage=$1
 D/Sandbox: opened file java=opened-doc native=opened-doc
 D/Sandbox: dbus allowed=reply refused=error:org.freedesktop.DBus.Error.AccessDenied direct=E2"
 }
 ext=$root/data/media/0/Android/data/$pkg/files/ext.txt
+mkdir -p "$root/data/media/0/Android/obb/$pkg" "$root/data/media/0/Android/obb/com.example.other"
+printf o > "$root/data/media/0/Android/obb/$pkg/main.1.obb"
 
 got=$(run_app allow)
 check "storage Allow" "$(sandboxed granted)" "$got"
@@ -173,6 +179,7 @@ check "Full access" "D/Sandbox: secret java=s3cret native=s3cret
 D/Sandbox: home java=$home_count native=$home_count
 D/Sandbox: download write=ok,ok read=n,j
 D/Sandbox: extfiles write=ok native=x
+D/Sandbox: obb java=o native=o others=1
 D/Sandbox: permission storage=granted
 D/Sandbox: opened file java=opened-doc native=opened-doc
 D/Sandbox: dbus allowed=reply refused=error:org.freedesktop.DBus.Error.ServiceUnknown direct=reply" \
@@ -181,6 +188,8 @@ D/Sandbox: dbus allowed=reply refused=error:org.freedesktop.DBus.Error.ServiceUn
 got=$(DROIDUIN_NO_USERNS=1 run_app private)
 echo "$got" | grep -q '^D/Sandbox: secret java=s3cret' ||
     { echo "FAIL: no-userns run did not run on the host: $got" >&2; fail=1; }
+echo "$got" | grep -q '^D/Sandbox: obb java=o ' ||
+    { echo "FAIL: no-userns run did not read its OBB file: $got" >&2; fail=1; }
 grep -q '^W/droiduin: not sandboxed on this system' "$t/run-private.log" ||
     { echo "FAIL: no-userns run logged no warning" >&2; fail=1; }
 grep -q '^unavailable: ' "$root/data/system/sandbox_status" ||

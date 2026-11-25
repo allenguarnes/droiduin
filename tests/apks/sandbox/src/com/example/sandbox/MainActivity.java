@@ -57,6 +57,12 @@ public class MainActivity extends Activity {
         Log.d(TAG, "extfiles write=" + extWrite + " native=" + nativeRead(
                 "/sdcard/Android/data/com.example.sandbox/files/ext.txt"));
 
+        // An expansion file the test placed in the prefix's data/media/0; other apps' OBB
+        // dirs are hidden.
+        Log.d(TAG, "obb java=" + javaRead(new File(getObbDir(), "main.1.obb").getPath())
+                + " native=" + nativeRead("/sdcard/Android/obb/com.example.sandbox/main.1.obb")
+                + " others=" + nativeList("/sdcard/Android/obb"));
+
         Log.d(TAG, "permission storage=" + (checkSelfPermission(
                 "android.permission.READ_EXTERNAL_STORAGE") == 0 ? "granted" : "denied"));
 
