@@ -12,7 +12,11 @@
 #    orange around a card; screenshot). Wait hides it (the orange is back) and it comes back
 #    after another 5 s; Force quit ends every process of the app at once (supervisor, app
 #    process, sandbox), and the run records status 143: stopped, not crashed.
-# 3. Busy: hung past the ANR threshold (the "not responding" log line, once input waits), a
+# 3. Frozen (interactive.close=freeze: hung, then the whole process SIGSTOPped 1.5 s after the
+#    click), then Close: the prompt can never come up, but its watchdog had told the
+#    supervisor a close is pending, and once those notices stop for 3 s the supervisor stops
+#    the app (status 143) without a prompt.
+# 4. Busy: hung past the ANR threshold (the "not responding" log line, once input waits), a
 #    click on the window brings up the prompt (screenshot); Force quit ends the app.
 # The prompt's layout is unit-tested in crates/droiduin/src/display/caption/prompt.rs.
 set -eu
@@ -134,7 +138,30 @@ status hung 143
     exit 1
 }
 
-# 3. Busy past the ANR threshold: a click brings up the prompt.
+# 3. Close, then the whole process freezes: the supervisor stops it.
+cat > "$root/frozen.steps" << EOF
+wait-log "^I/Window: First frame on screen" 30000
+wait 300
+click 210 495
+wait-log "^D/Close: second created"
+wait 800
+click 210 300
+wait-log "^D/Close: freezing$"
+wait 300
+click 398 20
+wait-exit 10000
+EOF
+run frozen freeze
+want frozen 'stopped answering after a close$'
+want frozen '^I/droiduin: stopping the app now$'
+want frozen '^app exit 143$'
+status frozen 143
+! grep -q 'not-responding prompt shown' "$root/frozen.log" || {
+    echo "FAIL: frozen: a frozen process drew the prompt" >&2
+    exit 1
+}
+
+# 4. Busy past the ANR threshold: a click brings up the prompt.
 cat > "$root/busy.steps" << EOF
 wait-log "^I/Window: First frame on screen" 30000
 wait 300
@@ -158,4 +185,4 @@ want busy '^I/droiduin: window 0: not-responding prompt: Force quit$'
 want busy '^app exit 143$'
 status busy 143
 
-echo "ok: close (Close removes the task: 2 activities, onTaskRemoved, exit 0; a hung app gets the not-responding prompt 5 s after Close, Wait hides it until the next 5 s, Force quit ends the sandboxed process tree as stopped; a click on an ANR'd window brings it up)"
+echo "ok: close (Close removes the task: 2 activities, onTaskRemoved, exit 0; a hung app gets the not-responding prompt 5 s after Close, Wait hides it until the next 5 s, Force quit ends the sandboxed process tree as stopped; an app frozen whole after Close is stopped by the supervisor; a click on an ANR'd window brings it up)"

@@ -17,6 +17,13 @@
 //! [`STOP_GRACE`] (or SIGKILL at once when its one-byte body is 1), and the supervisor exits
 //! as if SIGTERM had ended the app, which the hub shows as stopped, not crashed.
 //!
+//! [`CLOSING`] keeps that Force quit within reach when the process that should answer it
+//! freezes whole (stopped, ptrace-suspended, its prompt thread blocked): while a close the
+//! user asked for is unanswered, the process's prompt thread (`display::hang`) sends one
+//! every [`CLOSING_EVERY`] with its pid and a one-byte body of 1, and a body of 0 once the
+//! close is answered or dropped. A process with a close pending that stays silent for
+//! [`CLOSING_SILENCE`] is stopped as a Force quit would: the user already asked for it to go.
+//!
 //! The supervisor never reads envelopes. A running process gets them in its inbox, a
 //! `SOCK_SEQPACKET` pair made when it was forked; a process that does not run is forked with
 //! the envelope already in its inbox ([`Start::Envelope`]), and its startup reads it there.
@@ -43,6 +50,7 @@ use std::{
         OnceLock,
         atomic::{AtomicI32, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 /// Most processes an app gets; the manifest's further process names run in the main process.
@@ -55,8 +63,14 @@ pub(crate) const IF_RUNNING: u16 = 0x8000;
 pub(crate) const SIGNAL: u16 = u16::MAX;
 /// Header of a stop request.
 pub(crate) const STOP: u16 = u16::MAX - 1;
+/// Header of a close-pending notice.
+pub(crate) const CLOSING: u16 = u16::MAX - 2;
 /// How long a stop waits for the app's processes to end on SIGTERM before killing them.
-const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+const STOP_GRACE: Duration = Duration::from_secs(2);
+/// How often a process with a close pending says so.
+pub(crate) const CLOSING_EVERY: Duration = Duration::from_millis(500);
+/// How long a process with a close pending may stay silent before the app is stopped.
+const CLOSING_SILENCE: Duration = Duration::from_secs(3);
 
 /// How an app process came to be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,6 +131,15 @@ pub(crate) fn stop(now: bool) -> io::Result<()> {
     let mut msg = STOP.to_le_bytes().to_vec();
     msg.push(now as u8);
     send_on(&channel()?.control, &msg, 0)
+}
+
+/// Tells the supervisor whether a close the user asked for is still unanswered in this
+/// process (see [`CLOSING`]). Never blocks.
+pub(crate) fn closing(pending: bool) -> io::Result<()> {
+    let mut msg = CLOSING.to_le_bytes().to_vec();
+    msg.extend_from_slice(&(std::process::id() as i32).to_le_bytes());
+    msg.push(pending as u8);
+    send_on(&channel()?.control, &msg, libc::MSG_DONTWAIT)
 }
 
 /// The next envelope in this process's inbox, waiting for it; `None` once the supervisor is
@@ -200,6 +223,10 @@ enum Request<'a> {
     Stop {
         now: bool,
     },
+    Closing {
+        pid: i32,
+        pending: bool,
+    },
 }
 
 /// Checks request `msg` for a list of `count` processes.
@@ -213,6 +240,15 @@ fn parse(msg: &[u8], count: usize) -> Result<Request<'_>, &'static str> {
         return match *body {
             [now @ (0 | 1)] => Ok(Request::Stop { now: now == 1 }),
             _ => Err("bad stop request"),
+        };
+    }
+    if header == CLOSING {
+        return match *body {
+            [a, b, c, d, pending @ (0 | 1)] => Ok(Request::Closing {
+                pid: i32::from_le_bytes([a, b, c, d]),
+                pending: pending == 1,
+            }),
+            _ => Err("bad closing request"),
         };
     }
     if header == SIGNAL {
@@ -248,6 +284,8 @@ struct Child {
     pid: libc::pid_t,
     pidfd: OwnedFd,
     inbox: OwnedFd,
+    /// A close is pending in it: the app is stopped unless it says so again before this.
+    closing: Option<Instant>,
 }
 
 struct Supervisor<'a> {
@@ -314,11 +352,32 @@ impl Supervisor<'_> {
         if let Some(l) = watch {
             fds.push(pollfd(l.as_raw_fd()));
         }
+        let deadline = self
+            .children
+            .iter()
+            .flatten()
+            .filter_map(|c| c.closing)
+            .min();
+        let timeout = deadline.map_or(-1, |d| {
+            d.saturating_duration_since(Instant::now()).as_millis() as i32 + 1
+        });
         // SAFETY: poll(2) on a live array of its length; EINTR just loops.
-        unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) };
+        unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout) };
         self.reap();
         if let Some(role) = self.drain() {
             return Some(role);
+        }
+        let now = Instant::now();
+        let silent = self.children.iter().enumerate().find_map(|(i, c)| {
+            let c = c.as_ref()?;
+            c.closing.is_some_and(|d| d <= now).then_some((i, c.pid))
+        });
+        if let Some((i, pid)) = silent {
+            eprintln!(
+                "W/droiduin: process {} (pid {pid}) stopped answering after a close",
+                self.names[i]
+            );
+            self.stop(true);
         }
         let launch = watch.is_some() && fds.last().is_some_and(|f| f.revents != 0);
         if launch
@@ -388,6 +447,11 @@ impl Supervisor<'_> {
             match parse(&buf[..n], self.names.len()) {
                 Ok(Request::Signal { pid, sig }) => self.signal(pid, sig),
                 Ok(Request::Stop { now }) => self.stop(now),
+                Ok(Request::Closing { pid, pending }) => {
+                    if let Some(c) = self.children.iter_mut().flatten().find(|c| c.pid == pid) {
+                        c.closing = pending.then(|| Instant::now() + CLOSING_SILENCE);
+                    }
+                }
                 Ok(Request::Deliver {
                     index,
                     if_running,
@@ -440,9 +504,9 @@ impl Supervisor<'_> {
         );
         if !now {
             self.kill_all(libc::SIGTERM);
-            let deadline = std::time::Instant::now() + STOP_GRACE;
+            let deadline = Instant::now() + STOP_GRACE;
             while self.children.iter().any(Option::is_some) {
-                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                let left = deadline.saturating_duration_since(Instant::now());
                 if left.is_zero() {
                     break;
                 }
@@ -521,6 +585,7 @@ impl Supervisor<'_> {
             // SAFETY: pidfd_open returned a new descriptor we own.
             pidfd: unsafe { OwnedFd::from_raw_fd(pidfd) },
             inbox: ours,
+            closing: None,
         });
         eprintln!("I/droiduin: process {name} started (pid {pid})");
         None
@@ -725,6 +790,30 @@ mod tests {
         );
         assert_eq!(parse(&request(STOP, &[]), 1), Err("bad stop request"));
         assert_eq!(parse(&request(STOP, &[2]), 1), Err("bad stop request"));
+    }
+
+    #[test]
+    fn checks_closing_requests() {
+        let body = [&7i32.to_le_bytes()[..], &[1]].concat();
+        assert_eq!(
+            parse(&request(CLOSING, &body), 1),
+            Ok(Request::Closing {
+                pid: 7,
+                pending: true
+            })
+        );
+        let body = [&7i32.to_le_bytes()[..], &[0]].concat();
+        assert_eq!(
+            parse(&request(CLOSING, &body), 1),
+            Ok(Request::Closing {
+                pid: 7,
+                pending: false
+            })
+        );
+        assert_eq!(
+            parse(&request(CLOSING, &body[..4]), 1),
+            Err("bad closing request")
+        );
     }
 
     /// An envelope sent before the receiving end is read stays queued, whole.

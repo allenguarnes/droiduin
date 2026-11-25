@@ -19,6 +19,13 @@
 //!
 //! The watchdog reads the socket like the subsurface producers do: it polls before reading,
 //! and wakes the main thread after a read, which may have queued events for it.
+//!
+//! Force quit needs the watchdog itself to run, and nothing in the process can promise that:
+//! the whole process may be frozen (stopped, or ptrace-suspended while a crash reporter
+//! writes a minidump), or the watchdog blocked on a read or a lock. So while a close the user
+//! asked for is unanswered (pending, or its prompt shown), the watchdog tells the supervisor
+//! so every `supervisor::CLOSING_EVERY` from its loop, and that it is over once it is; the
+//! supervisor stops the app when those notices stop coming while a close is pending.
 
 use std::{
     fs::File,
@@ -149,6 +156,7 @@ impl Hang {
             pointer: None,
             focus: None,
             pos: (0.0, 0.0),
+            closing: None,
         };
         let thread = {
             let conn = conn.clone();
@@ -278,6 +286,8 @@ struct Watch {
     /// The surface the pointer is on, and where (surface-local, logical).
     focus: Option<WlSurface>,
     pos: (f64, f64),
+    /// When the supervisor last heard that a close is pending here; `None` when none is.
+    closing: Option<Instant>,
 }
 
 fn run(conn: &Connection, mut queue: EventQueue<Watch>, mut watch: Watch, stop: &OwnedFd) {
@@ -345,6 +355,22 @@ impl Watch {
             let (window, reason) = (s.window, s.reason);
             self.show(&mut p, window, reason);
         }
+        let closing =
+            p.close.is_some() || p.shown.as_ref().is_some_and(|s| s.reason == Reason::Close);
+        drop(p);
+        self.tell_supervisor(closing);
+    }
+
+    /// Keeps the supervisor's view of a pending close current (see the module docs).
+    fn tell_supervisor(&mut self, closing: bool) {
+        match (closing, self.closing) {
+            (true, Some(t)) if t.elapsed() < crate::supervisor::CLOSING_EVERY => return,
+            (false, None) => return,
+            _ => {}
+        }
+        // Without a supervisor (or with its socket full) there is no one else to tell.
+        let _ = crate::supervisor::closing(closing);
+        self.closing = closing.then(Instant::now);
     }
 
     /// Draws the prompt on `window`'s surface (again, when shown).
@@ -476,6 +502,13 @@ impl Watch {
             // A click on a window whose app is stalled past the ANR threshold.
             self.show(&mut p, window, Reason::Busy);
         }
+    }
+}
+
+impl Drop for Watch {
+    /// The watchdog ends with the display (or a connection error): no notices after this.
+    fn drop(&mut self) {
+        self.tell_supervisor(false);
     }
 }
 

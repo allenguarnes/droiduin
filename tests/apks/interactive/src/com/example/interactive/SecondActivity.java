@@ -10,7 +10,10 @@ import android.widget.LinearLayout;
 /**
  * The second Activity of {@code interactive.close} (tag {@code Close}): a window-filling
  * orange (#ff8800) Button that, with {@code interactive.close=hang}, blocks the main thread for 30 s
- * when clicked; another value does nothing on click. Logs its creation and destruction.
+ * when clicked; with {@code interactive.close=freeze} it does the same and, 1.5 s after the
+ * click, stops the whole process (SIGSTOP through the supervisor), as a crash reporter
+ * suspends every thread; another value does nothing on click. Logs its creation and
+ * destruction.
  */
 public class SecondActivity extends Activity {
     @Override
@@ -24,7 +27,18 @@ public class SecondActivity extends Activity {
         button.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if ("hang".equals(System.getProperty("interactive.close"))) {
+                String mode = System.getProperty("interactive.close");
+                if ("freeze".equals(mode)) {
+                    Log.d("Close", "freezing");
+                    new Thread(new Runnable() {
+                        @Override
+                        public void run() {
+                            android.os.SystemClock.sleep(1_500);
+                            android.os.Process.sendSignal(android.os.Process.myPid(), 19);
+                        }
+                    }).start();
+                }
+                if ("hang".equals(mode) || "freeze".equals(mode)) {
                     Log.d("Close", "hanging");
                     android.os.SystemClock.sleep(30_000);
                     Log.d("Close", "unhung");

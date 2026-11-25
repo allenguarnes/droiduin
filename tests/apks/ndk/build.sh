@@ -71,6 +71,7 @@ javac --release 8 -Xlint:-options -cp "$jar" -d "$out/classes" $(find src -name 
 "$bt/aapt2" link -I "$jar" --manifest AndroidManifest.xml \
     --min-sdk-version 24 --target-sdk-version 35 --version-code 1 --version-name 1.0 \
     -A assets -o "$out/ndk.apk"
-"$bt/d8" --lib "$jar" --min-api 24 --output "$out" $(find "$out/classes" -name '*.class')
+# invoke-polymorphic (MethodHandle.invokeExact, JitTraps) needs API 26 dex.
+"$bt/d8" --lib "$jar" --min-api 26 --output "$out" $(find "$out/classes" -name '*.class')
 (cd "$out" && zip -q ndk.apk classes.dex && cd apk && zip -q ../ndk.apk lib/x86_64/*.so)
 echo "built $PWD/$out/ndk.apk"

@@ -142,6 +142,11 @@ public class MainActivity extends Activity {
         Log.d(TAG, "add " + add(40, 2));
         Log.d(TAG, "libc " + libc());
         Log.d(TAG, "trap " + trapHook());
+        try {
+            Log.d(TAG, "jit traps " + JitTraps.run());
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
         Log.d(TAG, "asset " + asset(getAssets(), "greeting.txt") + " missing="
                 + asset(getAssets(), "nope.txt"));
         Bitmap b = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888);
