@@ -105,7 +105,7 @@ In plain words:
 - **Split APKs:** apps delivered as a base APK plus splits (as Google Play delivers them) install from the command line or from an app store running in Droiduin, such as Aurora Store.
 - **Device identity:** apps see a Droiduin device by default. For apps that only work on phones they recognize (some app stores, for one), the Hub can present a real phone profile (Google Pixel 9, Samsung Galaxy S24, OnePlus 13) per app, or as the default. It's opt-in and changes only the device name and build details apps read: it doesn't pass Play Integrity or other hardware attestation.
 - **Per-app languages:** an app can follow the desktop language or use its own, chosen in the app's own language picker (Android 13+) or on its page in the Hub; the choice is kept across restarts and applies right away.
-- **Apps with add-ons:** an app can read APK files and install packages through Android's PackageInstaller once you turn on its **Install other apps** switch in the Hub (Mihon's source extensions, for example). Add-ons get no menu entry, and apps see other installed apps only as Android 11+ allows. An app can open another installed app it sees (an app store's **Open** button).
+- **Apps with add-ons:** an app can read APK files and install packages through Android's PackageInstaller once you turn on its **Install other apps** switch in the Hub (Mihon's source extensions, for example). Add-ons get no menu entry, and apps see other installed apps only as Android 11+ allows. An app can open another installed app it sees (an app store's **Open** button), and uninstall the apps it installed after you confirm.
 - **Web content:** `WebView` through Chromium, with a sandbox and a JavaScript bridge.
 
 **Not supported (yet or by design):**
