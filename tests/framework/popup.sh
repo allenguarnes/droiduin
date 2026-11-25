@@ -21,6 +21,9 @@
 #    Popup opens an elevated (16 dp), non-focusable PopupWindow at the top: its shadow is
 #    drawn around it (surface insets), and a click on the shadow reaches the Menu button
 #    below. Each step is checked in the app's log and in screenshots by pixel probes.
+# 2b. A MediaController over a fake player: headless, Back and its timeout hide it, its
+#    buttons and a media key reach the player and next listener, and the snapshot shows its bar
+#    over the bottom of the window; live, a click on play reaches the player and Escape hides it.
 # 3. Live again with the dialog opened from onCreate: it must wait for the Activity window
 #    to be mapped (else the compositor sees no parent and maximizes it), then OK closes it.
 # 4. The framework action bar (-Dpopup.actionbar=1, Theme.Material.Light): headless, the
@@ -259,6 +262,53 @@ STEPS
 target/debug/wl-inject --size 420x900 --log "$log" --script "$root/steps" -- \
     env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
     -J-Ddroiduin.density=1 "$apk" || fail "wl-inject failed" "$log"
+
+# ---- 2b. MediaController ----
+# Headless: Back and a timeout hide it; shown again, its play/pause button, a pause key, fast
+# forward (+15 s) and next reach the player and listener. The snapshot (taken after the steps,
+# hence the longer settle) shows its bar (#cc000000 over #fafafa) at the bottom of the window,
+# y 812..900, with the play icon (white) at (209,842).
+DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 -J-Dpopup.media=1 \
+    -J-Ddroiduin.snapshot_settle_ms=1500 -J-Ddroiduin.snapshot="$PWD/$root/media.png" "$apk" \
+    > "$root/media.log" 2>&1 || fail "headless media controller run" "$root/media.log"
+got=$(grep '^D/Popup: media' "$root/media.log" | sed 's/^D\/Popup: //')
+want='media shown=true back=false
+media timeout=false
+media time=01:05/02:05 button=Play
+media start
+media button=Pause
+media pause
+media seek 80000
+media next
+media button=Play'
+[ "$got" = "$want" ] || {
+    printf 'want:\n%s\ngot:\n%s\n' "$want" "$got" >&2
+    fail "media controller steps" "$root/media.log"
+}
+java "$root/Probe.java" "$root/media.png" 5 820 "#323232" 6 5 805 "#fafafa" 2 \
+    209 842 "#ffffff" 40 || fail "media controller snapshot" "$root/media.log"
+# Live: a click on play reaches the player (and keeps it up), Escape hides it (the
+# Activity stays), a second Escape ends the app.
+media=$root/media-live.log
+cat > "$root/steps-media" <<STEPS
+wait-log "^D/Popup: media live" 30000
+wait 500
+expect-pixel 5 820 #323232 6
+click 209 842
+wait-log "^D/Popup: media start"
+wait 300
+expect-pixel 5 820 #323232 6
+key Escape
+wait 500
+expect-pixel 5 820 #fafafa 2
+key Escape
+wait-exit 30000
+STEPS
+target/debug/wl-inject --size 420x900 --log "$media" --script "$root/steps-media" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dpopup.media=live "$apk" || fail "live media controller" "$media"
+cat "$media" >> "$log"
 
 # ---- 3. a dialog shown before the Activity window is mapped ----
 early=$root/early.log
@@ -640,7 +690,7 @@ fi
 shown=$(sed -n 's/^D\/Popup: toast hidden after \([0-9]*\) ms$/\1/p' "$log")
 [ "$shown" -ge 1900 ] && [ "$shown" -le 2600 ] || fail "toast shown for $shown ms" "$log"
 echo "ok: popup (headless dialog snapshot; dialog centered/dim/OK/Escape/outside click, dialog typing and Spinner popup, menu item/Escape, popup outside" \
-    "click, context menu item/Escape, right-click context menu, toast ${shown} ms; dialog from onCreate; action bar" \
+    "click, context menu item/Escape, right-click context menu, toast ${shown} ms; media controller headless/live; dialog from onCreate; action bar" \
     "snapshot, up/action/overflow item; date picker day/month/year, time picker clock and text input;" \
     "preferences: defaults, inflation, listeners, dependency, headers, list dialog, nested screen, ringtone, Back, two panes;" \
     "permission dialog answers)"
