@@ -15,29 +15,34 @@ import java.lang.reflect.Field;
 public final class ClassLoaders {
     private ClassLoaders() {}
 
-    /** {@code BaseDexClassLoader.parent}, readable. */
-    private static final Field PARENT;
+    /**
+     * {@code BaseDexClassLoader.parent}, readable; null without the framework (the
+     * translator's tests run this class on the plain JDK).
+     */
+    private static final Field PARENT = parentField();
 
-    static {
+    private static Field parentField() {
         try {
-            PARENT = dalvik.system.BaseDexClassLoader.class.getDeclaredField("parent");
-            PARENT.setAccessible(true);
-        } catch (NoSuchFieldException e) {
-            throw new ExceptionInInitializerError(e);
+            Field f = Class.forName("dalvik.system.BaseDexClassLoader")
+                    .getDeclaredField("parent");
+            f.setAccessible(true);
+            return f;
+        } catch (ReflectiveOperationException e) {
+            return null;
         }
     }
 
     /** {@code c.getDeclaredField(name)}, with {@code ClassLoader.parent} as above. */
     public static Field getDeclaredField(Class<?> c, String name) throws NoSuchFieldException {
-        if (c == ClassLoader.class && name.equals("parent")) {
-            return dalvik.system.BaseDexClassLoader.class.getDeclaredField(name);
+        if (c == ClassLoader.class && PARENT != null && name.equals("parent")) {
+            return PARENT.getDeclaringClass().getDeclaredField(name);
         }
         return c.getDeclaredField(name);
     }
 
     /** {@code loader.getParent()}: the {@code parent} field of a dex class loader. */
     public static ClassLoader getParent(ClassLoader loader) {
-        if (loader instanceof dalvik.system.BaseDexClassLoader) {
+        if (PARENT != null && PARENT.getDeclaringClass().isInstance(loader)) {
             try {
                 return (ClassLoader) PARENT.get(loader);
             } catch (IllegalAccessException e) {
