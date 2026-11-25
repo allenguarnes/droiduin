@@ -1,4 +1,4 @@
-//! The unresolved-import scan: maps every `lib/x86_64/*.so` of the compat APKs (mapped, not
+//! The unresolved-import scan: maps every `lib/<ABI>/*.so` of the compat APKs (mapped, not
 //! relocated or initialized) and lists each strong import that would not bind, as the loader
 //! binds it: the library's local group (its `DT_NEEDED` tree, breadth-first), where bionic
 //! system libraries answer through the shim. Run with
@@ -65,15 +65,16 @@ fn unresolved(dir: &Path) -> BTreeMap<String, Vec<String>> {
     out
 }
 
-/// Extracts the x86_64 libraries of `apk` into `out`; false if it has none.
+/// Extracts the libraries for our ABI ([`crate::device::ABI`]) of `apk` into `out`; false if it has none.
 fn extract(apk: &Path, out: &Path) -> bool {
     let mut zip = zip::ZipArchive::new(File::open(apk).unwrap()).unwrap();
     let _ = fs::remove_dir_all(out);
     let mut any = false;
+    let dir = format!("lib/{}/", crate::device::ABI);
     for i in 0..zip.len() {
         let mut f = zip.by_index(i).unwrap();
         let name = f.name().unwrap().into_owned();
-        let Some(name) = name.strip_prefix("lib/x86_64/").map(str::to_owned) else {
+        let Some(name) = name.strip_prefix(&dir).map(str::to_owned) else {
             continue;
         };
         if name.is_empty() || name.contains('/') {

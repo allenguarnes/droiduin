@@ -14,6 +14,14 @@ use std::sync::OnceLock;
 
 use settings::{Identity, Profile};
 
+/// The Android ABI apps' native code must be built for: the host's (`lib/<ABI>/` in an APK).
+#[cfg(target_arch = "x86_64")]
+pub(crate) const ABI: &str = "x86_64";
+#[cfg(target_arch = "aarch64")]
+pub(crate) const ABI: &str = "arm64-v8a";
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+compile_error!("no Android ABI for this target architecture");
+
 static PROFILE: OnceLock<Option<&'static Profile>> = OnceLock::new();
 
 /// Droiduin's own properties (`PROP_VALUE_MAX` is 92); a profile overrides the identity
@@ -46,9 +54,9 @@ const BASE: &[(&str, &str)] = &[
     ("ro.bootloader", "unknown"),
     ("ro.soc.manufacturer", "unknown"),
     ("ro.soc.model", "unknown"),
-    ("ro.product.cpu.abi", "x86_64"),
-    ("ro.product.cpu.abilist", "x86_64"),
-    ("ro.product.cpu.abilist64", "x86_64"),
+    ("ro.product.cpu.abi", ABI),
+    ("ro.product.cpu.abilist", ABI),
+    ("ro.product.cpu.abilist64", ABI),
     ("ro.debuggable", "0"),
 ];
 

@@ -1,9 +1,9 @@
 package android.os;
 
 /**
- * Device and release identity. Droiduin presents itself as an Android 15 (API 35) x86_64
- * desktop device whose strings name Droiduin, unless the user chose a phone profile for the
- * app in the hub. As on Android, the identity fields come from system properties
+ * Device and release identity. Droiduin presents itself as an Android 15 (API 35) desktop
+ * device of the host's ABI ({@code ro.product.cpu.abi}) whose strings name Droiduin, unless
+ * the user chose a phone profile for the app in the hub. As on Android, the identity fields come from system properties
  * ({@link SystemProperties}, {@code ro.product.model} and so on), read once when the class
  * initializes, so they are not compile-time constants: framework code reads them at run time
  * like apps do. The literals are Droiduin's own values, for a JVM without the runtime's
@@ -19,7 +19,7 @@ public class Build {
     public static final String BOARD = getString("ro.product.board", "droiduin");
     public static final String BOOTLOADER = getString("ro.bootloader", UNKNOWN);
     public static final String BRAND = getString("ro.product.brand", "droiduin");
-    @Deprecated public static final String CPU_ABI = "x86_64";
+    @Deprecated public static final String CPU_ABI = getString("ro.product.cpu.abi", "x86_64");
     @Deprecated public static final String CPU_ABI2 = "";
     public static final String DEVICE = getString("ro.product.device", "droiduin");
     public static final String DISPLAY = getString("ro.build.display.id", "droiduin");
@@ -38,8 +38,8 @@ public class Build {
     public static final String SOC_MANUFACTURER = getString("ro.soc.manufacturer", UNKNOWN);
     public static final String SOC_MODEL = getString("ro.soc.model", UNKNOWN);
     public static final String[] SUPPORTED_32_BIT_ABIS = {};
-    public static final String[] SUPPORTED_64_BIT_ABIS = {"x86_64"};
-    public static final String[] SUPPORTED_ABIS = {"x86_64"};
+    public static final String[] SUPPORTED_64_BIT_ABIS = {CPU_ABI};
+    public static final String[] SUPPORTED_ABIS = {CPU_ABI};
     public static final String TAGS = getString("ro.build.tags", "release-keys");
     public static final long TIME = 0L;
     public static final String TYPE = getString("ro.build.type", "user");
