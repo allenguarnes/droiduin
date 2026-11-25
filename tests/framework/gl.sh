@@ -37,6 +37,8 @@
 #    upright), one filled through lockCanvas and drawn with a transform squeezing it into its
 #    left half. Their getBitmap pixels and the view tree drawn into a Bitmap are logged and
 #    checked, and live, the screenshot. Prints the app's 1080x1920 frame read back timing.
+#    Headless, a GL frame rendered into an RGBA_8888 ImageReader's Surface (camera effects
+#    read frames back this way) comes out as an upright RGBA Image.
 set -eu
 cd "$(dirname "$0")/../.."
 # Installs never reach the user's ~/.local/share; keep the gate's own target/ dir.
@@ -344,6 +346,8 @@ check_texture() {
         fail "texture views drawn in the tree" "$1"
 }
 check_texture "$texture"
+grep -q '^D/Gl: texture reader 64x48 pixel stride 4 row stride 256 top #fdd835ff bottom #6a1b9aff$' \
+    "$texture" || fail "GL frame through an ImageReader" "$texture"
 # Views at (20,20) and (20,240), 300x200; the canvas frame is squeezed into the left half.
 cat > "$root/steps-texture" <<STEPS
 wait-log "^I/Window: First frame on screen" 30000

@@ -4,12 +4,15 @@ import android.app.Activity;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Matrix;
+import android.graphics.PixelFormat;
 import android.graphics.SurfaceTexture;
 import android.opengl.EGL14;
 import android.opengl.EGLConfig;
 import android.opengl.EGLContext;
 import android.opengl.EGLDisplay;
 import android.opengl.EGLSurface;
+import android.media.Image;
+import android.media.ImageReader;
 import android.opengl.GLES20;
 import android.os.Bundle;
 import android.os.Handler;
@@ -28,7 +31,7 @@ import droiduin.display.Subsurface;
  * getBitmap and the whole tree drawn into a Bitmap are probed and logged. Headless (no
  * draws), the app hands each view its own SurfaceTexture. Then it times 1080x1920 GL frames
  * with the read back and into a pbuffer (finished), and the frame copy a TextureView draw
- * makes.
+ * makes, and reads a GL frame back through an RGBA_8888 ImageReader's Surface.
  */
 public class TextureActivity extends Activity {
     static final String TAG = MainActivity.TAG;
@@ -208,10 +211,40 @@ public class TextureActivity extends Activity {
         }
         long copyUs = (System.nanoTime() - t) / 30000;
         st.release();
+        readGlFrame();
         Log.i(TAG, "texture 1080x1920: GL frame + read back " + us[0] + " us, pbuffer frame "
                 + us[1] + " us (finished), frame copy into the view's bitmap " + copyUs + " us ("
                 + renderer + ")");
         Log.d(TAG, "texture done");
+    }
+
+    /** A GL frame read back through an RGBA ImageReader's Surface, as camera effects do. */
+    void readGlFrame() {
+        final int w = 64;
+        final int h = 48;
+        ImageReader reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 1);
+        Gl gl = new Gl(reader.getSurface(), 0, 0);
+        gl.frame(w, h);
+        gl.release();
+        Image image = reader.acquireLatestImage();
+        if (image == null) {
+            Log.e(TAG, "texture reader got no image");
+        } else {
+            Image.Plane plane = image.getPlanes()[0];
+            java.nio.ByteBuffer b = plane.getBuffer();
+            int stride = plane.getRowStride();
+            Log.d(TAG, "texture reader " + image.getWidth() + "x" + image.getHeight()
+                    + " pixel stride " + plane.getPixelStride() + " row stride " + stride
+                    + " top " + rgba(b, stride * (h / 4) + 4 * (w / 2))
+                    + " bottom " + rgba(b, stride * (3 * h / 4) + 4 * (w / 2)));
+            image.close();
+        }
+        reader.close();
+    }
+
+    static String rgba(java.nio.ByteBuffer b, int at) {
+        return String.format("#%02x%02x%02x%02x", b.get(at) & 0xff, b.get(at + 1) & 0xff,
+                b.get(at + 2) & 0xff, b.get(at + 3) & 0xff);
     }
 
     static long internalHandle(Object o) {
@@ -226,13 +259,16 @@ public class TextureActivity extends Activity {
         return String.format("#%06x", argb & 0xffffff);
     }
 
-    /** An EGL14 context on a SurfaceTexture's window surface, or a w x h pbuffer. */
+    /**
+     * An EGL14 context on the window surface of a SurfaceTexture or Surface, or a w x h
+     * pbuffer.
+     */
     static final class Gl {
         final EGLDisplay dpy;
         final EGLContext ctx;
         final EGLSurface surface;
 
-        Gl(SurfaceTexture st, int w, int h) {
+        Gl(Object st, int w, int h) {
             dpy = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
             int[] version = new int[2];
             EGL14.eglInitialize(dpy, version, 0, version, 1);

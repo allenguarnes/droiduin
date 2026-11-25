@@ -133,6 +133,17 @@ public class Surface implements android.os.Parcelable {
         return s;
     }
 
+    /**
+     * A surface for {@code consumer} (an ImageReader's) whose producers draw through
+     * {@code texture}: EGL window surfaces and canvases work on it, as on a SurfaceTexture's.
+     */
+    @Internal
+    public static Surface forConsumer(Object consumer, android.graphics.SurfaceTexture texture) {
+        Surface s = new Surface(texture);
+        s.mConsumer = consumer;
+        return s;
+    }
+
     /** The consumer of a {@link #forConsumer} surface, null once released or for others. */
     @Internal
     public Object consumer() {

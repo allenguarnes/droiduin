@@ -7,7 +7,11 @@ import android.graphics.ImageFormat;
  * (NV21 layout: a full Y plane, then interleaved V/U, so the U and V planes have pixel stride
  * 2 and overlap, as on most phones) and {@code JPEG} stills into one of {@code maxImages}
  * direct buffers. When the app holds none free, the oldest queued frame is reused; when it
- * holds them all, frames are dropped. No GPU formats ({@code PRIVATE} images have no planes).
+ * holds them all, frames are dropped. {@code RGBA_8888} and {@code RGBX_8888} readers take
+ * GPU and canvas producers instead (an EGL window surface on {@link #getSurface}, the usual
+ * GPU read back path of camera effect and ML pipelines): the Surface draws through a
+ * headless SurfaceTexture, and each frame is copied into an Image (one plane, pixel stride 4).
+ * {@code PRIVATE} images have no planes and get no frames.
  */
 public class ImageReader implements java.lang.AutoCloseable {
     private final Object mLock = new Object();
@@ -25,6 +29,10 @@ public class ImageReader implements java.lang.AutoCloseable {
     private OnImageAvailableListener mListener;
     private android.os.Handler mHandler;
     private final Runnable mAvailable = this::notifyAvailable;
+    /** RGBA readers: the producers' frames land here, null for other formats. */
+    private final android.graphics.SurfaceTexture mTexture;
+    /** RGBA readers: the frame copied out of {@link #mTexture}, made on the first frame. */
+    private android.graphics.Bitmap mFrame;
 
     private ImageReader(int width, int height, int format, int maxImages, long usage) {
         if (width < 1 || height < 1) {
@@ -41,7 +49,53 @@ public class ImageReader implements java.lang.AutoCloseable {
         mFormat = format;
         mMaxImages = maxImages;
         mUsage = usage;
-        mSurface = android.view.Surface.forConsumer(this, width, height);
+        if (rgba(format)) {
+            mTexture = new android.graphics.SurfaceTexture(false);
+            mTexture.setDefaultBufferSize(width, height);
+            mTexture.setFrameSink(this::produced);
+            mSurface = android.view.Surface.forConsumer(this, mTexture);
+        } else {
+            mTexture = null;
+            mSurface = android.view.Surface.forConsumer(this, width, height);
+        }
+    }
+
+    private static boolean rgba(int format) {
+        return format == android.graphics.PixelFormat.RGBA_8888
+                || format == android.graphics.PixelFormat.RGBX_8888;
+    }
+
+    /**
+     * A GL swap or canvas post reached {@link #mTexture} (on the producing thread): copies it
+     * into a free buffer as RGBA rows and queues it.
+     */
+    // ponytail: two CPU copies per frame (frame -> Bitmap -> buffer); a native copy straight
+    // into the buffer if large readers show up in profiles.
+    private void produced(long timestampNs) {
+        int size = mWidth * mHeight * 4;
+        java.nio.ByteBuffer b = dequeueFrame(size);
+        if (b == null) {
+            return;
+        }
+        boolean copied;
+        synchronized (mTexture) {
+            if (mFrame == null) {
+                mFrame = android.graphics.Bitmap.createBitmap(mWidth, mHeight,
+                        android.graphics.Bitmap.Config.ARGB_8888);
+            }
+            copied = droiduin.display.Subsurface.copyFrame(mTexture.nativeHandle(),
+                    mFrame.nativeHandle(), mFormat == android.graphics.PixelFormat.RGBX_8888) >= 0;
+            if (copied) {
+                mFrame.readPixelsDirect(b);
+            }
+        }
+        if (copied) {
+            queueFrame(b, size, timestampNs);
+        } else {
+            synchronized (mLock) {
+                recycle(b);
+            }
+        }
     }
 
     public static ImageReader newInstance(int width, int height, int format, int maxImages) {
@@ -95,6 +149,9 @@ public class ImageReader implements java.lang.AutoCloseable {
             }
         }
         mSurface.release();
+        if (mTexture != null) {
+            mTexture.release();
+        }
     }
 
     public void discardFreeBuffers() {
@@ -313,6 +370,10 @@ public class ImageReader implements java.lang.AutoCloseable {
                     }
                     case ImageFormat.JPEG:
                         mPlanes = new Plane[] {new ReaderPlane(slice(0, mData.limit()), 0, 0)};
+                        break;
+                    case android.graphics.PixelFormat.RGBA_8888:
+                    case android.graphics.PixelFormat.RGBX_8888:
+                        mPlanes = new Plane[] {new ReaderPlane(slice(0, w * h * 4), 4, w * 4)};
                         break;
                     default:
                         mPlanes = new Plane[0];
