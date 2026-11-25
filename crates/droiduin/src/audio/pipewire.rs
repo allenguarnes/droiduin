@@ -252,7 +252,9 @@ fn create_capture(
             let mut failed = false;
             move |_, shared, _, state| match state {
                 pw::stream::StreamState::Streaming => {
-                    eprintln!("I/droiduin: audio: capture started ({})", shared.describe());
+                    if crate::run::verbose() {
+                        eprintln!("I/droiduin: audio: capture started ({})", shared.describe());
+                    }
                 }
                 pw::stream::StreamState::Error(e) if !failed => {
                     failed = true;

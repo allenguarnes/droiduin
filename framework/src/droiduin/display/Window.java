@@ -301,8 +301,10 @@ public final class Window extends Surface implements FrameSink {
                 size[0] = width;
                 size[1] = height;
                 size[2] = v.length > 2 && v[2].equals("1") ? 1 : 0;
-                Log.i(TAG, "Restored window size " + width + "x" + height + " dp"
-                        + (size[2] != 0 ? ", maximized" : ""));
+                if (Log.DIAGNOSTICS) {
+                    Log.i(TAG, "Restored window size " + width + "x" + height + " dp"
+                            + (size[2] != 0 ? ", maximized" : ""));
+                }
             }
         } catch (java.io.IOException | RuntimeException e) {
             // No size remembered yet, or an unreadable file: the default size.
@@ -323,8 +325,10 @@ public final class Window extends Surface implements FrameSink {
                     text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             java.nio.file.Files.move(tmp.toPath(), mSizeFile.toPath(),
                     java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            Log.i(TAG, "Saved window size " + mFloatingWidthDp + "x" + mFloatingHeightDp
-                    + " dp" + (mMaximized ? ", maximized" : ""));
+            if (Log.DIAGNOSTICS) {
+                Log.i(TAG, "Saved window size " + mFloatingWidthDp + "x" + mFloatingHeightDp
+                        + " dp" + (mMaximized ? ", maximized" : ""));
+            }
         } catch (java.io.IOException e) {
             Log.w(TAG, "Cannot save the window size: " + e);
         }
@@ -587,7 +591,7 @@ public final class Window extends Surface implements FrameSink {
             saveSize();
             Bridge.disconnect();
             sMain = null;
-            if (mFrames > 0) {
+            if (mFrames > 0 && Log.DIAGNOSTICS) {
                 Log.i(TAG, String.format("%d frames, main thread avg %.3f ms, max %.3f ms "
                         + "(traverse + record + submit)", mFrames,
                         mFrameNanos / 1e6 / mFrames, mMaxFrameNanos / 1e6));
@@ -784,8 +788,11 @@ public final class Window extends Surface implements FrameSink {
         if (mLastFrameNanos != 0 && early > 0) {
             if (++mEarly >= 60 && !mEarlyLogged) {
                 mEarlyLogged = true;
-                Log.i(TAG, "The compositor answers frame callbacks before the display refreshes;"
-                        + " frames wait for the refresh period (" + period / 1000 + " us)");
+                if (Log.DIAGNOSTICS) {
+                    Log.i(TAG, "The compositor answers frame callbacks before the display"
+                            + " refreshes; frames wait for the refresh period ("
+                            + period / 1000 + " us)");
+                }
             }
             if (!mUnpacedPosted) {
                 mUnpacedPosted = true;

@@ -14,6 +14,8 @@
 # and a tenth (headless) feeds an EditText input method edits.
 set -eu
 cd "$(dirname "$0")/../.."
+# Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
+export DROIDUIN_VERBOSE=1
 # Settings from the store only, never from the desktop running the test.
 export DROIDUIN_HOST=none
 # Installs never reach the user's ~/.local/share; keep the gate's own target/ dir.

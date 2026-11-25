@@ -490,15 +490,17 @@ impl Window {
             unsafe { gpu.swapchain_fn.create_swapchain(&info, None) }.map_err(vk_err)?;
         self.drop_images(gpu);
         if self.swapchain.is_null() {
-            eprintln!(
-                "droiduin: vulkan swapchain {color_type:?} {}, {count} images, incremental present {}",
-                if mode == vk::PresentModeKHR::MAILBOX {
-                    "MAILBOX"
-                } else {
-                    "FIFO"
-                },
-                gpu.incremental
-            );
+            if crate::run::verbose() {
+                eprintln!(
+                    "droiduin: vulkan swapchain {color_type:?} {}, {count} images, incremental present {}",
+                    if mode == vk::PresentModeKHR::MAILBOX {
+                        "MAILBOX"
+                    } else {
+                        "FIFO"
+                    },
+                    gpu.incremental
+                );
+            }
         } else {
             unsafe { gpu.swapchain_fn.destroy_swapchain(self.swapchain, None) };
         }

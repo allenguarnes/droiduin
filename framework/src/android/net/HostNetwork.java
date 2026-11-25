@@ -162,9 +162,11 @@ public final class HostNetwork {
                     sState = next;
                     listeners = new ArrayList<>(sListeners);
                 }
-                android.util.Log.i(TAG, "Default network " + (next.iface != null ? next.iface
-                        : "none") + ", Wi-Fi " + (next.wifiEnabled ? "on" : "off")
-                        + (next.wifiIface != null ? " (connected)" : ""));
+                if (android.util.Log.DIAGNOSTICS) {
+                    android.util.Log.i(TAG, "Default network " + (next.iface != null ? next.iface
+                            : "none") + ", Wi-Fi " + (next.wifiEnabled ? "on" : "off")
+                            + (next.wifiIface != null ? " (connected)" : ""));
+                }
                 for (BiConsumer<State, State> listener : listeners) {
                     listener.accept(old, next);
                 }

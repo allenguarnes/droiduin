@@ -51,9 +51,11 @@ public final class Providers {
             for (String authority : info.authority.split(";")) {
                 sByAuthority.put(authority, provider);
             }
-            android.util.Log.d(TAG, new StringBuilder("Installed ").append(info.name)
-                    .append(" in ").append((System.nanoTime() - start) / 1000).append(" us")
-                    .toString());
+            if (android.util.Log.DIAGNOSTICS) {
+                android.util.Log.d(TAG, new StringBuilder("Installed ").append(info.name)
+                        .append(" in ").append((System.nanoTime() - start) / 1000).append(" us")
+                        .toString());
+            }
         }
     }
 

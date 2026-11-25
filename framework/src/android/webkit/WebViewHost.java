@@ -189,8 +189,10 @@ final class WebViewHost {
             Log.w(TAG, "Chromium is unavailable: " + error);
             return false;
         }
-        Log.i(TAG, "Started droiduin-webview (Chromium " + chromiumVersion() + ") in "
-                + (System.nanoTime() - started) / 1_000_000 + " ms");
+        if (Log.DIAGNOSTICS) {
+            Log.i(TAG, "Started droiduin-webview (Chromium " + chromiumVersion() + ") in "
+                    + (System.nanoTime() - started) / 1_000_000 + " ms");
+        }
         if (!sBridgeServed) {
             // One bridge socket for the process: restarted helpers use it too.
             sBridgeServed = true;

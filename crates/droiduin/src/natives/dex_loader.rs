@@ -168,20 +168,24 @@ fn cached_jar(
     if let [Input::File(apk)] = inputs
         && let Some(jar) = installed_jar(apk)
     {
-        eprintln!(
-            "I/droiduin: dex load {} installed, {} us",
-            jar.display(),
-            t0.elapsed().as_micros()
-        );
+        if crate::run::verbose() {
+            eprintln!(
+                "I/droiduin: dex load {} installed, {} us",
+                jar.display(),
+                t0.elapsed().as_micros()
+            );
+        }
         return Ok(jar);
     }
     let jar = dir.join(format!("{:016x}.jar", key(inputs)?));
     if jar.is_file() {
-        eprintln!(
-            "I/droiduin: dex load {} cached, {} us",
-            jar.display(),
-            t0.elapsed().as_micros()
-        );
+        if crate::run::verbose() {
+            eprintln!(
+                "I/droiduin: dex load {} cached, {} us",
+                jar.display(),
+                t0.elapsed().as_micros()
+            );
+        }
         return Ok(jar);
     }
     let mut dexes: Vec<Dex> = Vec::new();
@@ -206,11 +210,13 @@ fn cached_jar(
     }
     result?;
     let classes: usize = dexes.iter().map(|d| d.classes.len()).sum();
-    eprintln!(
-        "I/droiduin: dex load {} cold, {classes} classes in {} ms",
-        jar.display(),
-        t0.elapsed().as_millis()
-    );
+    if crate::run::verbose() {
+        eprintln!(
+            "I/droiduin: dex load {} cold, {classes} classes in {} ms",
+            jar.display(),
+            t0.elapsed().as_millis()
+        );
+    }
     Ok(jar)
 }
 

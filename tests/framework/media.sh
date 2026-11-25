@@ -24,6 +24,8 @@
 # index). Skips without the ffmpeg CLI.
 set -eu
 cd "$(dirname "$0")/../.."
+# Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
+export DROIDUIN_VERBOSE=1
 if ! command -v ffmpeg > /dev/null; then
     echo "skip: media (no ffmpeg CLI to generate fixtures)"
     exit 0

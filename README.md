@@ -156,7 +156,7 @@ Or open **Droiduin Hub** from your app menu to install apps (double-click an `.a
 
 Everything Droiduin stores lives in `~/.droiduin`, apart from the menu entries and icons it adds to `~/.local/share`.
 
-If an app misbehaves or closes, its output is in `~/.droiduin/log/<package>.log` (earlier runs in `<package>.log.1` to `.log.9`, newest first). Attach it when you report a problem.
+If an app misbehaves or closes, its output is in `~/.droiduin/log/<package>.log` (earlier runs in `<package>.log.1` to `.log.9`, newest first). By default the log holds the app's own output, warnings, errors and crashes. Before you report a problem, turn on **Detailed logs** in the Hub (Developer page), or run the app with `droiduin run --log --verbose <package>`, reproduce the problem, and attach that log: it adds Droiduin's own diagnostics (windows, input, frame timings, WebView page loads).
 
 ## Contributing
 

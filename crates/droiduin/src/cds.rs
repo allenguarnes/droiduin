@@ -213,12 +213,14 @@ impl AotCache {
         if let Ok(prefix) = Prefix::from_env() {
             let _ = fs::remove_dir_all(prefix.root.join("data/dalvik-cache"));
         }
-        eprintln!(
-            "I/droiduin: AOT cache: created {} ({} MB) in {} ms",
-            path.display(),
-            fs::metadata(&path).map_or(0, |m| m.len() >> 20),
-            t0.elapsed().as_millis()
-        );
+        if crate::run::verbose() {
+            eprintln!(
+                "I/droiduin: AOT cache: created {} ({} MB) in {} ms",
+                path.display(),
+                fs::metadata(&path).map_or(0, |m| m.len() >> 20),
+                t0.elapsed().as_millis()
+            );
+        }
         Ok(())
     }
 }

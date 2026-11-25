@@ -109,7 +109,9 @@ pub(super) fn encoders(api: &'static Api) -> Vec<&'static Backend> {
     let cached = || path.as_deref().and_then(|p| read(p, &key));
     let log = |how: &str| {
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
-        eprintln!("I/droiduin: media codecs: encoders {how} ({ms:.1} ms)");
+        if crate::run::verbose() {
+            eprintln!("I/droiduin: media codecs: encoders {how} ({ms:.1} ms)");
+        }
     };
     if let Some(list) = cached() {
         log("from cache");

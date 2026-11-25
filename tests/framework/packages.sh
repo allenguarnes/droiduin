@@ -19,6 +19,8 @@
 # - uninstall (DROIDUIN_NO_USERNS=1: the in-process path): PackageInstaller.uninstall.
 set -eu
 cd "$(dirname "$0")/../.."
+# Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
+export DROIDUIN_VERBOSE=1
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null

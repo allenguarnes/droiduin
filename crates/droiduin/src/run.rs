@@ -21,6 +21,12 @@
 //! app process does: a run that hands its intent to a running one leaves that process's log
 //! alone. How the run ended is recorded for the hub (`supervisor::finish`).
 //!
+//! Detailed logs (`--verbose`, or the hub's Detailed logs: `droiduin.detailed_logs` in the
+//! settings store, read here so desktop entries need no flag) add Droiduin's own diagnostic
+//! lines, for reporting problems: `DROIDUIN_VERBOSE=1` for this process ([`verbose`]), the
+//! framework (`android.util.Log.DIAGNOSTICS`) and the processes it starts (the WebView helper).
+//! Off, the log holds the app's own output, warnings, errors and one-time essentials.
+//!
 //! The app's AOT cache (class data sharing): see `cds`.
 //!
 //! The settings (`live_settings`) resolve on their own thread while the VM starts; the
@@ -100,10 +106,15 @@ pub fn run(args: &[String]) -> Result<()> {
     let launched = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
-    let (log, args) = match args {
-        [flag, rest @ ..] if flag == "--log" => (true, rest),
-        _ => (false, args),
-    };
+    let (mut log, mut detailed, mut args) = (false, false, args);
+    while let [flag, rest @ ..] = args {
+        match flag.as_str() {
+            "--log" => log = true,
+            "--verbose" => detailed = true,
+            _ => break,
+        }
+        args = rest;
+    }
     let (vm_args, rest) = VmArgs::parse(args)?;
     let [target, intent_opts @ ..] = rest else {
         return Err(USAGE.into());
@@ -114,6 +125,11 @@ pub fn run(args: &[String]) -> Result<()> {
     if let Ok(root) = prefix.root.canonicalize() {
         prefix.root = root;
     }
+    set_verbose(
+        detailed
+            || settings::Store::load(&settings::store_path(&prefix.root))
+                .is_ok_and(|s| s.detailed_logs()),
+    );
     let mut apk = resolve_target(&prefix, target)?;
     let mut manifest = Manifest::read(&apk)?;
     // The desktop picks an app's entry by a link's scheme alone: a link this app's filters
@@ -269,11 +285,13 @@ pub fn run(args: &[String]) -> Result<()> {
     let settings_took = settings
         .join()
         .map_err(|_| "the settings thread panicked")?;
-    eprintln!(
-        "I/droiduin: settings {} us (waited {} us)",
-        settings_took.as_micros(),
-        t0.elapsed().as_micros()
-    );
+    if verbose() {
+        eprintln!(
+            "I/droiduin: settings {} us (waited {} us)",
+            settings_took.as_micros(),
+            t0.elapsed().as_micros()
+        );
+    }
     // Before the framework initializes android.os.Build, which reads it once.
     live_settings::set_package(manifest.package.clone());
     crate::device::init(
@@ -348,6 +366,26 @@ fn process_setup(
         }
     }
     Ok((role.index == 0).then_some(primary))
+}
+
+/// Set (to `1`) while detailed logs are on, for the app's processes and helpers.
+const VERBOSE_ENV: &str = "DROIDUIN_VERBOSE";
+
+/// Turns detailed logs on for this process and the ones it starts (`on`), or leaves them as
+/// the environment says (an inherited `DROIDUIN_VERBOSE=1` keeps them on).
+fn set_verbose(on: bool) {
+    if on {
+        // SAFETY: the process is single-threaded here (no other thread reads the environment).
+        unsafe { env::set_var(VERBOSE_ENV, "1") };
+    }
+}
+
+/// Whether detailed logs are on (see `run`): Droiduin's own diagnostic lines (window and
+/// input events, frame and media statistics, timings) print only then. Warnings, errors and
+/// one-time notes useful in any report always print.
+pub(crate) fn verbose() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| env::var_os(VERBOSE_ENV).is_some_and(|v| v == "1"))
 }
 
 /// Earlier runs' logs kept beside the current one: `.log.1` (the run before) to `.log.N`.

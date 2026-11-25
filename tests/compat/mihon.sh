@@ -27,6 +27,8 @@
 # usage: tests/compat/mihon.sh   (MIHON_APK: default ~/Downloads/mihon-v0.21.3.apk)
 set -eu
 cd "$(dirname "$0")/../.."
+# Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
+export DROIDUIN_VERBOSE=1
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
 apk=${MIHON_APK:-$HOME/Downloads/mihon-v0.21.3.apk}
 [ -f "$apk" ] || { echo "skip: no Mihon APK at $apk (set MIHON_APK)"; exit 0; }

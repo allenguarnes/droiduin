@@ -482,7 +482,9 @@ impl Sandbox {
             return Ok(run_init(&view.root, &cwd, setup));
         }
         self.status(Ok(()));
-        eprintln!("I/droiduin: sandboxed in {} us", t0.elapsed().as_micros());
+        if crate::run::verbose() {
+            eprintln!("I/droiduin: sandboxed in {} us", t0.elapsed().as_micros());
+        }
         self.wait(init, &view.root)
     }
 

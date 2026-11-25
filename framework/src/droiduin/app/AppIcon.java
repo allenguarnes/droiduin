@@ -105,7 +105,9 @@ public final class AppIcon {
                     AppResources.load(apkPath, frameworkRes, metrics(ICON_DP)));
         }
         String source = sources.isEmpty() ? "none" : String.join(", ", sources);
-        Log.i(TAG, packageName + ": " + source);
+        if (Log.DIAGNOSTICS) {
+            Log.i(TAG, packageName + ": " + source);
+        }
         return new String[] {resolved, source};
     }
 

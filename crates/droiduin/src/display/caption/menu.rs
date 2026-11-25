@@ -369,7 +369,9 @@ impl State {
             return;
         };
         if let Some(action) = m.action(row) {
-            eprintln!("I/droiduin: window {}: size menu {action:?}", m.parent);
+            if crate::run::verbose() {
+                eprintln!("I/droiduin: window {}: size menu {action:?}", m.parent);
+            }
             let (parent, popup) = (m.parent, m.popup);
             self.pending.push((popup, Pending::CloseMenu));
             self.pending.push((parent, Pending::Action(action)));
@@ -450,7 +452,9 @@ impl Display {
         let insets = INSETS.map(|v| logical_to_px(v, scale));
         match self.create_popup(id, &place, true, true, insets) {
             Ok(popup) => {
-                eprintln!("I/droiduin: window {id}: size menu open");
+                if crate::run::verbose() {
+                    eprintln!("I/droiduin: window {id}: size menu open");
+                }
                 self.state.menu = Some(Menu { popup, ..menu });
             }
             Err(e) => eprintln!("E/droiduin: window {id}: size menu: {e}"),

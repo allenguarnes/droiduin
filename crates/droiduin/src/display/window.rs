@@ -160,9 +160,11 @@ impl Display {
         w.pos = (x, y);
         w.configured = true;
         self.state.resize(id, logical, scale_120);
-        eprintln!(
-            "I/droiduin: window {id}: dialog in {parent} at {x},{y} size {width}x{height} px"
-        );
+        if crate::run::verbose() {
+            eprintln!(
+                "I/droiduin: window {id}: dialog in {parent} at {x},{y} size {width}x{height} px"
+            );
+        }
         Ok(id)
     }
 
@@ -300,7 +302,9 @@ impl Display {
         s.text_input.window_gone(id);
         if let Some(inhibitor) = w.idle_inhibitor {
             inhibitor.destroy();
-            eprintln!("I/droiduin: window {id}: idle inhibitor destroyed");
+            if crate::run::verbose() {
+                eprintln!("I/droiduin: window {id}: idle inhibitor destroyed");
+            }
         }
         s.touches.retain(|t| t.1 != id);
         if let Some(h) = &s.hang {

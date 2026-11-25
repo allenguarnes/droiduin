@@ -176,7 +176,7 @@ extern "system" fn load<'l>(
         }
         return 0;
     }
-    if !loaded.new.is_empty() {
+    if !loaded.new.is_empty() && crate::run::verbose() {
         eprintln!(
             "I/droiduin: native {} loaded in {} us ({} libraries mapped), bound in {} us",
             loaded.root.file_name,

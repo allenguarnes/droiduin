@@ -6,13 +6,15 @@
 # flags), a layout requested in a frame's animation phase (View.postOnAnimation, a frame
 # callback) done in that frame, a Handler.postDelayed that calls finish(), then teardown, posts
 # made before the main Looper goes idle still run, posts after it quit are refused with a single
-# warning, and a clean exit.
+# warning, and a clean exit. Detailed logs: off by default (no diagnostic line such as
+# "I/droiduin: settings"), on with the hub's switch in the settings store.
 set -eu
 cd "$(dirname "$0")/../.."
 # Installs never reach the user's ~/.local/share; keep the gate's own target/ dir.
 case ${XDG_DATA_HOME:-} in "$PWD"/target/*) ;; *) export XDG_DATA_HOME="$PWD/target/framework-tests/xdg" ;; esac
 # Settings from the store only, never from the desktop running the test.
 export DROIDUIN_HOST=none
+unset DROIDUIN_VERBOSE
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/lifecycle/build.sh > /dev/null
@@ -70,4 +72,16 @@ fi
     echo "FAIL: getFilesDir() was not created under the prefix" >&2
     exit 1
 }
-echo "ok: lifecycle ($(echo "$got" | wc -l) steps)"
+if echo "$log" | grep -q '^I/droiduin: settings '; then
+    echo "FAIL: a diagnostic line without detailed logs" >&2
+    exit 1
+fi
+mkdir -p "$root/data/system"
+printf '[droiduin]\ndetailed_logs = "1"\n' > "$root/data/system/settings.toml"
+DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 tests/apks/lifecycle/build/lifecycle.apk 2>&1 |
+    grep -q '^I/droiduin: settings ' || {
+    echo "FAIL: no diagnostic line with Detailed logs on" >&2
+    exit 1
+}
+echo "ok: lifecycle ($(echo "$got" | wc -l) steps; detailed logs off by default, on by setting)"
