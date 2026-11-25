@@ -17,8 +17,13 @@ pub(crate) struct AudioFile {
     /// Total frames, when known.
     pub(crate) duration: Option<u64>,
     pub(crate) title: Option<String>,
+    /// The container also has a video stream (MediaPlayer then opens its video track).
+    pub(crate) has_video: bool,
     /// Samples of the first frame, decoded while opening.
     first: Vec<f32>,
+    /// After a seek: samples before this time (µs) are dropped. The demuxer seeks every
+    /// stream to a key frame of its default one, which in a video file can be seconds early.
+    skip_to_us: Option<i64>,
 }
 
 impl AudioFile {
@@ -38,6 +43,7 @@ impl AudioFile {
         let decoder = Decoder::for_stream(api, demux.parameters(track), params)?;
         let duration_us = demux.tracks[track].duration_us.or(demux.duration_us());
         let title = demux.metadata(c"title");
+        let has_video = demux.tracks.iter().any(|t| t.video);
         let mut file = Self {
             demux,
             decoder,
@@ -45,7 +51,9 @@ impl AudioFile {
             channels: 0,
             duration: None,
             title,
+            has_video,
             first: Vec::new(),
+            skip_to_us: None,
         };
         // The real format (HE-AAC doubles the rate the container may state) is the decoder's.
         let mut first = Vec::new();
@@ -67,7 +75,7 @@ impl AudioFile {
         out.clear();
         loop {
             match self.decoder.receive()? {
-                Received::Frame { size, .. } => {
+                Received::Frame { pts_us, size } => {
                     out.resize(size / 4, 0.0);
                     // SAFETY: a byte view of the f32 buffer; the decoder writes native-endian
                     // (little-endian) floats.
@@ -75,7 +83,7 @@ impl AudioFile {
                         std::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<u8>(), out.len() * 4)
                     };
                     self.decoder.copy(bytes)?;
-                    return Ok(Step::Frame);
+                    return Ok(Step::Frame(pts_us));
                 }
                 Received::Format(f) => return Ok(Step::Format(f)),
                 Received::End => return Ok(Step::End),
@@ -103,8 +111,22 @@ impl AudioFile {
         }
         loop {
             match self.step(out)? {
-                Step::Frame if out.is_empty() => {}
-                Step::Frame => return Ok(true),
+                Step::Frame(_) if out.is_empty() => {}
+                Step::Frame(pts_us) => {
+                    if let Some(to) = self.skip_to_us {
+                        let ch = self.channels.max(1);
+                        let skip = (to.saturating_sub(pts_us).max(0) as u128
+                            * u128::from(self.rate)
+                            / 1_000_000) as usize
+                            * ch;
+                        if skip >= out.len() {
+                            continue;
+                        }
+                        out.drain(..skip);
+                        self.skip_to_us = None;
+                    }
+                    return Ok(true);
+                }
                 Step::End => return Ok(false),
                 Step::Format(Format::Audio { rate, channels })
                     if rate as u32 == self.rate && channels as usize == self.channels => {}
@@ -121,12 +143,14 @@ impl AudioFile {
         }
         self.decoder.flush();
         self.first.clear();
+        self.skip_to_us = Some(us);
         Ok(())
     }
 }
 
 enum Step {
-    Frame,
+    /// A frame and its presentation time (µs).
+    Frame(i64),
     Format(Format),
     End,
 }

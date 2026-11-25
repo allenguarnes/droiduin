@@ -48,7 +48,7 @@ public final class MediaExtractor {
      * Opens a {@code NativeAudio.nMedia} handle (consumed) read through {@code connection}
      * (or null), replacing any previous source.
      */
-    private void open(long media, java.net.HttpURLConnection connection)
+    void open(long media, java.net.HttpURLConnection connection)
             throws java.io.IOException {
         long h;
         try {
