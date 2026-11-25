@@ -7,6 +7,11 @@
 //! - Surface capabilities report the window's size as the current extent (Wayland leaves it
 //!   undefined, Android apps size their swapchain from it), and a swapchain asking for
 //!   `INHERIT` composite alpha gets `OPAQUE` when the surface does not support it.
+//! - On NVIDIA's driver, `vkDestroyInstance` keeps an instance that enabled the Wayland surface
+//!   extension: the driver loads `libwayland-client` for each such instance into one table
+//!   shared by the whole process, and destroying any of them unloads it and clears that table
+//!   (seen in 620.73.04). Every other Wayland Vulkan user, our renderer included, would then
+//!   call through null pointers at its next present or swapchain teardown.
 //!
 //! Everything else is the host loader's; `vkGetInstanceProcAddr` returns ours for the
 //! functions above. The `wl_surface` comes from the subsurface's `wl_egl_window` (its
@@ -17,7 +22,7 @@
 //! VK_KHR_surface, VK_KHR_get_surface_capabilities2, VK_KHR_swapchain).
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::{CStr, c_char, c_void},
     ptr,
     sync::{Arc, LazyLock, Mutex},
@@ -40,6 +45,7 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
     Some(match name {
         b"vkGetInstanceProcAddr" => get_instance_proc_addr as *const () as usize,
         b"vkCreateInstance" => create_instance as *const () as usize,
+        b"vkDestroyInstance" => destroy_instance as *const () as usize,
         b"vkEnumerateInstanceExtensionProperties" => {
             enumerate_instance_extensions as *const () as usize
         }
@@ -81,6 +87,13 @@ static SURFACES: LazyLock<Mutex<HashMap<vk::SurfaceKHR, Arc<Subsurface>>>> =
 fn surfaces() -> std::sync::MutexGuard<'static, HashMap<vk::SurfaceKHR, Arc<Subsurface>>> {
     SURFACES.lock().unwrap_or_else(|e| e.into_inner())
 }
+
+/// The app's live instances that enabled the Wayland surface extension.
+static WAYLAND_INSTANCES: Mutex<Option<HashSet<vk::Instance>>> = Mutex::new(None);
+
+/// PCI vendor id of NVIDIA, whose driver unloads Wayland for the whole process when one
+/// Wayland instance goes (module docs).
+const NVIDIA: u32 = 0x10de;
 
 /// # Safety
 /// `name` is NUL-terminated.
@@ -143,7 +156,70 @@ unsafe extern "system" fn create_instance(
         copy.pp_enabled_extension_names = names.as_ptr();
     }
     // SAFETY: the app's create info with the Android extension renamed.
-    unsafe { f(&copy, alloc, out) }
+    let r = unsafe { f(&copy, alloc, out) };
+    // SAFETY: the names are NUL-terminated (the app's or ours).
+    let wayland = names
+        .iter()
+        .any(|&n| unsafe { CStr::from_ptr(n) } == WAYLAND_SURFACE);
+    if r == vk::Result::SUCCESS && wayland {
+        let mut live = WAYLAND_INSTANCES.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: the loader wrote the new instance.
+        live.get_or_insert_default().insert(unsafe { *out });
+    }
+    r
+}
+
+/// # Safety
+/// Vulkan's `vkDestroyInstance` contract.
+unsafe extern "system" fn destroy_instance(
+    instance: vk::Instance,
+    alloc: *const vk::AllocationCallbacks,
+) {
+    let wayland = WAYLAND_INSTANCES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+        .is_some_and(|live| live.remove(&instance));
+    if wayland && on_nvidia(instance) {
+        // Kept for the process's lifetime: destroying it would break every other Wayland
+        // instance (module docs). The app has destroyed its devices and surfaces already.
+        return;
+    }
+    if let Some(f) = instance_fn::<vk::PFN_vkDestroyInstance>(instance, c"vkDestroyInstance") {
+        // SAFETY: forwarding the app's arguments.
+        unsafe { f(instance, alloc) };
+    }
+}
+
+/// Whether one of `instance`'s physical devices is NVIDIA's.
+fn on_nvidia(instance: vk::Instance) -> bool {
+    let (Some(enumerate), Some(properties)) = (
+        instance_fn::<vk::PFN_vkEnumeratePhysicalDevices>(instance, c"vkEnumeratePhysicalDevices"),
+        instance_fn::<vk::PFN_vkGetPhysicalDeviceProperties>(
+            instance,
+            c"vkGetPhysicalDeviceProperties",
+        ),
+    ) else {
+        return false;
+    };
+    let mut n = 0;
+    // SAFETY: a count query on a live instance.
+    if unsafe { enumerate(instance, &mut n, ptr::null_mut()) } != vk::Result::SUCCESS {
+        return false;
+    }
+    let mut devices = vec![vk::PhysicalDevice::null(); n as usize];
+    // SAFETY: `n` entries.
+    let r = unsafe { enumerate(instance, &mut n, devices.as_mut_ptr()) };
+    if r != vk::Result::SUCCESS && r != vk::Result::INCOMPLETE {
+        return false;
+    }
+    devices.truncate(n as usize);
+    devices.iter().any(|&d| {
+        let mut p = vk::PhysicalDeviceProperties::default();
+        // SAFETY: a physical device of the live instance.
+        unsafe { properties(d, &mut p) };
+        p.vendor_id == NVIDIA
+    })
 }
 
 /// # Safety

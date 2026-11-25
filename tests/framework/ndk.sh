@@ -217,21 +217,26 @@ target/debug/wl-inject --size 420x900 --log "$native" --script "$root/native-ste
 check_native "$native" "NativeActivity"
 
 # ---- its Vulkan variant on a GPU cage ----
-# Cage (wlroots 0.20, NVIDIA) crashes when the client disconnects after destroying a
-# swapchain on a subsurface, so this run ends at the app's last log line, not its exit.
+# The run must end by itself with status 0 (cage exits with the app's status, which
+# wait-exit checks). A skip still fails if the app died by a signal other than the SIGTERM
+# that ends a run early: the supervisor logs each process's wait status as 128 + signal.
 vulkan=$root/vulkan.log
 if [ ! -f tests/apks/ndk/build/apk/lib/x86_64/libnativevulkan.so ]; then
     vulkan_result="skip: NativeActivity on Vulkan (no Vulkan headers)"
 elif ! ls /dev/dri/renderD* > /dev/null 2>&1; then
     vulkan_result="skip: NativeActivity on Vulkan (no render node)"
 else
-    native_steps 'wait-log "^I/NativeSample: lifecycle destroy" 10000' > "$root/vulkan-steps"
+    native_steps "wait-exit 30000" > "$root/vulkan-steps"
     if target/debug/wl-inject --renderer gles2 --size 420x900 --log "$vulkan" \
         --script "$root/vulkan-steps" -- env DROIDUIN_ROOT="$root" target/debug/droiduin run \
         --framework target/framework -J-Ddroiduin.density=1 -J-Dndk.vulkan=1 \
         tests/apks/ndk/build/ndk.apk; then
         check_native "$vulkan" "NativeActivity on Vulkan"
         vulkan_result="ok: NativeActivity on Vulkan (GPU cage: $(sed -n 's/^I\/NativeSample: vulkan //p' "$vulkan"))"
+    elif grep -E '^I/droiduin: process .* exited with (129|13[0-9]|14[0-24-9]|1[5-9][0-9])$' "$vulkan" >&2; then
+        echo "FAIL: NativeActivity on Vulkan: the app died by a signal; app log:" >&2
+        grep -v '\[INFO\]' "$vulkan" >&2 || true
+        exit 1
     elif grep -q '^I/NativeSample: vulkan .* failed' "$vulkan"; then
         vulkan_result="skip: NativeActivity on Vulkan ($(grep -m1 '^I/NativeSample: vulkan .* failed' "$vulkan" | cut -d' ' -f2-))"
     elif ! grep -q '^I/NativeSample' "$vulkan"; then
