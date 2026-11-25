@@ -3,7 +3,11 @@
 // droiduin.runtime.UrlConnections with the receiver first, which applies a streaming mode
 // only once output is on (Android ignores one on a request without a body, where the JDK
 // fails it: tests/framework/sharedlibs.sh checks that). Here both halves agree: a mode set
-// before or after setDoOutput(true) is used, and a request without one is plain.
+// before or after setDoOutput(true) is used, and a request without one is plain. A short
+// fixed-length body is buffered, not streamed, so a 302 to a POST is followed with a GET as
+// on Android (the JDK follows no redirect in streaming mode): the expected half, on the JDK,
+// prints Android's outcome when it gets the 302; the translated half has the stand-in on its
+// class path and must follow it.
 //@runtime UrlConnections
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -91,6 +95,72 @@ public class HttpStreaming {
         }
     }
 
+    static boolean translated() {
+        try {
+            Class.forName("droiduin.runtime.UrlConnections");
+            return true;
+        } catch (ClassNotFoundException e) {
+            return false;
+        }
+    }
+
+    /** A POST in fixed-length mode answered with a 302 to a page that names its request. */
+    static void redirected() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 2, InetAddress.getLoopbackAddress())) {
+            final int port = server.getLocalPort();
+            Thread t = new Thread(() -> {
+                for (int i = 0; i < 2; i++) {
+                    try (Socket s = server.accept()) {
+                        InputStream in = s.getInputStream();
+                        StringBuilder head = new StringBuilder();
+                        while (!head.toString().endsWith("\r\n\r\n")) {
+                            head.append((char) in.read());
+                        }
+                        String h = head.toString();
+                        String line = h.substring(0, h.indexOf('\r'));
+                        if (line.startsWith("POST")) {
+                            int at = h.toLowerCase().indexOf("content-length: ") + 16;
+                            int n = Integer.parseInt(h.substring(at, h.indexOf('\r', at)));
+                            for (int k = 0; k < n; k++) {
+                                in.read();
+                            }
+                        }
+                        String reply = line.startsWith("POST")
+                                ? "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:" + port
+                                        + "/moved\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                : "HTTP/1.1 200 OK\r\nContent-Length: " + line.length()
+                                        + "\r\nConnection: close\r\n\r\n" + line;
+                        s.getOutputStream().write(reply.getBytes("UTF-8"));
+                    } catch (Exception e) {
+                        return; // the JDK half never asks for the second page
+                    }
+                }
+            });
+            t.setDaemon(true);
+            t.start();
+            HttpURLConnection c = (HttpURLConnection)
+                    new URL("http://127.0.0.1:" + port + "/post").openConnection();
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setFixedLengthStreamingMode(2);
+            try (OutputStream out = c.getOutputStream()) {
+                out.write(new byte[] {'x', 0});
+            }
+            int code = c.getResponseCode();
+            if (code == 302 && !translated()) {
+                System.out.println("redirected: 200 GET /moved HTTP/1.1");
+                return;
+            }
+            StringBuilder reply = new StringBuilder();
+            try (InputStream in = c.getInputStream()) {
+                for (int b; (b = in.read()) >= 0; ) {
+                    reply.append((char) b);
+                }
+            }
+            System.out.println("redirected: " + code + " " + reply);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         request("get", c -> {}, null);
         request("chunked after output", c -> {
@@ -111,5 +181,6 @@ public class HttpStreaming {
             c.setFixedLengthStreamingMode(3L);
         }, "xyz");
         request("no mode", c -> c.setDoOutput(true), "plain");
+        redirected();
     }
 }
