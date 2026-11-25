@@ -16,6 +16,10 @@
 //!   redirects to another origin (CEF cannot drop a header at a redirect), so only
 //!   navigations, which CORS does not check, get it;
 //! - everything else goes to the network untouched.
+//!
+//! Every request also reports its outcome to `diagnostics`: each XHR/`fetch`, other
+//! subresources that fail, and the names of the cookies a navigation's (a frame's too) or an
+//! XHR's response or redirect sets.
 
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -23,7 +27,7 @@ use webview::protocol::{Event, Request, settings};
 
 use crate::{
     browser::{NextLoad, View},
-    cef::{CefStr, Object, Ref, call, lib, userfree, *},
+    cef::{CefStr, Object, Ref, call, clear_string, lib, string, userfree, *},
     diagnostics::{self, Url},
     sandbox,
     server::helper,
@@ -127,6 +131,9 @@ struct Route {
     next: Option<NextLoad>,
     /// The app's package, for `X-Requested-With`; network requests only.
     requested_with: Option<&'static str>,
+    /// For the log: the view and the request's resource type.
+    view: u32,
+    kind: cef_resource_type_t,
 }
 
 /// The app's package name, if the app named it.
@@ -150,7 +157,8 @@ pub unsafe extern "C" fn get_resource_request_handler(
     let view = unsafe { Object::<cef_request_handler_t, Arc<View>>::state(this) };
     let main_navigation = is_navigation != 0 && !frame.is_null() && call!(frame, is_main) != 0;
     let url = userfree(call!(request, get_url));
-    let image = call!(request, get_resource_type) == RT_IMAGE;
+    let kind = call!(request, get_resource_type);
+    let image = kind == RT_IMAGE;
     // SAFETY: callback arguments carry one reference each, ours to release.
     unsafe {
         drop(Ref::own(browser));
@@ -184,21 +192,23 @@ pub unsafe extern "C" fn get_resource_request_handler(
     } else {
         next = main_navigation.then(|| view.take_next_load()).flatten();
         requested_with = package().filter(|_| is_navigation != 0 && is_network(&url));
-        if next.is_none() && requested_with.is_none() {
-            return std::ptr::null_mut();
-        }
         None
     };
     Object::create(
         cef_resource_request_handler_t {
             on_before_resource_load: Some(on_before_resource_load),
             get_resource_handler: Some(get_resource_handler),
+            on_resource_redirect: Some(on_resource_redirect),
+            on_resource_response: Some(on_resource_response),
+            on_resource_load_complete: Some(on_resource_load_complete),
             ..Default::default()
         },
         Route {
             source: Mutex::new(source),
             next,
             requested_with,
+            view: view.id,
+            kind,
         },
     )
 }
@@ -236,6 +246,160 @@ unsafe extern "C" fn on_before_resource_load(
         drop(Ref::own(callback));
     }
     RV_CONTINUE
+}
+
+unsafe extern "C" fn on_resource_redirect(
+    this: *mut cef_resource_request_handler_t,
+    browser: *mut cef_browser_t,
+    frame: *mut cef_frame_t,
+    request: *mut cef_request_t,
+    response: *mut cef_response_t,
+    _: *mut cef_string_t,
+) {
+    log_response(route(this), request, response, ", redirected");
+    // SAFETY: callback arguments carry one reference each, ours to release.
+    unsafe { release(browser, frame, request, response) };
+}
+
+unsafe extern "C" fn on_resource_response(
+    this: *mut cef_resource_request_handler_t,
+    browser: *mut cef_browser_t,
+    frame: *mut cef_frame_t,
+    request: *mut cef_request_t,
+    response: *mut cef_response_t,
+) -> i32 {
+    log_response(route(this), request, response, "");
+    // SAFETY: as above.
+    unsafe { release(browser, frame, request, response) };
+    0
+}
+
+/// Logs requests that end without a response, or are cancelled (not for frames, whose
+/// failures are load errors, nor aborted requests other than XHRs: the page moved on). CEF
+/// may skip this when the page navigates away first, so responses are logged as they arrive.
+unsafe extern "C" fn on_resource_load_complete(
+    this: *mut cef_resource_request_handler_t,
+    browser: *mut cef_browser_t,
+    frame: *mut cef_frame_t,
+    request: *mut cef_request_t,
+    response: *mut cef_response_t,
+    status: cef_urlrequest_status_t,
+    _: i64,
+) {
+    let route = route(this);
+    let error = if response.is_null() {
+        ERR_NONE
+    } else {
+        call!(response, get_error)
+    };
+    let quiet = matches!(route.kind, RT_MAIN_FRAME | RT_SUB_FRAME | RT_FAVICON)
+        || (error == ERR_ABORTED && route.kind != RT_XHR);
+    if status != UR_SUCCESS && !quiet {
+        let method = userfree(call!(request, get_method));
+        let url = userfree(call!(request, get_url));
+        let what = if status == UR_CANCELED {
+            "cancelled"
+        } else {
+            "failed"
+        };
+        diagnostics::log(
+            route.view,
+            format_args!(
+                "{} {method} {} {what} (net error {error})",
+                diagnostics::resource_kind(route.kind),
+                Url(&url)
+            ),
+        );
+    }
+    // SAFETY: as above.
+    unsafe { release(browser, frame, request, response) };
+}
+
+/// Releases the references callback arguments carry.
+///
+/// # Safety
+/// Each argument is null or carries one reference the caller owns.
+unsafe fn release(
+    browser: *mut cef_browser_t,
+    frame: *mut cef_frame_t,
+    request: *mut cef_request_t,
+    response: *mut cef_response_t,
+) {
+    // SAFETY: per the contract.
+    unsafe {
+        drop(Ref::own(browser));
+        drop(Ref::own(frame));
+        drop(Ref::own(request));
+        drop(Ref::own(response));
+    }
+}
+
+/// Logs a response (or redirect, `note`): each XHR's status, other subresources' HTTP errors
+/// (not frames', which are load errors), and the names of the cookies it sets for
+/// navigations (frames' too) and XHRs.
+fn log_response(
+    route: &Route,
+    request: *mut cef_request_t,
+    response: *mut cef_response_t,
+    note: &str,
+) {
+    if response.is_null() {
+        return;
+    }
+    let code = call!(response, get_status);
+    let kind = diagnostics::resource_kind(route.kind);
+    let status = route.kind == RT_XHR
+        || (code >= 400 && !matches!(route.kind, RT_MAIN_FRAME | RT_SUB_FRAME | RT_FAVICON));
+    let cookies = matches!(route.kind, RT_MAIN_FRAME | RT_SUB_FRAME | RT_XHR);
+    let names = if cookies {
+        set_cookie_names(response)
+    } else {
+        Vec::new()
+    };
+    if !status && names.is_empty() {
+        return;
+    }
+    let url = userfree(call!(request, get_url));
+    if status {
+        let method = userfree(call!(request, get_method));
+        let error = if code >= 400 { " (an HTTP error)" } else { "" };
+        diagnostics::log(
+            route.view,
+            format_args!("{kind} {method} {} HTTP {code}{error}{note}", Url(&url)),
+        );
+    }
+    if !names.is_empty() {
+        diagnostics::log(
+            route.view,
+            format_args!("{kind} {} sets cookies {}", Url(&url), names.join(", ")),
+        );
+    }
+}
+
+/// The names of the cookies `response`'s `Set-Cookie` headers set (any spelling of the header
+/// name: HTTP/2 sends it lowercase).
+fn set_cookie_names(response: *mut cef_response_t) -> Vec<String> {
+    // SAFETY: a new map, ours to free below.
+    let map = unsafe { lib().cef_string_multimap_alloc() };
+    call!(response, get_header_map, map);
+    let mut names = Vec::new();
+    // SAFETY: `map` is valid until freed; `key`/`value` receive copies we clear.
+    unsafe {
+        for i in 0..lib().cef_string_multimap_size(map) {
+            let mut key = cef_string_t::default();
+            lib().cef_string_multimap_key(map, i, &mut key);
+            let cookie = string(&key).eq_ignore_ascii_case("set-cookie");
+            clear_string(&mut key);
+            if cookie {
+                let mut value = cef_string_t::default();
+                lib().cef_string_multimap_value(map, i, &mut value);
+                names.push(diagnostics::cookie_name(&string(&value)).to_owned());
+                clear_string(&mut value);
+            }
+        }
+        lib().cef_string_multimap_free(map);
+    }
+    names
 }
 
 /// Sets header `name`, replacing a value the request has if `replace`.

@@ -725,9 +725,18 @@ unsafe extern "C" fn on_render_process_terminated(
     _: *const cef_string_t,
 ) {
     release!(browser);
-    eprintln!(
-        "webview: renderer of view {} terminated (status {status}, code {code})",
-        view(this).id
+    let why = match status {
+        TS_PROCESS_WAS_KILLED => "killed",
+        TS_PROCESS_CRASHED => "crashed",
+        TS_PROCESS_OOM => "out of memory",
+        TS_LAUNCH_FAILED => "failed to launch",
+        TS_INTEGRITY_FAILURE => "code integrity failure",
+        TS_EVICTED_FOR_MEMORY => "evicted for memory",
+        _ => "ended abnormally",
+    };
+    diagnostics::log(
+        view(this).id,
+        format_args!("renderer process {why} (status {status}, exit code {code})"),
     );
 }
 

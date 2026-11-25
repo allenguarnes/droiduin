@@ -3,13 +3,15 @@
 //! authentication (request handler methods). Each becomes an event the app answers with a
 //! reply ([`Helper::expect_reply`](crate::server::Helper::expect_reply)); CEF's callback
 //! continues on the UI thread once it arrives. Nothing waits meanwhile: the page stays
-//! blocked (dialogs) or the load pending until the app answers.
+//! blocked (dialogs) or the load pending until the app answers. Dialogs and their answers are
+//! logged (`diagnostics`; kind and page only, never their text).
 
 use webview::protocol::{Event, Request, dialog};
 
 use super::{client::view, history::certificate_der};
 use crate::{
     cef::{self, CefStr, Ref, TID_UI, call, string, *},
+    diagnostics::{self, Url},
     server::helper,
 };
 
@@ -76,11 +78,28 @@ fn ask_dialog(
     let Some(callback) = (unsafe { Ref::own(callback) }) else {
         return 0;
     };
+    let name = match kind {
+        dialog::CONFIRM => "confirm",
+        dialog::PROMPT => "prompt",
+        dialog::BEFORE_UNLOAD => "leave-page",
+        _ => "alert",
+    };
+    diagnostics::log(
+        view,
+        format_args!("{name} dialog from {}: asking the app", Url(&url)),
+    );
     let id = helper().expect_reply(Box::new(move |reply| {
         let (ok, text) = match reply {
             Request::DialogReply { ok, text, .. } => (ok, text),
             _ => (false, String::new()),
         };
+        diagnostics::log(
+            view,
+            format_args!(
+                "{name} dialog answered: {}",
+                if ok { "ok" } else { "cancel" }
+            ),
+        );
         on_ui(callback, move |cb| {
             let text = CefStr::new(&text);
             call!(cb, cont, i32::from(ok), text.as_ptr());

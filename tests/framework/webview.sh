@@ -34,7 +34,9 @@
 #    (a second server, over TLS with a self-signed certificate).
 #    The identity run checks what a page on that TLS server sees of the WebView (Android
 #    WebView's user agent and client hints, X-Requested-With, no window.chrome, no extensions)
-#    and an HttpOnly Secure cookie read back with getCookie in onPageFinished.
+#    and an HttpOnly Secure cookie read back with getCookie in onPageFinished, and the helper's
+#    I/WebView lines for subresources: each XHR/fetch with its status (a 500 too), and the
+#    names, never the values, of the cookies a response sets.
 #    The sign-in run walks a flow set up like Aurora Store's Google sign-in across two local
 #    sites: window.open and a target=_blank form POST loading in place, a cross-site frame's
 #    identity, a POST redirect setting a cookie, credential API probes, an unknown scheme,
@@ -204,6 +206,10 @@ f.src = '/frame';
 document.body.appendChild(f);
 fetch('http://127.0.0.1:HTTP_PORT/cors').then(function(x) { return x.text() })
     .then(function(t) { r('cors ' + t) }, function(e) { r('cors failed ' + e) });
+var x = new XMLHttpRequest();
+x.open('GET', '/fail?k=s3cr3t');
+x.onloadend = function() { r('xhr ' + x.status) };
+x.send();
 document.getElementById('agree').onclick = function() {
     fetch('/agree', {method: 'POST'}).then(function() { location.href = '/agreed' });
 };
@@ -316,6 +322,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(200, ID.replace("HTTP_PORT", str(HTTP)).encode())
         if self.path == "/frame":
             return self.reply(200, b"<script>console.log('identity frame chrome ' + typeof window.chrome)</script>")
+        if self.path.startswith("/fail?"):
+            return self.reply(500, b"failed")
         if self.path == "/agreed":
             return self.reply(200, b"<html><body>agreed</body></html>")
         if self.path == "/cors":
@@ -570,6 +578,11 @@ check "$log" "findAddress" '^D/WebTest: sweep address 1600 Amphitheatre Parkway,
 check "$log" "findAllAsync" '^D/WebTest: sweep find 0 3$'
 check "$log" "findNext" '^D/WebTest: sweep find 1 3$'
 check "$log" "JS dialogs" '^D/WebTest: sweep dialogs alert:hi confirm:sure? prompt:name?/x -> "false,typed"$'
+check "$log" "log: dialog" '^I/WebView: view [0-9]*: confirm dialog from [a-z]*:.*: asking the app$'
+check "$log" "log: dialog answer" '^I/WebView: view [0-9]*: prompt dialog answered: ok$'
+if grep '^I/WebView: view ' "$log" | grep -q -e 'sure' -e 'typed' -e 'name?'; then
+    fail "a diagnostic line shows a dialog's text" "$log"
+fi
 check "$log" "deleteOrigin" '^D/WebTest: sweep storage "v" -> null$'
 check "$log" "postWebMessage" '^D/WebTest: sweep message hello$'
 check "$log" "zoomIn" '^D/WebTest: sweep zoom true 1.25 out=true$'
@@ -644,7 +657,17 @@ fi
 check "$log" "getCookie" '^D/WebTest: identity finished /agreed cookies oauth_token=tok-123$'
 check "$log" "HttpOnly cookie" '^D/WebTest: identity found oauth_token=tok-123 of 1$'
 check "$log" "hidden from the page" '^D/WebTest: identity document.cookie ""$'
-echo "ok: webview identity (Android user agent and client hints, X-Requested-With, no window.chrome or extensions, HttpOnly cookie)"
+check "$log" "XHR status" '^D/WebTest: identity xhr 500$'
+check "$log" "log: failed XHR" '^I/WebView: view 1: xhr GET https://127.0.0.1:[0-9]*/fail HTTP 500 (an HTTP error)$'
+check "$log" "log: fetch" '^I/WebView: view 1: xhr POST https://127.0.0.1:[0-9]*/agree HTTP 200$'
+check "$log" "log: cookie names" '^I/WebView: view 1: xhr https://127.0.0.1:[0-9]*/agree sets cookies oauth_token$'
+if grep '^I/WebView: view ' "$log" | grep -q -e 's3cr3t' -e 'tok-' -e '?'; then
+    fail "a diagnostic line shows a query or a cookie value" "$log"
+fi
+if grep '^I/WebView: view ' "$log" | grep -q -e ' image ' -e ' script ' -e ' stylesheet '; then
+    fail "a successful subresource was logged" "$log"
+fi
+echo "ok: webview identity (Android user agent and client hints, X-Requested-With, no window.chrome or extensions, HttpOnly cookie, subresource log)"
 
 # A sign-in flow (MainActivity.SignIn) set up as Aurora Store sets up Google's, across two
 # sites (127.0.0.1 over TLS, localhost): no credential or permission API leaves a page waiting
@@ -702,10 +725,11 @@ check "$log" "log: POST" '^I/WebView: view 1: navigate POST http://localhost:[0-
 check "$log" "log: redirect" '^I/WebView: view 1: redirect to GET https://127.0.0.1:[0-9]*/signed (user gesture)$'
 check "$log" "log: commit" '^I/WebView: view 1: commit https://127.0.0.1:[0-9]*/signed$'
 check "$log" "log: finish" '^I/WebView: view 1: finish https://127.0.0.1:[0-9]*/signed HTTP 200$'
+check "$log" "log: navigation cookies" '^I/WebView: view 1: navigation https://127.0.0.1:[0-9]*/signed sets cookies oauth_token$'
 check "$log" "log: load error" '^I/WebView: view 1: load error -302 ERR_UNKNOWN_URL_SCHEME droiduintest://callback/done (main frame)$'
 check "$log" "log: new window" '^I/WebView: view 1: new window https://127.0.0.1:[0-9]*/find (disposition 5, user gesture): asking the app (onCreateWindow)$'
-if grep '^I/WebView: view ' "$log" | grep -q -e 's3cr3t' -e 'consent=' -e '?'; then
-    fail "a diagnostic line shows a query" "$log"
+if grep '^I/WebView: view ' "$log" | grep -q -e 's3cr3t' -e 'consent=' -e 'tok-' -e '?'; then
+    fail "a diagnostic line shows a query or a cookie value" "$log"
 fi
 echo "ok: webview sign-in flow (window.open in place, cross-site frame, POST redirect cookie, unknown scheme, onCreateWindow)"
 
