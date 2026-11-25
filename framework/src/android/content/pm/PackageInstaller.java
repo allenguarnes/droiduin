@@ -262,10 +262,6 @@ public class PackageInstaller {
         }
         Thread t = new Thread(() -> {
             String error = InstalledPackages.uninstall(packageName, mPackageName);
-            if (error == null) {
-                broadcast(Intent.ACTION_PACKAGE_REMOVED, packageName, false);
-                broadcast(Intent.ACTION_PACKAGE_FULLY_REMOVED, packageName, false);
-            }
             send(receiver, new Intent().putExtra(EXTRA_PACKAGE_NAME, packageName)
                     .putExtra(EXTRA_STATUS, error == null ? STATUS_SUCCESS : STATUS_FAILURE_BLOCKED)
                     .putExtra(EXTRA_STATUS_MESSAGE, error == null ? "DELETE_SUCCEEDED" : error));
@@ -280,10 +276,6 @@ public class PackageInstaller {
                 .putExtra(Intent.EXTRA_UID, android.os.Process.myUid());
         if (replacing) {
             intent.putExtra(Intent.EXTRA_REPLACING, true);
-        }
-        if (Intent.ACTION_PACKAGE_REMOVED.equals(action)
-                || Intent.ACTION_PACKAGE_FULLY_REMOVED.equals(action)) {
-            intent.putExtra(Intent.EXTRA_DATA_REMOVED, true);
         }
         mBroadcast.accept(intent);
     }

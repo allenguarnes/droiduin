@@ -6,8 +6,8 @@ package droiduin.app;
  * visibility (all of them with {@code QUERY_ALL_PACKAGES}, else those its manifest's
  * {@code <queries>} names and those it installed), who installed a package, an APK file's
  * signer certificates, and installs and uninstalls for its {@link
- * android.content.pm.PackageInstaller}, which the host checks (the app's "install unknown
- * apps" access).
+ * android.content.pm.PackageInstaller} and {@link Uninstaller}, which the host checks (the
+ * app's "install unknown apps" access; it uninstalls only packages the app installed).
  */
 public final class InstalledPackages {
     private InstalledPackages() {}
@@ -45,9 +45,23 @@ public final class InstalledPackages {
         return nativeInstall(apks, me);
     }
 
-    /** Uninstalls {@code packageName} for app {@code me}: null, else why it was not. */
+    /**
+     * Uninstalls {@code packageName} for app {@code me}, then broadcasts
+     * {@code PACKAGE_REMOVED} and {@code PACKAGE_FULLY_REMOVED} to the app as the system does:
+     * null, else why it was not.
+     */
     public static String uninstall(String packageName, String me) {
-        return nativeUninstall(packageName, me);
+        String error = nativeUninstall(packageName, me);
+        if (error == null) {
+            for (String action : new String[] {android.content.Intent.ACTION_PACKAGE_REMOVED,
+                    android.content.Intent.ACTION_PACKAGE_FULLY_REMOVED}) {
+                Broadcasts.send(new android.content.Intent(action,
+                        android.net.Uri.fromParts("package", packageName, null))
+                        .putExtra(android.content.Intent.EXTRA_UID, android.os.Process.myUid())
+                        .putExtra(android.content.Intent.EXTRA_DATA_REMOVED, true));
+            }
+        }
+        return error;
     }
 
     private static native String[] nativeVisible(String ownApk);

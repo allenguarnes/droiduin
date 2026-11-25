@@ -16,7 +16,12 @@
 #   has, sees its German split's locale and runs its feature split's code; the same through
 #   the CLI with splits added to an installed base, and a base alone dropping them; the
 #   installing app gets the split app's launch intent, and starting it launches that app;
-# - uninstall (DROIDUIN_NO_USERNS=1: the in-process path): PackageInstaller.uninstall.
+# - uninstall (DROIDUIN_NO_USERNS=1: the in-process path): PackageInstaller.uninstall;
+# - delete (live, inside a headless cage through tools/wl-inject; the plugin installed again):
+#   ACTION_DELETE for the app itself shows "Not allowed" (it didn't install itself), OK gives
+#   RESULT_FIRST_USER; ACTION_UNINSTALL_PACKAGE for the plugin asks, Cancel gives
+#   RESULT_CANCELED and keeps it; ACTION_DELETE again, OK uninstalls it (through the sandbox
+#   host): RESULT_OK with EXTRA_INSTALL_RESULT 1 and PACKAGE_REMOVED.
 set -eu
 cd "$(dirname "$0")/../.."
 # Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
@@ -26,7 +31,7 @@ export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/packages/build.sh > /dev/null
 sh tests/apks/dexload/build.sh > /dev/null
-cargo build -q -p droiduin
+cargo build -q -p droiduin -p wl-inject
 
 t=$PWD/target/framework-tests/packages
 pkg=com.example.packages
@@ -149,6 +154,38 @@ DROIDUIN_NO_USERNS=1 check uninstall "D/Packages: before visible=true
 D/Packages: uninstall 0 event=android.intent.action.PACKAGE_REMOVED package:$ext after=false" \
     "$(DROIDUIN_NO_USERNS=1 step uninstall)"
 check "uninstalled" "" "$(grep "^$ext	" "$t/prefix/data/system/packages.list" || true)"
+
+check "install for delete" "$installed" "$(step install)"
+# The 420x900 output at density 1: the confirmation's Cancel at (282,500) and OK at
+# (348,500); "Not allowed"'s OK at (359,510).
+cat > "$t/delete.steps" <<STEPS
+wait-log "^W/Uninstaller: Not uninstalling $pkg: $pkg did not install it" 60000
+wait 1000
+click 359 510
+wait-log "^I/Uninstaller: Asking to uninstall $ext"
+wait 1000
+click 282 500
+wait-log "^I/Uninstaller: Uninstall $ext: cancelled"
+wait-log "^I/Uninstaller: Asking to uninstall $ext"
+wait 1000
+click 348 500
+wait-log "^D/Packages: delete event"
+wait-exit
+STEPS
+timeout -k 10 300 target/debug/wl-inject --size 420x900 --log "$t/delete.log" \
+    --script "$t/delete.steps" -- env DROIDUIN_ROOT="$t/prefix" $d run \
+    --framework target/framework -J-Ddroiduin.density=1 "$pkg" --component "$pkg.MainActivity" \
+    --extra step=delete > "$t/delete.inject.log" 2>&1 || {
+    echo "FAIL: delete (wl-inject):" >&2
+    cat "$t/delete.inject.log" "$t/delete.log" >&2
+    exit 1
+}
+check delete "D/Packages: delete self 1 1 result=null
+D/Packages: delete cancel 2 0 result=null after=true
+D/Packages: delete ok 3 -1 result=1
+D/Packages: delete event=android.intent.action.PACKAGE_REMOVED package:$ext after=false" \
+    "$(grep '^D/Packages: delete' "$t/delete.log")"
+check "delete: uninstalled" "" "$(grep "^$ext	" "$t/prefix/data/system/packages.list" || true)"
 
 [ "$fail" = 0 ] || exit 1
 echo "ok: packages"
