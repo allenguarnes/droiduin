@@ -162,7 +162,7 @@ app=$DROIDUIN_ROOT/data/app/com.example.calc
 expect_file "$app/base.apk" "$app/classes.jar" "$app/classes.jar.stamp"
 cmp -s "$calc" "$app/base.apk" || fail "base.apk differs from calc.apk"
 [ -d "$DROIDUIN_ROOT/data/data/com.example.calc" ] || fail "no data dir"
-grep -q "^com.example.calc	1	1.0	Calculator	$app/base.apk	[0-9]*$" \
+grep -q "^com.example.calc	1	1.0	Calculator	$app/base.apk	[0-9]*		1000[1-9][0-9]*$" \
     "$DROIDUIN_ROOT/data/system/packages.list" || fail "packages.list: $(cat "$DROIDUIN_ROOT/data/system/packages.list")"
 
 entry=$XDG_DATA_HOME/applications/droiduin-com.example.calc.desktop
