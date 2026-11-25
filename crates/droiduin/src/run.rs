@@ -222,6 +222,16 @@ pub fn run(args: &[String]) -> Result<()> {
     let (mut opts, cds) = aot.opts(jar.current, headless)?;
     // Wall-clock launch time, for the framework's time-to-first-frame log.
     opts.push(format!("-Ddroiduin.launch_ms={}", launched.as_millis()));
+    // The package's uid (Process.myUid); an APK file run without an install has the first
+    // app uid, which no install gets (`packages::FIRST_UID`).
+    let uid = packages::uid(&prefix.packages_list(), &manifest.package)
+        .inspect_err(|e| eprintln!("W/droiduin: no uid for {}: {e}", manifest.package))
+        .ok()
+        .flatten();
+    opts.push(format!(
+        "-Ddroiduin.uid={}",
+        uid.unwrap_or(packages::FIRST_UID - 1)
+    ));
     // The app's native library directory (ApplicationInfo.nativeLibraryDir), where
     // droiduin.runtime.ProcessLauncher runs bionic executables through exec-native.
     opts.push(format!(

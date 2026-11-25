@@ -1,0 +1,7 @@
+# Installed by `droiduin setup` (which fills in the path): started by droiduin-system.socket.
+[Unit]
+Description=Droiduin system broker (Binder between Android apps)
+Requires=droiduin-system.socket
+
+[Service]
+ExecStart=@BIN@/droiduin-system

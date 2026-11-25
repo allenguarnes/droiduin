@@ -1495,6 +1495,7 @@ dependencies = [
  "skia-safe",
  "smithay-client-toolkit",
  "speech",
+ "system",
  "wayland-client",
  "wayland-egl",
  "webview",
@@ -6895,6 +6896,14 @@ dependencies = [
  "ntapi",
  "rayon",
  "windows 0.57.0",
+]
+
+[[package]]
+name = "system"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rustix",
 ]
 
 [[package]]

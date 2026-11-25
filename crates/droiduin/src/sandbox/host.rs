@@ -50,6 +50,8 @@
 //!   - `speech`: answers `ok` with a connection to the prefix's `droiduin-speech` helper,
 //!     started here (outside the sandbox, so it can reach the desktop's speech service and
 //!     serve every app) when none runs (`speech::connect`);
+//!   - `binder`: answers `ok` with a connection to the `droiduin-system` broker opened for
+//!     the app's package and uid (`crate::broker`): Binder calls to other apps;
 //!   - `print-present` (answers `yes` or `no`): whether the desktop's portal prints
 //!     (`crate::print`);
 //!   - `print-prepare <title>`: the desktop's print dialog (`PreparePrint`); the answer is
@@ -286,6 +288,14 @@ fn serve(listener: UnixListener, host: Host) {
                 let answer = speech::connect::connect(&host.prefix.root).map(OwnedFd::from);
                 if let Err(e) = &answer {
                     eprintln!("W/droiduin: no speech helper: {e}");
+                }
+                let _ = super::answer_fd(&stream, answer);
+                return;
+            }
+            if request == ["binder"] {
+                let answer = crate::broker::open(&host.prefix, &host.package);
+                if let Err(e) = &answer {
+                    eprintln!("W/droiduin: no connection to droiduin-system: {e}");
                 }
                 let _ = super::answer_fd(&stream, answer);
                 return;

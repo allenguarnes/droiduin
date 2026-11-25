@@ -1,6 +1,9 @@
 package android.os;
 
-/** A remote object; in this process every binder is a local {@link Binder}. */
+/**
+ * A remote object: a {@link Binder} of this process, or a {@code BinderProxy} for one of
+ * another app's, reached through droiduin-system ({@link BinderTransport}).
+ */
 public interface IBinder {
     public static final int DUMP_TRANSACTION = 1598311760;
     public static final int FIRST_CALL_TRANSACTION = 1;
@@ -30,6 +33,7 @@ public interface IBinder {
     public static interface DeathRecipient {
         public void binderDied();
         public default void binderDied(android.os.IBinder p0) {
+            binderDied();
         }
     }
     public static interface FrozenStateChangeCallback {

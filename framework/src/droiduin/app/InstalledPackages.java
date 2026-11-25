@@ -12,14 +12,32 @@ package droiduin.app;
 public final class InstalledPackages {
     private InstalledPackages() {}
 
+    /** Package name to uid of the packages {@link #visible} last listed. */
+    private static final java.util.Map<String, Integer> sUids =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     /** Package name to APK path of each package the app (its APK {@code ownApk}) sees. */
     static java.util.Map<String, String> visible(String ownApk) {
         java.util.LinkedHashMap<String, String> out = new java.util.LinkedHashMap<>();
         String[] flat = nativeVisible(ownApk);
-        for (int i = 0; flat != null && i + 1 < flat.length; i += 2) {
+        for (int i = 0; flat != null && i + 2 < flat.length; i += 3) {
             out.put(flat[i], flat[i + 1]);
+            try {
+                sUids.put(flat[i], Integer.parseInt(flat[i + 2]));
+            } catch (NumberFormatException e) {
+                sUids.remove(flat[i]);
+            }
         }
+        sUids.keySet().retainAll(out.keySet());
         return out;
+    }
+
+    /**
+     * The uid of a package {@link #visible} listed, or {@code Process.INVALID_UID} when it
+     * has none (an install by a version before per-package uids, until its next run).
+     */
+    static int uid(String packageName) {
+        return sUids.getOrDefault(packageName, android.os.Process.INVALID_UID);
     }
 
     /** The signer certificates of APK file {@code apk} (see {@link PackageSigners}), or null. */

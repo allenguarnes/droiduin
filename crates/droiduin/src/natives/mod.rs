@@ -4,6 +4,7 @@
 mod a11y;
 mod audio;
 mod audio_record;
+mod binder;
 mod camera;
 mod class_jar;
 mod clipboard;
@@ -49,6 +50,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     a11y::register(env)?;
     audio::register(env)?;
     audio_record::register(env)?;
+    binder::register(env)?;
     camera::register(env)?;
     clipboard::register(env)?;
     codec::register(env)?;

@@ -1,0 +1,440 @@
+//! The broker driven through socket pairs, one thread: an app's end writes frames, the
+//! broker reads them with `message`, the app's end reads what came back.
+
+use std::os::fd::{AsFd as _, OwnedFd};
+
+use rustix::{
+    event::epoll,
+    net::{AddressFamily, SocketFlags, SocketType},
+};
+use system::{
+    client,
+    protocol::{self, Frame, HEADER_LEN, Header, OBJECT_LEN, Object},
+};
+
+use super::{Broker, Id, Stats};
+
+struct App {
+    end: OwnedFd,
+    conn: Id,
+}
+
+fn broker() -> Broker {
+    Broker::new(epoll::create(epoll::CreateFlags::CLOEXEC).unwrap())
+}
+
+/// A welcomed connection for `package` (uid `uid`).
+fn app(b: &mut Broker, uid: u32, package: &str) -> App {
+    let app = raw(b);
+    pump(
+        b,
+        &app,
+        Header {
+            kind: protocol::HELLO,
+            uid,
+            data_len: package.len() as u32,
+            ..Header::default()
+        },
+        &[],
+        package.as_bytes(),
+    );
+    let (h, ..) = take(&app);
+    assert_eq!(h.kind, protocol::WELCOME);
+    app
+}
+
+/// A connection that sent nothing yet.
+fn raw(b: &mut Broker) -> App {
+    let (end, theirs) = rustix::net::socketpair(
+        AddressFamily::UNIX,
+        SocketType::SEQPACKET,
+        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+        None,
+    )
+    .unwrap();
+    let conn = b.add(theirs).unwrap();
+    App { end, conn }
+}
+
+/// Sends a frame from `app` and lets the broker handle it.
+fn pump(b: &mut Broker, app: &App, header: Header, objects: &[Object], data: &[u8]) {
+    let mut head = vec![0u8; HEADER_LEN + objects.len() * OBJECT_LEN];
+    let header = Header {
+        objects: objects.len() as u16,
+        data_len: data.len() as u32,
+        ..header
+    };
+    header.encode((&mut head[..HEADER_LEN]).try_into().unwrap());
+    for (i, o) in objects.iter().enumerate() {
+        o.encode(&mut head[HEADER_LEN + i * OBJECT_LEN..]);
+    }
+    client::send(&app.end, &mut head, data, &[]).unwrap();
+    deliver(b, app);
+}
+
+/// Lets the broker read what `app` sent (if it is still connected).
+fn deliver(b: &mut Broker, app: &App) {
+    let mut buf = Vec::new();
+    let mut fds = Vec::new();
+    let Some(fd) = b.fd(app.conn) else { return };
+    let n = client::recv(fd, &mut buf, &mut fds).unwrap();
+    b.message(app.conn, &buf[..n], &mut fds);
+}
+
+/// The next frame `app` got: header, objects, data.
+fn take(app: &App) -> (Header, Vec<Object>, Vec<u8>) {
+    try_take(app).expect("a frame")
+}
+
+fn try_take(app: &App) -> Option<(Header, Vec<Object>, Vec<u8>)> {
+    let mut buf = Vec::new();
+    let mut fds = Vec::new();
+    let n = client::recv(&app.end, &mut buf, &mut fds).ok()?;
+    let f = Frame::parse(&buf[..n], fds.len()).unwrap();
+    Some((f.header, f.objects().collect(), f.data.to_vec()))
+}
+
+fn binder(cookie: u64) -> Object {
+    Object {
+        kind: protocol::BINDER,
+        value: cookie,
+    }
+}
+
+fn handle(h: u32) -> Object {
+    Object {
+        kind: protocol::HANDLE,
+        value: u64::from(h),
+    }
+}
+
+/// `owner` registers its binder `cookie` as `name`; `client` looks it up: the handle.
+fn share(b: &mut Broker, owner: &App, cookie: u64, name: &str, client: &App, package: &str) -> u32 {
+    let add = Header {
+        kind: protocol::ADD_SERVICE,
+        txn: 1,
+        ..Header::default()
+    };
+    pump(b, owner, add, &[binder(cookie)], name.as_bytes());
+    assert_eq!(take(owner).0.status, protocol::OK);
+    let full = format!("{package}/{name}");
+    let get = Header {
+        kind: protocol::GET_SERVICE,
+        txn: 2,
+        ..Header::default()
+    };
+    pump(b, client, get, &[], full.as_bytes());
+    let (h, objects, _) = take(client);
+    assert_eq!(h.status, protocol::OK);
+    assert_eq!(objects[0].kind, protocol::HANDLE);
+    objects[0].value as u32
+}
+
+fn call(target: u32, thread: u32, txn: u64, parent: u64) -> Header {
+    Header {
+        kind: protocol::TRANSACT,
+        handle: target,
+        code: 1,
+        thread,
+        txn,
+        aux: parent,
+        ..Header::default()
+    }
+}
+
+#[test]
+fn stamps_the_callers_identity_and_answers() {
+    let mut b = broker();
+    let a = app(&mut b, 10_001, "com.a");
+    let s = app(&mut b, 10_002, "com.s");
+    let h = share(&mut b, &s, 77, "svc", &a, "com.s");
+    // A says it is uid 0: the broker stamps 10001 anyway.
+    let forged = Header {
+        uid: 0,
+        pid: 999,
+        ..call(h, 5, 42, 0)
+    };
+    pump(&mut b, &a, forged, &[], b"ping");
+    let (t, _, data) = take(&s);
+    assert_eq!(t.kind, protocol::TRANSACTION);
+    assert_eq!((t.uid, t.aux, t.thread), (10_001, 77, 0));
+    assert_ne!(t.pid, 999);
+    assert_eq!(data, b"ping");
+    let reply = Header {
+        kind: protocol::REPLY,
+        txn: t.txn,
+        ..Header::default()
+    };
+    pump(&mut b, &s, reply, &[], b"pong");
+    let (r, _, data) = take(&a);
+    assert_eq!(
+        (r.kind, r.txn, r.thread, r.status),
+        (protocol::REPLIED, 42, 5, 0)
+    );
+    assert_eq!(data, b"pong");
+    assert_eq!(b.stats().txns, 0);
+}
+
+#[test]
+fn a_second_hello_closes_the_connection() {
+    let mut b = broker();
+    let a = app(&mut b, 10_001, "com.a");
+    let hello = Header {
+        kind: protocol::HELLO,
+        uid: 1000,
+        ..Header::default()
+    };
+    pump(&mut b, &a, hello, &[], b"android");
+    assert_eq!(b.stats().conns, 0);
+    // Nothing before HELLO either.
+    let r = raw(&mut b);
+    pump(&mut b, &r, call(1, 1, 1, 0), &[], &[]);
+    assert_eq!(b.stats().conns, 0);
+}
+
+#[test]
+fn garbage_closes_only_its_sender() {
+    let mut b = broker();
+    let a = app(&mut b, 10_001, "com.a");
+    let s = app(&mut b, 10_002, "com.s");
+    let mut junk = vec![0xAB; 100];
+    client::send(&a.end, &mut junk, &[], &[]).unwrap();
+    deliver(&mut b, &a);
+    assert_eq!(b.conn_ids(), [s.conn]);
+    // An unknown handle is refused, not fatal.
+    pump(&mut b, &s, call(9, 1, 3, 0), &[], &[]);
+    assert_eq!(take(&s).0.status, protocol::BAD_HANDLE);
+    pump(&mut b, &s, call(1, 1, 4, 0), &[handle(5)], &[]);
+    assert_eq!(take(&s).0.status, protocol::BAD_HANDLE);
+    // A reply to a transaction it was not sent closes it.
+    let reply = Header {
+        kind: protocol::REPLY,
+        txn: 12345,
+        ..Header::default()
+    };
+    pump(&mut b, &s, reply, &[], &[]);
+    assert_eq!(b.stats().conns, 0);
+}
+
+#[test]
+fn translates_binders_between_three_apps() {
+    let mut b = broker();
+    let a = app(&mut b, 10_001, "com.a");
+    let s = app(&mut b, 10_002, "com.s");
+    let c = app(&mut b, 10_003, "com.c");
+    let a_to_s = share(&mut b, &s, 1, "svc", &a, "com.s");
+    let c_to_s = share(&mut b, &s, 1, "svc", &c, "com.s");
+    // A hands S its callback 500: S gets a handle.
+    pump(&mut b, &a, call(a_to_s, 1, 1, 0), &[binder(500)], &[]);
+    let (t, objects, _) = take(&s);
+    assert_eq!(objects, [handle(objects[0].value as u32)]);
+    let s_cb = objects[0].value as u32;
+    let reply = Header {
+        kind: protocol::REPLY,
+        txn: t.txn,
+        ..Header::default()
+    };
+    pump(&mut b, &s, reply, &[], &[]);
+    take(&a);
+    // S forwards it to C (in a call on C's... here: C calls S, S answers with A's binder).
+    pump(&mut b, &c, call(c_to_s, 1, 9, 0), &[], &[]);
+    let (t, ..) = take(&s);
+    let reply = Header {
+        kind: protocol::REPLY,
+        txn: t.txn,
+        ..Header::default()
+    };
+    pump(&mut b, &s, reply, &[handle(s_cb)], &[]);
+    let (_, objects, _) = take(&c);
+    assert_eq!(objects[0].kind, protocol::HANDLE);
+    let c_cb = objects[0].value as u32;
+    // C calls A's binder: A gets its own cookie back as the target.
+    pump(&mut b, &c, call(c_cb, 1, 10, 0), &[handle(c_cb)], &[]);
+    let (t, objects, _) = take(&a);
+    assert_eq!((t.aux, t.uid), (500, 10_003));
+    // Its own binder comes back as itself, not a handle.
+    assert_eq!(objects, [binder(500)]);
+}
+
+#[test]
+fn nested_calls_return_to_the_waiting_thread() {
+    let mut b = broker();
+    let a = app(&mut b, 10_001, "com.a");
+    let s = app(&mut b, 10_002, "com.s");
+    let h = share(&mut b, &s, 1, "svc", &a, "com.s");
+    // A's thread 7 calls S with callback 600.
+    pump(&mut b, &a, call(h, 7, 1, 0), &[binder(600)], &[]);
+    let (t1, objects, _) = take(&s);
+    let cb = objects[0].value as u32;
+    // S's thread handling t1 calls the callback: it runs on A's thread 7.
+    pump(&mut b, &s, call(cb, 3, 50, t1.txn), &[], &[]);
+    let (t2, ..) = take(&a);
+    assert_eq!((t2.aux, t2.thread), (600, 7));
+    // A's thread 7, inside t2, calls S again: back to S's thread 3.
+    pump(&mut b, &a, call(h, 7, 2, t2.txn), &[], &[]);
+    let (t3, ..) = take(&s);
+    assert_eq!(t3.thread, 3);
+    // A claimed parent it doesn't handle is ignored: any thread.
+    pump(&mut b, &a, call(h, 8, 3, t1.txn), &[], &[]);
+    assert_eq!(take(&s).0.thread, 0);
+    // One-way calls never go to a waiting thread.
+    let oneway = Header {
+        flags: protocol::FLAG_ONEWAY,
+        ..call(cb, 3, 0, t1.txn)
+    };
+    pump(&mut b, &s, oneway, &[], &[]);
+    let (o, ..) = take(&a);
+    assert_eq!((o.thread, o.txn), (0, 0));
+}
+
+#[test]
+fn releasing_the_last_handle_frees_the_node() {
+    let mut b = broker();
+    let a = app(&mut b, 10_001, "com.a");
+    let s = app(&mut b, 10_002, "com.s");
+    let h = share(&mut b, &s, 1, "svc", &a, "com.s");
+    // S hands A a token twice in replies: one handle, two references.
+    for txn in [1, 2] {
+        pump(&mut b, &a, call(h, 1, txn, 0), &[], &[]);
+        let (t, ..) = take(&s);
+        let reply = Header {
+            kind: protocol::REPLY,
+            txn: t.txn,
+            ..Header::default()
+        };
+        pump(&mut b, &s, reply, &[binder(900)], &[]);
+        take(&a);
+    }
+    let before = b.stats();
+    assert_eq!(before.nodes, 2);
+    let token = 2; // the second handle A got
+    let release = |count| Header {
+        kind: protocol::RELEASE,
+        handle: token,
+        code: count,
+        ..Header::default()
+    };
+    pump(&mut b, &a, release(1), &[], &[]);
+    assert_eq!(b.stats().nodes, 2);
+    assert!(try_take(&s).is_none());
+    pump(&mut b, &a, release(1), &[], &[]);
+    assert_eq!(b.stats().nodes, 1);
+    let (r, ..) = take(&s);
+    assert_eq!((r.kind, r.aux, r.code), (protocol::NODE_RELEASED, 900, 2));
+}
+
+#[test]
+fn death_fails_waiting_callers_and_notifies_linked_holders() {
+    let mut b = broker();
+    let a = app(&mut b, 10_001, "com.a");
+    let s = app(&mut b, 10_002, "com.s");
+    let h = share(&mut b, &s, 1, "svc", &a, "com.s");
+    let link = Header {
+        kind: protocol::LINK_DEATH,
+        handle: h,
+        ..Header::default()
+    };
+    pump(&mut b, &a, link, &[], &[]);
+    pump(&mut b, &a, call(h, 4, 31, 0), &[], &[]);
+    take(&s);
+    b.close(s.conn);
+    let mut got = [take(&a).0, take(&a).0];
+    got.sort_by_key(|h| h.kind);
+    assert_eq!(
+        (got[0].kind, got[0].txn, got[0].status),
+        (protocol::REPLIED, 31, protocol::DEAD_OBJECT)
+    );
+    assert_eq!((got[1].kind, got[1].handle), (protocol::DEAD_BINDER, h));
+    // Calls on the dead handle fail; the service is gone.
+    pump(&mut b, &a, call(h, 4, 32, 0), &[], &[]);
+    assert_eq!(take(&a).0.status, protocol::DEAD_OBJECT);
+    assert_eq!(b.stats().services, 0);
+    // Linking now notifies at once; releasing the handle frees the dead node.
+    pump(&mut b, &a, link, &[], &[]);
+    assert_eq!(take(&a).0.kind, protocol::DEAD_BINDER);
+    let release = Header {
+        kind: protocol::RELEASE,
+        handle: h,
+        code: 1,
+        ..Header::default()
+    };
+    pump(&mut b, &a, release, &[], &[]);
+    assert_eq!(
+        b.stats(),
+        Stats {
+            conns: 1,
+            ..Stats::default()
+        }
+    );
+}
+
+#[test]
+fn services_are_named_by_their_owner() {
+    let mut b = broker();
+    let a = app(&mut b, 10_001, "com.a");
+    let s = app(&mut b, 10_002, "com.s");
+    share(&mut b, &s, 1, "svc", &a, "com.s");
+    // A can register "svc" too, but as com.a/svc: never com.s/svc.
+    let add = Header {
+        kind: protocol::ADD_SERVICE,
+        txn: 5,
+        ..Header::default()
+    };
+    pump(&mut b, &a, add, &[binder(3)], b"svc");
+    assert_eq!(take(&a).0.status, protocol::OK);
+    pump(&mut b, &a, add, &[binder(3)], b"com.s/svc");
+    assert_eq!(take(&a).0.status, protocol::BAD_FRAME);
+    let get = Header {
+        kind: protocol::GET_SERVICE,
+        txn: 6,
+        ..Header::default()
+    };
+    pump(&mut b, &s, get, &[], b"com.a/svc");
+    let (h, objects, _) = take(&s);
+    assert_eq!(h.status, protocol::OK);
+    assert_eq!(objects[0].kind, protocol::HANDLE);
+    // Its own service comes back as its binder.
+    pump(&mut b, &s, get, &[], b"com.s/svc");
+    assert_eq!(take(&s).1, [binder(1)]);
+    pump(&mut b, &s, get, &[], b"com.x/none");
+    assert_eq!(take(&s).0.status, protocol::NOT_FOUND);
+}
+
+#[test]
+fn forwards_descriptors_and_data_in_a_memfd() {
+    let mut b = broker();
+    let a = app(&mut b, 10_001, "com.a");
+    let s = app(&mut b, 10_002, "com.s");
+    let h = share(&mut b, &s, 1, "svc", &a, "com.s");
+    let (r, mut w) = std::io::pipe().unwrap();
+    std::io::Write::write_all(&mut w, b"through").unwrap();
+    let data = vec![7u8; 300_000];
+    let header = Header {
+        fds: 1,
+        objects: 1,
+        data_len: data.len() as u32,
+        ..call(h, 1, 1, 0)
+    };
+    let mut head = vec![0u8; HEADER_LEN + OBJECT_LEN];
+    header.encode((&mut head[..HEADER_LEN]).try_into().unwrap());
+    Object {
+        kind: protocol::FD,
+        value: 0,
+    }
+    .encode(&mut head[HEADER_LEN..]);
+    client::send(&a.end, &mut head, &data, &[r.as_fd()]).unwrap();
+    drop(r);
+    deliver(&mut b, &a);
+    let mut buf = Vec::new();
+    let mut fds = Vec::new();
+    let n = client::recv(&s.end, &mut buf, &mut fds).unwrap();
+    let f = Frame::parse(&buf[..n], fds.len()).unwrap();
+    assert_ne!(f.header.flags & protocol::FLAG_DATA_IN_FD, 0);
+    assert_eq!(fds.len(), 2);
+    let mut got = Vec::new();
+    client::read_data_fd(&fds[1], f.header.data_len as usize, &mut got).unwrap();
+    assert_eq!(got, data);
+    let mut piped = [0u8; 7];
+    rustix::io::read(&fds[0], &mut piped).unwrap();
+    assert_eq!(&piped, b"through");
+}

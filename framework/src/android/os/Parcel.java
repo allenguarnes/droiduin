@@ -46,12 +46,15 @@ import java.util.function.Function;
 import java.util.function.IntFunction;
 
 /**
- * An in-process Parcel: a growable little-endian byte buffer with Android's wire layout
- * (every item 4-byte aligned, strings as UTF-16 with a length prefix, the {@code VAL_*}
- * type tags of {@link #writeValue}). There is no IPC: binders, interfaces and file
- * descriptors are kept as live objects in a side table and written as their index, so they
- * survive only within this Parcel. Parcelables are written with their class name and read
- * back through their {@code CREATOR} field, as on Android.
+ * A Parcel: a growable little-endian byte buffer with Android's wire layout (every item
+ * 4-byte aligned, strings as UTF-16 with a length prefix, the {@code VAL_*} type tags of
+ * {@link #writeValue}). Binders, interfaces and file descriptors are kept as live objects in
+ * a side table and written as their index; within the process they stay those objects. A
+ * transaction to another process ({@link BinderTransport}) sends the side table as the
+ * frame's object entries, which the broker translates, and the receiving Parcel's table holds
+ * the binders, proxies and descriptors they became; descriptors it received are closed when
+ * it is recycled, as on Android. Parcelables are written with their class name and read back
+ * through their {@code CREATOR} field, as on Android.
  */
 public final class Parcel {
     private static final VarHandle INT =
@@ -133,6 +136,8 @@ public final class Parcel {
     /** Live objects (binders, interfaces, file descriptors), written as their index. */
     private ArrayList<Object> mObjects;
     private boolean mHasFds;
+    /** Descriptors received from another process, closed on {@link #recycle}. */
+    private ArrayList<ParcelFileDescriptor> mOwnedFds;
 
     Parcel() {
     }
@@ -159,6 +164,7 @@ public final class Parcel {
         mSize = 0;
         mObjects = null;
         mHasFds = false;
+        closeOwnedFds();
         if (mData.length > 64 * 1024) {
             mData = new byte[64];
         }
@@ -223,6 +229,55 @@ public final class Parcel {
             throw new RuntimeException("Tried to marshall a Parcel that contains objects");
         }
         return java.util.Arrays.copyOf(mData, mSize);
+    }
+
+    private void closeOwnedFds() {
+        if (mOwnedFds != null) {
+            for (ParcelFileDescriptor fd : mOwnedFds) {
+                try {
+                    fd.close();
+                } catch (IOException ignored) {
+                }
+            }
+            mOwnedFds = null;
+        }
+    }
+
+    /** The buffer, for {@link BinderTransport} (its first {@link #dataSize} bytes count). */
+    byte[] transportData() {
+        return mData;
+    }
+
+    /** The side table, for {@link BinderTransport}; null when empty. */
+    ArrayList<Object> transportObjects() {
+        return mObjects;
+    }
+
+    /**
+     * Replaces the contents with a parcel from another process ({@link BinderTransport}):
+     * {@code length} bytes of {@code data} at {@code offset}, the objects its entries became,
+     * and the descriptors among them, which this Parcel owns.
+     */
+    void setTransportContents(byte[] data, int offset, int length, ArrayList<Object> objects,
+            ArrayList<ParcelFileDescriptor> owned) {
+        closeOwnedFds();
+        unmarshall(data, offset, length);
+        mObjects = objects;
+        mOwnedFds = owned;
+        mHasFds = owned != null && !owned.isEmpty();
+    }
+
+    /** Moves {@code from}'s contents here (data, objects, owned descriptors); empties it. */
+    void takeTransportContents(Parcel from) {
+        closeOwnedFds();
+        unmarshall(from.mData, 0, from.mSize);
+        mObjects = from.mObjects;
+        mOwnedFds = from.mOwnedFds;
+        mHasFds = from.mHasFds;
+        from.mObjects = null;
+        from.mOwnedFds = null;
+        from.mSize = 0;
+        from.mPos = 0;
     }
 
     public void unmarshall(byte[] data, int offset, int length) {

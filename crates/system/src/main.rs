@@ -1,0 +1,188 @@
+//! `droiduin-system`: the per-user broker that carries Binder transactions between app
+//! processes (`broker` for the object model and threat model, `system::protocol` for the
+//! wire format).
+//!
+//! The listening socket comes from systemd socket activation (`LISTEN_FDS`/`LISTEN_PID`,
+//! the `droiduin-system.socket` unit `droiduin setup` installs), else `--fd <n>` (the
+//! fallback start by the first app, `system::client`), else `--socket <path>` (bound here;
+//! tests and debugging).
+//!
+//! Resource use: one thread, blocked in `epoll_wait` with no timeout while apps are
+//! connected; frames are read into one reused buffer and forwarded without parsing parcel
+//! data, larger parcels as a descriptor. With no app connected for [`IDLE`], it exits;
+//! systemd (or the next app) starts it again on the next connection.
+
+mod broker;
+
+use std::{
+    env, io,
+    os::fd::{FromRawFd as _, OwnedFd},
+    process::ExitCode,
+    time::Duration,
+};
+
+use rustix::{
+    event::epoll,
+    net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType},
+};
+use system::client;
+
+use crate::broker::{Broker, Id};
+
+/// How long the broker lingers with no app connected.
+const IDLE: Duration = Duration::from_secs(10);
+/// The epoll data of the listening socket (connections use their id, never this).
+const LISTENER: u64 = u64::MAX;
+/// Messages read from one connection per wakeup, so one busy app can't starve the others.
+const BATCH: usize = 64;
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("E/droiduin-system: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> io::Result<()> {
+    let listener = listener()?;
+    rustix::io::ioctl_fionbio(&listener, true)?;
+    let epoll = epoll::create(epoll::CreateFlags::CLOEXEC)?;
+    epoll::add(
+        &epoll,
+        &listener,
+        epoll::EventData::new_u64(LISTENER),
+        epoll::EventFlags::IN,
+    )?;
+    let mut broker = Broker::new(epoll.try_clone()?);
+    // SAFETY: getuid(2) has no failure and no memory effects.
+    let me = unsafe { libc::getuid() };
+    let mut buf = Vec::new();
+    let mut fds = Vec::with_capacity(protocol_fds());
+    let mut events = Vec::with_capacity(64);
+    let idle = rustix::event::Timespec {
+        tv_sec: IDLE.as_secs() as i64,
+        tv_nsec: 0,
+    };
+    loop {
+        events.clear();
+        let timeout = broker.idle().then_some(&idle);
+        match epoll::wait(&epoll, rustix::buffer::spare_capacity(&mut events), timeout) {
+            Ok(_) => {}
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(e) => return Err(e.into()),
+        }
+        if events.is_empty() && broker.idle() {
+            // Connections that raced the timeout still get served by the next broker.
+            return Ok(());
+        }
+        for event in &events {
+            let data = event.data.u64();
+            if data == LISTENER {
+                accept(&listener, &mut broker, me);
+                continue;
+            }
+            let conn = Id::from_u64(data);
+            let flags = event.flags;
+            if flags.contains(epoll::EventFlags::OUT) {
+                broker.writable(conn);
+            }
+            if flags.intersects(
+                epoll::EventFlags::IN
+                    | epoll::EventFlags::HUP
+                    | epoll::EventFlags::RDHUP
+                    | epoll::EventFlags::ERR,
+            ) {
+                read(&mut broker, conn, &mut buf, &mut fds);
+            }
+        }
+    }
+}
+
+fn protocol_fds() -> usize {
+    system::protocol::MAX_FDS + 1
+}
+
+/// Reads up to [`BATCH`] messages of `conn`; closes it at end of stream or on an error.
+fn read(broker: &mut Broker, conn: Id, buf: &mut Vec<u8>, fds: &mut Vec<OwnedFd>) {
+    for _ in 0..BATCH {
+        let Some(fd) = broker.fd(conn) else { return };
+        match client::recv(fd, buf, fds) {
+            Ok(n) => {
+                // The buffer is taken out so the broker can borrow it while changing itself.
+                let msg = std::mem::take(buf);
+                broker.message(conn, &msg[..n], fds);
+                *buf = msg;
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => {
+                broker.close(conn);
+                return;
+            }
+        }
+    }
+}
+
+/// Accepts every waiting connection from the user's own processes.
+fn accept(listener: &OwnedFd, broker: &mut Broker, me: u32) {
+    loop {
+        let conn = match rustix::net::accept_with(
+            listener,
+            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+        ) {
+            Ok(c) => c,
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(_) => return,
+        };
+        match rustix::net::sockopt::socket_peercred(&conn) {
+            Ok(cred) if cred.uid.as_raw() == me => {}
+            _ => continue, // another Linux user: never
+        }
+        if let Err(e) = broker.add(conn) {
+            eprintln!("W/droiduin-system: connection not added: {e}");
+        }
+    }
+}
+
+/// The listening socket: systemd's, `--fd`'s, or one bound at `--socket`.
+fn listener() -> io::Result<OwnedFd> {
+    let pid_matches = env::var("LISTEN_PID")
+        .ok()
+        .and_then(|p| p.parse::<u32>().ok())
+        == Some(std::process::id());
+    if pid_matches && env::var("LISTEN_FDS").as_deref() == Ok("1") {
+        // SAFETY: systemd passed exactly one socket, at SD_LISTEN_FDS_START (3), to us.
+        return Ok(unsafe { OwnedFd::from_raw_fd(3) });
+    }
+    let args: Vec<String> = env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["--fd", n] => {
+            let n: i32 = n
+                .parse()
+                .map_err(|_| io::Error::other("--fd: not a number"))?;
+            if n < 3 {
+                return Err(io::Error::other("--fd: not a passed socket"));
+            }
+            // SAFETY: the starter passed its listening socket at this descriptor for us.
+            Ok(unsafe { OwnedFd::from_raw_fd(n) })
+        }
+        ["--socket", path] => {
+            let _ = std::fs::remove_file(path);
+            let fd = rustix::net::socket_with(
+                AddressFamily::UNIX,
+                SocketType::SEQPACKET,
+                SocketFlags::CLOEXEC,
+                None,
+            )?;
+            rustix::net::bind(&fd, &SocketAddrUnix::new(path)?)?;
+            rustix::net::listen(&fd, 128)?;
+            Ok(fd)
+        }
+        _ => Err(io::Error::other(
+            "usage: droiduin-system --fd <n> | --socket <path> (or systemd socket activation)",
+        )),
+    }
+}
