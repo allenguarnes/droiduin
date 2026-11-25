@@ -21,6 +21,7 @@ mod bundle;
 mod bus_thread;
 mod camera;
 mod cds;
+mod components;
 mod dbus_proxy;
 mod desktop;
 mod device;

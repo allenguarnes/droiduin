@@ -1,0 +1,219 @@
+//! Activities across apps: `startActivity` and `startActivityForResult` to another
+//! package's activity, the result back to the caller, and who owns a binder (what
+//! `PendingIntent.getCreatorUid/Package` ask: a `PendingIntent` stays with its creator, whose
+//! process sends it with its own identity).
+//!
+//! The broker resolves the intent (explicit; or implicit, `CATEGORY_DEFAULT` filters, the
+//! highest priority first: no chooser), checks `exported` and `android:permission`, and asks
+//! the target's process to start the activity ([`SCHEDULE_ACTIVITY`](super::SCHEDULE_ACTIVITY),
+//! starting the app in the background if needed, which then opens its window). For a result,
+//! the caller passes a result receiver; the target's framework sends the activity's result
+//! ([`ACTIVITY_RESULT`](super::ACTIVITY_RESULT)) and the broker hands it to the receiver
+//! ([`SEND_RESULT`](super::SEND_RESULT)). If the target's process dies first, the caller gets
+//! `RESULT_CANCELED`, as on Android.
+
+use std::os::fd::OwnedFd;
+
+use system::{index::Kind, protocol};
+
+use super::{
+    Caller, Outgoing, RESULT_DENIED, RESULT_NOT_FOUND, RESULT_OK, SCHEDULE_ACTIVITY, SEND_RESULT,
+    parcel::{Reader, Writer},
+    read_id, read_intent, write_id,
+};
+use crate::broker::{Broker, Id, Refusal};
+
+/// `Activity.RESULT_CANCELED`.
+const RESULT_CANCELED: i32 = 0;
+
+/// Where an activity's result goes.
+pub(crate) struct ResultTo {
+    caller: Id,
+    /// The caller's result receiver (held).
+    node: Id,
+    request_code: i32,
+    target_package: String,
+    /// The process the start went to (`None` while it starts).
+    pub target_conn: Option<Id>,
+}
+
+impl Broker {
+    /// `START_ACTIVITY(resultTo, requestCode, intent)`: status, then the activity's package
+    /// and class.
+    pub(super) fn am_start_activity(
+        &mut self,
+        caller: &Caller,
+        frame: &protocol::Frame,
+        r: &mut Reader,
+        fds: &mut Vec<OwnedFd>,
+    ) -> Option<Vec<u8>> {
+        let result_index = r.object()?;
+        let request_code = r.int()?;
+        let at = r.pos();
+        let intent = read_intent(r)?;
+        let packages = &self.am.packages;
+        let implicit = intent.component.is_none();
+        let found = packages
+            .resolve(Kind::Activity, &intent, implicit, None)
+            .first()
+            .map(|(p, c)| {
+                let allowed = (p.name == caller.package || c.exported())
+                    && packages.holds(caller.uid, c.permission.as_deref(), Some(&p.name));
+                (p.name.clone(), c.name.clone(), allowed)
+            });
+        let (package, class) = match found {
+            None => return Some(Writer::new().int(RESULT_NOT_FOUND).data.clone()),
+            Some((_, _, false)) => return Some(Writer::new().int(RESULT_DENIED).data.clone()),
+            Some((p, c, true)) => (p, c),
+        };
+        let consumed: Vec<usize> = result_index.into_iter().collect();
+        let result_node = self.am_node(caller.conn, frame, result_index);
+        let payload = self.am_payload(caller.conn, frame, at, &consumed, fds)?;
+        self.am_grant_intent(caller, &package, &intent);
+        let target_conn = self.am.procs.get(&package).and_then(|p| p.conn);
+        let result = result_node.map(|node| {
+            self.am_hold(node);
+            self.am.results.insert(ResultTo {
+                caller: caller.conn,
+                node,
+                request_code,
+                target_package: package.clone(),
+                target_conn,
+            })
+        });
+        let mut head = Writer::new();
+        match result {
+            Some(id) => write_id(&mut head, id),
+            None => {
+                head.int(0).int(0);
+            }
+        }
+        head.string(Some(&caller.package)).string(Some(&class));
+        self.am_schedule(
+            &package,
+            Outgoing {
+                code: SCHEDULE_ACTIVITY,
+                data: head.data,
+                payload: Some(payload),
+                binding: None,
+            },
+        );
+        let mut w = Writer::new();
+        w.int(RESULT_OK).string(Some(&package)).string(Some(&class));
+        Some(w.data)
+    }
+
+    /// `ACTIVITY_RESULT(result, resultCode, hasData, [intent])` (one-way), from the
+    /// activity's process.
+    pub(super) fn am_activity_result(
+        &mut self,
+        caller: &Caller,
+        frame: &protocol::Frame,
+        r: &mut Reader,
+        fds: &mut Vec<OwnedFd>,
+    ) -> Option<Vec<u8>> {
+        let id = read_id(r)?;
+        let code = r.int()?;
+        let has_data = r.int()? != 0;
+        let ours = self
+            .am
+            .results
+            .get(id)
+            .is_some_and(|x| x.target_package == caller.package);
+        if !ours {
+            return Some(Vec::new());
+        }
+        let payload = match has_data {
+            true => Some(self.am_payload(caller.conn, frame, r.pos(), &[], fds)?),
+            false => None,
+        };
+        let x = self.am.results.remove(id)?;
+        let mut head = Writer::new();
+        head.int(x.request_code)
+            .int(code)
+            .int(i32::from(payload.is_some()));
+        self.am_send(x.caller, x.node, SEND_RESULT, &head.data, &[], payload);
+        self.unref(x.node);
+        Some(Vec::new())
+    }
+
+    /// The process of `package` attached as `conn`: results of starts made before it came
+    /// are now its.
+    pub(super) fn am_results_attached(&mut self, package: &str, conn: Id) {
+        for (_, x) in self.am.results.iter_mut() {
+            if x.target_package == package && x.target_conn.is_none() {
+                x.target_conn = Some(conn);
+            }
+        }
+    }
+
+    /// The target process `conn` of `package` died (or, `None`, never started): its
+    /// callers get `RESULT_CANCELED`.
+    pub(super) fn am_results_failed(&mut self, package: &str, conn: Option<Id>) {
+        let ids: Vec<Id> = self
+            .am
+            .results
+            .iter()
+            .filter(|(_, x)| x.target_package == package && x.target_conn == conn)
+            .map(|(id, _)| id)
+            .collect();
+        for id in ids {
+            let Some(x) = self.am.results.remove(id) else {
+                continue;
+            };
+            let mut head = Writer::new();
+            head.int(x.request_code).int(RESULT_CANCELED).int(0);
+            self.am_send(x.caller, x.node, SEND_RESULT, &head.data, &[], None);
+            self.unref(x.node);
+        }
+    }
+
+    pub(super) fn am_results_caller_died(&mut self, conn: Id) {
+        let ids: Vec<Id> = self
+            .am
+            .results
+            .iter()
+            .filter(|(_, x)| x.caller == conn)
+            .map(|(id, _)| id)
+            .collect();
+        for id in ids {
+            if let Some(x) = self.am.results.remove(id) {
+                self.unref(x.node);
+            }
+        }
+    }
+
+    /// `BINDER_OWNER(binder)`: the uid and package of the process that owns `binder`, or -1
+    /// and null when that process is gone.
+    pub(super) fn am_binder_owner(
+        &mut self,
+        caller: &Caller,
+        txn: u64,
+        frame: &protocol::Frame,
+        r: &mut Reader,
+    ) -> Result<(), Refusal> {
+        let index = r.object().flatten();
+        let node = index.and_then(|i| {
+            let o = frame.objects().nth(i)?;
+            match o.kind {
+                protocol::HANDLE => self.handle_node(caller.conn, o.value as u32),
+                // Its own binder: no node needed.
+                _ => None,
+            }
+        });
+        let own = index
+            .and_then(|i| frame.objects().nth(i))
+            .is_some_and(|o| o.kind == protocol::BINDER);
+        let owner = match own {
+            true => Some(caller.conn),
+            false => node.and_then(|n| self.nodes.get(n)?.owner),
+        };
+        let mut w = Writer::new();
+        match owner.and_then(|c| self.conns.get(c)) {
+            Some(c) => w.int(c.uid as i32).string(Some(&c.package)),
+            None => w.int(-1).string(None),
+        };
+        self.result(caller.conn, txn, protocol::OK, None, &w.data);
+        Ok(())
+    }
+}

@@ -25,26 +25,26 @@ const ANDROID_NS: &str = "http://schemas.android.com/apk/res/android";
 const ATTR_THEME: u32 = 0x0101_0000;
 const ATTR_LABEL: u32 = 0x0101_0001;
 const ATTR_ICON: u32 = 0x0101_0002;
-const ATTR_NAME: u32 = 0x0101_0003;
+pub(crate) const ATTR_NAME: u32 = 0x0101_0003;
 const ATTR_ENABLED: u32 = 0x0101_000e;
-const ATTR_EXPORTED: u32 = 0x0101_0010;
-const ATTR_PROCESS: u32 = 0x0101_0011;
+pub(crate) const ATTR_EXPORTED: u32 = 0x0101_0010;
+pub(crate) const ATTR_PROCESS: u32 = 0x0101_0011;
 const ATTR_RESOURCE: u32 = 0x0101_0025;
-const ATTR_MIME_TYPE: u32 = 0x0101_0026;
-const ATTR_SCHEME: u32 = 0x0101_0027;
-const ATTR_HOST: u32 = 0x0101_0028;
-const ATTR_PORT: u32 = 0x0101_0029;
-const ATTR_PATH: u32 = 0x0101_002a;
-const ATTR_PATH_PREFIX: u32 = 0x0101_002b;
-const ATTR_PATH_PATTERN: u32 = 0x0101_002c;
+pub(crate) const ATTR_MIME_TYPE: u32 = 0x0101_0026;
+pub(crate) const ATTR_SCHEME: u32 = 0x0101_0027;
+pub(crate) const ATTR_HOST: u32 = 0x0101_0028;
+pub(crate) const ATTR_PORT: u32 = 0x0101_0029;
+pub(crate) const ATTR_PATH: u32 = 0x0101_002a;
+pub(crate) const ATTR_PATH_PREFIX: u32 = 0x0101_002b;
+pub(crate) const ATTR_PATH_PATTERN: u32 = 0x0101_002c;
 const ATTR_SSP: u32 = 0x0101_03e3;
 const ATTR_SSP_PREFIX: u32 = 0x0101_03e4;
 const ATTR_SSP_PATTERN: u32 = 0x0101_03e5;
-const ATTR_PATH_SUFFIX: u32 = 0x0101_061e;
+pub(crate) const ATTR_PATH_SUFFIX: u32 = 0x0101_061e;
 const ATTR_SSP_SUFFIX: u32 = 0x0101_061f;
 const ATTR_PATH_ADVANCED_PATTERN: u32 = 0x0101_0620;
 const ATTR_SSP_ADVANCED_PATTERN: u32 = 0x0101_0621;
-const ATTR_TARGET_ACTIVITY: u32 = 0x0101_0202;
+pub(crate) const ATTR_TARGET_ACTIVITY: u32 = 0x0101_0202;
 const ATTR_VERSION_CODE: u32 = 0x0101_021b;
 const ATTR_VERSION_NAME: u32 = 0x0101_021c;
 const ATTR_MIN_SDK_VERSION: u32 = 0x0101_020c;
@@ -513,7 +513,7 @@ pub(crate) fn reference_attr(p: &XmlParser, res_id: u32, name: &str) -> Result<O
 }
 
 /// `android:<name>` as an integer (decimal, hex, or a decimal string).
-fn int_attr(p: &XmlParser, res_id: u32, name: &str) -> Result<Option<i64>> {
+pub(crate) fn int_attr(p: &XmlParser, res_id: u32, name: &str) -> Result<Option<i64>> {
     let Some(i) = attr_index(p, res_id, name)? else {
         return Ok(None);
     };
@@ -548,7 +548,7 @@ pub(crate) fn bool_attr(p: &XmlParser, res_id: u32, name: &str) -> Result<Option
 }
 
 /// `android:enabled`: false only for a literal `false` (a resource reference counts as enabled).
-fn enabled(p: &XmlParser) -> Result<bool> {
+pub(crate) fn enabled(p: &XmlParser) -> Result<bool> {
     Ok(!attr_index(p, ATTR_ENABLED, "enabled")?
         .and_then(|i| p.attribute(i))
         .is_some_and(|a| a.value.typed() == Typed::Boolean(false)))

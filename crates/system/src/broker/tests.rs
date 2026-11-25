@@ -20,7 +20,11 @@ struct App {
 }
 
 fn broker() -> Broker {
-    Broker::new(epoll::create(epoll::CreateFlags::CLOEXEC).unwrap())
+    Broker::new(
+        epoll::create(epoll::CreateFlags::CLOEXEC).unwrap(),
+        None,
+        None,
+    )
 }
 
 /// A welcomed connection for `package` (uid `uid`).

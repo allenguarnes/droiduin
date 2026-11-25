@@ -8,9 +8,13 @@
 //! tests and debugging).
 //!
 //! Resource use: one thread, blocked in `epoll_wait` with no timeout while apps are
-//! connected; frames are read into one reused buffer and forwarded without parsing parcel
+//! connected (or until the activity manager's next deadline: an app start or a receiver
+//! timing out); frames are read into one reused buffer and forwarded without parsing parcel
 //! data, larger parcels as a descriptor. With no app connected for [`IDLE`], it exits;
 //! systemd (or the next app) starts it again on the next connection.
+//!
+//! The prefix is the one `DROIDUIN_ROOT` names (the user's own without it), as for every
+//! `droiduin` command; apps it starts run with the `droiduin` executable beside it.
 
 mod broker;
 
@@ -18,7 +22,7 @@ use std::{
     env, io,
     os::fd::{FromRawFd as _, OwnedFd},
     process::ExitCode,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use rustix::{
@@ -56,7 +60,17 @@ fn run() -> io::Result<()> {
         epoll::EventData::new_u64(LISTENER),
         epoll::EventFlags::IN,
     )?;
-    let mut broker = Broker::new(epoll.try_clone()?);
+    // Apps it starts reap themselves: no zombies, no SIGCHLD handling.
+    // SAFETY: setting a signal disposition; no handler runs.
+    unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+    let prefix = prefix::Prefix::from_env()
+        .inspect_err(|e| eprintln!("W/droiduin-system: no prefix, no activity manager: {e}"))
+        .ok();
+    let droiduin = env::current_exe()
+        .ok()
+        .and_then(|e| Some(e.parent()?.join("droiduin")))
+        .filter(|d| d.exists());
+    let mut broker = Broker::new(epoll.try_clone()?, prefix, droiduin);
     // SAFETY: getuid(2) has no failure and no memory effects.
     let me = unsafe { libc::getuid() };
     let mut buf = Vec::new();
@@ -68,13 +82,28 @@ fn run() -> io::Result<()> {
     };
     loop {
         events.clear();
-        let timeout = broker.idle().then_some(&idle);
+        let deadline = broker.deadline();
+        let until = deadline.map(|d| {
+            let left = d.saturating_duration_since(Instant::now());
+            rustix::event::Timespec {
+                tv_sec: left.as_secs() as i64,
+                tv_nsec: i64::from(left.subsec_nanos()),
+            }
+        });
+        let timeout = match (broker.idle(), &until) {
+            (_, Some(t)) => Some(t),
+            (true, None) => Some(&idle),
+            (false, None) => None,
+        };
         match epoll::wait(&epoll, rustix::buffer::spare_capacity(&mut events), timeout) {
             Ok(_) => {}
             Err(rustix::io::Errno::INTR) => continue,
             Err(e) => return Err(e.into()),
         }
-        if events.is_empty() && broker.idle() {
+        if deadline.is_some_and(|d| d <= Instant::now()) {
+            broker.expire(Instant::now());
+        }
+        if events.is_empty() && deadline.is_none() && broker.idle() {
             // Connections that raced the timeout still get served by the next broker.
             return Ok(());
         }
@@ -99,6 +128,12 @@ fn run() -> io::Result<()> {
             }
         }
     }
+}
+
+/// Whether detailed logs are on (`DROIDUIN_VERBOSE=1`, as `droiduin run --verbose` sets).
+pub(crate) fn verbose() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| env::var_os("DROIDUIN_VERBOSE").is_some_and(|v| v == "1"))
 }
 
 fn protocol_fds() -> usize {

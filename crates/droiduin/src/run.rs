@@ -205,6 +205,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut jar = AppJar::check(&apk, &app_dir, &libraries)?;
     fs::create_dir_all(&app_dir)?;
     install::extract_native_libs(&apk, &app_dir)?;
+    crate::components::ensure(&apk, &app_dir);
     install::link_lib_dir(&app_dir.join("lib"), &data_dir)?;
     crate::app_locales::ensure(&apk, &manifest, &app_dir);
 

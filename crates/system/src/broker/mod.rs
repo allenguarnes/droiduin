@@ -36,6 +36,7 @@
 //! calls at a node it holds (as on Android, the target's own checks apply), and parcel
 //! contents, which the broker never parses.
 
+mod am;
 mod table;
 
 use std::{
@@ -55,6 +56,10 @@ use table::Table;
 
 /// Frames that may wait for one connection's socket before the broker drops it.
 const QUEUE_MAX: usize = 4096;
+/// Binders one connection may have in the node table, and handles it may hold: past
+/// these, the frame that would add one fails ([`protocol::NO_MEMORY`]).
+const NODES_MAX: usize = 16_384;
+const HANDLES_MAX: usize = 16_384;
 /// Longest service name.
 const NAME_MAX: usize = 128;
 
@@ -117,6 +122,7 @@ pub(crate) struct Stats {
 
 pub(crate) struct Broker {
     epoll: OwnedFd,
+    am: am::Am,
     conns: Table<Conn>,
     nodes: Table<Node>,
     txns: Table<Txn>,
@@ -134,9 +140,16 @@ pub(crate) struct Broker {
 type Refusal = &'static str;
 
 impl Broker {
-    pub fn new(epoll: OwnedFd) -> Broker {
+    /// A broker for the prefix `prefix` (none: no activity manager, Binder only), starting
+    /// apps with the `droiduin` executable at `droiduin`.
+    pub fn new(
+        epoll: OwnedFd,
+        prefix: Option<prefix::Prefix>,
+        droiduin: Option<std::path::PathBuf>,
+    ) -> Broker {
         Broker {
             epoll,
+            am: am::Am::new(prefix, droiduin),
             conns: Table::new(),
             nodes: Table::new(),
             txns: Table::new(),
@@ -148,9 +161,20 @@ impl Broker {
         }
     }
 
-    /// No app is connected: nothing can be in flight and no service is registered.
+    /// No app is connected (nothing can be in flight, no service is registered) and none
+    /// the broker started is still coming.
     pub fn idle(&self) -> bool {
-        self.conns.len() == 0
+        self.conns.len() == 0 && !self.am.waiting()
+    }
+
+    /// When [`Broker::expire`] next has work (a start or a receiver timing out).
+    pub fn deadline(&self) -> Option<std::time::Instant> {
+        self.am.deadline()
+    }
+
+    /// Fails what timed out by `now`.
+    pub fn expire(&mut self, now: std::time::Instant) {
+        self.am_expire(now);
     }
 
     pub fn stats(&self) -> Stats {
@@ -218,6 +242,7 @@ impl Broker {
             protocol::HELLO if !welcomed => self.hello(from, &frame),
             _ if !welcomed => Err("first frame is not HELLO"),
             protocol::HELLO => Err("HELLO on an open connection (forged identity)"),
+            protocol::TRANSACT if h.handle == 0 => self.am_call(from, &frame, fds),
             protocol::TRANSACT => self.transact(from, &frame, fds),
             protocol::REPLY => self.reply(from, &frame, fds),
             protocol::RELEASE => {
@@ -291,7 +316,15 @@ impl Broker {
             return fail(self, protocol::DEAD_OBJECT);
         };
         if !self.translate(from, to, frame) {
-            return fail(self, protocol::BAD_HANDLE);
+            let full = !self.room(from, to, frame.header.objects as usize);
+            return fail(
+                self,
+                if full {
+                    protocol::NO_MEMORY
+                } else {
+                    protocol::BAD_HANDLE
+                },
+            );
         }
         let (uid, pid) = self.conns.get(from).map_or((0, 0), |c| (c.uid, c.pid));
         let (txn, thread) = if oneway {
@@ -357,7 +390,13 @@ impl Broker {
             return Ok(()); // the caller is gone
         }
         if !self.translate(from, txn.from, frame) {
-            self.result(txn.from, txn.client_txn, protocol::BAD_HANDLE, None, &[]);
+            let full = !self.room(from, txn.from, frame.header.objects as usize);
+            let status = if full {
+                protocol::NO_MEMORY
+            } else {
+                protocol::BAD_HANDLE
+            };
+            self.result(txn.from, txn.client_txn, status, None, &[]);
             return Ok(());
         }
         let out = Header {
@@ -385,6 +424,9 @@ impl Broker {
         {
             return false;
         }
+        if !self.room(from, to, frame.header.objects as usize) {
+            return false;
+        }
         for o in frame.objects() {
             let translated = match o.kind {
                 protocol::BINDER => {
@@ -403,6 +445,14 @@ impl Broker {
             self.objects.push(translated);
         }
         true
+    }
+
+    /// Whether `from` may add `n` more nodes and `to` hold `n` more handles (the per
+    /// connection caps; counted as if every object were new).
+    fn room(&self, from: Id, to: Id, n: usize) -> bool {
+        let nodes = self.conns.get(from).map_or(0, |c| c.cookies.len());
+        let handles = self.conns.get(to).map_or(0, |c| c.by_node.len());
+        n == 0 || (nodes + n <= NODES_MAX && handles + n <= HANDLES_MAX)
     }
 
     /// The node of `conn`'s binder `cookie`, made on first use.
@@ -612,7 +662,12 @@ impl Broker {
             .ok()
             .and_then(|name| self.services.get(name).copied())
             .filter(|&n| self.nodes.get(n).is_some_and(|n| n.owner.is_some()));
+        let full = self
+            .conns
+            .get(from)
+            .is_some_and(|c| c.by_node.len() >= HANDLES_MAX);
         match node {
+            Some(_) if full => self.result(from, h.txn, protocol::NO_MEMORY, None, &[]),
             Some(node) => {
                 let object = self.object_for(from, node);
                 self.result(from, h.txn, protocol::OK, Some(object), &[]);
@@ -791,6 +846,7 @@ impl Broker {
         for node in c.by_node.into_keys() {
             self.unref(node);
         }
+        self.am_closed(conn, &c.package);
         self.reap();
     }
 

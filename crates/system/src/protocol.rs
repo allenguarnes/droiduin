@@ -14,7 +14,8 @@
 //! Frames from an app (the header fields each kind uses; others are zero):
 //! - [`HELLO`] `uid`, data = package name: only from the trusted side that opened the
 //!   connection, as its first frame; answered by [`WELCOME`] (`pid` = the virtual pid).
-//! - [`TRANSACT`] `handle`, `code`, `flags`, `thread` (the sending thread), `txn` (its own
+//! - [`TRANSACT`] `handle` (0: the broker's activity manager, whose calls it reads itself),
+//!   `code`, `flags`, `thread` (the sending thread), `txn` (its own
 //!   id, echoed in the reply), `aux` (the broker id of the transaction this thread is
 //!   handling, 0 for none: nested calls back into a waiting caller run on its thread).
 //! - [`REPLY`] `txn` (the broker id of the transaction answered), `status`, data, objects.
@@ -79,6 +80,8 @@ pub const PERMISSION_DENIED: i32 = -1;
 pub const NOT_FOUND: i32 = -2;
 pub const TOO_LARGE: i32 = -7;
 pub const BAD_HANDLE: i32 = -9;
+/// A connection's cap on binders or handles is reached.
+pub const NO_MEMORY: i32 = -12;
 pub const ALREADY_EXISTS: i32 = -17;
 pub const BAD_FRAME: i32 = -22;
 pub const DEAD_OBJECT: i32 = -32;

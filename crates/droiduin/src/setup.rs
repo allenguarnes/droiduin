@@ -132,6 +132,10 @@ pub fn run(args: &[String]) -> Result<()> {
     if let Err(e) = packages::update(&prefix.packages_list(), |_| ()) {
         eprintln!("droiduin: packages were not given uids: {e}");
     }
+    // Packages installed before component indexes get theirs (the broker reads them).
+    for package in packages::read(&prefix.packages_list()).unwrap_or_default() {
+        crate::components::ensure(package.apk.as_ref(), &prefix.app_dir(&package.name));
+    }
     // The installed binary writes them, so they launch it (`entry_text` uses its own path).
     let droiduin = bin.join("droiduin");
     for package in packages::read(&prefix.packages_list()).unwrap_or_default() {

@@ -1,0 +1,348 @@
+//! Content providers across apps, and URI permission grants.
+//!
+//! A client asks for an authority ([`GET_PROVIDER`](super::GET_PROVIDER)); the broker finds
+//! the enabled provider in the component indexes and, if the client may reach it (its own;
+//! exported and visible to it; or a URI grant on the authority), gets the provider's binder
+//! from its process ([`SCHEDULE_GET_PROVIDER`](super::SCHEDULE_GET_PROVIDER), starting it in
+//! the background if needed), keeps it while that process lives, and returns it. The client's
+//! calls then go straight to the provider's process, whose framework checks each one with the
+//! broker ([`CHECK_PROVIDER`](super::CHECK_PROVIDER)): the provider's read or write
+//! permission, or a grant, for the calling uid, as Android's `ContentProvider.Transport`
+//! does.
+//!
+//! Grants: `grantUriPermission`, and `FLAG_GRANT_READ/WRITE_URI_PERMISSION` on an intent's
+//! data delivered to another package, by the provider's own package (if the provider allows
+//! grants, `android:grantUriPermissions`) or by a holder of the same grant. They last until
+//! revoked or the broker exits (no persistable grants).
+
+use system::{index::GRANT_URIS, intent::Intent, intent::Uri, protocol};
+
+use super::{
+    Caller, Outgoing, RESULT_DENIED, RESULT_FAILED, RESULT_NOT_FOUND, RESULT_OK,
+    SCHEDULE_GET_PROVIDER,
+    parcel::{Reader, Writer},
+    read_id, write_id,
+};
+use crate::broker::{Broker, Id, Refusal};
+
+/// `Intent.FLAG_GRANT_READ_URI_PERMISSION`, `..._WRITE_...`, `..._PREFIX_...`.
+const GRANT_READ: u32 = 1;
+const GRANT_WRITE: u32 = 2;
+const GRANT_PREFIX: u32 = 0x80;
+/// Most grants the broker keeps (the oldest go first).
+const GRANTS_MAX: usize = 4096;
+
+/// A client waiting for a provider's binder.
+pub(crate) struct Wait {
+    client: Id,
+    txn: u64,
+    pub package: String,
+    authority: String,
+    class: String,
+}
+
+/// A URI permission one uid has.
+pub(crate) struct Grant {
+    uid: u32,
+    uri: String,
+    mode: u32,
+    prefix: bool,
+}
+
+impl Grant {
+    fn covers(&self, uid: u32, uri: &str, mode: u32) -> bool {
+        self.uid == uid
+            && self.mode & mode == mode
+            && (self.uri == uri || (self.prefix && uri.starts_with(&self.uri)))
+    }
+}
+
+impl Broker {
+    /// `GET_PROVIDER(authority)`: status, the provider's package and class, and its binder.
+    pub(super) fn am_get_provider(
+        &mut self,
+        caller: &Caller,
+        txn: u64,
+        r: &mut Reader,
+    ) -> Result<(), Refusal> {
+        let Some(Some(authority)) = r.string() else {
+            self.result(caller.conn, txn, protocol::BAD_FRAME, None, &[]);
+            return Ok(());
+        };
+        let packages = &self.am.packages;
+        let found = packages
+            .provider(&authority)
+            .map(|(p, c)| (p.name.clone(), c.name.clone(), c.exported()));
+        let Some((package, class, exported)) = found else {
+            return self.am_provider_status(caller, txn, RESULT_NOT_FOUND);
+        };
+        let granted =
+            self.am.grants.iter().any(|g| {
+                g.uid == caller.uid && Uri::parse(&g.uri).host == Some(authority.as_str())
+            });
+        let own = package == caller.package;
+        if !own && !granted {
+            if !packages.sees(&caller.package, &package) {
+                return self.am_provider_status(caller, txn, RESULT_NOT_FOUND);
+            }
+            if !exported {
+                return self.am_provider_status(caller, txn, RESULT_DENIED);
+            }
+        }
+        let cached = self.am.procs.get(&package).and_then(|p| {
+            p.conn?;
+            p.providers.get(&authority).copied()
+        });
+        if let Some(node) = cached {
+            self.am_provider_reply(caller.conn, txn, &package, &class, node);
+            return Ok(());
+        }
+        let id = self.am.provider_waits.insert(Wait {
+            client: caller.conn,
+            txn,
+            package: package.clone(),
+            authority: authority.clone(),
+            class,
+        });
+        let mut head = Writer::new();
+        write_id(&mut head, id);
+        head.string(Some(&authority));
+        self.am_schedule(
+            &package,
+            Outgoing {
+                code: SCHEDULE_GET_PROVIDER,
+                data: head.data,
+                payload: None,
+                binding: None,
+            },
+        );
+        Ok(())
+    }
+
+    fn am_provider_status(
+        &mut self,
+        caller: &Caller,
+        txn: u64,
+        status: i32,
+    ) -> Result<(), Refusal> {
+        let data = Writer::new().int(status).data.clone();
+        self.result(caller.conn, txn, protocol::OK, None, &data);
+        Ok(())
+    }
+
+    fn am_provider_reply(&mut self, client: Id, txn: u64, package: &str, class: &str, node: Id) {
+        let mut w = Writer::new();
+        w.int(RESULT_OK)
+            .string(Some(package))
+            .string(Some(class))
+            .object(Some(0));
+        let object = self.object_for(client, node);
+        self.result(client, txn, protocol::OK, Some(object), &w.data);
+    }
+
+    /// `PUBLISH_PROVIDER(wait, binder)` (one-way), from the provider's process.
+    pub(super) fn am_publish_provider(
+        &mut self,
+        caller: &Caller,
+        frame: &protocol::Frame,
+        r: &mut Reader,
+    ) -> Option<Vec<u8>> {
+        let id = read_id(r)?;
+        let index = r.object()?;
+        let ours = self
+            .am
+            .provider_waits
+            .get(id)
+            .is_some_and(|w| w.package == caller.package);
+        if !ours {
+            return Some(Vec::new());
+        }
+        let authority = self.am.provider_waits.get(id)?.authority.clone();
+        let node = self.am_node(caller.conn, frame, index);
+        let waits: Vec<Id> = self
+            .am
+            .provider_waits
+            .iter()
+            .filter(|(_, w)| w.package == caller.package && w.authority == authority)
+            .map(|(id, _)| id)
+            .collect();
+        if let Some(node) = node {
+            self.am_hold(node);
+            let proc = self.am.procs.entry(caller.package.clone()).or_default();
+            if let Some(old) = proc.providers.insert(authority, node) {
+                self.unref(old);
+            }
+        }
+        for id in waits {
+            let Some(w) = self.am.provider_waits.remove(id) else {
+                continue;
+            };
+            match node {
+                Some(node) => self.am_provider_reply(w.client, w.txn, &w.package, &w.class, node),
+                None => {
+                    let data = Writer::new().int(RESULT_NOT_FOUND).data.clone();
+                    self.result(w.client, w.txn, protocol::OK, None, &data);
+                }
+            }
+        }
+        Some(Vec::new())
+    }
+
+    /// The provider process of `package` won't answer: its waiting clients get a failure.
+    pub(super) fn am_provider_waits_failed(&mut self, package: &str) {
+        let ids: Vec<Id> = self
+            .am
+            .provider_waits
+            .iter()
+            .filter(|(_, w)| w.package == package)
+            .map(|(id, _)| id)
+            .collect();
+        for id in ids {
+            if let Some(w) = self.am.provider_waits.remove(id) {
+                let data = Writer::new().int(RESULT_FAILED).data.clone();
+                self.result(w.client, w.txn, protocol::OK, None, &data);
+            }
+        }
+    }
+
+    pub(super) fn am_provider_waits_client_died(&mut self, conn: Id) {
+        let ids: Vec<Id> = self
+            .am
+            .provider_waits
+            .iter()
+            .filter(|(_, w)| w.client == conn)
+            .map(|(id, _)| id)
+            .collect();
+        for id in ids {
+            self.am.provider_waits.remove(id);
+        }
+    }
+
+    /// `CHECK_PROVIDER(uid, uri, write)`, from a provider's process about a call it got: 0
+    /// when `uid` may read (or write) `uri` of the caller's provider, -1 otherwise.
+    pub(super) fn am_check_provider(&mut self, caller: &Caller, r: &mut Reader) -> Option<Vec<u8>> {
+        let uid = r.int()? as u32;
+        let uri = r.string()?.unwrap_or_default();
+        let write = r.int()? != 0;
+        let packages = &self.am.packages;
+        let authority = Uri::parse(&uri).host.unwrap_or("").to_owned();
+        let provider = packages
+            .provider(&authority)
+            .filter(|(p, _)| p.name == caller.package);
+        let allowed = match provider {
+            None => false,
+            Some((p, c)) => {
+                let permission = match write {
+                    true => c.write_permission.as_deref(),
+                    false => c.read_permission.as_deref(),
+                };
+                uid == caller.uid
+                    || (c.exported() && packages.holds(uid, permission, Some(&p.name)))
+                    || self.am_has_grant(uid, &uri, if write { GRANT_WRITE } else { GRANT_READ })
+            }
+        };
+        Some(Writer::new().int(if allowed { 0 } else { -1 }).data.clone())
+    }
+
+    fn am_has_grant(&self, uid: u32, uri: &str, mode: u32) -> bool {
+        self.am.grants.iter().any(|g| g.covers(uid, uri, mode))
+    }
+
+    /// `GRANT_URI(package, uri, modeFlags)`: status.
+    pub(super) fn am_grant_uri(&mut self, caller: &Caller, r: &mut Reader) -> Option<Vec<u8>> {
+        let package = r.string()??;
+        let uri = r.string()??;
+        let mode = r.int()? as u32;
+        let status = match self.am_grant(caller, &package, &uri, mode) {
+            true => RESULT_OK,
+            false => RESULT_DENIED,
+        };
+        Some(Writer::new().int(status).data.clone())
+    }
+
+    /// `REVOKE_URI(uri, modeFlags)`: the provider's package ends grants on `uri` (and below).
+    pub(super) fn am_revoke_uri(&mut self, caller: &Caller, r: &mut Reader) -> Option<Vec<u8>> {
+        let uri = r.string()??;
+        let mode = r.int()? as u32 & (GRANT_READ | GRANT_WRITE);
+        let authority = Uri::parse(&uri).host.unwrap_or("").to_owned();
+        let owns = self
+            .am
+            .packages
+            .provider(&authority)
+            .is_some_and(|(p, _)| p.name == caller.package);
+        if owns {
+            self.am.grants.retain_mut(|g| {
+                if g.uri.starts_with(&uri) {
+                    g.mode &= !mode;
+                }
+                g.mode != 0
+            });
+        }
+        Some(Writer::new().int(i32::from(owns)).data.clone())
+    }
+
+    /// Grants `package` `mode` on `uri` for `caller`, if `caller` may: the provider's own
+    /// package when it allows grants, or a holder of that grant.
+    fn am_grant(&mut self, caller: &Caller, package: &str, uri: &str, mode: u32) -> bool {
+        let access = mode & (GRANT_READ | GRANT_WRITE);
+        if access == 0 {
+            return false;
+        }
+        let packages = &self.am.packages;
+        let Some(target) = packages.get(package).map(|p| p.uid) else {
+            return false;
+        };
+        let authority = Uri::parse(uri).host.unwrap_or("");
+        let owner = packages
+            .provider(authority)
+            .is_some_and(|(p, c)| p.name == caller.package && c.flags & GRANT_URIS != 0);
+        if !owner && !self.am_has_grant(caller.uid, uri, access) {
+            return false;
+        }
+        if self.am_has_grant(target, uri, access) {
+            return true;
+        }
+        if self.am.grants.len() >= GRANTS_MAX {
+            self.am.grants.remove(0);
+        }
+        self.am.grants.push(Grant {
+            uid: target,
+            uri: uri.to_owned(),
+            mode: access,
+            prefix: mode & GRANT_PREFIX != 0,
+        });
+        true
+    }
+
+    /// The grant flags of `intent` for its data URI, given to `package` it is delivered to.
+    pub(super) fn am_grant_intent(&mut self, caller: &Caller, package: &str, intent: &Intent) {
+        let mode = intent.flags & (GRANT_READ | GRANT_WRITE | GRANT_PREFIX);
+        if mode & (GRANT_READ | GRANT_WRITE) == 0 || package == caller.package {
+            return;
+        }
+        if let Some(uri) = intent.data.as_deref().filter(|d| d.starts_with("content:")) {
+            self.am_grant(caller, package, uri, mode);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grants_cover_their_uris() {
+        let g = Grant {
+            uid: 10001,
+            uri: "content://a/files/".into(),
+            mode: GRANT_READ,
+            prefix: true,
+        };
+        assert!(g.covers(10001, "content://a/files/x", GRANT_READ));
+        assert!(!g.covers(10001, "content://a/files/x", GRANT_WRITE));
+        assert!(!g.covers(10002, "content://a/files/x", GRANT_READ));
+        let exact = Grant { prefix: false, ..g };
+        assert!(!exact.covers(10001, "content://a/files/x", GRANT_READ));
+        assert!(exact.covers(10001, "content://a/files/", GRANT_READ));
+    }
+}
