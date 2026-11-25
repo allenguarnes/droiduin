@@ -454,7 +454,13 @@ impl Stream {
 
     /// Starts or resumes playback; returns whether the backend must (re)start pulling.
     pub(crate) fn play(&self) -> bool {
-        if self.state() == STOPPED {
+        // A track still draining after stop() keeps its data, but restarts like a stopped one
+        // (AOSP's start() after stop): parked first so the consumer leaves the counters alone.
+        let draining = self
+            .state
+            .compare_exchange(STOPPING, PAUSED, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok();
+        if draining || self.state() == STOPPED {
             // A fresh start counts from zero; the consumer doesn't touch the counters while
             // stopped, but may still be finishing the render that stopped it.
             self.quiesce();
@@ -503,10 +509,15 @@ impl Stream {
         self.epoch.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Drops queued data of a paused or stopped streaming track and rewinds its position.
+    /// Drops queued data of a paused or stopped streaming track and rewinds its position. A
+    /// track still draining after `stop()` is stopped as far as the app can tell (AOSP's client
+    /// state is `STATE_STOPPED`), so its undrained data goes too: players seek with
+    /// `stop(); flush()`.
     pub(crate) fn flush(&self) {
-        let state = self.state();
-        if state == PLAYING || state == STOPPING {
+        let _ = self
+            .state
+            .compare_exchange(STOPPING, STOPPED, Ordering::SeqCst, Ordering::SeqCst);
+        if self.state() == PLAYING {
             return;
         }
         self.quiesce();
@@ -527,15 +538,16 @@ impl Stream {
         self.quiesce();
     }
 
-    /// Frames presented by `now_nanos`, extrapolated from the last callback.
+    /// Frames presented by `now_nanos`, extrapolated from the last callback. A stopped
+    /// streaming track reports 0 at once, while it still drains, as AOSP's `getPosition`.
     pub(crate) fn position(&self, now_nanos: i64) -> u64 {
         let state = self.state();
-        if state == STOPPED && matches!(self.source, Source::Ring(_)) {
+        if (state == STOPPED || state == STOPPING) && matches!(self.source, Source::Ring(_)) {
             return 0;
         }
         let (frames, at) = self.clock.read();
         let consumed = self.consumed.load(Ordering::Relaxed);
-        if (state == PLAYING || state == STOPPING) && at > 0 && now_nanos > at {
+        if state == PLAYING && at > 0 && now_nanos > at {
             let ahead = (now_nanos - at) as u128 * u128::from(self.format.rate) / 1_000_000_000;
             (frames + ahead as u64).min(consumed)
         } else {
@@ -745,6 +757,40 @@ mod tests {
         assert_eq!(st.render(&mut out, 6, 0), Render::Idle);
         assert!(!st.running.load(Ordering::SeqCst));
         assert_eq!(st.position(7), 0, "stopped streaming tracks report 0");
+    }
+
+    #[test]
+    fn flush_after_stop_drops_the_drain_and_rewinds() {
+        let st = Stream::new(1, s16(1), 3, Source::Ring(ByteRing::new(16)), 0);
+        write(&st, &[1, 0, 2, 0, 3, 0], false);
+        st.play();
+        let mut out = [0u8; 2];
+        st.render(&mut out, 5, 0);
+        assert_eq!(st.position(5), 1);
+        st.stop();
+        assert_eq!(st.position(6), 0, "stopped reads 0 while it drains");
+        st.flush();
+        assert_eq!(st.state(), STOPPED);
+        assert_eq!(st.queued_frames(), 0);
+        write(&st, &[7, 0], false);
+        st.play();
+        st.render(&mut out, 7, 0);
+        assert_eq!(out, [7, 0], "the seek target plays, not the old tail");
+        assert_eq!(st.position(7), 1);
+    }
+
+    #[test]
+    fn play_while_draining_counts_from_zero() {
+        let st = Stream::new(1, s16(1), 3, Source::Ring(ByteRing::new(16)), 0);
+        write(&st, &[1, 0, 2, 0, 3, 0], false);
+        st.play();
+        let mut out = [0u8; 2];
+        st.render(&mut out, 5, 0);
+        st.stop();
+        st.play();
+        st.render(&mut out, 6, 0);
+        assert_eq!(out, [2, 0], "written data still plays");
+        assert_eq!(st.position(6), 1);
     }
 
     #[test]
