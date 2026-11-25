@@ -948,7 +948,7 @@ public class ListPopupWindow implements ShowableListMenu {
             // to select one of its items
             if (keyCode != KeyEvent.KEYCODE_SPACE
                     && (mDropDownList.getSelectedItemPosition() >= 0
-                            || !isConfirmKey(keyCode))) {
+                            || !KeyEvent.isConfirmKey(keyCode))) {
                 int curIndex = mDropDownList.getSelectedItemPosition();
                 boolean consumed;
 
@@ -1038,7 +1038,7 @@ public class ListPopupWindow implements ShowableListMenu {
     public boolean onKeyUp(int keyCode, KeyEvent event) {
         if (isShowing() && mDropDownList.getSelectedItemPosition() >= 0) {
             boolean consumed = mDropDownList.onKeyUp(keyCode, event);
-            if (consumed && isConfirmKey(keyCode)) {
+            if (consumed && KeyEvent.isConfirmKey(keyCode)) {
                 // if the list accepts the key events and the key event was a click, the text view
                 // gets the selected item from the drop down as its content
                 dismiss();
@@ -1363,18 +1363,6 @@ public class ListPopupWindow implements ShowableListMenu {
                 mHandler.removeCallbacks(mResizePopupRunnable);
                 mResizePopupRunnable.run();
             }
-        }
-    }
-
-    private static boolean isConfirmKey(int keyCode) {
-        switch (keyCode) {
-            case KeyEvent.KEYCODE_DPAD_CENTER:
-            case KeyEvent.KEYCODE_ENTER:
-            case KeyEvent.KEYCODE_SPACE:
-            case KeyEvent.KEYCODE_NUMPAD_ENTER:
-                return true;
-            default:
-                return false;
         }
     }
 }
