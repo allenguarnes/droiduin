@@ -53,6 +53,7 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public class MainActivity extends Activity {
     private static final String TAG = "Camera";
+    private static final String TAG_PERF = "CameraPerf";
     private static final int GL_TEXTURE_EXTERNAL_OES = 0x8D65;
 
     private HandlerThread mThread;
@@ -83,6 +84,10 @@ public class MainActivity extends Activity {
         Log.d(TAG, s);
     }
 
+    private static void log(String tag, String s) {
+        Log.d(tag, s);
+    }
+
     private void run() throws Exception {
         PackageManager pm = getPackageManager();
         CameraManager manager = getSystemService(CameraManager.class);
@@ -100,14 +105,22 @@ public class MainActivity extends Activity {
             denied(manager);
             return;
         }
+        if ("perf".equals(System.getProperty("camera.only"))) {
+            perfMatrix(manager);
+            return;
+        }
         camera2Yuv(manager);
         camera2Jpeg(manager);
         camera2Gl(manager);
         camera1();
         camera1Gl();
         camera1Portrait();
+        // The frame rate tests/framework/camera.sh checks: a CameraX-like preview + analysis.
+        if ("source".equals(mExpect)) {
+            log(TAG_PERF, cameraX(manager, 1280, 720, true, false));
+        }
         if ("1".equals(System.getProperty("camera.perf"))) {
-            perf(manager);
+            perfMatrix(manager);
         }
     }
 
@@ -742,10 +755,14 @@ public class MainActivity extends Activity {
 
     /** A {@link GlTarget} made on {@code gl}'s thread; null (logged) when GL is unavailable. */
     private GlTarget glTarget(Handler gl) throws InterruptedException {
+        return glTarget(gl, 320, 240);
+    }
+
+    private GlTarget glTarget(Handler gl, int w, int h) throws InterruptedException {
         AtomicReference<GlTarget> target = new AtomicReference<>();
         CountDownLatch ready = new CountDownLatch(1);
         gl.post(() -> {
-            target.set(new GlTarget(320, 240));
+            target.set(new GlTarget(w, h));
             ready.countDown();
         });
         ready.await(5, TimeUnit.SECONDS);
@@ -965,43 +982,158 @@ public class MainActivity extends Activity {
         log("camera1 picture=" + took + " jpeg=" + jpeg.get() + " shutter=" + shutter.get());
     }
 
-    /** Frame latency (capture to listener) and process CPU per frame at 640x480. */
-    private void perf(CameraManager manager) throws Exception {
+    /**
+     * {@link #cameraX} at 720p and 1080p (the sizes camera 0 lists) with preview only, preview
+     * + analysis, and preview + analysis + stills.
+     */
+    private void perfMatrix(CameraManager manager) throws Exception {
+        StreamConfigurationMap map = manager.getCameraCharacteristics("0")
+                .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+        List<Size> sizes = Arrays.asList(map.getOutputSizes(ImageFormat.YUV_420_888));
+        for (Size size : new Size[] {new Size(1280, 720), new Size(1920, 1080)}) {
+            if (!sizes.contains(size)) {
+                log(TAG_PERF, size + " not listed");
+                continue;
+            }
+            log(TAG_PERF, cameraX(manager, size.getWidth(), size.getHeight(), false, false));
+            log(TAG_PERF, cameraX(manager, size.getWidth(), size.getHeight(), true, false));
+            log(TAG_PERF, cameraX(manager, size.getWidth(), size.getHeight(), true, true));
+        }
+    }
+
+    /**
+     * A CameraX-like session on camera 0 for about three seconds, as {@code w} x {@code h}:
+     * a preview into a SurfaceTexture latched on a GL thread (TextureView/PreviewView), with
+     * {@code analysis} an ImageAnalysis-like YUV ImageReader of the same size (4 images,
+     * latest only, the Y plane read), with {@code still} a JPEG ImageReader (2 images) that a
+     * capture() targets twice a second (ImageCapture). The repeating request targets preview
+     * and analysis. Reports each output's rate, the still latency (capture() to image) and
+     * the process CPU per preview frame.
+     */
+    private String cameraX(CameraManager manager, int w, int h, boolean analysis,
+            boolean still) throws Exception {
+        String name = w + "x" + h + " " + (analysis ? still ? "preview+analysis+still"
+                : "preview+analysis" : "preview");
+        HandlerThread glThread = new HandlerThread("GL");
+        glThread.start();
+        Handler gl = new Handler(glThread.getLooper());
+        GlTarget t = glTarget(gl, w, h);
+        SurfaceTexture texture;
+        Surface preview;
+        if (t != null) {
+            texture = t.texture;
+            preview = t.surface;
+        } else {
+            texture = new SurfaceTexture(false);
+            texture.setDefaultBufferSize(w, h);
+            preview = new Surface(texture);
+        }
+        AtomicInteger previewFrames = new AtomicInteger();
+        texture.setOnFrameAvailableListener(st -> {
+            st.updateTexImage();
+            previewFrames.incrementAndGet();
+        }, gl);
+        List<Surface> outputs = new ArrayList<>();
+        outputs.add(preview);
+        AtomicInteger analyzed = new AtomicInteger();
+        ImageReader yuv = null;
+        HandlerThread analyzer = new HandlerThread("Analyzer");
+        if (analysis) {
+            analyzer.start();
+            yuv = ImageReader.newInstance(w, h, ImageFormat.YUV_420_888, 4);
+            yuv.setOnImageAvailableListener(r -> {
+                Image i = r.acquireLatestImage();
+                if (i == null) {
+                    return;
+                }
+                ByteBuffer y = i.getPlanes()[0].getBuffer();
+                int sum = 0;
+                for (int k = 0; k < y.remaining(); k += 4096) {
+                    sum += y.get(k);
+                }
+                if (sum != Integer.MIN_VALUE) {
+                    analyzed.incrementAndGet();
+                }
+                i.close();
+            }, new Handler(analyzer.getLooper()));
+            outputs.add(yuv.getSurface());
+        }
+        ImageReader jpeg = null;
+        AtomicInteger stills = new AtomicInteger();
+        AtomicLong stillNanos = new AtomicLong();
+        AtomicLong asked = new AtomicLong();
+        if (still) {
+            jpeg = ImageReader.newInstance(w, h, ImageFormat.JPEG, 2);
+            jpeg.setOnImageAvailableListener(r -> {
+                Image i = r.acquireNextImage();
+                if (i == null) {
+                    return;
+                }
+                stillNanos.addAndGet(System.nanoTime() - asked.get());
+                stills.incrementAndGet();
+                i.close();
+            }, mHandler);
+            outputs.add(jpeg.getSurface());
+        }
         List<String> events = Collections.synchronizedList(new ArrayList<>());
         CameraDevice device = open(manager, events);
-        ImageReader reader = ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 3);
-        int n = 60;
-        CountDownLatch frames = new CountDownLatch(n);
-        AtomicLong latency = new AtomicLong();
-        reader.setOnImageAvailableListener(r -> {
-            Image i = r.acquireLatestImage();
-            if (i == null) {
-                return;
-            }
-            latency.addAndGet(System.nanoTime() - i.getTimestamp());
-            i.close();
-            frames.countDown();
-        }, mHandler);
-        CameraCaptureSession session = session(device, Collections.singletonList(reader.getSurface()),
-                events, false);
-        CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
-        b.addTarget(reader.getSurface());
+        CameraCaptureSession session = session(device, outputs, events, true);
+        CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+        b.addTarget(preview);
+        if (yuv != null) {
+            b.addTarget(yuv.getSurface());
+        }
+        b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, new android.util.Range<>(30, 30));
         session.setRepeatingRequest(b.build(), null, null);
-        Thread.sleep(500);
+        Thread.sleep(700);
         long cpu0 = cpuNanos();
         long t0 = System.nanoTime();
-        long lat0 = latency.get();
-        long left0 = frames.getCount();
-        frames.await(20, TimeUnit.SECONDS);
-        long done = left0 - frames.getCount();
-        long cpu = cpuNanos() - cpu0;
+        int p0 = previewFrames.get();
+        int a0 = analyzed.get();
+        int issued = 0;
+        for (int k = 0; k < 6; k++) {
+            // One still at a time, as ImageCapture takes them.
+            if (jpeg != null && stills.get() == issued) {
+                issued++;
+                CaptureRequest.Builder c =
+                        device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
+                c.addTarget(jpeg.getSurface());
+                asked.set(System.nanoTime());
+                session.capture(c.build(), null, null);
+            }
+            Thread.sleep(500);
+        }
         long wall = System.nanoTime() - t0;
+        int shown = previewFrames.get() - p0;
+        int seen = analyzed.get() - a0;
+        long cpu = cpuNanos() - cpu0;
         session.close();
         device.close();
-        reader.close();
-        Log.d("CameraPerf", String.format("640x480 frames=%d fps=%.1f latency=%.2fms cpu/frame=%.2fms",
-                done, done * 1e9 / wall, (latency.get() - lat0) / 1e6 / Math.max(1, done),
-                cpu / 1e6 / Math.max(1, done)));
+        if (yuv != null) {
+            yuv.close();
+        }
+        if (jpeg != null) {
+            jpeg.close();
+        }
+        if (t != null) {
+            release(t, gl);
+        } else {
+            preview.release();
+            texture.release();
+        }
+        glThread.quitSafely();
+        analyzer.quitSafely();
+        StringBuilder out = new StringBuilder(name);
+        out.append(String.format(" preview=%.1ffps", shown * 1e9 / wall));
+        if (analysis) {
+            out.append(String.format(" analysis=%.1ffps", seen * 1e9 / wall));
+        }
+        if (still) {
+            out.append(String.format(" stills=%d still=%.1fms", stills.get(),
+                    stillNanos.get() / 1e6 / Math.max(1, stills.get())));
+        }
+        out.append(String.format(" cpu/frame=%.2fms", cpu / 1e6 / Math.max(1, shown)));
+        return out.toString();
     }
 
     /** This process's CPU time (user + system), from /proc. */

@@ -53,11 +53,13 @@ final class CameraNative {
     static native boolean nToNv21Array(long handle, byte[] dst, int w, int h, int orientation);
 
     /**
-     * The frame as a JPEG of a {@code w} x {@code h} sensor-layout picture turned
-     * {@code rotation} degrees clockwise, or null.
+     * The frame as a still picture for {@link #nEncodeJpeg} (0 when there is none): a
+     * {@code w} x {@code h} sensor-layout picture turned {@code rotation} degrees clockwise.
      */
-    static native byte[] nJpeg(long handle, int w, int h, int quality, int orientation,
-            int rotation);
+    static native long nStill(long handle, int w, int h, int orientation, int rotation);
+
+    /** Encodes and frees a still of {@link #nStill}: its JPEG, or null. Any thread. */
+    static native byte[] nEncodeJpeg(long still, int quality);
 
     /** Wakes the capture thread from {@link #nNext}; any thread. */
     static native void nInterrupt(long handle);

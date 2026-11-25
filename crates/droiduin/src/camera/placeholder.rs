@@ -33,9 +33,11 @@ impl Source {
                 let period = 1_000_000_000 / i64::from(fps.max(1));
                 let mut due = monotonic_nanos();
                 while !stopped.load(Ordering::Acquire) {
+                    let start = monotonic_nanos();
                     work.resize(w, h);
                     work.data.copy_from_slice(&picture.data);
                     work.timestamp = monotonic_nanos();
+                    work.cost_ns = (work.timestamp - start) as u32;
                     feed.publish(&mut work);
                     due += period;
                     let wait = due - monotonic_nanos();

@@ -2,9 +2,12 @@
 //! MJPEG through FFmpeg's decoder) into a [`Frame`]'s I420, and a frame into what an output wants (NV21 for ImageReader and
 //! preview callbacks, BGRA for Surfaces and JPEG), center-cropped to the upright picture's
 //! aspect, turned and scaled (nearest pixel) as a [`View`] says. One pass per output, no
-//! allocation.
+//! allocation; large outputs in bands of rows on up to four threads, turned ones a group of
+//! rows at a time so frame rows are read once per group rather than once per pixel.
 //!
 //! Colors are BT.601 limited range, as Android cameras produce.
+
+use std::sync::OnceLock;
 
 use super::Frame;
 use crate::ffmpeg::codec::{Decoder, Format, Received};
@@ -193,39 +196,38 @@ impl Frame {
         let map = Map::new(self, dw, dh, view);
         let w = self.width as usize;
         let (dy, dvu) = dst[..dw * dh * 3 / 2].split_at_mut(dw * dh);
-        for r in 0..dh {
-            let out = &mut dy[r * dw..][..dw];
-            match map.line(r) {
-                Line::Across(sy, sxs) => {
-                    let row = &y[sy * w..];
-                    for (o, sx) in out.iter_mut().zip(sxs) {
-                        *o = row[sx];
-                    }
-                }
-                Line::Down(sx, sys) => {
-                    for (o, sy) in out.iter_mut().zip(sys) {
-                        *o = y[sy * w + sx];
-                    }
-                }
+        // Bands of chroma rows and the luma rows over them (twice as many; `dh` is even).
+        let band = (dh / 2).div_ceil(threads(dw * dh)).max(1);
+        let luma = |out: &mut [u8], first: usize| {
+            plane(out, dw, first, |r| map.line(r), |sx, sy| [y[sy * w + sx]]);
+        };
+        let chroma = |out: &mut [u8], first: usize| {
+            let line = |r: usize| match map.line(r * 2) {
+                Line::Across(sy, sxs) => Line::Across(sy, sxs.every_other()),
+                Line::Down(sx, sys) => Line::Down(sx, sys.every_other()),
+            };
+            plane(out, dw / 2, first, line, |sx, sy| {
+                let s = (sy / 2) * cw + sx / 2;
+                [v[s], u[s]]
+            });
+        };
+        let mut bands = dy
+            .chunks_mut(2 * band * dw)
+            .zip(dvu.chunks_mut(band * dw))
+            .enumerate();
+        let Some((_, (y0, c0))) = bands.next() else {
+            return;
+        };
+        std::thread::scope(|scope| {
+            for (i, (yb, cb)) in bands {
+                scope.spawn(move || {
+                    luma(yb, 2 * band * i);
+                    chroma(cb, band * i);
+                });
             }
-        }
-        for r in 0..dh / 2 {
-            let out = dvu[r * dw..][..dw].as_chunks_mut::<2>().0;
-            match map.line(r * 2) {
-                Line::Across(sy, sxs) => {
-                    let (vr, ur) = (&v[(sy / 2) * cw..], &u[(sy / 2) * cw..]);
-                    for (o, sx) in out.iter_mut().zip(sxs.every_other()) {
-                        *o = [vr[sx / 2], ur[sx / 2]];
-                    }
-                }
-                Line::Down(sx, sys) => {
-                    for (o, sy) in out.iter_mut().zip(sys.every_other()) {
-                        let s = (sy / 2) * cw + sx / 2;
-                        *o = [v[s], u[s]];
-                    }
-                }
-            }
-        }
+            luma(y0, 0);
+            chroma(c0, 0);
+        });
     }
 
     /// Writes the frame as opaque BGRA rows (`dw * 4` bytes each) of `dw` x `dh` into `dst`,
@@ -247,19 +249,79 @@ impl Frame {
                 255,
             ]
         };
-        for r in 0..dh {
-            let out = dst[r * dw * 4..][..dw * 4].as_chunks_mut::<4>().0;
-            match map.line(r) {
-                Line::Across(sy, sxs) => {
-                    for (px, sx) in out.iter_mut().zip(sxs) {
-                        *px = bgra(sx, sy);
+        let rows = |out: &mut [u8], first: usize| {
+            plane(out, dw, first, |r| map.line(r), bgra);
+        };
+        let band = dh.div_ceil(threads(dw * dh)).max(1);
+        let mut bands = dst[..dw * dh * 4].chunks_mut(band * dw * 4).enumerate();
+        let Some((_, first)) = bands.next() else {
+            return;
+        };
+        std::thread::scope(|scope| {
+            for (i, out) in bands {
+                scope.spawn(move || rows(out, band * i));
+            }
+            rows(first, 0);
+        });
+    }
+}
+
+/// Outputs of at least this many pixels are converted in bands of rows on several threads.
+const PARALLEL_PIXELS: usize = 320 * 240;
+
+/// Output rows a turned output fills at once: neighbouring frame columns, so each frame row
+/// read serves them all (walking one column at a time misses the cache on every pixel).
+const GROUP: usize = 16;
+
+/// Threads for an output of `pixels`: one for small ones, else up to four.
+fn threads(pixels: usize) -> usize {
+    static CORES: OnceLock<usize> = OnceLock::new();
+    if pixels < PARALLEL_PIXELS {
+        return 1;
+    }
+    *CORES.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(4)))
+}
+
+/// Fills `out`, whole rows of `width` pixels of `N` bytes, as output rows `first..` of a
+/// plane: row `r` is frame line `line(r)`, and each pixel `px(column, row)` of the frame.
+fn plane<const N: usize>(
+    out: &mut [u8],
+    width: usize,
+    first: usize,
+    line: impl Fn(usize) -> Line,
+    px: impl Fn(usize, usize) -> [u8; N],
+) {
+    let row_len = width * N;
+    if row_len == 0 {
+        return;
+    }
+    let rows = out.len() / row_len;
+    let mut r = 0;
+    while r < rows {
+        match line(first + r) {
+            Line::Across(sy, sxs) => {
+                let row = out[r * row_len..][..row_len].as_chunks_mut::<N>().0;
+                for (o, sx) in row.iter_mut().zip(sxs) {
+                    *o = px(sx, sy);
+                }
+                r += 1;
+            }
+            Line::Down(_, sys) => {
+                // The lines of a turned output differ only in their column.
+                let g = GROUP.min(rows - r);
+                let mut sx = [0; GROUP];
+                for (k, c) in sx[..g].iter_mut().enumerate() {
+                    if let Line::Down(col, _) = line(first + r + k) {
+                        *c = col;
                     }
                 }
-                Line::Down(sx, sys) => {
-                    for (px, sy) in out.iter_mut().zip(sys) {
-                        *px = bgra(sx, sy);
+                let block = out[r * row_len..][..g * row_len].as_chunks_mut::<N>().0;
+                for (x, sy) in sys.take(width).enumerate() {
+                    for (k, &c) in sx[..g].iter().enumerate() {
+                        block[k * width + x] = px(c, sy);
                     }
                 }
+                r += g;
             }
         }
     }
@@ -538,6 +600,51 @@ mod tests {
         // Turned half way.
         let flipped = Map::new(&f, 8, 4, View::sensor(8, 4, 0, 2, false));
         assert_eq!(flipped.at(0, 0), (7, 3));
+    }
+
+    #[test]
+    fn bands_and_groups_match_pixel_by_pixel() {
+        let mut f = frame(160, 90);
+        f.data
+            .iter_mut()
+            .enumerate()
+            .for_each(|(i, p)| *p = (i * 7 % 251) as u8);
+        // Small outputs (one thread) and large ones (bands), each turn, mirrored or not,
+        // with row counts that leave partial groups and bands.
+        for (dw, dh) in [(6, 10), (34, 18), (322, 242)] {
+            for turns in 0..4 {
+                for mirror in [false, true] {
+                    let view = View::sensor(dw, dh, 1, turns, mirror);
+                    let map = Map::new(&f, dw, dh, view);
+                    let (y, u, v, cw) = f.planes();
+                    let mut nv21 = vec![0; dw * dh * 3 / 2];
+                    f.to_nv21(&mut nv21, dw, dh, view);
+                    let mut bgra = vec![0; dw * dh * 4];
+                    f.to_bgra(&mut bgra, dw, dh, view);
+                    for r in 0..dh {
+                        for x in 0..dw {
+                            let (sx, sy) = map.at(x, r);
+                            assert_eq!(nv21[r * dw + x], y[sy * f.width as usize + sx]);
+                            let c = (sy / 2) * cw + sx / 2;
+                            let luma = 298 * (i32::from(y[sy * f.width as usize + sx]) - 16);
+                            let (d, e) = (i32::from(u[c]) - 128, i32::from(v[c]) - 128);
+                            let ch = |t: i32| ((luma + 128 + t) >> 8).clamp(0, 255) as u8;
+                            let want = [ch(516 * d), ch(-100 * d - 208 * e), ch(409 * e), 255];
+                            let got = &bgra[(r * dw + x) * 4..][..4];
+                            assert_eq!(got, want, "{dw}x{dh} turns {turns} at {x},{r}");
+                        }
+                    }
+                    for r in 0..dh / 2 {
+                        for x in 0..dw / 2 {
+                            let (sx, sy) = map.at(x * 2, r * 2);
+                            let c = (sy / 2) * cw + sx / 2;
+                            let got = &nv21[dw * dh + r * dw + x * 2..][..2];
+                            assert_eq!(got, [v[c], u[c]], "{dw}x{dh} turns {turns} chroma");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

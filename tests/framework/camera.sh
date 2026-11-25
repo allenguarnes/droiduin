@@ -23,8 +23,14 @@
 #   portal is never asked for access;
 # - Don't allow: opening fails as on Android (SecurityException, RuntimeException).
 # A run without the portal sees no cameras and no camera features. Skips the PipeWire runs
-# when pipewire, pw-link or dbus-daemon is missing. Timings (D/CameraPerf) are printed, not
-# compared.
+# when pipewire, pw-link or dbus-daemon is missing.
+# Frame rate: the Allow run ends with a CameraX-like session (a 1280x720 preview into a GL
+# SurfaceTexture plus a YUV ImageAnalysis reader of the same size) and fails below
+# $CAMERA_FPS_FLOOR (default 20) frames per second for either output; the test source sends
+# 30. With CAMERA_PERF=1 it also prints the CameraX-like matrix (preview, + analysis,
+# + JPEG stills; 720p and 1080p) with the framework's per-stage timings, against the test
+# source and against a 1080p/720p MJPEG webcam (crates/droiduin/examples/mjpeg_camera.rs on a
+# second private PipeWire, JPEGs made by the ffmpeg command; skipped without it).
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
@@ -33,6 +39,7 @@ export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
 sh tests/apks/camera/build.sh > /dev/null
 cargo build -q -p droiduin
 cargo build -q -p dbus-lite --example fake_camera_portal
+[ -z "${CAMERA_PERF:-}" ] || cargo build -q -p droiduin --example mjpeg_camera
 
 root=$PWD/target/framework-tests/camera
 apk=$PWD/tests/apks/camera/build/camera.apk
@@ -51,9 +58,11 @@ run() {
         printf '[app."com.example.camera"]\ncamera = "%s"\n' "$answer" \
             > "$prefix/data/system/permissions.toml"
     fi
-    env "$@" DROIDUIN_ROOT="$prefix" XDG_DATA_HOME="$prefix/xdg-data" timeout 120 \
+    env "$@" DROIDUIN_ROOT="$prefix" XDG_DATA_HOME="$prefix/xdg-data" \
+        DROIDUIN_CAMERA_PERF="${CAMERA_PERF:-}" timeout 120 \
         target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 \
-        -J-Dcamera.expect="$expect" ${CAMERA_PERF:+-J-Dcamera.perf=1} "$apk" \
+        -J-Dcamera.expect="$expect" ${CAMERA_PERF:+-J-Dcamera.perf=1} \
+        ${CAMERA_ONLY:+-J-Dcamera.only=$CAMERA_ONLY} "$apk" \
         > "$root/$name.log" 2>&1 || {
         echo "FAIL: droiduin run ($name) exited nonzero:" >&2
         cat "$root/$name.log" >&2
@@ -88,19 +97,28 @@ if ! command -v pipewire > /dev/null || ! command -v pw-link > /dev/null \
 fi
 
 # A private PipeWire: its own runtime dir (short, for the socket path), no D-Bus, and only a
-# test source with the Camera role.
+# test source with the Camera role (with $2 = none: no source; a client adds one).
 pw=$(mktemp -d "${TMPDIR:-/tmp}/droiduin-pw.XXXXXX")
+pw_top=$pw
 pw_pid=
 bus_pid=
 portal_pid=
+mjpeg_pid=
 cleanup() {
-    for p in $portal_pid $bus_pid $pw_pid; do
+    for p in $mjpeg_pid $portal_pid $bus_pid $pw_pid; do
         kill "$p" 2> /dev/null || true
     done
-    rm -rf "$pw"
+    rm -rf "$pw_top"
 }
 trap cleanup EXIT INT TERM
-cat > "$pw/test.conf" <<'CONF'
+# start_pipewire <runtime dir> [none]: starts the daemon; its pid in $pw_pid.
+start_pipewire() {
+    mkdir -p "$1"
+    objects='{ factory = adapter args = {
+        factory.name = videotestsrc node.name = test-camera node.description = "Test Camera"
+        media.class = Video/Source media.role = Camera node.driver = true live = true } }'
+    [ "${2:-}" != none ] || objects=
+    cat > "$1/test.conf" <<CONF
 context.properties = { support.dbus = false core.daemon = true core.name = pipewire-0 }
 context.spa-libs = {
     video.convert.* = videoconvert/libspa-videoconvert
@@ -116,16 +134,14 @@ context.modules = [
     { name = libpipewire-module-spa-node-factory }
     { name = libpipewire-module-link-factory }
 ]
-context.objects = [
-    { factory = adapter args = {
-        factory.name = videotestsrc node.name = test-camera node.description = "Test Camera"
-        media.class = Video/Source media.role = Camera node.driver = true live = true } }
-]
+context.objects = [ $objects ]
 CONF
-env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$pw" PIPEWIRE_RUNTIME_DIR="$pw" \
-    pipewire -c "$pw/test.conf" > "$pw/daemon.log" 2>&1 &
-pw_pid=$!
-for _ in $(seq 50); do [ -S "$pw/pipewire-0" ] && break; sleep 0.1; done
+    env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$1" PIPEWIRE_RUNTIME_DIR="$1" \
+        pipewire -c "$1/test.conf" > "$1/daemon.log" 2>&1 &
+    pw_pid=$!
+    for _ in $(seq 50); do [ -S "$1/pipewire-0" ] && break; sleep 0.1; done
+}
+start_pipewire "$pw"
 
 # Abstract socket: no path length limit, nothing to clean up.
 addr="unix:abstract=droiduin-camera-test-$$"
@@ -134,12 +150,17 @@ dbus-daemon --config-file="$root/bus.conf" --nofork > /dev/null 2>&1 &
 bus_pid=$!
 sleep 0.3
 portal_log=$root/portal.log
-target/debug/examples/fake_camera_portal "$addr" "$pw/pipewire-0" > "$portal_log" 2>&1 &
-portal_pid=$!
-for _ in $(seq 50); do grep -q ready "$portal_log" 2> /dev/null && break; sleep 0.1; done
+# start_portal <pipewire runtime dir>: the fake portal handing out that daemon.
+start_portal() {
+    target/debug/examples/fake_camera_portal "$addr" "$1/pipewire-0" > "$portal_log" 2>&1 &
+    portal_pid=$!
+    for _ in $(seq 50); do grep -q ready "$portal_log" 2> /dev/null && break; sleep 0.1; done
+}
+start_portal "$pw"
+source_port=test-camera:capture_1
 
 # camera_run <name> <answer> <expect>: a run against the fake portal, linking each camera
-# stream to the test source while it lasts.
+# stream to the source ($source_port) while it lasts.
 camera_run() {
     : > "$portal_log.mark"
     lines=$(wc -l < "$portal_log")
@@ -148,7 +169,7 @@ camera_run() {
     pwenv="env PIPEWIRE_RUNTIME_DIR=$pw timeout 5"
     while kill -0 "$app" 2> /dev/null; do
         for port in $($pwenv pw-link -i 2> /dev/null | grep '^droiduin-camera:' || true); do
-            $pwenv pw-link test-camera:capture_1 "$port" > /dev/null 2>&1 || true
+            $pwenv pw-link "$source_port" "$port" > /dev/null 2>&1 || true
         done
         sleep 0.05
     done
@@ -175,7 +196,22 @@ grep -q 'AccessCamera' "$root/allow.portal" && grep -q 'OpenPipeWireRemote' "$ro
     echo "FAIL: Allow did not ask the portal for the camera: $(cat "$root/allow.portal")" >&2
     exit 1
 }
-grep '^D/CameraPerf: ' "$root/allow.log" || true
+# fps_floor <log>: the CameraX-like 720p preview + analysis keeps up.
+fps_floor() {
+    line=$(grep '^D/CameraPerf: 1280x720 preview+analysis ' "$1" | head -1)
+    floor=${CAMERA_FPS_FLOOR:-20}
+    rates=$(printf '%s\n' "$line" | sed -n 's/.* preview=\([0-9.]*\)fps analysis=\([0-9.]*\)fps.*/\1 \2/p')
+    # shellcheck disable=SC2086
+    set -- $rates
+    if [ $# -ne 2 ] || ! awk -v a="$1" -v b="$2" -v f="$floor" 'BEGIN { exit !(a >= f && b >= f) }'; then
+        echo "FAIL: camera frame rate under $floor fps: ${line:-no CameraPerf line}" >&2
+        echo "full log: $1" >&2
+        exit 1
+    fi
+    checks=$((checks + 1))
+}
+fps_floor "$root/allow.log"
+grep '^D/CameraPerf: \|camera perf:' "$root/allow.log" || true
 
 camera_run private private placeholder
 expect private "features any=true front=true back=true ids=[0, 1]
@@ -206,5 +242,32 @@ done"
 if grep -q 'AccessCamera\|OpenPipeWireRemote' "$root/denied.portal"; then
     echo "FAIL: Don't allow reached the camera portal: $(cat "$root/denied.portal")" >&2
     exit 1
+fi
+if [ -n "${CAMERA_PERF:-}" ]; then
+    if command -v ffmpeg > /dev/null; then
+        # A webcam's MJPEG (4:2:2, moving bars) at 1080p and 720p, alone on a second daemon.
+        jpegs=$root/jpegs
+        mkdir -p "$jpegs"
+        for size in 1920x1080 1280x720; do
+            ffmpeg -v error -f lavfi -i "testsrc2=size=$size:rate=30" -frames:v 30 \
+                -pix_fmt yuvj422p -q:v 4 "$jpegs/$size-%02d.jpg"
+        done
+        kill "$portal_pid" 2> /dev/null || true
+        wait "$portal_pid" 2> /dev/null || true
+        kill "$pw_pid" 2> /dev/null || true
+        wait "$pw_pid" 2> /dev/null || true
+        pw=$pw/mjpeg
+        start_pipewire "$pw" none
+        target/debug/examples/mjpeg_camera "$pw/pipewire-0" "$jpegs" > "$root/mjpeg.log" 2>&1 &
+        mjpeg_pid=$!
+        for _ in $(seq 50); do grep -q ready "$root/mjpeg.log" 2> /dev/null && break; sleep 0.1; done
+        source_port=$(env PIPEWIRE_RUNTIME_DIR="$pw" timeout 5 pw-link -o | grep '^mjpeg-camera:' | head -1)
+        start_portal "$pw"
+        CAMERA_ONLY=perf camera_run mjpeg allow source
+        echo "MJPEG webcam:"
+        grep '^D/CameraPerf: \|camera perf:' "$root/mjpeg.log" || true
+    else
+        echo "skip: MJPEG camera performance (no ffmpeg)"
+    fi
 fi
 echo "ok: camera ($checks checks)"
