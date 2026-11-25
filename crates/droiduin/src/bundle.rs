@@ -181,12 +181,7 @@ fn select(names: &[String]) -> Result<Vec<usize>> {
     abis.sort_unstable();
     abis.dedup();
     if !abis.is_empty() && !abis.contains(&ABI) {
-        return Err(format!(
-            "native code for {} only, not {ABI} (this device's ABI): look for an {ABI} or \
-             universal download",
-            abis.join(", ")
-        )
-        .into());
+        return Err(crate::install::no_matching_abis(&abis).into());
     }
     Ok(apks
         .into_iter()

@@ -31,6 +31,7 @@ final class PackageRecord {
     private ClassLoader mCodeLoader;
     private android.os.Bundle mMetaData;
     private boolean mMetaDataRead;
+    private boolean mUnreadableLogged;
 
     PackageRecord(String packageName, Kind kind, ContextImpl.SharedResources resources,
             File dataDir) {
@@ -72,7 +73,8 @@ final class PackageRecord {
      */
     synchronized ApplicationInfo app() {
         if (mApp == null) {
-            mApp = resources.applicationInfo(packageName, mDataDir);
+            mApp = manifest() != null ? resources.applicationInfo(packageName, mDataDir)
+                    : unreadableApp();
             if (kind == Kind.ARCHIVE) {
                 mApp.flags &= ~ApplicationInfo.FLAG_INSTALLED;
             }
@@ -85,13 +87,50 @@ final class PackageRecord {
         return mApp;
     }
 
+    /**
+     * The package's resources, where its manifest is read; null (with a warning, once) when
+     * an installed package's APK can't be read, say while it isn't bound into the sandbox
+     * yet. Android's PackageManager still reports a package whose code path vanished, from
+     * what it recorded at install, with the package name for its label; this reports it
+     * with what the install left outside the APK. The app's own APK must load.
+     */
+    synchronized android.content.res.Resources manifest() {
+        if (kind == Kind.SELF) {
+            return resources.get();
+        }
+        try {
+            return resources.get();
+        } catch (IllegalStateException e) {
+            if (!mUnreadableLogged) {
+                mUnreadableLogged = true;
+                android.util.Log.w("PackageManager", "Cannot read " + resources.apkPath()
+                        + " of " + packageName + ": " + (e.getCause() != null ? e.getCause() : e));
+            }
+            return null;
+        }
+    }
+
+    /** The ApplicationInfo of a package whose APK can't be read: no label, no components. */
+    private ApplicationInfo unreadableApp() {
+        ApplicationInfo info = new ApplicationInfo();
+        info.packageName = info.processName = packageName;
+        info.sourceDir = info.publicSourceDir = resources.apkPath();
+        info.dataDir = info.deviceProtectedDataDir = mDataDir.getPath();
+        info.primaryCpuAbi = android.os.Build.SUPPORTED_ABIS[0];
+        info.enabled = true;
+        info.uid = 10000;
+        info.flags = ApplicationInfo.FLAG_HAS_CODE | ApplicationInfo.FLAG_INSTALLED;
+        return info;
+    }
+
     /** The ApplicationInfo a lookup returns: a copy, with its meta-data only if asked. */
     ApplicationInfo app(long flags) {
         ApplicationInfo info = new ApplicationInfo(app());
         if ((flags & PackageManager.GET_META_DATA) != 0) {
             synchronized (this) {
                 if (!mMetaDataRead) {
-                    mMetaData = ManifestInfo.applicationMetaData(resources.get());
+                    android.content.res.Resources res = manifest();
+                    mMetaData = res != null ? ManifestInfo.applicationMetaData(res) : null;
                     mMetaDataRead = true;
                 }
                 info.metaData = mMetaData != null ? new android.os.Bundle(mMetaData) : null;
@@ -118,26 +157,38 @@ final class PackageRecord {
     }
 
     List<ManifestInfo.ActivityEntry> activities() {
-        return resources.activities(packageName, mDataDir);
+        return manifest() != null ? resources.activities(packageName, mDataDir) : List.of();
     }
 
     synchronized List<ManifestInfo.ComponentEntry> providers() {
         if (mProviders == null) {
-            mProviders = ManifestInfo.components(resources.get(), app(), "provider");
+            android.content.res.Resources res = manifest();
+            if (res == null) {
+                return List.of();
+            }
+            mProviders = ManifestInfo.components(res, app(), "provider");
         }
         return mProviders;
     }
 
     synchronized List<ManifestInfo.ComponentEntry> services() {
         if (mServices == null) {
-            mServices = ManifestInfo.components(resources.get(), app(), "service");
+            android.content.res.Resources res = manifest();
+            if (res == null) {
+                return List.of();
+            }
+            mServices = ManifestInfo.components(res, app(), "service");
         }
         return mServices;
     }
 
     synchronized List<ManifestInfo.ComponentEntry> receivers() {
         if (mReceivers == null) {
-            mReceivers = ManifestInfo.components(resources.get(), app(), "receiver");
+            android.content.res.Resources res = manifest();
+            if (res == null) {
+                return List.of();
+            }
+            mReceivers = ManifestInfo.components(res, app(), "receiver");
         }
         return mReceivers;
     }
@@ -152,7 +203,14 @@ final class PackageRecord {
 
     /** {@code getPackageInfo} with {@code flags}. */
     PackageInfo packageInfo(long flags) {
-        PackageInfo info = ManifestInfo.packageInfo(resources.get(), app());
+        android.content.res.Resources res = manifest();
+        PackageInfo info;
+        if (res != null) {
+            info = ManifestInfo.packageInfo(res, app());
+        } else {
+            info = new PackageInfo();
+            info.packageName = packageName;
+        }
         info.applicationInfo = app(flags);
         if ((flags & PackageManager.GET_SIGNATURES) != 0) {
             info.signatures = signers().signatures();
@@ -160,11 +218,11 @@ final class PackageRecord {
         if ((flags & PackageManager.GET_SIGNING_CERTIFICATES) != 0) {
             info.signingInfo = signers().signingInfo();
         }
-        if ((flags & PackageManager.GET_CONFIGURATIONS) != 0) {
-            info.reqFeatures = ManifestInfo.features(resources.get());
+        if (res != null && (flags & PackageManager.GET_CONFIGURATIONS) != 0) {
+            info.reqFeatures = ManifestInfo.features(res);
         }
-        if ((flags & PackageManager.GET_PERMISSIONS) != 0) {
-            java.util.Set<String> requested = ManifestInfo.requestedPermissions(resources.get());
+        if (res != null && (flags & PackageManager.GET_PERMISSIONS) != 0) {
+            java.util.Set<String> requested = ManifestInfo.requestedPermissions(res);
             info.requestedPermissions = requested.isEmpty() ? null
                     : requested.toArray(new String[0]);
         }

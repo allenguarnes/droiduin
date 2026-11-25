@@ -27,7 +27,9 @@ import java.io.IOException;
  * and waits up to ten minutes for it, then installs or reports
  * {@link #STATUS_FAILURE_ABORTED}. The switch is the user's consent: there is no
  * per-install confirmation. A session may hold a base APK and its splits (or splits of an
- * installed package of the same version). Multi-package, staged and archive sessions are not
+ * installed package of the same version); one whose native code is for other ABIs only
+ * reports {@link #STATUS_FAILURE_INCOMPATIBLE} ({@code INSTALL_FAILED_NO_MATCHING_ABIS}), as
+ * on Android. Multi-package, staged and archive sessions are not
  * supported. Uninstalling needs {@code REQUEST_DELETE_PACKAGES} and works for packages the
  * app installed ({@link #STATUS_FAILURE_BLOCKED} otherwise).
  */
@@ -205,7 +207,13 @@ public class PackageInstaller {
         if (error != null) {
             int code = error.contains("signatures do not match") ? STATUS_FAILURE_CONFLICT
                     : error.contains("may not install") ? STATUS_FAILURE_BLOCKED
+                    : error.contains("(this device's ABI)") ? STATUS_FAILURE_INCOMPATIBLE
                     : STATUS_FAILURE;
+            if (code == STATUS_FAILURE_INCOMPATIBLE) {
+                // Native code for other ABIs only: Android's code, then why.
+                error = "INSTALL_FAILED_NO_MATCHING_ABIS: "
+                        + error.substring(Math.max(0, error.indexOf("native code for")));
+            }
             Log.w(TAG, "Session " + s.id + ": " + error);
             send(receiver, s.status(code, error));
             return false;

@@ -10,6 +10,10 @@
 #   visible with its installer, found by feature among the installed packages, its class
 #   loads (from its install-time jar) through PathClassLoader and createPackageContext, and
 #   the unrelated app stays invisible;
+# - reinstall (sandboxed): in one run, the plugin uninstalled, then installed again through a
+#   session, visible with its resources (the sandbox host binds its new app dir in);
+# - abis: a session of the split app with native code for arm64-v8a only reports
+#   STATUS_FAILURE_INCOMPATIBLE (INSTALL_FAILED_NO_MATCHING_ABIS), as the CLI refuses it;
 # - split APKs (tests/apks/packages/split): `install` refuses sets that don't belong together
 #   (no base, two bases, a split twice, another version code, another signer); a session of
 #   the base and its splits installs them, and the app reads a string only its xxhdpi split
@@ -96,6 +100,17 @@ check "no desktop entry" "" "$(ls "$t/xdg-data/applications" | grep "$ext" || tr
 check "not runnable" "droiduin: $ext: no launcher activity: it is not an app" \
     "$($d run "$ext" 2>&1 || true)"
 check "install again" "$installed" "$(step install)"
+check reinstall "D/Packages: reinstall before visible=true
+D/Packages: reinstall uninstall 0 after=false
+D/Packages: session names=[ext.apk] info=true
+D/Packages: reinstall status 0 INSTALL_SUCCEEDED
+D/Packages: reinstall installed 1.4.3 label=Packages Test: Hello res=Packages Test: Hello class=.Hello" \
+    "$(step reinstall)"
+check "reinstall: bound in" "" "$(grep -e 'not bound in' -e 'not shown to the app' -e FATAL \
+    "$t/reinstall.log" || true)"
+no_abi="native code for arm64-v8a only, not x86_64 (this device's ABI): look for an x86_64 or universal download"
+check abis "D/Packages: abis status 7 INSTALL_FAILED_NO_MATCHING_ABIS: $no_abi installed=false" \
+    "$(step abis)"
 
 # Split APKs. The CLI refuses a set that does not belong together and installs nothing.
 split=com.example.packages.split
@@ -115,6 +130,7 @@ refuse "another version" "$b/split-feature-v3.apk: version code 3, the base has 
     "$s/base.apk" "$b/split-feature-v3.apk"
 refuse "another signer" "$b/split-unsigned-de.apk: signed differently than the base APK" \
     "$s/base.apk" "$b/split-unsigned-de.apk"
+refuse "arm64-v8a only" "$no_abi" "$s/base.apk" "$b/abi/split_config.arm64_v8a.apk"
 check "split refused: nothing installed" "" "$(ls "$t/prefix/data/app" | grep split || true)"
 
 # A session of the base and its splits; the app then reads a string only its xxhdpi split

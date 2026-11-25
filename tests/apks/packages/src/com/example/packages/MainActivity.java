@@ -33,7 +33,9 @@ import java.util.concurrent.TimeUnit;
  * app abandons it), {@code install} (with the access) or {@code uninstall}; {@code splits}
  * installs the split app (assets/split/: a base APK and its splits) through one session;
  * {@code delete} asks the system to uninstall itself (refused), then the plugin twice through
- * ACTION_UNINSTALL_PACKAGE and ACTION_DELETE (the test cancels, then confirms the dialog).
+ * ACTION_UNINSTALL_PACKAGE and ACTION_DELETE (the test cancels, then confirms the dialog);
+ * {@code reinstall} uninstalls the plugin and installs it again in one run; {@code abis}
+ * commits the split app with an arm64-v8a split only (assets/abi/), which is refused.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Packages";
@@ -80,6 +82,10 @@ public class MainActivity extends Activity {
                     splits();
                 } else if ("delete".equals(step)) {
                     delete();
+                } else if ("reinstall".equals(step)) {
+                    reinstall();
+                } else if ("abis".equals(step)) {
+                    abis();
                 } else {
                     Log.e(TAG, "unknown step " + step);
                 }
@@ -212,6 +218,34 @@ public class MainActivity extends Activity {
                 + " after=" + visible(EXT));
     }
 
+    /** Uninstalls the plugin, installs it again; then it is visible, resources and all. */
+    private void reinstall() throws Exception {
+        PackageManager pm = getPackageManager();
+        log("reinstall before visible=" + visible(EXT));
+        pm.getPackageInstaller().uninstall(EXT, statusSender(1).getIntentSender());
+        log("reinstall uninstall " + status().getIntExtra(PackageInstaller.EXTRA_STATUS, 99)
+                + " after=" + visible(EXT));
+        commit(extFile());
+        Intent done = status();
+        log("reinstall status " + done.getIntExtra(PackageInstaller.EXTRA_STATUS, 99) + " "
+                + done.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE));
+        PackageInfo p = pm.getPackageInfo(EXT, PackageManager.GET_META_DATA);
+        ApplicationInfo ai = p.applicationInfo;
+        Context ext = createPackageContext(EXT, 0);
+        log("reinstall installed " + p.versionName + " label=" + pm.getApplicationLabel(ai)
+                + " res=" + ext.getResources().getString(ai.labelRes)
+                + " class=" + ai.metaData.getString("com.example.packages.class"));
+    }
+
+    /** The split app with native code for arm64-v8a only: refused, nothing installed. */
+    private void abis() throws Exception {
+        commitAssets("split/base.apk", "abi/split_config.arm64_v8a.apk");
+        Intent done = status();
+        log("abis status " + done.getIntExtra(PackageInstaller.EXTRA_STATUS, 99) + " "
+                + done.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+                + " installed=" + visible(SPLIT));
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         mResults.add(requestCode + " " + resultCode + " result="
@@ -239,24 +273,13 @@ public class MainActivity extends Activity {
 
     /** The split app's base APK and splits, written to one session and committed. */
     private void splits() throws Exception {
-        PackageInstaller installer = getPackageManager().getPackageInstaller();
-        PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
-                PackageInstaller.SessionParams.MODE_FULL_INSTALL);
-        params.setAppPackageName(SPLIT);
-        int id = installer.createSession(params);
-        try (PackageInstaller.Session session = installer.openSession(id)) {
-            for (String name : getAssets().list("split")) {
-                try (InputStream in = getAssets().open("split/" + name);
-                        OutputStream out = session.openWrite(name, 0, -1)) {
-                    copy(in, out);
-                    session.fsync(out);
-                }
-            }
-            String[] names = session.getNames();
-            Arrays.sort(names);
-            log("split session names=" + Arrays.toString(names));
-            session.commit(statusSender(id).getIntentSender());
+        String[] assets = getAssets().list("split");
+        for (int i = 0; i < assets.length; i++) {
+            assets[i] = "split/" + assets[i];
         }
+        String[] names = commitAssets(assets);
+        Arrays.sort(names);
+        log("split session names=" + Arrays.toString(names));
         Intent done = status();
         log("split status " + done.getIntExtra(PackageInstaller.EXTRA_STATUS, 99) + " "
                 + done.getStringExtra(PackageInstaller.EXTRA_PACKAGE_NAME) + " "
@@ -268,6 +291,28 @@ public class MainActivity extends Activity {
         Intent launch = getPackageManager().getLaunchIntentForPackage(SPLIT);
         log("split launch " + launch.getComponent().flattenToShortString());
         startActivity(launch);
+    }
+
+    /** Writes the split app's APKs {@code assets} to a new session and commits it; its names. */
+    private String[] commitAssets(String... assets) throws Exception {
+        PackageInstaller installer = getPackageManager().getPackageInstaller();
+        PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
+                PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        params.setAppPackageName(SPLIT);
+        int id = installer.createSession(params);
+        try (PackageInstaller.Session session = installer.openSession(id)) {
+            for (String asset : assets) {
+                String name = asset.substring(asset.lastIndexOf('/') + 1);
+                try (InputStream in = getAssets().open(asset);
+                        OutputStream out = session.openWrite(name, 0, -1)) {
+                    copy(in, out);
+                    session.fsync(out);
+                }
+            }
+            String[] names = session.getNames();
+            session.commit(statusSender(id).getIntentSender());
+            return names;
+        }
     }
 
     /** Writes {@code apk} to a new session and commits it; the session id. */

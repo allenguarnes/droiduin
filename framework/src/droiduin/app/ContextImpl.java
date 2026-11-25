@@ -523,7 +523,8 @@ public final class ContextImpl extends Context {
         // CONTEXT_INCLUDE_CODE (which needs CONTEXT_IGNORE_SECURITY, as on Android for another
         // uid), a loader of its code under the framework.
         PackageRecord r = mResources.packageManager(mPackageName, mDataDir).record(p0);
-        if (r == null) {
+        // A package whose APK can't be read has no resources: Android throws so then too.
+        if (r == null || r.manifest() == null) {
             throw new android.content.pm.PackageManager.NameNotFoundException(p0);
         }
         ClassLoader loader = ContextImpl.class.getClassLoader();
