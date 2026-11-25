@@ -34,8 +34,16 @@ const IODEVICE_AUDIOINPUT: u32 = 1;
 const RECORDSTATE_STOPPED: u32 = 1;
 const RECORDSTATE_PAUSED: u32 = 2;
 const RECORDSTATE_RECORDING: u32 = 3;
-/// `SL_ANDROID_RECORDING_PRESET_VOICE_COMMUNICATION`.
-const PRESET_VOICE_COMMUNICATION: u32 = 4;
+/// The `MediaRecorder.AudioSource` of an `SL_ANDROID_RECORDING_PRESET_*` (as AOSP's OpenSL ES).
+fn source(preset: u32) -> i32 {
+    match preset {
+        2 => 5, // CAMCORDER
+        3 => 6, // VOICE_RECOGNITION
+        4 => 7, // VOICE_COMMUNICATION
+        5 => 9, // UNPROCESSED
+        _ => 1, // GENERIC, NONE: MIC
+    }
+}
 
 /// What the app may record (`NativeAudioRecord.access`).
 #[derive(Clone, Copy, PartialEq)]
@@ -105,7 +113,7 @@ impl Recorder {
                 (f.rate as usize / 5).max(256) * f.frame_bytes(),
                 (f.rate / 100).max(1),
                 live,
-                preset == PRESET_VOICE_COMMUNICATION,
+                source(preset),
             ))
         })
     }

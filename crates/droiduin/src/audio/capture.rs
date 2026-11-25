@@ -4,9 +4,12 @@
 //! whole frames into a [`ByteRing`]; the reader copies them out, so samples move once each
 //! way. A silent capture ("Allow privately", or no PipeWire) has no audio thread and never
 //! opens a device: the reader hands out zeros as fast as the stream's rate says they were
-//! captured since recording started, so it is paced like a real microphone. When the reader
-//! falls behind by more than the buffer, a live capture drops the newest frames (an overrun)
-//! and a silent one the oldest.
+//! captured since recording started, so it is paced like a real microphone. A live capture
+//! that gets no input for [`NO_INPUT_NANOS`] (no source linked: no microphone, or the session
+//! manager left the stream unlinked) records paced silence the same way until input arrives,
+//! as an Android input keeps running without a signal; otherwise its blocking reads would wait
+//! forever. When the reader falls behind by more than the buffer, a live capture drops the
+//! newest frames (an overrun) and a silent one the oldest.
 //!
 //! Java serializes readers and holds the read lock across [`Capture::start`], so the reader is
 //! the ring's single consumer; the audio thread is its single producer.
@@ -33,6 +36,12 @@ const RELEASED: u8 = 5;
 struct Zeros([u8; 4096]);
 static ZEROS: Zeros = Zeros([0; 4096]);
 
+/// How long a recording live capture may get no input before its reader gets silence.
+const NO_INPUT_NANOS: i64 = 500_000_000;
+
+/// `MediaRecorder.AudioSource.VOICE_COMMUNICATION`.
+const VOICE_COMMUNICATION: i32 = 7;
+
 /// `AudioManager.setMicrophoneMute`: live captures record silence while set.
 static MUTED: AtomicBool = AtomicBool::new(false);
 
@@ -47,8 +56,8 @@ pub(crate) struct Capture {
     pub(crate) latency_frames: u32,
     /// A PipeWire capture; otherwise silence.
     pub(crate) live: bool,
-    /// Voice communication (`media.role` Communication).
-    pub(crate) communication: bool,
+    /// The app's `MediaRecorder.AudioSource`.
+    pub(crate) source: i32,
     ring: ByteRing,
     state: AtomicU8,
     /// Bumped by stop/release to wake a blocked reader.
@@ -60,6 +69,8 @@ pub(crate) struct Capture {
     started: AtomicI64,
     /// Live: frames captured by the last callback and its time.
     clock: Clock,
+    /// Live: this recording already logged that it has no input.
+    no_input_logged: AtomicBool,
 }
 
 impl Capture {
@@ -69,7 +80,7 @@ impl Capture {
         buffer_bytes: usize,
         latency_frames: u32,
         live: bool,
-        communication: bool,
+        source: i32,
     ) -> Self {
         let fb = format.frame_bytes();
         Self {
@@ -77,14 +88,28 @@ impl Capture {
             format,
             latency_frames,
             live,
-            communication,
+            source,
             ring: ByteRing::new((buffer_bytes / fb).max(16) * fb),
             state: AtomicU8::new(STOPPED),
             epoch: AtomicU32::new(0),
             captured: AtomicU64::new(0),
             started: AtomicI64::new(0),
             clock: Clock::new(),
+            no_input_logged: AtomicBool::new(false),
         }
+    }
+
+    /// Voice communication (`media.role` Communication).
+    pub(crate) fn communication(&self) -> bool {
+        self.source == VOICE_COMMUNICATION
+    }
+
+    /// The stream's format and source, for log lines.
+    pub(crate) fn describe(&self) -> String {
+        format!(
+            "{} Hz, {} ch, source {}",
+            self.format.rate, self.format.channels, self.source
+        )
     }
 
     pub(crate) fn state(&self) -> u8 {
@@ -130,6 +155,7 @@ impl Capture {
         unsafe { self.ring.clear() };
         self.captured.store(0, Ordering::Relaxed);
         self.clock.write(0, 0);
+        self.no_input_logged.store(false, Ordering::Relaxed);
         self.started.store(monotonic_nanos(), Ordering::Relaxed);
         self.state.store(RECORDING, Ordering::SeqCst);
         self.live
@@ -147,6 +173,13 @@ impl Capture {
     pub(crate) fn release(&self) {
         self.state.store(RELEASED, Ordering::SeqCst);
         self.epoch.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Whether a live capture got no input for [`NO_INPUT_NANOS`] before `now`, since recording
+    /// started or since its last callback.
+    fn no_input(&self, now: i64) -> bool {
+        let (_, at) = self.clock.read();
+        now - at.max(self.started.load(Ordering::Relaxed)) > NO_INPUT_NANOS
     }
 
     /// Silent frames due by `now` that the reader has not taken; skips what overflowed.
@@ -181,8 +214,14 @@ impl Capture {
             if state == RELEASED {
                 break;
             }
-            if self.live {
-                let n = (self.ring.available() / fb * fb).min(want - done);
+            let available = if self.live {
+                self.ring.available() / fb * fb
+            } else {
+                0
+            };
+            let now = monotonic_nanos();
+            if available > 0 {
+                let n = available.min(want - done);
                 // SAFETY: the reader is the ring's only consumer (Java's read lock).
                 let (a, b) = unsafe { self.ring.read_slices(n) };
                 if !a.is_empty() {
@@ -193,8 +232,15 @@ impl Capture {
                 }
                 self.ring.commit_read(n);
                 done += n;
-            } else if state == RECORDING {
-                let n = (self.silent_due(monotonic_nanos()) as usize * fb).min(want - done);
+            } else if state == RECORDING && (!self.live || self.no_input(now)) {
+                if self.live && !self.no_input_logged.swap(true, Ordering::Relaxed) {
+                    eprintln!(
+                        "I/droiduin: audio: capture has no input after {} ms ({}); recording silence",
+                        NO_INPUT_NANOS / 1_000_000,
+                        self.describe()
+                    );
+                }
+                let n = (self.silent_due(now) as usize * fb).min(want - done);
                 // Chunks are a multiple of 4 bytes, so typed sinks see whole samples.
                 let mut at = 0;
                 while at < n {
@@ -224,11 +270,16 @@ impl Capture {
         if self.state() != RECORDING {
             return None;
         }
+        let now = monotonic_nanos();
         if self.live {
             let (frames, at) = self.clock.read();
-            return (at > 0).then_some((frames, at));
+            if at > 0 {
+                return Some((frames, at));
+            }
+            if !self.no_input(now) {
+                return None;
+            }
         }
-        let now = monotonic_nanos();
         let elapsed = (now - self.started.load(Ordering::Relaxed)).max(0) as u128;
         Some((
             (elapsed * u128::from(self.format.rate) / 1_000_000_000) as u64,
@@ -253,7 +304,7 @@ mod tests {
             channels: 2,
             rate,
         };
-        Capture::new(1, format, buffer_frames * 4, 64, live, false)
+        Capture::new(1, format, buffer_frames * 4, 64, live, 1)
     }
 
     fn read_all(c: &Capture, len: usize, blocking: bool) -> Vec<u8> {
@@ -319,6 +370,27 @@ mod tests {
         c.stop();
         c.start();
         assert_eq!(read_all(&c, 400, false), [], "start drops what was left");
+    }
+
+    #[test]
+    fn a_live_capture_without_input_records_silence() {
+        let _pushing = PUSHING.lock().unwrap_or_else(|e| e.into_inner());
+        let c = capture(true, 8000, 8000);
+        c.start();
+        assert_eq!(c.timestamp(), None, "no input yet");
+        let t = Instant::now();
+        // No source ever linked: a blocking read returns silence once the wait runs out.
+        let got = read_all(&c, 400, true);
+        let ms = t.elapsed().as_millis();
+        assert_eq!(got, [0; 400]);
+        assert!((500..1500).contains(&ms), "{ms} ms");
+        assert!(c.timestamp().is_some());
+        // Input that arrives later is read as it comes.
+        let now = monotonic_nanos();
+        c.push(&[5; 8], now);
+        let mut got = read_all(&c, 4000, false);
+        got.retain(|&b| b != 0);
+        assert_eq!(got, [5; 8]);
     }
 
     #[test]

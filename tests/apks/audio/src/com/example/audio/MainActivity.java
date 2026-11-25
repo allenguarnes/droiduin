@@ -54,7 +54,7 @@ public class MainActivity extends Activity {
             bench();
             return;
         }
-        // -J-Daudio.record=denied|live: only that AudioRecord check.
+        // -J-Daudio.record=denied|live|camcorder: only that AudioRecord check.
         String record = System.getProperty("audio.record");
         if ("denied".equals(record)) {
             recordDenied();
@@ -62,6 +62,10 @@ public class MainActivity extends Activity {
         }
         if ("live".equals(record)) {
             recordLive();
+            return;
+        }
+        if ("camcorder".equals(record)) {
+            recordCamcorder();
             return;
         }
         streamTrack();
@@ -839,5 +843,52 @@ public class MainActivity extends Activity {
         Log.d("AudioPerf", "record live 0.2 s blocking read " + ms + " ms");
         rec.stop();
         rec.release();
+    }
+
+    /**
+     * Instagram's camera recorder, call for call: a CAMCORDER recorder at 44.1 kHz mono made
+     * and started on a HandlerThread, ten minimum buffers, then blocking 4096-byte reads into
+     * a byte[] (the AAC encoder's input size) of 1 s of audio. Nothing links the capture, so
+     * it gets no input: the reads return silence paced in real time instead of blocking.
+     */
+    private void recordCamcorder() throws Exception {
+        android.os.HandlerThread thread = new android.os.HandlerThread("AudioRecordingThread");
+        thread.start();
+        final String[] result = {"record camcorder read blocked"};
+        final CountDownLatch done = new CountDownLatch(1);
+        new android.os.Handler(thread.getLooper()).post(() -> {
+            int min = AudioRecord.getMinBufferSize(44100, AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT);
+            AudioRecord rec = new AudioRecord(MediaRecorder.AudioSource.CAMCORDER, 44100,
+                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                    Math.min(min * 10, 409600));
+            int state = rec.getState();
+            rec.startRecording();
+            int recState = rec.getRecordingState();
+            byte[] pcm = new byte[4096];
+            int got = 0;
+            boolean sound = false;
+            long t0 = SystemClock.elapsedRealtime();
+            while (got < 88200) {
+                int n = rec.read(pcm, 0, Math.min(pcm.length, 88200 - got));
+                if (n <= 0) {
+                    break;
+                }
+                got += n;
+                for (int i = 0; i < n && !sound; i++) {
+                    sound = pcm[i] != 0;
+                }
+            }
+            long ms = SystemClock.elapsedRealtime() - t0;
+            result[0] = "record camcorder state=" + state + " recState=" + recState + " read="
+                    + got + " sound=" + sound + " paced=" + (ms > 700 && ms < 2500);
+            Log.d("AudioPerf", "record camcorder 1 s of blocking reads " + ms + " ms");
+            rec.stop();
+            rec.release();
+            done.countDown();
+        });
+        done.await(20, TimeUnit.SECONDS);
+        Log.d(TAG, result[0]);
+        thread.quit();
     }
 }
