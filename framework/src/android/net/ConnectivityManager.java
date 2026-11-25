@@ -375,9 +375,12 @@ public class ConnectivityManager {
                     }
                 }
             }
-        }
-        if (moved) {
-            broadcast(now, now != null ? next : old);
+            // Under the lock, which every posted call takes first: the broadcast is queued
+            // before any call of this change runs, so whatever a callback posts (an onLost
+            // that finishes the activity) comes after the receivers have it.
+            if (moved) {
+                broadcast(now, now != null ? next : old);
+            }
         }
     }
 
