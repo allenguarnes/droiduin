@@ -61,6 +61,7 @@ mod clipboard;
 mod cursor;
 pub mod demo;
 mod event;
+mod hang;
 mod idle;
 mod input;
 mod letterbox;
@@ -213,6 +214,9 @@ struct State {
     /// The single black pixel opaque windows' backdrops show, when the compositor makes one
     /// (`backdrop`).
     black: Option<wl_buffer::WlBuffer>,
+    /// The "not responding" prompt over toplevels (`hang`), when the compositor has
+    /// subsurfaces.
+    hang: Option<hang::Hang>,
 }
 
 /// Title bar work that needs the `Display` (the render thread, new windows).
@@ -335,7 +339,7 @@ impl Display {
         });
         let gpu_buffers = takes_gpu_buffers(&globals);
         let data_devices = DataDeviceManagerState::bind(&globals, &qh).ok();
-        let state = State {
+        let mut state = State {
             registry: RegistryState::new(&globals),
             seat: SeatState::new(&globals, &qh),
             output: OutputState::new(&globals, &qh),
@@ -376,10 +380,19 @@ impl Display {
             menu: None,
             menu_closed: None,
             black: backdrop::black_pixel(&globals, &qh),
+            hang: None,
         };
         let wake = Arc::new(reader::eventfd()?);
         let renderer = Renderer::spawn(&conn, state.shm.wl_shm(), &qh, gpu_buffers);
         let reader = reader::Reader::spawn(conn.clone(), wake.clone())?;
+        state.hang = hang::Hang::new(
+            &conn,
+            &globals,
+            state.compositor.wl_compositor().clone(),
+            state.subcompositor.clone(),
+            state.viewporter.clone(),
+            reader.stall(),
+        );
         Ok(Display {
             renderer,
             reader,
@@ -455,6 +468,9 @@ impl Display {
                 decor.set_label(caption::menu::bar_label(policy.mode, false));
                 w.decor = Some(decor);
             }
+        }
+        if let (Some(h), Some(w)) = (&self.state.hang, self.state.win(id)) {
+            h.add(id, w.shell.wl_surface(), title);
         }
         eprintln!(
             "I/droiduin: window {id}: toplevel app_id={app_id} title=\"{title}\" size={}x{} \
@@ -966,6 +982,30 @@ impl State {
         } else if region_changed {
             self.apply_opaque_region(id);
         }
+        self.place_prompt(id);
+    }
+
+    /// Tells the "not responding" prompt (`hang`) where toplevel `id`'s window geometry is.
+    fn place_prompt(&self, id: WindowId) {
+        let (Some(hang), Some(w)) = (&self.hang, self.win(id)) else {
+            return;
+        };
+        if let (window::Shell::Toplevel(_), Some(g)) = (&w.shell, self.geometry(id)) {
+            hang.update(
+                id,
+                w.size.scale_120,
+                g.map(|v| v as i32),
+                self.close_button(id),
+            );
+        }
+    }
+
+    /// The user asked to close toplevel `id` (its title bar, the compositor).
+    fn close_requested(&mut self, id: WindowId) {
+        self.events.push_back(Event::Close { window: id });
+        if let Some(h) = &self.hang {
+            h.close_requested(id);
+        }
     }
 
     /// Whether the size menu's Rotate can turn toplevel `id`: the shown activity doesn't fix
@@ -1050,7 +1090,7 @@ impl CompositorHandler for State {
 impl WindowHandler for State {
     fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, window: &Window) {
         if let Some(window) = self.window_of(window.wl_surface()) {
-            self.events.push_back(Event::Close { window });
+            self.close_requested(window);
         }
     }
 

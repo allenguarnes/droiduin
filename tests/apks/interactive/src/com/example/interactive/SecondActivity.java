@@ -1,0 +1,45 @@
+package com.example.interactive;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.util.Log;
+import android.view.View;
+import android.widget.Button;
+import android.widget.LinearLayout;
+
+/**
+ * The second Activity of {@code interactive.close} (tag {@code Close}): a window-filling
+ * orange (#ff8800) Button that, with {@code interactive.close=hang}, blocks the main thread for 30 s
+ * when clicked; another value does nothing on click. Logs its creation and destruction.
+ */
+public class SecondActivity extends Activity {
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        LinearLayout root = new LinearLayout(this);
+        root.setBackgroundColor(0xffff8800);
+        Button button = new Button(this);
+        button.setText("Second");
+        button.setBackgroundColor(0xffff8800);
+        button.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if ("hang".equals(System.getProperty("interactive.close"))) {
+                    Log.d("Close", "hanging");
+                    android.os.SystemClock.sleep(30_000);
+                    Log.d("Close", "unhung");
+                }
+            }
+        });
+        root.addView(button, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+        setContentView(root);
+        Log.d("Close", "second created");
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        Log.d("Close", "second destroyed");
+    }
+}

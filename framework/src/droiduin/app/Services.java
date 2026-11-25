@@ -291,6 +291,44 @@ public final class Services {
         }
     }
 
+    /**
+     * The task was removed (its window closed, or {@code finishAndRemoveTask}), on the main
+     * thread: as Android's activity manager does then, every started service gets
+     * {@code onTaskRemoved(rootIntent)}, and those declared {@code android:stopWithTask} are
+     * stopped (destroyed now, unless still bound). The process ends with the task right after.
+     */
+    static void taskRemoved(Intent rootIntent) {
+        ArrayList<Record> started = new ArrayList<>();
+        synchronized (sLock) {
+            for (Record r : sRecords.values()) {
+                if (r.started && r.service != null) {
+                    started.add(r);
+                }
+            }
+        }
+        for (Record r : started) {
+            try {
+                r.service.onTaskRemoved(rootIntent);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "onTaskRemoved of " + r.name.flattenToShortString() + " threw", e);
+            }
+            if ((r.info.flags & ServiceInfo.FLAG_STOP_WITH_TASK) == 0) {
+                continue;
+            }
+            Service s;
+            synchronized (sLock) {
+                r.started = false;
+                if (r.autoCreateBound() || r.service == null) {
+                    continue;
+                }
+                s = r.service;
+                r.service = null;
+                sRecords.remove(r.info.name);
+            }
+            s.onDestroy();
+        }
+    }
+
     // ---- main thread ----
 
     /** The service of {@code r}, created ({@code onCreate}) if needed; null on failure. */

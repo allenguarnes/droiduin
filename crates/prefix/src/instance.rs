@@ -12,6 +12,9 @@
 //!
 //! Wire format: the strings, each followed by a NUL, then end of stream (the client shuts down
 //! its write side); the reply is a line of text, then end of stream.
+//!
+//! The primary writes its pid into the lock file ([`holder`] reads it back, checked against
+//! the process's open files), for a forced stop that finds the primary unresponsive.
 
 use std::{
     fs::{self, File},
@@ -65,6 +68,10 @@ pub fn claim(dir: &Path, name: &str, message: &[String]) -> io::Result<Instance>
     loop {
         match lock.try_lock() {
             Ok(()) => {
+                // Who holds it, for `holder`.
+                let mut lock = lock;
+                lock.set_len(0)?;
+                writeln!(lock, "{}", std::process::id())?;
                 // A socket left by a primary that ended is stale.
                 match fs::remove_file(&sock) {
                     Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
@@ -101,9 +108,37 @@ pub fn running(dir: &Path, name: &str) -> bool {
         .is_ok_and(|lock| matches!(lock.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
 }
 
+/// Hands `message` to the primary of `<dir>/<name>`, if one listens, and returns its reply,
+/// waiting at most `timeout` for it; never becomes the primary.
+pub fn send(dir: &Path, name: &str, message: &[String], timeout: Duration) -> io::Result<String> {
+    let dir_fd = File::open(dir)?;
+    let sock = format!("/proc/self/fd/{}/{name}.sock", dir_fd.as_raw_fd());
+    forward_within(&sock, message, timeout)
+}
+
+/// The pid of the process holding `<dir>/<name>`'s lock, when it has the lock file open
+/// (so a pid reused since is never returned); `None` when no one holds it.
+pub fn holder(dir: &Path, name: &str) -> Option<i32> {
+    let path = dir.join(format!("{name}.lock"));
+    if !running(dir, name) {
+        return None;
+    }
+    let pid: i32 = fs::read_to_string(&path).ok()?.trim().parse().ok()?;
+    let lock = fs::canonicalize(&path).ok()?;
+    let has_it = fs::read_dir(format!("/proc/{pid}/fd"))
+        .ok()?
+        .flatten()
+        .any(|fd| fs::read_link(fd.path()).is_ok_and(|target| target == lock));
+    has_it.then_some(pid)
+}
+
 fn forward(sock: &str, message: &[String]) -> io::Result<String> {
+    forward_within(sock, message, WAIT)
+}
+
+fn forward_within(sock: &str, message: &[String], timeout: Duration) -> io::Result<String> {
     let mut stream = UnixStream::connect(sock)?;
-    stream.set_read_timeout(Some(WAIT))?;
+    stream.set_read_timeout(Some(timeout))?;
     let mut out = Vec::new();
     for s in message {
         out.extend_from_slice(s.as_bytes());
@@ -163,6 +198,8 @@ mod tests {
             panic!("first claim is not the primary");
         };
         assert!(running(&dir, "app"));
+        // The holder is this process, which has the lock file open.
+        assert_eq!(holder(&dir, "app"), Some(std::process::id() as i32));
         let server = thread::spawn(move || {
             let request = primary.accept().unwrap();
             let got = request.message.clone();
@@ -175,6 +212,7 @@ mod tests {
             Instance::Primary(_) => panic!("second claim is a primary"),
         }
         assert_eq!(server.join().unwrap(), message);
+        assert_eq!(holder(&dir, "app"), None, "released with the primary");
         fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 }

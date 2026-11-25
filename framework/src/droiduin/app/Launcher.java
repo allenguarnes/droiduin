@@ -136,6 +136,11 @@ public final class Launcher {
         return mActivity;
     }
 
+    /** The intent this record's Activity was started with (a task's root intent, at its root). */
+    Intent rootIntent() {
+        return mIntent;
+    }
+
     /** Whether the Activity runs (created, not destroyed) and has not finished. */
     boolean isActive() {
         return mActivity != null && mState != STATE_DESTROYED && !mActivity.isFinishing();

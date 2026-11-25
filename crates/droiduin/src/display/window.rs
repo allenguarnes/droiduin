@@ -135,6 +135,9 @@ impl Display {
         let (surface, fractional_scale, viewport) = s.new_surface(&qh);
         let role = sub.get_subsurface(&surface, parent_surface, &qh, NoEvents);
         role.set_desync();
+        if let Some(h) = &s.hang {
+            h.raise(parent, &surface);
+        }
         let (ox, oy) = s.content_offset_logical(parent);
         role.set_position(
             ox + px_to_logical_signed(x, scale_120),
@@ -300,6 +303,9 @@ impl Display {
             eprintln!("I/droiduin: window {id}: idle inhibitor destroyed");
         }
         s.touches.retain(|t| t.1 != id);
+        if let Some(h) = &s.hang {
+            h.remove(id);
+        }
         self.renderer.remove(
             id,
             Retired {

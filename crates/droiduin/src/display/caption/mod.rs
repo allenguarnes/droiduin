@@ -26,6 +26,7 @@
 
 pub(super) mod menu;
 pub(in crate::display) mod paint;
+pub(in crate::display) mod prompt;
 
 use smithay_client_toolkit::{
     reexports::{
@@ -364,6 +365,18 @@ impl State {
         Some([x, y - bar, area_w, area_h + bar])
     }
 
+    /// Where toplevel `id`'s Close button is, surface-local and logical (x, y, width,
+    /// height), while its bar is drawn.
+    pub(super) fn close_button(&self, id: WindowId) -> Option<[f32; 4]> {
+        let d = self.decor(id)?;
+        let [gx, gy, gw, _] = self.geometry(id)?;
+        if d.bar() == 0 {
+            return None;
+        }
+        let (x0, x1) = d.layout(gw).close;
+        Some([gx as f32 + x0, gy as f32, x1 - x0, d.bar() as f32])
+    }
+
     /// Sets a decorated toplevel's window geometry, input region (its geometry and the resize
     /// band) and opaque region, after its layout changed. Pending state, applied with the
     /// render thread's next commit.
@@ -650,7 +663,7 @@ impl State {
         }
         match part {
             Part::Back => self.events.push_back(Event::Back { window: id }),
-            Part::Close => self.events.push_back(Event::Close { window: id }),
+            Part::Close => self.close_requested(id),
             Part::Minimize => {
                 if let Some(w) = self.toplevel(id) {
                     w.set_minimized();

@@ -43,7 +43,10 @@ import java.util.List;
  *
  * <p>The task has one window ({@link droiduin.display.Window}): the resumed Activity's decor
  * is swapped into it, so starting an Activity opens no new toplevel, but asks the compositor
- * to focus the window if it lacks focus. Closing the window finishes the whole task.
+ * to focus the window if it lacks focus. Closing the window removes the task, as removing it
+ * from Android's recents does ({@link #removeTask}): every Activity finishes, launches still
+ * pending or started meanwhile are dropped, started services get {@code onTaskRemoved}, and
+ * the process ends. Each close asks again, so a close the app outlived is never lost.
  *
  * <p>An Activity of another of the app's processes ({@link Processes}) is started there: the
  * envelope goes out before {@code startActivity} returns, since callers often exit right
@@ -79,6 +82,12 @@ public final class ActivityTask {
     private Launcher mTemplate;
     /** Launches posted by start and not yet run: the task does not end while one waits. */
     private int mPendingLaunches;
+    /** The task is being removed ({@link #removeTask}): no Activity starts any more. */
+    private boolean mRemoving;
+    /** {@link #end} ran: the window is closed and the loop quits. */
+    private boolean mEnded;
+    /** The bottom Activity's intent when finishing every Activity began. */
+    private Intent mRootIntent;
     private final Runnable mCloseRequest;
 
     ActivityTask(String packageName, ApplicationPackageManager packageManager,
@@ -88,16 +97,16 @@ public final class ActivityTask {
         mWindow = window;
         mMainLooper = mainLooper;
         mMain = new Handler(mainLooper);
-        final Runnable finishAll = new Runnable() {
+        final Runnable remove = new Runnable() {
             @Override
             public void run() {
-                finish(reversed(mStack), null);
+                removeTask(null);
             }
         };
         mCloseRequest = new Runnable() {
             @Override
             public void run() {
-                mMain.post(finishAll);
+                mMain.post(remove);
             }
         };
         if (window != null) {
@@ -200,7 +209,7 @@ public final class ActivityTask {
         }
     }
 
-    /** What closing the window does: finish every Activity, from the loop. */
+    /** What closing the window does: {@link #removeTask}, from the loop; any number of times. */
     Runnable closeRequest() {
         return mCloseRequest;
     }
@@ -255,22 +264,49 @@ public final class ActivityTask {
             public void run() {
                 int i = task.indexOf(activity);
                 if (i >= 0) {
-                    task.finish(reversed(task.mStack.subList(0, i + 1)), task.mStack.get(i));
+                    task.finish(reversed(task.mStack.subList(0, i + 1)), task.mStack.get(i),
+                            false);
                 }
             }
         });
     }
 
-    /** {@code Activity.finishAndRemoveTask()}: finishes every Activity. */
+    /**
+     * {@code Activity.finishAndRemoveTask()}: finishes every Activity; when that ends the task,
+     * its services see it removed ({@link Services#taskRemoved}). Launches the app made just
+     * before stay: on Android those may go to a task of their own.
+     */
     public static void finishTask(final Activity activity) {
         final ActivityTask task = sCurrent;
         task.mMain.post(new Runnable() {
             @Override
             public void run() {
                 int i = task.indexOf(activity);
-                task.finish(reversed(task.mStack), i >= 0 ? task.mStack.get(i) : null);
+                task.finish(reversed(task.mStack), i >= 0 ? task.mStack.get(i) : null, true);
             }
         });
+    }
+
+    /**
+     * The window was closed: the task is removed, as the user removing it from Android's
+     * recents. Every Activity finishes (top first, each {@code onPause}/{@code onStop}/
+     * {@code onDestroy}; {@code self}, if one, passes its own result), launches posted and not
+     * yet run are dropped and so is any start from now on (an Activity starting another from
+     * its teardown would otherwise keep the window open), then the task ends. Main thread.
+     */
+    private void removeTask(Launcher self) {
+        if (!mRemoving) {
+            android.util.Log.i("ActivityTask", "Removing the task: finishing " + mStack.size()
+                    + (mStack.size() == 1 ? " activity" : " activities"));
+        }
+        mRemoving = true;
+        if (mStack.isEmpty()) {
+            // Closed again after the task ended (the loop is quitting), or between a trampoline
+            // finishing and its launch: end now.
+            end(true);
+            return;
+        }
+        finish(reversed(mStack), self, true);
     }
 
     /** {@code Activity.finishActivity(requestCode)}: finishes what it started for a result. */
@@ -287,7 +323,7 @@ public final class ActivityTask {
                         started.add(r);
                     }
                 }
-                task.finish(started, null);
+                task.finish(started, null, false);
             }
         });
     }
@@ -352,6 +388,11 @@ public final class ActivityTask {
         final int n = intents.length;
         if (n == 0) {
             throw new IllegalArgumentException("No intents");
+        }
+        if (mRemoving) {
+            android.util.Log.w("ActivityTask", "Not starting " + intents[n - 1]
+                    + ": the task is being removed");
+            return;
         }
         final Intent[] resolved = new Intent[n];
         final ActivityInfo[] infos = new ActivityInfo[n];
@@ -427,6 +468,14 @@ public final class ActivityTask {
             @Override
             public void run() {
                 mPendingLaunches--;
+                if (mRemoving) {
+                    android.util.Log.w("ActivityTask", "Not starting " + resolved[n - 1]
+                            + ": the task is being removed");
+                    if (mStack.isEmpty() && mPendingLaunches == 0) {
+                        end(true);
+                    }
+                    return;
+                }
                 launch(caller, resolved, infos, requestCode);
                 // Started from input in another window, a notification action or a later
                 // launch: ask for focus (a no-op while the window has it).
@@ -546,16 +595,20 @@ public final class ActivityTask {
     void finish(Launcher record) {
         ArrayList<Launcher> one = new ArrayList<>(1);
         one.add(record);
-        finish(one, record);
+        finish(one, record, false);
     }
 
     /**
      * Finishes {@code records} (top first). {@code self}, if one of them, called finish and
      * passes its result; the others pass RESULT_CANCELED. If the top changes, the new top
-     * resumes before the finished ones stop; if none is left, the task ends.
+     * resumes before the finished ones stop; if none is left, the task ends
+     * ({@code removeTask}: as removed, see {@link #end}).
      */
-    private void finish(List<Launcher> records, Launcher self) {
+    private void finish(List<Launcher> records, Launcher self, boolean removeTask) {
         Launcher oldTop = top();
+        if (removeTask && !mStack.isEmpty()) {
+            mRootIntent = mStack.get(0).rootIntent();
+        }
         for (Launcher r : records) {
             if (mStack.contains(r)) {
                 remove(r, r == self);
@@ -563,9 +616,10 @@ public final class ActivityTask {
         }
         if (mStack.isEmpty()) {
             destroy(records);
-            // An Activity that started another and finished (a trampoline): the task goes on.
-            if (mPendingLaunches == 0) {
-                end();
+            // An Activity that started another and finished (a trampoline): the task goes on,
+            // unless it is being removed.
+            if (mPendingLaunches == 0 || mRemoving) {
+                end(removeTask || mRemoving);
             }
             return;
         }
@@ -607,9 +661,18 @@ public final class ActivityTask {
     /**
      * The last Activity is gone: close the window and end the main loop once its queue goes
      * idle, so the app's last posts (from onDestroy, coroutine dispatches) still run. An app
-     * that keeps the queue busy is cut off after {@link #END_DEADLINE_MS}.
+     * that keeps the queue busy is cut off after {@link #END_DEADLINE_MS}. {@code removed}:
+     * the task was removed, which its started services hear first
+     * ({@link Services#taskRemoved}). Once only.
      */
-    private void end() {
+    private void end(boolean removed) {
+        if (mEnded) {
+            return;
+        }
+        mEnded = true;
+        if (removed) {
+            Services.taskRemoved(mRootIntent);
+        }
         if (mWindow != null) {
             mWindow.close();
         }

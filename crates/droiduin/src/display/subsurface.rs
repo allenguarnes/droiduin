@@ -870,6 +870,9 @@ impl Display {
                 NoEvents,
             );
             r.set_desync();
+            if let Some(h) = &self.state.hang {
+                h.raise(parent, &wl.surface);
+            }
             r
         });
         let (ox, oy) = self.state.content_offset_logical(parent);

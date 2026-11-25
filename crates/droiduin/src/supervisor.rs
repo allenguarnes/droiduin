@@ -11,7 +11,11 @@
 //! of starting it; [`SIGNAL`] is a signal for another app process (`Process.killProcess`), with
 //! its pid and signal number as two `i32`s, refused for any pid the supervisor did not start. A
 //! SIGKILL is waited for before the next request, so a start that follows it (ProcessPhoenix:
-//! kill the main process, then start it again) finds the process gone.
+//! kill the main process, then start it again) finds the process gone. [`STOP`] ends the
+//! whole app (a force stop from the hub or `droiduin stop`, or the "not responding"
+//! prompt's Force quit, [`stop`]): every app process gets SIGTERM, and SIGKILL after
+//! [`STOP_GRACE`] (or SIGKILL at once when its one-byte body is 1), and the supervisor exits
+//! as if SIGTERM had ended the app, which the hub shows as stopped, not crashed.
 //!
 //! The supervisor never reads envelopes. A running process gets them in its inbox, a
 //! `SOCK_SEQPACKET` pair made when it was forked; a process that does not run is forked with
@@ -49,6 +53,10 @@ pub(crate) const MAX_ENVELOPE: usize = 200 * 1024;
 pub(crate) const IF_RUNNING: u16 = 0x8000;
 /// Header of a signal request.
 pub(crate) const SIGNAL: u16 = u16::MAX;
+/// Header of a stop request.
+pub(crate) const STOP: u16 = u16::MAX - 1;
+/// How long a stop waits for the app's processes to end on SIGTERM before killing them.
+const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// How an app process came to be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +108,14 @@ pub(crate) fn signal(pid: i32, sig: i32) -> io::Result<()> {
     let mut msg = SIGNAL.to_le_bytes().to_vec();
     msg.extend_from_slice(&pid.to_le_bytes());
     msg.extend_from_slice(&sig.to_le_bytes());
+    send_on(&channel()?.control, &msg, 0)
+}
+
+/// Asks the supervisor to end every process of the app: SIGTERM first, SIGKILL after
+/// [`STOP_GRACE`], or SIGKILL at once when `now`.
+pub(crate) fn stop(now: bool) -> io::Result<()> {
+    let mut msg = STOP.to_le_bytes().to_vec();
+    msg.push(now as u8);
     send_on(&channel()?.control, &msg, 0)
 }
 
@@ -181,6 +197,9 @@ enum Request<'a> {
         pid: i32,
         sig: i32,
     },
+    Stop {
+        now: bool,
+    },
 }
 
 /// Checks request `msg` for a list of `count` processes.
@@ -190,6 +209,12 @@ fn parse(msg: &[u8], count: usize) -> Result<Request<'_>, &'static str> {
     };
     let header = u16::from_le_bytes([lo, hi]);
     let body = &msg[2..];
+    if header == STOP {
+        return match *body {
+            [now @ (0 | 1)] => Ok(Request::Stop { now: now == 1 }),
+            _ => Err("bad stop request"),
+        };
+    }
     if header == SIGNAL {
         let [a, b, c, d, e, f, g, h] = *body else {
             return Err("bad signal request");
@@ -362,6 +387,7 @@ impl Supervisor<'_> {
             }
             match parse(&buf[..n], self.names.len()) {
                 Ok(Request::Signal { pid, sig }) => self.signal(pid, sig),
+                Ok(Request::Stop { now }) => self.stop(now),
                 Ok(Request::Deliver {
                     index,
                     if_running,
@@ -404,6 +430,49 @@ impl Supervisor<'_> {
             }
         }
         self.exited(pid, status);
+    }
+
+    /// Ends every app process (see [`STOP`]) and exits as a SIGTERM would have.
+    fn stop(&mut self, now: bool) -> ! {
+        eprintln!(
+            "I/droiduin: stopping the app{}",
+            if now { " now" } else { "" }
+        );
+        if !now {
+            self.kill_all(libc::SIGTERM);
+            let deadline = std::time::Instant::now() + STOP_GRACE;
+            while self.children.iter().any(Option::is_some) {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                let mut fds: Vec<libc::pollfd> = self
+                    .children
+                    .iter()
+                    .flatten()
+                    .map(|c| pollfd(c.pidfd.as_raw_fd()))
+                    .collect();
+                // SAFETY: poll(2) on a live array of its length.
+                unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, left.as_millis() as i32) };
+                self.reap();
+            }
+        }
+        self.kill_all(libc::SIGKILL);
+        for c in std::mem::take(&mut self.children).into_iter().flatten() {
+            let mut status = 0;
+            // SAFETY: waitpid(2) for our child, just killed.
+            while unsafe { libc::waitpid(c.pid, &mut status, 0) } < 0
+                && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
+            {}
+        }
+        finish(128 + libc::SIGTERM)
+    }
+
+    fn kill_all(&self, sig: i32) {
+        for c in self.children.iter().flatten() {
+            // SAFETY: kill(2) of our own child, not yet reaped.
+            unsafe { libc::kill(c.pid, sig) };
+        }
     }
 
     /// Forks app process `index` with `envelope` in its inbox; `Some` in the new process.
@@ -642,6 +711,20 @@ mod tests {
         assert_eq!(parse(&request(SIGNAL, &body), 1), Err("bad signal request"));
         let body = [(-1i32).to_le_bytes(), 9i32.to_le_bytes()].concat();
         assert_eq!(parse(&request(SIGNAL, &body), 1), Err("bad signal request"));
+    }
+
+    #[test]
+    fn checks_stop_requests() {
+        assert_eq!(
+            parse(&request(STOP, &[0]), 1),
+            Ok(Request::Stop { now: false })
+        );
+        assert_eq!(
+            parse(&request(STOP, &[1]), 1),
+            Ok(Request::Stop { now: true })
+        );
+        assert_eq!(parse(&request(STOP, &[]), 1), Err("bad stop request"));
+        assert_eq!(parse(&request(STOP, &[2]), 1), Err("bad stop request"));
     }
 
     /// An envelope sent before the receiving end is read stays queued, whole.

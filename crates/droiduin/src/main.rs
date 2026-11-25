@@ -43,6 +43,7 @@ mod sandbox;
 mod setup;
 mod shortcuts;
 mod signers;
+mod stop;
 mod supervisor;
 mod translate;
 mod visibility;
@@ -63,6 +64,7 @@ const USAGE: &str = "usage:
       [--action <A>] [--data <uri|path>] [--type <mime>] [--component <class>]
       [--extra|--ei|--el|--ez <key>=<value>]... [--view <uri|path>] [--shortcut <id>]
   droiduin setup [--framework <dir>]
+  droiduin stop <package>
   droiduin translate [--classpath <framework.jar>] <input.apk|.jar|.dex> <output.jar>
   droiduin uninstall [--keep-data] <package>
 
@@ -70,6 +72,9 @@ run starts the app with that intent (an action without a dot is android.intent.a
 --view is --action VIEW --data; --ei/--el/--ez are int/long/boolean extras), or hands it to
 the app's running process; with no intent, a running app's window is raised. --log writes
 the app's output to log/<package>.log in the prefix instead (earlier runs': .log.1 to .log.9).
+
+stop ends a running app and all its processes, even one that hangs (SIGTERM, then SIGKILL
+after 2 s); the hub then shows it as stopped, not crashed.
 
 install takes an APK, or a base APK and its split APKs (config splits such as
 split_config.xxhdpi.apk, feature splits) in any order; splits alone are added to the installed
@@ -107,6 +112,7 @@ fn main() {
         // Internal: `run` starts it for a sandboxed app.
         Some("sandbox-host") => sandbox::host_main(&args[1..]),
         Some("setup") => setup::run(&args[1..]),
+        Some("stop") => stop::run(&args[1..]),
         Some("translate") => translate::run(&args[1..]),
         Some("uninstall") => install::uninstall(&args[1..]),
         _ => Err(USAGE.into()),

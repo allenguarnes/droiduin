@@ -325,6 +325,11 @@ fn process_setup(
     let token = match role.start {
         Start::Launch => {
             let request = primary.accept()?;
+            if launch::is_stop(&request.message) {
+                // Asked to stop while only other processes ran: end them all.
+                launch::stop(request);
+                std::process::exit(0);
+            }
             let token = request.message.first().cloned().unwrap_or_default();
             intent.args = request.message.get(1..).unwrap_or_default().to_vec();
             let _ = request.reply("delivered");

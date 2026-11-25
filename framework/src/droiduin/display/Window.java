@@ -85,6 +85,13 @@ public final class Window extends Surface implements FrameSink {
     private static final int CONFIGURE_TIMEOUT_MS = 2000;
     /** Minimum spacing of frames run without a frame callback (after frames that drew nothing). */
     private static final long MIN_UNPACED_FRAME_MS = 16;
+    /**
+     * A frame callback sooner than this share of the output's refresh period after the last
+     * frame came without the compositor waiting for a refresh (KWin can answer at once for a
+     * window it doesn't show): that frame waits for the period, as Android's vsync never
+     * runs frames faster than the display refreshes.
+     */
+    private static final double EARLY_SHARE = 0.75;
 
     /** Toplevel id; -1 when headless. */
     private int mId = -1;
@@ -114,6 +121,10 @@ public final class Window extends Surface implements FrameSink {
     private boolean mWanted;
     private boolean mUnpacedPosted;
     private long mLastFrameMs;
+    private long mLastFrameNanos;
+    /** Frame callbacks answered early in a row ({@link #EARLY_SHARE}); logged once at 60. */
+    private int mEarly;
+    private boolean mEarlyLogged;
     /** The window driving {@link Frames}, and sub-window frame callbacks outstanding. */
     private static Window sDriver;
     private static int sSubCallbacks;
@@ -700,6 +711,7 @@ public final class Window extends Surface implements FrameSink {
         }
         mLastFrameMs = SystemClock.uptimeMillis();
         final long start = System.nanoTime();
+        mLastFrameNanos = start;
         Frames.doFrame(start);
         if (mCallbackPending) {
             long took = System.nanoTime() - start;
@@ -719,6 +731,9 @@ public final class Window extends Surface implements FrameSink {
 
     void onConfigure(int width, int height, float density) {
         mConfigured = true;
+        if (this == sMain) {
+            Output.modes(); // the refresh period frames keep to
+        }
         if (mStateFloating && density > 0) {
             mFloatingWidthDp = Math.round(width / density);
             mFloatingHeightDp = Math.round(height / density);
@@ -757,17 +772,35 @@ public final class Window extends Surface implements FrameSink {
             }
         }
         mCallbackPending = false;
+        long period = Output.periodNanos();
+        long early = mLastFrameNanos + (long) (period * EARLY_SHARE) - System.nanoTime();
+        if (mLastFrameNanos != 0 && early > 0) {
+            if (++mEarly >= 60 && !mEarlyLogged) {
+                mEarlyLogged = true;
+                Log.i(TAG, "The compositor answers frame callbacks before the display refreshes;"
+                        + " frames wait for the refresh period (" + period / 1000 + " us)");
+            }
+            if (!mUnpacedPosted) {
+                mUnpacedPosted = true;
+                mHandler.postAtTime(mUnpacedFrame, SystemClock.uptimeMillis()
+                        + Math.max(1, (mLastFrameNanos + period - System.nanoTime()) / 1_000_000));
+            }
+            return;
+        }
+        mEarly = 0;
         runFrame();
     }
 
+    /**
+     * The user closed the window (title bar, the compositor). Every close runs the attached
+     * root's close action again (the task's removal does nothing twice), so a close an earlier
+     * one left unanswered still lands.
+     */
     void onClose() {
         mInput.reset();
+        mCloseRequested = true;
         if (mFinish != null) {
-            Runnable finish = mFinish;
-            mFinish = null;
-            finish.run();
-        } else {
-            mCloseRequested = true;
+            mFinish.run();
         }
     }
 
