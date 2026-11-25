@@ -84,7 +84,8 @@ cp "$s/split_config.de.apk" "$out/split-unsigned-de.apk"
 "$bt/apksigner" sign --ks "$keys/packages-ext.p12" --ks-pass pass:droiduin \
     --v4-signing-enabled false --out "$out/split-feature-v3.apk" "$s/feature/feature-3.apk"
 # ABI splits of the split app for the bundle tests (build/abi/): x86_64 and arm64-v8a, each
-# with a stand-in lib/<abi>/libbundle.so (never loaded), signed like the others.
+# with a stand-in lib/<abi>/libbundle.so (never loaded), signed like the others; the app
+# carries the arm64-v8a one as assets/abi/, for a session the install refuses.
 for abi in x86_64 arm64-v8a; do
     name=config.$(echo $abi | tr - _)
     mkdir -p "$s/$name/lib/$abi" "$out/abi"
@@ -97,6 +98,8 @@ for abi in x86_64 arm64-v8a; do
     "$bt/apksigner" sign --ks "$keys/packages-ext.p12" --ks-pass pass:droiduin \
         --v4-signing-enabled false --out "$out/abi/split_$name.apk" "$s/$name.apk"
 done
+mkdir -p "$out/assets/abi"
+cp "$out/abi/split_config.arm64_v8a.apk" "$out/assets/abi/"
 
 "$bt/aapt2" link -I "$jar" --manifest AndroidManifest.xml \
     --min-sdk-version 24 --target-sdk-version 35 --version-code 1 --version-name 1.0 \

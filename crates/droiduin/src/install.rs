@@ -5,8 +5,10 @@
 //! `data/data/<pkg>/`, records the package in `data/system/packages.list`, and writes the
 //! desktop entry and icons (see `desktop`). The APK's native libraries for our ABI are
 //! extracted to `data/app/<pkg>/lib/`, which `data/data/<pkg>/lib` links to (as on Android,
-//! where it is the app's `nativeLibraryDir`). Installing a package again upgrades it in place:
-//! its data dir is kept, and the translation and AOT cache are redone if the dex changed.
+//! where it is the app's `nativeLibraryDir`); APKs with native libraries for other ABIs only
+//! are refused, as Android refuses them (`INSTALL_FAILED_NO_MATCHING_ABIS`). Installing a
+//! package again upgrades it in place: its data dir is kept, and the translation and AOT
+//! cache are redone if the dex changed.
 //! The APK's signer certificates go to `data/app/<pkg>/signatures` ([`crate::signers::store_signers`]), where
 //! the framework's PackageManager reads them; signatures are parsed, never verified. The
 //! languages the app supports go to `data/app/<pkg>/locales` (`crate::app_locales`), for
@@ -86,6 +88,7 @@ pub fn install(args: &[String]) -> Result<()> {
         _ => None,
     };
     let set = ApkSet::read(&prefix, bundle.as_ref().map_or(rest, |b| &b.apks))?;
+    check_abis(&set)?;
     let manifest = &set.manifest;
     let package = &manifest.package;
     let libraries = manifest.library_jars(&framework)?;
@@ -534,6 +537,65 @@ pub fn list(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Refuses `set` when the APKs the app would have (with the installed splits it keeps) carry
+/// native libraries, none of them for this device's ABI ([`crate::device::ABI`]), as Android
+/// refuses them with `INSTALL_FAILED_NO_MATCHING_ABIS` (`NativeLibraryHelper.findSupportedAbi`
+/// over the base and its splits): the app would fail loading them.
+fn check_abis(set: &ApkSet) -> Result<()> {
+    let mut apks: Vec<PathBuf> = vec![set.base.clone()];
+    apks.extend(set.splits.iter().map(|(_, apk)| apk.clone()));
+    if set.keep_other_splits {
+        let new: Vec<String> = set
+            .splits
+            .iter()
+            .map(|(name, _)| format!("{SPLIT_PREFIX}{name}.apk"))
+            .collect();
+        apks.extend(app_apks(&set.base)?.into_iter().skip(1).filter(|a| {
+            !new.iter()
+                .any(|n| a.file_name().is_some_and(|f| f == n.as_str()))
+        }));
+    }
+    let mut abis = Vec::new();
+    for apk in &apks {
+        let zip = ZipArchive::new(File::open(apk)?)?;
+        abis.extend(native_abis(zip.file_names().flatten()));
+    }
+    abis.sort_unstable();
+    abis.dedup();
+    match abis.is_empty() || abis.iter().any(|a| a == crate::device::ABI) {
+        true => Ok(()),
+        false => Err(no_matching_abis(&abis).into()),
+    }
+}
+
+/// The ABIs `names` (an APK's entries) have native libraries for: `lib/<abi>/lib<name>.so`,
+/// as Android's `NativeLibrariesIterator` counts them.
+fn native_abis(names: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<String> {
+    names
+        .into_iter()
+        .filter_map(|n| {
+            let (abi, file) = n.as_ref().strip_prefix("lib/")?.split_once('/')?;
+            (!abi.is_empty()
+                && file.starts_with("lib")
+                && file.ends_with(".so")
+                && !file.contains('/'))
+            .then(|| abi.to_owned())
+        })
+        .collect()
+}
+
+/// Why an app with native code for `abis` only is refused (Android's
+/// `INSTALL_FAILED_NO_MATCHING_ABIS`, which a `PackageInstaller` session reports).
+pub(crate) fn no_matching_abis(abis: &[impl AsRef<str>]) -> String {
+    let abis: Vec<&str> = abis.iter().map(AsRef::as_ref).collect();
+    let abi = crate::device::ABI;
+    format!(
+        "native code for {} only, not {abi} (this device's ABI): look for an {abi} or \
+         universal download",
+        abis.join(", ")
+    )
+}
+
 /// Extracts `lib/<ABI>/*.so` ([`crate::device::ABI`]) of the APK and its installed splits
 /// ([`crate::apk_set::app_apks`]: an ABI split carries them) to `app_dir/lib/` unless they are current (a `.stamp` of their APKs,
 /// names, sizes and CRCs; a later APK's library replaces an earlier one's of the same name).
@@ -722,4 +784,39 @@ fn legacy_icon(apk: &Path, ids: &[u32]) -> Result<Option<Vec<u8>>> {
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_abis_counts_libraries_only() {
+        let names = [
+            "lib/arm64-v8a/libmain.so",
+            "lib/arm64-v8a/libother.so",
+            "lib/armeabi-v7a/libmain.so",
+            "lib/x86/readme.txt",
+            "lib/x86_64/notalib.so",
+            "lib/mips/sub/libdeep.so",
+            "lib/libtop.so",
+            "assets/lib/x86/libasset.so",
+        ];
+        assert_eq!(
+            native_abis(names),
+            ["arm64-v8a", "arm64-v8a", "armeabi-v7a"]
+        );
+    }
+
+    #[test]
+    fn no_matching_abis_names_them() {
+        let abi = crate::device::ABI;
+        assert_eq!(
+            no_matching_abis(&["arm64-v8a", "armeabi-v7a"]),
+            format!(
+                "native code for arm64-v8a, armeabi-v7a only, not {abi} (this device's ABI): \
+                 look for an {abi} or universal download"
+            )
+        );
+    }
 }

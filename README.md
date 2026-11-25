@@ -110,7 +110,7 @@ In plain words:
 
 **Not supported (yet or by design):**
 
-- Apps whose native code exists only for ARM. Droiduin runs native code for x86_64 only, and it doesn't translate ARM code.
+- Apps whose native code exists only for ARM. Droiduin runs native code for x86_64 only, and it doesn't translate ARM code. Installing such an app is refused with a message saying so, as Android refuses it, whether from the command line, the Hub or an app store.
 - Google Play Services, and apps that require it (Google sign-in, Google Maps, Firebase push messages).
 - DRM-protected video.
 - Non-Wayland sessions (X11).

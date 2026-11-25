@@ -276,11 +276,18 @@ pub(super) fn build(view: &View) -> io::Result<()> {
 
 /// Binds another installed package's app dir `dir` (missing: nothing) at its own path in
 /// the view at `root`, read-only, with its process's cache dir (`host-cache`) covered.
+///
+/// A bind made earlier in the run stays when the package is uninstalled, holding its
+/// removed dir; nothing mounts on a removed dir (`ENOENT`), so that one is detached first,
+/// and a reinstall then binds the new dir.
 pub(super) fn bind_package(root: &Path, dir: &Path) -> io::Result<()> {
     if !dir.is_dir() {
         return Ok(());
     }
     let dst = at(root, dir);
+    // SAFETY: umount2(2) with a NUL-terminated path; it fails (EINVAL) where nothing is
+    // mounted, which is fine.
+    unsafe { libc::umount2(c(&dst).as_ptr(), libc::MNT_DETACH) };
     fs::create_dir_all(&dst)?;
     bind_ro(dir, &dst)?;
     let cache = dst.join("host-cache");
