@@ -153,6 +153,8 @@ pub fn install(args: &[String]) -> Result<()> {
     let first = packages::update(&prefix.packages_list(), |installed| {
         let previous = installed.iter().position(|p| &p.name == package);
         let first = previous.is_none();
+        // An update keeps the package's uid.
+        let uid = previous.and_then(|i| installed[i].uid);
         let installer = match (installer, previous) {
             (Some(i), _) => Some(i.to_owned()),
             (None, Some(i)) => installed.remove(i).installer,
@@ -169,6 +171,7 @@ pub fn install(args: &[String]) -> Result<()> {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64),
             installer: installer.or(legacy_installer),
+            uid,
         });
         installed.sort_by(|a, b| a.name.cmp(&b.name));
         first

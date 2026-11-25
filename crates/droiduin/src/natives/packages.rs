@@ -68,7 +68,8 @@ fn new_string(env: &mut JNIEnv, s: Option<&str>) -> jstring {
         .map_or(ptr::null_mut(), |s| s.into_raw())
 }
 
-/// `nativeVisible(own apk)`: name and APK path of each package the app sees, flattened.
+/// `nativeVisible(own apk)`: name, APK path and uid (empty when it has none yet) of each
+/// package the app sees, flattened.
 extern "system" fn visible(mut env: JNIEnv, _: JClass, apk: JString) -> jobjectArray {
     // The app's own manifest, read once: it does not change while the app runs.
     static MANIFEST: OnceLock<Option<Manifest>> = OnceLock::new();
@@ -82,9 +83,14 @@ extern "system" fn visible(mut env: JNIEnv, _: JClass, apk: JString) -> jobjectA
         .as_ref()
         .and_then(|m| visibility::visible(&Prefix::from_env().ok()?, m).ok())
         .unwrap_or_default();
+    let uids: Vec<String> = found
+        .iter()
+        .map(|p| p.uid.map(|u| u.to_string()).unwrap_or_default())
+        .collect();
     let flat: Vec<&str> = found
         .iter()
-        .flat_map(|p| [p.name.as_str(), p.apk.as_str()])
+        .zip(&uids)
+        .flat_map(|(p, uid)| [p.name.as_str(), p.apk.as_str(), uid.as_str()])
         .collect();
     let result = (|| {
         let out = env.new_object_array(flat.len() as jsize, "java/lang/String", JObject::null())?;

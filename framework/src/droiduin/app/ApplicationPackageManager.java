@@ -722,7 +722,8 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public String getNameForUid(int p0) {
-        return p0 == android.os.Process.myUid() ? mPackageName : null;
+        String[] names = getPackagesForUid(p0);
+        return names != null ? names[0] : null;
     }
 
     @Override
@@ -760,13 +761,29 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public int getPackageUid(String p0, int p1) throws android.content.pm.PackageManager.NameNotFoundException {
-        throw new NameNotFoundException(String.valueOf(p0));
+        if (mPackageName.equals(p0)) {
+            return android.os.Process.myUid();
+        }
+        PackageRecord r = record(p0);
+        int uid = r != null ? InstalledPackages.uid(p0) : android.os.Process.INVALID_UID;
+        if (uid == android.os.Process.INVALID_UID) {
+            throw new NameNotFoundException(String.valueOf(p0));
+        }
+        return uid;
     }
 
     @Override
     public String[] getPackagesForUid(int p0) {
-        // Only this app is installed under its uid; other uids are unknown.
-        return p0 == android.os.Process.myUid() ? new String[] {mPackageName} : null;
+        // One package per uid (no shared uids); of other packages, only those the app sees.
+        if (p0 == android.os.Process.myUid()) {
+            return new String[] {mPackageName};
+        }
+        for (String name : InstalledPackages.visible(app().sourceDir).keySet()) {
+            if (InstalledPackages.uid(name) == p0) {
+                return new String[] {name};
+            }
+        }
+        return null;
     }
 
     @Override

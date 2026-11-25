@@ -108,7 +108,7 @@ public final class ManifestInfo {
             info.sharedLibraryFiles = sharedLibraryFiles();
         }
         info.enabled = true;
-        info.uid = 10000; // ponytail: one app per process, no per-app uids yet
+        info.uid = android.os.Process.myUid(); // another package's: PackageRecord.app()
         info.flags = ApplicationInfo.FLAG_HAS_CODE | ApplicationInfo.FLAG_ALLOW_BACKUP
                 | ApplicationInfo.FLAG_INSTALLED;
         info.minSdkVersion = 1;

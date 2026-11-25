@@ -113,9 +113,14 @@ public class Process {
         }
     }
     public static final int myUid() {
-        // One app per process: the uid ApplicationInfo reports (Process.FIRST_APPLICATION_UID).
-        return FIRST_APPLICATION_UID;
+        return MY_UID;
     }
+
+    /**
+     * The package's uid, given at install (packages.list) and passed by the launcher;
+     * FIRST_APPLICATION_UID for an APK file run without an install.
+     */
+    private static final int MY_UID = Integer.getInteger("droiduin.uid", FIRST_APPLICATION_UID);
     public static android.os.UserHandle myUserHandle() {
         return UserHandle.of(UserHandle.getUserId(myUid()));
     }

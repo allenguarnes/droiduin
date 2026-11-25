@@ -4,13 +4,19 @@
 //! uses spaces; tabs here because labels have spaces):
 //!
 //! ```text
-//! <package> <versionCode> <versionName> <label> <apk path> <install time, ms since epoch> [<installer>]
+//! <package> <versionCode> <versionName> <label> <apk path> <install time, ms since epoch> [<installer> [<uid>]]
 //! ```
 //!
 //! The installer, the package of the app that installed it through its `PackageInstaller`,
-//! is only written when there is one (a line without it means none), so lines of packages
-//! the user installed stay as older versions wrote them. Package visibility reads it here,
-//! from inside any app's sandbox (`data/system` is bound in), not from the package's app dir.
+//! is empty when there is none. Package visibility reads it here, from inside any app's
+//! sandbox (`data/system` is bound in), not from the package's app dir.
+//!
+//! The uid is the package's own Linux-style app uid, as Android gives each package one at
+//! install (`Process.FIRST_APPLICATION_UID` + n, user 0): what `Process.myUid()` reports in
+//! the app and what the `droiduin-system` broker stamps its calls with. [`update`] gives one
+//! to every package that has none (lines older versions wrote), above the highest in use,
+//! and never changes a package's uid while it stays installed. Uid 10000 itself is left to
+//! APK files run without an install.
 //!
 //! Tabs, newlines and backslashes in fields are written as `\t`, `\n` and `\\`. Lines that do
 //! not parse are skipped on read and dropped on the next write.
@@ -36,7 +42,15 @@ pub struct Package {
     pub install_time_ms: u64,
     /// The app that installed it through its `PackageInstaller`, if one did.
     pub installer: Option<String>,
+    /// Its app uid; `None` only until the next [`update`] gives it one.
+    pub uid: Option<u32>,
 }
+
+/// The first uid [`update`] gives a package: `Process.FIRST_APPLICATION_UID` + 1 (the
+/// framework reports `FIRST_APPLICATION_UID` itself for an APK run without an install).
+pub const FIRST_UID: u32 = 10_001;
+/// The last app uid of user 0 (`Process.LAST_APPLICATION_UID`).
+pub const LAST_UID: u32 = 19_999;
 
 /// Every package listed in `path`; none if the file does not exist.
 pub fn read(path: &Path) -> io::Result<Vec<Package>> {
@@ -59,8 +73,46 @@ pub fn update<R>(path: &Path, change: impl FnOnce(&mut Vec<Package>) -> R) -> io
     lock.lock()?;
     let mut packages = read(path)?;
     let out = change(&mut packages);
+    assign_uids(&mut packages);
     write(path, &packages)?;
     Ok(out)
+}
+
+/// The uid of installed `package`, giving the packages that have none theirs first (a
+/// registry older versions wrote); `None` when it is not installed.
+pub fn uid(path: &Path, package: &str) -> io::Result<Option<u32>> {
+    let listed = read(path)?;
+    let Some(p) = listed.iter().find(|p| p.name == package) else {
+        return Ok(None);
+    };
+    if p.uid.is_some() {
+        return Ok(p.uid);
+    }
+    update(path, |all| {
+        all.iter().find(|p| p.name == package).and_then(|p| p.uid)
+    })
+}
+
+/// Gives each package without a uid the next free one after the highest in use (wrapping
+/// to the lowest free one when the range runs out), in list order.
+fn assign_uids(packages: &mut [Package]) {
+    if packages.iter().all(|p| p.uid.is_some()) {
+        return;
+    }
+    let used: std::collections::BTreeSet<u32> = packages.iter().filter_map(|p| p.uid).collect();
+    let mut next = used.last().map_or(FIRST_UID, |&u| u + 1);
+    let mut taken = used;
+    for p in packages.iter_mut().filter(|p| p.uid.is_none()) {
+        if next > LAST_UID || taken.contains(&next) {
+            match (FIRST_UID..=LAST_UID).find(|u| !taken.contains(u)) {
+                Some(u) => next = u,
+                None => continue, // 9999 packages: the rest share no uid
+            }
+        }
+        p.uid = Some(next);
+        taken.insert(next);
+        next += 1;
+    }
 }
 
 /// Writes `packages` to `path` (write then rename, so readers never see a partial file).
@@ -84,6 +136,14 @@ fn parse(text: &str) -> Vec<Package> {
                 apk: next()?,
                 install_time_ms: next()?.parse().ok()?,
                 installer: next().filter(|i| !i.is_empty()),
+                uid: match next() {
+                    Some(u) => Some(
+                        u.parse()
+                            .ok()
+                            .filter(|u| (FIRST_UID..=LAST_UID).contains(u))?,
+                    ),
+                    None => None,
+                },
             };
             (f.next().is_none() && !p.name.is_empty()).then_some(p)
         })
@@ -101,10 +161,12 @@ fn format(packages: &[Package]) -> String {
             &p.apk,
             &p.install_time_ms.to_string(),
             p.installer.as_deref().unwrap_or(""),
+            &p.uid.map(|u| u.to_string()).unwrap_or_default(),
         ];
-        let fields = match p.installer {
-            Some(_) => &fields[..],
-            None => &fields[..6],
+        let fields = match (&p.installer, p.uid) {
+            (_, Some(_)) => &fields[..],
+            (Some(_), None) => &fields[..7],
+            (None, None) => &fields[..6],
         };
         for (i, field) in fields.iter().enumerate() {
             if i > 0 {
@@ -161,6 +223,7 @@ mod tests {
             apk: "/p/data/app/com.example.calc/base.apk".into(),
             install_time_ms: 1_700_000_000_000,
             installer: None,
+            uid: None,
         }
     }
 
@@ -174,6 +237,7 @@ mod tests {
             apk: "/with space/base.apk".into(),
             install_time_ms: 0,
             installer: Some("com.example.store".into()),
+            uid: Some(10_042),
         };
         let text = format(&[calc(), odd.clone()]);
         assert_eq!(text.lines().count(), 2);
@@ -202,6 +266,39 @@ mod tests {
             parse(&format(&[calc()]).replace('\n', "\t\n")),
             vec![calc()]
         );
+    }
+
+    #[test]
+    fn writes_the_uid_after_an_empty_installer() {
+        let p = Package {
+            uid: Some(10_001),
+            ..calc()
+        };
+        let text = format(std::slice::from_ref(&p));
+        assert!(text.ends_with("\t1700000000000\t\t10001\n"));
+        assert_eq!(parse(&text), vec![p]);
+        // A uid outside the app range makes the line malformed.
+        assert!(parse(&text.replace("10001", "0")).is_empty());
+    }
+
+    #[test]
+    fn assigns_uids_after_the_highest_and_keeps_given_ones() {
+        let named = |name: &str, uid| Package {
+            name: name.into(),
+            uid,
+            ..calc()
+        };
+        let mut all = vec![named("a", None), named("b", Some(10_005)), named("c", None)];
+        assign_uids(&mut all);
+        let uids: Vec<_> = all.iter().map(|p| p.uid).collect();
+        assert_eq!(uids, [Some(10_006), Some(10_005), Some(10_007)]);
+        let mut fresh = vec![named("a", None)];
+        assign_uids(&mut fresh);
+        assert_eq!(fresh[0].uid, Some(FIRST_UID));
+        // At the end of the range, the lowest free one.
+        let mut full = vec![named("a", Some(LAST_UID)), named("b", None)];
+        assign_uids(&mut full);
+        assert_eq!(full[1].uid, Some(FIRST_UID));
     }
 
     #[test]
@@ -244,6 +341,13 @@ mod tests {
                 "p0=9", "p1=9", "p2=9", "p3=9", "p4=9", "p5=9", "p6=9", "p7=9"
             ]
         );
+        // Each got its own uid, and `uid` finds it.
+        let mut uids: Vec<_> = read(&list).unwrap().iter().filter_map(|p| p.uid).collect();
+        uids.sort();
+        uids.dedup();
+        assert_eq!(uids.len(), 8);
+        assert!(uid(&list, "p3").unwrap().is_some());
+        assert_eq!(uid(&list, "none").unwrap(), None);
         fs::remove_dir_all(dir).unwrap();
     }
 

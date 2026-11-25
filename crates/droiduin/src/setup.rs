@@ -108,6 +108,10 @@ pub fn run(args: &[String]) -> Result<()> {
     if let Err(e) = crate::install::migrate_installer_files(&prefix) {
         eprintln!("droiduin: installers were not moved into packages.list: {e}");
     }
+    // Packages installed by versions before per-package uids get theirs now.
+    if let Err(e) = packages::update(&prefix.packages_list(), |_| ()) {
+        eprintln!("droiduin: packages were not given uids: {e}");
+    }
     // The installed binary writes them, so they launch it (`entry_text` uses its own path).
     let droiduin = bin.join("droiduin");
     for package in packages::read(&prefix.packages_list()).unwrap_or_default() {

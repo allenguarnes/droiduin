@@ -79,6 +79,9 @@ final class PackageRecord {
             if (kind == Kind.ARCHIVE) {
                 mApp.flags &= ~ApplicationInfo.FLAG_INSTALLED;
             }
+            if (kind == Kind.INSTALLED) {
+                mApp.uid = InstalledPackages.uid(packageName);
+            }
             if (kind != Kind.SELF) {
                 mApp.nativeLibraryDir = kind == Kind.INSTALLED
                         ? new File(new File(resources.apkPath()).getParentFile(), "lib").getPath()
@@ -119,7 +122,7 @@ final class PackageRecord {
         info.dataDir = info.deviceProtectedDataDir = mDataDir.getPath();
         info.primaryCpuAbi = android.os.Build.SUPPORTED_ABIS[0];
         info.enabled = true;
-        info.uid = 10000;
+        info.uid = android.os.Process.myUid(); // app() sets an installed package's
         info.flags = ApplicationInfo.FLAG_HAS_CODE | ApplicationInfo.FLAG_INSTALLED;
         return info;
     }
