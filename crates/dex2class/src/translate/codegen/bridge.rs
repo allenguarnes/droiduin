@@ -226,17 +226,8 @@ impl Translator<'_> {
 
     /// Whether class `def` extends the class named `target`.
     fn extends(&self, def: &ClassDef, target: &str) -> bool {
-        let mut c = def
-            .superclass
-            .map(|t| internal(&self.dex.type_desc(t)).to_owned());
-        for _ in 0..64 {
-            let Some(n) = c else { return false };
-            if n == target {
-                return true;
-            }
-            c = self.supers(&n).and_then(|s| s.superclass);
-        }
-        false
+        def.superclass
+            .is_some_and(|t| self.is_or_extends(internal(&self.dex.type_desc(t)), target))
     }
 
     /// Whether dex type `ty` is class `of` or an app class extending it.
