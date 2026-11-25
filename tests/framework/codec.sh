@@ -19,7 +19,10 @@
 # decoded to its colour; an input Surface drawn with GL at eglPresentationTimeANDROID times and a persistent
 # one drawn with Canvas; MediaRecorder from a Surface; AAC (with a camera app's recording keys:
 # AACObjectMain, which Android encodes as LC, max-input-size, pcm-encoding) to MP4 and Opus to Ogg decoded back
-# to the sine. Each encoder check runs when MediaCodecList lists that encoder (its encoders
+# to the sine; MediaMuxer with those AVC and AAC outputs written from two threads (whole each
+# time), stop() racing a writer, a 7 hour timestamp jump (IllegalStateException, not FFmpeg's
+# abort) and a track that never got a sample (the file still reads back). Each encoder check
+# runs when MediaCodecList lists that encoder (its encoders
 # depend on the system FFmpeg's build), else expects the app's "skip:" line.
 # Fixtures are generated into target/ with the ffmpeg CLI. Skips when FFmpeg
 # (libavcodec.so.61-63 or the CLI) is missing. Timings (D/CodecPerf: µs per decoded frame,
@@ -187,6 +190,13 @@ LINES
     else
         echo "D/Codec: skip: no audio/opus encoder"
     fi
+    case "$listed" in
+    *"c2.droiduin.avc.encoder"*)
+        if has aac; then
+            echo "D/Codec: muxer threads whole=true videoAll=true raced=ok jump=IllegalStateException emptyTrack=true"
+        fi
+        ;;
+    esac
 }
 if has aac; then aac_encoder=created; else aac_encoder=IllegalArgumentException; fi
 # xHE-AAC is a listed profile with the system FDK AAC decoder only.

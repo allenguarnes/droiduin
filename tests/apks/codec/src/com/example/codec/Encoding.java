@@ -37,9 +37,11 @@ import java.util.List;
  * software encoder and, for AVC, again on the hardware one when one is listed, AAC to MP4 (with
  * a camera app's recording keys: AACObjectMain, max-input-size and pcm-encoding) and
  * Opus to Ogg, an input Surface drawn with GL
- * (with eglPresentationTimeANDROID timestamps) and a persistent one drawn with Canvas. Video
- * uses AVC, or VP8 when the system FFmpeg has no AVC encoder; "skip:" lines name what is
- * missing. Logs {@code D/Codec} lines and encode throughput as {@code D/CodecPerf}.
+ * (with eglPresentationTimeANDROID timestamps) and a persistent one drawn with Canvas, and
+ * MediaMuxer with AVC and AAC tracks written from two threads, stop() racing a writer, a
+ * timestamp jump FFmpeg can't store and a track left empty. Video uses AVC, or VP8 when the
+ * system FFmpeg has no AVC encoder; "skip:" lines name what is missing. Logs {@code D/Codec}
+ * lines and encode throughput as {@code D/CodecPerf}.
  */
 final class Encoding {
     private static final String TAG = "Codec";
@@ -48,6 +50,9 @@ final class Encoding {
     private static final int H = 240;
 
     private final Context mContext;
+    /** The software AVC round trip's and the AAC encode's outputs, for the muxer checks. */
+    private Encoded mAvc;
+    private Encoded mAac;
 
     Encoding(Context context) {
         mContext = context;
@@ -180,6 +185,9 @@ final class Encoding {
                 "aac.m4a");
         audio(MediaFormat.MIMETYPE_AUDIO_OPUS, 48000, MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG,
                 "opus.ogg");
+        if (mAvc != null && mAac != null) {
+            muxThreads();
+        }
         if (video != null) {
             for (boolean hardware : new boolean[] {true, false}) {
                 String name = encoder(video, hardware);
@@ -511,6 +519,9 @@ final class Encoding {
         }
         drain(enc, e, true);
         enc.release();
+        if (avc && label.isEmpty()) {
+            mAvc = e;
+        }
         boolean csd = !avc || (e.format.containsKey("csd-0") && e.format.containsKey("csd-1")
                 && e.format.getByteBuffer("csd-0").get(4) == 0x67);
         File file = mux(e, (label.isEmpty() ? "rt" : "rt-hw") + (avc ? ".mp4" : ".webm"),
@@ -663,6 +674,9 @@ final class Encoding {
         }
         drain(enc, e, true);
         enc.release();
+        if (mime.equals(MediaFormat.MIMETYPE_AUDIO_AAC)) {
+            mAac = e;
+        }
         File file = mux(e, name, format, false);
         String csd = e.format.containsKey("csd-0")
                 ? e.format.getByteBuffer("csd-0").remaining() + "B" : "none";
@@ -714,6 +728,143 @@ final class Encoding {
         Log.d(TAG, "audio " + name + " " + probe(file, mime).replaceAll(" samples=\\d+ syncs=\\d+", "")
                 + " csd0=" + csd + " pts0=" + e.infos.get(0).presentationTimeUs + " sine=" + sine
                 + (sine ? "" : " (samples=" + samples + " rms=" + rms + ")"));
+    }
+
+    /**
+     * MediaMuxer used as camera apps do (Instagram's Reels): video and audio samples written
+     * from their own threads, stop() while a writer still runs (it then gets
+     * IllegalStateException), a sample 7 hours after the last (more than an MP4 sample
+     * duration holds: refused, where FFmpeg would abort the process) and a track that never
+     * gets a sample. Each file is read back: samples per track.
+     */
+    private void muxThreads() throws Exception {
+        // Both tracks from one thread, then each from its own thread, ten times over: the
+        // same samples each time.
+        File one = new File(mContext.getCacheDir(), "sequential.mp4");
+        MediaMuxer seq = new MediaMuxer(one.getPath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+        int sv = seq.addTrack(mAvc.format);
+        int sa = seq.addTrack(mAac.format);
+        seq.start();
+        for (int i = 0; i < mAvc.data.size(); i++) {
+            seq.writeSampleData(sv, ByteBuffer.wrap(mAvc.data.get(i)), mAvc.infos.get(i));
+        }
+        for (int i = 0; i < mAac.data.size(); i++) {
+            seq.writeSampleData(sa, ByteBuffer.wrap(mAac.data.get(i)), mAac.infos.get(i));
+        }
+        seq.stop();
+        seq.release();
+        String whole = samples(one);
+        String both = null;
+        for (int round = 0; round < 10; round++) {
+            File file = new File(mContext.getCacheDir(), "threads.mp4");
+            MediaMuxer m = new MediaMuxer(file.getPath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            int v = m.addTrack(mAvc.format);
+            int a = m.addTrack(mAac.format);
+            m.start();
+            Thread tv = writer(m, v, mAvc, 0);
+            Thread ta = writer(m, a, mAac, 0);
+            tv.join();
+            ta.join();
+            m.stop();
+            m.release();
+            String got = samples(file);
+            if (both != null && !both.equals(got)) {
+                both = "differs:" + both + "/" + got;
+                break;
+            }
+            both = got;
+        }
+        // stop() while the audio writer loops: it ends on IllegalStateException.
+        File racing = new File(mContext.getCacheDir(), "racing.mp4");
+        MediaMuxer m = new MediaMuxer(racing.getPath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+        int v = m.addTrack(mAvc.format);
+        int a = m.addTrack(mAac.format);
+        m.start();
+        for (int i = 0; i < mAvc.data.size(); i++) {
+            m.writeSampleData(v, ByteBuffer.wrap(mAvc.data.get(i)), mAvc.infos.get(i));
+        }
+        Thread ta = writer(m, a, mAac, 1000);
+        Thread.sleep(20);
+        m.stop();
+        ta.join();
+        m.release();
+        String raced = samples(racing).startsWith("video=" + mAvc.data.size() + " audio=") ? "ok"
+                : samples(racing);
+        // A 7 hour jump on the video track, then a track that never gets a sample.
+        File empty = new File(mContext.getCacheDir(), "empty.mp4");
+        m = new MediaMuxer(empty.getPath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+        v = m.addTrack(mAvc.format);
+        m.addTrack(mAac.format);
+        m.start();
+        for (int i = 0; i < mAvc.data.size(); i++) {
+            m.writeSampleData(v, ByteBuffer.wrap(mAvc.data.get(i)), mAvc.infos.get(i));
+        }
+        MediaCodec.BufferInfo late = new MediaCodec.BufferInfo();
+        MediaCodec.BufferInfo last = mAvc.infos.get(mAvc.infos.size() - 1);
+        late.set(0, mAvc.data.get(0).length, last.presentationTimeUs + 7 * 3600_000_000L,
+                last.flags);
+        String jump = "written";
+        try {
+            m.writeSampleData(v, ByteBuffer.wrap(mAvc.data.get(0)), late);
+        } catch (IllegalStateException ex) {
+            jump = "IllegalStateException";
+        }
+        m.stop();
+        m.release();
+        String emptied = samples(empty);
+        Log.d(TAG, "muxer threads whole=" + (whole.equals(both) ? "true" : whole + "/" + both)
+                + " videoAll=" + whole.startsWith("video=" + mAvc.data.size() + " ") + " raced="
+                + raced + " jump=" + jump + " emptyTrack="
+                + (emptied.equals("video=" + mAvc.data.size() + " audio=0") ? "true" : emptied));
+    }
+
+    /**
+     * A thread writing {@code e}'s samples to track {@code t}, {@code rounds} times (later ones
+     * shifted by its length; 0 writes once), until the muxer refuses one.
+     */
+    private static Thread writer(MediaMuxer m, int t, Encoded e, int rounds) {
+        Thread th = new Thread(() -> {
+            long span = e.infos.get(e.infos.size() - 1).presentationTimeUs + 30_000;
+            try {
+                for (int r = 0; r <= rounds; r++) {
+                    for (int i = 0; i < e.data.size(); i++) {
+                        MediaCodec.BufferInfo b = e.infos.get(i);
+                        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+                        info.set(b.offset, b.size, b.presentationTimeUs + r * span, b.flags);
+                        m.writeSampleData(t, ByteBuffer.wrap(e.data.get(i)), info);
+                    }
+                }
+            } catch (IllegalStateException stopped) {
+                // stop() came first.
+            }
+        });
+        th.start();
+        return th;
+    }
+
+    /** Samples per track of an MP4, as "video=N audio=N" (by MIME type). */
+    private static String samples(File file) throws Exception {
+        MediaExtractor ex = new MediaExtractor();
+        ex.setDataSource(file.getPath());
+        int video = 0;
+        int audio = 0;
+        for (int i = 0; i < ex.getTrackCount(); i++) {
+            ex.selectTrack(i);
+            ex.seekTo(0, MediaExtractor.SEEK_TO_CLOSEST_SYNC);
+            int n = 0;
+            while (ex.getSampleTrackIndex() == i) {
+                n++;
+                ex.advance();
+            }
+            ex.unselectTrack(i);
+            if (ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME).startsWith("video/")) {
+                video += n;
+            } else {
+                audio += n;
+            }
+        }
+        ex.release();
+        return "video=" + video + " audio=" + audio;
     }
 
     /** Encode throughput of {@code w} x {@code h} ByteBuffer input on encoder {@code codec}. */

@@ -296,7 +296,13 @@ public final class MediaCodec {
             p[NativeEncoder.P_CHANNELS] = channels;
             p[NativeEncoder.P_FLOAT] = format.getInteger(MediaFormat.KEY_PCM_ENCODING,
                     AudioFormat.ENCODING_PCM_16BIT) == AudioFormat.ENCODING_PCM_FLOAT ? 1 : 0;
-            size = Math.max(format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 0), 64 * 1024);
+            // The app's max-input-size, as Android's encoders size their input buffers: apps
+            // that read a whole buffer from an AudioRecord at a time (Instagram) wait that long
+            // per buffer.
+            size = format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 0);
+            if (size <= 0) {
+                size = 64 * 1024;
+            }
         }
         p[NativeEncoder.P_BITRATE] = format.getInteger(MediaFormat.KEY_BIT_RATE, 0);
         p[NativeEncoder.P_MODE] = format.getInteger(MediaFormat.KEY_BITRATE_MODE, -1);

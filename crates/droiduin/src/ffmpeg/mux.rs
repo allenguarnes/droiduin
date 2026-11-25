@@ -405,13 +405,7 @@ impl Muxer {
         } else {
             data
         };
-        let tb = track.time_base;
-        let mut pts = rescale_us(pts_us, tb);
-        let dts = match track.last_dts {
-            Some(last) if pts <= last => last + 1,
-            _ => pts,
-        };
-        pts = pts.max(dts);
+        let (pts, dts) = timestamps(track.last_dts, rescale_us(pts_us, track.time_base))?;
         track.last_dts = Some(dts);
         // SAFETY: our packet, pointing at `data` only for the write call (libavformat copies
         // what it keeps, or writes it out before returning for the ISO muxers).
@@ -480,12 +474,35 @@ impl Drop for Muxer {
     }
 }
 
-/// µs to `tb` units.
+/// µs to `tb` units, saturating (an absurd time is then refused by [`timestamps`]).
 fn rescale_us(us: i64, tb: api::Rational) -> i64 {
     if tb.num <= 0 {
         return us;
     }
-    (i128::from(us) * i128::from(tb.den) / (i128::from(tb.num) * 1_000_000)) as i64
+    let t = i128::from(us) * i128::from(tb.den) / (i128::from(tb.num) * 1_000_000);
+    t.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+}
+
+/// The (pts, dts) to write for a sample presented at `pts` after a track's last dts, both in
+/// the track's time base, or why the sample is refused.
+///
+/// Like MPEG4Writer, which takes the presentation time as the decoding time and moves it past
+/// the previous sample's: dts strictly increase (FFmpeg rejects anything else) and pts never
+/// precede them. A step FFmpeg's MP4 muxer can't store as a 32-bit sample duration is refused
+/// here, as MPEG4Writer fails such a track, because movenc asserts on it and aborts the process.
+fn timestamps(last_dts: Option<i64>, pts: i64) -> Result<(i64, i64), String> {
+    let Some(last) = last_dts else {
+        return Ok((pts, pts));
+    };
+    let dts = if pts <= last {
+        last.checked_add(1).ok_or("timestamp overflow")?
+    } else {
+        pts
+    };
+    if dts - last > i64::from(i32::MAX) {
+        return Err(format!("timestamp jumps by {} ticks", dts - last));
+    }
+    Ok((pts.max(dts), dts))
 }
 
 /// ISO 6709 `+DD.DDDD+DDD.DDDD/` from 1/10000 degrees, as MPEG4Writer writes it.
@@ -597,7 +614,25 @@ mod tests {
             den: 90_000,
         };
         assert_eq!(rescale_us(1_000_000, tb), 90_000);
+        let ns = api::Rational {
+            num: 1,
+            den: 1_000_000_000,
+        };
+        assert_eq!(rescale_us(i64::MAX, ns), i64::MAX);
         assert_eq!(opus_head(2, 48_000).len(), 19);
+    }
+
+    #[test]
+    fn timestamps_increase_and_never_jump_past_a_sample_duration() {
+        assert_eq!(timestamps(None, -5), Ok((-5, -5)));
+        assert_eq!(timestamps(Some(10), 20), Ok((20, 20)));
+        // A repeated or earlier time (B-frame order, a clock step back) moves past the last.
+        assert_eq!(timestamps(Some(10), 10), Ok((11, 11)));
+        assert_eq!(timestamps(Some(10), 3), Ok((11, 11)));
+        let max = i64::from(i32::MAX);
+        assert_eq!(timestamps(Some(0), max), Ok((max, max)));
+        assert!(timestamps(Some(0), max + 1).is_err());
+        assert!(timestamps(Some(i64::MAX), 0).is_err());
     }
 
     #[test]
