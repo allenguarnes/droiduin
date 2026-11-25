@@ -29,9 +29,12 @@ import android.opengl.GLES20;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.SystemClock;
 import android.util.Log;
 import android.util.Size;
 import android.view.Surface;
+import android.view.SurfaceView;
+import android.widget.FrameLayout;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -50,6 +53,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * {@code D/Camera} line per check, timings as {@code D/CameraPerf}. {@code -Dcamera.expect=}
  * says what the frames should show: {@code source} (a real camera: colors), {@code placeholder}
  * (the stand-in: gray with a lighter shape) or {@code denied} (no access). Finishes when done.
+ * {@code -Dcamera.only=perf} runs only the performance matrix, {@code -Dcamera.only=hidden}
+ * (live, in a compositor) only {@link #hiddenPreview}.
  */
 public class MainActivity extends Activity {
     private static final String TAG = "Camera";
@@ -103,6 +108,10 @@ public class MainActivity extends Activity {
         characteristics(manager, ids[0]);
         if ("denied".equals(mExpect)) {
             denied(manager);
+            return;
+        }
+        if ("hidden".equals(System.getProperty("camera.only"))) {
+            hiddenPreview(manager);
             return;
         }
         if ("perf".equals(System.getProperty("camera.only"))) {
@@ -1134,6 +1143,72 @@ public class MainActivity extends Activity {
         }
         out.append(String.format(" cpu/frame=%.2fms", cpu / 1e6 / Math.max(1, shown)));
         return out.toString();
+    }
+
+    /**
+     * A 1280x720 preview into a SurfaceView next to a YUV analysis reader of the same size,
+     * the view shown, then scrolled out of view: its surface stays alive, but the compositor
+     * no longer shows it nor sends it frame callbacks. The analysis must keep (70% of) its
+     * rate: a preview nobody sees never holds the camera back.
+     */
+    private void hiddenPreview(CameraManager manager) throws Exception {
+        AtomicReference<FrameLayout> root = new AtomicReference<>();
+        AtomicReference<SurfaceView> view = new AtomicReference<>();
+        runOnUiThread(() -> {
+            FrameLayout r = new FrameLayout(this);
+            SurfaceView v = new SurfaceView(this);
+            r.addView(v, new FrameLayout.LayoutParams(320, 180));
+            setContentView(r);
+            view.set(v);
+            root.set(r);
+        });
+        long t0 = SystemClock.uptimeMillis();
+        while ((view.get() == null || !view.get().getHolder().getSurface().isValid())
+                && SystemClock.uptimeMillis() - t0 < 5000) {
+            SystemClock.sleep(20);
+        }
+        Surface preview = view.get().getHolder().getSurface();
+        HandlerThread analyzer = new HandlerThread("Analyzer");
+        analyzer.start();
+        ImageReader yuv = ImageReader.newInstance(1280, 720, ImageFormat.YUV_420_888, 4);
+        AtomicInteger analyzed = new AtomicInteger();
+        yuv.setOnImageAvailableListener(r -> {
+            Image i = r.acquireLatestImage();
+            if (i != null) {
+                analyzed.incrementAndGet();
+                i.close();
+            }
+        }, new Handler(analyzer.getLooper()));
+        List<String> events = Collections.synchronizedList(new ArrayList<>());
+        CameraDevice device = open(manager, events);
+        CameraCaptureSession session = session(device, Arrays.asList(preview, yuv.getSurface()),
+                events, true);
+        CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+        b.addTarget(preview);
+        b.addTarget(yuv.getSurface());
+        b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, new android.util.Range<>(30, 30));
+        session.setRepeatingRequest(b.build(), null, null);
+        Thread.sleep(700);
+        double shown = rate(analyzed);
+        runOnUiThread(() -> root.get().scrollTo(0, 10_000));
+        Thread.sleep(500); // the next frame places the surface out of view
+        double hidden = rate(analyzed);
+        boolean valid = preview.isValid();
+        session.close();
+        device.close();
+        yuv.close();
+        analyzer.quitSafely();
+        log(TAG_PERF, String.format("hidden preview: analysis shown=%.1ffps hidden=%.1ffps",
+                shown, hidden));
+        log("hidden valid=" + valid + " fullRate=" + (hidden >= shown * 0.7));
+    }
+
+    /** How fast {@code counter} counts over two seconds, per second. */
+    private static double rate(AtomicInteger counter) throws InterruptedException {
+        long t0 = System.nanoTime();
+        int c0 = counter.get();
+        Thread.sleep(2000);
+        return (counter.get() - c0) * 1e9 / (System.nanoTime() - t0);
     }
 
     /** This process's CPU time (user + system), from /proc. */

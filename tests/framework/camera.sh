@@ -31,13 +31,17 @@
 # + JPEG stills; 720p and 1080p) with the framework's per-stage timings, against the test
 # source and against a 1080p/720p MJPEG webcam (crates/droiduin/examples/mjpeg_camera.rs on a
 # second private PipeWire, JPEGs made by the ffmpeg command; skipped without it).
+# Hidden preview (live, inside a headless cage through tools/wl-inject, -Dcamera.only=hidden):
+# a 720p preview into a SurfaceView plus a YUV analysis reader; scrolling the SurfaceView out
+# of view (the compositor then sends its subsurface no frame callbacks) leaves the analysis
+# at (at least 70% of) its rate. Both rates are printed.
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/camera/build.sh > /dev/null
-cargo build -q -p droiduin
+cargo build -q -p droiduin -p wl-inject
 cargo build -q -p dbus-lite --example fake_camera_portal
 [ -z "${CAMERA_PERF:-}" ] || cargo build -q -p droiduin --example mjpeg_camera
 
@@ -48,7 +52,7 @@ mkdir -p "$root"
 checks=0
 
 # run <name> <answer|-> <expect> [VAR=value]...: one run with the camera answer stored (none
-# for -); prints its D/Camera lines.
+# for -), headless, or with CAMERA_LIVE set inside a headless cage; its log in $root/<name>.log.
 run() {
     name=$1 answer=$2 expect=$3
     shift 3
@@ -58,14 +62,21 @@ run() {
         printf '[app."com.example.camera"]\ncamera = "%s"\n' "$answer" \
             > "$prefix/data/system/permissions.toml"
     fi
-    env "$@" DROIDUIN_ROOT="$prefix" XDG_DATA_HOME="$prefix/xdg-data" \
-        DROIDUIN_CAMERA_PERF="${CAMERA_PERF:-}" timeout 120 \
-        target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 \
+    set -- env "$@" DROIDUIN_ROOT="$prefix" XDG_DATA_HOME="$prefix/xdg-data" \
+        DROIDUIN_CAMERA_PERF="${CAMERA_PERF:-}" \
+        target/debug/droiduin run --framework target/framework \
         -J-Dcamera.expect="$expect" ${CAMERA_PERF:+-J-Dcamera.perf=1} \
-        ${CAMERA_ONLY:+-J-Dcamera.only=$CAMERA_ONLY} "$apk" \
-        > "$root/$name.log" 2>&1 || {
+        ${CAMERA_ONLY:+-J-Dcamera.only=$CAMERA_ONLY}
+    if [ -n "${CAMERA_LIVE:-}" ]; then
+        printf 'wait-log "^D/Camera: done" 60000\nwait-exit 30000\n' > "$root/$name.steps"
+        timeout -k 10 120 target/debug/wl-inject --size 420x900 --log "$root/$name.log" \
+            --script "$root/$name.steps" -- "$@" -J-Ddroiduin.density=1 "$apk" \
+            > "$root/$name.inject" 2>&1
+    else
+        timeout 120 "$@" -J-Ddroiduin.headless=1 "$apk" > "$root/$name.log" 2>&1
+    fi || {
         echo "FAIL: droiduin run ($name) exited nonzero:" >&2
-        cat "$root/$name.log" >&2
+        cat "$root/$name.inject" "$root/$name.log" 2> /dev/null >&2
         exit 1
     }
 }
@@ -212,6 +223,15 @@ fps_floor() {
 }
 fps_floor "$root/allow.log"
 grep '^D/CameraPerf: \|camera perf:' "$root/allow.log" || true
+
+CAMERA_LIVE=1 CAMERA_ONLY=hidden camera_run hidden allow source
+if ! grep -qx 'D/Camera: hidden valid=true fullRate=true' "$root/hidden.log"; then
+    echo "FAIL: a hidden SurfaceView preview holds the camera back:" >&2
+    grep '^D/Camera\|^E/' "$root/hidden.log" >&2 || cat "$root/hidden.inject" "$root/hidden.log" >&2
+    exit 1
+fi
+checks=$((checks + 1))
+grep '^D/CameraPerf: hidden' "$root/hidden.log"
 
 camera_run private private placeholder
 expect private "features any=true front=true back=true ids=[0, 1]
