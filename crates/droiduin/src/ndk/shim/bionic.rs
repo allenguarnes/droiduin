@@ -1,13 +1,20 @@
 //! Bionic libc functions whose ABI differs from glibc's, or that glibc lacks: errno,
 //! assertions, the BSD `_ctype_` table, `sysconf`/`pathconf` numbering, binary128
-//! `long double` parsing, `setjmp`, `strerror_r`, `mallinfo`, system properties and
-//! Android's libc extras (bionic's own fortify checks are in [`super::fortify`]).
+//! `long double` parsing and `fmaxl`, `setjmp`, `strerror_r`, `mallinfo`, POSIX
+//! `basename`/`dirname` (glibc's `basename` is the GNU one and its `dirname` writes into its
+//! argument; bionic's return per-thread buffers), `tcgetattr`/`tcsetattr` on the kernel's
+//! 36-byte `struct termios` (glibc's is 60), system properties and Android's libc extras
+//! (bionic's own fortify checks are in [`super::fortify`]).
 //!
 //! Spec references: bionic `libc/include/bits/sysconf.h`, `unistd.h` (`_PC_*`),
+//! `libgen.h`, `bionic/libgen.cpp`, `bits/termios_inlines.h`,
 //! `ctype.h`, `upstream-openbsd/lib/libc/gen/ctype_.c`, `malloc.h`, `sys/system_properties.h`, `android/set_abort_message.h`,
 //! `android/api-level.h` @ android-15.0.0_r36; IEEE 754-2008 binary128.
 
-use std::ffi::{CStr, c_char, c_int, c_long, c_void};
+use std::{
+    cell::UnsafeCell,
+    ffi::{CStr, c_char, c_int, c_long, c_void},
+};
 
 use super::glibc;
 
@@ -36,6 +43,12 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"strtold" => strtold as *const () as usize,
         b"strtold_l" => strtold_l as *const () as usize,
         b"wcstold" => wcstold as *const () as usize,
+        b"fmaxl" => fmaxl as *const () as usize,
+        b"basename" => basename as *const () as usize,
+        b"__gnu_basename" => glibc("basename"),
+        b"dirname" => dirname as *const () as usize,
+        b"tcgetattr" => tcgetattr as *const () as usize,
+        b"tcsetattr" => tcsetattr as *const () as usize,
         b"strerror_r" => glibc("__xpg_strerror_r"),
         b"__gnu_strerror_r" => glibc("strerror_r"),
         b"_ctype_" => &raw const CTYPE as usize,
@@ -245,6 +258,146 @@ unsafe extern "C" fn wcstold(s: *const i32, end: *mut *mut i32) -> LongDouble {
     long_double(unsafe { wcstod(s, end) })
 }
 
+/// The binary128 `x` as an unsigned key in numeric order (-0 below +0); None for NaN.
+fn f128_order(x: u128) -> Option<u128> {
+    let nan = (x >> 112) & 0x7fff == 0x7fff && x & ((1 << 112) - 1) != 0;
+    (!nan).then_some(if x >> 127 == 1 { !x } else { x | 1 << 127 })
+}
+
+#[allow(improper_ctypes_definitions)] // see LongDouble
+extern "C" fn fmaxl(x: LongDouble, y: LongDouble) -> LongDouble {
+    // SAFETY: __m128i is 16 plain bytes, as is u128.
+    let (a, b) = unsafe {
+        (
+            std::mem::transmute::<LongDouble, u128>(x),
+            std::mem::transmute::<LongDouble, u128>(y),
+        )
+    };
+    match (f128_order(a), f128_order(b)) {
+        (Some(ka), Some(kb)) if kb > ka => y,
+        (None, _) => y,
+        _ => x,
+    }
+}
+
+/// `PATH_MAX`: the size of bionic's per-thread `basename`/`dirname` buffers.
+const PATH_BUF: usize = 4096;
+
+thread_local! {
+    static BASENAME_BUF: UnsafeCell<[u8; PATH_BUF]> = const { UnsafeCell::new([0; PATH_BUF]) };
+    static DIRNAME_BUF: UnsafeCell<[u8; PATH_BUF]> = const { UnsafeCell::new([0; PATH_BUF]) };
+}
+
+/// POSIX `basename` of `p`, as bionic's `__basename_r` computes it.
+fn posix_basename(p: &[u8]) -> &[u8] {
+    if p.is_empty() {
+        return b".";
+    }
+    let mut end = p.len() - 1;
+    while end > 0 && p[end] == b'/' {
+        end -= 1;
+    }
+    if end == 0 && p[0] == b'/' {
+        return b"/";
+    }
+    let mut start = end;
+    while start > 0 && p[start - 1] != b'/' {
+        start -= 1;
+    }
+    &p[start..=end]
+}
+
+/// POSIX `dirname` of `p`, as bionic's `__dirname_r` computes it.
+fn posix_dirname(p: &[u8]) -> &[u8] {
+    if p.is_empty() {
+        return b".";
+    }
+    let mut end = p.len() - 1;
+    while end > 0 && p[end] == b'/' {
+        end -= 1;
+    }
+    while end > 0 && p[end] != b'/' {
+        end -= 1;
+    }
+    if end == 0 {
+        return if p[0] == b'/' { b"/" } else { b"." };
+    }
+    end -= 1;
+    while end > 0 && p[end] == b'/' {
+        end -= 1;
+    }
+    &p[..=end]
+}
+
+/// `f(path)` copied into the calling thread's `buf`; null with `errno = err` if it does not
+/// fit.
+///
+/// # Safety
+/// `path` is null or NUL-terminated.
+unsafe fn libgen(
+    path: *const c_char,
+    f: fn(&[u8]) -> &[u8],
+    buf: &'static std::thread::LocalKey<UnsafeCell<[u8; PATH_BUF]>>,
+    err: c_int,
+) -> *mut c_char {
+    // SAFETY: per the contract.
+    let p = if path.is_null() {
+        &[][..]
+    } else {
+        unsafe { CStr::from_ptr(path) }.to_bytes()
+    };
+    let out = f(p);
+    if out.len() >= PATH_BUF {
+        // SAFETY: the calling thread's errno.
+        unsafe { *__errno_location() = err };
+        return std::ptr::null_mut();
+    }
+    buf.with(|b| {
+        let b = b.get().cast::<u8>();
+        // SAFETY: `out` plus its NUL fits the buffer, which only this thread uses; `out`
+        // never overlaps it (it points into `path` or a literal).
+        unsafe {
+            std::ptr::copy_nonoverlapping(out.as_ptr(), b, out.len());
+            *b.add(out.len()) = 0;
+        }
+        b.cast()
+    })
+}
+
+/// # Safety
+/// `path` is null or NUL-terminated.
+unsafe extern "C" fn basename(path: *const c_char) -> *mut c_char {
+    // SAFETY: per the contract.
+    unsafe { libgen(path, posix_basename, &BASENAME_BUF, ::libc::ERANGE) }
+}
+
+/// # Safety
+/// `path` is null or NUL-terminated.
+unsafe extern "C" fn dirname(path: *const c_char) -> *mut c_char {
+    // SAFETY: per the contract.
+    unsafe { libgen(path, posix_dirname, &DIRNAME_BUF, ::libc::ENAMETOOLONG) }
+}
+
+/// # Safety
+/// `t` points at a writable kernel `struct termios` (36 bytes).
+unsafe extern "C" fn tcgetattr(fd: c_int, t: *mut c_void) -> c_int {
+    // SAFETY: TCGETS writes the kernel struct, which `t` holds.
+    unsafe { ::libc::ioctl(fd, ::libc::TCGETS, t) }
+}
+
+/// # Safety
+/// `t` points at a kernel `struct termios`.
+unsafe extern "C" fn tcsetattr(fd: c_int, action: c_int, t: *const c_void) -> c_int {
+    let cmd = match action {
+        ::libc::TCSANOW => ::libc::TCSETS,
+        ::libc::TCSADRAIN => ::libc::TCSETSW,
+        ::libc::TCSAFLUSH => ::libc::TCSETSF,
+        _ => return einval() as c_int,
+    };
+    // SAFETY: TCSETS* reads the kernel struct `t` points at.
+    unsafe { ::libc::ioctl(fd, cmd, t) }
+}
+
 /// # Safety
 /// `name` is NUL-terminated; `value` holds 92 bytes.
 unsafe extern "C" fn system_property_get(name: *const c_char, value: *mut c_char) -> c_int {
@@ -397,6 +550,68 @@ unsafe extern "C" fn system_property_read_callback(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fmaxl_orders_binary128() {
+        let ld = |x: f64| long_double(x);
+        let bits = |x: LongDouble| {
+            // SAFETY: as in fmaxl.
+            unsafe { std::mem::transmute::<LongDouble, u128>(x) }
+        };
+        assert_eq!(bits(fmaxl(ld(-3.0), ld(2.0))), f64_to_f128_bits(2.0));
+        assert_eq!(bits(fmaxl(ld(-3.0), ld(-7.5))), f64_to_f128_bits(-3.0));
+        assert_eq!(bits(fmaxl(ld(-0.0), ld(0.0))), 0);
+        assert_eq!(bits(fmaxl(ld(f64::NAN), ld(1.0))), f64_to_f128_bits(1.0));
+        assert_eq!(bits(fmaxl(ld(1.0), ld(f64::NAN))), f64_to_f128_bits(1.0));
+    }
+
+    #[test]
+    fn libgen_is_posix_and_leaves_its_input_alone() {
+        for (p, base, dir) in [
+            ("", ".", "."),
+            ("/", "/", "/"),
+            ("///", "/", "/"),
+            ("a", "a", "."),
+            ("a/", "a", "."),
+            ("/usr/lib/", "lib", "/usr"),
+            ("/usr//lib//", "lib", "/usr"),
+            ("/a", "a", "/"),
+            ("a//b", "b", "a"),
+        ] {
+            assert_eq!(
+                posix_basename(p.as_bytes()),
+                base.as_bytes(),
+                "basename {p:?}"
+            );
+            assert_eq!(posix_dirname(p.as_bytes()), dir.as_bytes(), "dirname {p:?}");
+        }
+        let path = c"/x/y/";
+        // SAFETY: NUL-terminated input; the results are this thread's buffers.
+        unsafe {
+            assert_eq!(CStr::from_ptr(basename(path.as_ptr())), c"y");
+            assert_eq!(CStr::from_ptr(dirname(path.as_ptr())), c"/x");
+            assert_eq!(CStr::from_ptr(dirname(std::ptr::null())), c".");
+        }
+        assert_eq!(path, c"/x/y/");
+    }
+
+    #[test]
+    fn tcgetattr_fills_only_the_kernel_struct() {
+        // SAFETY: opening the pty multiplexer; closed below.
+        let fd = unsafe { ::libc::open(c"/dev/ptmx".as_ptr(), ::libc::O_RDWR | ::libc::O_NOCTTY) };
+        if fd < 0 {
+            return; // no ptys in this sandbox
+        }
+        let mut t = [0xaau8; 64];
+        // SAFETY: `t` holds more than the 36-byte struct; the fd is ours.
+        unsafe {
+            assert_eq!(tcgetattr(fd, t.as_mut_ptr().cast()), 0);
+            assert_eq!(tcsetattr(fd, ::libc::TCSANOW, t.as_ptr().cast()), 0);
+            assert_eq!(tcsetattr(fd, 7, t.as_ptr().cast()), -1);
+            ::libc::close(fd);
+        }
+        assert!(t[36..].iter().all(|&b| b == 0xaa));
+    }
 
     #[test]
     fn doubles_widen_to_binary128() {
