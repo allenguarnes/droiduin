@@ -654,6 +654,7 @@ final class BinderTransport {
             }
             if (r != null) {
                 r.run();
+                r = null; // not kept while this thread waits for more work
             }
         }
     }

@@ -37,8 +37,8 @@ use crate::protocol::{self, FLAG_DATA_IN_FD, Frame, HEADER_LEN, Header};
 
 /// The broker's socket for the prefix at `prefix_root` (canonical), `default` when it is the
 /// user's own prefix: `<runtime dir>/droiduin/system.sock` (the path the systemd socket unit
-/// listens on), else `system-<hash of the root>.sock`, so test prefixes never share a broker
-/// with the user's apps (uids are per prefix).
+/// listens on), else `sys-<hash of the root>.sock`, so test prefixes never share a broker
+/// with the user's apps (uids are per prefix). Short: a socket path must fit `sun_path`.
 pub fn socket_path(runtime_dir: &Path, prefix_root: &Path, default: bool) -> PathBuf {
     let dir = runtime_dir.join("droiduin");
     if default {
@@ -49,7 +49,7 @@ pub fn socket_path(runtime_dir: &Path, prefix_root: &Path, default: bool) -> Pat
     for &b in prefix_root.as_os_str().as_encoded_bytes() {
         hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
     }
-    dir.join(format!("system-{hash:016x}.sock"))
+    dir.join(format!("sys-{:08x}.sock", (hash ^ (hash >> 32)) as u32))
 }
 
 /// A connection for `package` (uid `uid`) to the broker at `socket`, starting `broker` (the
