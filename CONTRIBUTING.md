@@ -183,6 +183,7 @@ Apps run sandboxed in tests too: a path an app reads or writes outside the prefi
 | `DROIDUIN_AUDIO=null` | silent audio sink |
 | `DROIDUIN_RENDERER=vulkan\|gl\|raster` | force a renderer |
 | `DROIDUIN_FRAMESTATS=<file>` | write per-frame render timings to a file |
+| `DROIDUIN_CAPTION=always\|off` | force Droiduin's title bar on or off (`tools/wl-inject` starts apps with `off` unless set, so click coordinates don't include the bar) |
 | `DROIDUIN_NO_USERNS=1` | run apps unsandboxed, as on a system without unprivileged user namespaces |
 | `DROIDUIN_PORTAL_BUS=<address>` | the file chooser portal's bus (tests run a fake one, `crates/dbus-lite/examples/fake_file_chooser`); headless runs show no chooser without it |
 
