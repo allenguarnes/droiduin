@@ -43,6 +43,12 @@ package droiduin.graphics;
  * SAVE_LAYER_EFFECT   f l t r b, i alpha, i blendMode + 1 (0 src-over), colorFilter, effect;
  *                     a layer composited with that alpha, mode and filter through the
  *                     effect's image filter
+ * LAYER               the SAVE_LAYER_EFFECT record over f 0 0 width height; slot 1 hardware,
+ *                     2 software (View.LAYER_TYPE_*). Only as the last op of a render node's
+ *                     prologue: the node's drawing composited as one image with that paint,
+ *                     kept between frames while the node's content is unchanged (its
+ *                     recording, and transitively those of the nodes it draws, their
+ *                     properties and bitmaps); see replay/layers.rs
  * REORDER_BEGIN       i offset of the section's REORDER_END op (-1 while open: then nodes
  *                     draw in order); starts a reorder section (Canvas.enableZ), as hwui's
  *                     reorder barriers: nodes of negative Z draw here, sorted by Z
@@ -125,6 +131,7 @@ public final class Op {
     public static final int CLIP_SHADER = 33;
     public static final int DRAW_VERTICES = 34;
     public static final int DRAW_GLYPHS = 35;
+    public static final int LAYER = 36;
 
     public static final int VERB_MOVE = 0;
     public static final int VERB_LINE = 1;

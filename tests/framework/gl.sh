@@ -28,7 +28,9 @@
 # 2b. Alpha in an opaque window (-Dgl.alpha=1), live in cage: CLEAR in a hardware-layer view
 #    and DST_OUT in a RenderNode compositing layer without paint erase only their own drawing
 #    (the parent shows); CLEAR without a layer and an empty SurfaceView's hole show black, as
-#    on Android. When weston is installed, on its headless desktop (pixman, a screenshot through
+#    on Android. Kept layers: a layered panel slides and fades for 30 frames with no layer
+#    rendered again (the app logs droiduin's layer counters), then a child of it and a child
+#    of a nested layer change color and show; a layer paint's color filter shows. When weston is installed, on its headless desktop (pixman, a screenshot through
 #    weston-screenshooter): those black parts are the window's backdrop, not the desktop.
 # 3. TextureViews (-Dgl.texture=1), headless then live in cage: one an EGL14 thread renders
 #    into through its SurfaceTexture (purple, top half yellow: the read back keeps the frame
@@ -265,6 +267,16 @@ expect-pixel 190 70 #000000 4
 expect-pixel 310 70 #00897b 4
 expect-pixel 190 190 #000000 4
 expect-pixel 310 190 #00897b 4
+wait-log "^D/Gl: layer moved rendered=0 reused=[1-9]" 15000
+wait-log "^D/Gl: layer changed" 5000
+wait 300
+screenshot $root/alpha-layers.png
+expect-pixel 70 310 #1e88e5 4
+expect-pixel 25 265 #ffffff 4
+expect-pixel 190 310 #ffff00 4
+expect-pixel 145 265 #ffff00 4
+expect-pixel 310 310 #43a047 4
+expect-pixel 265 265 #3949ab 4
 key Escape
 wait-exit 30000
 STEPS

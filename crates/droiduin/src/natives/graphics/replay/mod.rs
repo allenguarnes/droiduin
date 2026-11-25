@@ -24,12 +24,15 @@
 //! of negative Z draw at the begin op sorted by Z, those of non-zero Z are skipped in order,
 //! and those of positive Z draw at the end op sorted by Z (ties in recording order).
 //!
-//! `SAVE_LAYER_EFFECT` is a render effect or compositing-layer paint: a layer composited with
-//! an alpha, blend mode and color filter through an image filter tree (`RenderEffect`).
+//! `SAVE_LAYER_EFFECT` is a render effect: a layer composited with an alpha, blend mode and
+//! color filter through an image filter tree (`RenderEffect`). `LAYER`, the last op of a node's
+//! prologue, draws the node through a compositing layer kept between frames ([`layers`]).
 //!
 //! Modules: `reader` (the record format), `paint` (paint, shader, filter and effect records),
-//! `nodes` (render nodes, reorder sections and shadows); the op dispatch is here.
+//! `nodes` (render nodes, reorder sections and shadows), `layers` (kept layers); the op
+//! dispatch is here.
 
+mod layers;
 mod nodes;
 mod paint;
 mod reader;
@@ -42,11 +45,12 @@ use std::fmt;
 use skia_safe::canvas::{PointMode, SaveLayerRec, SrcRectConstraint, lattice::Lattice};
 use skia_safe::vertices::{Builder as VerticesBuilder, BuilderFlags, VertexMode};
 use skia_safe::{
-    BlendMode, Canvas, ClipOp, Color, Color4f, FilterMode, Font, Image, M44, Paint, PaintStyle,
-    Point, RRect, Rect, TileMode,
+    BlendMode, Canvas, ClipOp, Color, Color4f, FilterMode, Font, Image, M44, Matrix, Paint,
+    PaintStyle, Point, RRect, Rect, TileMode,
 };
 
 use super::text::{self, Style};
+pub(crate) use layers::stats as layer_stats;
 use nodes::{Reordered, Z_EPSILON, draw_shadow, node_z};
 use paint::{
     BLEND_MODES, STRIKE_THRU_TEXT_FLAG, Slot, UNDERLINE_TEXT_FLAG, read_color_filter, read_effect,
@@ -97,6 +101,7 @@ mod op {
     pub const CLIP_SHADER: u8 = 33;
     pub const DRAW_VERTICES: u8 = 34;
     pub const DRAW_GLYPHS: u8 = 35;
+    pub const LAYER: u8 = 36;
 }
 
 /// A malformed op buffer: the byte offset of the op that failed to decode.
@@ -123,6 +128,9 @@ pub(crate) struct List<'a> {
     pub prologue: &'a [u8],
     /// For a node's list, the node's Z (elevation + translationZ).
     pub z: f32,
+    /// The `DisplayList`'s id, and its recording's version: keys of kept layers.
+    pub id: i32,
+    pub version: i32,
 }
 
 /// The paint slots of one list being replayed.
@@ -159,6 +167,12 @@ struct Replayer {
     units: Vec<u16>,
     /// Whether the node whose prologue is being replayed is drawn in a reorder section.
     z_section: bool,
+    /// Whether a node's prologue is being replayed, and the `LAYER` op it ended with.
+    in_prologue: bool,
+    layer: Option<layers::Layer>,
+    layers: layers::Layers,
+    /// While a kept layer renders: the frame's device px to the layer's (shadow lights).
+    light: Option<Matrix>,
 }
 
 impl Default for Replayer {
@@ -173,6 +187,10 @@ impl Default for Replayer {
             plain: Paint::default(),
             units: Vec::new(),
             z_section: false,
+            in_prologue: false,
+            layer: None,
+            layers: layers::Layers::default(),
+            light: None,
         }
     }
 }
@@ -194,13 +212,16 @@ pub(crate) fn replay(
         nodes: &[],
         prologue: &[],
         z: 0.0,
+        id: 0,
+        version: 0,
     };
     replay_frame(&[list], canvas)
 }
 
 /// Replays the root list of `frame` (and the nodes it draws) into `canvas`. The list's save
 /// count 1 and identity matrix map to the canvas state on entry, which is restored on return,
-/// success or not. A malformed nested list fails the root op that draws it.
+/// success or not. A malformed nested list fails the root op that draws it. One frame of the
+/// root list's kept layers ([`layers`]).
 pub(crate) fn replay_frame(frame: &[List], canvas: &Canvas) -> Result<(), Malformed> {
     let Some(root) = frame.first() else {
         return Ok(());
@@ -208,8 +229,15 @@ pub(crate) fn replay_frame(frame: &[List], canvas: &Canvas) -> Result<(), Malfor
     REPLAYER.with_borrow_mut(|r| {
         r.depth = 0;
         r.scopes[0].defined = 0;
-        r.run(frame, root, canvas)
-            .map_err(|offset| Malformed { offset })
+        r.in_prologue = false;
+        r.layer = None;
+        r.light = None;
+        r.layers.begin(root.id);
+        let result = r
+            .run(frame, root, canvas)
+            .map_err(|offset| Malformed { offset });
+        r.layers.end();
+        result
     })
 }
 
@@ -537,24 +565,26 @@ impl Replayer {
                     result?;
                 }
             }
-            op::DRAW_SHADOW => draw_shadow(rd, canvas, arg == 0 || self.z_section)?,
+            op::DRAW_SHADOW => {
+                draw_shadow(rd, canvas, arg == 0 || self.z_section, self.light.as_ref())?
+            }
             op::SAVE_LAYER_EFFECT => {
                 let bounds = rd.rect()?;
-                let alpha = rd.i()?;
-                if !(0..=255).contains(&alpha) {
+                let paint = read_layer_paint(rd)?;
+                canvas.save_layer(&SaveLayerRec::default().bounds(&bounds).paint(&paint));
+            }
+            op::LAYER => {
+                let bounds = rd.rect()?;
+                let paint = read_layer_paint(rd)?;
+                if !self.in_prologue || bounds.left != 0.0 || bounds.top != 0.0 || arg > 2 {
                     return Err(Bad);
                 }
-                let mut paint = Paint::default();
-                paint.set_alpha(alpha as u8);
-                match rd.i()? {
-                    0 => {}
-                    b => {
-                        paint.set_blend_mode(pick(&BLEND_MODES, b - 1)?);
-                    }
-                }
-                paint.set_color_filter(read_color_filter(rd)?);
-                paint.set_image_filter(read_effect(rd, 0)?);
-                canvas.save_layer(&SaveLayerRec::default().bounds(&bounds).paint(&paint));
+                self.layer = Some(layers::Layer {
+                    width: bounds.right,
+                    height: bounds.bottom,
+                    paint,
+                    software: arg == 2,
+                });
             }
             _ => return Err(Bad),
         }
@@ -659,6 +689,26 @@ pub(crate) fn fill_path(buf: &[u8]) -> Option<(skia_safe::Path, bool)> {
         );
         Some((b.detach(), fill))
     })
+}
+
+/// A layer's paint record (`SAVE_LAYER_EFFECT`, `LAYER`): alpha, blend mode, color filter and
+/// effect.
+fn read_layer_paint(rd: &mut Reader) -> R<Paint> {
+    let alpha = rd.i()?;
+    if !(0..=255).contains(&alpha) {
+        return Err(Bad);
+    }
+    let mut paint = Paint::default();
+    paint.set_alpha(alpha as u8);
+    match rd.i()? {
+        0 => {}
+        b => {
+            paint.set_blend_mode(pick(&BLEND_MODES, b - 1)?);
+        }
+    }
+    paint.set_color_filter(read_color_filter(rd)?);
+    paint.set_image_filter(read_effect(rd, 0)?);
+    Ok(paint)
 }
 
 /// Entry `i` of the object table; `Ok(None)` for a recycled bitmap.

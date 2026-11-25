@@ -11,6 +11,8 @@
 #   wheel: bursts of mouse-wheel notches 16 ms apart.
 # Transition apps (*-nav) instead open a screen and go back (Escape) repeatedly, one F12-bounded
 # segment each: the first open/back pair is cold (open1/back1), the rest pooled (open/back).
+# Animation apps (layers*) measure one F12-bounded segment (anim) of an animation the app runs
+# by itself.
 # Prints per segment: main-thread ms per frame (input dispatch + animation + layout + record +
 # submit), render-thread replay+present ms, frame-to-frame intervals and missed frames, main
 # thread allocation, and the GC log's pause total.
@@ -25,7 +27,9 @@
 # 420x900 px at density 1.
 # Apps: lists (tests/apks/lists), views-scroll and views-list (tests/bench/scrollapp),
 # fossify-files, fossify-settings, libresudoku, readyou; transitions files-nav (open a folder),
-# settings-nav (the settings activity), readyou-nav (search) (APKs from
+# settings-nav (the settings activity), readyou-nav (search); animations layers (four
+# hardware-layered pages of 25 rows sliding and fading, tests/bench/scrollapp), layers-sw
+# (software layers) and layers-none (no layers) (APKs from
 # target/apks/compat/, see tests/compat/survey.sh; missing ones are skipped). --renderer gles2
 # runs cage on the GPU, where droiduin picks Vulkan. --jfr also records a JFR profile
 # (target/bench/scroll/<app>/frames.txt.jfr, dumped at the last mark). Outputs under target/bench/scroll/<app>/.
@@ -113,7 +117,11 @@ run() {
         done
     fi
     labels="first drag drag500 swipe wheel"
-    if [ -n "${nav:-}" ]; then
+    if [ -n "${anim:-}" ]; then
+        labels=anim
+        printf '%s\nscreenshot %s\nkey F12\nwait 5000\nkey F12\nwait 300\nkey Escape\nwait-exit 20000\n' \
+            "$4" "$PWD/$dir/setup.png" > "$dir/steps.dp"
+    elif [ -n "${nav:-}" ]; then
         # nav=<x> <y>: open by a click there, back with Escape; 1 cold + 8 measured pairs.
         labels="open1 back1 $(printf 'open back %.0s' 1 2 3 4 5 6 7 8)"
         {
@@ -210,6 +218,14 @@ for app in $apps; do
             mode=scrollview
             [ "$app" = views-list ] && mode=listview
             extra=-J-Dscrollbench.mode=$mode run "$app" "$apk" "$apk" "$W" 210 80 860 ;;
+        layers | layers-sw | layers-none)
+            sh tests/bench/scrollapp/build.sh > /dev/null
+            apk=target/bench/scrollapp/scrollbench.apk
+            layer=hardware
+            [ "$app" = layers-sw ] && layer=software
+            [ "$app" = layers-none ] && layer=none
+            anim=1 extra="-J-Dscrollbench.mode=layers -J-Dscrollbench.layer=$layer" \
+                run "$app" "$apk" "$apk" "$W" 0 0 0 ;;
         fossify-files)
             # 300 entries in internal storage (a RecyclerView of folders and files).
             populate=fossify run fossify-files "$apks/org.fossify.filemanager_16.apk" \

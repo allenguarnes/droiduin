@@ -1382,7 +1382,27 @@ public class Canvas {
         dl.f(t);
         dl.f(r);
         dl.f(b);
-        dl.i(paint != null ? paint.getAlpha() : 255);
+        writeLayerPaint(dl, paint != null ? paint.getAlpha() : 255, paint, effect);
+    }
+
+    /**
+     * Appends a {@link Op#LAYER}: a render node's cached layer of {@code w x h}, composited
+     * with {@code alpha} and {@code paint}'s blend mode and color filter through
+     * {@code effect}'s image filter (nulls: none).
+     */
+    static void writeLayer(DisplayList dl, boolean software, float w, float h, int alpha,
+            Paint paint, RenderEffect effect) {
+        dl.op(Op.LAYER, software ? 2 : 1, 40);
+        dl.f(0);
+        dl.f(0);
+        dl.f(w);
+        dl.f(h);
+        writeLayerPaint(dl, alpha, paint, effect);
+    }
+
+    private static void writeLayerPaint(DisplayList dl, int alpha, Paint paint,
+            RenderEffect effect) {
+        dl.i(alpha);
         BlendMode mode = paint != null ? paint.getBlendMode() : null;
         dl.i(mode != null ? mode.ordinal() + 1 : 0);
         ColorFilter filter = paint != null ? paint.getColorFilter() : null;
