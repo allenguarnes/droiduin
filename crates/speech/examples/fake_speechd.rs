@@ -3,9 +3,9 @@
 //!
 //! `fake_speechd <socket path>` prints `ready` once listening, then one line per request:
 //! `set <SETTING> <value>` for `SET SELF` settings (client name and notifications left out),
-//! `speak <text>` (SSML tags removed) and `cancel`. Voices: `fake-en` (en-US) and `fake-de`
-//! (de). A message "plays" for 150 ms, or 30 s when its text contains `long`, reporting
-//! BEGIN, each SSML mark, then END, or CANCELED when cancelled.
+//! `speak <text>` (SSML tags removed) and `cancel`. Voices: `fake-en` and `fake-en2` (en-US)
+//! and `fake-de` (de). A message "plays" for 150 ms, or 30 s when its text contains `long`,
+//! reporting BEGIN, each SSML mark, then END, or CANCELED when cancelled.
 
 use std::{
     io::{BufRead, BufReader, Write},
@@ -78,7 +78,8 @@ fn connection(
         } else if upper == "LIST SYNTHESIS_VOICES" {
             send(
                 &writer,
-                "249-fake-en\ten-US\tnone\r\n249-fake-de\tde\tnone\r\n249 OK VOICE LIST SENT\r\n",
+                "249-fake-en\ten-US\tnone\r\n249-fake-de\tde\tnone\r\n249-fake-en2\ten-US\tnone\r\n\
+                 249 OK VOICE LIST SENT\r\n",
             );
         } else if upper == "SPEAK" {
             send(&writer, "230 OK RECEIVING DATA\r\n");
