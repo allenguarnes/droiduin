@@ -1,0 +1,13 @@
+# Installed by `droiduin setup` into the user's systemd units: connecting to the socket starts
+# droiduin-system (Binder between Android apps); it exits when idle and starts again on the
+# next connection.
+[Unit]
+Description=Droiduin system broker socket
+
+[Socket]
+ListenSequentialPacket=%t/droiduin/system.sock
+SocketMode=0600
+DirectoryMode=0700
+
+[Install]
+WantedBy=sockets.target

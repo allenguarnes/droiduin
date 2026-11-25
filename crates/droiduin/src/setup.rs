@@ -6,7 +6,14 @@
 //! Droiduin icon (`assets/icon.svg`, as hicolor `scalable/apps/droiduin-hub.svg`), and the
 //! MIME types of the split-APK bundles it opens (`mime/packages/droiduin.xml`); a
 //! `droiduin-webview` (the WebView helper, which the runtime finds next to `droiduin`) goes
-//! to `bin/droiduin-webview`.
+//! to `bin/droiduin-webview`, and a `droiduin-system` (the Binder broker between apps) to
+//! `bin/droiduin-system`.
+//!
+//! For the user's own prefix (no `DROIDUIN_ROOT`) with a systemd user instance, the broker's
+//! socket and service units go to `$XDG_CONFIG_HOME/systemd/user` (default
+//! `~/.config/systemd/user`) and the socket is enabled and started: the first app to connect
+//! starts the broker. Without systemd, or for another prefix, the first app starts it itself
+//! (`system::client`).
 //!
 //! Installed apps' desktop entries are then rewritten by the installed binary
 //! (`desktop-entry`), so they pick up this version's launch options.
@@ -28,6 +35,8 @@ use crate::{Result, USAGE, desktop};
 const HUB_ENTRY: &str = include_str!("../../hub/droiduin-hub.desktop");
 const ICON: &str = include_str!("../../../assets/icon.svg");
 const MIME: &str = include_str!("../../hub/droiduin-mime.xml");
+const BROKER_SOCKET: &str = include_str!("../../system/droiduin-system.socket");
+const BROKER_SERVICE: &str = include_str!("../../system/droiduin-system.service");
 
 pub fn run(args: &[String]) -> Result<()> {
     let exe = env::current_exe()?;
@@ -75,6 +84,14 @@ pub fn run(args: &[String]) -> Result<()> {
     let helper = exe_dir.join("droiduin-webview");
     if helper.is_file() {
         installed.push(copy_file(&helper, &bin.join("droiduin-webview"))?);
+    }
+
+    let broker = exe_dir.join("droiduin-system");
+    if broker.is_file() {
+        installed.push(copy_file(&broker, &bin.join("droiduin-system"))?);
+        if env::var_os("DROIDUIN_ROOT").is_none_or(|r| r.is_empty()) {
+            installed.extend(broker_units(&bin));
+        }
     }
 
     let hub = exe_dir.join("droiduin-hub");
@@ -172,6 +189,67 @@ fn hub_entry(exec: &[String]) -> String {
 }
 
 /// Copies `src` to `dst` through `<dst>.tmp` (permissions included). Returns `dst`.
+/// Installs and starts the broker's systemd user units (socket activation), when the user
+/// has a systemd instance; the units written. Failures leave the on-demand start in place.
+fn broker_units(bin: &Path) -> Vec<PathBuf> {
+    let systemctl = |args: &[&str]| {
+        Command::new("systemctl")
+            .arg("--user")
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    // `is-system-running` exits nonzero for "degraded" too: its answer tells.
+    let has_instance = Command::new("systemctl")
+        .args(["--user", "is-system-running"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|o| {
+            matches!(
+                String::from_utf8_lossy(&o.stdout).trim(),
+                "running" | "degraded" | "starting" | "initializing" | "maintenance"
+            )
+        });
+    if !has_instance {
+        return Vec::new();
+    }
+    let Some(config) = env::var_os("XDG_CONFIG_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|h| Path::new(&h).join(".config")))
+    else {
+        return Vec::new();
+    };
+    let dir = config.join("systemd/user");
+    let service = BROKER_SERVICE.replace("@BIN@", &bin.display().to_string());
+    let mut written = Vec::new();
+    for (name, text) in [
+        ("droiduin-system.socket", BROKER_SOCKET),
+        ("droiduin-system.service", service.as_str()),
+    ] {
+        let path = dir.join(name);
+        let wrote = fs::create_dir_all(&dir)
+            .and_then(|()| fs::write(tmp_path(&path), text))
+            .and_then(|()| fs::rename(tmp_path(&path), &path));
+        match wrote {
+            Ok(()) => written.push(path),
+            Err(e) => {
+                eprintln!("droiduin: {}: {e}", path.display());
+                return written;
+            }
+        }
+    }
+    if !(systemctl(&["daemon-reload"]) && systemctl(&["enable", "--now", "droiduin-system.socket"]))
+    {
+        eprintln!("droiduin: droiduin-system.socket was not started; apps start the broker");
+    }
+    written
+}
+
 fn copy_file(src: &Path, dst: &Path) -> Result<PathBuf> {
     let tmp = tmp_path(dst);
     fs::copy(src, &tmp).map_err(|e| format!("{}: {e}", src.display()))?;
