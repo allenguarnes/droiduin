@@ -1,6 +1,7 @@
 //! The hub's visual system, shared by every page: the scrolling [`Page`] with its title, a
 //! [`section`] (heading and a short description), a [`Card`] of setting [`Row`]s, the
-//! [`segmented`] choice, the [`menu_button`] choice, and the [`AppIcon`]. Pages build from these instead of styling their
+//! [`segmented`] choice, the [`menu_button`] choice, the [`AppIcon`], and the icons the hub
+//! draws ([`Assets`]). Pages build from these instead of styling their
 //! own, so spacing, type sizes and colors (all from the theme) match across pages and themes.
 //!
 //! The rules:
@@ -27,6 +28,28 @@ use gpui_component::{
 };
 
 use crate::paths;
+
+gpui_kit_assets::icon_assets!(ExtraIcons, [Speech, CircleStop]);
+
+/// The hub's assets: gpui-component's default icons, plus the few others the hub uses
+/// (`gpui_kit_assets::IconName::{Speech, CircleStop}`), so the full catalog stays out of the
+/// binary.
+pub struct Assets;
+
+impl gpui::AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        match ExtraIcons.load(path)? {
+            Some(bytes) => Ok(Some(bytes)),
+            None => gpui_kit_assets::Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        let mut all = gpui_kit_assets::Assets.list(path)?;
+        all.extend(ExtraIcons.list(path)?);
+        Ok(all)
+    }
+}
 
 /// The widest a page's content gets; wider windows leave the rest empty, so lines stay
 /// readable.

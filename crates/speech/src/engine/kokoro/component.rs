@@ -16,6 +16,9 @@
 //! SHA-256 as it arrives, extracts the runtime from its wheel (checking the extracted files
 //! too), then renames the directory into place and activates it. The previous version
 //! stays for rollback; older ones are removed.
+//!
+//! `DROIDUIN_KOKORO_RELEASE` names a file that stands in for the pinned downloads, for tests
+//! (small fake files served locally): one `name size sha256 url` line per file.
 
 use std::{
     fmt::Write as _,
@@ -156,7 +159,35 @@ fn runtime(arch: &str) -> Option<Download> {
 
 /// Everything to download on this machine, or why it can't be installed here.
 pub fn downloads() -> Result<Vec<Download>, String> {
-    downloads_for(std::env::consts::ARCH)
+    match std::env::var_os("DROIDUIN_KOKORO_RELEASE").filter(|p| !p.is_empty()) {
+        Some(path) => {
+            static RELEASE: std::sync::OnceLock<Result<Vec<Download>, String>> =
+                std::sync::OnceLock::new();
+            RELEASE.get_or_init(|| release(Path::new(&path))).clone()
+        }
+        None => downloads_for(std::env::consts::ARCH),
+    }
+}
+
+/// A stand-in release file: `name size sha256 url` per line, plain files only.
+fn release(path: &Path) -> Result<Vec<Download>, String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(
+            |line| match line.split_whitespace().collect::<Vec<_>>()[..] {
+                [name, size, sha256, url] => Ok(Download::file(
+                    url.to_owned(),
+                    name.to_owned(),
+                    size.parse().map_err(|_| format!("bad size in {line:?}"))?,
+                    // Read once per process (`downloads`), so leaking it is bounded.
+                    String::leak(sha256.to_ascii_lowercase()),
+                    "test",
+                )),
+                _ => Err(format!("{}: bad line {line:?}", path.display())),
+            },
+        )
+        .collect()
 }
 
 fn downloads_for(arch: &str) -> Result<Vec<Download>, String> {
@@ -468,6 +499,27 @@ mod tests {
         }
         assert!(downloads_for("riscv64").is_err());
         assert!(download_size() > 150 << 20);
+    }
+
+    #[test]
+    fn reads_a_stand_in_release() {
+        let dir = scratch("release");
+        let file = dir.join("release");
+        fs::write(
+            &file,
+            format!(
+                "model.onnx 5 {} http://127.0.0.1:1/model\n\n",
+                sha(b"model")
+            ),
+        )
+        .unwrap();
+        let d = release(&file).unwrap();
+        assert_eq!(d.len(), 1);
+        assert_eq!((d[0].name.as_str(), d[0].size), ("model.onnx", 5));
+        assert_eq!(d[0].sha256, sha(b"model"));
+        fs::write(&file, "model.onnx five x y\n").unwrap();
+        assert!(release(&file).is_err());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

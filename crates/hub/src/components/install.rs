@@ -16,12 +16,13 @@ use std::{
     io::{self, BufReader, Read, Write as _},
     path::{Component as PathPart, Path, PathBuf},
     process::Command,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use prefix::components::Component;
 
 use super::index::{self, Build};
+use crate::http::agent;
 
 /// What a running install is doing, for the page.
 #[derive(Debug, Clone, PartialEq)]
@@ -46,19 +47,6 @@ impl Progress {
 }
 
 const INDEX_LIMIT: u64 = 64 << 20;
-
-fn agent() -> ureq::Agent {
-    use ureq::tls::{RootCerts, TlsConfig};
-    ureq::Agent::config_builder()
-        .tls_config(
-            TlsConfig::builder()
-                .root_certs(RootCerts::PlatformVerifier)
-                .build(),
-        )
-        .timeout_connect(Some(Duration::from_secs(30)))
-        .build()
-        .into()
-}
 
 /// The newest compatible build in the index at `url`.
 pub fn newest(url: &str, api_version: u32) -> Result<Build, String> {
@@ -229,20 +217,6 @@ fn strip_debug_info(lib: &Path) {
     }
 }
 
-/// Removes every installed version (keeping the update state).
-pub fn uninstall(cef: &Component) -> io::Result<()> {
-    for name in ["current", "previous"] {
-        match fs::remove_file(cef.dir.join(name)) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => {}
-        }
-    }
-    for version in cef.versions() {
-        remove(&cef.version_dir(&version))?;
-    }
-    Ok(())
-}
-
 fn remove(dir: &Path) -> io::Result<()> {
     match fs::remove_dir_all(dir) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -354,7 +328,8 @@ pub fn now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{io::BufRead as _, net::TcpListener, sync::Mutex};
+    use crate::http::serve;
+    use std::sync::Mutex;
 
     const FIXTURE: &str =
         "tests/fixtures/cef_binary_158.1.0+gtest+chromium-158.0.0.1_linux64_minimal.tar.bz2";
@@ -367,37 +342,6 @@ mod tests {
         _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
-    }
-
-    /// Serves `files` (path, body) over HTTP on 127.0.0.1 until the test ends; returns the
-    /// base URL.
-    fn serve(files: Vec<(String, Vec<u8>)>) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { continue };
-                let mut reader = io::BufReader::new(stream.try_clone().unwrap());
-                let mut line = String::new();
-                _ = reader.read_line(&mut line);
-                while let Ok(n) = reader.read_line(&mut String::new())
-                    && n > 2
-                {}
-                let path = line.split(' ').nth(1).unwrap_or("").replace("%2B", "+");
-                let body = files.iter().find(|(p, _)| *p == path).map(|(_, b)| b);
-                let (status, body) = match body {
-                    Some(b) => ("200 OK", &b[..]),
-                    None => ("404 Not Found", &b""[..]),
-                };
-                let head = format!(
-                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                _ = stream.write_all(head.as_bytes());
-                _ = stream.write_all(body);
-            }
-        });
-        base
     }
 
     fn fixture() -> (Vec<u8>, String) {
@@ -482,7 +426,7 @@ mod tests {
 
         assert_eq!(cef.roll_back().unwrap(), "158.0.3+gold");
         assert_eq!(cef.current().as_deref(), Some("158.0.3+gold"));
-        uninstall(&cef).unwrap();
+        cef.remove_all().unwrap();
         assert_eq!(cef.current(), None);
         assert!(cef.versions().is_empty());
         fs::remove_dir_all(dir).unwrap();

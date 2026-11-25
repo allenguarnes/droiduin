@@ -171,7 +171,7 @@ impl ComponentsPage {
     }
 
     fn uninstall(&mut self, cx: &mut Context<Self>) {
-        let line = match install::uninstall(&self.cef) {
+        let line = match self.cef.remove_all() {
             Ok(()) => "Uninstalled".to_owned(),
             Err(e) => format!("Failed: {e}"),
         };

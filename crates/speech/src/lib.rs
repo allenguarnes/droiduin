@@ -1,9 +1,10 @@
 //! Text-to-speech for Droiduin. The client side of `droiduin-speech`, the prefix's shared
 //! helper: its protocol ([`protocol`]) and how to reach it ([`connect`]); and its engines
-//! ([`engine`]), including what the hub needs to install Kokoro's component. The helper's
-//! queues and server are the `droiduin-speech` binary of this crate.
+//! ([`engine`], with the `engines` feature), including what the hub needs to install Kokoro's
+//! component. The helper's queues and server are the `droiduin-speech` binary of this crate.
 
 pub mod connect;
+#[cfg(feature = "engines")]
 pub mod engine;
 pub mod protocol;
 

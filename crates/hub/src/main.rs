@@ -3,15 +3,15 @@
 //! permissions), Privacy (`privacy`: runtime permission defaults, the custom location, apps per
 //! permission), Links (`links`: schemes several apps open, and the desktop's default for
 //! each), Appearance and Developer (`preferences`), Windows (`windows`: the size app windows
-//! open at), Components (`components`: the WebView
-//! engine), About (`about`). The theme follows the effective night mode and font
+//! open at), Speech (`tts`: text-to-speech engines, voices and the Natural voices download),
+//! Components (`components`: the WebView engine), About (`about`). The theme follows the effective night mode and font
 //! scale.
 //!
 //! `droiduin-hub --install APK` opens the hub and installs `APK` as if it had been picked
 //! with "Install APK…" (for "open with" and headless tests, where the portal file chooser
-//! is unavailable). `--page apps|app:<package>|privacy|links|preferences|windows|developer|components|about`
+//! is unavailable). `--page apps|app:<package>|privacy|links|preferences|windows|speech|developer|components|about`
 //! opens that page (`app:<package>`: the app's own page under Apps); apps' Android settings intents
-//! (`Settings.ACTION_*`) arrive this way. `--install` without an APK (the desktop entry's
+//! (`Settings.ACTION_*`, and the text-to-speech settings and voice-data intents) arrive this way. `--install` without an APK (the desktop entry's
 //! `--install %f` launched from the menu) opens the hub.
 //!
 //! One hub per prefix (`prefix::instance`, `hub.sock` in the prefix): a later `droiduin-hub`
@@ -25,6 +25,7 @@ mod brand;
 mod components;
 mod device;
 mod documents;
+mod http;
 mod language;
 mod links;
 mod packages;
@@ -34,6 +35,7 @@ mod prefs;
 mod privacy;
 mod running;
 mod sandbox;
+mod tts;
 mod ui;
 mod window_presets;
 mod windows;
@@ -45,7 +47,7 @@ use gpui::{
     Render, Styled as _, Window, WindowOptions, div, px, size,
 };
 use gpui_component::{
-    ActiveTheme as _, IconName, Root, Theme, ThemeMode, h_flex,
+    ActiveTheme as _, Icon, IconName, Root, Theme, ThemeMode, h_flex,
     sidebar::{Sidebar, SidebarMenu, SidebarMenuItem},
 };
 use settings::NightMode;
@@ -59,6 +61,7 @@ use crate::{
     preferences::{AppearancePage, DeveloperPage},
     prefs::Prefs,
     privacy::PrivacyPage,
+    tts::SpeechPage,
     windows::WindowsPage,
 };
 
@@ -69,18 +72,20 @@ enum Page {
     Links,
     Appearance,
     Windows,
+    Speech,
     Developer,
     Components,
     About,
 }
 
 impl Page {
-    const ALL: [Page; 8] = [
+    const ALL: [Page; 9] = [
         Page::Apps,
         Page::Privacy,
         Page::Links,
         Page::Appearance,
         Page::Windows,
+        Page::Speech,
         Page::Developer,
         Page::Components,
         Page::About,
@@ -93,23 +98,26 @@ impl Page {
             Page::Links => "Links",
             Page::Appearance => "Appearance",
             Page::Windows => "Windows",
+            Page::Speech => "Speech",
             Page::Developer => "Developer",
             Page::Components => "Components",
             Page::About => "About",
         }
     }
 
-    fn icon(self) -> IconName {
+    fn icon(self) -> Icon {
         match self {
             Page::Apps => IconName::LayoutDashboard,
             Page::Privacy => IconName::EyeOff,
             Page::Links => IconName::ExternalLink,
             Page::Appearance => IconName::Palette,
             Page::Windows => IconName::WindowRestore,
+            Page::Speech => return gpui_kit_assets::IconName::Speech.into(),
             Page::Developer => IconName::SquareTerminal,
             Page::Components => IconName::Globe,
             Page::About => IconName::Info,
         }
+        .into()
     }
 }
 
@@ -120,6 +128,7 @@ struct Hub {
     links: Entity<LinksPage>,
     appearance: Entity<AppearancePage>,
     windows: Entity<WindowsPage>,
+    speech: Entity<SpeechPage>,
     developer: Entity<DeveloperPage>,
     components: Entity<ComponentsPage>,
     about: Entity<AboutPage>,
@@ -136,6 +145,14 @@ impl Hub {
         };
         if let Some(package) = package {
             self.apps.update(cx, |p, cx| p.show_package(&package, cx));
+        }
+        self.show(page, cx);
+    }
+
+    /// Switches to `page`.
+    fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+        if page == Page::Speech {
+            self.speech.update(cx, |p, cx| p.shown(cx));
         }
         if self.page != page {
             eprintln!("hub: page {}", page.title());
@@ -158,9 +175,7 @@ impl Render for Hub {
                         draw_now(window, cx);
                     }
                     if hub.page != page {
-                        eprintln!("hub: page {}", page.title());
-                        hub.page = page;
-                        cx.notify();
+                        hub.show(page, cx);
                         draw_now(window, cx);
                     }
                 }))
@@ -171,6 +186,7 @@ impl Render for Hub {
             Page::Links => self.links.clone().into_any_element(),
             Page::Appearance => self.appearance.clone().into_any_element(),
             Page::Windows => self.windows.clone().into_any_element(),
+            Page::Speech => self.speech.clone().into_any_element(),
             Page::Developer => self.developer.clone().into_any_element(),
             Page::Components => self.components.clone().into_any_element(),
             Page::About => self.about.clone().into_any_element(),
@@ -229,7 +245,7 @@ fn apply_theme(prefs: &Entity<Prefs>, base: BaseFontSizes, cx: &mut App) {
 }
 
 const USAGE: &str = "usage: droiduin-hub [--install APK] \
-    [--page apps|app:<package>|privacy|links|preferences|windows|developer|components|about]";
+    [--page apps|app:<package>|privacy|links|preferences|windows|speech|developer|components|about]";
 
 /// What the command line asks for.
 #[derive(Debug, Default, PartialEq)]
@@ -247,6 +263,7 @@ fn parse_page(name: &str) -> Result<(Page, Option<String>), String> {
         "links" => (Page::Links, None),
         "preferences" | "appearance" => (Page::Appearance, None),
         "windows" => (Page::Windows, None),
+        "speech" => (Page::Speech, None),
         "developer" => (Page::Developer, None),
         "components" => (Page::Components, None),
         "about" => (Page::About, None),
@@ -292,6 +309,7 @@ fn message(args: &Args) -> Vec<String> {
             (Page::Links, None) => "links".into(),
             (Page::Appearance, None) => "preferences".into(),
             (Page::Windows, None) => "windows".into(),
+            (Page::Speech, None) => "speech".into(),
             (Page::Developer, None) => "developer".into(),
             (Page::Components, None) => "components".into(),
             (Page::About, None) => "about".into(),
@@ -351,8 +369,8 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let app = Application::with_platform(gpui_platform::current_platform(false))
-        .with_assets(gpui_kit_assets::Assets);
+    let app =
+        Application::with_platform(gpui_platform::current_platform(false)).with_assets(ui::Assets);
     // The first command line, applied once the window exists.
     let first_page = args.page.as_ref().map_or(Page::Apps, |p| p.0);
     let pending = std::cell::RefCell::new(args);
@@ -397,6 +415,7 @@ fn main() {
                     appearance: cx.new(|cx| AppearancePage::new(prefs.clone(), window, cx)),
                     windows: cx
                         .new(|cx| WindowsPage::new(prefix.clone(), prefs.clone(), window, cx)),
+                    speech: cx.new(|cx| SpeechPage::new(&prefix, prefs.clone(), cx)),
                     developer: cx.new(|cx| DeveloperPage::new(prefs.clone(), window, cx)),
                     components: cx.new(|cx| ComponentsPage::new(&prefix, cx)),
                     about: cx.new(|_| AboutPage::new(&prefix)),
@@ -448,6 +467,7 @@ mod tests {
             Ok(Some((Page::Appearance, None)))
         );
         assert_eq!(page(&["--page", "about"]), Ok(Some((Page::About, None))));
+        assert_eq!(page(&["--page", "speech"]), Ok(Some((Page::Speech, None))));
         assert_eq!(
             page(&["--page", "components"]),
             Ok(Some((Page::Components, None)))
@@ -472,6 +492,7 @@ mod tests {
             &["--page", "privacy"],
             &["--page", "links"],
             &["--page", "windows"],
+            &["--page", "speech"],
             &[],
         ] {
             let parsed = parse(args).unwrap();
