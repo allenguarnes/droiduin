@@ -21,6 +21,8 @@ package android.media;
  * Writes MP4, WebM, 3GP, HEIF (AVIF images: the only HEIF the system FFmpeg writes) and Ogg
  * files through the system FFmpeg's libavformat ({@link NativeMuxer}), with AOSP's state
  * machine and exceptions. The native muxer writes to its own duplicate of the descriptor.
+ * Calls are serialized on the muxer, as AOSP's native muxer locks: apps write audio and video
+ * samples from their own threads, and FFmpeg's muxers are not thread-safe.
  */
 public final class MediaMuxer {
     public static final class OutputFormat {
@@ -106,7 +108,7 @@ public final class MediaMuxer {
         mState = MUXER_STATE_INITIALIZED;
     }
 
-    public void setOrientationHint(int degrees) {
+    public synchronized void setOrientationHint(int degrees) {
         if (degrees != 0 && degrees != 90 && degrees != 180 && degrees != 270) {
             throw new IllegalArgumentException("Unsupported angle: " + degrees);
         }
@@ -118,7 +120,7 @@ public final class MediaMuxer {
         }
     }
 
-    public void setLocation(float latitude, float longitude) {
+    public synchronized void setLocation(float latitude, float longitude) {
         int latitudex10000 = Math.round(latitude * 10000);
         int longitudex10000 = Math.round(longitude * 10000);
 
@@ -139,7 +141,7 @@ public final class MediaMuxer {
         }
     }
 
-    public void start() {
+    public synchronized void start() {
         if (mRef.handle == 0) {
             throw new IllegalStateException("Muxer has been released!");
         }
@@ -152,7 +154,7 @@ public final class MediaMuxer {
         }
     }
 
-    public void stop() {
+    public synchronized void stop() {
         if (mState == MUXER_STATE_STARTED) {
             try {
                 NativeMuxer.nStop(mRef.handle);
@@ -165,7 +167,7 @@ public final class MediaMuxer {
         }
     }
 
-    public int addTrack(android.media.MediaFormat format) {
+    public synchronized int addTrack(android.media.MediaFormat format) {
         if (format == null) {
             throw new IllegalArgumentException("format must not be null.");
         }
@@ -211,7 +213,7 @@ public final class MediaMuxer {
         return trackIndex;
     }
 
-    public void writeSampleData(int trackIndex, java.nio.ByteBuffer byteBuf,
+    public synchronized void writeSampleData(int trackIndex, java.nio.ByteBuffer byteBuf,
             android.media.MediaCodec.BufferInfo bufferInfo) {
         if (trackIndex < 0 || trackIndex > mLastTrackIndex) {
             throw new IllegalArgumentException("trackIndex is invalid");
@@ -257,7 +259,7 @@ public final class MediaMuxer {
         }
     }
 
-    public void release() {
+    public synchronized void release() {
         if (mState == MUXER_STATE_STARTED) {
             stop();
         }

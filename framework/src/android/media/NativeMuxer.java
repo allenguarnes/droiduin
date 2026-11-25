@@ -2,8 +2,8 @@ package android.media;
 
 /**
  * Natives behind MediaMuxer (Rust {@code natives/muxer.rs} over the system FFmpeg's
- * libavformat), throwing as AOSP's {@code android_media_MediaMuxer.cpp}. Callers serialize
- * calls per handle and free each handle once.
+ * libavformat), throwing as AOSP's {@code android_media_MediaMuxer.cpp}. MediaMuxer serializes
+ * calls per handle and frees each handle once.
  */
 final class NativeMuxer {
     private NativeMuxer() {
