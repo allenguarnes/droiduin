@@ -6,7 +6,8 @@ package android.app;
  * kind, request code and intent ({@link Intent#filterEquals}) return the same PendingIntent,
  * subject to {@code FLAG_NO_CREATE}, {@code FLAG_CANCEL_CURRENT} and
  * {@code FLAG_UPDATE_CURRENT}. Sending starts the activities or service, or sends the
- * broadcast, through the app's context. A fill-in intent goes through
+ * broadcast, through the app's context; one from {@code Activity.createPendingResult} delivers
+ * a result to its Activity. A fill-in intent goes through
  * {@link android.content.Intent#fillIn} with this PendingIntent's flags, as on Android. A
  * {@link android.os.Parcel} carries the same instance (parcels stay in the process).
  */
@@ -28,8 +29,9 @@ public final class PendingIntent implements android.os.Parcelable {
     public static final int FLAG_ONE_SHOT = 1073741824;
     public static final int FLAG_UPDATE_CURRENT = 134217728;
     private PendingIntent(int kind, int requestCode, android.content.Intent[] intents, int flags,
-            android.content.Context context) {
+            android.content.Context context, android.app.Activity resultTo) {
         mKind = kind;
+        mResultTo = resultTo;
         mRequestCode = requestCode;
         mIntents = intents;
         mFlags = flags;
@@ -48,16 +50,16 @@ public final class PendingIntent implements android.os.Parcelable {
         return getActivities(p0, p1, p2, p3, null);
     }
     public static android.app.PendingIntent getActivities(android.content.Context p0, int p1, android.content.Intent[] p2, int p3, android.os.Bundle p4) {
-        return get(KIND_ACTIVITY, p0, p1, p2, p3);
+        return get(KIND_ACTIVITY, p0, p1, p2, p3, null);
     }
     public static android.app.PendingIntent getActivity(android.content.Context p0, int p1, android.content.Intent p2, int p3) {
         return getActivity(p0, p1, p2, p3, null);
     }
     public static android.app.PendingIntent getActivity(android.content.Context p0, int p1, android.content.Intent p2, int p3, android.os.Bundle p4) {
-        return get(KIND_ACTIVITY, p0, p1, new android.content.Intent[] {p2}, p3);
+        return get(KIND_ACTIVITY, p0, p1, new android.content.Intent[] {p2}, p3, null);
     }
     public static android.app.PendingIntent getBroadcast(android.content.Context p0, int p1, android.content.Intent p2, int p3) {
-        return get(KIND_BROADCAST, p0, p1, new android.content.Intent[] {p2}, p3);
+        return get(KIND_BROADCAST, p0, p1, new android.content.Intent[] {p2}, p3, null);
     }
     public String getCreatorPackage() {
         return mContext.getPackageName();
@@ -69,13 +71,13 @@ public final class PendingIntent implements android.os.Parcelable {
         return android.os.Process.myUserHandle();
     }
     public static android.app.PendingIntent getForegroundService(android.content.Context p0, int p1, android.content.Intent p2, int p3) {
-        return get(KIND_FOREGROUND_SERVICE, p0, p1, new android.content.Intent[] {p2}, p3);
+        return get(KIND_FOREGROUND_SERVICE, p0, p1, new android.content.Intent[] {p2}, p3, null);
     }
     public android.content.IntentSender getIntentSender() {
         return new android.content.IntentSender(this);
     }
     public static android.app.PendingIntent getService(android.content.Context p0, int p1, android.content.Intent p2, int p3) {
-        return get(KIND_SERVICE, p0, p1, new android.content.Intent[] {p2}, p3);
+        return get(KIND_SERVICE, p0, p1, new android.content.Intent[] {p2}, p3, null);
     }
     @Deprecated public String getTargetPackage() {
         return mContext.getPackageName();
@@ -122,6 +124,19 @@ public final class PendingIntent implements android.os.Parcelable {
     }
     public void send(android.content.Context p0, int p1, android.content.Intent p2, android.app.PendingIntent.OnFinished p3, android.os.Handler p4, String p5, android.os.Bundle p6) throws android.app.PendingIntent.CanceledException {
         send(p1, p2, p3, p4, p5, null, -1, 0, 0);
+    }
+
+    /**
+     * {@code Activity.createPendingResult}: sending it delivers a result to {@code activity}
+     * under {@code requestCode}, with the send's code as result code and {@code data} (filled
+     * in) as data. Identity includes the Activity, as AOSP's includes its token.
+     */
+    @droiduin.Internal
+    public static PendingIntent getActivityResult(android.app.Activity activity,
+            int requestCode, android.content.Intent data, int flags) {
+        return get(KIND_RESULT, activity, requestCode,
+                new android.content.Intent[] {data != null ? data : new android.content.Intent()},
+                flags, activity);
     }
 
     /**
@@ -172,6 +187,8 @@ public final class PendingIntent implements android.os.Parcelable {
                     mContext.startActivities(intents);
                 }
             }
+            case KIND_RESULT -> droiduin.app.ActivityTask.postResult(mResultTo, mRequestCode,
+                    code, intent);
             case KIND_SERVICE -> mContext.startService(intent);
             case KIND_FOREGROUND_SERVICE -> mContext.startForegroundService(intent);
             default -> {
@@ -223,6 +240,8 @@ public final class PendingIntent implements android.os.Parcelable {
     private static final int KIND_BROADCAST = 2;
     private static final int KIND_SERVICE = 3;
     private static final int KIND_FOREGROUND_SERVICE = 4;
+    /** {@code Activity.createPendingResult}'s ({@link #getActivityResult}). */
+    private static final int KIND_RESULT = 5;
 
     /** Every live PendingIntent, for the identity rule. */
     private static final java.util.ArrayList<PendingIntent> sAll = new java.util.ArrayList<>();
@@ -232,10 +251,12 @@ public final class PendingIntent implements android.os.Parcelable {
     private android.content.Intent[] mIntents;
     private final int mFlags;
     private final android.content.Context mContext;
+    /** The Activity a {@link #KIND_RESULT} one delivers to; null for other kinds. */
+    private final android.app.Activity mResultTo;
     private boolean mCanceled;
 
     private static PendingIntent get(int kind, android.content.Context context, int requestCode,
-            android.content.Intent[] intents, int flags) {
+            android.content.Intent[] intents, int flags, android.app.Activity resultTo) {
         android.content.Intent[] copies = new android.content.Intent[intents.length];
         for (int i = 0; i < intents.length; i++) {
             copies[i] = new android.content.Intent(intents[i]);
@@ -246,7 +267,7 @@ public final class PendingIntent implements android.os.Parcelable {
         synchronized (sAll) {
             PendingIntent existing = null;
             for (PendingIntent p : sAll) {
-                if (p.mKind == kind && p.mRequestCode == requestCode
+                if (p.mKind == kind && p.mRequestCode == requestCode && p.mResultTo == resultTo
                         && p.mIntents[p.mIntents.length - 1].filterEquals(key)) {
                     existing = p;
                     break;
@@ -266,7 +287,7 @@ public final class PendingIntent implements android.os.Parcelable {
                 }
                 return existing;
             }
-            PendingIntent created = new PendingIntent(kind, requestCode, copies, flags, app);
+            PendingIntent created = new PendingIntent(kind, requestCode, copies, flags, app, resultTo);
             sAll.add(created);
             return created;
         }
