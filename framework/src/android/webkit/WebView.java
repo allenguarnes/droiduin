@@ -16,7 +16,9 @@ import android.view.ViewParent;
  * A view of web content, rendered by Chromium (CEF) in the {@code droiduin-webview} helper
  * process ({@link WebViewHost}) and shown here as a bitmap whose image is the helper's latest
  * frame, drawn straight from its shared memory (no copy). The browser is created on the first load. Without the CEF component the view shows
- * a placeholder; clicking it opens the hub's Components page.
+ * a placeholder; clicking its text opens the hub's Components page. When the helper stops,
+ * the view reports {@code onRenderProcessGone} and, unless the app handles it, reloads its
+ * page in a new helper ({@link #onHelperGone}); the session history starts over.
  *
  * <p>Implemented: loading (URLs with extra headers, data, data with a base URL), reload,
  * stop, back/forward, clearing the cache and history, URL, title and progress,
@@ -384,6 +386,7 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         if (!ensureCreated()) {
             return;
         }
+        loaded(() -> loadDataWithBaseURL(p0, p1, p2, p3, p4));
         WebViewHost.nLoadData(mId, data.getBytes(java.nio.charset.StandardCharsets.UTF_8), mime,
                 "UTF-8", base);
     }
@@ -403,6 +406,7 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         if (p0 == null || !ensureCreated()) {
             return;
         }
+        loaded(() -> loadUrl(p0, p1));
         WebViewHost.nLoadUrl(mId, p0, headers.toString());
     }
     public void loadUrl(String p0) {
@@ -721,6 +725,66 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     private final java.util.ArrayList<Runnable> mVisualStateCallbacks = new java.util.ArrayList<>();
     private static final long VISUAL_STATE_MS = 100;
 
+    /** The app's last load, to repeat in a new helper, and the URL its page started at. */
+    private Runnable mLastLoad;
+    private String mLastLoadUrl;
+
+    private void loaded(Runnable load) {
+        mLastLoad = load;
+        mLastLoadUrl = null;
+    }
+
+    /**
+     * The helper stopped (main thread; {@link WebViewHost#stopped}): the browser is gone.
+     * Pending results resolve empty, the client hears {@code onRenderProcessGone}, and unless it
+     * handles that (it then owns the view's fate, as on Android) the view reloads its page in
+     * a new helper when {@code recover}: the app's last load if the page is still the one it
+     * opened, else the current URL.
+     */
+    void onHelperGone(boolean recover) {
+        invalidate();
+        if (!mCreated || mDestroyed) {
+            return;
+        }
+        mCreated = false;
+        mProgress = 100;
+        for (ValueCallback<String> pending : mPendingScripts.values()) {
+            pending.onReceiveValue(null);
+        }
+        mPendingScripts.clear();
+        for (ValueCallback<String> printed : mPendingPdfs.values()) {
+            printed.onReceiveValue("Chromium stopped");
+        }
+        mPendingPdfs.clear();
+        final int priority = mRendererPriority;
+        RenderProcessGoneDetail detail = new RenderProcessGoneDetail() {
+            @Override
+            public boolean didCrash() {
+                return true;
+            }
+
+            @Override
+            public int rendererPriorityAtExit() {
+                return priority;
+            }
+        };
+        boolean handled = mClient != null && mClient.onRenderProcessGone(this, detail);
+        Log.w(TAG, "onRenderProcessGone: " + (handled ? "handled by the app"
+                : recover ? "reloading " + mUrl : "Chromium is unavailable"));
+        if (handled || !recover || mDestroyed) {
+            return;
+        }
+        String url = mUrl;
+        Runnable last = mLastLoad;
+        if (last != null && (url == null || url.equals(mLastLoadUrl))) {
+            last.run();
+        } else if (url != null) {
+            loadUrl(url);
+        } else {
+            ensureCreated();
+        }
+    }
+
     /** Creates the browser on first use; false if Chromium is unavailable. */
     private boolean ensureCreated() {
         if (mCreated) {
@@ -805,21 +869,39 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         }
     }
 
+    private static final String PLACEHOLDER_ACTION =
+            "Click here to open Droiduin Hub's Components page.";
+
     private void drawPlaceholder(Canvas canvas) {
         canvas.drawColor(0xffeeeeee);
+        float x = getWidth() / 2f;
+        float y = getHeight() / 2f;
+        canvas.drawText(placeholderReason(), x, y - 10 * mDensity, placeholderPaint());
+        canvas.drawText(PLACEHOLDER_ACTION, x, y + 12 * mDensity, placeholderPaint());
+    }
+
+    private Paint placeholderPaint() {
         if (mPlaceholderPaint == null) {
             mPlaceholderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
             mPlaceholderPaint.setColor(0xff444444);
             mPlaceholderPaint.setTextAlign(Paint.Align.CENTER);
             mPlaceholderPaint.setTextSize(14 * mDensity);
         }
-        float x = getWidth() / 2f;
-        float y = getHeight() / 2f;
-        String why = WebViewHost.chromiumVersion() == null
+        return mPlaceholderPaint;
+    }
+
+    private static String placeholderReason() {
+        return WebViewHost.chromiumVersion() == null
                 ? "The WebView component is missing." : "The WebView component stopped.";
-        canvas.drawText(why, x, y - 10 * mDensity, mPlaceholderPaint);
-        canvas.drawText("Click to open Droiduin Hub's Components page.", x, y + 12 * mDensity,
-                mPlaceholderPaint);
+    }
+
+    /** Whether ({@code x}, {@code y}) is on the placeholder's text, its click target. */
+    private boolean onPlaceholderText(float x, float y) {
+        float half = Math.max(placeholderPaint().measureText(placeholderReason()),
+                placeholderPaint().measureText(PLACEHOLDER_ACTION)) / 2 + 8 * mDensity;
+        float cy = getHeight() / 2f;
+        return Math.abs(x - getWidth() / 2f) <= half && y >= cy - 30 * mDensity
+                && y <= cy + 22 * mDensity;
     }
 
     private void openComponentsPage() {
@@ -940,6 +1022,9 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
                 break;
             case WebViewHost.EV_PAGE_STARTED:
                 mUrl = s1;
+                if (mLastLoadUrl == null) {
+                    mLastLoadUrl = s1;
+                }
                 if (mPageScale != 1f) {
                     setPageScale(1f); // A new page starts unscaled.
                 }
@@ -1297,7 +1382,8 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         if (!WebViewHost.available()) {
-            if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+            if (event.getActionMasked() == MotionEvent.ACTION_UP
+                    && onPlaceholderText(event.getX(), event.getY())) {
                 openComponentsPage();
             }
             return true;

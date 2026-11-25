@@ -25,6 +25,11 @@ import java.util.Map;
  * there, everything else is posted to the main Looper for the WebView it names. The browser
  * profile is {@code <app data>/app_webview}, as on Android.
  *
+ * <p>When the helper exits, its WebViews hear {@code onRenderProcessGone} (as when Android's
+ * renderer dies) and, unless the app handles it, reload their page in a new helper, started
+ * on their next request. Only when the helper stops {@link #RESTART_LIMIT} times within
+ * {@link #RESTART_WINDOW_MS} does WebView stay unavailable (the "component stopped" view).
+ *
  * <p>The JavaScript bridge ({@code addJavascriptInterface}) has its own thread, "JavaBridge"
  * as on Android: it runs {@link #nBridgeServe}, which calls {@link #bridgeContext} and
  * {@link #bridgeCall} for the pages' requests (see {@link JavascriptBridge}).
@@ -100,6 +105,11 @@ final class WebViewHost {
     private static String sVersion;
     private static Context sApp;
     private static boolean sStarted;
+    private static boolean sBridgeServed;
+    private static final int RESTART_LIMIT = 3;
+    private static final long RESTART_WINDOW_MS = 60_000;
+    /** When the helper last stopped (uptime ms), newest last. */
+    private static final java.util.ArrayDeque<Long> sExits = new java.util.ArrayDeque<>();
     /** Why the helper is unavailable, once it failed or exited. */
     private static String sError;
     private static Handler sMain;
@@ -159,7 +169,7 @@ final class WebViewHost {
 
     /** Starts the helper unless it runs; false if it cannot. */
     static synchronized boolean start() {
-        if (sStarted) {
+        if (sStarted || sError != null) {
             return sError == null;
         }
         if (sApp == null) {
@@ -179,9 +189,13 @@ final class WebViewHost {
         }
         Log.i(TAG, "Started droiduin-webview (Chromium " + chromiumVersion() + ") in "
                 + (System.nanoTime() - started) / 1_000_000 + " ms");
-        Thread bridge = new Thread(WebViewHost::nBridgeServe, "JavaBridge");
-        bridge.setDaemon(true);
-        bridge.start();
+        if (!sBridgeServed) {
+            // One bridge socket for the process: restarted helpers use it too.
+            sBridgeServed = true;
+            Thread bridge = new Thread(WebViewHost::nBridgeServe, "JavaBridge");
+            bridge.setDaemon(true);
+            bridge.start();
+        }
         return true;
     }
 
@@ -241,15 +255,7 @@ final class WebViewHost {
         }
         if (kind == EV_READY) {
             if (s1 != null) {
-                synchronized (WebViewHost.class) {
-                    sError = s1;
-                }
-                Log.w(TAG, "Chromium stopped: " + s1);
-                post(() -> {
-                    for (WebView v : sViews.values().toArray(new WebView[0])) {
-                        v.invalidate();
-                    }
-                });
+                stopped(s1);
             }
             return;
         }
@@ -257,6 +263,36 @@ final class WebViewHost {
             WebView v = sViews.get(view);
             if (v != null) {
                 v.onHostEvent(kind, a, b, s1, s2);
+            }
+        });
+    }
+
+    /**
+     * The helper failed or exited (native reader thread): its WebViews lose their browsers
+     * and, unless it keeps stopping, recover in a new one.
+     */
+    private static void stopped(String why) {
+        boolean recover;
+        synchronized (WebViewHost.class) {
+            if (!sStarted || sError != null) {
+                return;
+            }
+            sStarted = false;
+            long now = android.os.SystemClock.uptimeMillis();
+            while (!sExits.isEmpty() && now - sExits.peekFirst() > RESTART_WINDOW_MS) {
+                sExits.pollFirst();
+            }
+            sExits.addLast(now);
+            recover = sExits.size() < RESTART_LIMIT;
+            if (!recover) {
+                sError = why;
+            }
+        }
+        Log.w(TAG, "Chromium stopped: " + why + (recover ? "; restarting it"
+                : " (" + RESTART_LIMIT + " times within " + RESTART_WINDOW_MS / 1000 + " s)"));
+        post(() -> {
+            for (WebView v : sViews.values().toArray(new WebView[0])) {
+                v.onHelperGone(recover);
             }
         });
     }

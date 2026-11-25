@@ -39,8 +39,8 @@ import java.util.Collections;
  * here), the time of a call (2000 timed after 2000 to warm up), and a method that throws. Everything it logs starts with
  * {@code bridge}.
  *
- * <p>System properties: {@code webtest.tap} taps the WebView once it is laid out (the
- * placeholder check without a compositor). {@code webtest.server} (a local http URL) sets two
+ * <p>System properties: {@code webtest.tap} taps the WebView beside, then on, the
+ * placeholder's text once it is laid out (the placeholder check without a compositor). {@code webtest.server} (a local http URL) sets two
  * cookies with {@code Expires} before any WebView exists and logs what {@code getCookie}
  * returns; once an option is picked, DOM storage is turned on and the server's {@code page}
  * loads with an extra header. {@code webtest.mode=blocked} loads the server's page right after
@@ -52,7 +52,8 @@ import java.util.Collections;
  * each with its own injected object, for bridge isolation, the cursor and the DevTools-based
  * features. {@code webtest.mode=sweep} ({@link Sweep}) walks one WebView through find in page,
  * dialogs, storage, messages, zoom, hit testing, {@code postUrl}, history, authentication and
- * certificate errors.
+ * certificate errors. {@code webtest.mode=recover} ({@link Recover}) checks responsiveness
+ * with a hung helper and the recovery from a dead one.
  *
  * <p>{@code webtest.mode=scroll} shows a 20000 px tall page filling the window; 2 s after its
  * first scroll it logs where it rests ({@code scroll rest <scrollY>}), so a touchpad swipe's
@@ -262,6 +263,10 @@ public class MainActivity extends Activity {
             new Checks(this, server).start();
             return;
         }
+        if ("recover".equals(System.getProperty("webtest.mode"))) {
+            new Recover(this).start();
+            return;
+        }
         if ("sweep".equals(System.getProperty("webtest.mode"))) {
             new Sweep(this, server, System.getProperty("webtest.tls")).start();
             return;
@@ -339,13 +344,19 @@ public class MainActivity extends Activity {
         });
         web.loadData(PAGE, "text/html", null);
         if (System.getProperty("webtest.tap") != null) {
+            // A tap beside the placeholder's text does nothing; one on it opens the hub.
             web.post(() -> {
-                long t = SystemClock.uptimeMillis();
-                web.dispatchTouchEvent(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, 10, 10, 0));
-                web.dispatchTouchEvent(MotionEvent.obtain(t, t + 50, MotionEvent.ACTION_UP, 10, 10, 0));
+                tap(web, 10, 10);
+                tap(web, web.getWidth() / 2f, web.getHeight() / 2f);
                 Log.d(TAG, "tapped");
             });
         }
+    }
+
+    private static void tap(WebView web, float x, float y) {
+        long t = SystemClock.uptimeMillis();
+        web.dispatchTouchEvent(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x, y, 0));
+        web.dispatchTouchEvent(MotionEvent.obtain(t, t + 50, MotionEvent.ACTION_UP, x, y, 0));
     }
 
     private void repaint() {
