@@ -11,9 +11,12 @@
 # - Allow privately: app-only storage, the host folder untouched;
 # - Don't allow: the same storage, the permission check says denied;
 # - Full access: nothing hidden, no proxy;
+# - two prefixes running the app at once: each run keeps its own per-run dir and host
+#   process, so "open with" and host requests (a setting) of each reach its own prefix;
 # - DROIDUIN_NO_USERNS=1: unsandboxed, with the warning and the hub's status file.
-# The bus socket lives in a dir of its own in $XDG_RUNTIME_DIR (a path under the fake home
-# would pass the sun_path limit), which the sandbox hides as well.
+# The bus socket lives in a short dir of its own in $XDG_RUNTIME_DIR (a path under the fake
+# home would pass the sun_path limit), which the sandbox hides as well; the runs use that dir
+# as their XDG_RUNTIME_DIR, so their sockets never land in the inherited one.
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
@@ -31,15 +34,14 @@ mkdir -p "$t/home/.config" "$t/Downloads"
 printf s3cret > "$t/home/secret.txt"
 printf 'opened-doc' > "$t/home/doc.txt"
 echo "XDG_DOWNLOAD_DIR=\"$t/Downloads\"" > "$t/home/.config/user-dirs.dirs"
-rt=${XDG_RUNTIME_DIR:?}/droiduin-sandbox-test-$$
-mkdir -m 700 "$rt"
+rt=$(mktemp -d "${XDG_RUNTIME_DIR:?}/sbx.XXXXXX")
 bus=$rt/bus
 
 dbus-daemon --config-file=tests/hub/bus.conf --address="unix:path=$bus" --nofork \
     > /dev/null 2>&1 &
 daemon=$!
-fake=
-trap 'kill $daemon $fake 2>/dev/null || true; rm -rf "$rt"' EXIT
+fake= first= second=
+trap 'kill $daemon $fake $first $second 2>/dev/null || true; rm -rf "$rt"' EXIT
 for _ in $(seq 50); do [ -S "$bus" ] && break; sleep 0.1; done
 DBUS_SESSION_BUS_ADDRESS=unix:path=$bus target/debug/examples/fake_notifications \
     > "$t/fake.log" &
@@ -47,7 +49,7 @@ fake=$!
 for _ in $(seq 50); do grep -q ready "$t/fake.log" 2>/dev/null && break; sleep 0.1; done
 
 root=$t/prefix
-export HOME="$t/home" XDG_DATA_HOME="$t/xdg-data" DROIDUIN_ROOT="$root"
+export HOME="$t/home" XDG_DATA_HOME="$t/xdg-data" DROIDUIN_ROOT="$root" XDG_RUNTIME_DIR="$rt"
 export DROIDUIN_NOTIFICATIONS_BUS="unix:path=$bus"
 unset XDG_CONFIG_HOME
 
@@ -124,6 +126,46 @@ for _ in $(seq 100); do kill -0 $first 2> /dev/null || break; sleep 0.1; done
 kill $first 2> /dev/null && { echo "FAIL: the running app did not finish" >&2; fail=1; }
 check "open with, running" "D/Sandbox: reopened java=second-doc native=second-doc" \
     "$(grep '^D/Sandbox: reopened' "$t/run-stay.log" || true)"
+
+# The same package from a second prefix at once: the first run's per-run dir and host process
+# survive the second's start, and each app's "open with" file and setting write (a request to
+# its host process) reach its own run and prefix.
+root2=$t/prefix2
+mkdir -p "$root2/data/system"
+cp "$root/data/system/permissions.toml" "$root2/data/system/"
+printf 'doc-a' > "$t/home/doc-a.txt"
+printf 'doc-b' > "$t/home/doc-b.txt"
+stay() { # stay <prefix> <log>: starts the app waiting for a second "open with"
+    DROIDUIN_ROOT=$1 target/debug/droiduin run --framework target/framework \
+        -J-Ddroiduin.headless=1 "$apk" --view "$t/home/doc.txt" \
+        --extra "secret=$t/home/secret.txt" --extra "home=$t/home" --extra "bus=$bus" \
+        --extra stay=1 > "$2" 2>&1 &
+    for _ in $(seq 300); do grep -q '^D/Sandbox: dbus' "$2" && break; sleep 0.1; done
+}
+stay "$root" "$t/run-stay-a.log"
+first=$!
+stay "$root2" "$t/run-stay-b.log"
+second=$!
+hosts=$(find "$rt/droiduin" -name host -type s | wc -l)
+[ "$hosts" = 2 ] || { echo "FAIL: two prefixes: $hosts host sockets, not 2" >&2; fail=1; }
+for run in "a $root" "b $root2"; do
+    set -- $run
+    DROIDUIN_ROOT=$2 target/debug/droiduin run --framework target/framework "$apk" \
+        --view "$t/home/doc-$1.txt" --extra "mark=$1" > "$t/run-reopen-$1.log" 2>&1 ||
+        { echo "FAIL: reopen $1:" >&2; cat "$t/run-reopen-$1.log" >&2; fail=1; }
+done
+for pid in $first $second; do
+    for _ in $(seq 100); do kill -0 $pid 2> /dev/null || break; sleep 0.1; done
+    kill $pid 2> /dev/null && { echo "FAIL: an app of two prefixes did not finish" >&2; fail=1; }
+done
+for run in "a $root" "b $root2"; do
+    set -- $run
+    check "two prefixes, $1" "D/Sandbox: mark put=true
+D/Sandbox: reopened java=doc-$1 native=doc-$1" \
+        "$(grep -e '^D/Sandbox: mark' -e '^D/Sandbox: reopened' "$t/run-stay-$1.log" || true)"
+    check "two prefixes, $1's setting" "sandbox_mark = \"$1\"" \
+        "$(grep '^sandbox_mark' "$2/data/system/settings.toml" 2>&1 || true)"
+done
 
 got=$(run_app allow 'full_access = "true"')
 home_count=$(ls -A "$t/home" | wc -l)

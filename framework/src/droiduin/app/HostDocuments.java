@@ -15,7 +15,7 @@ import java.util.List;
  *
  * <p>A grant is a host path (a folder, with everything below it, or one file), whether the app
  * may write it, and the path the app reaches it at: the same path outside the sandbox; in it,
- * where the sandbox bound it ({@code <runtime>/droiduin/<package>/docs/<n>/<name>}). Grants
+ * where the sandbox bound it ({@code <runtime>/droiduin/<run id>/docs/<n>/<name>}). Grants
  * last for the process, as on Android; kept ones ({@code permissions.toml}, through the
  * natives and, in the sandbox, its host process) come back at the next launches, bound in
  * again, until the app releases them or the user removes them in the hub. Releasing takes

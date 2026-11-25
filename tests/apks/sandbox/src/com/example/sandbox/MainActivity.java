@@ -15,7 +15,8 @@ import java.nio.charset.StandardCharsets;
  * {@code secret} (a host file), {@code home} (the host home), {@code bus} (a private bus
  * socket outside the sandbox). The intent's data, if any, is an "open with" file. With
  * the {@code stay} extra it waits for a second "open with" (onNewIntent), logs that file
- * and finishes then.
+ * and finishes then; when that intent has a {@code mark} extra, it first writes it to the
+ * system setting {@code sandbox_mark} (a request to the sandbox's host process).
  */
 public class MainActivity extends Activity {
     static final String TAG = "Sandbox";
@@ -80,6 +81,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onNewIntent(android.content.Intent intent) {
         super.onNewIntent(intent);
+        String mark = intent.getStringExtra("mark");
+        if (mark != null) {
+            Log.d(TAG, "mark put=" + android.provider.Settings.System.putString(
+                    getContentResolver(), "sandbox_mark", mark));
+        }
         Uri data = intent.getData();
         String path = data != null ? data.getPath() : "";
         Log.d(TAG, "reopened java=" + javaRead(path) + " native=" + nativeRead(path));
