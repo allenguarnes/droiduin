@@ -112,7 +112,7 @@ extern "system" fn signers(mut env: JNIEnv, _: JClass, apk: JString) -> jstring 
 /// `nativeInstaller(package)`: the package that installed it, or null.
 extern "system" fn installer(mut env: JNIEnv, _: JClass, package: JString) -> jstring {
     let found = string(&mut env, &package)
-        .and_then(|p| visibility::installer(&Prefix::from_env().ok()?, &p));
+        .and_then(|p| visibility::installer(&Prefix::from_env().ok()?, &p).ok()?);
     new_string(&mut env, found.as_deref())
 }
 

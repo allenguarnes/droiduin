@@ -159,6 +159,7 @@ mod tests {
                 label: "Listed".into(),
                 apk: String::new(),
                 install_time_ms: 0,
+                installer: None,
             })
         })
         .unwrap();

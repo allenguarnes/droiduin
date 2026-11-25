@@ -579,7 +579,7 @@ public final class Launcher {
         final File dataDir = new File(args[3]);
         // dataDir is <prefix>/data/data/<package>.
         android.os.Environment.setDataDirectory(dataDir.getAbsoluteFile().getParentFile()
-                .getParentFile());
+                .getParentFile(), packageName);
         droiduin.security.KeystoreProvider.install(dataDir);
         droiduin.security.CaStoreProvider.install();
         final String applicationClass = args[4].isEmpty() ? null : args[4];

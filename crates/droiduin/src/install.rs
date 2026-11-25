@@ -20,9 +20,11 @@
 //! An APK without a launcher activity (an app's plugin or a library, such as a manga
 //! reader's source extension) is installed the same way but gets no desktop entry or icons.
 //! `--installer <pkg>` (internal: an app's `PackageInstaller` session, through the sandbox
-//! host) records the installing app in `data/app/<pkg>/installer`, which lets that app see
-//! the package (package visibility, see `crate::visibility`), and refuses to replace an
-//! installed package signed by someone else, as Android does.
+//! host) records the installing app in the package's `packages.list` line, which lets that app
+//! see the package (package visibility, see `crate::visibility`), and refuses to replace an
+//! installed package signed by someone else, as Android does. Installing again without it
+//! keeps the recorded installer. (Older versions wrote it to `data/app/<pkg>/installer`;
+//! [`migrate_installer_files`] moves those into `packages.list`.)
 //!
 //! `droiduin desktop-entry <pkg>` (internal: the framework runs it when the app's dynamic
 //! shortcuts change) rewrites an installed app's desktop entry, if it has one.
@@ -127,9 +129,6 @@ pub fn install(args: &[String]) -> Result<()> {
             prefix.root.display()
         );
     }
-    if let Some(installer) = installer {
-        fs::write(app_dir.join("installer"), installer)?;
-    }
     let base = app_dir.join("base.apk");
     if manifest.activity.is_some() {
         let text = entry_text(&prefix, &data_home, manifest, &label, &base)?;
@@ -150,10 +149,16 @@ pub fn install(args: &[String]) -> Result<()> {
         );
     }
 
+    let legacy_installer = installer_file(&app_dir);
     let first = packages::update(&prefix.packages_list(), |installed| {
-        let before = installed.len();
+        let previous = installed.iter().position(|p| &p.name == package);
+        let first = previous.is_none();
+        let installer = match (installer, previous) {
+            (Some(i), _) => Some(i.to_owned()),
+            (None, Some(i)) => installed.remove(i).installer,
+            (None, None) => None,
+        };
         installed.retain(|p| &p.name != package);
-        let first = installed.len() == before;
         installed.push(Package {
             name: package.clone(),
             version_code: manifest.version_code,
@@ -163,10 +168,12 @@ pub fn install(args: &[String]) -> Result<()> {
             install_time_ms: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64),
+            installer: installer.or(legacy_installer),
         });
         installed.sort_by(|a, b| a.name.cmp(&b.name));
         first
     })?;
+    remove_installer_file(&app_dir)?;
     let permissions = settings::permissions_path(&prefix.root);
     if first {
         // Nothing an earlier install left (say, of a version that kept it on uninstall).
@@ -440,6 +447,38 @@ pub fn uninstall(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Moves the installer each app dir names in an `installer` file (as older versions recorded
+/// it) into `packages.list`, for `droiduin setup`.
+pub(crate) fn migrate_installer_files(prefix: &Prefix) -> Result<()> {
+    for p in packages::read(&prefix.packages_list())? {
+        let app_dir = prefix.app_dir(&p.name);
+        let Some(installer) = installer_file(&app_dir) else {
+            continue;
+        };
+        packages::update(&prefix.packages_list(), |all| {
+            for q in all.iter_mut().filter(|q| q.name == p.name) {
+                q.installer.get_or_insert_with(|| installer.clone());
+            }
+        })?;
+        remove_installer_file(&app_dir)?;
+    }
+    Ok(())
+}
+
+/// The installer an older version recorded in `<app dir>/installer`, if any.
+fn installer_file(app_dir: &Path) -> Option<String> {
+    let text = fs::read_to_string(app_dir.join("installer")).ok()?;
+    Some(text.trim().to_owned()).filter(|s| !s.is_empty())
+}
+
+/// Removes `<app dir>/installer` once `packages.list` holds what it said.
+fn remove_installer_file(app_dir: &Path) -> Result<()> {
+    match fs::remove_file(app_dir.join("installer")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
 /// Installs `apks` (a base APK and its splits, see [`crate::apk_set::ApkSet`]) for app `installer` (its
 /// `PackageInstaller`), in a `droiduin install` process: only with the app's "install
 /// unknown apps" access, and never over the app itself or a package signed by someone else.
@@ -477,7 +516,7 @@ pub(crate) fn install_for(installer: &str, apks: &[PathBuf]) -> Result<String> {
 pub(crate) fn uninstall_for(installer: &str, package: &str) -> Result<()> {
     let prefix = Prefix::from_env()?;
     if !manifest::is_valid_package(package)
-        || crate::visibility::installer(&prefix, package).as_deref() != Some(installer)
+        || crate::visibility::installer(&prefix, package)?.as_deref() != Some(installer)
     {
         return Err(format!("{package} was not installed by {installer}").into());
     }

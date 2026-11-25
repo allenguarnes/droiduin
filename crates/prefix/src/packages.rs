@@ -4,8 +4,13 @@
 //! uses spaces; tabs here because labels have spaces):
 //!
 //! ```text
-//! <package> <versionCode> <versionName> <label> <apk path> <install time, ms since epoch>
+//! <package> <versionCode> <versionName> <label> <apk path> <install time, ms since epoch> [<installer>]
 //! ```
+//!
+//! The installer, the package of the app that installed it through its `PackageInstaller`,
+//! is only written when there is one (a line without it means none), so lines of packages
+//! the user installed stay as older versions wrote them. Package visibility reads it here,
+//! from inside any app's sandbox (`data/system` is bound in), not from the package's app dir.
 //!
 //! Tabs, newlines and backslashes in fields are written as `\t`, `\n` and `\\`. Lines that do
 //! not parse are skipped on read and dropped on the next write.
@@ -29,6 +34,8 @@ pub struct Package {
     pub label: String,
     pub apk: String,
     pub install_time_ms: u64,
+    /// The app that installed it through its `PackageInstaller`, if one did.
+    pub installer: Option<String>,
 }
 
 /// Every package listed in `path`; none if the file does not exist.
@@ -76,6 +83,7 @@ fn parse(text: &str) -> Vec<Package> {
                 label: next()?,
                 apk: next()?,
                 install_time_ms: next()?.parse().ok()?,
+                installer: next().filter(|i| !i.is_empty()),
             };
             (f.next().is_none() && !p.name.is_empty()).then_some(p)
         })
@@ -92,7 +100,12 @@ fn format(packages: &[Package]) -> String {
             &p.label,
             &p.apk,
             &p.install_time_ms.to_string(),
+            p.installer.as_deref().unwrap_or(""),
         ];
+        let fields = match p.installer {
+            Some(_) => &fields[..],
+            None => &fields[..6],
+        };
         for (i, field) in fields.iter().enumerate() {
             if i > 0 {
                 out.push('\t');
@@ -147,6 +160,7 @@ mod tests {
             label: "Calc".into(),
             apk: "/p/data/app/com.example.calc/base.apk".into(),
             install_time_ms: 1_700_000_000_000,
+            installer: None,
         }
     }
 
@@ -159,6 +173,7 @@ mod tests {
             label: "Tab\there\nnew \\ line".into(),
             apk: "/with space/base.apk".into(),
             install_time_ms: 0,
+            installer: Some("com.example.store".into()),
         };
         let text = format(&[calc(), odd.clone()]);
         assert_eq!(text.lines().count(), 2);
@@ -170,6 +185,22 @@ mod tests {
         assert_eq!(
             format(&[calc()]),
             "com.example.calc\t1\t1.0\tCalc\t/p/data/app/com.example.calc/base.apk\t1700000000000\n"
+        );
+    }
+
+    #[test]
+    fn writes_the_installer_only_when_there_is_one() {
+        let installed = Package {
+            installer: Some("com.example.store".into()),
+            ..calc()
+        };
+        let text = format(std::slice::from_ref(&installed));
+        assert!(text.ends_with("\t1700000000000\tcom.example.store\n"));
+        assert_eq!(parse(&text), vec![installed]);
+        // An empty installer column reads as none.
+        assert_eq!(
+            parse(&format(&[calc()]).replace('\n', "\t\n")),
+            vec![calc()]
         );
     }
 
@@ -219,7 +250,7 @@ mod tests {
     #[test]
     fn skips_malformed_lines() {
         let text = "\nonly\tthree\tfields\nx\tNaN\t1\tl\t/a\t0\n\
-                    x\t1\t1\tl\t/a\t0\textra\n\t1\t1\tl\t/a\t0\n\
+                    x\t1\t1\tl\t/a\t0\ti\textra\n\t1\t1\tl\t/a\t0\n\
                     ok\t2\t2.0\tOk\t/a\t5\n";
         let parsed = parse(text);
         assert_eq!(parsed.len(), 1);

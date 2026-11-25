@@ -16,7 +16,8 @@
 # - two prefixes running the app at once: each run keeps its own per-run dir and host
 #   process, so "open with" and host requests (a setting) of each reach its own prefix;
 # - DROIDUIN_NO_USERNS=1: unsandboxed, with the warning and the hub's status file; getObbDir
-#   still reads the expansion file.
+#   and the hand-built /sdcard/Android/obb/<pkg> path (through android.system.Os) still read
+#   the expansion file.
 # The bus socket lives in a short dir of its own in $XDG_RUNTIME_DIR (a path under the fake
 # home would pass the sun_path limit), which the sandbox hides as well; the runs use that dir
 # as their XDG_RUNTIME_DIR, so their sockets never land in the inherited one.
@@ -86,7 +87,7 @@ sandboxed() { # sandboxed <storage permission>
 D/Sandbox: home java=0 native=0
 D/Sandbox: download write=ok,ok read=n,j
 D/Sandbox: extfiles write=ok native=x
-D/Sandbox: obb java=o native=o others=1
+D/Sandbox: obb java=o os=o native=o others=1
 D/Sandbox: permission storage=$1
 D/Sandbox: opened file java=opened-doc native=opened-doc
 D/Sandbox: dbus allowed=reply refused=error:org.freedesktop.DBus.Error.AccessDenied direct=E2"
@@ -179,7 +180,7 @@ check "Full access" "D/Sandbox: secret java=s3cret native=s3cret
 D/Sandbox: home java=$home_count native=$home_count
 D/Sandbox: download write=ok,ok read=n,j
 D/Sandbox: extfiles write=ok native=x
-D/Sandbox: obb java=o native=o others=1
+D/Sandbox: obb java=o os=o native=o others=1
 D/Sandbox: permission storage=granted
 D/Sandbox: opened file java=opened-doc native=opened-doc
 D/Sandbox: dbus allowed=reply refused=error:org.freedesktop.DBus.Error.ServiceUnknown direct=reply" \
@@ -188,8 +189,9 @@ D/Sandbox: dbus allowed=reply refused=error:org.freedesktop.DBus.Error.ServiceUn
 got=$(DROIDUIN_NO_USERNS=1 run_app private)
 echo "$got" | grep -q '^D/Sandbox: secret java=s3cret' ||
     { echo "FAIL: no-userns run did not run on the host: $got" >&2; fail=1; }
-echo "$got" | grep -q '^D/Sandbox: obb java=o ' ||
-    { echo "FAIL: no-userns run did not read its OBB file: $got" >&2; fail=1; }
+echo "$got" | grep -q '^D/Sandbox: obb java=o os=o ' ||
+    { echo "FAIL: no-userns run did not read its OBB file (also by /sdcard path): $got" >&2
+        fail=1; }
 grep -q '^W/droiduin: not sandboxed on this system' "$t/run-private.log" ||
     { echo "FAIL: no-userns run logged no warning" >&2; fail=1; }
 grep -q '^unavailable: ' "$root/data/system/sandbox_status" ||
