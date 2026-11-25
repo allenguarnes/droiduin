@@ -57,7 +57,8 @@ import java.util.Collections;
  * ({@link Identity}) reports what a page sees of the WebView and reads an HttpOnly cookie
  * back through {@code CookieManager}. {@code webtest.mode=signin} ({@link SignIn}) walks a
  * sign-in flow across two sites: a new window, a cross-site POST redirect setting a cookie,
- * credential API probes, a cross-site frame and an unknown scheme.
+ * credential API probes, a cross-site frame and an unknown scheme. {@code webtest.mode=cookies}
+ * ({@link Cookies}) checks that {@code CookieManager} calls apply in call order.
  *
  * <p>{@code webtest.mode=scroll} shows a 20000 px tall page filling the window; 2 s after its
  * first scroll it logs where it rests ({@code scroll rest <scrollY>}), so a touchpad swipe's
@@ -265,6 +266,10 @@ public class MainActivity extends Activity {
         }
         if ("checks".equals(System.getProperty("webtest.mode"))) {
             new Checks(this, server).start();
+            return;
+        }
+        if ("cookies".equals(System.getProperty("webtest.mode"))) {
+            new Cookies(this).start();
             return;
         }
         if ("recover".equals(System.getProperty("webtest.mode"))) {

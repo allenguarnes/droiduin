@@ -18,8 +18,15 @@
 //! frames drawn straight from the mapping, each slot handed back on its own release socket
 //! (sent to the helper first, as `Request::Releases`); everything else goes to Java
 //! (`android.webkit.WebViewHost.onEvent`) through the `deliver` callback, which posts to the
-//! main Looper. Synchronous answers (cookies read and stored) wait here with a timeout, a
-//! short one while the helper has left an earlier question unanswered (hung or stopped).
+//! main Looper.
+//!
+//! Cookie calls are questions the caller waits for, as Android's `CookieManager` blocks on
+//! Chromium's cookie task runner: the helper applies them in the order they are sent, so an
+//! answered `getCookie` has seen every earlier set and removal. Before the helper reports
+//! `Ready` (CEF up and its cookie store loaded, which takes seconds on a busy machine) a
+//! question may wait [`COOKIE_STARTUP_TIMEOUT`], then [`COOKIE_TIMEOUT`], and only
+//! [`COOKIE_TIMEOUT_UNRESPONSIVE`] while the helper has left one unanswered (hung or stopped).
+//! A helper that exits answers its open questions with nothing at once.
 //!
 //! The JavaScript bridge (`addJavascriptInterface`) has its own socket, which renderers call
 //! directly (design in `webview::bridge`): [`start`] listens at `<data dir>/bridge` and names
@@ -56,7 +63,10 @@ use ::webview::{
 };
 use rustix::fd::AsFd;
 
-/// How long `CookieManager.getCookie`/`setCookie` wait for the helper.
+/// How long a cookie call waits for a helper that is not [`READY`] yet: starting CEF and the
+/// network service under load.
+const COOKIE_STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a cookie call waits for a ready helper.
 const COOKIE_TIMEOUT: Duration = Duration::from_secs(3);
 /// The wait instead while the helper is [`UNRESPONSIVE`].
 const COOKIE_TIMEOUT_UNRESPONSIVE: Duration = Duration::from_millis(100);
@@ -84,6 +94,8 @@ static CONNECTION: Mutex<Option<Connection>> = Mutex::new(None);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 /// A cookie question timed out and no event came since: the helper is hung or stopped.
 static UNRESPONSIVE: AtomicBool = AtomicBool::new(false);
+/// The generation of the newest helper that sent a successful `Ready`.
+static READY: AtomicU64 = AtomicU64::new(0);
 /// The bridge's listening socket, until the JavaBridge thread takes it.
 static BRIDGE: Mutex<Option<Server>> = Mutex::new(None);
 /// The bridge socket's path, once listening (`None` if that failed).
@@ -95,9 +107,11 @@ pub fn bridge_keys() -> &'static Keys {
     BRIDGE_KEYS.get_or_init(Keys::default)
 }
 static COOKIE_IDS: AtomicU32 = AtomicU32::new(1);
-static COOKIE_WAITERS: OnceLock<Mutex<HashMap<u32, mpsc::Sender<Event>>>> = OnceLock::new();
+/// Open cookie questions by id: the generation asked and where its answer goes.
+type Waiters = HashMap<u32, (u64, mpsc::Sender<Event>)>;
+static COOKIE_WAITERS: OnceLock<Mutex<Waiters>> = OnceLock::new();
 
-fn cookie_waiters() -> &'static Mutex<HashMap<u32, mpsc::Sender<Event>>> {
+fn cookie_waiters() -> &'static Mutex<Waiters> {
     COOKIE_WAITERS.get_or_init(Default::default)
 }
 
@@ -217,24 +231,55 @@ pub fn send(request: &Request) -> bool {
     guard.as_ref().is_some_and(|c| c.requests.send(out).is_ok())
 }
 
-/// Sends the cookie request `request(id)` and waits for the helper's answer.
+/// Sends the cookie request `request(id)` and waits for the helper's answer (see the module
+/// comment); `None` if the helper is not running, exited or did not answer in time.
 fn ask_cookies(request: impl FnOnce(u32) -> Request) -> Option<Event> {
     let id = COOKIE_IDS.fetch_add(1, Ordering::Relaxed);
+    let mut out = Vec::new();
+    request(id).encode(&mut out);
     let (tx, rx) = mpsc::channel();
-    cookie_waiters().lock().unwrap().insert(id, tx);
+    // Registered and sent under the connection's lock: a reader that clears its connection
+    // also drops every waiter of that generation, and none can come after.
+    let generation = {
+        let guard = CONNECTION.lock().unwrap_or_else(|e| e.into_inner());
+        let connection = guard.as_ref()?;
+        cookie_waiters()
+            .lock()
+            .unwrap()
+            .insert(id, (connection.generation, tx));
+        if connection.requests.send(out).is_err() {
+            cookie_waiters().lock().unwrap().remove(&id);
+            return None;
+        }
+        connection.generation
+    };
     let timeout = if UNRESPONSIVE.load(Ordering::Relaxed) {
         COOKIE_TIMEOUT_UNRESPONSIVE
-    } else {
+    } else if READY.load(Ordering::Relaxed) == generation {
         COOKIE_TIMEOUT
+    } else {
+        COOKIE_STARTUP_TIMEOUT
     };
-    let answer = send(&request(id))
-        .then(|| rx.recv_timeout(timeout).ok())
-        .flatten();
+    let answer = rx.recv_timeout(timeout);
     cookie_waiters().lock().unwrap().remove(&id);
-    if answer.is_none() {
-        UNRESPONSIVE.store(true, Ordering::Relaxed);
+    match answer {
+        Ok(event) => Some(event),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            eprintln!("webview: no answer to a cookie request in {timeout:?}");
+            UNRESPONSIVE.store(true, Ordering::Relaxed);
+            None
+        }
+        // The helper exited.
+        Err(mpsc::RecvTimeoutError::Disconnected) => None,
     }
-    answer
+}
+
+/// Whether the cookie request `request(id)` was answered with success.
+fn cookie_done(request: impl FnOnce(u32) -> Request) -> bool {
+    matches!(
+        ask_cookies(request),
+        Some(Event::CookieDone { ok: true, .. })
+    )
 }
 
 /// A URL's cookies as a `Cookie` header value (empty if none or no answer in time).
@@ -250,14 +295,26 @@ pub fn cookies(url: &str) -> String {
 
 /// Stores a `Set-Cookie`-style cookie for `url`; true once stored.
 pub fn set_cookie(url: &str, value: &str) -> bool {
-    matches!(
-        ask_cookies(|id| Request::SetCookie {
-            id,
-            url: url.to_owned(),
-            value: value.to_owned(),
-        }),
-        Some(Event::CookieSet { ok: true, .. })
-    )
+    cookie_done(|id| Request::SetCookie {
+        id,
+        url: url.to_owned(),
+        value: value.to_owned(),
+    })
+}
+
+/// Removes every cookie; true if any was removed.
+pub fn remove_all_cookies() -> bool {
+    cookie_done(|id| Request::RemoveAllCookies { id })
+}
+
+/// Writes the cookies to disk; returns once written.
+pub fn flush_cookies() {
+    cookie_done(|id| Request::FlushCookies { id });
+}
+
+/// Whether any cookie is stored.
+pub fn has_cookies() -> bool {
+    cookie_done(|id| Request::HasCookies { id })
 }
 
 fn read_loop(
@@ -271,6 +328,9 @@ fn read_loop(
         let event = match rx.recv(Event::decode) {
             Ok(Some(e)) => {
                 UNRESPONSIVE.store(false, Ordering::Relaxed);
+                if matches!(&e, Event::Ready { error } if error.is_empty()) {
+                    READY.store(generation, Ordering::Relaxed);
+                }
                 e
             }
             Ok(None) => break,
@@ -296,8 +356,8 @@ fn read_loop(
                 frames::frame(view, slot);
                 deliver(event);
             }
-            Event::Cookies { id, .. } | Event::CookieSet { id, .. } => {
-                if let Some(tx) = cookie_waiters().lock().unwrap().remove(&id) {
+            Event::Cookies { id, .. } | Event::CookieDone { id, .. } => {
+                if let Some((_, tx)) = cookie_waiters().lock().unwrap().remove(&id) {
                     _ = tx.send(event);
                 }
             }
@@ -312,6 +372,11 @@ fn read_loop(
         {
             *connection = None;
         }
+        // Its open cookie questions get no answer now.
+        cookie_waiters()
+            .lock()
+            .unwrap()
+            .retain(|_, (asked, _)| *asked != generation);
     }
     let status = child.wait();
     eprintln!("webview: droiduin-webview exited: {status:?}");

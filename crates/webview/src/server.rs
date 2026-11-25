@@ -256,8 +256,9 @@ fn on_ui(request: Request) {
         }
         Request::SetCookie { id, url, value } => cookies::set(id, &url, &value),
         Request::GetCookies { id, url } => cookies::get(id, &url),
-        Request::RemoveAllCookies {} => cookies::remove_all(),
-        Request::FlushCookies {} => cookies::flush(),
+        Request::RemoveAllCookies { id } => cookies::remove_all(id),
+        Request::FlushCookies { id } => cookies::flush(id),
+        Request::HasCookies { id } => cookies::any(id),
         Request::ClearSslPreferences {} => {
             // SAFETY: returns a new reference (or null).
             if let Some(context) =

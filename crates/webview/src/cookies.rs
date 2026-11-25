@@ -1,7 +1,10 @@
 //! `CookieManager` through CEF's global cookie manager: set a `Set-Cookie`-style string for a
-//! URL (answering once it is stored, so the app's `setCookie` can wait as Android's does),
-//! read a URL's cookies as a `Cookie` header value, remove all, flush to disk. Expiry
-//! comes from `Max-Age`, else `Expires` (parsed with RFC 6265's cookie-date algorithm, 5.1.1).
+//! URL, read a URL's cookies as a `Cookie` header value, remove all, flush to disk, whether
+//! any is stored. Every request is answered once Chromium did it, so the app can wait as
+//! Android's does; Chromium's cookie manager runs them in the order they come (one Mojo pipe
+//! to the network service), so an answer has seen every earlier request. Before the app is
+//! told the helper is ready, [`load`] waits for the cookie store. Expiry comes from
+//! `Max-Age`, else `Expires` (parsed with RFC 6265's cookie-date algorithm, 5.1.1).
 
 use std::sync::{
     Mutex,
@@ -128,16 +131,25 @@ fn cookie_date(text: &str) -> Option<i64> {
     Some(days * 86_400 + h * 3600 + mi * 60 + s)
 }
 
-/// Answers the app's `SetCookie` when CEF drops the callback: after `on_complete`, or at once
-/// when the cookie was refused.
-struct Setter {
+/// Answers the app's cookie request `id` with [`Event::CookieDone`] when CEF drops the
+/// callback (after it completed, or at once when CEF refused the request).
+struct Answer {
     id: u32,
     ok: AtomicBool,
 }
 
-impl Drop for Setter {
+impl Answer {
+    fn new(id: u32) -> Self {
+        Answer {
+            id,
+            ok: AtomicBool::new(false),
+        }
+    }
+}
+
+impl Drop for Answer {
     fn drop(&mut self) {
-        helper().send(&Event::CookieSet {
+        helper().send(&Event::CookieDone {
             id: self.id,
             ok: *self.ok.get_mut(),
         });
@@ -145,26 +157,23 @@ impl Drop for Setter {
 }
 
 unsafe extern "C" fn on_set(this: *mut cef_set_cookie_callback_t, success: i32) {
-    // SAFETY: the callback is an `Object<_, Setter>`.
-    let setter = unsafe { Object::<cef_set_cookie_callback_t, Setter>::state(this) };
-    setter.ok.store(success != 0, Ordering::Relaxed);
+    // SAFETY: the callback is an `Object<_, Answer>`.
+    let answer = unsafe { Object::<cef_set_cookie_callback_t, Answer>::state(this) };
+    answer.ok.store(success != 0, Ordering::Relaxed);
 }
 
-/// Stores the cookie `text` for `url`; answers [`Event::CookieSet`] `id`.
+/// Stores the cookie `text` for `url`; answers [`Event::CookieDone`] `id`.
 pub fn set(id: u32, url: &str, text: &str) {
     let setter = Object::create(
         cef_set_cookie_callback_t {
             on_complete: Some(on_set),
             ..Default::default()
         },
-        Setter {
-            id,
-            ok: AtomicBool::new(false),
-        },
+        Answer::new(id),
     );
     let (Some(manager), Some(p)) = (manager(), parse(text)) else {
         // SAFETY: our reference; dropping it answers "not stored".
-        unsafe { Object::<cef_set_cookie_callback_t, Setter>::unref(setter) };
+        unsafe { Object::<cef_set_cookie_callback_t, Answer>::unref(setter) };
         return;
     };
     let mut cookie = cef_cookie_t {
@@ -262,21 +271,130 @@ pub fn get(id: u32, url: &str) {
     }
 }
 
-pub fn remove_all() {
-    if let Some(manager) = manager() {
-        call!(
-            manager.get(),
-            delete_cookies,
-            std::ptr::null(),
-            std::ptr::null(),
-            std::ptr::null_mut()
-        );
+unsafe extern "C" fn on_deleted(this: *mut cef_delete_cookies_callback_t, deleted: i32) {
+    // SAFETY: the callback is an `Object<_, Answer>`.
+    let answer = unsafe { Object::<cef_delete_cookies_callback_t, Answer>::state(this) };
+    answer.ok.store(deleted > 0, Ordering::Relaxed);
+}
+
+/// Removes every cookie; answers [`Event::CookieDone`] `id`, `ok` if any was removed.
+pub fn remove_all(id: u32) {
+    let callback = Object::create(
+        cef_delete_cookies_callback_t {
+            on_complete: Some(on_deleted),
+            ..Default::default()
+        },
+        Answer::new(id),
+    );
+    match manager() {
+        // CEF takes the callback's reference.
+        Some(manager) => {
+            call!(
+                manager.get(),
+                delete_cookies,
+                std::ptr::null(),
+                std::ptr::null(),
+                callback
+            );
+        }
+        // SAFETY: our reference; dropping it answers "none removed".
+        None => unsafe { Object::<cef_delete_cookies_callback_t, Answer>::unref(callback) },
     }
 }
 
-pub fn flush() {
-    if let Some(manager) = manager() {
-        call!(manager.get(), flush_store, std::ptr::null_mut());
+unsafe extern "C" fn on_flushed(this: *mut cef_completion_callback_t) {
+    // SAFETY: the callback is an `Object<_, Answer>`.
+    let answer = unsafe { Object::<cef_completion_callback_t, Answer>::state(this) };
+    answer.ok.store(true, Ordering::Relaxed);
+}
+
+/// Writes the cookies to disk; answers [`Event::CookieDone`] `id`.
+pub fn flush(id: u32) {
+    let callback = Object::create(
+        cef_completion_callback_t {
+            on_complete: Some(on_flushed),
+            ..Default::default()
+        },
+        Answer::new(id),
+    );
+    match manager() {
+        // CEF takes the callback's reference.
+        Some(manager) => {
+            call!(manager.get(), flush_store, callback);
+        }
+        // SAFETY: our reference; dropping it answers "not flushed".
+        None => unsafe { Object::<cef_completion_callback_t, Answer>::unref(callback) },
+    }
+}
+
+unsafe extern "C" fn found(
+    this: *mut cef_cookie_visitor_t,
+    _: *const cef_cookie_t,
+    _: i32,
+    _: i32,
+    _: *mut i32,
+) -> i32 {
+    // SAFETY: the visitor is an `Object<_, Answer>`.
+    let answer = unsafe { Object::<cef_cookie_visitor_t, Answer>::state(this) };
+    answer.ok.store(true, Ordering::Relaxed);
+    // One is enough.
+    0
+}
+
+/// Whether any cookie is stored; answers [`Event::CookieDone`] `id`.
+pub fn any(id: u32) {
+    let visitor = Object::create(
+        cef_cookie_visitor_t {
+            visit: Some(found),
+            ..Default::default()
+        },
+        Answer::new(id),
+    );
+    match manager() {
+        // CEF takes the visitor's reference.
+        Some(manager) => {
+            call!(manager.get(), visit_all_cookies, visitor);
+        }
+        // SAFETY: our reference; dropping it answers "none".
+        None => unsafe { Object::<cef_cookie_visitor_t, Answer>::unref(visitor) },
+    }
+}
+
+/// Runs `then` once the cookie store is loaded (on the UI thread, or at once without a cookie
+/// manager), so that cookie requests after it are answered without waiting for the network
+/// service to start.
+pub fn load(then: impl FnOnce() + Send + 'static) {
+    struct Loaded(Option<Box<dyn FnOnce() + Send>>);
+    impl Drop for Loaded {
+        fn drop(&mut self) {
+            if let Some(then) = self.0.take() {
+                then();
+            }
+        }
+    }
+    unsafe extern "C" fn stop(
+        _: *mut cef_cookie_visitor_t,
+        _: *const cef_cookie_t,
+        _: i32,
+        _: i32,
+        _: *mut i32,
+    ) -> i32 {
+        0
+    }
+    let visitor = Object::create(
+        cef_cookie_visitor_t {
+            visit: Some(stop),
+            ..Default::default()
+        },
+        Loaded(Some(Box::new(then))),
+    );
+    match manager() {
+        // CEF takes the visitor's reference.
+        Some(manager) => {
+            call!(manager.get(), visit_all_cookies, visitor);
+        }
+        // SAFETY: our reference; dropping it runs `then`.
+        None => unsafe { Object::<cef_cookie_visitor_t, Loaded>::unref(visitor) },
     }
 }
 
