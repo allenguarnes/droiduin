@@ -36,10 +36,15 @@
 # speech-dispatcher (a socket path nobody listens on, never the desktop's), the null audio
 # sink, and Natural voices downloaded from a stand-in release (three small files with pinned
 # SHA-256, DROIDUIN_KOKORO_RELEASE) served by a local HTTP server (python3; the run skips
-# without it). Download installs and verifies them and, with no default engine chosen, makes
-# Natural voices the default; then the test voices are made the default, a rate and their
-# voice chosen, Listen (the preview plays through the hub to its end), Check files, and
-# Remove. settings.toml and the component directory show each.
+# without it). Without Natural voices, Speech offers them instead of listing them; "Get
+# Natural voices" opens Components at their entry, whose Download installs and verifies them
+# and, with no default engine chosen, makes them the default; back on Speech they are listed.
+# Then the test voices are made the default, a rate and their voice chosen, Listen (the
+# preview plays through the hub to its end), "Manage in Components", Check files, and Remove,
+# after which Speech offers them again. Then `--page components:natural` (an app's
+# ACTION_INSTALL_TTS_DATA) with an older version (0.9) installed: Update replaces it and
+# removes 0.9. settings.toml and the component directory show each. Screenshots:
+# speech*.png and components-*.png.
 # Run 5: links, in a prefix of its own: two apps whose desktop entries claim
 # examplescheme:, the first the default in mimeapps.list. Make default on the
 # second's page writes it to $XDG_CONFIG_HOME/mimeapps.list, and the Links page
@@ -402,11 +407,13 @@ for pkg in com.example.hello org.example.two; do
     [ ! -e "$root/prefix/data/data/$pkg/.droiduin_window" ] ||
         { echo "FAIL: $pkg still remembers its window size" >&2; exit 1; }
 done
-# Run 9: speech. At the page's top, the test voices' "Make default" is at (956,381), the
-# rate slider's track from x=752 to 952 at y=601 (802: 1.2), the voice menu at (955,540) with
-# fake-tone at (930,601). Scrolled to the end, Download is at (409,338); once installed,
-# scrolled to the end again, Listen is at (970,20), Check files at (377,304), Remove at
-# (471,304).
+# Run 9: speech and Natural voices. On Speech, the test voices' "Make default" is at
+# (956,381) once Natural voices are listed (before, the "Get Natural voices" offer's button
+# covers (856..1003,383)), the rate slider's track from x=752 to 952 at y=601 (802: 1.2), the
+# voice menu at (955,540) with fake-tone at (930,601), Natural voices' "Manage in Components"
+# at (800,320) (beside their "Make default"); scrolled to the end, Listen is at (970,623). On Components opened at Natural
+# voices (scrolled to the page's end), Download/Update is at (408,339); once installed, with
+# the download's result line under them, Check files is at (377,304), Remove at (471,304).
 if command -v python3 > /dev/null; then
     release=$root/release
     mkdir -p "$release/files/voices"
@@ -420,21 +427,27 @@ if command -v python3 > /dev/null; then
     for f in model.onnx cmudict.dict voices/af_heart.bin; do
         echo "$f $(stat -c %s "$release/files/$f") $(sha256sum "$release/files/$f" | cut -d' ' -f1) http://127.0.0.1:$port/$f"
     done > "$release/release"
+    kokoro=$root/prefix/components/speech/kokoro
     cat > "$root/speech.steps" << EOF
 wait-log "^hub: first frame" 20000
 wait-log "^hub: speech: engines .fake. default fake" 20000
 wait 300
+expect-pixel 856 383 #fafafa 8
 screenshot $root/speech.png
-scroll 700 400 0 30
-wait 400
-click 409 338
-wait-log "^hub: speech: Natural voices installed" 20000
-wait-log "^hub: speech: Natural voices are now the default"
+click 930 383
+wait-log "^hub: components: showing natural"
+wait-log "^hub: page Components"
+wait 600
+screenshot $root/components-natural.png
+click 408 339
+wait-log "^hub: components: Natural voices installed" 20000
+wait-log "^hub: components: Natural voices are now the default"
+wait 500
+screenshot $root/components-installed.png
+click 67 254
 wait-log "^hub: speech: engines .kokoro fake. default kokoro" 20000
 wait 500
 screenshot $root/speech-installed.png
-scroll 700 400 0 -30
-wait 400
 click 956 381
 wait-log "^hub: speech: default engine = fake"
 click 802 601
@@ -447,28 +460,63 @@ wait 300
 screenshot $root/speech-voice.png
 scroll 700 400 0 30
 wait 400
-click 970 20
+click 970 623
 wait-log "^hub: speech: preview done [(]28000 frames[)]" 20000
+scroll 700 400 0 -30
+wait 400
+click 800 320
+wait-log "^hub: speech: get Natural voices"
+wait 600
 click 377 304
-wait-log "^hub: speech: All files are intact" 20000
+wait-log "^hub: components: All files are intact" 20000
 click 471 304
-wait-log "^hub: speech: Natural voices removed"
+wait-log "^hub: components: Natural voices removed"
 wait 500
+screenshot $root/components-removed.png
+click 67 254
+wait 1000
+expect-pixel 856 383 #fafafa 8
 screenshot $root/speech-removed.png
 EOF
     saved_env=$hub_env
     hub_env="$hub_env DROIDUIN_AUDIO=null DROIDUIN_SPEECH_FAKE_ENGINE=1 \
         DROIDUIN_SPEECHD_SOCKET=$root/no-speechd.sock DROIDUIN_KOKORO_RELEASE=$release/release"
     run_hub speech --page speech
-    hub_env=$saved_env
     for line in 'tts_engine = "fake"' 'tts_rate = "1.2"' 'tts_voice_fake = "fake-tone"'; do
         grep -qF "$line" "$settings" || { echo "FAIL: settings.toml lacks $line" >&2; cat "$settings" >&2; exit 1; }
     done
-    kokoro=$root/prefix/components/speech/kokoro
     [ ! -e "$kokoro/current" ] && [ -z "$(find "$kokoro" -mindepth 1 -maxdepth 1 -type d)" ] ||
         { echo "FAIL: Natural voices not removed:" >&2; ls -la "$kokoro" >&2; exit 1; }
     grep -q '^hub: speech: preview .*rate: 1.2' "$root/speech.log" ||
         { echo "FAIL: the preview did not use the stored rate" >&2; exit 1; }
+    # Listed without Natural voices before the install and again after the removal.
+    [ "$(grep -c '^hub: speech: engines \[fake\] default fake$' "$root/speech.log")" = 2 ] ||
+        { echo "FAIL: Speech did not list the engines again after the removal" >&2; exit 1; }
+    # An app's ACTION_INSTALL_TTS_DATA (`--page components:natural`) with an older version
+    # installed (0.9, damaged: no files): Update installs the new one and removes 0.9 (the
+    # page has no rollback); the default engine the user chose stays.
+    mkdir -p "$kokoro/0.9"
+    echo 0.9 > "$kokoro/current"
+    cat > "$root/components-update.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait-log "^hub: components: showing natural"
+wait 600
+screenshot $root/components-update.png
+click 408 339
+wait-log "^hub: components: removed Natural voices 0.9$" 20000
+wait-log "^hub: components: Natural voices installed" 20000
+wait 500
+screenshot $root/components-updated.png
+EOF
+    run_hub components-update --page components:natural
+    hub_env=$saved_env
+    [ "$(cat "$kokoro/current")" != 0.9 ] && [ ! -e "$kokoro/0.9" ] ||
+        { echo "FAIL: 0.9 not replaced:" >&2; ls -la "$kokoro" >&2; exit 1; }
+    if grep -q 'Natural voices are now the default' "$root/components-update.log"; then
+        echo "FAIL: the update replaced the chosen default engine" >&2
+        exit 1
+    fi
+    grep -qF 'tts_engine = "fake"' "$settings" || { echo "FAIL: the default engine changed" >&2; exit 1; }
 else
     echo "skip: speech run (no python3 for the local release server)"
 fi

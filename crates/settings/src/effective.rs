@@ -34,6 +34,11 @@ pub struct Effective {
     pub renderer: Renderer,
     /// Multiplier on the output's density (1.0 = the compositor's scale alone).
     pub density_factor: f32,
+    /// Text-to-speech defaults for apps that set none (multipliers; the hub's Speech page).
+    pub tts_rate: f32,
+    pub tts_pitch: f32,
+    /// The user's text-to-speech engine id; `None` for the helper's first.
+    pub tts_engine: Option<String>,
 }
 
 impl Effective {
@@ -66,6 +71,9 @@ impl Effective {
             time_format: or(store.time_12_24(), host.time_format),
             renderer: store.renderer(),
             density_factor: store.density_factor().unwrap_or(1.0),
+            tts_rate: store.tts_rate().unwrap_or(1.0),
+            tts_pitch: store.tts_pitch().unwrap_or(1.0),
+            tts_engine: store.tts_engine().map(str::to_owned),
         }
     }
 
@@ -103,6 +111,8 @@ impl Effective {
     fn derived(&self, ns: Namespace, key: &str) -> Derived {
         let k = (ns, key);
         let float = |f: f32| Derived::Value(f.to_string());
+        // Android keeps speech rate and pitch as ints, 100 for normal.
+        let percent = |f: f32| Derived::Value(((f * 100.0).round() as i32).to_string());
         if k == store::ANIMATOR_DURATION_SCALE {
             float(self.animator_duration_scale)
         } else if k == store::TRANSITION_ANIMATION_SCALE {
@@ -131,6 +141,15 @@ impl Effective {
             float(self.contrast)
         } else if k == SYSTEM_LOCALES {
             Derived::Value(self.locales.join(","))
+        } else if k == TTS_DEFAULT_RATE {
+            percent(self.tts_rate)
+        } else if k == TTS_DEFAULT_PITCH {
+            percent(self.tts_pitch)
+        } else if k == TTS_DEFAULT_SYNTH {
+            match &self.tts_engine {
+                Some(id) => Derived::Value(format!("{TTS_ENGINE_PREFIX}{id}")),
+                None => Derived::Unset,
+            }
         } else {
             Derived::Stored
         }
@@ -138,7 +157,7 @@ impl Effective {
 }
 
 /// Every key [`Effective::lookup`] derives from typed settings.
-pub(crate) const DERIVED: [(Namespace, &str); 8] = [
+pub(crate) const DERIVED: [(Namespace, &str); 11] = [
     store::ANIMATOR_DURATION_SCALE,
     store::TRANSITION_ANIMATION_SCALE,
     store::WINDOW_ANIMATION_SCALE,
@@ -147,12 +166,23 @@ pub(crate) const DERIVED: [(Namespace, &str); 8] = [
     UI_NIGHT_MODE,
     CONTRAST_LEVEL,
     SYSTEM_LOCALES,
+    TTS_DEFAULT_RATE,
+    TTS_DEFAULT_PITCH,
+    TTS_DEFAULT_SYNTH,
 ];
 
 /// Android keys that report effective values without a typed store key of their own.
 const UI_NIGHT_MODE: (Namespace, &str) = (Namespace::Secure, "ui_night_mode");
 const CONTRAST_LEVEL: (Namespace, &str) = (Namespace::Secure, "contrast_level");
 const SYSTEM_LOCALES: (Namespace, &str) = (Namespace::System, "system_locales");
+/// `Settings.Secure.TTS_DEFAULT_*`, from `droiduin.tts_rate`, `tts_pitch` and `tts_engine`
+/// (the engine as `TextToSpeech.getEngines()` names it). `TTS_DEFAULT_LOCALE` stays unset:
+/// the engines speak the system's language unless the app picks one.
+const TTS_DEFAULT_RATE: (Namespace, &str) = (Namespace::Secure, "tts_default_rate");
+const TTS_DEFAULT_PITCH: (Namespace, &str) = (Namespace::Secure, "tts_default_pitch");
+const TTS_DEFAULT_SYNTH: (Namespace, &str) = (Namespace::Secure, "tts_default_synth");
+/// What the framework puts before a speech helper engine's id to name it as an Android engine.
+const TTS_ENGINE_PREFIX: &str = "droiduin.speech.";
 
 enum Derived {
     Value(String),
@@ -254,5 +284,26 @@ mod tests {
         );
         assert_eq!(get(Namespace::Global, "adb_enabled").as_deref(), Some("0"));
         assert_eq!(get(Namespace::Global, "missing"), None);
+    }
+
+    #[test]
+    fn tts_defaults_as_android_reports_them() {
+        let mut store = Store::default();
+        let get = |store: &Store, key| {
+            Effective::resolve(store, &Host::default()).lookup(store, Namespace::Secure, key)
+        };
+        assert_eq!(get(&store, "tts_default_rate").as_deref(), Some("100"));
+        assert_eq!(get(&store, "tts_default_pitch").as_deref(), Some("100"));
+        assert_eq!(get(&store, "tts_default_synth"), None);
+        store.set_tts_rate(Some(1.5));
+        store.set_tts_pitch(Some(0.75));
+        store.set_tts_engine(Some("kokoro"));
+        assert_eq!(get(&store, "tts_default_rate").as_deref(), Some("150"));
+        assert_eq!(get(&store, "tts_default_pitch").as_deref(), Some("75"));
+        assert_eq!(
+            get(&store, "tts_default_synth").as_deref(),
+            Some("droiduin.speech.kokoro")
+        );
+        assert_eq!(get(&store, "tts_default_locale"), None);
     }
 }

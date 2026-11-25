@@ -8,7 +8,8 @@
 //! `onEvent(kind, id, a, b, c, audio)` from the connection's reader thread (kinds are the
 //! protocol's event tags; `a`/`b`/`c` carry `Format`'s rate and channels, `Range`'s start, end
 //! and frame, `Stopped`'s started flag, `Failed`'s code), and `onEvent(0, ...)` once the
-//! connection ends.
+//! connection ends. `nDefaultVoice(engine)` reads the user's voice for an engine
+//! (`droiduin.tts_voice_<engine>`) from the process's settings (`crate::live_settings`).
 
 use std::{
     collections::HashMap,
@@ -26,11 +27,11 @@ use std::{
 use jni::{
     JNIEnv, JavaVM, NativeMethod,
     objects::{GlobalRef, JClass, JObject, JShortArray, JString, JValue},
-    sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jint, jlong, jobjectArray, jsize},
+    sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jint, jlong, jobjectArray, jsize, jstring},
 };
 use speech::protocol::{self, Call, Event, Speak};
 
-use crate::sandbox;
+use crate::{live_settings, sandbox};
 
 const CONNECTION: &str = "droiduin/speech/SpeechConnection";
 /// How long a listing waits (the first one may start the helper and its engines).
@@ -70,6 +71,11 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             method("nRelease", "(JI)V", release as *mut c_void),
             method("nStop", "(J)V", stop as *mut c_void),
             method("nClose", "(J)V", close as *mut c_void),
+            method(
+                "nDefaultVoice",
+                "(Ljava/lang/String;)Ljava/lang/String;",
+                default_voice as *mut c_void,
+            ),
         ],
     )
 }
@@ -319,6 +325,15 @@ extern "system" fn voices(
         })
         .collect();
     string_array(&mut env, &lines)
+}
+
+/// `nDefaultVoice(engine)`: the user's voice for `engine`; null when there is none.
+extern "system" fn default_voice(mut env: JNIEnv, _: JClass, engine: JString) -> jstring {
+    let engine = string(&mut env, &engine);
+    let voice = live_settings::with(|s| s.store.tts_voice(&engine).map(str::to_owned)).flatten();
+    voice
+        .and_then(|v| env.new_string(v).ok())
+        .map_or(ptr::null_mut(), |s| s.into_raw())
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -7,9 +7,10 @@
 # lists TTS engines), three sentences queued with utterance ids whose start, word ranges and
 # done come in order, a QUEUE_FLUSH mid-sentence (the interrupted sentence and a queued one
 # report onStop), silence, synthesizeToFile failing on an engine that plays itself, and
-# ACTION_CHECK_TTS_DATA, then ACTION_INSTALL_TTS_DATA and the TTS settings opening the hub's
-# Speech page (headless: logged, not run). The fake server's log shows the rate, voice and volume the engine
-# set. Runs sandboxed (the host process starts the helper) and unsandboxed.
+# ACTION_CHECK_TTS_DATA, then ACTION_INSTALL_TTS_DATA opening the hub's Components page at
+# Natural voices and the TTS settings its Speech page (headless: logged, not run). The fake server's log shows the rate, voice and volume the engine
+# set. Runs sandboxed (the host process starts the helper) and unsandboxed, each with stored
+# defaults the app reads back (Settings.Secure.TTS_DEFAULT_*, getDefaultEngine/Voice).
 #
 # Then audio returned to the app, with the helper's test engine (DROIDUIN_SPEECH_FAKE_ENGINE=1:
 # a 0.25 s tone per word): onBeginSynthesis, word ranges at their frames, playback through the
@@ -85,10 +86,17 @@ expect() {
     checks=$((checks + $(printf '%s\n' "$2" | wc -l)))
 }
 
+# The user's defaults (the hub's Speech page) as the app reads them back, per mode: a stored
+# engine this machine lacks (TTS_DEFAULT_SYNTH names it, getDefaultEngine falls back) and a
+# voice getDefaultVoice reports; then the engine it has and a voice of another language,
+# which getDefaultVoice passes over for the best one for the app's language.
+defaults_sandboxed="defaults rate=50 pitch=80 synth=droiduin.speech.kokoro voice=fake-en2"
+defaults_unsandboxed="defaults rate=100 pitch=100 synth=droiduin.speech.speechd voice=fake-en"
 want="init=0 main=true
 engines=droiduin.speech.speechd:Droiduin System voices default=droiduin.speech.speechd
+@DEFAULTS@
 services=[droiduin.speech.speechd/droiduin.speech.speechd.TextToSpeechService:Droiduin System voices]
-voices=[fake-de/de, fake-en/en-US] languages=2
+voices=[fake-de/de, fake-en/en-US, fake-en2/en-US] languages=2
 available us=1 uk=0 fr=-2 set uk=0 voice=fake-en rate=0
 speak 0 0 0 speaking=true
 start u1
@@ -117,11 +125,22 @@ done"
 
 for mode in sandboxed unsandboxed; do
     : > "$root/speechd.log"
+    mkdir -p "$root/$mode/data/system"
     case $mode in
-        sandboxed) run "$mode" ;;
-        unsandboxed) run "$mode" DROIDUIN_NO_USERNS=1 ;;
+        sandboxed)
+            printf '[droiduin]\ntts_engine = "kokoro"\ntts_rate = "0.5"\ntts_pitch = "0.8"\ntts_voice_speechd = "fake-en2"\n' \
+                > "$root/$mode/data/system/settings.toml"
+            run "$mode"
+            defaults=$defaults_sandboxed
+            ;;
+        unsandboxed)
+            printf '[droiduin]\ntts_engine = "speechd"\ntts_voice_speechd = "fake-de"\n' \
+                > "$root/$mode/data/system/settings.toml"
+            run "$mode" DROIDUIN_NO_USERNS=1
+            defaults=$defaults_unsandboxed
+            ;;
     esac
-    expect "$mode" "$want"
+    expect "$mode" "$(printf '%s\n' "$want" | sed "s/^@DEFAULTS@\$/$defaults/")"
     # What the engine told speech-dispatcher: SSML marks, rate 2.0 as +50, the voice
     # setLanguage chose, the second sentence at half volume, a cancel for the flush.
     got=$(grep -v '^ready$' "$root/speechd.log" | grep -E '^(set (SSML_MODE|RATE|SYNTHESIS_VOICE)|speak|cancel)' | LC_ALL=C sort -u | tr '\n' '|')
@@ -131,8 +150,9 @@ for mode in sandboxed unsandboxed; do
         echo "want: $want_ssip" >&2
         exit 1
     fi
-    [ "$(grep -c '^I/HostIntents: Headless: not running /nonexistent/droiduin-hub --page speech$' "$root/$mode.log")" = 2 ] || {
-        echo "FAIL: $mode: the TTS install and settings intents didn't open the Speech page:" >&2
+    opened=$(sed -n 's|^I/HostIntents: Headless: not running /nonexistent/droiduin-hub --page ||p' "$root/$mode.log" | tr '\n' ' ')
+    [ "$opened" = "components:natural speech " ] || {
+        echo "FAIL: $mode: the TTS install and settings intents opened hub pages: $opened" >&2
         grep '^I/HostIntents' "$root/$mode.log" >&2
         exit 1
     }
@@ -158,6 +178,7 @@ fi
 checks=$((checks + 1))
 expect audio "init=0 main=true
 engines=droiduin.speech.speechd:Droiduin System voices droiduin.speech.fake:Droiduin test voices default=droiduin.speech.speechd
+defaults rate=150 pitch=100 synth=null voice=fake-en
 services=[droiduin.speech.speechd/droiduin.speech.speechd.TextToSpeechService:Droiduin System voices, droiduin.speech.fake/droiduin.speech.fake.TextToSpeechService:Droiduin test voices]
 audio init=0 voices=[fake-tone/en-US]
 start a1
@@ -200,6 +221,7 @@ if [ "${DROIDUIN_TEST_KOKORO:-}" = 1 ]; then
         run natural
         expect natural "init=0 main=true
 engines=droiduin.speech.speechd:Droiduin System voices droiduin.speech.kokoro:Droiduin Natural voices default=droiduin.speech.speechd
+defaults rate=100 pitch=100 synth=null voice=fake-en
 services=[droiduin.speech.speechd/droiduin.speech.speechd.TextToSpeechService:Droiduin System voices, droiduin.speech.kokoro/droiduin.speech.kokoro.TextToSpeechService:Droiduin Natural voices]
 natural init=0 voices=28
 natural start n1

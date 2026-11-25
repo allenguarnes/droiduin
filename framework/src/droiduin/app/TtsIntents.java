@@ -23,8 +23,8 @@ import java.util.MissingResourceException;
  * alpha-3) and the rest in {@code EXTRA_UNAVAILABLE_VOICES}, or {@code CHECK_VOICE_DATA_FAIL}
  * with no engine; the intent's package picks the engine, else the default one;</li>
  * <li>{@code ACTION_GET_SAMPLE_TEXT}: an English sample sentence;</li>
- * <li>{@code ACTION_INSTALL_TTS_DATA}: the hub's Speech page, where Natural voices are
- * downloaded;</li>
+ * <li>{@code ACTION_INSTALL_TTS_DATA}: the hub's Components page at Natural voices
+ * ({@code components:natural}), where they are downloaded;</li>
  * <li>{@code com.android.settings.TTS_SETTINGS} (the system's text-to-speech settings): the
  * hub's Speech page (default engine, voice, rate and pitch).</li>
  * </ul>
@@ -108,7 +108,7 @@ final class TtsIntents {
     static void start(final Intent intent, final Activity caller, final int requestCode) {
         String action = intent.getAction();
         if (TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA.equals(action)) {
-            HostIntents.openHub("speech", action);
+            HostIntents.openHub("components:natural", action);
             ActivityTask.postResult(caller, requestCode, Activity.RESULT_CANCELED, null);
             return;
         }

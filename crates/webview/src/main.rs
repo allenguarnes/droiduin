@@ -141,8 +141,11 @@ fn serve(fd: i32, data_dir: &Path) -> ExitCode {
         eprintln!("droiduin-webview: {e}");
         return ExitCode::FAILURE;
     }
-    helper.send(&Event::Ready {
-        error: String::new(),
+    // Ready once the cookie store answers: the app's cookie calls wait longer until then.
+    cookies::load(|| {
+        server::helper().send(&Event::Ready {
+            error: String::new(),
+        })
     });
     // SAFETY: on the thread that initialized CEF.
     unsafe {

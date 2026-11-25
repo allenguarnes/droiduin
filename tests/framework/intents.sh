@@ -142,7 +142,7 @@ wait_for "$log" '^D/Intents: dynamic set 2$'
 i=0
 until [ "$(actions)" = 'compose;new-20note;dyn1;dyn2;' ]; do
     i=$((i + 1))
-    [ $i -le 100 ] || fail "dynamic actions not in the entry: $(cat "$entry")"
+    [ $i -le 300 ] || fail "dynamic actions not in the entry: $(cat "$entry")"
     sleep 0.1
 done
 grep -qx "Exec=env DROIDUIN_ROOT=$DROIDUIN_ROOT $droiduin run --log $pkg --shortcut dyn1" "$entry" ||

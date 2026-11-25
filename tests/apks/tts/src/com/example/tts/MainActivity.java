@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
@@ -24,8 +25,10 @@ import java.util.concurrent.TimeUnit;
  * ids, progress callbacks (start, word ranges, done) in order, a flush mid-sentence (the
  * interrupted sentence and a queued one report onStop), silence, synthesizeToFile on an
  * engine that plays itself (ERROR), the deprecated HashMap API, ACTION_CHECK_TTS_DATA (then
- * ACTION_INSTALL_TTS_DATA and the TTS settings, which open the hub's Speech page), and
- * the engines as PackageManager lists their services.
+ * ACTION_INSTALL_TTS_DATA and the TTS settings, which open the hub's Components and Speech
+ * pages), and
+ * the engines as PackageManager lists their services, and the user's defaults as apps read
+ * them ({@code Settings.Secure.TTS_DEFAULT_*}, {@code getDefaultVoice}).
  *
  * <p>With the helper's test engine offered ({@code droiduin.speech.fake}, a tone per word) it
  * checks audio returned to the app instead ({@link AudioFlow}): playback through the app's
@@ -67,6 +70,13 @@ public class MainActivity extends Activity {
             engines.append(e.name).append(':').append(e.label).append(' ');
         }
         log("engines=" + engines.toString().trim() + " default=" + mTts.getDefaultEngine());
+        // The user's defaults, as Settings.Secure reports them and the default voice.
+        android.content.ContentResolver cr = getContentResolver();
+        Voice defaultVoice = mTts.getDefaultVoice();
+        log("defaults rate=" + Settings.Secure.getInt(cr, Settings.Secure.TTS_DEFAULT_RATE, -1)
+                + " pitch=" + Settings.Secure.getInt(cr, Settings.Secure.TTS_DEFAULT_PITCH, -1)
+                + " synth=" + Settings.Secure.getString(cr, Settings.Secure.TTS_DEFAULT_SYNTH)
+                + " voice=" + (defaultVoice != null ? defaultVoice.getName() : null));
         List<String> services = new ArrayList<>();
         for (android.content.pm.ResolveInfo ri : getPackageManager().queryIntentServices(
                 new Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE), 0)) {
@@ -193,8 +203,8 @@ public class MainActivity extends Activity {
                 + data.getStringArrayListExtra(TextToSpeech.Engine.EXTRA_AVAILABLE_VOICES)
                 + " unavailable="
                 + data.getStringArrayListExtra(TextToSpeech.Engine.EXTRA_UNAVAILABLE_VOICES));
-        // Voice data and the system's TTS settings: the hub's Speech page (headless here, so
-        // only logged).
+        // Voice data and the system's TTS settings: the hub's Components (at Natural voices)
+        // and Speech pages (headless here, so only logged).
         startActivity(new Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA));
         startActivity(new Intent("com.android.settings.TTS_SETTINGS"));
         mTts.shutdown();

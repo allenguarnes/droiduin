@@ -54,6 +54,9 @@
 #    native button that floods the WebView with requests is handled within 1 s, a cookie read
 #    times out once and is then answered at once, and nothing is "not responding"; then kills
 #    it: onRenderProcessGone fires and the page shows again in a new helper.
+#    The cookies run (MainActivity -> Cookies, headless) starts its helper 4 s late:
+#    CookieManager calls made meanwhile still apply in call order, each seen by the next
+#    (set then get, removeAllCookies then hasCookies, a removeAllCookies callback after it).
 set -eu
 cd "$(dirname "$0")/../.."
 # Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
@@ -877,6 +880,29 @@ if grep -q -e 'not responding' -e 'main thread busy' "$log"; then
     fail "recover: the main thread blocked on the hung helper" "$log"
 fi
 echo "ok: webview recovery (hung helper: click $clicked ms, getCookie $background ms then $main ms; killed: page back)"
+
+# Cookie order (MainActivity -> Cookies): see the header. The helper starts 4 s late, longer
+# than a ready helper gets to answer: droiduin runs from a copy beside a script that waits,
+# then runs the real helper.
+late=$root/late
+mkdir -p "$late"
+ln -f target/debug/droiduin "$late/droiduin" 2> /dev/null || cp target/debug/droiduin "$late/"
+ln -f target/debug/droiduin-webview "$late/droiduin-webview.real" 2> /dev/null ||
+    cp target/debug/droiduin-webview "$late/droiduin-webview.real"
+printf '#!/bin/sh\nsleep 4\nexec "${0%%/*}/droiduin-webview.real" "$@"\n' > "$late/droiduin-webview"
+chmod +x "$late/droiduin-webview"
+log=$root/cookies.log
+DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" timeout 120 "$late/droiduin" run \
+    --framework target/framework -J-Ddroiduin.headless=1 -J-Dwebtest.mode=cookies "$apk" \
+    > "$log" 2>&1 || fail "droiduin run exited nonzero (cookies)" "$log"
+check "$log" "set then get, while starting" '^D/WebTest: cookies pairs 20/20$'
+check "$log" "removeAllCookies then hasCookies" '^D/WebTest: cookies removed has=false$'
+check "$log" "setCookie then hasCookies" '^D/WebTest: cookies set has=true$'
+check "$log" "removeAllCookies callback after the removal" '^D/WebTest: cookies callback true has=false$'
+if grep -q -e 'no answer to a cookie request' -e 'Exception' -e 'FATAL' "$log"; then
+    fail "a cookie request timed out or an exception was logged" "$log"
+fi
+echo "ok: webview cookie order (helper started 4 s late)"
 
 # Touchpad scrolling (MainActivity.scroll): a two-finger swipe of 300 px scrolls the page, and
 # Chromium's own touchpad fling carries it on after the fingers lift.

@@ -3,15 +3,18 @@
 //! permissions), Privacy (`privacy`: runtime permission defaults, the custom location, apps per
 //! permission), Links (`links`: schemes several apps open, and the desktop's default for
 //! each), Appearance and Developer (`preferences`), Windows (`windows`: the size app windows
-//! open at), Speech (`tts`: text-to-speech engines, voices and the Natural voices download),
-//! Components (`components`: the WebView engine), About (`about`). The theme follows the effective night mode and font
-//! scale.
+//! open at), Speech (`tts`: text-to-speech engines and voices), Components (`components`:
+//! the parts downloaded separately: the WebView engine and Natural voices), About (`about`).
+//! The theme follows the effective night mode and font scale. Speech's "Get Natural voices"
+//! opens Components at Natural voices, and installing or removing them updates Speech.
 //!
 //! `droiduin-hub --install APK` opens the hub and installs `APK` as if it had been picked
 //! with "Install APK…" (for "open with" and headless tests, where the portal file chooser
-//! is unavailable). `--page apps|app:<package>|privacy|links|preferences|windows|speech|developer|components|about`
-//! opens that page (`app:<package>`: the app's own page under Apps); apps' Android settings intents
-//! (`Settings.ACTION_*`, and the text-to-speech settings and voice-data intents) arrive this way. `--install` without an APK (the desktop entry's
+//! is unavailable). `--page apps|app:<package>|privacy|links|preferences|windows|speech|developer|components|components:<entry>|about`
+//! opens that page (`app:<package>`: the app's own page under Apps; `components:<entry>`:
+//! Components scrolled to that entry, `webview` or `natural`); apps' Android settings intents
+//! (`Settings.ACTION_*`, the text-to-speech settings, and `ACTION_INSTALL_TTS_DATA` at
+//! `components:natural`) arrive this way. `--install` without an APK (the desktop entry's
 //! `--install %f` launched from the menu) opens the hub.
 //!
 //! One hub per prefix (`prefix::instance`, `hub.sock` in the prefix): a later `droiduin-hub`
@@ -56,12 +59,12 @@ use crate::{
     about::AboutPage,
     apps::AppsPage,
     brand::Logo,
-    components::ComponentsPage,
+    components::{self as component_page, ComponentsPage},
     links::LinksPage,
     preferences::{AppearancePage, DeveloperPage},
     prefs::Prefs,
     privacy::PrivacyPage,
-    tts::SpeechPage,
+    tts::{GetNaturalVoices, SpeechPage},
     windows::WindowsPage,
 };
 
@@ -132,6 +135,7 @@ struct Hub {
     developer: Entity<DeveloperPage>,
     components: Entity<ComponentsPage>,
     about: Entity<AboutPage>,
+    _subscriptions: Vec<gpui::Subscription>,
 }
 
 impl Hub {
@@ -140,11 +144,17 @@ impl Hub {
         if let Some(apk) = &args.install {
             self.apps.update(cx, |p, cx| p.install_apk(apk, cx));
         }
-        let Some((page, package)) = args.page else {
+        let Some((page, detail)) = args.page else {
             return;
         };
-        if let Some(package) = package {
-            self.apps.update(cx, |p, cx| p.show_package(&package, cx));
+        match (page, detail) {
+            (Page::Apps, Some(package)) => {
+                self.apps.update(cx, |p, cx| p.show_package(&package, cx))
+            }
+            (Page::Components, Some(entry)) => {
+                self.components.update(cx, |p, cx| p.focus(&entry, cx))
+            }
+            _ => {}
         }
         self.show(page, cx);
     }
@@ -245,14 +255,15 @@ fn apply_theme(prefs: &Entity<Prefs>, base: BaseFontSizes, cx: &mut App) {
 }
 
 const USAGE: &str = "usage: droiduin-hub [--install APK] \
-    [--page apps|app:<package>|privacy|links|preferences|windows|speech|developer|components|about]";
+    [--page apps|app:<package>|privacy|links|preferences|windows|speech|developer|components|components:<entry>|about]";
 
 /// What the command line asks for.
 #[derive(Debug, Default, PartialEq)]
 struct Args {
     /// The APK named by `--install`.
     install: Option<PathBuf>,
-    /// The page named by `--page`, and for `app:<package>` the package.
+    /// The page named by `--page`, and for `app:<package>` the package, for
+    /// `components:<entry>` the entry.
     page: Option<(Page, Option<String>)>,
 }
 
@@ -267,8 +278,11 @@ fn parse_page(name: &str) -> Result<(Page, Option<String>), String> {
         "developer" => (Page::Developer, None),
         "components" => (Page::Components, None),
         "about" => (Page::About, None),
-        _ => match name.strip_prefix("app:") {
-            Some(package) if !package.is_empty() => (Page::Apps, Some(package.to_owned())),
+        _ => match (name.strip_prefix("app:"), name.strip_prefix("components:")) {
+            (Some(package), _) if !package.is_empty() => (Page::Apps, Some(package.to_owned())),
+            (_, Some(entry)) if ComponentsPage::has(entry) => {
+                (Page::Components, Some(entry.to_owned()))
+            }
             _ => return Err(format!("unknown page {name}")),
         },
     })
@@ -303,6 +317,7 @@ fn message(args: &Args) -> Vec<String> {
     }
     if let Some((page, package)) = &args.page {
         let name = match (page, package) {
+            (Page::Components, Some(entry)) => format!("components:{entry}"),
             (_, Some(package)) => format!("app:{package}"),
             (Page::Apps, None) => "apps".into(),
             (Page::Privacy, None) => "privacy".into(),
@@ -396,6 +411,8 @@ fn main() {
             let page = first_page;
             eprintln!("hub: page {}", page.title());
             let later = later.clone();
+            let speech = cx.new(|cx| SpeechPage::new(&prefix, prefs.clone(), cx));
+            let components = cx.new(|cx| ComponentsPage::new(&prefix, prefs.clone(), cx));
             let hub = cx.new(|cx| {
                 cx.spawn_in(window, async move |hub: gpui::WeakEntity<Hub>, cx| {
                     while let Ok(args) = later.recv().await {
@@ -415,10 +432,30 @@ fn main() {
                     appearance: cx.new(|cx| AppearancePage::new(prefs.clone(), window, cx)),
                     windows: cx
                         .new(|cx| WindowsPage::new(prefix.clone(), prefs.clone(), window, cx)),
-                    speech: cx.new(|cx| SpeechPage::new(&prefix, prefs.clone(), cx)),
+                    speech: speech.clone(),
                     developer: cx.new(|cx| DeveloperPage::new(prefs.clone(), window, cx)),
-                    components: cx.new(|cx| ComponentsPage::new(&prefix, cx)),
+                    components: components.clone(),
                     about: cx.new(|_| AboutPage::new(&prefix)),
+                    _subscriptions: vec![
+                        cx.subscribe_in(
+                            &speech,
+                            window,
+                            |hub, _, _: &GetNaturalVoices, window, cx| {
+                                hub.components
+                                    .update(cx, |p, cx| p.focus(component_page::natural::KEY, cx));
+                                hub.show(Page::Components, cx);
+                                draw_now(window, cx);
+                            },
+                        ),
+                        cx.subscribe(
+                            &components,
+                            |hub, _, e: &component_page::Event, cx| match e {
+                                component_page::Event::NaturalVoicesChanged => {
+                                    hub.speech.update(cx, |p, cx| p.natural_voices_changed(cx))
+                                }
+                            },
+                        ),
+                    ],
                 }
             });
             let first = std::mem::take(&mut *pending.borrow_mut());
@@ -473,6 +510,11 @@ mod tests {
             Ok(Some((Page::Components, None)))
         );
         assert_eq!(
+            page(&["--page", "components:natural"]),
+            Ok(Some((Page::Components, Some("natural".into()))))
+        );
+        assert!(parse(&["--page", "components:nope"]).is_err());
+        assert_eq!(
             page(&["--page", "app:com.example.calc"]),
             Ok(Some((Page::Apps, Some("com.example.calc".into()))))
         );
@@ -493,6 +535,7 @@ mod tests {
             &["--page", "links"],
             &["--page", "windows"],
             &["--page", "speech"],
+            &["--page", "components:natural"],
             &[],
         ] {
             let parsed = parse(args).unwrap();

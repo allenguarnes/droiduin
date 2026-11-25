@@ -271,8 +271,20 @@ public class TextToSpeech {
         }
         return infos;
     }
+    /**
+     * As AOSP's {@code TtsEngines}: {@code Settings.Secure.TTS_DEFAULT_SYNTH} (the user's engine,
+     * read now) when the helper has it, else the helper's first.
+     */
     public String getDefaultEngine() {
+        String chosen = android.provider.Settings.Secure.getString(
+                mContext != null ? mContext.getContentResolver() : null,
+                android.provider.Settings.Secure.TTS_DEFAULT_SYNTH);
         synchronized (mLock) {
+            for (SpeechConnection.Engine e : mEngines) {
+                if (e.name.equals(chosen)) {
+                    return e.name;
+                }
+            }
             return mEngines.isEmpty() ? null : mEngines.get(0).name;
         }
     }
@@ -373,8 +385,28 @@ public class TextToSpeech {
             return mConnection != null ? Locale.getDefault() : null;
         }
     }
+    /**
+     * The current engine's voice for the default language: the user's voice for the engine
+     * (the hub's Speech page) when it speaks that language, as the helper picks it for an
+     * utterance with no voice, else the voice serving the language best.
+     */
     public android.speech.tts.Voice getDefaultVoice() {
-        return bestVoice(Locale.getDefault());
+        SpeechConnection.Engine engine;
+        synchronized (mLock) {
+            engine = mEngine;
+        }
+        Locale loc = Locale.getDefault();
+        List<Voice> voices = voices();
+        String chosen = engine != null ? SpeechConnection.defaultVoice(engine) : null;
+        if (voices != null && chosen != null) {
+            for (Voice v : voices) {
+                if (v.getName().equals(chosen)
+                        && iso3Language(v.getLocale()).equals(iso3Language(loc))) {
+                    return v;
+                }
+            }
+        }
+        return bestVoice(loc);
     }
     @Deprecated public java.util.Set<java.lang.String> getFeatures(java.util.Locale p0) {
         Voice v = bestVoice(p0);

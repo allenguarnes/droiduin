@@ -2,11 +2,14 @@ package android.webkit;
 
 /**
  * {@link CookieManager} over Chromium's cookie store in the {@code droiduin-webview} helper
- * (basic): set, get, remove all and flush go to the helper (started on first use when the
- * component is installed, even before any WebView exists; without it there are no cookies).
- * {@code setCookie} returns once Chromium stored the cookie, as on Android, so a following
- * {@code getCookie} sees it. Session cookies and expiry ({@code Max-Age}, {@code Expires}) are
- * Chromium's own; removing only session cookies is not supported and removes nothing.
+ * (basic): set, get, remove all, flush and whether any exists go to the helper (started on
+ * first use when the component is installed, even before any WebView exists; without it there
+ * are no cookies). Each call returns once Chromium did it, and the helper does them in call
+ * order, as Android's cookie task runner does: a {@code getCookie} or {@code hasCookies} sees
+ * every earlier set and removal, also while the helper is still starting, and a
+ * {@code ValueCallback} runs after its operation. Session cookies and expiry
+ * ({@code Max-Age}, {@code Expires}) are Chromium's own; removing only session cookies is not
+ * supported and removes nothing.
  */
 final class WebViewCookieManager extends CookieManager {
     static final WebViewCookieManager INSTANCE = new WebViewCookieManager();
@@ -54,7 +57,7 @@ final class WebViewCookieManager extends CookieManager {
 
     @Override
     public boolean hasCookies() {
-        return false;
+        return WebViewHost.start() && WebViewHost.nHasCookies();
     }
 
     @Override
@@ -64,12 +67,9 @@ final class WebViewCookieManager extends CookieManager {
 
     @Override
     public void removeAllCookies(ValueCallback<Boolean> callback) {
-        boolean running = WebViewHost.start();
-        if (running) {
-            WebViewHost.nRemoveAllCookies();
-        }
+        boolean any = WebViewHost.start() && WebViewHost.nRemoveAllCookies();
         if (callback != null) {
-            WebViewHost.post(() -> callback.onReceiveValue(running));
+            WebViewHost.post(() -> callback.onReceiveValue(any));
         }
     }
 
