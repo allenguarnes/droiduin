@@ -10,6 +10,8 @@
 #   with 10; the crash screen starts a service of :crash, in its own process;
 # - a `droiduin run` while only the crash screen runs reaches a new main process, whose
 #   activity ends the session.
+# - the crash screen's process opens its own connection to droiduin-system (lazily, through
+#   the sandbox host when sandboxed), registers a binder and finds it again.
 # Asserted from the shared log: each process's name and pid, Application.onCreate once per
 # process, the exit codes, the order where it is fixed, and that the outer `run` ends after
 # the last process (every exit is logged by then).
@@ -31,6 +33,13 @@ mkdir -p "$t/home"
 export HOME="$t/home" XDG_DATA_HOME="$t/xdg"
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$t/no-bus" DBUS_SYSTEM_BUS_ADDRESS="unix:path=$t/no-bus"
 unset AT_SPI_BUS_ADDRESS XDG_ACTIVATION_TOKEN
+# The broker's socket: never the desktop's (the gate gives each step its own). Short: socket
+# paths under it must fit in sun_path.
+if [ -z "${DROIDUIN_GATE_RT:-}" ]; then
+    export XDG_RUNTIME_DIR="$PWD/target/procs-rt"
+    rm -rf "$XDG_RUNTIME_DIR"
+    mkdir -m 700 "$XDG_RUNTIME_DIR"
+fi
 sleep 600 &
 victim=$!
 run=
@@ -97,6 +106,7 @@ D/Procs: crashed: stage 1 crash
 I/droiduin: process $pkg (pid $p3) exited with 10
 D/Procs: crash screen pid=$p4 counter=0
 D/Procs: CrashService onCreate process=$pkg:crash pid=$p4
+D/Procs: crash binder found itself true
 D/Procs: main onCreate stage=2 counter=0 pid=$p5 from=desktop
 D/Procs: crash screen done
 I/droiduin: process $pkg:crash (pid $p4) exited with 0

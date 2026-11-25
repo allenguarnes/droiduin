@@ -1,0 +1,58 @@
+package droiduin.app;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.os.Binder;
+import android.os.Parcel;
+
+/**
+ * Starting another app's activity through droiduin-system's activity manager
+ * ({@link AmClient}), for an intent no activity of this app takes. For
+ * {@code startActivityForResult} the caller passes a {@link ResultTo} binder; the broker
+ * calls it with the activity's result (or {@code RESULT_CANCELED} if the other app's process
+ * died first), which the caller gets in {@code onActivityResult}. The other side runs in
+ * {@link Launcher#startForOtherApp} and {@link ActivityTask}.
+ */
+final class RemoteActivities {
+    private RemoteActivities() {}
+
+    /**
+     * Whether another app took {@code intent}. Throws SecurityException when its activity
+     * is not exported or needs a permission the app lacks.
+     */
+    static boolean start(Activity caller, Intent intent, int requestCode) {
+        ResultTo to = caller != null && requestCode >= 0 ? new ResultTo(caller) : null;
+        int status = AmClient.startActivity(intent, to, requestCode);
+        if (status == AmClient.RESULT_DENIED) {
+            throw new SecurityException("Permission Denial: starting " + intent
+                    + ": not exported, or a permission is required");
+        }
+        return status == AmClient.RESULT_OK;
+    }
+
+    /** Where the broker sends an activity's result. */
+    private static final class ResultTo extends Binder {
+        final Activity mCaller;
+
+        ResultTo(Activity caller) {
+            mCaller = caller;
+        }
+
+        @Override
+        protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
+            if (!AmClient.fromSystem() || code != AmClient.SEND_RESULT) {
+                return false;
+            }
+            int requestCode = data.readInt();
+            int resultCode = data.readInt();
+            Intent result = data.readInt() != 0
+                    ? AmClient.readIntent(data, mCaller.getClassLoader()) : null;
+            if (android.util.Log.DIAGNOSTICS) {
+                android.util.Log.i("RemoteActivities", "Result " + resultCode + " for request "
+                        + requestCode + " from another app");
+            }
+            ActivityTask.postResult(mCaller, requestCode, resultCode, result);
+            return true;
+        }
+    }
+}

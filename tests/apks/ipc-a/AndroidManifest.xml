@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.example.ipc.a">
+    <uses-permission android:name="com.example.ipc.c.READ_NOTES" />
     <queries>
         <package android:name="com.example.ipc.b" />
+        <package android:name="com.example.ipc.c" />
     </queries>
     <application android:label="IPC A">
         <activity android:name=".MainActivity" android:exported="true">
@@ -11,5 +13,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name=".ComponentsActivity" android:exported="true" />
+        <receiver android:name=".PrivateReceiver" android:exported="false" />
     </application>
 </manifest>

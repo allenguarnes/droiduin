@@ -15,7 +15,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * Application ({@link ContentProvider#attachInfo}, which calls {@code onCreate}). This is
  * what runs {@code androidx.startup.InitializationProvider} and the like. Then
  * {@link android.content.ContentResolver} finds a provider by authority here, falling back to
- * the built-in system providers.
+ * the built-in system providers, then other apps' (through droiduin-system,
+ * {@link RemoteProviders}).
  */
 public final class Providers {
     private static final String TAG = "Providers";
@@ -61,13 +62,21 @@ public final class Providers {
 
     /**
      * The provider for {@code authority}: the app's own, else Android's built-in one
-     * ({@link SystemProviders}), else null (no such provider).
+     * ({@link SystemProviders}), else another app's ({@link RemoteProviders}), else null.
      */
     public static ContentProvider get(String authority) {
         if (authority == null) {
             return null;
         }
         ContentProvider provider = sByAuthority.get(authority);
-        return provider != null ? provider : SystemProviders.get(authority);
+        if (provider == null) {
+            provider = SystemProviders.get(authority);
+        }
+        return provider != null ? provider : RemoteProviders.get(authority);
+    }
+
+    /** This process's own provider for {@code authority}, or null. */
+    static ContentProvider own(String authority) {
+        return authority != null ? sByAuthority.get(authority) : null;
     }
 }

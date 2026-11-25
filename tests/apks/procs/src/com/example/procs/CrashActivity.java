@@ -18,7 +18,26 @@ public class CrashActivity extends Activity {
         super.onCreate(state);
         ProcsApp.log("crash screen pid=" + Process.myPid() + " counter=" + ProcsApp.sCounter);
         startService(new Intent(this, CrashService.class));
+        ProcsApp.log("crash binder " + binder());
         poll();
+    }
+
+    /**
+     * Whether this secondary process reaches droiduin-system: its connection opens on first
+     * use (through the sandbox host when sandboxed), registers a binder and finds it again.
+     */
+    private String binder() {
+        try {
+            Class<?> sm = Class.forName("android.os.ServiceManager");
+            android.os.Binder b = new android.os.Binder();
+            sm.getMethod("addService", String.class, android.os.IBinder.class)
+                    .invoke(null, "crash", b);
+            Object found = sm.getMethod("getService", String.class)
+                    .invoke(null, getPackageName() + "/crash");
+            return "found itself " + (found == b);
+        } catch (ReflectiveOperationException e) {
+            return "failed: " + e;
+        }
     }
 
     private void poll() {

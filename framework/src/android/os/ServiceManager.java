@@ -84,6 +84,19 @@ public final class ServiceManager {
         return BinderTransport.stats();
     }
 
+    /**
+     * droiduin-system's activity manager (cross-app services, broadcasts, providers,
+     * activities), connecting on first use.
+     */
+    public static IBinder activityManager() throws RemoteException {
+        return BinderTransport.activityManager();
+    }
+
+    /** Whether this process is connected to droiduin-system already. */
+    public static boolean isConnected() {
+        return BinderTransport.isOpen();
+    }
+
     /** The core services. */
     public static String[] listServices() {
         return CORE.keySet().stream().sorted().toArray(String[]::new);

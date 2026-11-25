@@ -93,6 +93,8 @@ const RESULT_NOT_FOUND: i32 = -1;
 const RESULT_DENIED: i32 = -2;
 const RESULT_FAILED: i32 = -3;
 
+/// The framework directory `droiduin run` exports to what it starts.
+const FRAMEWORK_ENV: &str = "DROIDUIN_FRAMEWORK";
 /// How long a started process has to attach.
 const START_TIMEOUT: Duration = Duration::from_secs(60);
 /// The largest request the activity manager keeps for later delivery.
@@ -355,6 +357,9 @@ impl Broker {
             .filter(|n| n.owner == Some(to))
             .map(|n| n.cookie)
         else {
+            if crate::verbose() {
+                eprintln!("I/droiduin-system: call {code} dropped: its binder is gone");
+            }
             if let Some(p) = payload {
                 self.am_release(p);
             }
@@ -421,8 +426,14 @@ impl Broker {
     fn am_start_process(&mut self, package: &str) {
         let started = self.am.droiduin.as_ref().map(|droiduin| {
             let mut command = Command::new(droiduin);
+            command.args(["run", "--log", "--background"]);
+            // The framework the apps of this broker run with (`droiduin run` exports it, and
+            // the broker inherits it from the app that started it); else the prefix's.
+            if let Some(framework) = std::env::var_os(FRAMEWORK_ENV).filter(|f| !f.is_empty()) {
+                command.arg("--framework").arg(framework);
+            }
             command
-                .args(["run", "--log", "--background", package])
+                .arg(package)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());

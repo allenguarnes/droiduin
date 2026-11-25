@@ -86,6 +86,8 @@ public final class ActivityTask {
     private boolean mRemoving;
     /** {@link #end} ran: the window is closed and the loop quits. */
     private boolean mEnded;
+    /** The broker result the next launched record reports to ({@link #startForOtherApp}). */
+    private long mNextRemoteResult;
     /** The bottom Activity's intent when finishing every Activity began. */
     private Intent mRootIntent;
     private final Runnable mCloseRequest;
@@ -223,6 +225,32 @@ public final class ActivityTask {
      * the loop. Of several intents only the last is created; the others are created when the
      * user goes back to them.
      */
+    /** Whether a task runs in this process (an activity is up or starting). */
+    static boolean isRunning() {
+        ActivityTask task = sCurrent;
+        return task != null && !task.mEnded;
+    }
+
+    /**
+     * Starts this app's activity {@code intent} (its component set) for another app; when it
+     * finishes, its result goes to the broker's result {@code remoteResult} (0: none).
+     */
+    static void startForOtherApp(Intent intent, long remoteResult) {
+        ActivityTask task = sCurrent;
+        List<ResolveInfo> found = task.mPackageManager.queryOwn(intent, 0);
+        if (found.isEmpty()) {
+            android.util.Log.w("ActivityTask", "No activity for " + intent);
+            if (remoteResult != 0) {
+                AmClient.activityResult(remoteResult, Activity.RESULT_CANCELED, null);
+            }
+            return;
+        }
+        ActivityInfo info = found.get(0).activityInfo;
+        task.mNextRemoteResult = remoteResult;
+        task.launch(null, new Intent[] {intent}, new ActivityInfo[] {info}, -1);
+        task.activate();
+    }
+
     public static void startActivities(Activity caller, Intent[] intents, int requestCode) {
         ActivityTask task = sCurrent;
         if (task == null) {
@@ -446,6 +474,10 @@ public final class ActivityTask {
                 }
                 return;
             }
+            if (component != null && !blocked && n == 1
+                    && RemoteActivities.start(caller, intent, requestCode)) {
+                return;
+            }
             if (component != null && !blocked) {
                 throw new ActivityNotFoundException("Unable to find explicit activity class {"
                         + component.flattenToShortString()
@@ -480,6 +512,9 @@ public final class ActivityTask {
                 if (requestCode >= 0 && caller != null) {
                     postResult(caller, requestCode, Activity.RESULT_CANCELED, null);
                 }
+                return;
+            }
+            if (n == 1 && RemoteActivities.start(caller, intent, requestCode)) {
                 return;
             }
             throw new ActivityNotFoundException("No Activity found to handle " + intent);
@@ -613,6 +648,8 @@ public final class ActivityTask {
             mStack.add(template.create(infos[i], intents[i], null, -1));
         }
         Launcher record = template.create(info, intent, resultTo, requestCode);
+        record.mRemoteResult = mNextRemoteResult;
+        mNextRemoteResult = 0;
         mStack.add(record);
         record.launchOrThrow();
         if (record.isResumed()) {
@@ -667,9 +704,21 @@ public final class ActivityTask {
         destroy(removed);
     }
 
-    /** Takes {@code record} off the stack and queues its result for its caller. */
+    /**
+     * Takes {@code record} off the stack and queues its result for its caller (here, or in
+     * another app: {@link Launcher#mRemoteResult}).
+     */
     private void remove(Launcher record, boolean ownResult) {
         mStack.remove(record);
+        if (record.mRemoteResult != 0) {
+            Activity activity = record.activity();
+            Intent[] data = new Intent[1];
+            int code = ownResult && activity != null ? AppAccess.get().result(activity, data)
+                    : Activity.RESULT_CANCELED;
+            AmClient.activityResult(record.mRemoteResult, code, data[0]);
+            record.mRemoteResult = 0;
+            return;
+        }
         Launcher to = record.mResultTo;
         if (to == null || record.mRequestCode < 0 || !mStack.contains(to)) {
             return;
@@ -707,6 +756,15 @@ public final class ActivityTask {
         }
         if (mWindow != null) {
             mWindow.close();
+        }
+        if (AppThread.attached()) {
+            // The process hosts components for other apps: it ends once idle (AppThread),
+            // and a later activity start opens a new task.
+            if (sCurrent == this) {
+                sCurrent = null;
+            }
+            AppThread.idle();
+            return;
         }
         final Runnable quit = new Runnable() {
             @Override
