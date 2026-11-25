@@ -58,7 +58,7 @@ The report ranks crash causes by how many apps they affect.
 Other good areas:
 
 - **Desktop integration**: anything where an app should behave like a native Linux app and doesn't (portals, file pickers, notifications, window behavior).
-- **Performance**: startup time and frame times. `tests/bench/scroll.sh` measures scrolling; `DROIDUIN_FRAMESTATS` records per-frame render times.
+- **Performance**: startup time and frame times. `tests/bench/scroll.sh` measures scrolling and layered-view animation; `DROIDUIN_FRAMESTATS` records per-frame render times.
 - **Bug reports**: an issue with the app's name and version, where it came from, and the log of `droiduin run` is useful even without a fix.
 
 ### Making a change
