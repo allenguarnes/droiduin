@@ -36,8 +36,13 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
             mWindow.closePanel(android.view.Window.FEATURE_OPTIONS_PANEL);
         }
     }
+    /**
+     * A PendingIntent whose {@code send(code)} delivers {@link #onActivityResult} to this
+     * Activity: {@code p0} as request code, the send's code as result code and {@code p1}
+     * (with the send's fill-in) as data, as AOSP.
+     */
     public android.app.PendingIntent createPendingResult(int p0, android.content.Intent p1, int p2) {
-        throw new droiduin.NotImplemented("android.app.Activity#createPendingResult(int,android.content.Intent,int)");
+        return PendingIntent.getActivityResult(this, p0, p1, p2);
     }
     @Deprecated public final void dismissDialog(int id) {
         final ManagedDialog md = mManagedDialogs != null ? mManagedDialogs.get(id) : null;
@@ -1279,11 +1284,59 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#startActivityFromChild(android.app.Activity,android.content.Intent,int,android.os.Bundle)");
     }
     @Deprecated public void startActivityFromFragment(android.app.Fragment p0, android.content.Intent p1, int p2) {
-        throw new droiduin.NotImplemented("android.app.Activity#startActivityFromFragment(android.app.Fragment,android.content.Intent,int)");
+        startActivityFromFragment(p0, p1, p2, null);
     }
+    /**
+     * As AOSP: starts {@code p1} for {@code p0}'s result, which goes to the fragment's
+     * {@code onActivityResult} under {@code p2} instead of this Activity's (see
+     * {@link #fragmentRequest}).
+     */
     @Deprecated public void startActivityFromFragment(android.app.Fragment p0, android.content.Intent p1, int p2, android.os.Bundle p3) {
-        throw new droiduin.NotImplemented("android.app.Activity#startActivityFromFragment(android.app.Fragment,android.content.Intent,int,android.os.Bundle)");
+        droiduin.app.ActivityTask.startActivities(this, new android.content.Intent[] {p1},
+                fragmentRequest(p0, p2));
     }
+    /** {@code Fragment.startIntentSenderForResult}, as {@link #startActivityFromFragment}. */
+    void startIntentSenderFromFragment(Fragment fragment, android.content.IntentSender intent,
+            int requestCode, android.content.Intent fillIn, int flagsMask, int flagsValues)
+            throws android.content.IntentSender.SendIntentException {
+        intent.sendForResult(this, fragmentRequest(fragment, requestCode), fillIn, flagsMask,
+                flagsValues);
+    }
+
+    /**
+     * The request code a fragment's {@code requestCode} travels under: AOSP sends the
+     * fragment's id ({@code mWho}) with the request; here a request of this Activity's own
+     * in a range apps don't use stands for it, and {@link #dispatchActivityResult} hands its
+     * result to the fragment under the fragment's code. -1 (no result) stays -1.
+     */
+    private int fragmentRequest(Fragment fragment, int requestCode) {
+        if (requestCode < 0) {
+            return -1;
+        }
+        int code = FIRST_FRAGMENT_REQUEST + mNextFragmentRequest;
+        mNextFragmentRequest = (mNextFragmentRequest + 1) % FRAGMENT_REQUESTS;
+        mFragmentRequests.put(code, new FragmentRequest(fragment, requestCode));
+        return code;
+    }
+
+    /**
+     * Delivers a result: to the fragment that asked for it (if it is still added to this
+     * Activity, as AOSP finds it by id), else to {@link #onActivityResult}.
+     */
+    private void dispatchActivityResult(int requestCode, int resultCode,
+            android.content.Intent data) {
+        FragmentRequest r = mFragmentRequests.get(requestCode);
+        if (r == null) {
+            onActivityResult(requestCode, resultCode, data);
+            return;
+        }
+        mFragmentRequests.remove(requestCode);
+        if (r.fragment().getActivity() == this) {
+            r.fragment().onActivityResult(r.requestCode(), resultCode, data);
+        }
+    }
+
+    private record FragmentRequest(Fragment fragment, int requestCode) {}
     public boolean startActivityIfNeeded(android.content.Intent p0, int p1) {
         return startActivityIfNeeded(p0, p1, null);
     }
@@ -1406,6 +1459,12 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     private droiduin.view.ToolbarActionBar mActionBar;
     private droiduin.view.ViewRoot mViewRoot;
     private final FragmentManagerImpl mFragments = new FragmentManagerImpl(this);
+    /** Fragments' pending requests by the code they travel under ({@link #fragmentRequest}). */
+    private final android.util.SparseArray<FragmentRequest> mFragmentRequests =
+            new android.util.SparseArray<>();
+    private int mNextFragmentRequest;
+    private static final int FIRST_FRAGMENT_REQUEST = 0x7f000000;
+    private static final int FRAGMENT_REQUESTS = 0x10000;
     private CharSequence mTitle;
     /**
      * {@link #overrideActivityTransition} per type (open, close) and the last
@@ -1920,7 +1979,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         @Override
         public void performActivityResult(Activity activity, int requestCode, int resultCode,
                 android.content.Intent data) {
-            activity.onActivityResult(requestCode, resultCode, data);
+            activity.dispatchActivityResult(requestCode, resultCode, data);
         }
 
         @Override

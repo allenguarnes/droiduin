@@ -43,7 +43,9 @@ import android.widget.Toast;
  * options menu with one action item and two overflow items. With -Dpopup.picker=date or =time
  * a DatePickerDialog (on 2025-03-14) or a 12-hour TimePickerDialog (at 9:30) opens from
  * onCreate; the date or time OK delivers is logged. With -Dpopup.prefs=probe or =live it
- * starts {@link PrefsActivity} instead and finishes.
+ * starts {@link PrefsActivity} instead and finishes. With -Dpopup.media=1 a MediaController
+ * anchored to the content runs through {@link #showMediaController} and stays up; with
+ * -Dpopup.media=live it is only shown, for real input.
  */
 public class MainActivity extends Activity {
     private static final String TAG = "Popup";
@@ -116,6 +118,9 @@ public class MainActivity extends Activity {
         registerForContextMenu(findViewById(R.id.toast));
         if (System.getProperty("popup.dialog") != null) {
             showDialog();
+        }
+        if (System.getProperty("popup.media") != null) {
+            showMediaController("live".equals(System.getProperty("popup.media")));
         }
         if (System.getProperty("popup.permission") != null) {
             requestPermissions(new String[] {"android.permission.ACCESS_FINE_LOCATION",
@@ -393,5 +398,105 @@ public class MainActivity extends Activity {
             }
         });
         toast.show();
+    }
+
+    /**
+     * A MediaController over a fake player (2:05 long, at 1:05): Back hides it, a 200 ms
+     * timeout hides it, then shown for good, its play/pause button, a media key, fast forward
+     * and next are used; each step and player call is logged. {@code live}: only shown.
+     */
+    private void showMediaController(final boolean live) {
+        final android.widget.MediaController mc = new android.widget.MediaController(this);
+        final boolean[] playing = {false};
+        mc.setMediaPlayer(new android.widget.MediaController.MediaPlayerControl() {
+            @Override public void start() {
+                playing[0] = true;
+                Log.d(TAG, "media start");
+            }
+            @Override public void pause() {
+                playing[0] = false;
+                Log.d(TAG, "media pause");
+            }
+            @Override public int getDuration() {
+                return 125000;
+            }
+            @Override public int getCurrentPosition() {
+                return 65000;
+            }
+            @Override public void seekTo(int pos) {
+                Log.d(TAG, "media seek " + pos);
+            }
+            @Override public boolean isPlaying() {
+                return playing[0];
+            }
+            @Override public int getBufferPercentage() {
+                return 50;
+            }
+            @Override public boolean canPause() {
+                return true;
+            }
+            @Override public boolean canSeekBackward() {
+                return true;
+            }
+            @Override public boolean canSeekForward() {
+                return true;
+            }
+            @Override public int getAudioSessionId() {
+                return 0;
+            }
+        });
+        mc.setPrevNextListeners(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Log.d(TAG, "media next");
+            }
+        }, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Log.d(TAG, "media prev");
+            }
+        });
+        final View anchor = findViewById(android.R.id.content);
+        mc.setAnchorView(anchor);
+        anchor.post(new Runnable() {
+            @Override
+            public void run() {
+                mc.show(0);
+                if (live) {
+                    Log.d(TAG, "media live");
+                    return;
+                }
+                boolean shown = mc.isShowing();
+                mc.dispatchKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN,
+                        android.view.KeyEvent.KEYCODE_BACK));
+                Log.d(TAG, "media shown=" + shown + " back=" + mc.isShowing());
+                mc.show(200);
+                anchor.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        Log.d(TAG, "media timeout=" + mc.isShowing());
+                        mc.show(0);
+                        View pause = mc.findViewById(id("pause"));
+                        TextView current = mc.findViewById(id("time_current"));
+                        TextView end = mc.findViewById(id("time"));
+                        Log.d(TAG, "media time=" + current.getText() + "/" + end.getText()
+                                + " button=" + pause.getContentDescription());
+                        pause.performClick();
+                        Log.d(TAG, "media button=" + pause.getContentDescription());
+                        mc.dispatchKeyEvent(new android.view.KeyEvent(
+                                android.view.KeyEvent.ACTION_DOWN,
+                                android.view.KeyEvent.KEYCODE_MEDIA_PAUSE));
+                        mc.findViewById(id("ffwd")).performClick();
+                        mc.findViewById(id("next")).performClick();
+                        Log.d(TAG, "media button=" + pause.getContentDescription());
+                    }
+                }, 600);
+            }
+        });
+    }
+
+    /** A framework id, as apps look up MediaController's buttons. */
+    private int id(String name) {
+        return getResources().getIdentifier(name, "id", "android");
     }
 }

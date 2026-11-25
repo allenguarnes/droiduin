@@ -5,8 +5,9 @@ package android.app;
  * attach/create/start/resume callbacks and the reverse as its Activity moves. One added to a
  * container gets a view ({@link #onCreateView}) put into the container before
  * {@link #onActivityCreated}, and removed after {@link #onDestroyView}; one without a
- * container gets an unattached view. Menus, transitions, child managers and state saving are
- * not implemented.
+ * container gets an unattached view. Activities it starts for a result report back to its
+ * {@link #onActivityResult} through its Activity. Menus, transitions, child managers and state
+ * saving are not implemented.
  */
 @Deprecated public class Fragment implements android.content.ComponentCallbacks2, android.view.View.OnCreateContextMenuListener {
     @Deprecated public Fragment() {
@@ -418,19 +419,28 @@ package android.app;
         throw new droiduin.NotImplemented("android.app.Fragment#shouldShowRequestPermissionRationale(java.lang.String)");
     }
     @Deprecated public void startActivity(android.content.Intent p0) {
-        throw new droiduin.NotImplemented("android.app.Fragment#startActivity(android.content.Intent)");
+        startActivity(p0, null);
     }
     @Deprecated public void startActivity(android.content.Intent p0, android.os.Bundle p1) {
-        throw new droiduin.NotImplemented("android.app.Fragment#startActivity(android.content.Intent,android.os.Bundle)");
+        host().startActivityFromFragment(this, p0, -1, p1);
     }
     @Deprecated public void startActivityForResult(android.content.Intent p0, int p1) {
-        throw new droiduin.NotImplemented("android.app.Fragment#startActivityForResult(android.content.Intent,int)");
+        startActivityForResult(p0, p1, null);
     }
+    /** Through the Activity, which hands the result to {@link #onActivityResult} (AOSP). */
     @Deprecated public void startActivityForResult(android.content.Intent p0, int p1, android.os.Bundle p2) {
-        throw new droiduin.NotImplemented("android.app.Fragment#startActivityForResult(android.content.Intent,int,android.os.Bundle)");
+        host().startActivityFromFragment(this, p0, p1, p2);
     }
     @Deprecated public void startIntentSenderForResult(android.content.IntentSender p0, int p1, android.content.Intent p2, int p3, int p4, int p5, android.os.Bundle p6) throws android.content.IntentSender.SendIntentException {
-        throw new droiduin.NotImplemented("android.app.Fragment#startIntentSenderForResult(android.content.IntentSender,int,android.content.Intent,int,int,int,android.os.Bundle)");
+        host().startIntentSenderFromFragment(this, p0, p1, p2, p3, p4);
+    }
+
+    /** The Activity this is attached to; as AOSP, starting from a detached fragment fails. */
+    private Activity host() {
+        if (mActivity == null) {
+            throw new IllegalStateException("Fragment " + this + " not attached to Activity");
+        }
+        return mActivity;
     }
     @Deprecated public void startPostponedEnterTransition() {
         throw new droiduin.NotImplemented("android.app.Fragment#startPostponedEnterTransition()");

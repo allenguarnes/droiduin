@@ -512,10 +512,12 @@ public final class ActivityTask {
 
     /**
      * Gives {@code caller} the result of what it started for {@code requestCode} outside the
-     * app (the host, the file chooser), from any thread: it gets {@code onActivityResult}
-     * from the main loop, before it next resumes (at once if it is resumed).
+     * app (the host, the file chooser) or a result PendingIntent sent
+     * ({@code Activity.createPendingResult}), from any thread: it gets
+     * {@code onActivityResult} from the main loop, before it next resumes (at once if it is
+     * resumed). Nothing happens once it has finished.
      */
-    static void postResult(final Activity caller, final int requestCode, final int resultCode,
+    public static void postResult(final Activity caller, final int requestCode, final int resultCode,
             final Intent data) {
         final ActivityTask task = sCurrent;
         if (task == null || caller == null || requestCode < 0) {

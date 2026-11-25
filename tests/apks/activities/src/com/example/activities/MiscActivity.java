@@ -10,11 +10,15 @@ import android.os.Bundle;
  * it), the Window.Callback panel defaults, default key modes, transition overrides (stored), the
  * requested orientation (manifest, then stored), window modes, start records and bubble metadata,
  * fragments (headless and in a container), activity options, action modes and the desktop
- * no-ops and answers, Second started through an IntentSender for a result, then Back.
+ * no-ops and answers, Second started through an IntentSender for a result, Second started by
+ * a fragment for its result, a createPendingResult intent sent, Android libcore's sun.misc
+ * Base64 classes (renamed by the translator), then Back.
  */
 public class MiscActivity extends LoggingActivity {
     /** The phase's progress, across the recreated instances. */
     static int sStep;
+    /** The createPendingResult intent, sent once. */
+    static android.app.PendingIntent sPending;
     /** The dialogs this instance created, by id. */
     final android.util.SparseArray<Dialog> mDialogs = new android.util.SparseArray<>();
 
@@ -74,10 +78,44 @@ public class MiscActivity extends LoggingActivity {
                         + getRequestedOrientation());
                 modes();
                 break;
-            case 2:
+            case 2: {
                 // Back from Second, started through an IntentSender for a result.
+                Asker asker = new Asker();
+                getFragmentManager().beginTransaction().add(asker, "asker").commitNow();
+                asker.startActivityForResult(new android.content.Intent(this,
+                        SecondActivity.class).putExtra("q", "result"), 3);
+                break;
+            }
+            case 3: {
+                // Back from Second, its result delivered to the fragment.
+                sPending = createPendingResult(5,
+                        new android.content.Intent().putExtra("a", "pending"),
+                        android.app.PendingIntent.FLAG_ONE_SHOT);
+                android.app.PendingIntent same = createPendingResult(5,
+                        new android.content.Intent().putExtra("a", "other"),
+                        android.app.PendingIntent.FLAG_NO_CREATE);
+                log("pending same=" + (same == sPending) + " activity=" + sPending.isActivity());
+                try {
+                    sPending.send(this, 42, new android.content.Intent().putExtra("b", "x"));
+                } catch (android.app.PendingIntent.CanceledException e) {
+                    log("pending " + e);
+                }
+                break;
+            }
+            case 4: {
+                // Resumed again after the pending result.
+                String again;
+                try {
+                    sPending.send(43);
+                    again = "sent";
+                } catch (android.app.PendingIntent.CanceledException e) {
+                    again = "Canceled";
+                }
+                log("pending again=" + again);
+                base64();
                 pressBack();
                 break;
+            }
             default:
                 break;
         }
@@ -384,6 +422,42 @@ public class MiscActivity extends LoggingActivity {
         super.onActivityResult(requestCode, resultCode, data);
         log("onActivityResult " + requestCode + " " + resultCode + " "
                 + (data != null ? data.getStringExtra("a") : null));
+    }
+
+    /** Started Second for its result, which comes back here, not to the Activity. */
+    public static class Asker extends android.app.Fragment {
+        @Override
+        public void onActivityResult(int requestCode, int resultCode,
+                android.content.Intent data) {
+            ((MiscActivity) getActivity()).log("fragment result " + requestCode + " "
+                    + resultCode + " " + data.getStringExtra("a"));
+        }
+    }
+
+    /**
+     * sun.misc.BASE64Encoder/Decoder (Android libcore; the translator renames them to the
+     * framework's): 60 bytes take a full line (76 characters, then a line break) and a short
+     * one, which only encodeBuffer ends; decoding gives the bytes back.
+     */
+    private void base64() {
+        byte[] data = new byte[60];
+        for (int i = 0; i < data.length; i++) {
+            data[i] = (byte) (i * 7);
+        }
+        sun.misc.BASE64Encoder encoder = new sun.misc.BASE64Encoder();
+        String plain = encoder.encode(data);
+        String buffer = encoder.encodeBuffer(data);
+        String round;
+        try {
+            round = String.valueOf(java.util.Arrays.equals(data,
+                    new sun.misc.BASE64Decoder().decodeBuffer(buffer)));
+        } catch (java.io.IOException e) {
+            round = e.toString();
+        }
+        log("base64 class=" + encoder.getClass().getName() + " encode=" + plain.length() + ","
+                + plain.indexOf('\n') + " buffer=" + buffer.length() + ","
+                + buffer.endsWith("\n") + " round=" + round + " short="
+                + encoder.encode(new byte[] {1, 2, 3}));
     }
 
     /** Calls the panel callbacks as the window does; the options menu has one item. */
