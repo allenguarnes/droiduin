@@ -55,7 +55,15 @@ impl Cage {
 
         let mut cmd = Command::new("cage");
         cmd.arg("--")
-            .args(["sh", "-c", "read _ && exec \"$@\"", "wl-inject-gate"])
+            .args([
+                "sh",
+                "-c",
+                // The app writes to the log alone (`WL_INJECT_APP_LOG`, when there is one):
+                // cage's and Xwayland's own messages go beside it, so they can't split app
+                // lines that tests match.
+                "read _ && if [ -n \"$WL_INJECT_APP_LOG\" ]; then exec \"$@\" >> \"$WL_INJECT_APP_LOG\" 2>&1; else exec \"$@\"; fi",
+                "wl-inject-gate",
+            ])
             .args(app)
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("WAYLAND_SOCKET")
@@ -75,9 +83,14 @@ impl Cage {
             .stdin(Stdio::piped())
             .process_group(0);
         if let Some(log) = log {
-            let f = File::create(log).map_err(|e| format!("create {}: {e}", log.display()))?;
+            File::create(log).map_err(|e| format!("create {}: {e}", log.display()))?;
+            let mut compositor = log.as_os_str().to_owned();
+            compositor.push(".compositor");
+            let compositor = PathBuf::from(compositor);
+            let f = File::create(&compositor)
+                .map_err(|e| format!("create {}: {e}", compositor.display()))?;
             let f2 = f.try_clone().map_err(|e| e.to_string())?;
-            cmd.stdout(f).stderr(f2);
+            cmd.env("WL_INJECT_APP_LOG", log).stdout(f).stderr(f2);
         }
         // SAFETY: prctl is async-signal-safe and touches no parent state.
         unsafe {

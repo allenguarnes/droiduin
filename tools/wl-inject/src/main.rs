@@ -10,6 +10,9 @@
 //!
 //! cage renders with pixman (CPU) unless `--renderer` names another wlroots renderer:
 //! `gles2` or `vulkan` run cage's headless output on the GPU, so it accepts dmabufs.
+//!
+//! `--log FILE` gets the app's output only (what `wait-log` reads); cage's and Xwayland's own
+//! messages go to `FILE.compositor`.
 
 mod cage;
 mod keymap;
