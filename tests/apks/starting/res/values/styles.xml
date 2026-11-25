@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="window">#3366cc</color>
+    <color name="launch">#6633cc</color>
+    <!-- The plain variant: a colored window background. -->
+    <style name="Theme.Slow" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/window</item>
+    </style>
+    <!-- The layers variant: a launch screen drawable as the window background. -->
+    <style name="Theme.Layers" parent="Theme.Slow">
+        <item name="android:windowBackground">@drawable/launch</item>
+    </style>
+</resources>

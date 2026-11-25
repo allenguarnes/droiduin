@@ -496,6 +496,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             native("nDestroy", "(I)V", destroy as *mut c_void),
             native("nIdleInhibit", "(IZ)V", idle_inhibit as *mut c_void),
             native("nSetOpaque", "(IZZ)V", set_opaque as *mut c_void),
+            native("nSetStarting", "(IIJ)V", set_starting as *mut c_void),
             native(
                 "nSetCaptionColor",
                 "(II)V",
@@ -857,6 +858,18 @@ extern "system" fn idle_inhibit(_: JNIEnv, _: JClass, id: jint, on: jboolean) {
 
 extern "system" fn set_opaque(_: JNIEnv, _: JClass, id: jint, opaque: jboolean, holes: jboolean) {
     with_display(|d| d.set_opaque(id as u32, opaque != 0, holes != 0));
+}
+
+/// Shows toplevel `id`'s starting window until its first frame: `argb` with the picture
+/// handle `picture` (0: none; ownership passes here) centered over it.
+extern "system" fn set_starting(_: JNIEnv, _: JClass, id: jint, argb: jint, picture: jlong) {
+    // SAFETY: a nonzero handle is a `Box<Picture>` from `nRecordPicture` whose ownership the
+    // caller hands over; it is never used again on the Java side.
+    let picture = (picture != 0).then(|| *unsafe { Box::from_raw(picture as *mut Picture) });
+    with_display(|d| {
+        d.set_starting(id as u32, argb as u32, picture);
+        Ok(())
+    });
 }
 
 /// Paints toplevel `id`'s title bar in `argb` (0 or translucent: the neutral bar).

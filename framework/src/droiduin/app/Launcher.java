@@ -610,7 +610,8 @@ public final class Launcher {
                 || System.getenv("WAYLAND_DISPLAY") == null;
         droiduin.display.Window window = headless ? null
                 : droiduin.display.Window.open(title(label, packageName, resources),
-                        packageName, resources.get());
+                        packageName, resources.get(), theme,
+                        () -> resources.applicationInfo(packageName, dataDir).icon);
         if (window == null) {
             window = droiduin.display.Window.headless(resources.get());
         }

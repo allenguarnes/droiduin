@@ -40,7 +40,9 @@ import droiduin.view.ViewRoot;
  * snapshotted at its last frame.
  *
  * <p>An opaque root ({@link FrameSink#setOpaque}) makes the toplevel opaque: its frames start
- * from black and, without SurfaceView holes, its surface is its opaque region.
+ * from black and, without SurfaceView holes, its surface is its opaque region. Until the first
+ * root draws, the toplevel shows the launching activity's starting window
+ * ({@link StartingWindow}), opaque unless that activity is translucent.
  *
  * <p>Desktop integration: the toplevel's {@code app_id} is the app's desktop file id; its
  * title follows the attached Activity's title ({@link #titleChanged}, else its label), and
@@ -208,9 +210,13 @@ public final class Window extends Surface implements FrameSink {
     /**
      * Connects to the Wayland display, opens a toplevel titled {@code title} and waits for
      * its first configure, which sets {@code resources}' metrics to the window's size and
-     * density. Returns null when there is no display.
+     * density. Until the app's first frame, the toplevel shows the starting window of an
+     * activity themed {@code theme} ({@link StartingWindow}; {@code appIcon} gives the app's
+     * icon) and, unless that activity is translucent, is opaque. Returns null when there is no
+     * display.
      */
-    public static Window open(String title, String packageName, Resources resources) {
+    public static Window open(String title, String packageName, Resources resources, int theme,
+            java.util.function.IntSupplier appIcon) {
         sAppLabel = title;
         if (!Bridge.connect()) {
             return null;
@@ -229,6 +235,16 @@ public final class Window extends Surface implements FrameSink {
         }
         sMain = w;
         w.updateIdleInhibit();
+        // Before the configure: the window's first buffer shows it.
+        StartingWindow starting = StartingWindow.resolve(resources, theme, appIcon);
+        if (starting != null) {
+            w.setOpaque(true, false);
+            Bridge.setStarting(w.mId, starting.color, 0);
+            if (starting.themed) {
+                w.mCaptionColor = starting.color;
+                Bridge.setCaptionColor(w.mId, starting.color);
+            }
+        }
         final long deadline = SystemClock.uptimeMillis() + CONFIGURE_TIMEOUT_MS;
         while (!w.mConfigured) {
             long left = deadline - SystemClock.uptimeMillis();
@@ -238,6 +254,13 @@ public final class Window extends Surface implements FrameSink {
                 break;
             }
             Bridge.poll((int) left);
+        }
+        if (starting != null && starting.hasPicture() && w.mConfigured) {
+            // At the configured size and density.
+            long picture = starting.record(resources, w.mWidth, w.mHeight);
+            if (picture != 0) {
+                Bridge.setStarting(w.mId, starting.color, picture);
+            }
         }
         return w;
     }
@@ -376,8 +399,8 @@ public final class Window extends Surface implements FrameSink {
     }
 
     /** {@link #topColor}: no view there has a background, or its color is unknown. */
-    private static final long NO_BACKGROUND = -1;
-    private static final long UNKNOWN_COLOR = -2;
+    static final long NO_BACKGROUND = -1;
+    static final long UNKNOWN_COLOR = -2;
 
     /**
      * The background color (ARGB, as an unsigned value) of the innermost view at
@@ -400,7 +423,14 @@ public final class Window extends Surface implements FrameSink {
                 }
             }
         }
-        android.graphics.drawable.Drawable bg = v.getBackground();
+        return solidColor(v.getBackground());
+    }
+
+    /**
+     * The color (ARGB, as an unsigned value) background {@code bg} fills its bounds with:
+     * {@link #UNKNOWN_COLOR} when it is not a solid color, {@link #NO_BACKGROUND} for none.
+     */
+    static long solidColor(android.graphics.drawable.Drawable bg) {
         if (bg == null) {
             return NO_BACKGROUND;
         }
