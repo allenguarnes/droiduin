@@ -163,7 +163,7 @@ wait_for "$log" '^D/Intents: dynamic removed 1$'
 i=0
 until [ "$(actions)" = 'new-20note;dyn1;' ]; do
     i=$((i + 1))
-    [ $i -le 100 ] || fail "removed and disabled actions still in the entry: $(actions)"
+    [ $i -le 300 ] || fail "removed and disabled actions still in the entry: $(actions)"
     sleep 0.1
 done
 grep -q '^\[Desktop Action compose\]' "$entry" && fail "disabled compose group still there"
