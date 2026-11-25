@@ -10,7 +10,8 @@
 # checks requestFocusFromTouch leaving touch mode), a sixth checks that screen wake locks and
 # keep-screen-on put a Wayland idle inhibitor on the window (and partial wake locks don't), a
 # seventh sets the cursor from views' pointer icons, an eighth scrolls a row of chips by mouse
-# drag and Shift+wheel, and a ninth (headless) feeds an EditText input method edits.
+# drag and Shift+wheel, a ninth releases a (stand-in) Compose pull-to-refresh after a wheel,
+# and a tenth (headless) feeds an EditText input method edits.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -390,6 +391,60 @@ if [ "$got" != "$want" ]; then
     echo "$got" >&2
     exit 1
 fi
+# Pull-to-refresh under the wheel: Compose releases a pull only on a fling, which it skips
+# after a wheel, so the display layer ends a still wheel burst with an empty touchpad swipe
+# (DOWN, UP) to the Compose view under it. The app's stand-in Compose view (300 px at the top)
+# pulls an orange bar on a wheel up or a drag down and releases it on a pan's or a drag's end:
+# the bar is not there at rest, shows while the wheel or a mouse drag pulls, and is gone after
+# the wheel burst, the release and a touchpad swipe. A wheel over the plain Button below
+# doesn't click it: Views never get the empty swipe.
+plog=$root/pull.log
+cat > "$root/pull-steps" <<'EOF'
+wait-log "^I/Window: First frame on screen" 30000
+move 640 600
+wait 300
+expect-pixel 640 20 #eeedf4 8
+scroll 640 150 0 -3
+wait 100
+expect-pixel 640 20 #ff4500 8
+wait 1000
+expect-pixel 640 20 #eeedf4 8
+down 640 100
+move 640 130
+move 640 160
+wait 200
+expect-pixel 640 20 #ff4500 8
+up
+wait 300
+expect-pixel 640 20 #eeedf4 8
+swipe 640 150 -200
+wait 300
+expect-pixel 640 20 #eeedf4 8
+scroll 640 350 0 -3
+wait 1000
+key Escape
+wait-exit 30000
+EOF
+target/debug/wl-inject --log "$plog" --script "$root/pull-steps" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dinteractive.pull=1 \
+    tests/apks/interactive/build/interactive.apk || {
+    echo "FAIL: pull phase failed; app log:" >&2
+    grep -v '\[INFO\]' "$plog" >&2 || true
+    exit 1
+}
+got=$(grep '^D/Pull: ' "$plog" | sed 's/^D\/Pull: //')
+want='pulled
+released by pan
+pulled
+released by drag
+pulled
+released by pan'
+if [ "$got" != "$want" ]; then
+    echo "FAIL: pull-to-refresh release: got" >&2
+    echo "$got" >&2
+    exit 1
+fi
 # Input methods: cage offers no zwp_text_input_v3, so the app (headless) feeds its focused
 # EditText the edits the display layer hands over after converting the protocol's events
 # (byte offsets to UTF-16 is unit-tested in display/text_input.rs): preedit as underlined
@@ -423,4 +478,4 @@ if [ "$got" != "$want" ]; then
 fi
 log=$ilog
 check "EditText served" '^D/InputMethodManager: serving android.widget.EditText inputType 0x20001$'
-echo "ok: input (5 clicks, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links; back callbacks; selectable text; idle inhibit; drag and Shift+wheel scrolling; input method edits)"
+echo "ok: input (5 clicks, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links; back callbacks; selectable text; idle inhibit; drag and Shift+wheel scrolling; pull release after a wheel; input method edits)"
