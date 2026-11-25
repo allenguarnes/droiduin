@@ -5,7 +5,8 @@
 //! user agent's client hints, no `window.chrome`, in cross-site frames too through
 //! auto-attached sessions), and what CEF's C API lacks: clearing the
 //! cache, the session history and an origin's storage, freezing pages (`pauseTimers`), the
-//! page scale (`zoomIn`/`zoomOut`), and `Page.printToPDF` for printing. Plus the little JSON
+//! page scale (`zoomIn`/`zoomOut`), `Page.printToPDF` for printing, and the main frame's id
+//! and same-document navigations (`Page.navigatedWithinDocument`). Plus the little JSON
 //! this takes: string escaping, finding the evaluated value in a method result, and the
 //! printed PDF's base64.
 
@@ -122,6 +123,25 @@ pub fn attached_target(params: &str) -> Option<(String, bool)> {
 /// The session id from `Target.detachedFromTarget`'s params.
 pub fn detached_session(params: &str) -> Option<String> {
     string_field(params, 0, "sessionId")
+}
+
+/// The page's own target, whose id is its main frame's DevTools id (see [`target_id`]).
+pub fn get_target_info(id: i32) -> String {
+    format!("{{\"id\":{id},\"method\":\"Target.getTargetInfo\"}}")
+}
+
+/// The target id from `Target.getTargetInfo`'s result.
+pub fn target_id(result: &str) -> Option<String> {
+    let info = field(result.as_bytes(), 0, "targetInfo")?;
+    string_field(result, info.0, "targetId")
+}
+
+/// The frame id and new URL from `Page.navigatedWithinDocument`'s params.
+pub fn navigated_within_document(params: &str) -> Option<(String, String)> {
+    Some((
+        string_field(params, 0, "frameId")?,
+        string_field(params, 0, "url")?,
+    ))
 }
 
 /// Member `name` of the object at `at`, a string without escapes (as ids and types are).
@@ -458,6 +478,22 @@ mod tests {
         assert_eq!(
             in_session(&run_if_waiting(4), "AB12"),
             r#"{"sessionId":"AB12","id":4,"method":"Runtime.runIfWaitingForDebugger"}"#
+        );
+    }
+
+    #[test]
+    fn page_navigations() {
+        let info =
+            r#"{"targetInfo":{"targetId":"F1","type":"page","title":"t","url":"https://x/"}}"#;
+        assert_eq!(target_id(info), Some("F1".into()));
+        assert_eq!(
+            get_target_info(7),
+            r#"{"id":7,"method":"Target.getTargetInfo"}"#
+        );
+        let within = r#"{"frameId":"F1","url":"https://x/c#d","navigationType":"historyApi"}"#;
+        assert_eq!(
+            navigated_within_document(within),
+            Some(("F1".into(), "https://x/c#d".into()))
         );
     }
 }

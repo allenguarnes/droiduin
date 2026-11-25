@@ -941,6 +941,7 @@ fn java_exception(env: &mut JNIEnv) -> Option<String> {
 /// | Copied | | | text | |
 /// | ContextMenu | flags | x << 16 \| y (clamped to 0..65535) | | |
 /// | CreateWindow | dialog 1, gesture 2 | | url | |
+/// | VisitedHistory | reload | | url | |
 ///
 /// `SslError` and `History` carry bytes and lists: they go to `WebViewHost.onSslError` and
 /// `onHistory` instead.
@@ -1122,6 +1123,9 @@ fn deliver(event: Event) {
             proxy,
         } => (*view, *id as i32, i32::from(*proxy), Some(host), realm),
         Event::Copied { view, text } => (*view, 0, 0, Some(text), ""),
+        Event::VisitedHistory { view, url, reload } => {
+            (*view, i32::from(*reload), 0, Some(url), "")
+        }
         Event::CreateWindow {
             view,
             url,

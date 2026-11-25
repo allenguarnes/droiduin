@@ -61,6 +61,7 @@ final class WebViewHost {
     static final int EV_COPIED = 23;
     static final int EV_CONTEXT_MENU = 24;
     static final int EV_CREATE_WINDOW = 25;
+    static final int EV_VISITED_HISTORY = 26;
 
     // Request constants (webview::protocol::{nav, mouse, key}).
     static final int NAV_RELOAD = 0;

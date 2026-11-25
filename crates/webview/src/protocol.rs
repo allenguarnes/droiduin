@@ -538,6 +538,10 @@ messages! {
         /// a link or form with a new target) showing `url`: the app's `onCreateWindow` may give
         /// a WebView, which loads it. `dialog`: a popup with window features.
         25 CreateWindow { view: u32, url: String, dialog: bool, gesture: bool },
+        /// The main frame committed a navigation to `url`, a new document or within its
+        /// document (`pushState`, `replaceState`, a fragment): the app's
+        /// `doUpdateVisitedHistory`. `reload`: the navigation was a reload.
+        26 VisitedHistory { view: u32, url: String, reload: bool },
     }
 }
 
@@ -815,7 +819,7 @@ mod tests {
         assert_eq!(u16::from_le_bytes([buf[4], buf[5]]), e.kind());
         assert!(Event::KINDS.contains(&(e.kind(), "Progress")));
         assert_eq!(Request::KINDS.len(), 33);
-        assert_eq!(Event::KINDS.len(), 25);
+        assert_eq!(Event::KINDS.len(), 26);
     }
 
     #[test]

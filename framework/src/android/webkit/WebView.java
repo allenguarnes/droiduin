@@ -1064,6 +1064,14 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
             case WebViewHost.EV_CURSOR:
                 showCursor(PointerIcon.getSystemIcon(getContext(), a));
                 break;
+            case WebViewHost.EV_VISITED_HISTORY:
+                // Every main-frame commit, within the document too (pushState, a fragment),
+                // where it is the only callback besides onPageFinished for a fragment.
+                mUrl = s1;
+                if (mClient != null) {
+                    mClient.doUpdateVisitedHistory(this, s1, a != 0);
+                }
+                break;
             case WebViewHost.EV_STATE:
                 if (s1 != null && !s1.isEmpty()) {
                     mUrl = s1;
