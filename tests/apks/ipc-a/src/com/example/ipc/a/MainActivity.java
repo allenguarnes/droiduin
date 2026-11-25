@@ -184,6 +184,15 @@ public class MainActivity extends Activity {
             log("echo 2000000 too large");
         }
         log("still working " + ipc.add(1, 1));
+        // Reported, not checked: the round trip of a small call, warmed up.
+        for (int i = 0; i < 2000; i++) {
+            ipc.add(i, 1);
+        }
+        long t0 = System.nanoTime();
+        for (int i = 0; i < 2000; i++) {
+            ipc.add(i, 1);
+        }
+        Log.i(TAG, "latency " + (System.nanoTime() - t0) / 2000 / 1000 + " us per call");
         if (!die) {
             return;
         }

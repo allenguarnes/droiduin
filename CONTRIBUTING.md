@@ -90,6 +90,7 @@ crates/webview/     droiduin-webview, the Chromium (CEF) helper process
 crates/prefix/      the ~/.droiduin layout, shared by the CLI and the hub
 crates/settings/    Android global settings: the store, host desktop sync, the Material You palette
 crates/dbus-lite/   a small blocking D-Bus client and service library
+crates/system/      droiduin-system, the per-user Binder broker between apps (socket-activated), and its wire protocol
 framework/src/      Droiduin's android.* framework in Java (handwritten and AOSP-derived)
 framework/gen/      generated API stubs (never committed)
 framework/apache-http/ the org.apache.http.legacy shared library (AOSP external/apache-http), a jar beside framework.jar
@@ -107,11 +108,12 @@ tests/              end-to-end tests (see Testing)
 2. **Run** (`run.rs`, `sandbox/`, `jvm.rs`, `cds.rs`). Before the JVM starts, `run` enters the app sandbox (user, mount and PID namespaces, `sandbox/mounts.rs`) and starts `droiduin sandbox-host`, which holds the real D-Bus connections behind a filter (`dbus_proxy.rs`) and does the app's few host requests. PID 1 of the namespace (or `run` itself without one) supervises the app's processes (`supervisor.rs`): one per `android:process` name that declares an activity, each with its own JVM; other components run in the main process. Each app process then creates a HotSpot JVM through the JNI invocation API, with the framework jar, the shared library jars the app uses (`<uses-library>`, or org.apache.http.legacy below targetSdk 28) and the app jar. Startup maps a per-app JDK 25 AOT cache (`cds.rs`) of the JDK, framework and app classes, already loaded and linked, with method profiles: the first run records it and a detached `droiduin aot-cache` creates it after that run exits, so no launch waits for it.
 3. **Framework** (`framework/src`). `android.*` classes are ours. They start from stubs that `apigen` generates from AOSP's public API files, so the full public API exists. Members we haven't implemented throw `droiduin.NotImplemented`.
 4. **Natives** (`crates/droiduin/src/natives`). The framework calls into Rust for drawing (Skia), windows and input (Wayland), resources, audio, media, SQLite, D-Bus services and the NDK loader. Drawing is recorded on the app's thread and replayed on a render thread, on the GPU when available.
+5. **Binder between apps** (`crates/system`, `framework/src/android/os/BinderTransport.java`). Calls within an app stay plain Java calls. A call to another app's binder goes through `droiduin-system`, a small per-user broker (one thread on epoll, started by a systemd socket unit or by the first app that needs it, gone when idle). Each app gets its connection from trusted code (the sandbox host, `sandbox/host.rs`), and the broker stamps every call with the caller's uid, which `droiduin install` gives each package in `packages.list`, so an app can't pose as another.
 
 ### Design principles
 
 - **Own the stack.** Droiduin reimplements Android's framework instead of running Android. Dependencies are permissively licensed. Code derived from AOSP keeps its license header.
-- **Go beyond Android.** Prefer designs Android can't use: translate once and cache, batch drawing across JNI, zero-copy buffers to Wayland, no zygote and no binder.
+- **Go beyond Android.** Prefer designs Android can't use: translate once and cache, batch drawing across JNI, zero-copy buffers to Wayland, no zygote, and no binder round-trips within an app (Binder only between apps).
 - **Fast by default, measured.** Hot paths are translation, per-frame rendering and the input loop. Optimize from release-build timings, and include before and after numbers.
 
 ## Code conventions
@@ -172,7 +174,7 @@ Tests must never touch the desktop session they run in:
 - **Use a private D-Bus bus.** Tests that need D-Bus start their own bus with a config that allows no service activation (copy `tests/hub/bus.conf`), never the session bus.
 - **Kill only what you started.** Kill processes by the PIDs your test started, never by name pattern.
 
-Apps run sandboxed in tests too: a path an app reads or writes outside the prefix must be named on the command line (`-J-D…` options are bound read-write) or live outside your home. `tests/framework/sandbox.sh` checks the sandbox itself, `tests/framework/documents.sh` the document picker, `tests/framework/media.sh` the media store, and `tests/framework/packages.sh` package archives, split APKs and bundles, PackageInstaller sessions, package visibility and uninstall confirmation. `tests/compat/mihon.sh` (opt-in) runs Mihon against a local extension store, and `tests/compat/reddit.sh` (opt-in; `REDDIT_APKS` names a folder with Reddit's `base.apk` and splits) checks that Reddit reaches its welcome screen. The Hub's own tests (`tests/hub/smoke.sh`, `tests/hub/launch.sh`, `tests/hub/stop.sh`) are opt-in too and run it in a headless cage.
+Apps run sandboxed in tests too: a path an app reads or writes outside the prefix must be named on the command line (`-J-D…` options are bound read-write) or live outside your home. `tests/framework/sandbox.sh` checks the sandbox itself, `tests/framework/documents.sh` the document picker, `tests/framework/media.sh` the media store, `tests/framework/packages.sh` package archives, split APKs and bundles, PackageInstaller sessions, package visibility and uninstall confirmation, and `tests/framework/ipc.sh` Binder calls between two apps (`tests/apks/ipc-a`, `tests/apks/ipc-b`) through `droiduin-system`. `tests/compat/mihon.sh` (opt-in) runs Mihon against a local extension store, and `tests/compat/reddit.sh` (opt-in; `REDDIT_APKS` names a folder with Reddit's `base.apk` and splits) checks that Reddit reaches its welcome screen. The Hub's own tests (`tests/hub/smoke.sh`, `tests/hub/launch.sh`, `tests/hub/stop.sh`) are opt-in too and run it in a headless cage.
 
 ### Useful environment variables
 

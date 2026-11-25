@@ -99,10 +99,10 @@ extern "system" fn send(
         buf.resize(head_len + data_len, 0);
         let (h, d) = buf.split_at_mut(head_len);
         let copied = env
-            .get_byte_array_region(&head, 0, bytemuck_i8(h))
+            .get_byte_array_region(&head, 0, as_jbytes(h))
             .and_then(|()| match data_len {
                 0 => Ok(()),
-                _ => env.get_byte_array_region(&data, 0, bytemuck_i8(d)),
+                _ => env.get_byte_array_region(&data, 0, as_jbytes(d)),
             });
         if copied.is_err() {
             return -libc::EINVAL;
@@ -172,7 +172,7 @@ extern "system" fn recv(env: JNIEnv, _: JClass, fd: jint, fds_out: JIntArray) ->
 }
 
 /// `u8` bytes as the `i8` JNI copies into.
-fn bytemuck_i8(b: &mut [u8]) -> &mut [i8] {
+fn as_jbytes(b: &mut [u8]) -> &mut [i8] {
     // SAFETY: u8 and i8 have the same size and alignment, and every bit pattern is valid.
     unsafe { std::slice::from_raw_parts_mut(b.as_mut_ptr().cast(), b.len()) }
 }
