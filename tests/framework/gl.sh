@@ -25,6 +25,11 @@
 #    SurfaceView in a 200x150 parent, wider than the window too. Only the parent's part of it
 #    shows, uncropped and unscaled; scrolling the parent re-crops the static frame, scrolling it
 #    out of view hides the surface, and scrolling back shows it again.
+# 2b. Alpha in an opaque window (-Dgl.alpha=1), live in cage: CLEAR in a hardware-layer view
+#    and DST_OUT in a RenderNode compositing layer without paint erase only their own drawing
+#    (the parent shows); CLEAR without a layer and an empty SurfaceView's hole show black, as
+#    on Android. When weston is installed, on its headless desktop (pixman, a screenshot through
+#    weston-screenshooter): those black parts are the window's backdrop, not the desktop.
 # 3. TextureViews (-Dgl.texture=1), headless then live in cage: one an EGL14 thread renders
 #    into through its SurfaceTexture (purple, top half yellow: the read back keeps the frame
 #    upright), one filled through lockCanvas and drawn with a transform squeezing it into its
@@ -82,22 +87,45 @@ DROIDUIN_ROOT="$root/prefix" timeout 60 target/debug/droiduin run --framework ta
     -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 "-J-Ddroiduin.snapshot=$PWD/$snap" "$apk" \
     > "$root/snapshot.log" 2>&1 || fail "snapshot run" "$root/snapshot.log"
 [ -f "$snap" ] || fail "no snapshot" "$root/snapshot.log"
-# expect-pixel for a PNG: <x> <y> <#rrggbb> triples, each within 4 per channel.
+# expect-pixel for a PNG: <x> <y> <#rrggbb> triples, each within 4 per channel. With
+# @#rrggbb first, coordinates are relative to the first pixel of that color (row by row).
 cat > "$root/Probe.java" <<'EOF'
 public class Probe {
+    static boolean near(int got, int want) {
+        for (int s = 0; s < 24; s += 8) {
+            if (Math.abs((got >> s & 0xff) - (want >> s & 0xff)) > 4) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public static void main(String[] a) throws Exception {
         java.awt.image.BufferedImage img = javax.imageio.ImageIO.read(new java.io.File(a[0]));
-        int fails = 0;
-        for (int i = 1; i + 2 < a.length; i += 3) {
-            int x = Integer.parseInt(a[i]), y = Integer.parseInt(a[i + 1]);
-            int got = img.getRGB(x, y), want = Integer.parseInt(a[i + 2].substring(1), 16);
-            for (int s = 0; s < 24; s += 8) {
-                if (Math.abs((got >> s & 0xff) - (want >> s & 0xff)) > 4) {
-                    System.err.printf("FAIL: %s (%d,%d) is #%06x, want #%06x%n", a[0], x, y,
-                            got & 0xffffff, want);
-                    fails++;
-                    break;
+        int fails = 0, ox = 0, oy = 0, first = 1;
+        if (a.length > 1 && a[1].startsWith("@")) {
+            int origin = Integer.parseInt(a[1].substring(2), 16);
+            first = 2;
+            find:
+            for (oy = 0; oy < img.getHeight(); oy++) {
+                for (ox = 0; ox < img.getWidth(); ox++) {
+                    if (near(img.getRGB(ox, oy), origin)) {
+                        break find;
+                    }
                 }
+            }
+            if (oy == img.getHeight()) {
+                System.err.printf("FAIL: %s has no %s pixel%n", a[0], a[1].substring(1));
+                System.exit(1);
+            }
+        }
+        for (int i = first; i + 2 < a.length; i += 3) {
+            int x = ox + Integer.parseInt(a[i]), y = oy + Integer.parseInt(a[i + 1]);
+            int got = img.getRGB(x, y), want = Integer.parseInt(a[i + 2].substring(1), 16);
+            if (!near(got, want)) {
+                System.err.printf("FAIL: %s (%d,%d) is #%06x, want #%06x%n", a[0], x, y,
+                        got & 0xffffff, want);
+                fails++;
             }
         }
         System.exit(fails == 0 ? 0 : 1);
@@ -223,6 +251,61 @@ target/debug/wl-inject --size 420x900 --log "$clip" --script "$root/steps-clip" 
     -J-Ddroiduin.density=1 -J-Dgl.clip=1 "$apk" || fail "live clipped SurfaceView" "$clip"
 cat "$root/clip-snapshot.log" "$clip" >> "$log"
 
+# ---- 2b. alpha left in an opaque window ----
+# Panels at (20,20), (140,20), (260,20), (140,140), (260,140) on teal; their middles are
+# probed. Cage composites over black, so it shows the layers (teal) but not the backdrop.
+cat > "$root/steps-alpha" <<STEPS
+wait-log "^I/Window: First frame on screen" 30000
+wait-log "^D/Gl: alpha drawn" 15000
+wait 500
+screenshot $root/alpha.png
+expect-pixel 70 70 #00897b 4
+expect-pixel 30 30 #e53935 4
+expect-pixel 190 70 #000000 4
+expect-pixel 310 70 #00897b 4
+expect-pixel 190 190 #000000 4
+expect-pixel 310 190 #00897b 4
+key Escape
+wait-exit 30000
+STEPS
+alpha=$root/alpha.log
+target/debug/wl-inject --size 420x900 --log "$alpha" --script "$root/steps-alpha" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dgl.alpha=1 "$apk" || fail "live alpha in an opaque window" "$alpha"
+# Weston's desktop shows behind its windows: the erased middle and the empty SurfaceView's
+# hole must be the backdrop's black, not the desktop.
+backdrop=skipped
+if command -v weston > /dev/null && command -v weston-screenshooter > /dev/null; then
+    rm -rf "$root/weston" && mkdir -p "$root/weston"
+    cat > "$root/weston/run.sh" <<RUN
+#!/bin/sh
+env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dgl.alpha=1 "$apk" > "$root/weston/app.log" 2>&1 &
+app=\$!
+i=0
+until grep -q '^D/Gl: alpha drawn' "$root/weston/app.log" || [ \$i -gt 300 ]; do
+    sleep 0.1
+    i=\$((i + 1))
+done
+sleep 1
+(cd "$root/weston" && weston-screenshooter)
+kill \$app
+wait \$app
+RUN
+    timeout 120 env -u WAYLAND_DISPLAY -u DISPLAY -u DBUS_SESSION_BUS_ADDRESS weston -B headless \
+        --renderer=pixman --no-config --debug -S "droiduin-test-gl-$$" --width=800 \
+        --height=1000 -- env WAYLAND_DISPLAY="droiduin-test-gl-$$" DROIDUIN_CAPTION=off \
+        sh "$root/weston/run.sh" > "$root/weston/weston.log" 2>&1 ||
+        fail "weston alpha run" "$root/weston/app.log"
+    shot=$(ls "$root"/weston/*.png 2> /dev/null | head -1)
+    [ -n "$shot" ] || fail "no weston screenshot" "$root/weston/weston.log"
+    java "$root/Probe.java" "$shot" '@#00897b' 70 70 '#00897b' 190 70 '#000000' \
+        190 190 '#000000' 310 190 '#00897b' || fail "the desktop shows through" \
+        "$root/weston/app.log"
+    backdrop=weston
+fi
+cat "$alpha" >> "$log"
+
 # ---- 3. TextureView ----
 texture=$root/texture.log
 DROIDUIN_ROOT="$root/prefix" timeout 60 target/debug/droiduin run --framework target/framework \
@@ -281,4 +364,5 @@ canvas=$(sed -n 's/^D\/Gl: canvas posted \(.*\)$/\1/p' "$root/app.log" | head -1
 sed -n 's/^I\/Gl: \(texture 1080x1920.*\)$/  debug natives: \1/p' "$texture"
 sed -n 's/^I\/Gl: \(es1 GL10 calls.*\)$/  debug natives: \1/p' "$es1"
 echo "ok: gl (headless canvas + GL readback; snapshot composites surfaces; $es1_result; live subsurfaces in cage: $renderer; canvas" \
-    "$canvas; hide + move; clipped to parent and window; TextureView GL + lockCanvas + transform, headless and live)"
+    "$canvas; hide + move; clipped to parent and window; TextureView GL + lockCanvas + transform, headless and live; layers keep erases, opaque" \
+    "window over black: $backdrop)"

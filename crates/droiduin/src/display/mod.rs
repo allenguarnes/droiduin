@@ -55,6 +55,7 @@
 //! letterboxed content (`letterbox`) when the compositor forces a size.
 
 mod activation;
+mod backdrop;
 mod caption;
 mod clipboard;
 mod cursor;
@@ -119,7 +120,7 @@ use wayland_client::{
     backend::WaylandError,
     globals::{GlobalList, GlobalListContents, registry_queue_init},
     protocol::{
-        wl_keyboard, wl_output,
+        wl_buffer, wl_keyboard, wl_output,
         wl_registry::{self, WlRegistry},
         wl_subcompositor::WlSubcompositor,
         wl_surface::WlSurface,
@@ -209,6 +210,9 @@ struct State {
     /// The open size menu, and when the last one closed.
     menu: Option<caption::menu::Menu>,
     menu_closed: Option<std::time::Instant>,
+    /// The single black pixel opaque windows' backdrops show, when the compositor makes one
+    /// (`backdrop`).
+    black: Option<wl_buffer::WlBuffer>,
 }
 
 /// Title bar work that needs the `Display` (the render thread, new windows).
@@ -263,6 +267,8 @@ struct Win {
     decor: Option<caption::Decor>,
     /// The window geometry last set (decorated toplevels).
     applied_geometry: Option<[u32; 4]>,
+    /// A toplevel's black backdrop, shown while it is opaque.
+    backdrop: Option<backdrop::Backdrop>,
 }
 
 /// Smallest window side in dp.
@@ -369,6 +375,7 @@ impl Display {
             pending: Vec::new(),
             menu: None,
             menu_closed: None,
+            black: backdrop::black_pixel(&globals, &qh),
         };
         let wake = Arc::new(reader::eventfd()?);
         let renderer = Renderer::spawn(&conn, state.shm.wl_shm(), &qh, gpu_buffers);
@@ -428,6 +435,7 @@ impl Display {
         if maximized {
             window.set_maximized();
         }
+        let backdrop = backdrop::Backdrop::new(&self.state, window.wl_surface(), &qh);
         window.commit();
         let shell = window::Shell::Toplevel(window);
         let id = self.add(
@@ -441,6 +449,7 @@ impl Display {
         if let Some(w) = self.state.win_mut(id) {
             w.policy = policy;
             w.lock = lock;
+            w.backdrop = backdrop;
             if own_bar {
                 let mut decor = caption::Decor::new(title);
                 decor.set_label(caption::menu::label(policy.mode, false));
@@ -634,6 +643,7 @@ impl Display {
             rotated: false,
             decor: None,
             applied_geometry: None,
+            backdrop: None,
         }));
         id
     }
@@ -758,8 +768,9 @@ impl Display {
     }
 
     /// Makes window `id` opaque, or translucent again (the default): an opaque window's frames
-    /// start from opaque black instead of transparent, and unless it has `holes` (transparent
-    /// ones a subsurface below shows through) its whole surface is its opaque region, so the
+    /// start from opaque black instead of transparent and it gets a black backdrop, so alpha
+    /// left in its pixels never shows the desktop; unless it has `holes` (transparent ones a
+    /// subsurface below shows through) its whole surface is its opaque region, so the
     /// compositor skips what is behind it. Takes effect with the next frame.
     pub fn set_opaque(&mut self, id: WindowId, opaque: bool, holes: bool) -> io::Result<()> {
         let w = self
@@ -853,10 +864,11 @@ impl State {
         }
     }
 
-    /// Sets window `id`'s opaque region: its whole surface while it is opaque without holes,
-    /// else none.
+    /// Sets window `id`'s opaque region (its content area while it is opaque without holes,
+    /// and its title bar) and shows its black backdrop under the content area while it is
+    /// opaque, holes or not (`backdrop`).
     /// Pending state: it lands with the render thread's next commit.
-    fn apply_opaque_region(&self, id: WindowId) {
+    fn apply_opaque_region(&mut self, id: WindowId) {
         let Some(w) = self.win(id) else {
             return;
         };
@@ -867,6 +879,9 @@ impl State {
             .map_or((s.width_logical, s.height_logical), |l| l.outer);
         let ((x, y), insets) = self.frame_origin(id);
         let opaque_area = w.opaque && !w.holes;
+        let backdrop = w
+            .opaque
+            .then_some([x as i32, y as i32, area.0 as i32, area.1 as i32]);
         let bar = self.decor(id).map_or(0, caption::Decor::bar) as i32;
         match Region::new(&self.compositor) {
             Ok(region) if opaque_area || bar > 0 => {
@@ -886,6 +901,9 @@ impl State {
             }
             _ => surface.set_opaque_region(None),
         }
+        if let Some(b) = self.win_mut(id).and_then(|w| w.backdrop.as_mut()) {
+            b.show(backdrop);
+        }
     }
 
     /// Recomputes the window's size after a configure or scale change.
@@ -902,8 +920,8 @@ impl State {
         let size = WindowSize::new(logical.0, logical.1, scale_120, factor);
         let resized = (size.width_logical, size.height_logical)
             != (w.size.width_logical, w.size.height_logical);
-        // Letterboxed windows set theirs in `answer`.
-        let region_changed = w.opaque && !w.holes && w.letterbox.is_none() && resized;
+        // Letterboxed windows set theirs in `answer`. With holes, only the backdrop changes.
+        let region_changed = w.opaque && w.letterbox.is_none() && resized;
         // A window that set its geometry keeps it right, decorated or no longer.
         let framed = w.decor.as_ref().is_some_and(|d| d.drawn) || w.applied_geometry.is_some();
         w.size = size;

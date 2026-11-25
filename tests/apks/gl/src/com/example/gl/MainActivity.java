@@ -50,6 +50,11 @@ public class MainActivity extends Activity {
             finish();
             return;
         }
+        if (System.getProperty("gl.alpha") != null) {
+            startActivity(new Intent(this, AlphaActivity.class));
+            finish();
+            return;
+        }
         if (System.getProperty("gl.es1") != null) {
             startActivity(new Intent(this, Gles1Activity.class));
             finish();

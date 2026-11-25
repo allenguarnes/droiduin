@@ -661,9 +661,11 @@ public final class RenderNode {
             p.i(1);
             p.i(Math.round(255 * mAlpha));
         }
-        Paint layerPaint = mCompositingLayer ? mLayerPaint : null;
-        if (mRenderEffect != null || layerPaint != null) {
-            Canvas.writeEffectLayer(p, 0, 0, w, h, layerPaint, mRenderEffect);
+        // A compositing layer isolates the node's drawing even without a paint (Compose's
+        // offscreen strategy): its blend modes (a DST_IN fade) never reach what is beneath.
+        if (mRenderEffect != null || mCompositingLayer) {
+            Canvas.writeEffectLayer(p, 0, 0, w, h, mCompositingLayer ? mLayerPaint : null,
+                    mRenderEffect);
         }
     }
 
