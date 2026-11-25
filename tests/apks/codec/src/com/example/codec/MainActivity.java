@@ -442,12 +442,35 @@ public class MainActivity extends Activity {
                 c.releaseOutputBuffer(o, info.size > 0);
             }
         }
+        // A player looping or replaying: flush after the end of stream, seek to 0, decode
+        // the whole clip again.
+        c.flush();
+        ex.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+        int replayed = 0;
+        inEos = false;
+        outEos = false;
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (!outEos && System.currentTimeMillis() < deadline) {
+            if (!inEos) {
+                int i = c.dequeueInputBuffer(TIMEOUT_US);
+                if (i >= 0) {
+                    inEos = !feed(c, ex, i);
+                }
+            }
+            int o = c.dequeueOutputBuffer(info, TIMEOUT_US);
+            if (o >= 0) {
+                replayed += info.size > 0 ? 1 : 0;
+                outEos = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                c.releaseOutputBuffer(o, false);
+            }
+        }
         c.release();
         ex.release();
         Thread.sleep(200);
         Log.d(TAG, "video mime=" + f.getString(MediaFormat.KEY_MIME) + " csd="
                 + f.containsKey("csd-0") + "," + f.containsKey("csd-1") + " size=" + size
-                + " frames=" + frames + " " + planes + " surfaceFrames>0=" + (shown.get() > 0));
+                + " frames=" + frames + " " + planes + " surfaceFrames>0=" + (shown.get() > 0)
+                + " replayed=" + replayed);
         surface.release();
         st.release();
         ht.quit();
