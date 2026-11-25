@@ -33,6 +33,10 @@
 # frame. A VideoView plays the same picture without audio from a file path (wall clock),
 # seeks while playing and completes. Decode-and-show rates through the decoder's Surface
 # output at 720p and 1080p are printed (D/CodecPerf: show).
+# Hidden video (live, a fourth run inside a headless cage through tools/wl-inject,
+# -Dvideo.hidden=1): decoding into a SurfaceView scrolled out of view, whose subsurface the
+# compositor no longer shows nor sends frame callbacks, runs at (at least 70% of) the rate
+# with it shown: the decoder never waits on the display. Both rates are printed.
 # The encoder probe runs once per prefix and machine configuration: the first run probes and
 # caches the result (data/system/media_codecs.toml), and a second run, which only lists the
 # encoders, reads the cache and lists the same ones. The first-query times of both are printed.
@@ -52,7 +56,7 @@ if ! /sbin/ldconfig -p | grep -q 'libavcodec\.so\.6[123] '; then
 fi
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
-cargo build -q -p droiduin
+cargo build -q -p droiduin -p wl-inject
 
 fx=target/codec-fixtures
 mkdir -p "$fx"
@@ -271,8 +275,27 @@ if [ "$vgot" != "$vwant" ]; then
     echo "$vlog" >&2
     exit 1
 fi
+hlog=$root/hidden.log
+cat > "$root/hidden.steps" <<'STEPS'
+wait-log "^D/Video: done" 90000
+wait-exit 30000
+STEPS
+timeout -k 10 150 target/debug/wl-inject --size 420x900 --log "$hlog" \
+    --script "$root/hidden.steps" -- env DROIDUIN_ROOT="$root" target/debug/droiduin run \
+    --framework target/framework -J-Ddroiduin.density=1 -J-Dvideo.hidden=1 \
+    tests/apks/codec/build/codec.apk --component .VideoActivity || {
+    echo "FAIL: the hidden video run failed:" >&2
+    cat "$hlog" >&2
+    exit 1
+}
+if ! grep -qx 'D/Video: hidden valid=true fullRate=true' "$hlog"; then
+    echo "FAIL: decoding into a hidden SurfaceView is held back:" >&2
+    grep '^D/Video: \|^D/CodecPerf: \|^E/' "$hlog" >&2 || cat "$hlog" >&2
+    exit 1
+fi
 echo "$log" | grep '^D/CodecPerf: '
 echo "$vlog" | grep '^D/CodecPerf: \|^D/MediaPlayer: video '
+grep '^D/CodecPerf: ' "$hlog"
 echo "first query, probed: ${probe#I/droiduin: media codecs: }"
 echo "first query, cached: ${cached#I/droiduin: media codecs: }"
 echo "ok: codec ($(echo "$got" | wc -l) checks, $(echo "$vgot" | wc -l) video checks)"

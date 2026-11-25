@@ -33,7 +33,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * (4 s at 10 fps, 320x240, a key frame every 2 s, red/green/blue/white for one second each,
  * with a sine soundtrack) and colors-v.mp4 (the same picture, no audio). Pixels are read back
  * with PixelCopy. Logs one {@code D/Video} line per check, decode-and-show timings as
- * {@code D/CodecPerf}, then finishes.
+ * {@code D/CodecPerf}, then finishes. With {@code -Dvideo.hidden=1} (live, in a compositor) it
+ * only compares decode-and-show rates with the SurfaceView shown and scrolled out of view
+ * (its surface alive, but no longer on screen, so the compositor sends it no frame callbacks).
  */
 public class VideoActivity extends Activity {
     private static final String TAG = "Video";
@@ -60,11 +62,16 @@ public class VideoActivity extends Activity {
         HandlerThread ht = new HandlerThread("callbacks");
         ht.start();
         mCallbacks = new Handler(ht.getLooper());
+        boolean hidden = "1".equals(System.getProperty("video.hidden"));
         new Thread(() -> {
             try {
-                surfaces();
-                videoView();
-                perf();
+                if (hidden) {
+                    hidden(root);
+                } else {
+                    surfaces();
+                    videoView();
+                    perf();
+                }
             } catch (Throwable t) {
                 Log.e(TAG, "failed", t);
             }
@@ -208,61 +215,86 @@ public class VideoActivity extends Activity {
     /** Decode-and-show speed through MediaCodec's Surface output, as the player uses it. */
     private void perf() throws Exception {
         for (String asset : new String[] {"perf720.mp4", "perf1080.mp4"}) {
-            MediaExtractor ex = new MediaExtractor();
-            try (AssetFileDescriptor afd = getAssets().openFd(asset)) {
-                ex.setDataSource(afd);
-            }
-            int track = 0;
-            MediaFormat f = ex.getTrackFormat(track);
-            ex.selectTrack(track);
-            int w = f.getInteger(MediaFormat.KEY_WIDTH);
-            int h = f.getInteger(MediaFormat.KEY_HEIGHT);
-            CountDownLatch sized = new CountDownLatch(1);
-            runOnUiThread(() -> {
-                mSurfaceB.getHolder().setFixedSize(w, h);
-                sized.countDown();
-            });
-            sized.await();
-            SystemClock.sleep(200);
-            MediaCodec c = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME));
-            c.configure(f, mSurfaceB.getHolder().getSurface(), null, 0);
-            c.start();
-            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-            boolean inEos = false;
-            int frames = 0;
-            long start = System.nanoTime();
-            while (true) {
-                if (!inEos) {
-                    int i = c.dequeueInputBuffer(0);
-                    if (i >= 0) {
-                        int n = ex.readSampleData(c.getInputBuffer(i), 0);
-                        if (n < 0) {
-                            c.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
-                            inEos = true;
-                        } else {
-                            c.queueInputBuffer(i, 0, n, ex.getSampleTime(), 0);
-                            ex.advance();
-                        }
-                    }
-                }
-                int o = c.dequeueOutputBuffer(info, 10_000);
-                if (o >= 0) {
-                    boolean eos = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
-                    if (info.size > 0) {
-                        frames++;
-                    }
-                    c.releaseOutputBuffer(o, info.size > 0);
-                    if (eos) {
-                        break;
-                    }
-                }
-            }
-            long ns = System.nanoTime() - start;
-            c.release();
-            ex.release();
-            Log.d("CodecPerf", "show " + w + "x" + h + " frames=" + frames + " fps="
-                    + (frames * 1_000_000_000L / Math.max(1, ns)));
+            show(asset, "show ");
         }
+    }
+
+    /**
+     * Decode-and-show rates with the SurfaceView on screen and scrolled out of view: a surface
+     * nobody sees must not hold the decoder back (Android drops frames there, never waits).
+     */
+    private void hidden(LinearLayout root) throws Exception {
+        awaitSurface(mSurfaceB);
+        long shown = show("perf720.mp4", "show visible ");
+        CountDownLatch scrolled = new CountDownLatch(1);
+        runOnUiThread(() -> {
+            root.scrollTo(0, 10 * H);
+            scrolled.countDown();
+        });
+        scrolled.await();
+        SystemClock.sleep(300); // the next frame places the surface out of view
+        long hidden = show("perf720.mp4", "show hidden ");
+        Log.d(TAG, "hidden valid=" + mSurfaceB.getHolder().getSurface().isValid()
+                + " fullRate=" + (hidden * 10 >= shown * 7));
+    }
+
+    /** Decodes {@code asset} into {@code mSurfaceB}, rendering every frame; returns the fps. */
+    private long show(String asset, String label) throws Exception {
+        MediaExtractor ex = new MediaExtractor();
+        try (AssetFileDescriptor afd = getAssets().openFd(asset)) {
+            ex.setDataSource(afd);
+        }
+        int track = 0;
+        MediaFormat f = ex.getTrackFormat(track);
+        ex.selectTrack(track);
+        int w = f.getInteger(MediaFormat.KEY_WIDTH);
+        int h = f.getInteger(MediaFormat.KEY_HEIGHT);
+        CountDownLatch sized = new CountDownLatch(1);
+        runOnUiThread(() -> {
+            mSurfaceB.getHolder().setFixedSize(w, h);
+            sized.countDown();
+        });
+        sized.await();
+        SystemClock.sleep(200);
+        MediaCodec c = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME));
+        c.configure(f, mSurfaceB.getHolder().getSurface(), null, 0);
+        c.start();
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        boolean inEos = false;
+        int frames = 0;
+        long start = System.nanoTime();
+        while (true) {
+            if (!inEos) {
+                int i = c.dequeueInputBuffer(0);
+                if (i >= 0) {
+                    int n = ex.readSampleData(c.getInputBuffer(i), 0);
+                    if (n < 0) {
+                        c.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                        inEos = true;
+                    } else {
+                        c.queueInputBuffer(i, 0, n, ex.getSampleTime(), 0);
+                        ex.advance();
+                    }
+                }
+            }
+            int o = c.dequeueOutputBuffer(info, 10_000);
+            if (o >= 0) {
+                boolean eos = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                if (info.size > 0) {
+                    frames++;
+                }
+                c.releaseOutputBuffer(o, info.size > 0);
+                if (eos) {
+                    break;
+                }
+            }
+        }
+        long ns = System.nanoTime() - start;
+        c.release();
+        ex.release();
+        long fps = frames * 1_000_000_000L / Math.max(1, ns);
+        Log.d("CodecPerf", label + w + "x" + h + " frames=" + frames + " fps=" + fps);
+        return fps;
     }
 
     private void awaitSurface(SurfaceView view) throws InterruptedException {

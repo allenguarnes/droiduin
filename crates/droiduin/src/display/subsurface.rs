@@ -13,9 +13,15 @@
 //! so every such read also signals the display's wake eventfd ([`Display::wake_fd`]), which
 //! the main Looper watches.
 //!
-//! Pacing: a producer waits for the frame callback of its previous commit (at most
-//! [`FRAME_TIMEOUT`], so a hidden surface still ticks) before it commits again, the Wayland
-//! counterpart of Android's BufferQueue blocking in `dequeueBuffer`.
+//! Pacing ([`Pacing`]): a stream producer (camera, decoder) never waits for the display: it
+//! commits each frame at once, and a frame the compositor has not shown yet is simply replaced
+//! by the next one, as a mailbox (Android's BufferQueue drops queued frames for them, it never
+//! makes a camera or decoder wait). A drawing loop (lockCanvas, EGL swaps at swap interval
+//! one) waits for the frame callback of its previous commit, the Wayland counterpart of
+//! `dequeueBuffer` blocking, but at most [`FRAME_TIMEOUT`]: a hidden, covered or scrolled-out
+//! surface (no frame callbacks) still ticks at about the display rate instead of stalling.
+//! Buffers are never written while the compositor holds them (`wl_buffer.release`); a stream
+//! frame with no free buffer is dropped.
 //!
 //! Sizes: producers draw at the buffer size (the view's size in px, or
 //! `SurfaceHolder.setFixedSize`); `wp_viewport` maps the buffer to the view's size in logical
@@ -80,13 +86,24 @@ use super::{
     window::px_to_logical_signed,
 };
 
-/// Longest wait for the previous commit's frame callback.
-const FRAME_TIMEOUT: Duration = Duration::from_millis(100);
-/// Longest wait for a buffer the compositor still holds.
-const RELEASE_TIMEOUT: Duration = Duration::from_millis(100);
-const BUFFERS: usize = 2;
+/// Longest wait for the previous commit's frame callback, or for a buffer the compositor still
+/// holds: one 60 Hz frame and some slack.
+const FRAME_TIMEOUT: Duration = Duration::from_millis(20);
+/// The one shown, one committed but not yet taken, and one to draw into.
+const BUFFERS: usize = 3;
 /// No presentation time set for the next frame.
 pub const NO_TIMESTAMP: i64 = i64::MIN;
+
+/// How a software producer's commits follow the display.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pacing {
+    /// A stream (camera, decoder): never waits for the display; a newer frame replaces one
+    /// not shown yet.
+    Mailbox,
+    /// A drawing loop (lockCanvas): waits for the previous frame's callback, at most
+    /// [`FRAME_TIMEOUT`].
+    Display,
+}
 
 /// An Android `Surface` backed by a subsurface (or, headless, by nothing). Shared by the main
 /// thread and the producing thread.
@@ -432,24 +449,25 @@ impl Subsurface {
         self.io.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Replays `picture` into the next buffer and commits it. With `dirty`, only that rect
-    /// (px) is drawn and damaged, and the rest keeps the last frame. `Ok(false)`: the surface
-    /// is gone or no buffer came free; the frame is dropped.
+    /// Replays `picture` into the next buffer and commits it, paced to the display. With
+    /// `dirty`, only that rect (px) is drawn and damaged, and the rest keeps the last frame.
+    /// `Ok(false)`: the surface is gone or no buffer came free; the frame is dropped.
     pub fn post(&self, picture: &Picture, dirty: Option<IRect>) -> io::Result<bool> {
-        self.post_with(dirty, |pixels, size, dirty| {
+        self.post_with(Pacing::Display, dirty, |pixels, size, dirty| {
             draw(pixels, size, picture, dirty)
         })
     }
 
     /// Writes the next frame's pixels (BGRA premultiplied rows of the buffer size, top first;
     /// `fill` gets the rows and the size) and commits it, as [`Subsurface::post`] does with a
-    /// picture (camera frames).
+    /// picture, but as a stream ([`Pacing::Mailbox`]: camera and decoder frames).
     pub fn post_pixels(&self, fill: impl FnOnce(&mut [u8], (i32, i32))) -> io::Result<bool> {
-        self.post_with(None, |pixels, size, _| fill(pixels, size))
+        self.post_with(Pacing::Mailbox, None, |pixels, size, _| fill(pixels, size))
     }
 
     fn post_with(
         &self,
+        pacing: Pacing,
         dirty: Option<IRect>,
         paint: impl FnOnce(&mut [u8], (i32, i32), Option<IRect>),
     ) -> io::Result<bool> {
@@ -466,9 +484,13 @@ impl Subsurface {
             return Ok(true);
         };
         let queue = io.queue.as_mut().expect("wl subsurface has a queue");
-        wait(wl, queue, &mut io.events, FRAME_TIMEOUT, |e| {
-            !e.frame_pending
-        })?;
+        match pacing {
+            Pacing::Display => wait(wl, queue, &mut io.events, FRAME_TIMEOUT, |e| {
+                !e.frame_pending
+            })?,
+            // Only takes in the releases that have arrived.
+            Pacing::Mailbox => wait(wl, queue, &mut io.events, Duration::ZERO, |_| false)?,
+        }
         let opaque = self.is_opaque();
         let fresh =
             !matches!(&io.pixels, Some(Pixels::Shm(b)) if b.size == size && b.opaque == opaque);
@@ -484,7 +506,7 @@ impl Subsurface {
         };
         let free = |e: &Events| e.busy.iter().position(|b| !b);
         if free(&io.events).is_none() {
-            wait(wl, queue, &mut io.events, RELEASE_TIMEOUT, |e| {
+            wait(wl, queue, &mut io.events, FRAME_TIMEOUT, |e| {
                 free(e).is_some()
             })?;
         }
@@ -512,10 +534,12 @@ impl Subsurface {
             Some(d) => s.damage_buffer(d.left, d.top, d.width(), d.height()),
             None => s.damage_buffer(0, 0, size.0, size.1),
         }
-        s.frame(&wl.qh, ());
+        if pacing == Pacing::Display {
+            s.frame(&wl.qh, ());
+            io.events.frame_pending = true;
+        }
         s.commit();
         io.events.busy[i] = true;
-        io.events.frame_pending = true;
         bufs.front = Some(i);
         flush(&wl.conn);
         Ok(true)
@@ -546,9 +570,9 @@ impl Subsurface {
     }
 
     /// Runs an EGL swap (`swap`) of this surface: resizes the `wl_egl_window` to the buffer
-    /// size, and with `paced` waits for the previous swap's frame callback and requests the
-    /// next one (it lands with the swap's commit). Holds the lock throughout, so the crop sent
-    /// for the frame's size is the one its commit applies.
+    /// size, and with `paced` waits for the previous swap's frame callback (at most
+    /// [`FRAME_TIMEOUT`]) and requests the next one (it lands with the swap's commit). Holds the
+    /// lock throughout, so the crop sent for the frame's size is the one its commit applies.
     pub fn swap<R>(&self, paced: bool, swap: impl FnOnce() -> R) -> R {
         let Some(wl) = &self.wl else {
             return swap();
@@ -654,7 +678,8 @@ fn draw(pixels: &mut [u8], size: (i32, i32), picture: &Picture, dirty: Option<IR
 }
 
 /// Dispatches the subsurface's queue until `done` holds or `timeout` passes, reading the
-/// socket as needed (and signalling the main thread after each read).
+/// socket as needed (and signalling the main thread after each read). A zero `timeout` reads
+/// only what has already arrived.
 fn wait(
     wl: &Wl,
     queue: &mut EventQueue<Events>,
@@ -673,18 +698,23 @@ fn wait(
             continue; // events arrived meanwhile: dispatch them first
         };
         let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Ok(());
-        }
         let mut p = libc::pollfd {
             fd: guard.connection_fd().as_raw_fd(),
             events: libc::POLLIN,
             revents: 0,
         };
+        let ms = if left.is_zero() {
+            0
+        } else {
+            left.as_millis().max(1) as i32
+        };
         // SAFETY: one valid pollfd over the connection's open socket.
-        let n = unsafe { libc::poll(&mut p, 1, left.as_millis().max(1) as i32) };
+        let n = unsafe { libc::poll(&mut p, 1, ms) };
         if n <= 0 {
-            continue; // timeout (checked above) or EINTR; dropping the guard cancels the read
+            if left.is_zero() {
+                return Ok(());
+            }
+            continue; // timeout (checked next time) or EINTR; dropping the guard cancels the read
         }
         match guard.read() {
             Ok(_) => {}
