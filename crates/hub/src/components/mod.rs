@@ -1,12 +1,14 @@
 //! The Components page: the one place for the parts Droiduin downloads separately, each an
 //! entry of the same shape (`card`): the WebView engine (`webview`, CEF behind
-//! `android.webkit.WebView`) and Natural voices (`natural`, Kokoro for text-to-speech).
+//! `android.webkit.WebView`), Natural voices (`natural`, Kokoro for text-to-speech) and
+//! Google Play services (`microg`, microG's GmsCore and Companion).
 //!
 //! Another page (Speech's "Get Natural voices") or a command line (`--page
 //! components:natural`, an app's `ACTION_INSTALL_TTS_DATA`) can open the page at one entry:
 //! it scrolls to it and highlights it for a few seconds.
 
 mod card;
+mod microg;
 pub mod natural;
 mod webview;
 
@@ -18,11 +20,11 @@ use gpui::{
 };
 use prefix::Prefix;
 
-use self::{card::ComponentCard, natural::Natural, webview::WebView};
+use self::{card::ComponentCard, microg::MicroG, natural::Natural, webview::WebView};
 use crate::{prefs::Prefs, ui::Page};
 
 /// The entries' keys, in page order.
-const ENTRIES: [&str; 2] = [webview::KEY, natural::KEY];
+const ENTRIES: [&str; 3] = [webview::KEY, natural::KEY, microg::KEY];
 
 /// How long an entry stays highlighted after the page was opened at it.
 const HIGHLIGHT: Duration = Duration::from_secs(4);
@@ -30,6 +32,7 @@ const HIGHLIGHT: Duration = Duration::from_secs(4);
 pub struct ComponentsPage {
     webview: WebView,
     natural: Natural,
+    microg: MicroG,
     scroll: ScrollHandle,
     /// The entry the page was opened at, highlighted.
     focus: Option<&'static str>,
@@ -61,6 +64,7 @@ impl ComponentsPage {
         let mut page = ComponentsPage {
             webview: WebView::new(prefix),
             natural: Natural::new(prefix, prefs),
+            microg: MicroG::new(prefix),
             scroll: ScrollHandle::new(),
             focus: None,
             reveal: Rc::default(),
@@ -126,7 +130,11 @@ impl ComponentsPage {
                         },
                         |_, _, _, _| {},
                     )
+                    // At the entry's top: an absolute child without insets would sit after
+                    // the card.
                     .absolute()
+                    .top_0()
+                    .left_0()
                     .size_full(),
                 )
             })
@@ -137,11 +145,13 @@ impl Render for ComponentsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let webview = self.webview.card(cx);
         let natural = self.natural.card(cx);
+        let microg = self.microg.card(cx);
         Page::new("components-page", "Components")
             .description("Parts that some apps need, downloaded separately.")
             .scroll(&self.scroll)
             .child(self.entry(webview::KEY, webview))
             .child(self.entry(natural::KEY, natural))
+            .child(self.entry(microg::KEY, microg))
     }
 }
 
@@ -160,6 +170,7 @@ mod tests {
     fn knows_its_entries() {
         assert!(ComponentsPage::has("natural"));
         assert!(ComponentsPage::has("webview"));
+        assert!(ComponentsPage::has("microg"));
         assert!(!ComponentsPage::has("nope"));
     }
 }

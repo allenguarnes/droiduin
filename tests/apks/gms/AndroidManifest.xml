@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- An app checking for Google Play services as Google's client library does, and trying to
+     install a package of its name through its PackageInstaller. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.gmscheck">
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <queries>
+        <package android:name="com.google.android.gms" />
+        <package android:name="com.example.spoofer" />
+    </queries>
+    <application android:label="GMS Check">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

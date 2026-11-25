@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A stand-in for microG's GmsCore: its package name, its version code, the permission and
+     meta-data with which it asks to present Google's certificate, and one activity that checks
+     what it sees of itself. Signed with a test key, never microG's. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.google.android.gms">
+    <uses-permission android:name="android.permission.FAKE_PACKAGE_SIGNATURE" />
+    <application android:label="@string/label">
+        <activity android:name=".selfcheck.SelfCheck" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <meta-data android:name="fake-signature" android:value="@string/fake_signature" />
+    </application>
+</manifest>

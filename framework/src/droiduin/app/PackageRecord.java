@@ -212,7 +212,8 @@ final class PackageRecord {
     synchronized PackageSigners signers() {
         if (mSigners == null) {
             mSigners = kind == Kind.ARCHIVE ? PackageSigners.ofArchive(resources.apkPath())
-                    : PackageSigners.read(packageName, resources.apkPath());
+                    : PackageSigners.read(packageName, resources.apkPath())
+                            .microg(packageName, manifest());
         }
         return mSigners;
     }

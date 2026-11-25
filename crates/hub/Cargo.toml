@@ -25,6 +25,8 @@ speech = { version = "0.1.0", path = "../speech" }
 pipewire = { version = "0.10.1", default-features = false, features = ["v0_3_50"] }
 # The CEF component: index, download, checksum, .tar.bz2 extraction.
 crabz2 = { version = "0.7.0", default-features = false, features = ["std"] }
+# microG's component: the downloads' SHA-256.
+sha2 = { version = "0.10.9", default-features = false, features = ["std"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }
 sha1_smol = { version = "1.0.1", default-features = false, features = ["std"] }
 tar = { version = "0.4.46", default-features = false }

@@ -2,7 +2,8 @@
 //! (`crate::visibility`), the signer certificates of an APK file (as `droiduin install`
 //! stores them, for `getPackageArchiveInfo`), and installs and uninstalls for the app's
 //! `PackageInstaller`, through the sandbox host when sandboxed (which checks them), else
-//! with the same checks here (`crate::install::install_for`).
+//! with the same checks here (`crate::install::install_for`); and whether microG's package
+//! came from the hub's Components page, for its signature rule.
 
 use std::{ffi::c_void, path::Path, ptr, sync::OnceLock};
 
@@ -41,6 +42,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             ),
             method("nativeSigners", S_S, signers as *mut c_void),
             method("nativeInstaller", S_S, installer as *mut c_void),
+            method("nativeMicrogCertPin", S_S, microg_cert_pin as *mut c_void),
             method(
                 "nativeCanInstall",
                 "(Ljava/lang/String;)Z",
@@ -120,6 +122,17 @@ extern "system" fn installer(mut env: JNIEnv, _: JClass, package: JString) -> js
     let found = string(&mut env, &package)
         .and_then(|p| visibility::installer(&Prefix::from_env().ok()?, &p).ok()?);
     new_string(&mut env, found.as_deref())
+}
+
+/// `nativeMicrogCertPin(package)`: for one of microG's packages that the hub's Components page
+/// installed (`prefix::microg`), the certificate SHA-256 its signer must have; else null.
+extern "system" fn microg_cert_pin(mut env: JNIEnv, _: JClass, package: JString) -> jstring {
+    let pin = string(&mut env, &package)
+        .filter(|p| prefix::microg::is_reserved(p))
+        .and_then(|p| visibility::installer(&Prefix::from_env().ok()?, &p).ok()?)
+        .filter(|i| i == prefix::microg::INSTALLER)
+        .map(|_| prefix::microg::cert_pin());
+    new_string(&mut env, pin.as_deref())
 }
 
 /// `nativeCanInstall(package)`: whether the app has the "install unknown apps" access, from

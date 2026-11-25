@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Another package asking to present Google's certificate as microG does: it never may. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.spoofer">
+    <uses-permission android:name="android.permission.FAKE_PACKAGE_SIGNATURE" />
+    <application android:label="@string/label">
+        <meta-data android:name="fake-signature" android:value="@string/fake_signature" />
+    </application>
+</manifest>
