@@ -1,7 +1,11 @@
 package com.example.scrollbench;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
@@ -9,6 +13,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ScrollView;
@@ -19,6 +24,11 @@ import android.widget.TextView;
  * {@code scrollview} (default) puts 400 rows in a ScrollView, so most of them are laid out
  * off screen; {@code listview} shows the same rows from a recycling ListView of 2,000 items.
  * Each row: a round colored badge with a letter, a title and a two-line subtitle.
+ * {@code layers} is the layer benchmark: {@link #PAGES} full-window pages of 25 rows each
+ * (every row with a {@link Sparkline} too),
+ * stacked, sliding and fading in a loop like a pager swipe or a fragment transition (alpha and
+ * translationX only, their content never changes). {@code -Dscrollbench.layer} gives the pages
+ * a layer: {@code hardware} (default), {@code software} or {@code none}.
  */
 public class MainActivity extends Activity {
     private static final int[] COLORS = {
@@ -28,7 +38,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        if ("listview".equals(System.getProperty("scrollbench.mode"))) {
+        String mode = System.getProperty("scrollbench.mode");
+        if ("layers".equals(mode)) {
+            setContentView(layers());
+        } else if ("listview".equals(mode)) {
             ListView list = new ListView(this);
             list.setAdapter(new BaseAdapter() {
                 @Override
@@ -65,6 +78,92 @@ public class MainActivity extends Activity {
             }
             scroll.addView(column);
             setContentView(scroll);
+        }
+    }
+
+    static final int PAGES = 4;
+
+    /** The {@code layers} benchmark's pages, animating from the first frame on. */
+    private View layers() {
+        String type = System.getProperty("scrollbench.layer", "hardware");
+        int layer = "none".equals(type) ? View.LAYER_TYPE_NONE
+                : "software".equals(type) ? View.LAYER_TYPE_SOFTWARE : View.LAYER_TYPE_HARDWARE;
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.WHITE);
+        final View[] pages = new View[PAGES];
+        for (int p = 0; p < PAGES; p++) {
+            LinearLayout page = new LinearLayout(this);
+            page.setOrientation(LinearLayout.VERTICAL);
+            page.setBackgroundColor(0xFFF1F3F4);
+            for (int i = 0; i < 25; i++) {
+                Row row = new Row(this);
+                row.bind(p * 25 + i);
+                row.addView(new Sparkline(this, p * 25 + i), new LinearLayout.LayoutParams(
+                        (int) (90 * getResources().getDisplayMetrics().density),
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+                page.addView(row);
+            }
+            page.setLayerType(layer, null);
+            root.addView(page, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            pages[p] = page;
+        }
+        ValueAnimator anim = ValueAnimator.ofFloat(0f, PAGES);
+        anim.setDuration(1500L * PAGES);
+        anim.setRepeatCount(ValueAnimator.INFINITE);
+        anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override
+            public void onAnimationUpdate(ValueAnimator a) {
+                float t = (Float) a.getAnimatedValue();
+                int w = pages[0].getWidth();
+                for (int p = 0; p < PAGES; p++) {
+                    // Each page slides in from the right and fades, one after another.
+                    float x = p - t;
+                    if (x < -PAGES / 2f) {
+                        x += PAGES;
+                    }
+                    pages[p].setTranslationX(x * w * 0.5f);
+                    pages[p].setAlpha(Math.max(0f, 1f - Math.abs(x) * 0.6f));
+                }
+            }
+        });
+        anim.start();
+        return root;
+    }
+
+    /** A stroked 120-point polyline over a filled band: a chart cell, costly to draw. */
+    static final class Sparkline extends View {
+        private final Path mPath = new Path();
+        private final Paint mLine = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mBand = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final int mSeed;
+
+        Sparkline(Context context, int seed) {
+            super(context);
+            mSeed = seed;
+            mLine.setStyle(Paint.Style.STROKE);
+            mLine.setStrokeWidth(2f);
+            mLine.setColor(COLORS[seed % COLORS.length]);
+            mBand.setColor(0x2200897B);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            int w = getWidth();
+            int h = getHeight();
+            canvas.drawRect(0, h * 0.25f, w, h * 0.75f, mBand);
+            mPath.rewind();
+            for (int i = 0; i < 120; i++) {
+                float x = w * i / 119f;
+                float y = h * (0.5f + 0.4f * (float) Math.sin((i + mSeed * 7) * 0.31)
+                        * (float) Math.cos(i * 0.07));
+                if (i == 0) {
+                    mPath.moveTo(x, y);
+                } else {
+                    mPath.lineTo(x, y);
+                }
+            }
+            canvas.drawPath(mPath, mLine);
         }
     }
 

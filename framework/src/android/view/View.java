@@ -42,7 +42,11 @@ import droiduin.view.AttachInfo;
  * (drawn without a Drawable) or Drawables that follow the drawable state and pad the view; a
  * foreground Drawable fills the view.
  * Transforms are translation, rotation, scale, alpha and a view animation
- * ({@link #startAnimation}); there is no RenderNode, so every frame redraws the whole tree. Members without a body here throw {@link droiduin.NotImplemented}.
+ * ({@link #startAnimation}). Views have no RenderNode: every frame records the whole tree again,
+ * except the drawing of a view with a layer ({@link #setLayerType}), kept in a render node and
+ * recorded again only when the view or a descendant was invalidated. Property changes
+ * (transform, alpha, clips, elevation) invalidate only the parent ({@link
+ * #invalidateViewProperty}). Members without a body here throw {@link droiduin.NotImplemented}.
  */
 public class View implements android.view.accessibility.AccessibilityEventSource, android.graphics.drawable.Drawable.Callback, android.view.KeyEvent.Callback {
     public static final int ACCESSIBILITY_DATA_SENSITIVE_AUTO = 0;
@@ -589,8 +593,13 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private int mLayerType = LAYER_TYPE_NONE;
     /** {@link #setLayerType}'s paint; null draws the layer with a default paint. */
     private Paint mLayerPaint;
-    /** Reused to draw a layer whose paint is combined with the view's alpha. */
-    private Paint mLayerAlphaPaint;
+    /**
+     * The layer's drawing, while the view has a layer: recorded again only when the view is
+     * invalidated or its size or scroll changed; replay keeps it rendered between frames.
+     */
+    private android.graphics.RenderNode mLayerNode;
+    /** The scroll {@link #mLayerNode} was recorded at. */
+    private int mLayerScrollX, mLayerScrollY;
     private int mScrollIndicators;
     private ViewOutlineProvider mOutlineProvider = ViewOutlineProvider.BACKGROUND;
     private String[] mReceiveContentMimeTypes;
@@ -1495,7 +1504,12 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             int newWidth = right - left;
             int newHeight = bottom - top;
             boolean sizeChanged = (newWidth != oldWidth) || (newHeight != oldHeight);
-            invalidate();
+            // A move alone keeps the view's drawing (a layer's), as AOSP's invalidate(false).
+            if (sizeChanged) {
+                invalidate();
+            } else {
+                invalidateViewProperty();
+            }
             mLeft = left;
             mTop = top;
             mRight = right;
@@ -1561,7 +1575,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         if (offset != 0) {
             mLeft += offset;
             mRight += offset;
-            invalidate();
+            invalidateViewProperty();
         }
     }
 
@@ -1569,7 +1583,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         if (offset != 0) {
             mTop += offset;
             mBottom += offset;
-            invalidate();
+            invalidateViewProperty();
         }
     }
 
@@ -1681,7 +1695,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setAlpha(float alpha) {
         if (mAlpha != alpha) {
             mAlpha = alpha;
-            invalidate();
+            invalidateViewProperty();
         }
     }
 
@@ -1692,7 +1706,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setTranslationX(float translationX) {
         if (mTranslationX != translationX) {
             mTranslationX = translationX;
-            invalidate();
+            invalidateViewProperty();
         }
     }
 
@@ -1703,7 +1717,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setTranslationY(float translationY) {
         if (mTranslationY != translationY) {
             mTranslationY = translationY;
-            invalidate();
+            invalidateViewProperty();
         }
     }
 
@@ -1779,6 +1793,20 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             mPrivateFlags |= PFLAG_INVALIDATED;
             // As AOSP's hardware path, up the parents: a host that caches its children's
             // drawing (Compose's AndroidView holders re-record their layer) hears it there.
+            if (mParent instanceof ViewGroup) {
+                ((ViewGroup) mParent).onDescendantInvalidated(this, this);
+            }
+            mAttachInfo.root.invalidate();
+        }
+    }
+
+    /**
+     * A property the parent applies when it draws this view changed (transform, alpha, clips,
+     * elevation, the layer paint; AOSP {@code invalidateViewProperty}): the parent and its
+     * ancestors record again, while the view's own drawing, which a layer keeps, stays valid.
+     */
+    final void invalidateViewProperty() {
+        if (mAttachInfo != null && (isShownForDraw() || (mPrivateFlags & PFLAG_DRAWN) != 0)) {
             if (mParent instanceof ViewGroup) {
                 ((ViewGroup) mParent).onDescendantInvalidated(this, this);
             }
@@ -1948,14 +1976,15 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             if (outline != null && z > 0) {
                 drawShadow(canvas, outline, z, alpha, sx, sy);
             }
-            if (mLayerType != LAYER_TYPE_NONE) {
-                canvas.saveLayer(sx, sy, sx + w, sy + h, layerPaint(alpha));
-            } else if (alpha < 1f) {
-                canvas.saveLayerAlpha(sx, sy, sx + w, sy + h, (int) (255 * alpha));
+            if (mLayerType == LAYER_TYPE_NONE) {
+                if (alpha < 1f) {
+                    canvas.saveLayerAlpha(sx, sy, sx + w, sy + h, (int) (255 * alpha));
+                }
+                if (mRenderEffect != null) {
+                    canvas.saveLayerForEffect(sx, sy, sx + w, sy + h, mRenderEffect);
+                }
             }
-            if (mRenderEffect != null) {
-                canvas.saveLayerForEffect(sx, sy, sx + w, sy + h, mRenderEffect);
-            }
+            // A layer's clips apply to its composite, as hwui's: only the drawing is kept.
             if (parent.getClipChildren()) {
                 canvas.clipRect(sx, sy, sx + w, sy + h);
             }
@@ -1966,13 +1995,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             if (outline != null && mClipToOutline) {
                 clipToOutline(canvas, outline, sx, sy);
             }
-            if ((mViewFlags & F_WILL_NOT_DRAW) != 0 && mBackground == null
-                    && (mBackgroundColor >>> 24) == 0 && mForeground == null) {
-                mPrivateFlags = (mPrivateFlags | PFLAG_DRAWN) & ~PFLAG_INVALIDATED;
-                dispatchDraw(canvas);
-                drawOverlay(canvas);
+            if (mLayerType != LAYER_TYPE_NONE) {
+                drawLayer(canvas, alpha, sx, sy, w, h);
             } else {
-                draw(canvas);
+                drawContent(canvas);
             }
         }
         canvas.restoreToCount(saveCount);
@@ -1981,22 +2007,57 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
     }
 
-    /** The paint the view's layer is drawn back with: its layer paint, faded by {@code alpha}. */
-    private Paint layerPaint(float alpha) {
-        if (alpha >= 1f) {
-            return mLayerPaint;
-        }
-        Paint p = mLayerAlphaPaint;
-        if (p == null) {
-            p = mLayerAlphaPaint = new Paint();
-        }
-        if (mLayerPaint != null) {
-            p.set(mLayerPaint);
+    /** {@link #draw}, or for a view that does not draw, only its children and overlay. */
+    private void drawContent(Canvas canvas) {
+        if ((mViewFlags & F_WILL_NOT_DRAW) != 0 && mBackground == null
+                && (mBackgroundColor >>> 24) == 0 && mForeground == null) {
+            mPrivateFlags = (mPrivateFlags | PFLAG_DRAWN) & ~PFLAG_INVALIDATED;
+            dispatchDraw(canvas);
+            drawOverlay(canvas);
         } else {
-            p.reset();
+            draw(canvas);
         }
-        p.setAlpha(Math.round(p.getAlpha() * alpha));
-        return p;
+    }
+
+    /**
+     * Draws the view's layer at {@code (sx, sy)}: its render node, composited with the layer
+     * paint faded by {@code alpha} and through the render effect. The node records the view's
+     * drawing again only when the view (or a descendant, which marks it) was invalidated, or
+     * its size or scroll changed; otherwise the parent draws the kept recording, which replay
+     * keeps rendered (AOSP's hardware layer, and software layer's drawing cache).
+     */
+    private void drawLayer(Canvas canvas, float alpha, int sx, int sy, int w, int h) {
+        android.graphics.RenderNode node = mLayerNode;
+        if (node == null) {
+            node = mLayerNode = new android.graphics.RenderNode("layer");
+        }
+        if ((mPrivateFlags & PFLAG_INVALIDATED) != 0 || !node.hasDisplayList()
+                || node.getWidth() != w || node.getHeight() != h
+                || mLayerScrollX != sx || mLayerScrollY != sy) {
+            node.setPosition(0, 0, w, h);
+            Canvas c = node.beginRecording(w, h);
+            try {
+                c.translate(-sx, -sy);
+                drawContent(c);
+            } finally {
+                node.endRecording();
+            }
+            mLayerScrollX = sx;
+            mLayerScrollY = sy;
+        }
+        node.setAlpha(alpha);
+        node.setUseCompositingLayer(true, mLayerPaint);
+        node.setSoftwareLayer(mLayerType == LAYER_TYPE_SOFTWARE);
+        node.setRenderEffect(mRenderEffect);
+        canvas.translate(sx, sy);
+        canvas.drawRenderNode(node);
+    }
+
+    /** Frees the layer's recording (and so, at the next frame, its rendering). */
+    private void discardLayer() {
+        if (mLayerNode != null) {
+            mLayerNode.discardDisplayList();
+        }
     }
 
     /**
@@ -2361,6 +2422,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             clearFocus();
         }
         mViewFlags = (mViewFlags & ~F_VISIBILITY_MASK) | visibility;
+        if (visibility != VISIBLE) {
+            discardLayer();
+        }
         if (old == GONE || visibility == GONE) {
             requestLayout();
         } else if (mAttachInfo != null) {
@@ -2649,6 +2713,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
 
     void dispatchDetachedFromWindow() {
+        discardLayer();
         onDetachedFromWindow();
         ListenerInfo li = mListenerInfo;
         if (li != null && li.mOnAttachStateChangeListeners != null) {
@@ -5153,7 +5218,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void resetPivot() {
         if (mPivotExplicit) {
             mPivotExplicit = false;
-            invalidate();
+            invalidateViewProperty();
         }
     }
     public boolean restoreDefaultFocus() {
@@ -5233,7 +5298,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
      */
     public void setAnimationMatrix(android.graphics.Matrix p0) {
         mAnimationMatrix = p0 != null ? new android.graphics.Matrix(p0) : null;
-        invalidate();
+        invalidateViewProperty();
     }
     public void setAutoHandwritingEnabled(boolean p0) {
     }
@@ -5261,12 +5326,12 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
     public void setClipBounds(android.graphics.Rect p0) {
         mClipBounds = p0 != null ? new android.graphics.Rect(p0) : null;
-        invalidate();
+        invalidateViewProperty();
     }
     public void setClipToOutline(boolean clipToOutline) {
         if (mClipToOutline != clipToOutline) {
             mClipToOutline = clipToOutline;
-            invalidate();
+            invalidateViewProperty();
         }
     }
     public void setContentCaptureSession(android.view.contentcapture.ContentCaptureSession p0) {
@@ -5293,7 +5358,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setElevation(float p0) {
         if (mElevation != p0) {
             mElevation = p0;
-            invalidate();
+            invalidateViewProperty();
         }
     }
     public void setFadingEdgeLength(int p0) {
@@ -5436,14 +5501,16 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setLayerPaint(android.graphics.Paint p0) {
         mLayerPaint = p0;
         if (getLayerType() != LAYER_TYPE_NONE) {
-            invalidate();
+            invalidateViewProperty();
         }
     }
     /**
      * As AOSP, a view with a layer (software or hardware alike) draws into an offscreen
      * buffer that is then drawn back with {@code p1}: blend modes inside it, such as an
      * eraser's CLEAR or a fade's DST_OUT, act on the view's own drawing only, never on what is
-     * beneath it in the window. The layer is redrawn every frame (no caching).
+     * beneath it in the window. The buffer is kept between frames and drawn again only when
+     * the view's drawing changes (see {@link #drawLayer}): a hardware layer by the renderer, a
+     * software one by the CPU into a bitmap.
      */
     public void setLayerType(int p0, android.graphics.Paint p1) {
         if (p0 < LAYER_TYPE_NONE || p0 > LAYER_TYPE_HARDWARE) {
@@ -5451,6 +5518,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
                     + "LAYER_TYPE_SOFTWARE or LAYER_TYPE_HARDWARE");
         }
         boolean changed = p0 != mLayerType || p1 != mLayerPaint;
+        if (p0 == LAYER_TYPE_NONE) {
+            mLayerNode = null;
+        }
         mLayerType = p0;
         mLayerPaint = p1;
         if (changed) {
@@ -5597,12 +5667,12 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setPivotX(float p0) {
         mPivotX = p0;
         mPivotExplicit = true;
-        invalidate();
+        invalidateViewProperty();
     }
     public void setPivotY(float p0) {
         mPivotY = p0;
         mPivotExplicit = true;
-        invalidate();
+        invalidateViewProperty();
     }
     public void setPointerIcon(android.view.PointerIcon p0) {
         mPointerIcon = p0;
@@ -5617,7 +5687,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setRenderEffect(android.graphics.RenderEffect p0) {
         if (mRenderEffect != p0) {
             mRenderEffect = p0;
-            invalidate();
+            invalidateViewProperty();
         }
     }
     public void setRequestedFrameRate(float p0) {
@@ -5629,16 +5699,16 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setRotation(float p0) {
         if (mRotation != p0) {
             mRotation = p0;
-            invalidate();
+            invalidateViewProperty();
         }
     }
     public void setRotationX(float p0) {
         mRotationX = p0;
-        invalidate();
+        invalidateViewProperty();
     }
     public void setRotationY(float p0) {
         mRotationY = p0;
-        invalidate();
+        invalidateViewProperty();
     }
     public void setSaveEnabled(boolean p0) {
         mSaveEnabled = p0;
@@ -5649,13 +5719,13 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setScaleX(float p0) {
         if (mScaleX != p0) {
             mScaleX = p0;
-            invalidate();
+            invalidateViewProperty();
         }
     }
     public void setScaleY(float p0) {
         if (mScaleY != p0) {
             mScaleY = p0;
-            invalidate();
+            invalidateViewProperty();
         }
     }
     public void setScreenReaderFocusable(boolean p0) {
@@ -5734,7 +5804,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setTransitionAlpha(float p0) {
         if (mTransitionAlpha != p0) {
             mTransitionAlpha = p0;
-            invalidate();
+            invalidateViewProperty();
         }
     }
     public final void setTransitionName(String p0) {
@@ -5743,11 +5813,13 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     /** The visibility without a layout or listeners, as transitions set it (AOSP). */
     public void setTransitionVisibility(int p0) {
         mViewFlags = (mViewFlags & ~F_VISIBILITY_MASK) | (p0 & F_VISIBILITY_MASK);
+        // Redrawn by the parent; an ancestor's layer must record it again.
+        invalidateViewProperty();
     }
     public void setTranslationZ(float p0) {
         if (mTranslationZ != p0) {
             mTranslationZ = p0;
-            invalidate();
+            invalidateViewProperty();
         }
     }
     public void setVerticalFadingEdgeEnabled(boolean p0) {

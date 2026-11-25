@@ -5,6 +5,7 @@ import android.graphics.Canvas;
 import android.graphics.RenderNode;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
 /**
@@ -39,6 +40,14 @@ public final class DisplayList {
      */
     public static final Object HANDLE_LOCK = new Object();
 
+    /** Ids and recording versions, unique in the process (lists record on any thread). */
+    private static final AtomicInteger sIds = new AtomicInteger();
+    private static final AtomicInteger sVersions = new AtomicInteger();
+
+    /** Names the list to replay's layer cache: a node's layer is keyed by its list. */
+    private final int mId = sIds.incrementAndGet();
+    /** Changes with every {@link #reset}: replay knows a layer's content is unchanged. */
+    private int mVersion = sVersions.incrementAndGet();
     private ByteBuffer mBuf;
     private final Canvas mCanvas;
     /** A bitmap canvas's own list: its bitmaps learn it reads them until the next reset. */
@@ -129,6 +138,7 @@ public final class DisplayList {
         java.util.Arrays.fill(mNodes, 0, mNodeCount, null);
         mNodeCount = 0;
         mGeneration++;
+        mVersion = sVersions.incrementAndGet();
         java.util.Arrays.fill(mSlotKey, null);
         mEvict = 0;
     }
@@ -221,6 +231,14 @@ public final class DisplayList {
         }
         f.build(this);
         return f;
+    }
+
+    int id() {
+        return mId;
+    }
+
+    int version() {
+        return mVersion;
     }
 
     /** Recorded object table entries. */

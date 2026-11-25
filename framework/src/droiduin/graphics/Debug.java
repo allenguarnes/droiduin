@@ -4,7 +4,7 @@ import java.nio.ByteBuffer;
 
 /**
  * Debug and test entry points: raster replay of a {@link DisplayList} (and the render nodes it
- * draws) without a window.
+ * draws) without a window, and layer cache counters.
  */
 public final class Debug {
     private Debug() {}
@@ -44,7 +44,18 @@ public final class Debug {
         }
     }
 
+    /**
+     * The process's layer counters ({@code natives/graphics/replay/layers.rs}): render node
+     * layers rendered (drawn in place, or into the image kept between frames) and kept images
+     * composited again, in that order.
+     */
+    public static long[] layerStats() {
+        return nLayerStats();
+    }
+
     // Frame arguments: see Frame.
+
+    private static native long[] nLayerStats();
 
     private static native void nRenderPng(Object[] buffers, int[] lists, int listCount,
             int[] refs, long[] handles, int handleCount, ByteBuffer props, int propsSize,

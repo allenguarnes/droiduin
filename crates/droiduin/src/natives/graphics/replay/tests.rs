@@ -313,6 +313,8 @@ fn list<'a>(ops: &'a Ops, nodes: &'a [i32], prologue: &'a Ops) -> List<'a> {
         nodes,
         prologue: &prologue.0,
         z: 0.0,
+        id: 0,
+        version: 0,
     }
 }
 
@@ -591,4 +593,125 @@ fn truncation_and_noise_never_panic() {
         noisy[i] = (x >> 8) as u8;
         let _ = render(&noisy);
     }
+}
+
+/// A node list for the layer tests: `id`, `version`, fills its 32x32 bounds with `color`.
+fn filled(color: u32) -> Ops {
+    let mut o = Ops::default();
+    o.paint(0, color, None);
+    o.op(op::DRAW_RECT, 0).f(0.0).f(0.0).f(32.0).f(32.0);
+    o
+}
+
+/// A prologue translating by `dx` then drawing through a 32x32 kept layer of `alpha`.
+fn layer_prologue(dx: f32, alpha: i32) -> Ops {
+    let mut p = Ops::default();
+    p.op(op::TRANSLATE, 0).f(dx).f(0.0);
+    p.op(op::LAYER, 1).f(0.0).f(0.0).f(32.0).f(32.0);
+    p.i(alpha).i(0).i(0).i(0);
+    p
+}
+
+#[test]
+fn keeps_layers_between_frames() {
+    // A node drawn through a kept layer: moved, faded, re-recorded, then a frame without it.
+    let mut root = Ops::default();
+    root.op(op::DRAW_RENDER_NODE, 0).i(0);
+    let (red, blue) = (filled(0xFFFF0000), filled(0xFF0000FF));
+    let frame = |node: &Ops, version: i32, prologue: &Ops, draw: bool| {
+        let (r, px) = render_frame(&[
+            List {
+                id: 1,
+                ..list(&root, if draw { &[1] } else { &[0] }, &Ops::default())
+            },
+            List {
+                id: 7,
+                version,
+                ..list(node, &[], prologue)
+            },
+        ]);
+        assert_eq!(r, Ok(()));
+        px
+    };
+    let counts = || layers::stats();
+    let at = |px: &[u32], x: usize| px[16 * 64 + x];
+    let still = layer_prologue(0.0, 255);
+
+    let start = counts();
+    let px = frame(&red, 1, &still, true);
+    assert_eq!(at(&px, 16), 0xFFFF0000);
+    assert_eq!(counts()[0] - start[0], 1, "first frame: drawn in place");
+    frame(&red, 1, &still, true);
+    assert_eq!(
+        counts()[0] - start[0],
+        2,
+        "seen again: rendered into the kept image"
+    );
+    let px = frame(&red, 1, &layer_prologue(32.0, 255), true);
+    assert_eq!(counts()[0] - start[0], 2, "moved: not rendered again");
+    assert_eq!(counts()[1] - start[1], 1, "moved: the kept image is reused");
+    assert_eq!((at(&px, 16), at(&px, 48)), (0, 0xFFFF0000));
+    let px = frame(&red, 1, &layer_prologue(0.0, 128), true);
+    assert_eq!(counts()[1] - start[1], 2, "faded: reused");
+    assert!(
+        (0x7E..=0x81).contains(&(at(&px, 16) >> 24)),
+        "{:08x}",
+        at(&px, 16)
+    );
+
+    // A new recording refreshes it.
+    let px = frame(&blue, 2, &still, true);
+    assert_eq!(at(&px, 16), 0xFF0000FF);
+    assert_eq!(counts()[0] - start[0], 3);
+
+    // A frame of its root without it drops it: the next one draws in place again.
+    frame(&blue, 2, &still, false);
+    frame(&blue, 2, &still, true);
+    assert_eq!(counts()[0] - start[0], 4, "dropped when not drawn");
+
+    nested_layers_follow_their_content();
+}
+
+/// Part of [`keeps_layers_between_frames`] (the counters are the process's).
+fn nested_layers_follow_their_content() {
+    // Root -> outer layer (node 1) -> inner layer (node 2, red then blue).
+    let mut root = Ops::default();
+    root.op(op::DRAW_RENDER_NODE, 0).i(0);
+    let mut outer = Ops::default();
+    outer.op(op::DRAW_RENDER_NODE, 0).i(0);
+    let still = layer_prologue(0.0, 255);
+    let (red, blue) = (filled(0xFFFF0000), filled(0xFF0000FF));
+    let frame = |inner: &Ops, version: i32, outer_dx: f32| {
+        let outer_prologue = layer_prologue(outer_dx, 255);
+        let (r, px) = render_frame(&[
+            List {
+                id: 1,
+                ..list(&root, &[1], &Ops::default())
+            },
+            List {
+                id: 10,
+                version: 1,
+                ..list(&outer, &[2], &outer_prologue)
+            },
+            List {
+                id: 11,
+                version,
+                ..list(inner, &[], &still)
+            },
+        ]);
+        assert_eq!(r, Ok(()));
+        px[16 * 64 + 16 + outer_dx as usize]
+    };
+    assert_eq!(frame(&red, 1, 0.0), 0xFFFF0000);
+    frame(&red, 1, 0.0);
+    let reused = layers::stats()[1];
+    assert_eq!(frame(&red, 1, 16.0), 0xFFFF0000);
+    assert_eq!(layers::stats()[1] - reused, 1, "the outer image alone");
+    let rendered = layers::stats()[0];
+    assert_eq!(
+        frame(&blue, 2, 16.0),
+        0xFF0000FF,
+        "the inner change reaches the outer"
+    );
+    assert_eq!(layers::stats()[0] - rendered, 2, "both drawn in place");
 }

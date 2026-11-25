@@ -17,8 +17,10 @@ import java.util.function.Function;
  * <p>At hand-off the properties become a short op prologue (translation to the node's position,
  * its transform, clips, an alpha layer) replayed before the node's ops; see
  * {@link droiduin.graphics.Frame}. Elevation shadows are drawn when a reorder section
- * ({@link Canvas#enableZ}) draws the node; render effects and compositing-layer paints
- * (alpha, blend mode, color filter) draw the node through a layer.
+ * ({@link Canvas#enableZ}) draws the node; render effects draw the node through a layer. A
+ * compositing layer ({@link #setUseCompositingLayer}, and a view's layer) is kept between
+ * frames as hwui's: replay re-renders it only when the node's content changes, and property
+ * changes (transform, alpha, the layer paint) composite the kept image again.
  */
 public final class RenderNode {
     private static final AtomicLong sIds = new AtomicLong();
@@ -49,6 +51,7 @@ public final class RenderNode {
     private boolean mOverlapping = true;
     private boolean mCompositingLayer;
     private Paint mLayerPaint;
+    private boolean mSoftwareLayer;
     private RenderEffect mRenderEffect;
     private int mAmbientShadowColor = 0xFF000000;
     private int mSpotShadowColor = 0xFF000000;
@@ -543,6 +546,15 @@ public final class RenderNode {
         return mCompositingLayer;
     }
 
+    /**
+     * Whether the compositing layer is a software one ({@code View.LAYER_TYPE_SOFTWARE}):
+     * rendered by the CPU into a bitmap, rather than by the renderer.
+     */
+    @Internal
+    public void setSoftwareLayer(boolean software) {
+        mSoftwareLayer = software;
+    }
+
     public boolean setRenderEffect(RenderEffect renderEffect) {
         boolean c = mRenderEffect != renderEffect;
         mRenderEffect = renderEffect;
@@ -610,8 +622,9 @@ public final class RenderNode {
     /**
      * Writes the ops that apply this node's properties before its recording replays (hwui
      * {@code RenderNodeDrawable}): move to its position, its transform, the bounds and clip
-     * rect clips, the outline clip, and an alpha layer over its bounds. Allocation-free; call
-     * under {@link DisplayList#HANDLE_LOCK}.
+     * rect clips, the outline clip, then an alpha or effect layer over its bounds, or the
+     * cached compositing layer (with the node's alpha). Allocation-free; call under
+     * {@link DisplayList#HANDLE_LOCK}.
      */
     @Internal
     public void writeProperties(DisplayList p) {
@@ -652,6 +665,14 @@ public final class RenderNode {
             p.i(1);
             path.write(p);
         }
+        if (mCompositingLayer) {
+            // Isolates the node's drawing even without a paint (Compose's offscreen strategy):
+            // its blend modes (a DST_IN fade) never reach what is beneath.
+            int alpha = mLayerPaint != null ? mLayerPaint.getAlpha() : 255;
+            Canvas.writeLayer(p, mSoftwareLayer, w, h, Math.round(alpha * mAlpha), mLayerPaint,
+                    mRenderEffect);
+            return;
+        }
         if (mAlpha < 1) {
             p.op(Op.SAVE_LAYER_ALPHA, 0, 24);
             p.f(0);
@@ -661,11 +682,8 @@ public final class RenderNode {
             p.i(1);
             p.i(Math.round(255 * mAlpha));
         }
-        // A compositing layer isolates the node's drawing even without a paint (Compose's
-        // offscreen strategy): its blend modes (a DST_IN fade) never reach what is beneath.
-        if (mRenderEffect != null || mCompositingLayer) {
-            Canvas.writeEffectLayer(p, 0, 0, w, h, mCompositingLayer ? mLayerPaint : null,
-                    mRenderEffect);
+        if (mRenderEffect != null) {
+            Canvas.writeEffectLayer(p, 0, 0, w, h, null, mRenderEffect);
         }
     }
 

@@ -31,7 +31,7 @@ use jni::sys::{jint, jlong};
 use jni::{JNIEnv, NativeMethod};
 use skia_safe::{Color, Image, Picture, PictureRecorder, Rect, surfaces};
 
-use replay::{List, replay, replay_frame};
+use replay::{List, layer_stats as layer_counters, replay, replay_frame};
 
 const PAINT: &str = "android/graphics/Paint";
 const IAE: &str = "java/lang/IllegalArgumentException";
@@ -102,6 +102,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 "([Ljava/lang/Object;[II[I[JILjava/nio/ByteBuffer;IIII)J",
                 raster_replay_nanos
             ),
+            m!("nLayerStats", "()[J", layer_stats),
         ],
     )?;
     env.register_native_methods(
@@ -228,7 +229,7 @@ struct FrameArgs<'l> {
 }
 
 /// Ints per frame list in `Frame.lists`.
-const STRIDE: usize = 8;
+const STRIDE: usize = 10;
 
 /// Reuses `v`'s allocation for another element type of the same layout; empty on return.
 fn recycle<T, U>(mut v: Vec<T>) -> Vec<U> {
@@ -320,6 +321,8 @@ fn with_frame<R>(
                 nodes,
                 prologue,
                 z: f32::from_bits(m[7] as u32),
+                id: m[8],
+                version: m[9],
             });
         }
         let r = result.map(|()| f(&lists));
@@ -402,6 +405,18 @@ extern "system" fn record_picture<'l>(
             );
             0
         }
+    }
+}
+
+/// `Debug.layerStats`: [`replay::layer_stats`] as a `long[]`.
+extern "system" fn layer_stats<'l>(env: JNIEnv<'l>, _: JClass<'l>) -> jni::sys::jlongArray {
+    let counts = layer_counters().map(|n| n as jlong);
+    match env.new_long_array(counts.len() as jint) {
+        Ok(a) => {
+            let _ = env.set_long_array_region(&a, 0, &counts);
+            a.into_raw()
+        }
+        Err(_) => std::ptr::null_mut(),
     }
 }
 

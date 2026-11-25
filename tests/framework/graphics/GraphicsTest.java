@@ -158,6 +158,7 @@ public class GraphicsTest {
         pathEffects(new File(args[0], "patheffects.png"));
         picture(new File(args[0], "picture.png"));
         runtimeShaders(new File(args[0], "runtime.png"));
+        layers(new File(args[0], "layers.png"));
         imageDecoder(new File(args[0], "decoder.webp"));
         bench();
 
@@ -567,6 +568,75 @@ public class GraphicsTest {
                 throw new AssertionError(r);
             }
         }
+    }
+
+    /**
+     * Kept layers: an 80x40 frame drawing a 40x40 compositing-layer node (blue) that draws a
+     * 20x20 one (red) at its origin. Each step renders the same frame list again and counts
+     * layer renders and reuses (Debug.layerStats): a layer is drawn in place when its content
+     * changed, rendered into its kept image when seen again, then only composited.
+     */
+    static void layers(File out) throws Exception {
+        RenderNode inner = new RenderNode("inner");
+        inner.setPosition(0, 0, 20, 20);
+        inner.beginRecording().drawColor(Color.RED);
+        inner.endRecording();
+        inner.setUseCompositingLayer(true, null);
+        RenderNode outer = new RenderNode("outer");
+        outer.setPosition(0, 0, 40, 40);
+        Canvas oc = outer.beginRecording();
+        oc.drawColor(0xFF0000FF);
+        oc.drawRenderNode(inner);
+        outer.endRecording();
+        outer.setUseCompositingLayer(true, null);
+        DisplayList dl = new DisplayList();
+        dl.beginRecording(80, 40).drawRenderNode(outer);
+        dl.endRecording();
+
+        BufferedImage img = layerFrame(dl, out, 2, 0, "first frame, in place");
+        probe(img, 10, 10, Color.RED, "layer: nested content");
+        probe(img, 30, 30, 0xFF0000FF, "layer: outer content");
+        layerFrame(dl, out, 2, 0, "seen again, rendered");
+        outer.setTranslationX(40);
+        img = layerFrame(dl, out, 0, 1, "moved: outer image reused");
+        probe(img, 50, 10, Color.RED, "layer: moved");
+        probe(img, 10, 10, 0, "layer: moved away");
+
+        inner.beginRecording().drawColor(Color.GREEN);
+        inner.endRecording();
+        img = layerFrame(dl, out, 2, 0, "nested content changed");
+        probe(img, 50, 10, Color.GREEN, "layer: nested content refreshed");
+
+        Paint yellow = new Paint();
+        yellow.setColorFilter(new PorterDuffColorFilter(Color.YELLOW, PorterDuff.Mode.SRC_IN));
+        outer.setUseCompositingLayer(true, yellow);
+        layerFrame(dl, out, 2, 0, "rendered with a layer paint");
+        img = layerFrame(dl, out, 0, 1, "layer paint: reused");
+        probe(img, 50, 10, Color.YELLOW, "layer: color filter at composite");
+        probe(img, 70, 30, Color.YELLOW, "layer: color filter on all of it");
+        outer.setAlpha(0.5f);
+        img = layerFrame(dl, out, 0, 1, "faded: reused");
+        int half = img.getRGB(70, 30);
+        check("layer: faded " + hex(half), Math.abs((half >>> 24) - 0x80) <= 2
+                && (half & 0xFFFFFF) == 0xFFFF00);
+
+        inner.setSoftwareLayer(true);
+        layerFrame(dl, out, 2, 0, "nested layer now software");
+        layerFrame(dl, out, 2, 0, "software layer rendered");
+        img = layerFrame(dl, out, 0, 1, "software: reused");
+        probe(img, 50, 10, 0x80FFFF00, "layer: software nested layer");
+    }
+
+    /** Renders {@code dl} and checks the layer renders and reuses it took. */
+    static BufferedImage layerFrame(DisplayList dl, File out, long rendered, long reused,
+            String what) throws Exception {
+        long[] before = Debug.layerStats();
+        Debug.renderPng(dl, 80, 40, out.getPath());
+        long[] after = Debug.layerStats();
+        check("layer: " + what + ": rendered " + (after[0] - before[0]) + " reused "
+                + (after[1] - before[1]),
+                after[0] - before[0] == rendered && after[1] - before[1] == reused);
+        return ImageIO.read(out);
     }
 
     static void probe(BufferedImage img, int x, int y, int want, String what) {

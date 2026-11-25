@@ -1,10 +1,10 @@
 //! Render nodes and Z: `DRAW_RENDER_NODE` (the node's prologue in the drawing list's context,
-//! then its list with fresh paint slots), reorder sections (`REORDER_BEGIN`/`REORDER_END`,
+//! then its list with fresh paint slots, or through its kept layer), reorder sections (`REORDER_BEGIN`/`REORDER_END`,
 //! nodes sorted by Z as hwui's reorder barriers draw them) and elevation shadows
 //! (`DRAW_SHADOW`).
 
 use skia_safe::utils::shadow_utils::{self, ShadowFlags};
-use skia_safe::{Canvas, Color, M44, Matrix, Path, Point3, RRect};
+use skia_safe::{Canvas, Color, M44, Matrix, Path, Point, Point3, RRect};
 
 use super::reader::{Bad, R, Reader, pick, read_path};
 use super::{List, MAX_DEPTH, Replayer, Scope, op};
@@ -130,20 +130,38 @@ impl Replayer {
         };
         let mut result = Ok(());
         self.z_section = z_section;
+        self.in_prologue = true;
+        self.layer = None;
         while result.is_ok() && rd.pos < node.prologue.len() {
+            // `LAYER` comes last.
+            if self.layer.is_some() {
+                result = Err(Bad);
+                break;
+            }
             result = self.op(&mut rd, frame, list, canvas, save, initial);
         }
         self.z_section = false;
+        self.in_prologue = false;
+        let layer = self.layer.take();
         if result.is_ok() {
-            self.depth += 1;
-            if self.scopes.len() == self.depth {
-                self.scopes.push(Scope::default());
-            }
-            self.scopes[self.depth].defined = 0;
-            result = self.run(frame, node, canvas).map_err(|_| Bad);
-            self.depth -= 1;
+            result = match layer {
+                Some(layer) => self.draw_layer(frame, target as usize, node, layer, canvas),
+                None => self.run_nested(frame, node, canvas),
+            };
         }
         canvas.restore_to_count(save);
+        result
+    }
+
+    /// Replays a node's list one nesting level down, with fresh paint slots.
+    pub(super) fn run_nested(&mut self, frame: &[List], node: &List, canvas: &Canvas) -> R<()> {
+        self.depth += 1;
+        if self.scopes.len() == self.depth {
+            self.scopes.push(Scope::default());
+        }
+        self.scopes[self.depth].defined = 0;
+        let result = self.run(frame, node, canvas).map_err(|_| Bad);
+        self.depth -= 1;
         result
     }
 }
@@ -158,10 +176,19 @@ pub(super) fn node_z(frame: &[List], target: i32) -> f32 {
 
 /// `DRAW_SHADOW`: the ambient and spot shadow of an outline at height `z` under a light in
 /// device space, as hwui draws elevation shadows (`SkShadowUtils::DrawShadow`, analytic for
-/// round rects).
+/// round rects). In a kept layer being rendered, `light_map` maps the light into it.
 /// Not drawn (read only) unless `draw`.
-pub(super) fn draw_shadow(rd: &mut Reader, canvas: &Canvas, draw: bool) -> R<()> {
-    let light = Point3::new(rd.f()?, rd.f()?, rd.f()?);
+pub(super) fn draw_shadow(
+    rd: &mut Reader,
+    canvas: &Canvas,
+    draw: bool,
+    light_map: Option<&Matrix>,
+) -> R<()> {
+    let mut light = Point3::new(rd.f()?, rd.f()?, rd.f()?);
+    if let Some(m) = light_map {
+        let p = m.map_point(Point::new(light.x, light.y));
+        (light.x, light.y) = (p.x, p.y);
+    }
     let light_radius = rd.f()?;
     let z = rd.f()?;
     let ambient = Color::new(rd.i()? as u32);
