@@ -7,7 +7,8 @@ package droiduin.app;
  * {@link HostIntents}), services and receivers, and providers by authority. Component
  * enabled states set at runtime last until the process exits. Other installed packages are
  * known as Android 11+ package visibility allows ({@link InstalledPackages}): their package
- * and application info, signers and resources; lookups of anything else by name answer
+ * and application info, signers and resources; so is the platform package {@code android}
+ * (always visible on Android), of the system uid ({@link PackageRecord#platform}); lookups of anything else by name answer
  * {@link NameNotFoundException}, which apps (AppCompat's manifest checks, for one) treat as
  * "not declared". APK files are read with {@link #getPackageArchiveInfo}, and the app
  * installs packages through its {@link android.content.pm.PackageInstaller}. The app holds the
@@ -31,6 +32,7 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     private final java.io.File mDataDir;
 
     private final PackageRecord mSelf;
+    private PackageRecord mPlatform;
     /** Records of other installed packages the app saw, by name. */
     private final java.util.HashMap<String, PackageRecord> mOthers = new java.util.HashMap<>();
     /** Records of APK files whose resources were asked for, by path. */
@@ -76,7 +78,17 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         if (mPackageName.equals(packageName)) {
             return mSelf;
         }
+        if (PackageRecord.PLATFORM_PACKAGE.equals(packageName)) {
+            return platform();
+        }
         return record(packageName, InstalledPackages.visible(app().sourceDir).get(packageName));
+    }
+
+    private synchronized PackageRecord platform() {
+        if (mPlatform == null) {
+            mPlatform = PackageRecord.platform(mResources);
+        }
+        return mPlatform;
     }
 
     /** {@link #record(String)} of a package the app sees at {@code apk}, or of none (null). */
@@ -178,10 +190,11 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         return queryProperty(p0, "service");
     }
 
-    /** The app and each installed package it sees. */
+    /** The app, the platform package and each installed package it sees. */
     private java.util.List<PackageRecord> visibleRecords() {
         java.util.ArrayList<PackageRecord> out = new java.util.ArrayList<>();
         out.add(mSelf);
+        out.add(platform());
         for (java.util.Map.Entry<String, String> e
                 : InstalledPackages.visible(app().sourceDir).entrySet()) {
             PackageRecord r = record(e.getKey(), e.getValue());
@@ -437,11 +450,12 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
                 : SIGNATURE_NO_MATCH;
     }
 
+    /** {@link #checkSignatures(String, String)} of the packages of two uids (one each). */
     @Override
     public int checkSignatures(int p0, int p1) {
-        int me = android.os.Process.myUid();
-        return p0 == me && p1 == me ? checkSignatures(mPackageName, mPackageName)
-                : SIGNATURE_UNKNOWN_PACKAGE;
+        String[] a = getPackagesForUid(p0);
+        String[] b = getPackagesForUid(p1);
+        return a == null || b == null ? SIGNATURE_UNKNOWN_PACKAGE : checkSignatures(a[0], b[0]);
     }
 
     @Override
@@ -765,7 +779,8 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
             return android.os.Process.myUid();
         }
         PackageRecord r = record(p0);
-        int uid = r != null ? InstalledPackages.uid(p0) : android.os.Process.INVALID_UID;
+        int uid = r == null ? android.os.Process.INVALID_UID
+                : r.kind == PackageRecord.Kind.PLATFORM ? r.app().uid : InstalledPackages.uid(p0);
         if (uid == android.os.Process.INVALID_UID) {
             throw new NameNotFoundException(String.valueOf(p0));
         }
@@ -777,6 +792,9 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         // One package per uid (no shared uids); of other packages, only those the app sees.
         if (p0 == android.os.Process.myUid()) {
             return new String[] {mPackageName};
+        }
+        if (p0 == android.os.Process.SYSTEM_UID) {
+            return new String[] {PackageRecord.PLATFORM_PACKAGE};
         }
         for (String name : InstalledPackages.visible(app().sourceDir).keySet()) {
             if (InstalledPackages.uid(name) == p0) {

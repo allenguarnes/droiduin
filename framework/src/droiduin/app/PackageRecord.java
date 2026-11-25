@@ -11,11 +11,15 @@ import java.util.List;
 /**
  * One package as the app's {@link ApplicationPackageManager} reports it: the app itself,
  * another installed package it sees ({@link InstalledPackages}), or an APK file
- * ({@code getPackageArchiveInfo}). Its manifest is read through its resources, its parts on
- * first use; its signer certificates come from the install, or from the file for an APK file.
+ * ({@code getPackageArchiveInfo}), or the platform package {@code android}
+ * ({@link #platform}). Its manifest is read through its resources, its parts on first use;
+ * its signer certificates come from the install, or from the file for an APK file.
  */
 final class PackageRecord {
-    enum Kind { SELF, INSTALLED, ARCHIVE }
+    enum Kind { SELF, INSTALLED, ARCHIVE, PLATFORM }
+
+    /** The platform package's name (AOSP {@code PLATFORM_PACKAGE_NAME}). */
+    static final String PLATFORM_PACKAGE = "android";
 
     final String packageName;
     final Kind kind;
@@ -68,13 +72,26 @@ final class PackageRecord {
     }
 
     /**
+     * The platform package {@code android} as AOSP reports it: framework-res (with
+     * {@code base}'s framework), a persistent system package of the system uid that runs in
+     * process {@code system}, versioned as the platform (SDK level and release), signed with
+     * the platform certificate ({@link PackageSigners#platform}). It declares no components.
+     */
+    static PackageRecord platform(ContextImpl.SharedResources base) {
+        return new PackageRecord(PLATFORM_PACKAGE, Kind.PLATFORM,
+                base.forApk(base.frameworkResPath()),
+                new File(android.os.Environment.getDataDirectory(), "system"));
+    }
+
+    /**
      * The ApplicationInfo, shared (the app's is its context's), without meta-data: callers
      * copy it before changing it. Another package's native library dir is its app dir's
      * {@code lib}; an APK file has none.
      */
     synchronized ApplicationInfo app() {
         if (mApp == null) {
-            mApp = manifest() != null ? resources.applicationInfo(packageName, mDataDir)
+            mApp = kind == Kind.PLATFORM ? platformApp()
+                    : manifest() != null ? resources.applicationInfo(packageName, mDataDir)
                     : unreadableApp();
             if (kind == Kind.ARCHIVE) {
                 mApp.flags &= ~ApplicationInfo.FLAG_INSTALLED;
@@ -82,7 +99,7 @@ final class PackageRecord {
             if (kind == Kind.INSTALLED) {
                 mApp.uid = InstalledPackages.uid(packageName);
             }
-            if (kind != Kind.SELF) {
+            if (kind == Kind.INSTALLED || kind == Kind.ARCHIVE) {
                 mApp.nativeLibraryDir = kind == Kind.INSTALLED
                         ? new File(new File(resources.apkPath()).getParentFile(), "lib").getPath()
                         : null;
@@ -102,6 +119,9 @@ final class PackageRecord {
         if (kind == Kind.SELF) {
             return resources.get();
         }
+        if (kind == Kind.PLATFORM) {
+            return null; // framework-res is no app: its own manifest is no package's
+        }
         try {
             return resources.get();
         } catch (IllegalStateException e) {
@@ -112,6 +132,26 @@ final class PackageRecord {
             }
             return null;
         }
+    }
+
+    /** The platform package's ApplicationInfo (AOSP's for {@code android}). */
+    private ApplicationInfo platformApp() {
+        ApplicationInfo info = new ApplicationInfo();
+        info.packageName = packageName;
+        info.processName = "system";
+        info.nonLocalizedLabel = "Android System";
+        info.sourceDir = info.publicSourceDir = resources.apkPath();
+        info.dataDir = info.deviceProtectedDataDir = mDataDir.getPath();
+        info.primaryCpuAbi = android.os.Build.SUPPORTED_ABIS[0];
+        info.enabled = true;
+        info.uid = android.os.Process.SYSTEM_UID;
+        info.minSdkVersion = info.targetSdkVersion = info.compileSdkVersion =
+                android.os.Build.VERSION.SDK_INT;
+        info.compileSdkVersionCodename = android.os.Build.VERSION.RELEASE;
+        info.flags = ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_PERSISTENT
+                | ApplicationInfo.FLAG_INSTALLED | ApplicationInfo.FLAG_SUPPORTS_RTL
+                | ApplicationInfo.FLAG_ALLOW_CLEAR_USER_DATA;
+        return info;
     }
 
     /** The ApplicationInfo of a package whose APK can't be read: no label, no components. */
@@ -212,6 +252,7 @@ final class PackageRecord {
     synchronized PackageSigners signers() {
         if (mSigners == null) {
             mSigners = kind == Kind.ARCHIVE ? PackageSigners.ofArchive(resources.apkPath())
+                    : kind == Kind.PLATFORM ? PackageSigners.platform()
                     : PackageSigners.read(packageName, resources.apkPath());
         }
         return mSigners;
@@ -226,6 +267,12 @@ final class PackageRecord {
         } else {
             info = new PackageInfo();
             info.packageName = packageName;
+            if (kind == Kind.PLATFORM) {
+                info.setLongVersionCode(android.os.Build.VERSION.SDK_INT);
+                info.versionName = android.os.Build.VERSION.RELEASE;
+                info.sharedUserId = "android.uid.system";
+                info.firstInstallTime = info.lastUpdateTime = apkModified;
+            }
         }
         info.applicationInfo = app(flags);
         if ((flags & PackageManager.GET_SIGNATURES) != 0) {
