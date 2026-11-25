@@ -225,7 +225,7 @@ fn entry_text(
     base: &Path,
 ) -> Result<String> {
     let package = &manifest.package;
-    let mut exec = desktop::launcher(&env::current_exe()?)?;
+    let mut exec = desktop::launcher(&crate::self_exe()?)?;
     exec.extend(["run".to_owned(), "--log".to_owned(), package.clone()]);
     let found = shortcuts::all(base, manifest, &prefix.data_dir(package));
     let found = found.unwrap_or_else(|e| {
@@ -532,7 +532,7 @@ pub(crate) fn uninstall_for(installer: &str, package: &str) -> Result<()> {
 
 /// Runs this binary with `args`; on failure, its last output line is the error.
 fn cli(args: &[&str]) -> Result<()> {
-    let out = std::process::Command::new(env::current_exe()?)
+    let out = std::process::Command::new(crate::self_exe()?)
         .args(args)
         .stdin(std::process::Stdio::null())
         .output()?;

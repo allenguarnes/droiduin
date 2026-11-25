@@ -40,7 +40,7 @@ const BROKER_SOCKET: &str = include_str!("../../system/droiduin-system.socket");
 const BROKER_SERVICE: &str = include_str!("../../system/droiduin-system.service");
 
 pub fn run(args: &[String]) -> Result<()> {
-    let exe = env::current_exe()?;
+    let exe = crate::self_exe()?;
     let exe_dir = exe.parent().ok_or("the droiduin binary has no directory")?;
     let source = std::path::absolute(match args {
         [] => exe_dir.join("../framework"),

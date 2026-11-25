@@ -148,7 +148,7 @@ impl AotCache {
     /// to the app spares it); it logs to `aot.log`.
     fn create_in_background(&self, headless: bool) -> std::io::Result<()> {
         let log = File::create(self.file("aot.log"))?;
-        let mut cmd = Command::new(env::current_exe()?);
+        let mut cmd = Command::new(crate::self_exe()?);
         cmd.arg("aot-cache")
             .arg(if headless { "headless" } else { "live" })
             .arg(&self.app_dir)

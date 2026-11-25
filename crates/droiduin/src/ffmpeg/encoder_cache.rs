@@ -147,7 +147,7 @@ pub(super) fn encoders(api: &'static Api) -> Vec<&'static Backend> {
 /// Runs `droiduin media-codecs` for the prefix at `root` and waits for it, killing it after
 /// [`HELPER_LIMIT`]; `Ok` when it wrote the cache (or found it current).
 pub(crate) fn probe_in_helper(root: &Path) -> io::Result<()> {
-    let mut child = Command::new(std::env::current_exe()?)
+    let mut child = Command::new(crate::self_exe()?)
         .arg("media-codecs")
         .env("DROIDUIN_ROOT", root)
         .stdin(Stdio::null())

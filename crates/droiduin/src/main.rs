@@ -56,6 +56,19 @@ use std::{env, error::Error, process::exit};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
+/// This executable's path, for running it again. When it was replaced on disk while this
+/// process runs (`install.sh`, or a rebuild, while an app is open), Linux names the old file
+/// `<path> (deleted)`; the new file at `<path>` is the one to run.
+fn self_exe() -> std::io::Result<std::path::PathBuf> {
+    let exe = std::env::current_exe()?;
+    if let Some(path) = exe.to_str().and_then(|s| s.strip_suffix(" (deleted)"))
+        && std::path::Path::new(path).is_file()
+    {
+        return Ok(path.into());
+    }
+    Ok(exe)
+}
+
 const USAGE: &str = "usage:
   droiduin --version | -V
   droiduin clear-data <package>

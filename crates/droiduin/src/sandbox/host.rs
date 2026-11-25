@@ -102,7 +102,7 @@ pub(super) fn spawn(
     host: OwnedFd,
     vm_opts: &[String],
 ) -> io::Result<()> {
-    let mut command = Command::new(env::current_exe()?);
+    let mut command = Command::new(crate::self_exe()?);
     command.arg("sandbox-host").arg(package);
     let mut moves: Vec<(i32, i32)> = Vec::new();
     for (i, (var, fd)) in proxies.iter().enumerate() {
@@ -585,7 +585,7 @@ impl Host {
         let permissions = settings::permissions_path(&self.prefix.root);
         match strs[..] {
             ["desktop-entry"] => {
-                let status = Command::new(env::current_exe()?)
+                let status = Command::new(crate::self_exe()?)
                     .args(["desktop-entry", &self.package])
                     .status()?;
                 match status.success() {
@@ -606,7 +606,7 @@ impl Host {
                 if !self.sees(package)? {
                     return refuse("not an installed package the app sees");
                 }
-                let droiduin = env::current_exe()?;
+                let droiduin = crate::self_exe()?;
                 let droiduin = droiduin
                     .to_str()
                     .ok_or_else(|| io::Error::other("exe path"))?;
