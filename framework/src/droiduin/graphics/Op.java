@@ -149,4 +149,6 @@ public final class Op {
     public static final int SHADER_COMPOSE = 5;
     public static final int SHADER_IMAGE_RAW = 6;
     public static final int SHADER_RUNTIME = 7;
+    /** A gradient with six geometry floats: start x, y, radius, end x, y, radius. */
+    public static final int SHADER_TWO_POINT_CONICAL = 8;
 }

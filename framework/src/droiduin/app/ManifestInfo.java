@@ -14,8 +14,8 @@ import java.io.File;
  * Android's package manager would report: the {@link ApplicationInfo} (SDK levels, application
  * flags, class, theme, label and icon, plus the install paths), the activities with their
  * intent filters, and the providers, services and receivers ({@link #components}), with the
- * {@code <meta-data>} of the application and each component, and the {@code <uses-feature>}s
- * ({@link #features}).
+ * {@code <meta-data>} of the application and each component, the {@code <property>}s
+ * ({@link #properties}), and the {@code <uses-feature>}s ({@link #features}).
  */
 public final class ManifestInfo {
     private static final String TAG = "ManifestInfo";
@@ -565,6 +565,82 @@ public final class ManifestInfo {
         } catch (RuntimeException notFloat) {
             data.putString(name, text);
         }
+    }
+
+    /** A {@code <property>} and the element it belongs to (application, activity, ...). */
+    record PropertyEntry(String tag, android.content.pm.PackageManager.Property property) {}
+
+    /**
+     * The {@code <property>}s of the application and its components (AOSP
+     * {@code PackageManager.getProperty}): typed as {@code <meta-data>} values are, or a
+     * resource id for {@code android:resource}.
+     */
+    static java.util.List<PropertyEntry> properties(Resources res, String pkg) {
+        java.util.ArrayList<PropertyEntry> out = new java.util.ArrayList<>();
+        try (XmlResourceParser p = res.getAssets().openXmlResourceParser("AndroidManifest.xml")) {
+            boolean inApplication = false;
+            String tag = null;
+            String cls = null;
+            int type;
+            while ((type = p.next()) != XmlPullParser.END_DOCUMENT) {
+                if (type != XmlPullParser.START_TAG) {
+                    continue;
+                }
+                int depth = p.getDepth();
+                String name = p.getName();
+                if (depth == 2) {
+                    inApplication = name.equals("application");
+                } else if (depth == 3 && inApplication) {
+                    tag = name;
+                    cls = null;
+                    for (int i = 0; i < p.getAttributeCount(); i++) {
+                        if (p.getAttributeNameResource(i) == android.R.attr.name) {
+                            cls = className(pkg, p.getAttributeValue(i));
+                        }
+                    }
+                    if (name.equals("property")) {
+                        property(p, res, pkg, "application", null, out);
+                    }
+                } else if (depth == 4 && inApplication && name.equals("property")
+                        && cls != null) {
+                    property(p, res, pkg, tag, cls, out);
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Cannot read the <property> elements of " + pkg + ": " + e);
+        }
+        return out;
+    }
+
+    private static void property(XmlResourceParser p, Resources res, String pkg, String tag,
+            String cls, java.util.List<PropertyEntry> out) {
+        int resource = 0;
+        for (int i = 0; i < p.getAttributeCount(); i++) {
+            if (p.getAttributeNameResource(i) == android.R.attr.resource) {
+                resource = p.getAttributeResourceValue(i, 0);
+            }
+        }
+        // The value is typed as a <meta-data> one is.
+        ApplicationInfo holder = new ApplicationInfo();
+        metaData(p, res, holder);
+        if (holder.metaData == null || holder.metaData.isEmpty()) {
+            return;
+        }
+        String name = holder.metaData.keySet().iterator().next();
+        Object v = holder.metaData.get(name);
+        android.content.pm.PackageManager.Property prop;
+        if (resource != 0) {
+            prop = new android.content.pm.PackageManager.Property(name, resource, true, pkg, cls);
+        } else if (v instanceof Boolean b) {
+            prop = new android.content.pm.PackageManager.Property(name, b, pkg, cls);
+        } else if (v instanceof Integer n) {
+            prop = new android.content.pm.PackageManager.Property(name, n, false, pkg, cls);
+        } else if (v instanceof Float f) {
+            prop = new android.content.pm.PackageManager.Property(name, f, pkg, cls);
+        } else {
+            prop = new android.content.pm.PackageManager.Property(name, (String) v, pkg, cls);
+        }
+        out.add(new PropertyEntry(tag, prop));
     }
 
     /** An {@code <activity>} or {@code <activity-alias>} and its intent filters. */

@@ -6,7 +6,7 @@
 # authorities), file://,
 # android.resource:// and provider file streams, asset descriptors (typed provider opens, raw
 # resources) and a batch of provider operations, the app's own PackageInfo and component
-# lookups, the activity service, started/bound/intent services, a manifest receiver, sticky
+# lookups (meta-data, <property>s), the activity service, started/bound/intent services, a manifest receiver, sticky
 # broadcasts (battery, the app's own, the connectivity state) and runtime-only ones, an
 # alarm's PendingIntent, a JobService run, the connectivity service, every system service by
 # name and class, a CountDownTimer, an AppWidgetProvider's APPWIDGET_* broadcasts,
@@ -49,6 +49,7 @@ D/Components: provider unknown query=null type=null insert=IllegalArgument disab
 D/Components: streams file=file text res=raw resource fd=file text size=10 provider=file text type=text/plain unknown=FileNotFound
 D/Components: assets typed=file text,10 image=FileNotFound raw=true batch=3,4 backRef=3 unknown=IllegalArgument
 D/Components: package version=4.2/42 services=5 providers=3 receivers=2 activities=null resolve=com.example.components.Providers$Data meta greeting=hello count=3 flag=true label=Label text res=true
+D/Components: package property split=true/true res=true/com.example.components.Providers$Data missing=NameNotFound query=1,0
 D/Components: package other=NameNotFound receivers disabled=0 default=1 services=1
 D/Components: activity manager class>0=true large>=class=true lowRam=false mem=true processes=1 monkey=false same=true
 D/Components: system services n=21 bad=[ ] unknown=null/null searchable=null

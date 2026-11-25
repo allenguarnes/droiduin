@@ -1968,8 +1968,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
      * records only its visible rows.
      */
     final void drawFromParent(Canvas canvas, ViewGroup parent) {
+        final boolean staticTransforms =
+                (parent.mGroupFlags & ViewGroup.FLAG_SUPPORT_STATIC_TRANSFORMATIONS) != 0;
         if (mCurrentAnimation == null && mRotation == 0 && mScaleX == 1f && mScaleY == 1f
-                && parent.getClipChildren()
+                && !staticTransforms && parent.getClipChildren()
                 && canvas.quickReject(mLeft + mTranslationX, mTop + mTranslationY,
                         mRight + mTranslationX, mBottom + mTranslationY)) {
             return;
@@ -1992,6 +1994,21 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             }
             canvas.translate(mTranslationX - sx, mTranslationY - sy);
             alpha *= t.getAlpha();
+        } else if (staticTransforms && staticTransformation(parent)) {
+            // The parent's static transformation (AOSP draw(Canvas, ViewGroup, long)), as an
+            // animation's: after the move to the child's position, before its own transform.
+            final Transformation t = parent.getChildTransformation();
+            canvas.translate(mLeft, mTop);
+            if ((t.getTransformationType() & Transformation.TYPE_MATRIX) != 0) {
+                canvas.concat(t.getMatrix());
+            }
+            if (mAnimationMatrix != null) {
+                canvas.concat(mAnimationMatrix);
+            }
+            canvas.translate(mTranslationX - sx, mTranslationY - sy);
+            if ((t.getTransformationType() & Transformation.TYPE_ALPHA) != 0) {
+                alpha *= t.getAlpha();
+            }
         } else if (mAnimationMatrix != null) {
             canvas.translate(mLeft, mTop);
             canvas.concat(mAnimationMatrix);
@@ -2201,6 +2218,14 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         path.addRoundRect(r.left + sx, r.top + sy, r.right + sx, r.bottom + sy, o.mRadius,
                 o.mRadius, android.graphics.Path.Direction.CW);
         canvas.clipPath(path);
+    }
+
+    /** Whether the parent gives this child a non-identity static transformation. */
+    private boolean staticTransformation(ViewGroup parent) {
+        final Transformation t = parent.getChildTransformation();
+        t.clear();
+        return parent.getChildStaticTransformation(this, t)
+                && t.getTransformationType() != Transformation.TYPE_IDENTITY;
     }
 
     /**

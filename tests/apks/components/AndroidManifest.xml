@@ -9,6 +9,7 @@
         </intent>
     </queries>
     <application android:name=".App" android:label="Components">
+        <property android:name="com.example.split" android:value="true" />
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -27,6 +28,7 @@
             <meta-data android:name="flag" android:value="true" />
             <meta-data android:name="label" android:value="@string/label" />
             <meta-data android:name="res" android:resource="@string/label" />
+            <property android:name="com.example.res" android:resource="@string/label" />
         </provider>
         <provider android:name=".Providers$Early" android:exported="false"
             android:authorities="com.example.components.early" android:initOrder="10" />

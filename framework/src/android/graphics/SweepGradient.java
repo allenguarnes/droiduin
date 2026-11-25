@@ -23,8 +23,7 @@ public class SweepGradient extends Shader {
 
     @Override
     void write(DisplayList dl) {
-        writeGradient(dl, Op.SHADER_SWEEP, mTile, mGeom[0], mGeom[1], mGeom[2], mGeom[3], mColors,
-                mPositions);
+        writeGradient(dl, Op.SHADER_SWEEP, mTile, mGeom, mColors, mPositions);
     }
 
     /** Long colors are drawn as their sRGB values ({@link Shader#toArgb}). */

@@ -30,7 +30,8 @@
 # in-process (actions, nested views, reapply, a pixel probe, a click PendingIntent; collections:
 # fixed items, an empty view, a fill-in item click, a RemoteViewsService bound in-process), view
 # members (window ids, transition alpha/visibility and the animation matrix as drawing cache
-# pixels, ListView headers found before layout, getLayout of a measured TextView not laid out,
+# pixels, a Gallery around its selection with unselected items at the style's alpha (static
+# transformations), ViewGroup's drawing-cache flags, ListView headers found before layout, getLayout of a measured TextView not laid out,
 # TextView errors, key events for characters, the circular reveal's outline clip, the
 # magnifier never shown, a floating window's title layout and pixel format, drag and drop
 # refused with DragEvent and the shadow builder as values, no display cutout or rounded corners
@@ -183,6 +184,7 @@ D/Views: remote parent=null title=Hello,ff00ff00,2,false,0.5 hidden=Tap,8 image=
 D/Views: remote collection count=2 ids=1,2 stable=true types=1 first=one empty=true itemClick=true types=IllegalArgument
 D/Views: windowId same=true detached=null
 D/Views: transitions cache=ffff0000 alpha0=0 alpha=1.0 matrix=0,ffff0000 visibility=4,false reused=true disabled=null
+D/Views: gallery children=3 selected=1 pixels=ffff0000,d8ff0000,d8ff0000 caches=true,false,false,3
 D/Views: listHeaders byId=true,true byTag=true
 D/Views: measuredLayout before=null laidOut=false text=two words lines=3
 D/Views: error set=Bad,true,Bad cleared=null,null,null

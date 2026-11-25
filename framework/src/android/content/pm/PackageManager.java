@@ -628,54 +628,137 @@ public abstract class PackageManager {
             return new PackageInfoFlags(value);
         }
     }
+    /** A manifest {@code <property>} of the application or a component, as AOSP's. */
     public static final class Property implements android.os.Parcelable {
-        public static final android.os.Parcelable.Creator<android.content.pm.PackageManager.Property> CREATOR = null;
+        private static final int TYPE_BOOLEAN = 1;
+        private static final int TYPE_FLOAT = 2;
+        private static final int TYPE_INTEGER = 3;
+        private static final int TYPE_RESOURCE = 4;
+        private static final int TYPE_STRING = 5;
+
+        public static final android.os.Parcelable.Creator<android.content.pm.PackageManager.Property> CREATOR =
+                new android.os.Parcelable.Creator<Property>() {
+                    @Override
+                    public Property createFromParcel(android.os.Parcel in) {
+                        String name = in.readString();
+                        int type = in.readInt();
+                        String pkg = in.readString();
+                        String cls = in.readString();
+                        return switch (type) {
+                            case TYPE_BOOLEAN -> new Property(name, in.readBoolean(), pkg, cls);
+                            case TYPE_FLOAT -> new Property(name, in.readFloat(), pkg, cls);
+                            case TYPE_INTEGER -> new Property(name, in.readInt(), false, pkg, cls);
+                            case TYPE_RESOURCE -> new Property(name, in.readInt(), true, pkg, cls);
+                            case TYPE_STRING -> new Property(name, in.readString(), pkg, cls);
+                            default -> null;
+                        };
+                    }
+
+                    @Override
+                    public Property[] newArray(int size) {
+                        return new Property[size];
+                    }
+                };
+
+        private final String mName;
+        private final int mType;
+        private final String mPackageName;
+        private final String mClassName;
+        private boolean mBooleanValue;
+        private float mFloatValue;
+        private int mIntegerValue;
+        private String mStringValue;
+
         Property() {
+            this("", TYPE_STRING, "", null);
         }
+
+        private Property(String name, int type, String packageName, String className) {
+            mName = java.util.Objects.requireNonNull(name);
+            mType = type;
+            mPackageName = java.util.Objects.requireNonNull(packageName);
+            mClassName = className;
+        }
+
+        /** AOSP's hidden constructors, one per value type. */
+        @droiduin.Internal
+        public Property(String name, boolean value, String packageName, String className) {
+            this(name, TYPE_BOOLEAN, packageName, className);
+            mBooleanValue = value;
+        }
+
+        @droiduin.Internal
+        public Property(String name, float value, String packageName, String className) {
+            this(name, TYPE_FLOAT, packageName, className);
+            mFloatValue = value;
+        }
+
+        @droiduin.Internal
+        public Property(String name, int value, boolean isResource, String packageName,
+                String className) {
+            this(name, isResource ? TYPE_RESOURCE : TYPE_INTEGER, packageName, className);
+            mIntegerValue = value;
+        }
+
+        @droiduin.Internal
+        public Property(String name, String value, String packageName, String className) {
+            this(name, TYPE_STRING, packageName, className);
+            mStringValue = value;
+        }
+
         public int describeContents() {
-            throw new droiduin.NotImplemented("android.content.pm.PackageManager.Property#describeContents()");
+            return 0;
         }
         public boolean getBoolean() {
-            throw new droiduin.NotImplemented("android.content.pm.PackageManager.Property#getBoolean()");
+            return mBooleanValue;
         }
         public String getClassName() {
-            throw new droiduin.NotImplemented("android.content.pm.PackageManager.Property#getClassName()");
+            return mClassName;
         }
         public float getFloat() {
-            throw new droiduin.NotImplemented("android.content.pm.PackageManager.Property#getFloat()");
+            return mFloatValue;
         }
         public int getInteger() {
-            throw new droiduin.NotImplemented("android.content.pm.PackageManager.Property#getInteger()");
+            return mType == TYPE_INTEGER ? mIntegerValue : 0;
         }
         public String getName() {
-            throw new droiduin.NotImplemented("android.content.pm.PackageManager.Property#getName()");
+            return mName;
         }
         public String getPackageName() {
-            throw new droiduin.NotImplemented("android.content.pm.PackageManager.Property#getPackageName()");
+            return mPackageName;
         }
         public int getResourceId() {
-            throw new droiduin.NotImplemented("android.content.pm.PackageManager.Property#getResourceId()");
+            return mType == TYPE_RESOURCE ? mIntegerValue : 0;
         }
         public String getString() {
-            throw new droiduin.NotImplemented("android.content.pm.PackageManager.Property#getString()");
+            return mStringValue;
         }
         public boolean isBoolean() {
-            throw new droiduin.NotImplemented("android.content.pm.PackageManager.Property#isBoolean()");
+            return mType == TYPE_BOOLEAN;
         }
         public boolean isFloat() {
-            throw new droiduin.NotImplemented("android.content.pm.PackageManager.Property#isFloat()");
+            return mType == TYPE_FLOAT;
         }
         public boolean isInteger() {
-            throw new droiduin.NotImplemented("android.content.pm.PackageManager.Property#isInteger()");
+            return mType == TYPE_INTEGER;
         }
         public boolean isResourceId() {
-            throw new droiduin.NotImplemented("android.content.pm.PackageManager.Property#isResourceId()");
+            return mType == TYPE_RESOURCE;
         }
         public boolean isString() {
-            throw new droiduin.NotImplemented("android.content.pm.PackageManager.Property#isString()");
+            return mType == TYPE_STRING;
         }
         public void writeToParcel(android.os.Parcel p0, int p1) {
-            throw new droiduin.NotImplemented("android.content.pm.PackageManager.Property#writeToParcel(android.os.Parcel,int)");
+            p0.writeString(mName);
+            p0.writeInt(mType);
+            p0.writeString(mPackageName);
+            p0.writeString(mClassName);
+            switch (mType) {
+                case TYPE_BOOLEAN -> p0.writeBoolean(mBooleanValue);
+                case TYPE_FLOAT -> p0.writeFloat(mFloatValue);
+                case TYPE_STRING -> p0.writeString(mStringValue);
+                default -> p0.writeInt(mIntegerValue);
+            }
         }
     }
     public static final class ResolveInfoFlags {

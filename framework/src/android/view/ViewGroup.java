@@ -53,6 +53,12 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     private static final int FLAG_ANIMATION_DONE = 0x10;
     private static final int FLAG_NOTIFY_ANIMATION_LISTENER = 0x200;
     private static final int FLAG_USE_CHILD_DRAWING_ORDER = 0x400;
+    // Stored only (AOSP): drawing caches are unused since API 28.
+    private static final int FLAG_ANIMATION_CACHE = 0x40;
+    private static final int FLAG_ALWAYS_DRAWN_WITH_CACHE = 0x4000;
+    private static final int FLAG_CHILDREN_DRAWN_WITH_CACHE = 0x8000;
+    /** Children are drawn with {@link #getChildStaticTransformation} (AOSP, hidden). */
+    static final int FLAG_SUPPORT_STATIC_TRANSFORMATIONS = 0x800;
     // Reused by buildOrderedChildList.
     private java.util.ArrayList<View> mPreSortedChildren;
     private static final int FLAG_PADDING_NOT_NULL = 0x20;
@@ -87,6 +93,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     };
 
     int mGroupFlags;
+    private int mPersistentDrawingCache = PERSISTENT_SCROLLING_CACHE;
     private View[] mChildren = new View[ARRAY_INITIAL_CAPACITY];
     private int mChildrenCount;
     private View mFocused;
@@ -174,6 +181,8 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         mGroupFlags |= FLAG_CLIP_CHILDREN;
         mGroupFlags |= FLAG_CLIP_TO_PADDING;
         mGroupFlags |= FLAG_ANIMATION_DONE;
+        mGroupFlags |= FLAG_ANIMATION_CACHE;
+        mGroupFlags |= FLAG_ALWAYS_DRAWN_WITH_CACHE;
         mGroupFlags |= FOCUS_BEFORE_DESCENDANTS;
         mGroupFlags |= FLAG_SPLIT_MOTION_EVENTS;
     }
@@ -2610,7 +2619,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     public final int getChildDrawingOrder(int drawingPosition) {
         return getChildDrawingOrder(getChildCount(), drawingPosition);
     }
-    /** Static child transformations are not applied when drawing. */
+    /** Consulted when drawing a child once {@link #setStaticTransformationsEnabled} is set. */
     protected boolean getChildStaticTransformation(android.view.View child, android.view.animation.Transformation t) {
         return false;
     }
@@ -2666,22 +2675,22 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         return (ViewGroupOverlay) mOverlay;
     }
     @Deprecated public int getPersistentDrawingCache() {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#getPersistentDrawingCache()");
+        return mPersistentDrawingCache;
     }
     public boolean getTouchscreenBlocksFocus() {
         return (mGroupFlags & FLAG_TOUCHSCREEN_BLOCKS_FOCUS) != 0;
     }
     @Deprecated public boolean isAlwaysDrawnWithCacheEnabled() {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#isAlwaysDrawnWithCacheEnabled()");
+        return (mGroupFlags & FLAG_ALWAYS_DRAWN_WITH_CACHE) != 0;
     }
     @Deprecated public boolean isAnimationCacheEnabled() {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#isAnimationCacheEnabled()");
+        return (mGroupFlags & FLAG_ANIMATION_CACHE) != 0;
     }
     protected boolean isChildrenDrawingOrderEnabled() {
         return (mGroupFlags & FLAG_USE_CHILD_DRAWING_ORDER) == FLAG_USE_CHILD_DRAWING_ORDER;
     }
     @Deprecated protected boolean isChildrenDrawnWithCacheEnabled() {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#isChildrenDrawnWithCacheEnabled()");
+        return (mGroupFlags & FLAG_CHILDREN_DRAWN_WITH_CACHE) != 0;
     }
     /** AOSP: explicit flag, else a background, a transition name or an outline makes a group. */
     public boolean isTransitionGroup() {
@@ -2784,10 +2793,10 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         mGroupFlags |= FLAG_RUN_ANIMATION;
     }
     @Deprecated public void setAlwaysDrawnWithCacheEnabled(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#setAlwaysDrawnWithCacheEnabled(boolean)");
+        setGroupFlag(FLAG_ALWAYS_DRAWN_WITH_CACHE, p0);
     }
     @Deprecated public void setAnimationCacheEnabled(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#setAnimationCacheEnabled(boolean)");
+        setGroupFlag(FLAG_ANIMATION_CACHE, p0);
     }
     @Deprecated protected void setChildrenDrawingCacheEnabled(boolean p0) {
     }
@@ -2795,7 +2804,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         setGroupFlag(FLAG_USE_CHILD_DRAWING_ORDER, enabled);
     }
     @Deprecated protected void setChildrenDrawnWithCacheEnabled(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#setChildrenDrawnWithCacheEnabled(boolean)");
+        setGroupFlag(FLAG_CHILDREN_DRAWN_WITH_CACHE, p0);
     }
     public void setLayoutAnimation(android.view.animation.LayoutAnimationController controller) {
         mLayoutAnimationController = controller;
@@ -2851,10 +2860,10 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         }
     };
     @Deprecated public void setPersistentDrawingCache(int p0) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#setPersistentDrawingCache(int)");
+        mPersistentDrawingCache = p0 & PERSISTENT_ALL_CACHES;
     }
     protected void setStaticTransformationsEnabled(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.ViewGroup#setStaticTransformationsEnabled(boolean)");
+        setGroupFlag(FLAG_SUPPORT_STATIC_TRANSFORMATIONS, p0);
     }
     public void setTouchscreenBlocksFocus(boolean p0) {
         // Stored only: focus search does not consult it yet.

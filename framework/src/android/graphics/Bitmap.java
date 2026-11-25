@@ -147,6 +147,35 @@ public final class Bitmap implements android.os.Parcelable {
                 density, info[3]);
     }
 
+    /**
+     * A decode into this bitmap ({@code BitmapFactory.Options.inBitmap}): takes over native
+     * handle {@code handle} (see {@link #fromDecode}) as its pixels, reconfigured to the
+     * decoded size as AOSP's decoder does. Throws, freeing the handle, when the decoded pixels
+     * need more than this bitmap's allocation, as AOSP.
+     */
+    @Internal
+    public void adoptDecode(long handle, int[] info) {
+        if ((long) info[0] * info[1] * 4 > getAllocationByteCount()) {
+            synchronized (DisplayList.HANDLE_LOCK) {
+                nFree(handle);
+            }
+            throw new IllegalArgumentException("Problem decoding into existing bitmap");
+        }
+        syncForWrite();
+        synchronized (DisplayList.HANDLE_LOCK) {
+            nFree(mReleaser.handle);
+            mReleaser.handle = handle;
+        }
+        mWidth = info[0];
+        mHeight = info[1];
+        mConfig = Config.ARGB_8888;
+        mHasAlpha = info[2] == 0;
+        mColorSpace = null;
+        mChunkLoaded = info[3] == 0;
+        mChunk = null;
+        touched();
+    }
+
     /** Density new bitmaps get: the device density, set by Resources. */
     @Internal
     public static void setDefaultDensity(int density) {

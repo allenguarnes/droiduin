@@ -25,8 +25,9 @@ import android.util.TypedValue;
  * Decodes PNG, JPEG, WebP, BMP, GIF (first frame), ICO and WBMP through Skia's codecs. Density
  * scaling follows AOSP ({@code inDensity}, {@code inTargetDensity}, {@code inScreenDensity},
  * {@code inScaled}) and happens at decode time, like AOSP's. Resource images decode natively
- * from the APK and are shared process-wide. {@code inBitmap}, {@code inPreferredConfig} and
- * color spaces are ignored (pixels are ARGB_8888).
+ * from the APK and are shared process-wide. A mutable {@code inBitmap} gets the decoded pixels
+ * and is returned, as AOSP (image loaders such as Fresco check for it); resource decodes
+ * ignore it. {@code inPreferredConfig} and color spaces are ignored (pixels are ARGB_8888).
  */
 public class BitmapFactory {
     public BitmapFactory() {
@@ -144,8 +145,11 @@ public class BitmapFactory {
             Options opts) {
         int[] info = new int[5];
         boolean bounds = opts != null && opts.inJustDecodeBounds;
+        // AOSP decodes into a mutable inBitmap and returns it; an immutable one is ignored.
+        Bitmap reuse = opts != null && opts.inBitmap != null && opts.inBitmap.isMutable()
+                ? opts.inBitmap : null;
         long h = nDecode(data, offset, length, sourceDensity(opts), targetDensity(opts), bounds,
-                opts != null && opts.inMutable, info);
+                reuse != null || (opts != null && opts.inMutable), info);
         if (opts != null) {
             opts.outMimeType = mimeType(data, offset, length);
             if (opts.outMimeType != null) {
@@ -160,6 +164,10 @@ public class BitmapFactory {
         }
         if (h == 0) {
             return null;
+        }
+        if (reuse != null) {
+            reuse.adoptDecode(h, info);
+            return finish(reuse, outPadding, opts);
         }
         return finish(Bitmap.fromDecode(h, info, opts != null && opts.inMutable,
                 Bitmap.DENSITY_NONE), outPadding, opts);

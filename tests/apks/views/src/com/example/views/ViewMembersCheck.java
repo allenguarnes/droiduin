@@ -12,7 +12,9 @@ import android.view.View;
 import android.view.ViewAnimationUtils;
 import android.view.ViewGroup;
 import android.widget.EditText;
+import android.widget.BaseAdapter;
 import android.widget.FrameLayout;
+import android.widget.Gallery;
 import android.widget.ListView;
 import android.widget.Magnifier;
 import android.widget.TextView;
@@ -21,7 +23,8 @@ import android.widget.TextView;
  * View members apps reach through transitions and older APIs: window ids, transition alpha
  * and visibility and the animation matrix (pixels of a drawing cache), ListView header lookup
  * before layout, TextView.getLayout of a view measured but not laid out, TextView errors, key
- * events for characters, the circular reveal, the magnifier (never shown), a floating
+ * events for characters, a Gallery (laid out around its selection, unselected items drawn at
+ * their static-transformation alpha) and ViewGroup's deprecated drawing-cache flags, the circular reveal, the magnifier (never shown), a floating
  * window's title layout with its pixel format, drag and drop (refused; DragEvent and the
  * shadow builder as values), display cutouts and rounded corners (none on a window; app-made
  * values), ContentInfo, an ActionProvider's defaults, temporary detach, overscroll clamping,
@@ -41,6 +44,7 @@ final class ViewMembersCheck {
     static void run(MainActivity a) {
         windowId(a);
         transitions(a);
+        gallery(a);
         listHeaders(a);
         measuredLayout(a);
         errors(a);
@@ -102,6 +106,58 @@ final class ViewMembersCheck {
                 + child.getTransitionAlpha() + " matrix=" + matrix + " visibility="
                 + child.getVisibility() + "," + parent.isLayoutRequested() + " reused=" + reused
                 + " disabled=" + parent.getDrawingCache());
+    }
+
+    /**
+     * Three 40 px items in a 120 px Gallery, the second selected: it is centered, its
+     * neighbors are drawn at the unselected alpha (0.5) through getChildStaticTransformation.
+     */
+    private static void gallery(MainActivity a) {
+        Gallery g = new Gallery(a);
+        g.setSpacing(0);
+        g.setAdapter(new BaseAdapter() {
+            @Override
+            public int getCount() {
+                return 3;
+            }
+
+            @Override
+            public Object getItem(int position) {
+                return position;
+            }
+
+            @Override
+            public long getItemId(int position) {
+                return position;
+            }
+
+            @Override
+            public View getView(int position, View convert, ViewGroup parent) {
+                View v = new View(a);
+                v.setBackgroundColor(Color.RED);
+                v.setLayoutParams(new Gallery.LayoutParams(40, 20));
+                return v;
+            }
+        });
+        g.setSelection(1);
+        g.measure(View.MeasureSpec.makeMeasureSpec(120, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(20, View.MeasureSpec.EXACTLY));
+        g.layout(0, 0, 120, 20);
+        g.setDrawingCacheEnabled(true);
+        Bitmap px = g.getDrawingCache();
+        String pixels = hex(px.getPixel(60, 10)) + "," + hex(px.getPixel(20, 10)) + ","
+                + hex(px.getPixel(100, 10));
+        g.setDrawingCacheEnabled(false);
+        FrameLayout f = new FrameLayout(a);
+        boolean defaults = f.isAnimationCacheEnabled() && f.isAlwaysDrawnWithCacheEnabled()
+                && f.getPersistentDrawingCache() == ViewGroup.PERSISTENT_SCROLLING_CACHE;
+        f.setAnimationCacheEnabled(false);
+        f.setAlwaysDrawnWithCacheEnabled(false);
+        f.setPersistentDrawingCache(ViewGroup.PERSISTENT_ALL_CACHES | 4);
+        Log.d(TAG, "gallery children=" + g.getChildCount() + " selected="
+                + g.getSelectedItemPosition() + " pixels=" + pixels + " caches=" + defaults + ","
+                + f.isAnimationCacheEnabled() + "," + f.isAlwaysDrawnWithCacheEnabled() + ","
+                + f.getPersistentDrawingCache());
     }
 
     private static void listHeaders(MainActivity a) {
