@@ -27,6 +27,8 @@ use super::{Capabilities, Engine, EngineError, Request, Sink, VoiceInfo};
 /// How long a cancelled message may take to report its end.
 const CANCEL_WAIT: Duration = Duration::from_secs(2);
 
+pub const ID: &str = "speechd";
+
 pub struct Speechd {
     path: PathBuf,
     /// `None` after the connection failed; reopened at the next request.
@@ -35,21 +37,15 @@ pub struct Speechd {
 }
 
 impl Speechd {
-    /// The engine, `None` when this machine has no speech-dispatcher socket to use.
-    pub fn open() -> io::Result<Option<Speechd>> {
-        let Some(path) = socket() else {
-            return Ok(None);
-        };
-        if !path.exists() {
-            return Ok(None);
-        }
-        let mut connection = connect(&path)?;
+    /// The engine on speech-dispatcher's socket at `path` ([`socket`]).
+    pub fn open(path: &Path) -> io::Result<Speechd> {
+        let mut connection = connect(path)?;
         let voices = list_voices(&mut connection)?;
-        Ok(Some(Speechd {
-            path,
+        Ok(Speechd {
+            path: path.to_owned(),
             connection: Some(connection),
             voices,
-        }))
+        })
     }
 
     fn speak(&mut self, req: &Request, sink: &mut dyn Sink) -> io::Result<()> {
@@ -94,7 +90,7 @@ impl Speechd {
 
 impl Engine for Speechd {
     fn id(&self) -> &'static str {
-        "speechd"
+        ID
     }
 
     fn label(&self) -> &str {
@@ -110,6 +106,7 @@ impl Engine for Speechd {
             returns_audio: false,
             word_ranges: true,
             network: false,
+            pitch: true,
         }
     }
 
@@ -125,10 +122,15 @@ impl Engine for Speechd {
             EngineError::Service(format!("speech-dispatcher: {e}"))
         })
     }
+
+    fn idle(&mut self) {
+        // Reconnected at the next request.
+        self.connection = None;
+    }
 }
 
 /// The SSIP socket to use, if any (see the module docs).
-fn socket() -> Option<PathBuf> {
+pub fn socket() -> Option<PathBuf> {
     if let Some(path) = env::var_os("DROIDUIN_SPEECHD_SOCKET").filter(|p| !p.is_empty()) {
         return Some(path.into());
     }

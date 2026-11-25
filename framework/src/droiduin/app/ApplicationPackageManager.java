@@ -1146,7 +1146,10 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public java.util.List<android.content.pm.ResolveInfo> queryIntentServices(android.content.Intent p0, int p1) {
-        return queryComponents(services(), p0);
+        java.util.List<android.content.pm.ResolveInfo> out = queryComponents(services(), p0);
+        // The text-to-speech engines, as their services on Android.
+        out.addAll(TtsIntents.engineServices(p0));
+        return out;
     }
 
     @Override
@@ -1181,7 +1184,7 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public android.content.pm.ResolveInfo resolveService(android.content.Intent p0, int p1) {
-        java.util.List<android.content.pm.ResolveInfo> found = queryComponents(services(), p0);
+        java.util.List<android.content.pm.ResolveInfo> found = queryIntentServices(p0, p1);
         return found.isEmpty() ? null : found.get(0);
     }
 

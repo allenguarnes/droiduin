@@ -23,7 +23,7 @@
 //!
 //! | tag | event | fields |
 //! |---|---|---|
-//! | 1 | `Engines` | `req`, `default`, engines (`id`, `label`, `audio`, `word_ranges`, `network`) |
+//! | 1 | `Engines` | `req`, `default`, engines (`id`, `label`, `audio`, `word_ranges`, `network`, `pitch`) |
 //! | 2 | `Voices` | `req`, voices (`name`, `locale`, `quality`, `latency`, `network`, features, `installed`) |
 //! | 3 | `Started` | `id` |
 //! | 4 | `Format` | `id`, `sample_rate`, `channels` |
@@ -71,6 +71,9 @@ pub struct Capabilities {
     pub word_ranges: bool,
     /// Some of its voices need the network.
     pub network: bool,
+    /// It changes pitch itself. For one that returns audio and doesn't, the helper shifts the
+    /// audio's pitch; one that plays itself without pitch ignores it.
+    pub pitch: bool,
 }
 
 /// One voice of an engine.
@@ -310,6 +313,7 @@ impl Event {
                     w.bool(e.capabilities.returns_audio);
                     w.bool(e.capabilities.word_ranges);
                     w.bool(e.capabilities.network);
+                    w.bool(e.capabilities.pitch);
                 }
             }
             Event::Voices { req, voices } => {
@@ -387,7 +391,7 @@ impl Event {
             1 => {
                 let req = r.u32()?;
                 let default = r.str()?;
-                let n = r.count(3)?;
+                let n = r.count(12)?;
                 let mut engines = Vec::with_capacity(n);
                 for _ in 0..n {
                     engines.push(EngineInfo {
@@ -397,6 +401,7 @@ impl Event {
                             returns_audio: r.bool()?,
                             word_ranges: r.bool()?,
                             network: r.bool()?,
+                            pitch: r.bool()?,
                         },
                     });
                 }
@@ -601,6 +606,7 @@ mod tests {
                         returns_audio: false,
                         word_ranges: true,
                         network: false,
+                        pitch: true,
                     },
                 }],
             },

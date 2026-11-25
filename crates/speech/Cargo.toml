@@ -11,5 +11,14 @@ name = "droiduin-speech"
 path = "src/main.rs"
 
 [dependencies]
+# Kokoro: ONNX Runtime loaded at run time from the downloaded component (no linking).
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-22"] }
+prefix = { version = "0.1.0", path = "../prefix" }
 rustix = { version = "1.1.6", default-features = false, features = ["event", "fs", "process", "std"] }
 settings = { version = "0.1.0", path = "../settings" }
+sha2 = { version = "0.10.9", default-features = false, features = ["std"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+hound = { version = "3.5.1", default-features = false }
+ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-provider", "_ring", "platform-verifier"] }

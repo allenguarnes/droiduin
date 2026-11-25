@@ -87,7 +87,7 @@ crates/apk/         zero-copy parsers for Android's compiled resources (resource
 crates/apigen/      generates android.* API stubs from AOSP API files, and checks the framework against them
 crates/hub/         droiduin-hub, the GUI app manager (GPUI)
 crates/webview/     droiduin-webview, the Chromium (CEF) helper process
-crates/speech/      droiduin-speech, the text-to-speech helper (one per prefix, shared by all apps): its protocol, engine queue and engines (speech-dispatcher over SSIP)
+crates/speech/      droiduin-speech, the text-to-speech helper (one per prefix, shared by all apps): its protocol, engine queues, pitch stage and engines (src/engine/: speech-dispatcher over SSIP, Kokoro through ONNX Runtime with its English front end and component installer, a test engine)
 crates/prefix/      the ~/.droiduin layout, shared by the CLI and the hub
 crates/settings/    Android global settings: the store, host desktop sync, the Material You palette
 crates/dbus-lite/   a small blocking D-Bus client and service library
@@ -189,7 +189,9 @@ Apps run sandboxed in tests too: a path an app reads or writes outside the prefi
 | `DROIDUIN_CAMERA_PERF=1` | print the camera pipeline's per-stage timings and frame rates every 2 s |
 | `DROIDUIN_NO_USERNS=1` | run apps unsandboxed, as on a system without unprivileged user namespaces |
 | `DROIDUIN_PORTAL_BUS=<address>` | the file chooser portal's bus (tests run a fake one, `crates/dbus-lite/examples/fake_file_chooser`); headless runs show no chooser without it |
-| `DROIDUIN_SPEECHD_SOCKET=<path>` | the speech-dispatcher socket text-to-speech uses (tests run a fake one, `crates/speech/examples/fake_speechd`). Without it, runs with `DROIDUIN_AUDIO=null` have no speech engine, so tests never speak through your desktop |
+| `DROIDUIN_SPEECHD_SOCKET=<path>` | the speech-dispatcher socket text-to-speech uses (tests run a fake one, `crates/speech/examples/fake_speechd`). Without it, runs with `DROIDUIN_AUDIO=null` have no speech-dispatcher engine, so tests never speak through your desktop |
+| `DROIDUIN_SPEECH_FAKE_ENGINE=1` | the speech helper also offers a test engine, "Droiduin test voices" (`crates/speech/src/engine/fake.rs`: a 0.25 s tone per word), so tests cover audio returned to apps without a model. The helper inherits it from the app that starts it; it is per prefix, so use a fresh prefix |
+| `DROIDUIN_TEST_KOKORO=1` | `tests/framework/tts.sh` also speaks through Natural voices, when the component is installed in `target/kokoro-prefix` (`cargo run --release -p speech --example kokoro_say` downloads it there) |
 
 ### Debug properties
 

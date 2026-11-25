@@ -3,11 +3,23 @@
 # pointed at a fake SSIP server (crates/speech/examples/fake_speechd.rs) by
 # DROIDUIN_SPEECHD_SOCKET, never the desktop's speech-dispatcher. The test APK
 # (tests/apks/tts) uses TextToSpeech as an e-book reader does: init SUCCESS on the main
-# thread, the engine and its voices, three sentences queued with utterance ids whose start,
-# word ranges and done come in order, a QUEUE_FLUSH mid-sentence (the interrupted sentence
-# and a queued one report onStop), silence, synthesizeToFile failing on an engine that plays
-# itself, and ACTION_CHECK_TTS_DATA. The fake server's log shows the rate, voice and volume
-# the engine set. Runs sandboxed (the host process starts the helper) and unsandboxed.
+# thread, the engine and its voices (and its service, as PackageManager.queryIntentServices
+# lists TTS engines), three sentences queued with utterance ids whose start, word ranges and
+# done come in order, a QUEUE_FLUSH mid-sentence (the interrupted sentence and a queued one
+# report onStop), silence, synthesizeToFile failing on an engine that plays itself, and
+# ACTION_CHECK_TTS_DATA. The fake server's log shows the rate, voice and volume the engine
+# set. Runs sandboxed (the host process starts the helper) and unsandboxed.
+#
+# Then audio returned to the app, with the helper's test engine (DROIDUIN_SPEECH_FAKE_ENGINE=1:
+# a 0.25 s tone per word): onBeginSynthesis, word ranges at their frames, playback through the
+# app's AudioTrack on the null sink (which plays in real time, so three words take their
+# 0.75 s), a QUEUE_FLUSH silencing a 5 s utterance at once, synthesizeToFile writing a WAV of
+# exactly one second for four words, and setPitch(1.5) raising the tone from 440 to 660 Hz
+# at the same length (the helper's pitch stage).
+#
+# Opt-in (DROIDUIN_TEST_KOKORO=1): Natural voices (Kokoro) for real, when its component is
+# installed in target/kokoro-prefix (cargo run --release -p speech --example kokoro_say); three
+# sentences with start, ranges and done in order, and an audible synthesizeToFile.
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
@@ -71,6 +83,7 @@ expect() {
 
 want="init=0 main=true
 engines=droiduin.speech.speechd:Droiduin System voices default=droiduin.speech.speechd
+services=[droiduin.speech.speechd/droiduin.speech.speechd.TextToSpeechService:Droiduin System voices]
 voices=[fake-de/de, fake-en/en-US] languages=2
 available us=1 uk=0 fr=-2 set uk=0 voice=fake-en rate=0
 speak 0 0 0 speaking=true
@@ -120,4 +133,66 @@ for mode in sandboxed unsandboxed; do
     }
     checks=$((checks + 2))
 done
+# Audio returned to the app, from the test engine.
+run audio DROIDUIN_SPEECH_FAKE_ENGINE=1
+expect audio "init=0 main=true
+engines=droiduin.speech.speechd:Droiduin System voices droiduin.speech.fake:Droiduin test voices default=droiduin.speech.speechd
+services=[droiduin.speech.speechd/droiduin.speech.speechd.TextToSpeechService:Droiduin System voices, droiduin.speech.fake/droiduin.speech.fake.TextToSpeechService:Droiduin test voices]
+audio init=0 voices=[fake-tone/en-US]
+start a1
+begin a1 16000 2 1
+range a1 0-3 at 0
+range a1 4-7 at 4000
+range a1 8-14 at 8000
+done a1
+a1 bytes=24000 played=true
+start long
+stop long interrupted=true
+start after
+begin after 16000 2 1
+range after 0-6 at 0
+done after
+flush quick=true
+start file
+begin file 16000 2 1
+range file 0-3 at 0
+range file 4-7 at 4000
+range file 8-13 at 8000
+range file 14-19 at 12000
+done file
+file queued=0
+file wav=true rate=16000 channels=1 bits=16 seconds=1.000
+start high
+begin high 16000 2 1
+range high 0-4 at 0
+done high
+high wav=true rate=16000 channels=1 bits=16 seconds=0.250
+tone file=true high=true
+done"
+
+# Natural voices for real: opt-in, and only with the component installed.
+kokoro=$PWD/target/kokoro-prefix/components/speech/kokoro
+if [ "${DROIDUIN_TEST_KOKORO:-}" = 1 ]; then
+    if [ -f "$kokoro/current" ]; then
+        mkdir -p "$root/natural/components/speech"
+        ln -s "$kokoro" "$root/natural/components/speech/kokoro"
+        run natural
+        expect natural "init=0 main=true
+engines=droiduin.speech.speechd:Droiduin System voices droiduin.speech.kokoro:Droiduin Natural voices default=droiduin.speech.speechd
+services=[droiduin.speech.speechd/droiduin.speech.speechd.TextToSpeechService:Droiduin System voices, droiduin.speech.kokoro/droiduin.speech.kokoro.TextToSpeechService:Droiduin Natural voices]
+natural init=0 voices=28
+natural start n1
+natural done n1 ranges=ok
+natural start n2
+natural done n2 ranges=ok
+natural start n3
+natural done n3 ranges=ok
+natural start file
+natural done file ranges=ok
+natural file rate=24000 channels=1 long=true loud=true
+done"
+    else
+        echo "skip: Natural voices not installed in target/kokoro-prefix" >&2
+    fi
+fi
 echo "ok: tts ($checks checks)"

@@ -23,7 +23,13 @@ import java.util.concurrent.TimeUnit;
  * Text-to-speech as an e-book reader uses it: sentences queued with QUEUE_ADD and utterance
  * ids, progress callbacks (start, word ranges, done) in order, a flush mid-sentence (the
  * interrupted sentence and a queued one report onStop), silence, synthesizeToFile on an
- * engine that plays itself (ERROR), the deprecated HashMap API, and ACTION_CHECK_TTS_DATA.
+ * engine that plays itself (ERROR), the deprecated HashMap API, ACTION_CHECK_TTS_DATA, and
+ * the engines as PackageManager lists their services.
+ *
+ * <p>With the helper's test engine offered ({@code droiduin.speech.fake}, a tone per word) it
+ * checks audio returned to the app instead ({@link AudioFlow}): playback through the app's
+ * audio output, flush, synthesizeToFile's WAV, ranges and pitch. With Natural voices
+ * installed ({@code droiduin.speech.kokoro}) it speaks through them ({@link NaturalFlow}).
  * Logs D/Tts lines for tests/framework/tts.sh.
  */
 public class MainActivity extends Activity {
@@ -37,7 +43,7 @@ public class MainActivity extends Activity {
     private final CountDownLatch mAfterDone = new CountDownLatch(1);
     private final CountDownLatch mSilenceDone = new CountDownLatch(1);
 
-    private static void log(String s) {
+    static void log(String s) {
         Log.d(TAG, s);
     }
 
@@ -60,6 +66,25 @@ public class MainActivity extends Activity {
             engines.append(e.name).append(':').append(e.label).append(' ');
         }
         log("engines=" + engines.toString().trim() + " default=" + mTts.getDefaultEngine());
+        List<String> services = new ArrayList<>();
+        for (android.content.pm.ResolveInfo ri : getPackageManager().queryIntentServices(
+                new Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE), 0)) {
+            services.add(ri.serviceInfo.packageName + "/" + ri.serviceInfo.name + ":"
+                    + ri.loadLabel(getPackageManager()));
+        }
+        log("services=" + services);
+        for (TextToSpeech.EngineInfo e : mTts.getEngines()) {
+            if (e.name.equals(AudioFlow.ENGINE)) {
+                new AudioFlow(this).run();
+                finishFlow();
+                return;
+            }
+            if (e.name.equals(NaturalFlow.ENGINE)) {
+                new NaturalFlow(this).run();
+                finishFlow();
+                return;
+            }
+        }
         List<String> voices = new ArrayList<>();
         for (Voice v : mTts.getVoices()) {
             voices.add(v.getName() + "/" + v.getLocale().toLanguageTag());
@@ -173,7 +198,13 @@ public class MainActivity extends Activity {
         finish();
     }
 
-    private static void await(CountDownLatch latch) {
+    private void finishFlow() {
+        mTts.shutdown();
+        log("done");
+        runOnUiThread(this::finish);
+    }
+
+    static void await(CountDownLatch latch) {
         try {
             if (!latch.await(20, TimeUnit.SECONDS)) {
                 log("timed out");
