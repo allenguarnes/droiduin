@@ -143,7 +143,14 @@ fn spawn(broker: &Path, listener: &OwnedFd, log: &Path) -> io::Result<()> {
                 _ => libc::_exit(0),
             }
             libc::setsid();
-            if libc::dup2(listen, 3) < 0 {
+            // dup2 onto itself keeps FD_CLOEXEC: when the listener already is fd 3, clear
+            // the flag instead, or the exec closes it.
+            let moved = if listen == 3 {
+                libc::fcntl(3, libc::F_SETFD, 0)
+            } else {
+                libc::dup2(listen, 3)
+            };
+            if moved < 0 {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
