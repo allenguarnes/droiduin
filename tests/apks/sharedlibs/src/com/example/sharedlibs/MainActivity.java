@@ -10,7 +10,9 @@ import java.util.Arrays;
 /**
  * Logs what the shared library setup gives this app (system libraries, its
  * ApplicationInfo.sharedLibraryFiles, whether org.apache.http.legacy loads), then, when it
- * loads, a POST through DefaultHttpClient to a local server (see {@link Http}), and finishes.
+ * loads, a POST through DefaultHttpClient to a local server (see {@link Http}); when
+ * com.android.location.provider loads, a location provider made with it ({@link
+ * LocationCheck}); and finishes.
  */
 public class MainActivity extends Activity {
     static final String TAG = "SharedLibs";
@@ -29,7 +31,7 @@ public class MainActivity extends Activity {
         }
         StringBuilder libs = new StringBuilder();
         for (android.content.pm.SharedLibraryInfo l : getPackageManager().getSharedLibraries(0)) {
-            libs.append(l.getName()).append(':').append(l.getType()).append(':')
+            libs.append(libs.length() > 0 ? " " : "").append(l.getName()).append(':').append(l.getType()).append(':')
                     .append(l.getDeclaringPackage().getPackageName());
         }
         Log.d(TAG, "system=" + Arrays.toString(getPackageManager().getSystemSharedLibraryNames())
@@ -53,6 +55,16 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 Log.e(TAG, "http failed", e);
             }
+        }
+        try {
+            // Only the location variant has LocationCheck (build.sh), called by reflection.
+            Class<?> check = Class.forName("com.example.sharedlibs.LocationCheck");
+            Log.d(TAG, (String) check.getDeclaredMethod("run", android.content.Context.class)
+                    .invoke(null, this));
+        } catch (ClassNotFoundException e) {
+            // Another variant.
+        } catch (ReflectiveOperationException e) {
+            Log.e(TAG, "location failed", e);
         }
         finish();
     }

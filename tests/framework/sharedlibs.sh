@@ -6,11 +6,12 @@
 # targeting API 27 gets the library without declaring it; one targeting 35 without it gets
 # ClassNotFoundException; one requiring a library we lack fails to install. Every app sees
 # getSystemSharedLibraryNames and getSharedLibraries list what we ship, and a GET with chunked
-# streaming set (as the Facebook SDK sends) succeeds, as on Android.
+# streaming set (as the Facebook SDK sends) succeeds, as on Android. An app requiring
+# com.android.location.provider gets it and makes a location provider with it.
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
-[ -f target/framework/org.apache.http.legacy.jar ] || sh framework/build.sh
+[ -f target/framework/com.android.location.provider.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/sharedlibs/build.sh > /dev/null
 cargo build -q -p droiduin
@@ -46,16 +47,23 @@ run() {
 }
 mkdir -p "$t"
 
-check uses "D/SharedLibs: system=[org.apache.http.legacy] libs=org.apache.http.legacy:0:android files=[org.apache.http.legacy.jar]
+check uses "D/SharedLibs: system=[com.android.location.provider, org.apache.http.legacy] libs=com.android.location.provider:0:android org.apache.http.legacy:0:android files=[org.apache.http.legacy.jar]
 D/SharedLibs: get 200 GET
 D/SharedLibs: http 200 got hello" "$(run uses)"
-check legacy "D/SharedLibs: system=[org.apache.http.legacy] libs=org.apache.http.legacy:0:android files=[org.apache.http.legacy.jar]
+check legacy "D/SharedLibs: system=[com.android.location.provider, org.apache.http.legacy] libs=com.android.location.provider:0:android org.apache.http.legacy:0:android files=[org.apache.http.legacy.jar]
 D/SharedLibs: get 200 GET
 D/SharedLibs: http 200 got hello" "$(run legacy)"
-check none "D/SharedLibs: system=[org.apache.http.legacy] libs=org.apache.http.legacy:0:android files=null
+check none "D/SharedLibs: system=[com.android.location.provider, org.apache.http.legacy] libs=com.android.location.provider:0:android org.apache.http.legacy:0:android files=null
 D/SharedLibs: get 200 GET
 D/SharedLibs: InputStreamEntity ClassNotFoundException
 partial translation" "$(run none)"
+
+# com.android.location.provider (microG requires it): a network location provider made with
+# it, as far as Droiduin has one (no system service binds it: reports go nowhere).
+check location "D/SharedLibs: system=[com.android.location.provider, org.apache.http.legacy] libs=com.android.location.provider:0:android org.apache.http.legacy:0:android files=[org.apache.http.legacy.jar, com.android.location.provider.jar]
+D/SharedLibs: get 200 GET
+D/SharedLibs: http 200 got hello
+D/SharedLibs: location provider binder=true allowed=false network=true power=1 accuracy=2" "$(run location)"
 
 if $d install --framework target/framework "$apks/missing.apk" > "$t/missing.log" 2>&1; then
     echo "FAIL: missing: installed an app requiring a library we lack" >&2

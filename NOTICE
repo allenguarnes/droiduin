@@ -18,6 +18,9 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/os/VibrationAttributes.java         frameworks/base core/java/android/os/VibrationAttributes.java (usage mapping)
   framework/apache-http/src/**                              external/apache-http src/** and android/src/** (org.apache.http.legacy library; each file names its origin)
   framework/src/org/apache/http/**                          frameworks/base core/java/org/apache/http/**
+  framework/location-provider/src/com/android/location/provider/{FusedProvider,GeocodeProvider,LocationProviderBase,LocationRequestUnbundled,ProviderPropertiesUnbundled,ProviderRequestUnbundled}.java  frameworks/base location/lib/java/com/android/location/provider/ (com.android.location.provider library)
+  framework/location-provider/src/android/location/GeocoderParams.java  frameworks/base location/lib/java/android/location/GeocoderParams.java
+  framework/src/android/location/provider/ProviderProperties.java  frameworks/base location/java/android/location/provider/ProviderProperties.java
   framework/src/android/hardware/camera2/CameraCharacteristics.java  frameworks/base core/java/android/hardware/camera2/CameraCharacteristics.java (keys)
   framework/src/android/hardware/camera2/CaptureRequest.java  frameworks/base core/java/android/hardware/camera2/CaptureRequest.java (keys)
   framework/src/android/hardware/camera2/CaptureResult.java   frameworks/base core/java/android/hardware/camera2/CaptureResult.java (keys)
@@ -361,3 +364,8 @@ grapheme-to-phoneme rules and phoneme conventions from misaki/en.py:
 The Kokoro-82M model, its voices, the CMU Pronouncing Dictionary and ONNX Runtime are not
 distributed with this product; they are downloaded at the user's request, each with its
 license.
+
+microG (https://microg.org, GmsCore and its Companion, Apache-2.0) is not distributed with
+this product; droiduin-hub downloads microG's official release APKs at the user's request.
+Those APKs include Cronet (BSD-3-Clause), MapLibre Native (BSD-2-Clause), Conscrypt and
+OpenCV (Apache-2.0), under their own licenses.

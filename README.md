@@ -64,7 +64,7 @@ flowchart TB
 
     web["WebView helper<br/><i>Chromium, in its own process</i>"]
     speech["Speech helper<br/><i>text-to-speech for all apps,<br/>in its own process</i>"]
-    hub["Droiduin Hub<br/><i>install and manage apps, settings,<br/>WebView engine and voice downloads</i>"]
+    hub["Droiduin Hub<br/><i>install and manage apps, settings,<br/>WebView engine, voice and microG downloads</i>"]
 
     subgraph desktop["Your Linux desktop"]
         direction LR
@@ -111,12 +111,13 @@ In plain words:
 - **Apps with add-ons:** an app can read APK files and install packages through Android's PackageInstaller once you turn on its **Install other apps** switch in the Hub (Mihon's source extensions, for example). Add-ons get no menu entry, and apps see other installed apps only as Android 11+ allows. An app can open another installed app it sees (an app store's **Open** button), and uninstall the apps it installed after you confirm.
 - **Apps working together:** an app can use another installed app's exported services (bind, start, stop), broadcast receivers (including ordered broadcasts), content providers (queries, changes and files, with their permissions and the access an app grants to a single item) and activities with results, and send the other app's `PendingIntent`s, as Android allows between apps. An app that isn't running starts in the background, without a window, for what another app asks of it, and ends again once it has nothing left to do.
 - **Web content:** `WebView` through Chromium, with a sandbox and a JavaScript bridge.
+- **Google Play services (microG):** Droiduin Hub's **Components** page downloads and installs [microG](https://microg.org)'s Services and Companion, free stand-ins for Google Play services and the Play Store, from microG's own releases, checked against their pinned checksums and microG's signing certificate; a notice first explains what microG is and that, once it runs, it registers your computer with Google. Apps that look for Google Play services find it: Droiduin shows them Google's signature for this microG only (as Android ROMs with signature spoofing do), never for another package or another copy. Only the Hub can install packages under these names. Apps can use Android's `com.android.location.provider` library (microG requires it), but the location providers they make with it don't feed other apps' locations: apps get theirs from your desktop. Apps can't use microG's services yet (sign-in, maps, push messages), since Droiduin doesn't run services across apps yet.
 - **Text-to-speech:** Android's `TextToSpeech` speaks through your desktop's speech service (speech-dispatcher), shown to apps as the engine "Droiduin System voices" with that service's voices: queued sentences, stopping, speech rate, pitch, volume and voice choice, and the per-sentence and per-word progress e-book readers use to follow along. It needs speech-dispatcher running (most desktops start it on demand); without it apps see no engine. Saving speech to a file isn't possible with it, since your desktop's service plays the sound itself. A second engine, "Droiduin Natural voices" (Kokoro-82M: 28 English voices, American and British, run on your CPU from a separate download of about 200 MB), plays in the app itself, so it can also save speech to a file and follows the app's volume; Droiduin shifts its pitch, which the model can't. Download it from Droiduin Hub's **Components** page, which also updates and removes it (the **Speech** page's "Get Natural voices" takes you there, and apps that ask to install voice data land there too). On the **Speech** page you choose the default engine and the voice, speech rate and pitch apps get when they don't set their own (as Android's text-to-speech settings do), with a button to listen to them; Natural voices appear there once downloaded. Apps that open Android's text-to-speech settings land on that page.
 
 **Not supported (yet or by design):**
 
 - Apps whose native code exists only for ARM. Droiduin runs native code for x86_64 only, and it doesn't translate ARM code. Installing such an app is refused with a message saying so, as Android refuses it, whether from the command line, the Hub or an app store.
-- Google Play Services, and apps that require it (Google sign-in, Google Maps, Firebase push messages).
+- Google Play services' features (Google sign-in, Google Maps, Firebase push messages): microG installs from the Hub and apps detect it, but they can't reach its services yet. Play Integrity and SafetyNet checks won't pass, with microG or later.
 - DRM-protected video.
 - Non-Wayland sessions (X11).
 
@@ -158,7 +159,7 @@ droiduin uninstall com.example.someapp
 droiduin stop com.example.someapp   # end a running app, even one that hangs
 ```
 
-Or open **Droiduin Hub** from your app menu to install apps (double-click an `.apk`, `.apkm`, `.apks` or `.xapk` works too), launch and force stop them (the Hub shows when an app is launching, running or has crashed, with the reason and its log), manage them and their permissions (allow, allow privately, don't allow), choose what new permission requests get and the custom location that apps allowed privately see, change Android settings such as dark mode and font size, set app window sizes, the title bar and the Back shortcuts, choose text-to-speech voices, and download, update and remove the parts some apps need from one **Components** page (the WebView engine and the Natural voices).
+Or open **Droiduin Hub** from your app menu to install apps (double-click an `.apk`, `.apkm`, `.apks` or `.xapk` works too), launch and force stop them (the Hub shows when an app is launching, running or has crashed, with the reason and its log), manage them and their permissions (allow, allow privately, don't allow), choose what new permission requests get and the custom location that apps allowed privately see, change Android settings such as dark mode and font size, set app window sizes, the title bar and the Back shortcuts, choose text-to-speech voices, and download, update and remove the parts some apps need from one **Components** page (the WebView engine, the Natural voices and Google Play services through microG).
 
 Everything Droiduin stores lives in `~/.droiduin`, apart from the menu entries and icons it adds to `~/.local/share`.
 
@@ -194,6 +195,7 @@ Droiduin stands on the work of these projects:
 - **[Smithay Client Toolkit](https://github.com/Smithay/client-toolkit)** and [wayland-rs](https://github.com/Smithay/wayland-rs): windows and input on Wayland.
 - **[PipeWire](https://pipewire.org):** audio output.
 - **[Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M)** by hexgrad (Apache-2.0, in the [ONNX export](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) by onnx-community), run through **[ONNX Runtime](https://onnxruntime.ai)** (MIT) and [ort](https://github.com/pykeio/ort): the natural text-to-speech voices. The model and runtime are downloaded separately, not bundled.
+- **[microG](https://microg.org)** by the microG Project Team (Apache-2.0): Google Play services for apps that need them, downloaded separately, not bundled; its APKs bundle Cronet (BSD-3-Clause), MapLibre Native (BSD-2-Clause), Conscrypt and OpenCV (Apache-2.0).
 - **[The CMU Pronouncing Dictionary](https://github.com/cmusphinx/cmudict)** (BSD-2-Clause): English pronunciations for those voices, with phoneme conventions and rules from **[misaki](https://github.com/hexgrad/misaki)** (Apache-2.0).
 - **[Outfit](https://github.com/Outfitio/Outfit-Fonts)** by Rodrigo Fuenzalida and the Outfit Project Authors: the typeface of the Droiduin logo.
 - The many Rust crates listed in `Cargo.lock`, and every project named in [NOTICE](NOTICE).

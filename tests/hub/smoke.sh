@@ -45,6 +45,14 @@
 # ACTION_INSTALL_TTS_DATA) with an older version (0.9) installed: Update replaces it and
 # removes 0.9. settings.toml and the component directory show each. Screenshots:
 # speech*.png and components-*.png.
+# Run 10 (needs python3 too): `--page components:microg` with a stand-in release
+# (DROIDUIN_MICROG_RELEASE: tests/apks/gms's test-signed com.google.android.gms, its key
+# pinned with DROIDUIN_MICROG_CERT_PIN) served locally. Download shows the notice first;
+# "I understand, download" installs the package with installer droiduin-component (the
+# hub's log); Check files finds it intact. Then `--page app:com.google.android.gms`: its
+# page offers "Manage in Components" instead of Uninstall, which opens the entry, where
+# Remove uninstalls it and forgets the version.
+# Screenshots: microg*.png.
 # Run 5: links, in a prefix of its own: two apps whose desktop entries claim
 # examplescheme:, the first the default in mimeapps.list. Make default on the
 # second's page writes it to $XDG_CONFIG_HOME/mimeapps.list, and the Links page
@@ -74,6 +82,7 @@ cargo build -q -p hub -p droiduin -p speech -p wl-inject
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/hello/build.sh > /dev/null
+sh tests/apks/gms/build.sh > /dev/null 2>&1
 
 root=$PWD/target/hub-tests/smoke
 rm -rf "$root" && mkdir -p "$root/prefix/data/system" "$root/prefix/system"
@@ -412,8 +421,8 @@ done
 # covers (856..1003,383)), the rate slider's track from x=752 to 952 at y=601 (802: 1.2), the
 # voice menu at (955,540) with fake-tone at (930,601), Natural voices' "Manage in Components"
 # at (800,320) (beside their "Make default"); scrolled to the end, Listen is at (970,623). On Components opened at Natural
-# voices (scrolled to the page's end), Download/Update is at (408,339); once installed, with
-# the download's result line under them, Check files is at (377,304), Remove at (471,304).
+# voices (scrolled to their entry's top), Download is at (408,278), Update (below the update
+# notice) at (408,335); once installed, Check files is at (377,278), Remove at (471,278).
 if command -v python3 > /dev/null; then
     release=$root/release
     mkdir -p "$release/files/voices"
@@ -439,7 +448,7 @@ wait-log "^hub: components: showing natural"
 wait-log "^hub: page Components"
 wait 600
 screenshot $root/components-natural.png
-click 408 339
+click 408 278
 wait-log "^hub: components: Natural voices installed" 20000
 wait-log "^hub: components: Natural voices are now the default"
 wait 500
@@ -467,9 +476,9 @@ wait 400
 click 800 320
 wait-log "^hub: speech: get Natural voices"
 wait 600
-click 377 304
+click 377 278
 wait-log "^hub: components: All files are intact" 20000
-click 471 304
+click 471 278
 wait-log "^hub: components: Natural voices removed"
 wait 500
 screenshot $root/components-removed.png
@@ -502,7 +511,7 @@ wait-log "^hub: first frame" 20000
 wait-log "^hub: components: showing natural"
 wait 600
 screenshot $root/components-update.png
-click 408 339
+click 408 335
 wait-log "^hub: components: removed Natural voices 0.9$" 20000
 wait-log "^hub: components: Natural voices installed" 20000
 wait 500
@@ -519,6 +528,69 @@ EOF
     grep -qF 'tts_engine = "fake"' "$settings" || { echo "FAIL: the default engine changed" >&2; exit 1; }
 else
     echo "skip: speech run (no python3 for the local release server)"
+fi
+# Run 10: microG. Opened at its entry (scrolled to its top), Download is at (410,255); the
+# notice then pushes the card down, its "I understand, download" at (453,473); once
+# installed, Check files is at (377,255), Remove at (471,255). On microG's app page scrolled
+# to its end, "Manage in Components" (instead of Uninstall) is at (919,622).
+if command -v python3 > /dev/null; then
+    release=$root/microg-release
+    mkdir -p "$release/files"
+    cp tests/apks/gms/build/gms.apk "$release/files/"
+    python3 -I -u -m http.server 0 --bind 127.0.0.1 --directory "$release/files" > "$release/http.log" 2>&1 &
+    pids="$pids $!"
+    wait_for "$release/http.log" ' port [0-9]'
+    port=$(sed -n 's/.* port \([0-9]*\) .*/\1/p' "$release/http.log" | head -1)
+    f=$release/files/gms.apk
+    echo "com.google.android.gms $(stat -c %s "$f") $(sha256sum "$f" | cut -d' ' -f1) http://127.0.0.1:$port/gms.apk" \
+        > "$release/release"
+    cat > "$root/microg.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait-log "^hub: components: showing microg"
+wait 800
+screenshot $root/microg.png
+click 410 255
+wait-log "^hub: components: microG notice shown"
+wait 600
+screenshot $root/microg-notice.png
+click 453 473
+wait-log "^hub: components: Google Play services .microG. installed" 120000
+wait 600
+screenshot $root/microg-installed.png
+click 377 255
+wait-log "^hub: components: All files are intact" 20000
+EOF
+    cat > "$root/microg-apps.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait-log "^hub: app page com.google.android.gms"
+wait 600
+scroll 700 400 0 40
+wait 600
+screenshot $root/microg-app-page.png
+click 919 622
+wait-log "^hub: apps: manage microg in Components"
+wait-log "^hub: components: showing microg"
+wait 800
+click 471 255
+wait-log "^hub: components: Google Play services .microG. removed" 60000
+wait 600
+screenshot $root/microg-removed.png
+EOF
+    saved_env=$hub_env
+    hub_env="$hub_env DROIDUIN_MICROG_RELEASE=$release/release \
+        DROIDUIN_MICROG_CERT_PIN=$(cat tests/apks/gms/build/cert.sha256)"
+    run_hub microg --page components:microg
+    run_hub microg-apps --page app:com.google.android.gms
+    hub_env=$saved_env
+    grep -q '^hub: components: droiduin install --installer droiduin-component .*/com\.google\.android\.gms\.apk$' \
+        "$root/microg.log" || { echo "FAIL: microG not installed by the component" >&2; exit 1; }
+    ! grep -q '^com\.google\.android\.gms	' "$root/prefix/data/system/packages.list" ||
+        { echo "FAIL: microG still installed" >&2; exit 1; }
+    microg=$root/prefix/components/microg
+    [ ! -e "$microg/current" ] && [ -z "$(ls -A "$microg")" ] ||
+        { echo "FAIL: microG's component not removed:" >&2; ls -la "$microg" >&2; exit 1; }
+else
+    echo "skip: microG run (no python3 for the local release server)"
 fi
 # Run 3: the menu entry's `--install %f` without a file opens the hub; a second
 # droiduin-hub (opening an APK from the file manager) hands its APK to it and exits.

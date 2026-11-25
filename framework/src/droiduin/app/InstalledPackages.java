@@ -45,9 +45,22 @@ public final class InstalledPackages {
         return nativeSigners(apk);
     }
 
-    /** The package that installed {@code packageName} through its PackageInstaller, or null. */
+    /**
+     * The package that installed {@code packageName} through its PackageInstaller, or null
+     * (also for microG's packages, which Droiduin Hub's Components page installs).
+     */
     static String installer(String packageName) {
-        return nativeInstaller(packageName);
+        String installer = nativeInstaller(packageName);
+        return "droiduin-component".equals(installer) ? null : installer;
+    }
+
+    /**
+     * For one of microG's packages that Droiduin Hub's Components page installed, the
+     * certificate SHA-256 (lowercase hex) its signer must have for its signature rule (see
+     * {@link PackageSigners#microg}); else null.
+     */
+    static String microgCertPin(String packageName) {
+        return nativeMicrogCertPin(packageName);
     }
 
     /** Whether app {@code packageName} has the "install unknown apps" access. */
@@ -87,6 +100,8 @@ public final class InstalledPackages {
     private static native String nativeSigners(String apk);
 
     private static native String nativeInstaller(String packageName);
+
+    private static native String nativeMicrogCertPin(String packageName);
 
     private static native boolean nativeCanInstall(String packageName);
 

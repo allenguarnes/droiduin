@@ -24,7 +24,9 @@
 //! see the package (package visibility, see `crate::visibility`), and refuses to replace an
 //! installed package signed by someone else, as Android does. Installing again without it
 //! keeps the recorded installer. (Older versions wrote it to `data/app/<pkg>/installer`;
-//! [`migrate_installer_files`] moves those into `packages.list`.)
+//! [`migrate_installer_files`] moves those into `packages.list`.) microG's package names
+//! install only with `--installer droiduin-component` (the hub's Components page) and
+//! microG's signing certificate ([`crate::signers::check_reserved`]).
 //!
 //! `droiduin desktop-entry <pkg>` (internal: the framework runs it when the app's dynamic
 //! shortcuts change) rewrites an installed app's desktop entry, if it has one.
@@ -60,7 +62,7 @@ use crate::{
     natives,
     run::{VmArgs, app_vm},
     shortcuts,
-    signers::{check_same_signers, store_signers},
+    signers::{check_reserved, check_same_signers, store_signers},
     translate::AppJar,
 };
 
@@ -95,6 +97,7 @@ pub fn install(args: &[String]) -> Result<()> {
     let package = &manifest.package;
     let libraries = manifest.library_jars(&framework)?;
 
+    check_reserved(package, installer, &set.base)?;
     let app_dir = prefix.app_dir(package);
     if installer.is_some() {
         check_same_signers(&set.base, &app_dir)?;

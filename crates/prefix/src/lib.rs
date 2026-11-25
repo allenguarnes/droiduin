@@ -18,11 +18,13 @@
 //! log/<pkg>.log          output of the app's last run started with `run --log`; the run before: .log.1
 //! ```
 //!
-//! Also shared: the desktop's URI scheme handlers and default applications (`mimeapps`).
+//! Also shared: the desktop's URI scheme handlers and default applications (`mimeapps`), and
+//! microG's reserved package names and pinned certificate (`microg`).
 
 pub mod components;
 pub mod instance;
 pub mod last_exit;
+pub mod microg;
 pub mod mimeapps;
 pub mod packages;
 

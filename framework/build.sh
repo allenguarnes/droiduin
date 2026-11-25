@@ -86,16 +86,24 @@ jar --create --file "$out/framework.jar" -C "$out/classes" .
 # Optional shared libraries, one jar each beside framework.jar: on an app's class path only
 # when its manifest asks (<uses-library>, see crates/droiduin/src/manifest.rs).
 # org.apache.http.legacy: framework/apache-http, from AOSP external/apache-http.
-lib=org.apache.http.legacy
-rm -rf "$out/$lib" "$out/$lib.jar" && mkdir -p "$out/$lib"
-find framework/apache-http/src -name '*.java' > "$out/$lib.sources.txt"
-javac --release 21 -XDstringConcat=inline -encoding UTF-8 -nowarn -implicit:none \
-    -cp "$out/framework.jar" -d "$out/$lib" "@$out/$lib.sources.txt"
-# framework.jar comes first on the class path: a class in both would be silently shadowed.
-dup=$(cd "$out/$lib" && find . -name '*.class' -exec test -e "../classes/{}" \; -print)
-[ -z "$dup" ] || { echo "$lib duplicates framework classes: $dup" >&2; exit 1; }
-jar --create --file "$out/$lib.jar" -C "$out/$lib" .
+# com.android.location.provider: framework/location-provider, from AOSP
+# frameworks/base/location/lib.
+libs="org.apache.http.legacy:apache-http com.android.location.provider:location-provider"
+for entry in $libs; do
+    lib=${entry%%:*}
+    rm -rf "$out/$lib" "$out/$lib.jar" && mkdir -p "$out/$lib"
+    find "framework/${entry#*:}/src" -name '*.java' > "$out/$lib.sources.txt"
+    javac --release 21 -XDstringConcat=inline -encoding UTF-8 -nowarn -implicit:none \
+        -cp "$out/framework.jar" -d "$out/$lib" "@$out/$lib.sources.txt"
+    # framework.jar comes first on the class path: a class in both would be silently shadowed.
+    dup=$(cd "$out/$lib" && find . -name '*.class' -exec test -e "../classes/{}" \; -print)
+    [ -z "$dup" ] || { echo "$lib duplicates framework classes: $dup" >&2; exit 1; }
+    jar --create --file "$out/$lib.jar" -C "$out/$lib" .
+done
 
 ms=$(( ($(date +%s%N) - start) / 1000000 ))
 echo "$out/framework.jar: $(stat -c %s "$out/framework.jar") bytes, ${ms} ms"
-echo "$out/$lib.jar: $(stat -c %s "$out/$lib.jar") bytes"
+for entry in $libs; do
+    lib=${entry%%:*}
+    echo "$out/$lib.jar: $(stat -c %s "$out/$lib.jar") bytes"
+done
