@@ -16,6 +16,9 @@
 #   has, sees its German split's locale and runs its feature split's code; the same through
 #   the CLI with splits added to an installed base, and a base alone dropping them; the
 #   installing app gets the split app's launch intent, and starting it launches that app;
+# - bundles (.apkm, .apks, .xapk zips of the split app with ABI splits): the CLI installs the
+#   splits for this device, refuses an arm64-only one and an encrypted one, and puts an
+#   .xapk's OBB file in the app's OBB dir;
 # - uninstall (DROIDUIN_NO_USERNS=1: the in-process path): PackageInstaller.uninstall;
 # - delete (live, inside a headless cage through tools/wl-inject; the plugin installed again):
 #   ACTION_DELETE for the app itself shows "Not allowed" (it didn't install itself), OK gives
@@ -149,6 +152,54 @@ check "split run (CLI)" "$split_ran" "$(split_run)"
 $d install --framework target/framework "$s/base.apk" > /dev/null 2>&1
 check "split files (base alone)" "base.apk " "$(split_files)"
 $d uninstall "$split" > /dev/null
+
+# Bundles: an .apkm installs the split for this device's ABI (x86_64) and every other split; a
+# bundletool .apks (splits/, standalones/ skipped) the same; an .xapk with arm64-v8a code only
+# is refused before anything is installed; an .xapk's OBB file goes to the app's OBB dir; an
+# APK that is not a zip (an older, encrypted .apkm) is refused. The extracted APKs are removed.
+bd=$t/bundles
+a=$b/abi
+mkdir -p "$bd/apkm" "$bd/apks/splits" "$bd/apks/standalones" "$bd/arm" \
+    "$bd/xapk/Android/obb/$split" "$bd/old"
+cp "$s"/*.apk "$a"/*.apk "$bd/apkm/"
+echo '{}' > "$bd/apkm/info.json"
+cp "$s/base.apk" "$bd/apks/splits/base-master.apk"
+cp "$a/split_config.x86_64.apk" "$bd/apks/splits/base-x86_64.apk"
+cp "$a/split_config.arm64_v8a.apk" "$bd/apks/splits/base-arm64_v8a.apk"
+cp "$s/base.apk" "$bd/apks/standalones/standalone-x86_64.apk"
+: > "$bd/apks/toc.pb"
+cp "$s/base.apk" "$bd/arm/$split.apk"
+cp "$a/split_config.arm64_v8a.apk" "$bd/arm/config.arm64_v8a.apk"
+cp "$s/base.apk" "$bd/xapk/$split.apk"
+cp "$a/split_config.x86_64.apk" "$bd/xapk/config.x86_64.apk"
+echo expansion > "$bd/xapk/Android/obb/$split/main.2.$split.obb"
+echo '{}' | tee "$bd/arm/manifest.json" > "$bd/xapk/manifest.json"
+echo 'not a zip' > "$bd/old/base.apk"
+for z in apkm:app.apkm apks:app.apks arm:arm.xapk xapk:app.xapk old:old.apkm; do
+    (cd "$bd/${z%%:*}" && zip -qr "../${z#*:}" .)
+done
+bundle() { # bundle <file>: installs it, prints the last output line
+    $d install --framework target/framework "$bd/$1" 2>&1 | tail -n 1
+}
+check "apkm" "Installed $split 2.0 (Packages Test: Split), icon: monogram, splits: config.de config.x86_64 config.xxhdpi feature" \
+    "$(bundle app.apkm)"
+check "apkm files" "base.apk split_config.de.apk split_config.x86_64.apk split_config.xxhdpi.apk split_feature.apk " \
+    "$(split_files)"
+check "apkm libraries" "libbundle.so" "$(ls "$t/prefix/data/app/$split/lib")"
+$d uninstall "$split" > /dev/null
+check "apks" "base.apk split_config.x86_64.apk " "$(bundle app.apks > /dev/null; split_files)"
+$d uninstall "$split" > /dev/null
+check "arm-only xapk" "droiduin: $bd/arm.xapk: native code for arm64-v8a only, not x86_64 (this device's ABI): look for an x86_64 or universal download" \
+    "$(bundle arm.xapk)"
+check "arm-only xapk: nothing installed" "" "$(ls "$t/prefix/data/app" | grep split || true)"
+obb=$t/prefix/data/media/private/$split/Android/obb/$split
+check "xapk" "Expansion files main.2.$split.obb in $obb" "$(bundle app.xapk)"
+check "xapk files" "base.apk split_config.x86_64.apk " "$(split_files)"
+check "xapk obb" expansion "$(cat "$obb/main.2.$split.obb")"
+$d uninstall "$split" > /dev/null
+check "encrypted apkm" "droiduin: $bd/old.apkm: base.apk is not an APK (encrypted? older .apkm files are: download it again)" \
+    "$(bundle old.apkm)"
+check "bundles cleaned up" "" "$(ls -A "$t/prefix/data/app" | grep bundle || true)"
 
 DROIDUIN_NO_USERNS=1 check uninstall "D/Packages: before visible=true
 D/Packages: uninstall 0 event=android.intent.action.PACKAGE_REMOVED package:$ext after=false" \

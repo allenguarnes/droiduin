@@ -3,14 +3,17 @@
 //! Installing copies the APK to `data/app/<pkg>/base.apk`, translates it there (in the one
 //! JVM of the process, which then also renders the icons through the framework), creates
 //! `data/data/<pkg>/`, records the package in `data/system/packages.list`, and writes the
-//! desktop entry and icons (see `desktop`). The APK's x86_64 native libraries are extracted
-//! to `data/app/<pkg>/lib/`, which `data/data/<pkg>/lib` links to (as on Android, where it
-//! is the app's `nativeLibraryDir`). Installing a package again upgrades it in place:
+//! desktop entry and icons (see `desktop`). The APK's native libraries for our ABI are
+//! extracted to `data/app/<pkg>/lib/`, which `data/data/<pkg>/lib` links to (as on Android,
+//! where it is the app's `nativeLibraryDir`). Installing a package again upgrades it in place:
 //! its data dir is kept, and the translation and AOT cache are redone if the dex changed.
 //! The APK's signer certificates go to `data/app/<pkg>/signatures` ([`crate::signers::store_signers`]), where
 //! the framework's PackageManager reads them; signatures are parsed, never verified. The
 //! languages the app supports go to `data/app/<pkg>/locales` (`crate::app_locales`), for
 //! the hub.
+//!
+//! A bundle (`.apkm`, `.apks`, `.xapk`, see `crate::bundle`) installs as the APKs it holds
+//! for this device, and its expansion files go to the app's OBB dir.
 //!
 //! An APK without a launcher activity (an app's plugin or a library, such as a manga
 //! reader's source extension) is installed the same way but gets no desktop entry or icons.
@@ -46,6 +49,7 @@ use zip::ZipArchive;
 use crate::{
     Result, USAGE,
     apk_set::{ApkSet, SPLIT_PREFIX, app_apks},
+    bundle::{self, Bundle},
     desktop,
     jvm::JvmClassInfo,
     manifest::{self, Manifest},
@@ -74,7 +78,14 @@ pub fn install(args: &[String]) -> Result<()> {
     let prefix = Prefix::from_env()?;
     let framework = prefix.framework_dir(vm_args.framework.as_deref())?;
     let data_home = desktop::data_home()?;
-    let set = ApkSet::read(&prefix, rest)?;
+    let bundle = match rest {
+        [file] if bundle::is_bundle(file) => Some(Bundle::open(&prefix, file)?),
+        _ if rest.iter().any(|a| bundle::is_bundle(a)) => {
+            return Err("a bundle (.apkm, .apks, .xapk) installs alone".into());
+        }
+        _ => None,
+    };
+    let set = ApkSet::read(&prefix, bundle.as_ref().map_or(rest, |b| &b.apks))?;
     let manifest = &set.manifest;
     let package = &manifest.package;
     let libraries = manifest.library_jars(&framework)?;
@@ -171,6 +182,20 @@ pub fn install(args: &[String]) -> Result<()> {
         "Installed {package} {} ({label}), icon: {icon_source}{splits}",
         manifest.version_name
     );
+    if let Some(bundle) = &bundle {
+        // `Context.getObbDir`: in the shared storage the app sees now (see `sandbox`).
+        let perms = settings::Permissions::load(&permissions)?;
+        let (storage, _) = crate::sandbox::shared_storage(&prefix.root, package, &perms);
+        let obb_dir = storage.join("Android/obb").join(package);
+        let obbs = bundle.install_obbs(&obb_dir)?;
+        if !obbs.is_empty() {
+            println!(
+                "Expansion files {} in {}",
+                obbs.join(" "),
+                obb_dir.display()
+            );
+        }
+    }
     Ok(())
 }
 
@@ -509,11 +534,8 @@ pub fn list(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// The ABI directory of the APK's native libraries we can load.
-const LIB_DIR: &str = "lib/x86_64/";
-
-/// Extracts `lib/x86_64/*.so` of the APK and its installed splits ([`crate::apk_set::app_apks`]: an ABI
-/// split carries them) to `app_dir/lib/` unless they are current (a `.stamp` of their APKs,
+/// Extracts `lib/<ABI>/*.so` ([`crate::device::ABI`]) of the APK and its installed splits
+/// ([`crate::apk_set::app_apks`]: an ABI split carries them) to `app_dir/lib/` unless they are current (a `.stamp` of their APKs,
 /// names, sizes and CRCs; a later APK's library replaces an earlier one's of the same name).
 /// [`link_lib_dir`] links the data dir to them.
 pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
@@ -522,6 +544,7 @@ pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
     let mut stamp = String::new();
     let mut names = Vec::new();
     let mut other_abis = false;
+    let lib_dir = format!("lib/{}/", crate::device::ABI);
     for (a, path) in apks.iter().enumerate() {
         let mut zip = ZipArchive::new(File::open(path)?)?;
         if a > 0 {
@@ -530,7 +553,7 @@ pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
         for i in 0..zip.len() {
             let entry = zip.by_index_raw(i)?;
             let name = entry.name()?.into_owned();
-            if let Some(file) = name.strip_prefix(LIB_DIR) {
+            if let Some(file) = name.strip_prefix(&lib_dir) {
                 if file.ends_with(".so") && !file.contains('/') {
                     stamp += &format!("{file} size={} crc32={:08x}\n", entry.size(), entry.crc32());
                     names.push((a, i, file.to_owned()));
@@ -543,8 +566,9 @@ pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
     }
     if names.is_empty() && other_abis {
         eprintln!(
-            "W/droiduin: {}: native libraries for other ABIs only (no x86_64)",
-            apk.display()
+            "W/droiduin: {}: native libraries for other ABIs only (no {})",
+            apk.display(),
+            crate::device::ABI
         );
     }
     let dir = app_dir.join("lib");

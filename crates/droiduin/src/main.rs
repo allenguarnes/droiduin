@@ -16,6 +16,7 @@ mod a11y;
 mod apk_set;
 mod app_locales;
 mod audio;
+mod bundle;
 mod bus_thread;
 mod camera;
 mod cds;
@@ -58,7 +59,7 @@ const USAGE: &str = "usage:
   droiduin clear-data <package>
   droiduin demo-window
   droiduin exec [--vm <libjvm.so>] [-J<vm-option>]... <main-class> [args...]
-  droiduin install [--framework <dir>] [--vm <libjvm.so>] [-J<vm-option>]... <app.apk> [<split.apk>...]
+  droiduin install [--framework <dir>] [--vm <libjvm.so>] [-J<vm-option>]... <app.apk> [<split.apk>...] | <bundle>
   droiduin list
   droiduin run [--log] [--verbose] [--framework <dir>] [--vm <libjvm.so>] [-J<vm-option>]... <package|app.apk>
       [--action <A>] [--data <uri|path>] [--type <mime>] [--component <class>]
@@ -80,7 +81,10 @@ after 2 s); the hub then shows it as stopped, not crashed.
 
 install takes an APK, or a base APK and its split APKs (config splits such as
 split_config.xxhdpi.apk, feature splits) in any order; splits alone are added to the installed
-app of the same version code.
+app of the same version code. A bundle (.apkm, .apks, .xapk: a zip of a base APK and its
+splits) installs the base and the splits for this device: the native code split for its ABI
+(refused when the bundle has others only), and every density, language and feature split;
+an .xapk's OBB expansion files go to the app's OBB dir.
 
 The prefix is $DROIDUIN_ROOT (default ~/.droiduin); desktop entries and icons go to
 $XDG_DATA_HOME (default ~/.local/share).

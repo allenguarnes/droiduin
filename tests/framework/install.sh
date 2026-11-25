@@ -27,8 +27,9 @@
 #  4. --version; clear-data empties an installed app's data dir and forgets its permission
 #     answers (keeping its window mode); setup (run from a copy of
 #     the binary with a fake droiduin-hub beside it and the framework at ../framework)
-#     installs both binaries, the framework and the hub's desktop entry (opening APKs with
-#     `--install %f`) into a fresh prefix,
+#     installs both binaries, the framework and the hub's desktop entry (opening APKs and
+#     .apkm/.apks/.xapk bundles, whose MIME types it defines, with `--install %f`) into a
+#     fresh prefix,
 #     twice (then once more from itself, framework in place, and warns when another
 #     droiduin comes first on PATH), and that prefix's droiduin installs an app without
 #     --framework.
@@ -472,8 +473,14 @@ for i in 1 2; do
     fi
     grep -qx "Exec=env DROIDUIN_ROOT=$DROIDUIN_ROOT $DROIDUIN_ROOT/bin/droiduin-hub --install %f" \
         "$hub_entry" || fail "setup $i: hub entry: $(cat "$hub_entry")"
-    grep -qx 'MimeType=application/vnd.android.package-archive;' "$hub_entry" ||
-        fail "setup $i: hub entry opens no APKs: $(cat "$hub_entry")"
+    grep -qx 'MimeType=application/vnd.android.package-archive;application/x-apkm;application/x-apks;application/x-xapk;' \
+        "$hub_entry" || fail "setup $i: hub entry opens no APKs or bundles: $(cat "$hub_entry")"
+    if command -v update-mime-database > /dev/null; then
+        for b in apkm apks xapk; do
+            grep -q ":application/x-$b:\*\.$b\$" "$XDG_DATA_HOME/mime/globs2" ||
+                fail "setup $i: no MIME type for .$b"
+        done
+    fi
     echo "$out" | grep -q "^Add $DROIDUIN_ROOT/bin to PATH" || fail "setup $i: no PATH hint: $out"
     [ -z "$(find "$DROIDUIN_ROOT" "$XDG_DATA_HOME/applications" -name '*.tmp')" ] ||
         fail "setup $i left temporary files"

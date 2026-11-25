@@ -6,7 +6,8 @@
 # tests/compat/mihon.sh, compiled against stand-ins of the Mihon and Kotlin types it uses
 # (source/stubs/, left out of the APK: Mihon's class loader has the real ones). The plugin
 # and the source are signed (v1, v2, v3) with a test key generated once under
-# target/test-keys/; the app is unsigned. And the split app (split/, see below).
+# target/test-keys/; the app is unsigned. And the split app (split/, see below) with ABI
+# splits for bundles.
 set -eu
 cd "$(dirname "$0")"
 . ../once.sh
@@ -82,6 +83,20 @@ done
 cp "$s/split_config.de.apk" "$out/split-unsigned-de.apk"
 "$bt/apksigner" sign --ks "$keys/packages-ext.p12" --ks-pass pass:droiduin \
     --v4-signing-enabled false --out "$out/split-feature-v3.apk" "$s/feature/feature-3.apk"
+# ABI splits of the split app for the bundle tests (build/abi/): x86_64 and arm64-v8a, each
+# with a stand-in lib/<abi>/libbundle.so (never loaded), signed like the others.
+for abi in x86_64 arm64-v8a; do
+    name=config.$(echo $abi | tr - _)
+    mkdir -p "$s/$name/lib/$abi" "$out/abi"
+    printf '<manifest xmlns:android="http://schemas.android.com/apk/res/android"\n    package="com.example.packages.split" split="%s">\n    <application android:hasCode="false" />\n</manifest>\n' \
+        "$name" > "$s/$name/AndroidManifest.xml"
+    "$bt/aapt2" link -I "$jar" --manifest "$s/$name/AndroidManifest.xml" \
+        --min-sdk-version 24 --version-code 2 -o "$s/$name.apk"
+    printf 'not an ELF' > "$s/$name/lib/$abi/libbundle.so"
+    (cd "$s/$name" && zip -q ../$name.apk lib/$abi/libbundle.so)
+    "$bt/apksigner" sign --ks "$keys/packages-ext.p12" --ks-pass pass:droiduin \
+        --v4-signing-enabled false --out "$out/abi/split_$name.apk" "$s/$name.apk"
+done
 
 "$bt/aapt2" link -I "$jar" --manifest AndroidManifest.xml \
     --min-sdk-version 24 --target-sdk-version 35 --version-code 1 --version-name 1.0 \

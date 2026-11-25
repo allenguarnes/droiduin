@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Split-APK bundles the hub installs (`droiduin install <bundle>`); shared-mime-info has no
+     types for them. `droiduin setup` installs this as $XDG_DATA_HOME/mime/packages/droiduin.xml. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-apkm">
+    <comment>Android app bundle (APKMirror)</comment>
+    <sub-class-of type="application/zip"/>
+    <generic-icon name="package-x-generic"/>
+    <glob pattern="*.apkm"/>
+  </mime-type>
+  <mime-type type="application/x-apks">
+    <comment>Android split APK set</comment>
+    <sub-class-of type="application/zip"/>
+    <generic-icon name="package-x-generic"/>
+    <glob pattern="*.apks"/>
+  </mime-type>
+  <mime-type type="application/x-xapk">
+    <comment>Android app bundle (XAPK)</comment>
+    <sub-class-of type="application/zip"/>
+    <generic-icon name="package-x-generic"/>
+    <glob pattern="*.xapk"/>
+  </mime-type>
+</mime-info>

@@ -3,7 +3,8 @@
 //! `Manifest::library_jars`), framework-res.apk and fonts/ go to `system/framework/`, where
 //! `run` and `install` look when no `--framework` is given. When a `droiduin-hub`
 //! binary sits next to this one, it goes to `bin/droiduin-hub` with a desktop entry and the
-//! Droiduin icon (`assets/icon.svg`, as hicolor `scalable/apps/droiduin-hub.svg`); a
+//! Droiduin icon (`assets/icon.svg`, as hicolor `scalable/apps/droiduin-hub.svg`), and the
+//! MIME types of the split-APK bundles it opens (`mime/packages/droiduin.xml`); a
 //! `droiduin-webview` (the WebView helper, which the runtime finds next to `droiduin`) goes
 //! to `bin/droiduin-webview`.
 //!
@@ -26,6 +27,7 @@ use crate::{Result, USAGE, desktop};
 
 const HUB_ENTRY: &str = include_str!("../../hub/droiduin-hub.desktop");
 const ICON: &str = include_str!("../../../assets/icon.svg");
+const MIME: &str = include_str!("../../hub/droiduin-mime.xml");
 
 pub fn run(args: &[String]) -> Result<()> {
     let exe = env::current_exe()?;
@@ -85,8 +87,19 @@ pub fn run(args: &[String]) -> Result<()> {
         fs::create_dir_all(icon.parent().unwrap())?;
         fs::write(tmp_path(&icon), ICON)?;
         fs::rename(tmp_path(&icon), &icon)?;
+        let mime = data_home.join("mime/packages/droiduin.xml");
+        fs::create_dir_all(mime.parent().unwrap())?;
+        fs::write(tmp_path(&mime), MIME)?;
+        fs::rename(tmp_path(&mime), &mime)?;
+        // Failures are ignored, as for `desktop::refresh`: the types then stay unknown.
+        let _ = Command::new("update-mime-database")
+            .arg(data_home.join("mime"))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
         desktop::refresh(&data_home);
-        installed.extend([installed_hub, entry, icon]);
+        installed.extend([installed_hub, entry, icon, mime]);
     }
 
     for path in &installed {
@@ -205,7 +218,10 @@ mod tests {
         assert_eq!(entry.matches("Exec=").count(), 1, "{entry}");
         assert!(entry.contains("\nIcon=droiduin-hub\n"), "{entry}");
         assert!(
-            entry.contains("\nMimeType=application/vnd.android.package-archive;\n"),
+            entry.contains(
+                "\nMimeType=application/vnd.android.package-archive;application/x-apkm;\
+                 application/x-apks;application/x-xapk;\n"
+            ),
             "{entry}"
         );
     }
