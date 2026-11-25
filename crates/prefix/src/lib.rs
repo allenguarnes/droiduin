@@ -9,6 +9,7 @@
 //! data/data/<pkg>/       the app's own files
 //! data/data/<pkg>/.droiduin_launch.{lock,sock}  the app's running instance (`instance`)
 //! data/data/<pkg>/.droiduin_exit  how its last run ended (`last_exit`)
+//! data/data/<pkg>/.droiduin_window  its window's remembered size (the runtime writes it)
 //! data/system/packages.list   installed packages (see `packages`)
 //! data/system/sandbox_status  whether the app sandbox works on this system
 //! data/system/media_codecs.toml  the media encoders that open on this machine (droiduin's probe)
@@ -112,6 +113,12 @@ impl Prefix {
     /// `data/data/<pkg>/.droiduin_exit`: how the app's last run ended (`last_exit`).
     pub fn last_exit(&self, package: &str) -> PathBuf {
         self.data_dir(package).join(".droiduin_exit")
+    }
+
+    /// `data/data/<pkg>/.droiduin_window`: the app's remembered window size,
+    /// `"<width> <height> <maximized 0|1>"` in dp.
+    pub fn window_size(&self, package: &str) -> PathBuf {
+        self.data_dir(package).join(".droiduin_window")
     }
 
     /// Where `run --log` writes the app's output.
