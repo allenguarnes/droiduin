@@ -11,7 +11,8 @@
 //! so that turning it on later works. `onPause` hides the view; `pauseTimers` freezes every
 //! page (timers and tasks stop) until `resumeTimers`. The session history goes to the app
 //! with each state change (`history`); what pages ask the app is `prompts`; copy, paste and
-//! the context menu go through the app's clipboard (`editing`).
+//! the context menu go through the app's clipboard (`editing`). Requests wait while the
+//! overrides a page must start with are not in place yet (`gate`).
 
 use std::{
     collections::HashMap,
@@ -25,6 +26,7 @@ use webview::protocol::{Event, FRAME_SLOTS, Request, Settings, key, mouse, nav, 
 
 mod client;
 mod editing;
+mod gate;
 mod history;
 mod prompts;
 
@@ -147,13 +149,18 @@ struct NavState {
     loading: bool,
     can_back: bool,
     can_forward: bool,
+    /// The session history still starts with the first document's entry (`gate`'s
+    /// `about:blank`), which the app never sees and cannot go back to; it goes once a page
+    /// commits.
+    boot_entry: bool,
 }
 
 pub struct View {
     pub id: u32,
     browser: Mutex<Option<Ref<cef_browser_t>>>,
-    /// Requests that arrived before the browser existed, replayed once it does.
+    /// Requests that arrived while they wait (`gate`), replayed in order.
     queued: Mutex<Vec<Request>>,
+    gate: Mutex<gate::Gate>,
     geometry: Mutex<Geometry>,
     settings: Mutex<Settings>,
     frames: Mutex<Frames>,
@@ -206,6 +213,7 @@ impl View {
             id,
             browser: Mutex::new(None),
             queued: Mutex::new(Vec::new()),
+            gate: Mutex::new(gate::Gate::new()),
             geometry: Mutex::new(Geometry {
                 width: width.max(1),
                 height: height.max(1),
@@ -213,7 +221,10 @@ impl View {
             }),
             settings: Mutex::new(settings.clone()),
             frames: Mutex::new(Frames::default()),
-            nav: Mutex::new(NavState::default()),
+            nav: Mutex::new(NavState {
+                boot_entry: true,
+                ..Default::default()
+            }),
             page: Mutex::new(None),
             buttons: Mutex::new(0),
             devtools_ids: AtomicI32::new(1),
@@ -267,8 +278,8 @@ impl View {
             );
             call!(extra, set_string, key.as_ptr(), value.as_ptr());
         }
-        // No initial navigation: Android reports no page for the empty WebView.
-        let url = CefStr::new("");
+        // Android reports no page for the empty WebView: this one is `gate`'s, unreported.
+        let url = CefStr::new("about:blank");
         // SAFETY: the client and extra_info references are CEF's from here on; the other
         // arguments are read during the call.
         let ok = unsafe {
@@ -297,10 +308,8 @@ impl View {
         unsafe { Ref::own(call!(browser.get(), get_host)) }
     }
 
-    /// Handles a request for this view (UI thread).
-    pub fn handle(&self, request: Request) {
+    fn dispatch(self: &Arc<Self>, request: Request) {
         let Some(browser) = self.browser() else {
-            self.queued.lock().unwrap().push(request);
             return;
         };
         let b = browser.get();
@@ -381,7 +390,7 @@ impl View {
             Request::Navigate { op, .. } => match op {
                 nav::RELOAD => call!(b, reload),
                 nav::STOP => call!(b, stop_load),
-                nav::BACK => call!(b, go_back),
+                nav::BACK if !self.nav.lock().unwrap().boot_entry => call!(b, go_back),
                 nav::FORWARD => call!(b, go_forward),
                 _ => {}
             },
@@ -424,26 +433,28 @@ impl View {
                 let old = std::mem::replace(&mut *self.settings.lock().unwrap(), settings.clone());
                 let javascript = settings.has(settings::JAVASCRIPT);
                 if old.has(settings::JAVASCRIPT) != javascript {
-                    self.devtools_call(|id| {
+                    self.hold(Some(self.devtools_call(|id| {
                         devtools::set_script_execution_disabled(id, !javascript)
-                    });
+                    })));
                 }
                 if old.user_agent != settings.user_agent {
-                    self.apply_user_agent(&settings.user_agent);
+                    self.hold(self.apply_user_agent(&settings.user_agent));
                 }
                 if (old.default_font_size, old.default_fixed_font_size)
                     != (settings.default_font_size, settings.default_fixed_font_size)
                 {
-                    self.devtools_call(|id| {
+                    self.hold(Some(self.devtools_call(|id| {
                         devtools::set_font_sizes(
                             id,
                             settings.default_font_size,
                             settings.default_fixed_font_size,
                         )
-                    });
+                    })));
                 }
             }
-            Request::ClearCache { .. } => self.devtools_call(devtools::clear_browser_cache),
+            Request::ClearCache { .. } => {
+                self.devtools_call(devtools::clear_browser_cache);
+            }
             Request::ClearHistory { .. } => {
                 self.devtools_call(devtools::reset_navigation_history);
                 let mut nav = self.nav.lock().unwrap();
@@ -600,10 +611,12 @@ impl View {
         }
     }
 
-    /// Sends the DevTools message `message(id)` with a fresh id, not waiting for a result.
-    fn devtools_call(&self, message: impl FnOnce(i32) -> String) {
+    /// Sends the DevTools message `message(id)` with a fresh id, not waiting for a result;
+    /// returns the id.
+    fn devtools_call(&self, message: impl FnOnce(i32) -> String) -> i32 {
         let id = self.devtools_ids.fetch_add(1, Ordering::Relaxed);
         self.send_devtools(&message(id));
+        id
     }
 
     /// Sends a DevTools protocol message; false if the browser is gone.
@@ -619,22 +632,26 @@ impl View {
         ) != 0
     }
 
-    fn apply_user_agent(&self, user_agent: &str) {
+    /// Sets the user agent of the page and its frames; the page's call id, if any.
+    fn apply_user_agent(&self, user_agent: &str) -> Option<i32> {
         let sessions = self.frame_sessions.lock().unwrap().clone();
-        self.apply_user_agent_to(user_agent, None);
+        let call = self.apply_user_agent_to(user_agent, None);
         for session in &sessions {
             self.apply_user_agent_to(user_agent, Some(session));
         }
+        call
     }
 
-    /// Sets the user agent of the page, or of the frame of DevTools session `session`.
-    fn apply_user_agent_to(&self, user_agent: &str, session: Option<&str>) {
-        if !user_agent.is_empty() {
-            let hints = user_agent::client_hints(user_agent, &user_agent::chromium_version());
-            self.devtools_call_in(session, |id| {
-                devtools::set_user_agent(id, user_agent, hints.as_ref())
-            });
+    /// Sets the user agent of the page, or of the frame of DevTools session `session`; the
+    /// call id, if any.
+    fn apply_user_agent_to(&self, user_agent: &str, session: Option<&str>) -> Option<i32> {
+        if user_agent.is_empty() {
+            return None;
         }
+        let hints = user_agent::client_hints(user_agent, &user_agent::chromium_version());
+        Some(self.devtools_call_in(session, |id| {
+            devtools::set_user_agent(id, user_agent, hints.as_ref())
+        }))
     }
 
     /// DevTools attached a new target of the page (see `devtools::auto_attach`), which waits
@@ -660,13 +677,14 @@ impl View {
     }
 
     /// [`Self::devtools_call`] in DevTools session `session`, or the page's for `None`.
-    fn devtools_call_in(&self, session: Option<&str>, message: impl FnOnce(i32) -> String) {
+    fn devtools_call_in(&self, session: Option<&str>, message: impl FnOnce(i32) -> String) -> i32 {
         match session {
             None => self.devtools_call(message),
             Some(session) => {
                 let id = self.devtools_ids.fetch_add(1, Ordering::Relaxed);
                 // (CEF reports no results for a session's messages; they still apply.)
                 self.send_devtools(&devtools::in_session(&message(id), session));
+                id
             }
         }
     }
@@ -691,7 +709,8 @@ impl View {
     /// Sends the session history to the app (UI thread).
     fn report_history(&self) {
         if let Some(host) = self.host() {
-            helper().send(&history::event(self.id, host.get()));
+            let boot_entry = self.nav.lock().unwrap().boot_entry;
+            helper().send(&history::event(self.id, host.get(), boot_entry));
         }
     }
 

@@ -8,7 +8,8 @@
 //! `... failed (net error -102)`), other subresources that fail, and the names of the
 //! cookies a navigation's (a frame's too) or an XHR's response or redirect sets
 //! (`navigation <url> sets cookies a, b`), so a page that waits forever shows what it waits
-//! for.
+//! for. A new view says when its renderer had the page overrides and the app's requests
+//! began (`ready: overrides applied in <n> ms`).
 //!
 //! They print only with detailed logs on: `DROIDUIN_VERBOSE=1`, which the app's
 //! `droiduin run --verbose` (or the hub's Detailed logs) sets and this helper inherits.

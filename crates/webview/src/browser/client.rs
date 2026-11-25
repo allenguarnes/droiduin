@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use webview::protocol::{Event, Request, settings};
+use webview::protocol::{Event, settings};
 
 use super::{View, editing, load, prompts};
 use crate::{
@@ -312,8 +312,8 @@ unsafe extern "C" fn on_address_change(
 ) {
     let main = call!(frame, is_main) != 0;
     release!(browser, frame);
-    if main {
-        let v = view(this);
+    let v = view(this);
+    if main && !v.booting() {
         v.nav.lock().unwrap().url = string(url);
         v.report_state();
     }
@@ -326,6 +326,9 @@ unsafe extern "C" fn on_title_change(
 ) {
     release!(browser);
     let v = view(this);
+    if v.booting() {
+        return;
+    }
     helper().send(&Event::Title {
         view: v.id,
         title: string(title),
@@ -365,6 +368,9 @@ unsafe extern "C" fn on_loading_progress_change(
     progress: f64,
 ) {
     release!(browser);
+    if view(this).booting() {
+        return;
+    }
     helper().send(&Event::Progress {
         view: view(this).id,
         percent: (progress.clamp(0.0, 1.0) * 100.0).round() as u32,
@@ -439,9 +445,15 @@ unsafe extern "C" fn on_loading_state_change(
 ) {
     release!(browser);
     let v = view(this);
+    if v.booting() {
+        if loading == 0 {
+            v.booted();
+        }
+        return;
+    }
     let mut nav = v.nav.lock().unwrap();
     nav.loading = loading != 0;
-    nav.can_back = can_back != 0;
+    nav.can_back = can_back != 0 && !nav.boot_entry;
     nav.can_forward = can_forward != 0;
     drop(nav);
     v.report_state();
@@ -458,11 +470,19 @@ unsafe extern "C" fn on_load_start(
     frame: *mut cef_frame_t,
     transition: cef_transition_type_t,
 ) {
+    let v = view(this);
+    if v.booting() {
+        release!(browser, frame);
+        return;
+    }
+    v.renderer(false);
+    if call!(frame, is_main) != 0 {
+        v.committed();
+    }
     helper().used_url(&userfree(call!(frame, get_url)));
     let url = main_frame_url(frame);
     release!(browser, frame);
     if let Some(url) = url {
-        let v = view(this);
         v.nav.lock().unwrap().document = without_fragment(&url).to_owned();
         let view = v.id;
         diagnostics::log(view, format_args!("commit {}", Url(&url)));
@@ -483,6 +503,9 @@ unsafe extern "C" fn on_load_end(
 ) {
     let url = main_frame_url(frame);
     release!(browser, frame);
+    if view(this).booting() {
+        return;
+    }
     if let Some(url) = url {
         let error = if status >= 400 {
             " (an HTTP error)"
@@ -510,6 +533,9 @@ unsafe extern "C" fn on_load_error(
 ) {
     let main = call!(frame, is_main) != 0;
     release!(browser, frame);
+    if view(this).booting() {
+        return;
+    }
     let url = string(url);
     // An aborted load (a new navigation replaced it) is not an error on Android either.
     let aborted = code == ERR_ABORTED;
@@ -581,33 +607,10 @@ unsafe extern "C" fn on_after_created(
         *v.devtools.lock().unwrap() =
             unsafe { Ref::own(call!(host.get(), add_dev_tools_message_observer, observer)) };
     }
-    let user_agent = v.settings.lock().unwrap().user_agent.clone();
-    v.apply_user_agent(&user_agent);
-    v.devtools_call(devtools::enable_page);
-    v.devtools_call(devtools::remove_window_chrome);
-    v.devtools_call(devtools::auto_attach);
-    v.devtools_call(|id| {
-        v.nav.lock().unwrap().frame_call = id;
-        devtools::get_target_info(id)
-    });
-    let pause = *v.pause.lock().unwrap();
-    if pause.frozen {
-        v.devtools_call(|id| devtools::set_lifecycle_state(id, true));
-    }
-    if pause.paused || pause.frozen {
-        v.apply_pause(pause);
-    }
-    let queued = std::mem::take(&mut *v.queued.lock().unwrap());
-    for request in queued {
-        if let Request::Close { .. } = request {
-            // Closing inside OnAfterCreated destroys the browser CEF is still setting up
-            // (a SIGSEGV in AlloyBrowserHostImpl::CreateInternal): close once it returned.
-            let v = v.clone();
-            cef::post(TID_UI, move || v.handle(request));
-            break; // Nothing after a close matters.
-        }
-        v.handle(request);
-    }
+    // Queued requests wait for the first document (`gate`), so a queued close also runs
+    // after this returned: closing in OnAfterCreated destroys the browser CEF is still
+    // setting up (a SIGSEGV in AlloyBrowserHostImpl::CreateInternal).
+    v.created();
 }
 
 unsafe extern "C" fn on_before_close(
@@ -686,6 +689,9 @@ unsafe extern "C" fn on_before_browse(
     let transition = call!(request, get_transition_type);
     release!(browser, frame, request);
     let id = view(this).id;
+    if view(this).booting() {
+        return 0;
+    }
     if main_frame {
         diagnostics::log(
             id,
@@ -747,6 +753,7 @@ unsafe extern "C" fn on_render_process_terminated(
         view(this).id,
         format_args!("renderer process {why} (status {status}, exit code {code})"),
     );
+    view(this).renderer(true);
 }
 
 // DevTools observer.
@@ -768,6 +775,7 @@ unsafe extern "C" fn on_dev_tools_method_result(
         unsafe { std::slice::from_raw_parts(result.cast::<u8>(), size) }
     };
     let text = String::from_utf8_lossy(text);
+    v.answered(message_id);
     let mut nav = v.nav.lock().unwrap();
     if message_id == nav.frame_call {
         nav.frame = devtools::target_id(&text).unwrap_or_default();
