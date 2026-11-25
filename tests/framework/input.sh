@@ -1,9 +1,10 @@
 #!/bin/sh
 # End-to-end input test over real Wayland input: runs the interactive test APK
 # inside a headless cage through tools/wl-inject (1280x720 output, density 1)
-# and checks the app's log: two Button clicks, three gap-free taps, typed keys, BackSpace, key
-# repeat from a held key, the Button background (resting and hovered) in screenshots, and Escape
-# (BACK) finishing the Activity so the app and cage exit 0 with no message sent to the quit Looper.
+# and checks the app's log: a Button click as the very first input, two more clicks, three
+# gap-free taps, typed keys, BackSpace, key repeat from a held key, the Button background
+# (resting and hovered) in screenshots, and Escape (BACK) finishing the Activity so the app
+# and cage exit 0 with no message sent to the quit Looper.
 # A second run checks the clipboard against cage's Wayland selection (see the phase below), a
 # third clicks links (ClickableSpan, autoLink URL), a fourth checks OnBackInvokedCallbacks, a
 # fifth selects non-editable selectable text with the mouse and keys and copies it (and
@@ -34,11 +35,14 @@ log=$root/app.log
 # bounds are [540,358][740,414] (checked against the view dump below).
 cat > "$root/steps" <<'EOF'
 wait-log "^I/Window: First frame on screen" 30000
-# cage starts its pointer at the output center, over the Button; move it away so
-# the screenshot shows the resting background, then hover to see the ripple's
-# hover background (20% of colorControlHighlight, faded in over 80 ms).
+# The very first input, right after the first frame, is a click: it lands (no press is taken
+# by window focus or touch-mode entry).
+click 640 386
+wait-log "^D/Input: click 1$"
+# Move the pointer off the Button (and let the click's ripple fade) so the screenshot shows
+# the resting background, then hover to see the ripple's hover background (20% of colorControlHighlight, faded in over 80 ms).
 move 100 100
-wait 300
+wait 800
 screenshot target/framework-tests/input/before.png
 expect-pixel 560 370 #d5d7d6 8
 expect-pixel 100 100 #edecf3 8
@@ -47,15 +51,15 @@ wait 300
 screenshot target/framework-tests/input/hover.png
 expect-pixel 560 370 #cdcece 4
 click 640 386
-wait-log "^D/Input: click 1$"
-click 640 386
 wait-log "^D/Input: click 2$"
+click 640 386
+wait-log "^D/Input: click 3$"
 # Back-to-back taps with no gap between press, release and the next press all land, in order.
 down 640 386
 up
 click 640 386
 click 640 386
-wait-log "^D/Input: click 5$"
+wait-log "^D/Input: click 6$"
 type "hi"
 wait-log "^D/Input: key KEYCODE_I "
 key BackSpace
@@ -85,9 +89,9 @@ check() {
     }
 }
 check "button bounds" '^D/ViewRoot:       android.widget.Button app:id/button \[540,358\]\[740,414\]$'
-check "click 1" '^D/Input: click 1$'
-check "click 2" '^D/Input: click 2$'
-check "0 ms taps" '^D/Input: click 5$'
+check "first input click" '^D/Input: click 1$'
+check "click 3" '^D/Input: click 3$'
+check "0 ms taps" '^D/Input: click 6$'
 check "key h" '^D/Input: key KEYCODE_H repeat=0 char=104$'
 check "key i" '^D/Input: key KEYCODE_I repeat=0 char=105$'
 check "BackSpace" '^D/Input: key KEYCODE_DEL repeat=0 '
@@ -480,4 +484,4 @@ if [ "$got" != "$want" ]; then
 fi
 log=$ilog
 check "EditText served" '^D/InputMethodManager: serving android.widget.EditText inputType 0x20001$'
-echo "ok: input (5 clicks, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links; back callbacks; selectable text; idle inhibit; drag and Shift+wheel scrolling; pull release after a wheel; input method edits)"
+echo "ok: input (6 clicks, the first as the first input, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links; back callbacks; selectable text; idle inhibit; drag and Shift+wheel scrolling; pull release after a wheel; input method edits)"
