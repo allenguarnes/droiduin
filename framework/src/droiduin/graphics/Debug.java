@@ -4,9 +4,18 @@ import java.nio.ByteBuffer;
 
 /**
  * Debug and test entry points: raster replay of a {@link DisplayList} (and the render nodes it
- * draws) without a window, and layer cache counters.
+ * draws) without a window, and the layer cache's switch and counters.
  */
 public final class Debug {
+    /**
+     * Whether layers (a view's {@code setLayerType}, a render node's compositing layer) are
+     * kept between frames; {@code -Ddroiduin.no_layer_cache=1} turns that off, to rule the
+     * layer cache in or out of a drawing bug: view layers record every frame and replay draws
+     * every layer in place.
+     */
+    public static final boolean KEEP_LAYERS =
+            !"1".equals(System.getProperty("droiduin.no_layer_cache"));
+
     private Debug() {}
 
     /**

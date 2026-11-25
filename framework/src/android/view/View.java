@@ -406,6 +406,12 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private static final int PFLAG_ACTIVATED = 0x40000000;
     static final int PFLAG_INVALIDATED = 0x80000000;
     static final int PFLAG_ANIMATION_STARTED = 0x00010000;
+    /**
+     * Something a layer drawing this view records changed (see {@link #dirtyLayers}); cleared
+     * when the view's own layer records. Unlike {@link #PFLAG_INVALIDATED}, drawing the view
+     * by other means (into a Bitmap) leaves it set.
+     */
+    static final int PFLAG_LAYER_DIRTY = 0x00000040;
 
     private static final int UNDEFINED_PADDING = Integer.MIN_VALUE;
 
@@ -1791,6 +1797,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     final void invalidateInternal() {
         if (mAttachInfo != null && (isShownForDraw() || (mPrivateFlags & PFLAG_DRAWN) != 0)) {
             mPrivateFlags |= PFLAG_INVALIDATED;
+            dirtyLayers();
             // As AOSP's hardware path, up the parents: a host that caches its children's
             // drawing (Compose's AndroidView holders re-record their layer) hears it there.
             if (mParent instanceof ViewGroup) {
@@ -1807,10 +1814,41 @@ public class View implements android.view.accessibility.AccessibilityEventSource
      */
     final void invalidateViewProperty() {
         if (mAttachInfo != null && (isShownForDraw() || (mPrivateFlags & PFLAG_DRAWN) != 0)) {
+            dirtyParentLayers();
             if (mParent instanceof ViewGroup) {
                 ((ViewGroup) mParent).onDescendantInvalidated(this, this);
             }
             mAttachInfo.root.invalidate();
+        }
+    }
+
+    /**
+     * Marks the layers that record this view's drawing dirty: its own and every ancestor's,
+     * which draw it inline (views have no render nodes), up through an overlay's host. Where
+     * AOSP's renderer finds a layer's damage in its render nodes, droiduin's layers learn it
+     * here, so this walk is not virtual and not {@code onDescendantInvalidated}, which apps
+     * override without calling up (Compose's AndroidViewsHandler). A view without a parent (a
+     * RecyclerView scrap view) marks only itself; its parent marks the rest when it is
+     * attached again ({@link ViewGroup#attachViewToParent}).
+     */
+    final void dirtyLayers() {
+        View v = this;
+        while (v != null) {
+            v.mPrivateFlags |= PFLAG_LAYER_DIRTY;
+            if (v.mParent instanceof View) {
+                v = (View) v.mParent;
+            } else if (v instanceof ViewOverlay.OverlayViewGroup) {
+                v = ((ViewOverlay.OverlayViewGroup) v).mHostView;
+            } else {
+                v = null;
+            }
+        }
+    }
+
+    /** {@link #dirtyLayers} of the parent: how it draws this view changed. */
+    final void dirtyParentLayers() {
+        if (mParent instanceof View) {
+            ((View) mParent).dirtyLayers();
         }
     }
 
@@ -2022,18 +2060,23 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     /**
      * Draws the view's layer at {@code (sx, sy)}: its render node, composited with the layer
      * paint faded by {@code alpha} and through the render effect. The node records the view's
-     * drawing again only when the view (or a descendant, which marks it) was invalidated, or
-     * its size or scroll changed; otherwise the parent draws the kept recording, which replay
-     * keeps rendered (AOSP's hardware layer, and software layer's drawing cache).
+     * drawing again only when anything it draws changed ({@link #dirtyLayers}: the view, a
+     * descendant's drawing or properties, the children), the view was invalidated, or its size
+     * or scroll changed; otherwise the parent draws the kept recording, which replay keeps
+     * rendered (AOSP's hardware layer, and software layer's drawing cache). With
+     * {@code -Ddroiduin.no_layer_cache=1} it records every frame.
      */
     private void drawLayer(Canvas canvas, float alpha, int sx, int sy, int w, int h) {
         android.graphics.RenderNode node = mLayerNode;
         if (node == null) {
             node = mLayerNode = new android.graphics.RenderNode("layer");
         }
-        if ((mPrivateFlags & PFLAG_INVALIDATED) != 0 || !node.hasDisplayList()
+        if ((mPrivateFlags & (PFLAG_INVALIDATED | PFLAG_LAYER_DIRTY)) != 0
+                || !droiduin.graphics.Debug.KEEP_LAYERS || !node.hasDisplayList()
                 || node.getWidth() != w || node.getHeight() != h
                 || mLayerScrollX != sx || mLayerScrollY != sy) {
+            // Cleared first: what the recording itself invalidates records again next frame.
+            mPrivateFlags &= ~PFLAG_LAYER_DIRTY;
             node.setPosition(0, 0, w, h);
             Canvas c = node.beginRecording(w, h);
             try {
@@ -2434,6 +2477,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         if (mParent instanceof ViewGroup) {
             ((ViewGroup) mParent).onChildVisibilityChanged(this, old, visibility);
         }
+        dirtyParentLayers();
         if (mParent instanceof View) {
             ((View) mParent).invalidate();
         } else {
@@ -5524,7 +5568,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         mLayerType = p0;
         mLayerPaint = p1;
         if (changed) {
-            invalidate();
+            // AOSP's invalidate(true): the parent records the view with or without a layer.
+            invalidateInternal();
         }
     }
     public final void setLeftTopRightBottom(int p0, int p1, int p2, int p3) {

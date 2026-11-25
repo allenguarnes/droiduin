@@ -1388,11 +1388,12 @@ public class Canvas {
     /**
      * Appends a {@link Op#LAYER}: a render node's cached layer of {@code w x h}, composited
      * with {@code alpha} and {@code paint}'s blend mode and color filter through
-     * {@code effect}'s image filter (nulls: none).
+     * {@code effect}'s image filter (nulls: none); drawn in place every frame when layers
+     * are not kept ({@link droiduin.graphics.Debug#KEEP_LAYERS}).
      */
     static void writeLayer(DisplayList dl, boolean software, float w, float h, int alpha,
             Paint paint, RenderEffect effect) {
-        dl.op(Op.LAYER, software ? 2 : 1, 40);
+        dl.op(Op.LAYER, !droiduin.graphics.Debug.KEEP_LAYERS ? 3 : software ? 2 : 1, 40);
         dl.f(0);
         dl.f(0);
         dl.f(w);

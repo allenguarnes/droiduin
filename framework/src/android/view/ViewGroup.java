@@ -309,6 +309,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     }
 
     private void addInArray(View child, int index) {
+        // Every way children come and go passes here or clears the array: a layer drawing
+        // this group records again (attachViewToParent alone invalidates nothing).
+        dirtyLayers();
         View[] children = mChildren;
         final int count = mChildrenCount;
         final int size = children.length;
@@ -343,6 +346,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         if (start == end) {
             return;
         }
+        dirtyLayers();
         // A transitioning view keeps its parent until endViewTransition (AOSP).
         if (end == childrenCount) {
             for (int i = start; i < end; i++) {
@@ -494,6 +498,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         }
         final View[] children = mChildren;
         mChildrenCount = 0;
+        dirtyLayers();
         final View focused = mFocused;
         final boolean detach = mAttachInfo != null;
         boolean clearChildFocus = false;
@@ -570,6 +575,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         }
         final View[] children = mChildren;
         mChildrenCount = 0;
+        dirtyLayers();
         for (int i = count - 1; i >= 0; i--) {
             children[i].mParent = null;
             children[i] = null;
@@ -2239,6 +2245,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     // ViewParent members with no Droiduin behavior yet
 
     @Deprecated public final void invalidateChild(android.view.View child, android.graphics.Rect dirty) {
+        child.dirtyLayers();
         onDescendantInvalidated(child, child);
     }
 

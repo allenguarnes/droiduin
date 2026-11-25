@@ -44,7 +44,8 @@ package droiduin.graphics;
  *                     a layer composited with that alpha, mode and filter through the
  *                     effect's image filter
  * LAYER               the SAVE_LAYER_EFFECT record over f 0 0 width height; slot 1 hardware,
- *                     2 software (View.LAYER_TYPE_*). Only as the last op of a render node's
+ *                     2 software (View.LAYER_TYPE_*), 3 never kept (drawn in place every
+ *                     frame: droiduin.no_layer_cache). Only as the last op of a render node's
  *                     prologue: the node's drawing composited as one image with that paint,
  *                     kept between frames while the node's content is unchanged (its
  *                     recording, and transitively those of the nodes it draws, their
