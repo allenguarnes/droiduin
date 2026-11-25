@@ -10,7 +10,8 @@
 //!
 //! What an app sees, by its camera answer:
 //! - Allow: one camera per PipeWire camera node of the remote, with the sizes and frame rates
-//!   the node offers, raw or MJPEG, whichever is faster per size ([`capture`]);
+//!   the node offers, raw or MJPEG, whichever is faster per size ([`capture`]), less the sizes
+//!   that can't stream smoothly ([`streamable`]);
 //! - Allow privately: when the PC has a camera, one stand-in camera with the same API surface,
 //!   showing a plain placeholder picture at whatever size and rate the app asks
 //!   ([`placeholder`]), without opening the portal or the device;
@@ -57,6 +58,26 @@ pub(crate) struct Mode {
     layout: Option<convert::Layout>,
 }
 
+/// The lowest top rate of a size apps are offered: camera2 counts a size whose minimum frame
+/// duration is above 1/20 s as one that can't keep up a stream (`StreamConfigurationMap`'s
+/// `DURATION_20FPS_NS`, which moves such sizes out of `getOutputSizes`).
+const MIN_STREAMING_FPS: u32 = 20;
+
+/// Drops the modes that can't reach [`MIN_STREAMING_FPS`] (a USB 2 webcam's raw sizes past
+/// MJPEG's largest, at 2 to 5 fps), from every output: the camera streams at the largest
+/// output's size and stills are taken from that stream, so even a JPEG-only slow size would
+/// slow the preview down. A camera with no mode that fast keeps its fastest ones.
+fn streamable(modes: &mut Vec<Mode>) {
+    let top = |m: &Mode| m.fps.last().copied().unwrap_or(0);
+    let floor = modes
+        .iter()
+        .map(top)
+        .max()
+        .unwrap_or(0)
+        .min(MIN_STREAMING_FPS);
+    modes.retain(|m| top(m) >= floor);
+}
+
 /// The stand-in camera's sizes; any is served at 15 or 30 frames per second.
 const STAND_IN_SIZES: [(u32, u32); 4] = [(1280, 720), (640, 480), (640, 360), (320, 240)];
 
@@ -94,7 +115,11 @@ pub(crate) fn cameras(real: bool) -> io::Result<Vec<Camera>> {
         return Ok(Vec::new());
     }
     if real {
-        return capture::cameras();
+        let mut cameras = capture::cameras()?;
+        for camera in &mut cameras {
+            streamable(&mut camera.modes);
+        }
+        return Ok(cameras);
     }
     Ok(vec![stand_in()])
 }
@@ -281,7 +306,9 @@ impl Drop for Session {
     }
 }
 
-/// The smallest mode that covers `width` x `height`, else the largest.
+/// The smallest mode that covers `width` x `height`, else the largest. `modes` are a
+/// camera's [`streamable`] ones, so a size only a slow mode covers falls back to the largest
+/// fast one.
 fn closest(modes: &[Mode], width: u32, height: u32) -> &Mode {
     let area = |m: &Mode| u64::from(m.width) * u64::from(m.height);
     modes
@@ -313,6 +340,43 @@ mod tests {
         assert_eq!(closest(&cam.modes, 1920, 1080).width, 1280);
         assert_eq!(closest_rate(&[15, 30], 24), 30);
         assert_eq!(closest_rate(&[15, 30], 20), 15);
+    }
+
+    #[test]
+    fn slow_sizes_are_not_offered() {
+        let mode = |width, height, fps: &[u32], layout| Mode {
+            width,
+            height,
+            fps: fps.to_vec(),
+            layout: Some(layout),
+        };
+        use convert::Layout::{Mjpeg, Yuy2};
+        // A Logitech C922 as `capture` lists it: raw YUY2 only past 1080p, at 2 fps; MJPEG
+        // up to 1080p at 30; raw where it is as fast.
+        let mut modes = vec![
+            mode(2304, 1536, &[2], Yuy2),
+            mode(2304, 1296, &[2], Yuy2),
+            mode(1920, 1080, &[5, 10, 15, 20, 24, 30], Mjpeg),
+            mode(1600, 896, &[5, 10, 15, 20, 24, 30], Mjpeg),
+            mode(1280, 720, &[5, 10, 15, 20, 24, 30], Mjpeg),
+            mode(640, 480, &[5, 10, 15, 20, 24, 30], Yuy2),
+        ];
+        streamable(&mut modes);
+        let sizes: Vec<_> = modes.iter().map(|m| (m.width, m.height)).collect();
+        assert_eq!(sizes, [(1920, 1080), (1600, 896), (1280, 720), (640, 480)]);
+        // Asking for a size only the slow raw modes had gets the fast 1080p.
+        assert_eq!(closest(&modes, 2304, 1296).width, 1920);
+        assert_eq!(closest(&modes, 1280, 720).layout, Some(Mjpeg));
+
+        // A camera that never reaches 20 fps keeps its fastest modes.
+        let mut slow = vec![
+            mode(1920, 1080, &[5], Yuy2),
+            mode(1280, 720, &[10], Yuy2),
+            mode(640, 480, &[5, 10], Yuy2),
+        ];
+        streamable(&mut slow);
+        let sizes: Vec<_> = slow.iter().map(|m| (m.width, m.height)).collect();
+        assert_eq!(sizes, [(1280, 720), (640, 480)]);
     }
 
     #[test]
