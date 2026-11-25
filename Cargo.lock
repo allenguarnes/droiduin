@@ -1494,6 +1494,7 @@ dependencies = [
  "settings",
  "skia-safe",
  "smithay-client-toolkit",
+ "speech",
  "wayland-client",
  "wayland-egl",
  "webview",
@@ -6622,6 +6623,14 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "speech"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "settings",
 ]
 
 [[package]]

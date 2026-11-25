@@ -34,6 +34,7 @@ mod processes;
 mod renderscript;
 pub(crate) mod resources;
 mod settings;
+mod speech;
 mod sqlite;
 mod surface;
 mod system_properties;
@@ -77,6 +78,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     resources::register(env)?;
     class_jar::register(env)?;
     settings::register(env)?;
+    speech::register(env)?;
     sqlite::register(env)?;
     surface::register(env)?;
     system_properties::register(env)?;

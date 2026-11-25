@@ -5,8 +5,9 @@
 //! binary sits next to this one, it goes to `bin/droiduin-hub` with a desktop entry and the
 //! Droiduin icon (`assets/icon.svg`, as hicolor `scalable/apps/droiduin-hub.svg`), and the
 //! MIME types of the split-APK bundles it opens (`mime/packages/droiduin.xml`); a
-//! `droiduin-webview` (the WebView helper, which the runtime finds next to `droiduin`) goes
-//! to `bin/droiduin-webview`.
+//! `droiduin-webview` (the WebView helper) and a `droiduin-speech` (the text-to-speech helper),
+//! which the runtime finds next to `droiduin`, go to `bin/`. A speech helper still running
+//! from the previous version serves on until it leaves when idle.
 //!
 //! Installed apps' desktop entries are then rewritten by the installed binary
 //! (`desktop-entry`), so they pick up this version's launch options.
@@ -72,9 +73,11 @@ pub fn run(args: &[String]) -> Result<()> {
         );
     }
 
-    let helper = exe_dir.join("droiduin-webview");
-    if helper.is_file() {
-        installed.push(copy_file(&helper, &bin.join("droiduin-webview"))?);
+    for name in ["droiduin-webview", speech::connect::BINARY] {
+        let helper = exe_dir.join(name);
+        if helper.is_file() {
+            installed.push(copy_file(&helper, &bin.join(name))?);
+        }
     }
 
     let hub = exe_dir.join("droiduin-hub");

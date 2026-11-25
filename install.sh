@@ -25,7 +25,7 @@ if [ -n "${JAVA_HOME:-}" ]; then
     [ "${jdk:-0}" -ge 25 ] || die "JAVA_HOME ($JAVA_HOME) is JDK ${jdk:-?}: Droiduin needs JDK 25 or newer"
 fi
 
-cargo build --release            # droiduin and its WebView helper
+cargo build --release            # droiduin and its WebView and speech helpers
 cargo build --release -p hub     # Droiduin Hub
 sh framework/build.sh            # Droiduin's Android framework
 sh framework/res/build.sh        # Android's system resources (needs aapt2)
