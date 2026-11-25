@@ -16,8 +16,9 @@
 //!   [`update_permissions`].
 //! - [`Identity`]: the device an app sees, Droiduin's own or one of the phone [`Profile`]s
 //!   ([`profiles`]), chosen per app in [`Permissions`].
-//! - [`WindowDefaults`], [`Preset`] and [`SizeMode`]: the size app windows open at and how
-//!   each app's window may be sized, kept in [`Permissions`] ([`crate::window`]).
+//! - [`WindowDefaults`], [`SizeMode`] and [`WindowPresets`]: the size app windows open at,
+//!   how apps' windows may be sized (by default and each app's own), and the user's lists of
+//!   sizes and ratios, kept in [`Permissions`] ([`crate::window`]).
 //! - [`watch`]: a background thread that reports each new [`Snapshot`] after the store or
 //!   the host changes.
 //! - [`Palette`]: the 65 `system_accent{1,2,3}_*` / `system_neutral{1,2}_*` colors from a
@@ -98,4 +99,6 @@ pub use permissions::{
 pub use storage::{Folder, Mapping, UserDirs};
 pub use store::{Namespace, NightMode, Pref, Renderer, Store, TimeFormat, store_path};
 pub use watch::{Snapshot, Watcher, watch};
-pub use window::{BackKeys, Preset, SizeMode, TitleBar, WindowDefaults};
+pub use window::{
+    BackKeys, PresetKind, SizeMode, TitleBar, WindowDefaults, WindowPreset, WindowPresets,
+};

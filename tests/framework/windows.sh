@@ -9,6 +9,8 @@
 #    content is 420x236 at y=332 with bars above and below; the app sees 420x236 dp,
 #    landscape. A click on a bar reaches nothing, one on the content lands at content
 #    coordinates. Requesting portrait turns the lock to 9:16: 420x747 at y=76.
+#    With 16:9 as the default mode instead (the Hub's Windows page) and none of the app's
+#    own, the same lock applies.
 # 2. Auto (the default): a resizable activity fills the window; requesting landscape locks
 #    it to the default preset's shape turned (900:420 -> 420x196 at y=352); portrait again
 #    is the preset's own shape, which fits 420x900, so no bars.
@@ -37,15 +39,16 @@ rm -rf "$root" && mkdir -p "$root/prefix/data/system"
 bar='#c8c8c8'
 app='#edecf3'
 
-# run NAME MODE: runs the interactive APK with window mode MODE (none: the default) and the
-# steps in $root/NAME.steps.
+# run NAME MODE: runs the interactive APK with window mode MODE (none: the default;
+# default:MODE: no mode of its own, MODE as the default mode) and the steps in
+# $root/NAME.steps.
 run() {
     perms=$root/prefix/data/system/permissions.toml
-    if [ "$2" = none ]; then
-        rm -f "$perms"
-    else
-        printf '[app."com.example.interactive"]\nwindow = "%s"\n' "$2" > "$perms"
-    fi
+    case $2 in
+    none) rm -f "$perms" ;;
+    default:*) printf '[default]\nwindow_mode = "%s"\n' "${2#default:}" > "$perms" ;;
+    *) printf '[app."com.example.interactive"]\nwindow = "%s"\n' "$2" > "$perms" ;;
+    esac
     log=$root/$1.log
     target/debug/wl-inject --size 420x900 --log "$log" --script "$root/$1.steps" -- \
         env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
@@ -115,6 +118,17 @@ window 0: letterbox 420x747 at 0,76 in 420x900 logical
 420x747 dp, 420x747 px, view 420x747, portrait
 touch 210,24'
 
+# The default mode (the Hub's Windows page) locks an app without a mode of its own.
+cat > "$root/default.steps" << EOF
+wait-log "^D/Size: 420x236 dp" 30000
+key Escape
+wait-exit 30000
+EOF
+run default default:ratio:16:9
+expect default 'window 0: size mode ratio:16:9 (default), lock Ratio(Ratio { w: 16, h: 9 })
+window 0: letterbox 420x236 at 0,332 in 420x900 logical
+420x236 dp, 420x236 px, view 420x236, landscape'
+
 cat > "$root/auto.steps" << EOF
 wait-log "^D/Size: 420x900 dp" 30000
 key r
@@ -133,7 +147,7 @@ key Escape
 wait-exit 30000
 EOF
 run auto none
-expect auto 'window 0: size mode auto, lock Free
+expect auto 'window 0: size mode auto (default), lock Free
 420x900 dp, 420x900 px, view 420x900, portrait
 request orientation 1
 window 0: lock Ratio(Ratio { w: 420, h: 900 }) (Shape { orientation: 1, min_aspect: 0.0, max_aspect: 0.0, resizeable: true })
@@ -199,4 +213,4 @@ window 0: lock Ratio(Ratio { w: 9, h: 16 }) (Shape { orientation: 1, min_aspect:
     floating=weston
 fi
 
-echo "ok: windows (locked ratio and size letterboxed in a forced size, bars take no input, the app sees its content size; Auto locks a requested orientation; rotation turns the lock; floating: $floating)"
+echo "ok: windows (locked ratio and size letterboxed in a forced size, the default mode for apps without their own, bars take no input, the app sees its content size; Auto locks a requested orientation; rotation turns the lock; floating: $floating)"

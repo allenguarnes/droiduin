@@ -235,8 +235,9 @@ pub fn run(args: &[String]) -> Result<()> {
         "dev.droiduin.Demo",
         super::Policy {
             mode: settings::SizeMode::Resizable,
+            own: true,
             defaults: settings::WindowDefaults {
-                size: settings::Preset::Custom(480, 320),
+                size: (480, 320),
                 remember: false,
                 ..Default::default()
             },

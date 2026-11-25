@@ -1,8 +1,10 @@
-//! App windows in the hub: the Windows page (the size new app windows open at, whether each
-//! app's last size is remembered, whose title bar windows get, and which shortcuts work as
-//! Back) and each app's "Window" section ([`AppWindow`]: its size mode, Automatic, Resizable,
-//! a locked size or a locked ratio). All live in `permissions.toml` (`settings::window`);
-//! apps read sizes and the title bar when they start, the Back shortcuts at once.
+//! App windows in the hub: the Windows page (the size new app windows open at, the size mode
+//! of apps without their own, whether each app's last size is remembered, whose title bar
+//! windows get, the user's sizes and ratios ([`PresetList`]), and which shortcuts work as
+//! Back) and each app's "Window" section ([`AppWindow`]: the default mode, or its own:
+//! Automatic, Resizable, a locked size or a locked ratio). All live in `permissions.toml`
+//! (`settings::window`); apps read sizes, modes and the title bar when they start, the Back
+//! shortcuts at once, and the lists each time their size menu opens.
 
 use gpui::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
@@ -17,27 +19,16 @@ use gpui_component::{
     switch::Switch,
     v_flex,
 };
-use settings::{
-    Preset, SizeMode, TitleBar,
-    window::{parse_ratio, parse_size},
-};
+use settings::{PresetKind, SizeMode, TitleBar, WindowPresets, window::parse_size};
 
 use crate::{
     prefs::Prefs,
     ui::{self, Card, Page, Row},
+    window_presets::{PresetList, value_error},
 };
 
 /// When changes apply, said under every control here.
 const NEXT_START: &str = "Takes effect the next time the app starts.";
-
-/// The default size's choices: the built-in presets, then a custom size.
-const PRESETS: [(&str, &str); 5] = [
-    ("phone", "Phone"),
-    ("tall_phone", "Tall phone"),
-    ("tablet", "Tablet"),
-    ("landscape", "Landscape"),
-    ("custom", "Custom"),
-];
 
 /// The title bar choices.
 const TITLE_BARS: [(&str, &str); 2] = [
@@ -63,29 +54,132 @@ const BACK_KEYS: [(&str, &str); 4] = [
     ),
 ];
 
-/// An app's size modes.
-const MODES: [(&str, &str); 4] = [
+/// The default mode's choices.
+const DEFAULT_MODES: [(&str, &str); 4] = [
     ("auto", "Automatic"),
     ("resizable", "Resizable"),
     ("size", "Locked size"),
     ("ratio", "Locked ratio"),
 ];
 
-/// The locked ratios offered (`settings::window::parse_ratio` reads them), then a custom
-/// one.
-const RATIOS: [&str; 4] = ["9:16", "3:4", "16:9", "Custom"];
+/// An app's choices: the default mode, then its own.
+const APP_MODES: [(&str, &str); 5] = [
+    ("default", "Use default"),
+    ("auto", "Automatic"),
+    ("resizable", "Resizable"),
+    ("size", "Locked size"),
+    ("ratio", "Locked ratio"),
+];
 
-/// What `preset` opens windows at, in words.
-fn describe(preset: Preset) -> String {
-    let (w, h) = preset.size_dp();
-    let shape = match preset {
-        Preset::Phone => ", about 9:19.5",
-        Preset::TallPhone => ", about 9:20",
-        Preset::Tablet => ", 3:4",
-        Preset::Landscape => ", 16:9",
-        Preset::Custom(..) => "",
+/// `mode`'s key in [`DEFAULT_MODES`] and [`APP_MODES`].
+fn mode_key(mode: SizeMode) -> &'static str {
+    match mode {
+        SizeMode::Auto => "auto",
+        SizeMode::Resizable => "resizable",
+        SizeMode::Size(..) => "size",
+        SizeMode::Ratio(..) => "ratio",
+    }
+}
+
+/// The list a locking mode takes its value from, and the value.
+fn locked(mode: SizeMode) -> Option<(PresetKind, (u32, u32))> {
+    match mode {
+        SizeMode::Size(w, h) => Some((PresetKind::Size, (w, h))),
+        SizeMode::Ratio(w, h) => Some((PresetKind::Ratio, (w, h))),
+        _ => None,
+    }
+}
+
+/// The mode a "Locked size" or "Locked ratio" choice starts at: the list's first entry,
+/// else `fallback`.
+fn first_lock(kind: PresetKind, presets: &WindowPresets, fallback: (u32, u32)) -> SizeMode {
+    kind.mode(presets.list(kind).first().map_or(fallback, |p| p.dims))
+}
+
+/// What `mode` does, in words.
+fn describe(mode: SizeMode, presets: &WindowPresets) -> String {
+    match mode {
+        SizeMode::Auto => "Follows the app: a screen made for one orientation or shape keeps \
+            it, anything else resizes freely."
+            .to_owned(),
+        SizeMode::Resizable => "Any size, like other windows. Screens made for one orientation \
+            may look stretched."
+            .to_owned(),
+        SizeMode::Size(w, h) => {
+            let name = presets.label(mode);
+            let dims = format!("{w} × {h}");
+            let size = if name == dims {
+                format!("{dims} dp")
+            } else {
+                format!("{name} ({dims} dp)")
+            };
+            format!(
+                "Always {size}; you can't resize it. It turns when the app asks for the other \
+                 orientation."
+            )
+        }
+        SizeMode::Ratio(w, h) => {
+            let name = presets.label(mode);
+            let dims = format!("{w}:{h}");
+            let shape = if name == dims {
+                dims
+            } else {
+                format!("{name} ({dims})")
+            };
+            format!(
+                "Keeps the {shape} shape while you resize it, and turns when the app asks for \
+                 the other orientation. When the desktop holds the window at another size \
+                 (maximized or tiled), bars fill the rest."
+            )
+        }
+    }
+}
+
+/// A menu of `kind`'s presets (hidden ones too), `current` checked (listed after them when
+/// none has it), then "Custom…" when `custom` is given (checked when it is `true`).
+/// `on_pick` gets the picked value, `None` for Custom.
+fn preset_menu(
+    id: impl Into<gpui::ElementId>,
+    kind: PresetKind,
+    presets: &WindowPresets,
+    current: Option<(u32, u32)>,
+    custom: Option<bool>,
+    on_pick: impl Fn(Option<(u32, u32)>, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let mut values: Vec<(u32, u32)> = presets.list(kind).iter().map(|p| p.dims).collect();
+    if let Some(c) = current
+        && !values.contains(&c)
+    {
+        values.push(c);
+    }
+    let mut options: Vec<SharedString> = values
+        .iter()
+        .map(|&v| {
+            let label = presets.label(kind.mode(v));
+            let dims = kind.dims(v);
+            if label == dims {
+                dims.into()
+            } else {
+                format!("{label} ({dims})").into()
+            }
+        })
+        .collect();
+    let selected = match custom {
+        Some(true) => values.len(),
+        _ => current
+            .and_then(|c| values.iter().position(|&v| v == c))
+            .unwrap_or(0),
     };
-    format!("{w} × {h} dp{shape}")
+    if custom.is_some() {
+        options.push("Custom…".into());
+    }
+    let what = match kind {
+        PresetKind::Size => "Size",
+        PresetKind::Ratio => "Ratio",
+    };
+    ui::menu_button(id, what, options, selected, move |i, window, cx| {
+        on_pick(values.get(i).copied(), window, cx)
+    })
 }
 
 /// Two number fields and an Apply button, for a custom size (`W × H`) or ratio (`W : H`).
@@ -131,7 +225,9 @@ pub struct WindowsPage {
     prefs: Entity<Prefs>,
     width: Entity<InputState>,
     height: Entity<InputState>,
-    /// Custom is picked but no valid size typed yet.
+    sizes: Entity<PresetList>,
+    ratios: Entity<PresetList>,
+    /// Custom is picked for the default size but no valid size typed yet.
     custom: bool,
     error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
@@ -139,7 +235,7 @@ pub struct WindowsPage {
 
 impl WindowsPage {
     pub fn new(prefs: Entity<Prefs>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (w, h) = prefs.read(cx).permissions().window_defaults.size.size_dp();
+        let (w, h) = prefs.read(cx).permissions().window_defaults.size;
         let width = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Width")
@@ -159,6 +255,8 @@ impl WindowsPage {
                 this.use_typed_size(cx);
             }
         };
+        let sizes = cx.new(|cx| PresetList::new(prefs.clone(), PresetKind::Size, window, cx));
+        let ratios = cx.new(|cx| PresetList::new(prefs.clone(), PresetKind::Ratio, window, cx));
         WindowsPage {
             _subscriptions: vec![
                 cx.observe(&prefs, |_, _, cx| cx.notify()),
@@ -168,60 +266,56 @@ impl WindowsPage {
             prefs,
             width,
             height,
+            sizes,
+            ratios,
             custom: false,
             error: None,
         }
     }
 
-    fn set_preset(&mut self, preset: Preset, cx: &mut Context<Self>) {
-        eprintln!("hub: default window size = {}", preset.key());
+    fn set_size(&mut self, (w, h): (u32, u32), cx: &mut Context<Self>) {
+        eprintln!("hub: default window size = {w}x{h}");
         self.custom = false;
         self.error = None;
         self.prefs.update(cx, |p, cx| {
-            p.edit_permissions(cx, |ps| ps.window_defaults.size = preset)
+            p.edit_permissions(cx, |ps| ps.window_defaults.size = (w, h))
+        });
+    }
+
+    fn set_mode(&mut self, mode: SizeMode, cx: &mut Context<Self>) {
+        eprintln!("hub: default window mode = {}", mode.key());
+        self.prefs.update(cx, |p, cx| {
+            p.edit_permissions(cx, |ps| ps.window_defaults.mode = mode)
         });
     }
 
     fn use_typed_size(&mut self, cx: &mut Context<Self>) {
         match parse_size(&read_pair(&self.width, &self.height, 'x', cx)) {
-            Some((w, h)) => self.set_preset(Preset::Custom(w, h), cx),
+            Some(size) => self.set_size(size, cx),
             None => {
-                self.error = Some(size_error());
+                self.error = Some(value_error(PresetKind::Size));
                 cx.notify();
             }
         }
     }
-}
 
-fn size_error() -> SharedString {
-    format!(
-        "Type a width and height from {} to {} dp.",
-        settings::window::MIN_DP,
-        settings::window::MAX_DP
-    )
-    .into()
-}
-
-impl Render for WindowsPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let defaults = self.prefs.read(cx).permissions().window_defaults;
-        let selected = match defaults.size {
-            _ if self.custom => 4,
-            Preset::Custom(..) => 4,
-            p => Preset::BUILT_IN.iter().position(|b| *b == p).unwrap_or(0),
-        };
+    /// The "Default size" row: a size from the list, or a custom one.
+    fn size_row(&self, cx: &mut Context<Self>) -> Row {
+        let perms = self.prefs.read(cx).permissions();
+        let size = perms.window_defaults.size;
         let page = cx.entity();
-        let presets = ui::segmented(
+        let menu = preset_menu(
             "window-size",
-            PRESETS,
-            Some(selected),
-            move |i, window, cx| {
-                page.update(cx, |this, cx| match Preset::BUILT_IN.get(i) {
-                    Some(&preset) => this.set_preset(preset, cx),
+            PresetKind::Size,
+            &perms.window_presets,
+            Some(size),
+            Some(self.custom),
+            move |picked, window, cx| {
+                page.update(cx, |this, cx| match picked {
+                    Some(size) => this.set_size(size, cx),
                     None => {
                         // Custom: start from the current size.
-                        let size = this.prefs.read(cx).permissions().window_defaults.size;
-                        let (w, h) = size.size_dp();
+                        let (w, h) = this.prefs.read(cx).permissions().window_defaults.size;
                         this.width
                             .update(cx, |s, cx| s.set_value(w.to_string(), window, cx));
                         this.height
@@ -232,13 +326,13 @@ impl Render for WindowsPage {
                 })
             },
         );
-        let size_row = Row::new("Default size")
+        Row::new("Default size")
             .description(format!(
-                "New app windows open at {}.",
-                describe(defaults.size)
+                "New app windows open at {} dp, unless the app remembers its own or locks one.",
+                PresetKind::Size.dims(size)
             ))
-            .control(presets)
-            .when(selected == 4, |row| {
+            .control(menu)
+            .when(self.custom, |row| {
                 row.below(pair_fields(
                     &self.width,
                     &self.height,
@@ -251,7 +345,68 @@ impl Render for WindowsPage {
                     self.error.clone(),
                     cx,
                 ))
-            });
+            })
+    }
+
+    /// The "Size mode" row: the mode of apps without their own.
+    fn mode_row(&self, cx: &mut Context<Self>) -> Row {
+        let perms = self.prefs.read(cx).permissions();
+        let mode = perms.window_defaults.mode;
+        let presets = perms.window_presets.clone();
+        let size = perms.window_defaults.size;
+        let page = cx.entity();
+        let first = presets.clone();
+        let modes = ui::segmented(
+            "window-mode-default",
+            DEFAULT_MODES,
+            DEFAULT_MODES.iter().position(|m| m.0 == mode_key(mode)),
+            move |i, _, cx| {
+                let mode = match DEFAULT_MODES[i].0 {
+                    "auto" => SizeMode::Auto,
+                    "resizable" => SizeMode::Resizable,
+                    "size" => first_lock(PresetKind::Size, &first, size),
+                    _ => first_lock(PresetKind::Ratio, &first, (9, 16)),
+                };
+                page.update(cx, |this, cx| this.set_mode(mode, cx))
+            },
+        );
+        let below = locked(mode).map(|(kind, value)| {
+            let page = cx.entity();
+            let words = match kind {
+                PresetKind::Size => "Sizes",
+                PresetKind::Ratio => "Ratios",
+            };
+            h_flex()
+                .gap_3()
+                .child(preset_menu(
+                    "window-mode-default-value",
+                    kind,
+                    &presets,
+                    Some(value),
+                    None,
+                    move |picked, _, cx| {
+                        if let Some(v) = picked {
+                            page.update(cx, |this, cx| this.set_mode(kind.mode(v), cx))
+                        }
+                    },
+                ))
+                .child(ui::muted(format!("Add your own under {words} below."), cx))
+        });
+        Row::new("Size mode")
+            .description(format!(
+                "For apps without their own. {}",
+                describe(mode, &presets)
+            ))
+            .control(modes)
+            .when_some(below, |row, below| row.below(below))
+    }
+}
+
+impl Render for WindowsPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let defaults = self.prefs.read(cx).permissions().window_defaults;
+        let size_row = self.size_row(cx);
+        let mode_row = self.mode_row(cx);
         let prefs = self.prefs.clone();
         let remember = Row::new("Remember each app's last size")
             .description(
@@ -318,13 +473,21 @@ impl Render for WindowsPage {
         }
         Page::new("windows-page", "Windows")
             .description(
-                "How app windows look and behave. An app's own size or shape, set on its \
-                 page, comes first, then the size it last had, then the default here.",
+                "How app windows look and behave. An app's own size mode, set on its page or \
+                 in its title bar, comes first, then the size mode here; a window that isn't \
+                 locked to a size opens at the size it last had, else the default size.",
             )
             .child(
-                ui::section("New windows", NEXT_START, cx)
-                    .child(Card::new().child(size_row).child(remember).child(title_bar)),
+                ui::section("New windows", NEXT_START, cx).child(
+                    Card::new()
+                        .child(size_row)
+                        .child(mode_row)
+                        .child(remember)
+                        .child(title_bar),
+                ),
             )
+            .child(self.sizes.clone())
+            .child(self.ratios.clone())
             .child(
                 ui::section(
                     "Back",
@@ -343,8 +506,8 @@ pub struct AppWindow {
     package: String,
     first: Entity<InputState>,
     second: Entity<InputState>,
-    /// The fields are being edited for this mode ("size" or "ratio"), not yet applied.
-    editing: Option<&'static str>,
+    /// Custom fields are open for this list, not yet applied.
+    custom: Option<PresetKind>,
     error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
@@ -372,42 +535,41 @@ impl AppWindow {
             package: String::new(),
             first,
             second,
-            editing: None,
+            custom: None,
             error: None,
         }
     }
 
-    /// Shows `package`'s choice, its size or ratio in the fields.
-    pub fn show(&mut self, package: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows `package`'s choice.
+    pub fn show(&mut self, package: &str, _: &mut Window, cx: &mut Context<Self>) {
         if self.package == package {
             return;
         }
         self.package = package.to_owned();
-        let perms = self.prefs.read(cx).permissions();
-        match perms.window(package) {
-            SizeMode::Size(w, h) | SizeMode::Ratio(w, h) => self.edit("", (w, h), window, cx),
-            _ => self.edit("", perms.window_defaults.size.size_dp(), window, cx),
-        }
-        self.editing = None;
+        self.custom = None;
+        self.error = None;
+        cx.notify();
     }
 
-    fn set(&mut self, mode: SizeMode, cx: &mut Context<Self>) {
-        eprintln!("hub: {} window = {}", self.package, mode.key());
-        self.editing = None;
+    /// Makes `own` the app's own mode (`None`: the default mode).
+    fn set(&mut self, own: Option<SizeMode>, cx: &mut Context<Self>) {
+        eprintln!(
+            "hub: {} window = {}",
+            self.package,
+            own.map_or_else(|| "default".to_owned(), |m| m.key())
+        );
+        self.custom = None;
         self.error = None;
         let package = self.package.clone();
         self.prefs.update(cx, |p, cx| {
-            p.edit_permissions(cx, |ps| {
-                ps.apps.entry(package).or_default().window =
-                    (mode != SizeMode::Auto).then_some(mode)
-            })
+            p.edit_permissions(cx, |ps| ps.apps.entry(package).or_default().window = own)
         });
     }
 
-    /// Fills the fields with `a`, `b` for editing `what`.
+    /// Opens the custom fields for `kind`, filled with `value`.
     fn edit(
         &mut self,
-        what: &'static str,
+        kind: PresetKind,
         (a, b): (u32, u32),
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -416,32 +578,23 @@ impl AppWindow {
             .update(cx, |s, cx| s.set_value(a.to_string(), window, cx));
         self.second
             .update(cx, |s, cx| s.set_value(b.to_string(), window, cx));
-        self.editing = Some(what);
+        self.custom = Some(kind);
         self.error = None;
         cx.notify();
     }
 
     fn apply_typed(&mut self, cx: &mut Context<Self>) {
-        let mode = self.prefs.read(cx).permissions().window(&self.package);
-        let what = self.editing.unwrap_or(match mode {
-            SizeMode::Ratio(..) => "ratio",
-            _ => "size",
-        });
-        let typed = if what == "ratio" {
-            parse_ratio(&read_pair(&self.first, &self.second, ':', cx))
-                .map(|(w, h)| SizeMode::Ratio(w, h))
-        } else {
-            parse_size(&read_pair(&self.first, &self.second, 'x', cx))
-                .map(|(w, h)| SizeMode::Size(w, h))
+        let Some(kind) = self.custom else {
+            return;
         };
-        match typed {
-            Some(mode) => self.set(mode, cx),
+        let sep = match kind {
+            PresetKind::Size => 'x',
+            PresetKind::Ratio => ':',
+        };
+        match kind.parse(&read_pair(&self.first, &self.second, sep, cx)) {
+            Some(v) => self.set(Some(kind.mode(v)), cx),
             None => {
-                self.error = Some(if what == "ratio" {
-                    "Type two whole numbers, the longer side at most 10 times the shorter.".into()
-                } else {
-                    size_error()
-                });
+                self.error = Some(value_error(kind));
                 cx.notify();
             }
         }
@@ -451,106 +604,88 @@ impl AppWindow {
 impl Render for AppWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let perms = self.prefs.read(cx).permissions();
-        let mode = perms.window(&self.package);
-        let default = perms.window_defaults.size;
-        let shown = self.editing.unwrap_or(match mode {
-            SizeMode::Auto => "auto",
-            SizeMode::Resizable => "resizable",
-            SizeMode::Size(..) => "size",
-            SizeMode::Ratio(..) => "ratio",
-        });
+        let own = perms.own_window(&self.package);
+        let default = perms.window_defaults.mode;
+        let size = perms.window_defaults.size;
+        let presets = perms.window_presets.clone();
+        let shown = match (self.custom, own) {
+            (Some(PresetKind::Size), _) => "size",
+            (Some(PresetKind::Ratio), _) => "ratio",
+            (None, None) => "default",
+            (None, Some(m)) => mode_key(m),
+        };
         let package = &self.package;
         let section = cx.entity();
+        let first = presets.clone();
         let modes = ui::segmented(
             SharedString::from(format!("window-mode-{package}")),
-            MODES,
-            MODES.iter().position(|m| m.0 == shown),
-            move |i, window, cx| {
-                section.update(cx, |this, cx| match MODES[i].0 {
-                    "auto" => this.set(SizeMode::Auto, cx),
-                    "resizable" => this.set(SizeMode::Resizable, cx),
-                    "size" => {
-                        let size = default.size_dp();
-                        this.set(SizeMode::Size(size.0, size.1), cx);
-                        this.edit("", size, window, cx);
-                        this.editing = None;
-                    }
-                    _ => this.set(SizeMode::Ratio(9, 16), cx),
-                })
+            APP_MODES,
+            APP_MODES.iter().position(|m| m.0 == shown),
+            move |i, _, cx| {
+                let own = match APP_MODES[i].0 {
+                    "default" => None,
+                    "auto" => Some(SizeMode::Auto),
+                    "resizable" => Some(SizeMode::Resizable),
+                    "size" => Some(first_lock(PresetKind::Size, &first, size)),
+                    _ => Some(first_lock(PresetKind::Ratio, &first, (9, 16))),
+                };
+                section.update(cx, |this, cx| this.set(own, cx))
             },
         );
-        let description = match mode {
-            SizeMode::Auto => "Follows the app: a screen made for one orientation or shape \
-                keeps it, anything else resizes freely."
-                .to_owned(),
-            SizeMode::Resizable => "Any size, like other windows. Screens made for one \
-                orientation may look stretched."
-                .to_owned(),
-            SizeMode::Size(w, h) => format!(
-                "Always {w} × {h} dp; you can't resize it. It turns when the app asks for the \
-                 other orientation."
+        let description = match own {
+            None => format!(
+                "Follows the default size mode on the Windows page. {}",
+                describe(default, &presets)
             ),
-            SizeMode::Ratio(w, h) => format!(
-                "Keeps the {w}:{h} shape while you resize it, and turns when the app asks for \
-                 the other orientation. When the desktop holds the window at another size \
-                 (maximized or tiled), bars fill the rest."
-            ),
+            Some(m) => describe(m, &presets),
         };
-        let apply = |id: &str, label: &'static str| {
-            Button::new(SharedString::from(format!("{id}-{package}")))
-                .label(label)
-                .small()
-                .outline()
-                .on_click(cx.listener(|this, _, _, cx| this.apply_typed(cx)))
-        };
-        let below = match (shown, mode) {
-            ("size", _) => Some(pair_fields(
-                &self.first,
-                &self.second,
-                "×",
-                apply("window-size-apply", "Use this size"),
-                self.error.clone(),
-                cx,
-            )),
-            ("ratio", mode) => {
-                let ratio = match mode {
-                    SizeMode::Ratio(w, h) => Some((w, h)),
-                    _ => None,
-                };
-                let custom = self.editing == Some("ratio")
-                    || ratio.is_some_and(|r| RATIOS.iter().all(|c| parse_ratio(c) != Some(r)));
-                let selected = if custom {
-                    Some(RATIOS.len() - 1)
-                } else {
-                    RATIOS
-                        .iter()
-                        .position(|c| ratio.is_some() && parse_ratio(c) == ratio)
-                };
-                let section = cx.entity();
-                let chips = ui::segmented(
-                    SharedString::from(format!("window-ratio-{package}")),
-                    RATIOS.map(|r| (r, r)),
-                    selected,
-                    move |i, window, cx| {
-                        section.update(cx, |this, cx| match parse_ratio(RATIOS[i]) {
-                            Some((w, h)) => this.set(SizeMode::Ratio(w, h), cx),
-                            None => this.edit("ratio", ratio.unwrap_or((4, 3)), window, cx),
-                        })
-                    },
-                );
-                Some(v_flex().gap_2().child(chips).when(custom, |d| {
+        let below = match (self.custom, own.and_then(locked)) {
+            (Some(kind), current) => Some((kind, current.map(|c| c.1))),
+            (None, Some((kind, value))) => Some((kind, Some(value))),
+            _ => None,
+        }
+        .map(|(kind, value)| {
+            let section = cx.entity();
+            let custom = self.custom == Some(kind);
+            let fallback = match kind {
+                PresetKind::Size => size,
+                PresetKind::Ratio => (4, 3),
+            };
+            let menu = preset_menu(
+                SharedString::from(format!("window-value-{package}")),
+                kind,
+                &presets,
+                value.filter(|_| !custom),
+                Some(custom),
+                move |picked, window, cx| {
+                    section.update(cx, |this, cx| match picked {
+                        Some(v) => this.set(Some(kind.mode(v)), cx),
+                        None => this.edit(kind, value.unwrap_or(fallback), window, cx),
+                    })
+                },
+            );
+            let (between, label) = match kind {
+                PresetKind::Size => ("×", "Use this size"),
+                PresetKind::Ratio => (":", "Use this ratio"),
+            };
+            v_flex()
+                .gap_2()
+                .child(h_flex().child(menu))
+                .when(custom, |d| {
                     d.child(pair_fields(
                         &self.first,
                         &self.second,
-                        ":",
-                        apply("window-ratio-apply", "Use this ratio"),
+                        between,
+                        Button::new(SharedString::from(format!("window-apply-{package}")))
+                            .label(label)
+                            .small()
+                            .outline()
+                            .on_click(cx.listener(|this, _, _, cx| this.apply_typed(cx))),
                         self.error.clone(),
                         cx,
                     ))
-                }))
-            }
-            _ => None,
-        };
+                })
+        });
         ui::section("Window", NEXT_START, cx).child(
             Card::new().child(
                 Row::new("Size")
@@ -567,13 +702,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn presets_are_described_by_size_and_shape() {
-        assert_eq!(describe(Preset::Phone), "420 × 900 dp, about 9:19.5");
-        assert_eq!(describe(Preset::Custom(500, 800)), "500 × 800 dp");
-        // Every built-in preset has its own choice, then Custom.
-        assert_eq!(PRESETS.len(), Preset::BUILT_IN.len() + 1);
-        for (p, (key, _)) in Preset::BUILT_IN.iter().zip(PRESETS) {
-            assert_eq!(p.key(), key);
+    fn modes_are_described_with_the_users_names() {
+        let mut p = WindowPresets::default();
+        assert!(
+            describe(SizeMode::Size(720, 960), &p).starts_with("Always Tablet (720 × 960 dp);")
+        );
+        assert!(describe(SizeMode::Size(500, 800), &p).starts_with("Always 500 × 800 dp;"));
+        assert!(describe(SizeMode::Ratio(9, 16), &p).starts_with("Keeps the 9:16 shape"));
+        p.ratios[0].name = "Phone".into();
+        assert!(describe(SizeMode::Ratio(9, 16), &p).starts_with("Keeps the Phone (9:16) shape"));
+        // Every mode has its choice, on the Windows page and on an app's.
+        for m in [
+            SizeMode::Auto,
+            SizeMode::Resizable,
+            SizeMode::Size(1, 1),
+            SizeMode::Ratio(1, 1),
+        ] {
+            assert!(DEFAULT_MODES.iter().any(|c| c.0 == mode_key(m)));
+            assert!(APP_MODES.iter().any(|c| c.0 == mode_key(m)));
         }
+        assert_eq!(
+            first_lock(PresetKind::Ratio, &p, (1, 1)),
+            SizeMode::Ratio(9, 16)
+        );
+        p.ratios.clear();
+        assert_eq!(
+            first_lock(PresetKind::Ratio, &p, (1, 1)),
+            SizeMode::Ratio(1, 1)
+        );
     }
 }

@@ -34,10 +34,13 @@ pub struct Shape {
     pub resizeable: bool,
 }
 
-/// The app's size mode and window defaults, read at launch.
+/// The app's size mode (its own, else the default mode) and window defaults, read at
+/// launch.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Policy {
     pub mode: SizeMode,
+    /// `mode` is the app's own choice, not the default mode.
+    pub own: bool,
     pub defaults: WindowDefaults,
 }
 
@@ -194,7 +197,7 @@ pub(super) fn resolve(policy: Policy, shape: Option<Shape>) -> Lock {
             if o == Orientation::Any && !limited && s.resizeable {
                 return Lock::Free;
             }
-            let base = Ratio::of(policy.defaults.size.size_dp());
+            let base = Ratio::of(policy.defaults.size);
             let o = match o {
                 Orientation::Any if base.portrait() => Orientation::Portrait,
                 Orientation::Any => Orientation::Landscape,
@@ -229,7 +232,7 @@ pub(super) fn initial_dp(
 ) -> (u32, u32) {
     let base = remembered
         .filter(|_| defaults.remember)
-        .unwrap_or(defaults.size.size_dp());
+        .unwrap_or(defaults.size);
     match lock {
         Lock::Free => base,
         Lock::Ratio(r) => r.reshape(base),
@@ -420,8 +423,6 @@ impl Negotiation {
 
 #[cfg(test)]
 mod tests {
-    use settings::Preset;
-
     use super::*;
 
     const PORTRAIT: i32 = 1;
@@ -441,6 +442,7 @@ mod tests {
     fn policy(mode: SizeMode) -> Policy {
         Policy {
             mode,
+            own: true,
             defaults: WindowDefaults::default(),
         }
     }
@@ -481,8 +483,9 @@ mod tests {
         // A landscape default preset gives orientation-free locks its landscape shape.
         let wide = Policy {
             mode: SizeMode::Auto,
+            own: false,
             defaults: WindowDefaults {
-                size: Preset::Landscape,
+                size: (1024, 576),
                 ..WindowDefaults::default()
             },
         };
@@ -533,7 +536,7 @@ mod tests {
         assert_eq!(initial_dp(ratio(16, 9), d, None), (900, 506));
         assert_eq!(initial_dp(ratio(3, 4), d, Some((600, 500))), (450, 600));
         let tablet = WindowDefaults {
-            size: Preset::Tablet,
+            size: (720, 960),
             ..WindowDefaults::default()
         };
         assert_eq!(initial_dp(Lock::Free, tablet, None), (720, 960));

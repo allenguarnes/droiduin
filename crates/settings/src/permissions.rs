@@ -7,10 +7,17 @@
 //! stand_in_place = "Paris"
 //! stand_in_location = "48.8566,2.3522"
 //! device = "pixel_9"
-//! window_size = "tablet"
+//! window_size = "720x960"
+//! window_mode = "ratio:9:16"
 //! window_remember = "false"
 //! title_bar = "desktop"
 //! back_swipe = "false"
+//!
+//! [window_sizes]
+//! "420x900" = "show Phone"
+//!
+//! [window_ratios]
+//! "9:16" = "show"
 //!
 //! [storage]
 //! download = "/home/me/Downloads"
@@ -43,9 +50,10 @@
 //! (Android 13's per-app language, `LocaleManager.setApplicationLocales`), BCP-47 tags in
 //! priority order ahead of the system's; `locale_config` is the list of languages the app
 //! said it supports with `LocaleManager.setOverrideLocaleConfig` (possibly empty), in place
-//! of its manifest's. `window` is the app's [`SizeMode`]; `window_size`, `window_remember`,
-//! `title_bar` and the `back_*` switches in `[default]` are the [`WindowDefaults`]
-//! ([`crate::window`]). Quoted keys
+//! of its manifest's. `window` is the app's own [`SizeMode`] (none: `window_mode`'s);
+//! `window_size`, `window_mode`, `window_remember`, `title_bar` and the `back_*` switches in
+//! `[default]` are the [`WindowDefaults`], and `[window_sizes]` and `[window_ratios]` the
+//! user's [`WindowPresets`] ([`crate::window`]). Quoted keys
 //! starting with `/` in an app's table are the files and folders it keeps from the file
 //! chooser ([`crate::documents`]).
 //!
@@ -71,7 +79,9 @@ use crate::storage::{Folder, Mapping};
 use crate::store::{
     is_bare_key, is_blank_or_comment, parse_entry, parse_string, push_quoted, write_atomic,
 };
-use crate::window::{Preset, SizeMode, TitleBar, WindowDefaults};
+use crate::window::{
+    DEFAULT_SIZE, PresetKind, SizeMode, TitleBar, WindowDefaults, WindowPresets, parse_window_size,
+};
 
 /// A runtime permission group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -375,7 +385,7 @@ pub struct AppPermissions {
     /// The languages it declared supported at run time (`setOverrideLocaleConfig`); `None`
     /// keeps its manifest's.
     pub locale_config: Option<Vec<String>>,
-    /// How its window may be sized; `None` is [`SizeMode::Auto`].
+    /// How its window may be sized; `None` follows [`WindowDefaults::mode`].
     pub window: Option<SizeMode>,
 }
 
@@ -386,8 +396,11 @@ pub struct Permissions {
     pub stand_in: Place,
     /// The device identity of apps without their own choice.
     pub default_device: Identity,
-    /// The size new windows open at, and whether each app's last size is remembered.
+    /// The size new windows open at, the size mode of apps without their own, and whether
+    /// each app's last size is remembered.
     pub window_defaults: WindowDefaults,
+    /// The user's window sizes and ratios.
+    pub window_presets: WindowPresets,
     /// Shared folder mappings; a missing folder has the default one.
     pub folders: BTreeMap<Folder, Mapping>,
     pub apps: BTreeMap<String, AppPermissions>,
@@ -437,12 +450,16 @@ impl Permissions {
             .unwrap_or(self.default_device)
     }
 
-    /// How `package`'s window may be sized.
+    /// How `package`'s window may be sized: its own mode, else the default mode (which is
+    /// Automatic unless the user chose another).
     pub fn window(&self, package: &str) -> SizeMode {
-        self.apps
-            .get(package)
-            .and_then(|a| a.window)
-            .unwrap_or_default()
+        self.own_window(package)
+            .unwrap_or(self.window_defaults.mode)
+    }
+
+    /// `package`'s own size mode; `None` when it uses the default.
+    pub fn own_window(&self, package: &str) -> Option<SizeMode> {
+        self.apps.get(package).and_then(|a| a.window)
     }
 
     /// The languages `package` chose for itself; empty when it follows the system's.
@@ -508,6 +525,15 @@ impl Permissions {
         let mut out = Permissions::default();
         for (table, key, value) in entries(text) {
             match table {
+                Table::Presets(kind) => {
+                    let list = out.window_presets.list_mut(kind);
+                    if key.is_empty() {
+                        // The table's header: its entries replace the default list.
+                        list.clear();
+                    } else {
+                        WindowPresets::read_entry(list, kind, &key, &value);
+                    }
+                }
                 Table::Default => match key.as_str() {
                     "new_requests" => {
                         if let Some(n) = NewRequests::from_key(&value) {
@@ -521,8 +547,13 @@ impl Permissions {
                         }
                     }
                     "window_size" => {
-                        if let Some(p) = Preset::from_key(&value) {
-                            out.window_defaults.size = p;
+                        if let Some(size) = parse_window_size(&value) {
+                            out.window_defaults.size = size;
+                        }
+                    }
+                    "window_mode" => {
+                        if let Some(mode) = SizeMode::from_key(&value) {
+                            out.window_defaults.mode = mode;
                         }
                     }
                     "window_remember" => out.window_defaults.remember = value != "false",
@@ -601,8 +632,12 @@ impl Permissions {
             let _ = writeln!(out, "device = \"{}\"", self.default_device.key());
         }
         let window = self.window_defaults;
-        if window.size != Preset::default() {
-            let _ = writeln!(out, "window_size = \"{}\"", window.size.key());
+        if window.size != DEFAULT_SIZE {
+            let (w, h) = window.size;
+            let _ = writeln!(out, "window_size = \"{w}x{h}\"");
+        }
+        if window.mode != SizeMode::Auto {
+            let _ = writeln!(out, "window_mode = \"{}\"", window.mode.key());
         }
         if !window.remember {
             out.push_str("window_remember = \"false\"\n");
@@ -614,6 +649,22 @@ impl Permissions {
         for (name, on) in back.fields() {
             if !*on {
                 let _ = writeln!(out, "{name} = \"false\"");
+            }
+        }
+        for (kind, table) in [
+            (PresetKind::Size, "window_sizes"),
+            (PresetKind::Ratio, "window_ratios"),
+        ] {
+            let list = self.window_presets.list(kind);
+            if *list != WindowPresets::defaults(kind) {
+                let _ = writeln!(out, "\n[{table}]");
+                for preset in list {
+                    let (key, value) = WindowPresets::entry(kind, preset);
+                    push_quoted(&mut out, &key);
+                    out.push_str(" = ");
+                    push_quoted(&mut out, &value);
+                    out.push('\n');
+                }
             }
         }
         if !self.folders.is_empty() {
@@ -808,10 +859,13 @@ fn read(path: &Path) -> io::Result<String> {
 enum Table {
     Default,
     Storage,
+    Presets(PresetKind),
     App(String),
 }
 
-/// `[default]` and `[app."<package>"]` entries; other tables and bad lines are skipped.
+/// `[default]`, `[storage]`, the preset lists' and `[app."<package>"]` entries; other tables
+/// and bad lines are skipped. A preset list's header comes as an entry with an empty key
+/// (no real key is empty), so an empty list is told from a missing one.
 fn entries(text: &str) -> Vec<(Table, String, String)> {
     let mut out = Vec::new();
     let mut table: Option<Table> = None;
@@ -830,6 +884,8 @@ fn entries(text: &str) -> Vec<(Table, String, String)> {
                 table = match name.trim() {
                     "default" => Some(Table::Default),
                     "storage" => Some(Table::Storage),
+                    "window_sizes" => Some(Table::Presets(PresetKind::Size)),
+                    "window_ratios" => Some(Table::Presets(PresetKind::Ratio)),
                     name => name.strip_prefix("app.").and_then(|pkg| {
                         if pkg.starts_with('"') {
                             parse_string(pkg)
@@ -841,6 +897,9 @@ fn entries(text: &str) -> Vec<(Table, String, String)> {
                         .map(Table::App)
                     }),
                 };
+                if let Some(t @ Table::Presets(_)) = &table {
+                    out.push((t.clone(), String::new(), String::new()));
+                }
             }
             continue;
         }
@@ -891,7 +950,8 @@ mod tests {
         p.apps.entry("org.x".into()).or_default().device = Identity::from_key("droiduin");
         p.default_device = Identity::from_key("pixel_9").unwrap();
         p.window_defaults = WindowDefaults {
-            size: Preset::Custom(500, 800),
+            size: (500, 800),
+            mode: SizeMode::Ratio(9, 21),
             remember: false,
             title_bar: TitleBar::Desktop,
             back: crate::window::BackKeys {
@@ -932,13 +992,17 @@ mod tests {
         assert_eq!(p.device("com.example.maps").key(), "pixel_9");
         assert!(
             text.contains(
-                "\nwindow_size = \"500x800\"\nwindow_remember = \"false\"\ntitle_bar = \"desktop\"\nback_alt_left = \"false\"\n"
+                "\nwindow_size = \"500x800\"\nwindow_mode = \"ratio:9:21\"\nwindow_remember = \"false\"\ntitle_bar = \"desktop\"\nback_alt_left = \"false\"\n"
             ),
             "{text}"
         );
         assert!(text.contains("\nwindow = \"ratio:16:9\"\n"), "{text}");
         assert_eq!(p.window("org.x"), SizeMode::Ratio(16, 9));
-        assert_eq!(p.window("com.example.maps"), SizeMode::Auto);
+        // Apps without their own mode take the default one.
+        assert_eq!(p.window("com.example.maps"), SizeMode::Ratio(9, 21));
+        assert_eq!(p.own_window("com.example.maps"), None);
+        // The default lists aren't written.
+        assert!(!text.contains("[window_"), "{text}");
         assert!(
             text.contains("\"/home/u/Manga \\\"x\\\"\" = \"tree write 5\"\n"),
             "{text}"
@@ -948,6 +1012,63 @@ mod tests {
             p.clone()
                 .release_document("org.x", Path::new("/home/u/Manga \"x\""))
         );
+    }
+
+    #[test]
+    fn window_modes_take_precedence() {
+        let mut p = Permissions::default();
+        assert_eq!(p.window("a"), SizeMode::Auto);
+        p.window_defaults.mode = SizeMode::Resizable;
+        assert_eq!(p.window("a"), SizeMode::Resizable);
+        // An app's explicit Automatic beats the default mode.
+        p.apps.entry("a".into()).or_default().window = Some(SizeMode::Auto);
+        assert_eq!(p.window("a"), SizeMode::Auto);
+        assert_eq!(p.own_window("a"), Some(SizeMode::Auto));
+        let back = Permissions::parse(&p.format());
+        assert_eq!(back.window("a"), SizeMode::Auto);
+        assert_eq!(back.window("b"), SizeMode::Resizable);
+    }
+
+    #[test]
+    fn window_presets_round_trip_and_migrate() {
+        use crate::window::WindowPreset;
+        let mut p = Permissions::default();
+        p.window_presets.ratios.push(WindowPreset {
+            name: "Cinema \"wide\"".into(),
+            dims: (21, 9),
+            shown: true,
+        });
+        p.window_presets.sizes[3].shown = false;
+        p.window_presets.sizes.swap(0, 1);
+        let text = p.format();
+        assert!(
+            text.contains(
+                "\n[window_sizes]\n\"412x915\" = \"show Tall phone\"\n\"420x900\" = \"show Phone\"\n\
+                 \"720x960\" = \"show Tablet\"\n\"1024x576\" = \"hide Landscape\"\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("\"16:9\" = \"show\"\n\"21:9\" = \"show Cinema \\\"wide\\\"\"\n"),
+            "{text}"
+        );
+        assert_eq!(Permissions::parse(&text), p);
+        // An empty table is an empty list; a missing one the defaults.
+        let empty = Permissions::parse("[window_ratios]\n");
+        assert!(empty.window_presets.ratios.is_empty());
+        assert_eq!(
+            empty.window_presets.sizes,
+            WindowPresets::defaults(PresetKind::Size)
+        );
+        assert!(empty.format().contains("\n[window_ratios]\n"));
+        // Files of earlier versions: named sizes, modes by value.
+        let old = Permissions::parse(
+            "[default]\nwindow_size = \"tablet\"\n[app.\"a\"]\nwindow = \"size:420x900\"\n",
+        );
+        assert_eq!(old.window_defaults.size, (720, 960));
+        assert_eq!(old.window("a"), SizeMode::Size(420, 900));
+        assert_eq!(old.window_presets.label(old.window("a")), "Phone");
+        assert_eq!(old.window("b"), SizeMode::Auto);
     }
 
     #[test]

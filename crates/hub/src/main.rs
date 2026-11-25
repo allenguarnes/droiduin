@@ -35,6 +35,7 @@ mod privacy;
 mod running;
 mod sandbox;
 mod ui;
+mod window_presets;
 mod windows;
 
 use std::{ffi::OsString, path::PathBuf};

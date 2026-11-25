@@ -14,6 +14,9 @@
 #    16:9 letterboxes the content below the bar and is stored as the app's mode; Rotate turns
 #    it to 9:16; maximize and a double click on the title send their requests; App info opens
 #    the app's Hub page (a stand-in hub); a two-finger touchpad swipe right is Back.
+# 3b. The Hub's lists and default mode: the app without its own mode opens locked to the
+#    default mode; its menu shows the shown sizes and ratios (custom names too), and Use
+#    default goes back to the default mode.
 # 4. The title bar setting: with the Hub's default the bar is drawn here; with "the
 #    desktop's", none is, and the app gets the whole window.
 # 5. HiDPI (cage at scale 2): the bar is 80 px and Back works at its scaled place.
@@ -133,8 +136,8 @@ got=$(grep -c '^D/Back: invoked\|^D/Back: onBackPressed' "$root/off.log" || true
 want off '^I/droiduin: window 0: title bar Close$'
 
 # 3. The window: content below the bar, the size menu, window buttons, App info, swipe.
-# The menu opens below its button: Automatic at y=58, rows 32 apart, 16:9 at y=319,
-# Rotate at y=360, App info at y=392.
+# The menu opens below its button: Automatic at y=58, rows 32 apart; with the default lists,
+# 16:9 at y=447, Rotate at y=488, App info at y=520.
 cat > "$root/hub.sh" << 'EOF'
 #!/bin/sh
 echo "$@" > "$(dirname "$0")/hub.args"
@@ -154,7 +157,7 @@ click 300 20
 wait-log "size menu open"
 wait 300
 screenshot $root/menu.png
-click 200 319
+click 200 447
 wait-log "^D/Size: 420x236 dp"
 wait 300
 screenshot $root/letterbox.png
@@ -163,7 +166,7 @@ expect-pixel 10 360 #$app 8
 click 300 20
 wait-log "size menu open"
 wait 200
-click 200 360
+click 200 488
 wait-log "^D/Size: 420x747 dp"
 click 362 20
 wait-log "title bar Maximize"
@@ -173,7 +176,7 @@ wait 300
 click 300 20
 wait-log "size menu open"
 wait 200
-click 200 392
+click 200 520
 wait-log "^I/HostIntents: Opening hub page app:com.example.interactive"
 wait 500
 hswipe 210 450 -60
@@ -205,6 +208,39 @@ grep -q 'window = "ratio:16:9"' "$root/window/prefix/data/system/permissions.tom
 touches=$(grep -c '^D/Size: touch' "$root/window.log")
 [ "$touches" = 1 ] || {
     echo "FAIL: window: clicks on the bar reached the app ($touches touches)" >&2
+    exit 1
+}
+
+# 3b. The Hub's lists and default mode: with a default mode of 9:21, the app (no mode of its
+# own) opens locked to it. Its menu lists the shown entries only: the one size
+# "Small" (500x700), Keep this size, then Cinema (21:9) and 9:21 (9:16 is hidden):
+# Use default at y=122, Cinema at y=255. Choosing Cinema stores it as the app's own mode;
+# Use default then goes back to 9:21 and removes it.
+cat > "$root/presets.steps" << EOF
+wait-log "^D/Size: " 30000
+wait 300
+click 300 20
+wait-log "size menu open"
+wait 300
+screenshot $root/menu-presets.png
+click 200 255
+wait-log "^I/droiduin: window 0: size mode ratio:21:9$"
+wait 300
+click 300 20
+wait-log "size menu open"
+wait 300
+click 200 122
+wait-log "^I/droiduin: window 0: size mode ratio:9:21 .default.$"
+key Escape
+wait-exit 30000
+EOF
+prefix presets '[default]\nwindow_mode = "ratio:9:21"\n\n[window_sizes]\n"500x700" = "show Small"\n"420x900" = "hide Phone"\n\n[window_ratios]\n"21:9" = "show Cinema"\n"9:16" = "hide"\n"9:21" = "show"\n'
+props=-J-Dinteractive.window=1 run presets always
+want presets '^I/droiduin: window 0: size mode ratio:9:21 (default), lock Ratio(Ratio { w: 9, h: 21 })$'
+want presets '^I/droiduin: window 0: size menu Mode(Ratio(21, 9))$'
+want presets '^I/droiduin: window 0: size menu UseDefault$'
+grep -q '^window = ' "$root/presets/prefix/data/system/permissions.toml" && {
+    echo "FAIL: presets: Use default left the app's own mode stored" >&2
     exit 1
 }
 
@@ -263,4 +299,4 @@ if command -v weston > /dev/null; then
     floating=weston
 fi
 
-echo "ok: caption (Back from the bar, Alt+Left, the side button and a touchpad swipe, each switchable; content and input below the bar; size menu modes stored, Rotate; window buttons; App info; title bar setting; HiDPI; floating: $floating)"
+echo "ok: caption (Back from the bar, Alt+Left, the side button and a touchpad swipe, each switchable; content and input below the bar; size menu modes stored, Rotate; the Hub's sizes, ratios and default mode in the menu; window buttons; App info; title bar setting; HiDPI; floating: $floating)"
