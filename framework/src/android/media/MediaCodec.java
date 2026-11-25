@@ -95,6 +95,14 @@ public final class MediaCodec {
     /** Decoded outputs not yet dequeued (sync), with FORMAT_MARK for format changes. */
     private final IntRing mReady = new IntRing(2 * OUTPUTS + 2);
     private final java.util.ArrayDeque<MediaFormat> mPendingFormats = new java.util.ArrayDeque<>();
+    /** The decoder's latest output format, whether or not the app has been told yet. */
+    private MediaFormat mDecodedFormat;
+    /**
+     * A flush dropped mDecodedFormat's announcement: it goes out again before the next output
+     * buffer (the decoder won't repeat it), as Android announces a format with the first
+     * buffer whose format the app hasn't seen.
+     */
+    private boolean mReannounce;
     private final long[] mEvent = new long[3];
     private boolean mEosOut;
     private boolean mLegacyOutputs;
@@ -575,6 +583,9 @@ public final class MediaCodec {
             if (slot < 0) {
                 return;
             }
+            if (mReannounce && r != NativeCodec.END) {
+                formatChanged(mDecodedFormat);
+            }
             BufferInfo b = mOutInfo[slot];
             if (r == NativeCodec.END) {
                 if (mOutputs[slot] == null) {
@@ -634,6 +645,8 @@ public final class MediaCodec {
     }
 
     private void formatChanged(MediaFormat f) {
+        mDecodedFormat = f;
+        mReannounce = false;
         if (mCallback != null) {
             post(MSG_FORMAT, 0, f);
         } else {
@@ -739,6 +752,8 @@ public final class MediaCodec {
 
     private void resetBuffers() {
         mGeneration++;
+        // mOutputFormat is the last format delivered to the app (same object).
+        mReannounce = mDecodedFormat != null && mDecodedFormat != mOutputFormat;
         mPendingInputs.clear();
         mFreeInputs.clear();
         mReady.clear();
@@ -990,6 +1005,8 @@ public final class MediaCodec {
         mInputCount = 0;
         java.util.Arrays.fill(mOutputs, null);
         mOutputFormat = null;
+        mDecodedFormat = null;
+        mReannounce = false;
         mInputFormat = null;
         mLock.notifyAll();
     }
