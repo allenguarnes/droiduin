@@ -19,10 +19,13 @@
 # keeps from the file chooser, then on the Privacy page "Ask each time" for new
 # requests and Tokyo as the custom location reach permissions.toml.
 # Run 7 (after run 4): on the Windows page, "Remember each app's last size" off,
-# Tablet as the default size, the desktop's title bar and the touchpad swipe as Back off; on
-# hello's page, Locked ratio, then 16:9: permissions.toml
-# has them, and hello then opens (in cage, which holds it at 1100x700) as the runtime reads
-# them: 960x540 dp (the Tablet's long side at 16:9), letterboxed to 1100x619.
+# Tablet as the default size, the desktop's title bar and the touchpad swipe as Back off;
+# under Ratios, 9:16 hidden from the title bar and a custom "Cinema" 21:9 added; Locked ratio
+# as the default size mode, then Cinema from its menu; then the ratios' "Restore defaults"
+# (confirmed), which leaves the default mode at 21:9 by value. On hello's page, Locked
+# ratio, then 16:9: permissions.toml has them, and hello then opens (in cage, which holds it
+# at 1100x700) as the runtime reads them: 960x540 dp (the Tablet's long side at 16:9),
+# letterboxed to 1100x619.
 # Run 6 (after run 2): hello's page offers the languages in its data/app/<pkg>/locales
 # (written here: hello has no translations) under Language; Deutsch reaches
 # permissions.toml as the app's locales, and the row then says so.
@@ -248,26 +251,62 @@ for line in 'new_requests = "ask"' 'stand_in_place = "Tokyo"' 'stand_in_location
     'notifications = "deny"' 'install_packages = "true"' 'device = "galaxy_s24"'; do
     grep -qF "$line" "$perms" || { echo "FAIL: permissions.toml lacks $line" >&2; cat "$perms" >&2; exit 1; }
 done
-# Run 7: window sizes. On Windows, the Remember switch is at (990,343) and Tablet at
-# (820,258); scrolled to the end, "The desktop's" title bar at (951,221) and the touchpad
-# swipe's switch at (990,622). hello is the only app in the list, at y=204. Its page scrolled to the end
-# shows the Window section's Locked ratio at (958,355), and once it is chosen, the ratio
-# chips under it, 16:9 at (451,390).
+# Run 7: window sizes. On Windows, the Remember switch is at (990,508), the default size's
+# menu at (926,281) with Tablet at (896,370), "The desktop's" title bar at (951,592).
+# Scrolled to the end: the touchpad swipe's switch at (990,622), 9:16's title bar switch at
+# (818,48), "Add ratio" at (394,244) opening the name, width and height fields at
+# (440,248), (585,248) and (686,248). Back at the top, the default size mode's Locked ratio
+# is at (958,400), and once chosen its ratio menu at (377,528), Cinema at (350,673). At the
+# end again (five ratios), "Restore defaults…" is at (940,244) and the dialog's Restore
+# defaults at (692,212). hello is the only app in the list, at y=204. Its page scrolled to
+# the end shows the Window section's Locked ratio at (958,390), and once it is chosen, the
+# ratio menu under it at (377,390), 16:9 at (350,507).
 cat > "$root/windows.steps" << EOF
 wait-log "^hub: first frame" 20000
 wait 500
-click 990 343
+click 990 508
 wait-log "^hub: remember window sizes = false"
-click 820 258
-wait-log "^hub: default window size = tablet"
+click 926 281
+wait 300
+click 896 370
+wait-log "^hub: default window size = 720x960$"
+click 951 592
+wait-log "^hub: title bar = desktop"
+wait 300
+scroll 600 400 0 30
+wait 500
+click 990 622
+wait-log "^hub: back Touchpad swipe right = false"
+click 818 48
+wait-log "^hub: window ratios = -9:16 9:21 3:4 16:9$"
+click 394 244
+wait 300
+type Cinema
+click 585 248
+type 21
+click 686 248
+type 9
+key Return
+wait-log "^hub: window ratios = -9:16 9:21 3:4 16:9 21:9$"
+wait 300
+scroll 600 400 0 -30
+wait 500
+click 958 400
+wait-log "^hub: default window mode = ratio:9:16$"
+wait 300
+click 377 528
+wait 300
+click 350 673
+wait-log "^hub: default window mode = ratio:21:9$"
 wait 300
 screenshot $root/windows.png
 scroll 600 400 0 30
 wait 500
-click 951 221
-wait-log "^hub: title bar = desktop"
-click 990 622
-wait-log "^hub: back Touchpad swipe right = false"
+screenshot $root/windows-ratios.png
+click 940 244
+wait 600
+click 692 212
+wait-log "^hub: window ratios = 9:16 9:21 3:4 16:9$"
 click 75 74
 wait-log "^hub: page Apps"
 wait 300
@@ -276,21 +315,26 @@ wait-log "^hub: app page com.example.hello"
 wait 500
 scroll 600 400 0 30
 wait 500
-click 958 355
+click 958 390
 wait-log "^hub: com.example.hello window = ratio:9:16"
 wait 300
 scroll 600 400 0 30
 wait 500
-click 451 390
+screenshot $root/app-window-ratio.png
+click 377 390
+wait 300
+click 350 507
 wait-log "^hub: com.example.hello window = ratio:16:9"
 wait 300
 screenshot $root/app-window.png
 EOF
 run_hub windows --page windows
-for line in 'window_size = "tablet"' 'window_remember = "false"' 'window = "ratio:16:9"' \
-    'title_bar = "desktop"' 'back_swipe = "false"'; do
+for line in 'window_size = "720x960"' 'window_remember = "false"' 'window = "ratio:16:9"' \
+    'window_mode = "ratio:21:9"' 'title_bar = "desktop"' 'back_swipe = "false"'; do
     grep -qF "$line" "$perms" || { echo "FAIL: permissions.toml lacks $line" >&2; cat "$perms" >&2; exit 1; }
 done
+# The restored ratios are the defaults again, which the file leaves out.
+! grep -q '^\[window_ratios\]' "$perms" || { echo "FAIL: ratios not restored" >&2; cat "$perms" >&2; exit 1; }
 # hello as the runtime opens it with those settings, in a cage that holds it at 1100x700.
 echo 'wait-log "^I/Window: First frame on screen" 30000' > "$root/hello-window.steps"
 target/debug/wl-inject --size 1100x700 --log "$root/hello-window.log" --script "$root/hello-window.steps" -- \

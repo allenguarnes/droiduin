@@ -452,7 +452,7 @@ impl Display {
             w.backdrop = backdrop;
             if own_bar {
                 let mut decor = caption::Decor::new(title);
-                decor.set_label(caption::menu::label(policy.mode, false));
+                decor.set_label(caption::menu::bar_label(policy.mode, false));
                 w.decor = Some(decor);
             }
         }
@@ -466,8 +466,9 @@ impl Display {
             if maximized { " maximized" } else { "" }
         );
         eprintln!(
-            "I/droiduin: window {id}: size mode {}, lock {lock:?}",
-            policy.mode.key()
+            "I/droiduin: window {id}: size mode {}{}, lock {lock:?}",
+            policy.mode.key(),
+            if policy.own { "" } else { " (default)" }
         );
         Ok(id)
     }
@@ -483,7 +484,7 @@ impl Display {
             w.rotated = false;
             let mode = w.policy.mode;
             if let Some(d) = &mut w.decor {
-                d.set_label(caption::menu::label(mode, false));
+                d.set_label(caption::menu::bar_label(mode, false));
             }
             self.state.redecorate(id);
         }
@@ -491,21 +492,29 @@ impl Display {
         self.relock(id, notify, None, &why)
     }
 
-    /// Makes `mode` toplevel `id`'s size mode, now and as the app's stored mode (as the
-    /// Hub's app page sets it). The window takes its new lock at once.
-    pub fn set_size_mode(&mut self, id: WindowId, mode: settings::SizeMode) {
+    /// Makes `own` toplevel `id`'s size mode (`None`: the default mode), now and as the
+    /// app's stored mode (as the Hub's app page sets it). The window takes its new lock at
+    /// once.
+    pub fn set_size_mode(&mut self, id: WindowId, own: Option<settings::SizeMode>) {
+        let default = crate::live_settings::with(|s| s.permissions.window_defaults.mode);
         let Some(w) = self.state.win_mut(id) else {
             return;
         };
+        let mode = own.unwrap_or(default.unwrap_or(w.policy.defaults.mode));
         w.policy.mode = mode;
+        w.policy.own = own.is_some();
         w.rotated = false;
         if let Some(d) = &mut w.decor {
-            d.set_label(caption::menu::label(mode, false));
+            d.set_label(caption::menu::bar_label(mode, false));
         }
         self.state.redecorate(id);
-        eprintln!("I/droiduin: window {id}: size mode {}", mode.key());
+        eprintln!(
+            "I/droiduin: window {id}: size mode {}{}",
+            mode.key(),
+            if own.is_some() { "" } else { " (default)" }
+        );
         self.relock(id, true, None, "size menu");
-        if let Err(e) = crate::live_settings::set_window_mode(mode) {
+        if let Err(e) = crate::live_settings::set_window_mode(own) {
             eprintln!("E/droiduin: storing the size mode: {e}");
         }
         self.flush_chrome();
@@ -527,7 +536,7 @@ impl Display {
             w.rotated = !w.rotated;
             let (mode, rotated) = (w.policy.mode, w.rotated);
             if let Some(d) = &mut w.decor {
-                d.set_label(caption::menu::label(mode, rotated));
+                d.set_label(caption::menu::bar_label(mode, rotated));
             }
             self.state.redecorate(id);
             self.relock(id, true, None, "rotate");

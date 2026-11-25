@@ -1,11 +1,13 @@
-//! App windows: the size new ones open at ([`Preset`]), whether each app's last size is
-//! remembered, each app's [`SizeMode`], which title bar windows get ([`TitleBar`]) and which
-//! shortcuts work as Back ([`BackKeys`]), kept in `permissions.toml` beside the other per-app
-//! choices ([`crate::Permissions::window`]):
+//! App windows: the size new ones open at, whether each app's last size is remembered, the
+//! [`SizeMode`] of apps without their own and each app's own, the user's lists of sizes and
+//! ratios ([`WindowPresets`]), which title bar windows get ([`TitleBar`]) and which
+//! shortcuts work as Back ([`BackKeys`]), kept in `permissions.toml` beside the other
+//! per-app choices ([`crate::Permissions::window`]):
 //!
 //! ```toml
 //! [default]
-//! window_size = "tablet"      # or "phone", "tall_phone", "landscape", "500x800" (dp)
+//! window_size = "720x960"     # dp; earlier versions wrote "phone", "tablet", ...
+//! window_mode = "ratio:9:16"  # the default mode; only written when not "auto"
 //! window_remember = "false"   # only written when off
 //! title_bar = "desktop"       # only written when not Droiduin's own
 //! back_escape = "false"       # each Back shortcut only written when off
@@ -13,84 +15,256 @@
 //! back_alt_left = "false"
 //! back_swipe = "false"
 //!
+//! [window_sizes]              # only written when not the default lists
+//! "420x900" = "show Phone"
+//!
+//! [window_ratios]
+//! "9:16" = "show"
+//!
 //! [app."com.example.game"]
-//! window = "ratio:16:9"       # or "auto", "resizable", "size:420x900" (dp)
+//! window = "ratio:16:9"       # or "auto", "resizable", "size:420x900" (dp); none: the default
 //! ```
 //!
-//! An app's mode wins over its remembered size, which wins over the default preset. The
-//! runtime reads them at launch.
+//! An app's own mode wins over the default mode, which wins over Automatic; a size lock
+//! wins over the remembered size, which wins over the default size. The runtime reads
+//! modes at launch, and the lists each time the title bar's size menu opens.
 
 /// Smallest and largest window side in dp anyone can set.
 pub const MIN_DP: u32 = 200;
 pub const MAX_DP: u32 = 16384;
 
-/// The size new app windows open at, in dp.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Preset {
-    /// 420 × 900 dp, about 9:19.5.
-    #[default]
-    Phone,
-    /// 412 × 915 dp, about 9:20.
-    TallPhone,
-    /// 720 × 960 dp, 3:4.
-    Tablet,
-    /// 1024 × 576 dp, 16:9.
-    Landscape,
-    Custom(u32, u32),
+/// The size new app windows open at when nothing else says: 420 × 900 dp.
+pub const DEFAULT_SIZE: (u32, u32) = (420, 900);
+
+/// The longest name a preset keeps, in characters.
+pub const MAX_NAME: usize = 40;
+
+/// The most entries each preset list keeps.
+pub const MAX_PRESETS: usize = 12;
+
+/// Reads `window_size`: `"<w>x<h>"` in dp, or the name of one of the fixed presets earlier
+/// versions wrote (`phone`, `tall_phone`, `tablet`, `landscape`).
+pub fn parse_window_size(key: &str) -> Option<(u32, u32)> {
+    match key {
+        "phone" => Some((420, 900)),
+        "tall_phone" => Some((412, 915)),
+        "tablet" => Some((720, 960)),
+        "landscape" => Some((1024, 576)),
+        _ => parse_size(key),
+    }
 }
 
-impl Preset {
-    pub const BUILT_IN: [Preset; 4] = [
-        Preset::Phone,
-        Preset::TallPhone,
-        Preset::Tablet,
-        Preset::Landscape,
-    ];
+/// Which list a [`WindowPreset`] belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresetKind {
+    /// A window size in dp (width × height): [`SizeMode::Size`].
+    Size,
+    /// A shape (width : height): [`SizeMode::Ratio`].
+    Ratio,
+}
 
-    /// Width and height in dp.
-    pub fn size_dp(self) -> (u32, u32) {
+impl PresetKind {
+    /// Parses `"<w>x<h>"` or `"<w>:<h>"`, within [`parse_size`]'s or [`parse_ratio`]'s limits.
+    pub fn parse(self, text: &str) -> Option<(u32, u32)> {
         match self {
-            Preset::Phone => (420, 900),
-            Preset::TallPhone => (412, 915),
-            Preset::Tablet => (720, 960),
-            Preset::Landscape => (1024, 576),
-            Preset::Custom(w, h) => (w, h),
+            PresetKind::Size => parse_size(text),
+            PresetKind::Ratio => parse_ratio(text),
         }
     }
 
-    /// The value in `permissions.toml`.
-    pub fn key(self) -> String {
+    /// The value as the file and the parsers write it.
+    pub fn key(self, (w, h): (u32, u32)) -> String {
         match self {
-            Preset::Phone => "phone".into(),
-            Preset::TallPhone => "tall_phone".into(),
-            Preset::Tablet => "tablet".into(),
-            Preset::Landscape => "landscape".into(),
-            Preset::Custom(w, h) => format!("{w}x{h}"),
+            PresetKind::Size => format!("{w}x{h}"),
+            PresetKind::Ratio => format!("{w}:{h}"),
         }
     }
 
-    pub fn from_key(key: &str) -> Option<Preset> {
-        Some(match key {
-            "phone" => Preset::Phone,
-            "tall_phone" => Preset::TallPhone,
-            "tablet" => Preset::Tablet,
-            "landscape" => Preset::Landscape,
-            _ => {
-                let (w, h) = parse_size(key)?;
-                Preset::Custom(w, h)
-            }
-        })
+    /// The value as users read it: `"420 × 900"` or `"9:16"`.
+    pub fn dims(self, (w, h): (u32, u32)) -> String {
+        match self {
+            PresetKind::Size => format!("{w} × {h}"),
+            PresetKind::Ratio => format!("{w}:{h}"),
+        }
     }
 
-    /// The user-facing name.
-    pub fn name(self) -> String {
+    /// The mode that locks a window to `dims`.
+    pub fn mode(self, (w, h): (u32, u32)) -> SizeMode {
         match self {
-            Preset::Phone => "Phone".into(),
-            Preset::TallPhone => "Tall phone".into(),
-            Preset::Tablet => "Tablet".into(),
-            Preset::Landscape => "Landscape".into(),
-            Preset::Custom(..) => "Custom".into(),
+            PresetKind::Size => SizeMode::Size(w, h),
+            PresetKind::Ratio => SizeMode::Ratio(w, h),
         }
+    }
+}
+
+/// One entry of the user's size or ratio list: what the Hub offers and, when `shown`, the
+/// title bar's size menu. Modes store the value, never the entry, so renaming or deleting
+/// one leaves the apps using it as they are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowPreset {
+    /// The user's name; empty shows the value.
+    pub name: String,
+    /// Width and height: dp for a size, the terms for a ratio.
+    pub dims: (u32, u32),
+    /// Listed in the title bar's size menu.
+    pub shown: bool,
+}
+
+impl WindowPreset {
+    fn new(name: &str, dims: (u32, u32)) -> WindowPreset {
+        WindowPreset {
+            name: name.into(),
+            dims,
+            shown: true,
+        }
+    }
+
+    /// Its name, or its value when it has none.
+    pub fn label(&self, kind: PresetKind) -> String {
+        if self.name.is_empty() {
+            kind.dims(self.dims)
+        } else {
+            self.name.clone()
+        }
+    }
+}
+
+/// A preset's name as stored: trimmed, control characters dropped, at most [`MAX_NAME`]
+/// characters.
+pub fn clean_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(MAX_NAME)
+        .collect::<String>()
+        .trim_end()
+        .to_owned()
+}
+
+/// The user's window sizes and ratios, in their order, kept in `permissions.toml`'s
+/// `[window_sizes]` and `[window_ratios]` tables:
+///
+/// ```toml
+/// [window_sizes]
+/// "420x900" = "show Phone"
+/// "1024x576" = "hide Landscape"
+///
+/// [window_ratios]
+/// "9:16" = "show"
+/// ```
+///
+/// Each key is the value, each value `show` or `hide` (the title bar's menu) and the
+/// optional name. A missing table is the default list; entries that don't parse, repeat a
+/// value or pass [`MAX_PRESETS`] are skipped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowPresets {
+    pub sizes: Vec<WindowPreset>,
+    pub ratios: Vec<WindowPreset>,
+}
+
+impl Default for WindowPresets {
+    fn default() -> WindowPresets {
+        WindowPresets {
+            sizes: WindowPresets::defaults(PresetKind::Size),
+            ratios: WindowPresets::defaults(PresetKind::Ratio),
+        }
+    }
+}
+
+impl WindowPresets {
+    /// The list a fresh prefix has, and "Restore defaults" brings back.
+    pub fn defaults(kind: PresetKind) -> Vec<WindowPreset> {
+        match kind {
+            PresetKind::Size => vec![
+                WindowPreset::new("Phone", (420, 900)),
+                WindowPreset::new("Tall phone", (412, 915)),
+                WindowPreset::new("Tablet", (720, 960)),
+                WindowPreset::new("Landscape", (1024, 576)),
+            ],
+            PresetKind::Ratio => [(9, 16), (9, 21), (3, 4), (16, 9)]
+                .into_iter()
+                .map(|r| WindowPreset::new("", r))
+                .collect(),
+        }
+    }
+
+    pub fn list(&self, kind: PresetKind) -> &Vec<WindowPreset> {
+        match kind {
+            PresetKind::Size => &self.sizes,
+            PresetKind::Ratio => &self.ratios,
+        }
+    }
+
+    pub fn list_mut(&mut self, kind: PresetKind) -> &mut Vec<WindowPreset> {
+        match kind {
+            PresetKind::Size => &mut self.sizes,
+            PresetKind::Ratio => &mut self.ratios,
+        }
+    }
+
+    /// The entry `mode` locks to, if one has its value.
+    pub fn find(&self, mode: SizeMode) -> Option<&WindowPreset> {
+        let (list, dims) = match mode {
+            SizeMode::Size(w, h) => (&self.sizes, (w, h)),
+            SizeMode::Ratio(w, h) => (&self.ratios, (w, h)),
+            _ => return None,
+        };
+        list.iter().find(|p| p.dims == dims)
+    }
+
+    /// `mode` in words: Automatic, Resizable, the name of the preset with its value, else
+    /// the value.
+    pub fn label(&self, mode: SizeMode) -> String {
+        match mode {
+            SizeMode::Auto => "Automatic".into(),
+            SizeMode::Resizable => "Resizable".into(),
+            SizeMode::Size(w, h) => self.find(mode).map_or_else(
+                || PresetKind::Size.dims((w, h)),
+                |p| p.label(PresetKind::Size),
+            ),
+            SizeMode::Ratio(w, h) => self.find(mode).map_or_else(
+                || PresetKind::Ratio.dims((w, h)),
+                |p| p.label(PresetKind::Ratio),
+            ),
+        }
+    }
+
+    /// Adds the entry `key = value` of the `kind` table, when it is valid and new.
+    pub(crate) fn read_entry(
+        list: &mut Vec<WindowPreset>,
+        kind: PresetKind,
+        key: &str,
+        value: &str,
+    ) {
+        let Some(dims) = kind.parse(key) else {
+            return;
+        };
+        let (show, name) = value.split_once(' ').unwrap_or((value, ""));
+        let shown = match show {
+            "show" => true,
+            "hide" => false,
+            _ => return,
+        };
+        if list.len() < MAX_PRESETS && list.iter().all(|p| p.dims != dims) {
+            list.push(WindowPreset {
+                name: clean_name(name),
+                dims,
+                shown,
+            });
+        }
+    }
+
+    /// The entry's `key = value` line.
+    pub(crate) fn entry(kind: PresetKind, p: &WindowPreset) -> (String, String) {
+        let show = if p.shown { "show" } else { "hide" };
+        let value = if p.name.is_empty() {
+            show.to_owned()
+        } else {
+            format!("{show} {}", p.name)
+        };
+        (kind.key(p.dims), value)
     }
 }
 
@@ -201,11 +375,14 @@ impl BackKeys {
     }
 }
 
-/// The window defaults of apps: the size they open at, whether each app's last size is
-/// remembered, their title bar and their Back shortcuts.
+/// The window defaults of apps: the size they open at, the size mode of apps without
+/// their own, whether each app's last size is remembered, their title bar and their Back
+/// shortcuts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WindowDefaults {
-    pub size: Preset,
+    /// Width and height in dp.
+    pub size: (u32, u32),
+    pub mode: SizeMode,
     pub remember: bool,
     pub title_bar: TitleBar,
     pub back: BackKeys,
@@ -214,7 +391,8 @@ pub struct WindowDefaults {
 impl Default for WindowDefaults {
     fn default() -> WindowDefaults {
         WindowDefaults {
-            size: Preset::Phone,
+            size: DEFAULT_SIZE,
+            mode: SizeMode::Auto,
             remember: true,
             title_bar: TitleBar::Droiduin,
             back: BackKeys::default(),
@@ -243,16 +421,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn presets_round_trip_through_keys() {
-        for p in Preset::BUILT_IN
-            .into_iter()
-            .chain([Preset::Custom(500, 800)])
-        {
-            assert_eq!(Preset::from_key(&p.key()), Some(p));
-        }
-        assert_eq!(Preset::Phone.size_dp(), (420, 900));
-        assert_eq!(Preset::from_key("100x800"), None);
-        assert_eq!(Preset::from_key("tiny"), None);
+    fn window_sizes_read_old_names_and_dp() {
+        assert_eq!(parse_window_size("phone"), Some((420, 900)));
+        assert_eq!(parse_window_size("tall_phone"), Some((412, 915)));
+        assert_eq!(parse_window_size("tablet"), Some((720, 960)));
+        assert_eq!(parse_window_size("landscape"), Some((1024, 576)));
+        assert_eq!(parse_window_size("500x800"), Some((500, 800)));
+        assert_eq!(parse_window_size("100x800"), None);
+        assert_eq!(parse_window_size("tiny"), None);
     }
 
     #[test]
@@ -281,5 +457,74 @@ mod tests {
             assert_eq!(TitleBar::from_key(t.key()), Some(t));
         }
         assert_eq!(TitleBar::from_key("none"), None);
+    }
+
+    #[test]
+    fn default_presets() {
+        let p = WindowPresets::default();
+        let labels = |kind| {
+            p.list(kind)
+                .iter()
+                .map(|e| e.label(kind))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(PresetKind::Size),
+            ["Phone", "Tall phone", "Tablet", "Landscape"]
+        );
+        assert_eq!(labels(PresetKind::Ratio), ["9:16", "9:21", "3:4", "16:9"]);
+        assert!(p.sizes.iter().chain(&p.ratios).all(|e| e.shown));
+        assert_eq!(p.label(SizeMode::Size(720, 960)), "Tablet");
+        assert_eq!(p.label(SizeMode::Size(500, 700)), "500 × 700");
+        assert_eq!(p.label(SizeMode::Ratio(9, 21)), "9:21");
+        assert_eq!(p.label(SizeMode::Auto), "Automatic");
+    }
+
+    #[test]
+    fn preset_entries_validate_on_read() {
+        let mut list = Vec::new();
+        let kind = PresetKind::Ratio;
+        for (key, value) in [
+            ("4:3", "show Old TV"),
+            ("21:9", "hide"),
+            ("4:3", "show Again"), // repeats a value
+            ("0:3", "show"),       // out of range
+            ("1:11", "show"),      // too long
+            ("16x9", "show"),      // a size, not a ratio
+            ("2:1", "maybe Wide"), // neither show nor hide
+            ("1:1", "show \u{7}  Square  "),
+        ] {
+            WindowPresets::read_entry(&mut list, kind, key, value);
+        }
+        assert_eq!(
+            list,
+            [
+                WindowPreset::new("Old TV", (4, 3)),
+                WindowPreset {
+                    shown: false,
+                    ..WindowPreset::new("", (21, 9))
+                },
+                WindowPreset::new("Square", (1, 1)),
+            ]
+        );
+        assert_eq!(
+            WindowPresets::entry(kind, &list[1]),
+            ("21:9".into(), "hide".into())
+        );
+        let mut sizes = Vec::new();
+        for i in 0..MAX_PRESETS + 3 {
+            let w = 300 + i as u32;
+            WindowPresets::read_entry(&mut sizes, PresetKind::Size, &format!("{w}x600"), "show");
+        }
+        assert_eq!(sizes.len(), MAX_PRESETS);
+        WindowPresets::read_entry(&mut sizes, PresetKind::Size, "99999x600", "show");
+        assert_eq!(sizes.len(), MAX_PRESETS);
+    }
+
+    #[test]
+    fn names_are_cleaned() {
+        assert_eq!(clean_name("  Phone\n "), "Phone");
+        assert_eq!(clean_name(&"x".repeat(60)).len(), MAX_NAME);
+        assert_eq!(clean_name("   "), "");
     }
 }

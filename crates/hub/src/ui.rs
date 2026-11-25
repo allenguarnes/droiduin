@@ -355,7 +355,7 @@ pub fn menu_button(
     accessibility_label: impl Into<SharedString>,
     options: Vec<SharedString>,
     selected: usize,
-    on_pick: impl Fn(usize, &mut App) + 'static,
+    on_pick: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let on_pick = std::rc::Rc::new(on_pick);
     Button::new(id)
@@ -371,7 +371,7 @@ pub fn menu_button(
                 menu = menu.item(
                     PopupMenuItem::new(label.clone())
                         .checked(i == selected)
-                        .on_click(move |_, _, cx| on_pick(i, cx)),
+                        .on_click(move |_, window, cx| on_pick(i, window, cx)),
                 );
             }
             menu

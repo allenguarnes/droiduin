@@ -139,7 +139,7 @@ fn control<T: Copy + 'static>(
 ) -> impl IntoElement {
     let values: Vec<T> = options.iter().map(|(_, v)| *v).collect();
     let labels = options.into_iter().map(|(l, _)| l).collect();
-    let menu = ui::menu_button(id.clone(), LABEL, labels, selected, move |i, cx| {
+    let menu = ui::menu_button(id.clone(), LABEL, labels, selected, move |i, _, cx| {
         on_pick(values[i], cx)
     });
     h_flex()

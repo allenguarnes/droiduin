@@ -56,7 +56,7 @@ pub fn section(prefs: &Entity<Prefs>, package: &str, supported: &[String], cx: &
         "App language",
         labels,
         selected,
-        move |i, cx| {
+        move |i, _, cx| {
             let locales: Vec<String> = i
                 .checked_sub(1)
                 .map(|i| tags[i].clone())

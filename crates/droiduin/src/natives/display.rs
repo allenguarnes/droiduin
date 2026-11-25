@@ -596,6 +596,7 @@ extern "system" fn create_window(
     let app_id = desktop::app_id(&package);
     let policy = live_settings::with(|s| Policy {
         mode: s.permissions.window(&package),
+        own: s.permissions.own_window(&package).is_some(),
         defaults: s.permissions.window_defaults,
     })
     .unwrap_or_default();

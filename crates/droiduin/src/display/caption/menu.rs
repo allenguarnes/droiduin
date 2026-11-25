@@ -1,13 +1,14 @@
-//! The title bar's size menu: the app's size modes (the Hub's: Automatic, Resizable, the
-//! Phone and Tablet sizes, the current size, locked ratios), Rotate and App info.
+//! The title bar's size menu: the app's size modes (Automatic, Resizable, the default mode,
+//! the user's sizes shown in the menu, the current size, their ratios), Rotate and App info.
 //!
 //! It is an `xdg_popup` of the toplevel with a grab, below the bar's size button, drawn by the
 //! render thread like the bar (`paint`) and handled here: never seen by the framework. A
 //! click outside it (`popup_done`) or Escape closes it; the arrow keys, Enter and Space work
 //! it from the keyboard. Choosing a mode applies it to the window at once and stores it as the
-//! app's mode, as the Hub's app page does (`Display::set_size_mode`).
+//! app's mode, as the Hub's app page does (`Display::set_size_mode`). The sizes and ratios
+//! are the Hub's lists (`settings::WindowPresets`) as they are when the menu opens.
 
-use settings::{Preset, SizeMode};
+use settings::{PresetKind, SizeMode, WindowPresets};
 use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind};
 
 use super::{
@@ -34,7 +35,10 @@ const BOTTOM_LEFT: u32 = 6;
 /// What a menu item does.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::display) enum Action {
+    /// Makes this the app's own mode.
     Mode(SizeMode),
+    /// The app follows the default mode again.
+    UseDefault,
     Rotate,
     AppInfo,
 }
@@ -61,92 +65,134 @@ pub(in crate::display) struct Row {
     pub item: Item,
 }
 
-/// The size menu's label for `mode` on the bar, turned a quarter when `rotated`.
-pub(in crate::display) fn label(mode: SizeMode, rotated: bool) -> String {
-    let mode = match mode {
-        SizeMode::Size(w, h) if rotated => SizeMode::Size(h, w),
-        SizeMode::Ratio(w, h) if rotated => SizeMode::Ratio(h, w),
-        m => m,
-    };
+/// The size menu's label for `mode` on the bar, turned a quarter when `rotated`: a size or
+/// ratio by its name in `presets`, else its value.
+fn label(mode: SizeMode, rotated: bool, presets: &WindowPresets) -> String {
     match mode {
         SizeMode::Auto => "Auto".into(),
-        SizeMode::Resizable => "Resizable".into(),
-        SizeMode::Size(w, h) if (w, h) == Preset::Phone.size_dp() => "Phone".into(),
-        SizeMode::Size(w, h) if (w, h) == Preset::Tablet.size_dp() => "Tablet".into(),
-        SizeMode::Size(w, h) => format!("{w} × {h}"),
-        SizeMode::Ratio(w, h) => format!("{w}:{h}"),
+        SizeMode::Size(w, h) if rotated => presets.label(SizeMode::Size(h, w)),
+        SizeMode::Ratio(w, h) if rotated => presets.label(SizeMode::Ratio(h, w)),
+        m => presets.label(m),
     }
 }
 
-/// The menu for a window in `mode`, its content now `size_dp`; `can_rotate`: the shown
-/// activity doesn't fix its orientation and the window can turn.
-pub(super) fn items(mode: SizeMode, size_dp: (u32, u32), can_rotate: bool) -> Vec<Item> {
-    let action = |label: &str, detail: String, checked: bool, action: Action| Item::Action {
-        label: label.into(),
+/// [`label`] with the user's names as they are now.
+pub(in crate::display) fn bar_label(mode: SizeMode, rotated: bool) -> String {
+    crate::live_settings::with(|s| label(mode, rotated, &s.permissions.window_presets))
+        .unwrap_or_else(|| label(mode, rotated, &WindowPresets::default()))
+}
+
+/// What the menu shows: the window's mode, whether it is the app's own, the default mode,
+/// the content's size now, whether it can turn (the shown activity doesn't fix its
+/// orientation), and the user's lists.
+pub(super) struct Choices<'a> {
+    pub mode: SizeMode,
+    pub own: bool,
+    pub default: SizeMode,
+    pub size_dp: (u32, u32),
+    pub can_rotate: bool,
+    pub presets: &'a WindowPresets,
+}
+
+/// The menu's items for `c`. Only the app's own mode is checked: "Use default" when it
+/// has none.
+pub(super) fn items(c: &Choices) -> Vec<Item> {
+    let action = |label: String, detail: String, checked: bool, action: Action| Item::Action {
+        label,
         detail,
         checked,
         enabled: true,
         action,
     };
-    let dims = |(w, h): (u32, u32)| format!("{w} × {h}");
-    let phone = Preset::Phone.size_dp();
-    let tablet = Preset::Tablet.size_dp();
-    let is_size = |s: (u32, u32)| mode == SizeMode::Size(s.0, s.1);
-    let own_size = matches!(mode, SizeMode::Size(w, h) if (w, h) != phone && (w, h) != tablet);
+    let own = |m: SizeMode| c.own && c.mode == m;
     let mut items = vec![
         action(
-            "Automatic",
+            "Automatic".into(),
             String::new(),
-            mode == SizeMode::Auto,
+            own(SizeMode::Auto),
             Action::Mode(SizeMode::Auto),
         ),
         action(
-            "Resizable",
+            "Resizable".into(),
             String::new(),
-            mode == SizeMode::Resizable,
+            own(SizeMode::Resizable),
             Action::Mode(SizeMode::Resizable),
         ),
+        action(
+            "Use default".into(),
+            c.presets.label(c.default),
+            !c.own,
+            Action::UseDefault,
+        ),
         Item::Separator,
-        action(
-            "Phone",
-            dims(phone),
-            is_size(phone),
-            Action::Mode(SizeMode::Size(phone.0, phone.1)),
-        ),
-        action(
-            "Tablet",
-            dims(tablet),
-            is_size(tablet),
-            Action::Mode(SizeMode::Size(tablet.0, tablet.1)),
-        ),
-        action(
-            "Keep this size",
-            dims(match mode {
-                SizeMode::Size(w, h) if own_size => (w, h),
-                _ => size_dp,
-            }),
-            own_size,
-            Action::Mode(SizeMode::Size(size_dp.0, size_dp.1)),
-        ),
-        Item::Heading("Locked ratio".into()),
     ];
-    for (w, h) in [(9, 16), (3, 4), (16, 9)] {
-        items.push(action(
-            &format!("{w}:{h}"),
-            String::new(),
-            mode == SizeMode::Ratio(w, h),
-            Action::Mode(SizeMode::Ratio(w, h)),
-        ));
+    // Each list's shown entries, then the app's own value when none of them has it.
+    for kind in [PresetKind::Size, PresetKind::Ratio] {
+        let shown: Vec<_> = c.presets.list(kind).iter().filter(|p| p.shown).collect();
+        let mine = match (kind, c.mode) {
+            (PresetKind::Size, SizeMode::Size(w, h))
+            | (PresetKind::Ratio, SizeMode::Ratio(w, h))
+                if c.own =>
+            {
+                Some((w, h))
+            }
+            _ => None,
+        };
+        if kind == PresetKind::Ratio && (!shown.is_empty() || mine.is_some()) {
+            items.push(Item::Heading("Locked ratio".into()));
+        }
+        for p in &shown {
+            // A named ratio shows its value at the right; a size always does.
+            let detail = if kind == PresetKind::Size || !p.name.is_empty() {
+                kind.dims(p.dims)
+            } else {
+                String::new()
+            };
+            items.push(action(
+                p.label(kind),
+                detail,
+                mine == Some(p.dims),
+                Action::Mode(kind.mode(p.dims)),
+            ));
+        }
+        let listed = mine.is_some_and(|m| shown.iter().any(|p| p.dims == m));
+        match kind {
+            PresetKind::Size => {
+                let own_size = mine.filter(|_| !listed);
+                let keep = own_size.unwrap_or(c.size_dp);
+                items.push(action(
+                    "Keep this size".into(),
+                    kind.dims(keep),
+                    own_size.is_some(),
+                    Action::Mode(SizeMode::Size(c.size_dp.0, c.size_dp.1)),
+                ));
+            }
+            PresetKind::Ratio => {
+                if let Some(m) = mine.filter(|_| !listed) {
+                    items.push(action(
+                        c.presets.label(SizeMode::Ratio(m.0, m.1)),
+                        String::new(),
+                        true,
+                        Action::Mode(SizeMode::Ratio(m.0, m.1)),
+                    ));
+                }
+            }
+        }
     }
     items.push(Item::Separator);
     items.push(Item::Action {
         label: "Rotate".into(),
         detail: String::new(),
         checked: false,
-        enabled: can_rotate,
+        enabled: c.can_rotate,
         action: Action::Rotate,
     });
-    items.push(action("App info", String::new(), false, Action::AppInfo));
+    items.push(action(
+        "App info".into(),
+        String::new(),
+        false,
+        Action::AppInfo,
+    ));
     items
 }
 
@@ -350,19 +396,31 @@ impl Display {
             return;
         };
         let scale = w.size.scale_120;
-        let mode = w.policy.mode;
+        let (mode, own) = (w.policy.mode, w.policy.own);
         let size_dp = (
             w.size.width_dp().round() as u32,
             w.size.height_dp().round() as u32,
         );
         let can_rotate = self.state.can_rotate(id);
+        let (presets, default) = crate::live_settings::with(|s| {
+            let p = &s.permissions;
+            (p.window_presets.clone(), p.window_defaults.mode)
+        })
+        .unwrap_or((WindowPresets::default(), w.policy.defaults.mode));
         let Some(Look::Caption(c)) = self.state.look(id) else {
             return;
         };
         let menu = Menu {
             parent: id,
             popup: 0,
-            rows: rows(items(mode, size_dp, can_rotate)),
+            rows: rows(items(&Choices {
+                mode,
+                own,
+                default,
+                size_dp,
+                can_rotate,
+                presets: &presets,
+            })),
             hover: None,
             pressed: false,
         };
@@ -411,7 +469,8 @@ impl Display {
     /// Does what a size menu item says for toplevel `id`.
     pub(in crate::display) fn menu_action(&mut self, id: WindowId, action: Action) {
         match action {
-            Action::Mode(mode) => self.set_size_mode(id, mode),
+            Action::Mode(mode) => self.set_size_mode(id, Some(mode)),
+            Action::UseDefault => self.set_size_mode(id, None),
             Action::Rotate => self.rotate(id),
             Action::AppInfo => self.state.events.push_back(Event::AppInfo { window: id }),
         }
@@ -420,7 +479,20 @@ impl Display {
 
 #[cfg(test)]
 mod tests {
+    use settings::WindowPreset;
+
     use super::*;
+
+    fn choices(mode: SizeMode, presets: &WindowPresets) -> Choices<'_> {
+        Choices {
+            mode,
+            own: true,
+            default: SizeMode::Auto,
+            size_dp: (420, 900),
+            can_rotate: true,
+            presets,
+        }
+    }
 
     fn checked(items: &[Item]) -> Vec<&str> {
         items
@@ -436,35 +508,119 @@ mod tests {
             .collect()
     }
 
+    fn labels(items: &[Item]) -> Vec<String> {
+        items
+            .iter()
+            .map(|i| match i {
+                Item::Action { label, detail, .. } if detail.is_empty() => label.clone(),
+                Item::Action { label, detail, .. } => format!("{label} ({detail})"),
+                Item::Separator => "-".into(),
+                Item::Heading(h) => format!("[{h}]"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_default_lists_make_the_menu() {
+        let p = WindowPresets::default();
+        assert_eq!(
+            labels(&items(&choices(SizeMode::Auto, &p))),
+            [
+                "Automatic",
+                "Resizable",
+                "Use default (Automatic)",
+                "-",
+                "Phone (420 × 900)",
+                "Tall phone (412 × 915)",
+                "Tablet (720 × 960)",
+                "Landscape (1024 × 576)",
+                "Keep this size (420 × 900)",
+                "[Locked ratio]",
+                "9:16",
+                "9:21",
+                "3:4",
+                "16:9",
+                "-",
+                "Rotate",
+                "App info",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_menu_shows_the_users_shown_presets() {
+        let mut p = WindowPresets::default();
+        p.sizes.retain(|e| e.name == "Tablet");
+        p.ratios[0].shown = false;
+        p.ratios.insert(
+            0,
+            WindowPreset {
+                name: "Cinema".into(),
+                dims: (21, 9),
+                shown: true,
+            },
+        );
+        let c = Choices {
+            own: false,
+            default: SizeMode::Ratio(21, 9),
+            ..choices(SizeMode::Ratio(21, 9), &p)
+        };
+        let menu = items(&c);
+        assert_eq!(
+            labels(&menu)[2..12],
+            [
+                "Use default (Cinema)",
+                "-",
+                "Tablet (720 × 960)",
+                "Keep this size (420 × 900)",
+                "[Locked ratio]",
+                "Cinema (21:9)",
+                "9:21",
+                "3:4",
+                "16:9",
+                "-",
+            ]
+        );
+        // Following the default mode: only "Use default" is checked.
+        assert_eq!(checked(&menu), ["Use default"]);
+        // A hidden or unknown ratio of the app's own still shows, checked.
+        let own = items(&choices(SizeMode::Ratio(9, 16), &p));
+        assert_eq!(checked(&own), ["9:16"]);
+        // Turned, 9:21 is 21:9, which has a name.
+        assert_eq!(label(SizeMode::Ratio(9, 21), true, &p), "Cinema");
+        assert_eq!(label(SizeMode::Ratio(9, 21), false, &p), "9:21");
+        assert_eq!(label(SizeMode::Ratio(21, 9), false, &p), "Cinema");
+    }
+
     #[test]
     fn the_current_mode_is_checked() {
-        assert_eq!(
-            checked(&items(SizeMode::Auto, (420, 900), true)),
-            ["Automatic"]
-        );
-        assert_eq!(
-            checked(&items(SizeMode::Size(420, 900), (420, 900), true)),
-            ["Phone"]
-        );
-        assert_eq!(
-            checked(&items(SizeMode::Size(500, 700), (500, 700), true)),
-            ["Keep this size"]
-        );
-        assert_eq!(
-            checked(&items(SizeMode::Ratio(16, 9), (900, 506), true)),
-            ["16:9"]
-        );
-        assert_eq!(label(SizeMode::Size(720, 960), false), "Tablet");
-        assert_eq!(label(SizeMode::Ratio(3, 4), false), "3:4");
-        assert_eq!(label(SizeMode::Ratio(16, 9), true), "9:16");
+        let p = WindowPresets::default();
+        let check = |mode| {
+            checked(&items(&choices(mode, &p)))
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(check(SizeMode::Auto), ["Automatic"]);
+        assert_eq!(check(SizeMode::Size(420, 900)), ["Phone"]);
+        assert_eq!(check(SizeMode::Size(500, 700)), ["Keep this size"]);
+        assert_eq!(check(SizeMode::Ratio(16, 9)), ["16:9"]);
+        assert_eq!(label(SizeMode::Size(720, 960), false, &p), "Tablet");
+        assert_eq!(label(SizeMode::Auto, false, &p), "Auto");
+        assert_eq!(label(SizeMode::Ratio(3, 4), false, &p), "3:4");
+        assert_eq!(label(SizeMode::Ratio(16, 9), true, &p), "9:16");
     }
 
     #[test]
     fn keys_walk_enabled_items_only() {
+        let p = WindowPresets::default();
         let menu = Menu {
             parent: 0,
             popup: 1,
-            rows: rows(items(SizeMode::Auto, (420, 900), false)),
+            rows: rows(items(&Choices {
+                can_rotate: false,
+                ..choices(SizeMode::Auto, &p)
+            })),
             hover: None,
             pressed: false,
         };
@@ -481,7 +637,7 @@ mod tests {
         assert_eq!(m.action(up), Some(Action::Mode(SizeMode::Ratio(16, 9))));
         // Separators and headings take no hover.
         assert_eq!(
-            m.item_at((20.0, (INSETS[1] as f32 + PAD + 2.0 * ITEM + 2.0) as f64)),
+            m.item_at((20.0, (INSETS[1] as f32 + PAD + 3.0 * ITEM + 2.0) as f64)),
             None
         );
     }
