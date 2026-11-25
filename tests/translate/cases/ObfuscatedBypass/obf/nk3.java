@@ -6,7 +6,7 @@ import sun.misc.Unsafe;
  * Fake of an R8-obfuscated HiddenApiBypass, with the real one's shape and the behavior of
  * the translator's stand-ins. The real initializer gets Unsafe through
  * {@code Unsafe.class.getDeclaredMethod("getUnsafe")} and ART offsets from
- * {@code Executable.artMethod}; this one only names them, on stderr.
+ * {@code Executable.artMethod} (in a helper it calls); this one only names them, on stderr.
  */
 public final class nk3 {
     /** R8's class-initialization trigger: read, never written. */
@@ -16,8 +16,13 @@ public final class nk3 {
 
     static {
         System.err.println("getUnsafe");
-        System.err.println("artMethod");
         unsafe = null;
+        readOffsetData();
+    }
+
+    /** As in Neo Store's copy, R8 left the ART field lookups outside the initializer. */
+    private static void readOffsetData() {
+        System.err.println("artMethod");
     }
 
     /** {@code invoke(VMRuntime.class, thiz, name, args)} with its constant class folded in. */

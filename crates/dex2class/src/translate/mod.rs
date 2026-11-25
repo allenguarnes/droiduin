@@ -149,15 +149,17 @@ impl<'a> Translator<'a> {
         let mut cf = meta::class_file(self, def).map_err(in_class)?;
         let mut frames = codegen::FrameBuf::default();
         // A hidden-API bypass library's static initializer looks up `sun.misc.Unsafe`; the
-        // calls into a known one are redirected, an obfuscated copy gets stand-in bodies.
-        let obfuscated = self.bypass.is_some_and(|b| b.matches(dex, def));
-        let bypass = obfuscated || codegen::is_bypass_class(&cf.this_class);
+        // calls into a known one are redirected, and LSPosed's (by name, or an obfuscated
+        // copy by shape) gets stand-in bodies.
+        let stubbed = codegen::is_lsposed_class(&cf.this_class)
+            || self.bypass.is_some_and(|b| b.matches(dex, def));
+        let bypass = stubbed || codegen::is_bypass_class(&cf.this_class);
         for m in def.direct_methods.iter().chain(&def.virtual_methods) {
             if bypass && dex.str(dex.methods[m.method as usize].name) == "<clinit>" {
                 continue;
             }
             let mut method = meta::method(self, def, m).map_err(in_class)?;
-            let stub = match obfuscated {
+            let stub = match stubbed {
                 true => codegen::bypass_stub_code(dex, m, &mut cf).map_err(in_class)?,
                 false => None,
             };
@@ -367,33 +369,42 @@ mod tests {
     use crate::dex::{Code, DexBuilder, Method};
 
     #[test]
-    fn bypass_library_classes_lose_their_static_initializer() {
+    fn lsposed_bypass_classes_lose_their_static_initializer_and_bodies() {
         let bypass = "Lorg/lsposed/hiddenapibypass/HiddenApiBypass;";
         for (name, kept) in [(bypass, false), ("LOther;", true)] {
             let mut b = DexBuilder::default();
+            let return_void = |ins| {
+                Some(Code {
+                    registers: ins,
+                    ins,
+                    outs: 0,
+                    insns: vec![0x000e], // return-void
+                    tries: Vec::new(),
+                })
+            };
+            // `invoke` as R8 reshapes it: a parameter list the call-site redirects miss.
             let clinit = b.method(name, "<clinit>", &[], "V");
+            let invoke = b.method(name, "invoke", &["Ljava/lang/String;"], "V");
             let (ty, obj) = (b.t(name), b.t("Ljava/lang/Object;"));
             b.0.classes = vec![ClassDef {
                 ty,
                 access: access::PUBLIC,
                 superclass: Some(obj),
-                direct_methods: vec![Method {
-                    method: clinit,
-                    access: access::STATIC,
-                    code: Some(Code {
-                        registers: 0,
-                        ins: 0,
-                        outs: 0,
-                        insns: vec![0x000e], // return-void
-                        tries: Vec::new(),
-                    }),
-                    ..Method::default()
-                }],
+                direct_methods: [(clinit, 0), (invoke, 1)]
+                    .map(|(method, ins)| Method {
+                        method,
+                        access: access::STATIC,
+                        code: return_void(ins),
+                        ..Method::default()
+                    })
+                    .into(),
                 ..ClassDef::default()
             }];
             let app = App::new(std::slice::from_ref(&b.0), &NoClassInfo);
             let (_, bytes) = Translator::new(&app, 0).translate_class(0).unwrap();
-            assert_eq!(bytes.windows(8).any(|w| w == b"<clinit>"), kept, "{name}");
+            let has = |s: &[u8]| bytes.windows(s.len()).any(|w| w == s);
+            assert_eq!(has(b"<clinit>"), kept, "{name}");
+            assert_eq!(has(b"java/lang/NoSuchMethodException"), !kept, "{name}");
         }
     }
 }

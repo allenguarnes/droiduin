@@ -11,7 +11,8 @@
 //!   reflects with the plain JDK: there are no hidden-API restrictions to lift, and the
 //!   libraries' own code writes ART object offsets through `sun.misc.Unsafe`, which on
 //!   HotSpot corrupts memory. Their classes also lose `<clinit>` ([`is_bypass_class`]), where
-//!   they look `Unsafe` up, so touching the class directly runs nothing of theirs.
+//!   they look `Unsafe` up, and LSPosed's get stand-in bodies (`super::bypass`), so calling
+//!   the class directly runs nothing of theirs.
 //! - **HTTP streaming modes** (`HttpURLConnection.setChunkedStreamingMode`/
 //!   `setFixedLengthStreamingMode`) and `URLConnection.setDoOutput` call `UrlConnections`,
 //!   which applies a streaming mode only once output is on: Android ignores one set on a
@@ -74,6 +75,20 @@ pub(crate) fn is_bypass_class(internal_name: &str) -> bool {
         .iter()
         .any(|(class, _)| *class == internal_name)
 }
+
+/// Whether the class named `internal_name` is one of LSPosed's HiddenApiBypass classes, whose
+/// methods all get stand-in bodies (see `bypass`): R8 can reshape their signatures past the
+/// call-site redirects while keeping the name.
+pub(crate) fn is_lsposed_class(internal_name: &str) -> bool {
+    LSPOSED_CLASSES.contains(&internal_name)
+}
+
+/// LSPosed's HiddenApiBypass and the same library's fallback for older releases
+/// (Property-based reflection).
+const LSPOSED_CLASSES: [&str; 2] = [
+    "org/lsposed/hiddenapibypass/HiddenApiBypass",
+    "org/lsposed/hiddenapibypass/LSPass",
+];
 
 /// The class that loads native libraries for apps.
 const NATIVE_LOADER: &str = "droiduin/runtime/NativeLoader";
@@ -186,9 +201,8 @@ fn table(owner: &'static str, t: Table, name: &str, desc: &str) -> Option<Redire
 /// Known hidden-API bypass library classes and their public API, as `(name, library
 /// descriptor, stand-in descriptor)`.
 const BYPASS_CLASSES: &[(&str, Table)] = &[
-    ("org/lsposed/hiddenapibypass/HiddenApiBypass", LSPOSED),
-    // The same library's fallback for older releases (Property-based reflection).
-    ("org/lsposed/hiddenapibypass/LSPass", LSPOSED),
+    (LSPOSED_CLASSES[0], LSPOSED),
+    (LSPOSED_CLASSES[1], LSPOSED),
     ("me/weishu/reflection/Reflection", FREE_REFLECTION),
     (
         "org/chickenhook/restrictionbypass/RestrictionBypass",

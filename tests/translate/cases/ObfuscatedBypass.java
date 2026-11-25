@@ -1,6 +1,6 @@
 // An R8-obfuscated copy of LSPosed's HiddenApiBypass (a fake beside this file: renamed
-// class, reshaped invoke, a static sun.misc.Unsafe field, a static initializer naming
-// "getUnsafe" and "artMethod"). The translator knows it by that shape: the initializer is
+// class, reshaped invoke, a static sun.misc.Unsafe field, code naming "getUnsafe" and
+// "artMethod"). The translator knows it by that shape: the initializer is
 // dropped, the reshaped method throws NoSuchMethodException (callers already catch
 // ReflectiveOperationException), and a method keeping the library API's name and
 // parameters forwards to droiduin.runtime.HiddenApiBypass. The fake behaves the same on a
