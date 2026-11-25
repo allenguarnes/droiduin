@@ -3,6 +3,8 @@ package com.example.sandbox;
 import android.app.Activity;
 import android.net.Uri;
 import android.os.Bundle;
+import android.system.Os;
+import android.system.OsConstants;
 import android.util.Log;
 import java.io.File;
 import java.io.FileInputStream;
@@ -57,10 +59,12 @@ public class MainActivity extends Activity {
         Log.d(TAG, "extfiles write=" + extWrite + " native=" + nativeRead(
                 "/sdcard/Android/data/com.example.sandbox/files/ext.txt"));
 
-        // An expansion file the test placed in the prefix's data/media/0; other apps' OBB
-        // dirs are hidden.
+        // An expansion file the test placed in the prefix's data/media/0, also by a path
+        // built by hand (through android.system.Os, which maps Android paths); other apps'
+        // OBB dirs are hidden.
+        String obb = "/sdcard/Android/obb/com.example.sandbox/main.1.obb";
         Log.d(TAG, "obb java=" + javaRead(new File(getObbDir(), "main.1.obb").getPath())
-                + " native=" + nativeRead("/sdcard/Android/obb/com.example.sandbox/main.1.obb")
+                + " os=" + osRead(obb) + " native=" + nativeRead(obb)
                 + " others=" + nativeList("/sdcard/Android/obb"));
 
         Log.d(TAG, "permission storage=" + (checkSelfPermission(
@@ -103,6 +107,22 @@ public class MainActivity extends Activity {
             byte[] b = new byte[512];
             int n = in.read(b);
             return n < 0 ? "" : new String(b, 0, n, StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return e.getClass().getSimpleName();
+        }
+    }
+
+    /** The start of file {@code path} read with android.system.Os, else the exception. */
+    private static String osRead(String path) {
+        try {
+            java.io.FileDescriptor fd = Os.open(path, OsConstants.O_RDONLY, 0);
+            try {
+                byte[] b = new byte[512];
+                int n = Os.read(fd, b, 0, b.length);
+                return new String(b, 0, Math.max(n, 0), StandardCharsets.UTF_8);
+            } finally {
+                Os.close(fd);
+            }
         } catch (Exception e) {
             return e.getClass().getSimpleName();
         }

@@ -211,6 +211,7 @@ mod tests {
             label: name.to_uppercase(),
             apk: String::new(),
             install_time_ms: 0,
+            installer: None,
         }
     }
 

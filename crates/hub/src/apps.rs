@@ -13,11 +13,11 @@
 //!
 //! A package without a desktop entry has no launcher activity (`droiduin install` writes
 //! entries for apps only): it is an add-on, such as a plugin its app installed through its
-//! `PackageInstaller` (`data/app/<pkg>/installer` names that app). Add-ons can't be launched.
+//! `PackageInstaller` (the installer in its `packages.list` line names that app). Add-ons
+//! can't be launched.
 
 use std::{
     cell::Cell,
-    fs,
     io::{BufRead as _, BufReader},
     path::Path,
     process::{Command, Stdio},
@@ -186,10 +186,9 @@ impl AppsPage {
     }
 
     fn kind(&self, p: &Package) -> Kind {
-        let installer = fs::read_to_string(self.prefix.app_dir(&p.name).join("installer")).ok();
         kind(
             paths::desktop_entry(&p.name).is_file(),
-            installer.as_deref(),
+            p.installer.as_deref(),
             &self.packages,
         )
     }
@@ -907,6 +906,7 @@ mod tests {
             label: label.into(),
             apk: String::new(),
             install_time_ms: 0,
+            installer: None,
         }
     }
 

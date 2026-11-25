@@ -14,7 +14,9 @@ import java.io.File;
  * do this, so Java and native code see the same files. Without it (no user namespaces) the
  * launcher passes {@code droiduin.storage} (the directory backing external storage) and
  * {@code droiduin.storage.<Folder>} (a mapped folder), which this class and
- * {@link #hostPath} follow.
+ * {@link #hostPath} follow. The app's own dirs ({@code Android/data/<pkg>},
+ * {@code Android/obb/<pkg>}) stay in {@code data/media/0} in every mode, as the sandbox keeps
+ * them ({@link #appStorageDir}).
  */
 public class Environment {
     public static String DIRECTORY_ALARMS = "Alarms";
@@ -44,16 +46,38 @@ public class Environment {
 
     /** The prefix's {@code data/} directory; set by the launcher before app code runs. */
     private static volatile File sDataDirectory;
+    /** The app's package; set with {@link #sDataDirectory}. */
+    private static volatile String sPackageName;
+
+    /**
+     * Dirs of shared storage where each app has one of its own ({@code <dir>/<pkg>}), kept in
+     * {@code data/media/0} whatever the storage permission (the sandbox's {@code OWN_DIRS}).
+     */
+    private static final String[] OWN_DIRS = {"Android/data", "Android/obb"};
 
     public Environment() {
     }
 
     /**
-     * Roots the layout at the prefix whose {@code data/} directory is {@code dataDirectory}.
+     * Roots the layout at the prefix whose {@code data/} directory is {@code dataDirectory},
+     * for the app {@code packageName}.
      */
     @droiduin.Internal
-    public static void setDataDirectory(File dataDirectory) {
+    public static void setDataDirectory(File dataDirectory, String packageName) {
         sDataDirectory = dataDirectory.getAbsoluteFile();
+        sPackageName = packageName;
+    }
+
+    /**
+     * App {@code packageName}'s dir in shared storage dir {@code dir} (such as
+     * {@code Android/data}): {@code <dir>/<pkg>} in {@code data/media/0} for its own dirs
+     * ({@link #OWN_DIRS}), else in the external storage it sees.
+     */
+    @droiduin.Internal
+    public static File appStorageDir(String dir, String packageName) {
+        File storage = java.util.Arrays.asList(OWN_DIRS).contains(dir)
+                ? new File(data(), "media/0") : getExternalStorageDirectory();
+        return new File(storage, dir + "/" + packageName);
     }
 
     private static File data() {
@@ -75,7 +99,8 @@ public class Environment {
      * The host file for an absolute Android path: {@code /data} is the prefix's data
      * directory, the primary external storage ({@code /storage/emulated/0}, {@code /sdcard})
      * the prefix's {@code data/media/0} (or the folders and storage the launcher's properties
-     * name, see the class docs) and {@code /system} its system directory. Other paths,
+     * name, see the class docs; the app's own dirs, {@link #appStorageDir}) and
+     * {@code /system} its system directory. Other paths,
      * and paths already inside the prefix, are returned as they are.
      */
     @droiduin.Internal
@@ -95,6 +120,10 @@ public class Environment {
                 };
                 String rest = norm.substring(android.length());
                 if (!android.equals("/data") && !android.equals("/system") && !rest.isEmpty()) {
+                    File own = ownDir(rest);
+                    if (own != null) {
+                        return own;
+                    }
                     int slash = rest.indexOf('/', 1);
                     String folder = slash < 0 ? rest.substring(1) : rest.substring(1, slash);
                     String mapped = mappedFolder(folder);
@@ -107,6 +136,26 @@ public class Environment {
             }
         }
         return file;
+    }
+
+    /**
+     * The host file for {@code rest} (a path under external storage, from its leading
+     * {@code /}) when it is in one of the app's own dirs, else null.
+     */
+    private static File ownDir(String rest) {
+        String pkg = sPackageName;
+        if (pkg == null) {
+            return null;
+        }
+        for (String dir : OWN_DIRS) {
+            String own = "/" + dir + "/" + pkg;
+            if (rest.equals(own) || rest.startsWith(own + "/")) {
+                File base = appStorageDir(dir, pkg);
+                return rest.length() == own.length() ? base
+                        : new File(base, rest.substring(own.length() + 1));
+            }
+        }
+        return null;
     }
 
     private static boolean isUnder(File path, File dir) {

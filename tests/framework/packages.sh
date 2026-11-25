@@ -9,7 +9,8 @@
 #   the commit installs the plugin (no desktop entry), PACKAGE_ADDED arrives, the plugin is
 #   visible with its installer, found by feature among the installed packages, its class
 #   loads (from its install-time jar) through PathClassLoader and createPackageContext, and
-#   the unrelated app stays invisible;
+#   the unrelated app stays invisible; the installer is recorded in packages.list (an older
+#   version's installer file in the app dir moves there on the next install);
 # - reinstall (sandboxed): in one run, the plugin uninstalled, then installed again through a
 #   session, visible with its resources (the sandbox host binds its new app dir in);
 # - abis: a session of the split app with native code for arm64-v8a only reports
@@ -94,12 +95,22 @@ I/droiduin: dex load <t>/prefix/data/app/$ext/classes.jar installed,
 D/Packages: context $ext hello app from the extension label=Packages Test: Hello
 D/Packages: context withoutIgnoreSecurity=SecurityException unrelated=NameNotFound"
 check install "$installed" "$(step install)"
-check "plugin files" "base.apk classes.jar classes.jar.stamp installer locales signatures $pkg" \
-    "$(ls "$t/prefix/data/app/$ext" | tr '\n' ' ')$(cat "$t/prefix/data/app/$ext/installer")"
+# The installer is recorded in packages.list, which every sandbox reads, not in the plugin's
+# app dir (which may not be bound in yet when the app looks).
+list="$t/prefix/data/system/packages.list"
+check "plugin files" "base.apk classes.jar classes.jar.stamp locales signatures installer=$pkg" \
+    "$(ls "$t/prefix/data/app/$ext" | tr '\n' ' ')installer=$(grep "^$ext	" "$list" | cut -f7)"
 check "no desktop entry" "" "$(ls "$t/xdg-data/applications" | grep "$ext" || true)"
 check "not runnable" "droiduin: $ext: no launcher activity: it is not an app" \
     "$($d run "$ext" 2>&1 || true)"
 check "install again" "$installed" "$(step install)"
+# As an older version left it: no installer column, an installer file in the app dir. The
+# next install (here the user's, through the CLI) moves it into packages.list.
+sed -i "s/^\($ext	.*\)	$pkg\$/\1/" "$list"
+printf '%s\n' "$pkg" > "$t/prefix/data/app/$ext/installer"
+$d install --framework target/framework tests/apks/packages/build/ext.apk > /dev/null 2>&1
+check "legacy installer moved" "installer=$pkg file=" \
+    "installer=$(grep "^$ext	" "$list" | cut -f7) file=$(ls "$t/prefix/data/app/$ext" | grep -x installer || true)"
 check reinstall "D/Packages: reinstall before visible=true
 D/Packages: reinstall uninstall 0 after=false
 D/Packages: session names=[ext.apk] info=true
