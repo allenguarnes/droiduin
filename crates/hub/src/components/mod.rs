@@ -1,287 +1,165 @@
-//! The Components page: the CEF (Chromium) component behind `android.webkit.WebView`, with
-//! its status, Install / Update now / Roll back / Uninstall, an update notice, and automatic
-//! updates (on by default: WebView shows untrusted web content). When a version is installed,
-//! the hub checks the index at start, at most once a day, and installs a newer compatible
-//! version itself if automatic updates are on.
+//! The Components page: the one place for the parts Droiduin downloads separately, each an
+//! entry of the same shape (`card`): the WebView engine (`webview`, CEF behind
+//! `android.webkit.WebView`) and Natural voices (`natural`, Kokoro for text-to-speech).
 //!
-//! Network and disk work runs on a thread; its progress comes back over a channel. Log lines
-//! start with `hub: components`.
+//! Another page (Speech's "Get Natural voices") or a command line (`--page
+//! components:natural`, an app's `ACTION_INSTALL_TTS_DATA`) can open the page at one entry:
+//! it scrolls to it and highlights it for a few seconds.
 
-mod index;
-mod install;
+mod card;
+pub mod natural;
+mod webview;
 
-use std::path::PathBuf;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::{
-    Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window,
-    prelude::FluentBuilder as _,
+    Context, EventEmitter, IntoElement, ParentElement as _, Render, ScrollHandle, Styled as _,
+    Window, canvas, div, point, prelude::FluentBuilder as _, px,
 };
-use gpui_component::{
-    Disableable as _, IconName, Sizable as _,
-    alert::Alert,
-    button::{Button, ButtonVariants as _},
-    h_flex,
-    label::Label,
-    spinner::Spinner,
-    switch::Switch,
-    tag::Tag,
-};
-use prefix::{Prefix, components::Component};
+use prefix::Prefix;
 
-use self::{
-    index::Build,
-    install::{Progress, UpdateState},
-};
-use crate::{
-    paths,
-    ui::{self, Card, Page, Row},
-};
+use self::{card::ComponentCard, natural::Natural, webview::WebView};
+use crate::{prefs::Prefs, ui::Page};
+
+/// The entries' keys, in page order.
+const ENTRIES: [&str; 2] = [webview::KEY, natural::KEY];
+
+/// How long an entry stays highlighted after the page was opened at it.
+const HIGHLIGHT: Duration = Duration::from_secs(4);
 
 pub struct ComponentsPage {
-    cef: Component,
-    helper: PathBuf,
-    state: UpdateState,
-    /// A newer compatible build than the installed one.
-    available: Option<Build>,
-    /// What the running job is doing.
-    busy: Option<SharedString>,
-    /// The last job's error or result.
-    message: Option<SharedString>,
+    webview: WebView,
+    natural: Natural,
+    scroll: ScrollHandle,
+    /// The entry the page was opened at, highlighted.
+    focus: Option<&'static str>,
+    /// Set until the page has scrolled to `focus`.
+    reveal: Rc<Cell<bool>>,
+    /// Counts focus requests, so an older one's timer doesn't end a newer highlight.
+    requests: u32,
 }
 
-/// Messages from a job's thread.
-enum Report {
-    Progress(Progress),
-    Found(Option<Build>),
-    Done(Result<String, String>),
+/// What other pages hear from this one.
+pub enum Event {
+    /// Natural voices were installed or removed.
+    NaturalVoicesChanged,
 }
 
-/// What a job does.
-#[derive(Clone, Copy, PartialEq)]
-enum Job {
-    /// Check the index; install if automatic updates are on.
-    Check,
-    /// Install (or update to) the newest build.
-    Install,
+impl EventEmitter<Event> for ComponentsPage {}
+
+/// `bytes` in MB, rounded.
+fn megabytes(bytes: u64) -> u64 {
+    (bytes + (1 << 19)) >> 20
 }
 
 impl ComponentsPage {
-    pub fn new(prefix: &Prefix, cx: &mut Context<Self>) -> ComponentsPage {
-        let cef = prefix.cef();
-        let state = UpdateState::load(&cef);
+    pub fn new(
+        prefix: &Prefix,
+        prefs: gpui::Entity<Prefs>,
+        cx: &mut Context<Self>,
+    ) -> ComponentsPage {
         let mut page = ComponentsPage {
-            helper: paths::webview_helper(prefix),
-            cef,
-            state,
-            available: None,
-            busy: None,
-            message: None,
+            webview: WebView::new(prefix),
+            natural: Natural::new(prefix, prefs),
+            scroll: ScrollHandle::new(),
+            focus: None,
+            reveal: Rc::default(),
+            requests: 0,
         };
-        if page.cef.current().is_some() && page.state.due(install::now()) {
-            page.run(Job::Check, cx);
-        }
+        WebView::start(&mut page, cx);
         page
     }
 
-    fn run(&mut self, job: Job, cx: &mut Context<Self>) {
-        if self.busy.is_some() {
+    /// Whether `key` names an entry (`--page components:<key>`).
+    pub fn has(key: &str) -> bool {
+        ENTRIES.contains(&key)
+    }
+
+    /// Scrolls to entry `key` and highlights it for a while.
+    pub fn focus(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(key) = ENTRIES.into_iter().find(|k| *k == key) else {
             return;
-        }
-        self.busy = Some(Progress::Index.describe().into());
-        self.message = None;
+        };
+        eprintln!("hub: components: showing {key}");
+        self.focus = Some(key);
+        self.reveal.set(true);
+        self.requests += 1;
+        let request = self.requests;
         cx.notify();
-        let (tx, rx) = async_channel::unbounded::<Report>();
-        let cef = self.cef.clone();
-        let helper = self.helper.clone();
-        let mut state = self.state.clone();
-        std::thread::spawn(move || {
-            let report = |r| _ = tx.send_blocking(r);
-            let result = (|| {
-                let url = index::url();
-                let api = install::helper_api_version(&helper)?;
-                let build = install::newest(&url, api)?;
-                state.checked = install::now();
-                state.latest = Some(build.version.clone());
-                let current = cef.current();
-                let newer = install::is_newer(&build, current.as_deref());
-                report(Report::Found(newer.then(|| build.clone())));
-                let wanted = match job {
-                    Job::Install => true,
-                    Job::Check => {
-                        newer
-                            && state.auto
-                            && current.is_some()
-                            && state.failed.as_deref() != Some(&build.version)
-                    }
-                };
-                if !wanted || !newer {
-                    _ = state.save(&cef);
-                    return Ok(match newer {
-                        true => format!("Version {} is available", build.version),
-                        false => "Up to date".to_owned(),
-                    });
-                }
-                eprintln!("hub: components: installing CEF {}", build.version);
-                let check = install::helper_check(&helper);
-                let installed =
-                    install::install(&cef, &build, &url, &check, &|p| report(Report::Progress(p)));
-                state.failed = installed.is_err().then(|| build.version.clone());
-                _ = state.save(&cef);
-                installed?;
-                report(Report::Found(None));
-                Ok(format!("Installed {}", build.version))
-            })();
-            report(Report::Done(result));
-        });
         cx.spawn(async move |this, cx| {
-            while let Ok(report) = rx.recv().await {
-                let alive = this.update(cx, |p, cx| {
-                    match report {
-                        Report::Progress(progress) => p.busy = Some(progress.describe().into()),
-                        Report::Found(build) => p.available = build,
-                        Report::Done(result) => {
-                            let line = match &result {
-                                Ok(m) => m.clone(),
-                                Err(e) => format!("Failed: {e}"),
-                            };
-                            eprintln!("hub: components: {line}");
-                            p.busy = None;
-                            p.message = Some(line.into());
-                            p.state = UpdateState::load(&p.cef);
-                        }
-                    }
+            cx.background_executor().timer(HIGHLIGHT).await;
+            _ = this.update(cx, |p, cx| {
+                if p.requests == request {
+                    p.focus = None;
                     cx.notify();
-                });
-                if alive.is_err() {
-                    break;
                 }
-            }
+            });
         })
         .detach();
     }
 
-    fn roll_back(&mut self, cx: &mut Context<Self>) {
-        let line = match self.cef.roll_back() {
-            Ok(v) => format!("Rolled back to {v}"),
-            Err(e) => format!("Failed: {e}"),
-        };
-        eprintln!("hub: components: {line}");
-        self.message = Some(line.into());
-        cx.notify();
+    /// `card`, highlighted and scrolled to when the page was opened at it.
+    fn entry(&self, key: &'static str, card: ComponentCard) -> gpui::Div {
+        let focused = self.focus == Some(key);
+        let reveal = self.reveal.clone();
+        let scroll = self.scroll.clone();
+        div()
+            .relative()
+            .child(card.highlighted(focused))
+            .when(focused && reveal.get(), |d| {
+                // Measures the entry where it is drawn, and scrolls so it starts near the top.
+                d.child(
+                    canvas(
+                        move |bounds, window, _| {
+                            let viewport = scroll.bounds();
+                            if viewport.size.height <= px(0.) {
+                                window.refresh();
+                                return;
+                            }
+                            reveal.set(false);
+                            let offset = scroll.offset();
+                            let max = scroll.max_offset().y;
+                            let y = offset.y - (bounds.top() - viewport.top() - px(16.));
+                            let y = y.min(px(0.)).max(-max);
+                            scroll.set_offset(point(offset.x, y));
+                            window.refresh();
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+            })
     }
-
-    fn uninstall(&mut self, cx: &mut Context<Self>) {
-        let line = match self.cef.remove_all() {
-            Ok(()) => "Uninstalled".to_owned(),
-            Err(e) => format!("Failed: {e}"),
-        };
-        eprintln!("hub: components: {line}");
-        self.available = None;
-        self.message = Some(line.into());
-        cx.notify();
-    }
-
-    fn set_auto(&mut self, auto: bool, cx: &mut Context<Self>) {
-        self.state.auto = auto;
-        if let Err(e) = self.state.save(&self.cef) {
-            eprintln!("hub: components: saving update settings failed: {e}");
-        }
-        eprintln!(
-            "hub: components: automatic updates {}",
-            if auto { "on" } else { "off" }
-        );
-        cx.notify();
-    }
-}
-
-/// "3 hours ago" for a check time.
-fn ago(checked: u64) -> String {
-    if checked == 0 {
-        return "never".into();
-    }
-    crate::ago::ago(install::now().saturating_sub(checked))
 }
 
 impl Render for ComponentsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let current = self.cef.current();
-        let previous = self.cef.previous();
-        let busy = self.busy.is_some();
-        let installed = current.is_some();
-        let value = |v: String| Label::new(v).text_sm();
-        let status = match installed {
-            true => Tag::success().outline().child("Installed"),
-            false => Tag::secondary().child("Not installed"),
-        };
-        let actions = h_flex()
-            .gap_2()
-            .flex_wrap()
-            .child(
-                Button::new("cef-install")
-                    .icon(IconName::ArrowDown)
-                    .label(if installed { "Update now" } else { "Install" })
-                    .primary()
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.run(Job::Install, cx))),
-            )
-            .child(
-                Button::new("cef-rollback")
-                    .label("Roll back")
-                    .outline()
-                    .disabled(busy || previous.is_none())
-                    .on_click(cx.listener(|this, _, _, cx| this.roll_back(cx))),
-            )
-            .child(
-                Button::new("cef-uninstall")
-                    .label("Uninstall")
-                    .outline()
-                    .disabled(busy || !installed)
-                    .on_click(cx.listener(|this, _, _, cx| this.uninstall(cx))),
-            );
-        let section = ui::section(
-            "WebView (Chromium)",
-            "Apps that show web pages need the Chromium web engine (CEF). Droiduin downloads it \
-             from cef-builds.spotifycdn.com and can keep it up to date.",
-            cx,
-        )
-        .when_some(self.available.clone().filter(|_| installed), |d, b| {
-            d.child(Alert::info(
-                "cef-update",
-                format!("Update available: {} (Chromium {})", b.version, b.chromium),
-            ))
-        })
-        .child(
-            Card::new()
-                .child(Row::new("Status").control(status))
-                .child(
-                    Row::new("Version")
-                        .control(value(current.clone().unwrap_or_else(|| "–".into()))),
-                )
-                .when_some(previous.clone(), |d, p| {
-                    d.child(Row::new("Previous version").control(value(p)))
-                })
-                .child(Row::new("Last checked").control(value(ago(self.state.checked))))
-                .child(
-                    Row::new("Update automatically").control(
-                        Switch::new("cef-auto")
-                            .checked(self.state.auto)
-                            .accessibility_label("Update automatically")
-                            .on_click(cx.listener(|this, on: &bool, _, cx| this.set_auto(*on, cx))),
-                    ),
-                ),
-        )
-        .child(actions)
-        .when_some(self.busy.clone(), |d, b| {
-            d.child(
-                h_flex()
-                    .gap_2()
-                    .child(Spinner::new().small())
-                    .child(Label::new(b).text_sm()),
-            )
-        })
-        .when_some(self.message.clone(), |d, m| d.child(ui::muted(m, cx)));
+        let webview = self.webview.card(cx);
+        let natural = self.natural.card(cx);
         Page::new("components-page", "Components")
             .description("Parts that some apps need, downloaded separately.")
-            .child(section)
+            .scroll(&self.scroll)
+            .child(self.entry(webview::KEY, webview))
+            .child(self.entry(natural::KEY, natural))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rounds_to_megabytes() {
+        assert_eq!(megabytes(200 << 20), 200);
+        assert_eq!(megabytes((1 << 20) - 1), 1);
+        assert_eq!(megabytes(0), 0);
+    }
+
+    #[test]
+    fn knows_its_entries() {
+        assert!(ComponentsPage::has("natural"));
+        assert!(ComponentsPage::has("webview"));
+        assert!(!ComponentsPage::has("nope"));
     }
 }

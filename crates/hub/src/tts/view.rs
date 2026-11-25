@@ -1,7 +1,4 @@
-//! The Speech page's view: its three sections (Engine, Voice, Natural voices) over the
-//! page's state (`super`).
-
-use std::sync::atomic::Ordering;
+//! The Speech page's view: its two sections (Engine, Voice) over the page's state (`super`).
 
 use gpui::{
     Context, Entity, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window,
@@ -9,23 +6,15 @@ use gpui::{
 };
 use gpui_component::{
     Disableable as _, IconName, Sizable as _,
-    alert::Alert,
     button::{Button, ButtonVariants as _},
     h_flex,
-    label::Label,
-    progress::Progress as ProgressBar,
     slider::{Slider, SliderState},
     spinner::Spinner,
     tag::Tag,
-    v_flex,
 };
 use speech::engine::kokoro;
 
-use super::{
-    JobKind, SpeechPage, helper, megabytes,
-    natural::{self, CREDITS, State},
-    voices,
-};
+use super::{SpeechPage, helper, voices};
 use crate::ui::{self, Card, Page, Row};
 
 impl SpeechPage {
@@ -44,16 +33,41 @@ impl SpeechPage {
                     .on_click(cx.listener(move |this, _, _, cx| this.make_default(id.clone(), cx)))
                     .into_any_element()
             };
+            let manage = (e.id == kokoro::ID).then(|| {
+                Button::new("tts-manage")
+                    .label("Manage in Components")
+                    .small()
+                    .ghost()
+                    .on_click(cx.listener(|this, _, _, cx| this.get_natural_voices(cx)))
+            });
             Row::new(e.label)
                 .description_opt((!e.description.is_empty()).then_some(e.description))
-                .control(control)
+                .control(h_flex().gap_2().children(manage).child(control))
+        });
+        let offer = (!self.natural_installed()).then(|| {
+            Card::new().child(
+                Row::new("Natural voices")
+                    .description(match self.natural_size {
+                        0 => "High-quality offline voices.".to_owned(),
+                        mb => format!("High-quality offline voices (about {mb} MB)."),
+                    })
+                    .control(
+                        Button::new("tts-get-natural")
+                            .icon(IconName::ArrowDown)
+                            .label("Get Natural voices")
+                            .small()
+                            .primary()
+                            .on_click(cx.listener(|this, _, _, cx| this.get_natural_voices(cx))),
+                    ),
+            )
         });
         let mut section = ui::section(
             "Engine",
             "Apps read aloud with the default engine unless they choose another.",
             cx,
         )
-        .child(Card::new().children(rows));
+        .child(Card::new().children(rows))
+        .children(offer);
         if let Some(Err(e)) = &self.listing {
             section = section.child(ui::muted(
                 format!("Couldn't ask the speech helper for its engines: {e}"),
@@ -168,149 +182,6 @@ impl SpeechPage {
             d.child(ui::muted(m, cx))
         })
     }
-
-    fn natural_section(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let state = natural::state(&self.kokoro);
-        let size = megabytes(self.download_size);
-        let busy = self.job.is_some();
-        let status = match &state {
-            State::Installed => Tag::success().outline().child("Installed"),
-            State::Outdated(_) => Tag::warning().outline().child("Update available"),
-            State::NotInstalled => Tag::secondary().child("Not installed"),
-        };
-        let value = |v: String| Label::new(v).text_sm();
-        let mut actions = h_flex().gap_2().flex_wrap();
-        match &state {
-            State::NotInstalled => {
-                actions = actions.child(
-                    Button::new("tts-download")
-                        .icon(IconName::ArrowDown)
-                        .label(format!("Download ({size} MB)"))
-                        .primary()
-                        .disabled(busy || self.download_size == 0)
-                        .on_click(cx.listener(|this, _, _, cx| this.run(JobKind::Install, cx))),
-                )
-            }
-            State::Outdated(_) => {
-                actions = actions.child(
-                    Button::new("tts-update")
-                        .icon(IconName::ArrowDown)
-                        .label(format!("Update ({size} MB)"))
-                        .primary()
-                        .disabled(busy)
-                        .on_click(cx.listener(|this, _, _, cx| this.run(JobKind::Install, cx))),
-                )
-            }
-            State::Installed => {}
-        }
-        if state != State::NotInstalled {
-            actions = actions
-                .child(
-                    Button::new("tts-verify")
-                        .label("Check files")
-                        .outline()
-                        .disabled(busy)
-                        .on_click(cx.listener(|this, _, _, cx| this.run(JobKind::Verify, cx))),
-                )
-                .child(
-                    Button::new("tts-remove")
-                        .label("Remove")
-                        .outline()
-                        .disabled(busy)
-                        .on_click(cx.listener(|this, _, _, cx| this.remove(cx))),
-                );
-        }
-        let progress = self.job.as_ref().map(|job| {
-            let (text, fraction) = match (job.kind, job.progress) {
-                (JobKind::Verify, _) => ("Checking files…".to_owned(), None),
-                (JobKind::Install, None) => ("Connecting…".to_owned(), None),
-                (JobKind::Install, Some(p)) => (
-                    format!(
-                        "Downloading… {} of {} MB",
-                        megabytes(p.done),
-                        megabytes(p.total)
-                    ),
-                    Some(p.done as f32 / p.total.max(1) as f32),
-                ),
-            };
-            let cancelling = job.cancel.load(Ordering::Relaxed);
-            v_flex()
-                .gap_2()
-                .when_some(fraction, |d, f| {
-                    d.child(
-                        ProgressBar::new("tts-progress")
-                            .value(f * 100.)
-                            .accessibility_label("Download progress"),
-                    )
-                })
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(Spinner::new().small())
-                        .child(Label::new(text).text_sm())
-                        .when(job.kind == JobKind::Install, |d| {
-                            d.child(
-                                Button::new("tts-cancel")
-                                    .label("Cancel")
-                                    .small()
-                                    .ghost()
-                                    .ml_auto()
-                                    .disabled(cancelling)
-                                    .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-                            )
-                        }),
-                )
-        });
-        let credits = Card::new()
-            .header(
-                "Credits",
-                Some("Downloaded from Hugging Face, GitHub and the Python Package Index.".into()),
-            )
-            .children(CREDITS.iter().enumerate().map(|(i, c)| {
-                let url = c.url;
-                Row::new(c.name)
-                    .description(format!("{} · {}", c.by, c.license))
-                    .control(
-                        Button::new(("tts-license", i))
-                            .label("License")
-                            .small()
-                            .ghost()
-                            .icon(IconName::ExternalLink)
-                            .accessibility_label(format!("{} license", c.name))
-                            .on_click(move |_, _, cx| cx.open_url(url)),
-                    )
-            }));
-        ui::section(
-            "Natural voices",
-            format!(
-                "Kokoro's neural English voices, run on this computer's processor: what apps \
-                 read aloud never leaves it. A one-time download of {size} MB."
-            ),
-            cx,
-        )
-        .when_some(
-            match &state {
-                State::Outdated(v) => Some(v.clone()),
-                _ => None,
-            },
-            |d, v| {
-                d.child(Alert::info(
-                    "tts-update-notice",
-                    format!(
-                        "A newer version of the Natural voices is available ({} replaces {v}).",
-                        kokoro::component::VERSION
-                    ),
-                ))
-            },
-        )
-        .child(Card::new().child(Row::new("Status").control(status)).child(
-            Row::new("Version").control(value(self.kokoro.current().unwrap_or_else(|| "–".into()))),
-        ))
-        .child(actions)
-        .children(progress)
-        .when_some(self.message.clone(), |d, m| d.child(ui::muted(m, cx)))
-        .child(credits)
-    }
 }
 
 impl Render for SpeechPage {
@@ -318,7 +189,6 @@ impl Render for SpeechPage {
         let default = self.default_engine(cx);
         let engines = self.engine_section(default.as_deref(), cx);
         let voice = self.voice_section(default.as_deref(), cx);
-        let natural = self.natural_section(cx);
         Page::new("speech-page", "Speech")
             .description("Text-to-speech for apps that read aloud.")
             .when(self.listing_busy && self.listing.is_none(), |p| {
@@ -326,6 +196,5 @@ impl Render for SpeechPage {
             })
             .child(engines)
             .child(voice)
-            .child(natural)
     }
 }
