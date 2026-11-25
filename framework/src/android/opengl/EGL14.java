@@ -311,8 +311,13 @@ public static final int EGL_CORE_NATIVE_ENGINE             = 0x305B;
                 "eglCreateWindowSurface() can only be called with an instance of " +
                 "Surface, SurfaceView, SurfaceTexture or SurfaceHolder");
         }
-        return surface(nCreateWindowSurface(h(dpy), h(config), sur.nativeHandle(),
-                attrib_list, offset));
+        long handle = sur.nativeHandle();
+        if (handle == 0) {
+            // EGL_BAD_NATIVE_WINDOW follows; apps often swallow it (a missing GPU output).
+            android.util.Log.w("EGL14", "eglCreateWindowSurface on " + sur
+                    + " with no native surface (consumer " + sur.consumer() + ")");
+        }
+        return surface(nCreateWindowSurface(h(dpy), h(config), handle, attrib_list, offset));
     }
 
     public static EGLSurface eglCreatePbufferSurface(EGLDisplay dpy, EGLConfig config,
