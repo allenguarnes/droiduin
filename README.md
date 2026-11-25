@@ -110,7 +110,7 @@ In plain words:
 
 **Not supported (yet or by design):**
 
-- Apps whose native code exists only for ARM. Droiduin runs native code for x86_64 only.
+- Apps whose native code exists only for ARM. Droiduin runs native code for x86_64 only, and it doesn't translate ARM code.
 - Google Play Services, and apps that require it (Google sign-in, Google Maps, Firebase push messages).
 - DRM-protected video.
 - Non-Wayland sessions (X11).
@@ -121,7 +121,7 @@ Droiduin doesn't have release packages yet. Building from source is the way to i
 
 ### Requirements
 
-- Linux on x86_64, with a **Wayland** desktop (GNOME, KDE Plasma, Sway, Hyprland, ...).
+- Linux on **x86_64** (64-bit Intel or AMD), with a **Wayland** desktop (GNOME, KDE Plasma, Sway, Hyprland, ...). Droiduin is developed and tested on x86_64 only. Other architectures, such as ARM64 Linux, are planned but not a priority yet.
 - **JDK 25** or newer, with `javac` and `java` on your `PATH`. Droiduin runs apps on the JDK that `JAVA_HOME` names, else the one of `java` on your `PATH`; apps started from the app menu look it up the same way, so set it for your whole desktop session, not only in a terminal.
 - **Rust**, stable, through [rustup](https://rustup.rs).
 - **Android SDK build-tools 36.0.0**, for the `aapt2` tool that builds Android's system resources. The build looks in `~/Android/Sdk/build-tools/36.0.0/`; set `ANDROID_HOME` (or `AAPT2`) if yours is elsewhere. You can get it with Android Studio or the command-line `sdkmanager "build-tools;36.0.0"`.
