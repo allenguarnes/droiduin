@@ -173,6 +173,15 @@ final class Bridge {
     }
 
     /**
+     * Shows toplevel {@code id}'s starting window until its first frame: {@code argb} with the
+     * picture {@code picture} ({@link droiduin.graphics.DisplayList#recordPicture}, handed over;
+     * 0 for none) centered on it.
+     */
+    static void setStarting(int id, int argb, long picture) {
+        nSetStarting(id, argb, picture);
+    }
+
+    /**
      * Paints toplevel {@code id}'s title bar in {@code argb} (0 or translucent: the neutral
      * bar) and re-reads the night mode.
      */
@@ -492,6 +501,8 @@ final class Bridge {
     private static native void nDestroy(int id);
 
     private static native void nIdleInhibit(int id, boolean on);
+
+    private static native void nSetStarting(int id, int argb, long picture);
 
     private static native void nSetOpaque(int id, boolean opaque, boolean holes);
 

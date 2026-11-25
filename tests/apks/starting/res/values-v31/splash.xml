@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The splash variant (build.sh splash): Android 12 splash screen attributes. -->
+    <style name="Theme.Splash" parent="Theme.Slow">
+        <item name="android:windowSplashScreenBackground">#ffcc00</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/icon</item>
+    </style>
+</resources>

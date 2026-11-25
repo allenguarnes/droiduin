@@ -793,6 +793,20 @@ impl Display {
         Ok(())
     }
 
+    /// Shows toplevel `id`'s starting window until the app's first frame, as Android does
+    /// while an activity starts: its content area filled with `argb` (opaque), and `picture`
+    /// (a splash icon, or a window background drawable at the content's size) centered on it.
+    /// Before the first configure, it shows with the window's first buffer.
+    pub fn set_starting(&mut self, id: WindowId, argb: u32, picture: Option<Picture>) {
+        self.renderer.set_starting(id, argb | 0xff00_0000, picture);
+        if let Some(w) = self.state.win(id)
+            && w.configured
+            && let Some((size, layout)) = self.state.frame_target(id)
+        {
+            self.renderer.redraw(id, size, layout);
+        }
+    }
+
     /// Hands the frame from [`Self::begin_frame`] to the render thread with `damage` (px rects
     /// `[x, y, w, h]`, empty = everything). The render thread presents it and requests the next
     /// [`Event::Frame`]. Never blocks: an unstarted earlier frame is replaced.
@@ -1112,6 +1126,10 @@ impl WindowHandler for State {
         w.floating = !proposal.forced;
         self.answer(id, fit);
         self.resize(id, fit.content(), guess.unwrap_or(s.scale_120));
+        if bar_was_assumed {
+            // A starting window (or the bar) shows now, before the app's first frame.
+            self.moved.push(id);
+        }
         if bar_was_assumed && let Some(w) = self.win(id) {
             // The hints assumed the bar that was asked for.
             let lock = sizing::Logical::of(w.lock, |dp| dp_to_logical(dp, factor));

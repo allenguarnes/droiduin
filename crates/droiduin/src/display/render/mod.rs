@@ -16,6 +16,10 @@
 //! around the content, which every frame blits. When only the bars or the chrome change,
 //! [`Renderer::redraw`] shows the last frame again.
 //!
+//! Until a window's first frame, a redraw shows its starting window instead
+//! ([`Renderer::set_starting`]): a fill color with a picture centered on the content, recorded
+//! again at each size, so the window is never empty or see-through while the app starts.
+//!
 //! Destroyed windows come back as `Retired` protocol objects: the render thread frees the
 //! window's backend state (swapchain, EGL surface, shm buffers) first, then drops them, so a
 //! surface never goes away under its swapchain.
@@ -179,6 +183,8 @@ struct Slot {
     damage: Vec<[i32; 4]>,
     /// Frames start from opaque black instead of transparent.
     opaque: bool,
+    /// A new starting window, for the render thread to take: color (ARGB) and picture.
+    starting: Option<(u32, Option<Sendable<Picture>>)>,
 }
 
 #[derive(Default)]
@@ -246,7 +252,16 @@ impl Renderer {
             look_gen: 0,
             damage: Vec::with_capacity(8),
             opaque: false,
+            starting: None,
         });
+    }
+
+    /// Sets the window's starting window: `argb` (opaque) with `picture` centered on the
+    /// content, shown by redraws until its first frame.
+    pub(super) fn set_starting(&self, window: WindowId, argb: u32, picture: Option<Picture>) {
+        // Nothing else holds a reference to a picture recorded for this.
+        let picture = picture.and_then(|p| p.wrap_send().ok());
+        self.shared.lock().windows[window as usize].starting = Some((argb, picture));
     }
 
     /// Whether the window's next frames start from opaque black (else transparent).
@@ -364,6 +379,8 @@ struct Win {
     last: Option<Picture>,
     layout: Option<Layout>,
     chrome: Chrome,
+    /// The starting window (color, centered picture) until the first frame.
+    starting: Option<(u32, Option<Picture>)>,
 }
 
 /// A window's chrome on the render thread.
@@ -410,7 +427,7 @@ impl Ctx {
         let mut retired = Vec::new();
         let mut trace = Trace::from_env();
         loop {
-            let (id, picture, size, layout, opaque, look) = {
+            let (id, frame, size, layout, opaque, look) = {
                 let mut q = self.shared.lock();
                 loop {
                     if q.quit {
@@ -426,6 +443,7 @@ impl Ctx {
                             last: None,
                             layout: None,
                             chrome: Chrome::default(),
+                            starting: None,
                         });
                     }
                     if !q.retired.is_empty() {
@@ -443,13 +461,23 @@ impl Ctx {
                         let slot = &mut q.windows[i];
                         std::mem::swap(&mut damage, &mut slot.damage);
                         slot.redraw = false;
+                        let win = &mut wins[i];
+                        if let Some((argb, picture)) = slot.starting.take() {
+                            win.starting = Some((argb, picture.map(Sendable::into_inner)));
+                        }
+                        // The frame, and whether it is the starting window.
                         let frame = match slot.frame.take() {
-                            Some(f) => Some(f.into_inner()),
-                            // A window of chrome only (the size menu) has no frames.
-                            None => wins[i]
+                            Some(f) => {
+                                win.starting = None;
+                                Some((f.into_inner(), false))
+                            }
+                            None => win
                                 .last
                                 .clone()
-                                .or_else(|| slot.look.as_ref().map(|_| empty_picture())),
+                                .map(|p| (p, false))
+                                .or_else(|| win.starting.as_ref().map(|_| (empty_picture(), true)))
+                                // A window of chrome only (the size menu) has no frames.
+                                .or_else(|| slot.look.as_ref().map(|_| (empty_picture(), false))),
                         };
                         // The chrome, when it changed since it was last taken.
                         let look = (slot.look_gen != wins[i].chrome.generation)
@@ -459,12 +487,21 @@ impl Ctx {
                     q = self.shared.wake.wait(q).unwrap_or_else(|e| e.into_inner());
                 }
             };
-            let (Some(picture), Some(size)) = (picture, size) else {
+            let (Some((picture, starting)), Some(size)) = (frame, size) else {
                 continue;
             };
             let start = Instant::now();
             let start_ns = trace.as_ref().map_or(0, |_| monotonic_ns());
             let win = &mut wins[id];
+            let picture = match (&win.starting, starting) {
+                (Some((argb, icon)), true) => {
+                    let area = layout.map_or((size.width_px as i32, size.height_px as i32), |l| {
+                        (l.content[2], l.content[3])
+                    });
+                    starting_picture(*argb, icon.as_ref(), area)
+                }
+                _ => picture,
+            };
             if win.layout != layout {
                 // The bars or chrome moved or came or went: everything changed.
                 damage.clear();
@@ -499,7 +536,12 @@ impl Ctx {
                 // in the main thread's shm pool dispatch.
                 let mut q = self.shared.lock();
                 let slot = &mut q.windows[id];
-                if slot.frame.is_none() {
+                if starting {
+                    // Recorded again for the size of the retry.
+                    if slot.frame.is_none() {
+                        slot.redraw = true;
+                    }
+                } else if slot.frame.is_none() {
                     if let Ok(picture) = picture.wrap_send() {
                         slot.frame = Some(picture);
                         slot.size = Some(size);
@@ -515,6 +557,11 @@ impl Ctx {
                     }
                 }
                 let _ = self.shared.wake.wait_timeout(q, RETRY);
+                continue;
+            }
+            if starting {
+                // Not a frame of the app: no stats, and redraws record it again.
+                let _ = self.conn.flush();
                 continue;
             }
             win.last = Some(picture);
@@ -738,6 +785,23 @@ impl Trace {
 }
 
 /// An empty frame, for windows that only show chrome.
+/// A starting window of `w`×`h` px: `argb` with `icon` (its cull rect) centered on it.
+fn starting_picture(argb: u32, icon: Option<&Picture>, (w, h): (i32, i32)) -> Picture {
+    let mut rec = skia_safe::PictureRecorder::new();
+    let canvas = rec.begin_recording(skia_safe::Rect::from_iwh(w, h), false);
+    canvas.clear(Color::new(argb));
+    if let Some(icon) = icon {
+        let c = icon.cull_rect();
+        canvas.translate((
+            ((w as f32 - c.width()) / 2.0 - c.left).round(),
+            ((h as f32 - c.height()) / 2.0 - c.top).round(),
+        ));
+        canvas.draw_picture(icon, None, None);
+    }
+    rec.finish_recording_as_picture(None)
+        .expect("a recording is a picture")
+}
+
 fn empty_picture() -> Picture {
     let mut rec = skia_safe::PictureRecorder::new();
     rec.begin_recording(skia_safe::Rect::from_wh(1.0, 1.0), false);
