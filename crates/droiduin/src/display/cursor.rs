@@ -29,6 +29,7 @@ use wayland_client::{
 use super::{
     Display, NoEvents, State, WindowId,
     metrics::{SCALE_DENOM, px_to_logical},
+    render::reserve,
     window::px_to_logical_signed,
 };
 
@@ -43,7 +44,8 @@ pub(super) enum Cursor {
     },
 }
 
-/// The surface of bitmap cursors, made on first use. The buffer stays alive while attached.
+/// The surface of bitmap cursors, made on first use. The buffer stays alive while attached;
+/// each new image takes the pool's only slot, or a new pool while the old image is held.
 pub(super) struct CustomCursor {
     surface: WlSurface,
     viewport: Option<WpViewport>,
@@ -134,6 +136,13 @@ impl Display {
             });
         }
         let c = s.custom_cursor.as_mut().expect("made above");
+        // The previous image may still be on screen: its buffer goes when released, and the
+        // pool grows only if nothing in it is held.
+        let held = c
+            .buffer
+            .take()
+            .is_some_and(|b| b.slot().has_active_buffers());
+        reserve(&mut c.pool, &s.shm, 1, len * 4, held)?;
         let (buffer, canvas) = c
             .pool
             .create_buffer(

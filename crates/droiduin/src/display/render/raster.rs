@@ -2,7 +2,8 @@
 //!
 //! Buffers live in one `SlotPool` (a memfd shared with the compositor). A buffer is reused as
 //! soon as the compositor sends `wl_buffer.release`; a third buffer is added only when both are
-//! still held. Each buffer keeps a Skia `Surface` wrapping its mapped pixels, so steady-state
+//! still held. A pool is never grown while the compositor holds one of its buffers
+//! ([`reserve`]). Each buffer keeps a Skia `Surface` wrapping its mapped pixels, so steady-state
 //! frames allocate nothing. Format: `ARGB8888` (little-endian BGRA bytes, premultiplied);
 //! every frame starts from the window's clear color, as on the GPU backends: transparent, so
 //! windows that do not cover their surface (rounded popups) show what is behind them, or
@@ -51,7 +52,7 @@ impl Backend for Raster {
             Some(chain) => chain,
             slot => slot.insert(Swapchain::new(&self.shm)?),
         };
-        chain.acquire(width, height, clear)
+        chain.acquire(&self.shm, width, height, clear)
     }
 
     fn present(
@@ -133,16 +134,30 @@ impl Swapchain {
 
     /// Hands out a canvas over a free buffer of `width × height` px, cleared to `clear`, or
     /// `None` if the compositor holds every buffer. Resizing drops the old buffers.
-    fn acquire(&mut self, width: i32, height: i32, clear: Color) -> io::Result<Option<&Canvas>> {
+    fn acquire(
+        &mut self,
+        shm: &Shm,
+        width: i32,
+        height: i32,
+        clear: Color,
+    ) -> io::Result<Option<&Canvas>> {
         let size = ISize::new(width, height);
         if size != self.size {
+            // The on-screen buffer of the old size is still held until the next commit.
+            let held = self
+                .slots
+                .iter()
+                .any(|s| s.buffer.slot().has_active_buffers());
             self.slots.clear();
             self.size = size;
-            let frame = width as usize * height as usize * 4;
-            // Room for two frames up front, so the common case never remaps mid-generation.
-            if self.pool.len() < 2 * frame {
-                self.pool.resize(2 * frame)?;
-            }
+            // Room for every buffer of this size, so creating one never grows the pool.
+            reserve(
+                &mut self.pool,
+                shm,
+                MAX_BUFFERS,
+                width as usize * height as usize * 4,
+                held,
+            )?;
         }
         let pool = &mut self.pool;
         let i = match choose(
@@ -189,7 +204,8 @@ impl Swapchain {
         Ok(())
     }
 
-    /// The pool grew and was remapped: every cached surface points at the old mapping.
+    /// The pool was remapped: every cached surface points at the old mapping. [`reserve`]
+    /// leaves room for every buffer of a size, so this is only a guard.
     fn rewrap(&mut self) -> io::Result<()> {
         for slot in &mut self.slots {
             slot.surface = wrap(&mut self.pool, &slot.buffer, self.size)?;
@@ -197,6 +213,31 @@ impl Swapchain {
         self.mapped_len = self.pool.len();
         Ok(())
     }
+}
+
+/// Makes `pool` fit `count` buffers of `len` bytes, after the caller dropped all of its own
+/// buffers in it (so its free space is in one piece). Grows it only when `held` is false: a
+/// held buffer is one the compositor may still read, and growing remaps the pool. Weston's
+/// pixman renderer (15.0) keeps a pointer into the old mapping of the buffer on screen and
+/// reads freed memory on its next repaint; libwayland-server's `mremap(MREMAP_MAYMOVE)` moves
+/// the mapping only sometimes, so the crash was intermittent. With a buffer held, the buffers
+/// go into a new pool instead; the old one stays mapped in the compositor until its last
+/// buffer is released.
+pub(in crate::display) fn reserve(
+    pool: &mut SlotPool,
+    shm: &Shm,
+    count: usize,
+    len: usize,
+    held: bool,
+) -> io::Result<()> {
+    // `SlotPool` rounds every slot up to 64 bytes.
+    let need = count * len.next_multiple_of(64);
+    if held {
+        *pool = SlotPool::new(need, shm).map_err(io::Error::other)?;
+    } else if pool.len() < need {
+        pool.resize(need)?;
+    }
+    Ok(())
 }
 
 fn wrap(pool: &mut SlotPool, buffer: &Buffer, size: ISize) -> io::Result<Surface> {
