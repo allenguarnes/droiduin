@@ -1,6 +1,7 @@
 package com.example.webview;
 
 import android.app.Activity;
+import android.graphics.Bitmap;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.util.Log;
@@ -29,7 +30,12 @@ import java.util.regex.Pattern;
  * extension nodes in the document, and a cross-origin fetch to the plain HTTP server (which answers preflights with
  * an error, so a non-safelisted header the WebView adds would fail it). Its "I agree" button
  * (y 0..100, full width; the test clicks it) POSTs to {@code agree}, whose response sets an
- * HttpOnly Secure cookie, then goes to {@code agreed}. Console messages from extensions'
+ * HttpOnly Secure cookie, then changes its URL in place: {@code pushState} to {@code pushed},
+ * then the fragment {@code #consent}. Each {@code onPageStarted} and
+ * {@code doUpdateVisitedHistory} is logged ({@code identity started}, {@code identity visited}
+ * with the path, fragment, reload flag and whether {@code getUrl} matches); the fragment's
+ * {@code onPageFinished} logs {@code getUrl} and {@code canGoBack}, then sends the page to
+ * {@code agreed}. Console messages from extensions'
  * scripts are logged too ({@code identity extension console}). Each {@code onPageFinished} logs what
  * {@code getCookie} returns; on {@code agreed} the cookie string is split into pairs and the
  * {@code oauth_token} pair logged ({@code identity found ...}), then the page's own
@@ -79,10 +85,27 @@ final class Identity {
             }
 
             @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                log("started " + where(url));
+            }
+
+            @Override
+            public void doUpdateVisitedHistory(WebView view, String url, boolean reload) {
+                log("visited " + where(url) + " reload " + reload + " getUrl "
+                        + (url.equals(view.getUrl()) ? "same" : view.getUrl()));
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
-                String path = Uri.parse(url).getPath();
+                String path = where(url);
                 String all = cookies.getCookie(url);
                 log("finished " + path + " cookies " + all);
+                if ("/pushed#consent".equals(path)) {
+                    log("fragment getUrl " + (url.equals(view.getUrl()) ? "same" : view.getUrl())
+                            + " back " + view.canGoBack());
+                    view.evaluateJavascript("location.href = '/agreed'", null);
+                    return;
+                }
                 if (!"/agreed".equals(path) || all == null) {
                     return;
                 }
@@ -99,5 +122,11 @@ final class Identity {
             }
         });
         web.loadUrl(tls + "id");
+    }
+
+    /** The path of {@code url}, and its fragment if it has one. */
+    private static String where(String url) {
+        Uri uri = Uri.parse(url);
+        return uri.getPath() + (uri.getFragment() != null ? "#" + uri.getFragment() : "");
     }
 }

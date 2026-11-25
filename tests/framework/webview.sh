@@ -213,7 +213,12 @@ x.open('GET', '/fail?k=s3cr3t');
 x.onloadend = function() { r('xhr ' + x.status) };
 x.send();
 document.getElementById('agree').onclick = function() {
-    fetch('/agree', {method: 'POST'}).then(function() { location.href = '/agreed' });
+    // As Google's sign-in: the cookie comes with an XHR's response and the page changes its
+    // URL in place (the app then sends it on to /agreed).
+    fetch('/agree', {method: 'POST'}).then(function() {
+        history.pushState(null, '', '/pushed');
+        location.hash = 'consent';
+    });
 };
 r('ready');
 </script></body></html>"""
@@ -607,7 +612,9 @@ echo "ok: webview sweep (find, dialogs, storage, messages, zoom, hit test, POST,
 # window.chrome (in a subframe too) and no extension scripts, X-Requested-With on navigations
 # only (on a fetch it would make a preflight the server may refuse),
 # and no browser sign-in headers; then an HttpOnly Secure cookie set by a button's response,
-# read back with getCookie in onPageFinished as apps that sign in through a WebView do.
+# read back with getCookie in onPageFinished as apps that sign in through a WebView do, after
+# the page's pushState and fragment change (doUpdateVisitedHistory, onPageFinished for the
+# fragment only) and on the next page.
 log=$root/identity.log
 : > "$root/server.log"
 cat > "$root/steps" <<'EOF'
@@ -659,6 +666,18 @@ fi
 check "$log" "getCookie" '^D/WebTest: identity finished /agreed cookies oauth_token=tok-123$'
 check "$log" "HttpOnly cookie" '^D/WebTest: identity found oauth_token=tok-123 of 1$'
 check "$log" "hidden from the page" '^D/WebTest: identity document.cookie ""$'
+# The page's pushState and fragment change, as Android's WebView reports them: no
+# onPageStarted, doUpdateVisitedHistory for both, onPageFinished for the fragment only.
+check "$log" "visited (new document)" '^D/WebTest: identity visited /id reload false getUrl same$'
+check "$log" "visited (pushState)" '^D/WebTest: identity visited /pushed reload false getUrl same$'
+check "$log" "visited (fragment)" '^D/WebTest: identity visited /pushed#consent reload false getUrl same$'
+if grep -q -e '^D/WebTest: identity started /pushed' -e '^D/WebTest: identity finished /pushed cookies' "$log"; then
+    fail "onPageStarted, or onPageFinished for pushState, within the document" "$log"
+fi
+check "$log" "fragment onPageFinished" '^D/WebTest: identity finished /pushed#consent cookies oauth_token=tok-123$'
+check "$log" "fragment getUrl" '^D/WebTest: identity fragment getUrl same back true$'
+check "$log" "log: pushState" '^I/WebView: view 1: same-document https://127.0.0.1:[0-9]*/pushed$'
+check "$log" "log: fragment" '^I/WebView: view 1: same-document https://127.0.0.1:[0-9]*/pushed (fragment)$'
 check "$log" "XHR status" '^D/WebTest: identity xhr 500$'
 check "$log" "log: failed XHR" '^I/WebView: view 1: xhr GET https://127.0.0.1:[0-9]*/fail HTTP 500 (an HTTP error)$'
 check "$log" "log: fetch sent" '^I/WebView: view 1: xhr POST https://127.0.0.1:[0-9]*/agree sent$'
@@ -670,7 +689,7 @@ fi
 if grep '^I/WebView: view ' "$log" | grep -q -e ' image ' -e ' script ' -e ' stylesheet '; then
     fail "a successful subresource was logged" "$log"
 fi
-echo "ok: webview identity (Android user agent and client hints, X-Requested-With, no window.chrome or extensions, HttpOnly cookie, subresource log)"
+echo "ok: webview identity (Android user agent and client hints, X-Requested-With, no window.chrome or extensions, HttpOnly cookie, same-document navigations, subresource log)"
 
 # A sign-in flow (MainActivity.SignIn) set up as Aurora Store sets up Google's, across two
 # sites (127.0.0.1 over TLS, localhost): no credential or permission API leaves a page waiting

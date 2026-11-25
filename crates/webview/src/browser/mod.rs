@@ -137,6 +137,13 @@ impl Geometry {
 #[derive(Default)]
 struct NavState {
     url: String,
+    /// The main frame's DevTools id (the page target's), and the `Target.getTargetInfo`
+    /// call that asks for it.
+    frame: String,
+    frame_call: i32,
+    /// The main frame's URL without the fragment as of its last commit (a new document or
+    /// `Page.navigatedWithinDocument`).
+    document: String,
     loading: bool,
     can_back: bool,
     can_forward: bool,

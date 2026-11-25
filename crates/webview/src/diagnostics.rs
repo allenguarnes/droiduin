@@ -1,6 +1,7 @@
 //! The helper's diagnostic lines in the app's log: `I/WebView: view <n>: <what>` on stderr,
 //! which the app's log shares. They say what no app callback shows: main-frame navigations
-//! (start, redirect, commit, finish with the HTTP status), load errors (aborted ones too),
+//! (start, redirect, commit, finish with the HTTP status, and `same-document <url>` for
+//! `pushState`, `replaceState` and fragment changes), load errors (aborted ones too),
 //! new-window requests and what became of them, requests the helper refused or cancelled,
 //! prompts it denied, JavaScript dialogs and the app's answer, a renderer's end, every
 //! XHR/`fetch` when sent and with its outcome (`xhr POST <url> sent`, `... HTTP 500`,

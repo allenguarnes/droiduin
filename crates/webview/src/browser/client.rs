@@ -456,17 +456,22 @@ unsafe extern "C" fn on_load_start(
     this: *mut cef_load_handler_t,
     browser: *mut cef_browser_t,
     frame: *mut cef_frame_t,
-    _: cef_transition_type_t,
+    transition: cef_transition_type_t,
 ) {
     helper().used_url(&userfree(call!(frame, get_url)));
     let url = main_frame_url(frame);
     release!(browser, frame);
     if let Some(url) = url {
-        diagnostics::log(view(this).id, format_args!("commit {}", Url(&url)));
+        let v = view(this);
+        v.nav.lock().unwrap().document = without_fragment(&url).to_owned();
+        let view = v.id;
+        diagnostics::log(view, format_args!("commit {}", Url(&url)));
         helper().send(&Event::PageStarted {
-            view: view(this).id,
-            url,
+            view,
+            url: url.clone(),
         });
+        let reload = transition & TT_SOURCE_MASK == TT_RELOAD;
+        helper().send(&Event::VisitedHistory { view, url, reload });
     }
 }
 
@@ -581,6 +586,10 @@ unsafe extern "C" fn on_after_created(
     v.devtools_call(devtools::enable_page);
     v.devtools_call(devtools::remove_window_chrome);
     v.devtools_call(devtools::auto_attach);
+    v.devtools_call(|id| {
+        v.nav.lock().unwrap().frame_call = id;
+        devtools::get_target_info(id)
+    });
     let pause = *v.pause.lock().unwrap();
     if pause.frozen {
         v.devtools_call(|id| devtools::set_lifecycle_state(id, true));
@@ -759,6 +768,12 @@ unsafe extern "C" fn on_dev_tools_method_result(
         unsafe { std::slice::from_raw_parts(result.cast::<u8>(), size) }
     };
     let text = String::from_utf8_lossy(text);
+    let mut nav = v.nav.lock().unwrap();
+    if message_id == nav.frame_call {
+        nav.frame = devtools::target_id(&text).unwrap_or_default();
+        return;
+    }
+    drop(nav);
     if let Some(id) = v.prints.lock().unwrap().remove(&message_id) {
         let data = (success != 0)
             .then(|| devtools::printed_pdf(&text))
@@ -804,7 +819,7 @@ unsafe extern "C" fn on_dev_tools_event(
 ) {
     release!(browser);
     let method = string(method);
-    if !method.starts_with("Target.") || params.is_null() {
+    if !(method.starts_with("Target.") || method.starts_with("Page.")) || params.is_null() {
         return;
     }
     // SAFETY: CEF passes `size` bytes of UTF-8 JSON.
@@ -824,8 +839,49 @@ unsafe extern "C" fn on_dev_tools_event(
                 v.detached(&session);
             }
         }
+        "Page.navigatedWithinDocument" => {
+            if let Some((frame, url)) = devtools::navigated_within_document(&params) {
+                within_document(v, &frame, url);
+            }
+        }
         _ => {}
     }
+}
+
+/// The main frame navigated within its document (`pushState`, `replaceState`, a fragment,
+/// back or forward between such entries), which CEF's load handler doesn't report. As
+/// Android's WebView (`AwWebContentsObserver.didFinishNavigationInPrimaryMainFrame`): no
+/// `onPageStarted`, `doUpdateVisitedHistory`, and `onPageFinished` only if the URL is the
+/// previous one but for the fragment.
+fn within_document(v: &View, frame: &str, url: String) {
+    let mut nav = v.nav.lock().unwrap();
+    if nav.frame != frame {
+        return; // A subframe.
+    }
+    let document = without_fragment(&url);
+    let fragment = nav.document == document;
+    nav.document = document.to_owned();
+    drop(nav);
+    diagnostics::log(
+        v.id,
+        format_args!(
+            "same-document {}{}",
+            Url(&url),
+            if fragment { " (fragment)" } else { "" }
+        ),
+    );
+    helper().send(&Event::VisitedHistory {
+        view: v.id,
+        url: url.clone(),
+        reload: false,
+    });
+    if fragment {
+        helper().send(&Event::PageFinished { view: v.id, url });
+    }
+}
+
+fn without_fragment(url: &str) -> &str {
+    url.split('#').next().unwrap_or_default()
 }
 
 #[cfg(test)]
