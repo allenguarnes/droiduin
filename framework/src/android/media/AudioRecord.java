@@ -14,7 +14,8 @@ public class AudioRecord implements android.media.AudioRecordingMonitor, android
     public static final int SUCCESS = 0;
     // Droiduin: each recorder owns a native capture (NativeAudioRecord). Every audio source is
     // PipeWire's default source; VOICE_COMMUNICATION sets the Communication role. The app's
-    // RECORD_AUDIO answer decides what it gets: Allow records the real microphone, Allow
+    // RECORD_AUDIO answer decides what it gets: Allow records the real microphone (paced
+    // silence while PipeWire gives it no input, e.g. no source to link), Allow
     // privately records silence paced at the requested rate (no device is ever opened), and
     // a denied permission leaves the recorder uninitialized, as on Android. Sources that need
     // a system permission (voice call, remote submix) are uninitialized too. 16-bit and float
@@ -144,8 +145,7 @@ public class AudioRecord implements android.media.AudioRecordingMonitor, android
                 encoding == AudioFormat.ENCODING_PCM_FLOAT ? NativeAudioRecord.F32
                         : NativeAudioRecord.S16,
                 channels, rate, frames * frameSize, latency,
-                droiduin.app.Permissions.ALLOW.equals(answer),
-                source == MediaRecorder.AudioSource.VOICE_COMMUNICATION);
+                droiduin.app.Permissions.ALLOW.equals(answer), source);
         mRef = new NativeAudioRecord.Ref(handle);
         CLEANER.register(this, mRef);
         mState = STATE_INITIALIZED;

@@ -16,11 +16,12 @@ final class NativeAudioRecord {
     static final int F32 = 1;
 
     /**
-     * A capture; {@code real} asks for the real microphone (it records silence anyway when
-     * PipeWire is unreachable or audio is the null sink).
+     * A capture from audio {@code source} (MediaRecorder.AudioSource); {@code real} asks for the
+     * real microphone (it records silence anyway when PipeWire is unreachable or audio is the
+     * null sink).
      */
     static native long nCreate(int encoding, int channels, int rate, int bufferBytes,
-            int latencyFrames, boolean real, boolean communication);
+            int latencyFrames, boolean real, int source);
     /** Whether the capture records the real microphone. */
     static native boolean nLive(long capture);
     static native void nStart(long capture);

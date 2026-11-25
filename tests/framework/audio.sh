@@ -17,7 +17,10 @@
 # Allow privately (the default) it records silence paced in real time (16-bit mono and float
 # stereo from the Builder), denied it stays uninitialized, and allowed it records the default
 # source of a private PipeWire the test starts (its own socket and config, with a test tone as
-# the only source; skipped without pipewire/pw-link), never the desktop's.
+# the only source; skipped without pipewire/pw-link), never the desktop's. On that PipeWire, a
+# recorder made as Instagram's camera makes it (CAMCORDER, 44.1 kHz, blocking 4096-byte reads on
+# a HandlerThread) that nothing links gets paced silence instead of blocking forever, and the
+# capture's start and lack of input are logged.
 # Timings (D/AudioPerf) are printed, not compared.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -210,6 +213,24 @@ CONF
     expect live "D/Audio: record live started state=1
 D/Audio: record live sound=true frames>0=true read=9600 paced=true" "$(cat "$live_log")"
     grep '^D/AudioPerf: record live' "$live_log"
+    # logged <line> <log file>
+    logged() {
+        grep -qxF "$1" "$2" || {
+            echo "FAIL: missing log line: $1" >&2
+            cat "$2" >&2
+            exit 1
+        }
+        checks=$((checks + 1))
+    }
+    logged 'I/droiduin: audio: capture started (48000 Hz, 1 ch, source 1)' "$live_log"
+    cam_log=$root-camcorder.log
+    record camcorder allow -u DROIDUIN_AUDIO -u PIPEWIRE_REMOTE PIPEWIRE_RUNTIME_DIR="$pw" \
+        > "$cam_log" || true
+    expect camcorder \
+        "D/Audio: record camcorder state=1 recState=3 read=88200 sound=false paced=true" \
+        "$(cat "$cam_log")"
+    logged 'I/droiduin: audio: capture has no input after 500 ms (44100 Hz, 1 ch, source 5); recording silence' "$cam_log"
+    grep '^D/AudioPerf: record camcorder' "$cam_log"
 else
     echo "skip: AudioRecord on PipeWire (no pipewire or pw-link)"
 fi

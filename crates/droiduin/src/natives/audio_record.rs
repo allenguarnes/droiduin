@@ -36,7 +36,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     env.register_native_methods(
         class,
         &[
-            native("nCreate", "(IIIIIZZ)J", create as *mut c_void),
+            native("nCreate", "(IIIIIZI)J", create as *mut c_void),
             native("nLive", "(J)Z", live as *mut c_void),
             native("nStart", "(J)V", start as *mut c_void),
             native("nStop", "(J)V", stop as *mut c_void),
@@ -61,8 +61,9 @@ fn capture<'a>(handle: jlong) -> &'a Arc<Capture> {
     unsafe { &*(handle as *const Arc<Capture>) }
 }
 
-/// A capture in `encoding` (0 = S16, 1 = F32). `real` asks for the real microphone (the app
-/// may record for real); without PipeWire it records silence anyway.
+/// A capture in `encoding` (0 = S16, 1 = F32) from audio `source` (`MediaRecorder.AudioSource`).
+/// `real` asks for the real microphone (the app may record for real); without PipeWire it
+/// records silence anyway.
 #[allow(clippy::too_many_arguments)]
 extern "system" fn create(
     _: JNIEnv,
@@ -73,7 +74,7 @@ extern "system" fn create(
     buffer_bytes: jint,
     latency_frames: jint,
     real: jboolean,
-    communication: jboolean,
+    source: jint,
 ) -> jlong {
     let format = Format {
         encoding: if encoding == 1 {
@@ -92,7 +93,7 @@ extern "system" fn create(
         buffer_bytes.max(0) as usize,
         latency_frames.max(0) as u32,
         live,
-        communication != 0,
+        source,
     );
     Box::into_raw(Box::new(Arc::new(capture))) as jlong
 }

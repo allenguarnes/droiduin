@@ -2,7 +2,9 @@
 //!
 //! A dedicated thread runs the PipeWire main loop; Java threads reach it through a
 //! `pipewire::channel`. Captures (AudioRecord) are input streams from the default source in
-//! the recorder's format, whose real-time callback pushes into the capture's ring. Streams are created on first start in the player's own format
+//! the recorder's format, whose real-time callback pushes into the capture's ring; each logs
+//! when it starts streaming or fails. Streams are created on first start in the player's own
+//! format
 //! (S16/F32, rate, channels; PipeWire converts to the device) with `RT_PROCESS`, so
 //! [`Stream::render`] runs on PipeWire's real-time data thread. A stream with nothing left to
 //! play drains (`pw_stream_flush(drain)`) and is deactivated from the main loop, so idle
@@ -109,11 +111,12 @@ fn handle(command: Command, core: &pw::core::CoreRc, streams: &RefCell<Streams>)
                 return;
             }
             let id = shared.id;
+            let describe = shared.describe();
             match create_capture(core, shared) {
                 Ok(entry) => {
                     streams.captures.insert(id, entry);
                 }
-                Err(e) => eprintln!("W/droiduin: audio: PipeWire capture failed: {e}"),
+                Err(e) => eprintln!("I/droiduin: audio: capture failed to start ({describe}): {e}"),
             }
         }
         Command::StopCapture(id) => {
@@ -237,13 +240,30 @@ fn create_capture(
         *pw::keys::MEDIA_CATEGORY => "Capture",
         *pw::keys::NODE_LATENCY => latency,
     };
-    if shared.communication {
+    if shared.communication() {
         props.insert(*pw::keys::MEDIA_ROLE, "Communication");
     }
     let stream = pw::stream::StreamRc::new(core.clone(), "droiduin", props)?;
     let listener = stream
         .add_local_listener_with_user_data(shared.clone())
         .process(capture)
+        .state_changed({
+            // PipeWire reports a failure twice (core and node error); one line is enough.
+            let mut failed = false;
+            move |_, shared, _, state| match state {
+                pw::stream::StreamState::Streaming => {
+                    eprintln!("I/droiduin: audio: capture started ({})", shared.describe());
+                }
+                pw::stream::StreamState::Error(e) if !failed => {
+                    failed = true;
+                    eprintln!(
+                        "I/droiduin: audio: capture failed to start ({}): {e}",
+                        shared.describe()
+                    );
+                }
+                _ => {}
+            }
+        })
         .register()?;
     let bytes = format_param(format)?;
     let pod = spa::pod::Pod::from_bytes(&bytes).ok_or(pw::Error::CreationFailed)?;
