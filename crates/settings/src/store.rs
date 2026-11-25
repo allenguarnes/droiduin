@@ -108,6 +108,7 @@ pub(crate) const LOCALE: (Namespace, &str) = (Namespace::Droiduin, "locale");
 pub(crate) const RENDERER: (Namespace, &str) = (Namespace::Droiduin, "renderer");
 pub(crate) const DENSITY_FACTOR: (Namespace, &str) = (Namespace::Droiduin, "density_factor");
 const DETAILED_LOGS: (Namespace, &str) = (Namespace::Droiduin, "detailed_logs");
+const TTS_ENGINE: (Namespace, &str) = (Namespace::Droiduin, "tts_engine");
 pub(crate) const FONT_SCALE: (Namespace, &str) = (Namespace::System, "font_scale");
 pub(crate) const TIME_12_24: (Namespace, &str) = (Namespace::System, "time_12_24");
 pub(crate) const ANIMATOR_DURATION_SCALE: (Namespace, &str) =
@@ -310,6 +311,14 @@ impl Store {
                 self.remove(DETAILED_LOGS.0, DETAILED_LOGS.1);
             }
         }
+    }
+
+    /// `droiduin.tts_engine`: the id of the user's text-to-speech engine (`speechd`, ...);
+    /// `None` for the first one available.
+    pub fn tts_engine(&self) -> Option<&str> {
+        self.get(TTS_ENGINE.0, TTS_ENGINE.1)
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
     }
 
     fn pref<T>(&self, (ns, key): (Namespace, &str), parse: impl Fn(&str) -> Option<T>) -> Pref<T> {

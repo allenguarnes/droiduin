@@ -1,0 +1,15 @@
+[package]
+name = "speech"
+description = "droiduin-speech: the shared text-to-speech helper behind android.speech.tts, its engines and its protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "droiduin-speech"
+path = "src/main.rs"
+
+[dependencies]
+rustix = { version = "1.1.6", default-features = false, features = ["event", "fs", "process", "std"] }
+settings = { version = "0.1.0", path = "../settings" }
