@@ -34,6 +34,10 @@ pub(crate) struct Binding {
     pub dead: bool,
 }
 
+/// A service request's intent start in the data, its intent, and its target (package and
+/// class) or the reply refusing it.
+type ServiceRequest = (usize, Intent, Result<(String, String), Vec<u8>>);
+
 impl Broker {
     /// The service `intent` resolves to for `caller`: its package and class, or the reply
     /// status (not found, or not allowed).
@@ -62,11 +66,7 @@ impl Broker {
 
     /// Reads a request's intent and resolves its service: the intent's start in the data,
     /// the intent, and the target (or the reply).
-    fn am_service_request(
-        &self,
-        caller: &Caller,
-        r: &mut Reader,
-    ) -> Option<(usize, Intent, Result<(String, String), Vec<u8>>)> {
+    fn am_service_request(&self, caller: &Caller, r: &mut Reader) -> Option<ServiceRequest> {
         let at = r.pos();
         let intent = read_intent(r)?;
         let target = self

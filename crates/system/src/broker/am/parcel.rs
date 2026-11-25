@@ -37,8 +37,10 @@ impl<'a> Reader<'a> {
         let b = self.data.get(self.pos..self.pos.checked_add(bytes)?)?;
         self.pos += bytes.next_multiple_of(4);
         let units = b[..n * 2]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]));
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c));
         Some(Some(
             char::decode_utf16(units)
                 .map(|c| c.unwrap_or('\u{fffd}'))

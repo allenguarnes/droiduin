@@ -500,10 +500,11 @@ impl Broker {
     /// for it), 0 when it must stay.
     fn am_detach(&mut self, caller: &Caller) -> Vec<u8> {
         let busy = self.am_busy(&caller.package, caller.conn);
-        if !busy && let Some(p) = self.am.procs.get_mut(&caller.package) {
-            if p.conn == Some(caller.conn) {
-                p.detaching = true;
-            }
+        if !busy
+            && let Some(p) = self.am.procs.get_mut(&caller.package)
+            && p.conn == Some(caller.conn)
+        {
+            p.detaching = true;
         }
         Writer::new().int(i32::from(!busy)).data.clone()
     }

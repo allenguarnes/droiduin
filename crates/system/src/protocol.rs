@@ -25,7 +25,12 @@
 //!   = full name (`<package>/<name>`); [`STATS`] `txn`. Answered by [`REPLIED`].
 //!
 //! Frames from the broker:
-//! - [`WELCOME`] `uid`, `pid`.
+//! - [`WELCOME`] `uid`, `pid` (the virtual pid the broker stamps the process's calls with:
+//!   unique per broker, so `Binder.getCallingPid()` tells processes apart. It is not
+//!   `Process.myPid()`, which stays the kernel's pid in the app's sandbox, as `killProcess`,
+//!   `/proc/self` and native code need, and which another app's sandbox may repeat; so the
+//!   framework decides permissions by uid only, and a process's calls to its own binders
+//!   never cross the broker.)
 //! - [`TRANSACTION`] `aux` (the target binder's cookie), `code`, `flags`, `uid`/`pid` (the
 //!   caller, stamped by the broker), `thread` (the thread to run it on, 0 for any), `txn`
 //!   (the broker id to reply with; 0 for one-way calls).
