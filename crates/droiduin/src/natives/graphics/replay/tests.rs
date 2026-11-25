@@ -670,6 +670,7 @@ fn keeps_layers_between_frames() {
     assert_eq!(counts()[0] - start[0], 4, "dropped when not drawn");
 
     nested_layers_follow_their_content();
+    unkept_layers_draw_in_place();
 }
 
 /// Part of [`keeps_layers_between_frames`] (the counters are the process's).
@@ -714,4 +715,33 @@ fn nested_layers_follow_their_content() {
         "the inner change reaches the outer"
     );
     assert_eq!(layers::stats()[0] - rendered, 2, "both drawn in place");
+}
+
+/// Part of [`keeps_layers_between_frames`]: a `LAYER` of slot 3 (`droiduin.no_layer_cache`)
+/// is drawn in place every frame, with its paint.
+fn unkept_layers_draw_in_place() {
+    let mut root = Ops::default();
+    root.op(op::DRAW_RENDER_NODE, 0).i(0);
+    let mut prologue = Ops::default();
+    prologue.op(op::LAYER, 3).f(0.0).f(0.0).f(32.0).f(32.0);
+    prologue.i(128).i(0).i(0).i(0);
+    let red = filled(0xFFFF0000);
+    let start = layers::stats();
+    for _ in 0..3 {
+        let (r, px) = render_frame(&[
+            List {
+                id: 20,
+                ..list(&root, &[1], &Ops::default())
+            },
+            List {
+                id: 21,
+                version: 1,
+                ..list(&red, &[], &prologue)
+            },
+        ]);
+        assert_eq!(r, Ok(()));
+        assert!((0x7E..=0x81).contains(&(px[16 * 64 + 16] >> 24)));
+    }
+    let end = layers::stats();
+    assert_eq!((end[0] - start[0], end[1] - start[1]), (3, 0));
 }

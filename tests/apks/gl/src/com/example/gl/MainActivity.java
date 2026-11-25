@@ -31,7 +31,8 @@ import javax.microedition.khronos.opengles.GL10;
  * corner pixels back with glReadPixels and logs them. Space hides the SurfaceView (its
  * surface is destroyed) and the GLSurfaceView moves up into its place. With -Dgl.texture=1 it
  * opens {@link TextureActivity} instead, with -Dgl.es1=1 {@link Gles1Activity}, with
- * -Dgl.clip=1 {@link ClipActivity}.
+ * -Dgl.clip=1 {@link ClipActivity}, with -Dgl.alpha=1 {@link AlphaActivity}, with -Dgl.stale=1
+ * {@link StaleLayerActivity}.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Gl";
@@ -52,6 +53,11 @@ public class MainActivity extends Activity {
         }
         if (System.getProperty("gl.alpha") != null) {
             startActivity(new Intent(this, AlphaActivity.class));
+            finish();
+            return;
+        }
+        if (System.getProperty("gl.stale") != null) {
+            startActivity(new Intent(this, StaleLayerActivity.class));
             finish();
             return;
         }

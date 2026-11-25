@@ -13,5 +13,6 @@
         <activity android:name=".Gles1Activity" />
         <activity android:name=".ClipActivity" />
         <activity android:name=".AlphaActivity" />
+        <activity android:name=".StaleLayerActivity" />
     </application>
 </manifest>

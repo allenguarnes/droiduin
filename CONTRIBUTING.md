@@ -188,6 +188,15 @@ Apps run sandboxed in tests too: a path an app reads or writes outside the prefi
 | `DROIDUIN_NO_USERNS=1` | run apps unsandboxed, as on a system without unprivileged user namespaces |
 | `DROIDUIN_PORTAL_BUS=<address>` | the file chooser portal's bus (tests run a fake one, `crates/dbus-lite/examples/fake_file_chooser`); headless runs show no chooser without it |
 
+### Debug properties
+
+Pass these to `droiduin run` as `-J-D<property>=1`.
+
+| Property | Effect |
+|---|---|
+| `droiduin.dump_views` | log each window's view tree (classes, ids, bounds) after its first layout |
+| `droiduin.no_layer_cache` | turn off layer caching: views with a layer record their drawing every frame and every layer is drawn again, to tell whether a drawing bug (stale or missing content) comes from the cache |
+
 ## Submitting changes
 
 - Use [Conventional Commits](https://www.conventionalcommits.org) (`feat(view): ...`, `fix(dex2class): ...`, `perf(display): ...`).

@@ -576,7 +576,7 @@ impl Replayer {
             op::LAYER => {
                 let bounds = rd.rect()?;
                 let paint = read_layer_paint(rd)?;
-                if !self.in_prologue || bounds.left != 0.0 || bounds.top != 0.0 || arg > 2 {
+                if !self.in_prologue || bounds.left != 0.0 || bounds.top != 0.0 || arg > 3 {
                     return Err(Bad);
                 }
                 self.layer = Some(layers::Layer {
@@ -584,6 +584,7 @@ impl Replayer {
                     height: bounds.bottom,
                     paint,
                     software: arg == 2,
+                    keep: arg != 3,
                 });
             }
             _ => return Err(Bad),

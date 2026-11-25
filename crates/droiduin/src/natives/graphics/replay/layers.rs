@@ -27,6 +27,9 @@
 //!
 //! Elevation shadows inside a kept layer use the light where the layer was when it was
 //! rendered, as hwui's.
+//!
+//! With `-Ddroiduin.no_layer_cache=1` (`droiduin.graphics.Debug.KEEP_LAYERS`) the `LAYER` op
+//! says not to keep (slot 3), and every layer is drawn in place, as before caching.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry as Slot;
@@ -74,6 +77,8 @@ pub(super) struct Layer {
     pub(super) height: f32,
     pub(super) paint: Paint,
     pub(super) software: bool,
+    /// False with layer caching off (`droiduin.no_layer_cache`): drawn in place every frame.
+    pub(super) keep: bool,
 }
 
 /// One node's kept layer.
@@ -171,7 +176,10 @@ impl Replayer {
         if w <= 0 || h <= 0 {
             return Ok(());
         }
-        let plan = if w <= MAX_SIDE && h <= MAX_SIDE && (w as usize * h as usize * 4) <= BUDGET / 2
+        let plan = if layer.keep
+            && w <= MAX_SIDE
+            && h <= MAX_SIDE
+            && (w as usize * h as usize * 4) <= BUDGET / 2
         {
             match signature(frame, target, &mut self.layers.stack) {
                 Some(signature) => self.layers.plan(node.id, signature, (w, h), layer.software),

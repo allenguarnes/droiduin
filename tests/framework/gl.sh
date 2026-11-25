@@ -32,6 +32,13 @@
 #    rendered again (the app logs droiduin's layer counters), then a child of it and a child
 #    of a nested layer change color and show; a layer paint's color filter shows. When weston is installed, on its headless desktop (pixman, a screenshot through
 #    weston-screenshooter): those black parts are the window's backdrop, not the desktop.
+# 2c. Stale layers (-Dgl.stale=1), live in cage: kept layers draw again when anything inside
+#    them changed. A RecyclerView-like list in a hardware-layer panel scrolls with recycling,
+#    fades out, is rebound in place while invisible (scrap cells detached, rebound, attached
+#    again at the same bounds) and fades back in; the same list rebound while its layer is
+#    kept; a child changed below a group that swallows onDescendantInvalidated; a child changed
+#    before the app draws its layered parent into a Bitmap. Then with -Ddroiduin.no_layer_cache=1
+#    no layer is kept.
 # 3. TextureViews (-Dgl.texture=1), headless then live in cage: one an EGL14 thread renders
 #    into through its SurfaceTexture (purple, top half yellow: the read back keeps the frame
 #    upright), one filled through lockCanvas and drawn with a transform squeezing it into its
@@ -320,6 +327,54 @@ RUN
 fi
 cat "$alpha" >> "$log"
 
+# ---- 2c. stale layers ----
+# Lists at (20,20) and (20,100), 60 px cells; panels C (20,180) and D (140,180) with a 40x40
+# child at (10,10). After the scroll, list A's cells start 30 px left of the panel.
+cat > "$root/steps-stale" <<STEPS
+wait-log "^I/Window: First frame on screen" 30000
+wait-log "^D/Gl: stale ready rendered=[0-9]* reused=[1-9]" 15000
+wait 300
+screenshot $root/stale.png
+expect-pixel 50 50 #e53935 4
+expect-pixel 350 50 #6d4c41 4
+expect-pixel 50 130 #e53935 4
+expect-pixel 50 210 #e53935 4
+expect-pixel 170 210 #e53935 4
+key space
+wait-log "^D/Gl: stale scrolled first=1" 10000
+wait-log "^D/Gl: stale done" 10000
+wait 300
+screenshot $root/stale-done.png
+expect-pixel 80 50 #6d4c41 4
+expect-pixel 140 50 #3949ab 4
+expect-pixel 320 50 #1e88e5 4
+expect-pixel 365 50 #43a047 4
+expect-pixel 50 130 #fdd835 4
+expect-pixel 110 130 #8e24aa 4
+expect-pixel 350 130 #e53935 4
+expect-pixel 50 210 #1e88e5 4
+expect-pixel 170 210 #1e88e5 4
+key Escape
+wait-exit 30000
+STEPS
+stale=$root/stale.log
+target/debug/wl-inject --size 420x900 --log "$stale" --script "$root/steps-stale" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dgl.stale=1 "$apk" || fail "stale layers" "$stale"
+# Layer caching off: the same frames keep no layer.
+cat > "$root/steps-nocache" <<STEPS
+wait-log "^I/Window: First frame on screen" 30000
+wait-log "^D/Gl: stale ready rendered=[1-9][0-9]* reused=0\$" 15000
+key Escape
+wait-exit 30000
+STEPS
+nocache=$root/no-layer-cache.log
+target/debug/wl-inject --size 420x900 --log "$nocache" --script "$root/steps-nocache" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Ddroiduin.no_layer_cache=1 -J-Dgl.stale=1 "$apk" ||
+    fail "droiduin.no_layer_cache kept layers" "$nocache"
+cat "$stale" "$nocache" >> "$log"
+
 # ---- 3. TextureView ----
 texture=$root/texture.log
 DROIDUIN_ROOT="$root/prefix" timeout 60 target/debug/droiduin run --framework target/framework \
@@ -380,5 +435,5 @@ canvas=$(sed -n 's/^D\/Gl: canvas posted \(.*\)$/\1/p' "$root/app.log" | head -1
 sed -n 's/^I\/Gl: \(texture 1080x1920.*\)$/  debug natives: \1/p' "$texture"
 sed -n 's/^I\/Gl: \(es1 GL10 calls.*\)$/  debug natives: \1/p' "$es1"
 echo "ok: gl (headless canvas + GL readback; snapshot composites surfaces; $es1_result; live subsurfaces in cage: $renderer; canvas" \
-    "$canvas; hide + move; clipped to parent and window; TextureView GL + lockCanvas + transform, headless and live; layers keep erases, opaque" \
+    "$canvas; hide + move; clipped to parent and window; stale layers redrawn; TextureView GL + lockCanvas + transform, headless and live; layers keep erases, opaque" \
     "window over black: $backdrop)"
