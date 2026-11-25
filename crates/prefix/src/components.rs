@@ -1,7 +1,8 @@
 //! Hub-managed components under `components/<name>/` in the prefix: one directory per
 //! installed version, a `current` file naming the active one, and `previous` naming the one
 //! it replaced (kept for rollback). The hub installs and switches versions; the runtime only
-//! reads `current`. Today's only component is CEF (`cef`), behind `android.webkit.WebView`.
+//! reads `current`. Components: CEF (`cef`), behind `android.webkit.WebView`, and Kokoro
+//! (`speech/kokoro`), the natural text-to-speech voices.
 //!
 //! ```text
 //! components/cef/<version>/   libcef.so, resources, locales/ (a CEF minimal distribution's
@@ -96,6 +97,17 @@ impl Component {
         Ok(previous)
     }
 
+    /// Removes installed versions other than the current and previous ones (best effort:
+    /// a version that can't be removed now is tried again at the next prune).
+    pub fn prune(&self) {
+        let keep = [self.current(), self.previous()];
+        for version in self.versions() {
+            if !keep.iter().flatten().any(|k| *k == version) {
+                _ = fs::remove_dir_all(self.version_dir(&version));
+            }
+        }
+    }
+
     /// Installed version directories (names), in no particular order.
     pub fn versions(&self) -> Vec<String> {
         let Ok(entries) = fs::read_dir(&self.dir) else {
@@ -144,6 +156,12 @@ mod tests {
         assert_eq!(c.roll_back().unwrap(), "1.0");
         assert_eq!(c.current().as_deref(), Some("1.0"));
         assert_eq!(c.previous().as_deref(), Some("2.0+g1"));
+        let mut versions = c.versions();
+        versions.sort();
+        assert_eq!(versions, ["1.0", "2.0+g1"]);
+        // Pruning keeps only the current and previous versions.
+        fs::create_dir_all(c.version_dir("0.9")).unwrap();
+        c.prune();
         let mut versions = c.versions();
         versions.sort();
         assert_eq!(versions, ["1.0", "2.0+g1"]);

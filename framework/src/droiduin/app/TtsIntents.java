@@ -2,6 +2,9 @@ package droiduin.app;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.ResolveInfo;
+import android.content.pm.ServiceInfo;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.Voice;
 
@@ -25,6 +28,9 @@ import java.util.MissingResourceException;
  * <li>{@code com.android.settings.TTS_SETTINGS} (the system's text-to-speech settings): the
  * hub's Preferences.</li>
  * </ul>
+ * And the engines' services, as {@code PackageManager.queryIntentServices} lists them for
+ * {@code TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE} ({@link #engineServices}): one per
+ * engine, its package the engine's name, as {@code TextToSpeech.getEngines()} names it.
  */
 final class TtsIntents {
     /** The system settings' text-to-speech page (not public API, but widely used). */
@@ -47,6 +53,55 @@ final class TtsIntents {
                 || TextToSpeech.Engine.ACTION_GET_SAMPLE_TEXT.equals(action)
                 || TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA.equals(action)
                 || TTS_SETTINGS.equals(action);
+    }
+
+    /**
+     * The engines' services matching {@code intent} (an {@code INTENT_ACTION_TTS_SERVICE}
+     * query, optionally for one engine's package); empty for any other intent. Lists the
+     * helper's engines now, starting it if needed.
+     */
+    static List<ResolveInfo> engineServices(Intent intent) {
+        List<ResolveInfo> out = new ArrayList<>();
+        String pkg = intent.getPackage();
+        if (intent.getComponent() != null
+                || !TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE.equals(intent.getAction())
+                || (pkg != null && !pkg.startsWith(SpeechConnection.ENGINE_PREFIX))) {
+            return out;
+        }
+        SpeechConnection c = SpeechConnection.open((kind, id, a, b, cc, audio) -> {});
+        if (c == null) {
+            return out;
+        }
+        List<SpeechConnection.Engine> engines = c.engines();
+        c.close();
+        if (engines == null) {
+            return out;
+        }
+        for (SpeechConnection.Engine e : engines) {
+            if (pkg != null && !pkg.equals(e.name)) {
+                continue;
+            }
+            ApplicationInfo app = new ApplicationInfo();
+            app.packageName = e.name;
+            app.nonLocalizedLabel = e.label;
+            // Part of the system here, as AOSP's TtsEngines tells system engines.
+            app.flags = ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_INSTALLED;
+            app.enabled = true;
+            ServiceInfo service = new ServiceInfo();
+            service.packageName = e.name;
+            service.name = e.name + ".TextToSpeechService";
+            service.nonLocalizedLabel = e.label;
+            service.exported = true;
+            service.enabled = true;
+            service.applicationInfo = app;
+            ResolveInfo ri = new ResolveInfo();
+            ri.serviceInfo = service;
+            ri.nonLocalizedLabel = e.label;
+            ri.match = android.content.IntentFilter.MATCH_CATEGORY_EMPTY
+                    | android.content.IntentFilter.MATCH_ADJUSTMENT_NORMAL;
+            out.add(ri);
+        }
+        return out;
     }
 
     /** Runs {@code intent}; {@code caller} gets the result. */

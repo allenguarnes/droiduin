@@ -111,7 +111,7 @@ pub fn install(
         result?;
     }
     cef.activate(&build.version).map_err(|e| e.to_string())?;
-    prune(cef);
+    cef.prune();
     Ok(())
 }
 
@@ -226,16 +226,6 @@ fn strip_debug_info(lib: &Path) {
         Ok(s) if s.success() => {}
         Ok(s) => eprintln!("hub: strip {}: {s}", lib.display()),
         Err(_) => eprintln!("hub: no strip on PATH; keeping libcef.so's debug info"),
-    }
-}
-
-/// Removes versions other than the current and previous ones, and leftovers.
-fn prune(cef: &Component) {
-    let keep = [cef.current(), cef.previous()];
-    for version in cef.versions() {
-        if !keep.iter().flatten().any(|k| *k == version) {
-            _ = remove(&cef.version_dir(&version));
-        }
     }
 }
 

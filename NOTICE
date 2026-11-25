@@ -350,3 +350,14 @@ carries the original license header:
 
 CEF itself is not distributed with this product; droiduin-hub downloads the official
 CEF binary distribution at the user's request.
+
+This product includes software derived from misaki (https://github.com/hexgrad/misaki),
+Copyright hexgrad, licensed under the Apache License, Version 2.0: English
+grapheme-to-phoneme rules and phoneme conventions from misaki/en.py:
+
+  crates/speech/src/engine/kokoro/text/g2p.rs       misaki/en.py (stress, suffix and function-word rules)
+  crates/speech/src/engine/kokoro/text/lexicon.rs   misaki/en.py (ARPAbet to misaki phonemes, parts)
+
+The Kokoro-82M model, its voices, the CMU Pronouncing Dictionary and ONNX Runtime are not
+distributed with this product; they are downloaded at the user's request, each with its
+license.

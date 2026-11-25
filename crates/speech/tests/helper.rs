@@ -1,6 +1,6 @@
 //! The helper end to end over its protocol: started through `speech::connect` with the
 //! speech-dispatcher engine pointed at a fake SSIP server (`examples/fake_speechd.rs`, run in
-//! this process), never the desktop's.
+//! this process), never the desktop's; and an engine appearing while the helper runs.
 
 #[path = "../examples/fake_speechd.rs"]
 mod fake_speechd;
@@ -203,11 +203,42 @@ fn speaks_queues_and_flushes_through_speech_dispatcher() {
     send(&mut other, Call::ListEngines { req: 3 });
     assert!(matches!(next(&mut other), Event::Engines { req: 3, .. }));
     // The helper stays for later clients; end it (it is ours) so the test leaves nothing.
-    let pid = helper_pid(&prefix);
+    kill_helper(&prefix);
+
+    // An engine that appears after the helper started is listed at the next ListEngines.
+    let late = dir.join("late.sock");
+    // SAFETY: as above; the new helper inherits it.
+    unsafe { std::env::set_var("DROIDUIN_SPEECHD_SOCKET", &late) };
+    let prefix = dir.join("prefix2");
+    let mut c = speech::connect::connect_with(&prefix, helper).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let engines = |c: &mut UnixStream, req| {
+        send(c, Call::ListEngines { req });
+        match next(c) {
+            Event::Engines { engines, .. } => engines.into_iter().map(|e| e.id).collect::<Vec<_>>(),
+            e => panic!("{e:?}"),
+        }
+    };
+    assert!(engines(&mut c, 1).is_empty());
+    let listener = UnixListener::bind(format!(
+        "/proc/self/fd/{}/late.sock",
+        std::os::fd::AsRawFd::as_raw_fd(&dir_fd)
+    ))
+    .unwrap();
+    thread::spawn(move || fake_speechd::serve(listener, |_| {}));
+    assert_eq!(engines(&mut c, 2), ["speechd"]);
+    send(&mut c, speak(1, "Late.", false));
+    assert_eq!(next_main(&mut c), Event::Started { id: 1 });
+    assert_eq!(next_main(&mut c), Event::Done { id: 1 });
+    kill_helper(&prefix);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn kill_helper(prefix: &Path) {
+    let pid = helper_pid(prefix);
     let _ = std::process::Command::new("kill")
         .arg(pid.to_string())
         .status();
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The helper's pid: the process holding `<prefix>/speech.sock`'s listening socket, found as
