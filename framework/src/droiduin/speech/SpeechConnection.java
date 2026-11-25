@@ -140,6 +140,11 @@ public final class SpeechConnection {
         return voices;
     }
 
+    /** The user's voice for {@code engine} (the hub's Speech page); null when none. */
+    public static String defaultVoice(Engine engine) {
+        return nDefaultVoice(engine.id);
+    }
+
     /** Queues utterance {@code id}; false when the helper is gone. */
     public boolean speak(int id, Engine engine, boolean flush, String text,
             String voice, String language, float rate, float pitch, float volume) {
@@ -211,4 +216,5 @@ public final class SpeechConnection {
     private static native void nRelease(long handle, int id);
     private static native void nStop(long handle);
     private static native void nClose(long handle);
+    private static native String nDefaultVoice(String engine);
 }

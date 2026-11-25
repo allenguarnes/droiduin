@@ -82,24 +82,37 @@ impl Read for Cancellable {
 /// The error a cancelled install ends with.
 pub const CANCELLED: &str = "cancelled";
 
-/// Downloads, checks and activates this hub's version.
+/// Downloads, checks and activates this hub's version, then removes the version it replaced
+/// (the page offers no rollback; each download was checked as it arrived). Returns the
+/// removed version, if any.
 pub fn install(
     component: &Component,
     cancel: Arc<AtomicBool>,
     progress: &mut dyn FnMut(Progress),
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
+    install_with(component, cancel, progress, &mut http::open)
+}
+
+/// [`install`], with `open` fetching each URL.
+fn install_with(
+    component: &Component,
+    cancel: Arc<AtomicBool>,
+    progress: &mut dyn FnMut(Progress),
+    open: &mut kokoro::Fetch<'_>,
+) -> Result<Option<String>, String> {
     let mut fetch = |url: &str| -> Result<Box<dyn Read>, String> {
-        let inner = http::open(url)?;
+        let inner = open(url)?;
         Ok(Box::new(Cancellable {
             inner,
             cancel: cancel.clone(),
         }))
     };
     let result = kokoro::install(component, &mut fetch, progress);
-    match cancel.load(Ordering::Relaxed) {
-        true => Err(CANCELLED.into()),
-        false => result,
+    if cancel.load(Ordering::Relaxed) {
+        return Err(CANCELLED.into());
     }
+    result?;
+    component.drop_previous().map_err(|e| e.to_string())
 }
 
 /// Checks the installed version's files (sizes and SHA-256).
@@ -122,6 +135,83 @@ mod tests {
         assert_eq!(body.read(&mut buf).unwrap(), 4);
         cancel.store(true, Ordering::Relaxed);
         assert!(body.read(&mut buf).is_err());
+    }
+
+    /// Serves a body of `len` bytes to every request, 64 KiB every 5 ms (the install reports
+    /// progress every 4 MiB).
+    fn throttled(len: u64) -> String {
+        use std::{
+            io::{BufRead as _, BufReader, Write as _},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    while let Ok(n) = reader.read_line(&mut String::new())
+                        && n > 2
+                    {}
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
+                    );
+                    _ = stream.write_all(head.as_bytes());
+                    // Until the client hangs up (or long after the test needs it).
+                    for _ in 0..len >> 16 {
+                        if stream.write_all(&[0; 1 << 16]).is_err() {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                });
+            }
+        });
+        base
+    }
+
+    #[test]
+    fn a_cancelled_download_leaves_nothing() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/hub-tests/natural-cancel-{}",
+            std::process::id()
+        ));
+        _ = std::fs::remove_dir_all(&dir);
+        let c = Component::new(dir.clone());
+        let base = throttled(1 << 30);
+        // Every pinned URL goes to the throttled server instead.
+        let mut open = move |url: &str| {
+            let name = url.rsplit('/').next().unwrap_or("");
+            http::open(&format!("{base}/{name}"))
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut partial = false;
+        let result = install_with(
+            &c,
+            cancel.clone(),
+            &mut |p| {
+                if p.done > 0 && !cancel.load(Ordering::Relaxed) {
+                    // Mid-way: something is on disk, in the hidden temporary directory.
+                    partial = std::fs::read_dir(&dir)
+                        .unwrap()
+                        .flatten()
+                        .any(|e| e.file_name().to_string_lossy().starts_with(".tmp-"));
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            },
+            &mut open,
+        );
+        assert_eq!(result, Err(CANCELLED.into()));
+        assert!(partial, "no partial download seen before cancelling");
+        assert_eq!(state(&c), State::NotInstalled);
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert!(left.is_empty(), "left behind: {left:?}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

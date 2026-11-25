@@ -1,6 +1,7 @@
 //! Hub-managed components under `components/<name>/` in the prefix: one directory per
 //! installed version, a `current` file naming the active one, and `previous` naming the one
-//! it replaced (kept for rollback). The hub installs and switches versions; the runtime only
+//! it replaced (kept for rollback, unless the component offers none:
+//! [`Component::drop_previous`]). The hub installs and switches versions; the runtime only
 //! reads `current`. Components: CEF (`cef`), behind `android.webkit.WebView`, and Kokoro
 //! (`speech/kokoro`), the natural text-to-speech voices.
 //!
@@ -108,6 +109,15 @@ impl Component {
         }
     }
 
+    /// Forgets the previous version and removes every installed one but the current, for a
+    /// component that offers no rollback. Returns the previous version, if there was one.
+    pub fn drop_previous(&self) -> io::Result<Option<String>> {
+        let previous = self.previous();
+        self.write_pointer("previous", None)?;
+        self.prune();
+        Ok(previous)
+    }
+
     /// Removes every installed version and the pointers to them; anything else in the
     /// component's directory (the hub's update state) stays.
     pub fn remove_all(&self) -> io::Result<()> {
@@ -187,6 +197,17 @@ mod tests {
         fs::remove_dir(c.version_dir("2.0+g1")).unwrap();
         assert_eq!(c.previous(), None);
         assert!(c.roll_back().is_err());
+        // Dropping the previous version leaves only the current one.
+        fs::create_dir_all(c.version_dir("2.0+g1")).unwrap();
+        c.activate("2.0+g1").unwrap();
+        assert_eq!(c.drop_previous().unwrap().as_deref(), Some("1.0"));
+        assert_eq!(
+            (c.current().as_deref(), c.previous()),
+            (Some("2.0+g1"), None)
+        );
+        assert_eq!(c.versions(), ["2.0+g1"]);
+        assert!(!dir.join("previous").exists());
+        assert_eq!(c.drop_previous().unwrap(), None);
         fs::remove_dir_all(dir).unwrap();
     }
 

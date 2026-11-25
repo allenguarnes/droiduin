@@ -102,7 +102,14 @@ fn speaks_queues_and_flushes_through_speech_dispatcher() {
     match next(&mut c) {
         Event::Voices { req: 2, voices } => {
             let names: Vec<_> = voices.iter().map(|v| (&*v.name, &*v.locale)).collect();
-            assert_eq!(names, [("fake-en", "en-US"), ("fake-de", "de")]);
+            assert_eq!(
+                names,
+                [
+                    ("fake-en", "en-US"),
+                    ("fake-de", "de"),
+                    ("fake-en2", "en-US")
+                ]
+            );
         }
         e => panic!("{e:?}"),
     }

@@ -36,8 +36,9 @@
 # speech-dispatcher (a socket path nobody listens on, never the desktop's), the null audio
 # sink, and Natural voices downloaded from a stand-in release (three small files with pinned
 # SHA-256, DROIDUIN_KOKORO_RELEASE) served by a local HTTP server (python3; the run skips
-# without it). Download installs and verifies them and, with no default engine chosen, makes
-# Natural voices the default; then the test voices are made the default, a rate and their
+# without it). An older version (0.9) is installed already, so the page offers an update:
+# Update installs and verifies the new one, removes 0.9 (the page has no rollback) and, with
+# no default engine chosen, makes Natural voices the default; then the test voices are made the default, a rate and their
 # voice chosen, Listen (the preview plays through the hub to its end), Check files, and
 # Remove. settings.toml and the component directory show each.
 # Run 5: links, in a prefix of its own: two apps whose desktop entries claim
@@ -404,7 +405,7 @@ for pkg in com.example.hello org.example.two; do
 done
 # Run 9: speech. At the page's top, the test voices' "Make default" is at (956,381), the
 # rate slider's track from x=752 to 952 at y=601 (802: 1.2), the voice menu at (955,540) with
-# fake-tone at (930,601). Scrolled to the end, Download is at (409,338); once installed,
+# fake-tone at (930,601). Scrolled to the end, Update is at (409,338); once installed,
 # scrolled to the end again, Listen is at (970,20), Check files at (377,304), Remove at
 # (471,304).
 if command -v python3 > /dev/null; then
@@ -420,6 +421,10 @@ if command -v python3 > /dev/null; then
     for f in model.onnx cmudict.dict voices/af_heart.bin; do
         echo "$f $(stat -c %s "$release/files/$f") $(sha256sum "$release/files/$f" | cut -d' ' -f1) http://127.0.0.1:$port/$f"
     done > "$release/release"
+    # The older version: damaged (no files), so the helper doesn't offer it.
+    kokoro=$root/prefix/components/speech/kokoro
+    mkdir -p "$kokoro/0.9"
+    echo 0.9 > "$kokoro/current"
     cat > "$root/speech.steps" << EOF
 wait-log "^hub: first frame" 20000
 wait-log "^hub: speech: engines .fake. default fake" 20000
@@ -428,6 +433,7 @@ screenshot $root/speech.png
 scroll 700 400 0 30
 wait 400
 click 409 338
+wait-log "^hub: speech: removed Natural voices 0.9$" 20000
 wait-log "^hub: speech: Natural voices installed" 20000
 wait-log "^hub: speech: Natural voices are now the default"
 wait-log "^hub: speech: engines .kokoro fake. default kokoro" 20000
@@ -464,7 +470,6 @@ EOF
     for line in 'tts_engine = "fake"' 'tts_rate = "1.2"' 'tts_voice_fake = "fake-tone"'; do
         grep -qF "$line" "$settings" || { echo "FAIL: settings.toml lacks $line" >&2; cat "$settings" >&2; exit 1; }
     done
-    kokoro=$root/prefix/components/speech/kokoro
     [ ! -e "$kokoro/current" ] && [ -z "$(find "$kokoro" -mindepth 1 -maxdepth 1 -type d)" ] ||
         { echo "FAIL: Natural voices not removed:" >&2; ls -la "$kokoro" >&2; exit 1; }
     grep -q '^hub: speech: preview .*rate: 1.2' "$root/speech.log" ||
