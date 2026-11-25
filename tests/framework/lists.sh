@@ -1,7 +1,11 @@
 #!/bin/sh
 # End-to-end test of the AdapterView family with the lists test APK (density 1).
 #
-# 1. Headless: a ListView of 100 items (ArrayAdapter) lays out its first rows at fixed
+# 1. Headless: a view that throws on a second attach (like RecyclerView with GapWorker)
+#    attaches once when its parent adds it from onAttachedToWindow (in the Activity window's
+#    first traversal and in addView to an attached group), is detached with its group as a
+#    disappearing (animating, removed) child, and is detached with a window removed during its
+#    first traversal, so it attaches once when added again. A ListView of 100 items (ArrayAdapter) lays out its first rows at fixed
 #    positions; setSelection and smoothScrollToPosition move it and reuse recycled views;
 #    scrolling to both ends creates no new views; a GridView lays out 3 columns; a dropdown
 #    Spinner shows its selected item; a SimpleCursorAdapter binds an in-memory SQLite cursor;
@@ -65,6 +69,7 @@ D/Lists: smoothScrollToPosition(70) last=70 bottom=400
 D/Lists: scrolled top and bottom: first=89 last=99 new views=0
 D/Lists: long click 2
 D/Lists: click 3 Item 3
+D/Lists: attach window=1 added=1 disappearing=true,false,2 dying=false,2
 D/Lists: onDestroy'
 if [ "$got" != "$want" ]; then
     echo "FAIL: app log differs" >&2

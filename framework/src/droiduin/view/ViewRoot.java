@@ -131,7 +131,9 @@ public final class ViewRoot implements ViewParent {
         }
         mFrames.remove(Frames.CALLBACK_TRAVERSAL, mTraversalRunnable, null);
         mTraversalScheduled = false;
-        if (!mFirst) {
+        // AOSP: whether the tree is attached, not whether a traversal finished; a window
+        // removed during its first traversal is attached already.
+        if (mView.isAttachedToWindow()) {
             ViewAccess.get().dispatchOnWindowAttachedChange(mAttachInfo.treeObserver, false);
             ViewAccess.get().dispatchDetachedFromWindow(mView);
         }
@@ -474,6 +476,10 @@ public final class ViewRoot implements ViewParent {
             }
             mAttachInfo.treeObserver.dispatchOnGlobalLayout();
             mAttributesChanged = true;
+        }
+        if (!mAdded) {
+            // Removed during this traversal (AOSP removes it after): nothing left to draw.
+            return;
         }
         if (mAttributesChanged) {
             mAttributesChanged = false;

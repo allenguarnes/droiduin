@@ -60,6 +60,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     private static final int FLAG_MASK_FOCUSABILITY = 0x60000;
     private static final int FLAG_DISALLOW_INTERCEPT = 0x80000;
     private static final int FLAG_SPLIT_MOTION_EVENTS = 0x200000;
+    // Set while this group's own attach callbacks run: a child they add is attached by the
+    // dispatch that follows, not by addView too (AOSP).
+    private static final int FLAG_PREVENT_DISPATCH_ATTACHED_TO_WINDOW = 0x400000;
     private static final int FLAG_TOUCHSCREEN_BLOCKS_FOCUS = 0x4000000;
     private static final int FLAG_LAYOUT_SUPPRESSED = 0x40000000;
     protected static final int CLIP_TO_PADDING_MASK = FLAG_CLIP_TO_PADDING | FLAG_PADDING_NOT_NULL;
@@ -302,7 +305,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
             requestChildFocus(child, child.findFocus());
         }
         AttachInfo ai = mAttachInfo;
-        if (ai != null) {
+        if (ai != null && (mGroupFlags & FLAG_PREVENT_DISPATCH_ATTACHED_TO_WINDOW) == 0) {
             child.dispatchAttachedToWindow(ai, getVisibility());
         }
         dispatchViewAdded(child);
@@ -1057,7 +1060,12 @@ public abstract class ViewGroup extends android.view.View implements android.vie
 
     @Override
     void dispatchAttachedToWindow(AttachInfo info, int visibility) {
+        if (!readyToAttach(info)) {
+            return;
+        }
+        mGroupFlags |= FLAG_PREVENT_DISPATCH_ATTACHED_TO_WINDOW;
         super.dispatchAttachedToWindow(info, visibility);
+        mGroupFlags &= ~FLAG_PREVENT_DISPATCH_ATTACHED_TO_WINDOW;
         final int count = mChildrenCount;
         final View[] children = mChildren;
         for (int i = 0; i < count; i++) {
@@ -1086,6 +1094,8 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         for (int i = 0; i < count; i++) {
             children[i].dispatchDetachedFromWindow();
         }
+        // Children removed while animating leave with the window too (AOSP).
+        clearDisappearingChildren();
         super.dispatchDetachedFromWindow();
     }
 
