@@ -65,13 +65,20 @@ impl State {
                 x: last_x,
                 y: last_y,
                 kind: PointerKind::Motion,
+                modifiers,
             }) = self.events.back_mut()
             && *w == window
         {
-            (*last_x, *last_y) = (x, y);
+            (*last_x, *last_y, *modifiers) = (x, y, self.modifiers);
             return;
         }
-        self.events.push_back(Event::Pointer { window, x, y, kind });
+        self.events.push_back(Event::Pointer {
+            window,
+            x,
+            y,
+            kind,
+            modifiers: self.modifiers,
+        });
     }
 
     fn touch(&mut self, id: i32, pos: Option<(f64, f64)>, kind: TouchKind) {

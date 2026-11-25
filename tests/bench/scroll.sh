@@ -4,8 +4,8 @@
 # over segments bounded by F12 marks (the framework swallows F12 while
 # -Ddroiduin.framestats is set):
 #   first: the first pass of the gesture pattern (cold: interpreted code, first binds);
-#   drag: touch-style drags up and down the list, each released into a fling (Compose ignores
-#         mouse drags, PointerType.Mouse, so Compose apps don't scroll in the drag segments);
+#   drag: left-button drags up and down the list, each released into a fling (they reach the
+#         app with a finger tool type, so Compose lists follow them as touch);
 #   drag500: the same drags at 500 motion events a second (a gaming mouse; drag is 60);
 #   swipe: touchpad scrolls (finger axis events at 120 Hz, then an axis stop);
 #   wheel: bursts of mouse-wheel notches 16 ms apart.

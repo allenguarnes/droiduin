@@ -9,8 +9,8 @@
 # fifth selects non-editable selectable text with the mouse and keys and copies it (and
 # checks requestFocusFromTouch leaving touch mode), a sixth checks that screen wake locks and
 # keep-screen-on put a Wayland idle inhibitor on the window (and partial wake locks don't), a
-# seventh sets the cursor from views' pointer icons, and an eighth (headless) feeds an
-# EditText input method edits.
+# seventh sets the cursor from views' pointer icons, an eighth scrolls a row of chips by mouse
+# drag and Shift+wheel, and a ninth (headless) feeds an EditText input method edits.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -337,6 +337,59 @@ target/debug/wl-inject --log "$plog" --script "$root/cursor-steps" -- \
     grep -v '\[INFO\]' "$plog" >&2 || true
     exit 1
 }
+# Mouse drags scroll like touch: a row of 150 px chips in a HorizontalScrollView (100 px tall)
+# dragged left with the left button scrolls it without clicking a chip, and the gesture arrives
+# from the mouse with a finger tool type (what Compose's scrollables need; the selectable text
+# phase above checks that drag selection still works). A click still clicks, a held press
+# still long-clicks, a right-button gesture keeps the mouse tool type, and Shift+wheel scrolls
+# the row sideways (ACTION_SCROLL on AXIS_HSCROLL, without Shift in its meta state).
+dlog=$root/drag.log
+cat > "$root/drag-steps" <<'EOF'
+wait-log "^I/Window: First frame on screen" 30000
+drag 1000 50 400 50 300
+wait-log "^D/Drag: up scrollX=[1-9]"
+# The row flings on; a press while it moves only stops it.
+wait 3000
+click 75 50
+wait-log "^D/Drag: click Chip [0-9]*$"
+down 75 50
+wait 1000
+up
+wait-log "^D/Drag: long Chip [0-9]*$"
+click 75 50 right
+wait-log "^D/Drag: down tool=3 source=0x2002$"
+keydown Shift_L
+scroll 640 50 0 2
+keyup Shift_L
+wait-log "^D/Drag: wheel "
+key Escape
+wait-exit 30000
+EOF
+target/debug/wl-inject --log "$dlog" --script "$root/drag-steps" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dinteractive.drag=1 \
+    tests/apks/interactive/build/interactive.apk || {
+    echo "FAIL: drag phase failed; app log:" >&2
+    grep -v '\[INFO\]' "$dlog" >&2 || true
+    exit 1
+}
+got=$(grep '^D/Drag: ' "$dlog" | sed 's/^D\/Drag: //; s/scrollX=[1-9][0-9]*/scrollX=N/; s/Chip [0-9]*/Chip/')
+want='down tool=1 source=0x2002
+up scrollX=N
+down tool=1 source=0x2002
+up scrollX=N
+click Chip
+down tool=1 source=0x2002
+long Chip
+up scrollX=N
+down tool=3 source=0x2002
+up scrollX=N
+wheel h=2.0 v=0.0 shift=false moved=true'
+if [ "$got" != "$want" ]; then
+    echo "FAIL: mouse drag scrolling: got" >&2
+    echo "$got" >&2
+    exit 1
+fi
 # Input methods: cage offers no zwp_text_input_v3, so the app (headless) feeds its focused
 # EditText the edits the display layer hands over after converting the protocol's events
 # (byte offsets to UTF-16 is unit-tested in display/text_input.rs): preedit as underlined
@@ -370,4 +423,4 @@ if [ "$got" != "$want" ]; then
 fi
 log=$ilog
 check "EditText served" '^D/InputMethodManager: serving android.widget.EditText inputType 0x20001$'
-echo "ok: input (5 clicks, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links; back callbacks; selectable text; idle inhibit; input method edits)"
+echo "ok: input (5 clicks, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links; back callbacks; selectable text; idle inhibit; drag and Shift+wheel scrolling; input method edits)"

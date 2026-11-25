@@ -37,6 +37,9 @@ pub enum Event {
         x: f32,
         y: f32,
         kind: PointerKind,
+        /// The keyboard's modifiers at the event: `wl_keyboard.modifiers` follows a modifier's
+        /// own key event, so only pointer events see a held Shift (Shift+wheel, Shift+click).
+        modifiers: Modifiers,
     },
     Touch {
         window: WindowId,

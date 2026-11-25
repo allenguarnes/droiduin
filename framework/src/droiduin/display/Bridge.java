@@ -297,28 +297,34 @@ final class Bridge {
         }
     }
 
-    /** {@code kind}: 0 enter, 1 leave, 2 motion, 3 button down, 4 button up. */
-    private static void onPointer(int id, int kind, float x, float y, int button) {
+    /**
+     * {@code kind}: 0 enter, 1 leave, 2 motion, 3 button down, 4 button up; {@code metaState}:
+     * the keyboard's modifiers at the event.
+     */
+    private static void onPointer(int id, int kind, float x, float y, int button,
+            int metaState) {
         Surface w = window(id);
         if (w != null && (kind == 3 || kind == 4) && sideButton(w, kind == 3, button)) {
             return;
         }
         if (w != null && !blocked(w, kind == 3, kind == 4, kind == 2)) {
-            w.input().pointer(w.root(), kind, x - w.insetLeft(), y - w.insetTop(), button);
+            w.input().pointer(w.root(), kind, x - w.insetLeft(), y - w.insetTop(), button,
+                    metaState);
         }
     }
 
     /**
      * A scroll at {@code (x, y)}: {@code dx}/{@code dy} in px (positive: right, down) and
      * wheel detents {@code stepsX}/{@code stepsY} (0 for smooth sources); {@code finger}: a
-     * touchpad (or other continuous) source, which ends its scroll with {@code stop}.
+     * touchpad (or other continuous) source, which ends its scroll with {@code stop};
+     * {@code metaState}: the keyboard's modifiers at the event.
      */
     private static void onScroll(int id, float x, float y, float dx, float dy, int stepsX,
-            int stepsY, boolean finger, boolean stop) {
+            int stepsY, boolean finger, boolean stop, int metaState) {
         Surface w = window(id);
         if (w != null && !WindowManagerGlobal.getInstance().isTouchBlocked(w.root())
                 && w.input().scroll(w.root(), x - w.insetLeft(), y - w.insetTop(), dx, dy,
-                        stepsX, stepsY, finger, stop)) {
+                        stepsX, stepsY, finger, stop, metaState)) {
             Log.i(TAG, "Back from a touchpad swipe");
             key(w, true, KeyEvent.KEYCODE_BACK, 0);
             key(w, false, KeyEvent.KEYCODE_BACK, 0);

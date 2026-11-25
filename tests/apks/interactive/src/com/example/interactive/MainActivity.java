@@ -45,7 +45,9 @@ import android.widget.TextView;
  * position (tag {@code Size}), and the R key toggles the requested orientation between
  * portrait and landscape. Where no input can be sent (a floating compositor), the value
  * {@code turn} requests portrait a second after the Activity starts and finishes a second
- * after that, and {@code exit} only finishes a second after it starts.
+ * after that, and {@code exit} only finishes a second after it starts. With
+ * {@code interactive.drag}, a row of chips scrolls sideways ({@link #showChipRow}, tag
+ * {@code Drag}).
  */
 public class MainActivity extends Activity {
     private TextView status;
@@ -101,6 +103,73 @@ public class MainActivity extends Activity {
         if (System.getProperty("interactive.window") != null) {
             logSize();
         }
+        if (System.getProperty("interactive.drag") != null) {
+            showChipRow();
+        }
+    }
+
+    /**
+     * A HorizontalScrollView 100 px tall across the window's top with 30 Buttons ("Chip 0"
+     * to "Chip 29") 150 px wide. Logs each gesture's DOWN (tool type, source) and UP (scroll
+     * position), chip clicks and long clicks, and each ACTION_SCROLL (axes, Shift) with
+     * whether it moved the row.
+     */
+    private void showChipRow() {
+        final android.widget.HorizontalScrollView row =
+                new android.widget.HorizontalScrollView(this) {
+                    @Override
+                    public boolean dispatchTouchEvent(android.view.MotionEvent e) {
+                        if (e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
+                            Log.d("Drag", "down tool=" + e.getToolType(0) + " source=0x"
+                                    + Integer.toHexString(e.getSource()));
+                        }
+                        boolean handled = super.dispatchTouchEvent(e);
+                        if (e.getActionMasked() == android.view.MotionEvent.ACTION_UP) {
+                            Log.d("Drag", "up scrollX=" + getScrollX());
+                        }
+                        return handled;
+                    }
+
+                    @Override
+                    public boolean dispatchGenericMotionEvent(android.view.MotionEvent e) {
+                        if (e.getActionMasked() != android.view.MotionEvent.ACTION_SCROLL) {
+                            return super.dispatchGenericMotionEvent(e);
+                        }
+                        int before = getScrollX();
+                        boolean handled = super.dispatchGenericMotionEvent(e);
+                        Log.d("Drag", "wheel h="
+                                + e.getAxisValue(android.view.MotionEvent.AXIS_HSCROLL)
+                                + " v=" + e.getAxisValue(android.view.MotionEvent.AXIS_VSCROLL)
+                                + " shift=" + ((e.getMetaState() & KeyEvent.META_SHIFT_ON) != 0)
+                                + " moved=" + (getScrollX() > before));
+                        return handled;
+                    }
+                };
+        LinearLayout chips = new LinearLayout(this);
+        for (int i = 0; i < 30; i++) {
+            final android.widget.Button chip = new android.widget.Button(this);
+            chip.setText("Chip " + i);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    Log.d("Drag", "click " + chip.getText());
+                }
+            });
+            chip.setOnLongClickListener(new View.OnLongClickListener() {
+                @Override
+                public boolean onLongClick(View v) {
+                    Log.d("Drag", "long " + chip.getText());
+                    return true;
+                }
+            });
+            chips.addView(chip, new LinearLayout.LayoutParams(150, 100));
+        }
+        row.addView(chips);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.addView(row, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                100));
+        setContentView(root);
     }
 
     /** Logs the display size the app sees whenever its content is laid out at a new size. */
