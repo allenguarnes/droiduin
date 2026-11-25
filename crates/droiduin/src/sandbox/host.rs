@@ -390,7 +390,7 @@ impl Host {
                     .collect::<io::Result<Vec<_>>>()?;
                 let package = crate::install::install_for(&self.package, &apks)
                     .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?;
-                super::attach_package(&self.package, &package)?;
+                super::attach_package(&self.prefix.root, &self.package, &package)?;
                 Ok(vec![package])
             }
             ["uninstall", package] => {
@@ -481,7 +481,7 @@ impl Host {
             return Ok(Vec::new());
         }
         let wanted: Vec<(PathBuf, bool)> = paths.iter().map(|p| (p.clone(), write)).collect();
-        let inside = super::attach(&self.package, &wanted)?;
+        let inside = super::attach(&self.prefix.root, &self.package, &wanted)?;
         let mut out = Vec::new();
         let mut picked = self.picked.lock().unwrap_or_else(|e| e.into_inner());
         for (path, inside) in paths.into_iter().zip(inside) {

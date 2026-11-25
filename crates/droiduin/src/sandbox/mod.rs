@@ -10,7 +10,7 @@
 //!   from is taken back.
 //! - the `run` process itself, which enters a new user, mount and PID namespace, builds the
 //!   view ([`mounts`]), then waits: it forwards signals, and binds files that later "open
-//!   with" runs pass in (a socket only host processes reach, `<runtime>/droiduin/<pkg>.attach`).
+//!   with" runs pass in (a socket only host processes reach, `<run dir>.attach`).
 //! - PID 1 of the namespace: mounts a fresh `/proc` in the view and becomes the supervisor of
 //!   the app's processes (`crate::supervisor`), which never pivots and is not dumpable (an
 //!   app process could otherwise trace it, and it still sees the host).
@@ -20,14 +20,19 @@
 //!
 //! The view hides the home, `/mnt`, `/media`, `/run` (but the Wayland and PipeWire sockets
 //! and the resolver), `/tmp`, `/var/tmp`, the prefix (but this app's dirs) and most of
-//! `/dev`. The per-run dir (`<runtime>/droiduin/<pkg>/`) holds the proxy sockets, which the
-//! bus environment variables point at, the host socket (`DROIDUIN_HOST_SOCKET`), and
-//! `docs/<n>/<name>`: "open with" files, each bound in alone, with the intent's URI
-//! rewritten to it (Flatpak's document portal does the same). Files and folders the app
-//! gets from the desktop's file chooser are bound there the same way: at pick time by the
-//! waiting `run` (the host process asks it), and at later launches from the grants the app
-//! kept (`settings::DocumentGrant`), read-only unless the grant allows writing. Only what
-//! was picked is bound, never its folder.
+//! `/dev`. The per-run dir ([`run_dir`]) holds the proxy sockets, which the bus environment
+//! variables point at, the host socket (`DROIDUIN_HOST_SOCKET`), and `docs/<n>/<name>`:
+//! "open with" files, each bound in alone, with the intent's URI rewritten to it (Flatpak's
+//! document portal does the same). Files and folders the app gets from the desktop's file
+//! chooser are bound there the same way: at pick time by the waiting `run` (the host process
+//! asks it), and at later launches from the grants the app kept (`settings::DocumentGrant`),
+//! read-only unless the grant allows writing. Only what was picked is bound, never its
+//! folder.
+//!
+//! The per-run dir and the attach socket are keyed by prefix and package, so runs of one
+//! package from two prefixes (a test run beside the desktop's app) keep their own sockets and
+//! host process; within a prefix, one run per package (`prefix::instance`) owns them and
+//! empties a previous run's dir at start.
 //!
 //! Shared storage follows the storage permission: Allow shows `data/media/0` with the
 //! mapped host folders over `Download`, `Pictures`, ...; anything else an app-only
@@ -128,23 +133,38 @@ struct Doc {
     write: bool,
 }
 
-/// `$XDG_RUNTIME_DIR/droiduin` (else a per-user dir in `/tmp`).
-fn runtime_dir() -> PathBuf {
-    match env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
+/// The per-run dir of `package` run from `prefix`: `$XDG_RUNTIME_DIR/droiduin/<id>` (else
+/// under a per-user dir in `/tmp`), `<id>` a hash of the prefix's canonical path and the
+/// package. Runs of one package from two prefixes keep apart, and the sockets in it fit in
+/// `sun_path` whatever the package name's length.
+fn run_dir(prefix: &Path, package: &str) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt as _;
+    let base = match env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
         Some(dir) => PathBuf::from(dir).join("droiduin"),
         // SAFETY: getuid cannot fail.
         None => PathBuf::from(format!("/tmp/droiduin-{}", unsafe { libc::getuid() })),
-    }
+    };
+    let canonical = fs::canonicalize(prefix).unwrap_or_else(|_| prefix.to_owned());
+    let mut key = canonical.into_os_string().into_vec();
+    key.push(0);
+    key.extend_from_slice(package.as_bytes());
+    base.join(format!("{:012x}", crate::jvm::fnv1a(&key) >> 16))
 }
 
-/// The socket of `package`'s waiting `run`, which binds files into its sandbox.
-fn attach_socket(package: &str) -> PathBuf {
-    runtime_dir().join(format!("{package}.attach"))
+/// The socket of `package`'s waiting `run` from `prefix`, which binds files into its sandbox:
+/// beside the per-run dir, which the app sees.
+fn attach_socket(prefix: &Path, package: &str) -> PathBuf {
+    run_dir(prefix, package).with_extension("attach")
 }
 
-/// Asks the waiting `run` of sandboxed `package` to bind each host path in (read-write when
-/// its flag says so); returns each one's path in the sandbox, empty where binding failed.
-pub(crate) fn attach(package: &str, paths: &[(PathBuf, bool)]) -> io::Result<Vec<PathBuf>> {
+/// Asks the waiting `run` of sandboxed `package` from `prefix` to bind each host path in
+/// (read-write when its flag says so); returns each one's path in the sandbox, empty where
+/// binding failed.
+pub(crate) fn attach(
+    prefix: &Path,
+    package: &str,
+    paths: &[(PathBuf, bool)],
+) -> io::Result<Vec<PathBuf>> {
     let request: Vec<String> = paths
         .iter()
         .map(|(p, write)| match write {
@@ -152,7 +172,7 @@ pub(crate) fn attach(package: &str, paths: &[(PathBuf, bool)]) -> io::Result<Vec
             false => format!("{READ_ONLY}{}", p.display()),
         })
         .collect();
-    let reply = send(&attach_socket(package), &request)?;
+    let reply = send(&attach_socket(prefix, package), &request)?;
     Ok(reply.split('\0').map(PathBuf::from).collect())
 }
 
@@ -179,11 +199,14 @@ const READ_ONLY: &str = "ro:";
 /// Marks an attach request for an installed package's app dir, bound at its own path.
 const PACKAGE: &str = "pkg:";
 
-/// Asks the waiting `run` of sandboxed `package` to bind the app dir of installed package
-/// `other` in, read-only, at its own path (it became visible to the app). Nothing to do
-/// when no sandboxed run answers.
-pub(crate) fn attach_package(package: &str, other: &str) -> io::Result<()> {
-    match send(&attach_socket(package), &[format!("{PACKAGE}{other}")]) {
+/// Asks the waiting `run` of sandboxed `package` from `prefix` to bind the app dir of
+/// installed package `other` in, read-only, at its own path (it became visible to the app).
+/// Nothing to do when no sandboxed run answers.
+pub(crate) fn attach_package(prefix: &Path, package: &str, other: &str) -> io::Result<()> {
+    match send(
+        &attach_socket(prefix, package),
+        &[format!("{PACKAGE}{other}")],
+    ) {
         Ok(reply) if reply.is_empty() => Err(io::Error::other(format!("{other} not bound in"))),
         _ => Ok(()),
     }
@@ -193,14 +216,13 @@ impl Sandbox {
     /// `prefix` must be canonical (the view binds parts of it at their paths).
     pub(crate) fn new(prefix: &Prefix, package: &str) -> io::Result<Sandbox> {
         let permissions = Permissions::load(&settings::permissions_path(&prefix.root))?;
-        let runtime = runtime_dir();
         Ok(Sandbox {
             package: package.to_owned(),
             prefix: prefix.root.clone(),
             full_access: permissions.full_access(package),
             permissions,
-            run_dir: runtime.join(package),
-            attach: attach_socket(package),
+            run_dir: run_dir(&prefix.root, package),
+            attach: attach_socket(&prefix.root, package),
             docs: Vec::new(),
         })
     }
@@ -464,7 +486,8 @@ impl Sandbox {
         self.wait(init, &view.root)
     }
 
-    /// Empties the per-run dir (sockets and mount points of a previous run).
+    /// Empties the per-run dir (sockets and mount points of this prefix's previous run of the
+    /// package; one runs at a time, `prefix::instance`).
     fn prepare_run_dir(&self) -> io::Result<()> {
         let parent = self.run_dir.parent().unwrap_or(Path::new("/"));
         fs::DirBuilder::new()
@@ -887,4 +910,29 @@ fn receive(stream: &mut UnixStream) -> io::Result<Vec<String>> {
         .collect();
     strings.pop();
     Ok(strings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_dirs_are_per_prefix_and_package() {
+        let dir = std::env::temp_dir().join(format!("droiduin-run-dir-{}", std::process::id()));
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        std::os::unix::fs::symlink(&a, dir.join("link")).unwrap();
+        let pkg = "com.example.app";
+        let ra = run_dir(&a, pkg);
+        assert_ne!(ra, run_dir(&b, pkg));
+        assert_ne!(ra, run_dir(&a, "com.example.other"));
+        // The canonical path: a prefix named through a symlink is the same prefix.
+        assert_eq!(ra, run_dir(&dir.join("link"), pkg));
+        // Fixed length, whatever the package's.
+        let long = "x".repeat(200);
+        assert_eq!(ra.as_os_str().len(), run_dir(&a, &long).as_os_str().len());
+        assert_eq!(attach_socket(&a, pkg), ra.with_extension("attach"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

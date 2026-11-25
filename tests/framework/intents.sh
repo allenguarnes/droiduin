@@ -127,7 +127,7 @@ printf 'first line\nsecond\n' > "$work/note one.txt"
 later --view "$work/note one.txt"
 wait_for "$log" 'text=first line$'
 # The sandbox passes the file in alone, under its per-run dir.
-grep -qx "D/Intents: View.onNewIntent pid=$pid data=file:///.*/droiduin/com.example.intents/docs/[0-9]*/note%20one.txt type=text/plain n=-1 s=null text=first line" "$log" ||
+grep -qx "D/Intents: View.onNewIntent pid=$pid data=file:///.*/droiduin/[0-9a-f]*/docs/[0-9]*/note%20one.txt type=text/plain n=-1 s=null text=first line" "$log" ||
     fail "the file URI did not arrive typed: $(grep 'text=' "$log")"
 
 # --- 3. dynamic shortcuts ------------------------------------------------------------------

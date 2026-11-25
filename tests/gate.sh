@@ -13,8 +13,8 @@
 # and memory: min(nproc/4, (MemAvailable - reserve_mb) / job_mb, 8), at least 1. Each step
 # also waits to start until job_mb + reserve_mb is available, so other load on the machine
 # slows the gate down instead of pushing it into swap. Each step gets its own XDG_DATA_HOME
-# (target/gate/xdg/<step>) and XDG_RUNTIME_DIR (droiduin keys sandbox sockets by package
-# there), and test APKs are built once per run (tests/apks/once.sh).
+# (target/gate/xdg/<step>) and XDG_RUNTIME_DIR (sandbox sockets live there), and test APKs
+# are built once per run (tests/apks/once.sh).
 # Each result line shows the step's time; then the total. The last line is `gate passed` or
 # `gate failed: <steps>`.
 set -eu
