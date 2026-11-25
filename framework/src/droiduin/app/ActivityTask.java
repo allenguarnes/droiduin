@@ -458,6 +458,16 @@ public final class ActivityTask {
                 }
                 return;
             }
+            if (!blocked && n == 1 && Uninstaller.handles(intent)) {
+                Launcher top = top();
+                Activity host = caller != null ? caller : top != null ? top.activity() : null;
+                if (host != null) {
+                    Uninstaller.start(intent, host, caller, requestCode);
+                } else {
+                    android.util.Log.w("ActivityTask", "No window to ask in for " + intent);
+                }
+                return;
+            }
             if (!blocked && n == 1 && DocumentPicker.handles(intent)) {
                 DocumentPicker.start(intent, caller, requestCode);
                 return;

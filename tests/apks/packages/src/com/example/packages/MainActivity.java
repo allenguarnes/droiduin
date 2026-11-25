@@ -31,7 +31,9 @@ import java.util.concurrent.TimeUnit;
  * what it sees for tests/framework/packages.sh. The intent extra {@code step} picks the run:
  * {@code refused} (no "install unknown apps" access: the commit waits for the user, and the
  * app abandons it), {@code install} (with the access) or {@code uninstall}; {@code splits}
- * installs the split app (assets/split/: a base APK and its splits) through one session.
+ * installs the split app (assets/split/: a base APK and its splits) through one session;
+ * {@code delete} asks the system to uninstall itself (refused), then the plugin twice through
+ * ACTION_UNINSTALL_PACKAGE and ACTION_DELETE (the test cancels, then confirms the dialog).
  */
 public class MainActivity extends Activity {
     static final String TAG = "Packages";
@@ -44,6 +46,7 @@ public class MainActivity extends Activity {
 
     private final BlockingQueue<Intent> mStatuses = new LinkedBlockingQueue<>();
     private final BlockingQueue<Intent> mPackageEvents = new LinkedBlockingQueue<>();
+    private final BlockingQueue<String> mResults = new LinkedBlockingQueue<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -75,6 +78,8 @@ public class MainActivity extends Activity {
                     uninstall();
                 } else if ("splits".equals(step)) {
                     splits();
+                } else if ("delete".equals(step)) {
+                    delete();
                 } else {
                     Log.e(TAG, "unknown step " + step);
                 }
@@ -205,6 +210,31 @@ public class MainActivity extends Activity {
         log("uninstall " + done.getIntExtra(PackageInstaller.EXTRA_STATUS, 99) + " event="
                 + (removed != null ? removed.getAction() + " " + removed.getData() : null)
                 + " after=" + visible(EXT));
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        mResults.add(requestCode + " " + resultCode + " result="
+                + (data != null ? data.getIntExtra("android.intent.extra.INSTALL_RESULT", 99)
+                        : null));
+    }
+
+    /** Asks the system to uninstall {@code pkg} for a result; what came back. */
+    private String askDelete(String action, String pkg, int code) throws InterruptedException {
+        Intent intent = new Intent(action, android.net.Uri.parse("package:" + pkg))
+                .putExtra(Intent.EXTRA_RETURN_RESULT, true);
+        runOnUiThread(() -> startActivityForResult(intent, code));
+        return mResults.poll(120, TimeUnit.SECONDS);
+    }
+
+    private void delete() throws Exception {
+        log("delete self " + askDelete(Intent.ACTION_DELETE, getPackageName(), 1));
+        log("delete cancel " + askDelete(Intent.ACTION_UNINSTALL_PACKAGE, EXT, 2)
+                + " after=" + visible(EXT));
+        log("delete ok " + askDelete(Intent.ACTION_DELETE, EXT, 3));
+        Intent removed = mPackageEvents.poll(10, TimeUnit.SECONDS);
+        log("delete event=" + (removed != null ? removed.getAction() + " " + removed.getData()
+                : null) + " after=" + visible(EXT));
     }
 
     /** The split app's base APK and splits, written to one session and committed. */
