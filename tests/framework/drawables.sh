@@ -17,7 +17,8 @@
 # Canvases.java; drawable, resource and RenderNode checks in MainActivity. Prints the app's
 # decode, cache, bitmap replay and canvas batch timings.
 # offsets, then re-recorded alone, then discarded; view trees drawn the same way: custom child
-# drawing order and Z order (pixels and tap hit-testing), clip to a round-rect outline,
+# drawing order and Z order (pixels and tap hit-testing), clip to a round-rect outline, a
+# frame rounding whatever setBackground gets (setBackgroundColor goes through it: a pill),
 # foreground gravity (a color without intrinsic height under fill_horizontal|top), foreground
 # tint and foregroundInsidePadding (framework screen_simple's content frame keeps its
 # foreground inside the padding), view overlays (a drawable and a view above a group's
@@ -123,6 +124,10 @@ D/Drawables: probe order z = ff00ff00
 D/Drawables: order tap reversed=red z=green
 D/Drawables: probe outline clip corner = ffffffff
 D/Drawables: probe outline clip center = ff0000ff
+D/Drawables: probe pill path corner = ffffffff
+D/Drawables: probe pill path center = ffff0169
+D/Drawables: probe pill node corner = ffffffff
+D/Drawables: probe pill node center = ffff0169
 D/Drawables: probe foreground top gravity = ff0000ff
 D/Drawables: probe foreground fill = ffffffff
 D/Drawables: probe foreground tint = ff00ff00
