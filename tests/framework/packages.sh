@@ -155,7 +155,8 @@ $d uninstall "$split" > /dev/null
 
 # Bundles: an .apkm installs the split for this device's ABI (x86_64) and every other split; a
 # bundletool .apks (splits/, standalones/ skipped) the same; an .xapk with arm64-v8a code only
-# is refused before anything is installed; an .xapk's OBB file goes to the app's OBB dir; an
+# is refused before anything is installed; an .xapk's OBB file goes to the app's OBB dir in
+# data/media/0 (whatever its storage permission) and goes with the app; an
 # APK that is not a zip (an older, encrypted .apkm) is refused. The extracted APKs are removed.
 bd=$t/bundles
 a=$b/abi
@@ -192,11 +193,12 @@ $d uninstall "$split" > /dev/null
 check "arm-only xapk" "droiduin: $bd/arm.xapk: native code for arm64-v8a only, not x86_64 (this device's ABI): look for an x86_64 or universal download" \
     "$(bundle arm.xapk)"
 check "arm-only xapk: nothing installed" "" "$(ls "$t/prefix/data/app" | grep split || true)"
-obb=$t/prefix/data/media/private/$split/Android/obb/$split
+obb=$t/prefix/data/media/0/Android/obb/$split
 check "xapk" "Expansion files main.2.$split.obb in $obb" "$(bundle app.xapk)"
 check "xapk files" "base.apk split_config.x86_64.apk " "$(split_files)"
 check "xapk obb" expansion "$(cat "$obb/main.2.$split.obb")"
 $d uninstall "$split" > /dev/null
+check "xapk obb uninstalled" "" "$(ls -d "$obb" 2>/dev/null || true)"
 check "encrypted apkm" "droiduin: $bd/old.apkm: base.apk is not an APK (encrypted? older .apkm files are: download it again)" \
     "$(bundle old.apkm)"
 check "bundles cleaned up" "" "$(ls -A "$t/prefix/data/app" | grep bundle || true)"

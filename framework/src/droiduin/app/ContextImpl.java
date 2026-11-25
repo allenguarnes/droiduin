@@ -205,10 +205,16 @@ public final class ContextImpl extends Context {
         return new File(new File(mDataDir, "shared_prefs"), name + ".xml");
     }
 
-    /** {@code <external storage>/Android/<kind>/<package>}, as on Android. */
+    /**
+     * {@code <external storage>/Android/<kind>/<package>}, as on Android. The app's
+     * {@code data} and {@code obb} dirs always live in the prefix's {@code data/media/0},
+     * whatever its storage permission ({@code droiduin run} binds them into the storage the
+     * app sees; without the sandbox's mounts they are used there directly).
+     */
     private File externalAppDir(String kind) {
-        return new File(android.os.Environment.getExternalStorageDirectory(),
-                "Android/" + kind + "/" + mPackageName);
+        File storage = kind.equals("media") ? android.os.Environment.getExternalStorageDirectory()
+                : new File(android.os.Environment.getDataDirectory(), "media/0");
+        return new File(storage, "Android/" + kind + "/" + mPackageName);
     }
 
     /** {@code base/name}; names with a path separator are rejected, as on Android. */

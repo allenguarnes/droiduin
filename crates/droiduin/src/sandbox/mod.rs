@@ -36,7 +36,8 @@
 //!
 //! Shared storage follows the storage permission: Allow shows `data/media/0` with the
 //! mapped host folders over `Download`, `Pictures`, ...; anything else an app-only
-//! `data/media/private/<pkg>`. `Android/data/<pkg>` stays in `data/media/0` in every mode.
+//! `data/media/private/<pkg>`. The app's own dirs ([`OWN_DIRS`]: `Android/data/<pkg>`,
+//! `Android/obb/<pkg>`) stay in `data/media/0` in every mode, other apps' are hidden.
 //!
 //! Without unprivileged user namespaces (or with `DROIDUIN_NO_USERNS=1`, for tests) the app
 //! runs on the host with a warning, the `run` process supervising its processes, the framework maps storage from properties
@@ -68,6 +69,10 @@ use crate::{
     launch,
     supervisor::{self, Role},
 };
+
+/// Dirs of shared storage where each app has one of its own (`<dir>/<pkg>`), kept in
+/// `data/media/0` whatever the storage permission, and dropped with the app.
+pub(crate) const OWN_DIRS: [&str; 2] = ["Android/data", "Android/obb"];
 
 /// Where a sandboxed app finds the host socket.
 pub(crate) const HOST_SOCKET_ENV: &str = "DROIDUIN_HOST_SOCKET";
@@ -294,13 +299,11 @@ impl Sandbox {
 
     fn storage(&self) -> mounts::Storage {
         let media0 = self.prefix.join("data/media/0");
-        let ext_rel = PathBuf::from("Android/data").join(&self.package);
         let (root, folders) = shared_storage(&self.prefix, &self.package, &self.permissions);
         mounts::Storage {
             hide_others: root == media0,
             root,
-            ext: media0.join(&ext_rel),
-            ext_rel,
+            own: OWN_DIRS.map(|d| Path::new(d).join(&self.package)).to_vec(),
             folders,
             media0,
         }
