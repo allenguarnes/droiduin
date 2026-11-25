@@ -17,6 +17,7 @@ pub struct Prefs {
 
 impl Prefs {
     pub fn new(cx: &mut gpui::App, root: &std::path::Path) -> Entity<Prefs> {
+        prune_uninstalled(root);
         let path = settings::store_path(root);
         cx.new(|cx: &mut Context<Prefs>| {
             let (tx, rx) = async_channel::unbounded();
@@ -110,5 +111,73 @@ impl Prefs {
         self.snapshot.store = store;
         eprintln!("hub: settings saved: {:?}", self.snapshot.effective);
         cx.notify();
+    }
+}
+
+/// Drops the permissions of packages that are no longer installed, which uninstalls before
+/// they forgot an app's permissions (or an app still running when it was uninstalled) left
+/// behind. Runs under the permissions' lock (see `settings::retain_apps`); an app counts as
+/// installed while it is listed, its app dir exists, or it runs, and an unreadable package
+/// list keeps everything.
+fn prune_uninstalled(root: &std::path::Path) {
+    let prefix = prefix::Prefix {
+        root: root.to_owned(),
+    };
+    let mut listed = None;
+    let result = settings::retain_apps(&settings::permissions_path(root), |package| {
+        let listed = listed.get_or_insert_with(|| prefix::packages::read(&prefix.packages_list()));
+        let Ok(listed) = listed else {
+            return true;
+        };
+        let keep = listed.iter().any(|p| p.name == package)
+            || prefix.app_dir(package).exists()
+            || prefix::instance::running(&prefix.data_dir(package), prefix::APP_INSTANCE);
+        if !keep {
+            eprintln!("hub: forgot the permissions of {package} (not installed)");
+        }
+        keep
+    });
+    if let Err(e) = result {
+        eprintln!("hub: pruning permissions failed: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use settings::{Grant, Group};
+
+    #[test]
+    fn prunes_only_packages_not_installed() {
+        let root = std::env::temp_dir().join(format!("hub-prune-{}", std::process::id()));
+        let prefix = prefix::Prefix { root: root.clone() };
+        prefix::packages::update(&prefix.packages_list(), |list| {
+            list.push(prefix::packages::Package {
+                name: "listed.app".into(),
+                version_code: 1,
+                version_name: "1".into(),
+                label: "Listed".into(),
+                apk: String::new(),
+                install_time_ms: 0,
+            })
+        })
+        .unwrap();
+        // Being installed: its app dir is in place, its line not written yet.
+        std::fs::create_dir_all(prefix.app_dir("installing.app")).unwrap();
+        let path = settings::permissions_path(&root);
+        settings::update_permissions(&path, |p| {
+            for pkg in ["listed.app", "installing.app", "gone.app"] {
+                p.set_grant(pkg, Group::Location, Some(Grant::Allow));
+            }
+        })
+        .unwrap();
+
+        prune_uninstalled(&root);
+        let p = settings::Permissions::load(&path).unwrap();
+        assert_eq!(
+            p.apps.keys().collect::<Vec<_>>(),
+            ["installing.app", "listed.app"]
+        );
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

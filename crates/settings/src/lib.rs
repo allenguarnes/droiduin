@@ -92,7 +92,7 @@ pub use host::Host;
 pub use palette::{DynamicColors, NAMES as PALETTE_NAMES, Palette, SHADES as PALETTE_SHADES};
 pub use permissions::{
     AccessLog, AppPermissions, Grant, Group, NewRequests, Permissions, Place, access_log_path,
-    forget_app, parse_coordinates, parse_locale_tags, permissions_path,
+    forget_app, parse_coordinates, parse_locale_tags, permissions_path, reset_app, retain_apps,
     update as update_permissions,
 };
 pub use storage::{Folder, Mapping, UserDirs};

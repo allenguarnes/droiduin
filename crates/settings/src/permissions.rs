@@ -770,15 +770,44 @@ impl AccessLog {
 }
 
 /// Removes `package` from the permissions at `permissions` and from the access log next to
-/// them (uninstall).
+/// them (uninstall, and a first install: as on Android, an app installed again starts with
+/// nothing remembered).
 pub fn forget_app(permissions: &Path, package: &str) -> io::Result<()> {
+    retain_apps(permissions, |p| p != package)
+}
+
+/// Keeps only the apps `keep` accepts in the permissions at `permissions` and in the access
+/// log next to them. `keep` runs under the permissions' lock, which an install takes to add
+/// its app only after listing the package, so checking the installed packages there never
+/// drops an app being installed.
+pub fn retain_apps(permissions: &Path, mut keep: impl FnMut(&str) -> bool) -> io::Result<()> {
+    update(permissions, |p| p.apps.retain(|package, _| keep(package)))?;
+    retain_access(permissions, keep)
+}
+
+/// Forgets what `package` was allowed and given (clear data, as Android resets an app's
+/// runtime permissions and URI grants): its answers, kept files and folders, the languages
+/// it declared at run time, and its access log. The user's choices for it in the hub
+/// (window, languages, device, sandbox, installing apps) stay.
+pub fn reset_app(permissions: &Path, package: &str) -> io::Result<()> {
     update(permissions, |p| {
-        p.apps.remove(package);
+        if let Some(app) = p.apps.get_mut(package) {
+            app.grants.clear();
+            app.documents.clear();
+            app.locale_config = None;
+        }
     })?;
+    retain_access(permissions, |p| p != package)
+}
+
+/// Keeps only the apps `keep` accepts in the access log next to `permissions`.
+fn retain_access(permissions: &Path, mut keep: impl FnMut(&str) -> bool) -> io::Result<()> {
     let path = permissions.with_file_name("permission_access.toml");
     let _lock = lock(&path)?;
     let mut log = AccessLog::load(&path)?;
-    if log.apps.remove(package).is_some() {
+    let before = log.apps.len();
+    log.apps.retain(|package, _| keep(package));
+    if log.apps.len() != before {
         log.save(&path)?;
     }
     Ok(())
@@ -1054,6 +1083,46 @@ mod tests {
         assert!(!Permissions::load(&path).unwrap().apps.contains_key("a.b"));
         let left = AccessLog::load(&log).unwrap();
         assert_eq!(left.apps.keys().collect::<Vec<_>>(), ["c.d"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn retain_and_reset_apps() {
+        let dir = std::env::temp_dir().join(format!("permissions-retain-{}", std::process::id()));
+        let path = permissions_path(&dir);
+        let log = access_log_path(&dir);
+        update(&path, |p| {
+            for pkg in ["a.b", "c.d", "e.f"] {
+                p.set_grant(pkg, Group::Location, Some(Grant::Allow));
+            }
+            let app = p.apps.get_mut("a.b").unwrap();
+            app.window = Some(SizeMode::Resizable);
+            app.full_access = true;
+            app.locale_config = Some(vec!["fr".into()]);
+            app.documents
+                .push(DocumentGrant::parse("/x", "tree write 1").unwrap());
+        })
+        .unwrap();
+        for pkg in ["a.b", "c.d", "e.f"] {
+            AccessLog::record(&log, pkg, Group::Location, 1).unwrap();
+        }
+
+        retain_apps(&path, |p| p != "c.d").unwrap();
+        let p = Permissions::load(&path).unwrap();
+        assert_eq!(p.apps.keys().collect::<Vec<_>>(), ["a.b", "e.f"]);
+        let left = AccessLog::load(&log).unwrap();
+        assert_eq!(left.apps.keys().collect::<Vec<_>>(), ["a.b", "e.f"]);
+
+        // Clear data: answers, kept documents and run-time locale config go; the hub's
+        // choices stay.
+        reset_app(&path, "a.b").unwrap();
+        let app = &Permissions::load(&path).unwrap().apps["a.b"];
+        assert!(app.grants.is_empty() && app.documents.is_empty());
+        assert_eq!(app.locale_config, None);
+        assert!(app.full_access);
+        assert_eq!(app.window, Some(SizeMode::Resizable));
+        let left = AccessLog::load(&log).unwrap();
+        assert_eq!(left.apps.keys().collect::<Vec<_>>(), ["e.f"]);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

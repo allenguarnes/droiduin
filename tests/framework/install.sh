@@ -22,8 +22,10 @@
 #     filter left out) with `--view %u`, its static shortcuts desktop actions (the disabled
 #     one left out, an icon rendered like app icons); uninstall removes the shortcut icon.
 #  3. uninstall removes the app dir, desktop entry and icons, and the data dir unless
-#     --keep-data.
-#  4. --version; clear-data empties an installed app's data dir; setup (run from a copy of
+#     --keep-data; its permissions (answers, window mode, access log) either way. Installing
+#     it again drops an entry an older version left behind.
+#  4. --version; clear-data empties an installed app's data dir and forgets its permission
+#     answers (keeping its window mode); setup (run from a copy of
 #     the binary with a fake droiduin-hub beside it and the framework at ../framework)
 #     installs both binaries, the framework and the hub's desktop entry (opening APKs with
 #     `--install %f`) into a fresh prefix,
@@ -398,12 +400,33 @@ probe check "$XDG_DATA_HOME/icons/hicolor/96x96/apps/droiduin-com.example.intent
 expect_gone "$ientry" "$XDG_DATA_HOME/icons/hicolor/96x96/apps/droiduin-com.example.intents.shortcut.compose.png"
 
 # --- 3. uninstall ----------------------------------------------------------------------
+perms=$DROIDUIN_ROOT/data/system/permissions.toml
+access=$DROIDUIN_ROOT/data/system/permission_access.toml
+# remember <package>: a permission answer, a window mode and a real access, as the hub and
+# the app would write them (nothing else writes the files now).
+remember() {
+    printf '\n[app."%s"]\nlocation = "allow"\nwindow = "resizable"\n' "$1" >> "$perms"
+    printf '\n[app."%s"]\nlocation = "1"\n' "$1" >> "$access"
+}
+remember com.example.calc
+remember com.example.icons
 "$droiduin" uninstall com.example.calc > /dev/null || fail "uninstall calc"
 expect_gone "$app" "$DROIDUIN_ROOT/data/data/com.example.calc" "$entry"
 for size in 48 96 192 512; do expect_gone "$(icon com.example.calc $size)"; done
 "$droiduin" uninstall --keep-data com.example.icons > /dev/null || fail "uninstall icons"
 expect_gone "$icons_app" "$XDG_DATA_HOME/applications/droiduin-com.example.icons.desktop"
 expect_file "$DROIDUIN_ROOT/data/data/com.example.icons/marker"
+# Its permissions go with it, data kept or not.
+! grep -qE 'com\.example\.(calc|icons)' "$perms" "$access" ||
+    fail "uninstall kept permissions: $(cat "$perms" "$access")"
+# An entry an older version left behind is gone when the app is installed again.
+remember com.example.icons
+"$droiduin" install --framework "$fw" "$work/adaptive2/app.apk" > /dev/null 2>&1 ||
+    fail "reinstall icons"
+awk '/^\[app."com.example.icons"\]/ { on = 1; next } /^\[/ { on = 0 } on' "$perms" |
+    grep -qE '^(location|window) ' && fail "reinstall kept answers: $(cat "$perms")"
+grep -q 'com.example.icons' "$access" && fail "reinstall kept the access log: $(cat "$access")"
+"$droiduin" uninstall com.example.icons > /dev/null || fail "uninstall icons again"
 "$droiduin" uninstall com.example.calc > /dev/null 2>&1 && fail "uninstalled twice"
 "$droiduin" uninstall ../x > /dev/null 2>&1 && fail "accepted a bad package name"
 [ "$("$droiduin" list)" = "com.example.vectoricon	1.0 (1)	Icon Test" ] ||
@@ -416,8 +439,13 @@ expect_file "$DROIDUIN_ROOT/data/data/com.example.icons/marker"
 
 vdata=$DROIDUIN_ROOT/data/data/com.example.vectoricon
 mkdir -p "$vdata/shared_prefs" && echo x > "$vdata/shared_prefs/p.xml" && echo x > "$vdata/f"
+remember com.example.vectoricon
 "$droiduin" clear-data com.example.vectoricon > /dev/null || fail "clear-data"
 [ -d "$vdata" ] && [ -z "$(ls -A "$vdata")" ] || fail "clear-data left: $(ls -A "$vdata")"
+# Clear data forgets the app's answers and access log; the hub's window mode stays.
+grep -q '^location = "allow"' "$perms" && fail "clear-data kept answers: $(cat "$perms")"
+grep -q '^window = "resizable"' "$perms" || fail "clear-data dropped the window mode: $(cat "$perms")"
+grep -q 'com.example.vectoricon' "$access" && fail "clear-data kept the access log: $(cat "$access")"
 "$droiduin" clear-data com.example.calc > /dev/null 2>&1 && fail "cleared an uninstalled app"
 
 dist=$work/dist
@@ -464,4 +492,4 @@ out=$("$DROIDUIN_ROOT/bin/droiduin" install "$calc" 2>&1) || fail "install after
 [ "$("$DROIDUIN_ROOT/bin/droiduin" list)" = "com.example.calc	1.0 (1)	Calculator" ] ||
     fail "list after setup: $("$DROIDUIN_ROOT/bin/droiduin" list)"
 
-echo "ok: install (failed install, calc, AOT cache, concurrent installs, adaptive and vector icons, upgrade, uninstall, clear-data, setup)"
+echo "ok: install (failed install, calc, AOT cache, concurrent installs, adaptive and vector icons, upgrade, uninstall, permissions on uninstall, clear-data, setup)"
