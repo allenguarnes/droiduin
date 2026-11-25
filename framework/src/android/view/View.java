@@ -2732,6 +2732,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
 
     void dispatchAttachedToWindow(AttachInfo info, int visibility) {
+        if (!readyToAttach(info)) {
+            return;
+        }
         mAttachInfo = info;
         if (mOverlay != null) {
             mOverlay.getOverlayView().dispatchAttachedToWindow(info, visibility);
@@ -2755,6 +2758,26 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         if ((mPrivateFlags & PFLAG_DRAWABLE_STATE_DIRTY) != 0 || mDrawableState != null) {
             refreshDrawableState();
         }
+    }
+
+    /**
+     * Whether attaching to {@code info} may go ahead. AOSP never attaches an attached view
+     * (callers only attach detached ones, and a view such as RecyclerView throws on a second
+     * attach), so a repeated attach is a framework bug: it is logged and dropped, and a view
+     * still attached to another window is detached from it first.
+     */
+    final boolean readyToAttach(AttachInfo info) {
+        final AttachInfo old = mAttachInfo;
+        if (old == null) {
+            return true;
+        }
+        android.util.Log.w(VIEW_LOG_TAG, "Attaching " + this + ", already attached"
+                + (old == info ? "" : " to another window"), new Throwable());
+        if (old == info) {
+            return false;
+        }
+        dispatchDetachedFromWindow();
+        return true;
     }
 
     void dispatchDetachedFromWindow() {

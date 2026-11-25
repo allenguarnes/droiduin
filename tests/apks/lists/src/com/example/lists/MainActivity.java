@@ -42,7 +42,7 @@ import java.util.Map;
  *
  * <p>By default, after the first layout it checks the layout, scrolls the list
  * programmatically, completes a word in the AutoCompleteTextView, times scrolling, long-presses and taps an item with synthetic touch
- * events, then finishes. With {@code -Dlists.live=1} it only logs item clicks and the first
+ * events, checks attach bookkeeping ({@link AttachCheck}), then finishes. With {@code -Dlists.live=1} it only logs item clicks and the first
  * visible position while real input (tests/framework/lists.sh, wl-inject) drives it, plus
  * touchpad scrolls: the window's two-finger-swipe MotionEvents (action, source, tool type,
  * classification, gesture scroll distance), the list's fling and where it came to rest, and
@@ -256,6 +256,7 @@ public class MainActivity extends Activity {
         setUpExpandable();
 
         if (!LIVE) {
+            AttachCheck.install((ViewGroup) findViewById(R.id.root));
             // Runs once the window is attached, after its first traversal.
             getWindow().getDecorView().post(new Runnable() {
                 @Override
@@ -618,7 +619,13 @@ public class MainActivity extends Activity {
                     mList.postDelayed(new Runnable() {
                         @Override
                         public void run() {
-                            finish();
+                            AttachCheck.run(MainActivity.this,
+                                    (ViewGroup) findViewById(R.id.root), new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            finish();
+                                        }
+                                    });
                         }
                     }, 300);
                 }
