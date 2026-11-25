@@ -18,8 +18,10 @@ struct Entries {
     certificate: Vec<u8>,
 }
 
-/// The history of `host`'s browser as an event for view `view` (UI thread).
-pub(super) fn event(view: u32, host: *mut cef_browser_host_t) -> Event {
+/// The history of `host`'s browser as an event for view `view`, without a first
+/// `about:blank` entry if `boot_entry` (the browser's own first document, see `browser`; UI
+/// thread).
+pub(super) fn event(view: u32, host: *mut cef_browser_host_t, boot_entry: bool) -> Event {
     let entries = Arc::new(Mutex::new(Entries {
         current: -1,
         ..Default::default()
@@ -33,14 +35,20 @@ pub(super) fn event(view: u32, host: *mut cef_browser_host_t) -> Event {
     );
     // On the UI thread the visitor runs before this returns; CEF takes its reference.
     call!(host, get_navigation_entries, visitor, 0);
-    let e = std::mem::take(&mut *entries.lock().unwrap());
+    let mut e = std::mem::take(&mut *entries.lock().unwrap());
+    let skip = usize::from(boot_entry && e.urls.first().is_some_and(|u| u == "about:blank"));
+    let current = e.current - skip as i32;
     Event::History {
         view,
-        current: e.current,
-        urls: e.urls,
-        original_urls: e.original_urls,
-        titles: e.titles,
-        certificate: e.certificate,
+        current: if current < 0 { -1 } else { current },
+        urls: e.urls.split_off(skip),
+        original_urls: e.original_urls.split_off(skip),
+        titles: e.titles.split_off(skip),
+        certificate: if current < 0 {
+            Vec::new()
+        } else {
+            e.certificate
+        },
     }
 }
 

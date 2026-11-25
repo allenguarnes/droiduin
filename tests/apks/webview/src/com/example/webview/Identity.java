@@ -26,9 +26,10 @@ import java.util.regex.Pattern;
  * server's ({@code webtest.tls}) {@code id} page, passing its certificate error. The page
  * reports (console lines starting {@code identity}, logged as they come) the user agent,
  * {@code navigator.platform}, {@code navigator.userAgentData} with its high-entropy values,
- * a dedicated worker's user agent and platform, {@code window.chrome} (in a subframe too),
- * extension nodes in the document, and a cross-origin fetch to the plain HTTP server (which answers preflights with
- * an error, so a non-safelisted header the WebView adds would fail it). Its "I agree" button
+ * a dedicated worker's user agent and platform (once its fetch of {@code worker} is
+ * answered), {@code window.chrome} (in a subframe too), extension nodes in the document, and
+ * a cross-origin fetch to the plain HTTP server (which answers preflights with an error, so a
+ * non-safelisted header the WebView adds would fail it). Its "I agree" button
  * (y 0..100, full width; the test clicks it) POSTs to {@code agree}, whose response sets an
  * HttpOnly Secure cookie, then changes its URL in place: {@code pushState} to {@code pushed},
  * then the fragment {@code #consent}. Each {@code onPageStarted} and

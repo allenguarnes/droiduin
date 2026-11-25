@@ -33,7 +33,8 @@
 #    hit testing, postUrl, the session history, HTTP authentication and a certificate error
 #    (a second server, over TLS with a self-signed certificate).
 #    The identity run checks what a page on that TLS server sees of the WebView (Android
-#    WebView's user agent and client hints, X-Requested-With, no window.chrome, no extensions)
+#    WebView's user agent and client hints from the first request on, X-Requested-With, no
+#    window.chrome, no extensions)
 #    and an HttpOnly Secure cookie read back with getCookie in onPageFinished, and the helper's
 #    I/WebView lines for subresources: each XHR/fetch with its status (a 500 too), and the
 #    names, never the values, of the cookies a response sets.
@@ -200,8 +201,9 @@ if (d) d.getHighEntropyValues(['architecture', 'bitness', 'formFactors', 'fullVe
     'model', 'platformVersion', 'wow64']).then(function(h) { r('uah ' + JSON.stringify(h)) });
 r('chrome ' + typeof window.chrome + (window.chrome ? ' ' + Object.keys(window.chrome).sort() : ''));
 r('extension nodes ' + document.querySelectorAll('[src*="-extension:"],[href*="-extension:"]').length);
-new Worker(URL.createObjectURL(new Blob(["postMessage(navigator.userAgent + ' platform=' + "
-    + "(navigator.userAgentData ? navigator.userAgentData.platform : ''))"]))).onmessage =
+new Worker(URL.createObjectURL(new Blob(["fetch('" + location.origin + "/worker').then(function() {"
+    + "postMessage(navigator.userAgent + ' platform=' + "
+    + "(navigator.userAgentData ? navigator.userAgentData.platform : '')) })"]))).onmessage =
     function(e) { r('worker ' + e.data) };
 var f = document.createElement('iframe');
 f.src = '/frame';
@@ -327,6 +329,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(200, b"<html><body>signed in</body></html>", {"Set-Cookie": cookie})
         if self.path == "/id":
             return self.reply(200, ID.replace("HTTP_PORT", str(HTTP)).encode())
+        if self.path == "/worker":
+            return self.reply(200, b"ok")
         if self.path == "/frame":
             return self.reply(200, b"<script>console.log('identity frame chrome ' + typeof window.chrome)</script>")
         if self.path.startswith("/fail?"):
@@ -608,7 +612,8 @@ fi
 echo "ok: webview sweep (find, dialogs, storage, messages, zoom, hit test, POST, history, auth, TLS)"
 
 # What a page sees of the WebView (MainActivity.Identity), as on Android: the user agent with
-# Android WebView's client hints (navigator.userAgentData, in a worker too, and Sec-CH-UA*), no
+# Android WebView's client hints (navigator.userAgentData, in a worker too, and Sec-CH-UA*) in
+# the first document and on every request from the first navigation on (a worker's too), no
 # window.chrome (in a subframe too) and no extension scripts, X-Requested-With on navigations
 # only (on a fetch it would make a preflight the server may refuse),
 # and no browser sign-in headers; then an HttpOnly Secure cookie set by a button's response,
@@ -652,6 +657,17 @@ check "$log" "cross-origin fetch" '^D/WebTest: identity cors ok$'
 check "$root/server.log" "Sec-CH-UA" '^sec-ch-ua: .*"Android WebView";v="[0-9]*"'
 check "$root/server.log" "Sec-CH-UA-Mobile" '^sec-ch-ua-mobile: ?1$'
 check "$root/server.log" "Sec-CH-UA-Platform" '^sec-ch-ua-platform: "Android"$'
+# From the first request on: the view's first navigation went out only once the renderer had
+# the overrides, and every request (that navigation, its XHR and fetches, the frame, the
+# worker's fetch) carried Android WebView's user agent and platform hint, never Chromium's own.
+awk '/^I\/WebView: view 1: ready: overrides applied in [0-9]* ms$/ { ready = 1 }
+     /^I\/WebView: view 1: navigate / { exit !ready }' "$log" ||
+    fail "the first navigation went out before the overrides were applied" "$log"
+check "$root/server.log" "worker's fetch" '^GET /worker '
+bad=$(awk -v ua="$ua" '/^(GET|POST|OPTIONS) /{r=$1" "$2}
+    /^User-Agent: /{ if (substr($0, 13) != ua) print r }
+    /^sec-ch-ua-platform: /{ if ($2 != "\"Android\"") print r }' "$root/server.log" | sort -u | tr '\n' ',')
+[ -z "$bad" ] || fail "requests without Android WebView's identity: $bad" "$log"
 # Which requests carried X-Requested-With: the navigations only (a same-origin request
 # that redirects to another origin would need a preflight for it), and Chromium's own
 # favicon request, when it makes one.
