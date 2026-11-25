@@ -19,7 +19,7 @@
 # as their XDG_RUNTIME_DIR, so their sockets never land in the inherited one.
 set -eu
 cd "$(dirname "$0")/../.."
-export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
+export DROIDUIN_HOST=none DROIDUIN_AUDIO=null DROIDUIN_VERBOSE=1
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/sandbox/build.sh > /dev/null
