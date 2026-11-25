@@ -271,21 +271,28 @@ extern "C" jstring Java_com_example_ndk_MainActivity_libc(JNIEnv *env, jclass) {
     return NewStringUTF(env, buf);
 }
 
-// A trap hook as Meta's libraries install them on host libc: the function's first byte
-// becomes `sti` (privileged: SIGSEGV with si_code SI_KERNEL) and the library's SIGSEGV
-// handler moves the thread to the replacement. labs resolves to the host's libc.
+// A trap hook as Meta's libraries install them on host libc and on our shims: the function's
+// first byte becomes `sti` (privileged: SIGSEGV with si_code SI_KERNEL) and the library's
+// SIGSEGV handler moves the thread to the replacement. labs resolves to the host's libc,
+// dlopen to the runtime's own shim.
 extern "C" {
 long labs(long);
+void *dlopen(const char *, int);
 int mprotect(void *, size_t, int);
 struct bionic_sigaction { int flags; void *handler; unsigned long mask; void *restorer; };
 int sigaction(int, const bionic_sigaction *, bionic_sigaction *);
+int sigfillset(unsigned long *);
+int sigismember(const unsigned long *, int);
+int pthread_sigmask(int, const unsigned long *, unsigned long *);
 }
 static unsigned char *trap_at;
+static void *trap_to;
 static long trap_hook(long x) { return x + 1000; }
+static void *trap_dlopen(const char *, int) { return (void *)&trap_at; }
 static void trap_handler(int, void *, void *uc) {
     // ucontext_t: uc_flags, uc_link, uc_stack (24 bytes), then gregs; REG_RIP is 16.
     long *rip = (long *)((char *)uc + 40 + 16 * 8);
-    if (*rip == (long)trap_at) *rip = (long)trap_hook;
+    if (*rip == (long)trap_at) *rip = (long)trap_to;
 }
 static void trap_patch(unsigned char byte) {
     void *page = (void *)((long)trap_at & ~4095L);
@@ -297,15 +304,32 @@ static void trap_patch(unsigned char byte) {
 extern "C" jstring Java_com_example_ndk_MainActivity_trapHook(JNIEnv *env, jclass) {
     long (*volatile f)(long) = labs;
     trap_at = (unsigned char *)f;
+    trap_to = (void *)trap_hook;
     bionic_sigaction act = {4 /* SA_SIGINFO */, (void *)trap_handler, 0, 0}, old;
     sigaction(11, &act, &old);
     unsigned char first = *trap_at;
     trap_patch(0xfb);
     long hooked = f(-5);
     trap_patch(first);
+
+    // The dlopen shim, called with every signal blocked, as from a thread Meta's code
+    // started that way: SIGSEGV stays deliverable, as ART's sigchain keeps it.
+    void *(*volatile d)(const char *, int) = dlopen;
+    trap_at = (unsigned char *)d;
+    trap_to = (void *)trap_dlopen;
+    first = *trap_at;
+    unsigned long all, saved, now;
+    sigfillset(&all);
+    pthread_sigmask(0 /* SIG_BLOCK */, &all, &saved);
+    pthread_sigmask(0, nullptr, &now);
+    trap_patch(0xfb);
+    bool dl = d("libnone.so", 2) == (void *)&trap_at;
+    trap_patch(first);
+    pthread_sigmask(2 /* SIG_SETMASK */, &saved, nullptr);
     sigaction(11, &old, 0);
-    char buf[64];
-    snprintf(buf, sizeof buf, "hooked %ld after %ld", hooked, f(-5));
+    char buf[128];
+    snprintf(buf, sizeof buf, "hooked %ld after %ld dlopen=%d segv=%d usr1=%d", hooked, f(-5),
+             dl, sigismember(&now, 11), sigismember(&now, 10));
     return NewStringUTF(env, buf);
 }
 

@@ -222,12 +222,22 @@ unsafe extern "C" fn sigprocmask(how: c_int, set: *const Set, old: *mut Set) -> 
     if r == 0 { 0 } else { set_errno(r) }
 }
 
+/// Signals the JVM handles stay unblocked ([`super::jvm_signals::claimed`]).
+///
 /// # Safety
 /// As [`sigprocmask`]; returns an error number.
 unsafe extern "C" fn pthread_sigmask(how: c_int, set: *const Set, old: *mut Set) -> c_int {
     // SAFETY: zeroed is the empty set.
     let (mut s, mut o): (sigset_t, sigset_t) = unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
-    // SAFETY: per the contract.
+    let kept: Set;
+    let set = if !set.is_null() && (how == ::libc::SIG_BLOCK || how == ::libc::SIG_SETMASK) {
+        // SAFETY: per the contract.
+        kept = unsafe { *set } & !super::jvm_signals::claimed();
+        &raw const kept
+    } else {
+        set
+    };
+    // SAFETY: per the contract (or `kept`).
     let sp = unsafe { wide_ptr(set, &mut s) };
     let op = if old.is_null() {
         std::ptr::null_mut()
