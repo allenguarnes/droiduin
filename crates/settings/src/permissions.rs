@@ -9,6 +9,8 @@
 //! device = "pixel_9"
 //! window_size = "tablet"
 //! window_remember = "false"
+//! title_bar = "desktop"
+//! back_swipe = "false"
 //!
 //! [storage]
 //! download = "/home/me/Downloads"
@@ -41,8 +43,9 @@
 //! (Android 13's per-app language, `LocaleManager.setApplicationLocales`), BCP-47 tags in
 //! priority order ahead of the system's; `locale_config` is the list of languages the app
 //! said it supports with `LocaleManager.setOverrideLocaleConfig` (possibly empty), in place
-//! of its manifest's. `window` is the app's [`SizeMode`]; `window_size` and
-//! `window_remember` in `[default]` are the [`WindowDefaults`] ([`crate::window`]). Quoted keys
+//! of its manifest's. `window` is the app's [`SizeMode`]; `window_size`, `window_remember`,
+//! `title_bar` and the `back_*` switches in `[default]` are the [`WindowDefaults`]
+//! ([`crate::window`]). Quoted keys
 //! starting with `/` in an app's table are the files and folders it keeps from the file
 //! chooser ([`crate::documents`]).
 //!
@@ -68,7 +71,7 @@ use crate::storage::{Folder, Mapping};
 use crate::store::{
     is_bare_key, is_blank_or_comment, parse_entry, parse_string, push_quoted, write_atomic,
 };
-use crate::window::{Preset, SizeMode, WindowDefaults};
+use crate::window::{Preset, SizeMode, TitleBar, WindowDefaults};
 
 /// A runtime permission group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -523,6 +526,18 @@ impl Permissions {
                         }
                     }
                     "window_remember" => out.window_defaults.remember = value != "false",
+                    "title_bar" => {
+                        if let Some(t) = TitleBar::from_key(&value) {
+                            out.window_defaults.title_bar = t;
+                        }
+                    }
+                    k if k.starts_with("back_") => {
+                        for (name, on) in out.window_defaults.back.fields() {
+                            if name == k {
+                                *on = value != "false";
+                            }
+                        }
+                    }
                     "stand_in_location" => {
                         if let Some((lat, lon)) = parse_coordinates(&value) {
                             (out.stand_in.latitude, out.stand_in.longitude) = (lat, lon);
@@ -591,6 +606,15 @@ impl Permissions {
         }
         if !window.remember {
             out.push_str("window_remember = \"false\"\n");
+        }
+        if window.title_bar != TitleBar::default() {
+            let _ = writeln!(out, "title_bar = \"{}\"", window.title_bar.key());
+        }
+        let mut back = window.back;
+        for (name, on) in back.fields() {
+            if !*on {
+                let _ = writeln!(out, "{name} = \"false\"");
+            }
         }
         if !self.folders.is_empty() {
             out.push_str("\n[storage]\n");
@@ -869,6 +893,11 @@ mod tests {
         p.window_defaults = WindowDefaults {
             size: Preset::Custom(500, 800),
             remember: false,
+            title_bar: TitleBar::Desktop,
+            back: crate::window::BackKeys {
+                alt_left: false,
+                ..Default::default()
+            },
         };
         p.apps.entry("org.x".into()).or_default().window = Some(SizeMode::Ratio(16, 9));
         p.persist_document(
@@ -902,7 +931,9 @@ mod tests {
         assert_eq!(p.device("org.x"), Identity::Droiduin);
         assert_eq!(p.device("com.example.maps").key(), "pixel_9");
         assert!(
-            text.contains("\nwindow_size = \"500x800\"\nwindow_remember = \"false\"\n"),
+            text.contains(
+                "\nwindow_size = \"500x800\"\nwindow_remember = \"false\"\ntitle_bar = \"desktop\"\nback_alt_left = \"false\"\n"
+            ),
             "{text}"
         );
         assert!(text.contains("\nwindow = \"ratio:16:9\"\n"), "{text}");

@@ -44,7 +44,11 @@ import droiduin.view.ViewRoot;
  *
  * <p>Desktop integration: the toplevel's {@code app_id} is the app's desktop file id; its
  * title follows the attached Activity's title ({@link #titleChanged}, else its label), and
- * dialogs take their own title or the app label.
+ * dialogs take their own title or the app label. Droiduin's title bar takes the color at the
+ * top edge of the attached root's first frame, so it blends with the app (a toolbar's or the
+ * window background's solid color), else the Activity's status bar color, else neutral
+ * ({@link #captionColor}); again when the status bar color changes
+ * ({@link #captionColorChanged}) and the settings change (night mode).
  *
  * <p>Size: the display layer opens the window at the app's locked size (its size mode in the
  * Hub), else at the size it last had (in dp, kept in the app's data directory, when the Hub
@@ -117,6 +121,11 @@ public final class Window extends Surface implements FrameSink {
     private long mSnapshotStartMs;
     private long mLastBusyMs;
     private long mLastDrawMs;
+
+    /** The title bar color last sent; -1: none yet. */
+    private long mCaptionColor = -1;
+    /** The root attached last has not drawn yet: its first frame sets the bar's color. */
+    private boolean mCaptionPending;
 
     /** Size memory: the size file, the title shown, and the last floating size in dp. */
     private java.io.File mSizeFile;
@@ -310,6 +319,101 @@ public final class Window extends Surface implements FrameSink {
         }
     }
 
+    /**
+     * {@code decor}'s window has a new status bar color ({@code Window.setStatusBarColor}):
+     * the title bar it is shown under, if any, takes it.
+     */
+    public static void captionColorChanged(android.view.View decor) {
+        Surface s = decor != null ? Bridge.surfaceOfView(decor) : null;
+        if (s instanceof Window w) {
+            w.showCaptionColor(false);
+        }
+    }
+
+    /** The settings changed: the title bar follows the night mode. */
+    public static void settingsChanged() {
+        if (sMain != null) {
+            sMain.showCaptionColor(true);
+        }
+    }
+
+    /** Sends the attached root's bar color; {@code always}: even when unchanged. */
+    private void showCaptionColor(boolean always) {
+        if (mId < 0 || mRoot == null) {
+            return;
+        }
+        int color = captionColor(mRoot.getView());
+        if (always || color != mCaptionColor) {
+            mCaptionColor = color;
+            Bridge.setCaptionColor(mId, color);
+        }
+    }
+
+    /**
+     * The color for the title bar over {@code decor}: the solid color at the middle of its top
+     * edge (the background of the innermost view there that has one: a toolbar, the window
+     * background), else, when that background is not a known solid color, the Activity's
+     * opaque status bar color (a Material theme's {@code colorPrimaryDark}; black is a
+     * pre-Material theme's default and doesn't count), else 0 (the neutral bar).
+     */
+    private static int captionColor(android.view.View decor) {
+        long top = topColor(decor, decor.getWidth() / 2f, 0.5f);
+        if (top >= 0) {
+            return top >>> 24 == 0xff ? (int) top : 0;
+        }
+        android.content.Context c = decor.getContext();
+        while (c instanceof android.content.ContextWrapper wrapper
+                && !(c instanceof android.app.Activity)) {
+            c = wrapper.getBaseContext();
+        }
+        if (c instanceof android.app.Activity activity && activity.getWindow() != null) {
+            int status = activity.getWindow().getStatusBarColor();
+            if (status >>> 24 == 0xff && status != 0xff000000) {
+                return status;
+            }
+        }
+        return 0;
+    }
+
+    /** {@link #topColor}: no view there has a background, or its color is unknown. */
+    private static final long NO_BACKGROUND = -1;
+    private static final long UNKNOWN_COLOR = -2;
+
+    /**
+     * The background color (ARGB, as an unsigned value) of the innermost view at
+     * ({@code x}, {@code y}) in {@code v} that has a background, {@link #UNKNOWN_COLOR} when
+     * that background is not a solid color, or {@link #NO_BACKGROUND}.
+     */
+    private static long topColor(android.view.View v, float x, float y) {
+        if (v instanceof android.view.ViewGroup g) {
+            for (int i = g.getChildCount() - 1; i >= 0; i--) {
+                android.view.View child = g.getChildAt(i);
+                float cx = x + g.getScrollX() - child.getLeft();
+                float cy = y + g.getScrollY() - child.getTop();
+                if (child.getVisibility() == android.view.View.VISIBLE && cx >= 0 && cy >= 0
+                        && cx < child.getWidth() && cy < child.getHeight()) {
+                    long inner = topColor(child, cx, cy);
+                    if (inner != NO_BACKGROUND) {
+                        return inner;
+                    }
+                    break;
+                }
+            }
+        }
+        android.graphics.drawable.Drawable bg = v.getBackground();
+        if (bg == null) {
+            return NO_BACKGROUND;
+        }
+        if (bg instanceof android.graphics.drawable.ColorDrawable d) {
+            return d.getColor() & 0xffffffffL;
+        }
+        if (bg instanceof android.graphics.drawable.GradientDrawable d && d.getColor() != null
+                && d.getColors() == null) {
+            return d.getColor().getDefaultColor() & 0xffffffffL;
+        }
+        return UNKNOWN_COLOR;
+    }
+
     private void showTitle(String title) {
         if (mId >= 0 && !title.equals(mTitle)) {
             mTitle = title;
@@ -371,6 +475,7 @@ public final class Window extends Surface implements FrameSink {
             if (title != null) {
                 showTitle(title);
             }
+            mCaptionPending = true;
             sDriver = this;
             Frames.setDriver(mRequestFrame);
             if (mConfigured) {
@@ -486,6 +591,11 @@ public final class Window extends Surface implements FrameSink {
     @Override
     public void end(Canvas canvas) {
         mList.endRecording();
+        if (mCaptionPending) {
+            // Laid out and drawn: the color at its top edge is known.
+            mCaptionPending = false;
+            showCaptionColor(false);
+        }
         if (mId >= 0 && mConfigured) {
             // The display owns the picture from here, even if the submit fails.
             if (Bridge.submit(mId, mList.recordPicture())) {

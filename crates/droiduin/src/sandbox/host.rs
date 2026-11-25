@@ -25,6 +25,8 @@
 //!     when new requests are asked and the group was not answered or denied;
 //!   - `locales <tags>`, `locale-config [<tags>]`: the app's own languages and the ones it
 //!     says it supports (`LocaleManager`), comma-separated BCP-47 tags;
+//!   - `window <mode>`: the app's window size mode (`settings::SizeMode`), from the title
+//!     bar's size menu;
 //!   - `pick <open|tree|save> <multiple|single> <write|read> <title> <name> <initial>
 //!     <mime>...`: the desktop's file chooser (`crate::file_chooser`), opening in `initial`
 //!     (a host path; empty for none) only when the app holds a grant for it, else where
@@ -662,6 +664,14 @@ impl Host {
                         .entry(self.package.clone())
                         .or_default()
                         .locale_config = tags
+                })
+                .map(drop)
+            }
+            ["window", mode] => {
+                let mode = settings::SizeMode::from_key(mode)
+                    .ok_or_else(|| io::Error::other("not a window size mode"))?;
+                settings::update_permissions(&permissions, |p| {
+                    p.apps.entry(self.package.clone()).or_default().window = Some(mode)
                 })
                 .map(drop)
             }

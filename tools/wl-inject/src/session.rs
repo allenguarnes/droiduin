@@ -54,6 +54,14 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
 use crate::cage::Cage;
 use crate::keymap::{Key, Keymap};
 
+fn axis(horizontal: bool) -> Axis {
+    if horizontal {
+        Axis::HorizontalScroll
+    } else {
+        Axis::VerticalScroll
+    }
+}
+
 /// libinput's scroll distance per wheel detent.
 const WHEEL_STEP: f64 = 15.0;
 /// JVM start, translation cache check and first draw.
@@ -376,19 +384,20 @@ impl Session {
         self.pointer.frame();
     }
 
-    /// Touchpad (finger) scroll motion of `dy` px; positive is down.
-    pub fn swipe(&mut self, dy: f64) {
+    /// Touchpad (finger) scroll motion of `d` px, vertical or `horizontal`; positive is
+    /// down or right.
+    pub fn swipe(&mut self, horizontal: bool, d: f64) {
         let t = self.time();
         self.pointer.axis_source(AxisSource::Finger);
-        self.pointer.axis(t, Axis::VerticalScroll, dy);
+        self.pointer.axis(t, axis(horizontal), d);
         self.pointer.frame();
     }
 
     /// The fingers lift: ends a [`Self::swipe`] sequence.
-    pub fn swipe_end(&mut self) {
+    pub fn swipe_end(&mut self, horizontal: bool) {
         let t = self.time();
         self.pointer.axis_source(AxisSource::Finger);
-        self.pointer.axis_stop(t, Axis::VerticalScroll);
+        self.pointer.axis_stop(t, axis(horizontal));
         self.pointer.frame();
     }
 

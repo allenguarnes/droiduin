@@ -42,10 +42,12 @@
 //!
 //! Desktop identity: a toplevel's `app_id` is the app's desktop file id (`desktop::app_id`),
 //! so the compositor groups its windows under the launcher entry and icon.
-//! Toplevels request server-side decorations (`zxdg_decoration_manager_v1`, through sctk),
-//! and draw none themselves when the compositor refuses. Focus requests go through
-//! xdg-activation (`activation`); output modes for Android's `Display` come from `output`.
-//! The pointer's cursor (shapes, theme, bitmap icons) is in `cursor`.
+//! Toplevels draw Droiduin's own title bar (`caption`: Back, title, size menu, window
+//! buttons) where the compositor lets clients decorate, or, with the Hub's "the desktop's
+//! title bar", request server-side decorations (`zxdg_decoration_manager_v1`, through sctk)
+//! and draw none. Focus requests go through xdg-activation (`activation`); output modes for
+//! Android's `Display` come from `output`. The pointer's cursor (shapes, theme, bitmap icons)
+//! is in `cursor`.
 //!
 //! Window size: a toplevel opens at the size its app's size mode, remembered size or the
 //! default preset give, and keeps the shape the app's mode or its shown activity asks for
@@ -53,6 +55,7 @@
 //! letterboxed content (`letterbox`) when the compositor forces a size.
 
 mod activation;
+mod caption;
 mod clipboard;
 mod cursor;
 pub mod demo;
@@ -192,8 +195,30 @@ struct State {
     moved: Vec<WindowId>,
     /// Pointer buttons held (an implicit grab: input follows the press off the content).
     pointer_buttons: u32,
-    /// The pointer is on letterbox bars: the window was told it left.
+    /// The pointer is on letterbox bars or the title bar: the window was told it left.
     pointer_out: bool,
+    /// A press that started on a title bar holds the pointer until released.
+    chrome_grab: bool,
+    /// The cursor while the pointer is on window chrome (it hides the app's).
+    chrome_cursor: Option<CursorIcon>,
+    /// `DROIDUIN_CAPTION=always`: title bars even where the compositor decorates.
+    caption_forced: bool,
+    /// Windows whose chrome changed (`caption`), and bar clicks for `Display` to act on.
+    redecorate: Vec<WindowId>,
+    pending: Vec<(WindowId, Pending)>,
+    /// The open size menu, and when the last one closed.
+    menu: Option<caption::menu::Menu>,
+    menu_closed: Option<std::time::Instant>,
+}
+
+/// Title bar work that needs the `Display` (the render thread, new windows).
+#[derive(Debug, Clone, Copy)]
+enum Pending {
+    /// Open (or close) the size menu of the toplevel.
+    Menu,
+    /// Close the size menu, this popup.
+    CloseMenu,
+    Action(caption::menu::Action),
 }
 
 struct Win {
@@ -231,6 +256,13 @@ struct Win {
     negotiation: sizing::Negotiation,
     /// Where the content sits while letterboxed; `size` is then the content's.
     letterbox: Option<letterbox::Letterbox>,
+    /// The shown activity's shape, and whether the user rotated the window.
+    shape: Option<Shape>,
+    rotated: bool,
+    /// A toplevel's own title bar (asked for; drawn while the compositor agrees).
+    decor: Option<caption::Decor>,
+    /// The window geometry last set (decorated toplevels).
+    applied_geometry: Option<[u32; 4]>,
 }
 
 /// Smallest window side in dp.
@@ -242,9 +274,11 @@ struct NoEvents;
 /// User data for a window's `wp_fractional_scale_v1`.
 struct ScaleOf(WindowId);
 
-/// Starts GPU renderer setup ahead of the first window, so it overlaps VM startup.
+/// Starts GPU renderer setup, and the title bar's text setup unless it is turned off, ahead
+/// of the first window, so they overlap VM startup.
 pub(crate) fn prewarm() {
     render::prewarm();
+    caption::prewarm();
 }
 
 /// Whether the compositor takes GPU buffers, asked on a short-lived connection of its own, for
@@ -328,6 +362,13 @@ impl Display {
             moved: Vec::new(),
             pointer_buttons: 0,
             pointer_out: false,
+            chrome_grab: false,
+            chrome_cursor: None,
+            caption_forced: caption::env_override() == Some(true),
+            redecorate: Vec::new(),
+            pending: Vec::new(),
+            menu: None,
+            menu_closed: None,
         };
         let wake = Arc::new(reader::eventfd()?);
         let renderer = Renderer::spawn(&conn, state.shm.wl_shm(), &qh, gpu_buffers);
@@ -366,18 +407,24 @@ impl Display {
             dp_to_logical(size_dp.0, factor),
             dp_to_logical(size_dp.1, factor),
         );
+        let own_bar = caption::env_override()
+            .unwrap_or(policy.defaults.title_bar == settings::TitleBar::Droiduin);
+        // Until the compositor answers, assume the bar it was asked for.
+        let bar = if own_bar { caption::BAR } else { 0 };
         let hints = sizing::Logical::of(lock, |dp| dp_to_logical(dp, factor))
             .hints(dp_to_logical(MIN_DP, factor));
         let min = hints.0;
         let qh = self.queue.handle();
         let (surface, fractional_scale, viewport) = self.state.new_surface(&qh);
-        let window = self
-            .state
-            .xdg
-            .create_window(surface, WindowDecorations::RequestServer, &qh);
+        let decorations = if own_bar {
+            WindowDecorations::RequestClient
+        } else {
+            WindowDecorations::RequestServer
+        };
+        let window = self.state.xdg.create_window(surface, decorations, &qh);
         window.set_title(title);
         window.set_app_id(app_id);
-        set_hints(&window, hints);
+        set_hints(&window, hints, bar);
         if maximized {
             window.set_maximized();
         }
@@ -394,6 +441,11 @@ impl Display {
         if let Some(w) = self.state.win_mut(id) {
             w.policy = policy;
             w.lock = lock;
+            if own_bar {
+                let mut decor = caption::Decor::new(title);
+                decor.set_label(caption::menu::label(policy.mode, false));
+                w.decor = Some(decor);
+            }
         }
         eprintln!(
             "I/droiduin: window {id}: toplevel app_id={app_id} title=\"{title}\" size={}x{} \
@@ -416,34 +468,107 @@ impl Display {
     /// new shape at once; a forced one letterboxes. Returns the window's new size when it
     /// changed: as an [`Event::Configure`] too if `notify`, else only returned.
     pub fn set_shape(&mut self, id: WindowId, shape: Shape, notify: bool) -> Option<WindowSize> {
+        let w = self.state.win_mut(id)?;
+        w.shape = Some(shape);
+        if sizing::fixes_orientation(Some(shape)) && w.rotated {
+            w.rotated = false;
+            let mode = w.policy.mode;
+            if let Some(d) = &mut w.decor {
+                d.set_label(caption::menu::label(mode, false));
+            }
+            self.state.redecorate(id);
+        }
+        let why = format!("{shape:?}");
+        self.relock(id, notify, None, &why)
+    }
+
+    /// Makes `mode` toplevel `id`'s size mode, now and as the app's stored mode (as the
+    /// Hub's app page sets it). The window takes its new lock at once.
+    pub fn set_size_mode(&mut self, id: WindowId, mode: settings::SizeMode) {
+        let Some(w) = self.state.win_mut(id) else {
+            return;
+        };
+        w.policy.mode = mode;
+        w.rotated = false;
+        if let Some(d) = &mut w.decor {
+            d.set_label(caption::menu::label(mode, false));
+        }
+        self.state.redecorate(id);
+        eprintln!("I/droiduin: window {id}: size mode {}", mode.key());
+        self.relock(id, true, None, "size menu");
+        if let Err(e) = crate::live_settings::set_window_mode(mode) {
+            eprintln!("E/droiduin: storing the size mode: {e}");
+        }
+        self.flush_chrome();
+    }
+
+    /// Turns toplevel `id` a quarter (the size menu's Rotate): a locked shape turns, a free
+    /// floating window swaps its width and height. The app sees a configuration change.
+    pub fn rotate(&mut self, id: WindowId) {
+        if !self.state.can_rotate(id) {
+            return;
+        }
+        let Some(w) = self.state.win_mut(id) else {
+            return;
+        };
+        let swap = (w.size.height_logical, w.size.width_logical);
+        if w.lock == sizing::Lock::Free {
+            self.relock(id, true, Some(swap), "rotate");
+        } else {
+            w.rotated = !w.rotated;
+            let (mode, rotated) = (w.policy.mode, w.rotated);
+            if let Some(d) = &mut w.decor {
+                d.set_label(caption::menu::label(mode, rotated));
+            }
+            self.state.redecorate(id);
+            self.relock(id, true, None, "rotate");
+        }
+        self.flush_chrome();
+    }
+
+    /// Applies toplevel `id`'s lock (its mode, shown activity and rotation) after one of them
+    /// changed; `swap`: a free floating window takes this size instead. Returns the window's
+    /// new content size when it changed: as an [`Event::Configure`] too if `notify`.
+    fn relock(
+        &mut self,
+        id: WindowId,
+        notify: bool,
+        swap: Option<(u32, u32)>,
+        why: &str,
+    ) -> Option<WindowSize> {
         let s = &mut self.state;
         let factor = s.factor;
         let min = dp_to_logical(MIN_DP, factor);
+        let bar = s.decor(id).map_or(0, caption::Decor::bar);
         let w = s.win_mut(id)?;
         let window::Shell::Toplevel(window) = &w.shell else {
             return None;
         };
-        let lock = sizing::resolve(w.policy, Some(shape));
-        if lock == w.lock {
+        let mut lock = sizing::resolve(w.policy, w.shape);
+        if w.rotated && !sizing::fixes_orientation(w.shape) {
+            lock = lock.turned();
+        }
+        if lock == w.lock && swap.is_none() {
             return None;
         }
         w.lock = lock;
         let logical = sizing::Logical::of(lock, |dp| dp_to_logical(dp, factor));
-        set_hints(window, logical.hints(min));
-        eprintln!("I/droiduin: window {id}: lock {lock:?} ({shape:?})");
+        set_hints(window, logical.hints(min), bar);
+        eprintln!("I/droiduin: window {id}: lock {lock:?} ({why})");
         if !w.configured {
             return None;
         }
         let size = w.size;
         let current = (size.width_logical, size.height_logical);
-        let fit = match w.proposal {
-            Some(p) if p.forced => sizing::fit(logical, p, current, min),
+        let fit = match (w.proposal, swap) {
+            (Some(p), _) if p.forced => sizing::fit(logical, p, current, min),
+            (_, Some(swapped)) => sizing::Fit::Window(swapped),
             _ => sizing::Fit::Window(logical.relock(current, min).unwrap_or(current)),
         };
         s.answer(id, fit);
         let content = fit.content();
         if content == current {
-            self.redraw_moved();
+            self.flush_chrome();
             return None;
         }
         s.resize_to(id, content, size.scale_120, notify);
@@ -452,14 +577,20 @@ impl Display {
 
     /// Sets an Activity toplevel's title; dialogs and popups have none.
     pub fn set_title(&mut self, id: WindowId, title: &str) -> io::Result<()> {
-        match self.state.win(id).map(|w| &w.shell) {
-            Some(window::Shell::Toplevel(window)) => {
-                window.set_title(title);
-                eprintln!("I/droiduin: window {id}: title \"{title}\"");
-                Ok(())
-            }
-            _ => Err(io::Error::other("not a toplevel")),
+        let Some(w) = self.state.win_mut(id) else {
+            return Err(io::Error::other("no such window"));
+        };
+        let window::Shell::Toplevel(window) = &w.shell else {
+            return Err(io::Error::other("not a toplevel"));
+        };
+        window.set_title(title);
+        eprintln!("I/droiduin: window {id}: title \"{title}\"");
+        if let Some(d) = &mut w.decor {
+            d.title = title.to_owned();
+            self.state.redecorate(id);
+            self.flush_chrome();
         }
+        Ok(())
     }
 
     /// Registers a new window with the state and the render thread.
@@ -499,6 +630,10 @@ impl Display {
             proposal: None,
             negotiation: sizing::Negotiation::default(),
             letterbox: None,
+            shape: None,
+            rotated: false,
+            decor: None,
+            applied_geometry: None,
         }));
         id
     }
@@ -532,7 +667,13 @@ impl Display {
     }
 
     pub fn next_event(&mut self) -> Option<Event> {
-        self.state.events.pop_front()
+        loop {
+            let e = self.state.events.pop_front()?;
+            // The size menu is the display's own: the framework never hears of it.
+            if !e.window().is_some_and(|w| self.state.is_menu(w)) {
+                return Some(e);
+            }
+        }
     }
 
     pub fn size(&self, window: WindowId) -> Option<WindowSize> {
@@ -579,7 +720,7 @@ impl Display {
         self.queue
             .dispatch_pending(&mut self.state)
             .map_err(io_err)?;
-        self.redraw_moved();
+        self.flush_chrome();
         lost.map_or(Ok(()), |e| Err(io_err(e)))
     }
 
@@ -720,13 +861,27 @@ impl State {
             return;
         };
         let surface = w.shell.wl_surface();
+        let s = w.size;
+        let area = w
+            .letterbox
+            .map_or((s.width_logical, s.height_logical), |l| l.outer);
+        let ((x, y), insets) = self.frame_origin(id);
+        let opaque_area = w.opaque && !w.holes;
+        let bar = self.decor(id).map_or(0, caption::Decor::bar) as i32;
         match Region::new(&self.compositor) {
-            Ok(region) if w.opaque && !w.holes => {
-                let s = w.size;
-                let (width, height) = w
-                    .letterbox
-                    .map_or((s.width_logical, s.height_logical), |l| l.outer);
-                region.add(0, 0, width as i32, height as i32);
+            Ok(region) if opaque_area || bar > 0 => {
+                let (x, y) = (x as i32, y as i32);
+                if opaque_area {
+                    region.add(x, y, area.0 as i32, area.1 as i32);
+                }
+                // The bar, less its rounded corners while floating.
+                let r = if insets == [0; 4] {
+                    0
+                } else {
+                    caption::paint::RADIUS.ceil() as i32
+                };
+                region.add(x, y - bar + r, area.0 as i32, bar - r);
+                region.add(x + r, y - bar, area.0 as i32 - 2 * r, r);
                 surface.set_opaque_region(Some(region.wl_region()));
             }
             _ => surface.set_opaque_region(None),
@@ -745,12 +900,12 @@ impl State {
             return;
         };
         let size = WindowSize::new(logical.0, logical.1, scale_120, factor);
+        let resized = (size.width_logical, size.height_logical)
+            != (w.size.width_logical, w.size.height_logical);
         // Letterboxed windows set theirs in `answer`.
-        let region_changed = w.opaque
-            && !w.holes
-            && w.letterbox.is_none()
-            && (size.width_logical, size.height_logical)
-                != (w.size.width_logical, w.size.height_logical);
+        let region_changed = w.opaque && !w.holes && w.letterbox.is_none() && resized;
+        // A window that set its geometry keeps it right, decorated or no longer.
+        let framed = w.decor.as_ref().is_some_and(|d| d.drawn) || w.applied_geometry.is_some();
         w.size = size;
         if w.configured && notify {
             let event = Event::Configure {
@@ -762,9 +917,23 @@ impl State {
             };
             self.events.push_back(event);
         }
-        if region_changed {
+        if framed {
+            self.apply_frame(id);
+            if resized || scale_120 != size.scale_120 {
+                self.redecorate(id);
+            }
+        } else if region_changed {
             self.apply_opaque_region(id);
         }
+    }
+
+    /// Whether the size menu's Rotate can turn toplevel `id`: the shown activity doesn't fix
+    /// its orientation, and the window has a lock to turn or floats.
+    fn can_rotate(&self, id: WindowId) -> bool {
+        self.win(id).is_some_and(|w| {
+            !sizing::fixes_orientation(w.shape)
+                && (w.lock != sizing::Lock::Free || !w.proposal.is_some_and(|p| p.forced))
+        })
     }
 }
 
@@ -873,11 +1042,21 @@ impl WindowHandler for State {
         };
         let s = w.size;
         let current = (s.width_logical, s.height_logical);
+        let client_mode = configure.decoration_mode == DecorationMode::Client;
+        self.configure_decor(id, client_mode, configure.state, configure.capabilities);
+        // Sizes here are the content area's: the bar takes its height from the window's.
+        let bar = self.decor(id).map_or(0, caption::Decor::bar);
+        let Some(w) = self.win_mut(id) else {
+            return;
+        };
         let size = match configure.new_size {
             (None, None) => None,
             (width, height) => Some((
                 width.map_or(current.0, |v| v.get()),
-                height.map_or(current.1, |v| v.get()),
+                height
+                    .map_or(current.1 + bar, |v| v.get())
+                    .saturating_sub(bar)
+                    .max(1),
             )),
         };
         // Any tiled edge holds the size (`is_tiled` needs all four).
@@ -901,18 +1080,27 @@ impl WindowHandler for State {
         let lock = sizing::Logical::of(w.lock, |dp| dp_to_logical(dp, factor));
         let fit = sizing::fit(lock, proposal, current, dp_to_logical(MIN_DP, factor));
         if !w.configured {
-            let mode = match configure.decoration_mode {
-                DecorationMode::Server => "server",
-                DecorationMode::Client => "client (none drawn)",
+            let mode = match (configure.decoration_mode, &w.decor) {
+                (DecorationMode::Server, _) => "server",
+                (DecorationMode::Client, Some(_)) => "client",
+                (DecorationMode::Client, None) => "client (none drawn)",
             };
             eprintln!("I/droiduin: window {id}: decorations {mode}");
         }
+        let bar_was_assumed = !w.configured;
         w.configured = true;
         w.activated = configure.is_activated();
         w.maximized = configure.is_maximized();
         w.floating = !proposal.forced;
         self.answer(id, fit);
         self.resize(id, fit.content(), guess.unwrap_or(s.scale_120));
+        if bar_was_assumed && let Some(w) = self.win(id) {
+            // The hints assumed the bar that was asked for.
+            let lock = sizing::Logical::of(w.lock, |dp| dp_to_logical(dp, factor));
+            if let window::Shell::Toplevel(window) = &w.shell {
+                set_hints(window, lock.hints(dp_to_logical(MIN_DP, factor)), bar);
+            }
+        }
     }
 }
 
@@ -951,8 +1139,9 @@ impl ProvidesRegistryState for State {
 delegate_registry!(State);
 delegate_dispatch2!(State);
 
-/// Sets a toplevel's min and max size (logical; a max of 0 is none).
-fn set_hints(window: &Window, (min, max): ((u32, u32), (u32, u32))) {
-    window.set_min_size(Some(min));
-    window.set_max_size((max != (0, 0)).then_some(max));
+/// Sets a toplevel's min and max size (content sizes, logical; a max of 0 is none), with
+/// `bar` (its title bar's height) added to the heights.
+fn set_hints(window: &Window, (min, max): ((u32, u32), (u32, u32)), bar: u32) {
+    window.set_min_size(Some((min.0, min.1 + bar)));
+    window.set_max_size((max != (0, 0)).then_some((max.0, max.1 + bar)));
 }

@@ -78,6 +78,31 @@ pub enum Event {
     /// Key repeat settings of the seat (`wl_keyboard.repeat_info`); the framework synthesizes
     /// repeats. `rate` 0 disables repeat.
     RepeatInfo { rate: u32, delay_ms: u32 },
+    /// The title bar's Back button was clicked: Android's Back, as the Back key.
+    Back { window: WindowId },
+    /// The size menu's App info: open the app's page in the Hub.
+    AppInfo { window: WindowId },
+}
+
+impl Event {
+    /// The window the event is about, if one.
+    pub fn window(&self) -> Option<WindowId> {
+        match *self {
+            Event::Configure { window, .. }
+            | Event::Position { window, .. }
+            | Event::Frame { window, .. }
+            | Event::Close { window }
+            | Event::Pointer { window, .. }
+            | Event::Touch { window, .. }
+            | Event::TouchCancel { window }
+            | Event::Key { window, .. }
+            | Event::Focus { window, .. }
+            | Event::TextInput { window, .. }
+            | Event::Back { window }
+            | Event::AppInfo { window } => Some(window),
+            Event::Outputs | Event::Selection | Event::RepeatInfo { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

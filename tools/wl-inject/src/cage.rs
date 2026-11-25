@@ -6,6 +6,11 @@
 //! `DISPLAY`/`DBUS_SESSION_BUS_ADDRESS` are removed from cage's (and so the
 //! app's) environment, and the connection is checked with `SO_PEERCRED` to
 //! belong to the spawned cage process. Anything unexpected is a refusal, never a fallback.
+//!
+//! cage lets clients decorate, so Droiduin would draw its own title bar there; the app gets
+//! `DROIDUIN_CAPTION=off` unless this process has `DROIDUIN_CAPTION` set, so tests see the
+//! content at the output's origin. Tests of the title bar pass `env DROIDUIN_CAPTION=always`
+//! in the app's command.
 
 use std::fs::{self, DirBuilder, File};
 use std::io::Write;
@@ -63,6 +68,10 @@ impl Cage {
             .env("WLR_RENDERER", renderer)
             .env("WLR_HEADLESS_OUTPUTS", "1")
             .env("WLR_LIBINPUT_NO_DEVICES", "1")
+            .env(
+                "DROIDUIN_CAPTION",
+                std::env::var_os("DROIDUIN_CAPTION").unwrap_or_else(|| "off".into()),
+            )
             .stdin(Stdio::piped())
             .process_group(0);
         if let Some(log) = log {

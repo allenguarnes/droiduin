@@ -6,7 +6,7 @@
 //! Text arguments arrive as a `char[]` range plus the paint's text style; the units are copied
 //! into a reused per-thread buffer.
 
-mod fonts;
+pub(crate) mod fonts;
 mod icu;
 mod shape;
 

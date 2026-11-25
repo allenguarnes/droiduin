@@ -818,6 +818,7 @@ public final class PhoneWindow extends Window {
     public void setStatusBarColor(int color) {
         mStatusBarColor = color;
         mForcedStatusBarColor = true;
+        droiduin.display.Window.captionColorChanged(peekDecorView());
     }
 
     @Override

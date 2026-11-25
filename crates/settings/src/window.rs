@@ -1,11 +1,17 @@
-//! Window sizing: the size new app windows open at ([`Preset`]), whether each app's last
-//! size is remembered, and each app's [`SizeMode`], kept in `permissions.toml` beside the
-//! other per-app choices ([`crate::Permissions::window`]):
+//! App windows: the size new ones open at ([`Preset`]), whether each app's last size is
+//! remembered, each app's [`SizeMode`], which title bar windows get ([`TitleBar`]) and which
+//! shortcuts work as Back ([`BackKeys`]), kept in `permissions.toml` beside the other per-app
+//! choices ([`crate::Permissions::window`]):
 //!
 //! ```toml
 //! [default]
 //! window_size = "tablet"      # or "phone", "tall_phone", "landscape", "500x800" (dp)
 //! window_remember = "false"   # only written when off
+//! title_bar = "desktop"       # only written when not Droiduin's own
+//! back_escape = "false"       # each Back shortcut only written when off
+//! back_mouse = "false"
+//! back_alt_left = "false"
+//! back_swipe = "false"
 //!
 //! [app."com.example.game"]
 //! window = "ratio:16:9"       # or "auto", "resizable", "size:420x900" (dp)
@@ -131,12 +137,78 @@ impl SizeMode {
     }
 }
 
-/// The window defaults of apps: the size they open at and whether each app's last size is
-/// remembered.
+/// Who draws app windows' title bars.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TitleBar {
+    /// Droiduin's own, with Back and the size menu (client-side decorations).
+    #[default]
+    Droiduin,
+    /// The desktop's (server-side decorations); none where the desktop draws none.
+    Desktop,
+}
+
+impl TitleBar {
+    /// The value in `permissions.toml`.
+    pub fn key(self) -> &'static str {
+        match self {
+            TitleBar::Droiduin => "droiduin",
+            TitleBar::Desktop => "desktop",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<TitleBar> {
+        match key {
+            "droiduin" => Some(TitleBar::Droiduin),
+            "desktop" => Some(TitleBar::Desktop),
+            _ => None,
+        }
+    }
+}
+
+/// Which shortcuts work as Android's Back, besides the title bar's Back button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackKeys {
+    /// Escape, when the app doesn't handle it.
+    pub escape: bool,
+    /// The mouse's back (side) button.
+    pub mouse: bool,
+    /// Alt+Left, when the app doesn't handle it.
+    pub alt_left: bool,
+    /// A two-finger touchpad swipe right where nothing scrolls further left.
+    pub swipe: bool,
+}
+
+impl Default for BackKeys {
+    fn default() -> BackKeys {
+        BackKeys {
+            escape: true,
+            mouse: true,
+            alt_left: true,
+            swipe: true,
+        }
+    }
+}
+
+impl BackKeys {
+    /// The `permissions.toml` keys, each with its switch.
+    pub fn fields(&mut self) -> [(&'static str, &mut bool); 4] {
+        [
+            ("back_escape", &mut self.escape),
+            ("back_mouse", &mut self.mouse),
+            ("back_alt_left", &mut self.alt_left),
+            ("back_swipe", &mut self.swipe),
+        ]
+    }
+}
+
+/// The window defaults of apps: the size they open at, whether each app's last size is
+/// remembered, their title bar and their Back shortcuts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WindowDefaults {
     pub size: Preset,
     pub remember: bool,
+    pub title_bar: TitleBar,
+    pub back: BackKeys,
 }
 
 impl Default for WindowDefaults {
@@ -144,6 +216,8 @@ impl Default for WindowDefaults {
         WindowDefaults {
             size: Preset::Phone,
             remember: true,
+            title_bar: TitleBar::Droiduin,
+            back: BackKeys::default(),
         }
     }
 }
@@ -199,5 +273,13 @@ mod tests {
         assert_eq!(SizeMode::from_key("ratio:1:11"), None);
         assert_eq!(SizeMode::from_key("size:50x900"), None);
         assert_eq!(SizeMode::from_key("16:9"), None);
+    }
+
+    #[test]
+    fn title_bars_round_trip_through_keys() {
+        for t in [TitleBar::Droiduin, TitleBar::Desktop] {
+            assert_eq!(TitleBar::from_key(t.key()), Some(t));
+        }
+        assert_eq!(TitleBar::from_key("none"), None);
     }
 }

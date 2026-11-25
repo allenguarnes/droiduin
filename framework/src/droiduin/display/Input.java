@@ -34,11 +34,13 @@ import droiduin.view.ViewRoot;
  *       compositor already applied natural scrolling), the cursor stays, and the hover exits
  *       for the gesture. Any other pointer event ends it. Unlike Android, a window that does
  *       not take the DOWN gets ACTION_SCROLL instead, so views that only handle generic
- *       motion still scroll.
+ *       motion still scroll. A swipe toward the left edge where nothing scrolls further left
+ *       is Back instead ({@link BackSwipe}): {@link #scroll} returns true when it ends.
  *   <li>Touch: multi-pointer DOWN, POINTER_DOWN, MOVE, POINTER_UP, UP and CANCEL from
  *       {@code SOURCE_TOUCHSCREEN}; Android pointer ids are the lowest free ones.
  *   <li>Keys: the Rust side maps evdev codes to key codes; repeats are generated here from
- *       the seat's repeat rate and delay, with {@code getRepeatCount} counting up.
+ *       the seat's repeat rate and delay, with {@code getRepeatCount} counting up (not for
+ *       keys made from mouse buttons or the title bar).
  * </ul>
  */
 final class Input {
@@ -70,6 +72,8 @@ final class Input {
     private float mSwipeY;
     private float mCursorX;
     private float mCursorY;
+    /** Decides whether a touchpad swipe is Back; made with the first swipe. */
+    private BackSwipe mBackSwipe;
 
     // Touch points in down order: Wayland id, Android id, position.
     private final int[] mTouchIds = new int[MAX_POINTERS];
@@ -113,6 +117,9 @@ final class Input {
         mButtons = 0;
         mHovering = false;
         mSwipe = SWIPE_NONE;
+        if (mBackSwipe != null) {
+            mBackSwipe.end();
+        }
         mTouchCount = 0;
     }
 
@@ -184,19 +191,70 @@ final class Input {
         dispatchGeneric(root, now, action);
     }
 
-    void scroll(ViewRoot root, float x, float y, float dx, float dy, int stepsX, int stepsY,
+    /** A scroll; true when it ended a touchpad swipe that is Back ({@link BackSwipe}). */
+    boolean scroll(ViewRoot root, float x, float y, float dx, float dy, int stepsX, int stepsY,
             boolean finger, boolean stop) {
         if (root == null) {
-            return;
+            return false;
         }
-        if (finger && mButtons == 0 || stop && mSwipe != SWIPE_NONE) {
+        final boolean touchpad = finger && mButtons == 0;
+        if (heldBack() && (stop && dx == 0f && dy == 0f || !touchpad)) {
+            // Lifted (or another source took over) while held: Back, or nothing.
+            return mBackSwipe.end() && stop;
+        }
+        if (touchpad && (dx != 0f || dy != 0f) && (heldBack() || mSwipe == SWIPE_NONE)) {
+            if (!heldBack()) {
+                startBackSwipe(root, x, y);
+            }
+            if (heldBack()) {
+                if (mBackSwipe.move(dx, dy) != BackSwipe.APP) {
+                    return stop && mBackSwipe.end();
+                }
+                // Decided for the app: everything held back so far, at once.
+                dx = mBackSwipe.heldX();
+                dy = mBackSwipe.heldY();
+            }
+        }
+        if (touchpad || stop && mSwipe != SWIPE_NONE) {
             swipe(root, x, y, dx, dy, stop);
-            return;
+            return false;
         }
         if (mSwipe != SWIPE_NONE) {
             endSwipe(root, MotionEvent.ACTION_UP);
         }
         genericScroll(root, x, y, dx, dy, stepsX, stepsY);
+        return false;
+    }
+
+    private boolean heldBack() {
+        return mBackSwipe != null && mBackSwipe.state() != BackSwipe.APP;
+    }
+
+    /** A touchpad swipe starts: the Back decision looks at what is under the pointer. */
+    private void startBackSwipe(ViewRoot root, float x, float y) {
+        if (mBackSwipe == null) {
+            mBackSwipe = new BackSwipe(root.getView().getResources().getDisplayMetrics().density);
+        }
+        mBackSwipe.start(BackKeys.swipe(), canScrollLeft(root.getView(), x, y));
+    }
+
+    /** Whether the topmost views under ({@code x}, {@code y}) can scroll toward the left. */
+    private static boolean canScrollLeft(android.view.View v, float x, float y) {
+        if (v.canScrollHorizontally(-1)) {
+            return true;
+        }
+        if (v instanceof android.view.ViewGroup g) {
+            for (int i = g.getChildCount() - 1; i >= 0; i--) {
+                android.view.View c = g.getChildAt(i);
+                float cx = x + g.getScrollX() - c.getLeft();
+                float cy = y + g.getScrollY() - c.getTop();
+                if (c.getVisibility() == android.view.View.VISIBLE && cx >= 0 && cy >= 0
+                        && cx < c.getWidth() && cy < c.getHeight()) {
+                    return canScrollLeft(c, cx, cy);
+                }
+            }
+        }
+        return false;
     }
 
     private void genericScroll(ViewRoot root, float x, float y, float dx, float dy, int stepsX,
@@ -411,8 +469,9 @@ final class Input {
 
     // ---- keys ----
 
+    /** A key press or release; {@code repeats}: holding it repeats it, as keyboard keys do. */
     void key(ViewRoot root, boolean pressed, int keyCode, int scanCode, int metaState,
-            int unicode) {
+            int unicode, boolean repeats) {
         mMetaState = metaState;
         if (root == null) {
             return;
@@ -422,7 +481,7 @@ final class Input {
             mHandler.removeCallbacks(mRepeat);
             mKeyDownTime = SystemClock.uptimeMillis();
             sendKey(root, KeyEvent.ACTION_DOWN, keyCode, scanCode, unicode, 0);
-            if (Bridge.sRepeatRate > 0 && !KeyEvent.isModifierKey(keyCode)) {
+            if (repeats && Bridge.sRepeatRate > 0 && !KeyEvent.isModifierKey(keyCode)) {
                 mRepeatKeyCode = keyCode;
                 mRepeatScanCode = scanCode;
                 mRepeatUnicode = unicode;

@@ -115,6 +115,7 @@ public final class ActivityTask {
                 new droiduin.settings.SystemSettings.Listener() {
             @Override
             public void onSettingsChanged(boolean assets) {
+                droiduin.display.Window.settingsChanged();
                 Launcher top = top();
                 if (top != null) {
                     top.applySettings(assets);

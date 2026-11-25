@@ -238,6 +238,7 @@ pub fn run(args: &[String]) -> Result<()> {
             defaults: settings::WindowDefaults {
                 size: settings::Preset::Custom(480, 320),
                 remember: false,
+                ..Default::default()
             },
         },
         None,
