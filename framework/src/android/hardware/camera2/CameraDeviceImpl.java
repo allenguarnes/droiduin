@@ -44,6 +44,8 @@ final class CameraDeviceImpl extends CameraDevice {
             mEngine = engine;
         }
         mExecutor.execute(() -> mCallback.onOpened(this));
+        // Another open of this webcam (either id, either API) takes it over.
+        engine.setEvictionListener(this::disconnect);
     }
 
     /** Opening failed. */

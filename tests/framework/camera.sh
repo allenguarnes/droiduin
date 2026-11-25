@@ -16,7 +16,9 @@
 #   source's portrait center crop in the sensor's layout, and a Telegram-like view (display
 #   orientation 90, transform matrix, a window surface on a TextureView buffer that grows)
 #   shows that crop upright at the grown size, and a picture with JPEG rotation 90 is
-#   portrait; the
+#   portrait; one webcam behind cameras 0 and 1 is opened by one client at a time, the newest
+#   (camera 1 opened while camera 0 streams disconnects camera 0 and streams the same node
+#   right after, the old Camera API evicts camera 1, camera 0 evicts that); the
 #   portal is asked for access and a PipeWire remote; in every run with a camera, camcorder
 #   profiles exist exactly when the system FFmpeg has H.264 and AAC encoders;
 # - Allow privately: the same calls see the stand-in camera's placeholder picture, and the
@@ -202,6 +204,7 @@ camera1 has320=true fps=15000-30000 format=17 focus=fixed badSize=RuntimeExcepti
 camera1 picture=true jpeg=640x480 shutter=1
 camera1 gl frames=true timestamp=true flip=true err=0 varied=true
 camera1 portrait display=90 shown=true size=120x160 bars=cyan,green,magenta jpeg=480x640
+evict first=[opened, disconnected] frames=true second=[opened, disconnected] frames=true camera1=2 third=[opened, closed]
 done"
 grep -q 'AccessCamera' "$root/allow.portal" && grep -q 'OpenPipeWireRemote' "$root/allow.portal" || {
     echo "FAIL: Allow did not ask the portal for the camera: $(cat "$root/allow.portal")" >&2
@@ -246,6 +249,7 @@ gl frames=true timestamp=true flip=true err=0 corner=true center=true
 camera1 has320=true fps=15000-30000 format=17 focus=fixed badSize=RuntimeException frames=true len=115200 corner=57 vu=128
 camera1 picture=true jpeg=640x480 shutter=1
 camera1 gl frames=true timestamp=true flip=true err=0 corner=true center=true
+evict first=[opened, disconnected] frames=true second=[opened, disconnected] frames=true camera1=2 third=[opened, closed]
 done"
 if grep -q 'AccessCamera\|OpenPipeWireRemote' "$root/private.portal"; then
     echo "FAIL: Allow privately reached the camera portal: $(cat "$root/private.portal")" >&2

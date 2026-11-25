@@ -124,6 +124,7 @@ public class MainActivity extends Activity {
         camera1();
         camera1Gl();
         camera1Portrait();
+        eviction(manager);
         // The frame rate tests/framework/camera.sh checks: a CameraX-like preview + analysis.
         if ("source".equals(mExpect)) {
             log(TAG_PERF, cameraX(manager, 1280, 720, true, false));
@@ -235,9 +236,14 @@ public class MainActivity extends Activity {
 
     /** Opens camera 0, waiting for onOpened. */
     private CameraDevice open(CameraManager manager, List<String> events) throws Exception {
+        return open(manager, "0", events);
+    }
+
+    private CameraDevice open(CameraManager manager, String id, List<String> events)
+            throws Exception {
         CountDownLatch opened = new CountDownLatch(1);
         AtomicReference<CameraDevice> device = new AtomicReference<>();
-        manager.openCamera("0", new CameraDevice.StateCallback() {
+        manager.openCamera(id, new CameraDevice.StateCallback() {
             @Override
             public void onOpened(CameraDevice camera) {
                 device.set(camera);
@@ -989,6 +995,78 @@ public class MainActivity extends Activity {
                 + p.getPreviewFormat() + " focus=" + p.getFocusMode() + " badSize=" + rejected
                 + " frames=" + got + " " + first.get());
         log("camera1 picture=" + took + " jpeg=" + jpeg.get() + " shutter=" + shutter.get());
+    }
+
+    /**
+     * One webcam behind cameras 0 and 1: the newest open wins, as the camera service evicts
+     * an older client. Camera 1 opened while camera 0 streams disconnects camera 0 and then
+     * streams the same webcam itself; the old Camera API opening it disconnects camera 1, and
+     * camera 0 opened again evicts that one.
+     */
+    private void eviction(CameraManager manager) throws Exception {
+        List<String> first = Collections.synchronizedList(new ArrayList<>());
+        List<String> second = Collections.synchronizedList(new ArrayList<>());
+        List<String> third = Collections.synchronizedList(new ArrayList<>());
+        List<ImageReader> readers = new ArrayList<>();
+        CameraDevice back = open(manager, "0", first);
+        boolean backFrames = frames(back, readers);
+        // Camera 0 still streams.
+        CameraDevice front = open(manager, "1", second);
+        boolean frontFrames = front != null && frames(front, readers);
+        AtomicInteger error = new AtomicInteger();
+        CountDownLatch evicted = new CountDownLatch(1);
+        Camera old = Camera.open(0);
+        old.setErrorCallback((e, cam) -> {
+            error.set(e);
+            evicted.countDown();
+        });
+        Thread.sleep(200);
+        CameraDevice again = open(manager, "0", third);
+        boolean errored = evicted.await(5, TimeUnit.SECONDS);
+        old.release();
+        if (again != null) {
+            again.close();
+        }
+        // Closing an evicted device does nothing (it was disconnected).
+        back.close();
+        if (front != null) {
+            front.close();
+        }
+        for (ImageReader r : readers) {
+            r.close();
+        }
+        Thread.sleep(200);
+        log("evict first=" + first + " frames=" + backFrames + " second=" + second + " frames="
+                + frontFrames + " camera1=" + (errored ? error.get() : "none") + " third="
+                + third);
+    }
+
+    /**
+     * Whether a repeating 320x240 YUV preview of {@code device} gets 3 frames; it goes on
+     * into a reader added to {@code readers}.
+     */
+    private boolean frames(CameraDevice device, List<ImageReader> readers) throws Exception {
+        ImageReader reader = ImageReader.newInstance(320, 240, ImageFormat.YUV_420_888, 3);
+        CountDownLatch frames = new CountDownLatch(3);
+        reader.setOnImageAvailableListener(r -> {
+            Image image = r.acquireLatestImage();
+            if (image != null) {
+                image.close();
+                frames.countDown();
+            }
+        }, mHandler);
+        List<String> ignored = Collections.synchronizedList(new ArrayList<>());
+        CameraCaptureSession session = session(device,
+                Collections.singletonList(reader.getSurface()), ignored, false);
+        boolean got = false;
+        if (session != null) {
+            CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+            b.addTarget(reader.getSurface());
+            session.setRepeatingRequest(b.build(), null, mHandler);
+            got = frames.await(10, TimeUnit.SECONDS);
+        }
+        readers.add(reader);
+        return got;
     }
 
     /**

@@ -8,6 +8,12 @@ package android.hardware.camera2.impl;
  * {@link #still} (each one native pass, no allocation but stills) before the next frame is
  * taken. Without a sink
  * the camera stops streaming.
+ *
+ * <p>One engine per webcam ({@link Cameras.Info#source}; cameras 0 and 1 share the first) at a
+ * time, as the camera service keeps one client per device: a new open takes the webcam over,
+ * and the older engine closes and calls its {@linkplain #setEvictionListener eviction
+ * listener} (Camera2's {@code onDisconnected}, the old Camera's {@code CAMERA_ERROR_EVICTED}).
+ * The older engine has stopped streaming before the new one can start.
  */
 @droiduin.Internal
 public final class CaptureEngine {
@@ -20,6 +26,10 @@ public final class CaptureEngine {
         /** The camera went away; no frames follow. */
         void onDisconnected(CaptureEngine engine);
     }
+
+    /** The open engine of each webcam, by {@link Cameras.Info#source}. */
+    private static final java.util.HashMap<Integer, CaptureEngine> OWNERS =
+            new java.util.HashMap<>();
 
     private final Object mLock = new Object();
     private final Cameras.Info mInfo;
@@ -34,6 +44,9 @@ public final class CaptureEngine {
     /** The stream asked differs from the one running. */
     private boolean mDirty;
     private boolean mClosed;
+    /** Another open took the webcam over. */
+    private boolean mEvicted;
+    private Runnable mEvictionListener;
     /** Capture thread only. */
     private boolean mStreaming;
     private volatile android.util.Size mStreamSize = new android.util.Size(0, 0);
@@ -47,9 +60,53 @@ public final class CaptureEngine {
         mThread.start();
     }
 
-    /** Opens {@code info}: the real camera with {@code real}, else the stand-in. */
+    /**
+     * Opens {@code info}: the real camera with {@code real}, else the stand-in. Evicts the
+     * engine that has its webcam open, if any (its thread has ended when this returns).
+     */
     public static CaptureEngine open(Cameras.Info info, boolean real) throws java.io.IOException {
-        return new CaptureEngine(info, CameraNative.nOpen(real, info.source));
+        evict(own(info.source, null));
+        CaptureEngine engine = new CaptureEngine(info, CameraNative.nOpen(real, info.source));
+        // An open that finished meanwhile is older: this one wins.
+        evict(own(info.source, engine));
+        return engine;
+    }
+
+    /** Makes {@code engine} the owner of webcam {@code source} (none when null): the previous. */
+    private static CaptureEngine own(int source, CaptureEngine engine) {
+        synchronized (OWNERS) {
+            return engine == null ? OWNERS.remove(source) : OWNERS.put(source, engine);
+        }
+    }
+
+    private static void evict(CaptureEngine engine) {
+        if (engine == null || !engine.shutDown()) {
+            return;
+        }
+        Runnable listener;
+        synchronized (engine.mLock) {
+            engine.mEvicted = true;
+            listener = engine.mEvictionListener;
+        }
+        android.util.Log.i("Camera", "Camera " + engine.mInfo.index
+                + " evicted: another open took the webcam over");
+        if (listener != null) {
+            listener.run();
+        }
+    }
+
+    /**
+     * Runs {@code listener} (on the evicting thread) when another open takes the webcam over;
+     * right away when that happened already.
+     */
+    public void setEvictionListener(Runnable listener) {
+        synchronized (mLock) {
+            mEvictionListener = listener;
+            if (!mEvicted) {
+                return;
+            }
+        }
+        listener.run();
     }
 
     public Cameras.Info info() {
@@ -108,9 +165,17 @@ public final class CaptureEngine {
 
     /** Stops for good; waits for the capture thread unless called on it. */
     public void close() {
+        synchronized (OWNERS) {
+            OWNERS.remove(mInfo.source, this);
+        }
+        shutDown();
+    }
+
+    /** {@link #close} but for ownership: whether this call closed it. */
+    private boolean shutDown() {
         synchronized (mLock) {
             if (mClosed) {
-                return;
+                return false;
             }
             mClosed = true;
             mSink = null;
@@ -132,6 +197,7 @@ public final class CaptureEngine {
                 Thread.currentThread().interrupt();
             }
         }
+        return true;
     }
 
     /** The size the camera streams at (0 x 0 before it started). */

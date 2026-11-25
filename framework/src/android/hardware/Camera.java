@@ -61,13 +61,7 @@ public class Camera {
 
         @Override
         public void onDisconnected(CaptureEngine engine) {
-            ErrorCallback cb;
-            synchronized (mLock) {
-                cb = mErrorCallback;
-            }
-            if (cb != null) {
-                mHandler.post(() -> cb.onError(CAMERA_ERROR_EVICTED, Camera.this));
-            }
+            evicted();
         }
     };
     private android.view.Surface mPreviewSurface;
@@ -98,6 +92,17 @@ public class Camera {
                 : android.os.Looper.getMainLooper());
         mParameters = new Parameters();
         defaults(mParameters);
+    }
+
+    /** The camera went away, or another open of its webcam took it over. */
+    private void evicted() {
+        ErrorCallback cb;
+        synchronized (mLock) {
+            cb = mErrorCallback;
+        }
+        if (cb != null) {
+            mHandler.post(() -> cb.onError(CAMERA_ERROR_EVICTED, Camera.this));
+        }
     }
 
     private static String sizes(android.util.Size[] sizes) {
@@ -202,7 +207,9 @@ public class Camera {
 
     /**
      * Opens camera {@code cameraId} (the desktop may ask the user first). Fails with Android's
-     * RuntimeException without the CAMERA permission or when the camera can't be reached.
+     * RuntimeException without the CAMERA permission or when the camera can't be reached. Takes
+     * the webcam over from an earlier open of it (either camera id, either API), which gets
+     * {@link #CAMERA_ERROR_EVICTED} or {@code onDisconnected}.
      */
     @Deprecated
     public static Camera open(int cameraId) {
@@ -217,7 +224,9 @@ public class Camera {
         boolean real = droiduin.app.Permissions.ALLOW.equals(answer);
         Cameras.Info info = Cameras.list()[cameraId];
         try {
-            Camera c = new Camera(info, CaptureEngine.open(info, real));
+            CaptureEngine engine = CaptureEngine.open(info, real);
+            Camera c = new Camera(info, engine);
+            engine.setEvictionListener(c::evicted);
             if (real) {
                 droiduin.app.Permissions.recordAccess(droiduin.app.Permissions.CAMERA);
             }

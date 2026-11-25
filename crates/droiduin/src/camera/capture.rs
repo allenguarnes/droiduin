@@ -6,11 +6,18 @@
 //!
 //! Formats: raw (I420, NV12, YUY2, UYVY, RGB) and, when the system FFmpeg decodes it, MJPEG,
 //! which USB webcams send at their largest sizes at full rate (a raw 1080p fits USB 2 only
-//! at about 5 fps). Per size the format with the highest rate wins, raw on a tie. Linking the stream to the node is the session manager's job (WirePlumber), as
-//! for any PipeWire client.
+//! at about 5 fps). Per size the format with the highest rate wins, raw on a tie. Linking
+//! the stream to the node is the session manager's job (WirePlumber), as for any PipeWire
+//! client.
+//!
+//! Switching: the server tears a dropped stream down after we let go of it, and a webcam
+//! node still configured for it refuses another format (`VIDIOC_S_FMT` fails with EBUSY
+//! when the link sets the format). So after a stream is dropped, new streams wait for a core
+//! sync ([`Gate`]), and a stream refused as busy before its first frame is tried again a few
+//! times ([`retry_delay`]) before its feed closes (the camera counts as gone).
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
     io,
     rc::Rc,
@@ -32,15 +39,20 @@ use spa::{
 use super::{Camera, Feed, Frame, Mode, convert::Layout};
 use crate::audio::monotonic_nanos;
 
+/// What a stream asks for: a node, in one format, into a feed.
+#[derive(Clone)]
+struct Request {
+    node: u32,
+    size: (u32, u32),
+    fps: u32,
+    layout: Layout,
+    feed: Arc<Feed>,
+    /// Earlier tries of this stream the device refused as busy.
+    attempt: u32,
+}
+
 enum Command {
-    Start {
-        id: u32,
-        node: u32,
-        size: (u32, u32),
-        fps: u32,
-        layout: Layout,
-        feed: Arc<Feed>,
-    },
+    Start { id: u32, request: Request },
     Stop(u32),
 }
 
@@ -65,11 +77,7 @@ fn remote() -> io::Result<Arc<Remote>> {
             let core = context.connect_fd_rc(fd, None).map_err(|e| e.to_string())?;
             let (registry, cameras) = list(mainloop, &core)?;
             let _ = cameras_tx.send(cameras);
-            Ok(Thread {
-                core,
-                _registry: registry,
-                streams: RefCell::default(),
-            })
+            Ok(Thread::new(mainloop, core, registry))
         },
         |command, thread: &Thread| thread.handle(command),
     )
@@ -102,16 +110,17 @@ impl Stream {
         static NEXT: AtomicU32 = AtomicU32::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let remote = remote()?;
+        let request = Request {
+            node,
+            size,
+            fps,
+            layout,
+            feed,
+            attempt: 0,
+        };
         remote
             .tx
-            .send(Command::Start {
-                id,
-                node,
-                size,
-                fps,
-                layout,
-                feed,
-            })
+            .send(Command::Start { id, request })
             .map_err(|_| io::Error::other("the camera thread is gone"))?;
         Ok(Stream { id, remote })
     }
@@ -121,17 +130,95 @@ impl Stream {
     }
 }
 
+/// How many times a stream the device refused as busy before its first frame is tried
+/// again, [`BUSY_DELAY`] apart, before the camera counts as gone.
+const BUSY_RETRIES: u32 = 5;
+const BUSY_DELAY: Duration = Duration::from_millis(200);
+
+/// When to try a failed stream again, if at all: only when the device was busy (a webcam
+/// still held by the stream just stopped: the server tears it down after us) and nothing
+/// streamed yet; a camera that fails later went away.
+fn retry_delay(error: &str, streamed: bool, attempt: u32) -> Option<Duration> {
+    (!streamed && attempt < BUSY_RETRIES && is_busy(error)).then_some(BUSY_DELAY)
+}
+
+/// Whether a stream error is EBUSY (the server's link errors read like
+/// `error set output format: -16 (Device or resource busy)`).
+fn is_busy(error: &str) -> bool {
+    error.contains("Device or resource busy")
+        || error
+            .split(|c: char| c != '-' && !c.is_ascii_digit())
+            .any(|token| token == "-16")
+}
+
+/// Starts held back until the server has processed the destruction of the streams we
+/// dropped: a stream connected right after another one on the same node left would find the
+/// device still configured for the old one. A dropped stream is followed by a core sync; its
+/// `done` (answers come in order) lets the held starts through.
+struct Gate<S, T> {
+    settling: Option<S>,
+    held: Vec<T>,
+}
+
+impl<S: PartialEq, T> Gate<S, T> {
+    fn new() -> Self {
+        Gate {
+            settling: None,
+            held: Vec::new(),
+        }
+    }
+
+    /// A stream was dropped and sync `seq` asked: starts wait for its answer.
+    fn dropped(&mut self, seq: S) {
+        self.settling = Some(seq);
+    }
+
+    /// `start` if it may connect now, else held.
+    fn admit(&mut self, start: T) -> Option<T> {
+        if self.settling.is_none() {
+            return Some(start);
+        }
+        self.held.push(start);
+        None
+    }
+
+    /// Sync `seq` was answered: the starts it released.
+    fn done(&mut self, seq: S) -> Vec<T> {
+        if self.settling.as_ref() != Some(&seq) {
+            return Vec::new();
+        }
+        self.settling = None;
+        std::mem::take(&mut self.held)
+    }
+
+    /// Drops held starts matching `cancelled`.
+    fn cancel(&mut self, cancelled: impl Fn(&T) -> bool) {
+        self.held.retain(|t| !cancelled(t));
+    }
+}
+
 /// The camera thread's state.
 struct Thread {
+    inner: Rc<Inner>,
+}
+
+struct Inner {
     core: pw::core::CoreRc,
     _registry: pw::registry::RegistryRc,
     streams: RefCell<HashMap<u32, Entry>>,
+    gate: RefCell<Gate<spa::utils::result::AsyncSeq, (u32, Request)>>,
+    /// Streams to try again, and when.
+    retries: RefCell<Vec<(u32, Instant)>>,
+    /// Fires when the first retry is due.
+    timer: OnceCell<pw::loop_::TimerSource<'static>>,
+    _core_listener: OnceCell<pw::core::Listener>,
 }
 
 struct Entry {
     // Dropped before the stream it listens to.
     _listener: pw::stream::StreamListener<Capture>,
     _stream: pw::stream::StreamRc,
+    request: Request,
 }
 
 /// A stream's state on the camera thread.
@@ -142,41 +229,162 @@ struct Capture {
     size: (u32, u32),
     /// The decoder of an MJPEG stream.
     mjpeg: Option<crate::ffmpeg::codec::Decoder>,
+    /// A buffer came.
+    streamed: bool,
+    /// An error was handled (retry or close); later ones are echoes.
+    failed: bool,
 }
 
 impl Thread {
+    fn new(
+        mainloop: &pw::main_loop::MainLoopRc,
+        core: pw::core::CoreRc,
+        registry: pw::registry::RegistryRc,
+    ) -> Thread {
+        let inner = Rc::new(Inner {
+            core,
+            _registry: registry,
+            streams: RefCell::default(),
+            gate: RefCell::new(Gate::new()),
+            retries: RefCell::default(),
+            timer: OnceCell::new(),
+            _core_listener: OnceCell::new(),
+        });
+        // The loop runs as long as the thread, which lives as long as the process (REMOTE):
+        // a timer may borrow it for good.
+        let mainloop: &'static pw::main_loop::MainLoopRc = Box::leak(Box::new(mainloop.clone()));
+        let weak = Rc::downgrade(&inner);
+        let timer = mainloop.loop_().add_timer(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.retry_due();
+            }
+        });
+        let _ = inner.timer.set(timer);
+        let weak = Rc::downgrade(&inner);
+        let listener = inner
+            .core
+            .add_listener_local()
+            .done(move |id, seq| {
+                if id == pw::core::PW_ID_CORE
+                    && let Some(inner) = weak.upgrade()
+                {
+                    let released = inner.gate.borrow_mut().done(seq);
+                    for (id, request) in released {
+                        inner.connect(id, request);
+                    }
+                }
+            })
+            .register();
+        let _ = inner._core_listener.set(listener);
+        Thread { inner }
+    }
+
     fn handle(&self, command: Command) {
+        let inner = &self.inner;
         match command {
-            Command::Start {
-                id,
-                node,
-                size,
-                fps,
-                layout,
-                feed,
-            } => match self.start(node, size, fps, layout, feed.clone()) {
-                Ok(entry) => {
-                    self.streams.borrow_mut().insert(id, entry);
-                }
-                Err(e) => {
-                    eprintln!("W/droiduin: camera: PipeWire stream failed: {e}");
-                    feed.close();
-                }
-            },
+            Command::Start { id, request } => inner.start(id, request),
             Command::Stop(id) => {
-                self.streams.borrow_mut().remove(&id);
+                inner.gate.borrow_mut().cancel(|&(held, _)| held == id);
+                inner.retries.borrow_mut().retain(|&(r, _)| r != id);
+                inner.drop_stream(id);
+            }
+        }
+    }
+}
+
+impl Inner {
+    /// Connects now, or once the server has caught up with the streams we dropped.
+    fn start(self: &Rc<Self>, id: u32, request: Request) {
+        let admitted = self.gate.borrow_mut().admit((id, request));
+        if let Some((id, request)) = admitted {
+            self.connect(id, request);
+        }
+    }
+
+    /// Drops stream `id`, if any, and holds back starts until the server has destroyed it.
+    fn drop_stream(&self, id: u32) {
+        let Some(entry) = self.streams.borrow_mut().remove(&id) else {
+            return;
+        };
+        drop(entry);
+        match self.core.sync(0) {
+            Ok(seq) => self.gate.borrow_mut().dropped(seq),
+            Err(e) => eprintln!("W/droiduin: camera: core sync: {e}"),
+        }
+    }
+
+    fn connect(self: &Rc<Self>, id: u32, request: Request) {
+        let feed = request.feed.clone();
+        match self.stream(id, request) {
+            Ok(entry) => {
+                self.streams.borrow_mut().insert(id, entry);
+            }
+            Err(e) => {
+                eprintln!("W/droiduin: camera: PipeWire stream failed: {e}");
+                feed.close();
             }
         }
     }
 
-    fn start(
-        &self,
-        node: u32,
-        size: (u32, u32),
-        fps: u32,
-        layout: Layout,
-        feed: Arc<Feed>,
-    ) -> Result<Entry, String> {
+    /// Stream `id` failed busy: try it again after `delay`.
+    fn retry_later(&self, id: u32, delay: Duration) {
+        let mut retries = self.retries.borrow_mut();
+        retries.push((id, Instant::now() + delay));
+        self.arm(&retries);
+    }
+
+    /// Sets the timer to the first retry due (off when none).
+    fn arm(&self, retries: &[(u32, Instant)]) {
+        let Some(timer) = self.timer.get() else {
+            return;
+        };
+        let first = retries.iter().map(|&(_, due)| due).min();
+        // A zero value would disarm it: a due retry fires after a nanosecond.
+        let value = first.map(|due| {
+            due.saturating_duration_since(Instant::now())
+                .max(Duration::from_nanos(1))
+        });
+        let _ = timer.update_timer(value, None);
+    }
+
+    /// Restarts the streams whose retry is due.
+    fn retry_due(self: &Rc<Self>) {
+        let now = Instant::now();
+        let due: Vec<u32> = {
+            let mut retries = self.retries.borrow_mut();
+            let due = retries
+                .iter()
+                .filter(|&&(_, at)| at <= now)
+                .map(|&(id, _)| id)
+                .collect();
+            retries.retain(|&(_, at)| at > now);
+            self.arm(&retries);
+            due
+        };
+        for id in due {
+            let Some(mut request) = self.streams.borrow().get(&id).map(|e| e.request.clone())
+            else {
+                continue;
+            };
+            request.attempt += 1;
+            eprintln!(
+                "I/droiduin: camera: the device was busy; trying again ({}/{BUSY_RETRIES})",
+                request.attempt
+            );
+            self.drop_stream(id);
+            self.start(id, request);
+        }
+    }
+
+    fn stream(self: &Rc<Self>, id: u32, request: Request) -> Result<Entry, String> {
+        let Request {
+            node,
+            size,
+            fps,
+            layout,
+            ref feed,
+            attempt,
+        } = request;
         let stream = pw::stream::StreamRc::new(
             self.core.clone(),
             "droiduin-camera",
@@ -194,12 +402,16 @@ impl Thread {
             _ => None,
         };
         let capture = Capture {
-            feed,
+            feed: feed.clone(),
             work: Frame::default(),
             layout,
             size,
             mjpeg,
+            streamed: false,
+            failed: false,
         };
+        // The thread's state, which owns the stream: weak, no cycle.
+        let inner = Rc::downgrade(self);
         let listener = stream
             .add_local_listener_with_user_data(capture)
             .param_changed(|_, capture, id, param| {
@@ -209,10 +421,22 @@ impl Thread {
                     capture.negotiated(param);
                 }
             })
-            .state_changed(|_, capture, _, state| {
+            .state_changed(move |_, capture, _, state| {
                 if let pw::stream::StreamState::Error(e) = state {
-                    eprintln!("W/droiduin: camera: stream error: {e}");
-                    capture.feed.close();
+                    if std::mem::replace(&mut capture.failed, true) {
+                        return;
+                    }
+                    let retry = retry_delay(&e, capture.streamed, attempt);
+                    match (retry, inner.upgrade()) {
+                        (Some(delay), Some(inner)) => {
+                            eprintln!("I/droiduin: camera: stream error: {e}");
+                            inner.retry_later(id, delay);
+                        }
+                        _ => {
+                            eprintln!("W/droiduin: camera: stream error: {e}");
+                            capture.feed.close();
+                        }
+                    }
                 }
             })
             .process(|stream, capture| capture.process(stream))
@@ -235,6 +459,7 @@ impl Thread {
         Ok(Entry {
             _listener: listener,
             _stream: stream,
+            request,
         })
     }
 }
@@ -259,6 +484,7 @@ impl Capture {
         let Some(mut buffer) = stream.dequeue_buffer() else {
             return;
         };
+        self.streamed = true;
         let Some(data) = buffer.datas_mut().first_mut() else {
             return;
         };
@@ -727,6 +953,41 @@ mod tests {
             properties,
         })
         .unwrap()
+    }
+
+    #[test]
+    fn a_busy_device_is_tried_again_before_the_first_frame_only() {
+        let busy = "error set output format: -16 (Device or resource busy)";
+        assert!(is_busy(busy));
+        assert!(is_busy("error set output format: -16"));
+        assert!(!is_busy("error set output format: -160 (whatever)"));
+        assert!(!is_busy("no more input formats"));
+        assert_eq!(retry_delay(busy, false, 0), Some(BUSY_DELAY));
+        assert_eq!(retry_delay(busy, false, BUSY_RETRIES - 1), Some(BUSY_DELAY));
+        // Given up after the last try, and never once frames came (the camera went away).
+        assert_eq!(retry_delay(busy, false, BUSY_RETRIES), None);
+        assert_eq!(retry_delay(busy, true, 0), None);
+        assert_eq!(retry_delay("no more input formats", false, 0), None);
+        // The tries span about a second.
+        assert!(BUSY_DELAY * BUSY_RETRIES >= Duration::from_millis(800));
+    }
+
+    #[test]
+    fn starts_wait_for_the_dropped_streams_to_be_destroyed() {
+        let mut gate: Gate<i32, u32> = Gate::new();
+        // Nothing dropped: a start connects at once.
+        assert_eq!(gate.admit(1), Some(1));
+        // A stop then a start on the same node (a switch, an owner change): held for the sync.
+        gate.dropped(10);
+        assert_eq!(gate.admit(2), None);
+        assert_eq!(gate.admit(3), None);
+        // An older answer releases nothing; a later drop moves the wait to its own sync.
+        assert!(gate.done(9).is_empty());
+        gate.dropped(11);
+        assert!(gate.done(10).is_empty());
+        gate.cancel(|&s| s == 3);
+        assert_eq!(gate.done(11), [2]);
+        assert_eq!(gate.admit(4), Some(4));
     }
 
     #[test]
