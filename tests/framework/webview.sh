@@ -32,6 +32,9 @@
 #    The sweep run covers find in page, JavaScript dialogs, WebStorage, postWebMessage, zoom,
 #    hit testing, postUrl, the session history, HTTP authentication and a certificate error
 #    (a second server, over TLS with a self-signed certificate).
+#    The identity run checks what a page on that TLS server sees of the WebView (Android
+#    WebView's user agent and client hints, X-Requested-With, no window.chrome, no extensions)
+#    and an HttpOnly Secure cookie read back with getCookie in onPageFinished.
 #    Then the repaint check: frames drawn straight from the helper's triple-buffered shared
 #    memory stay correct while consecutive frames change different rectangles (180 frames
 #    as fast as Chromium paints; each box must show its last color), followed by 240 timed
@@ -177,11 +180,45 @@ FIND = (b"<html><body style=margin:0><a href=tel:5551234 style=display:block;hei
         b"<p>apple banana apple cherry apple</p><script>addEventListener('message',"
         b" function(e) { console.log('message ' + e.data) })</script></body></html>")
 
+# The identity run's page (MainActivity.Identity), served over TLS; HTTP is the plain server's port.
+ID = """<html><head><title>identity</title></head><body style=margin:0>
+<button id=agree style="display:block;width:100%;height:100px">I agree</button><script>
+function r(s) { console.log('identity ' + s) }
+r('ua ' + navigator.userAgent);
+r('platform ' + navigator.platform);
+var d = navigator.userAgentData;
+r('uad ' + (d ? JSON.stringify({brands: d.brands, mobile: d.mobile, platform: d.platform}) : 'none'));
+if (d) d.getHighEntropyValues(['architecture', 'bitness', 'formFactors', 'fullVersionList',
+    'model', 'platformVersion', 'wow64']).then(function(h) { r('uah ' + JSON.stringify(h)) });
+r('chrome ' + typeof window.chrome + (window.chrome ? ' ' + Object.keys(window.chrome).sort() : ''));
+r('extension nodes ' + document.querySelectorAll('[src*="-extension:"],[href*="-extension:"]').length);
+new Worker(URL.createObjectURL(new Blob(["postMessage(navigator.userAgent + ' platform=' + "
+    + "(navigator.userAgentData ? navigator.userAgentData.platform : ''))"]))).onmessage =
+    function(e) { r('worker ' + e.data) };
+var f = document.createElement('iframe');
+f.src = '/frame';
+document.body.appendChild(f);
+fetch('http://127.0.0.1:HTTP_PORT/cors').then(function(x) { return x.text() })
+    .then(function(t) { r('cors ' + t) }, function(e) { r('cors failed ' + e) });
+document.getElementById('agree').onclick = function() {
+    fetch('/agree', {method: 'POST'}).then(function() { location.href = '/agreed' });
+};
+r('ready');
+</script></body></html>"""
+HTTP = 0
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
         log.write(self.requestline + "\n" + str(self.headers) + "body " + body.decode() + "\n")
+        if self.path == "/agree":
+            cookie = "oauth_token=tok-123; Path=/; Secure; HttpOnly"
+            return self.reply(200, b"ok", {"Set-Cookie": cookie})
         self.reply(200, b"<html><head><title>posted</title></head><body>posted</body></html>")
+
+    def do_OPTIONS(self):
+        log.write(self.requestline + "\n" + str(self.headers))
+        self.reply(403, b"")
 
     def reply(self, status, body, headers={}):
         self.send_response(status)
@@ -195,6 +232,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         global cached
         log.write(self.requestline + "\n" + str(self.headers))
+        if self.path == "/id":
+            return self.reply(200, ID.replace("HTTP_PORT", str(HTTP)).encode())
+        if self.path == "/frame":
+            return self.reply(200, b"<script>console.log('identity frame chrome ' + typeof window.chrome)</script>")
+        if self.path == "/agreed":
+            return self.reply(200, b"<html><body>agreed</body></html>")
+        if self.path == "/cors":
+            return self.reply(200, b"ok", {"Access-Control-Allow-Origin": "*"})
         if self.path in ("/find", "/secure"):
             return self.reply(200, FIND if self.path == "/find" else b"<html><body>secure</body></html>")
         if self.path == "/auth":
@@ -226,7 +271,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
-open(sys.argv[2], "w").write(str(server.server_address[1]))
+HTTP = server.server_address[1]
+open(sys.argv[2], "w").write(str(HTTP))
 # A TLS server with a self-signed certificate (the sweep run's certificate error).
 tls = http.server.HTTPServer(("127.0.0.1", 0), Handler)
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -459,6 +505,64 @@ if grep -q -e 'NotImplemented' -e '^webview: DevTools call' "$log"; then
     fail "sweep: NotImplemented or a failed DevTools method" "$log"
 fi
 echo "ok: webview sweep (find, dialogs, storage, messages, zoom, hit test, POST, history, auth, TLS)"
+
+# What a page sees of the WebView (MainActivity.Identity), as on Android: the user agent with
+# Android WebView's client hints (navigator.userAgentData, in a worker too, and Sec-CH-UA*), no
+# window.chrome (in a subframe too) and no extension scripts, X-Requested-With on navigations
+# and same-origin requests but not on a cross-origin fetch (which it would make preflighted),
+# and no browser sign-in headers; then an HttpOnly Secure cookie set by a button's response,
+# read back with getCookie in onPageFinished as apps that sign in through a WebView do.
+log=$root/identity.log
+: > "$root/server.log"
+cat > "$root/steps" <<'EOF'
+wait-log "^D/WebTest: identity ready$" 60000
+wait-log "^D/WebTest: identity finished /id " 10000
+wait-log "^D/WebTest: identity frame chrome " 10000
+wait 300
+click 640 50
+wait-log "^D/WebTest: identity done$" 15000
+key Escape
+wait-exit 15000
+EOF
+DROIDUIN_AUDIO=null target/debug/wl-inject --log "$log" --script "$root/steps" -- \
+    env DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" \
+    target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
+    "-J-Dwebtest.tls=$tls" -J-Dwebtest.mode=identity "$apk" ||
+    fail "wl-inject failed (identity)" "$log"
+ua=$(sed -n 's/^D.WebTest: identity default ua //p' "$log")
+case "$ua" in
+    "Mozilla/5.0 (Linux; Android "*"; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/"*" Mobile Safari/537.36") ;;
+    *) fail "default user agent '$ua' is not Android WebView's" "$log" ;;
+esac
+[ "$(sed -n 's/^D.WebTest: identity ua //p' "$log")" = "$ua" ] ||
+    fail "the page's user agent is not the default one" "$log"
+check "$log" "userAgentData" '^D/WebTest: identity uad {"brands":\[.*{"brand":"Android WebView","version":"[0-9]*"}.*\],"mobile":true,"platform":"Android"}$'
+check "$log" "high-entropy hints" '"formFactors":\["Mobile"\],"fullVersionList":\[.*"Android WebView".*"model":"[^"][^"]*","platform":"Android","platformVersion":"[0-9]*\.[0-9]*\.[0-9]*"'
+check "$log" "worker" '^D/WebTest: identity worker Mozilla/5.0 (Linux; Android .* platform=Android$'
+check "$log" "no window.chrome" '^D/WebTest: identity chrome undefined$'
+check "$log" "no window.chrome in a subframe" '^D/WebTest: identity frame chrome undefined$'
+check "$log" "no extension nodes" '^D/WebTest: identity extension nodes 0$'
+if grep -q '^D/WebTest: identity extension console' "$log"; then
+    fail "an extension's script ran in the page" "$log"
+fi
+check "$log" "cross-origin fetch" '^D/WebTest: identity cors ok$'
+check "$root/server.log" "Sec-CH-UA" '^sec-ch-ua: .*"Android WebView";v="[0-9]*"'
+check "$root/server.log" "Sec-CH-UA-Mobile" '^sec-ch-ua-mobile: ?1$'
+check "$root/server.log" "Sec-CH-UA-Platform" '^sec-ch-ua-platform: "Android"$'
+# Which requests carried X-Requested-With: the navigations and the same-origin POST only
+# (and Chromium's own favicon request, when it makes one).
+sent=$(awk '/^(GET|POST|OPTIONS) /{r=$1" "$2} /^X-Requested-With: /{print r, $2}' "$root/server.log" |
+    grep -v '^GET /favicon.ico ' | sort -u | tr '\n' ',')
+want="GET /agreed com.example.webview,GET /frame com.example.webview,GET /id com.example.webview,"
+[ "$sent" = "${want}POST /agree com.example.webview," ] ||
+    fail "X-Requested-With went with: $sent" "$log"
+if grep -q -e '^OPTIONS' -e '^X-Chrome-' "$root/server.log"; then
+    fail "a preflight or a Chrome sign-in header reached the server" "$log"
+fi
+check "$log" "getCookie" '^D/WebTest: identity finished /agreed cookies oauth_token=tok-123$'
+check "$log" "HttpOnly cookie" '^D/WebTest: identity found oauth_token=tok-123 of 1$'
+check "$log" "hidden from the page" '^D/WebTest: identity document.cookie ""$'
+echo "ok: webview identity (Android user agent and client hints, X-Requested-With, no window.chrome or extensions, HttpOnly cookie)"
 
 # Without user namespaces (pretended): no sandbox, so the server's page is refused with an
 # error page and a load error; the app's own page and the bridge still work.

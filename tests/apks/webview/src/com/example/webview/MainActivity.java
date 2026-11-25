@@ -53,7 +53,9 @@ import java.util.Collections;
  * features. {@code webtest.mode=sweep} ({@link Sweep}) walks one WebView through find in page,
  * dialogs, storage, messages, zoom, hit testing, {@code postUrl}, history, authentication and
  * certificate errors. {@code webtest.mode=recover} ({@link Recover}) checks responsiveness
- * with a hung helper and the recovery from a dead one.
+ * with a hung helper and the recovery from a dead one. {@code webtest.mode=identity}
+ * ({@link Identity}) reports what a page sees of the WebView and reads an HttpOnly cookie
+ * back through {@code CookieManager}.
  *
  * <p>{@code webtest.mode=scroll} shows a 20000 px tall page filling the window; 2 s after its
  * first scroll it logs where it rests ({@code scroll rest <scrollY>}), so a touchpad swipe's
@@ -269,6 +271,10 @@ public class MainActivity extends Activity {
         }
         if ("sweep".equals(System.getProperty("webtest.mode"))) {
             new Sweep(this, server, System.getProperty("webtest.tls")).start();
+            return;
+        }
+        if ("identity".equals(System.getProperty("webtest.mode"))) {
+            new Identity(this, System.getProperty("webtest.tls")).start();
             return;
         }
         if (server != null) {

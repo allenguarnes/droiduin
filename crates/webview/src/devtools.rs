@@ -1,11 +1,14 @@
 //! The DevTools protocol messages the helper sends to a browser (through CEF's
 //! `send_dev_tools_message`, in the browser process, so no renderer-side code is needed):
 //! `Runtime.evaluate` for `evaluateJavascript`, overrides for settings that change after
-//! creation (`Emulation`, `Page.setFontSizes`), and what CEF's C API lacks: clearing the
+//! creation (`Emulation`, `Page.setFontSizes`), what makes a page see Android's WebView (the
+//! user agent's client hints, no `window.chrome`), and what CEF's C API lacks: clearing the
 //! cache, the session history and an origin's storage, freezing pages (`pauseTimers`), the
 //! page scale (`zoomIn`/`zoomOut`), and `Page.printToPDF` for printing. Plus the little JSON
 //! this takes: string escaping, finding the evaluated value in a method result, and the
 //! printed PDF's base64.
+
+use crate::user_agent::ClientHints;
 
 /// `Runtime.evaluate` of `script`, returning its value as JSON.
 pub fn evaluate(id: i32, script: &str) -> String {
@@ -66,11 +69,60 @@ pub fn clear_data_for_origin(id: i32, origin: &str) -> String {
     out
 }
 
-pub fn set_user_agent(id: i32, user_agent: &str) -> String {
+/// The Page domain, without which scripts added for new documents run only in the current one.
+pub fn enable_page(id: i32) -> String {
+    format!("{{\"id\":{id},\"method\":\"Page.enable\"}}")
+}
+
+/// Removes `window.chrome` from every new document of the page's frames before its scripts
+/// run (needs [`enable_page`]): Android's WebView has none, while Chrome's renderer adds
+/// `app`, `csi` and `loadTimes` (after CEF's `OnContextCreated`, so the renderer cannot
+/// remove it). Pages tell desktop Chrome by it.
+pub fn remove_window_chrome(id: i32) -> String {
+    format!(
+        "{{\"id\":{id},\"method\":\"Page.addScriptToEvaluateOnNewDocument\",\"params\":{{\"source\":\"delete window.chrome\",\"runImmediately\":true}}}}"
+    )
+}
+
+/// The user agent, with Android's client hints for it (`user_agent`) when there are any.
+pub fn set_user_agent(id: i32, user_agent: &str, hints: Option<&ClientHints>) -> String {
     let mut out = format!(
         "{{\"id\":{id},\"method\":\"Emulation.setUserAgentOverride\",\"params\":{{\"userAgent\":"
     );
     quote(user_agent, &mut out);
+    if let Some(h) = hints {
+        let list = |name: &str, list: &[(String, String)], out: &mut String| {
+            out.push_str(&format!(",\"{name}\":["));
+            for (i, (brand, version)) in list.iter().enumerate() {
+                out.push_str(if i == 0 {
+                    "{\"brand\":"
+                } else {
+                    ",{\"brand\":"
+                });
+                quote(brand, out);
+                out.push_str(",\"version\":");
+                quote(version, out);
+                out.push('}');
+            }
+            out.push(']');
+        };
+        out.push_str(",\"userAgentMetadata\":{\"platform\":\"Android\",\"mobile\":true");
+        out.push_str(",\"architecture\":\"\",\"bitness\":\"\",\"wow64\":false");
+        list("brands", &h.brands, &mut out);
+        if !h.full_versions.is_empty() {
+            list("fullVersionList", &h.full_versions, &mut out);
+            out.push_str(",\"formFactors\":[\"Mobile\"]");
+        }
+        for (name, value) in [
+            ("fullVersion", &h.full_version),
+            ("platformVersion", &h.platform_version),
+            ("model", &h.model),
+        ] {
+            out.push_str(&format!(",\"{name}\":"));
+            quote(value, &mut out);
+        }
+        out.push('}');
+    }
     out.push_str("}}");
     out
 }
@@ -253,6 +305,11 @@ mod tests {
             r#"{"id":3,"method":"Page.resetNavigationHistory"}"#
         );
         assert_eq!(
+            remove_window_chrome(9),
+            r#"{"id":9,"method":"Page.addScriptToEvaluateOnNewDocument","params":{"source":"delete window.chrome","runImmediately":true}}"#
+        );
+        assert_eq!(enable_page(10), r#"{"id":10,"method":"Page.enable"}"#);
+        assert_eq!(
             clear_browser_cache(4),
             r#"{"id":4,"method":"Network.clearBrowserCache"}"#
         );
@@ -263,6 +320,31 @@ mod tests {
         assert_eq!(
             clear_data_for_origin(6, "https://a.example"),
             r#"{"id":6,"method":"Storage.clearDataForOrigin","params":{"storageTypes":"file_systems,indexeddb,local_storage,websql,cache_storage,service_workers","origin":"https://a.example"}}"#
+        );
+    }
+
+    #[test]
+    fn user_agent_with_client_hints() {
+        assert_eq!(
+            set_user_agent(7, "UA", None),
+            r#"{"id":7,"method":"Emulation.setUserAgentOverride","params":{"userAgent":"UA"}}"#
+        );
+        let ua = "Mozilla/5.0 (Linux; Android 15; P\"9; wv) AppleWebKit/537.36 (KHTML, like Gecko) \
+                  Version/4.0 Chrome/158.0.1.2 Mobile Safari/537.36";
+        let hints = crate::user_agent::client_hints(ua, "").unwrap();
+        let json = set_user_agent(8, "UA", Some(&hints));
+        assert_eq!(
+            json,
+            concat!(
+                r#"{"id":8,"method":"Emulation.setUserAgentOverride","params":{"userAgent":"UA","#,
+                r#""userAgentMetadata":{"platform":"Android","mobile":true,"architecture":"","#,
+                r#""bitness":"","wow64":false,"brands":[{"brand":"Chromium","version":"158"},"#,
+                r#"{"brand":"Not.A/Brand","version":"24"},{"brand":"Android WebView","version":"158"}],"#,
+                r#""fullVersionList":[{"brand":"Chromium","version":"158.0.1.2"},"#,
+                r#"{"brand":"Not.A/Brand","version":"24.0.0.0"},"#,
+                r#"{"brand":"Android WebView","version":"158.0.1.2"}],"formFactors":["Mobile"],"#,
+                r#""fullVersion":"158.0.1.2","platformVersion":"15.0.0","model":"P\"9"}}}"#
+            )
         );
     }
 

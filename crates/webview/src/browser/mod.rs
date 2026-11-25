@@ -3,9 +3,10 @@
 //! frame releases ([`View::release`]) and resource requests (`resource`), which take
 //! the view's locks.
 //!
-//! Settings: JavaScript, the user agent and the default font sizes change live (DevTools
-//! overrides); DOM storage is applied by the renderer at each new page (`renderer`), and the
-//! network blocks by `resource` at each request; images and the minimum font sizes apply from
+//! Settings: JavaScript, the user agent (with Android's client hints, `user_agent`) and the
+//! default font sizes change live (DevTools overrides); DOM storage is applied by the
+//! renderer at each new page (`renderer`), and the network blocks by `resource` at each
+//! request; images and the minimum font sizes apply from
 //! creation only (Chromium fixes them per browser). Browsers are created with DOM storage on
 //! so that turning it on later works. `onPause` hides the view; `pauseTimers` freezes every
 //! page (timers and tasks stop) until `resumeTimers`. The session history goes to the app
@@ -34,6 +35,7 @@ use crate::{
     renderer,
     resource::Page,
     server::helper,
+    user_agent,
 };
 
 /// A touchpad scroll as Chromium gets one from a desktop touchpad: phased precise-pixel wheel
@@ -609,7 +611,8 @@ impl View {
 
     fn apply_user_agent(&self, user_agent: &str) {
         if !user_agent.is_empty() {
-            self.devtools_call(|id| devtools::set_user_agent(id, user_agent));
+            let hints = user_agent::client_hints(user_agent, &user_agent::chromium_version());
+            self.devtools_call(|id| devtools::set_user_agent(id, user_agent, hints.as_ref()));
         }
     }
 

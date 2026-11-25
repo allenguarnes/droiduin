@@ -30,6 +30,7 @@ mod renderer;
 mod resource;
 mod sandbox;
 mod server;
+mod user_agent;
 
 use std::{
     os::{fd::FromRawFd, unix::net::UnixStream},
@@ -252,9 +253,22 @@ unsafe extern "C" fn on_before_command_line_processing(
     if std::env::var_os("DROIDUIN_AUDIO").is_some_and(|a| a == "null") {
         switches.push(("mute-audio", ""));
     }
-    // The browser process (no type) knows whether renderers are sandboxed.
-    if cef::string(process_type).is_empty() && !sandbox::remote_allowed() {
-        switches.push(("host-resolver-rules", "MAP * ~NOTFOUND"));
+    if cef::string(process_type).is_empty() {
+        // Android's WebView runs no extensions and has no browser sign-in. Chrome's would
+        // reach pages: extensions the system installs for every Chromium (from
+        // /usr/share/chromium/extensions, such as a desktop's browser integration, whose
+        // content scripts run in every frame), component extensions that pages on Google's
+        // sites can message, and account-consistency headers on Google's sign-in pages.
+        switches.extend([
+            ("disable-extensions", ""),
+            ("disable-component-extensions-with-background-pages", ""),
+            ("disable-default-apps", ""),
+            ("allow-browser-signin", "false"),
+        ]);
+        // The browser process knows whether renderers are sandboxed.
+        if !sandbox::remote_allowed() {
+            switches.push(("host-resolver-rules", "MAP * ~NOTFOUND"));
+        }
     }
     for (name, value) in switches {
         let name = CefStr::new(name);

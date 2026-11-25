@@ -181,7 +181,7 @@ final class WebViewHost {
         sStarted = true;
         File dir = profileDir();
         long started = System.nanoTime();
-        String error = nStart(dir.getPath());
+        String error = nStart(dir.getPath(), sApp.getPackageName());
         if (error != null) {
             sError = error;
             Log.w(TAG, "Chromium is unavailable: " + error);
@@ -394,7 +394,7 @@ final class WebViewHost {
     }
 
     static native String nVersion();
-    static native String nStart(String dataDir);
+    static native String nStart(String dataDir, String packageName);
     static native void nCreate(int view, int width, int height, float scale, int flags,
             int[] fontSizes, String userAgent);
     static native void nResize(int view, int width, int height, float scale);

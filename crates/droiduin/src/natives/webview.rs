@@ -59,7 +59,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             native("nVersion", "()Ljava/lang/String;", version as *mut c_void),
             native(
                 "nStart",
-                "(Ljava/lang/String;)Ljava/lang/String;",
+                "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
                 start as *mut c_void,
             ),
             native(
@@ -181,10 +181,17 @@ extern "system" fn version(mut env: JNIEnv, _: JClass) -> jstring {
     }
 }
 
-/// Starts the helper with its profile in `dataDir`; null, or why it could not start.
-extern "system" fn start(mut env: JNIEnv, _: JClass, data_dir: JString) -> jstring {
+/// Starts the helper for app `packageName` with its profile in `dataDir`; null, or why it
+/// could not start.
+extern "system" fn start(
+    mut env: JNIEnv,
+    _: JClass,
+    data_dir: JString,
+    package: JString,
+) -> jstring {
     let dir = string(&mut env, &data_dir);
-    match webview::start(std::path::Path::new(&dir), deliver) {
+    let package = string(&mut env, &package);
+    match webview::start(std::path::Path::new(&dir), &package, deliver) {
         Ok(()) => std::ptr::null_mut(),
         Err(e) => new_string(&mut env, &e),
     }

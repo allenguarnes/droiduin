@@ -550,6 +550,8 @@ unsafe extern "C" fn on_after_created(
     }
     let user_agent = v.settings.lock().unwrap().user_agent.clone();
     v.apply_user_agent(&user_agent);
+    v.devtools_call(devtools::enable_page);
+    v.devtools_call(devtools::remove_window_chrome);
     let pause = *v.pause.lock().unwrap();
     if pause.frozen {
         v.devtools_call(|id| devtools::set_lifecycle_state(id, true));

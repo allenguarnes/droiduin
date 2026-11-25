@@ -8,9 +8,13 @@
 //!   refused main-frame navigation is reported to the app as a load error;
 //! - the extra headers `loadUrl` gave, or the body `postUrl` gave (the navigation then is a
 //!   POST), applied to the main-frame navigation that follows;
+//! - network requests carry `X-Requested-With: <the app's package>` (from
+//!   `DROIDUIN_WEBVIEW_PACKAGE`) unless the page set it, as Android's WebView sends it. There
+//!   it is exempt from CORS; here it would make a cross-origin `fetch` or font load need a
+//!   preflight the server may refuse, so only navigations and same-origin requests get it;
 //! - everything else goes to the network untouched.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use webview::protocol::{Event, Request, settings};
 
@@ -117,6 +121,25 @@ enum Source {
 struct Route {
     source: Mutex<Option<Source>>,
     next: Option<NextLoad>,
+    /// The app's package, for `X-Requested-With`; network requests only.
+    requested_with: Option<&'static str>,
+}
+
+/// Whether URLs `a` and `b` (canonical, as Chromium gives them) have the same origin.
+fn same_origin(a: &str, b: &str) -> bool {
+    fn origin(url: &str) -> Option<&str> {
+        let (scheme, rest) = url.split_once("://")?;
+        let host = rest.find(['/', '?', '#']).map_or(rest, |end| &rest[..end]);
+        Some(&url[..scheme.len() + 3 + host.len()])
+    }
+    origin(a).is_some_and(|o| origin(b) == Some(o))
+}
+
+/// The app's package name, if the app named it.
+fn package() -> Option<&'static str> {
+    static PACKAGE: OnceLock<String> = OnceLock::new();
+    let p = PACKAGE.get_or_init(|| std::env::var("DROIDUIN_WEBVIEW_PACKAGE").unwrap_or_default());
+    (!p.is_empty()).then_some(p.as_str())
 }
 
 pub unsafe extern "C" fn get_resource_request_handler(
@@ -134,6 +157,9 @@ pub unsafe extern "C" fn get_resource_request_handler(
     let main_navigation = is_navigation != 0 && !frame.is_null() && call!(frame, is_main) != 0;
     let url = userfree(call!(request, get_url));
     let image = call!(request, get_resource_type) == RT_IMAGE;
+    // Requests that cannot need a CORS preflight for an added header.
+    let preflight_free = is_navigation != 0
+        || (!frame.is_null() && same_origin(&url, &userfree(call!(frame, get_url))));
     // SAFETY: callback arguments carry one reference each, ours to release.
     unsafe {
         drop(Ref::own(browser));
@@ -141,6 +167,7 @@ pub unsafe extern "C" fn get_resource_request_handler(
         drop(Ref::own(request));
     }
     let mut next = None;
+    let mut requested_with = None;
     let source = if let Some(page) = view.page(&url) {
         Some(Source::Ready(Some(page)))
     } else if is_asset(&url) {
@@ -161,7 +188,8 @@ pub unsafe extern "C" fn get_resource_request_handler(
         Some(Source::Ready(Some(Arc::new(Page::refused(&url, why)))))
     } else {
         next = main_navigation.then(|| view.take_next_load()).flatten();
-        if next.is_none() {
+        requested_with = package().filter(|_| preflight_free && is_network(&url));
+        if next.is_none() && requested_with.is_none() {
             return std::ptr::null_mut();
         }
         None
@@ -175,6 +203,7 @@ pub unsafe extern "C" fn get_resource_request_handler(
         Route {
             source: Mutex::new(source),
             next,
+            requested_with,
         },
     )
 }
@@ -191,14 +220,18 @@ unsafe extern "C" fn on_before_resource_load(
     request: *mut cef_request_t,
     callback: *mut cef_callback_t,
 ) -> cef_return_value_t {
-    match &route(this).next {
+    let route = route(this);
+    match &route.next {
         Some(NextLoad::Headers(headers)) => {
             for (name, value) in headers.lines().filter_map(|l| l.split_once(':')) {
-                set_header(request, name.trim(), value.trim());
+                set_header(request, name.trim(), value.trim(), true);
             }
         }
         Some(NextLoad::Post(data)) => post(request, data),
         None => {}
+    }
+    if let Some(package) = route.requested_with {
+        set_header(request, "X-Requested-With", package, false);
     }
     // SAFETY: callback arguments carry one reference each, ours to release.
     unsafe {
@@ -210,14 +243,15 @@ unsafe extern "C" fn on_before_resource_load(
     RV_CONTINUE
 }
 
-fn set_header(request: *mut cef_request_t, name: &str, value: &str) {
+/// Sets header `name`, replacing a value the request has if `replace`.
+fn set_header(request: *mut cef_request_t, name: &str, value: &str, replace: bool) {
     let (name, value) = (CefStr::new(name), CefStr::new(value));
     call!(
         request,
         set_header_by_name,
         name.as_ptr(),
         value.as_ptr(),
-        1
+        i32::from(replace)
     );
 }
 
@@ -244,7 +278,12 @@ fn post(request: *mut cef_request_t, data: &[u8]) {
     let method = CefStr::new("POST");
     call!(request, set_method, method.as_ptr());
     call!(request, set_post_data, body.to_raw());
-    set_header(request, "Content-Type", "application/x-www-form-urlencoded");
+    set_header(
+        request,
+        "Content-Type",
+        "application/x-www-form-urlencoded",
+        true,
+    );
 }
 
 unsafe extern "C" fn get_resource_handler(
@@ -383,6 +422,19 @@ unsafe extern "C" fn cancel(_: *mut cef_resource_handler_t) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_origins() {
+        assert!(same_origin("https://a.org/x?y", "https://a.org/"));
+        assert!(same_origin(
+            "http://127.0.0.1:80/p",
+            "http://127.0.0.1:80#f"
+        ));
+        assert!(!same_origin("https://a.org/", "https://a.org:8443/"));
+        assert!(!same_origin("https://a.org/", "http://a.org/"));
+        assert!(!same_origin("https://a.org.evil/", "https://a.org/"));
+        assert!(!same_origin("data:text/html,x", "data:text/html,x"));
+    }
 
     #[test]
     fn network_urls_and_refusals() {
