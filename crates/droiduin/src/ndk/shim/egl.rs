@@ -10,8 +10,8 @@
 //! - `eglSwapBuffers`, `eglSwapInterval`, `eglDestroySurface`, `eglTerminate` and
 //!   `eglGetError` follow our window surfaces; `eglGetProcAddress` answers these too.
 //! - `eglPresentationTimeANDROID` is accepted and ignored.
-//! - `eglGetNativeClientBufferANDROID` fails (`EGL_BAD_PARAMETER`): no `AHardwareBuffer` is
-//!   ever allocated ([`super::hardware_buffer`]).
+//! - `eglGetNativeClientBufferANDROID` fails (`EGL_BAD_PARAMETER`): an `AHardwareBuffer` is
+//!   CPU memory the host's EGL can't import ([`super::hardware_buffer`]).
 //!
 //! GLES (`libGLESv2.so`, `libGLESv3.so`) is the host's library as is. Extension functions
 //! the host libraries don't export (`eglCreateImageKHR`, `glEGLImageTargetTexture2DOES`)
@@ -275,7 +275,7 @@ pub(super) fn extension(lib: &SystemLib, name: &[u8]) -> Option<usize> {
     (a != 0).then_some(a)
 }
 
-/// `eglGetNativeClientBufferANDROID`: no buffer to wrap.
+/// `eglGetNativeClientBufferANDROID`: our buffers are CPU memory, nothing EGL can import.
 extern "C" fn native_client_buffer(_buffer: *const c_void) -> usize {
     fail(BAD_PARAMETER)
 }

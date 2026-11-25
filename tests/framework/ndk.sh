@@ -12,7 +12,9 @@
 # does (raw clone, every signal reset to SIG_DFL by raw syscall: the hook still works, a real
 # fault still kills the child), HotSpot's deoptimization traps (SIGILL in JIT code, hundreds
 # while a MutableCallSite is retargeted) never reaching the app's own SIGILL handler,
-# AAssetManager_open, AndroidBitmap pixels written natively and read in Java, ELF TLS
+# AAssetManager_open, AndroidBitmap pixels written natively and read in Java, a Java
+# HardwareBuffer written natively through AHardwareBuffer_lock and read back through
+# Bitmap.wrapHardwareBuffer, a native YUV AHardwareBuffer's planes and its Java object, ELF TLS
 # (__thread through __tls_get_addr and TLS descriptors) on two threads, getaddrinfo, regex,
 # semaphores, an A-law decode through libmediandk's AMediaCodec (an unknown type refused),
 # an OpenSL ES buffer queue played on the null sink, an OpenSL ES recorder (voice
@@ -59,6 +61,7 @@ D/Ndk: trap hooked 995 after 5 dlopen=1 segv=0 usr1=1 jail=42 1011
 D/Ndk: jit traps seen=true app=0
 D/Ndk: asset hello from an asset (20 bytes) missing=null
 D/Ndk: bitmap 1080x1920 stride 4320 format 1 first 336699ff java ff112233 80ff0000
+D/Ndk: hardwareBuffer 4x2 format 1 stride 4 unlock 0 fence -1 wrap ff112233 mutable=false closed=true yuv=6x4/35 depth=false
 D/Ndk: tls main 6 60 thread 5 9 then 77
 D/Ndk: net 127.0.0.1:80 family 2 canon ok
 D/Ndk: regex comp 0 nsub 2 exec 0 [4,10) [4,7) [8,10) miss 1

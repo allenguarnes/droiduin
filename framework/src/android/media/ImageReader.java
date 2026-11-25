@@ -11,7 +11,8 @@ import android.graphics.ImageFormat;
  * GPU and canvas producers instead (an EGL window surface on {@link #getSurface}, the usual
  * GPU read back path of camera effect and ML pipelines): the Surface draws through a
  * headless SurfaceTexture, and each frame is copied into an Image (one plane, pixel stride 4).
- * {@code PRIVATE} images have no planes and get no frames.
+ * {@code PRIVATE} images have no planes and get no frames. An RGBA image's
+ * {@link Image#getHardwareBuffer} is a copy of its frame.
  */
 public class ImageReader implements java.lang.AutoCloseable {
     private final Object mLock = new Object();
@@ -380,6 +381,24 @@ public class ImageReader implements java.lang.AutoCloseable {
                 }
             }
             return mPlanes.clone();
+        }
+
+        /**
+         * RGBA images: a new buffer with a copy of the frame (AOSP shares the image's own),
+         * with the reader's usage; null for other formats, as AOSP's base.
+         */
+        @Override
+        public android.hardware.HardwareBuffer getHardwareBuffer() {
+            check();
+            if (!rgba(mReader.mFormat)) {
+                return null;
+            }
+            int w = mReader.mWidth;
+            int h = mReader.mHeight;
+            android.hardware.HardwareBuffer hb = android.hardware.HardwareBuffer.create(w, h,
+                    mReader.mFormat, 1, mReader.mUsage);
+            hb.pixels().put(slice(0, w * h * 4));
+            return hb;
         }
 
         private java.nio.ByteBuffer slice(int at, int len) {

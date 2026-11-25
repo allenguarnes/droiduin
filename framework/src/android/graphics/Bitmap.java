@@ -29,9 +29,9 @@ import droiduin.graphics.DisplayList;
  *
  * <p>Only N32 (ARGB_8888) pixels come from decoding; {@code createBitmap} honors ALPHA_8,
  * RGB_565, ARGB_4444, RGBA_F16 and RGBA_1010102 natively (HARDWARE is plain ARGB_8888). Color
- * spaces are recorded and reported, never applied to the pixels (they draw as sRGB). There are
- * no hardware buffers (as a device without GPU-shared buffers): {@link #getHardwareBuffer}
- * throws and {@link #wrapHardwareBuffer} gets none. Gainmaps are kept, never applied.
+ * spaces are recorded and reported, never applied to the pixels (they draw as sRGB). No bitmap
+ * is backed by a {@link android.hardware.HardwareBuffer}: {@link #getHardwareBuffer} throws, and
+ * {@link #wrapHardwareBuffer} copies the buffer's pixels. Gainmaps are kept, never applied.
  */
 public final class Bitmap implements android.os.Parcelable {
     /** Reads {@link #writeToParcel}'s layout: the pixels come back as ARGB_8888 ints. */
@@ -1133,9 +1133,11 @@ public final class Bitmap implements android.os.Parcelable {
         reconfigure(p0, getHeight(), getConfig());
     }
     /**
-     * AOSP's usage checks, then null (AOSP's answer when the buffer can't be wrapped): no
-     * {@link android.hardware.HardwareBuffer} exists here to wrap.
+     * AOSP's usage checks, then an immutable bitmap of the buffer's pixels; null (AOSP's answer
+     * for a buffer it can't wrap) for formats no bitmap config has.
      */
+    // ponytail: a copy at wrap time, where AOSP shares the memory, so later writes to the
+    // buffer don't show; share it (a Skia image over the native memory) if an app needs that.
     public static android.graphics.Bitmap wrapHardwareBuffer(android.hardware.HardwareBuffer p0, android.graphics.ColorSpace p1) {
         final long usage = p0.getUsage();
         if ((usage & android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE) == 0) {
@@ -1144,7 +1146,30 @@ public final class Bitmap implements android.os.Parcelable {
         if ((usage & android.hardware.HardwareBuffer.USAGE_PROTECTED_CONTENT) != 0) {
             throw new IllegalArgumentException("Bitmap is not compatible with protected buffers");
         }
-        return null;
+        Config config;
+        switch (p0.getFormat()) {
+            case android.hardware.HardwareBuffer.RGBA_8888:
+            case android.hardware.HardwareBuffer.RGBX_8888:
+                config = Config.ARGB_8888;
+                break;
+            case android.hardware.HardwareBuffer.RGB_565:
+                config = Config.RGB_565;
+                break;
+            case android.hardware.HardwareBuffer.RGBA_FP16:
+                config = Config.RGBA_F16;
+                break;
+            case android.hardware.HardwareBuffer.RGBA_1010102:
+                config = Config.RGBA_1010102;
+                break;
+            default:
+                return null;
+        }
+        Bitmap b = createBitmap(p0.getWidth(), p0.getHeight(), config,
+                p0.getFormat() != android.hardware.HardwareBuffer.RGBX_8888,
+                p1 != null ? p1 : ColorSpace.get(ColorSpace.Named.SRGB));
+        b.copyPixelsFromBuffer(p0.pixels());
+        b.mMutable = false;
+        return b;
     }
     /** Mutability, config, density, alpha, size, ARGB pixels and gainmap: a copy, no sharing. */
     public void writeToParcel(android.os.Parcel p0, int p1) {
