@@ -113,10 +113,11 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             ),
             native(
                 "nRemoveAllCookies",
-                "()V",
+                "()Z",
                 remove_all_cookies as *mut c_void,
             ),
             native("nFlushCookies", "()V", flush_cookies as *mut c_void),
+            native("nHasCookies", "()Z", has_cookies as *mut c_void),
             native("nClearCache", "(I)V", clear_cache as *mut c_void),
             native("nClearHistory", "(I)V", clear_history as *mut c_void),
             native("nPause", "(IZ)V", pause as *mut c_void),
@@ -465,12 +466,18 @@ extern "system" fn get_cookies(mut env: JNIEnv, _: JClass, url: JString) -> jstr
     new_string(&mut env, &value)
 }
 
-extern "system" fn remove_all_cookies(_: JNIEnv, _: JClass) {
-    webview::send(&Request::RemoveAllCookies {});
+/// Removes every cookie and waits until removed; true if any was.
+extern "system" fn remove_all_cookies(_: JNIEnv, _: JClass) -> jboolean {
+    jboolean::from(webview::remove_all_cookies())
 }
 
+/// Writes the cookies to disk and waits until written.
 extern "system" fn flush_cookies(_: JNIEnv, _: JClass) {
-    webview::send(&Request::FlushCookies {});
+    webview::flush_cookies();
+}
+
+extern "system" fn has_cookies(_: JNIEnv, _: JClass) -> jboolean {
+    jboolean::from(webview::has_cookies())
 }
 
 extern "system" fn clear_cache(_: JNIEnv, _: JClass, view: jint) {
@@ -1138,7 +1145,7 @@ fn deliver(event: Event) {
         }
         Event::Buffer { .. }
         | Event::Cookies { .. }
-        | Event::CookieSet { .. }
+        | Event::CookieDone { .. }
         | Event::SslError { .. }
         | Event::History { .. } => return,
     };

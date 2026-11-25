@@ -432,12 +432,16 @@ messages! {
         13 OverrideReply { id: u32, cancel: bool },
         /// The answer to [`Event::AssetRequest`]: the bytes, or none if missing.
         14 AssetReply { id: u32, data: Option<Vec<u8>>, mime: String },
-        /// Answered by [`Event::CookieSet`] with the same `id`.
+        /// Cookie requests are applied in the order sent, each after the ones before it, as
+        /// Android's `CookieManager` calls are.
+        /// Answered by [`Event::CookieDone`] with the same `id` once stored (`ok`) or refused.
         15 SetCookie { id: u32, url: String, value: String },
         /// Answered by [`Event::Cookies`] with the same `id`.
         16 GetCookies { id: u32, url: String },
-        17 RemoveAllCookies {},
-        18 FlushCookies {},
+        /// Answered by [`Event::CookieDone`] with the same `id` once removed (`ok` if any was).
+        17 RemoveAllCookies { id: u32 },
+        /// Answered by [`Event::CookieDone`] with the same `id` once on disk.
+        18 FlushCookies { id: u32 },
         /// Drops the HTTP cache (Chromium's is per profile, so every view's).
         19 ClearCache { view: u32 },
         /// Forgets the session history except the current entry.
@@ -475,13 +479,16 @@ messages! {
         /// One of [`edit`]; `text` is what [`edit::PASTE`] inserts, empty otherwise. (The
         /// clipboard is the app's: Chromium's in the helper is its own, not the desktop's.)
         33 Edit { view: u32, op: u8, text: String },
+        /// Answered by [`Event::CookieDone`] with the same `id`, `ok` if any cookie is stored.
+        34 HasCookies { id: u32 },
     }
 }
 
 messages! {
     /// Helper to app.
     Event {
-        /// The helper initialized CEF (or failed to, with the reason) and takes requests.
+        /// The helper initialized CEF and loaded its cookie store (or failed to, with the
+        /// reason) and takes requests.
         1 Ready { error: String },
         /// The view's new frame buffer, generation `generation`: `slots` frames of `width` x
         /// `height` px, slot `i` at byte `i * width * height * 4`; its memfd rides along.
@@ -508,8 +515,9 @@ messages! {
         /// [`Request::AssetReply`].
         13 AssetRequest { id: u32, url: String },
         14 Cookies { id: u32, value: String },
-        /// The cookie of [`Request::SetCookie`] `id` was stored (or refused).
-        15 CookieSet { id: u32, ok: bool },
+        /// The cookie request `id` ([`Request::SetCookie`], [`Request::RemoveAllCookies`],
+        /// [`Request::FlushCookies`], [`Request::HasCookies`]) is done; see each for `ok`.
+        15 CookieDone { id: u32, ok: bool },
         /// The page wants this cursor over the view: an Android `PointerIcon.TYPE_*` value.
         16 Cursor { view: u32, icon: i32 },
         /// Find in page: match `ordinal` (1-based, 0 for none) of `count`; `done` once the
@@ -640,7 +648,8 @@ mod tests {
                 data: None,
                 mime: String::new(),
             },
-            Request::RemoveAllCookies {},
+            Request::RemoveAllCookies { id: 7 },
+            Request::HasCookies { id: 8 },
             Request::LoadUrl {
                 view: 4,
                 url: "http://127.0.0.1/".into(),
@@ -818,7 +827,7 @@ mod tests {
         e.encode(&mut buf);
         assert_eq!(u16::from_le_bytes([buf[4], buf[5]]), e.kind());
         assert!(Event::KINDS.contains(&(e.kind(), "Progress")));
-        assert_eq!(Request::KINDS.len(), 33);
+        assert_eq!(Request::KINDS.len(), 34);
         assert_eq!(Event::KINDS.len(), 26);
     }
 

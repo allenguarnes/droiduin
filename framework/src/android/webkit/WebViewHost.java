@@ -427,8 +427,9 @@ final class WebViewHost {
     static native void nAssetReply(int id, byte[] data, String mime);
     static native boolean nSetCookie(String url, String value);
     static native String nGetCookies(String url);
-    static native void nRemoveAllCookies();
+    static native boolean nRemoveAllCookies();
     static native void nFlushCookies();
+    static native boolean nHasCookies();
     static native void nClearCache(int view);
     static native void nClearHistory(int view);
     static native void nPause(int view, boolean paused);
