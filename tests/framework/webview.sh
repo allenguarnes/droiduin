@@ -39,6 +39,11 @@
 #    and once more on a GPU cage (--renderer gles2, droiduin on Vulkan) when the machine has
 #    a render node; a GPU cage that cannot start is a skip. WEBVIEW_TEST_RENDERER=gles2 runs
 #    the main real-CEF run on the GPU cage too.
+#    The recover run (MainActivity -> Recover) starts the helper from a thread that ends (the
+#    helper must outlive it), stops the helper (SIGSTOP) once the page shows: a click on a
+#    native button that floods the WebView with requests is handled within 1 s, a cookie read
+#    times out once and is then answered at once, and nothing is "not responding"; then kills
+#    it: onRenderProcessGone fires and the page shows again in a new helper.
 set -eu
 cd "$(dirname "$0")/../.."
 # Installs never reach the user's ~/.local/share; keep the gate's own target/ dir.
@@ -76,6 +81,8 @@ DROIDUIN_ROOT=$root/empty timeout 120 target/debug/droiduin run --framework targ
     "$apk" > "$log" 2>&1 || fail "droiduin run exited nonzero" "$log"
 check "$log" "missing component" '^W/WebView: The WebView component is not installed; showing a placeholder$'
 check "$log" "tap" '^I/WebView: Opening the hub.s Components page$'
+[ "$(grep -c '^I/WebView: Opening the hub' "$log")" = 1 ] ||
+    fail "only the tap on the placeholder's text opens the hub" "$log"
 check "$log" "hub launcher" '^I/HostIntents: Opening hub page components with /nonexistent/droiduin-hub$'
 check "$log" "headless" '^I/HostIntents: Headless: not running /nonexistent/droiduin-hub --page components$'
 if grep -q -e 'Exception' -e 'NotImplemented' -e 'FATAL' "$log"; then
@@ -138,7 +145,8 @@ ln -s "$PWD/$component" "$prefix/components/cef/$version"
 echo "$version" > "$prefix/components/cef/current"
 
 pids=
-trap 'kill $pids 2> /dev/null || true' EXIT
+# (The recover run adds the helper it stops: CONT lets a stopped one act on the signal.)
+trap 'kill $pids 2> /dev/null || true; kill -CONT $pids 2> /dev/null || true' EXIT
 dbus-daemon --config-file=tests/hub/bus.conf --nofork --print-address=3 3> "$root/bus" &
 pids="$pids $!"
 i=0
@@ -501,6 +509,63 @@ if grep -q -e '^webview: bad message' -e '^webview: droiduin-webview exited: .*s
     fail "droiduin-webview crashed (wrap)" "$log"
 fi
 echo "ok: webview WRAP_CONTENT"
+
+# Recovery (MainActivity -> Recover): see the header. The helper stopped and killed is this
+# run's own (a descendant of the wl-inject process started here).
+log=$root/recover.log
+: > "$log"
+cat > "$root/steps" <<'EOF'
+wait-log "^D/WebTest: recover ready$" 60000
+wait 1500
+expect-pixel 50 150 #ff0000 4
+click 640 50
+wait-log "^D/WebTest: recover clicked [0-9]*$" 1000
+wait-log "^D/WebTest: recover cookie main [0-9]*$" 15000
+wait-log "^D/WebTest: recover finished 2$" 60000
+wait 1000
+expect-pixel 50 150 #ff0000 4
+key Escape
+wait-exit 15000
+EOF
+DROIDUIN_AUDIO=null target/debug/wl-inject --log "$log" --script "$root/steps" -- \
+    env DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" \
+    target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
+    -J-Dwebtest.mode=recover "$apk" &
+inject=$!
+pids="$pids $inject"
+# await <regex>: until the run's log has a matching line (60 s, or the run ended).
+await() {
+    i=0
+    until grep -q "$1" "$log"; do
+        i=$((i + 1))
+        [ $i -lt 1200 ] && kill -0 $inject 2> /dev/null || fail "recover: no line matches $1" "$log"
+        sleep 0.05
+    done
+}
+await '^D/WebTest: recover ready$'
+# The browser process: below this run's wl-inject, started with --fd (its children have --type).
+helper=$(descendants $inject | while read -r p _; do
+    tr '\0' ' ' < "/proc/$p/cmdline" 2> /dev/null | grep -q '^[^ ]*droiduin-webview --fd ' && echo "$p"
+done | head -1)
+[ -n "$helper" ] || fail "recover: no droiduin-webview below this run" "$log"
+kill -STOP "$helper"
+pids="$pids $helper"
+await '^D/WebTest: recover cookie main '
+kill -KILL "$helper"
+wait $inject || fail "wl-inject failed (recover)" "$log"
+check "$log" "starter thread" '^D/WebTest: recover helper started off the main thread$'
+check "$log" "onRenderProcessGone" '^D/WebTest: recover gone crash=true$'
+check "$log" "restart" '^W/WebView: Chromium stopped: droiduin-webview exited; restarting it$'
+[ "$(grep -c '^webview: started droiduin-webview' "$log")" = 2 ] ||
+    fail "recover: want two helper starts (it outlives its starter thread, then one restart)" "$log"
+clicked=$(sed -n 's/^D.WebTest: recover clicked //p' "$log")
+background=$(sed -n 's/^D.WebTest: recover cookie background //p' "$log")
+main=$(sed -n 's/^D.WebTest: recover cookie main //p' "$log")
+[ "$main" -lt 500 ] || fail "recover: getCookie on the main thread took $main ms with a hung helper" "$log"
+if grep -q -e 'not responding' -e 'main thread busy' "$log"; then
+    fail "recover: the main thread blocked on the hung helper" "$log"
+fi
+echo "ok: webview recovery (hung helper: click $clicked ms, getCookie $background ms then $main ms; killed: page back)"
 
 # Touchpad scrolling (MainActivity.scroll): a two-finger swipe of 300 px scrolls the page, and
 # Chromium's own touchpad fling carries it on after the fingers lift.
