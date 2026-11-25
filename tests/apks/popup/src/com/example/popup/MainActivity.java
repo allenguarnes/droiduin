@@ -45,7 +45,9 @@ import android.widget.Toast;
  * onCreate; the date or time OK delivers is logged. With -Dpopup.prefs=probe or =live it
  * starts {@link PrefsActivity} instead and finishes. With -Dpopup.media=1 a MediaController
  * anchored to the content runs through {@link #showMediaController} and stays up; with
- * -Dpopup.media=live it is only shown, for real input.
+ * -Dpopup.media=live it is only shown, for real input. With -Dpopup.location=1 a drop-down
+ * PopupWindow, a popup nested in it and one at a fixed place log their content views' screen
+ * and window locations ({@link #showLocationPopups}).
  */
 public class MainActivity extends Activity {
     private static final String TAG = "Popup";
@@ -118,6 +120,9 @@ public class MainActivity extends Activity {
         registerForContextMenu(findViewById(R.id.toast));
         if (System.getProperty("popup.dialog") != null) {
             showDialog();
+        }
+        if (System.getProperty("popup.location") != null) {
+            showLocationPopups();
         }
         if (System.getProperty("popup.media") != null) {
             showMediaController("live".equals(System.getProperty("popup.media")));
@@ -489,10 +494,97 @@ public class MainActivity extends Activity {
                         mc.findViewById(id("ffwd")).performClick();
                         mc.findViewById(id("next")).performClick();
                         Log.d(TAG, "media button=" + pause.getContentDescription());
+                        // Where it is on screen when attached again (before its window's
+                        // first measure) and once laid out: at the bottom of the anchor.
+                        mc.addOnAttachStateChangeListener(
+                                new View.OnAttachStateChangeListener() {
+                                    @Override
+                                    public void onViewAttachedToWindow(View v) {
+                                        mc.removeOnAttachStateChangeListener(this);
+                                        logMediaLocation(mc, anchor);
+                                    }
+
+                                    @Override
+                                    public void onViewDetachedFromWindow(View v) {
+                                    }
+                                });
+                        mc.hide();
+                        mc.show(0);
+                        anchor.postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                logMediaLocation(mc, anchor);
+                            }
+                        }, 300);
                     }
                 }, 600);
             }
         });
+    }
+
+    /**
+     * A red 100x40 PopupWindow dropped down below the Menu button at (10, 7), a blue 60x30 one
+     * dropped down below the red one's content at (5, 3), and a green 50x20 one shown at
+     * (30, 40) of the window: each content view's screen and window location and visible
+     * display frame are logged, with the anchor's. Sizes are px (run at density 1).
+     */
+    private void showLocationPopups() {
+        final View anchor = findViewById(R.id.menu);
+        anchor.post(new Runnable() {
+            @Override
+            public void run() {
+                final TextView first = new TextView(MainActivity.this);
+                final PopupWindow drop = new PopupWindow(first, 100, 40, false);
+                drop.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(
+                        Color.RED));
+                drop.showAsDropDown(anchor, 10, 7);
+                final TextView second = new TextView(MainActivity.this);
+                final PopupWindow nested = new PopupWindow(second, 60, 30, false);
+                nested.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(
+                        Color.BLUE));
+                final TextView third = new TextView(MainActivity.this);
+                final PopupWindow fixed = new PopupWindow(third, 50, 20, false);
+                fixed.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(
+                        Color.GREEN));
+                fixed.showAtLocation(anchor, Gravity.TOP | Gravity.LEFT, 30, 40);
+                first.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        nested.showAsDropDown(first, 5, 3);
+                        second.postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                logLocation("anchor", anchor);
+                                logLocation("drop", first);
+                                logLocation("nested", second);
+                                logLocation("fixed", third);
+                                Log.d(TAG, "location done");
+                            }
+                        }, 300);
+                    }
+                }, 300);
+            }
+        });
+    }
+
+    private static void logMediaLocation(View mc, View anchor) {
+        int[] at = new int[2];
+        int[] anchorAt = new int[2];
+        mc.getLocationOnScreen(at);
+        anchor.getLocationOnScreen(anchorAt);
+        Log.d(TAG, "media at=" + at[0] + "," + at[1] + " anchor bottom="
+                + (anchorAt[1] + anchor.getHeight()));
+    }
+
+    private static void logLocation(String name, View v) {
+        int[] screen = new int[2];
+        int[] window = new int[2];
+        v.getLocationOnScreen(screen);
+        v.getLocationInWindow(window);
+        android.graphics.Rect frame = new android.graphics.Rect();
+        v.getWindowVisibleDisplayFrame(frame);
+        Log.d(TAG, "location " + name + " screen=" + screen[0] + "," + screen[1] + " window="
+                + window[0] + "," + window[1] + " frame=" + frame.toShortString());
     }
 
     /** A framework id, as apps look up MediaController's buttons. */

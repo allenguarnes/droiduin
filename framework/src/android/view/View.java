@@ -4825,7 +4825,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mAttachInfo != null ? VISIBLE : GONE;
     }
     public void getWindowVisibleDisplayFrame(android.graphics.Rect p0) {
-        // The Activity window is the display: its bounds, in this window's coordinates.
+        // The Activity window is the display: its bounds, in screen coordinates (those of
+        // getLocationOnScreen) as in AOSP, whatever window this view is in.
         final droiduin.view.AttachInfo ai = mAttachInfo;
         if (ai == null) {
             final android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
@@ -4837,7 +4838,6 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             top = top.getParentRoot();
         }
         p0.set(0, 0, top.getWidth(), top.getHeight());
-        p0.offset(-ai.windowLeft, -ai.windowTop);
     }
     /** Focusability is never "auto" here, so explicit and plain focusability agree. */
     public boolean hasExplicitFocusable() {

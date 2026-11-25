@@ -130,6 +130,10 @@ public final class SubWindow extends Surface {
         }
         sOpen.add(this);
         mRoot.setFrameSink(this);
+        // The first traversal attaches the views before measuring them, and they may ask for
+        // their screen location then (AOSP knows the frame from addView on): place the
+        // window with the size known so far, exact for top-left gravity.
+        computeFrame();
     }
 
     /**
@@ -145,6 +149,8 @@ public final class SubWindow extends Surface {
         }
         if (mWidth > 0) {
             place();
+        } else {
+            computeFrame();
         }
     }
 
@@ -222,6 +228,25 @@ public final class SubWindow extends Surface {
      * parent's, and it is moved in when its place sticks out.
      */
     private void place() {
+        final Rect old = new Rect(mFrame);
+        computeFrame();
+        if (mClosed) {
+            return;
+        }
+        if (mId < 0) {
+            open();
+        } else if (old.equals(mFrame)) {
+            return;
+        } else if (mKind == DIALOG) {
+            Bridge.placeDialog(mId, mFrame);
+            mParent.invalidate(); // commits the new position
+        } else {
+            Bridge.reposition(mId, mPlace, mWidth, mHeight);
+        }
+    }
+
+    /** The frame in the parent and the positioner, from the attributes and content size. */
+    private void computeFrame() {
         final int pw = mParent != null ? mParent.getWidth() : mWidth;
         final int ph = mParent != null ? mParent.getHeight() : mHeight;
         int gravity = mParams.gravity;
@@ -229,7 +254,6 @@ public final class SubWindow extends Surface {
             gravity = mKind == DIALOG ? Gravity.CENTER : Gravity.TOP | Gravity.LEFT;
         }
         gravity = Gravity.getAbsoluteGravity(gravity, android.view.View.LAYOUT_DIRECTION_LTR);
-        final Rect old = new Rect(mFrame);
         final Rect parent = new Rect(0, 0, pw, ph);
         final boolean dialog = mKind == DIALOG;
         Gravity.apply(gravity, dialog ? Math.min(mWidth, pw) : mWidth,
@@ -239,19 +263,6 @@ public final class SubWindow extends Surface {
         }
         placement(gravity, mParams.x, mParams.y, pw, ph, mPlace);
         updateWindowPosition();
-        if (mClosed) {
-            return;
-        }
-        if (mId < 0) {
-            open();
-        } else if (old.equals(mFrame)) {
-            return;
-        } else if (dialog) {
-            Bridge.placeDialog(mId, mFrame);
-            mParent.invalidate(); // commits the new position
-        } else {
-            Bridge.reposition(mId, mPlace, mWidth, mHeight);
-        }
     }
 
     private void open() {
@@ -333,8 +344,15 @@ public final class SubWindow extends Surface {
         out[7] = y;
     }
 
+    /** Tells the root (and the roots of the windows on top of it) where it now is. */
     private void updateWindowPosition() {
         mRoot.setWindowPosition(absoluteLeft(), absoluteTop());
+        for (int i = 0; i < sOpen.size(); i++) {
+            final SubWindow w = sOpen.get(i);
+            if (w.mParent == mRoot) {
+                w.updateWindowPosition();
+            }
+        }
     }
 
     // ---- Surface ----
