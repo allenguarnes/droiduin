@@ -26,6 +26,7 @@ rustix = { version = "1.1.6", default-features = false, features = ["event", "fs
 settings = { version = "0.1.0", path = "../settings" }
 skia-safe = { version = "0.157.0", default-features = false, features = ["binary-cache", "egl", "gl", "pdf", "skottie", "svg", "textlayout", "vulkan", "wayland", "webp", "x11"] }
 smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["xkbcommon"] }
+system = { version = "0.1.0", path = "../system" }
 wayland-client = { version = "0.31.15", default-features = false, features = ["system"] }
 wayland-egl = { version = "0.32", default-features = false }
 webview = { version = "0.1.0", path = "../webview" }

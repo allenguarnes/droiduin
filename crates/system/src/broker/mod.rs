@@ -505,15 +505,19 @@ impl Broker {
         self.unref(node);
     }
 
-    /// Drops one reference to `node`; at none, frees it and tells a live owner.
+    /// Drops one reference to `node`; at none, frees it.
     fn unref(&mut self, node: Id) {
         let Some(n) = self.nodes.get_mut(node) else {
             return;
         };
         n.refs = n.refs.saturating_sub(1);
-        if n.refs > 0 {
-            return;
+        if n.refs == 0 {
+            self.free_node(node);
         }
+    }
+
+    /// Removes `node` and tells a live owner how many of its sends that covers.
+    fn free_node(&mut self, node: Id) {
         let Some(n) = self.nodes.remove(node) else {
             return;
         };
@@ -575,6 +579,9 @@ impl Broker {
         let package = self.conns.get(from).map_or("", |c| c.package.as_str());
         let key = format!("{package}/{name}");
         let node = self.own_node(from, object.value);
+        if let Some(n) = self.nodes.get_mut(node) {
+            n.sends = n.sends.wrapping_add(1);
+        }
         let status = match self.services.get(&key).copied() {
             Some(old) if old == node => protocol::OK,
             Some(old) if self.nodes.get(old).and_then(|n| n.owner) != Some(from) => {
@@ -591,13 +598,9 @@ impl Broker {
                 protocol::OK
             }
         };
-        if status != protocol::OK && self.nodes.get(node).is_some_and(|n| n.refs == 0) {
-            // Made for this registration only.
-            if let Some(n) = self.nodes.remove(node)
-                && let Some(c) = self.conns.get_mut(from)
-            {
-                c.cookies.remove(&n.cookie);
-            }
+        if self.nodes.get(node).is_some_and(|n| n.refs == 0) {
+            // Made for a refused registration only.
+            self.free_node(node);
         }
         self.result(from, h.txn, status, None, &[]);
         Ok(())

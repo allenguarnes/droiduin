@@ -16,6 +16,7 @@ mod a11y;
 mod apk_set;
 mod app_locales;
 mod audio;
+mod broker;
 mod bundle;
 mod bus_thread;
 mod camera;

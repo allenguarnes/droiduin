@@ -1494,6 +1494,7 @@ dependencies = [
  "settings",
  "skia-safe",
  "smithay-client-toolkit",
+ "system",
  "wayland-client",
  "wayland-egl",
  "webview",

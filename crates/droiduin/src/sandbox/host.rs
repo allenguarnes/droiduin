@@ -47,6 +47,8 @@
 //!     portal's `IsCameraPresent`);
 //!   - `camera`: when the app's camera answer is Allow, asks the camera portal for access
 //!     and answers `ok` with the PipeWire remote's fd (`crate::camera::portal`);
+//!   - `binder`: answers `ok` with a connection to the `droiduin-system` broker opened for
+//!     the app's package and uid (`crate::broker`): Binder calls to other apps;
 //!   - `print-present` (answers `yes` or `no`): whether the desktop's portal prints
 //!     (`crate::print`);
 //!   - `print-prepare <title>`: the desktop's print dialog (`PreparePrint`); the answer is
@@ -275,6 +277,14 @@ fn serve(listener: UnixListener, host: Host) {
                 let answer = host.camera();
                 if let Err(e) = &answer {
                     eprintln!("W/droiduin: sandbox host refused the camera: {e}");
+                }
+                let _ = super::answer_fd(&stream, answer);
+                return;
+            }
+            if request == ["binder"] {
+                let answer = crate::broker::open(&host.prefix, &host.package);
+                if let Err(e) = &answer {
+                    eprintln!("W/droiduin: no connection to droiduin-system: {e}");
                 }
                 let _ = super::answer_fd(&stream, answer);
                 return;

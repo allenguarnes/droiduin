@@ -423,6 +423,11 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
         }
     }
 
+    /** The number of JDK descriptor {@code fd}, for {@link BinderTransport}. */
+    static int numberOf(java.io.FileDescriptor fd) {
+        return nFd(fd);
+    }
+
     /** The JDK descriptor's number (its {@code fd} field). */
     private static native int nFd(java.io.FileDescriptor fd);
     /** A JDK descriptor for the number {@code fd}. */
