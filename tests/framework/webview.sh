@@ -659,6 +659,7 @@ check "$log" "HttpOnly cookie" '^D/WebTest: identity found oauth_token=tok-123 o
 check "$log" "hidden from the page" '^D/WebTest: identity document.cookie ""$'
 check "$log" "XHR status" '^D/WebTest: identity xhr 500$'
 check "$log" "log: failed XHR" '^I/WebView: view 1: xhr GET https://127.0.0.1:[0-9]*/fail HTTP 500 (an HTTP error)$'
+check "$log" "log: fetch sent" '^I/WebView: view 1: xhr POST https://127.0.0.1:[0-9]*/agree sent$'
 check "$log" "log: fetch" '^I/WebView: view 1: xhr POST https://127.0.0.1:[0-9]*/agree HTTP 200$'
 check "$log" "log: cookie names" '^I/WebView: view 1: xhr https://127.0.0.1:[0-9]*/agree sets cookies oauth_token$'
 if grep '^I/WebView: view ' "$log" | grep -q -e 's3cr3t' -e 'tok-' -e '?'; then

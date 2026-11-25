@@ -17,9 +17,9 @@
 //!   navigations, which CORS does not check, get it;
 //! - everything else goes to the network untouched.
 //!
-//! Every request also reports its outcome to `diagnostics`: each XHR/`fetch`, other
-//! subresources that fail, and the names of the cookies a navigation's (a frame's too) or an
-//! XHR's response or redirect sets.
+//! Every request also reports its outcome to `diagnostics`: each XHR/`fetch` (when sent, then
+//! its outcome), other subresources that fail, and the names of the cookies a navigation's (a
+//! frame's too) or an XHR's response or redirect sets.
 
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -237,6 +237,12 @@ unsafe extern "C" fn on_before_resource_load(
     }
     if let Some(package) = route.requested_with {
         set_header(request, "X-Requested-With", package, false);
+    }
+    // Sent XHRs too, so one that never gets an answer still shows.
+    if route.kind == RT_XHR {
+        let method = userfree(call!(request, get_method));
+        let url = userfree(call!(request, get_url));
+        diagnostics::log(route.view, format_args!("xhr {method} {} sent", Url(&url)));
     }
     // SAFETY: callback arguments carry one reference each, ours to release.
     unsafe {

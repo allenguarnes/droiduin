@@ -3,10 +3,11 @@
 //! (start, redirect, commit, finish with the HTTP status), load errors (aborted ones too),
 //! new-window requests and what became of them, requests the helper refused or cancelled,
 //! prompts it denied, JavaScript dialogs and the app's answer, a renderer's end, every
-//! XHR/`fetch` with its outcome (`xhr POST <url> HTTP 500`, `... failed (net error -102)`),
-//! other subresources that fail, and the names of the cookies a navigation's (a frame's too)
-//! or an XHR's response or redirect sets (`navigation <url> sets cookies a, b`), so a page
-//! that waits forever shows what it waits for.
+//! XHR/`fetch` when sent and with its outcome (`xhr POST <url> sent`, `... HTTP 500`,
+//! `... failed (net error -102)`), other subresources that fail, and the names of the
+//! cookies a navigation's (a frame's too) or an XHR's response or redirect sets
+//! (`navigation <url> sets cookies a, b`), so a page that waits forever shows what it waits
+//! for.
 //!
 //! Logs hold no secrets: a URL appears as its scheme, host and path only ([`Url`]), never its
 //! query, fragment or user info; a cookie by its name only ([`cookie_name`]), never its value;
