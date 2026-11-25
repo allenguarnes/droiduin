@@ -9,9 +9,16 @@
 //! installed, the JVM's action is saved and a dispatcher takes its place; the library's
 //! action is only recorded (and reported back as the old action, starting with the JVM's).
 //! The dispatcher hands a signal to the library's handler when it was sent by a process or
-//! thread (`si_code <= 0`), is a trap instruction (see [`is_trap`]) or the faulting
-//! instruction is in a library our loader mapped, and to the JVM's handler otherwise (and
-//! when the library's action is `SIG_DFL`, so the JVM reports the crash). The library's `sa_mask` is not applied; `SA_RESETHAND` is.
+//! thread (`si_code <= 0`), or when the faulting instruction is outside the JVM's code cache
+//! and is a trap instruction (see [`is_trap`]) or in a library our loader mapped; it hands
+//! it to the JVM's handler otherwise (and when the library's action is `SIG_DFL`, so the JVM
+//! reports the crash). The library's `sa_mask` is not applied; `SA_RESETHAND` is.
+//!
+//! The code cache (JIT-compiled code and stubs, [`CodeCache`]) is the JVM's alone: it traps
+//! there on purpose. HotSpot deoptimizes a compiled method that is still on a stack by
+//! writing its deoptimization instruction (`0f ff 00`, a SIGILL) over the method's call
+//! returns, so a thread returning into it lands in the JVM's handler. Instagram's breakpad
+//! wrote a minidump for each one it was handed, and its main thread hung after one at exit.
 //!
 //! As ART's sigchain keeps the signals it claims, these signals cannot be blocked
 //! ([`claimed`]): NDK code that blocks every signal (`sigfillset`, then `pthread_sigmask`;
@@ -24,7 +31,9 @@
 //! while everything else takes the default action ([`rearm`]).
 //!
 //! Spec reference: bionic `libc/include/bits/signal_types.h`; ART `sigchainlib/sigchain.cc`
-//! @ android-15.0.0_r36 (the behavior emulated).
+//! @ android-15.0.0_r36 (the behavior emulated); HotSpot `NativeDeoptInstruction`
+//! (`nativeInst_x86.hpp`) and the serviceability agent's `gHotSpotVMStructs` table
+//! (`vmStructs.cpp`), which names `CodeCache::_low_bound` and `_high_bound`.
 
 use std::{
     ffi::{CStr, c_int, c_void},
@@ -83,8 +92,13 @@ fn slot(sig: c_int) -> Option<&'static Slot> {
 
 /// Is `handler` a function in the JVM (`libjvm.so`)?
 fn is_jvm_handler(handler: usize) -> bool {
+    jvm_library(handler).is_some()
+}
+
+/// The path of the `libjvm.so` that `handler` is a function of.
+fn jvm_library(handler: usize) -> Option<&'static CStr> {
     if handler <= 1 {
-        return false; // SIG_DFL, SIG_IGN
+        return None; // SIG_DFL, SIG_IGN
     }
     // SAFETY: an all-zero Dl_info is valid; dladdr fills it.
     let mut info: ::libc::Dl_info = unsafe { std::mem::zeroed() };
@@ -92,12 +106,104 @@ fn is_jvm_handler(handler: usize) -> bool {
     if unsafe { ::libc::dladdr(handler as *const c_void, &mut info) } == 0
         || info.dli_fname.is_null()
     {
-        return false;
+        return None;
     }
-    // SAFETY: dladdr returned a NUL-terminated path.
-    unsafe { CStr::from_ptr(info.dli_fname) }
-        .to_bytes()
-        .ends_with(b"libjvm.so")
+    // SAFETY: dladdr returned a NUL-terminated path, owned by the loader for as long as the
+    // library stays loaded (the JVM never unloads).
+    let path = unsafe { CStr::from_ptr(info.dli_fname) };
+    path.to_bytes().ends_with(b"libjvm.so").then_some(path)
+}
+
+/// The JVM's code cache, `[low, high)`: where HotSpot puts JIT-compiled code and its stubs,
+/// one reservation made at startup that never moves. Read once, when the dispatcher first
+/// goes in; empty when HotSpot's table does not have it.
+struct CodeCache {
+    low: AtomicUsize,
+    high: AtomicUsize,
+}
+
+static CODE_CACHE: CodeCache = CodeCache {
+    low: AtomicUsize::new(0),
+    high: AtomicUsize::new(0),
+};
+
+impl CodeCache {
+    fn contains(&self, pc: usize) -> bool {
+        pc >= self.low.load(Ordering::Relaxed) && pc < self.high.load(Ordering::Relaxed)
+    }
+
+    /// Reads the bounds from the `libjvm.so` at `path`, once. Under [`SETUP`].
+    fn locate(&self, path: &CStr) {
+        if self.high.load(Ordering::Relaxed) != 0 {
+            return;
+        }
+        // SAFETY: RTLD_NOLOAD only takes a reference on the library already loaded.
+        let lib = unsafe { ::libc::dlopen(path.as_ptr(), ::libc::RTLD_NOLOAD | ::libc::RTLD_LAZY) };
+        if lib.is_null() {
+            eprintln!("W/droiduin: the JVM's code cache is unknown: {path:?} not loaded");
+            return;
+        }
+        // SAFETY: `lib` is HotSpot's libjvm.so, whose table the function reads.
+        match unsafe { code_cache_bounds(lib) } {
+            Some((low, high)) => {
+                self.low.store(low, Ordering::Relaxed);
+                self.high.store(high, Ordering::Relaxed);
+            }
+            None => eprintln!("W/droiduin: the JVM's code cache is unknown: not in its VM structs"),
+        }
+        // SAFETY: drops the reference dlopen took.
+        unsafe { ::libc::dlclose(lib) };
+    }
+}
+
+/// `CodeCache::_low_bound` and `_high_bound` from HotSpot's `gHotSpotVMStructs`, the table
+/// of static fields it exports for its serviceability agent: entries of a type name, a field
+/// name, a static flag and the field's address at offsets exported beside it, ending at a
+/// null type name.
+///
+/// # Safety
+/// `lib` is a handle of HotSpot's `libjvm.so`.
+unsafe fn code_cache_bounds(lib: *mut c_void) -> Option<(usize, usize)> {
+    let sym = |name: &CStr| {
+        // SAFETY: dlsym on a live handle.
+        let p = unsafe { ::libc::dlsym(lib, name.as_ptr()) };
+        (!p.is_null()).then_some(p)
+    };
+    // SAFETY: HotSpot exports these as uint64_t variables.
+    let offset = |name: &CStr| sym(name).map(|p| unsafe { *p.cast::<u64>() } as usize);
+    let stride = offset(c"gHotSpotVMStructEntryArrayStride")?;
+    let type_name = offset(c"gHotSpotVMStructEntryTypeNameOffset")?;
+    let field_name = offset(c"gHotSpotVMStructEntryFieldNameOffset")?;
+    let is_static = offset(c"gHotSpotVMStructEntryIsStaticOffset")?;
+    let address = offset(c"gHotSpotVMStructEntryAddressOffset")?;
+    // SAFETY: `gHotSpotVMStructs` is a pointer to the table.
+    let mut entry = unsafe { *sym(c"gHotSpotVMStructs")?.cast::<*const u8>() };
+    if entry.is_null() || stride == 0 {
+        return None;
+    }
+    let (mut low, mut high) = (None, None);
+    // SAFETY: entries as the exported offsets describe them, up to the terminating one;
+    // names are C strings and a static entry's address points at the field.
+    unsafe {
+        loop {
+            let ty = *entry.add(type_name).cast::<*const ::libc::c_char>();
+            if ty.is_null() {
+                break;
+            }
+            if CStr::from_ptr(ty) == c"CodeCache" && *entry.add(is_static).cast::<i32>() != 0 {
+                let field = CStr::from_ptr(*entry.add(field_name).cast::<*const ::libc::c_char>());
+                let value = *entry.add(address).cast::<*const usize>();
+                match field.to_bytes() {
+                    b"_low_bound" => low = Some(*value),
+                    b"_high_bound" => high = Some(*value),
+                    _ => {}
+                }
+            }
+            entry = entry.add(stride);
+        }
+    }
+    let (low, high) = (low?, high?);
+    (low < high).then_some((low, high))
 }
 
 /// The signals a thread may not block, as a bionic set: the JVM's when it handles them (ART's
@@ -131,11 +237,10 @@ pub(super) fn sigaction(sig: c_int, act: Option<&Sigaction>, old: *mut Sigaction
         // SAFETY: zeroed is a valid glibc sigaction; the query only fills it.
         let mut cur: ::libc::sigaction = unsafe { std::mem::zeroed() };
         // SAFETY: querying the current action.
-        if unsafe { ::libc::sigaction(sig, std::ptr::null(), &mut cur) } != 0
-            || !is_jvm_handler(cur.sa_sigaction)
-        {
+        if unsafe { ::libc::sigaction(sig, std::ptr::null(), &mut cur) } != 0 {
             return None;
         }
+        CODE_CACHE.locate(jvm_library(cur.sa_sigaction)?);
         slot.jvm_handler.store(cur.sa_sigaction, Ordering::Relaxed);
         slot.app_handler.store(cur.sa_sigaction, Ordering::Relaxed);
         slot.app_flags.store(cur.sa_flags, Ordering::Relaxed);
@@ -229,11 +334,11 @@ unsafe fn fault_pc(uc: *mut c_void) -> usize {
     }
 }
 
-/// Was the fault a trap instruction (a privileged one such as `sti`, `ud2`, `int3`)? HotSpot
-/// on x86_64 never expects one, while NDK libraries hook host functions with them: Meta's
-/// write `sti` over the first byte of libc's `signal` and `abort` (and our `sigaction`
-/// shim) and their SIGSEGV handler moves the thread into the hook. Any thread can call a
-/// hooked function, a host driver's thread included, so the PC tells nothing here.
+/// Was the fault a trap instruction (a privileged one such as `sti`, `ud2`, `int3`)? NDK
+/// libraries hook host functions with them: Meta's write `sti` over the first byte of libc's
+/// `signal` and `abort` (and our `sigaction` shim) and their SIGSEGV handler moves the
+/// thread into the hook. Any thread can call a hooked function, a host driver's thread
+/// included, so only the code cache (HotSpot's own traps, see the module docs) is told apart.
 fn is_trap(sig: c_int, code: c_int) -> bool {
     sig == ::libc::SIGILL
         || sig == ::libc::SIGTRAP
@@ -258,9 +363,10 @@ unsafe extern "C" fn dispatch(sig: c_int, info: *mut ::libc::siginfo_t, uc: *mut
         return;
     }
     // SAFETY: the kernel's context.
+    let pc = unsafe { fault_pc(uc) };
     let from_app = code <= 0
-        || is_trap(sig, code)
-        || crate::ndk::in_library_nonblocking(unsafe { fault_pc(uc) });
+        || (!CODE_CACHE.contains(pc)
+            && (is_trap(sig, code) || crate::ndk::in_library_nonblocking(pc)));
     if from_app && app != jvm && app != ::libc::SIG_DFL {
         if app == ::libc::SIG_IGN {
             return;
@@ -307,6 +413,8 @@ mod tests {
         assert!(sigaction(::libc::SIGSEGV, None, std::ptr::null_mut()).is_none());
         assert!(!is_jvm_handler(dispatch as *const () as usize));
         assert_eq!(claimed(), 0);
+        // Not located (no JVM): no address is the JVM's code.
+        assert!(!CODE_CACHE.contains(dispatch as *const () as usize));
         assert_eq!(narrow(&wide(5)), 5);
     }
 }

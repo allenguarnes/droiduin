@@ -369,6 +369,47 @@ extern "C" jstring Java_com_example_ndk_MainActivity_trapHook(JNIEnv *env, jclas
     return NewStringUTF(env, buf);
 }
 
+// HotSpot's own traps next to an app's SIGILL handler, as Instagram's breakpad installs one:
+// HotSpot deoptimizes a compiled method that is on a stack by writing its deoptimization
+// instruction (0f ff 00) over the method's call returns, and handles the SIGILL itself.
+// JitTraps.watch(true) installs a SIGILL handler through the runtime's sigaction (chaining to
+// the action it reports, the JVM's) and, by raw rt_sigaction, a counter in front of whatever
+// the kernel calls now (the runtime's dispatcher). Each counts the deoptimization traps it
+// sees; watch(false) puts both back. count(app) returns the app handler's count,
+// else the kernel-side one.
+struct kernel_sigaction { void *handler; unsigned long flags; void *restorer; unsigned long mask; };
+static bionic_sigaction jit_old_app;
+static kernel_sigaction jit_old_kernel;
+static volatile int jit_app_traps, jit_all_traps;
+static bool jit_deopt_at(void *uc) {
+    unsigned char *pc = *(unsigned char **)((char *)uc + 40 + 16 * 8);
+    return pc[0] == 0x0f && pc[1] == 0xff;
+}
+static void jit_app_handler(int sig, void *info, void *uc) {
+    if (jit_deopt_at(uc)) __atomic_add_fetch(&jit_app_traps, 1, __ATOMIC_RELAXED);
+    ((void (*)(int, void *, void *))jit_old_app.handler)(sig, info, uc);
+}
+static void jit_kernel_handler(int sig, void *info, void *uc) {
+    if (jit_deopt_at(uc)) __atomic_add_fetch(&jit_all_traps, 1, __ATOMIC_RELAXED);
+    ((void (*)(int, void *, void *))jit_old_kernel.handler)(sig, info, uc);
+}
+extern "C" void Java_com_example_ndk_JitTraps_watch(JNIEnv *, jclass, unsigned char on) {
+    if (on) {
+        bionic_sigaction act = {4 /* SA_SIGINFO */, (void *)jit_app_handler, 0, 0};
+        sigaction(4 /* SIGILL */, &act, &jit_old_app);
+        raw_syscall(13 /* rt_sigaction */, 4, 0, (long)&jit_old_kernel, 8);
+        kernel_sigaction counter = jit_old_kernel;
+        counter.handler = (void *)jit_kernel_handler;
+        raw_syscall(13, 4, (long)&counter, 0, 8);
+    } else {
+        raw_syscall(13, 4, (long)&jit_old_kernel, 0, 8);
+        sigaction(4, &jit_old_app, nullptr);
+    }
+}
+extern "C" jint Java_com_example_ndk_JitTraps_count(JNIEnv *, jclass, unsigned char app) {
+    return app ? jit_app_traps : jit_all_traps;
+}
+
 extern "C" jstring Java_com_example_ndk_MainActivity_asset(JNIEnv *env, jclass, jobject assets, jstring name) {
     const char *nm = GetStringUTFChars(env, name);
     AAsset *a = AAssetManager_open(AAssetManager_fromJava(env, assets), nm, 0);
