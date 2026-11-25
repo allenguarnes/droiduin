@@ -11,13 +11,14 @@
 #    coordinates. Requesting portrait turns the lock to 9:16: 420x747 at y=76.
 #    With 16:9 as the default mode instead (the Hub's Windows page) and none of the app's
 #    own, the same lock applies.
-# 2. Auto (the default): a resizable activity fills the window; requesting landscape locks
-#    it to the default preset's shape turned (900:420 -> 420x196 at y=352); portrait again
-#    is the preset's own shape, which fits 420x900, so no bars.
+# 2. Auto (the default), in a 450x800 output (the default preset's size): a resizable
+#    activity fills the window; requesting landscape locks it to the default preset's shape
+#    turned (800:450 -> 450x253 at y=273); portrait again is the preset's own shape, which
+#    fits 450x800, so no bars.
 # 3. Locked size 300x400: centered at its size (60,250).
 # 4. When weston is installed, on its headless desktop shell (floating windows, 1600x1000,
-#    its own socket): the 16:9 window takes its own ratio-correct size (900x506, the phone
-#    preset's long side) with no bars, and turns to 506x900 when the app asks for portrait
+#    its own socket): the 16:9 window takes its own ratio-correct size (800x450, the phone
+#    preset's long side) with no bars, and turns to 450x800 when the app asks for portrait
 #    (-Dinteractive.window=turn: no input reaches weston here); remembered as maximized, it
 #    opens maximized and letterboxes there (1600x900 in the maximized size).
 # The other floating answers (interactive resize, compositors that ignore the answer) are
@@ -41,7 +42,7 @@ app='#edecf3'
 
 # run NAME MODE: runs the interactive APK with window mode MODE (none: the default;
 # default:MODE: no mode of its own, MODE as the default mode) and the steps in
-# $root/NAME.steps.
+# $root/NAME.steps, in an output of $size (default 420x900).
 run() {
     perms=$root/prefix/data/system/permissions.toml
     case $2 in
@@ -50,7 +51,7 @@ run() {
     *) printf '[app."com.example.interactive"]\nwindow = "%s"\n' "$2" > "$perms" ;;
     esac
     log=$root/$1.log
-    target/debug/wl-inject --size 420x900 --log "$log" --script "$root/$1.steps" -- \
+    target/debug/wl-inject --size "${size:-420x900}" --log "$log" --script "$root/$1.steps" -- \
         env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
         -J-Ddroiduin.density=1 -J-Dinteractive.window=1 \
         tests/apks/interactive/build/interactive.apk || {
@@ -130,15 +131,15 @@ window 0: letterbox 420x236 at 0,332 in 420x900 logical
 420x236 dp, 420x236 px, view 420x236, landscape'
 
 cat > "$root/auto.steps" << EOF
-wait-log "^D/Size: 420x900 dp" 30000
+wait-log "^D/Size: 450x800 dp" 30000
 key r
 wait-log "^D/Size: request orientation 1"
 key r
-wait-log "^D/Size: 420x196 dp"
+wait-log "^D/Size: 450x253 dp"
 wait 300
 screenshot $root/auto-landscape.png
-expect-pixel 10 350 $bar 4
-expect-pixel 10 354 $app 8
+expect-pixel 10 271 $bar 4
+expect-pixel 10 275 $app 8
 key r
 wait-log "^I/droiduin: window 0: letterbox off"
 wait 500
@@ -146,19 +147,19 @@ expect-pixel 10 10 $app 8
 key Escape
 wait-exit 30000
 EOF
-run auto none
+size=450x800 run auto none
 expect auto 'window 0: size mode auto (default), lock Free
-420x900 dp, 420x900 px, view 420x900, portrait
+450x800 dp, 450x800 px, view 450x800, portrait
 request orientation 1
-window 0: lock Ratio(Ratio { w: 420, h: 900 }) (Shape { orientation: 1, min_aspect: 0.0, max_aspect: 0.0, resizeable: true })
+window 0: lock Ratio(Ratio { w: 450, h: 800 }) (Shape { orientation: 1, min_aspect: 0.0, max_aspect: 0.0, resizeable: true })
 request orientation 0
-window 0: lock Ratio(Ratio { w: 900, h: 420 }) (Shape { orientation: 0, min_aspect: 0.0, max_aspect: 0.0, resizeable: true })
-window 0: letterbox 420x196 at 0,352 in 420x900 logical
-420x196 dp, 420x196 px, view 420x196, landscape
+window 0: lock Ratio(Ratio { w: 800, h: 450 }) (Shape { orientation: 0, min_aspect: 0.0, max_aspect: 0.0, resizeable: true })
+window 0: letterbox 450x253 at 0,273 in 450x800 logical
+450x253 dp, 450x253 px, view 450x253, landscape
 request orientation 1
-window 0: lock Ratio(Ratio { w: 420, h: 900 }) (Shape { orientation: 1, min_aspect: 0.0, max_aspect: 0.0, resizeable: true })
+window 0: lock Ratio(Ratio { w: 450, h: 800 }) (Shape { orientation: 1, min_aspect: 0.0, max_aspect: 0.0, resizeable: true })
 window 0: letterbox off
-420x900 dp, 420x900 px, view 420x900, portrait'
+450x800 dp, 450x800 px, view 450x800, portrait'
 
 cat > "$root/size.steps" << EOF
 wait-log "^D/Size: 300x400 dp" 30000
@@ -198,10 +199,10 @@ if command -v weston > /dev/null; then
     rm -f "$sizes"
     wrun floating turn
     expect floating 'window 0: size mode ratio:16:9, lock Ratio(Ratio { w: 16, h: 9 })
-900x506 dp, 900x506 px, view 900x506, landscape
+800x450 dp, 800x450 px, view 800x450, landscape
 request orientation 1
 window 0: lock Ratio(Ratio { w: 9, h: 16 }) (Shape { orientation: 1, min_aspect: 0.0, max_aspect: 0.0, resizeable: true })
-506x900 dp, 506x900 px, view 506x900, portrait'
+450x800 dp, 450x800 px, view 450x800, portrait'
     echo "900 506 1" > "$sizes"
     wrun maximized exit
     grep -q '^I/droiduin: window 0: letterbox 1600x900 at 0,[0-9]* in 1600x[0-9]* logical$' \

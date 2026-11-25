@@ -14,7 +14,7 @@
 //! back_swipe = "false"
 //!
 //! [window_sizes]
-//! "420x900" = "show Phone"
+//! "450x800" = "show Phone"
 //!
 //! [window_ratios]
 //! "9:16" = "show"
@@ -1072,7 +1072,7 @@ mod tests {
         let text = p.format();
         assert!(
             text.contains(
-                "\n[window_sizes]\n\"412x915\" = \"show Tall phone\"\n\"420x900\" = \"show Phone\"\n\
+                "\n[window_sizes]\n\"390x910\" = \"show Tall phone\"\n\"450x800\" = \"show Phone\"\n\
                  \"720x960\" = \"show Tablet\"\n\"1024x576\" = \"hide Landscape\"\n"
             ),
             "{text}"
@@ -1096,7 +1096,7 @@ mod tests {
         );
         assert_eq!(old.window_defaults.size, (720, 960));
         assert_eq!(old.window("a"), SizeMode::Size(420, 900));
-        assert_eq!(old.window_presets.label(old.window("a")), "Phone");
+        assert_eq!(old.window_presets.label(old.window("a")), "420 × 900");
         assert_eq!(old.window("b"), SizeMode::Auto);
     }
 

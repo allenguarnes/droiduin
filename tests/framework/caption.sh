@@ -23,7 +23,7 @@
 #    desktop's", none is, and the app gets the whole window.
 # 5. HiDPI (cage at scale 2): the bar is 80 px and Back works at its scaled place.
 # 6. When weston is installed: on its desktop shell (no decoration protocol, floating), the
-#    bar is drawn and the floating window keeps its content size (420x900 dp).
+#    bar is drawn and the floating window keeps its content size (450x800 dp).
 # The swipe detector's rules are unit-tested (tests/framework/units/BackSwipeTest.java), the
 # bar's layout, hit-testing and menu in crates/droiduin/src/display/caption.
 set -eu
@@ -251,7 +251,7 @@ wait-log "^I/droiduin: window 0: size mode ratio:9:21 .default.$"
 key Escape
 wait-exit 30000
 EOF
-prefix presets '[default]\nwindow_mode = "ratio:9:21"\n\n[window_sizes]\n"500x700" = "show Small"\n"420x900" = "hide Phone"\n\n[window_ratios]\n"21:9" = "show Cinema"\n"9:16" = "hide"\n"9:21" = "show"\n'
+prefix presets '[default]\nwindow_mode = "ratio:9:21"\n\n[window_sizes]\n"500x700" = "show Small"\n"450x800" = "hide Phone"\n\n[window_ratios]\n"21:9" = "show Cinema"\n"9:16" = "hide"\n"9:21" = "show"\n'
 props=-J-Dinteractive.window=1 run presets always
 want presets '^I/droiduin: window 0: size mode ratio:9:21 (default), lock Ratio(Ratio { w: 9, h: 21 })$'
 want presets '^I/droiduin: window 0: size menu Mode(Ratio(21, 9))$'
@@ -312,7 +312,7 @@ if command -v weston > /dev/null; then
         exit 1
     }
     want weston '^I/droiduin: window 0: title bar Droiduin.s$'
-    want weston '^D/Size: 420x900 dp'
+    want weston '^D/Size: 450x800 dp'
     floating=weston
 fi
 

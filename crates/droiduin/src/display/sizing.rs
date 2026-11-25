@@ -456,25 +456,25 @@ mod tests {
         let auto = policy(SizeMode::Auto);
         assert_eq!(resolve(auto, None), Lock::Free);
         assert_eq!(resolve(auto, Some(shape(UNSPECIFIED))), Lock::Free);
-        // Orientation: the default preset's shape (420x900), turned.
-        assert_eq!(resolve(auto, Some(shape(PORTRAIT))), ratio(420, 900));
-        assert_eq!(resolve(auto, Some(shape(LANDSCAPE))), ratio(900, 420));
+        // Orientation: the default preset's shape (450x800), turned.
+        assert_eq!(resolve(auto, Some(shape(PORTRAIT))), ratio(450, 800));
+        assert_eq!(resolve(auto, Some(shape(LANDSCAPE))), ratio(800, 450));
         assert_eq!(
             resolve(auto, Some(shape(SENSOR_LANDSCAPE))),
-            ratio(900, 420)
+            ratio(800, 450)
         );
         // Not resizeable: the preset's own shape.
         let fixed = Shape {
             resizeable: false,
             ..shape(UNSPECIFIED)
         };
-        assert_eq!(resolve(auto, Some(fixed)), ratio(420, 900));
-        // An aspect limit clamps the preset's 2.14.
+        assert_eq!(resolve(auto, Some(fixed)), ratio(450, 800));
+        // An aspect limit clamps the preset's 1.78.
         let max = Shape {
-            max_aspect: 1.86,
+            max_aspect: 1.6,
             ..shape(LANDSCAPE)
         };
-        assert_eq!(resolve(auto, Some(max)), ratio(1860, 1000));
+        assert_eq!(resolve(auto, Some(max)), ratio(1600, 1000));
         let min = Shape {
             min_aspect: 2.4,
             ..shape(PORTRAIT)
@@ -525,15 +525,15 @@ mod tests {
             remember: false,
             ..d
         };
-        assert_eq!(initial_dp(Lock::Free, d, None), (420, 900));
+        assert_eq!(initial_dp(Lock::Free, d, None), (450, 800));
         assert_eq!(initial_dp(Lock::Free, d, Some((600, 500))), (600, 500));
-        assert_eq!(initial_dp(Lock::Free, forget, Some((600, 500))), (420, 900));
+        assert_eq!(initial_dp(Lock::Free, forget, Some((600, 500))), (450, 800));
         assert_eq!(
             initial_dp(Lock::Size(300, 300), d, Some((600, 500))),
             (300, 300)
         );
         // A ratio keeps the long side.
-        assert_eq!(initial_dp(ratio(16, 9), d, None), (900, 506));
+        assert_eq!(initial_dp(ratio(16, 9), d, None), (800, 450));
         assert_eq!(initial_dp(ratio(3, 4), d, Some((600, 500))), (450, 600));
         let tablet = WindowDefaults {
             size: (720, 960),
