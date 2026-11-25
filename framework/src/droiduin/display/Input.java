@@ -17,15 +17,23 @@ import droiduin.view.ViewRoot;
  * <ul>
  *   <li>Pointer: as Android's cursor input mapper, the first pressed button starts a
  *       touch-like gesture (DOWN, MOVE while any button is held, UP when the last one is
- *       released) from {@code SOURCE_MOUSE} with {@code TOOL_TYPE_MOUSE} and the button
- *       state, so a secondary press reaches {@code View.performButtonActionOnTouchDown}
- *       (context menu). ponytail: no ACTION_BUTTON_PRESS/RELEASE yet (MotionEvent has no
- *       action-button setter), so {@code OnContextClickListener} fires only from that path.
+ *       released) from {@code SOURCE_MOUSE} with the button state, so a secondary press
+ *       reaches {@code View.performButtonActionOnTouchDown} (context menu). A gesture started
+ *       by the primary button has {@code TOOL_TYPE_FINGER}, as ChromeOS gives phone apps touch
+ *       semantics for a mouse: Compose's scrollables ({@code LazyRow}, {@code
+ *       horizontalScroll}) ignore drags by a mouse tool type, and with no touchscreen a drag
+ *       is the only way to move a horizontal list. The source stays {@code SOURCE_MOUSE}, so
+ *       View text still selects by drag (Editor keys on the source) and scrollbar thumbs
+ *       drag; other buttons start {@code TOOL_TYPE_MOUSE} gestures. ponytail: no
+ *       ACTION_BUTTON_PRESS/RELEASE yet (MotionEvent has no action-button setter), so
+ *       {@code OnContextClickListener} fires only from that path.
  *       Without it the pointer hovers: HOVER_ENTER, HOVER_MOVE and HOVER_EXIT go through the
  *       window's generic motion dispatch, and, as Android's input dispatcher does, a press
  *       exits the hover and a release enters it again. The wheel scrolls as ACTION_SCROLL at
  *       the pointer, AXIS_VSCROLL / AXIS_HSCROLL in detents (positive: up, right); smooth
- *       non-touchpad scroll px are converted with the scaled scroll factor.
+ *       non-touchpad scroll px are converted with the scaled scroll factor. With Shift held a
+ *       vertical wheel scrolls horizontally (down: right), as desktop toolkits do, and the
+ *       event drops Shift so views that swap axes themselves don't swap it back.
  *   <li>Touchpad scroll (finger or continuous axis source): as Android 14+'s gesture
  *       converter, a fake finger at the cursor: DOWN, MOVE per axis frame, UP on the axis
  *       stop (the fingers lift, so lists fling), from {@code SOURCE_MOUSE} with
@@ -56,6 +64,8 @@ final class Input {
     // Pointer.
     private int mButtons;
     private long mPointerDownTime;
+    /** The gesture's tool type: finger for a primary-button gesture, else mouse. */
+    private int mPointerTool;
     private boolean mHovering;
 
     // Touchpad scroll: none, a fake finger, or ACTION_SCROLL (the window ignored the DOWN).
@@ -118,10 +128,11 @@ final class Input {
 
     // ---- pointer ----
 
-    void pointer(ViewRoot root, int kind, float x, float y, int button) {
+    void pointer(ViewRoot root, int kind, float x, float y, int button, int metaState) {
         if (root == null) {
             return;
         }
+        mMetaState = metaState;
         if (mSwipe != SWIPE_NONE) {
             endSwipe(root, kind == 1 ? MotionEvent.ACTION_CANCEL : MotionEvent.ACTION_UP);
         }
@@ -155,6 +166,8 @@ final class Input {
                         hover(root, MotionEvent.ACTION_HOVER_EXIT, x, y);
                     }
                     mPointerDownTime = SystemClock.uptimeMillis();
+                    mPointerTool = bit == MotionEvent.BUTTON_PRIMARY
+                            ? MotionEvent.TOOL_TYPE_FINGER : MotionEvent.TOOL_TYPE_MOUSE;
                     sendPointer(root, MotionEvent.ACTION_DOWN, x, y);
                 }
                 break;
@@ -181,14 +194,15 @@ final class Input {
         mHovering = action != MotionEvent.ACTION_HOVER_EXIT;
         final long now = SystemClock.uptimeMillis();
         fillMouse(x, y, 0f);
-        dispatchGeneric(root, now, action);
+        dispatchGeneric(root, now, action, mMetaState);
     }
 
     void scroll(ViewRoot root, float x, float y, float dx, float dy, int stepsX, int stepsY,
-            boolean finger, boolean stop) {
+            boolean finger, boolean stop, int metaState) {
         if (root == null) {
             return;
         }
+        mMetaState = metaState;
         if (finger && mButtons == 0 || stop && mSwipe != SWIPE_NONE) {
             swipe(root, x, y, dx, dy, stop);
             return;
@@ -196,21 +210,29 @@ final class Input {
         if (mSwipe != SWIPE_NONE) {
             endSwipe(root, MotionEvent.ACTION_UP);
         }
-        genericScroll(root, x, y, dx, dy, stepsX, stepsY);
+        genericScroll(root, x, y, dx, dy, stepsX, stepsY,
+                !finger && (mMetaState & KeyEvent.META_SHIFT_ON) != 0);
     }
 
+    /** {@code shift}: a vertical-only scroll goes horizontal, without Shift in its meta state. */
     private void genericScroll(ViewRoot root, float x, float y, float dx, float dy, int stepsX,
-            int stepsY) {
+            int stepsY, boolean shift) {
         final ViewConfiguration vc = ViewConfiguration.get(root.getView().getContext());
-        final float h = stepsX != 0 ? stepsX : dx / vc.getScaledHorizontalScrollFactor();
-        final float v = stepsY != 0 ? -stepsY : -dy / vc.getScaledVerticalScrollFactor();
+        float h = stepsX != 0 ? stepsX : dx / vc.getScaledHorizontalScrollFactor();
+        float v = stepsY != 0 ? -stepsY : -dy / vc.getScaledVerticalScrollFactor();
         if (h == 0f && v == 0f) {
             return;
+        }
+        int meta = mMetaState;
+        if (shift && h == 0f) {
+            h = -v;
+            v = 0f;
+            meta &= ~KeyEvent.META_SHIFT_MASK;
         }
         fillMouse(x, y, 0f);
         mCoords[0].setAxisValue(MotionEvent.AXIS_HSCROLL, h);
         mCoords[0].setAxisValue(MotionEvent.AXIS_VSCROLL, v);
-        dispatchGeneric(root, SystemClock.uptimeMillis(), MotionEvent.ACTION_SCROLL);
+        dispatchGeneric(root, SystemClock.uptimeMillis(), MotionEvent.ACTION_SCROLL, meta);
     }
 
     /** One touchpad scroll frame: {@code dx}/{@code dy} px (positive: right, down). */
@@ -231,7 +253,7 @@ final class Input {
                 mSwipeY -= dy;
                 sendSwipe(root, MotionEvent.ACTION_MOVE, dx, dy);
             } else {
-                genericScroll(root, mCursorX, mCursorY, dx, dy, 0, 0);
+                genericScroll(root, mCursorX, mCursorY, dx, dy, 0, 0, false);
             }
         }
         if (stop && mSwipe != SWIPE_NONE) {
@@ -271,9 +293,9 @@ final class Input {
         }
     }
 
-    private void dispatchGeneric(ViewRoot root, long downTime, int action) {
+    private void dispatchGeneric(ViewRoot root, long downTime, int action, int metaState) {
         MotionEvent ev = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, 1,
-                mProps, mCoords, mMetaState, mButtons, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0);
+                mProps, mCoords, metaState, mButtons, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0);
         try {
             root.dispatchGenericMotion(ev);
         } finally {
@@ -294,6 +316,7 @@ final class Input {
 
     private void sendPointer(ViewRoot root, int action, float x, float y) {
         fillMouse(x, y, action == MotionEvent.ACTION_UP ? 0f : 1f);
+        mProps[0].toolType = mPointerTool;
         dispatch(root, mPointerDownTime, action, 1, mButtons, InputDevice.SOURCE_MOUSE);
     }
 

@@ -27,6 +27,7 @@ use jni::{
     sys::{jboolean, jint, jintArray, jlong, jvalue},
 };
 use skia_safe::Picture;
+use smithay_client_toolkit::seat::keyboard::Modifiers;
 
 use super::{clipboard, message_queue::event_loop};
 use crate::{
@@ -101,8 +102,8 @@ impl Upcalls {
             frame: id("onFrame", "(I)V")?,
             close: id("onClose", "(I)V")?,
             focus: id("onFocus", "(IZ)V")?,
-            pointer: id("onPointer", "(IIFFI)V")?,
-            scroll: id("onScroll", "(IFFFFIIZZ)V")?,
+            pointer: id("onPointer", "(IIFFII)V")?,
+            scroll: id("onScroll", "(IFFFFIIZZI)V")?,
             touch: id("onTouch", "(IIIFF)V")?,
             key: id("onKey", "(IZIIII)V")?,
             repeat: id("onRepeatInfo", "(II)V")?,
@@ -161,8 +162,13 @@ impl Upcalls {
                 self.call(env, self.focus, &[i(window), z(focused)])
             }
             Event::Pointer {
-                window, x, y, kind, ..
+                window,
+                x,
+                y,
+                kind,
+                modifiers,
             } => {
+                let meta = meta_state(&modifiers);
                 let (kind, button) = match kind {
                     PointerKind::Enter => (0, 0),
                     PointerKind::Leave => (1, 0),
@@ -190,6 +196,7 @@ impl Upcalls {
                                 i(steps_y),
                                 z(finger),
                                 z(stop),
+                                i(meta),
                             ],
                         );
                     }
@@ -197,7 +204,7 @@ impl Upcalls {
                 self.call(
                     env,
                     self.pointer,
-                    &[i(window), i(kind), f(x), f(y), i(button)],
+                    &[i(window), i(kind), f(x), f(y), i(button), i(meta)],
                 )
             }
             Event::Touch {
@@ -223,20 +230,10 @@ impl Upcalls {
                 pressed,
                 code,
                 utf8,
-                modifiers: m,
+                modifiers,
                 ..
             } => {
-                let meta = [
-                    (m.shift, META_SHIFT),
-                    (m.ctrl, META_CTRL),
-                    (m.alt, META_ALT),
-                    (m.logo, META_META),
-                    (m.caps_lock, META_CAPS_LOCK),
-                    (m.num_lock, META_NUM_LOCK),
-                ]
-                .iter()
-                .filter(|(on, _)| *on)
-                .fold(0, |acc, (_, bits)| acc | bits);
+                let meta = meta_state(&modifiers);
                 self.call(
                     env,
                     self.key,
@@ -296,6 +293,21 @@ const META_CTRL: i32 = 0x1000 | 0x2000;
 const META_META: i32 = 0x10000 | 0x20000;
 const META_CAPS_LOCK: i32 = 0x100000;
 const META_NUM_LOCK: i32 = 0x200000;
+
+/// `KeyEvent` meta state bits of the keyboard's modifiers.
+fn meta_state(m: &Modifiers) -> i32 {
+    [
+        (m.shift, META_SHIFT),
+        (m.ctrl, META_CTRL),
+        (m.alt, META_ALT),
+        (m.logo, META_META),
+        (m.caps_lock, META_CAPS_LOCK),
+        (m.num_lock, META_NUM_LOCK),
+    ]
+    .iter()
+    .filter(|(on, _)| *on)
+    .fold(0, |acc, (_, bits)| acc | bits)
+}
 
 /// The typed character, or -1 when there is none (or it is a control character): the
 /// framework then derives it from the key code.

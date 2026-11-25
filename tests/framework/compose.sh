@@ -14,7 +14,8 @@
 # its navigation bar, Play to the game's quick tour dialog, "Got it" to the game (its number
 # pad; the game may resume or stay paused, the board then blurred by a RenderEffect under a
 # resume button casting a render node shadow, depending on timing), Back home, the Statistics tab, whose
-# second chip row scrolls sideways under the mouse wheel, then More > Folders, the overflow
+# second chip row scrolls sideways under the mouse wheel and back to its start by a left-button
+# drag (a mouse drag scrolls Compose lists as a finger would), then More > Folders, the overflow
 # menu (a popup window; outside its rounded corners only a faint shadow over the screen behind
 # it, not one piled up frame after frame) and "Create a folder" (a dialog window), where "Abc" typed on the
 # keyboard lands in the focused text field, Cancel, and Back through Folders, More,
@@ -116,6 +117,11 @@ scroll 200 136 3 0
 wait 1500
 screenshot $d/scrolled.png
 expect-pixel 418 136 #e0dfe5 10
+drag 60 136 380 136 300
+wait 2000
+screenshot $d/dragged.png
+expect-pixel 254 136 #474952 40
+expect-pixel 328 136 #faf8ff 8
 click 351 860
 wait 2000
 click 88 216
@@ -150,4 +156,4 @@ fi
 if [ -f "$rank" ]; then
     headless rankmyfavs "$rank" com.dessalines.rankmyfavs
 fi
-echo "ok: compose (LibreSudoku snapshot, welcome, Start click, game, tab, wheel scroll, popup, dialog typing)"
+echo "ok: compose (LibreSudoku snapshot, welcome, Start click, game, tab, wheel and drag scroll, popup, dialog typing)"
