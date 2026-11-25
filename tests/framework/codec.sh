@@ -5,7 +5,8 @@
 # xHE-AAC (tests/apks/codec/speech.xhe, with USAC speech-mode frames FFmpeg lacks) decodes
 # whole and audible, listed as a profile only with the system FDK AAC decoder, and stop()
 # before configure is a no-op;
-# MediaExtractor seeks; H.264 decodes to frames of the right size with the right YUV planes,
+# MediaExtractor seeks; a flush before the output format was dequeued still reports it
+# before the next output buffer; H.264 decodes to frames of the right size with the right YUV planes,
 # drawn to a Surface; asynchronous callback mode matches the synchronous output; MediaPlayer
 # plays M4A to completion; MediaMetadataRetriever reads Opus, an H.264 file's size, duration
 # and frames, and an M4A's tags and cover art through a MediaDataSource; ThumbnailUtils
@@ -197,6 +198,7 @@ D/Codec: decode sine.aac tracks=1 mime=audio/mp4a-latm csd0=2B rate=44100 ch=1 f
 D/Codec: decode sine.opus.ogg tracks=1 mime=audio/opus csd0=19B rate=48000 ch=1 formats=1 sine=true eos=true
 D/Codec: xhe listed=$xhe stopBeforeConfigure=ok units=22 frames=22 samples=true rate=44100 ch=1 formats=1 audible=true eos=true
 D/Codec: seek half=true sync=true start=0 samples>40=true end=-1
+D/Codec: flush beforeFormat formatFirst=true formats=1 sine=true eos=true
 D/Codec: video mime=video/avc csd=true,true size=320x240 frames=10 planes=ok,ok,ok stride=320/160 surfaceFrames>0=true
 D/Codec: async finished=true sameFrames=true formats=1 sine=true onHandler=true
 D/Codec: mediaplayer m4a duration~1s=true completed=true paced=true opusRetriever~1s=true

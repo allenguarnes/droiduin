@@ -71,6 +71,7 @@ public class MainActivity extends Activity {
             Log.d(TAG, "xhe failed: " + e);
         }
         seek();
+        flushBeforeFormat();
         video();
         async();
         player();
@@ -342,6 +343,60 @@ public class MainActivity extends Activity {
         Log.d(TAG, "seek half=" + (t > 400_000 && t <= 500_000) + " sync="
                 + ((flags & MediaExtractor.SAMPLE_FLAG_SYNC) != 0) + " start=" + t0
                 + " samples>40=" + (samples > 40) + " end=" + end);
+    }
+
+    /**
+     * A flush before the app dequeued the output format (ExoPlayer seeking right after
+     * prepare): the format is still reported before the first output buffer after the flush,
+     * as Android reports it with the first buffer whose format the app hasn't seen.
+     */
+    private void flushBeforeFormat() throws Exception {
+        MediaExtractor ex = extractor("sine.m4a");
+        MediaFormat f = ex.getTrackFormat(0);
+        ex.selectTrack(0);
+        MediaCodec c = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME));
+        c.configure(f, null, null, 0);
+        c.start();
+        // Decode a few frames without dequeuing any output, then flush and start over.
+        for (int n = 0; n < 8; n++) {
+            int i = c.dequeueInputBuffer(TIMEOUT_US);
+            if (i >= 0) {
+                feed(c, ex, i);
+            }
+        }
+        c.flush();
+        ex.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+        Pcm pcm = new Pcm();
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        boolean inEos = false;
+        boolean formatFirst = false;
+        while (!pcm.eos) {
+            if (!inEos) {
+                int i = c.dequeueInputBuffer(TIMEOUT_US);
+                if (i >= 0) {
+                    inEos = !feed(c, ex, i);
+                }
+            }
+            int o = c.dequeueOutputBuffer(info, TIMEOUT_US);
+            if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                MediaFormat out = c.getOutputFormat();
+                pcm.rate = out.getInteger(MediaFormat.KEY_SAMPLE_RATE);
+                pcm.channels = out.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+                formatFirst |= pcm.formats == 0 && pcm.frames == 0;
+                pcm.formats++;
+            } else if (o >= 0) {
+                if (info.size > 0 && pcm.channels > 0) {
+                    pcm.add(c.getOutputBuffer(o), info);
+                }
+                pcm.eos = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                c.releaseOutputBuffer(o, false);
+            }
+        }
+        c.stop();
+        c.release();
+        ex.release();
+        Log.d(TAG, "flush beforeFormat formatFirst=" + formatFirst + " formats=" + pcm.formats
+                + " sine=" + pcm.sine(44100) + " eos=" + pcm.eos);
     }
 
     private void video() throws Exception {
