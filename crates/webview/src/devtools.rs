@@ -2,7 +2,8 @@
 //! `send_dev_tools_message`, in the browser process, so no renderer-side code is needed):
 //! `Runtime.evaluate` for `evaluateJavascript`, overrides for settings that change after
 //! creation (`Emulation`, `Page.setFontSizes`), what makes a page see Android's WebView (the
-//! user agent's client hints, no `window.chrome`), and what CEF's C API lacks: clearing the
+//! user agent's client hints, no `window.chrome`, in cross-site frames too through
+//! auto-attached sessions), and what CEF's C API lacks: clearing the
 //! cache, the session history and an origin's storage, freezing pages (`pauseTimers`), the
 //! page scale (`zoomIn`/`zoomOut`), and `Page.printToPDF` for printing. Plus the little JSON
 //! this takes: string escaping, finding the evaluated value in a method result, and the
@@ -82,6 +83,52 @@ pub fn remove_window_chrome(id: i32) -> String {
     format!(
         "{{\"id\":{id},\"method\":\"Page.addScriptToEvaluateOnNewDocument\",\"params\":{{\"source\":\"delete window.chrome\",\"runImmediately\":true}}}}"
     )
+}
+
+/// Attaches to the page's out-of-process frames and workers as they start, paused until
+/// [`run_if_waiting`]: cross-site frames run in their own renderer, which the page's own
+/// overrides (the user agent, [`remove_window_chrome`]) do not reach, so each gets them
+/// before its document loads (`View::attached` in `browser`).
+pub fn auto_attach(id: i32) -> String {
+    format!(
+        "{{\"id\":{id},\"method\":\"Target.setAutoAttach\",\"params\":{{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true}}}}"
+    )
+}
+
+/// Lets an attached target that waits for us start.
+pub fn run_if_waiting(id: i32) -> String {
+    format!("{{\"id\":{id},\"method\":\"Runtime.runIfWaitingForDebugger\"}}")
+}
+
+/// `message` sent to the attached target of DevTools session `session` instead of the page.
+pub fn in_session(message: &str, session: &str) -> String {
+    let mut out = String::from("{\"sessionId\":");
+    quote(session, &mut out);
+    out.push(',');
+    out.push_str(message.strip_prefix('{').unwrap_or(message));
+    out
+}
+
+/// The session id and whether the target is a frame, from `Target.attachedToTarget`'s
+/// params.
+pub fn attached_target(params: &str) -> Option<(String, bool)> {
+    let b = params.as_bytes();
+    let session = string_field(params, 0, "sessionId")?;
+    let info = field(b, 0, "targetInfo")?;
+    let kind = string_field(params, info.0, "type")?;
+    Some((session, kind == "iframe"))
+}
+
+/// The session id from `Target.detachedFromTarget`'s params.
+pub fn detached_session(params: &str) -> Option<String> {
+    string_field(params, 0, "sessionId")
+}
+
+/// Member `name` of the object at `at`, a string without escapes (as ids and types are).
+fn string_field(text: &str, at: usize, name: &str) -> Option<String> {
+    let (start, end) = field(text.as_bytes(), at, name)?;
+    let s = text.get(start + 1..end.checked_sub(1)?)?;
+    (text.as_bytes()[start] == b'"' && !s.contains('\\')).then(|| s.to_owned())
 }
 
 /// The user agent, with Android's client hints for it (`user_agent`) when there are any.
@@ -395,5 +442,22 @@ mod tests {
             "null"
         );
         assert_eq!(evaluated_value("garbage"), "null");
+    }
+
+    #[test]
+    fn attached_sessions() {
+        let attached = r#"{"sessionId":"AB12","targetInfo":{"targetId":"T","type":"iframe","url":"https://x/"},"waitingForDebugger":true}"#;
+        assert_eq!(attached_target(attached), Some(("AB12".into(), true)));
+        let worker = r#"{"sessionId":"CD","targetInfo":{"type":"worker"}}"#;
+        assert_eq!(attached_target(worker), Some(("CD".into(), false)));
+        assert_eq!(attached_target("{}"), None);
+        assert_eq!(
+            detached_session(r#"{"sessionId":"AB12","targetId":"T"}"#),
+            Some("AB12".into())
+        );
+        assert_eq!(
+            in_session(&run_if_waiting(4), "AB12"),
+            r#"{"sessionId":"AB12","id":4,"method":"Runtime.runIfWaitingForDebugger"}"#
+        );
     }
 }

@@ -161,6 +161,8 @@ pub struct View {
     /// DevTools message id to `PrintPdf` id.
     prints: Mutex<HashMap<i32, u32>>,
     devtools: Mutex<Option<Ref<cef_registration_t>>>,
+    /// The DevTools sessions of the page's out-of-process (cross-site) frames.
+    frame_sessions: Mutex<Vec<String>>,
     /// What the next main-frame navigation gets (`loadUrl` with headers, `postUrl`).
     next_load: Mutex<Option<NextLoad>>,
     /// Hidden by `onPause`, frozen by `pauseTimers`.
@@ -211,6 +213,7 @@ impl View {
             evaluations: Mutex::new(HashMap::new()),
             prints: Mutex::new(HashMap::new()),
             devtools: Mutex::new(None),
+            frame_sessions: Mutex::new(Vec::new()),
             next_load: Mutex::new(None),
             pause: Mutex::new(Pause::default()),
             selection: Mutex::new(editing::Selection::default()),
@@ -610,9 +613,54 @@ impl View {
     }
 
     fn apply_user_agent(&self, user_agent: &str) {
+        let sessions = self.frame_sessions.lock().unwrap().clone();
+        self.apply_user_agent_to(user_agent, None);
+        for session in &sessions {
+            self.apply_user_agent_to(user_agent, Some(session));
+        }
+    }
+
+    /// Sets the user agent of the page, or of the frame of DevTools session `session`.
+    fn apply_user_agent_to(&self, user_agent: &str, session: Option<&str>) {
         if !user_agent.is_empty() {
             let hints = user_agent::client_hints(user_agent, &user_agent::chromium_version());
-            self.devtools_call(|id| devtools::set_user_agent(id, user_agent, hints.as_ref()));
+            self.devtools_call_in(session, |id| {
+                devtools::set_user_agent(id, user_agent, hints.as_ref())
+            });
+        }
+    }
+
+    /// DevTools attached a new target of the page (see `devtools::auto_attach`), which waits
+    /// to start: a cross-site frame first gets what the page has (the user agent, no
+    /// `window.chrome`) and attaches its own subframes.
+    fn attached(&self, session: String, frame: bool) {
+        let s = Some(&session[..]);
+        if frame {
+            let user_agent = self.settings.lock().unwrap().user_agent.clone();
+            self.apply_user_agent_to(&user_agent, s);
+            self.devtools_call_in(s, devtools::enable_page);
+            self.devtools_call_in(s, devtools::remove_window_chrome);
+            self.devtools_call_in(s, devtools::auto_attach);
+        }
+        self.devtools_call_in(s, devtools::run_if_waiting);
+        if frame {
+            self.frame_sessions.lock().unwrap().push(session);
+        }
+    }
+
+    fn detached(&self, session: &str) {
+        self.frame_sessions.lock().unwrap().retain(|s| s != session);
+    }
+
+    /// [`Self::devtools_call`] in DevTools session `session`, or the page's for `None`.
+    fn devtools_call_in(&self, session: Option<&str>, message: impl FnOnce(i32) -> String) {
+        match session {
+            None => self.devtools_call(message),
+            Some(session) => {
+                let id = self.devtools_ids.fetch_add(1, Ordering::Relaxed);
+                // (CEF reports no results for a session's messages; they still apply.)
+                self.send_devtools(&devtools::in_session(&message(id), session));
+            }
         }
     }
 

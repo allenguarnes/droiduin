@@ -55,7 +55,9 @@ import java.util.Collections;
  * certificate errors. {@code webtest.mode=recover} ({@link Recover}) checks responsiveness
  * with a hung helper and the recovery from a dead one. {@code webtest.mode=identity}
  * ({@link Identity}) reports what a page sees of the WebView and reads an HttpOnly cookie
- * back through {@code CookieManager}.
+ * back through {@code CookieManager}. {@code webtest.mode=signin} ({@link SignIn}) walks a
+ * sign-in flow across two sites: a new window, a cross-site POST redirect setting a cookie,
+ * credential API probes, a cross-site frame and an unknown scheme.
  *
  * <p>{@code webtest.mode=scroll} shows a 20000 px tall page filling the window; 2 s after its
  * first scroll it logs where it rests ({@code scroll rest <scrollY>}), so a touchpad swipe's
@@ -275,6 +277,11 @@ public class MainActivity extends Activity {
         }
         if ("identity".equals(System.getProperty("webtest.mode"))) {
             new Identity(this, System.getProperty("webtest.tls")).start();
+            return;
+        }
+        if ("signin".equals(System.getProperty("webtest.mode"))) {
+            new SignIn(this, System.getProperty("webtest.tls"),
+                    System.getProperty("webtest.consent")).start();
             return;
         }
         if (server != null) {

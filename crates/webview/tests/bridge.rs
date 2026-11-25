@@ -44,6 +44,7 @@ fn a_renderer_reaches_only_the_views_whose_key_it_holds() {
         server.serve(|request| match request {
             BridgeRequest::Context { view, .. } => BridgeReply::Context {
                 dom_storage: false,
+                multiple_windows: false,
                 objects: vec![webview::protocol::JsObject {
                     name: format!("object of {view}"),
                     methods: vec![],

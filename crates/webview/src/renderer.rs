@@ -8,7 +8,9 @@
 //! whose methods are native functions; a call converts its arguments, blocks on the bridge
 //! until the app's JavaBridge thread answers, and returns the value or throws. Changes on the
 //! app side take effect at the next page load, as on Android. With DOM storage off,
-//! `localStorage` and `sessionStorage` are null.
+//! `localStorage` and `sessionStorage` are null. Without multiple-window support, the context
+//! first runs `single_window.js`, which makes new-window requests load in the view as Blink
+//! does on Android.
 //!
 //! The renderer learns which app view a browser belongs to, and the view's bridge key, from
 //! the browser's `extra_info` (`{"view": id, "bridge_key": hex}`, set by `browser`); the key
@@ -152,11 +154,13 @@ unsafe extern "C" fn on_context_created(
     else {
         return;
     };
-    let (dom_storage, objects) = match call(&BridgeRequest::Context { view, key }) {
+    let (dom_storage, multiple_windows, objects) = match call(&BridgeRequest::Context { view, key })
+    {
         Ok(BridgeReply::Context {
             dom_storage,
+            multiple_windows,
             objects,
-        }) => (dom_storage, objects),
+        }) => (dom_storage, multiple_windows, objects),
         Ok(_) => return,
         Err(e) => {
             eprintln!("webview: {e}");
@@ -168,6 +172,9 @@ unsafe extern "C" fn on_context_created(
         return;
     };
     let g = global.get();
+    if !multiple_windows {
+        eval(context.get(), include_str!("single_window.js"));
+    }
     let fixed = V8_PROPERTY_ATTRIBUTE_READONLY | V8_PROPERTY_ATTRIBUTE_DONTDELETE;
     if !dom_storage {
         for name in ["localStorage", "sessionStorage"] {
@@ -208,6 +215,28 @@ unsafe extern "C" fn on_context_created(
         // SAFETY: the reference `create` gave us; the functions hold their own.
         unsafe { Object::<_, Target>::unref(handler) };
         set(g, &object.name, target, V8_PROPERTY_ATTRIBUTE_NONE);
+    }
+}
+
+/// Runs `code` in `context`, ignoring its value; says so on stderr if it threw.
+fn eval(context: *mut cef_v8_context_t, code: &str) {
+    let (code, url) = (CefStr::new(code), CefStr::new(""));
+    let mut value = std::ptr::null_mut();
+    let mut exception = std::ptr::null_mut();
+    call!(
+        context,
+        eval,
+        code.as_ptr(),
+        url.as_ptr(),
+        1,
+        &mut value,
+        &mut exception
+    );
+    // SAFETY: eval hands out a reference to each value it returns.
+    let (value, exception) = unsafe { (Ref::own(value), Ref::own(exception)) };
+    drop(value);
+    if exception.is_some() {
+        eprintln!("webview: a renderer script threw");
     }
 }
 

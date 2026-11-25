@@ -60,6 +60,7 @@ final class WebViewHost {
     static final int EV_PDF = 22;
     static final int EV_COPIED = 23;
     static final int EV_CONTEXT_MENU = 24;
+    static final int EV_CREATE_WINDOW = 25;
 
     // Request constants (webview::protocol::{nav, mouse, key}).
     static final int NAV_RELOAD = 0;
@@ -85,6 +86,7 @@ final class WebViewHost {
     static final int SET_LOAD_IMAGES = 4;
     static final int SET_BLOCK_NETWORK_IMAGE = 8;
     static final int SET_BLOCK_NETWORK_LOADS = 16;
+    static final int SET_MULTIPLE_WINDOWS = 32;
     // JavaScript dialog kinds (webview::protocol::dialog).
     static final int DIALOG_ALERT = 0;
     static final int DIALOG_CONFIRM = 1;
@@ -207,13 +209,13 @@ final class WebViewHost {
     }
 
     /**
-     * What a new script context of {@code view} gets (JavaBridge thread): {@code 1} or
-     * {@code 0} for DOM storage, then a line per injected object, its name and methods
-     * separated by tabs.
+     * What a new script context of {@code view} gets (JavaBridge thread): a line of two
+     * flags, {@code 1} or {@code 0} for DOM storage then for multiple windows, then a line per
+     * injected object, its name and methods separated by tabs.
      */
     static String bridgeContext(int view) {
         WebView v = sViews.get(view);
-        return v != null ? v.bridgeContext() : "0";
+        return v != null ? v.bridgeContext() : "00";
     }
 
     /**
