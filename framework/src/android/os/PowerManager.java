@@ -309,8 +309,10 @@ public final class PowerManager {
         }
 
         private void held(boolean held) {
-            android.util.Log.d(TAG, "wake lock " + mTag + (held ? " acquired" : " released")
-                    + " (flags 0x" + Integer.toHexString(mFlags) + ")");
+            if (android.util.Log.DIAGNOSTICS) {
+                android.util.Log.d(TAG, "wake lock " + mTag + (held ? " acquired" : " released")
+                        + " (flags 0x" + Integer.toHexString(mFlags) + ")");
+            }
             if (mScreen) {
                 screenLock(held ? 1 : -1);
             }

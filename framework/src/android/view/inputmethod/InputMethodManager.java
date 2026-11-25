@@ -331,8 +331,10 @@ public final class InputMethodManager {
         mComposing = false;
         mAnchorCursor = null;
         mAnchorMatrix = null;
-        android.util.Log.d(TAG, "serving " + view.getClass().getName() + " inputType 0x"
-                + Integer.toHexString(info.inputType));
+        if (android.util.Log.DIAGNOSTICS) {
+            android.util.Log.d(TAG, "serving " + view.getClass().getName() + " inputType 0x"
+                    + Integer.toHexString(info.inputType));
+        }
         try {
             ic.requestCursorUpdates(
                     InputConnection.CURSOR_UPDATE_IMMEDIATE | InputConnection.CURSOR_UPDATE_MONITOR);

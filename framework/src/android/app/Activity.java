@@ -931,7 +931,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public void reportFullyDrawn() {
         if (!mReportedFullyDrawn) {
             mReportedFullyDrawn = true;
-            android.util.Log.i("Activity", "Fully drawn " + getComponentName().flattenToShortString());
+            if (android.util.Log.DIAGNOSTICS) {
+                android.util.Log.i("Activity", "Fully drawn " + getComponentName().flattenToShortString());
+            }
         }
     }
     /**

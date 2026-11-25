@@ -107,6 +107,7 @@ pub(crate) const ACCENT: (Namespace, &str) = (Namespace::Droiduin, "accent");
 pub(crate) const LOCALE: (Namespace, &str) = (Namespace::Droiduin, "locale");
 pub(crate) const RENDERER: (Namespace, &str) = (Namespace::Droiduin, "renderer");
 pub(crate) const DENSITY_FACTOR: (Namespace, &str) = (Namespace::Droiduin, "density_factor");
+const DETAILED_LOGS: (Namespace, &str) = (Namespace::Droiduin, "detailed_logs");
 pub(crate) const FONT_SCALE: (Namespace, &str) = (Namespace::System, "font_scale");
 pub(crate) const TIME_12_24: (Namespace, &str) = (Namespace::System, "time_12_24");
 pub(crate) const ANIMATOR_DURATION_SCALE: (Namespace, &str) =
@@ -292,6 +293,21 @@ impl Store {
             Some(f) => self.set(DENSITY_FACTOR.0, DENSITY_FACTOR.1, f.to_string()),
             None => {
                 self.remove(DENSITY_FACTOR.0, DENSITY_FACTOR.1);
+            }
+        }
+    }
+
+    /// `droiduin.detailed_logs`: whether apps' logs carry Droiduin's own diagnostic lines
+    /// (`1`), for reporting problems; off when missing or anything else.
+    pub fn detailed_logs(&self) -> bool {
+        self.get(DETAILED_LOGS.0, DETAILED_LOGS.1) == Some("1")
+    }
+
+    pub fn set_detailed_logs(&mut self, on: bool) {
+        match on {
+            true => self.set(DETAILED_LOGS.0, DETAILED_LOGS.1, "1"),
+            false => {
+                self.remove(DETAILED_LOGS.0, DETAILED_LOGS.1);
             }
         }
     }
@@ -557,6 +573,7 @@ accent = "#4285f4"
         assert_eq!(store.locales(), Pref::FollowHost);
         assert_eq!(store.density_factor(), None);
         assert_eq!(store.renderer(), Renderer::Auto);
+        assert!(!store.detailed_logs());
     }
 
     #[test]
@@ -572,6 +589,7 @@ accent = "#4285f4"
         store.set_time_12_24(Pref::Set(TimeFormat::H24));
         store.set_renderer(Renderer::Vulkan);
         store.set_density_factor(Some(1.25));
+        store.set_detailed_logs(true);
         store.set(Namespace::Secure, "odd\nkey", "tab\there \"q\" \u{1}");
 
         let text = store.format();
@@ -586,6 +604,7 @@ accent = "#4285f4"
         assert_eq!(back.animator_duration_scale(), Pref::Set(0.0));
         assert_eq!(back.renderer(), Renderer::Vulkan);
         assert_eq!(back.density_factor(), Some(1.25));
+        assert!(back.detailed_logs());
 
         store.set_night_mode(Pref::FollowHost);
         store.set_renderer(Renderer::Auto);

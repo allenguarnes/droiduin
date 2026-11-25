@@ -940,9 +940,11 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         invalidate();
         if (mLoadStarted != 0 && mProgress == 100) {
             long now = System.nanoTime();
-            Log.i(TAG, "Frame " + mFrame.getWidth() + "x" + mFrame.getHeight() + " "
-                    + (now - mLoadStarted) / 1_000_000 + " ms after the load (shown in "
-                    + (now - started) / 1000 + " us)");
+            if (Log.DIAGNOSTICS) {
+                Log.i(TAG, "Frame " + mFrame.getWidth() + "x" + mFrame.getHeight() + " "
+                        + (now - mLoadStarted) / 1_000_000 + " ms after the load (shown in "
+                        + (now - started) / 1000 + " us)");
+            }
             mLoadStarted = 0;
         }
     }
@@ -1346,7 +1348,9 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
                     public void handleMessage(android.os.Message m) {
                         WebView window = transport.getWebView();
                         if (window == null || window == WebView.this) {
-                            Log.i(TAG, "view " + mId + ": onCreateWindow gave no new WebView");
+                            if (Log.DIAGNOSTICS) {
+                                Log.i(TAG, "view " + mId + ": onCreateWindow gave no new WebView");
+                            }
                         } else if (!url.isEmpty()) {
                             window.loadUrl(url);
                         }
@@ -1354,8 +1358,10 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
                 });
         message.obj = transport;
         if (mChromeClient == null || !mChromeClient.onCreateWindow(this, dialog, gesture, message)) {
-            Log.i(TAG, "view " + mId + ": new window not opened: "
-                    + (mChromeClient == null ? "no WebChromeClient" : "onCreateWindow declined it"));
+            if (Log.DIAGNOSTICS) {
+                Log.i(TAG, "view " + mId + ": new window not opened: "
+                        + (mChromeClient == null ? "no WebChromeClient" : "onCreateWindow declined it"));
+            }
         }
     }
 

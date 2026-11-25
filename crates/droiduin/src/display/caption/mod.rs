@@ -429,7 +429,7 @@ impl State {
         if was != drawn || drawn {
             self.redecorate(id);
         }
-        if was != drawn {
+        if was != drawn && crate::run::verbose() {
             eprintln!(
                 "I/droiduin: window {id}: title bar {}",
                 if drawn { "Droiduin's" } else { "none drawn" }
@@ -658,7 +658,7 @@ impl State {
     }
 
     fn activate_part(&mut self, id: WindowId, part: Part) {
-        if !matches!(part, Part::Title | Part::Size) {
+        if !matches!(part, Part::Title | Part::Size) && crate::run::verbose() {
             eprintln!("I/droiduin: window {id}: title bar {part:?}");
         }
         match part {

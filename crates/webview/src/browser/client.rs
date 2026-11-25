@@ -734,7 +734,7 @@ unsafe extern "C" fn on_render_process_terminated(
         TS_EVICTED_FOR_MEMORY => "evicted for memory",
         _ => "ended abnormally",
     };
-    diagnostics::log(
+    diagnostics::warn(
         view(this).id,
         format_args!("renderer process {why} (status {status}, exit code {code})"),
     );

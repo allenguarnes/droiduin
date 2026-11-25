@@ -11,6 +11,8 @@
 # that notifications are then only recorded.
 set -eu
 cd "$(dirname "$0")/../.."
+# Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
+export DROIDUIN_VERBOSE=1
 # Settings from the store only; notifications only on the bus named below.
 export DROIDUIN_HOST=none
 [ -f target/framework/framework.jar ] || sh framework/build.sh

@@ -9,6 +9,9 @@
 //! (`navigation <url> sets cookies a, b`), so a page that waits forever shows what it waits
 //! for.
 //!
+//! They print only with detailed logs on: `DROIDUIN_VERBOSE=1`, which the app's
+//! `droiduin run --verbose` (or the hub's Detailed logs) sets and this helper inherits.
+//!
 //! Logs hold no secrets: a URL appears as its scheme, host and path only ([`Url`]), never its
 //! query, fragment or user info; a cookie by its name only ([`cookie_name`]), never its value;
 //! no header, body or dialog text is ever printed.
@@ -16,12 +19,30 @@
 use std::{
     fmt::{self, Display},
     io::Write,
+    sync::OnceLock,
 };
 
+/// Whether detailed logs are on; callers skip work that only feeds [`log`] when they are off.
+pub fn enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DROIDUIN_VERBOSE").is_some_and(|v| v == "1"))
+}
+
 /// Logs one line about view `view`, written in one piece so it never interleaves with the
-/// app's own lines.
+/// app's own lines; nothing unless [`enabled`].
 pub fn log(view: u32, what: fmt::Arguments) {
-    let line = format!("I/WebView: view {view}: {what}\n");
+    if enabled() {
+        write('I', view, what);
+    }
+}
+
+/// Logs a warning about view `view` (`W/WebView: view <n>: <what>`), detailed logs or not.
+pub fn warn(view: u32, what: fmt::Arguments) {
+    write('W', view, what);
+}
+
+fn write(level: char, view: u32, what: fmt::Arguments) {
+    let line = format!("{level}/WebView: view {view}: {what}\n");
     _ = std::io::stderr().write_all(line.as_bytes());
 }
 

@@ -182,8 +182,10 @@ final class VideoOutput implements Runnable {
         } catch (RuntimeException e) {
             android.util.Log.w(TAG, "video stopped: " + e);
         } finally {
-            android.util.Log.d(TAG, "video " + width + "x" + height + ": " + mFrames
-                    + " frames shown, " + mDropped + " dropped");
+            if (android.util.Log.DIAGNOSTICS) {
+                android.util.Log.d(TAG, "video " + width + "x" + height + ": " + mFrames
+                        + " frames shown, " + mDropped + " dropped");
+            }
             synchronized (mLock) {
                 mQuit = true;
                 mLock.notifyAll();

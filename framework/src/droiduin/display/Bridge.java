@@ -339,7 +339,9 @@ final class Bridge {
         if (w != null && !WindowManagerGlobal.getInstance().isTouchBlocked(w.root())
                 && w.input().scroll(w.root(), x - w.insetLeft(), y - w.insetTop(), dx, dy,
                         stepsX, stepsY, finger, stop, metaState)) {
-            Log.i(TAG, "Back from a touchpad swipe");
+            if (Log.DIAGNOSTICS) {
+                Log.i(TAG, "Back from a touchpad swipe");
+            }
             key(w, true, KeyEvent.KEYCODE_BACK, 0);
             key(w, false, KeyEvent.KEYCODE_BACK, 0);
         }

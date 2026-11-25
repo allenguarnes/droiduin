@@ -37,7 +37,9 @@ impl Display {
                 udata: id,
             },
         );
-        eprintln!("I/droiduin: window {id}: activation requested");
+        if crate::run::verbose() {
+            eprintln!("I/droiduin: window {id}: activation requested");
+        }
     }
 }
 
@@ -48,7 +50,9 @@ impl Display {
         let s = &self.state;
         if let (Some(activation), Some(w)) = (&s.activation, s.win(id)) {
             activation.activate::<State>(w.shell.wl_surface(), token);
-            eprintln!("I/droiduin: window {id}: activated with a handed-over token");
+            if crate::run::verbose() {
+                eprintln!("I/droiduin: window {id}: activated with a handed-over token");
+            }
         }
     }
 }
@@ -70,7 +74,9 @@ impl State {
         let surface = w.shell.wl_surface().clone();
         if let (Some(token), Some(activation)) = (self.startup_token.take(), &self.activation) {
             activation.activate::<State>(&surface, token);
-            eprintln!("I/droiduin: window {id}: activated with the launcher's token");
+            if crate::run::verbose() {
+                eprintln!("I/droiduin: window {id}: activated with the launcher's token");
+            }
         }
     }
 }

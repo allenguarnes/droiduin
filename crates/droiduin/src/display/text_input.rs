@@ -233,14 +233,18 @@ impl State {
             match request {
                 Request::Enable(window, input_type) => {
                     input.enable();
-                    eprintln!(
-                        "I/droiduin: text input: enabled on window {window} (inputType \
-                         {input_type:#x})"
-                    );
+                    if crate::run::verbose() {
+                        eprintln!(
+                            "I/droiduin: text input: enabled on window {window} (inputType \
+                             {input_type:#x})"
+                        );
+                    }
                 }
                 Request::Disable => {
                     input.disable();
-                    eprintln!("I/droiduin: text input: disabled");
+                    if crate::run::verbose() {
+                        eprintln!("I/droiduin: text input: disabled");
+                    }
                 }
                 Request::ContentType(hint, purpose) => input.set_content_type(hint, purpose),
                 Request::Surrounding(s, cause) => {
@@ -345,7 +349,7 @@ fn leave(state: &mut State, surface: &WlSurface) {
     state.text_input_done();
     let ti = &mut state.text_input;
     ti.focus = None;
-    if ti.sent.take().is_some() {
+    if ti.sent.take().is_some() && crate::run::verbose() {
         eprintln!("I/droiduin: text input: focus left; disabled");
     }
 }

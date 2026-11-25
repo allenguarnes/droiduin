@@ -31,11 +31,15 @@ impl Display {
             (true, None) => {
                 w.idle_inhibitor =
                     Some(manager.create_inhibitor(w.shell.wl_surface(), &qh, NoEvents));
-                eprintln!("I/droiduin: window {id}: idle inhibitor created");
+                if crate::run::verbose() {
+                    eprintln!("I/droiduin: window {id}: idle inhibitor created");
+                }
             }
             (false, Some(inhibitor)) => {
                 inhibitor.destroy();
-                eprintln!("I/droiduin: window {id}: idle inhibitor destroyed");
+                if crate::run::verbose() {
+                    eprintln!("I/droiduin: window {id}: idle inhibitor destroyed");
+                }
             }
             (_, kept) => w.idle_inhibitor = kept,
         }

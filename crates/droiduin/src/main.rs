@@ -60,7 +60,7 @@ const USAGE: &str = "usage:
   droiduin exec [--vm <libjvm.so>] [-J<vm-option>]... <main-class> [args...]
   droiduin install [--framework <dir>] [--vm <libjvm.so>] [-J<vm-option>]... <app.apk> [<split.apk>...]
   droiduin list
-  droiduin run [--log] [--framework <dir>] [--vm <libjvm.so>] [-J<vm-option>]... <package|app.apk>
+  droiduin run [--log] [--verbose] [--framework <dir>] [--vm <libjvm.so>] [-J<vm-option>]... <package|app.apk>
       [--action <A>] [--data <uri|path>] [--type <mime>] [--component <class>]
       [--extra|--ei|--el|--ez <key>=<value>]... [--view <uri|path>] [--shortcut <id>]
   droiduin setup [--framework <dir>]
@@ -72,6 +72,8 @@ run starts the app with that intent (an action without a dot is android.intent.a
 --view is --action VIEW --data; --ei/--el/--ez are int/long/boolean extras), or hands it to
 the app's running process; with no intent, a running app's window is raised. --log writes
 the app's output to log/<package>.log in the prefix instead (earlier runs': .log.1 to .log.9).
+--verbose adds Droiduin's own diagnostic lines to the output, for reporting problems (also on
+when the hub's Detailed logs is).
 
 stop ends a running app and all its processes, even one that hangs (SIGTERM, then SIGKILL
 after 2 s); the hub then shows it as stopped, not crashed.

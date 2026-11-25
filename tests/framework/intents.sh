@@ -37,6 +37,8 @@
 #  6. `--view myscheme://quit` makes the app finish, and the process ends.
 set -eu
 cd "$(dirname "$0")/../.."
+# Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
+export DROIDUIN_VERBOSE=1
 # Settings from the store only, never from the desktop running the test; no sound out.
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
 [ -f target/framework/framework.jar ] || sh framework/build.sh

@@ -472,20 +472,24 @@ impl Display {
         if let (Some(h), Some(w)) = (&self.state.hang, self.state.win(id)) {
             h.add(id, w.shell.wl_surface(), title);
         }
-        eprintln!(
-            "I/droiduin: window {id}: toplevel app_id={app_id} title=\"{title}\" size={}x{} \
-             min={}x{} logical{}",
-            logical.0,
-            logical.1,
-            min.0,
-            min.1,
-            if maximized { " maximized" } else { "" }
-        );
-        eprintln!(
-            "I/droiduin: window {id}: size mode {}{}, lock {lock:?}",
-            policy.mode.key(),
-            if policy.own { "" } else { " (default)" }
-        );
+        if crate::run::verbose() {
+            eprintln!(
+                "I/droiduin: window {id}: toplevel app_id={app_id} title=\"{title}\" size={}x{} \
+                 min={}x{} logical{}",
+                logical.0,
+                logical.1,
+                min.0,
+                min.1,
+                if maximized { " maximized" } else { "" }
+            );
+        }
+        if crate::run::verbose() {
+            eprintln!(
+                "I/droiduin: window {id}: size mode {}{}, lock {lock:?}",
+                policy.mode.key(),
+                if policy.own { "" } else { " (default)" }
+            );
+        }
         Ok(id)
     }
 
@@ -524,11 +528,13 @@ impl Display {
             d.set_label(caption::menu::bar_label(mode, false));
         }
         self.state.redecorate(id);
-        eprintln!(
-            "I/droiduin: window {id}: size mode {}{}",
-            mode.key(),
-            if own.is_some() { "" } else { " (default)" }
-        );
+        if crate::run::verbose() {
+            eprintln!(
+                "I/droiduin: window {id}: size mode {}{}",
+                mode.key(),
+                if own.is_some() { "" } else { " (default)" }
+            );
+        }
         self.relock(id, true, None, "size menu");
         if let Err(e) = crate::live_settings::set_window_mode(own) {
             eprintln!("E/droiduin: storing the size mode: {e}");
@@ -588,7 +594,9 @@ impl Display {
         w.lock = lock;
         let logical = sizing::Logical::of(lock, |dp| dp_to_logical(dp, factor));
         set_hints(window, logical.hints(min), bar);
-        eprintln!("I/droiduin: window {id}: lock {lock:?} ({why})");
+        if crate::run::verbose() {
+            eprintln!("I/droiduin: window {id}: lock {lock:?} ({why})");
+        }
         if !w.configured {
             return None;
         }
@@ -618,7 +626,9 @@ impl Display {
             return Err(io::Error::other("not a toplevel"));
         };
         window.set_title(title);
-        eprintln!("I/droiduin: window {id}: title \"{title}\"");
+        if crate::run::verbose() {
+            eprintln!("I/droiduin: window {id}: title \"{title}\"");
+        }
         if let Some(d) = &mut w.decor {
             d.title = title.to_owned();
             self.state.redecorate(id);
@@ -637,7 +647,9 @@ impl Display {
             return Err(io::Error::other("not a toplevel"));
         };
         window.set_minimized();
-        eprintln!("I/droiduin: window {id}: minimize requested");
+        if crate::run::verbose() {
+            eprintln!("I/droiduin: window {id}: minimize requested");
+        }
         Ok(())
     }
 
@@ -777,14 +789,16 @@ impl Display {
     pub fn log_render_stats(&self) {
         let s = self.renderer.take_stats();
         let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
-        eprintln!(
-            "I/droiduin: render thread: {} frames, replay+present avg {:.3} ms, max {:.3} ms, \
-             first frame {:.1} ms after connect",
-            s.frames,
-            ms(s.total) / s.frames.max(1) as f64,
-            ms(s.max),
-            s.first_frame.map_or(f64::NAN, ms)
-        );
+        if crate::run::verbose() {
+            eprintln!(
+                "I/droiduin: render thread: {} frames, replay+present avg {:.3} ms, max {:.3} ms, \
+                 first frame {:.1} ms after connect",
+                s.frames,
+                ms(s.total) / s.frames.max(1) as f64,
+                ms(s.max),
+                s.first_frame.map_or(f64::NAN, ms)
+            );
+        }
     }
 
     /// A handle for reading the selection from any thread.
@@ -824,11 +838,13 @@ impl Display {
         }
         (w.opaque, w.holes) = (opaque, holes);
         self.state.apply_opaque_region(id);
-        eprintln!(
-            "I/droiduin: window {id}: {}{}",
-            if opaque { "opaque" } else { "translucent" },
-            if holes { " with holes" } else { "" }
-        );
+        if crate::run::verbose() {
+            eprintln!(
+                "I/droiduin: window {id}: {}{}",
+                if opaque { "opaque" } else { "translucent" },
+                if holes { " with holes" } else { "" }
+            );
+        }
         Ok(())
     }
 
@@ -1168,7 +1184,7 @@ impl WindowHandler for State {
             forced: held || insists,
             resizing,
         };
-        if insists && w.proposal.is_some_and(|p| !p.forced) {
+        if insists && w.proposal.is_some_and(|p| !p.forced) && crate::run::verbose() {
             eprintln!("I/droiduin: window {id}: the compositor keeps its size; letterboxing");
         }
         w.proposal = Some(proposal);
@@ -1180,7 +1196,9 @@ impl WindowHandler for State {
                 (DecorationMode::Client, Some(_)) => "client",
                 (DecorationMode::Client, None) => "client (none drawn)",
             };
-            eprintln!("I/droiduin: window {id}: decorations {mode}");
+            if crate::run::verbose() {
+                eprintln!("I/droiduin: window {id}: decorations {mode}");
+            }
         }
         let bar_was_assumed = !w.configured;
         w.configured = true;

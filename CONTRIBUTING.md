@@ -20,7 +20,7 @@ DROIDUIN_ROOT=$PWD/target/dev XDG_DATA_HOME=$PWD/target/dev/xdg \
   target/release/droiduin run --framework target/framework path/to/app.apk
 ```
 
-App logs go to stderr in logcat style (`I/Tag: message`), Java exceptions included. Apps started from the app menu or the Hub run with `run --log`, which writes the same output to `~/.droiduin/log/<package>.log` instead (earlier runs: `.log.1` to `.log.9`).
+App logs go to stderr in logcat style (`I/Tag: message`), Java exceptions included. Apps started from the app menu or the Hub run with `run --log`, which writes the same output to `~/.droiduin/log/<package>.log` instead (earlier runs: `.log.1` to `.log.9`). Droiduin's own diagnostic lines (window, cursor and input events, frame and media statistics, timings, the WebView helper's `I/WebView: view <n>:` lines) print only with detailed logs on: `run --verbose`, the Hub's Detailed logs switch (`droiduin.detailed_logs` in the settings store, which `run` reads), or `DROIDUIN_VERBOSE=1`. Off, the log keeps the app's output at every level, Droiduin's warnings and errors, and one-time notes such as the renderer and startup time; `Log.isLoggable` reports Android's default level, `INFO` (`DEBUG` with detailed logs on), so libraries' debug output stays out.
 
 ## Where to start
 
@@ -179,6 +179,7 @@ Apps run sandboxed in tests too: a path an app reads or writes outside the prefi
 | Variable | Effect |
 |---|---|
 | `DROIDUIN_ROOT` | prefix directory (default `~/.droiduin`) |
+| `DROIDUIN_VERBOSE=1` | detailed logs: Droiduin's own diagnostic lines (what `run --verbose` sets for the app, the framework and the WebView helper). End-to-end tests that check those lines export it |
 | `DROIDUIN_HOST=none` | ignore the host desktop's settings (theme, fonts, accent) |
 | `DROIDUIN_AUDIO=null` | silent audio sink |
 | `DROIDUIN_RENDERER=vulkan\|gl\|raster` | force a renderer |

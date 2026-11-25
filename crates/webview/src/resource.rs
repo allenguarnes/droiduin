@@ -17,9 +17,10 @@
 //!   navigations, which CORS does not check, get it;
 //! - everything else goes to the network untouched.
 //!
-//! Every request also reports its outcome to `diagnostics`: each XHR/`fetch` (when sent, then
-//! its outcome), other subresources that fail, and the names of the cookies a navigation's (a
-//! frame's too) or an XHR's response or redirect sets.
+//! With detailed logs on (`diagnostics::enabled`), every request also reports its outcome to
+//! `diagnostics`: each XHR/`fetch` (when sent, then its outcome), other subresources that
+//! fail, and the names of the cookies a navigation's (a frame's too) or an XHR's response or
+//! redirect sets. Off, requests the helper has nothing to do with get no handler.
 
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -192,15 +193,21 @@ pub unsafe extern "C" fn get_resource_request_handler(
     } else {
         next = main_navigation.then(|| view.take_next_load()).flatten();
         requested_with = package().filter(|_| is_navigation != 0 && is_network(&url));
+        // Without diagnostics, nothing to do: CEF handles the request alone.
+        if next.is_none() && requested_with.is_none() && !diagnostics::enabled() {
+            return std::ptr::null_mut();
+        }
         None
     };
+    // The outcome callbacks only log.
+    let logged = diagnostics::enabled();
     Object::create(
         cef_resource_request_handler_t {
             on_before_resource_load: Some(on_before_resource_load),
             get_resource_handler: Some(get_resource_handler),
-            on_resource_redirect: Some(on_resource_redirect),
-            on_resource_response: Some(on_resource_response),
-            on_resource_load_complete: Some(on_resource_load_complete),
+            on_resource_redirect: logged.then_some(on_resource_redirect),
+            on_resource_response: logged.then_some(on_resource_response),
+            on_resource_load_complete: logged.then_some(on_resource_load_complete),
             ..Default::default()
         },
         Route {
@@ -239,7 +246,7 @@ unsafe extern "C" fn on_before_resource_load(
         set_header(request, "X-Requested-With", package, false);
     }
     // Sent XHRs too, so one that never gets an answer still shows.
-    if route.kind == RT_XHR {
+    if route.kind == RT_XHR && diagnostics::enabled() {
         let method = userfree(call!(request, get_method));
         let url = userfree(call!(request, get_url));
         diagnostics::log(route.view, format_args!("xhr {method} {} sent", Url(&url)));

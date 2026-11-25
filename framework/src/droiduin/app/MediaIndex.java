@@ -314,9 +314,11 @@ final class MediaIndex {
                 long start = System.nanoTime();
                 expirePending();
                 changes = refresh(null, Set.of());
-                Log.i(TAG, new StringBuilder("Indexed shared storage in ")
-                        .append((System.nanoTime() - start) / 1_000_000).append(" ms")
-                        .toString());
+                if (Log.DIAGNOSTICS) {
+                    Log.i(TAG, new StringBuilder("Indexed shared storage in ")
+                            .append((System.nanoTime() - start) / 1_000_000).append(" ms")
+                            .toString());
+                }
             } else {
                 changes = refreshChanged();
             }

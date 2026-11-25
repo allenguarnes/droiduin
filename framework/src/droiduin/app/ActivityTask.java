@@ -195,7 +195,7 @@ public final class ActivityTask {
     /** Asks the compositor to focus the window (a no-op while it has focus). */
     private void activate() {
         String token = takeActivationToken();
-        if (token != null) {
+        if (token != null && android.util.Log.DIAGNOSTICS) {
             android.util.Log.i("ActivityTask", "activation token " + token);
         }
         if (mWindow != null) {

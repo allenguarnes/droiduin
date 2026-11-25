@@ -7,7 +7,8 @@ import java.net.UnknownHostException;
 /**
  * Logging to stderr, one {@code P/Tag: message} line per message line, where {@code P} is the
  * priority letter as in logcat ({@code V D I W E F}). Every priority is written, as logcat
- * stores every priority; {@link #isLoggable} reports the default level, {@link #DEBUG}.
+ * stores every priority; {@link #isLoggable} reports Android's default level, {@link #INFO}
+ * ({@link #DEBUG} with detailed logs on), which libraries check before debug output.
  */
 public final class Log {
     public static final int VERBOSE = 2;
@@ -16,6 +17,14 @@ public final class Log {
     public static final int WARN = 5;
     public static final int ERROR = 6;
     public static final int ASSERT = 7;
+
+    /**
+     * Whether Droiduin's detailed logs are on ({@code droiduin run --verbose} or the hub's
+     * Detailed logs, which set {@code DROIDUIN_VERBOSE=1}): the framework's own diagnostic lines
+     * print only then.
+     */
+    @droiduin.Internal
+    public static final boolean DIAGNOSTICS = "1".equals(System.getenv("DROIDUIN_VERBOSE"));
 
     private static final char[] LETTERS = {'?', '?', 'V', 'D', 'I', 'W', 'E', 'F'};
 
@@ -78,9 +87,9 @@ public final class Log {
         return println(ASSERT, tag, withTrace(msg, tr));
     }
 
-    /** Whether {@code level} is at or above the default level, {@link #DEBUG}. */
+    /** Whether {@code level} is at or above the default level (see the class comment). */
     public static boolean isLoggable(String tag, int level) {
-        return level >= DEBUG;
+        return level >= (DIAGNOSTICS ? DEBUG : INFO);
     }
 
     /**

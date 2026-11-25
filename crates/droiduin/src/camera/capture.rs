@@ -367,10 +367,12 @@ impl Inner {
                 continue;
             };
             request.attempt += 1;
-            eprintln!(
-                "I/droiduin: camera: the device was busy; trying again ({}/{BUSY_RETRIES})",
-                request.attempt
-            );
+            if crate::run::verbose() {
+                eprintln!(
+                    "I/droiduin: camera: the device was busy; trying again ({}/{BUSY_RETRIES})",
+                    request.attempt
+                );
+            }
             self.drop_stream(id);
             self.start(id, request);
         }

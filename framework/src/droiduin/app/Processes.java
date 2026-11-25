@@ -112,8 +112,10 @@ public final class Processes {
         byte[] envelope = new byte[t.length + 1 + body.length];
         System.arraycopy(t, 0, envelope, 0, t.length);
         System.arraycopy(body, 0, envelope, t.length + 1, body.length);
-        Log.i(TAG, "Envelope for " + sNames[header & ~IF_RUNNING] + " (" + envelope.length
-                + " bytes)");
+        if (Log.DIAGNOSTICS) {
+            Log.i(TAG, "Envelope for " + sNames[header & ~IF_RUNNING] + " (" + envelope.length
+                    + " bytes)");
+        }
         return nSend(header, envelope);
     }
 

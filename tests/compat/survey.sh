@@ -22,6 +22,8 @@
 # usage: tests/compat/survey.sh [--timeout <s>] [<package>...]   (default: every app, 60 s)
 set -eu
 cd "$(dirname "$0")/../.."
+# Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
+export DROIDUIN_VERBOSE=1
 . tests/compat/lib.sh
 timeout=60
 if [ "${1:-}" = "--timeout" ]; then timeout=$2; shift 2; fi

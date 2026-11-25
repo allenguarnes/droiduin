@@ -184,11 +184,13 @@ impl State {
     fn set_cursor(&mut self, conn: &Connection, cursor: Cursor) {
         if cursor != self.cursor || matches!(cursor, Cursor::Image { .. }) {
             self.cursor = cursor;
-            match cursor {
-                Cursor::Icon(icon) => eprintln!("I/droiduin: cursor {}", icon.name()),
-                Cursor::Hidden => eprintln!("I/droiduin: cursor hidden"),
-                Cursor::Image { hot } => {
-                    eprintln!("I/droiduin: cursor image hot={},{}", hot.0, hot.1)
+            if crate::run::verbose() {
+                match cursor {
+                    Cursor::Icon(icon) => eprintln!("I/droiduin: cursor {}", icon.name()),
+                    Cursor::Hidden => eprintln!("I/droiduin: cursor hidden"),
+                    Cursor::Image { hot } => {
+                        eprintln!("I/droiduin: cursor image hot={},{}", hot.0, hot.1)
+                    }
                 }
             }
             self.apply_cursor(conn);

@@ -344,6 +344,7 @@ impl Render for DeveloperPage {
             .map_or(NOT_DETECTED.into(), |s| format!("{s:.1}×"));
         let renderer = eff.renderer;
         let density = eff.density_factor;
+        let detailed_logs = p.store().detailed_logs();
         let scales = SCALES.iter().zip(&self.scales).map(|(scale, state)| {
             Row::new(scale.title).control(slider_control(
                 state,
@@ -390,6 +391,33 @@ impl Render for DeveloperPage {
                                     format!("{density:.2}×"),
                                 )),
                         ),
+                ),
+            )
+            .child(
+                ui::section(
+                    "Troubleshooting",
+                    "For reporting a problem with an app.",
+                    cx,
+                )
+                .child(
+                    Card::new().child(
+                        Row::new("Detailed logs")
+                            .description(
+                                "Adds Droiduin's own diagnostics to each app's log. Turn on, \
+                                 reproduce the problem, then attach the log to your report.",
+                            )
+                            .control(
+                                Switch::new("detailed-logs")
+                                    .accessibility_label("Detailed logs")
+                                    .checked(detailed_logs)
+                                    .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                        let on = *on;
+                                        this.prefs.update(cx, |p, cx| {
+                                            p.edit(cx, |s| s.set_detailed_logs(on))
+                                        });
+                                    })),
+                            ),
+                    ),
                 ),
             )
     }

@@ -34,6 +34,8 @@
 #     --framework.
 set -eu
 cd "$(dirname "$0")/../.."
+# Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
+export DROIDUIN_VERBOSE=1
 # Settings from the store only, never from the desktop running the test.
 export DROIDUIN_HOST=none
 sdk=${ANDROID_HOME:-$HOME/Android/Sdk}

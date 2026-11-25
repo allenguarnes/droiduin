@@ -69,15 +69,17 @@ impl State {
         if w.configured && fit.content() == (w.size.width_logical, w.size.height_logical) {
             self.moved.push(id);
         }
-        match letterbox {
-            Some(l) => {
-                let content = fit.content();
-                eprintln!(
-                    "I/droiduin: window {id}: letterbox {}x{} at {},{} in {}x{} logical",
-                    content.0, content.1, l.offset.0, l.offset.1, l.outer.0, l.outer.1
-                );
+        if crate::run::verbose() {
+            match letterbox {
+                Some(l) => {
+                    let content = fit.content();
+                    eprintln!(
+                        "I/droiduin: window {id}: letterbox {}x{} at {},{} in {}x{} logical",
+                        content.0, content.1, l.offset.0, l.offset.1, l.outer.0, l.outer.1
+                    );
+                }
+                None => eprintln!("I/droiduin: window {id}: letterbox off"),
             }
-            None => eprintln!("I/droiduin: window {id}: letterbox off"),
         }
         // The opaque region covers the bars too.
         self.apply_opaque_region(id);

@@ -47,6 +47,8 @@
 set -eu
 self=$(realpath "$0")
 cd "$(dirname "$self")/../.."
+# Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
+export DROIDUIN_VERBOSE=1
 command -v cage > /dev/null || { echo "skip: cage not installed"; exit 0; }
 
 registryd=$(ls /usr/lib/at-spi2-registryd /usr/libexec/at-spi2-registryd 2> /dev/null | head -1) || true
@@ -125,7 +127,8 @@ run_hub() {
 # finish fading out (it still takes clicks inside its box meanwhile); the
 # Appearance click then follows the page switch with no wait on purpose. On
 # Appearance, the theme's Light and Dark are at (934,158) and (982,158), the
-# accent's "Match desktop" switch at (883,243).
+# accent's "Match desktop" switch at (883,243). On Developer, scrolled to its end, the
+# Detailed logs switch is at (989,611).
 cat > "$root/ui.steps" << EOF
 wait-log "^hub: first frame" 20000
 wait 300
@@ -152,13 +155,18 @@ wait 500
 expect-pixel 700 600 #0a0a0a 8
 click 75 254
 wait-log "^hub: page Developer"
+scroll 700 500 0 10
+wait 500
+click 989 611
+wait 700
+screenshot $root/developer.png
 click 62 326
 wait-log "^hub: page About"
 screenshot $root/about.png
 EOF
 run_hub ui
 settings=$root/prefix/data/system/settings.toml
-for line in 'night_mode = "dark"' 'accent = "#4285F4"'; do
+for line in 'night_mode = "dark"' 'accent = "#4285F4"' 'detailed_logs = "1"'; do
     grep -qF "$line" "$settings" || { echo "FAIL: settings.toml lacks $line" >&2; exit 1; }
 done
 [ -d "$root/prefix/data/app/org.example.one" ] && { echo "FAIL: app dir not removed" >&2; exit 1; }
