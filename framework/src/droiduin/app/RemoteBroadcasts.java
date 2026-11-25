@@ -20,7 +20,10 @@ import java.util.Iterator;
  * <p>Sending: an intent that may reach other apps (no package or component of this app's
  * own) also goes to the broker, which delivers it to other apps' registered and manifest
  * receivers. An ordered one runs this app's receivers first, then the other apps' with the
- * result so far, and ends at the result receiver through a {@link Receiver} binder.
+ * result so far, and ends at the result receiver through a {@link Receiver} binder (or here,
+ * at once, when no other app takes it). A protected system broadcast the app sends reaches
+ * only its own receivers: the broker refuses it from apps (Android throws instead; apps and
+ * tests here use such sends to stand in for the system, which runs in-process).
  *
  * <p>Receiving: a runtime receiver registered without {@code RECEIVER_NOT_EXPORTED} for an
  * action other apps may send (not a protected {@code android.*} one) is also registered with
@@ -96,6 +99,8 @@ final class RemoteBroadcasts {
         final Context mContext;
         final Handler mHandler;
         volatile boolean mGone;
+        /** An ordered broadcast's end: runs after its result receiver (which may be none). */
+        Runnable mDone;
 
         Receiver(BroadcastReceiver receiver, Context context, Handler handler) {
             mReceiver = receiver;
@@ -119,7 +124,12 @@ final class RemoteBroadcasts {
                     AmClient.finishReceiver(id, resultCode, resultData, false);
                     return;
                 }
-                run(mReceiver, mContext, intent, id, ordered, resultCode, resultData, false);
+                if (mReceiver != null) {
+                    run(mReceiver, mContext, intent, id, ordered, resultCode, resultData, false);
+                }
+                if (mDone != null) {
+                    mDone.run();
+                }
             });
             return true;
         }
@@ -177,27 +187,26 @@ final class RemoteBroadcasts {
 
     // ---- sending ----
 
+    /**
+     * Sends {@code intent} to other apps. A protected system broadcast (which the app also
+     * sent to itself, as the framework's own services do) goes nowhere else: the broker
+     * refuses it from apps.
+     */
     static void send(Intent intent, String receiverPermission) {
         AmClient.broadcast(intent, receiverPermission, false, null, 0, null);
     }
 
     /**
-     * Ordered across apps: this app's receivers, then the others' (from the broker), then
-     * {@code resultReceiver} on {@code scheduler} (null: the sender's main thread).
+     * The other apps' part of an ordered broadcast, after this app's receivers
+     * ({@link Broadcasts}): how many receivers of other apps it goes to. When some, their
+     * final result reaches {@code resultReceiver} on {@code handler} (if any), then
+     * {@code done} runs; when none, nothing is called back.
      */
-    static void sendOrdered(Context sender, Intent intent, String receiverPermission,
-            BroadcastReceiver resultReceiver, Handler scheduler, int code, String data,
-            android.os.Bundle extras) {
-        Handler handler = scheduler != null ? scheduler : new Handler(sender.getMainLooper());
-        BroadcastReceiver remote = new BroadcastReceiver() {
-            @Override
-            public void onReceive(Context context, Intent received) {
-                Receiver to = resultReceiver == null ? null
-                        : new Receiver(resultReceiver, sender, handler);
-                AmClient.broadcast(intent, receiverPermission, true, to, getResultCode(),
-                        getResultData());
-            }
-        };
-        Broadcasts.sendOrdered(sender, intent, remote, null, code, data, extras);
+    static int sendOrdered(Context sender, Intent intent, String receiverPermission,
+            BroadcastReceiver resultReceiver, Handler handler, int code, String data,
+            Runnable done) {
+        Receiver to = new Receiver(resultReceiver, sender, handler);
+        to.mDone = done;
+        return AmClient.broadcast(intent, receiverPermission, true, to, code, data);
     }
 }

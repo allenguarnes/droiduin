@@ -331,8 +331,9 @@ public final class AmClient {
     }
 
     /**
-     * Sends {@code intent} to the receivers of other apps: how many it goes to. Throws
-     * SecurityException for a protected system broadcast.
+     * Sends {@code intent} to the receivers of other apps: how many it goes to (0 for a
+     * protected system broadcast, which the broker refuses from apps). An ordered one with
+     * none calls nothing back.
      */
     static int broadcast(Intent intent, String receiverPermission, boolean ordered,
             IBinder resultTo, int code, String data) {
@@ -347,9 +348,9 @@ public final class AmClient {
             Parcel reply = call(BROADCAST, p);
             try {
                 int status = reply.readInt();
-                if (status == RESULT_DENIED) {
-                    throw new SecurityException("Permission Denial: not allowed to send broadcast "
-                            + intent.getAction());
+                if (status == RESULT_DENIED && Log.DIAGNOSTICS) {
+                    Log.i(TAG, "Protected broadcast " + intent.getAction()
+                            + " stays in this app");
                 }
                 return status == RESULT_OK ? reply.readInt() : 0;
             } finally {

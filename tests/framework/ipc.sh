@@ -185,7 +185,7 @@ D/IpcA: woke"
 check components "$(printf '%s\n' "$want" | sort)" \
     "$(grep -e '^D/IpcA: ' -e '^E/IpcA: ' "$t/components.log" | sort)"
 clog="$DROIDUIN_ROOT/log/com.example.ipc.c.log"
-for _ in $(seq 60); do
+for _ in $(seq 120); do
     [ "$(cat "$clog"* 2> /dev/null | grep -c 'Nothing runs: exiting')" -ge 2 ] && break
     sleep 0.5
 done
@@ -207,7 +207,14 @@ I/AppThread: Nothing runs: exiting"
 check "ipc-c lifecycle" "$want" "$(cat "$clog.1" "$clog" 2> /dev/null \
     | grep -e '^D/IpcC: ' -e '^E/IpcC: ' -e 'Started in the background' \
         -e 'Starting com.example' -e 'Nothing runs')"
-if ! flock -n "$DROIDUIN_ROOT/data/data/com.example.ipc.c/.droiduin_launch.lock" true; then
+# The process ends after its last line (the VM exits, a recording run writes the AOT cache):
+# under load that takes a while.
+clock="$DROIDUIN_ROOT/data/data/com.example.ipc.c/.droiduin_launch.lock"
+for _ in $(seq 60); do
+    flock -n "$clock" true && break
+    sleep 0.5
+done
+if ! flock -n "$clock" true; then
     echo "FAIL: ipc-c still runs after its idle exit" >&2
     fail=1
 fi

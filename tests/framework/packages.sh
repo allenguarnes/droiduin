@@ -98,7 +98,7 @@ check install "$installed" "$(step install)"
 # The installer is recorded in packages.list, which every sandbox reads, not in the plugin's
 # app dir (which may not be bound in yet when the app looks).
 list="$t/prefix/data/system/packages.list"
-check "plugin files" "base.apk classes.jar classes.jar.stamp locales signatures installer=$pkg" \
+check "plugin files" "base.apk classes.jar classes.jar.stamp components locales signatures installer=$pkg" \
     "$(ls "$t/prefix/data/app/$ext" | tr '\n' ' ')installer=$(grep "^$ext	" "$list" | cut -f7)"
 check "no desktop entry" "" "$(ls "$t/xdg-data/applications" | grep "$ext" || true)"
 check "not runnable" "droiduin: $ext: no launcher activity: it is not an app" \

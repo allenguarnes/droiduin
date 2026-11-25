@@ -1193,11 +1193,8 @@ public final class ContextImpl extends Context {
 
     @Override
     public void sendOrderedBroadcast(android.content.Intent p0, String p1, android.content.BroadcastReceiver p2, android.os.Handler p3, int p4, String p5, android.os.Bundle p6) {
-        if (RemoteBroadcasts.mayBeRemote(p0, getPackageName())) {
-            RemoteBroadcasts.sendOrdered(this, p0, p1, p2, p3, p4, p5, p6);
-        } else {
-            Broadcasts.sendOrdered(this, p0, p2, p3, p4, p5, p6);
-        }
+        Broadcasts.sendOrdered(this, p0, p2, p3, p4, p5, p6,
+                RemoteBroadcasts.mayBeRemote(p0, getPackageName()), p1);
     }
 
     /** The options ({@code BroadcastOptions}) change nothing for the app's own receivers. */

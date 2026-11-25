@@ -245,10 +245,55 @@ public final class Broadcasts {
         });
     }
 
+    /**
+     * An ordered broadcast; {@code remotePermission} non-null-or-{@code remote}: it then also
+     * goes to other apps' receivers, after this app's, through droiduin-system
+     * ({@link RemoteBroadcasts}).
+     */
     static void sendOrdered(Context sender, Intent intent, BroadcastReceiver resultReceiver,
             Handler scheduler, int code, String data, Bundle extras) {
-        new Ordered(sender, intent, matching(intent), resultReceiver, scheduler)
-                .next(code, data, extras);
+        sendOrdered(sender, intent, resultReceiver, scheduler, code, data, extras, false, null);
+    }
+
+    /**
+     * Ordered broadcasts run one after the other, in send order, as Android's ordered queue
+     * does: the next starts once the one before ended at its result receiver.
+     * {@code remote}: after this app's receivers, other apps' (with {@code permission}).
+     */
+    static void sendOrdered(Context sender, Intent intent, BroadcastReceiver resultReceiver,
+            Handler scheduler, int code, String data, Bundle extras, boolean remote,
+            String permission) {
+        Ordered o = new Ordered(sender, intent, matching(intent), resultReceiver, scheduler,
+                remote, permission);
+        o.mCode = code;
+        o.mData = data;
+        o.mExtras = extras;
+        boolean start;
+        synchronized (sOrderedQueue) {
+            sOrderedQueue.add(o);
+            start = sOrderedQueue.size() == 1;
+        }
+        if (start) {
+            o.next(code, data, extras);
+        }
+    }
+
+    /** Ordered broadcasts not ended yet; the first runs. */
+    private static final java.util.ArrayDeque<Ordered> sOrderedQueue = new java.util.ArrayDeque<>();
+
+    /** {@code o} ended: the next queued ordered broadcast starts. */
+    private static void orderedDone(Ordered o) {
+        Ordered next;
+        synchronized (sOrderedQueue) {
+            if (sOrderedQueue.peekFirst() != o) {
+                return;
+            }
+            sOrderedQueue.pollFirst();
+            next = sOrderedQueue.peekFirst();
+        }
+        if (next != null) {
+            next.next(next.mCode, next.mData, next.mExtras);
+        }
     }
 
     /** One ordered broadcast walking its receivers. */
@@ -258,26 +303,52 @@ public final class Broadcasts {
         private final ArrayList<Registration> mReceivers;
         private final BroadcastReceiver mResultReceiver;
         private final Handler mResultHandler;
+        private final boolean mRemote;
+        private final String mPermission;
+        private boolean mRemoteSent;
         private int mIndex;
+        /** The initial result, for a queued start. */
+        int mCode;
+        String mData;
+        Bundle mExtras;
 
         Ordered(Context sender, Intent intent, ArrayList<Registration> receivers,
-                BroadcastReceiver resultReceiver, Handler scheduler) {
+                BroadcastReceiver resultReceiver, Handler scheduler, boolean remote,
+                String permission) {
             mSender = sender;
             mIntent = intent;
             mReceivers = receivers;
             mResultReceiver = resultReceiver;
             mResultHandler = scheduler != null ? scheduler : new Handler(sender.getMainLooper());
+            mRemote = remote;
+            mPermission = permission;
         }
 
-        /** Delivers to the next receiver, or to the result receiver when done. */
+        /**
+         * Delivers to the next receiver; then to other apps' (when remote); then to the result
+         * receiver, which ends it.
+         */
         void next(int code, String data, Bundle extras) {
             if (mIndex < mReceivers.size()) {
                 Registration r = mReceivers.get(mIndex++);
                 deliver(r, r.context, r.handler, code, data, extras, true);
-            } else if (mResultReceiver != null) {
+                return;
+            }
+            if (mRemote && !mRemoteSent) {
+                mRemoteSent = true;
+                // Other apps' receivers go on from this result; when there are none, the
+                // broker says so at once and the result receiver runs here as usual.
+                if (RemoteBroadcasts.sendOrdered(mSender, mIntent, mPermission,
+                        mResultReceiver, mResultHandler, code, data,
+                        () -> orderedDone(this)) > 0) {
+                    return;
+                }
+            }
+            if (mResultReceiver != null) {
                 deliver(new Registration(mResultReceiver, null, mSender, mResultHandler, null),
                         mSender, mResultHandler, code, data, extras, false);
             }
+            orderedDone(this);
         }
 
         private void deliver(Registration r, Context context, Handler handler,
@@ -304,6 +375,7 @@ public final class Broadcasts {
         private void finished(BroadcastReceiver.PendingResult result) {
             if (result.getAbortBroadcast()) {
                 mIndex = mReceivers.size();
+                mRemoteSent = true;
             }
             next(result.getResultCode(), result.getResultData(), result.getResultExtras(false));
         }

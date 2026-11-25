@@ -14,7 +14,8 @@
 //! broadcasts ([`protected`]) are refused from apps.
 //!
 //! Ordered broadcasts run one receiver at a time by filter priority, carrying the result code
-//! and data, until one aborts, then end at the sender's result receiver. Each manifest
+//! and data, until one aborts, then end at the sender's result receiver; with no receiver in
+//! another app, the reply says so (0) and nothing is called back. Each manifest
 //! delivery also has a record of its own, so the broker knows when the receiving process is
 //! done ([`FINISH_RECEIVER`](super::FINISH_RECEIVER)); a receiver that doesn't finish within
 //! [`RECEIVER_TIMEOUT`] (`goAsync` included) is skipped, as Android's broadcast timeout.
@@ -219,6 +220,10 @@ impl Broker {
         }
         let targets = self.am_receivers_for(caller, &intent, receiver_permission.as_deref());
         let count = targets.len();
+        if count == 0 {
+            // The sender runs its result receiver itself, in order with its own broadcasts.
+            return Some(Writer::new().int(RESULT_OK).int(0).data.clone());
+        }
         let result_to = match (ordered, result_index) {
             (true, Some(_)) => self
                 .am_node(caller.conn, frame, result_index)

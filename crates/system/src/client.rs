@@ -117,8 +117,12 @@ fn try_connect(socket: &Path) -> io::Result<OwnedFd> {
     Ok(fd)
 }
 
+/// `close_range(2)`'s flag: mark close-on-exec instead of closing.
+const CLOSE_RANGE_CLOEXEC: u32 = 1 << 2;
+
 /// Starts `broker` on `listener` (as fd 3), detached: a grandchild in its own session, so it
-/// outlives the app that started it and never becomes its zombie.
+/// outlives the app that started it and never becomes its zombie, holding none of its other
+/// descriptors.
 fn spawn(broker: &Path, listener: &OwnedFd, log: &Path) -> io::Result<()> {
     let out = fs::OpenOptions::new()
         .create(true)
@@ -132,7 +136,8 @@ fn spawn(broker: &Path, listener: &OwnedFd, log: &Path) -> io::Result<()> {
         .stdin(Stdio::null())
         .stdout(out.try_clone()?)
         .stderr(out);
-    // SAFETY: only async-signal-safe calls (fork, _exit, setsid, dup2) between fork and exec.
+    // SAFETY: only async-signal-safe calls (fork, _exit, setsid, dup2, fcntl, close_range)
+    // between fork and exec.
     unsafe {
         command.pre_exec(move || {
             match libc::fork() {
@@ -153,6 +158,12 @@ fn spawn(broker: &Path, listener: &OwnedFd, log: &Path) -> io::Result<()> {
             if moved < 0 {
                 return Err(io::Error::last_os_error());
             }
+            // Nothing else the starter had open: the broker outlives it, and an inherited
+            // descriptor (a pipe or socket another process waits on to close, such as a
+            // compositor's client connection) would keep that open. Marked close-on-exec rather
+            // than closed, so std's own exec-error pipe works until the exec. Best effort:
+            // Linux 5.11+.
+            libc::syscall(libc::SYS_close_range, 4u32, u32::MAX, CLOSE_RANGE_CLOEXEC);
             Ok(())
         });
     }
