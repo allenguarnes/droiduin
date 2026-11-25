@@ -13,10 +13,15 @@
 //! - `listen <event>…`: registers the events with the registry, prints `listening`, then
 //!   `event <class>:<member>:<detail> <d1> <d2> <path> <data>` per signal until killed.
 //!
+//! The tree changes while a command walks it (a node can be removed between listing it and
+//! asking about it): a command that meets a gone node (`UnknownObject`) or a busy app
+//! (`Timeout`) starts over from the registry, a few times.
+//!
 //! Spec: <https://gitlab.gnome.org/GNOME/at-spi2-core/-/tree/main/xml>.
 
 use std::{
     env,
+    fmt::Write as _,
     io::{self, Write},
     thread,
     time::{Duration, Instant},
@@ -47,27 +52,59 @@ const STATES: [(u32, &str); 13] = [
 
 type Ref = (String, String);
 
+/// How many times a command starts over after meeting a changing tree.
+const ATTEMPTS: u32 = 10;
+
 fn main() -> io::Result<()> {
     let address = env::var("AT_SPI_BUS_ADDRESS")
         .map_err(|_| io::Error::other("AT_SPI_BUS_ADDRESS is not set"))?;
     let mut conn = Connection::open(&address)?;
     let args: Vec<String> = env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("listen") {
+        return listen(&mut conn, &args[1..]);
+    }
+    let mut attempt = 1;
+    loop {
+        match command(&mut conn, &args) {
+            Ok(out) => {
+                print!("{out}");
+                return Ok(());
+            }
+            Err(e) if attempt < ATTEMPTS && changing(&e) => {
+                attempt += 1;
+                thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Whether error `e` comes from the tree changing under the command, not from a bug.
+fn changing(e: &io::Error) -> bool {
+    let e = e.to_string();
+    e.contains("org.freedesktop.DBus.Error.UnknownObject")
+        || e.contains("org.freedesktop.DBus.Error.Timeout")
+}
+
+/// Runs a command other than `listen`; its output.
+fn command(conn: &mut Connection, args: &[String]) -> io::Result<String> {
     let arg = |i: usize| args.get(i).map(String::as_str).unwrap_or("");
+    let mut out = String::new();
     match arg(0) {
         "tree" => {
             let start = Instant::now();
             let mut count = 0;
-            for app in children(&mut conn, &(REGISTRY.into(), ROOT.into()))? {
-                walk(&mut conn, &app, 0, &mut |depth, line| {
+            for app in children(conn, &(REGISTRY.into(), ROOT.into()))? {
+                walk(conn, &app, 0, &mut |depth, line| {
                     count += 1;
-                    println!("{}{line}", "  ".repeat(depth));
+                    let _ = writeln!(out, "{}{line}", "  ".repeat(depth));
                 })?;
             }
-            println!("nodes={count} ms={}", start.elapsed().as_millis());
+            let _ = writeln!(out, "nodes={count} ms={}", start.elapsed().as_millis());
         }
         "do" => {
-            let node = find(&mut conn, arg(1), arg(2))?;
-            let actions = call(&mut conn, &node, "org.a11y.atspi.Action", "GetActions", &[])?;
+            let node = find(conn, arg(1), arg(2))?;
+            let actions = call(conn, &node, "org.a11y.atspi.Action", "GetActions", &[])?;
             let index = match actions.first() {
                 Some(Value::Array(list)) => list.iter().position(|a| {
                     matches!(a, Value::Struct(f) if f.first() == Some(&Value::Str(arg(3).into())))
@@ -76,26 +113,31 @@ fn main() -> io::Result<()> {
             }
             .ok_or_else(|| io::Error::other(format!("no action {}", arg(3))))?;
             let done = call(
-                &mut conn,
+                conn,
                 &node,
                 "org.a11y.atspi.Action",
                 "DoAction",
                 &[Arg::I32(index as i32)],
             )?;
-            println!("done={}", matches!(done.first(), Some(Value::Bool(true))));
+            let _ = writeln!(
+                out,
+                "done={}",
+                matches!(done.first(), Some(Value::Bool(true)))
+            );
         }
         "text" => {
-            let node = find(&mut conn, arg(1), arg(2))?;
+            let node = find(conn, arg(1), arg(2))?;
             let text = call(
-                &mut conn,
+                conn,
                 &node,
                 "org.a11y.atspi.Text",
                 "GetText",
                 &[Arg::I32(0), Arg::I32(-1)],
             )?;
-            let count = property(&mut conn, &node, "org.a11y.atspi.Text", "CharacterCount")?;
-            let caret = property(&mut conn, &node, "org.a11y.atspi.Text", "CaretOffset")?;
-            println!(
+            let count = property(conn, &node, "org.a11y.atspi.Text", "CharacterCount")?;
+            let caret = property(conn, &node, "org.a11y.atspi.Text", "CaretOffset")?;
+            let _ = writeln!(
+                out,
                 "text={} count={} caret={}",
                 str_of(text.first()),
                 int_of(&count),
@@ -103,20 +145,24 @@ fn main() -> io::Result<()> {
             );
         }
         "settext" => {
-            let node = find(&mut conn, arg(1), arg(2))?;
+            let node = find(conn, arg(1), arg(2))?;
             let done = call(
-                &mut conn,
+                conn,
                 &node,
                 "org.a11y.atspi.EditableText",
                 "SetTextContents",
                 &[Arg::Str(arg(3))],
             )?;
-            println!("done={}", matches!(done.first(), Some(Value::Bool(true))));
+            let _ = writeln!(
+                out,
+                "done={}",
+                matches!(done.first(), Some(Value::Bool(true)))
+            );
         }
         "extents" => {
-            let node = find(&mut conn, arg(1), arg(2))?;
+            let node = find(conn, arg(1), arg(2))?;
             let r = call(
-                &mut conn,
+                conn,
                 &node,
                 "org.a11y.atspi.Component",
                 "GetExtents",
@@ -124,40 +170,7 @@ fn main() -> io::Result<()> {
             )?;
             if let Some(Value::Struct(v)) = r.first() {
                 let v: Vec<String> = v.iter().map(|v| int_of(v).to_string()).collect();
-                println!("extents={}", v.join(","));
-            }
-        }
-        "listen" => {
-            conn.add_match("type='signal',interface='org.a11y.atspi.Event.Object'")?;
-            conn.add_match("type='signal',interface='org.a11y.atspi.Event.Focus'")?;
-            conn.add_match("type='signal',interface='org.a11y.atspi.Event.Window'")?;
-            for event in &args[1..] {
-                conn.call(
-                    REGISTRY,
-                    "/org/a11y/atspi/registry",
-                    REGISTRY,
-                    "RegisterEvent",
-                    &[Arg::Str(event), Arg::StrArray(&[]), Arg::Str("")],
-                )?;
-            }
-            println!("listening");
-            io::stdout().flush()?;
-            loop {
-                for s in conn.drain_signals()? {
-                    let class = s.interface.rsplit('.').next().unwrap_or("");
-                    let b = &s.body;
-                    println!(
-                        "event {class}:{}:{} {} {} {} {}",
-                        s.member,
-                        str_of(b.first()),
-                        b.get(1).map_or(0, int_of),
-                        b.get(2).map_or(0, int_of),
-                        s.path.as_deref().unwrap_or(""),
-                        b.get(3).map_or(String::new(), |v| show(v.inner())),
-                    );
-                }
-                io::stdout().flush()?;
-                thread::sleep(Duration::from_millis(20));
+                let _ = writeln!(out, "extents={}", v.join(","));
             }
         }
         _ => {
@@ -166,7 +179,42 @@ fn main() -> io::Result<()> {
             ));
         }
     }
-    Ok(())
+    Ok(out)
+}
+
+/// Registers `events` and prints the signals that arrive, until killed.
+fn listen(conn: &mut Connection, events: &[String]) -> io::Result<()> {
+    conn.add_match("type='signal',interface='org.a11y.atspi.Event.Object'")?;
+    conn.add_match("type='signal',interface='org.a11y.atspi.Event.Focus'")?;
+    conn.add_match("type='signal',interface='org.a11y.atspi.Event.Window'")?;
+    for event in events {
+        conn.call(
+            REGISTRY,
+            "/org/a11y/atspi/registry",
+            REGISTRY,
+            "RegisterEvent",
+            &[Arg::Str(event), Arg::StrArray(&[]), Arg::Str("")],
+        )?;
+    }
+    println!("listening");
+    io::stdout().flush()?;
+    loop {
+        for s in conn.drain_signals()? {
+            let class = s.interface.rsplit('.').next().unwrap_or("");
+            let b = &s.body;
+            println!(
+                "event {class}:{}:{} {} {} {} {}",
+                s.member,
+                str_of(b.first()),
+                b.get(1).map_or(0, int_of),
+                b.get(2).map_or(0, int_of),
+                s.path.as_deref().unwrap_or(""),
+                b.get(3).map_or(String::new(), |v| show(v.inner())),
+            );
+        }
+        io::stdout().flush()?;
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn call(

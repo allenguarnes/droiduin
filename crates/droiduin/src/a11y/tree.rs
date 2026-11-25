@@ -1,6 +1,10 @@
 //! The bridge's view of the app's accessibility tree: node snapshots fetched from the UI
 //! thread on demand and cached until the app draws its next frame (or sends an event), the
 //! object paths nodes are exported at, and what was last reported of each node.
+//!
+//! A stale cache is dropped only by [`Tree::refresh`], once at the start of each call or
+//! event, never while one is answered: a node that answered a call's first lookup stays
+//! cached until its answer is sent, however many frames the app draws meanwhile.
 
 use std::{
     collections::HashMap,
@@ -55,6 +59,9 @@ pub(crate) struct Tree {
     nodes: HashMap<u64, Node>,
     generation: u32,
     reported: HashMap<u64, Reported>,
+    /// The last snapshot request timed out: the UI thread is busy, nodes it did not
+    /// return may still exist.
+    busy: bool,
 }
 
 impl Tree {
@@ -64,6 +71,7 @@ impl Tree {
             nodes: HashMap::new(),
             generation: GENERATION.load(Ordering::Relaxed),
             reported: HashMap::new(),
+            busy: false,
         }
     }
 
@@ -71,7 +79,8 @@ impl Tree {
         &self.host
     }
 
-    fn sync(&mut self) {
+    /// Drops the cached snapshots if the app drew or sent an event since they were taken.
+    pub(crate) fn refresh(&mut self) {
         let now = GENERATION.load(Ordering::Relaxed);
         if now != self.generation {
             self.generation = now;
@@ -82,7 +91,6 @@ impl Tree {
     /// Fetches the snapshots of `ids` not cached yet, with their children's (an assistive
     /// technology walking the tree asks for those next).
     pub(crate) fn ensure(&mut self, ids: &[u64]) {
-        self.sync();
         let missing: Vec<u64> = ids
             .iter()
             .copied()
@@ -96,8 +104,10 @@ impl Tree {
     /// Snapshots `ids` now, bypassing the cache.
     pub(crate) fn fetch(&mut self, ids: &[u64], children: bool) {
         let Some(bytes) = (self.host.snapshot)(ids, children) else {
+            self.busy = true;
             return;
         };
+        self.busy = false;
         match node::decode(&bytes) {
             Ok(nodes) => {
                 for n in nodes {
@@ -108,7 +118,8 @@ impl Tree {
         }
     }
 
-    /// Node `id`, fetched when not cached; `None` once it is gone (defunct).
+    /// Node `id`, fetched when not cached; `None` once it is gone (defunct), or when the UI
+    /// thread did not answer ([`Tree::busy`]).
     pub(crate) fn get(&mut self, id: u64) -> Option<&Node> {
         self.ensure(&[id]);
         self.nodes.get(&id)
@@ -119,10 +130,15 @@ impl Tree {
         self.nodes.get(&id)
     }
 
+    /// Whether the last snapshot request timed out.
+    pub(crate) fn busy(&self) -> bool {
+        self.busy
+    }
+
     /// The node's snapshot now, as it is to be reported, and what was reported before
     /// (`None` if it never was). The new report is remembered.
     pub(crate) fn report(&mut self, id: u64) -> Option<(Option<Reported>, Reported)> {
-        self.sync();
+        self.refresh();
         self.nodes.remove(&id);
         self.fetch(&[id], false);
         let n = self.nodes.get(&id)?;
@@ -170,5 +186,42 @@ mod tests {
         assert_eq!(id_of("/org/a11y/atspi/accessible/0"), None);
         assert_eq!(id_of("/org/a11y/atspi/accessible/x"), None);
         assert_eq!(id_of("/org/mpris/MediaPlayer2"), None);
+    }
+
+    /// A tree over a fixed app: node 1 with children 2 and 3; `None` snapshots when `busy`.
+    fn tree(busy: bool) -> Tree {
+        const NODES: [(u64, u64, &[u64]); 3] = [(1, APP, &[2, 3]), (2, 1, &[]), (3, 1, &[])];
+        Tree::new(Host {
+            snapshot: Box::new(move |ids, children| {
+                let wanted =
+                    |n: &(u64, u64, &[u64])| ids.contains(&n.0) || children && ids.contains(&n.1);
+                let nodes: Vec<_> = NODES.into_iter().filter(wanted).collect();
+                (!busy).then(|| node::tests::encode(&nodes))
+            }),
+            perform: Box::new(|_| false),
+            state: Box::new(|_, _, _| {}),
+        })
+    }
+
+    #[test]
+    fn nodes_stay_cached_until_the_next_refresh() {
+        let mut t = tree(false);
+        t.refresh();
+        assert!(t.get(1).is_some());
+        // The app draws a frame while a call is answered: the call keeps its node.
+        invalidate();
+        t.ensure(&[2]);
+        assert!(t.cached(1).is_some());
+        t.refresh();
+        assert!(t.cached(1).is_none());
+        assert!(t.get(1).is_some() && !t.busy());
+        assert!(t.get(9).is_none() && !t.busy());
+    }
+
+    #[test]
+    fn a_busy_ui_thread_is_not_a_gone_node() {
+        let mut t = tree(true);
+        assert!(t.get(1).is_none());
+        assert!(t.busy());
     }
 }

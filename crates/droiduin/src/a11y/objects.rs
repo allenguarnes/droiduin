@@ -30,6 +30,7 @@ const VALUE: &str = "org.a11y.atspi.Value";
 
 const UNKNOWN_METHOD: &str = "org.freedesktop.DBus.Error.UnknownMethod";
 const UNKNOWN_OBJECT: &str = "org.freedesktop.DBus.Error.UnknownObject";
+const TIMEOUT: &str = "org.freedesktop.DBus.Error.Timeout";
 const UNKNOWN_PROPERTY: &str = "org.freedesktop.DBus.Error.UnknownProperty";
 const INVALID_ARGS: &str = "org.freedesktop.DBus.Error.InvalidArgs";
 
@@ -114,7 +115,12 @@ pub(crate) fn answer(
     let Some(id) = call.path.as_deref().and_then(tree::id_of) else {
         return conn.reply_error(call, UNKNOWN_OBJECT, "no such accessible object");
     };
+    tree.refresh();
     if tree.get(id).is_none() {
+        // A busy UI thread says nothing about the node: never call a live node defunct.
+        if tree.busy() {
+            return conn.reply_error(call, TIMEOUT, "the app is busy");
+        }
         if interface == ACCESSIBLE && call.member == "GetState" {
             let defunct = 1u32 << roles::state::DEFUNCT;
             return conn.reply(
@@ -201,10 +207,7 @@ fn accessible(
         "GetState" => {
             let parent = n.parent;
             tree.ensure(&[parent]);
-            // ensure() may refresh the cache and drop a node the app just removed.
-            let Some(n) = tree.cached(id) else {
-                return conn.reply_error(call, UNKNOWN_OBJECT, "the object is gone");
-            };
+            let n = tree.cached(id).unwrap();
             let set = roles::states(n, tree.cached(parent));
             conn.reply(
                 call,
@@ -258,10 +261,7 @@ fn properties(
         "Get" => {
             let name = string(call, 1).unwrap_or("");
             let label = accessible_name(tree, id);
-            // ensure() may refresh the cache and drop a node the app just removed.
-            let Some(n) = tree.cached(id) else {
-                return conn.reply_error(call, UNKNOWN_OBJECT, "the object is gone");
-            };
+            let n = tree.cached(id).unwrap();
             let parent = parent_of(n, app);
             match property(n, app, &parent, &label, interface, name) {
                 Some(value) => conn.reply(call, &[Arg::Variant(Box::new(value))]),
@@ -270,10 +270,7 @@ fn properties(
         }
         "GetAll" => {
             let label = accessible_name(tree, id);
-            // ensure() may refresh the cache and drop a node the app just removed.
-            let Some(n) = tree.cached(id) else {
-                return conn.reply_error(call, UNKNOWN_OBJECT, "the object is gone");
-            };
+            let n = tree.cached(id).unwrap();
             let parent = parent_of(n, app);
             let names: &[&str] = match interface {
                 ACCESSIBLE => &[
