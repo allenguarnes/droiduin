@@ -19,7 +19,8 @@
 # files never found), DocumentsContract URI helpers, Parcel round trips (ComponentName, Intent
 # with extras, ActivityInfo), PackageItemInfo labels and icons, UrlQuerySanitizer, CursorWindow's
 # hidden sCursorWindowSize raised by reflection, IntentFilter matching and in-process
-# broadcasts (normal, ordered with priorities, abort, result receivers, unregister), and the
+# broadcasts (normal, ordered with priorities one after the other in send order, abort, result
+# receivers, unregister), and the
 # app's own signatures as stored at install (GET_SIGNATURES, signingInfo, checkSignatures,
 # hasSigningCertificate; the certificate's SHA-256 is the test key's).
 # Add checks here for: providers, resolvers, intents, permissions, resources, assets, files
@@ -92,10 +93,10 @@ D/Content: sent
 D/Content: recv r2 A ordered=false
 D/Content: recv r1 A ordered=false
 D/Content: recv r2 A ordered=true code=5 data=0
-D/Content: recv bHigh B ordered=true code=7 data=x abort
 D/Content: recv r1 A ordered=true code=5 data=02
-D/Content: recv resultB B ordered=false code=7 data=x
 D/Content: recv resultA A ordered=false code=5 data=021
+D/Content: recv bHigh B ordered=true code=7 data=x abort
+D/Content: recv resultB B ordered=false code=7 data=x
 D/Content: unregistered r1, again=IllegalArgument
 D/Content: recv r2 A ordered=false'
 if [ "$got" != "$want" ]; then

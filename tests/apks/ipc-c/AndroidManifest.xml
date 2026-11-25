@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Components ipc-a reaches across apps (tests/framework/ipc.sh): no launcher activity, so
+     only droiduin-system starts it, in the background. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.ipc.c">
+    <permission android:name="com.example.ipc.c.READ_NOTES" android:protectionLevel="normal" />
+    <permission android:name="com.example.ipc.c.WRITE_NOTES"
+        android:protectionLevel="signature" />
+    <permission android:name="com.example.ipc.c.BIND_GUARDED"
+        android:protectionLevel="signature" />
+    <application android:label="IPC C">
+        <service android:name=".EchoService" android:exported="true">
+            <intent-filter>
+                <action android:name="com.example.ipc.c.ECHO" />
+            </intent-filter>
+        </service>
+        <service android:name=".GuardedService" android:exported="true"
+            android:permission="com.example.ipc.c.BIND_GUARDED" />
+        <receiver android:name=".PingReceiver" android:exported="true">
+            <intent-filter android:priority="10">
+                <action android:name="com.example.ipc.c.PING" />
+            </intent-filter>
+        </receiver>
+        <receiver android:name=".WakeReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="com.example.ipc.c.WAKE" />
+            </intent-filter>
+        </receiver>
+        <provider android:name=".NotesProvider" android:authorities="com.example.ipc.c.notes"
+            android:exported="true" android:readPermission="com.example.ipc.c.READ_NOTES"
+            android:writePermission="com.example.ipc.c.WRITE_NOTES" />
+        <provider android:name=".FilesProvider" android:authorities="com.example.ipc.c.files"
+            android:exported="false" android:grantUriPermissions="true" />
+        <activity android:name=".ResultActivity" android:exported="true" />
+    </application>
+</manifest>

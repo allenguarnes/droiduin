@@ -98,12 +98,12 @@ extern "system" fn send(
         buf.clear();
         buf.resize(head_len + data_len, 0);
         let (h, d) = buf.split_at_mut(head_len);
-        let copied = env
-            .get_byte_array_region(&head, 0, as_jbytes(h))
-            .and_then(|()| match data_len {
-                0 => Ok(()),
-                _ => env.get_byte_array_region(&data, 0, as_jbytes(d)),
-            });
+        let copied =
+            env.get_byte_array_region(&head, 0, as_jbytes(h))
+                .and_then(|()| match data_len {
+                    0 => Ok(()),
+                    _ => env.get_byte_array_region(&data, 0, as_jbytes(d)),
+                });
         if copied.is_err() {
             return -libc::EINVAL;
         }

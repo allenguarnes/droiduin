@@ -1,0 +1,242 @@
+package com.example.ipc.a;
+
+import android.app.Activity;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.ServiceConnection;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Binder;
+import android.os.Bundle;
+import android.os.IBinder;
+import android.os.Parcel;
+import android.os.Process;
+import android.util.Log;
+
+import java.io.InputStream;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Reaches ipc-c's components across apps through droiduin-system (tests/framework/ipc.sh),
+ * logging one "D/IpcA:" line per check: services (bind, implicit bind, a permission-guarded
+ * one, start and stop), an ordered broadcast and a runtime receiver, providers (permissions,
+ * a file, a URI grant), a PendingIntent ipc-c sends as ipc-a, and an activity result. Then it
+ * unbinds, waits for ipc-c to go idle, and wakes ipc-c's manifest receiver while it is not
+ * running (implicitly: only with FLAG_INCLUDE_STOPPED_PACKAGES).
+ */
+public class ComponentsActivity extends Activity {
+    private static final String TAG = "IpcA";
+    private static final String C = "com.example.ipc.c";
+    static final CountDownLatch sPrivate = new CountDownLatch(1);
+    private final CountDownLatch mResult = new CountDownLatch(1);
+    private volatile String mResultLine;
+
+    private static void log(String s) {
+        Log.d(TAG, s);
+    }
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    checks();
+                } catch (Throwable t) {
+                    Log.e(TAG, "failed", t);
+                }
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        finish();
+                    }
+                });
+            }
+        }, "components").start();
+    }
+
+    /** A connection that waits for its binder. */
+    private static final class Waiter implements ServiceConnection {
+        final CountDownLatch connected = new CountDownLatch(1);
+        volatile IBinder binder;
+        volatile ComponentName name;
+
+        @Override
+        public void onServiceConnected(ComponentName n, IBinder b) {
+            name = n;
+            binder = b;
+            connected.countDown();
+        }
+
+        @Override
+        public void onServiceDisconnected(ComponentName n) {}
+
+        IBinder await() throws InterruptedException {
+            connected.await(90, TimeUnit.SECONDS);
+            return binder;
+        }
+    }
+
+    private static String echo(IBinder b, String s) throws Exception {
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            data.writeString(s);
+            b.transact(1, data, reply, 0);
+            return reply.readString();
+        } finally {
+            data.recycle();
+            reply.recycle();
+        }
+    }
+
+    private void checks() throws Exception {
+        // Services: an explicit bind starts ipc-c in the background.
+        Waiter echo = new Waiter();
+        boolean bound = bindService(new Intent().setComponent(new ComponentName(C,
+                C + ".EchoService")), echo, Context.BIND_AUTO_CREATE);
+        IBinder b = echo.await();
+        log("bound " + bound + " " + (echo.name != null ? echo.name.getShortClassName() : null)
+                + " remote " + (b != null && !(b instanceof Binder)));
+        log("echo " + echo(b, "hi").equals("echo:hi:" + Process.myUid()));
+        Waiter implicit = new Waiter();
+        bindService(new Intent(C + ".ECHO").setPackage(C), implicit, Context.BIND_AUTO_CREATE);
+        log("implicit same binder " + (implicit.await() == b));
+        try {
+            bindService(new Intent().setComponent(new ComponentName(C, C + ".GuardedService")),
+                    new Waiter(), Context.BIND_AUTO_CREATE);
+            log("guarded bound");
+        } catch (SecurityException e) {
+            log("guarded refused");
+        }
+        ComponentName started = startService(new Intent().setComponent(
+                new ComponentName(C, C + ".EchoService")).putExtra("n", "s1"));
+        log("started " + (started != null ? started.getShortClassName() : null));
+        log("stopped " + stopService(new Intent().setComponent(
+                new ComponentName(C, C + ".EchoService"))));
+
+        // Broadcasts: an ordered one through ipc-c's manifest receiver, and its PONG back to
+        // a runtime receiver here.
+        final CountDownLatch pong = new CountDownLatch(1);
+        final CountDownLatch ordered = new CountDownLatch(1);
+        BroadcastReceiver pongReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                log("pong from " + intent.getStringExtra("from"));
+                pong.countDown();
+            }
+        };
+        registerReceiver(pongReceiver, new IntentFilter("com.example.ipc.a.PONG"),
+                Context.RECEIVER_EXPORTED);
+        sendOrderedBroadcast(new Intent(C + ".PING"), null, new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                log("ordered result " + getResultCode() + " " + getResultData());
+                ordered.countDown();
+            }
+        }, null, 1, "a", null);
+        ordered.await(60, TimeUnit.SECONDS);
+        pong.await(30, TimeUnit.SECONDS);
+        unregisterReceiver(pongReceiver);
+
+        // Providers.
+        Cursor cursor = getContentResolver().query(Uri.parse("content://" + C + ".notes/notes"),
+                null, null, null, null);
+        if (cursor != null && cursor.moveToFirst()) {
+            log("query " + cursor.getCount() + " rows, first " + cursor.getString(1)
+                    + ", provider saw me " + (cursor.getInt(2) == Process.myUid()));
+            cursor.close();
+        } else {
+            log("query nothing");
+        }
+        log("type " + getContentResolver().getType(Uri.parse("content://" + C + ".notes/notes")));
+        try {
+            getContentResolver().insert(Uri.parse("content://" + C + ".notes/notes"), null);
+            log("insert allowed");
+        } catch (SecurityException e) {
+            log("insert refused");
+        }
+        try (InputStream in = getContentResolver().openInputStream(
+                Uri.parse("content://" + C + ".notes/file"))) {
+            byte[] buf = new byte[64];
+            int n = in.read(buf);
+            log("file " + new String(buf, 0, Math.max(n, 0), "UTF-8"));
+        }
+        try {
+            getContentResolver().query(Uri.parse("content://" + C + ".files/secret"), null,
+                    null, null, null);
+            log("files before grant allowed");
+        } catch (SecurityException e) {
+            log("files before grant refused");
+        }
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        data.writeString(getPackageName());
+        data.writeString("content://" + C + ".files/secret");
+        b.transact(2, data, reply, 0);
+        data.recycle();
+        reply.recycle();
+        Cursor secret = getContentResolver().query(Uri.parse("content://" + C + ".files/secret"),
+                null, null, null, null);
+        log("granted " + (secret != null && secret.moveToFirst() ? secret.getString(0) : null));
+        try {
+            getContentResolver().query(Uri.parse("content://" + C + ".files/other"), null, null,
+                    null, null);
+            log("ungranted allowed");
+        } catch (SecurityException e) {
+            log("ungranted refused");
+        }
+
+        // A PendingIntent for a receiver only ipc-a can reach, sent by ipc-c.
+        PendingIntent pi = PendingIntent.getBroadcast(this, 0, new Intent()
+                .setComponent(new ComponentName(this, PrivateReceiver.class))
+                .putExtra("via", "pending intent"), PendingIntent.FLAG_IMMUTABLE);
+        data = Parcel.obtain();
+        reply = Parcel.obtain();
+        PendingIntent.writePendingIntentOrNullToParcel(pi, data);
+        b.transact(3, data, reply, 0);
+        String creator = reply.readString();
+        int creatorUid = reply.readInt();
+        int sent = reply.readInt();
+        data.recycle();
+        reply.recycle();
+        log("pending creator " + creator + " mine " + (creatorUid == Process.myUid())
+                + " sent " + sent + " delivered " + sPrivate.await(30, TimeUnit.SECONDS));
+
+        // An activity result from ipc-c.
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                startActivityForResult(new Intent().setComponent(new ComponentName(C,
+                        C + ".ResultActivity")).putExtra("q", "x"), 7);
+            }
+        });
+        mResult.await(60, TimeUnit.SECONDS);
+        log("result " + mResultLine);
+
+        unbindService(echo);
+        unbindService(implicit);
+        log("unbound");
+
+        // ipc-c ends once idle; then wake its manifest receiver: an implicit broadcast reaches
+        // an app that doesn't run only with FLAG_INCLUDE_STOPPED_PACKAGES.
+        Thread.sleep(Long.getLong("ipc.idle_wait_ms", 9000));
+        sendBroadcast(new Intent(C + ".WAKE").putExtra("n", 1));
+        sendBroadcast(new Intent(C + ".WAKE").putExtra("n", 2)
+                .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES));
+        log("woke");
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        mResultLine = requestCode + " " + resultCode + " "
+                + (data != null ? data.getStringExtra("echo") : null);
+        mResult.countDown();
+    }
+}

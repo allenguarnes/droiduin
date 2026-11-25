@@ -1,0 +1,674 @@
+//! The activity manager: Android's system-server role for components across apps, kept in
+//! the broker because only the broker is trusted. Apps call it as handle 0 (Android's context
+//! manager) with synchronous or one-way transactions whose parcels the broker reads
+//! (`parcel`); it calls apps back with one-way transactions, stamped with the system uid, on
+//! the binders apps hand it: each process's application thread ([`ATTACH`]), service
+//! connections, broadcast receivers, result receivers.
+//!
+//! Requests carry an intent as its matchable summary followed by the app's own `Intent`
+//! parcel, always last: the broker resolves the summary against the installed packages'
+//! component indexes (`packages`) and forwards summary and parcel to the target untouched
+//! ([`Payload`]); the target's framework takes the action, data, type, categories and
+//! component from the summary, so a sender can't show the broker one intent and the target
+//! another.
+//!
+//! Processes: an app process attaches when it first hosts or uses cross-app components. Work
+//! for a package whose process isn't attached waits in its queue while the broker starts it
+//! (`droiduin run --background <pkg>`: no window, no launcher activity, sandboxed as any run;
+//! a running app gets it as a launch message and attaches). A background process exits when
+//! it is idle (no started or bound service, receiver, activity or call in progress), after
+//! asking the broker ([`DETACH`]), which refuses while work for it is under way, so nothing
+//! sent to it is lost. Starts that don't attach within [`START_TIMEOUT`] fail their work.
+//!
+//! The parts: `services` (start, stop, bind), `broadcasts` (registered and manifest
+//! receivers, ordered results), `providers` (content providers and URI grants),
+//! `activities` (starts and results across apps, binder owners for `PendingIntent`).
+
+mod activities;
+mod broadcasts;
+mod packages;
+mod parcel;
+mod providers;
+mod services;
+
+use std::{
+    collections::{HashMap, VecDeque},
+    os::fd::OwnedFd,
+    path::PathBuf,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+use prefix::Prefix;
+use system::{
+    intent::Intent,
+    protocol::{self, Frame, Header, Object},
+};
+
+use self::{
+    packages::{Packages, SYSTEM_UID},
+    parcel::{Reader, Writer},
+};
+use super::{Broker, Id, Refusal, table::Table};
+
+// Calls to the activity manager (handle 0). Mirrored in framework/src/droiduin/app/AmClient.java.
+pub(crate) const ATTACH: u32 = 1;
+pub(crate) const DETACH: u32 = 2;
+pub(crate) const START_SERVICE: u32 = 3;
+pub(crate) const STOP_SERVICE: u32 = 4;
+pub(crate) const BIND_SERVICE: u32 = 5;
+pub(crate) const UNBIND_SERVICE: u32 = 6;
+pub(crate) const PUBLISH_SERVICE: u32 = 7;
+pub(crate) const REGISTER_RECEIVER: u32 = 8;
+pub(crate) const UNREGISTER_RECEIVER: u32 = 9;
+pub(crate) const BROADCAST: u32 = 10;
+pub(crate) const FINISH_RECEIVER: u32 = 11;
+pub(crate) const GET_PROVIDER: u32 = 12;
+pub(crate) const PUBLISH_PROVIDER: u32 = 13;
+pub(crate) const CHECK_PROVIDER: u32 = 14;
+pub(crate) const GRANT_URI: u32 = 15;
+pub(crate) const START_ACTIVITY: u32 = 16;
+pub(crate) const ACTIVITY_RESULT: u32 = 17;
+pub(crate) const CHECK_PERMISSION: u32 = 18;
+pub(crate) const BINDER_OWNER: u32 = 19;
+pub(crate) const REVOKE_URI: u32 = 20;
+
+// Calls from it: to an application thread...
+const SCHEDULE_START_SERVICE: u32 = 1;
+const SCHEDULE_STOP_SERVICE: u32 = 2;
+const SCHEDULE_BIND_SERVICE: u32 = 3;
+const SCHEDULE_UNBIND_SERVICE: u32 = 4;
+const SCHEDULE_RECEIVER: u32 = 5;
+const SCHEDULE_GET_PROVIDER: u32 = 6;
+const SCHEDULE_ACTIVITY: u32 = 7;
+// ...to a service connection, a registered receiver, a result receiver.
+const CONNECTED: u32 = 1;
+const DISCONNECTED: u32 = 2;
+const PERFORM_RECEIVE: u32 = 1;
+const SEND_RESULT: u32 = 1;
+
+// Reply statuses in the parcel (beside the frame status, which stays OK).
+const RESULT_OK: i32 = 0;
+const RESULT_NOT_FOUND: i32 = -1;
+const RESULT_DENIED: i32 = -2;
+const RESULT_FAILED: i32 = -3;
+
+/// The framework directory `droiduin run` exports to what it starts.
+const FRAMEWORK_ENV: &str = "DROIDUIN_FRAMEWORK";
+/// How long a started process has to attach.
+const START_TIMEOUT: Duration = Duration::from_secs(60);
+/// The largest request the activity manager keeps for later delivery.
+const PAYLOAD_MAX: usize = protocol::INLINE_MAX - 4096;
+
+/// An object of a kept request: a node the broker holds a reference on, a descriptor (its
+/// index in the payload's descriptors), or nothing (an entry the broker consumed).
+#[derive(Clone, Copy)]
+enum Held {
+    Node(Id),
+    Fd(u64),
+    Null,
+}
+
+/// The intent part of a request, kept to be delivered later or to several apps: its bytes
+/// (summary, then the app's Intent parcel), every object entry of the request (those the
+/// broker consumed as null, so indices in the bytes stay right), and its descriptors.
+pub(crate) struct Payload {
+    data: Vec<u8>,
+    objects: Vec<Held>,
+    fds: Vec<OwnedFd>,
+}
+
+/// One call to an application thread, waiting for its process to attach.
+struct Outgoing {
+    code: u32,
+    data: Vec<u8>,
+    payload: Option<Payload>,
+    /// The binding a [`SCHEDULE_BIND_SERVICE`] is for (dropped if it is unbound first).
+    binding: Option<Id>,
+}
+
+/// A package's process, as far as the activity manager knows.
+#[derive(Default)]
+struct Proc {
+    /// The attached connection and its application thread.
+    conn: Option<Id>,
+    thread: Option<Id>,
+    /// When the start the broker made must have attached by.
+    deadline: Option<Instant>,
+    /// It said it is exiting: new work waits for the next process.
+    detaching: bool,
+    queue: VecDeque<Outgoing>,
+    /// Its published providers by authority.
+    providers: HashMap<String, Id>,
+}
+
+pub(crate) struct Am {
+    packages: Packages,
+    /// The `droiduin` executable that starts apps.
+    droiduin: Option<PathBuf>,
+    procs: HashMap<String, Proc>,
+    bindings: Table<services::Binding>,
+    receivers: Table<broadcasts::Registered>,
+    broadcasts: Table<broadcasts::Broadcast>,
+    provider_waits: Table<providers::Wait>,
+    grants: Vec<providers::Grant>,
+    results: Table<activities::ResultTo>,
+}
+
+impl Am {
+    pub fn new(prefix: Option<Prefix>, droiduin: Option<PathBuf>) -> Am {
+        Am {
+            packages: Packages::new(prefix),
+            droiduin,
+            procs: HashMap::new(),
+            bindings: Table::new(),
+            receivers: Table::new(),
+            broadcasts: Table::new(),
+            provider_waits: Table::new(),
+            grants: Vec::new(),
+            results: Table::new(),
+        }
+    }
+
+    /// Whether it waits for something with no app connected (a process it started).
+    pub fn waiting(&self) -> bool {
+        self.procs.values().any(|p| p.deadline.is_some())
+    }
+
+    /// The next time [`Broker::am_expire`] has work.
+    pub fn deadline(&self) -> Option<Instant> {
+        let starts = self.procs.values().filter_map(|p| p.deadline);
+        let receivers = self.broadcasts.iter().filter_map(|(_, b)| b.deadline);
+        starts.chain(receivers).min()
+    }
+}
+
+/// A request's caller: its connection and identity.
+#[derive(Clone)]
+pub(crate) struct Caller {
+    conn: Id,
+    uid: u32,
+    package: String,
+}
+
+impl Broker {
+    /// A transaction to handle 0: a call to the activity manager.
+    pub(super) fn am_call(
+        &mut self,
+        from: Id,
+        frame: &Frame,
+        fds: &mut Vec<OwnedFd>,
+    ) -> Result<(), Refusal> {
+        let h = frame.header;
+        let oneway = h.flags & protocol::FLAG_ONEWAY != 0;
+        if h.flags & protocol::FLAG_DATA_IN_FD != 0 || frame.data.len() > PAYLOAD_MAX {
+            if !oneway {
+                self.result(from, h.txn, protocol::TOO_LARGE, None, &[]);
+            }
+            return Ok(());
+        }
+        let Some(c) = self.conns.get(from) else {
+            return Ok(());
+        };
+        let caller = Caller {
+            conn: from,
+            uid: c.uid,
+            package: c.package.clone(),
+        };
+        self.am.packages.refresh();
+        let mut r = Reader::new(frame.data);
+        let reply = match h.code {
+            ATTACH => self.am_attach(&caller, frame, &mut r),
+            DETACH => Some(self.am_detach(&caller)),
+            START_SERVICE => self.am_start_service(&caller, frame, &mut r, fds),
+            STOP_SERVICE => self.am_stop_service(&caller, frame, &mut r, fds),
+            BIND_SERVICE => self.am_bind_service(&caller, frame, &mut r, fds),
+            UNBIND_SERVICE => self.am_unbind_service(&caller, frame, &mut r),
+            PUBLISH_SERVICE => self.am_publish_service(&caller, frame, &mut r),
+            REGISTER_RECEIVER => self.am_register_receiver(&caller, frame, &mut r),
+            UNREGISTER_RECEIVER => self.am_unregister_receiver(&caller, frame, &mut r),
+            BROADCAST => self.am_broadcast(&caller, frame, &mut r, fds),
+            FINISH_RECEIVER => self.am_finish_receiver(&caller, &mut r),
+            GET_PROVIDER => return self.am_get_provider(&caller, h.txn, &mut r),
+            PUBLISH_PROVIDER => self.am_publish_provider(&caller, frame, &mut r),
+            CHECK_PROVIDER => self.am_check_provider(&caller, &mut r),
+            GRANT_URI => self.am_grant_uri(&caller, &mut r),
+            REVOKE_URI => self.am_revoke_uri(&caller, &mut r),
+            START_ACTIVITY => self.am_start_activity(&caller, frame, &mut r, fds),
+            ACTIVITY_RESULT => self.am_activity_result(&caller, frame, &mut r, fds),
+            CHECK_PERMISSION => self.am_check_permission(&mut r),
+            BINDER_OWNER => return self.am_binder_owner(&caller, h.txn, frame, &mut r),
+            _ => None,
+        };
+        if oneway {
+            return Ok(());
+        }
+        match reply {
+            Some(data) => self.result(from, h.txn, protocol::OK, None, &data),
+            None => self.result(from, h.txn, protocol::BAD_FRAME, None, &[]),
+        }
+        Ok(())
+    }
+
+    /// The node of object entry `index` of `frame` from `from`: its own binder (made on first
+    /// use) or a handle it holds. No reference is taken.
+    fn am_node(&mut self, from: Id, frame: &Frame, index: Option<usize>) -> Option<Id> {
+        let o = frame.objects().nth(index?)?;
+        match o.kind {
+            protocol::BINDER => {
+                let node = self.own_node(from, o.value);
+                if let Some(n) = self.nodes.get_mut(node) {
+                    n.sends = n.sends.wrapping_add(1);
+                }
+                Some(node)
+            }
+            protocol::HANDLE => self.handle_node(from, o.value as u32),
+            _ => None,
+        }
+    }
+
+    /// Takes a reference on `node` for the activity manager.
+    fn am_hold(&mut self, node: Id) {
+        if let Some(n) = self.nodes.get_mut(node) {
+            n.refs += 1;
+        }
+    }
+
+    /// Frees `node` if it was made for a request and nothing holds it.
+    fn am_drop_unheld(&mut self, node: Id) {
+        if self.nodes.get(node).is_some_and(|n| n.refs == 0) {
+            self.free_node(node);
+        }
+    }
+
+    /// Keeps the rest of `frame`'s data from `r`'s position (an intent summary and parcel)
+    /// with every object entry but `consumed`, and its descriptors.
+    fn am_payload(
+        &mut self,
+        from: Id,
+        frame: &Frame,
+        at: usize,
+        consumed: &[usize],
+        fds: &mut Vec<OwnedFd>,
+    ) -> Option<Payload> {
+        let data = frame.data.get(at..)?.to_vec();
+        let mut objects = Vec::with_capacity(frame.header.objects as usize);
+        for (i, o) in frame.objects().enumerate() {
+            if consumed.contains(&i) {
+                objects.push(Held::Null);
+                continue;
+            }
+            objects.push(match o.kind {
+                protocol::FD => Held::Fd(o.value),
+                _ => match self.am_node(from, frame, Some(i)) {
+                    Some(node) => {
+                        self.am_hold(node);
+                        Held::Node(node)
+                    }
+                    None => Held::Null,
+                },
+            });
+        }
+        Some(Payload {
+            data,
+            objects,
+            fds: std::mem::take(fds),
+        })
+    }
+
+    /// A copy of `p` for one more delivery (descriptors duplicated, nodes referenced again).
+    fn am_copy(&mut self, p: &Payload) -> Payload {
+        for o in &p.objects {
+            if let Held::Node(n) = o {
+                self.am_hold(*n);
+            }
+        }
+        Payload {
+            data: p.data.clone(),
+            objects: p.objects.clone(),
+            fds: p.fds.iter().filter_map(|f| f.try_clone().ok()).collect(),
+        }
+    }
+
+    /// Drops what `p` holds.
+    fn am_release(&mut self, p: Payload) {
+        for o in p.objects {
+            if let Held::Node(n) = o {
+                self.unref(n);
+            }
+        }
+    }
+
+    /// Sends a one-way call `code` from the system to `node` (a binder of `to`): `head`, then
+    /// the payload's bytes, with `head_objects` (entries 0.., for calls without a payload,
+    /// whose own entries count from 0) or the payload's objects.
+    fn am_send(
+        &mut self,
+        to: Id,
+        node: Id,
+        code: u32,
+        head: &[u8],
+        head_objects: &[Id],
+        payload: Option<Payload>,
+    ) {
+        let Some(cookie) = self
+            .nodes
+            .get(node)
+            .filter(|n| n.owner == Some(to))
+            .map(|n| n.cookie)
+        else {
+            if crate::verbose() {
+                eprintln!("I/droiduin-system: call {code} dropped: its binder is gone");
+            }
+            if let Some(p) = payload {
+                self.am_release(p);
+            }
+            return;
+        };
+        let mut objects = Vec::new();
+        for &n in head_objects {
+            objects.push(self.object_for(to, n));
+        }
+        let mut data = head.to_vec();
+        let mut fds = Vec::new();
+        if let Some(p) = payload {
+            data.extend_from_slice(&p.data);
+            for o in &p.objects {
+                objects.push(match *o {
+                    Held::Node(n) => self.object_for(to, n),
+                    Held::Fd(i) => Object {
+                        kind: protocol::FD,
+                        value: i,
+                    },
+                    Held::Null => Object {
+                        kind: protocol::HANDLE,
+                        value: 0,
+                    },
+                });
+            }
+            fds = p.fds.into_iter().collect();
+            for o in p.objects {
+                if let Held::Node(n) = o {
+                    self.unref(n);
+                }
+            }
+        }
+        self.objects = objects;
+        let header = Header {
+            kind: protocol::TRANSACTION,
+            flags: protocol::FLAG_ONEWAY,
+            data_len: data.len() as u32,
+            objects: self.objects.len() as u16,
+            fds: fds.len() as u16,
+            code,
+            uid: SYSTEM_UID,
+            aux: cookie,
+            ..Header::default()
+        };
+        self.send_header(to, header, &data, &mut fds);
+    }
+
+    /// Calls `package`'s application thread now if its process is attached, else queues the
+    /// call and starts the process.
+    fn am_schedule(&mut self, package: &str, out: Outgoing) {
+        let proc = self.am.procs.entry(package.to_owned()).or_default();
+        if let (Some(conn), Some(thread), false) = (proc.conn, proc.thread, proc.detaching) {
+            self.am_send(conn, thread, out.code, &out.data, &[], out.payload);
+            return;
+        }
+        proc.queue.push_back(out);
+        if proc.conn.is_none() && proc.deadline.is_none() {
+            self.am_start_process(package);
+        }
+    }
+
+    /// Starts `package` in the background (see the module doc).
+    fn am_start_process(&mut self, package: &str) {
+        let started = self.am.droiduin.as_ref().map(|droiduin| {
+            let mut command = Command::new(droiduin);
+            command.args(["run", "--log", "--background"]);
+            // The framework the apps of this broker run with (`droiduin run` exports it, and
+            // the broker inherits it from the app that started it); else the prefix's.
+            if let Some(framework) = std::env::var_os(FRAMEWORK_ENV).filter(|f| !f.is_empty()) {
+                command.arg("--framework").arg(framework);
+            }
+            command
+                .arg(package)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            // SAFETY: only async-signal-safe calls (setsid, signal) between fork and exec.
+            unsafe {
+                command.pre_exec(|| {
+                    libc::setsid();
+                    // The broker ignores SIGCHLD (its children reap themselves); the app's
+                    // processes wait for theirs.
+                    libc::signal(libc::SIGCHLD, libc::SIG_DFL);
+                    Ok(())
+                });
+            }
+            command.spawn()
+        });
+        match started {
+            Some(Ok(child)) => {
+                // Reaped by the kernel: the broker ignores SIGCHLD (`main`).
+                drop(child);
+                if let Some(p) = self.am.procs.get_mut(package) {
+                    p.deadline = Some(Instant::now() + START_TIMEOUT);
+                }
+                if crate::verbose() {
+                    eprintln!("I/droiduin-system: starting {package}");
+                }
+            }
+            other => {
+                let why = match other {
+                    Some(Err(e)) => e.to_string(),
+                    _ => "no droiduin executable".to_owned(),
+                };
+                eprintln!("W/droiduin-system: {package} not started: {why}");
+                self.am_fail_queue(package);
+            }
+        }
+    }
+
+    /// `ATTACH(application thread)`: the caller's process takes cross-app work.
+    fn am_attach(&mut self, caller: &Caller, frame: &Frame, r: &mut Reader) -> Option<Vec<u8>> {
+        let node = self.am_node(caller.conn, frame, r.object()?)?;
+        self.am_hold(node);
+        let proc = self.am.procs.entry(caller.package.clone()).or_default();
+        let old = proc.thread.replace(node);
+        proc.conn = Some(caller.conn);
+        proc.deadline = None;
+        proc.detaching = false;
+        if let Some(old) = old {
+            self.unref(old);
+        }
+        self.am_results_attached(&caller.package, caller.conn);
+        let queue = self
+            .am
+            .procs
+            .get_mut(&caller.package)
+            .map(|p| std::mem::take(&mut p.queue))
+            .unwrap_or_default();
+        for out in queue {
+            self.am_send(caller.conn, node, out.code, &out.data, &[], out.payload);
+        }
+        Some(Writer::new().int(RESULT_OK).data.clone())
+    }
+
+    /// `DETACH()`: the caller's process wants to exit; 1 when it may (nothing is under way
+    /// for it), 0 when it must stay.
+    fn am_detach(&mut self, caller: &Caller) -> Vec<u8> {
+        let busy = self.am_busy(&caller.package, caller.conn);
+        if !busy
+            && let Some(p) = self.am.procs.get_mut(&caller.package)
+            && p.conn == Some(caller.conn)
+        {
+            p.detaching = true;
+        }
+        Writer::new().int(i32::from(!busy)).data.clone()
+    }
+
+    /// Whether work for `package`'s process `conn` is under way: calls queued for it,
+    /// bindings it hasn't answered or still serves, receivers it hasn't finished, providers
+    /// it was asked for.
+    fn am_busy(&self, package: &str, conn: Id) -> bool {
+        self.am
+            .procs
+            .get(package)
+            .is_some_and(|p| !p.queue.is_empty())
+            || self
+                .am
+                .bindings
+                .iter()
+                .any(|(_, b)| b.package == package && !b.dead)
+            || self
+                .am
+                .broadcasts
+                .iter()
+                .any(|(_, b)| b.current_package() == Some(package))
+            || self
+                .am
+                .provider_waits
+                .iter()
+                .any(|(_, w)| w.package == package)
+            || self
+                .am
+                .results
+                .iter()
+                .any(|(_, r)| r.target_conn == Some(conn))
+    }
+
+    /// Fails the queued work of `package`, whose process won't come.
+    fn am_fail_queue(&mut self, package: &str) {
+        let queue = match self.am.procs.get_mut(package) {
+            Some(p) => {
+                p.deadline = None;
+                std::mem::take(&mut p.queue)
+            }
+            None => return,
+        };
+        for out in queue {
+            if let Some(p) = out.payload {
+                self.am_release(p);
+            }
+        }
+        self.am_bindings_failed(package);
+        self.am_broadcasts_failed(package);
+        self.am_provider_waits_failed(package);
+        self.am_results_failed(package, None);
+    }
+
+    /// Time passed: starts that didn't attach fail, receivers that didn't finish are
+    /// skipped.
+    pub fn am_expire(&mut self, now: Instant) {
+        let late: Vec<String> = self
+            .am
+            .procs
+            .iter()
+            .filter(|(_, p)| p.deadline.is_some_and(|d| d <= now))
+            .map(|(name, _)| name.clone())
+            .collect();
+        for package in late {
+            eprintln!("W/droiduin-system: {package} did not start in time");
+            self.am_fail_queue(&package);
+        }
+        self.am_broadcasts_expire(now);
+        self.reap();
+    }
+
+    /// `conn` closed (`c` was its package): its process, its bindings, receivers, waits and
+    /// results go; work queued for its package starts a new process.
+    pub(super) fn am_closed(&mut self, conn: Id, package: &str) {
+        let mut restart = false;
+        if let Some(p) = self.am.procs.get_mut(package)
+            && p.conn == Some(conn)
+        {
+            p.conn = None;
+            // After a granted detach nothing was under way for it, and what came since
+            // waits in the queue for the next process; otherwise it died with work.
+            let crashed = !std::mem::take(&mut p.detaching);
+            let thread = p.thread.take();
+            let providers: Vec<Id> = p.providers.drain().map(|(_, n)| n).collect();
+            restart = !p.queue.is_empty();
+            if let Some(t) = thread {
+                self.unref(t);
+            }
+            for n in providers {
+                self.unref(n);
+            }
+            if crashed {
+                self.am_bindings_target_died(package);
+                self.am_broadcasts_target_died(package);
+                self.am_provider_waits_failed(package);
+                self.am_results_failed(package, Some(conn));
+            }
+        }
+        self.am_bindings_client_died(conn);
+        self.am_receivers_died(conn);
+        self.am_provider_waits_client_died(conn);
+        self.am_results_caller_died(conn);
+        if restart {
+            self.am_start_process(package);
+        }
+        if self
+            .am
+            .procs
+            .get(package)
+            .is_some_and(|p| p.conn.is_none() && p.queue.is_empty() && p.deadline.is_none())
+        {
+            self.am.procs.remove(package);
+        }
+    }
+
+    /// `CHECK_PERMISSION(permission, uid)`: 0 when `uid` holds it, -1 otherwise
+    /// (`PackageManager.PERMISSION_GRANTED`/`DENIED`).
+    fn am_check_permission(&mut self, r: &mut Reader) -> Option<Vec<u8>> {
+        let permission = r.string()?;
+        let uid = r.int()? as u32;
+        let held = self.am.packages.holds(uid, permission.as_deref(), None);
+        Some(Writer::new().int(if held { 0 } else { -1 }).data.clone())
+    }
+}
+
+/// Reads an intent summary (what `AmClient.writeIntent` writes before the Intent parcel).
+fn read_intent(r: &mut Reader) -> Option<Intent> {
+    let action = r.string()?;
+    let data = r.string()?;
+    let mime = r.string()?;
+    let package = r.string()?;
+    let component_package = r.string()?;
+    let component_class = r.string()?;
+    let flags = r.int()? as u32;
+    let n = r.int()?;
+    if !(0..=64).contains(&n) {
+        return None;
+    }
+    let mut categories = Vec::with_capacity(n as usize);
+    for _ in 0..n {
+        categories.extend(r.string()?);
+    }
+    Some(Intent {
+        action,
+        data,
+        mime,
+        categories,
+        package,
+        component: component_package.zip(component_class),
+        flags,
+    })
+}
+
+/// A broker id as the two ints of a parcel `long`.
+fn write_id(w: &mut Writer, id: Id) {
+    let v = id.to_u64();
+    w.int(v as i32).int((v >> 32) as i32);
+}
+
+fn read_id(r: &mut Reader) -> Option<Id> {
+    let lo = r.int()? as u32;
+    let hi = r.int()? as u32;
+    Some(Id::from_u64(u64::from(lo) | (u64::from(hi) << 32)))
+}
+
+use std::os::unix::process::CommandExt as _;

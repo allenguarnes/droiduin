@@ -31,7 +31,9 @@ import java.util.concurrent.Executor;
  * Services live as long as the process; nothing restarts them. A service of another of the
  * app's processes ({@link Processes}) is started there if that process runs; binding and
  * stopping stay in this process. Services declared {@code android:isolatedProcess} are
- * refused (start returns null, bind false): see {@link #refuseIsolated}.
+ * refused (start returns null, bind false): see {@link #refuseIsolated}. An intent none of the
+ * app's services takes goes to another app's service through droiduin-system
+ * ({@link RemoteServices}).
  */
 public final class Services {
     private static final String TAG = "Services";
@@ -148,6 +150,9 @@ public final class Services {
     /** {@code startService}/{@code startForegroundService}: the component, or null. */
     public static ComponentName start(Intent intent) {
         ServiceInfo info = resolve(intent);
+        if (info == null && RemoteServices.mayBeRemote(intent, sApp.getPackageName())) {
+            return AmClient.startService(intent);
+        }
         if (info == null) {
             Log.w(TAG, "Unable to start service " + intent + ": not found");
             return null;
@@ -185,7 +190,8 @@ public final class Services {
     public static boolean stop(Intent intent) {
         ServiceInfo info = resolve(intent);
         if (info == null) {
-            return false;
+            return RemoteServices.mayBeRemote(intent, sApp.getPackageName())
+                    && AmClient.stopService(intent);
         }
         synchronized (sLock) {
             Record r = sRecords.get(info.name);
@@ -226,6 +232,9 @@ public final class Services {
             throw new IllegalArgumentException("connection is null");
         }
         ServiceInfo info = resolve(intent);
+        if (info == null && RemoteServices.mayBeRemote(intent, sApp.getPackageName())) {
+            return RemoteServices.bind(intent, connection, flags, executor, sMain);
+        }
         if (info == null) {
             Log.w(TAG, "Unable to bind service " + intent + ": not found");
             return false;
@@ -286,7 +295,7 @@ public final class Services {
                 }
             }
         }
-        if (!found) {
+        if (!found && !RemoteServices.unbind(connection)) {
             throw new IllegalArgumentException("Service not registered: " + connection);
         }
     }
@@ -446,7 +455,15 @@ public final class Services {
                     sRecords.remove(r.info.name);
                 }
                 s.onDestroy();
+                AppThread.idle();
             }
         });
+    }
+
+    /** Whether no service runs (none created, started or bound). */
+    static boolean isIdle() {
+        synchronized (sLock) {
+            return sRecords.isEmpty();
+        }
     }
 }

@@ -14,7 +14,8 @@
 //! Frames from an app (the header fields each kind uses; others are zero):
 //! - [`HELLO`] `uid`, data = package name: only from the trusted side that opened the
 //!   connection, as its first frame; answered by [`WELCOME`] (`pid` = the virtual pid).
-//! - [`TRANSACT`] `handle`, `code`, `flags`, `thread` (the sending thread), `txn` (its own
+//! - [`TRANSACT`] `handle` (0: the broker's activity manager, whose calls it reads itself),
+//!   `code`, `flags`, `thread` (the sending thread), `txn` (its own
 //!   id, echoed in the reply), `aux` (the broker id of the transaction this thread is
 //!   handling, 0 for none: nested calls back into a waiting caller run on its thread).
 //! - [`REPLY`] `txn` (the broker id of the transaction answered), `status`, data, objects.
@@ -24,7 +25,12 @@
 //!   = full name (`<package>/<name>`); [`STATS`] `txn`. Answered by [`REPLIED`].
 //!
 //! Frames from the broker:
-//! - [`WELCOME`] `uid`, `pid`.
+//! - [`WELCOME`] `uid`, `pid` (the virtual pid the broker stamps the process's calls with:
+//!   unique per broker, so `Binder.getCallingPid()` tells processes apart. It is not
+//!   `Process.myPid()`, which stays the kernel's pid in the app's sandbox, as `killProcess`,
+//!   `/proc/self` and native code need, and which another app's sandbox may repeat; so the
+//!   framework decides permissions by uid only, and a process's calls to its own binders
+//!   never cross the broker.)
 //! - [`TRANSACTION`] `aux` (the target binder's cookie), `code`, `flags`, `uid`/`pid` (the
 //!   caller, stamped by the broker), `thread` (the thread to run it on, 0 for any), `txn`
 //!   (the broker id to reply with; 0 for one-way calls).
@@ -79,6 +85,8 @@ pub const PERMISSION_DENIED: i32 = -1;
 pub const NOT_FOUND: i32 = -2;
 pub const TOO_LARGE: i32 = -7;
 pub const BAD_HANDLE: i32 = -9;
+/// A connection's cap on binders or handles is reached.
+pub const NO_MEMORY: i32 = -12;
 pub const ALREADY_EXISTS: i32 = -17;
 pub const BAD_FRAME: i32 = -22;
 pub const DEAD_OBJECT: i32 = -32;

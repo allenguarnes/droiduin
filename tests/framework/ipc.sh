@@ -18,13 +18,29 @@
 # - B's exit fires A's death recipient and later calls throw DeadObjectException.
 # Then the same client unsandboxed (DROIDUIN_NO_USERNS=1: A opens its connection itself)
 # against a new B, and the broker exits once both are gone (idle exit).
+#
+# Cross-app components (the broker's activity manager), with ipc-c, which has no launcher
+# activity and is never started here: ipc-a's ComponentsActivity binds ipc-c's service,
+# which starts ipc-c in the background (no window; its log shows the start, onBind, onUnbind,
+# onDestroy and its idle exit), calls it, binds it implicitly, is refused a service guarded by
+# a permission it lacks, starts and stops it; sends an ordered broadcast through ipc-c's
+# manifest receiver (result code and data back) whose PONG reaches A's runtime receiver;
+# queries ipc-c's provider (its read permission held, its signature write permission not:
+# insert refused) and reads a file from it; reaches a non-exported provider only for the URI
+# ipc-c granted; has ipc-c send A's PendingIntent (to a receiver only A can reach; the creator
+# ipc-c sees is A); gets an activity result from ipc-c (a no-UI activity); then, ipc-c idle and
+# gone, an implicit broadcast wakes ipc-c's manifest receiver only with
+# FLAG_INCLUDE_STOPPED_PACKAGES (goAsync), and ipc-c exits idle again.
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
+# Apps the broker starts inherit its environment: never a window on the desktop.
+unset WAYLAND_DISPLAY DISPLAY
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/ipc-b/build.sh > /dev/null
 sh tests/apks/ipc-a/build.sh > /dev/null
+sh tests/apks/ipc-c/build.sh > /dev/null
 cargo build -q -p droiduin -p system
 
 t=$PWD/target/framework-tests/ipc
@@ -42,6 +58,7 @@ fi
 d="target/debug/droiduin"
 $d install --framework target/framework tests/apks/ipc-b/build/ipc-b.apk > /dev/null 2>&1
 $d install --framework target/framework tests/apks/ipc-a/build/ipc-a.apk > /dev/null 2>&1
+$d install --framework target/framework tests/apks/ipc-c/build/ipc-c.apk > /dev/null 2>&1
 
 fail=0
 bpid=""
@@ -136,10 +153,76 @@ else
     fail=1
 fi
 
+# Cross-app components (see the top). ipc-c's processes log to the prefix (`run --log`).
+timeout 300 $d run --framework target/framework -J-Ddroiduin.headless=1 \
+    com.example.ipc.a --component com.example.ipc.a.ComponentsActivity \
+    > "$t/components.log" 2>&1 || {
+    echo "FAIL: ipc-a components exited nonzero:" >&2
+    cat "$t/components.log" >&2
+    exit 1
+}
+want="D/IpcA: bound true .EchoService remote true
+D/IpcA: echo true
+D/IpcA: implicit same binder true
+D/IpcA: guarded refused
+D/IpcA: started .EchoService
+D/IpcA: stopped true
+D/IpcA: ordered result 2 a,c
+D/IpcA: pong from c
+D/IpcA: query 2 rows, first hello, provider saw me true
+D/IpcA: type vnd.android.cursor.dir/vnd.example.note
+D/IpcA: insert refused
+D/IpcA: file file from c
+D/IpcA: files before grant refused
+D/IpcA: granted secret
+D/IpcA: ungranted refused
+D/IpcA: private receiver got pending intent
+D/IpcA: pending creator com.example.ipc.a mine true sent 1 delivered true
+D/IpcA: result 7 42 x!
+D/IpcA: unbound
+D/IpcA: woke"
+# The PONG may arrive before or after the ordered result.
+check components "$(printf '%s\n' "$want" | sort)" \
+    "$(grep -e '^D/IpcA: ' -e '^E/IpcA: ' "$t/components.log" | sort)"
+clog="$DROIDUIN_ROOT/log/com.example.ipc.c.log"
+for _ in $(seq 120); do
+    [ "$(cat "$clog"* 2> /dev/null | grep -c 'Nothing runs: exiting')" -ge 2 ] && break
+    sleep 0.5
+done
+want="I/Launcher: Started in the background for another app
+D/IpcC: EchoService onCreate
+D/IpcC: EchoService onBind null
+D/IpcC: EchoService onBind com.example.ipc.c.ECHO
+D/IpcC: EchoService onStartCommand s1
+D/IpcC: ping ordered true
+I/Launcher: Starting com.example.ipc.c/.ResultActivity for com.example.ipc.a
+D/IpcC: ResultActivity for x
+D/IpcC: EchoService onUnbind
+D/IpcC: EchoService onDestroy
+I/AppThread: Nothing runs: exiting
+I/Launcher: Started in the background for another app
+D/IpcC: woken 2
+I/AppThread: Nothing runs: exiting"
+# Oldest log first: the first background start rotated to .log.1.
+check "ipc-c lifecycle" "$want" "$(cat "$clog.1" "$clog" 2> /dev/null \
+    | grep -e '^D/IpcC: ' -e '^E/IpcC: ' -e 'Started in the background' \
+        -e 'Starting com.example' -e 'Nothing runs')"
+# The process ends after its last line (the VM exits, a recording run writes the AOT cache):
+# under load that takes a while.
+clock="$DROIDUIN_ROOT/data/data/com.example.ipc.c/.droiduin_launch.lock"
+for _ in $(seq 60); do
+    flock -n "$clock" true && break
+    sleep 0.5
+done
+if ! flock -n "$clock" true; then
+    echo "FAIL: ipc-c still runs after its idle exit" >&2
+    fail=1
+fi
+
 if [ $fail -ne 0 ]; then
-    for f in "$t"/*.log; do
+    for f in "$t"/*.log "$DROIDUIN_ROOT"/log/*.log*; do
         echo "--- $f" >&2
-        grep -e IpcA -e IpcB -e Binder -e droiduin-system -e Exception -e '^W/' -e '^E/' "$f" \
+        grep -e IpcA -e IpcB -e IpcC -e AppThread -e Launcher -e Binder -e droiduin-system -e Exception -e '^W/' -e '^E/' "$f" \
             | head -60 >&2 || true
     done
     exit 1

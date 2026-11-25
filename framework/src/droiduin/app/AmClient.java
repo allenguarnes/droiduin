@@ -1,0 +1,454 @@
+package droiduin.app;
+
+import android.content.ComponentName;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.net.Uri;
+import android.os.IBinder;
+import android.os.Parcel;
+import android.os.RemoteException;
+import android.os.ServiceManager;
+import android.util.Log;
+
+import java.util.Iterator;
+
+/**
+ * Calls to droiduin-system's activity manager (crates/system/src/broker/am): Android's
+ * system-server role for components across apps, which the broker plays because only it is
+ * trusted. Handle 0 of the process's broker connection, opened on first use; its parcels are
+ * read by the broker, so their layout here and there must match (codes and statuses mirror
+ * crates/system/src/broker/am/mod.rs).
+ *
+ * <p>An intent travels as its summary, which the broker resolves (action, data, type,
+ * package, component, flags, categories), then the {@link Intent} parcel itself, always
+ * last. A receiving process reads it back with {@link #readIntent}, which takes the summary's
+ * fields over the parcel's, so the target acts on what the broker checked.
+ */
+public final class AmClient {
+    private static final String TAG = "AmClient";
+
+    // Calls to the activity manager.
+    static final int ATTACH = 1;
+    static final int DETACH = 2;
+    static final int START_SERVICE = 3;
+    static final int STOP_SERVICE = 4;
+    static final int BIND_SERVICE = 5;
+    static final int UNBIND_SERVICE = 6;
+    static final int PUBLISH_SERVICE = 7;
+    static final int REGISTER_RECEIVER = 8;
+    static final int UNREGISTER_RECEIVER = 9;
+    static final int BROADCAST = 10;
+    static final int FINISH_RECEIVER = 11;
+    static final int GET_PROVIDER = 12;
+    static final int PUBLISH_PROVIDER = 13;
+    static final int CHECK_PROVIDER = 14;
+    static final int GRANT_URI = 15;
+    static final int START_ACTIVITY = 16;
+    static final int ACTIVITY_RESULT = 17;
+    static final int CHECK_PERMISSION = 18;
+    static final int BINDER_OWNER = 19;
+    static final int REVOKE_URI = 20;
+
+    // Its calls to an application thread...
+    static final int SCHEDULE_START_SERVICE = 1;
+    static final int SCHEDULE_STOP_SERVICE = 2;
+    static final int SCHEDULE_BIND_SERVICE = 3;
+    static final int SCHEDULE_UNBIND_SERVICE = 4;
+    static final int SCHEDULE_RECEIVER = 5;
+    static final int SCHEDULE_GET_PROVIDER = 6;
+    static final int SCHEDULE_ACTIVITY = 7;
+    // ...to a service connection, a registered receiver, a result receiver.
+    static final int CONNECTED = 1;
+    static final int DISCONNECTED = 2;
+    static final int PERFORM_RECEIVE = 1;
+    static final int SEND_RESULT = 1;
+
+    // Statuses in replies.
+    static final int RESULT_OK = 0;
+    static final int RESULT_NOT_FOUND = -1;
+    static final int RESULT_DENIED = -2;
+    static final int RESULT_FAILED = -3;
+
+    /** The uid the broker stamps its own calls with ({@code Process.SYSTEM_UID}). */
+    static final int SYSTEM_UID = 1000;
+
+    private AmClient() {}
+
+    /** Whether the calling binder transaction comes from the activity manager. */
+    static boolean fromSystem() {
+        return android.os.Binder.getCallingUid() == SYSTEM_UID
+                && android.os.Binder.getCallingPid() == 0;
+    }
+
+    /** A synchronous call; the reply, positioned at its start (the caller recycles it). */
+    static Parcel call(int code, Parcel data) throws RemoteException {
+        IBinder am = ServiceManager.activityManager();
+        Parcel reply = Parcel.obtain();
+        try {
+            am.transact(code, data, reply, 0);
+        } catch (RemoteException | RuntimeException e) {
+            reply.recycle();
+            throw e;
+        }
+        reply.setDataPosition(0);
+        return reply;
+    }
+
+    /** A one-way call; failures are logged. */
+    static void post(int code, Parcel data) {
+        try {
+            ServiceManager.activityManager().transact(code, data, null, IBinder.FLAG_ONEWAY);
+        } catch (RemoteException | RuntimeException e) {
+            Log.w(TAG, "Call " + code + " to droiduin-system failed: " + e);
+        } finally {
+            data.recycle();
+        }
+    }
+
+    /** A synchronous call answered with one int; {@code fallback} when it fails. */
+    static int callInt(int code, Parcel data, int fallback) {
+        try {
+            Parcel reply = call(code, data);
+            try {
+                return reply.dataAvail() >= 4 ? reply.readInt() : fallback;
+            } finally {
+                reply.recycle();
+            }
+        } catch (RemoteException e) {
+            Log.w(TAG, "Call " + code + " to droiduin-system failed: " + e);
+            return fallback;
+        } finally {
+            data.recycle();
+        }
+    }
+
+    // ---- intents ----
+
+    /** Writes {@code intent}'s summary, then the intent; {@code type} is its resolved type. */
+    static void writeIntent(Parcel p, Intent intent, String type) {
+        p.writeString(intent.getAction());
+        Uri data = intent.getData();
+        p.writeString(data != null ? data.toString() : null);
+        p.writeString(type);
+        p.writeString(intent.getPackage());
+        ComponentName c = intent.getComponent();
+        p.writeString(c != null ? c.getPackageName() : null);
+        p.writeString(c != null ? c.getClassName() : null);
+        p.writeInt(intent.getFlags());
+        java.util.Set<String> categories = intent.getCategories();
+        p.writeInt(categories != null ? categories.size() : 0);
+        if (categories != null) {
+            for (Iterator<String> it = categories.iterator(); it.hasNext();) {
+                p.writeString(it.next());
+            }
+        }
+        intent.writeToParcel(p, 0);
+    }
+
+    /**
+     * Reads what {@link #writeIntent} wrote; the summary's action, data, type, package,
+     * component and categories win over the parcel's. Extras load with {@code loader}.
+     */
+    static Intent readIntent(Parcel p, ClassLoader loader) {
+        String action = p.readString();
+        String data = p.readString();
+        String type = p.readString();
+        String pkg = p.readString();
+        String componentPackage = p.readString();
+        String componentClass = p.readString();
+        p.readInt();
+        int n = p.readInt();
+        java.util.ArrayList<String> categories = new java.util.ArrayList<>(Math.max(n, 0));
+        for (int i = 0; i < n; i++) {
+            categories.add(p.readString());
+        }
+        Intent intent = Intent.CREATOR.createFromParcel(p);
+        intent.setAction(action);
+        intent.setDataAndType(data != null ? Uri.parse(data) : null, type);
+        intent.setPackage(pkg);
+        intent.setComponent(componentPackage != null && componentClass != null
+                ? new ComponentName(componentPackage, componentClass) : null);
+        java.util.Set<String> old = intent.getCategories();
+        if (old != null) {
+            for (String c : new java.util.ArrayList<>(old)) {
+                intent.removeCategory(c);
+            }
+        }
+        for (String c : categories) {
+            intent.addCategory(c);
+        }
+        if (loader != null) {
+            intent.setExtrasClassLoader(loader);
+        }
+        return intent;
+    }
+
+    /** {@code intent}'s type, as {@code Intent.resolveType} with the app's resolver. */
+    static String typeOf(Intent intent) {
+        android.app.Application app = Services.application();
+        return app != null ? intent.resolveTypeIfNeeded(app.getContentResolver())
+                : intent.getType();
+    }
+
+    /** A parcel long as the broker writes ids. */
+    static long readId(Parcel p) {
+        return p.readLong();
+    }
+
+    // ---- requests ----
+
+    /** Throws the SecurityException a refused request means on Android. */
+    static void checkAllowed(int status, String what, Intent intent) {
+        if (status == RESULT_DENIED) {
+            throw new SecurityException("Not allowed to " + what + " " + intent
+                    + ": permission denied or not exported");
+        }
+    }
+
+    /**
+     * {@code startService} of another app's service: its component, or null when none
+     * matches. Throws SecurityException when not allowed.
+     */
+    static ComponentName startService(Intent intent) {
+        return serviceRequest(START_SERVICE, intent, "start service");
+    }
+
+    static boolean stopService(Intent intent) {
+        Parcel p = Parcel.obtain();
+        writeIntent(p, intent, typeOf(intent));
+        int status = callInt(STOP_SERVICE, p, 0);
+        checkAllowed(status, "stop service", intent);
+        return status == 1;
+    }
+
+    /** {@code bindService} of another app's service, for {@code connection}'s binder. */
+    static boolean bindService(Intent intent, IBinder connection, int flags) {
+        Parcel p = Parcel.obtain();
+        p.writeStrongBinder(connection);
+        p.writeInt(flags);
+        return componentReply(BIND_SERVICE, p, intent, "bind to service") != null;
+    }
+
+    static void unbindService(IBinder connection) {
+        Parcel p = Parcel.obtain();
+        p.writeStrongBinder(connection);
+        callInt(UNBIND_SERVICE, p, 0);
+    }
+
+    private static ComponentName serviceRequest(int code, Intent intent, String what) {
+        return componentReply(code, Parcel.obtain(), intent, what);
+    }
+
+    /** Sends {@code p} plus {@code intent}; the component of a status-and-component reply. */
+    private static ComponentName componentReply(int code, Parcel p, Intent intent, String what) {
+        writeIntent(p, intent, typeOf(intent));
+        try {
+            Parcel reply = call(code, p);
+            try {
+                int status = reply.readInt();
+                checkAllowed(status, what, intent);
+                if (status != RESULT_OK) {
+                    return null;
+                }
+                return new ComponentName(reply.readString(), reply.readString());
+            } finally {
+                reply.recycle();
+            }
+        } catch (RemoteException e) {
+            Log.w(TAG, "Unable to " + what + " " + intent + ": " + e);
+            return null;
+        } finally {
+            p.recycle();
+        }
+    }
+
+    /** The broker's {@code START_ACTIVITY}: the status (see {@code RESULT_*}). */
+    static int startActivity(Intent intent, IBinder resultTo, int requestCode) {
+        Parcel p = Parcel.obtain();
+        p.writeStrongBinder(resultTo);
+        p.writeInt(requestCode);
+        writeIntent(p, intent, typeOf(intent));
+        return callInt(START_ACTIVITY, p, RESULT_FAILED);
+    }
+
+    static void activityResult(long id, int resultCode, Intent data) {
+        if (Log.DIAGNOSTICS) {
+            Log.i(TAG, "Result " + resultCode + " to another app");
+        }
+        Parcel p = Parcel.obtain();
+        p.writeLong(id);
+        p.writeInt(resultCode);
+        p.writeInt(data != null ? 1 : 0);
+        if (data != null) {
+            writeIntent(p, data, typeOf(data));
+        }
+        post(ACTIVITY_RESULT, p);
+    }
+
+    /** Registers runtime receiver {@code receiver} (a binder) with its filter. */
+    static boolean registerReceiver(IBinder receiver, IntentFilter filter, String permission) {
+        Parcel p = Parcel.obtain();
+        p.writeStrongBinder(receiver);
+        p.writeString(permission);
+        p.writeInt(filter.getPriority());
+        writeList(p, filter.actionsIterator(), filter.countActions());
+        writeList(p, filter.categoriesIterator(), filter.countCategories());
+        writeList(p, filter.schemesIterator(), filter.countDataSchemes());
+        writeList(p, filter.typesIterator(), filter.countDataTypes());
+        int hosts = filter.countDataAuthorities();
+        p.writeInt(hosts);
+        for (int i = 0; i < hosts; i++) {
+            IntentFilter.AuthorityEntry a = filter.getDataAuthority(i);
+            p.writeString(a.getHost());
+            p.writeInt(a.getPort());
+        }
+        int paths = filter.countDataPaths();
+        p.writeInt(paths);
+        for (int i = 0; i < paths; i++) {
+            android.os.PatternMatcher m = filter.getDataPath(i);
+            p.writeInt(switch (m.getType()) {
+                case android.os.PatternMatcher.PATTERN_LITERAL -> 0;
+                case android.os.PatternMatcher.PATTERN_PREFIX -> 1;
+                case android.os.PatternMatcher.PATTERN_SIMPLE_GLOB -> 2;
+                default -> 3;
+            });
+            p.writeString(m.getPath());
+        }
+        return callInt(REGISTER_RECEIVER, p, RESULT_FAILED) == RESULT_OK;
+    }
+
+    private static void writeList(Parcel p, Iterator<String> it, int n) {
+        p.writeInt(n);
+        for (int i = 0; i < n && it != null && it.hasNext(); i++) {
+            p.writeString(it.next());
+        }
+    }
+
+    static void unregisterReceiver(IBinder receiver) {
+        Parcel p = Parcel.obtain();
+        p.writeStrongBinder(receiver);
+        callInt(UNREGISTER_RECEIVER, p, 0);
+    }
+
+    /**
+     * Sends {@code intent} to the receivers of other apps: how many it goes to (0 for a
+     * protected system broadcast, which the broker refuses from apps). An ordered one with
+     * none calls nothing back.
+     */
+    static int broadcast(Intent intent, String receiverPermission, boolean ordered,
+            IBinder resultTo, int code, String data) {
+        Parcel p = Parcel.obtain();
+        p.writeInt(ordered ? 1 : 0);
+        p.writeString(receiverPermission);
+        p.writeStrongBinder(resultTo);
+        p.writeInt(code);
+        p.writeString(data);
+        writeIntent(p, intent, typeOf(intent));
+        try {
+            Parcel reply = call(BROADCAST, p);
+            try {
+                int status = reply.readInt();
+                if (status == RESULT_DENIED && Log.DIAGNOSTICS) {
+                    Log.i(TAG, "Protected broadcast " + intent.getAction()
+                            + " stays in this app");
+                }
+                return status == RESULT_OK ? reply.readInt() : 0;
+            } finally {
+                reply.recycle();
+            }
+        } catch (RemoteException e) {
+            Log.w(TAG, "Broadcast " + intent + " not sent to other apps: " + e);
+            return 0;
+        } finally {
+            p.recycle();
+        }
+    }
+
+    static void finishReceiver(long id, int code, String data, boolean abort) {
+        Parcel p = Parcel.obtain();
+        p.writeLong(id);
+        p.writeInt(code);
+        p.writeString(data);
+        p.writeInt(abort ? 1 : 0);
+        post(FINISH_RECEIVER, p);
+    }
+
+    /** Another app's provider for {@code authority}: its binder and component, or null. */
+    static Object[] getProvider(String authority) {
+        Parcel p = Parcel.obtain();
+        p.writeString(authority);
+        try {
+            Parcel reply = call(GET_PROVIDER, p);
+            try {
+                int status = reply.readInt();
+                if (status == RESULT_DENIED) {
+                    throw new SecurityException("Permission Denial: opening provider "
+                            + authority + " that is not exported");
+                }
+                if (status != RESULT_OK) {
+                    return null;
+                }
+                ComponentName name = new ComponentName(reply.readString(), reply.readString());
+                IBinder binder = reply.readStrongBinder();
+                return binder != null ? new Object[] {binder, name} : null;
+            } finally {
+                reply.recycle();
+            }
+        } catch (RemoteException e) {
+            Log.w(TAG, "Provider " + authority + " not reached: " + e);
+            return null;
+        } finally {
+            p.recycle();
+        }
+    }
+
+    /** Whether {@code uid} may read (or write) {@code uri} of this app's provider. */
+    static boolean checkProvider(int uid, Uri uri, boolean write) {
+        Parcel p = Parcel.obtain();
+        p.writeInt(uid);
+        p.writeString(uri.toString());
+        p.writeInt(write ? 1 : 0);
+        return callInt(CHECK_PROVIDER, p, -1) == 0;
+    }
+
+    static boolean grantUri(String pkg, Uri uri, int modeFlags) {
+        Parcel p = Parcel.obtain();
+        p.writeString(pkg);
+        p.writeString(uri.toString());
+        p.writeInt(modeFlags);
+        return callInt(GRANT_URI, p, RESULT_FAILED) == RESULT_OK;
+    }
+
+    static void revokeUri(Uri uri, int modeFlags) {
+        Parcel p = Parcel.obtain();
+        p.writeString(uri.toString());
+        p.writeInt(modeFlags);
+        callInt(REVOKE_URI, p, 0);
+    }
+
+    /** Whether app uid {@code uid} holds {@code permission}, as the broker knows. */
+    static boolean checkPermission(String permission, int uid) {
+        Parcel p = Parcel.obtain();
+        p.writeString(permission);
+        p.writeInt(uid);
+        return callInt(CHECK_PERMISSION, p, -1) == 0;
+    }
+
+    /** The uid and package of the process owning {@code binder}; {@code {-1, null}} if gone. */
+    public static Object[] binderOwner(IBinder binder) {
+        Parcel p = Parcel.obtain();
+        p.writeStrongBinder(binder);
+        try {
+            Parcel reply = call(BINDER_OWNER, p);
+            try {
+                return new Object[] {reply.readInt(), reply.readString()};
+            } finally {
+                reply.recycle();
+            }
+        } catch (RemoteException e) {
+            return new Object[] {-1, null};
+        } finally {
+            p.recycle();
+        }
+    }
+}

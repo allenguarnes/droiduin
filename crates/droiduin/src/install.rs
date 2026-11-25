@@ -319,6 +319,7 @@ fn install_files(
         }
     }
     store_signers(&base, app_dir)?;
+    crate::components::store(&base, app_dir)?;
     let mut jar = AppJar::check(&base, app_dir, libraries)?;
     if !jar.current {
         crate::cds::remove_caches(app_dir, None);

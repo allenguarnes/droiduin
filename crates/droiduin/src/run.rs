@@ -15,6 +15,11 @@
 //! anything else starts. Its processes (`supervisor`) fork from here after the sandbox setup,
 //! each starting its own VM.
 //!
+//! `--background` starts the app for another app's component (the `droiduin-system`
+//! broker runs it so): no window and no launcher activity until an activity starts, so apps
+//! without one run too; the framework attaches to the broker and ends the process once
+//! nothing runs in it. A running app gets `--background` as its launch message instead.
+//!
 //! `--log` (desktop entries and the hub launch apps with it) sends the process's stdout and
 //! stderr, Java, Rust and native code alike, to `log/<pkg>.log` in the prefix, keeping nine
 //! earlier runs as `.log.1` (the run before) to `.log.9`, so a crash leaves a trace. Only the
@@ -106,11 +111,12 @@ pub fn run(args: &[String]) -> Result<()> {
     let launched = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
-    let (mut log, mut detailed, mut args) = (false, false, args);
+    let (mut log, mut detailed, mut background, mut args) = (false, false, false, args);
     while let [flag, rest @ ..] = args {
         match flag.as_str() {
             "--log" => log = true,
             "--verbose" => detailed = true,
+            "--background" => background = true,
             _ => break,
         }
         args = rest;
@@ -120,6 +126,10 @@ pub fn run(args: &[String]) -> Result<()> {
         return Err(USAGE.into());
     };
     let mut intent = launch::Intent::parse(intent_opts)?;
+    if background {
+        // The Launcher's (and a running app's launch message's) marker; no intent options.
+        intent.args = vec!["--background".to_owned()];
+    }
     let mut prefix = Prefix::from_env()?;
     // The sandbox binds parts of the prefix at their paths: use the ones the kernel sees.
     if let Ok(root) = prefix.root.canonicalize() {
@@ -151,12 +161,16 @@ pub fn run(args: &[String]) -> Result<()> {
             }
         }
     }
-    let Some(activity) = manifest.activity.clone() else {
-        return Err(format!(
-            "{}: no launcher activity: it is not an app",
-            manifest.package
-        )
-        .into());
+    let activity = match (manifest.activity.clone(), background) {
+        (Some(activity), _) => activity,
+        (None, true) => String::new(),
+        (None, false) => {
+            return Err(format!(
+                "{}: no launcher activity: it is not an app",
+                manifest.package
+            )
+            .into());
+        }
     };
     let data_dir = prefix.data_dir(&manifest.package);
     if let Some(id) = &intent.shortcut {
@@ -205,6 +219,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut jar = AppJar::check(&apk, &app_dir, &libraries)?;
     fs::create_dir_all(&app_dir)?;
     install::extract_native_libs(&apk, &app_dir)?;
+    crate::components::ensure(&apk, &app_dir);
     install::link_lib_dir(&app_dir.join("lib"), &data_dir)?;
     crate::app_locales::ensure(&apk, &manifest, &app_dir);
 

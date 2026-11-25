@@ -72,6 +72,8 @@ public final class Launcher {
     /** The record that started this one for a result ({@code mRequestCode}), or null. */
     final Launcher mResultTo;
     final int mRequestCode;
+    /** Started for another app's {@code startActivityForResult}: the broker's result id. */
+    long mRemoteResult;
     /** Lifecycle state: one of the {@code STATE_*} below. */
     private int mState = STATE_NEW;
     /** {@code recreate()} or a configuration change while not resumed: relaunch on resume. */
@@ -83,6 +85,17 @@ public final class Launcher {
     private final java.util.ArrayList<Result> mResults = new java.util.ArrayList<>();
 
     private record Result(int requestCode, int resultCode, Intent data) {}
+
+    /** The launch option of a start in the background ({@code droiduin run --background}). */
+    private static final String BACKGROUND = "--background";
+
+    /** What a later task needs (the process's first one may end; see {@link #openTask}). */
+    private record AppState(AppAccess access, String packageName, String apkPath, File dataDir,
+            ClassLoader loader, Looper mainLooper, ContextImpl.SharedResources resources,
+            Application app, ApplicationPackageManager pm, String activityClass, int theme,
+            String label, boolean headless) {}
+
+    private static AppState sState;
 
     /** Later launches ({@link #onLaunch}): queued until the task runs; guarded by the class. */
     private static java.util.ArrayList<String[]> sLaunches = new java.util.ArrayList<>();
@@ -600,6 +613,8 @@ public final class Launcher {
         warmJdkCaches();
         final boolean headless = "1".equals(System.getProperty("droiduin.headless"))
                 || System.getenv("WAYLAND_DISPLAY") == null;
+        // Started by droiduin-system for another app: no window until an activity starts.
+        final boolean background = args.length > 8 && BACKGROUND.equals(args[8]);
         final ContextImpl.SharedResources resources = new ContextImpl.SharedResources(apkPath,
                 System.getProperty("droiduin.framework_res"), defaultMetrics(headless));
         Permissions.init(packageName, resources::requestedPermissions);
@@ -613,11 +628,11 @@ public final class Launcher {
                     }
                 });
         // The window comes first: its configure sets the density that inflation uses.
-        droiduin.display.Window window = headless ? null
+        droiduin.display.Window window = headless || background ? null
                 : droiduin.display.Window.open(title(label, packageName, resources),
                         packageName, resources.get(), theme,
                         () -> resources.applicationInfo(packageName, dataDir).icon);
-        if (window == null) {
+        if (window == null && !background) {
             window = droiduin.display.Window.headless(resources.get());
         }
         ContextImpl appContext =
@@ -632,8 +647,19 @@ public final class Launcher {
         // AOSP handleBindApplication: providers between attachBaseContext and onCreate.
         Broadcasts.registerManifest(app, pm);
         Services.init(app, appContext, pm);
+        AppThread.init(mainLooper);
         Providers.install(app, pm);
         app.onCreate();
+        sState = new AppState(access, packageName, apkPath, dataDir, loader, mainLooper,
+                resources, app, pm, activityClass, theme, label, headless);
+        if (background) {
+            Log.i(TAG, "Started in the background for another app");
+            startLaunches(packageName, null, mainLooper);
+            Processes.startInbox(new Handler(mainLooper), loader);
+            AppThread.attach();
+            Looper.loop();
+            return;
+        }
 
         android.content.pm.ActivityInfo info = null;
         Intent intent = null;
@@ -713,6 +739,78 @@ public final class Launcher {
     }
 
     /**
+     * Main thread: a new task for this app's activity {@code intent} (its component set),
+     * started for another app, whose result goes to the broker's result {@code remoteResult}
+     * (0: none). Joins the running task if there is one.
+     */
+    static void startForOtherApp(Intent intent, String caller, long remoteResult) {
+        Log.i(TAG, "Starting " + intent.getComponent().flattenToShortString() + " for "
+                + caller);
+        if (ActivityTask.isRunning()) {
+            ActivityTask.startForOtherApp(intent, remoteResult);
+            return;
+        }
+        java.util.List<android.content.pm.ResolveInfo> found = sState.pm.queryOwn(intent, 0);
+        if (found.isEmpty()) {
+            Log.w(TAG, "No activity for " + intent);
+            if (remoteResult != 0) {
+                AmClient.activityResult(remoteResult, android.app.Activity.RESULT_CANCELED, null);
+            }
+            return;
+        }
+        openTask(found.get(0).activityInfo, intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                remoteResult);
+    }
+
+    /** Main thread: a new task for a launch's {@code intent}, or the launcher activity. */
+    private static void openLaunchTask(Intent intent) {
+        AppState st = sState;
+        android.content.pm.ActivityInfo info = null;
+        if (intent != null) {
+            java.util.List<android.content.pm.ResolveInfo> found = st.pm.queryOwn(intent,
+                    android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+            if (!found.isEmpty()) {
+                info = found.get(0).activityInfo;
+                intent.setComponent(new ComponentName(st.packageName, info.name));
+            }
+        }
+        if (info == null) {
+            ManifestInfo.ActivityEntry entry = st.activityClass.isEmpty() ? null
+                    : st.pm.activity(new ComponentName(st.packageName, st.activityClass));
+            if (entry == null) {
+                Log.w(TAG, "Nothing to launch: the app has no launcher activity");
+                return;
+            }
+            info = entry.info;
+            intent = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                    .setComponent(new ComponentName(st.packageName, info.name));
+        }
+        openTask(info, intent, 0);
+    }
+
+    /** Main thread: opens a window and a task whose first activity is {@code info}. */
+    private static void openTask(android.content.pm.ActivityInfo info, Intent intent,
+            long remoteResult) {
+        AppState st = sState;
+        droiduin.display.Window window = st.headless ? null
+                : droiduin.display.Window.open(title(st.label, st.packageName, st.resources),
+                        st.packageName, st.resources.get(), st.theme,
+                        () -> st.resources.applicationInfo(st.packageName, st.dataDir).icon);
+        if (window == null) {
+            window = droiduin.display.Window.headless(st.resources.get());
+        }
+        ActivityTask task = new ActivityTask(st.packageName, st.pm, window, st.mainLooper);
+        Launcher launcher = new Launcher(st.access, st.packageName, st.apkPath, st.dataDir,
+                st.loader, st.mainLooper, st.resources, st.app, window, task, info, intent,
+                null, -1);
+        launcher.mRemoteResult = remoteResult;
+        task.start(launcher, new java.util.ArrayList<>(), new java.util.ArrayList<>());
+        synchronized (Launcher.class) {
+            sLaunchTask = task;
+        }
+    }
+
+    /**
      * A later {@code droiduin run} of this package (any thread): its activation token (empty
      * for none), then its intent options. Delivered on the main thread once the task runs.
      */
@@ -745,13 +843,25 @@ public final class Launcher {
             @Override
             public void run() {
                 String token = message[0].isEmpty() ? null : message[0];
-                if (message.length == 1) {
+                if (message.length == 2 && BACKGROUND.equals(message[1])) {
+                    // droiduin-system has work for this app (see AppThread).
+                    AppThread.attach();
+                    return;
+                }
+                Intent intent = message.length == 1 ? null
+                        : parseIntent(sLaunchPackage, message, 1)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (!ActivityTask.isRunning()) {
+                    // Only in the background so far, or the last task ended.
+                    ActivityTask.offerActivationToken(token);
+                    openLaunchTask(intent);
+                    return;
+                }
+                if (intent == null) {
                     Log.i(TAG, "Launched again: raising the window");
                     sLaunchTask.raise(token);
                     return;
                 }
-                Intent intent = parseIntent(sLaunchPackage, message, 1)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 Log.i(TAG, "Launched again with " + intent);
                 sLaunchTask.startExternal(intent, token);
             }

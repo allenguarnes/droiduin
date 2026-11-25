@@ -20,7 +20,11 @@ struct App {
 }
 
 fn broker() -> Broker {
-    Broker::new(epoll::create(epoll::CreateFlags::CLOEXEC).unwrap())
+    Broker::new(
+        epoll::create(epoll::CreateFlags::CLOEXEC).unwrap(),
+        None,
+        None,
+    )
 }
 
 /// A welcomed connection for `package` (uid `uid`).
@@ -437,4 +441,44 @@ fn forwards_descriptors_and_data_in_a_memfd() {
     let mut piped = [0u8; 7];
     rustix::io::read(&fds[0], &mut piped).unwrap();
     assert_eq!(&piped, b"through");
+}
+
+#[test]
+fn caps_nodes_per_connection() {
+    let mut b = broker();
+    let owner = app(&mut b, 10_001, "com.example.owner");
+    let flooder = app(&mut b, 10_002, "com.example.flooder");
+    let target = share(&mut b, &owner, 1, "svc", &flooder, "com.example.owner");
+    let frame = protocol::MAX_OBJECTS;
+    let mut next = 100u64;
+    let mut send = |b: &mut Broker, txn: u64| {
+        let objects: Vec<Object> = (0..frame)
+            .map(|_| {
+                next += 1;
+                binder(next)
+            })
+            .collect();
+        pump(b, &flooder, call(target, 1, txn, 0), &objects, &[]);
+    };
+    // Up to the cap, every binder becomes a node.
+    for i in 0..super::NODES_MAX / frame {
+        send(&mut b, i as u64 + 10);
+        // The owner reads each call (so its socket doesn't fill) and replies.
+        let (h, ..) = take(&owner);
+        assert_eq!(h.kind, protocol::TRANSACTION);
+        let reply = Header {
+            kind: protocol::REPLY,
+            txn: h.txn,
+            ..Header::default()
+        };
+        pump(&mut b, &owner, reply, &[], &[]);
+        assert_eq!(take(&flooder).0.status, protocol::OK);
+    }
+    // One more frame of new binders is refused, and the broker grew no further.
+    let nodes = b.stats().nodes;
+    send(&mut b, 9999);
+    let (h, ..) = take(&flooder);
+    assert_eq!((h.kind, h.status), (protocol::REPLIED, protocol::NO_MEMORY));
+    assert_eq!(b.stats().nodes, nodes);
+    assert!(try_take(&owner).is_none());
 }

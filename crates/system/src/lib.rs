@@ -4,4 +4,6 @@
 //! (`src/main.rs`, `src/broker/`).
 
 pub mod client;
+pub mod index;
+pub mod intent;
 pub mod protocol;

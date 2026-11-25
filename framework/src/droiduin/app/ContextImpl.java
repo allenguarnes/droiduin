@@ -307,7 +307,9 @@ public final class ContextImpl extends Context {
 
     @Override
     public int checkCallingOrSelfPermission(String p0) {
-        return checkPermission(p0, android.os.Process.myPid(), ownUid());
+        // Outside an incoming call the calling identity is this process's own.
+        return checkPermission(p0, android.os.Binder.getCallingPid(),
+                android.os.Binder.getCallingUid());
     }
 
     @Override
@@ -318,11 +320,16 @@ public final class ContextImpl extends Context {
 
     @Override
     public int checkCallingPermission(String p0) {
-        // AOSP: denied outside an incoming IPC call, and there is none in-process.
         if (p0 == null) {
             throw new IllegalArgumentException("permission is null");
         }
-        return android.content.pm.PackageManager.PERMISSION_DENIED;
+        // AOSP: denied outside an incoming IPC call (the calling identity is this process's).
+        int uid = android.os.Binder.getCallingUid();
+        int pid = android.os.Binder.getCallingPid();
+        if (uid == ownUid() && pid == android.os.Process.myPid()) {
+            return android.content.pm.PackageManager.PERMISSION_DENIED;
+        }
+        return checkPermission(p0, pid, uid);
     }
 
     @Override
@@ -336,12 +343,21 @@ public final class ContextImpl extends Context {
         if (p0 == null) {
             throw new IllegalArgumentException("permission is null");
         }
-        // One app per process: this process and the app's uid hold what the app's runtime
-        // permissions grant ({@link Permissions}); any other caller holds nothing.
-        if (p1 != android.os.Process.myPid() && p2 != ownUid()) {
-            return android.content.pm.PackageManager.PERMISSION_DENIED;
+        // The app's uid holds what its runtime permissions grant ({@link Permissions}).
+        // Another app's uid holds what droiduin-system says (its requested permissions and
+        // signatures); asked only on an open connection: an app that never talked to
+        // another one has no other callers. The pid never decides: pids of other apps'
+        // processes (in their own sandboxes) may equal this process's.
+        if (p2 == ownUid()) {
+            return Permissions.check(p0, getApplicationInfo().targetSdkVersion);
         }
-        return Permissions.check(p0, getApplicationInfo().targetSdkVersion);
+        if (p2 == AmClient.SYSTEM_UID) {
+            return android.content.pm.PackageManager.PERMISSION_GRANTED;
+        }
+        if (android.os.ServiceManager.isConnected() && AmClient.checkPermission(p0, p2)) {
+            return android.content.pm.PackageManager.PERMISSION_GRANTED;
+        }
+        return android.content.pm.PackageManager.PERMISSION_DENIED;
     }
 
     @Override
@@ -1002,7 +1018,12 @@ public final class ContextImpl extends Context {
 
     @Override
     public void grantUriPermission(String p0, android.net.Uri p1, int p2) {
-        // One process: there is no other app to grant to.
+        if (p0 == null || p1 == null || p0.equals(getPackageName())) {
+            return;
+        }
+        if (!AmClient.grantUri(p0, p1, p2)) {
+            throw new SecurityException("Not allowed to grant " + p1 + " to " + p0);
+        }
     }
 
     @Override
@@ -1091,8 +1112,8 @@ public final class ContextImpl extends Context {
 
     @Override
     public android.content.Intent registerReceiver(android.content.BroadcastReceiver p0, android.content.IntentFilter p1, String p2, android.os.Handler p3, int p4) {
-        // Permissions and export flags do not apply: only this app sends broadcasts.
-        // The host's network changes are sent (sticky) by the services that watch it: start
+        // Receivers other apps may reach are also registered with droiduin-system
+        // ({@link RemoteBroadcasts}). The host's network changes are sent (sticky) by the services that watch it: start
         // them, which publishes their current state. The battery isn't watched: its sticky
         // intent is read now.
         if (p1.hasAction(android.net.ConnectivityManager.CONNECTIVITY_ACTION)) {
@@ -1105,7 +1126,9 @@ public final class ContextImpl extends Context {
         if (p1.hasAction(android.content.Intent.ACTION_BATTERY_CHANGED)) {
             Broadcasts.stick(android.os.BatteryManager.changedIntent());
         }
-        return Broadcasts.register(this, p0, p1, p3);
+        android.content.Intent sticky = Broadcasts.register(this, p0, p1, p3);
+        RemoteBroadcasts.register(this, p0, p1, p2, p3, p4);
+        return sticky;
     }
 
     @Override
@@ -1122,28 +1145,34 @@ public final class ContextImpl extends Context {
 
     @Override
     public void revokeUriPermission(android.net.Uri p0, int p1) {
-        // One process: nothing was granted to another app.
+        if (android.os.ServiceManager.isConnected()) {
+            AmClient.revokeUri(p0, p1);
+        }
     }
 
     @Override
     public void revokeUriPermission(String p0, android.net.Uri p1, int p2) {
-        // One process: nothing was granted to another app.
+        // ponytail: revokes every app's grant on the URI, not only p0's.
+        revokeUriPermission(p1, p2);
     }
 
     @Override
     public void sendBroadcast(android.content.Intent p0) {
-        Broadcasts.send(p0);
+        sendBroadcast(p0, (String) null);
     }
 
     @Override
     public void sendBroadcast(android.content.Intent p0, String p1) {
         Broadcasts.send(p0);
+        if (RemoteBroadcasts.mayBeRemote(p0, getPackageName())) {
+            RemoteBroadcasts.send(p0, p1);
+        }
     }
 
-    /** The options ({@code BroadcastOptions}) change nothing for the app's own receivers. */
+    /** The options ({@code BroadcastOptions}) change nothing. */
     @Override
     public void sendBroadcast(android.content.Intent p0, String p1, android.os.Bundle p2) {
-        Broadcasts.send(p0);
+        sendBroadcast(p0, p1);
     }
 
     @Override
@@ -1158,12 +1187,14 @@ public final class ContextImpl extends Context {
 
     @Override
     public void sendOrderedBroadcast(android.content.Intent p0, String p1) {
-        Broadcasts.sendOrdered(this, p0, null, null, 0, null, null);
+        sendOrderedBroadcast(p0, p1, (android.content.BroadcastReceiver) null, null, 0, null,
+                null);
     }
 
     @Override
     public void sendOrderedBroadcast(android.content.Intent p0, String p1, android.content.BroadcastReceiver p2, android.os.Handler p3, int p4, String p5, android.os.Bundle p6) {
-        Broadcasts.sendOrdered(this, p0, p2, p3, p4, p5, p6);
+        Broadcasts.sendOrdered(this, p0, p2, p3, p4, p5, p6,
+                RemoteBroadcasts.mayBeRemote(p0, getPackageName()), p1);
     }
 
     /** The options ({@code BroadcastOptions}) change nothing for the app's own receivers. */
@@ -1174,13 +1205,13 @@ public final class ContextImpl extends Context {
 
     @Override
     public void sendOrderedBroadcast(android.content.Intent p0, String p1, android.os.Bundle p2, android.content.BroadcastReceiver p3, android.os.Handler p4, int p5, String p6, android.os.Bundle p7) {
-        Broadcasts.sendOrdered(this, p0, p3, p4, p5, p6, p7);
+        sendOrderedBroadcast(p0, p1, p3, p4, p5, p6, p7);
     }
 
-    /** App ops never deny the app's own receivers. */
+    /** App ops never deny. */
     @Override
     public void sendOrderedBroadcast(android.content.Intent p0, String p1, String p2, android.content.BroadcastReceiver p3, android.os.Handler p4, int p5, String p6, android.os.Bundle p7) {
-        Broadcasts.sendOrdered(this, p0, p3, p4, p5, p6, p7);
+        sendOrderedBroadcast(p0, p1, p3, p4, p5, p6, p7);
     }
 
     @Override
@@ -1298,6 +1329,7 @@ public final class ContextImpl extends Context {
 
     @Override
     public void unregisterReceiver(android.content.BroadcastReceiver p0) {
+        RemoteBroadcasts.unregister(p0);
         Broadcasts.unregister(p0);
     }
 }

@@ -40,7 +40,7 @@ final class BinderTransport {
             NODE_RELEASED = 0x85;
     private static final int FLAG_ONEWAY = 1;
     private static final int OK = 0, NOT_FOUND = -2, TOO_LARGE = -7, BAD_HANDLE = -9,
-            DEAD_OBJECT = -32, UNKNOWN_TRANSACTION = -74;
+            NO_MEMORY = -12, DEAD_OBJECT = -32, UNKNOWN_TRANSACTION = -74;
     private static final int OBJ_BINDER = 1, OBJ_HANDLE = 2, OBJ_FD = 3;
 
     /** Binder threads at most, as Android's default pool. */
@@ -66,6 +66,8 @@ final class BinderTransport {
     private final HashMap<Long, Export> mExports = new HashMap<>();
     private long mNextCookie;
 
+    /** Handle 0 (guarded by mProxies). */
+    private BinderProxy mActivityManager;
     /** Proxies by handle (guarded by itself). */
     private final HashMap<Integer, ProxyEntry> mProxies = new HashMap<>();
     private static final java.lang.ref.Cleaner CLEANER = java.lang.ref.Cleaner.create();
@@ -107,6 +109,12 @@ final class BinderTransport {
     /** A call from another process. */
     private static final class Incoming {
         long cookie;
+        /**
+         * The target, looked up on the reader thread as the call arrives: a release that
+         * follows the call in the stream (the broker dropping its last reference right after
+         * a one-way call) must not make the binder unknown before the call runs.
+         */
+        Binder binder;
         int code;
         int flags;
         int uid;
@@ -141,6 +149,27 @@ final class BinderTransport {
                 sInstance = new BinderTransport(fd);
             }
             return sInstance;
+        }
+    }
+
+    /** Whether this process's connection is open (asking needs no broker start). */
+    static boolean isOpen() {
+        synchronized (sLock) {
+            return sInstance != null && !sInstance.mClosed;
+        }
+    }
+
+    /**
+     * The broker's activity manager, handle 0 of the connection (opened on first use): its
+     * calls are read by the broker itself (crates/system/src/broker/am).
+     */
+    static IBinder activityManager() throws RemoteException {
+        BinderTransport t = get();
+        synchronized (t.mProxies) {
+            if (t.mActivityManager == null) {
+                t.mActivityManager = new BinderProxy(t, 0);
+            }
+            return t.mActivityManager;
         }
     }
 
@@ -198,6 +227,7 @@ final class BinderTransport {
         return switch (status) {
             case TOO_LARGE -> new TransactionTooLargeException("data over 1 MB");
             case DEAD_OBJECT, BAD_HANDLE -> new DeadObjectException();
+            case NO_MEMORY -> new RemoteException("droiduin-system: too many binders");
             default -> new RemoteException("droiduin-system: status " + status);
         };
     }
@@ -467,6 +497,7 @@ final class BinderTransport {
                 in.pid = getInt(f, 24);
                 in.txn = getLong(f, 40);
                 in.cookie = getLong(f, 48);
+                in.binder = local(in.cookie);
                 in.data = parcel(f, fds);
                 int thread = getInt(f, 28);
                 ThreadState waiting = thread != 0 ? mWaiting.get(thread) : null;
@@ -569,7 +600,7 @@ final class BinderTransport {
     /** Runs call {@code in} on the current thread ({@code ts}) and replies. */
     private void execute(Incoming in, ThreadState ts) {
         boolean oneway = (in.flags & FLAG_ONEWAY) != 0;
-        Binder b = local(in.cookie);
+        Binder b = in.binder;
         Parcel reply = oneway ? null : Parcel.obtain();
         int status = OK;
         long handling = ts.handling;
