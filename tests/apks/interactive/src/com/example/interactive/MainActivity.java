@@ -47,7 +47,8 @@ import android.widget.TextView;
  * {@code turn} requests portrait a second after the Activity starts and finishes a second
  * after that, and {@code exit} only finishes a second after it starts. With
  * {@code interactive.drag}, a row of chips scrolls sideways ({@link #showChipRow}, tag
- * {@code Drag}).
+ * {@code Drag}). With {@code interactive.pull}, a stand-in for a Compose pull-to-refresh
+ * list sits above a plain Button ({@link #showPull}, tag {@code Pull}).
  */
 public class MainActivity extends Activity {
     private TextView status;
@@ -106,6 +107,31 @@ public class MainActivity extends Activity {
         if (System.getProperty("interactive.drag") != null) {
             showChipRow();
         }
+        if (System.getProperty("interactive.pull") != null) {
+            showPull();
+        }
+    }
+
+    /**
+     * An {@link androidx.compose.ui.platform.PullStandIn} 300 px tall across the window's top
+     * and, below it, a Button 100 px tall that logs its clicks.
+     */
+    private void showPull() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.addView(new androidx.compose.ui.platform.PullStandIn(this),
+                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 300));
+        android.widget.Button plain = new android.widget.Button(this);
+        plain.setText("Plain");
+        plain.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Log.d("Pull", "plain click");
+            }
+        });
+        root.addView(plain, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 100));
+        setContentView(root);
     }
 
     /**

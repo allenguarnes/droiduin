@@ -10,7 +10,10 @@
 # Then it browses logged out: a Java agent (tests/compat/RedditLoggedOut.java) turns off the
 # server's force-login experiment and a DataStore key marks the introduction seen, so the
 # launch reaches the home feed. It opens the first post
-# (its title) and must show it, not a blank page, then the first post's media (the viewer
+# (its title) and must show it, not a blank page, without its pull-to-refresh indicator (an
+# orange Snoo at the top) at rest, nor after a mouse wheel up at the top has pulled it out:
+# Compose releases a pull only on a fling, which it skips after a wheel, so the input layer
+# ends a wheel burst with an empty touchpad swipe. Then the first post's media (the viewer
 # must show it, not just its black chrome and a spinner). Both screens are Compose hosting
 # views (a ScreenPager, a media pager) through AndroidView, whose layer re-records only when
 # invalidation passes up through onDescendantInvalidated. The feed is live: an ad or a text
@@ -94,6 +97,9 @@ screenshot $root/feed.png
 click 200 110
 wait 10000
 screenshot $root/post.png
+scroll 210 500 0 -5
+wait 3000
+screenshot $root/post-wheel.png
 key Escape
 wait 5000
 click 210 300
@@ -110,6 +116,14 @@ for shot in feed post media; do
     edges=$(java tests/compat/Compat.java blank "$root/$shot.png" 0 120 380 500)
     if awk "BEGIN { exit !($edges < 3) }"; then
         echo "FAIL: Reddit $shot screen is blank ($edges); $root/$shot.png" >&2
+        exit 1
+    fi
+done
+# The pull-to-refresh indicator (#ff4500) sits centered below the toolbar when pulled out.
+for shot in post post-wheel; do
+    orange=$(java tests/compat/Compat.java color "$root/$shot.png" ff4500 150 56 120 220)
+    if [ "$orange" -gt 200 ]; then
+        echo "FAIL: Reddit $shot shows the pull-to-refresh indicator ($orange px); $root/$shot.png" >&2
         exit 1
     fi
 done

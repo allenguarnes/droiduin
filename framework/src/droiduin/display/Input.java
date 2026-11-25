@@ -34,6 +34,15 @@ import droiduin.view.ViewRoot;
  *       non-touchpad scroll px are converted with the scaled scroll factor. With Shift held a
  *       vertical wheel scrolls horizontally (down: right), as desktop toolkits do, and the
  *       event drops Shift so views that swap axes themselves don't swap it back.
+ *       Compose ends a wheel scroll without a fling ({@code ScrollingLogic.onScrollStopped}
+ *       skips it for a wheel), so nested scroll parents never see {@code onPreFling}, the
+ *       only place a pull-to-refresh ({@code Modifier.pullRefresh}, Material3
+ *       {@code PullToRefreshBox}) releases: a wheel up at a list's top would leave its
+ *       indicator pulled out for good. So once a wheel burst has been still for
+ *       {@link #WHEEL_END_MS}, a Compose view that is the innermost view under the wheel
+ *       position (a {@code androidx.compose.ui.platform} class) gets a touchpad swipe with
+ *       no motion, DOWN and UP, which Compose takes as a pan that ends and so flings with no
+ *       velocity. It goes to that view only: to a View it would be a tap.
  *   <li>Touchpad scroll (finger or continuous axis source): as Android 14+'s gesture
  *       converter, a fake finger at the cursor: DOWN, MOVE per axis frame, UP on the axis
  *       stop (the fingers lift, so lists fling), from {@code SOURCE_MOUSE} with
@@ -85,6 +94,15 @@ final class Input {
     /** Decides whether a touchpad swipe is Back; made with the first swipe. */
     private BackSwipe mBackSwipe;
 
+    // Wheel: where the last burst scrolled, until it ends.
+    /** Compose animates a wheel step for up to ~150 ms: end the burst after that. */
+    private static final long WHEEL_END_MS = 300;
+    private ViewRoot mWheelRoot;
+    private float mWheelX;
+    private float mWheelY;
+    private final float[] mWheelAt = new float[2];
+    private final Runnable mWheelEnd = this::endWheel;
+
     // Touch points in down order: Wayland id, Android id, position.
     private final int[] mTouchIds = new int[MAX_POINTERS];
     private final int[] mTouchPointerIds = new int[MAX_POINTERS];
@@ -131,6 +149,8 @@ final class Input {
             mBackSwipe.end();
         }
         mTouchCount = 0;
+        mHandler.removeCallbacks(mWheelEnd);
+        mWheelRoot = null;
     }
 
     // ---- pointer ----
@@ -238,6 +258,86 @@ final class Input {
         }
         genericScroll(root, x, y, dx, dy, stepsX, stepsY,
                 !finger && (mMetaState & KeyEvent.META_SHIFT_ON) != 0);
+        if (!finger) {
+            mWheelRoot = root;
+            mWheelX = x;
+            mWheelY = y;
+            mHandler.removeCallbacks(mWheelEnd);
+            mHandler.postDelayed(mWheelEnd, WHEEL_END_MS);
+        }
+        return false;
+    }
+
+    /** A wheel burst ended: a Compose view under it gets an empty swipe (class comment). */
+    private void endWheel() {
+        final ViewRoot root = mWheelRoot;
+        mWheelRoot = null;
+        if (root == null || !root.getView().isAttachedToWindow() || mButtons != 0
+                || mSwipe != SWIPE_NONE || mTouchCount != 0) {
+            return;
+        }
+        final android.view.View target = composeViewAt(root.getView(), mWheelX, mWheelY,
+                mWheelAt);
+        if (target == null) {
+            return;
+        }
+        mSwipeX = mWheelAt[0];
+        mSwipeY = mWheelAt[1];
+        mSwipeDownTime = SystemClock.uptimeMillis();
+        sendSwipe(target, MotionEvent.ACTION_DOWN, 0f, 0f);
+        sendSwipe(target, MotionEvent.ACTION_UP, 0f, 0f);
+    }
+
+    /**
+     * The outermost view of the Compose views ({@code androidx.compose.ui.platform} classes,
+     * e.g. ComposeView over AndroidComposeView) that end the chain of views under
+     * ({@code x}, {@code y}), with the point in its coordinates in {@code at}; null when the
+     * innermost view there is not one of them (e.g. a View hosted through AndroidView).
+     */
+    private static android.view.View composeViewAt(android.view.View v, float x, float y,
+            float[] at) {
+        final float[] p = {x, y};
+        android.view.View compose = null;
+        for (; v != null; v = childAt(v, p)) {
+            if (!isCompose(v)) {
+                compose = null;
+            } else if (compose == null) {
+                compose = v;
+                at[0] = p[0];
+                at[1] = p[1];
+            }
+        }
+        return compose;
+    }
+
+    /**
+     * The topmost visible child of {@code v} (if a ViewGroup) under the point {@code p},
+     * which becomes the point in the child's coordinates; null if none.
+     */
+    private static android.view.View childAt(android.view.View v, float[] p) {
+        if (!(v instanceof android.view.ViewGroup g)) {
+            return null;
+        }
+        for (int i = g.getChildCount() - 1; i >= 0; i--) {
+            android.view.View c = g.getChildAt(i);
+            float cx = p[0] + g.getScrollX() - c.getLeft() - c.getTranslationX();
+            float cy = p[1] + g.getScrollY() - c.getTop() - c.getTranslationY();
+            if (c.getVisibility() == android.view.View.VISIBLE && cx >= 0 && cy >= 0
+                    && cx < c.getWidth() && cy < c.getHeight()) {
+                p[0] = cx;
+                p[1] = cy;
+                return c;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isCompose(android.view.View v) {
+        for (Class<?> c = v.getClass(); c != android.view.View.class; c = c.getSuperclass()) {
+            if (c.getName().startsWith("androidx.compose.ui.platform.")) {
+                return true;
+            }
+        }
         return false;
     }
 
@@ -255,18 +355,10 @@ final class Input {
 
     /** Whether the topmost views under ({@code x}, {@code y}) can scroll toward the left. */
     private static boolean canScrollLeft(android.view.View v, float x, float y) {
-        if (v.canScrollHorizontally(-1)) {
-            return true;
-        }
-        if (v instanceof android.view.ViewGroup g) {
-            for (int i = g.getChildCount() - 1; i >= 0; i--) {
-                android.view.View c = g.getChildAt(i);
-                float cx = x + g.getScrollX() - c.getLeft();
-                float cy = y + g.getScrollY() - c.getTop();
-                if (c.getVisibility() == android.view.View.VISIBLE && cx >= 0 && cy >= 0
-                        && cx < c.getWidth() && cy < c.getHeight()) {
-                    return canScrollLeft(c, cx, cy);
-                }
+        final float[] p = {x, y};
+        for (; v != null; v = childAt(v, p)) {
+            if (v.canScrollHorizontally(-1)) {
+                return true;
             }
         }
         return false;
@@ -328,6 +420,26 @@ final class Input {
     }
 
     private boolean sendSwipe(ViewRoot root, int action, float scrollX, float scrollY) {
+        MotionEvent ev = swipeEvent(action, scrollX, scrollY);
+        try {
+            return root.dispatchTouch(ev);
+        } finally {
+            ev.recycle();
+        }
+    }
+
+    /** A swipe event straight to {@code view}, in its coordinates. */
+    private void sendSwipe(android.view.View view, int action, float scrollX, float scrollY) {
+        MotionEvent ev = swipeEvent(action, scrollX, scrollY);
+        try {
+            view.dispatchTouchEvent(ev);
+        } finally {
+            ev.recycle();
+        }
+    }
+
+    /** A touchpad swipe event at the fake finger ({@code mSwipeX}, {@code mSwipeY}). */
+    private MotionEvent swipeEvent(int action, float scrollX, float scrollY) {
         MotionEvent.PointerProperties p = mProps[0];
         p.clear();
         p.id = 0;
@@ -339,16 +451,11 @@ final class Input {
         c.pressure = 1f;
         c.setAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE, scrollX);
         c.setAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE, scrollY);
-        MotionEvent ev = MotionEvent.obtain(mSwipeDownTime, SystemClock.uptimeMillis(), action,
-                1, mProps, mCoords, mMetaState, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0,
+        return MotionEvent.obtain(mSwipeDownTime, SystemClock.uptimeMillis(), action, 1,
+                mProps, mCoords, mMetaState, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0,
                 action == MotionEvent.ACTION_CANCEL ? FLAG_IS_GENERATED_GESTURE
                         | MotionEvent.FLAG_CANCELED : FLAG_IS_GENERATED_GESTURE,
                 MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE);
-        try {
-            return root.dispatchTouch(ev);
-        } finally {
-            ev.recycle();
-        }
     }
 
     private void dispatchGeneric(ViewRoot root, long downTime, int action, int metaState) {

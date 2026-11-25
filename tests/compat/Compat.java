@@ -34,6 +34,8 @@ import javax.imageio.ImageIO;
  * picture's width. A blank window scores 0; real screens score from about 3 (an empty note:
  * three menu icons and a hint) up, however much of them is one background. With
  * {@code <x> <y> <w> <h>}, only that rect counts (in units of its width).
+ * <li>{@code color <png> <rrggbb> <x> <y> <w> <h>}: prints how many pixels of that rect are
+ * that color (within 24 in summed RGB).
  * </ul>
  */
 public final class Compat {
@@ -46,9 +48,21 @@ public final class Compat {
         } else if (args.length == 6 && args[0].equals("blank")) {
             blank(ImageIO.read(new File(args[1])), Integer.parseInt(args[2]),
                     Integer.parseInt(args[3]), Integer.parseInt(args[4]), Integer.parseInt(args[5]));
+        } else if (args.length == 7 && args[0].equals("color")) {
+            int rgb = Integer.parseInt(args[2], 16);
+            int x0 = Integer.parseInt(args[3]), y0 = Integer.parseInt(args[4]);
+            int w = Integer.parseInt(args[5]), h = Integer.parseInt(args[6]);
+            int[] px = ImageIO.read(new File(args[1])).getRGB(x0, y0, w, h, null, 0, w);
+            int n = 0;
+            for (int p : px) {
+                if (rgbDistance(p, rgb) <= 24) {
+                    n++;
+                }
+            }
+            System.out.println(n);
         } else {
-            throw new IllegalArgumentException(
-                    "usage: Compat scan <framework.jar> <app.jar> | blank <png> [<x> <y> <w> <h>]");
+            throw new IllegalArgumentException("usage: Compat scan <framework.jar> <app.jar>"
+                    + " | blank <png> [<x> <y> <w> <h>] | color <png> <rrggbb> <x> <y> <w> <h>");
         }
     }
 
