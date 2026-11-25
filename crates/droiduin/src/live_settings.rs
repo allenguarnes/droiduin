@@ -223,6 +223,14 @@ pub(crate) fn set_locale_config(tags: Option<Vec<String>>) -> io::Result<()> {
     })
 }
 
+/// Stores the app's window size mode (the title bar's size menu), as the Hub's app page does.
+pub(crate) fn set_window_mode(mode: settings::SizeMode) -> io::Result<()> {
+    let package = package().ok_or_else(|| io::Error::other("no package"))?;
+    edit_permissions(&["window", &mode.key()], |p| {
+        p.apps.entry(package.to_owned()).or_default().window = Some(mode)
+    })
+}
+
 /// Records a real access to `group` for the hub's recent access list.
 pub(crate) fn record_access(group: Group) -> io::Result<()> {
     let package = package().ok_or_else(|| io::Error::other("no package"))?;

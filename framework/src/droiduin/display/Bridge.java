@@ -1,6 +1,8 @@
 package droiduin.display;
 
 import android.os.Looper;
+import android.util.Log;
+import android.view.KeyEvent;
 import android.view.WindowManagerGlobal;
 
 import droiduin.view.ViewRoot;
@@ -17,8 +19,14 @@ import droiduin.view.ViewRoot;
  * the compositor gave keyboard focus to (never a dialog: a subsurface gets none), and a press
  * on a window below a touch-modal one (a dialog or focusable popup) becomes an outside touch
  * for that window and is consumed, with the rest of its gesture.
+ *
+ * <p>Back reaches the key target as a Back key press from Droiduin's title bar
+ * ({@link #onBack}), the mouse's back button and a touchpad swipe ({@link BackKeys}); the
+ * mouse's back and forward buttons are keys only, as Android's cursor input mapper makes
+ * them, never a pointer press.
  */
 final class Bridge {
+    private static final String TAG = "Bridge";
     private static Surface[] sWindows = new Surface[0];
 
     /** Key repeat from the seat ({@code wl_keyboard.repeat_info}); rate 0 = no repeat. */
@@ -164,6 +172,19 @@ final class Bridge {
         nSetOpaque(id, opaque, holes);
     }
 
+    /**
+     * Paints toplevel {@code id}'s title bar in {@code argb} (0 or translucent: the neutral
+     * bar) and re-reads the night mode.
+     */
+    static void setCaptionColor(int id, int argb) {
+        nSetCaptionColor(id, argb);
+    }
+
+    /** {@link BackKeys}' bits from the Hub's switches. */
+    static int backKeys() {
+        return nBackKeys();
+    }
+
     /** Destroys a sub-window surface (and, natively, any still open on top of it). */
     static void destroy(int id) {
         if (window(id) != null) {
@@ -279,6 +300,9 @@ final class Bridge {
     /** {@code kind}: 0 enter, 1 leave, 2 motion, 3 button down, 4 button up. */
     private static void onPointer(int id, int kind, float x, float y, int button) {
         Surface w = window(id);
+        if (w != null && (kind == 3 || kind == 4) && sideButton(w, kind == 3, button)) {
+            return;
+        }
         if (w != null && !blocked(w, kind == 3, kind == 4, kind == 2)) {
             w.input().pointer(w.root(), kind, x - w.insetLeft(), y - w.insetTop(), button);
         }
@@ -292,10 +316,63 @@ final class Bridge {
     private static void onScroll(int id, float x, float y, float dx, float dy, int stepsX,
             int stepsY, boolean finger, boolean stop) {
         Surface w = window(id);
-        if (w != null && !WindowManagerGlobal.getInstance().isTouchBlocked(w.root())) {
-            w.input().scroll(w.root(), x - w.insetLeft(), y - w.insetTop(), dx, dy, stepsX,
-                    stepsY, finger, stop);
+        if (w != null && !WindowManagerGlobal.getInstance().isTouchBlocked(w.root())
+                && w.input().scroll(w.root(), x - w.insetLeft(), y - w.insetTop(), dx, dy,
+                        stepsX, stepsY, finger, stop)) {
+            Log.i(TAG, "Back from a touchpad swipe");
+            key(w, true, KeyEvent.KEYCODE_BACK, 0);
+            key(w, false, KeyEvent.KEYCODE_BACK, 0);
         }
+    }
+
+    /** Droiduin's title bar Back button: a Back key press and release. */
+    private static void onBack(int id) {
+        Surface w = window(id);
+        if (w != null) {
+            key(w, true, KeyEvent.KEYCODE_BACK, 0);
+            key(w, false, KeyEvent.KEYCODE_BACK, 0);
+        }
+    }
+
+    /** The size menu's App info: the app's page in the Hub. */
+    private static void onAppInfo(int id) {
+        Surface w = window(id);
+        if (w != null && w.root() != null) {
+            droiduin.app.HostIntents.openAppInfo(w.root().getView().getContext()
+                    .getPackageName());
+        }
+    }
+
+    /** Linux mouse buttons: side and back are Back, extra and forward are Forward. */
+    private static final int BTN_SIDE = 0x113;
+    private static final int BTN_EXTRA = 0x114;
+    private static final int BTN_FORWARD = 0x115;
+    private static final int BTN_BACK = 0x116;
+
+    /**
+     * A back or forward mouse button: Android's {@code KEYCODE_BACK} or
+     * {@code KEYCODE_FORWARD} press or release for the key target (the back button only when
+     * the Hub's switch is on). Whether {@code button} was one.
+     */
+    private static boolean sideButton(Surface w, boolean down, int button) {
+        int keyCode;
+        if (button == BTN_SIDE || button == BTN_BACK) {
+            if (!BackKeys.mouse()) {
+                return true;
+            }
+            keyCode = KeyEvent.KEYCODE_BACK;
+        } else if (button == BTN_EXTRA || button == BTN_FORWARD) {
+            keyCode = KeyEvent.KEYCODE_FORWARD;
+        } else {
+            return false;
+        }
+        key(w, down, keyCode, 0);
+        return true;
+    }
+
+    /** A key press or release for {@code w}'s key target, as from the keyboard. */
+    private static void key(Surface w, boolean pressed, int keyCode, int scanCode) {
+        onKeyTo(w, pressed, keyCode, scanCode, 0, -1, false);
     }
 
     /** {@code kind}: 0 down, 1 motion, 2 up, 3 cancel (all points). */
@@ -310,15 +387,19 @@ final class Bridge {
     private static void onKey(int id, boolean pressed, int keyCode, int scanCode, int metaState,
             int unicode) {
         Surface w = window(id);
-        if (w == null) {
-            return;
+        if (w != null) {
+            onKeyTo(w, pressed, keyCode, scanCode, metaState, unicode, true);
         }
+    }
+
+    private static void onKeyTo(Surface w, boolean pressed, int keyCode, int scanCode,
+            int metaState, int unicode, boolean repeats) {
         ViewRoot target = WindowManagerGlobal.getInstance().keyTarget(w.root());
         Surface t = target != w.root() ? surfaceOf(target) : null;
         if (t != null) {
-            t.input().key(target, pressed, keyCode, scanCode, metaState, unicode);
+            t.input().key(target, pressed, keyCode, scanCode, metaState, unicode, repeats);
         } else {
-            w.input().key(w.root(), pressed, keyCode, scanCode, metaState, unicode);
+            w.input().key(w.root(), pressed, keyCode, scanCode, metaState, unicode, repeats);
         }
     }
 
@@ -409,6 +490,10 @@ final class Bridge {
     private static native void nSetOpaque(int id, boolean opaque, boolean holes);
 
     private static native boolean nTextInputAvailable();
+
+    private static native void nSetCaptionColor(int id, int argb);
+
+    private static native int nBackKeys();
 
     private static native void nSetTextInput(int window, int inputType, int imeOptions,
             String text, int selStart, int selEnd, int x, int y, int width, int height);

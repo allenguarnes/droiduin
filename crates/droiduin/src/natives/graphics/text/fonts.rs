@@ -79,7 +79,7 @@ unsafe impl Send for SharedMgr {}
 // SAFETY: as for `Send`.
 unsafe impl Sync for SharedMgr {}
 
-fn mgr() -> &'static FontMgr {
+pub(crate) fn mgr() -> &'static FontMgr {
     static MGR: OnceLock<SharedMgr> = OnceLock::new();
     &MGR.get_or_init(|| SharedMgr(FontMgr::new())).0
 }

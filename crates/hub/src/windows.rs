@@ -1,7 +1,8 @@
-//! Window sizes in the hub: the Windows page (the size new app windows open at, and whether
-//! each app's last size is remembered) and each app's "Window" section ([`AppWindow`]: its
-//! size mode, Automatic, Resizable, a locked size or a locked ratio). Both live in
-//! `permissions.toml` (`settings::window`); apps read them when they start.
+//! App windows in the hub: the Windows page (the size new app windows open at, whether each
+//! app's last size is remembered, whose title bar windows get, and which shortcuts work as
+//! Back) and each app's "Window" section ([`AppWindow`]: its size mode, Automatic, Resizable,
+//! a locked size or a locked ratio). All live in `permissions.toml` (`settings::window`);
+//! apps read sizes and the title bar when they start, the Back shortcuts at once.
 
 use gpui::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
@@ -17,7 +18,7 @@ use gpui_component::{
     v_flex,
 };
 use settings::{
-    Preset, SizeMode,
+    Preset, SizeMode, TitleBar,
     window::{parse_ratio, parse_size},
 };
 
@@ -36,6 +37,30 @@ const PRESETS: [(&str, &str); 5] = [
     ("tablet", "Tablet"),
     ("landscape", "Landscape"),
     ("custom", "Custom"),
+];
+
+/// The title bar choices.
+const TITLE_BARS: [(&str, &str); 2] = [
+    ("title-bar-droiduin", "Droiduin's"),
+    ("title-bar-desktop", "The desktop's"),
+];
+
+/// The Back shortcut switches, label and description, in `BackKeys::fields`' order.
+const BACK_KEYS: [(&str, &str); 4] = [
+    ("Escape", "When the app doesn't use the key itself."),
+    (
+        "Mouse back button",
+        "The side button browsers use for Back.",
+    ),
+    (
+        "Alt+Left",
+        "When the app doesn't use the keys itself; in a text field they move to the line \
+         start.",
+    ),
+    (
+        "Touchpad swipe right",
+        "Two fingers, where nothing scrolls further left.",
+    ),
 ];
 
 /// An app's size modes.
@@ -245,14 +270,69 @@ impl Render for WindowsPage {
                         });
                     }),
             );
+        let prefs = self.prefs.clone();
+        let title_bar = Row::new("Title bar")
+            .description(match defaults.title_bar {
+                TitleBar::Droiduin => {
+                    "Droiduin's, with Back and the size menu. Takes the app's colors and \
+                     follows dark mode."
+                }
+                TitleBar::Desktop => {
+                    "The desktop's, as other apps have. Desktops that draw none (GNOME) show \
+                     no title bar."
+                }
+            })
+            .control(ui::segmented(
+                "title-bar",
+                TITLE_BARS,
+                Some((defaults.title_bar == TitleBar::Desktop) as usize),
+                move |i, _, cx| {
+                    let t = [TitleBar::Droiduin, TitleBar::Desktop][i];
+                    eprintln!("hub: title bar = {}", t.key());
+                    prefs.update(cx, |p, cx| {
+                        p.edit_permissions(cx, |ps| ps.window_defaults.title_bar = t)
+                    });
+                },
+            ));
+        let mut back = Card::new();
+        for (i, (label, description)) in BACK_KEYS.into_iter().enumerate() {
+            let prefs = self.prefs.clone();
+            let mut keys = defaults.back;
+            let on = *keys.fields()[i].1;
+            back = back.child(
+                Row::new(label).description(description).control(
+                    Switch::new(("back-key", i))
+                        .checked(on)
+                        .accessibility_label(label)
+                        .on_click(move |on: &bool, _: &mut Window, cx: &mut App| {
+                            let on = *on;
+                            eprintln!("hub: back {label} = {on}");
+                            prefs.update(cx, |p, cx| {
+                                p.edit_permissions(cx, |ps| {
+                                    *ps.window_defaults.back.fields()[i].1 = on
+                                })
+                            });
+                        }),
+                ),
+            );
+        }
         Page::new("windows-page", "Windows")
             .description(
-                "How big app windows are. An app's own size or shape, set on its page, comes \
-                 first, then the size it last had, then the default here.",
+                "How app windows look and behave. An app's own size or shape, set on its \
+                 page, comes first, then the size it last had, then the default here.",
             )
             .child(
                 ui::section("New windows", NEXT_START, cx)
-                    .child(Card::new().child(size_row).child(remember)),
+                    .child(Card::new().child(size_row).child(remember).child(title_bar)),
+            )
+            .child(
+                ui::section(
+                    "Back",
+                    "Besides the title bar's Back button, these work as Android's Back. \
+                     Changes apply at once.",
+                    cx,
+                )
+                .child(back),
             )
     }
 }

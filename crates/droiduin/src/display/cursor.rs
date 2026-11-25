@@ -9,7 +9,8 @@
 //!
 //! The cursor is per seat, not per window: the latest request wins, and every
 //! `wl_pointer.enter` sets it again (the compositor expects a cursor from the client on
-//! entry).
+//! entry). Over Droiduin's title bar and resize band (`caption`) the chrome's cursor shows
+//! instead; the app's comes back on its content.
 //!
 //! Spec: cursor-shape-v1, `wl_pointer.set_cursor`.
 
@@ -190,8 +191,10 @@ impl State {
         let Some(p) = &self.pointer else {
             return;
         };
+        // Window chrome under the pointer shows its own cursor over the app's.
+        let cursor = self.chrome_cursor.map_or(self.cursor, Cursor::Icon);
         // Errors: no enter yet (the next enter applies it), or a theme without the cursor.
-        let _ = match self.cursor {
+        let _ = match cursor {
             Cursor::Icon(icon) => p.set_cursor(conn, icon).map_err(drop),
             Cursor::Hidden => p.hide_cursor().map_err(drop),
             Cursor::Image { hot } => {

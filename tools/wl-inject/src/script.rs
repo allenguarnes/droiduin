@@ -12,6 +12,8 @@ pub enum Button {
     Left,
     Right,
     Middle,
+    /// The side (thumb) button browsers use as Back.
+    Side,
 }
 
 impl Button {
@@ -21,6 +23,7 @@ impl Button {
             Button::Left => 0x110,
             Button::Right => 0x111,
             Button::Middle => 0x112,
+            Button::Side => 0x113,
         }
     }
 }
@@ -39,12 +42,14 @@ pub enum Step {
         ms: u64,
         hz: u64,
     },
-    /// A two-finger touchpad scroll at (`x`, `y`): `dy` output px of finger-source axis
-    /// motion over `ms` at `hz` events a second, then an axis stop (the fingers lift).
+    /// A two-finger touchpad scroll at (`x`, `y`): `d` output px of finger-source axis
+    /// motion (vertical, or `horizontal`; positive: down, right) over `ms` at `hz` events a
+    /// second, then an axis stop (the fingers lift).
     Swipe {
         x: i32,
         y: i32,
-        dy: i32,
+        d: i32,
+        horizontal: bool,
         ms: u64,
         hz: u64,
     },
@@ -135,6 +140,7 @@ fn parse_step(w: &[String]) -> Result<Step, String> {
                 None | Some("left") => Button::Left,
                 Some("right") => Button::Right,
                 Some("middle") => Button::Middle,
+                Some("side") => Button::Side,
                 Some(b) => return Err(format!("unknown button: {b}")),
             };
             (2, 3, Step::Click(n(0)?, n(1)?, button))
@@ -151,13 +157,14 @@ fn parse_step(w: &[String]) -> Result<Step, String> {
                 hz: ms(5, Some(60))?,
             },
         ),
-        "swipe" => (
+        "swipe" | "hswipe" => (
             3,
             5,
             Step::Swipe {
                 x: n(0)?,
                 y: n(1)?,
-                dy: n(2)?,
+                d: n(2)?,
+                horizontal: w[0] == "hswipe",
                 ms: ms(3, Some(200))?,
                 hz: ms(4, Some(120))?,
             },
@@ -369,7 +376,8 @@ mod tests {
         assert!(matches!(
             lines[8].step,
             Step::Swipe {
-                dy: -300,
+                d: -300,
+                horizontal: false,
                 ms: 200,
                 hz: 120,
                 ..
@@ -423,7 +431,7 @@ mod tests {
             "move 1",
             "move 1 2 3",
             "move x 2",
-            "click 1 2 side",
+            "click 1 2 thumb",
             "up 1",
             "hold a",
             "type \"open",

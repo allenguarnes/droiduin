@@ -8,9 +8,10 @@
 //! pointer and touch positions (and input on the bars reaches no app: [`State::content_px`]),
 //! dialogs and SurfaceView subsurfaces (through [`State::content_offset_logical`]), popups'
 //! positioners and the text-input cursor rectangle (through `window::surface_root` and
-//! `xdg_parent`).
+//! `xdg_parent`). The offset includes the window's own title bar and shadow room when it has
+//! them (`caption`): the content area starts below the bar.
 
-use super::{Display, State, WindowId, WindowSize, render::Bars, sizing::Fit};
+use super::{State, WindowId, WindowSize, caption::px_rect, render::Layout, sizing::Fit};
 
 /// Bar colors (ARGB): neutral grays that stand apart from both light and dark app
 /// backgrounds, darker in night mode.
@@ -40,15 +41,6 @@ impl Letterbox {
             color: if night { DARK } else { LIGHT },
         })
     }
-
-    /// The bars for the render thread around content of `size` (its px and scale).
-    pub(super) fn bars(self, size: WindowSize) -> Bars {
-        let (x, y) = offset_px(self.offset, size);
-        Bars {
-            content: [x, y, size.width_px as i32, size.height_px as i32],
-            color: self.color,
-        }
-    }
 }
 
 fn offset_px((x, y): (u32, u32), size: WindowSize) -> (i32, i32) {
@@ -56,18 +48,6 @@ fn offset_px((x, y): (u32, u32), size: WindowSize) -> (i32, i32) {
         size.to_px(x as f64).round() as i32,
         size.to_px(y as f64).round() as i32,
     )
-}
-
-impl Display {
-    /// Shows the last frames of windows whose letterbox moved at their new place (the
-    /// framework draws nothing new when its size stays).
-    pub(super) fn redraw_moved(&mut self) {
-        for id in std::mem::take(&mut self.state.moved) {
-            if let Some((size, bars)) = self.state.frame_target(id) {
-                self.renderer.redraw(id, size, bars);
-            }
-        }
-    }
 }
 
 impl State {
@@ -101,47 +81,79 @@ impl State {
         }
         // The opaque region covers the bars too.
         self.apply_opaque_region(id);
+        if self.decor(id).is_some() || self.win(id).is_some_and(|w| w.applied_geometry.is_some()) {
+            self.apply_frame(id);
+            self.redecorate(id);
+        }
     }
 
     /// What the render thread draws window `id` into: its surface's size (the content's, or
-    /// the letterbox's), and the bars around the content.
-    pub(super) fn frame_target(&self, id: WindowId) -> Option<(WindowSize, Option<Bars>)> {
+    /// with a letterbox, title bar or shadow around it, the whole), and where the content
+    /// goes in it (`None`: it fills it).
+    pub(super) fn frame_target(&self, id: WindowId) -> Option<(WindowSize, Option<Layout>)> {
         let w = self.win(id)?;
         let s = w.size;
-        Some(match w.letterbox {
-            None => (s, None),
-            Some(l) => (
-                WindowSize::new(l.outer.0, l.outer.1, s.scale_120, self.factor),
-                Some(l.bars(s)),
-            ),
-        })
+        if self.is_menu(id) {
+            // Nothing but chrome.
+            let layout = Layout {
+                content: [0; 4],
+                bars: None,
+                decorated: true,
+            };
+            return Some((s, Some(layout)));
+        }
+        let decorated = self.decor(id).is_some();
+        if w.letterbox.is_none() && !decorated {
+            return Some((s, None));
+        }
+        let ((ax, ay), [_, _, r, b]) = self.frame_origin(id);
+        let area = w
+            .letterbox
+            .map_or((s.width_logical, s.height_logical), |l| l.outer);
+        let outer = WindowSize::new(ax + area.0 + r, ay + area.1 + b, s.scale_120, self.factor);
+        let (x, y) = self.content_offset_px(id);
+        Some((
+            outer,
+            Some(Layout {
+                content: [x, y, s.width_px as i32, s.height_px as i32],
+                bars: w
+                    .letterbox
+                    .map(|l| (px_rect([ax, ay, area.0, area.1], s.scale_120), l.color)),
+                decorated,
+            }),
+        ))
     }
 
-    /// The content's offset in window `id`'s surface, px (0 unless letterboxed).
+    /// The content's offset in window `id`'s surface, px (0 unless letterboxed or decorated).
     pub(super) fn content_offset_px(&self, id: WindowId) -> (i32, i32) {
-        self.win(id)
-            .and_then(|w| Some(offset_px(w.letterbox?.offset, w.size)))
-            .unwrap_or((0, 0))
+        let (x, y) = self.content_offset_logical(id);
+        self.win(id).map_or((0, 0), |w| {
+            offset_px((x.max(0) as u32, y.max(0) as u32), w.size)
+        })
     }
 
     /// The content's offset in window `id`'s surface, logical.
     pub(super) fn content_offset_logical(&self, id: WindowId) -> (i32, i32) {
-        self.win(id)
+        let ((ax, ay), _) = self.frame_origin(id);
+        let (lx, ly) = self
+            .win(id)
             .and_then(|w| w.letterbox)
-            .map_or((0, 0), |l| (l.offset.0 as i32, l.offset.1 as i32))
+            .map_or((0, 0), |l| l.offset);
+        ((ax + lx) as i32, (ay + ly) as i32)
     }
 
     /// A surface-local logical position on window `id` in content px, and whether it is on
-    /// the content (not on letterbox bars).
+    /// the content (not on letterbox bars or chrome).
     pub(super) fn content_px(&self, id: WindowId, (x, y): (f64, f64)) -> (f32, f32, bool) {
         let Some(w) = self.win(id) else {
             return (0.0, 0.0, false);
         };
         let s = w.size;
-        let (ox, oy) = w.letterbox.map_or((0, 0), |l| l.offset);
+        let (ox, oy) = self.content_offset_logical(id);
         let (x, y) = (x - ox as f64, y - oy as f64);
-        let inside = w.letterbox.is_none()
-            || (x >= 0.0 && y >= 0.0 && x < s.width_logical as f64 && y < s.height_logical as f64);
-        (s.to_px(x), s.to_px(y), inside)
+        let inside =
+            x >= 0.0 && y >= 0.0 && x < s.width_logical as f64 && y < s.height_logical as f64;
+        let plain = w.letterbox.is_none() && self.decor(id).is_none();
+        (s.to_px(x), s.to_px(y), inside || plain)
     }
 }

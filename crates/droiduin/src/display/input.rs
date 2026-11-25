@@ -5,10 +5,12 @@
 //! (the main thread fell behind) replaces it, as Android batches motion per frame. Presses,
 //! releases, scrolls, touch and keys are kept one for one.
 //!
-//! Positions are in the window's content px: a letterboxed window's content is offset in its
-//! surface (`letterbox`). Input on its bars reaches no app: the pointer leaves the window there
-//! (unless a button is held, which keeps the drag going), and touches that start there are
-//! dropped.
+//! Positions are in the window's content px: a letterboxed or decorated window's content is
+//! offset in its surface (`letterbox`). Input on letterbox bars reaches no app: the pointer
+//! leaves the window there (unless a button is held, which keeps the drag going), and touches
+//! that start there are dropped. Input on Droiduin's title bar and resize band goes to
+//! `caption` instead (a press there keeps the pointer until released), and on the size menu
+//! to `caption::menu`, as do keys while the menu has the keyboard.
 //!
 //! Key repeat is not synthesized here (sctk only does it with calloop); the framework
 //! generates repeats from `wl_keyboard.repeat_info` ([`Event::RepeatInfo`]).
@@ -30,7 +32,7 @@ use wayland_client::{
     },
 };
 
-use super::{Event, PointerKind, State, TouchKind, WindowId};
+use super::{Event, PointerKind, State, TouchKind, WindowId, caption::Hit};
 
 impl State {
     fn px(&self, window: WindowId, pos: (f64, f64)) -> (f32, f32) {
@@ -39,6 +41,12 @@ impl State {
     }
 
     fn key(&mut self, pressed: bool, e: KeyEvent) {
+        if self.key_focus.is_some_and(|w| self.is_menu(w)) {
+            if pressed {
+                self.menu_key(e.raw_code);
+            }
+            return;
+        }
         if let Some(window) = self.key_focus {
             self.events.push_back(Event::Key {
                 window,
@@ -111,23 +119,39 @@ impl PointerHandler for State {
             let Some(window) = self.window_of(&e.surface) else {
                 continue;
             };
-            let (x, y, inside) = self.content_px(window, e.position);
+            if self.is_menu(window) {
+                self.menu_pointer(e);
+                continue;
+            }
+            let (x, y, _) = self.content_px(window, e.position);
             let Some(s) = self.win(window).map(|w| w.size) else {
                 continue;
             };
             if let PointerEventKind::Leave { .. } = e.kind {
+                self.chrome_leave(conn, window);
                 if !std::mem::take(&mut self.pointer_out) {
                     self.push_pointer(window, x, y, PointerKind::Leave);
                 }
                 continue;
             }
-            // Off the content with no button held: the window doesn't see the pointer.
-            if !inside && self.pointer_buttons == 0 {
+            let hit = self.hit(window, e.position);
+            // A press on the chrome keeps the pointer there until its release.
+            if self.chrome_grab && self.pointer_buttons == 0 {
+                self.chrome_pointer(conn, window, e, hit);
+                continue;
+            }
+            // Off the content with no button held: the window doesn't see the pointer; the
+            // chrome, if any, does.
+            if hit != Hit::Content && self.pointer_buttons == 0 {
                 let entering = matches!(e.kind, PointerEventKind::Enter { .. });
                 if !std::mem::replace(&mut self.pointer_out, true) && !entering {
                     self.push_pointer(window, x, y, PointerKind::Leave);
                 }
+                self.chrome_pointer(conn, window, e, hit);
                 continue;
+            }
+            if self.chrome_cursor.is_some() {
+                self.chrome_leave(conn, window);
             }
             if std::mem::take(&mut self.pointer_out)
                 && !matches!(e.kind, PointerEventKind::Enter { .. })
@@ -179,11 +203,15 @@ impl TouchHandler for State {
         position: (f64, f64),
     ) {
         self.input_serial = serial;
-        if let Some(window) = self.window_of(&surface)
-            && self.content_px(window, position).2
-        {
-            self.touches.push((id, window, 0.0, 0.0));
-            self.touch(id, Some(position), TouchKind::Down);
+        let Some(window) = self.window_of(&surface) else {
+            return;
+        };
+        match self.hit(window, position) {
+            Hit::Content => {
+                self.touches.push((id, window, 0.0, 0.0));
+                self.touch(id, Some(position), TouchKind::Down);
+            }
+            hit => self.chrome_touch(window, serial, hit),
         }
     }
 

@@ -17,7 +17,7 @@ mod encoder;
 mod file_observer;
 mod geoclue;
 mod gl;
-mod graphics;
+pub(crate) mod graphics;
 mod host_intents;
 mod mapping;
 mod message_queue;

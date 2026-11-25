@@ -727,9 +727,11 @@ public final class ViewRoot implements ViewParent {
      * touch mode, then the event goes to the Activity and the focused view, and unhandled
      * arrows and tab move focus. An unhandled Escape is delivered again as Back with
      * {@code FLAG_FALLBACK} (the {@code ESCAPE -> fallback BACK} of Android's key character
-     * map), so apps can use Escape and it still closes the ones that don't. Back, either way,
-     * goes to the window's {@link BackDispatcher} instead while it has a callback; see
-     * {@link #dispatchBack}.
+     * map), so apps can use Escape and it still closes the ones that don't; so is an
+     * unhandled Alt+Left, a desktop's Back shortcut (a text field takes it to move to the line
+     * start). Each follows its switch in the Hub ({@link droiduin.display.BackKeys}). Back,
+     * either way, goes to the window's {@link BackDispatcher} instead while it has a
+     * callback; see {@link #dispatchBack}.
      */
     /** AOSP ViewPostImeInputStage: an unhandled Ctrl chord is tried as a key shortcut. */
     private boolean dispatchShortcut(KeyEvent event) {
@@ -749,7 +751,11 @@ public final class ViewRoot implements ViewParent {
             }
             return true;
         }
-        if (checkForLeavingTouchModeAndConsume(event)) {
+        // Alt+Left stands for Back: it doesn't leave touch mode (a navigation key would, and be
+        // consumed doing it).
+        final boolean altLeft = event.getKeyCode() == KeyEvent.KEYCODE_DPAD_LEFT
+                && event.hasModifiers(KeyEvent.META_ALT_ON);
+        if (!altLeft && checkForLeavingTouchModeAndConsume(event)) {
             return true;
         }
         if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
@@ -757,17 +763,26 @@ public final class ViewRoot implements ViewParent {
         }
         final boolean handled = mView.dispatchKeyEvent(event) || dispatchShortcut(event)
                 || performFocusNavigation(event);
-        if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE
+                || event.getKeyCode() == KeyEvent.KEYCODE_DPAD_LEFT) {
             return fallbackToBack(event, handled);
         }
         return handled;
+    }
+
+    /** Whether an unhandled press of {@code event} stands for Back: Escape, or Alt+Left. */
+    private static boolean backShortcut(KeyEvent event) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE) {
+            return event.hasNoModifiers() && droiduin.display.BackKeys.escape();
+        }
+        return event.hasModifiers(KeyEvent.META_ALT_ON) && droiduin.display.BackKeys.altLeft();
     }
 
     private boolean fallbackToBack(KeyEvent event, boolean handled) {
         final int action = event.getAction();
         if (action == KeyEvent.ACTION_DOWN) {
             if (event.getRepeatCount() == 0) {
-                mBackFallback = !handled && event.hasNoModifiers();
+                mBackFallback = !handled && backShortcut(event);
             }
             if (!mBackFallback) {
                 return handled;
@@ -778,7 +793,7 @@ public final class ViewRoot implements ViewParent {
             return handled;
         }
         final KeyEvent back = new KeyEvent(event.getDownTime(), event.getEventTime(), action,
-                KeyEvent.KEYCODE_BACK, event.getRepeatCount(), event.getMetaState(),
+                KeyEvent.KEYCODE_BACK, event.getRepeatCount(), 0,
                 event.getDeviceId(), event.getScanCode(),
                 event.getFlags() | KeyEvent.FLAG_FALLBACK, event.getSource());
         return dispatchBack(back) || handled;

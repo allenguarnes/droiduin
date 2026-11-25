@@ -21,7 +21,7 @@ mod region;
 mod region_decoder;
 mod replay;
 mod runtime_effect;
-mod text;
+pub(crate) mod text;
 
 use std::ffi::c_void;
 use std::time::Instant;

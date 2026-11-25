@@ -282,6 +282,11 @@ impl Display {
         for child in children {
             self.destroy_window(child);
         }
+        if let Some(m) = &self.state.menu
+            && (m.parent == id || m.popup == id)
+        {
+            self.state.menu = None;
+        }
         let s = &mut self.state;
         let Some(w) = s.windows.get_mut(id as usize).and_then(Option::take) else {
             return;
@@ -321,8 +326,12 @@ impl State {
             let w = self.win(id)?;
             match &w.shell {
                 Shell::Toplevel(window) => {
-                    // The content of a letterboxed window is offset in its surface.
+                    // The content of a letterboxed or decorated window is offset in its
+                    // window geometry, which positioners are relative to.
                     let (x, y) = self.content_offset_px(id);
+                    let ((ax, _), [_, top, ..]) = self.frame_origin(id);
+                    let (gx, gy) = (w.size.to_px(ax as f64), w.size.to_px(top as f64));
+                    let (x, y) = (x - gx.round() as i32, y - gy.round() as i32);
                     return Some((window.xdg_surface().clone(), (shift.0 + x, shift.1 + y)));
                 }
                 Shell::Popup(p) => return Some((p.xdg_surface().clone(), shift)),
@@ -443,10 +452,15 @@ impl PopupHandler for State {
         });
         let scale_120 = s.scale_120;
         self.resize(id, logical, scale_120);
+        if self.is_menu(id) {
+            self.redecorate(id);
+        }
     }
 
     fn done(&mut self, _: &Connection, _: &QueueHandle<Self>, popup: &Popup) {
-        if let Some(window) = self.window_of(popup.wl_surface()) {
+        if let Some(window) = self.window_of(popup.wl_surface())
+            && !self.menu_dismissed(window)
+        {
             self.events.push_back(Event::Close { window });
         }
     }

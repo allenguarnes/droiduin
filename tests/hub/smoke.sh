@@ -16,8 +16,9 @@
 # for its notifications and Remove for a folder it
 # keeps from the file chooser, then on the Privacy page "Ask each time" for new
 # requests and Tokyo as the custom location reach permissions.toml.
-# Run 7 (after run 4): on the Windows page, "Remember each app's last size" off and
-# Tablet as the default size; on hello's page, Locked ratio, then 16:9: permissions.toml
+# Run 7 (after run 4): on the Windows page, "Remember each app's last size" off,
+# Tablet as the default size, the desktop's title bar and the touchpad swipe as Back off; on
+# hello's page, Locked ratio, then 16:9: permissions.toml
 # has them, and hello then opens (in cage, which holds it at 1100x700) as the runtime reads
 # them: 960x540 dp (the Tablet's long side at 16:9), letterboxed to 1100x619.
 # Run 6 (after run 2): hello's page offers the languages in its data/app/<pkg>/locales
@@ -231,7 +232,8 @@ for line in 'new_requests = "ask"' 'stand_in_place = "Tokyo"' 'stand_in_location
     grep -qF "$line" "$perms" || { echo "FAIL: permissions.toml lacks $line" >&2; cat "$perms" >&2; exit 1; }
 done
 # Run 7: window sizes. On Windows, the Remember switch is at (990,343) and Tablet at
-# (820,258); hello is the only app in the list, at y=204. Its page scrolled to the end
+# (820,258); scrolled to the end, "The desktop's" title bar at (951,221) and the touchpad
+# swipe's switch at (990,622). hello is the only app in the list, at y=204. Its page scrolled to the end
 # shows the Window section's Locked ratio at (958,355), and once it is chosen, the ratio
 # chips under it, 16:9 at (451,390).
 cat > "$root/windows.steps" << EOF
@@ -243,6 +245,12 @@ click 820 258
 wait-log "^hub: default window size = tablet"
 wait 300
 screenshot $root/windows.png
+scroll 600 400 0 30
+wait 500
+click 951 221
+wait-log "^hub: title bar = desktop"
+click 990 622
+wait-log "^hub: back Touchpad swipe right = false"
 click 75 74
 wait-log "^hub: page Apps"
 wait 300
@@ -262,7 +270,8 @@ wait 300
 screenshot $root/app-window.png
 EOF
 run_hub windows --page windows
-for line in 'window_size = "tablet"' 'window_remember = "false"' 'window = "ratio:16:9"'; do
+for line in 'window_size = "tablet"' 'window_remember = "false"' 'window = "ratio:16:9"' \
+    'title_bar = "desktop"' 'back_swipe = "false"'; do
     grep -qF "$line" "$perms" || { echo "FAIL: permissions.toml lacks $line" >&2; cat "$perms" >&2; exit 1; }
 done
 # hello as the runtime opens it with those settings, in a cage that holds it at 1100x700.

@@ -55,7 +55,7 @@ import android.util.Log;
  * ({@link DocumentPicker}), as resolving to Android's chooser activity, so apps that check
  * {@code resolveActivity} before starting one keep the feature.
  */
-final class HostIntents {
+public final class HostIntents {
     private static final String TAG = "HostIntents";
 
     private HostIntents() {}
@@ -135,13 +135,7 @@ final class HostIntents {
         String action = intent.getAction().substring(SETTINGS_PREFIX.length());
         String page = hubPage(action, intent);
         if (page != null) {
-            String hub = hub();
-            if (hub == null) {
-                Log.i(TAG, "No droiduin-hub for " + intent.getAction() + "; ignored");
-                return;
-            }
-            Log.i(TAG, "Opening hub page " + page + " with " + hub);
-            run(new String[] {"hub", page}, false, hub, "--page", page);
+            openHub(page, intent.getAction());
             return;
         }
         String[] desktop = desktopSettings(action);
@@ -151,6 +145,22 @@ final class HostIntents {
         }
         Log.i(TAG, "Opening desktop settings " + desktop[1] + " with " + desktop[0]);
         run(new String[] {"settings", desktop[0], desktop[1]}, false, desktop);
+    }
+
+    /** Opens app {@code packageName}'s page in the hub (the title bar's App info). */
+    public static void openAppInfo(String packageName) {
+        openHub("app:" + packageName, "App info");
+    }
+
+    /** Opens the hub at {@code page}, for {@code why} (logged). */
+    private static void openHub(String page, String why) {
+        String hub = hub();
+        if (hub == null) {
+            Log.i(TAG, "No droiduin-hub for " + why + "; ignored");
+            return;
+        }
+        Log.i(TAG, "Opening hub page " + page + " with " + hub);
+        run(new String[] {"hub", page}, false, hub, "--page", page);
     }
 
     /** The hub page for a settings action (without its prefix), or null. */

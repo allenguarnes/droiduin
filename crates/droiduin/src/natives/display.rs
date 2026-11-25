@@ -17,6 +17,9 @@
 //! modes of the output a window is on (`onOutputs` when outputs change). `nIdleInhibit` keeps
 //! the screen awake while a window is visible; `nSetOpaque` marks a window opaque. `nSetTextInput` names the editor an input
 //! method serves (`zwp_text_input_v3`), whose edits come back through `onTextInput`.
+//! Droiduin's title bar sends its Back button as `onBack` and its size menu's App info as
+//! `onAppInfo`; `nSetCaptionColor` paints the bar in the app's status bar color (and re-reads
+//! the night mode), and `nBackKeys` says which shortcuts work as Back (the Hub's switches).
 
 use std::{cell::RefCell, ffi::c_void, os::fd::AsRawFd};
 
@@ -78,6 +81,8 @@ struct Upcalls {
     selection: JStaticMethodID,
     outputs: JStaticMethodID,
     text_input: JStaticMethodID,
+    back: JStaticMethodID,
+    app_info: JStaticMethodID,
 }
 
 fn i(v: impl TryInto<i32>) -> jvalue {
@@ -108,6 +113,8 @@ impl Upcalls {
             repeat: id("onRepeatInfo", "(II)V")?,
             selection: id("onSelection", "()V")?,
             outputs: id("onOutputs", "()V")?,
+            back: id("onBack", "(I)V")?,
+            app_info: id("onAppInfo", "(I)V")?,
             text_input: id(
                 "onTextInput",
                 "(ILjava/lang/String;IILjava/lang/String;II)V",
@@ -284,6 +291,8 @@ impl Upcalls {
                 );
             }
             Event::Selection => self.call(env, self.selection, &[]),
+            Event::Back { window } => self.call(env, self.back, &[i(window)]),
+            Event::AppInfo { window } => self.call(env, self.app_info, &[i(window)]),
             Event::Outputs => self.call(env, self.outputs, &[]),
         }
     }
@@ -475,6 +484,12 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             native("nDestroy", "(I)V", destroy as *mut c_void),
             native("nIdleInhibit", "(IZ)V", idle_inhibit as *mut c_void),
             native("nSetOpaque", "(IZZ)V", set_opaque as *mut c_void),
+            native(
+                "nSetCaptionColor",
+                "(II)V",
+                set_caption_color as *mut c_void,
+            ),
+            native("nBackKeys", "()I", back_keys as *mut c_void),
             native(
                 "nTextInputAvailable",
                 "()Z",
@@ -829,6 +844,24 @@ extern "system" fn idle_inhibit(_: JNIEnv, _: JClass, id: jint, on: jboolean) {
 
 extern "system" fn set_opaque(_: JNIEnv, _: JClass, id: jint, opaque: jboolean, holes: jboolean) {
     with_display(|d| d.set_opaque(id as u32, opaque != 0, holes != 0));
+}
+
+/// Paints toplevel `id`'s title bar in `argb` (0 or translucent: the neutral bar).
+extern "system" fn set_caption_color(_: JNIEnv, _: JClass, id: jint, argb: jint) {
+    with_display(|d| {
+        d.set_caption_color(id as u32, argb as u32);
+        Ok(())
+    });
+}
+
+/// The shortcuts that work as Back, as bits: 1 Escape, 2 the mouse's back button, 4 Alt+Left,
+/// 8 a touchpad swipe right.
+extern "system" fn back_keys(_: JNIEnv, _: JClass) -> jint {
+    let keys = live_settings::with(|s| s.permissions.window_defaults.back).unwrap_or_default();
+    [keys.escape, keys.mouse, keys.alt_left, keys.swipe]
+        .iter()
+        .enumerate()
+        .fold(0, |bits, (i, on)| if *on { bits | 1 << i } else { bits })
 }
 
 /// Whether the compositor offers input methods (`zwp_text_input_v3`).

@@ -157,6 +157,22 @@ pub(super) enum Lock {
     Size(u32, u32),
 }
 
+impl Lock {
+    /// The lock a quarter turn away (the user rotated the window): width and height swap.
+    pub(super) fn turned(self) -> Lock {
+        match self {
+            Lock::Free => Lock::Free,
+            Lock::Ratio(r) => Lock::Ratio(Ratio { w: r.h, h: r.w }),
+            Lock::Size(w, h) => Lock::Size(h, w),
+        }
+    }
+}
+
+/// Whether an activity of `shape` fixes its orientation, so the user can't rotate it.
+pub(super) fn fixes_orientation(shape: Option<Shape>) -> bool {
+    shape.is_some_and(|s| orientation(s.orientation) != Orientation::Any)
+}
+
 /// The lock `policy` gives a window showing an activity of `shape` (`None` until one is
 /// shown). An explicit ratio or size turns with the activity's requested orientation; Auto
 /// locks only an activity that fixes its orientation, limits its aspect ratio or is not
@@ -467,7 +483,7 @@ mod tests {
             mode: SizeMode::Auto,
             defaults: WindowDefaults {
                 size: Preset::Landscape,
-                remember: true,
+                ..WindowDefaults::default()
             },
         };
         assert_eq!(resolve(wide, Some(fixed)), ratio(1024, 576));
@@ -489,6 +505,17 @@ mod tests {
     }
 
     #[test]
+    fn rotating_swaps_the_lock_unless_the_activity_fixes_its_orientation() {
+        assert_eq!(ratio(16, 9).turned(), ratio(9, 16));
+        assert_eq!(Lock::Size(300, 400).turned(), Lock::Size(400, 300));
+        assert_eq!(Lock::Free.turned(), Lock::Free);
+        assert!(fixes_orientation(Some(shape(PORTRAIT))));
+        assert!(fixes_orientation(Some(shape(SENSOR_LANDSCAPE))));
+        assert!(!fixes_orientation(Some(shape(UNSPECIFIED))));
+        assert!(!fixes_orientation(None));
+    }
+
+    #[test]
     fn opening_size_follows_mode_then_memory_then_default() {
         let d = WindowDefaults::default();
         let forget = WindowDefaults {
@@ -507,7 +534,7 @@ mod tests {
         assert_eq!(initial_dp(ratio(3, 4), d, Some((600, 500))), (450, 600));
         let tablet = WindowDefaults {
             size: Preset::Tablet,
-            remember: true,
+            ..WindowDefaults::default()
         };
         assert_eq!(initial_dp(Lock::Free, tablet, None), (720, 960));
     }

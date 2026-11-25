@@ -9,9 +9,12 @@
 //! Every frame starts from a clear: opaque black for an opaque window ([`Renderer::set_opaque`],
 //! an Activity window, as SurfaceFlinger shows black where an opaque app window drew nothing),
 //! else transparent (popups with rounded or shadowed edges, translucent Activities).
-//! A letterboxed window ([`Bars`]) is cleared to the bar color and its frame drawn, clipped,
-//! at the content's place; when only the bars move, [`Renderer::redraw`] shows the last frame
-//! again at the new place.
+//! A letterboxed or decorated window ([`Layout`]) has its frame drawn, clipped, at the
+//! content's place: letterbox bars are filled with their color around it, and window chrome
+//! (Droiduin's title bar and shadow, or its size menu: a [`Look`], set with
+//! [`Renderer::set_look`]) is rasterized once per change into images of the surface's parts
+//! around the content, which every frame blits. When only the bars or the chrome change,
+//! [`Renderer::redraw`] shows the last frame again.
 //!
 //! Destroyed windows come back as `Retired` protocol objects: the render thread frees the
 //! window's backend state (swapchain, EGL surface, shm buffers) first, then drops them, so a
@@ -48,7 +51,12 @@ use wayland_client::{
     protocol::{wl_shm::WlShm, wl_surface::WlSurface},
 };
 
-use super::{State, WindowId, WindowSize, metrics::SCALE_DENOM, window::Retired};
+use super::{
+    State, WindowId, WindowSize,
+    caption::paint::{self, Look},
+    metrics::SCALE_DENOM,
+    window::Retired,
+};
 
 /// How long the render thread waits before retrying a frame that found no free buffer.
 const RETRY: Duration = Duration::from_millis(4);
@@ -144,21 +152,29 @@ pub(super) struct Stats {
     pub(super) first_frame: Option<Duration>,
 }
 
-/// A letterboxed window's content rect in its buffer (px `[x, y, w, h]`) and the bars'
-/// color (ARGB) around it.
+/// Where a frame goes in a buffer it doesn't simply fill. Px rects `[x, y, w, h]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Bars {
+pub(super) struct Layout {
+    /// The content's rect.
     pub content: [i32; 4],
-    pub color: u32,
+    /// Letterbox bars: the area around the content they fill, and their color (ARGB).
+    pub bars: Option<([i32; 4], u32)>,
+    /// The window has chrome (its [`Look`]): the buffer starts transparent and the chrome is
+    /// drawn over the frame.
+    pub decorated: bool,
 }
 
 struct Slot {
     target: Target,
     frame: Option<Sendable<Picture>>,
-    /// Draw the last frame again (the bars moved).
+    /// Draw the last frame again (the bars moved, or the chrome changed).
     redraw: bool,
     size: Option<WindowSize>,
-    bars: Option<Bars>,
+    layout: Option<Layout>,
+    /// The window's chrome, and a count of its changes (the render thread re-records it when
+    /// the count moves, so frames don't copy it).
+    look: Option<Look>,
+    look_gen: u64,
     /// Reused both ways: swapped with the render thread's buffer on take.
     damage: Vec<[i32; 4]>,
     /// Frames start from opaque black instead of transparent.
@@ -225,7 +241,9 @@ impl Renderer {
             frame: None,
             redraw: false,
             size: None,
-            bars: None,
+            layout: None,
+            look: None,
+            look_gen: 0,
             damage: Vec::with_capacity(8),
             opaque: false,
         });
@@ -245,13 +263,23 @@ impl Renderer {
         self.shared.wake.notify_one();
     }
 
-    /// Draws the window's last frame again at `size` with `bars` (the letterbox moved), unless
-    /// a newer frame is waiting.
-    pub(super) fn redraw(&self, window: WindowId, size: WindowSize, bars: Option<Bars>) {
+    /// Sets the window's chrome; it shows with the next frame or [`Self::redraw`].
+    pub(super) fn set_look(&self, window: WindowId, look: Option<Look>) {
+        let mut q = self.shared.lock();
+        let slot = &mut q.windows[window as usize];
+        if slot.look != look {
+            slot.look = look;
+            slot.look_gen += 1;
+        }
+    }
+
+    /// Draws the window's last frame again at `size` with `layout` (the letterbox moved or
+    /// the chrome changed), unless a newer frame is waiting.
+    pub(super) fn redraw(&self, window: WindowId, size: WindowSize, layout: Option<Layout>) {
         let mut q = self.shared.lock();
         let slot = &mut q.windows[window as usize];
         slot.size = Some(size);
-        slot.bars = bars;
+        slot.layout = layout;
         slot.damage.clear();
         if slot.frame.is_none() {
             slot.redraw = true;
@@ -261,13 +289,13 @@ impl Renderer {
     }
 
     /// Hands `picture` to the render thread, replacing a frame it has not started yet. `size`
-    /// is the surface's; `bars` letterbox the picture in it.
+    /// is the surface's; `layout` places the picture in it.
     pub(super) fn submit(
         &self,
         window: WindowId,
         picture: Picture,
         size: WindowSize,
-        bars: Option<Bars>,
+        layout: Option<Layout>,
         damage: &[[i32; 4]],
     ) -> io::Result<()> {
         // The recorder keeps no reference, so this only fails if the caller kept one.
@@ -279,10 +307,10 @@ impl Renderer {
         slot.frame = Some(picture);
         slot.redraw = false;
         slot.size = Some(size);
-        slot.bars = bars;
+        slot.layout = layout;
         slot.damage.clear();
-        if let Some(b) = bars {
-            let [x, y, ..] = b.content;
+        if let Some(l) = layout {
+            let [x, y, ..] = l.content;
             slot.damage
                 .extend(damage.iter().map(|&[dx, dy, w, h]| [dx + x, dy + y, w, h]));
         } else {
@@ -331,10 +359,44 @@ struct Win {
     target: Target,
     /// `(logical w, logical h, scale)` last applied to the surface.
     applied: (u32, u32, u32),
-    /// The last frame drawn and its bars, for [`Renderer::redraw`] and to damage everything
-    /// when the bars change.
+    /// The last frame drawn and its layout, for [`Renderer::redraw`] and to damage everything
+    /// when the layout changes.
     last: Option<Picture>,
-    bars: Option<Bars>,
+    layout: Option<Layout>,
+    chrome: Chrome,
+}
+
+/// A window's chrome on the render thread.
+#[derive(Default)]
+struct Chrome {
+    /// The slot's change count it was taken at, and the look (none: no chrome).
+    generation: u64,
+    look: Option<Look>,
+    /// The buffer size and layout the images were made for, and the images at their places.
+    made_for: Option<((u32, u32), Option<Layout>)>,
+    parts: Vec<((i32, i32), skia_safe::Image)>,
+}
+
+impl Chrome {
+    /// The images for a frame of `size` and `layout`, made again when either changed.
+    fn parts(
+        &mut self,
+        size: WindowSize,
+        layout: Option<Layout>,
+    ) -> &[((i32, i32), skia_safe::Image)] {
+        let buffer = (size.width_px, size.height_px);
+        if self.made_for != Some((buffer, layout)) {
+            self.made_for = Some((buffer, layout));
+            self.parts.clear();
+            if let (Some(look), Some(l)) = (&self.look, layout) {
+                let scale = size.scale_120 as f32 / SCALE_DENOM as f32;
+                let area = l.bars.map_or(l.content, |b| b.0);
+                let px = (buffer.0 as i32, buffer.1 as i32);
+                self.parts = paint::rasterize(look, scale, px, area);
+            }
+        }
+        &self.parts
+    }
 }
 
 impl Ctx {
@@ -348,7 +410,7 @@ impl Ctx {
         let mut retired = Vec::new();
         let mut trace = Trace::from_env();
         loop {
-            let (id, picture, size, bars, opaque) = {
+            let (id, picture, size, layout, opaque, look) = {
                 let mut q = self.shared.lock();
                 loop {
                     if q.quit {
@@ -362,7 +424,8 @@ impl Ctx {
                             target: slot.target.clone(),
                             applied: (0, 0, 0),
                             last: None,
-                            bars: None,
+                            layout: None,
+                            chrome: Chrome::default(),
                         });
                     }
                     if !q.retired.is_empty() {
@@ -382,9 +445,16 @@ impl Ctx {
                         slot.redraw = false;
                         let frame = match slot.frame.take() {
                             Some(f) => Some(f.into_inner()),
-                            None => wins[i].last.clone(),
+                            // A window of chrome only (the size menu) has no frames.
+                            None => wins[i]
+                                .last
+                                .clone()
+                                .or_else(|| slot.look.as_ref().map(|_| empty_picture())),
                         };
-                        break (i, frame, slot.size, slot.bars, slot.opaque);
+                        // The chrome, when it changed since it was last taken.
+                        let look = (slot.look_gen != wins[i].chrome.generation)
+                            .then(|| (slot.look_gen, slot.look.clone()));
+                        break (i, frame, slot.size, slot.layout, slot.opaque, look);
                     }
                     q = self.shared.wake.wait(q).unwrap_or_else(|e| e.into_inner());
                 }
@@ -395,10 +465,18 @@ impl Ctx {
             let start = Instant::now();
             let start_ns = trace.as_ref().map_or(0, |_| monotonic_ns());
             let win = &mut wins[id];
-            if win.bars != bars {
-                // The bars moved or came or went: everything changed.
+            if win.layout != layout {
+                // The bars or chrome moved or came or went: everything changed.
                 damage.clear();
-                win.bars = bars;
+                win.layout = layout;
+            }
+            if let Some((generation, look)) = look {
+                win.chrome = Chrome {
+                    generation,
+                    look,
+                    ..Chrome::default()
+                };
+                damage.clear();
             }
             let drawn = loop {
                 match self.draw(&mut *backend, win, id, &picture, size, opaque, &damage) {
@@ -425,7 +503,7 @@ impl Ctx {
                     if let Ok(picture) = picture.wrap_send() {
                         slot.frame = Some(picture);
                         slot.size = Some(size);
-                        slot.bars = bars;
+                        slot.layout = layout;
                         std::mem::swap(&mut slot.damage, &mut damage);
                     }
                 } else if !slot.damage.is_empty() {
@@ -518,36 +596,77 @@ impl Ctx {
         opaque: bool,
         damage: &[[i32; 4]],
     ) -> io::Result<bool> {
-        let (w, h) = (size.width_px as i32, size.height_px as i32);
         let clear = if opaque {
             Color::BLACK
         } else {
             Color::TRANSPARENT
         };
-        let bars = win.bars;
+        let layout = win.layout;
+        win.chrome.parts(size, layout);
+        // Moved out for the frame (`apply` borrows the window), and back after.
+        let chrome = std::mem::take(&mut win.chrome.parts);
+        let drawn = self.present_frame(backend, win, id, picture, size, clear, &chrome, damage);
+        win.chrome.parts = chrome;
+        drawn
+    }
+
+    /// The rest of [`Self::draw`]: the backend's canvas, the frame at its place with
+    /// `chrome` over it, and the present.
+    #[allow(clippy::too_many_arguments)]
+    fn present_frame(
+        &self,
+        backend: &mut dyn Backend,
+        win: &mut Win,
+        id: usize,
+        picture: &Picture,
+        size: WindowSize,
+        clear: Color,
+        chrome: &[((i32, i32), skia_safe::Image)],
+        damage: &[[i32; 4]],
+    ) -> io::Result<bool> {
+        let (w, h) = (size.width_px as i32, size.height_px as i32);
+        let layout = win.layout;
+        let rect = |[x, y, w, h]: [i32; 4]| {
+            skia_safe::Rect::from_xywh(x as f32, y as f32, w as f32, h as f32)
+        };
         // Second pass only after the swapchain went out of date at present.
         for _ in 0..2 {
-            let first = bars.map_or(clear, |b| Color::new(b.color));
+            let first = match layout {
+                Some(l) if l.decorated => Color::TRANSPARENT,
+                Some(Layout {
+                    bars: Some((_, color)),
+                    ..
+                }) => Color::new(color),
+                _ => clear,
+            };
             let drawn = match backend.canvas(id, &win.target.surface, w, h, first)? {
                 Some(canvas) => {
-                    match bars {
+                    match layout {
                         None => {
                             canvas.draw_picture(picture, None, None);
                         }
-                        Some(b) => {
-                            let [x, y, cw, ch] = b.content;
+                        Some(l) => {
+                            if l.decorated
+                                && let Some((area, color)) = l.bars
+                            {
+                                canvas.draw_rect(
+                                    rect(area),
+                                    &skia_safe::Paint::new(
+                                        skia_safe::Color4f::from(Color::new(color)),
+                                        None,
+                                    ),
+                                );
+                            }
+                            let [x, y, ..] = l.content;
                             canvas.save();
-                            canvas.clip_rect(
-                                skia_safe::Rect::from_xywh(
-                                    x as f32, y as f32, cw as f32, ch as f32,
-                                ),
-                                None,
-                                None,
-                            );
+                            canvas.clip_rect(rect(l.content), None, None);
                             canvas.clear(clear);
                             canvas.translate((x as f32, y as f32));
                             canvas.draw_picture(picture, None, None);
                             canvas.restore();
+                            for ((x, y), image) in chrome {
+                                canvas.draw_image(image, (*x as f32, *y as f32), None);
+                            }
                         }
                     };
                     true
@@ -616,6 +735,14 @@ impl Trace {
             eprintln!("droiduin: framestats: {e}");
         }
     }
+}
+
+/// An empty frame, for windows that only show chrome.
+fn empty_picture() -> Picture {
+    let mut rec = skia_safe::PictureRecorder::new();
+    rec.begin_recording(skia_safe::Rect::from_wh(1.0, 1.0), false);
+    rec.finish_recording_as_picture(None)
+        .expect("an empty recording is a picture")
 }
 
 fn monotonic_ns() -> u64 {

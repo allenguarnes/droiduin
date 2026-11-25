@@ -98,4 +98,4 @@ pub use permissions::{
 pub use storage::{Folder, Mapping, UserDirs};
 pub use store::{Namespace, NightMode, Pref, Renderer, Store, TimeFormat, store_path};
 pub use watch::{Snapshot, Watcher, watch};
-pub use window::{Preset, SizeMode, WindowDefaults};
+pub use window::{BackKeys, Preset, SizeMode, TitleBar, WindowDefaults};
