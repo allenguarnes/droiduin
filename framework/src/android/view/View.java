@@ -2236,14 +2236,15 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     protected void dispatchDraw(android.graphics.Canvas canvas) {
     }
 
+    /**
+     * As AOSP: recolors a ColorDrawable background, otherwise sets a new ColorDrawable through
+     * {@link #setBackground}, which subclasses override (e.g. to wrap it in a rounding clip).
+     */
     public void setBackgroundColor(int color) {
-        if (mBackground != null) {
-            setBackground(null);
-        }
-        if (mBackgroundColor != color) {
-            mBackgroundColor = color;
-            mOutlineDirty = true;
-            invalidate();
+        if (mBackground instanceof android.graphics.drawable.ColorDrawable) {
+            ((android.graphics.drawable.ColorDrawable) mBackground.mutate()).setColor(color);
+        } else {
+            setBackground(new android.graphics.drawable.ColorDrawable(color));
         }
     }
 

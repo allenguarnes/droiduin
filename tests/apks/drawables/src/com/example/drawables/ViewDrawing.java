@@ -6,11 +6,14 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Outline;
+import android.graphics.Path;
 import android.graphics.RecordingCanvas;
 import android.graphics.RenderEffect;
 import android.graphics.RenderNode;
 import android.graphics.Shader;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.DrawableWrapper;
 import android.graphics.drawable.GradientDrawable;
 import android.os.SystemClock;
 import android.util.Log;
@@ -32,7 +35,9 @@ import droiduin.graphics.ShadowLight;
  * same reversed order), Z order (the elevated first child drawn over its sibling), clipping
  * to a round-rect outline, foreground gravity (appcompat's content overlay), tint and
  * foregroundInsidePadding, view overlays (drawables and a view drawn above a group's children,
- * invalidation forwarded to the host, clear), and elevation shadows (a white card: darker below than above, as
+ * invalidation forwarded to the host, clear), a frame that rounds its background by wrapping
+ * whatever {@code setBackground} gets (so {@code setBackgroundColor} must go through it, as on
+ * Android: a pill, clipped by a path or by a render node's outline), and elevation shadows (a white card: darker below than above, as
  * the light is above the window; another with red shadow colors), render node shadows in
  * and out of a reorder section, and a view blurred by a render effect. Also times recording
  * and replaying ten elevated cards.
@@ -68,6 +73,64 @@ final class ViewDrawing {
         @Override
         protected int getChildDrawingOrder(int childCount, int drawingPosition) {
             return childCount - 1 - drawingPosition;
+        }
+    }
+
+    /**
+     * A frame rounding its background, as apps' rounded-corner layouts do: {@code setBackground}
+     * wraps the drawable in one clipped to a round rect (radius 16 on a 30 px high frame: a
+     * pill), so a plain {@code setBackgroundColor} is rounded too.
+     */
+    static final class RoundedFrame extends FrameLayout {
+        private final boolean mNode;
+
+        RoundedFrame(Context context, boolean node) {
+            super(context);
+            mNode = node;
+        }
+
+        @Override
+        public void setBackground(Drawable background) {
+            super.setBackground(background == null ? null : new Rounded(background, mNode));
+        }
+    }
+
+    /** Draws its drawable clipped to a round rect: by a path, or by a render node's outline. */
+    private static final class Rounded extends DrawableWrapper {
+        private static final float RADIUS = 16;
+        private final boolean mNode;
+        private final Path mPath = new Path();
+        private final RenderNode mRenderNode = new RenderNode("rounded");
+
+        Rounded(Drawable drawable, boolean node) {
+            super(drawable);
+            mNode = node;
+            mRenderNode.setClipToOutline(true);
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            int w = getBounds().width();
+            int h = getBounds().height();
+            if (mNode) {
+                Outline outline = new Outline();
+                outline.setRoundRect(0, 0, w, h, RADIUS);
+                outline.setAlpha(1);
+                mRenderNode.setOutline(outline);
+                mRenderNode.setPosition(0, 0, w, h);
+                super.draw(mRenderNode.beginRecording());
+                mRenderNode.endRecording();
+                canvas.drawRenderNode(mRenderNode);
+                return;
+            }
+            float[] radii = new float[8];
+            java.util.Arrays.fill(radii, RADIUS);
+            mPath.rewind();
+            mPath.addRoundRect(0, 0, w, h, radii, Path.Direction.CW);
+            canvas.save();
+            canvas.clipPath(mPath);
+            super.draw(canvas);
+            canvas.restore();
         }
     }
 
@@ -161,6 +224,14 @@ final class ViewDrawing {
                 + " invalidations=" + host.invalidations + " callback="
                 + (gone.getCallback() == null));
 
+        // Rounded frames (a recording timer's pill): a color set before and after.
+        for (int i = 0; i < 2; i++) {
+            RoundedFrame pill = new RoundedFrame(context, i == 1);
+            pill.setBackgroundColor(Color.GRAY);
+            pill.setBackgroundColor(0xffff0169);
+            root.addView(pill, frame(60, 30, i * 80, 180));
+        }
+
         // Elevated cards (outline from a ColorDrawable background), low in the canvas so the
         // spot shadow falls visibly below them.
         View card = new View(context);
@@ -180,6 +251,10 @@ final class ViewDrawing {
         Log.d(TAG, "order tap reversed=" + tap(reversed, 20, 20) + " z=" + tap(z, 20, 20));
         probe(png, "outline clip corner", 121, 1);
         probe(png, "outline clip center", 140, 20);
+        probe(png, "pill path corner", 2, 182);
+        probe(png, "pill path center", 30, 195);
+        probe(png, "pill node corner", 82, 182);
+        probe(png, "pill node center", 110, 195);
         probe(png, "foreground top gravity", 20, 80);
         probe(png, "foreground fill", 80, 80);
         probe(png, "foreground tint", 140, 80);
