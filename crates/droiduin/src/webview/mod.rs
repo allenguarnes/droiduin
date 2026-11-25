@@ -4,7 +4,8 @@
 //!
 //! The helper binary sits next to this one (`target/<profile>/` or the prefix's `bin/`); the
 //! CEF component is the prefix's current one (`prefix::components`). The helper inherits one
-//! end of a socketpair and loses `WAYLAND_DISPLAY`/`DISPLAY`; it exits when this process
+//! end of a socketpair, the app's package name (`DROIDUIN_WEBVIEW_PACKAGE`, for the
+//! `X-Requested-With` header) and loses `WAYLAND_DISPLAY`/`DISPLAY`; it exits when this process
 //! closes the socket (exit included) or dies. It is spawned by its reader thread, which lives
 //! as long as the helper: the helper's `PR_SET_PDEATHSIG` fires when the *thread* that forked
 //! it ends, so spawning it from an app thread (an OkHttp worker reading cookies) killed it
@@ -100,9 +101,9 @@ fn cookie_waiters() -> &'static Mutex<HashMap<u32, mpsc::Sender<Event>>> {
     COOKIE_WAITERS.get_or_init(Default::default)
 }
 
-/// Starts the helper unless it runs; `deliver` gets every event Java handles (on the reader
-/// thread). Its profile goes to `data_dir`.
-pub fn start(data_dir: &Path, deliver: fn(Event)) -> Result<(), String> {
+/// Starts the helper for app `package` unless it runs; `deliver` gets every event Java
+/// handles (on the reader thread). Its profile goes to `data_dir`.
+pub fn start(data_dir: &Path, package: &str, deliver: fn(Event)) -> Result<(), String> {
     let mut connection = CONNECTION.lock().unwrap_or_else(|e| e.into_inner());
     if connection.is_some() {
         return Ok(());
@@ -132,6 +133,7 @@ pub fn start(data_dir: &Path, deliver: fn(Event)) -> Result<(), String> {
         .arg("--data-dir")
         .arg(data_dir)
         .env("DROIDUIN_CEF_DIR", &cef)
+        .env("DROIDUIN_WEBVIEW_PACKAGE", package)
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("DISPLAY")
         .stdin(Stdio::null());
