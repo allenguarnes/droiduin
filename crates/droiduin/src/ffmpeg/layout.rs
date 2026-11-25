@@ -61,6 +61,12 @@ pub(crate) mod par {
     pub(crate) const HEIGHT: usize = 76;
     /// `AVRational framerate`.
     pub(crate) const FRAMERATE: usize = 88;
+    /// `enum AVColorRange`, then `AVColorPrimaries`, `AVColorTransferCharacteristic` and
+    /// `AVColorSpace`.
+    pub(crate) const COLOR_RANGE: usize = 100;
+    pub(crate) const COLOR_PRIMARIES: usize = 104;
+    pub(crate) const COLOR_TRC: usize = 108;
+    pub(crate) const COLOR_SPACE: usize = 112;
     /// `AVChannelLayout ch_layout`; its `nb_channels` is 4 bytes in.
     pub(crate) const CH_LAYOUT: usize = 128;
     pub(crate) const SAMPLE_RATE: usize = 152;

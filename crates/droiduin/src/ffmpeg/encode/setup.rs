@@ -107,7 +107,7 @@ fn ffmpeg_profile(mime: &str, profile: i32, family: Family) -> Option<c_int> {
 
 /// H.264 levels in the order of Android's `AVCLevel*` bits (1, 1b, 1.1 ... 6.2): `level_idc`,
 /// macroblocks per second, macroblocks per frame and kbit/s (H.264 Table A-1).
-const AVC_LEVELS: [(c_int, u64, u64, u64); 20] = [
+pub(crate) const AVC_LEVELS: [(c_int, u64, u64, u64); 20] = [
     (10, 1_485, 99, 64),
     (9, 1_485, 99, 128),
     (11, 3_000, 396, 192),

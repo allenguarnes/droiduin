@@ -27,7 +27,7 @@ use super::{
 };
 
 pub(crate) use super::pixels::Layout;
-pub(crate) use setup::Config;
+pub(crate) use setup::{AVC_LEVELS, Config};
 
 /// `BUFFER_FLAG_KEY_FRAME` / `BUFFER_FLAG_CODEC_CONFIG` / `BUFFER_FLAG_END_OF_STREAM`.
 pub(crate) const FLAG_KEY: i32 = 1;

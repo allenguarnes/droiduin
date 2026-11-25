@@ -77,6 +77,7 @@ public class MainActivity extends Activity {
         player();
         retriever();
         thumbnails();
+        new Remux(this).run();
         new Encoding(this).run();
         perf();
         surfacePerf();

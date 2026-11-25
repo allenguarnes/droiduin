@@ -158,7 +158,6 @@ functions! {
         avformat_alloc_output_context2: fn(*mut Ptr, Ptr, *const c_char, *const c_char) -> c_int;
         avformat_new_stream: fn(Ptr, Ptr) -> Ptr;
         avformat_write_header: fn(Ptr, *mut Ptr) -> c_int;
-        av_write_frame: fn(Ptr, Ptr) -> c_int;
         av_interleaved_write_frame: fn(Ptr, Ptr) -> c_int;
         av_write_trailer: fn(Ptr) -> c_int;
         avformat_free_context: fn(Ptr);
