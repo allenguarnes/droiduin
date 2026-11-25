@@ -332,15 +332,14 @@ public class GraphicsApiTest {
         } catch (IllegalStateException e) {
             noBuffer = true;
         }
-        boolean noCreate = false;
-        try {
-            HardwareBuffer.create(4, 4, HardwareBuffer.RGBA_8888, 1,
-                    HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE);
-        } catch (IllegalArgumentException e) {
-            noCreate = true;
-        }
-        check("no hardware buffers", noBuffer && noCreate && !HardwareBuffer.isSupported(4, 4,
-                HardwareBuffer.RGBA_8888, 1, HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE));
+        // A software bitmap has no buffer; buffers themselves are CPU-backed and can be made.
+        HardwareBuffer hb = HardwareBuffer.create(4, 4, HardwareBuffer.RGBA_8888, 1,
+                HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE);
+        check("hardware buffers", noBuffer && hb.getWidth() == 4
+                && hb.getFormat() == HardwareBuffer.RGBA_8888
+                && HardwareBuffer.isSupported(4, 4, HardwareBuffer.RGBA_8888, 1,
+                        HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE));
+        hb.close();
 
         Gainmap gm = new Gainmap(Bitmap.createBitmap(1, 1, Bitmap.Config.ALPHA_8));
         gm.setRatioMax(4, 4, 4);
