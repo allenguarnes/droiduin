@@ -22,6 +22,10 @@
 //!   Android's private `parent` to splice a loader of their own into the chain (Meta's
 //!   dextricks). The stand-ins give `dalvik.system.BaseDexClassLoader`'s own `parent`
 //!   field, which that loader delegates to, and read it.
+//! - **`ThreadPoolExecutor.setCorePoolSize`** calls `ThreadPools`: Android's libcore accepts a
+//!   core size above the maximum (Picasso sets the core size first), where the JDK throws.
+//!   A call matches on its owner's superclass chain ([`inherited`]): R8 and javac name the
+//!   receiver's static type, often an app subclass such as Picasso's executor.
 //!
 //! The `Runtime`, connection, `Class` and `ClassLoader` methods get the receiver as first argument. A bypass call matches on its
 //! parameter types; its result may be unused, which R8 marks by making the library method
@@ -68,6 +72,26 @@ pub(super) fn call(kind: InvokeKind, owner: &str, name: &str, desc: &str) -> Opt
     }
 }
 
+/// The redirect for an invoke of an inherited method `name` with descriptor `desc`, and the
+/// class the invoke's owner must be or extend for it to apply (the caller walks the
+/// hierarchy).
+pub(super) fn inherited(
+    kind: InvokeKind,
+    name: &str,
+    desc: &str,
+) -> Option<(&'static str, Redirect)> {
+    match (kind, name, desc) {
+        (InvokeKind::Virtual, "setCorePoolSize", "(I)V") => Some((
+            "java/util/concurrent/ThreadPoolExecutor",
+            Redirect {
+                owner: THREAD_POOLS,
+                desc: "(Ljava/util/concurrent/ThreadPoolExecutor;I)V",
+            },
+        )),
+        _ => None,
+    }
+}
+
 /// Whether the class named `internal_name` is a known hidden-API bypass library class, whose
 /// `<clinit>` is dropped.
 pub(crate) fn is_bypass_class(internal_name: &str) -> bool {
@@ -98,6 +122,8 @@ const PROCESS_LAUNCHER: &str = "droiduin/runtime/ProcessLauncher";
 const URL_CONNECTIONS: &str = "droiduin/runtime/UrlConnections";
 /// The class that stands in for reflection on `ClassLoader.parent`.
 const CLASS_LOADERS: &str = "droiduin/runtime/ClassLoaders";
+/// The class that sets thread pool sizes as Android does.
+const THREAD_POOLS: &str = "droiduin/runtime/ThreadPools";
 /// The stand-in for hidden-API bypass libraries.
 const BYPASS: &str = "droiduin/runtime/HiddenApiBypass";
 
@@ -394,6 +420,24 @@ mod tests {
         );
         // A call naming an app class as owner is not matched (no hierarchy here).
         assert_eq!(call(v, "com/example/Loader", "getParent", parent), None);
+    }
+
+    #[test]
+    fn core_pool_size_needs_a_thread_pool_owner() {
+        let (base, r) = inherited(InvokeKind::Virtual, "setCorePoolSize", "(I)V").unwrap();
+        assert_eq!(base, "java/util/concurrent/ThreadPoolExecutor");
+        assert_eq!(
+            r,
+            Redirect {
+                owner: THREAD_POOLS,
+                desc: "(Ljava/util/concurrent/ThreadPoolExecutor;I)V"
+            }
+        );
+        assert_eq!(r.return_desc(), "V");
+        // `super.setCorePoolSize` (an override's) and other shapes stay.
+        assert!(inherited(InvokeKind::Super, "setCorePoolSize", "(I)V").is_none());
+        assert!(inherited(InvokeKind::Virtual, "setCorePoolSize", "(J)V").is_none());
+        assert!(inherited(InvokeKind::Virtual, "setMaximumPoolSize", "(I)V").is_none());
     }
 
     #[test]

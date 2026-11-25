@@ -95,6 +95,11 @@ public final class ContextImpl extends Context {
             return mApkPath;
         }
 
+        /** The framework-res APK beneath them. */
+        String frameworkResPath() {
+            return mFrameworkResPath;
+        }
+
         /** framework-res alone, for {@code Resources.getSystem()}; loaded on each call. */
         android.content.res.Resources loadSystem() {
             try {

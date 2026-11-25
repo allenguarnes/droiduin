@@ -74,7 +74,12 @@ impl Gen<'_, '_> {
             }
             desc = init::with_markers(&desc, markers);
         }
-        if let Some(r) = redirect::call(kind, owner, &name, &desc) {
+        let redirect = redirect::call(kind, owner, &name, &desc).or_else(|| {
+            redirect::inherited(kind, &name, &desc)
+                .filter(|(base, _)| self.t.is_or_extends(owner, base))
+                .map(|(_, r)| r)
+        });
+        if let Some(r) = redirect {
             self.c.invokestatic(r.owner, &name, r.desc);
             // A stand-in's result where the call has none is popped.
             self.result(i, cat_of_desc(r.return_desc()));

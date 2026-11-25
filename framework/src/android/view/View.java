@@ -4256,8 +4256,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public boolean dispatchTrackballEvent(android.view.MotionEvent p0) {
         return onTrackballEvent(p0);
     }
+    /** The focused view's last chance at an arrow key no view took: not taken (AOSP). */
     public boolean dispatchUnhandledMove(android.view.View p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.View#dispatchUnhandledMove(android.view.View,int)");
+        return false;
     }
     protected void dispatchVisibilityChanged(android.view.View p0, int p1) {
         throw new droiduin.NotImplemented("android.view.View#dispatchVisibilityChanged(android.view.View,int)");

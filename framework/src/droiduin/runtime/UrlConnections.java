@@ -14,9 +14,20 @@ import java.util.WeakHashMap;
  * {@code getResponseCode}). The Facebook SDK sets chunked mode on every Graph request, GETs
  * included. So a streaming mode applies only once output is on: at once, or when
  * {@code setDoOutput(true)} follows.
+ *
+ * <p>A fixed length of at most {@link #BUFFERED_MAX} bytes sets no streaming mode at all: the
+ * JDK buffers the body and sends the same {@code Content-Length}. In streaming mode the JDK
+ * follows no redirect ({@code getResponseCode} answers the 3xx), where Android follows one
+ * that turns the request into a GET (300-303), body dropped (OkHttp's
+ * {@code HttpURLConnectionImpl}); a buffered body is followed so. ExoPlayer posts small
+ * bodies in fixed-length mode, and YouTube's media servers answer them with 302s. Longer
+ * fixed-length and chunked bodies keep streaming, without that redirect.
  */
 public final class UrlConnections {
     private UrlConnections() {}
+
+    /** The longest fixed-length body that is buffered rather than streamed. */
+    private static final long BUFFERED_MAX = 1 << 20;
 
     /** Streaming modes waiting for {@code setDoOutput(true)}: chunk size, or -1 - length. */
     private static final Map<URLConnection, Long> PENDING =
@@ -38,7 +49,9 @@ public final class UrlConnections {
         if (contentLength < 0) {
             throw new IllegalArgumentException("invalid content length");
         }
-        if (c.getDoOutput()) {
+        if (contentLength <= BUFFERED_MAX) {
+            PENDING.remove(c);
+        } else if (c.getDoOutput()) {
             c.setFixedLengthStreamingMode(contentLength);
         } else {
             PENDING.put(c, -1 - contentLength);

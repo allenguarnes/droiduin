@@ -109,8 +109,34 @@ public class MainActivity extends Activity {
         return out;
     }
 
+    /**
+     * The platform package as androidx.media's caller checks read it: a system package of the
+     * system uid with one platform certificate that signs nothing of the app.
+     */
+    private void platform() throws Exception {
+        PackageManager pm = getPackageManager();
+        PackageInfo p = pm.getPackageInfo("android", PackageManager.GET_SIGNATURES
+                | PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.GET_PERMISSIONS);
+        ApplicationInfo ai = p.applicationInfo;
+        log("platform " + p.packageName + " sdk=" + (p.getLongVersionCode()
+                == android.os.Build.VERSION.SDK_INT) + " release="
+                + android.os.Build.VERSION.RELEASE.equals(p.versionName) + " system="
+                + ((ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0) + " uid=" + ai.uid
+                + " packageUid=" + pm.getPackageUid("android", 0) + " label="
+                + pm.getApplicationLabel(ai));
+        log("platform signatures=" + p.signatures.length + " same="
+                + p.signatures[0].equals(p.signingInfo.getApkContentsSigners()[0])
+                + " self=" + pm.checkSignatures("android", "android")
+                + " app=" + pm.checkSignatures("android", getPackageName())
+                + " byUid=" + pm.checkSignatures(android.os.Process.SYSTEM_UID,
+                        android.os.Process.myUid())
+                + " forUid=" + Arrays.toString(pm.getPackagesForUid(
+                        android.os.Process.SYSTEM_UID)));
+    }
+
     /** The plugin as an APK file, then a commit without the access, abandoned. */
     private void refused() throws Exception {
+        platform();
         PackageManager pm = getPackageManager();
         File apk = extFile();
         int flags = PackageManager.GET_META_DATA | PackageManager.GET_SIGNING_CERTIFICATES

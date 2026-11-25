@@ -320,6 +320,20 @@ impl<'a> Translator<'a> {
         })
     }
 
+    /// Whether the class named `internal_name` is the class named `target` or extends it,
+    /// per [`Self::supers`]; false when its chain is unknown.
+    fn is_or_extends(&self, internal_name: &str, target: &str) -> bool {
+        let mut c = Some(internal_name.to_owned());
+        for _ in 0..64 {
+            let Some(n) = c else { return false };
+            if n == target {
+                return true;
+            }
+            c = self.supers(&n).and_then(|s| s.superclass);
+        }
+        false
+    }
+
     /// Classes of this dex whose enclosing class, or enclosing method's class, is type `ty`.
     fn nested_in(&self, ty: u32) -> impl Iterator<Item = &'a ClassDef> + '_ {
         let start = self.nested.partition_point(|&(outer, _)| outer < ty);
