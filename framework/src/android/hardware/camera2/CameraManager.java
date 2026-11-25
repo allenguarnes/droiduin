@@ -204,7 +204,9 @@ public final class CameraManager {
     /**
      * Opens the camera on a thread of its own (the desktop may ask the user first), then calls
      * {@code callback}. An app opening a camera it already has open takes it over, as on
-     * Android: the earlier device gets {@code onDisconnected}.
+     * Android: the earlier device gets {@code onDisconnected}. So does an earlier open of the
+     * same webcam under the other id (cameras 0 and 1 are one webcam) or through the old
+     * Camera API ({@code CaptureEngine}).
      */
     public void openCamera(String cameraId, java.util.concurrent.Executor executor,
             CameraDevice.StateCallback callback) throws CameraAccessException {
