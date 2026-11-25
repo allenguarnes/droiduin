@@ -598,8 +598,10 @@ public final class Launcher {
 
         droiduin.settings.SystemSettings.init(packageName, dataDir);
         warmJdkCaches();
+        final boolean headless = "1".equals(System.getProperty("droiduin.headless"))
+                || System.getenv("WAYLAND_DISPLAY") == null;
         final ContextImpl.SharedResources resources = new ContextImpl.SharedResources(apkPath,
-                System.getProperty("droiduin.framework_res"), defaultMetrics());
+                System.getProperty("droiduin.framework_res"), defaultMetrics(headless));
         Permissions.init(packageName, resources::requestedPermissions);
         // Records the declared permission groups for the hub once startup work is done.
         new android.os.Handler(mainLooper).post(resources::requestedPermissions);
@@ -611,8 +613,6 @@ public final class Launcher {
                     }
                 });
         // The window comes first: its configure sets the density that inflation uses.
-        final boolean headless = "1".equals(System.getProperty("droiduin.headless"))
-                || System.getenv("WAYLAND_DISPLAY") == null;
         droiduin.display.Window window = headless ? null
                 : droiduin.display.Window.open(title(label, packageName, resources),
                         packageName, resources.get(), theme,
@@ -865,18 +865,20 @@ public final class Launcher {
     }
 
     /**
-     * Display metrics until a window reports its real size: a phone-sized 420x900 dp
-     * window at density {@code droiduin.density} (default 1.0, i.e. 160 dpi).
+     * Display metrics until a window reports its real size, at density
+     * {@code droiduin.density} (default 1.0, i.e. 160 dpi): the size new windows open at
+     * (the settings' default, 450x800 dp), or headless a fixed 420x900 dp display that
+     * test layouts are written against.
      */
-    private static android.util.DisplayMetrics defaultMetrics() {
+    private static android.util.DisplayMetrics defaultMetrics(boolean headless) {
         float density = Float.parseFloat(System.getProperty("droiduin.density", "1.0"));
         android.util.DisplayMetrics m = new android.util.DisplayMetrics();
         m.density = density;
         m.scaledDensity = density;
         m.densityDpi = Math.round(160 * density);
         m.xdpi = m.ydpi = 160 * density;
-        m.widthPixels = Math.round(420 * density);
-        m.heightPixels = Math.round(900 * density);
+        m.widthPixels = Math.round((headless ? 420 : 450) * density);
+        m.heightPixels = Math.round((headless ? 900 : 800) * density);
         return m;
     }
 }

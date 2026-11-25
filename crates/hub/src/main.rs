@@ -395,7 +395,8 @@ fn main() {
                         .new(|cx| PrivacyPage::new(prefix.clone(), prefs.clone(), window, cx)),
                     links: cx.new(|_| LinksPage::new(prefix.clone())),
                     appearance: cx.new(|cx| AppearancePage::new(prefs.clone(), window, cx)),
-                    windows: cx.new(|cx| WindowsPage::new(prefs.clone(), window, cx)),
+                    windows: cx
+                        .new(|cx| WindowsPage::new(prefix.clone(), prefs.clone(), window, cx)),
                     developer: cx.new(|cx| DeveloperPage::new(prefs.clone(), window, cx)),
                     components: cx.new(|cx| ComponentsPage::new(&prefix, cx)),
                     about: cx.new(|_| AboutPage::new(&prefix)),

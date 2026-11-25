@@ -1,7 +1,8 @@
 //! App windows in the hub: the Windows page (the size new app windows open at, the size mode
 //! of apps without their own, whether each app's last size is remembered, whose title bar
 //! windows get, the user's sizes and ratios ([`PresetList`]), and which shortcuts work as
-//! Back) and each app's "Window" section ([`AppWindow`]: the default mode, or its own:
+//! Back, and a reset of every app's own size mode and remembered size) and each app's
+//! "Window" section ([`AppWindow`]: the default mode, or its own:
 //! Automatic, Resizable, a locked size or a locked ratio). All live in `permissions.toml`
 //! (`settings::window`); apps read sizes, modes and the title bar when they start, the Back
 //! shortcuts at once, and the lists each time their size menu opens.
@@ -11,8 +12,8 @@ use gpui::{
     Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
 };
 use gpui_component::{
-    ActiveTheme as _, Sizable as _,
-    button::Button,
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+    button::{Button, ButtonVariant},
     h_flex,
     input::{Input, InputEvent, InputState},
     label::Label,
@@ -222,6 +223,7 @@ fn read_pair(
 
 /// The Windows page.
 pub struct WindowsPage {
+    prefix: prefix::Prefix,
     prefs: Entity<Prefs>,
     width: Entity<InputState>,
     height: Entity<InputState>,
@@ -234,7 +236,12 @@ pub struct WindowsPage {
 }
 
 impl WindowsPage {
-    pub fn new(prefs: Entity<Prefs>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        prefix: prefix::Prefix,
+        prefs: Entity<Prefs>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (w, h) = prefs.read(cx).permissions().window_defaults.size;
         let width = cx.new(|cx| {
             InputState::new(window, cx)
@@ -263,6 +270,7 @@ impl WindowsPage {
                 cx.subscribe_in(&width, window, on_enter),
                 cx.subscribe_in(&height, window, on_enter),
             ],
+            prefix,
             prefs,
             width,
             height,
@@ -400,6 +408,66 @@ impl WindowsPage {
             .control(modes)
             .when_some(below, |row, below| row.below(below))
     }
+
+    /// The "Apps' own settings" row: how many apps have a size mode or a remembered size of
+    /// their own, and a button that resets them after a confirmation.
+    fn reset_row(&self, cx: &mut Context<Self>) -> Row {
+        let apps = settings::custom_windows(&self.prefix, self.prefs.read(cx).permissions());
+        let description = match apps.len() {
+            0 => "No app has its own size mode or remembered size.".to_owned(),
+            1 => "1 app has its own size mode or remembered size.".to_owned(),
+            n => format!("{n} apps have their own size mode or remembered size."),
+        };
+        Row::new("Apps' own settings")
+            .description(description)
+            .control(
+                Button::new("window-reset-apps")
+                    .label("Reset all…")
+                    .small()
+                    .outline()
+                    .disabled(apps.is_empty())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.confirm_reset(apps.len(), window, cx)
+                    })),
+            )
+    }
+
+    /// Asks before making all `count` apps with window settings of their own follow the
+    /// defaults.
+    fn confirm_reset(&mut self, count: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity();
+        let apps = match count {
+            1 => "1 app".to_owned(),
+            n => format!("{n} apps"),
+        };
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            alert
+                .title("Reset all apps' window settings?")
+                .description(format!(
+                    "Clears the size mode and remembered size of {apps}, which then follow \
+                     the size mode and default size here. Your defaults, sizes and ratios, \
+                     and the apps' other settings stay. Running apps keep their window, and \
+                     remember its size again when it closes."
+                ))
+                .confirm()
+                .ok_text("Reset")
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    this.update(cx, |this, cx| this.reset_apps(cx));
+                    true
+                })
+        });
+    }
+
+    fn reset_apps(&mut self, cx: &mut Context<Self>) {
+        self.prefs.update(cx, |p, cx| {
+            p.edit_permissions(cx, settings::Permissions::reset_windows)
+        });
+        let result = settings::forget_window_sizes(&self.prefix);
+        eprintln!("hub: reset app windows: {result:?}");
+        cx.notify();
+    }
 }
 
 impl Render for WindowsPage {
@@ -407,6 +475,7 @@ impl Render for WindowsPage {
         let defaults = self.prefs.read(cx).permissions().window_defaults;
         let size_row = self.size_row(cx);
         let mode_row = self.mode_row(cx);
+        let reset_row = self.reset_row(cx);
         let prefs = self.prefs.clone();
         let remember = Row::new("Remember each app's last size")
             .description(
@@ -483,7 +552,8 @@ impl Render for WindowsPage {
                         .child(size_row)
                         .child(mode_row)
                         .child(remember)
-                        .child(title_bar),
+                        .child(title_bar)
+                        .child(reset_row),
                 ),
             )
             .child(self.sizes.clone())

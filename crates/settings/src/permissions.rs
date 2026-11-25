@@ -14,7 +14,7 @@
 //! back_swipe = "false"
 //!
 //! [window_sizes]
-//! "420x900" = "show Phone"
+//! "450x800" = "show Phone"
 //!
 //! [window_ratios]
 //! "9:16" = "show"
@@ -65,8 +65,9 @@
 //! to a group, for the hub's "recent access". Apps write it at most once a minute per group,
 //! and nothing watches it.
 
+use prefix::Prefix;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     fs::{self, File},
     io,
@@ -462,6 +463,14 @@ impl Permissions {
         self.apps.get(package).and_then(|a| a.window)
     }
 
+    /// Makes every app use the default size mode (the Windows page's reset; see
+    /// [`forget_window_sizes`] for the sizes they remember).
+    pub fn reset_windows(&mut self) {
+        for app in self.apps.values_mut() {
+            app.window = None;
+        }
+    }
+
     /// The languages `package` chose for itself; empty when it follows the system's.
     pub fn locales(&self, package: &str) -> &[String] {
         self.apps.get(package).map_or(&[], |a| &a.locales)
@@ -851,6 +860,43 @@ pub fn reset_app(permissions: &Path, package: &str) -> io::Result<()> {
     retain_access(permissions, |p| p != package)
 }
 
+/// The apps with window settings of their own: a size mode in `permissions`, or a size
+/// remembered in their data dir.
+pub fn custom_windows(prefix: &Prefix, permissions: &Permissions) -> BTreeSet<String> {
+    let mut apps: BTreeSet<String> = permissions
+        .apps
+        .iter()
+        .filter(|(_, a)| a.window.is_some())
+        .map(|(package, _)| package.clone())
+        .collect();
+    apps.extend(remembered_sizes(prefix).map(|(package, _)| package));
+    apps
+}
+
+/// Deletes every app's remembered window size, so each opens at the default size again.
+/// Apps running now remember theirs again when their window closes.
+pub fn forget_window_sizes(prefix: &Prefix) -> io::Result<()> {
+    for (_, file) in remembered_sizes(prefix) {
+        match fs::remove_file(&file) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The apps in `data/data` with a remembered window size, and its file.
+fn remembered_sizes(prefix: &Prefix) -> impl Iterator<Item = (String, PathBuf)> {
+    let dirs = fs::read_dir(prefix.root.join("data/data"))
+        .into_iter()
+        .flatten();
+    dirs.filter_map(move |entry| {
+        let package = entry.ok()?.file_name().into_string().ok()?;
+        let file = prefix.window_size(&package);
+        (!package.starts_with('.') && file.is_file()).then_some((package, file))
+    })
+}
+
 /// Keeps only the apps `keep` accepts in the access log next to `permissions`.
 fn retain_access(permissions: &Path, mut keep: impl FnMut(&str) -> bool) -> io::Result<()> {
     let path = permissions.with_file_name("permission_access.toml");
@@ -1072,7 +1118,7 @@ mod tests {
         let text = p.format();
         assert!(
             text.contains(
-                "\n[window_sizes]\n\"412x915\" = \"show Tall phone\"\n\"420x900\" = \"show Phone\"\n\
+                "\n[window_sizes]\n\"390x910\" = \"show Tall phone\"\n\"450x800\" = \"show Phone\"\n\
                  \"720x960\" = \"show Tablet\"\n\"1024x576\" = \"hide Landscape\"\n"
             ),
             "{text}"
@@ -1096,7 +1142,7 @@ mod tests {
         );
         assert_eq!(old.window_defaults.size, (720, 960));
         assert_eq!(old.window("a"), SizeMode::Size(420, 900));
-        assert_eq!(old.window_presets.label(old.window("a")), "Phone");
+        assert_eq!(old.window_presets.label(old.window("a")), "420 × 900");
         assert_eq!(old.window("b"), SizeMode::Auto);
     }
 
@@ -1205,6 +1251,51 @@ mod tests {
         let left = AccessLog::load(&log).unwrap();
         assert_eq!(left.apps.keys().collect::<Vec<_>>(), ["c.d"]);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reset_windows_clears_only_window_settings() {
+        // Under target/, never /tmp.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/settings-tests/windows-{}",
+            std::process::id()
+        ));
+        let prefix = Prefix { root: root.clone() };
+        let path = permissions_path(&root);
+        let saved = update(&path, |p| {
+            p.window_defaults.mode = SizeMode::Ratio(16, 9);
+            p.window_defaults.size = (720, 960);
+            p.window_presets.sizes.truncate(1);
+            p.set_grant("a.b", Group::Location, Some(Grant::Allow));
+            let a = p.apps.get_mut("a.b").unwrap();
+            a.window = Some(SizeMode::Resizable);
+            a.full_access = true;
+            p.apps.entry("c.d".into()).or_default().window = Some(SizeMode::Size(300, 400));
+        })
+        .unwrap();
+        for (package, remembered) in [("a.b", false), ("e.f", true), ("g.h", false)] {
+            fs::create_dir_all(prefix.data_dir(package)).unwrap();
+            fs::write(prefix.data_dir(package).join("kept"), "x").unwrap();
+            if remembered {
+                fs::write(prefix.window_size(package), "500 700 0").unwrap();
+            }
+        }
+        let custom = custom_windows(&prefix, &saved);
+        assert_eq!(
+            custom.into_iter().collect::<Vec<_>>(),
+            ["a.b", "c.d", "e.f"]
+        );
+
+        let after = update(&path, Permissions::reset_windows).unwrap();
+        forget_window_sizes(&prefix).unwrap();
+        assert!(custom_windows(&prefix, &after).is_empty());
+        let mut want = saved;
+        want.apps.values_mut().for_each(|a| a.window = None);
+        // c.d had nothing else, so the file no longer lists it.
+        want.apps.remove("c.d");
+        assert_eq!(Permissions::load(&path).unwrap(), want);
+        assert!(prefix.data_dir("e.f").join("kept").exists());
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

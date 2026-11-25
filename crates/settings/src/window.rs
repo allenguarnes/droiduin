@@ -16,13 +16,13 @@
 //! back_swipe = "false"
 //!
 //! [window_sizes]              # only written when not the default lists
-//! "420x900" = "show Phone"
+//! "450x800" = "show Phone"
 //!
 //! [window_ratios]
 //! "9:16" = "show"
 //!
 //! [app."com.example.game"]
-//! window = "ratio:16:9"       # or "auto", "resizable", "size:420x900" (dp); none: the default
+//! window = "ratio:16:9"       # or "auto", "resizable", "size:450x800" (dp); none: the default
 //! ```
 //!
 //! An app's own mode wins over the default mode, which wins over Automatic; a size lock
@@ -33,8 +33,8 @@
 pub const MIN_DP: u32 = 200;
 pub const MAX_DP: u32 = 16384;
 
-/// The size new app windows open at when nothing else says: 420 × 900 dp.
-pub const DEFAULT_SIZE: (u32, u32) = (420, 900);
+/// The size new app windows open at when nothing else says: 450 × 800 dp, the Phone preset.
+pub const DEFAULT_SIZE: (u32, u32) = (450, 800);
 
 /// The longest name a preset keeps, in characters.
 pub const MAX_NAME: usize = 40;
@@ -46,8 +46,8 @@ pub const MAX_PRESETS: usize = 12;
 /// versions wrote (`phone`, `tall_phone`, `tablet`, `landscape`).
 pub fn parse_window_size(key: &str) -> Option<(u32, u32)> {
     match key {
-        "phone" => Some((420, 900)),
-        "tall_phone" => Some((412, 915)),
+        "phone" => Some(DEFAULT_SIZE),
+        "tall_phone" => Some((390, 910)),
         "tablet" => Some((720, 960)),
         "landscape" => Some((1024, 576)),
         _ => parse_size(key),
@@ -80,7 +80,7 @@ impl PresetKind {
         }
     }
 
-    /// The value as users read it: `"420 × 900"` or `"9:16"`.
+    /// The value as users read it: `"450 × 800"` or `"9:16"`.
     pub fn dims(self, (w, h): (u32, u32)) -> String {
         match self {
             PresetKind::Size => format!("{w} × {h}"),
@@ -148,7 +148,7 @@ pub fn clean_name(name: &str) -> String {
 ///
 /// ```toml
 /// [window_sizes]
-/// "420x900" = "show Phone"
+/// "450x800" = "show Phone"
 /// "1024x576" = "hide Landscape"
 ///
 /// [window_ratios]
@@ -178,8 +178,8 @@ impl WindowPresets {
     pub fn defaults(kind: PresetKind) -> Vec<WindowPreset> {
         match kind {
             PresetKind::Size => vec![
-                WindowPreset::new("Phone", (420, 900)),
-                WindowPreset::new("Tall phone", (412, 915)),
+                WindowPreset::new("Phone", DEFAULT_SIZE),
+                WindowPreset::new("Tall phone", (390, 910)),
                 WindowPreset::new("Tablet", (720, 960)),
                 WindowPreset::new("Landscape", (1024, 576)),
             ],
@@ -422,13 +422,25 @@ mod tests {
 
     #[test]
     fn window_sizes_read_old_names_and_dp() {
-        assert_eq!(parse_window_size("phone"), Some((420, 900)));
-        assert_eq!(parse_window_size("tall_phone"), Some((412, 915)));
+        assert_eq!(parse_window_size("phone"), Some((450, 800)));
+        assert_eq!(parse_window_size("tall_phone"), Some((390, 910)));
         assert_eq!(parse_window_size("tablet"), Some((720, 960)));
         assert_eq!(parse_window_size("landscape"), Some((1024, 576)));
         assert_eq!(parse_window_size("500x800"), Some((500, 800)));
         assert_eq!(parse_window_size("100x800"), None);
         assert_eq!(parse_window_size("tiny"), None);
+    }
+
+    #[test]
+    fn default_sizes_have_the_default_ratios_shapes() {
+        let sizes = WindowPresets::defaults(PresetKind::Size);
+        let ratios = WindowPresets::defaults(PresetKind::Ratio);
+        assert_eq!(sizes[0].dims, DEFAULT_SIZE);
+        assert_eq!(sizes.len(), ratios.len());
+        for (s, r) in sizes.iter().zip(&ratios) {
+            let ((w, h), (rw, rh)) = (s.dims, r.dims);
+            assert_eq!(w * rh, h * rw, "{} is not {rw}:{rh}", s.name);
+        }
     }
 
     #[test]

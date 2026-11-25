@@ -26,6 +26,9 @@
 # ratio, then 16:9: permissions.toml has them, and hello then opens (in cage, which holds it
 # at 1100x700) as the runtime reads them: 960x540 dp (the Tablet's long side at 16:9),
 # letterboxed to 1100x619.
+# Run 8 (after run 7): with hello's own mode and remembered size and a second app's
+# remembered size, the Windows page's "Reset all…" (confirmed) clears both apps' window
+# settings and leaves the defaults and the apps' other settings.
 # Run 6 (after run 2): hello's page offers the languages in its data/app/<pkg>/locales
 # (written here: hello has no translations) under Language; Deutsch reaches
 # permissions.toml as the app's locales, and the row then says so.
@@ -353,6 +356,31 @@ for line in 'I/droiduin: window 0: toplevel .* size=960x540 ' \
         grep '^I/droiduin: window' "$root/hello-window.log" >&2
         exit 1
     }
+done
+# Run 8: reset all apps' window settings. Scrolled 3 notches, the "Apps' own settings" row's
+# "Reset all…" is at (964,524), the dialog's Reset at (727,258).
+echo "500 700 0" > "$root/prefix/data/data/com.example.hello/.droiduin_window"
+mkdir -p "$root/prefix/data/data/org.example.two"
+echo "600 400 1" > "$root/prefix/data/data/org.example.two/.droiduin_window"
+cat > "$root/reset-windows.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait 500
+scroll 600 400 0 3
+wait 500
+click 964 524
+wait 600
+screenshot $root/reset-windows.png
+click 727 258
+wait-log "^hub: reset app windows: Ok"
+EOF
+run_hub reset-windows --page windows
+! grep -q '^window = ' "$perms" || { echo "FAIL: an app's own window mode is left" >&2; cat "$perms" >&2; exit 1; }
+for line in 'window_size = "720x960"' 'window_mode = "ratio:21:9"' 'install_packages = "true"'; do
+    grep -qF "$line" "$perms" || { echo "FAIL: the reset dropped $line" >&2; cat "$perms" >&2; exit 1; }
+done
+for pkg in com.example.hello org.example.two; do
+    [ ! -e "$root/prefix/data/data/$pkg/.droiduin_window" ] ||
+        { echo "FAIL: $pkg still remembers its window size" >&2; exit 1; }
 done
 # Run 3: the menu entry's `--install %f` without a file opens the hub; a second
 # droiduin-hub (opening an APK from the file manager) hands its APK to it and exits.

@@ -530,8 +530,8 @@ mod tests {
                 "Resizable",
                 "Use default (Automatic)",
                 "-",
-                "Phone (420 × 900)",
-                "Tall phone (412 × 915)",
+                "Phone (450 × 800)",
+                "Tall phone (390 × 910)",
                 "Tablet (720 × 960)",
                 "Landscape (1024 × 576)",
                 "Keep this size (420 × 900)",
@@ -602,7 +602,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(check(SizeMode::Auto), ["Automatic"]);
-        assert_eq!(check(SizeMode::Size(420, 900)), ["Phone"]);
+        assert_eq!(check(SizeMode::Size(450, 800)), ["Phone"]);
         assert_eq!(check(SizeMode::Size(500, 700)), ["Keep this size"]);
         assert_eq!(check(SizeMode::Ratio(16, 9)), ["16:9"]);
         assert_eq!(label(SizeMode::Size(720, 960), false, &p), "Tablet");
