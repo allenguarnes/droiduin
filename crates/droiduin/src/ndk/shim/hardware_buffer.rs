@@ -7,20 +7,29 @@
 //! `RGBA_FP16`, `RGBA_1010102`, `R_8`), `BLOB` and `YCBCR_420_888` allocate with any usage
 //! but protected content; depth and stencil formats, which only a GPU can use, do not.
 //! `lock` hands out the memory itself (the whole buffer: the rect only names what the caller
-//! touches), `lockPlanes` the three YUV planes, and `unlock` has nothing to flush. The Java
-//! `HardwareBuffer` holds one reference and reaches the bytes as a direct `ByteBuffer`.
+//! touches), and `lockPlanes` the three YUV planes. The Java `HardwareBuffer` holds one
+//! reference and reaches the bytes as a direct `ByteBuffer`.
 //!
-//! ponytail: CPU memory only. The host's EGL cannot import it (`eglGetNativeClientBufferANDROID`
-//! still fails in [`super::egl`]), so GL pipelines that render into a buffer through an
-//! `EGLImage` (Instagram's thumbnail decoder) don't get one. Upgrade path: back buffers with
-//! linear dmabufs (GBM) and import them with `EGL_EXT_image_dma_buf_import`.
+//! GL: `eglCreateImageKHR(EGL_NATIVE_BUFFER_ANDROID)` ([`super::egl`]) gives a buffer a host
+//! texture ([`super::buffer_texture`]) on first import, and each image holds a reference to
+//! the buffer until `eglDestroyImageKHR`. Once a buffer has its texture, a CPU-read lock of a
+//! GPU-writable buffer (and the Java `ByteBuffer`) reads the texture back first, and the
+//! `unlock` of a CPU-write lock uploads the memory. An acquire fence is waited for (`poll` on
+//! the sync file) and closed; `unlock` returns no fence (-1): the work is done when it returns.
+//!
+//! ponytail: writes through the Java `ByteBuffer` reach the texture only at the next import or
+//! CPU-write unlock; only the first layer is mirrored.
 //!
 //! Spec reference: NDK `android/hardware_buffer.h`, `android/hardware_buffer_jni.h` @
 //! android-15.0.0_r36.
 
 use std::{
+    collections::HashMap,
     ffi::{c_int, c_void},
-    sync::atomic::{AtomicU32, AtomicU64, Ordering},
+    sync::{
+        LazyLock, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+    },
 };
 
 use jni::{
@@ -29,7 +38,10 @@ use jni::{
     sys::{self, jint, jlong, jobject},
 };
 
-use super::android::{clear, env};
+use super::{
+    android::{clear, env},
+    buffer_texture::Mirror,
+};
 
 /// Android's `BAD_VALUE`.
 const BAD_VALUE: c_int = -::libc::EINVAL;
@@ -38,15 +50,18 @@ const OK: c_int = 0;
 const CLASS: &str = "android/hardware/HardwareBuffer";
 
 // `AHARDWAREBUFFER_FORMAT_*` with CPU layouts.
-const RGBA_8888: u32 = 1;
-const RGBX_8888: u32 = 2;
-const RGB_888: u32 = 3;
-const RGB_565: u32 = 4;
-const RGBA_FP16: u32 = 0x16;
+pub(super) const RGBA_8888: u32 = 1;
+pub(super) const RGBX_8888: u32 = 2;
+pub(super) const RGB_888: u32 = 3;
+pub(super) const RGB_565: u32 = 4;
+pub(super) const RGBA_FP16: u32 = 0x16;
 const BLOB: u32 = 0x21;
-const YCBCR_420_888: u32 = 0x23;
-const RGBA_1010102: u32 = 0x2b;
-const R_8: u32 = 0x38;
+pub(super) const YCBCR_420_888: u32 = 0x23;
+pub(super) const RGBA_1010102: u32 = 0x2b;
+pub(super) const R_8: u32 = 0x38;
+const USAGE_CPU_READ_MASK: u64 = 0xf;
+const USAGE_CPU_WRITE_MASK: u64 = 0xf0;
+const USAGE_GPU_COLOR_OUTPUT: u64 = 1 << 9;
 const USAGE_PROTECTED_CONTENT: u64 = 1 << 14;
 
 /// `AHardwareBuffer_Desc`.
@@ -83,13 +98,52 @@ struct Buffer {
     desc: Desc,
     id: u64,
     refs: AtomicU32,
-    /// 16-byte aligned, as SIMD row loops expect.
-    data: Box<[u128]>,
+    /// A leaked `Box<[u128]>` (16-byte aligned, as SIMD row loops expect), freed on drop.
+    data: *mut [u128],
+    /// The host texture, from the first `EGLImage` on.
+    gl: Mutex<Option<Mirror>>,
+    /// A CPU-write lock is held: `unlock` uploads.
+    cpu_write: AtomicBool,
 }
 
 impl Buffer {
     fn ptr(&self) -> *mut u8 {
-        self.data.as_ptr().cast_mut().cast()
+        self.data.cast()
+    }
+
+    /// The first layer's bytes.
+    ///
+    /// # Safety
+    /// No other Rust reference to the memory is live (C code may hold pointers).
+    unsafe fn layer0(&self) -> &mut [u8] {
+        let len = layer_bytes(&self.desc).unwrap_or(0);
+        // SAFETY: the allocation holds at least one layer; per the contract.
+        unsafe { std::slice::from_raw_parts_mut(self.ptr(), len) }
+    }
+
+    fn mirror(&self) -> MutexGuard<'_, Option<Mirror>> {
+        self.gl.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Readies the memory for CPU access with `usage`: reads back what the GPU may have drawn.
+    fn begin_cpu(&self, usage: u64) {
+        if usage & USAGE_CPU_WRITE_MASK != 0 {
+            self.cpu_write.store(true, Ordering::Relaxed);
+        }
+        if usage & USAGE_CPU_READ_MASK != 0
+            && self.desc.usage & USAGE_GPU_COLOR_OUTPUT != 0
+            && let Some(m) = &*self.mirror()
+        {
+            // SAFETY: the mirror lock serializes our own access.
+            m.read_back(unsafe { self.layer0() });
+        }
+    }
+}
+
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        // SAFETY: the allocation `new_buffer` leaked, freed once.
+        drop(unsafe { Box::from_raw(self.data) });
     }
 }
 
@@ -144,7 +198,9 @@ fn new_buffer(desc: &Desc) -> Option<*mut Buffer> {
         desc,
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         refs: AtomicU32::new(1),
-        data: vec![0u128; size.div_ceil(16)].into_boxed_slice(),
+        data: Box::into_raw(vec![0u128; size.div_ceil(16)].into_boxed_slice()),
+        gl: Mutex::new(None),
+        cpu_write: AtomicBool::new(false),
     })))
 }
 
@@ -241,11 +297,65 @@ unsafe extern "C" fn get_id(b: *const Buffer, out: *mut u64) -> c_int {
     OK
 }
 
-/// Takes ownership of an acquire fence: there is no GPU work to wait for here.
-fn drop_fence(fence: i32) {
-    if fence >= 0 {
-        // SAFETY: the caller handed us the descriptor.
-        unsafe { libc::close(fence) };
+/// Waits for an acquire fence (a sync file, readable once signaled) and closes it.
+fn wait_fence(fence: i32) {
+    if fence < 0 {
+        return;
+    }
+    let mut p = libc::pollfd {
+        fd: fence,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: a pollfd on the stack; the caller handed us the descriptor.
+    unsafe {
+        while libc::poll(&mut p, 1, -1) < 0
+            && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+        {}
+        libc::close(fence);
+    }
+}
+
+/// Live images of our buffers (`EGLImage` -> `Buffer*`), each holding a reference.
+fn images() -> MutexGuard<'static, HashMap<usize, usize>> {
+    static IMAGES: LazyLock<Mutex<HashMap<usize, usize>>> = LazyLock::new(Mutex::default);
+    IMAGES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `eglCreateImageKHR(dpy, EGL_NATIVE_BUFFER_ANDROID, b)`: a new image of `b` (from
+/// `eglGetNativeClientBufferANDROID`), 0 if the buffer has no GL form.
+///
+/// # Safety
+/// `b` is null or a live buffer.
+pub(super) unsafe fn create_image(dpy: usize, b: *mut c_void) -> usize {
+    let b = b.cast::<Buffer>();
+    if b.is_null() {
+        return 0;
+    }
+    // SAFETY: per the contract.
+    let buf = unsafe { &*b };
+    let mut gl = buf.mirror();
+    if gl.is_none() {
+        let d = buf.desc;
+        // SAFETY: the mirror lock serializes our own access.
+        *gl = Mirror::new(dpy, (d.width, d.height), d.format, unsafe { buf.layer0() });
+    }
+    let image = gl.as_ref().map_or(0, |m| m.image(dpy));
+    drop(gl);
+    if image != 0 {
+        // SAFETY: per the contract; the image's reference, dropped in `image_destroyed`.
+        unsafe { acquire_ref(b) };
+        images().insert(image, b as usize);
+    }
+    image
+}
+
+/// `eglDestroyImageKHR` destroyed `image`: drops its buffer reference if it is one of ours.
+pub(super) fn image_destroyed(image: usize) {
+    let b = images().remove(&image);
+    if let Some(b) = b {
+        // SAFETY: the reference `create_image` took.
+        unsafe { release_ref(b as *mut Buffer) };
     }
 }
 
@@ -253,19 +363,22 @@ fn drop_fence(fence: i32) {
 /// `b` is null or a live buffer; `out` null or writable.
 unsafe extern "C" fn lock(
     b: *mut Buffer,
-    _usage: u64,
+    usage: u64,
     fence: i32,
     _rect: *const c_void,
     out: *mut *mut c_void,
 ) -> c_int {
-    drop_fence(fence);
+    wait_fence(fence);
     // SAFETY: per the contract.
     if b.is_null() || out.is_null() || unsafe { (*b).desc.format } == YCBCR_420_888 {
         // Android too refuses `lock` on a multi-plane buffer: that's `lockPlanes`.
         return BAD_VALUE;
     }
     // SAFETY: per the contract.
-    unsafe { *out = (*b).ptr().cast() };
+    let b = unsafe { &*b };
+    b.begin_cpu(usage);
+    // SAFETY: per the contract.
+    unsafe { *out = b.ptr().cast() };
     OK
 }
 
@@ -302,17 +415,18 @@ unsafe extern "C" fn lock_and_get_info(
 /// `b` is null or a live buffer; `out` null or writable.
 unsafe extern "C" fn lock_planes(
     b: *mut Buffer,
-    _usage: u64,
+    usage: u64,
     fence: i32,
     _rect: *const c_void,
     out: *mut Planes,
 ) -> c_int {
-    drop_fence(fence);
+    wait_fence(fence);
     if b.is_null() || out.is_null() {
         return BAD_VALUE;
     }
     // SAFETY: per the contract.
     let b = unsafe { &*b };
+    b.begin_cpu(usage);
     let d = b.desc;
     let plane = |at: usize, pixel_stride: u32, row_stride: u32| Plane {
         // SAFETY: `at` is within the buffer (see `layer_bytes`).
@@ -352,10 +466,18 @@ unsafe extern "C" fn lock_planes(
 }
 
 /// # Safety
-/// `fence` is null or writable.
+/// `b` is null or a live buffer; `fence` null or writable.
 unsafe extern "C" fn unlock(b: *mut Buffer, fence: *mut i32) -> c_int {
     if b.is_null() {
         return BAD_VALUE;
+    }
+    // SAFETY: per the contract.
+    let b = unsafe { &*b };
+    if b.cpu_write.swap(false, Ordering::Relaxed)
+        && let Some(m) = &*b.mirror()
+    {
+        // SAFETY: the mirror lock serializes our own access.
+        m.upload(unsafe { b.layer0() });
     }
     if !fence.is_null() {
         // SAFETY: per the contract.
@@ -507,10 +629,12 @@ extern "system" fn n_describe(
     let _ = env.set_long_array_region(&out, 0, &v);
 }
 
-/// The buffer's bytes as a direct `ByteBuffer`, valid while the Java object holds its reference.
+/// The buffer's bytes (read back from its texture, if any) as a direct `ByteBuffer`, valid
+/// while the Java object holds its reference.
 extern "system" fn n_buffer(mut env: JNIEnv, _: JClass, handle: jlong) -> jobject {
     // SAFETY: a live buffer the Java object holds a reference to.
     let b = unsafe { &*(handle as *const Buffer) };
+    b.begin_cpu(USAGE_CPU_READ_MASK);
     let len = b.data.len() * 16;
     // SAFETY: the allocation outlives the ByteBuffer's use (see above).
     match unsafe { env.new_direct_byte_buffer(b.ptr(), len) } {

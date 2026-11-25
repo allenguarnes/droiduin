@@ -65,6 +65,9 @@ public class MainActivity extends Activity {
     /** AHardwareBuffer_fromHardwareBuffer/describe/lock/unlock: writes the first pixel. */
     static native String hardwareBuffer(HardwareBuffer buffer);
 
+    /** AHardwareBuffers as EGLImages: GPU writes read under lock, CPU writes sampled. */
+    static native String hardwareBufferGl();
+
     /** AHardwareBuffer_allocate/lockPlanes/toHardwareBuffer: a native YUV buffer. */
     static native HardwareBuffer yuvBuffer();
 
@@ -175,6 +178,7 @@ public class MainActivity extends Activity {
                 + " closed=" + hb.isClosed() + " yuv=" + yuvDesc
                 + " depth=" + HardwareBuffer.isSupported(4, 4, HardwareBuffer.D_16, 1,
                         HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE));
+        Log.d(TAG, "hardwareBufferGl " + hardwareBufferGl());
         Log.d(TAG, "tls " + tls());
         Log.d(TAG, "net " + net());
         Log.d(TAG, "regex " + regex());

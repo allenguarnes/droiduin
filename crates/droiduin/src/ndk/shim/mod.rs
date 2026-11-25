@@ -4,7 +4,7 @@
 //! A lookup asks the translated functions first (libc: [`bionic`], [`exit`], [`fortify`], [`stdio`], [`signal`],
 //! [`netdb`], [`sem`], [`pattern`], [`dl`]; [`log`]; libandroid and friends: [`android`], [`shared_memory`], [`hardware_buffer`],
 //! [`configuration`], [`bitmap`], [`window`], [`activity`], [`looper`], [`input`],
-//! [`choreographer`], [`trace`], [`sensor`]; [`egl`]; [`vulkan`]; [`opensles`]; [`media`]), refuses the names
+//! [`choreographer`], [`trace`], [`sensor`]; [`egl`] (with [`buffer_texture`]); [`vulkan`]; [`opensles`]; [`media`]), refuses the names
 //! whose bionic ABI differs from glibc's and that have no translation yet
 //! ([`UNSUPPORTED`]), then forwards to the host library with the same ABI (`dlsym` on its
 //! own handle, never `RTLD_DEFAULT`, so nothing else in the process, such as libjvm or
@@ -19,6 +19,7 @@ mod activity;
 mod android;
 mod bionic;
 mod bitmap;
+mod buffer_texture;
 mod choreographer;
 mod configuration;
 mod dl;
@@ -52,6 +53,7 @@ use std::{
 use jni::JNIEnv;
 
 pub(crate) use android::set_vm;
+pub(crate) use egl::NATIVE_BUFFER_EXTENSIONS;
 pub(crate) use exit::run_all as run_exit_handlers;
 
 use crate::display::Subsurface;

@@ -149,6 +149,41 @@ void glClearColor(float r, float g, float b, float a);
 void glClear(unsigned mask);
 void glReadPixels(int x, int y, int w, int h, unsigned format, unsigned type, void *out);
 unsigned glGetError(void);
+unsigned eglDestroyContext(void *dpy, void *ctx);
+const char *eglQueryString(void *dpy, int name);
+void *eglGetNativeClientBufferANDROID(const AHardwareBuffer *b);
+void *eglCreateImageKHR(void *dpy, void *ctx, unsigned target, void *buffer, const int *attrs);
+unsigned eglDestroyImageKHR(void *dpy, void *image);
+void glEGLImageTargetTexture2DOES(unsigned target, void *image);
+void glEGLImageTargetRenderbufferStorageOES(unsigned target, void *image);
+void glGenTextures(int n, unsigned *out);
+void glDeleteTextures(int n, const unsigned *names);
+void glBindTexture(unsigned target, unsigned name);
+void glTexImage2D(unsigned target, int level, int internal, int w, int h, int border, unsigned format,
+                  unsigned type, const void *data);
+void glTexParameteri(unsigned target, unsigned name, int value);
+void glGenFramebuffers(int n, unsigned *out);
+void glDeleteFramebuffers(int n, const unsigned *names);
+void glBindFramebuffer(unsigned target, unsigned name);
+void glFramebufferTexture2D(unsigned target, unsigned attachment, unsigned textarget, unsigned tex, int level);
+void glFramebufferRenderbuffer(unsigned target, unsigned attachment, unsigned rbtarget, unsigned rb);
+unsigned glCheckFramebufferStatus(unsigned target);
+void glGenRenderbuffers(int n, unsigned *out);
+void glDeleteRenderbuffers(int n, const unsigned *names);
+void glBindRenderbuffer(unsigned target, unsigned name);
+void glViewport(int x, int y, int w, int h);
+void glFinish(void);
+unsigned glCreateShader(unsigned type);
+void glShaderSource(unsigned shader, int n, const char *const *src, const int *len);
+void glCompileShader(unsigned shader);
+unsigned glCreateProgram(void);
+void glAttachShader(unsigned program, unsigned shader);
+void glBindAttribLocation(unsigned program, unsigned index, const char *name);
+void glLinkProgram(unsigned program);
+void glUseProgram(unsigned program);
+void glVertexAttribPointer(unsigned index, int size, unsigned type, unsigned char norm, int stride, const void *p);
+void glEnableVertexAttribArray(unsigned index);
+void glDrawArrays(unsigned mode, int first, int count);
 
 // <SLES/OpenSLES.h>, <SLES/OpenSLES_Android.h>: interfaces are pointers to function tables.
 typedef unsigned SLresult;
@@ -493,6 +528,162 @@ extern "C" jobject Java_com_example_ndk_MainActivity_yuvBuffer(JNIEnv *env, jcla
     jobject o = r == 0 && p.planeCount == 3 && v == 24 + 6 ? AHardwareBuffer_toHardwareBuffer(env, yuv) : 0;
     AHardwareBuffer_release(yuv);
     return o;
+}
+
+// GL enums.
+enum : unsigned {
+    TEX_2D = 0x0DE1, FB = 0x8D40, RB = 0x8D41, COLOR0 = 0x8CE0, RGBA = 0x1908, UBYTE = 0x1401,
+    NATIVE_BUFFER = 0x3140, MIN_FILTER = 0x2801, NEAREST = 0x2600,
+};
+
+// The RGBA bytes at (x, y) of a locked 4-byte buffer, as 0xRRGGBBAA.
+static unsigned rgba_at(const unsigned char *px, unsigned stride, int x, int y) {
+    const unsigned char *p = px + (y * stride + x) * 4;
+    return (unsigned)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3];
+}
+
+// An AHardwareBuffer as a GL image both ways, on a surfaceless GLES 3 context: cleared through
+// a texture FBO and a renderbuffer FBO and read under a CPU lock, then written under a lock
+// and sampled into a plain texture read with glReadPixels. Logs 1080p lock timings.
+extern "C" jstring Java_com_example_ndk_MainActivity_hardwareBufferGl(JNIEnv *env, jclass) {
+    void *dpy = eglGetDisplay(0);
+    int major = 0, minor = 0, n = 0;
+    void *config;
+    const int cfg[] = {0x3040, 0x40, 0x3033, 0, 0x3038};  // ES 3, any surface type
+    const int ca[] = {0x3098, 3, 0x3038};
+    if (!eglInitialize(dpy, &major, &minor) || !eglChooseConfig(dpy, cfg, &config, 1, &n) || n < 1)
+        return NewStringUTF(env, "no config");
+    void *ctx = eglCreateContext(dpy, config, 0, ca);
+    if (!ctx || !eglMakeCurrent(dpy, 0, 0, ctx)) return NewStringUTF(env, "no context");
+    const char *ext = eglQueryString(dpy, 0x3055);
+    bool has_ext = ext && strstr(ext, "EGL_ANDROID_get_native_client_buffer") &&
+                   strstr(ext, "EGL_ANDROID_image_native_buffer");
+    const unsigned long usage = 0x300 | 0x33;  // GPU sampled + color output, CPU read/write often
+    const int preserved[] = {0x30D2, 1, 0x3038};
+
+    // GPU -> CPU through a texture.
+    AHardwareBuffer_Desc d = {64, 32, 1, 1, usage, 0, 0, 0};
+    AHardwareBuffer *b;
+    if (AHardwareBuffer_allocate(&d, &b) != 0) return NewStringUTF(env, "allocate failed");
+    void *img = eglCreateImageKHR(dpy, 0, NATIVE_BUFFER, eglGetNativeClientBufferANDROID(b), preserved);
+    if (!img) return NewStringUTF(env, "no image");
+    unsigned tex, fbo[2];
+    glGenTextures(1, &tex);
+    glBindTexture(TEX_2D, tex);
+    glTexParameteri(TEX_2D, MIN_FILTER, NEAREST);
+    glEGLImageTargetTexture2DOES(TEX_2D, img);
+    glGenFramebuffers(2, fbo);
+    glBindFramebuffer(FB, fbo[0]);
+    glFramebufferTexture2D(FB, COLOR0, TEX_2D, tex, 0);
+    unsigned status = glCheckFramebufferStatus(FB);
+    glViewport(0, 0, 64, 32);
+    glClearColor(0.2f, 0.4f, 0.6f, 1);
+    glClear(0x4000);
+    glFinish();
+    unsigned char *px;
+    AHardwareBuffer_lock(b, 0x3, -1, 0, (void **)&px);
+    unsigned gpu[2] = {rgba_at(px, 64, 0, 0), rgba_at(px, 64, 63, 31)};
+    AHardwareBuffer_unlock(b, 0);
+
+    // GPU -> CPU through a renderbuffer.
+    AHardwareBuffer_Desc rd = {16, 16, 1, 1, usage, 0, 0, 0};
+    AHardwareBuffer *rbuf;
+    AHardwareBuffer_allocate(&rd, &rbuf);
+    void *rimg = eglCreateImageKHR(dpy, 0, NATIVE_BUFFER, eglGetNativeClientBufferANDROID(rbuf), 0);
+    unsigned rb;
+    glGenRenderbuffers(1, &rb);
+    glBindRenderbuffer(RB, rb);
+    glEGLImageTargetRenderbufferStorageOES(RB, rimg);
+    glBindFramebuffer(FB, fbo[1]);
+    glFramebufferRenderbuffer(FB, COLOR0, RB, rb);
+    glViewport(0, 0, 16, 16);
+    glClearColor(1, 0, 0, 1);
+    glClear(0x4000);
+    glFinish();
+    AHardwareBuffer_lock(rbuf, 0x3, -1, 0, (void **)&px);
+    unsigned from_rb = rgba_at(px, 16, 8, 8);
+    AHardwareBuffer_unlock(rbuf, 0);
+
+    // CPU -> GPU: rows 0-15 green, 16-31 blue, sampled into a plain texture.
+    AHardwareBuffer_lock(b, 0x30, -1, 0, (void **)&px);
+    for (int i = 0; i < 64 * 32; i++) {
+        unsigned char *p = px + i * 4;
+        p[0] = 0, p[1] = i < 64 * 16 ? 0xff : 0, p[2] = i < 64 * 16 ? 0 : 0xff, p[3] = 0xff;
+    }
+    AHardwareBuffer_unlock(b, 0);
+    unsigned out;
+    glGenTextures(1, &out);
+    glBindTexture(TEX_2D, out);
+    glTexImage2D(TEX_2D, 0, RGBA, 64, 32, 0, RGBA, UBYTE, 0);
+    glBindFramebuffer(FB, fbo[0]);
+    glFramebufferTexture2D(FB, COLOR0, TEX_2D, out, 0);
+    const char *vs = "attribute vec2 p; varying vec2 uv;"
+                     "void main() { uv = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }";
+    const char *fs = "precision mediump float; varying vec2 uv; uniform sampler2D t;"
+                     "void main() { gl_FragColor = texture2D(t, uv); }";
+    unsigned prog = glCreateProgram();
+    for (int i = 0; i < 2; i++) {
+        unsigned sh = glCreateShader(i ? 0x8B30 : 0x8B31);  // fragment, vertex
+        glShaderSource(sh, 1, i ? &fs : &vs, 0);
+        glCompileShader(sh);
+        glAttachShader(prog, sh);
+    }
+    glBindAttribLocation(prog, 0, "p");
+    glLinkProgram(prog);
+    glUseProgram(prog);
+    static const float quad[] = {-1, -1, 1, -1, -1, 1, 1, 1};
+    glVertexAttribPointer(0, 2, 0x1406, 0, 0, quad);
+    glEnableVertexAttribArray(0);
+    glViewport(0, 0, 64, 32);
+    glBindTexture(TEX_2D, tex);
+    glDrawArrays(5, 0, 4);  // GL_TRIANGLE_STRIP
+    unsigned char lo[4], hi[4];
+    glReadPixels(5, 5, 1, 1, RGBA, UBYTE, lo);
+    glReadPixels(5, 25, 1, 1, RGBA, UBYTE, hi);
+    unsigned err = glGetError();
+
+    // 1080p: a CPU read lock reads the texture back, a CPU write unlock uploads it.
+    AHardwareBuffer_Desc hd = {1920, 1080, 1, 1, usage, 0, 0, 0};
+    AHardwareBuffer *big;
+    AHardwareBuffer_allocate(&hd, &big);
+    void *bimg = eglCreateImageKHR(dpy, 0, NATIVE_BUFFER, eglGetNativeClientBufferANDROID(big), 0);
+    glBindTexture(TEX_2D, tex);
+    glEGLImageTargetTexture2DOES(TEX_2D, bimg);
+    glFramebufferTexture2D(FB, COLOR0, TEX_2D, tex, 0);
+    glViewport(0, 0, 1920, 1080);
+    const int rounds = 10;
+    long read_us = 0, write_us = 0;
+    for (int i = 0; i < rounds; i++) {
+        glClear(0x4000);
+        long t0 = now_us();
+        AHardwareBuffer_lock(big, 0x3, -1, 0, (void **)&px);
+        AHardwareBuffer_unlock(big, 0);
+        long t1 = now_us();
+        AHardwareBuffer_lock(big, 0x30, -1, 0, (void **)&px);
+        px[0] ^= 1;
+        AHardwareBuffer_unlock(big, 0);
+        read_us += t1 - t0, write_us += now_us() - t1;
+    }
+    __android_log_print(4, "NdkNative", "hardware buffer 1920x1080 read lock %ld us, write unlock %ld us",
+                        read_us / rounds, write_us / rounds);
+
+    glBindFramebuffer(FB, 0);
+    glDeleteFramebuffers(2, fbo);
+    glDeleteRenderbuffers(1, &rb);
+    glDeleteTextures(1, &tex);
+    glDeleteTextures(1, &out);
+    unsigned destroyed = eglDestroyImageKHR(dpy, img) && eglDestroyImageKHR(dpy, rimg) &&
+                         eglDestroyImageKHR(dpy, bimg);
+    AHardwareBuffer_release(b);
+    AHardwareBuffer_release(rbuf);
+    AHardwareBuffer_release(big);
+    eglMakeCurrent(dpy, 0, 0, 0);
+    eglDestroyContext(dpy, ctx);
+    char s[160];
+    snprintf(s, sizeof s, "ext=%d fbo=%x gpu %08x %08x rb %08x cpu %02x%02x%02x%02x %02x%02x%02x%02x destroyed=%u err=%x",
+             has_ext, status, gpu[0], gpu[1], from_rb, lo[0], lo[1], lo[2], lo[3], hi[0], hi[1], hi[2], hi[3],
+             destroyed, err);
+    return NewStringUTF(env, s);
 }
 
 static void *tls_thread(void *arg) {
