@@ -228,6 +228,7 @@ unsafe extern "C" fn sigprocmask(how: c_int, set: *const Set, old: *mut Set) -> 
 /// # Safety
 /// As [`sigprocmask`]; returns an error number.
 unsafe extern "C" fn pthread_sigmask(how: c_int, set: *const Set, old: *mut Set) -> c_int {
+    super::jvm_signals::rearm();
     // SAFETY: zeroed is the empty set.
     let (mut s, mut o): (sigset_t, sigset_t) = unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
     let kept: Set;

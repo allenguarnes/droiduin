@@ -19,6 +19,10 @@
 //! otherwise be killed by the kernel instead of reaching the hook's handler, and would take
 //! the JVM's own null checks with it.
 //!
+//! A library that resets these signals with raw syscalls (Meta's ForkJail in its forked
+//! children) gets the dispatcher back at its next `sigprocmask`, so trap hooks keep working
+//! while everything else takes the default action ([`rearm`]).
+//!
 //! Spec reference: bionic `libc/include/bits/signal_types.h`; ART `sigchainlib/sigchain.cc`
 //! @ android-15.0.0_r36 (the behavior emulated).
 
@@ -44,6 +48,9 @@ const JVM_SIGNALS: [c_int; 5] = [
 /// One signal's saved JVM handler and recorded library action, read by [`dispatch`].
 struct Slot {
     installed: AtomicBool,
+    /// The action was reset to `SIG_DFL` behind our back and [`rearm`] put the dispatcher
+    /// back: only traps go to the library's handler, everything else dies by default.
+    reset: AtomicBool,
     jvm_handler: AtomicUsize,
     app_handler: AtomicUsize,
     app_flags: AtomicI32,
@@ -53,6 +60,7 @@ struct Slot {
 static SLOTS: [Slot; JVM_SIGNALS.len()] = [const {
     Slot {
         installed: AtomicBool::new(false),
+        reset: AtomicBool::new(false),
         jvm_handler: AtomicUsize::new(0),
         app_handler: AtomicUsize::new(0),
         app_flags: AtomicI32::new(0),
@@ -155,8 +163,59 @@ pub(super) fn sigaction(sig: c_int, act: Option<&Sigaction>, old: *mut Sigaction
         slot.app_flags.store(a.flags, Ordering::Relaxed);
         slot.app_mask.store(a.mask, Ordering::Relaxed);
         slot.app_handler.store(a.handler, Ordering::Release);
+        slot.reset.store(false, Ordering::Release);
     }
     Some(0)
+}
+
+/// Puts the dispatcher back where a library reset one of these signals to `SIG_DFL` with a
+/// raw `rt_sigaction` syscall, which never reaches [`sigaction`]. Meta's ForkJail does that
+/// in its forked children (raw `clone`, every signal reset, the mask restored through
+/// `sigprocmask`, then the job), while Meta's trap hooks stay patched into the child's copy
+/// of the code: a hooked function (Instagram's GPU query child calls the `dlopen` shim)
+/// would be fatal there. So the dispatcher returns in a reset mode ([`Slot::reset`]): traps
+/// still reach the hook's handler, every other signal takes the default action the library
+/// asked for. Called from the `sigprocmask` shims; lock-free, as a forked child may have
+/// been copied while another thread held a lock.
+pub(super) fn rearm() {
+    for (&sig, slot) in JVM_SIGNALS.iter().zip(&SLOTS) {
+        if !slot.installed.load(Ordering::Acquire) || slot.reset.load(Ordering::Acquire) {
+            continue;
+        }
+        // SAFETY: zeroed is a valid glibc sigaction; the query only fills it.
+        let mut cur: ::libc::sigaction = unsafe { std::mem::zeroed() };
+        // SAFETY: querying the current action.
+        if unsafe { ::libc::sigaction(sig, std::ptr::null(), &mut cur) } != 0
+            || cur.sa_sigaction != ::libc::SIG_DFL
+        {
+            continue;
+        }
+        slot.reset.store(true, Ordering::Release);
+        let mut ours = cur;
+        ours.sa_sigaction = dispatch as *const () as usize;
+        ours.sa_flags = ::libc::SA_SIGINFO | ::libc::SA_ONSTACK | ::libc::SA_RESTART;
+        // SAFETY: installing the dispatcher with an empty mask.
+        if unsafe { ::libc::sigaction(sig, &ours, std::ptr::null_mut()) } != 0 {
+            slot.reset.store(false, Ordering::Release);
+        }
+    }
+}
+
+/// The default action for a signal [`rearm`] took over: `SIG_DFL` again, and a sent signal
+/// sent again (a fault repeats when the handler returns).
+///
+/// # Safety
+/// In a signal handler for `sig`, with `code` its `si_code`.
+unsafe fn take_default(sig: c_int, code: c_int) {
+    // SAFETY: zeroed is a SIG_DFL action with an empty mask.
+    let dfl: ::libc::sigaction = unsafe { std::mem::zeroed() };
+    // SAFETY: async-signal-safe syscalls; the signal stays blocked until the handler returns.
+    unsafe {
+        ::libc::sigaction(sig, &dfl, std::ptr::null_mut());
+        if code <= 0 {
+            ::libc::raise(sig);
+        }
+    }
 }
 
 /// The faulting instruction's address in a signal's context.
@@ -189,11 +248,19 @@ unsafe extern "C" fn dispatch(sig: c_int, info: *mut ::libc::siginfo_t, uc: *mut
     let Some(slot) = slot(sig) else { return };
     let jvm = slot.jvm_handler.load(Ordering::Relaxed);
     let app = slot.app_handler.load(Ordering::Acquire);
-    // SAFETY: the kernel's siginfo and context.
-    let from_app = unsafe {
-        let code = (*info).si_code;
-        code <= 0 || is_trap(sig, code) || crate::ndk::in_library_nonblocking(fault_pc(uc))
-    };
+    // SAFETY: the kernel's siginfo.
+    let code = unsafe { (*info).si_code };
+    if slot.reset.load(Ordering::Acquire)
+        && !(is_trap(sig, code) && app != jvm && app > ::libc::SIG_IGN)
+    {
+        // SAFETY: in the handler for `sig`.
+        unsafe { take_default(sig, code) };
+        return;
+    }
+    // SAFETY: the kernel's context.
+    let from_app = code <= 0
+        || is_trap(sig, code)
+        || crate::ndk::in_library_nonblocking(unsafe { fault_pc(uc) });
     if from_app && app != jvm && app != ::libc::SIG_DFL {
         if app == ::libc::SIG_IGN {
             return;

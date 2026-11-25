@@ -301,6 +301,41 @@ static void trap_patch(unsigned char byte) {
     mprotect(page, 8192, 5);
 }
 
+static long raw_syscall(long n, long a = 0, long b = 0, long c = 0, long d = 0) {
+    long r;
+    register long r10 asm("r10") = d;
+    asm volatile("syscall" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c), "r"(r10) : "rcx", "r11", "memory");
+    return r;
+}
+
+// Meta's ForkJail (libstartup.so) with every signal blocked: a raw clone (no atfork
+// handlers), then in the child every signal's action reset to SIG_DFL by raw rt_sigaction
+// (bypassing any sigaction wrapper), the mask restored through sigprocmask, and the job run;
+// the child leaves by exit_group. The job calls the trap-hooked dlopen, as Instagram's GPU
+// query child does, and with `crash` then faults for real, which must take the default
+// action ForkJail asked for. Returns the child's exit status (42: the hook ran), or 1000 +
+// the signal that killed it.
+static int trap_fork_jail(void *(*d)(const char *, int), const unsigned long *saved, bool crash) {
+    long pid = raw_syscall(56 /* clone */, 17 /* SIGCHLD */, 0, 0, 0);
+    if (pid == 0) {
+        long nocore[2] = {0, 0};
+        raw_syscall(160 /* setrlimit */, 4 /* RLIMIT_CORE */, (long)nocore);
+        long dfl[4] = {0, 0, 0, 0};
+        for (long sig = 1; sig < 65; sig++)
+            if (sig != 9 && sig != 19 && (sig < 32 || sig > 34))
+                raw_syscall(13 /* rt_sigaction */, sig, (long)dfl, 0, 8);
+        pthread_sigmask(2 /* SIG_SETMASK */, saved, nullptr);
+        bool hooked = d("libnone.so", 2) == (void *)&trap_at;
+        if (crash) *(volatile int *)(long)hooked = 0;
+        raw_syscall(231 /* exit_group */, hooked ? 42 : 1);
+    }
+    if (pid < 0) return -1;
+    int status = 0;
+    while (raw_syscall(61 /* wait4 */, pid, (long)&status, 0, 0) == -4 /* EINTR */) {
+    }
+    return (status & 0x7f) ? 1000 + (status & 0x7f) : (status >> 8) & 0xff;
+}
+
 extern "C" jstring Java_com_example_ndk_MainActivity_trapHook(JNIEnv *env, jclass) {
     long (*volatile f)(long) = labs;
     trap_at = (unsigned char *)f;
@@ -324,12 +359,13 @@ extern "C" jstring Java_com_example_ndk_MainActivity_trapHook(JNIEnv *env, jclas
     pthread_sigmask(0, nullptr, &now);
     trap_patch(0xfb);
     bool dl = d("libnone.so", 2) == (void *)&trap_at;
+    int jail = trap_fork_jail(d, &saved, false), jail_crash = trap_fork_jail(d, &saved, true);
     trap_patch(first);
     pthread_sigmask(2 /* SIG_SETMASK */, &saved, nullptr);
     sigaction(11, &old, 0);
     char buf[128];
-    snprintf(buf, sizeof buf, "hooked %ld after %ld dlopen=%d segv=%d usr1=%d", hooked, f(-5),
-             dl, sigismember(&now, 11), sigismember(&now, 10));
+    snprintf(buf, sizeof buf, "hooked %ld after %ld dlopen=%d segv=%d usr1=%d jail=%d %d", hooked,
+             f(-5), dl, sigismember(&now, 11), sigismember(&now, 10), jail, jail_crash);
     return NewStringUTF(env, buf);
 }
 

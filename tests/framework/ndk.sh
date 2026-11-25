@@ -8,7 +8,9 @@
 # __android_log_print, a C++ exception and std::to_string through libc++_shared, a trap
 # hook on host libc (a privileged first byte its SIGSEGV handler redirects, as Meta's are)
 # and one on the runtime's dlopen shim called with every signal blocked (SIGSEGV stays
-# deliverable, as ART's sigchain keeps it),
+# deliverable, as ART's sigchain keeps it) and then in a child forked as Meta's ForkJail
+# does (raw clone, every signal reset to SIG_DFL by raw syscall: the hook still works, a real
+# fault still kills the child),
 # AAssetManager_open, AndroidBitmap pixels written natively and read in Java, ELF TLS
 # (__thread through __tls_get_addr and TLS descriptors) on two threads, getaddrinfo, regex,
 # semaphores, an A-law decode through libmediandk's AMediaCodec (an unknown type refused),
@@ -52,7 +54,7 @@ D/Ndk: twice 42 6
 D/Ndk: add 42
 I/NdkNative: thread said 42
 D/Ndk: libc created=0 thread=42 caught=42 string=12345
-D/Ndk: trap hooked 995 after 5 dlopen=1 segv=0 usr1=1
+D/Ndk: trap hooked 995 after 5 dlopen=1 segv=0 usr1=1 jail=42 1011
 D/Ndk: asset hello from an asset (20 bytes) missing=null
 D/Ndk: bitmap 1080x1920 stride 4320 format 1 first 336699ff java ff112233 80ff0000
 D/Ndk: tls main 6 60 thread 5 9 then 77
