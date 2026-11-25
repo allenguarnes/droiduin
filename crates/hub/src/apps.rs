@@ -7,7 +7,9 @@
 //!
 //! Each app shows whether it runs (`running`): its Launch button reads "Launching…" until
 //! its window is up, then "Show" (a launch of a running app brings it forward); a tag says
-//! Running or Crashed, and a crashed app's page says why, with its log.
+//! Running or Crashed, and a crashed app's page says why, with its log. A running (or
+//! launching) app's page has Force stop, which after a confirmation ends all its processes
+//! (`droiduin stop`), even when it hangs; the app then counts as stopped, not crashed.
 //!
 //! A package without a desktop entry has no launcher activity (`droiduin install` writes
 //! entries for apps only): it is an add-on, such as a plugin its app installed through its
@@ -438,6 +440,50 @@ impl AppsPage {
         });
     }
 
+    /// Asks before force stopping `p` (`droiduin stop`).
+    fn confirm_force_stop(&mut self, p: &Package, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity();
+        let (name, label) = (p.name.clone(), p.label.clone());
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (this, name, label) = (this.clone(), name.clone(), label.clone());
+            alert
+                .title(format!("Force stop {label}?"))
+                .description(
+                    "Ends the app and all its processes now, even if it isn't responding. \
+                     Anything it hasn't saved is lost.",
+                )
+                .confirm()
+                .ok_text("Force stop")
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    eprintln!("hub: force stopping {name}");
+                    let title = format!("Stopping {label}…");
+                    let args = vec!["stop".to_owned(), name.clone()];
+                    this.update(cx, |p, cx| p.run_cli(title, args, cx));
+                    true
+                })
+        });
+    }
+
+    /// The Force stop button of a running or launching app, else none.
+    fn force_stop_button(&self, p: &Package, cx: &mut Context<Self>) -> Option<Button> {
+        if !matches!(self.runs.state(&p.name), State::Running | State::Launching) {
+            return None;
+        }
+        let stopped = p.clone();
+        Some(
+            Button::new(SharedString::from(format!("force-stop-{}", p.name)))
+                .icon(Icon::new(Lucide::CircleX))
+                .label("Force stop")
+                .outline()
+                .disabled(self.running())
+                .accessibility_label(format!("Force stop {}", p.label))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.confirm_force_stop(&stopped, window, cx)
+                })),
+        )
+    }
+
     /// The Launch button of an app (add-ons have nothing to launch): "Launching…" until
     /// its window is up, "Show" while it runs.
     fn launch_button(&self, p: &Package, cx: &mut Context<Self>) -> Button {
@@ -611,7 +657,12 @@ impl AppsPage {
         .when_some(self.state_tag(p), |page, tag| page.tag(tag))
         .description(details(p, &kind))
         .when(!add_on, |page| {
-            page.action(self.launch_button(p, cx).primary())
+            page.action(
+                h_flex()
+                    .gap_2()
+                    .children(self.force_stop_button(p, cx))
+                    .child(self.launch_button(p, cx).primary()),
+            )
         })
         .children(self.crash_card(p, cx))
         .children(self.output_card(cx))

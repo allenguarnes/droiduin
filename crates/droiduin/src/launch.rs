@@ -11,7 +11,9 @@
 //! One process per package (`prefix::instance` in the data dir): a later `run` of a running
 //! app sends its intent, with its `XDG_ACTIVATION_TOKEN`, to the running process, whose
 //! [`serve`] thread hands it to `Launcher.onLaunch` and exits. No intent only raises the
-//! window.
+//! window. [`STOP`] instead (`droiduin stop`, the hub's Force stop) ends the app through its
+//! supervisor (`supervisor::stop`), without the VM, so it works while the app's main thread
+//! hangs.
 
 use std::{path::Path, thread};
 
@@ -21,6 +23,24 @@ use prefix::instance::Primary;
 use crate::{Result, USAGE};
 
 const LAUNCHER_CLASS: &str = "droiduin/app/Launcher";
+
+/// The whole message of a stop request (no activation token looks like it).
+pub(crate) const STOP: &str = "droiduin:stop";
+
+/// Whether `message` is a stop request.
+pub(crate) fn is_stop(message: &[String]) -> bool {
+    matches!(message, [m] if m == STOP)
+}
+
+/// Answers stop request `request`: the supervisor ends every process of the app.
+pub(crate) fn stop(request: prefix::instance::Request) {
+    eprintln!("I/droiduin: stop requested");
+    let reply = match crate::supervisor::stop(false) {
+        Ok(()) => "stopping".to_owned(),
+        Err(e) => format!("failed: {e}"),
+    };
+    let _ = request.reply(&reply);
+}
 
 /// What the intent options of `run` asked for.
 #[derive(Debug, Default, PartialEq)]
@@ -179,6 +199,10 @@ pub fn serve(primary: Primary, vm: JavaVM) {
                         continue;
                     }
                 };
+                if is_stop(&request.message) {
+                    stop(request);
+                    continue;
+                }
                 let reply = match deliver(&vm, &request.message) {
                     Ok(()) => "delivered".to_owned(),
                     Err(e) => format!("failed: {e}"),

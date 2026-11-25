@@ -10,8 +10,9 @@ import java.io.IOException;
 
 /**
  * Ends as {@code files/mode} in its data dir says, for the hub's launch states test:
- * {@code crash} throws on start; a number of milliseconds finishes after that long (a clean
- * exit); without the file it stays up.
+ * {@code crash} throws on start; {@code hang} blocks its main thread for good half a second
+ * after starting (logging {@code D/Exits: hanging}); a number of milliseconds finishes after
+ * that long (a clean exit); without the file it stays up.
  */
 public class MainActivity extends Activity {
     @Override
@@ -24,7 +25,12 @@ public class MainActivity extends Activity {
         TextView text = new TextView(this);
         text.setText("Exits: " + (mode.isEmpty() ? "stays up" : "ends in " + mode + " ms"));
         setContentView(text);
-        if (!mode.isEmpty()) {
+        if (mode.equals("hang")) {
+            new Handler(getMainLooper()).postDelayed(() -> {
+                android.util.Log.d("Exits", "hanging");
+                android.os.SystemClock.sleep(Long.MAX_VALUE);
+            }, 500);
+        } else if (!mode.isEmpty()) {
             new Handler(getMainLooper()).postDelayed(this::finish, Long.parseLong(mode));
         }
     }

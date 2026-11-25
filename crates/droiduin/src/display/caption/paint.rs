@@ -46,7 +46,7 @@ pub(in crate::display) struct Theme {
 }
 
 /// gpui-component's danger red (red-500), Close's hover.
-const DANGER: u32 = 0xff_ef_44_44;
+pub(super) const DANGER: u32 = 0xff_ef_44_44;
 
 impl Theme {
     /// The chrome for night mode `dark`, the bar in the app's `color` (opaque ARGB) when it
@@ -181,6 +181,19 @@ pub(super) fn warm_up() {
 
 /// One line of `text` in the system UI font, laid out `width` wide (ellipsized past it).
 fn paragraph(text: &str, size: f32, weight: Weight, color: u32, width: f32) -> Paragraph {
+    lines(text, size, weight, color, width, 1)
+}
+
+/// `text` in the system UI font, wrapped `width` wide to at most `max` lines (the last
+/// ellipsized).
+pub(super) fn lines(
+    text: &str,
+    size: f32,
+    weight: Weight,
+    color: u32,
+    width: f32,
+    max: usize,
+) -> Paragraph {
     let mut fonts = FONTS.lock().unwrap_or_else(|e| e.into_inner());
     let Fonts(fonts) = fonts.get_or_insert_with(|| {
         let mut c = FontCollection::new();
@@ -195,7 +208,7 @@ fn paragraph(text: &str, size: f32, weight: Weight, color: u32, width: f32) -> P
         ts.set_color(Color::new(color));
         let mut ps = ParagraphStyle::new();
         ps.set_text_style(&ts);
-        ps.set_max_lines(1);
+        ps.set_max_lines(max);
         ps.set_ellipsis("…");
         let mut b = ParagraphBuilder::new(&ps, &*fonts);
         b.add_text(text);
@@ -306,7 +319,7 @@ impl Pen {
     }
 }
 
-fn fill(color: u32) -> Paint {
+pub(super) fn fill(color: u32) -> Paint {
     let mut p = Paint::default();
     p.set_anti_alias(true);
     p.set_color(Color::new(color));
@@ -314,7 +327,7 @@ fn fill(color: u32) -> Paint {
 }
 
 /// `argb` at `alpha` (0..255) times its own alpha.
-fn with_alpha(argb: u32, alpha: u32) -> u32 {
+pub(super) fn with_alpha(argb: u32, alpha: u32) -> u32 {
     let a = ((argb >> 24) * alpha / 255).min(255);
     (a << 24) | (argb & 0x00ff_ffff)
 }

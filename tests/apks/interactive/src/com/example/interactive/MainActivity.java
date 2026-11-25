@@ -47,7 +47,10 @@ import android.widget.TextView;
  * {@code turn} requests portrait a second after the Activity starts and finishes a second
  * after that, and {@code exit} only finishes a second after it starts. With
  * {@code interactive.drag}, a row of chips scrolls sideways ({@link #showChipRow}, tag
- * {@code Drag}).
+ * {@code Drag}). With {@code interactive.close}, the Activity starts {@link CloseService} and
+ * a click starts {@link SecondActivity}; both Activities log their destruction (tag
+ * {@code Close}). With {@code interactive.spin}, an indeterminate ProgressBar spins under the
+ * Button; a number is how long, in ms, before the Activity finishes.
  */
 public class MainActivity extends Activity {
     private TextView status;
@@ -74,8 +77,24 @@ public class MainActivity extends Activity {
                 if (System.getProperty("interactive.busy") != null) {
                     busyClick(v);
                 }
+                if (System.getProperty("interactive.close") != null) {
+                    startActivity(new android.content.Intent(MainActivity.this,
+                            SecondActivity.class));
+                }
             }
         });
+        if (System.getProperty("interactive.close") != null) {
+            startService(new android.content.Intent(this, CloseService.class));
+        }
+        String spin = System.getProperty("interactive.spin");
+        if (spin != null) {
+            ((LinearLayout) status.getParent()).addView(new android.widget.ProgressBar(this));
+            try {
+                status.postDelayed(this::finish, Long.parseLong(spin));
+            } catch (NumberFormatException e) {
+                // Spins until closed.
+            }
+        }
         if (System.getProperty("interactive.clipboard") != null) {
             addClipboardCheck();
         }
@@ -620,6 +639,14 @@ public class MainActivity extends Activity {
         ((LinearLayout) status.getParent()).addView(edit, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         edit.requestFocus();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (System.getProperty("interactive.close") != null) {
+            Log.d("Close", "main destroyed");
+        }
     }
 
     @Override

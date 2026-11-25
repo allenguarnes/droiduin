@@ -11,7 +11,8 @@
 //!
 //! "Not responding": when the main thread has left woken-up events undispatched for
 //! [`ANR_AFTER`], the reader logs `W/droiduin: <pkg> not responding (main thread busy N s)`
-//! once per stall, the counterpart of Android's input ANR (no dialog).
+//! once per stall, the counterpart of Android's input ANR; a click on the window then brings
+//! up Droiduin's prompt (`hang`), which reads the stall through a [`Stall`].
 
 use std::{
     io,
@@ -27,7 +28,7 @@ use std::{
 use wayland_client::{Connection, backend::WaylandError};
 
 /// How long the main thread may leave events undispatched before the stall is logged.
-const ANR_AFTER: Duration = Duration::from_secs(5);
+pub(super) const ANR_AFTER: Duration = Duration::from_secs(5);
 /// Poll timeout, which bounds how late a stall is noticed.
 const TICK_MS: i32 = 1000;
 
@@ -74,6 +75,11 @@ impl Reader {
         })
     }
 
+    /// A handle that tells other threads how long the main thread has been stalled.
+    pub(super) fn stall(&self) -> Stall {
+        Stall(self.shared.clone())
+    }
+
     /// The main thread is about to dispatch everything read so far. Returns the error that
     /// stopped the reader, if any (the connection is gone).
     pub(super) fn caught_up(&self) -> Option<WaylandError> {
@@ -87,6 +93,25 @@ impl Reader {
                 .clone();
         }
         None
+    }
+}
+
+/// The main thread's stall, readable from any thread.
+#[derive(Clone)]
+pub(super) struct Stall(Arc<Shared>);
+
+impl Stall {
+    /// How long the main thread has left woken-up events undispatched; `None` when it is
+    /// caught up.
+    pub(super) fn busy_for(&self) -> Option<Duration> {
+        let since = self.0.pending_since.load(Ordering::Acquire);
+        (since != 0).then(|| Duration::from_millis(self.0.now_ms().saturating_sub(since)))
+    }
+
+    /// Another thread read the socket: events may wait for the main thread, as after one of
+    /// the reader's own reads.
+    pub(super) fn read_done(&self) {
+        self.0.woke();
     }
 }
 

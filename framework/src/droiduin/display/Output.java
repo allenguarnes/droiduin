@@ -16,6 +16,8 @@ public final class Output {
             new CopyOnWriteArrayList<>();
     /** The last modes read on the main thread, for other threads. */
     private static volatile int[] sModes = {0, 0, 0, 0};
+    /** The current mode's refresh period in ns, from {@link #sModes}. */
+    private static volatile long sPeriodNanos = periodOf(sModes);
 
     private Output() {}
 
@@ -31,6 +33,7 @@ public final class Output {
             int[] modes = id >= 0 ? Bridge.output(id) : null;
             if (modes != null && modes.length >= 4) {
                 sModes = modes;
+                sPeriodNanos = periodOf(modes);
             }
         }
         return sModes;
@@ -39,6 +42,19 @@ public final class Output {
     /** A mode's refresh rate in Hz from {@code mHz}; the default when the output has none. */
     public static float hz(int mHz) {
         return mHz > 0 ? mHz / 1000f : DEFAULT_REFRESH_RATE;
+    }
+
+    /**
+     * The current mode's refresh period, ns, as of the last {@link #modes} read (the default
+     * rate's before one).
+     */
+    public static long periodNanos() {
+        return sPeriodNanos;
+    }
+
+    private static long periodOf(int[] modes) {
+        int i = 1 + 3 * modes[0] + 2;
+        return (long) (1e9 / hz(i < modes.length ? modes[i] : 0));
     }
 
     /** {@code listener} runs on the main thread whenever an output changes. */
@@ -51,6 +67,7 @@ public final class Output {
     }
 
     static void changed() {
+        modes();
         for (Runnable r : sListeners) {
             r.run();
         }

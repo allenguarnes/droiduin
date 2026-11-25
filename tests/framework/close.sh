@@ -1,0 +1,161 @@
+#!/bin/sh
+# Closing an app's window quits the app, as removing its task from Android's recents does, in
+# a headless cage (tools/wl-inject, 420x900, density 1) with Droiduin's title bar (Close at
+# (398,20)). The interactive test APK with interactive.close: a click on its Button (at
+# (210,495)) starts a second, orange Activity; a started stopWithTask service runs.
+#
+# 1. Close: both Activities are destroyed (top first), the service gets onTaskRemoved and is
+#    destroyed, and the process exits 0.
+# 2. Hung (interactive.close=hang: a click on the second Activity blocks its main thread for
+#    30 s), then Close: the main thread never sees that click, but the prompt's own watchdog
+#    does, and 5 s later Droiduin's "isn't responding" prompt covers the window (dimmed
+#    orange around a card; screenshot). Wait hides it (the orange is back) and it comes back
+#    after another 5 s; Force quit ends every process of the app at once (supervisor, app
+#    process, sandbox), and the run records status 143: stopped, not crashed.
+# 3. Busy: hung past the ANR threshold (the "not responding" log line, once input waits), a
+#    click on the window brings up the prompt (screenshot); Force quit ends the app.
+# The prompt's layout is unit-tested in crates/droiduin/src/display/caption/prompt.rs.
+set -eu
+cd "$(dirname "$0")/../.."
+# Installs never reach the user's ~/.local/share; keep the gate's own target/ dir.
+case ${XDG_DATA_HOME:-} in "$PWD"/target/*) ;; *) export XDG_DATA_HOME="$PWD/target/framework-tests/xdg" ;; esac
+# Settings from the store only, never from the desktop running the test.
+export DROIDUIN_HOST=none
+[ -f target/framework/framework.jar ] || sh framework/build.sh
+[ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
+sh tests/apks/interactive/build.sh > /dev/null
+cargo build -q -p droiduin -p wl-inject
+
+root=target/framework-tests/close
+rm -rf "$root" && mkdir -p "$root"
+apk=tests/apks/interactive/build/interactive.apk
+
+# run NAME MODE: the interactive APK with interactive.close=MODE in prefix $root/NAME, the
+# steps in $root/NAME.steps. The app runs under sh, which logs its exit status and exits 0,
+# so a force quit does not fail the run.
+run() {
+    log=$root/$1.log
+    target/debug/wl-inject --size 420x900 --log "$log" --script "$root/$1.steps" -- \
+        sh -c "env DROIDUIN_CAPTION=always DROIDUIN_ROOT='$root/$1/prefix' target/debug/droiduin \
+        run --framework target/framework -J-Ddroiduin.density=1 -J-Dinteractive.close=$2 \
+        '$apk'; echo \"app exit \$?\"" || {
+        echo "FAIL: $1: wl-inject failed; app log:" >&2
+        grep -v '\[INFO\]' "$log" >&2 || true
+        exit 1
+    }
+    if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION\|panicked' "$log"; then
+        echo "FAIL: $1: framework gaps, uncaught exceptions or panics:" >&2
+        grep -B2 -A6 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION\|panicked' "$log" >&2
+        exit 1
+    fi
+}
+
+# want NAME PATTERN: the log of run NAME has a line matching PATTERN.
+want() {
+    grep -q "$2" "$root/$1.log" || {
+        echo "FAIL: $1: no line matches $2; app log:" >&2
+        grep '^D/Close\|^I/ActivityTask\|^I/droiduin\|^W/droiduin\|^app exit' "$root/$1.log" >&2
+        exit 1
+    }
+}
+
+# status NAME N: the exit record of run NAME says N.
+status() {
+    got=$(cat "$root/$1/prefix/data/data/com.example.interactive/.droiduin_exit" 2> /dev/null || true)
+    [ "$got" = "status $2" ] || {
+        echo "FAIL: $1: exit record '$got', want 'status $2'" >&2
+        exit 1
+    }
+}
+
+# 1. Close finishes both Activities and the service hears the task go.
+cat > "$root/close.steps" << EOF
+wait-log "^D/Close: service started" 30000
+wait-log "^I/Window: First frame on screen" 30000
+wait 300
+click 210 495
+wait-log "^D/Close: second created"
+wait 500
+click 398 20
+wait-exit 30000
+EOF
+run close 1
+got=$(grep '^D/Close: \|^I/ActivityTask: Removing' "$root/close.log" | sed 's/^[A-Z]\/[A-Za-z]*: //')
+want='service started
+second created
+Removing the task: finishing 2 activities
+second destroyed
+main destroyed
+service task removed android.intent.action.MAIN
+service destroyed'
+[ "$got" = "$want" ] || {
+    printf 'FAIL: close:\n--- want\n%s\n--- got\n%s\n' "$want" "$got" >&2
+    exit 1
+}
+want close '^app exit 0$'
+status close 0
+
+# 2. Close on a hung app: the prompt, Wait, the prompt again, Force quit.
+# The card is centered: Wait at (212,495), Force quit at (316,495).
+cat > "$root/hung.steps" << EOF
+wait-log "^I/Window: First frame on screen" 30000
+wait 300
+click 210 495
+wait-log "^D/Close: second created"
+wait 800
+click 210 300
+wait-log "^D/Close: hanging$"
+wait 300
+click 398 20
+wait-log "not-responding prompt shown .still running after close.$" 15000
+wait 300
+screenshot $root/prompt.png
+expect-pixel 20 300 #995100 6
+expect-pixel 200 420 #ffffff 4
+click 212 495
+wait-log "not-responding prompt: Wait$"
+wait 300
+expect-pixel 20 300 #ff8800 6
+wait 5800
+expect-pixel 20 300 #995100 6
+click 316 495
+wait-exit 15000
+EOF
+run hung hang
+want hung '^I/droiduin: stopping the app now$'
+want hung '^app exit 143$'
+status hung 143
+[ "$(grep -c 'not-responding prompt shown' "$root/hung.log")" = 2 ] || {
+    echo "FAIL: hung: the prompt did not come back after Wait" >&2
+    exit 1
+}
+! grep -q '^D/Close: unhung' "$root/hung.log" || {
+    echo "FAIL: hung: the app outlived Force quit" >&2
+    exit 1
+}
+
+# 3. Busy past the ANR threshold: a click brings up the prompt.
+cat > "$root/busy.steps" << EOF
+wait-log "^I/Window: First frame on screen" 30000
+wait 300
+click 210 495
+wait-log "^D/Close: second created"
+wait 800
+click 210 300
+wait-log "^D/Close: hanging$"
+move 210 600
+wait-log "not responding .main thread busy" 10000
+click 210 700
+wait-log "not-responding prompt shown .main thread busy.$" 5000
+wait 300
+screenshot $root/busy.png
+expect-pixel 20 300 #995100 6
+click 316 495
+wait-exit 15000
+EOF
+run busy hang
+want busy '^I/droiduin: window 0: not-responding prompt: Force quit$'
+want busy '^app exit 143$'
+status busy 143
+
+echo "ok: close (Close removes the task: 2 activities, onTaskRemoved, exit 0; a hung app gets the not-responding prompt 5 s after Close, Wait hides it until the next 5 s, Force quit ends the sandboxed process tree as stopped; a click on an ANR'd window brings it up)"

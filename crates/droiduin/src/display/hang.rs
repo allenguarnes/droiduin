@@ -1,0 +1,600 @@
+//! "Not responding": Droiduin's own prompt over a window whose app does not answer, as a
+//! desktop shows one ("‹App› isn't responding", Wait / Force quit; `caption::prompt` draws
+//! it). It comes up when the user closed a window and the app is still there
+//! [`CLOSE_GRACE`] later (its main thread hung, or the app ignored the close), and when the
+//! main thread has been stalled past the ANR threshold (`reader`) and the user clicks the
+//! window. Wait hides it (a close that is still unanswered brings it back after another
+//! grace); Force quit asks the supervisor to kill every process of the app at once
+//! (`supervisor::stop`); a stall that ends hides a prompt it brought up.
+//!
+//! Nothing here may depend on the main thread, which may be the one that hangs: a thread of
+//! its own (the watchdog) runs the prompt on its own event queue, with its own `wl_seat`
+//! pointer for clicks, its own `wl_shm` buffers, and a desynchronized subsurface over each
+//! toplevel, made when the toplevel is (so it exists before any hang: adding or restacking a
+//! subsurface only lands with a commit of its parent, which a hung app no longer makes). The
+//! main thread keeps that subsurface on top of the window's others ([`Hang::raise`]) and
+//! placed over the window geometry ([`Hang::update`]). Its surface has no buffer until the
+//! prompt shows, so it takes no input before; while shown it takes all the window's pointer
+//! input (the main thread's pointer sees the prompt's surface as no window of its own).
+//!
+//! The watchdog reads the socket like the subsurface producers do: it polls before reading,
+//! and wakes the main thread after a read, which may have queued events for it.
+
+use std::{
+    fs::File,
+    io::{self, Write as _},
+    os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
+    sync::{Arc, Mutex, MutexGuard},
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+
+use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::{
+    wp_viewport::WpViewport, wp_viewporter::WpViewporter,
+};
+use wayland_client::{
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
+    backend::WaylandError,
+    globals::GlobalList,
+    protocol::{
+        wl_buffer::WlBuffer,
+        wl_compositor::WlCompositor,
+        wl_pointer::{self, WlPointer},
+        wl_seat::{self, WlSeat},
+        wl_shm::{self, WlShm},
+        wl_shm_pool::WlShmPool,
+        wl_subcompositor::WlSubcompositor,
+        wl_subsurface::WlSubsurface,
+        wl_surface::WlSurface,
+    },
+};
+
+use super::{
+    WindowId,
+    caption::prompt::{self, Hit, Reason},
+    metrics::SCALE_DENOM,
+    reader::{self, ANR_AFTER, Stall},
+};
+
+/// How long after a close an app that is still there gets the prompt.
+pub(super) const CLOSE_GRACE: Duration = Duration::from_secs(5);
+/// How often the watchdog looks at the clocks when nothing happens.
+const TICK_MS: i32 = 200;
+/// `BTN_LEFT`.
+const BTN_LEFT: u32 = 0x110;
+
+/// The main thread's handle: registers toplevels, reports closes; stops the watchdog when
+/// dropped.
+pub(super) struct Hang {
+    shared: Arc<Shared>,
+    qh: QueueHandle<Watch>,
+    compositor: WlCompositor,
+    subcompositor: WlSubcompositor,
+    viewporter: Option<WpViewporter>,
+    stop: OwnedFd,
+    thread: Option<JoinHandle<()>>,
+}
+
+struct Shared {
+    prompts: Mutex<Prompts>,
+    stall: Stall,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Prompts> {
+        self.prompts.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[derive(Default)]
+struct Prompts {
+    /// The app's name, from its first toplevel's title.
+    label: String,
+    windows: Vec<Entry>,
+    /// The last close the user asked for, and when.
+    close: Option<(WindowId, Instant)>,
+    shown: Option<Shown>,
+    /// Wait was clicked on a busy prompt: no click brings it back before [`ANR_AFTER`].
+    waited: Option<Instant>,
+}
+
+/// A toplevel's prompt surface.
+struct Entry {
+    id: WindowId,
+    parent: WlSurface,
+    surface: WlSurface,
+    role: WlSubsurface,
+    viewport: Option<WpViewport>,
+    /// The toplevel's scale (120ths) and window geometry in its surface, logical.
+    scale_120: u32,
+    geometry: [i32; 4],
+    /// The title bar's Close button (x, y, width, height), when the window has one.
+    close: Option<[f32; 4]>,
+}
+
+struct Shown {
+    window: WindowId,
+    reason: Reason,
+    /// What it was drawn for (scale, geometry), and the buffer on screen.
+    drawn: (u32, [i32; 4]),
+    buffer: Option<WlBuffer>,
+}
+
+impl Hang {
+    /// Binds the watchdog's seat and shm on a queue of its own and starts it; `None` without
+    /// a subcompositor (no prompt then). `wake` is the main thread's wake fd.
+    pub(super) fn new(
+        conn: &Connection,
+        globals: &GlobalList,
+        compositor: WlCompositor,
+        subcompositor: Option<WlSubcompositor>,
+        viewporter: Option<WpViewporter>,
+        stall: Stall,
+    ) -> Option<Hang> {
+        let subcompositor = subcompositor?;
+        let queue = conn.new_event_queue::<Watch>();
+        let qh = queue.handle();
+        let seat: WlSeat = globals.bind(&qh, 1..=5, ()).ok()?;
+        let shm: WlShm = globals.bind(&qh, 1..=1, ()).ok()?;
+        let shared = Arc::new(Shared {
+            prompts: Mutex::new(Prompts::default()),
+            stall,
+        });
+        let stop = reader::eventfd().ok()?;
+        let watch = Watch {
+            shared: shared.clone(),
+            shm,
+            qh: qh.clone(),
+            _seat: seat,
+            pointer: None,
+            focus: None,
+            pos: (0.0, 0.0),
+        };
+        let thread = {
+            let conn = conn.clone();
+            let stop = stop.try_clone().ok()?;
+            std::thread::Builder::new()
+                .name("droiduin-hang".into())
+                .spawn(move || run(&conn, queue, watch, &stop))
+                .ok()?
+        };
+        Some(Hang {
+            shared,
+            qh,
+            compositor,
+            subcompositor,
+            viewporter,
+            stop,
+            thread: Some(thread),
+        })
+    }
+
+    /// A new toplevel `id` with surface `parent`, titled `title`: its prompt surface, above
+    /// everything the window has so far.
+    pub(super) fn add(&self, id: WindowId, parent: &WlSurface, title: &str) {
+        let surface = self.compositor.create_surface(&self.qh, ());
+        let role = self
+            .subcompositor
+            .get_subsurface(&surface, parent, &self.qh, ());
+        role.set_desync();
+        let viewport = self
+            .viewporter
+            .as_ref()
+            .map(|v| v.get_viewport(&surface, &self.qh, ()));
+        let mut p = self.shared.lock();
+        if p.label.is_empty() {
+            p.label = title.to_owned();
+        }
+        p.windows.push(Entry {
+            id,
+            parent: parent.clone(),
+            surface,
+            role,
+            viewport,
+            scale_120: SCALE_DENOM,
+            geometry: [0, 0, 0, 0],
+            close: None,
+        });
+    }
+
+    /// Window `id`'s scale, window geometry and title bar Close button (logical, in its
+    /// surface) now. The prompt's place lands with the window's next commit; a shown prompt
+    /// is redrawn to fit.
+    pub(super) fn update(
+        &self,
+        id: WindowId,
+        scale_120: u32,
+        geometry: [i32; 4],
+        close: Option<[f32; 4]>,
+    ) {
+        let mut p = self.shared.lock();
+        let Some(e) = p.windows.iter_mut().find(|e| e.id == id) else {
+            return;
+        };
+        if e.geometry[..2] != geometry[..2] {
+            e.role.set_position(geometry[0], geometry[1]);
+        }
+        e.scale_120 = scale_120;
+        e.geometry = geometry;
+        e.close = close;
+    }
+
+    /// A subsurface `above` was just added to window `id` (or restacked): keeps the prompt
+    /// over it. Lands with the window's next commit.
+    pub(super) fn raise(&self, id: WindowId, above: &WlSurface) {
+        let p = self.shared.lock();
+        if let Some(e) = p.windows.iter().find(|e| e.id == id) {
+            e.role.place_above(above);
+        }
+    }
+
+    /// Toplevel `id` is going away.
+    pub(super) fn remove(&self, id: WindowId) {
+        let mut p = self.shared.lock();
+        if p.shown.as_ref().is_some_and(|s| s.window == id)
+            && let Some(b) = p.shown.take().and_then(|s| s.buffer)
+        {
+            b.destroy();
+        }
+        if let Some(i) = p.windows.iter().position(|e| e.id == id) {
+            let e = p.windows.swap_remove(i);
+            if let Some(v) = e.viewport {
+                v.destroy();
+            }
+            e.role.destroy();
+            e.surface.destroy();
+        }
+        if p.close.is_some_and(|(w, _)| w == id) {
+            p.close = None;
+        }
+    }
+
+    /// The user asked to close toplevel `id` (title bar, compositor): if the app is still
+    /// there [`CLOSE_GRACE`] later, the prompt comes up.
+    pub(super) fn close_requested(&self, id: WindowId) {
+        let mut p = self.shared.lock();
+        if p.close.is_none_or(|(w, _)| w != id) {
+            p.close = Some((id, Instant::now()));
+        }
+    }
+}
+
+impl Drop for Hang {
+    fn drop(&mut self) {
+        reader::signal(&self.stop);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// The watchdog thread's state, the dispatch target of its queue.
+struct Watch {
+    shared: Arc<Shared>,
+    shm: WlShm,
+    qh: QueueHandle<Watch>,
+    _seat: WlSeat,
+    pointer: Option<WlPointer>,
+    /// The surface the pointer is on, and where (surface-local, logical).
+    focus: Option<WlSurface>,
+    pos: (f64, f64),
+}
+
+fn run(conn: &Connection, mut queue: EventQueue<Watch>, mut watch: Watch, stop: &OwnedFd) {
+    loop {
+        if let Err(e) = queue.dispatch_pending(&mut watch) {
+            eprintln!("W/droiduin: not-responding prompt stopped: {e}");
+            return;
+        }
+        watch.tick();
+        let _ = conn.flush();
+        let Some(guard) = queue.prepare_read() else {
+            continue; // events arrived meanwhile: dispatch them first
+        };
+        let mut fds = [
+            libc::pollfd {
+                fd: guard.connection_fd().as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: stop.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        // SAFETY: two valid pollfds over open fds (the socket lives as long as `conn`).
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, TICK_MS) };
+        if fds[1].revents != 0 {
+            return; // dropping the guard cancels the read
+        }
+        if n > 0 && fds[0].revents != 0 {
+            match guard.read() {
+                Ok(_) => watch.shared.stall.read_done(),
+                Err(WaylandError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) => {
+                    eprintln!("W/droiduin: not-responding prompt stopped: {e}");
+                    return;
+                }
+            }
+        }
+    }
+}
+
+impl Watch {
+    /// Looks at the clocks: a close past its grace brings up the prompt, a stall that ended
+    /// hides a busy one, and a shown prompt follows its window's size.
+    fn tick(&mut self) {
+        let mut p = self.shared.lock();
+        if p.shown.is_none()
+            && let Some((window, at)) = p.close
+            && at.elapsed() >= CLOSE_GRACE
+        {
+            p.close = None;
+            self.show(&mut p, window, Reason::Close);
+        }
+        let busy = self.shared.stall.busy_for();
+        if p.shown.as_ref().is_some_and(|s| s.reason == Reason::Busy) && busy.is_none() {
+            eprintln!("I/droiduin: the app responds again: not-responding prompt hidden");
+            hide(&mut p);
+        }
+        if let Some(s) = &p.shown
+            && let Some(e) = p.windows.iter().find(|e| e.id == s.window)
+            && s.drawn != (e.scale_120, e.geometry)
+        {
+            let (window, reason) = (s.window, s.reason);
+            self.show(&mut p, window, reason);
+        }
+    }
+
+    /// Draws the prompt on `window`'s surface (again, when shown).
+    fn show(&self, p: &mut Prompts, window: WindowId, reason: Reason) {
+        let Some(e) = p.windows.iter().find(|e| e.id == window) else {
+            return;
+        };
+        let [_, _, gw, gh] = e.geometry;
+        let scale = e.scale_120 as f32 / SCALE_DENOM as f32;
+        let int_scale = (e.scale_120 / SCALE_DENOM).max(1);
+        let raster_scale = if e.viewport.is_some() {
+            scale
+        } else {
+            int_scale as f32
+        };
+        let dark =
+            crate::live_settings::with(|s| s.effective.night_mode == settings::NightMode::Dark)
+                .unwrap_or(false);
+        let Some((pixels, w, h)) =
+            prompt::rasterize(&p.label, reason, dark, (gw as f32, gh as f32), raster_scale)
+        else {
+            return;
+        };
+        let buffer = match self.buffer(&pixels, w, h) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("W/droiduin: not-responding prompt not shown: {e}");
+                return;
+            }
+        };
+        e.surface.attach(Some(&buffer), 0, 0);
+        if e.surface.version() >= 4 {
+            e.surface.damage_buffer(0, 0, w, h);
+        } else {
+            e.surface.damage(0, 0, i32::MAX, i32::MAX);
+        }
+        match &e.viewport {
+            Some(v) => v.set_destination(gw.max(1), gh.max(1)),
+            None => e.surface.set_buffer_scale(int_scale as i32),
+        }
+        e.surface.commit();
+        let drawn = (e.scale_120, e.geometry);
+        let again = p.shown.as_ref().is_some_and(|s| s.window == window);
+        if !again {
+            let why = match reason {
+                Reason::Busy => "main thread busy",
+                Reason::Close => "still running after close",
+            };
+            eprintln!("W/droiduin: window {window}: not-responding prompt shown ({why})");
+        }
+        let old = p.shown.replace(Shown {
+            window,
+            reason,
+            drawn,
+            buffer: Some(buffer),
+        });
+        if let Some(b) = old.and_then(|s| s.buffer) {
+            b.destroy();
+        }
+    }
+
+    /// A `wl_shm` buffer holding `pixels` (`w` x `h`, BGRA rows), in a memfd of its own.
+    fn buffer(&self, pixels: &[u8], w: i32, h: i32) -> io::Result<WlBuffer> {
+        // SAFETY: memfd_create(2) with a static name; the result is checked before use.
+        let fd = unsafe { libc::memfd_create(c"droiduin-prompt".as_ptr(), libc::MFD_CLOEXEC) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a fresh descriptor nothing else owns.
+        let mut file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+        file.write_all(pixels)?;
+        let pool = self
+            .shm
+            .create_pool(file.as_fd(), pixels.len() as i32, &self.qh, ());
+        let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, &self.qh, ());
+        pool.destroy();
+        Ok(buffer)
+    }
+
+    /// A left click at `pos` on `surface`.
+    fn click(&mut self, surface: &WlSurface, (x, y): (f64, f64)) {
+        let mut p = self.shared.lock();
+        let on_prompt = p.shown.as_ref().and_then(|s| {
+            let e = p.windows.iter().find(|e| e.id == s.window)?;
+            (e.surface == *surface).then_some((s.window, s.reason, e.geometry))
+        });
+        if let Some((window, reason, [_, _, gw, gh])) = on_prompt {
+            match prompt::layout(gw as f32, gh as f32).hit((x as f32, y as f32)) {
+                Hit::Wait => {
+                    eprintln!("I/droiduin: window {window}: not-responding prompt: Wait");
+                    hide(&mut p);
+                    match reason {
+                        // Still not closed after another grace: ask again.
+                        Reason::Close => p.close = Some((window, Instant::now())),
+                        Reason::Busy => p.waited = Some(Instant::now()),
+                    }
+                }
+                Hit::Quit => {
+                    eprintln!("I/droiduin: window {window}: not-responding prompt: Force quit");
+                    drop(p);
+                    force_quit();
+                }
+                Hit::Nothing => {}
+            }
+            return;
+        }
+        let Some(e) = p.windows.iter().find(|e| e.parent == *surface) else {
+            return;
+        };
+        let window = e.id;
+        let (x, y) = (x as f32, y as f32);
+        let on_close = e
+            .close
+            .is_some_and(|[cx, cy, cw, ch]| x >= cx && x < cx + cw && y >= cy && y < cy + ch);
+        let stalled = self.shared.stall.busy_for().is_some_and(|b| b >= ANR_AFTER);
+        if p.shown.is_some() {
+            return;
+        }
+        if on_close {
+            // The main thread may be the one that hangs and never sees this click: the grace
+            // starts here too, and an app already known stalled gets the prompt at once.
+            if stalled {
+                p.close = None;
+                self.show(&mut p, window, Reason::Close);
+            } else if p.close.is_none_or(|(w, _)| w != window) {
+                p.close = Some((window, Instant::now()));
+            }
+        } else if stalled && p.waited.is_none_or(|t| t.elapsed() >= ANR_AFTER) {
+            // A click on a window whose app is stalled past the ANR threshold.
+            self.show(&mut p, window, Reason::Busy);
+        }
+    }
+}
+
+/// Unmaps the shown prompt.
+fn hide(p: &mut Prompts) {
+    let Some(s) = p.shown.take() else {
+        return;
+    };
+    if let Some(e) = p.windows.iter().find(|e| e.id == s.window) {
+        e.surface.attach(None, 0, 0);
+        e.surface.commit();
+    }
+    if let Some(b) = s.buffer {
+        b.destroy();
+    }
+}
+
+/// Ends the app now: every process of it, through the supervisor, else this one.
+fn force_quit() -> ! {
+    if let Err(e) = crate::supervisor::stop(true) {
+        eprintln!("W/droiduin: the supervisor did not take the force quit ({e}): exiting");
+    }
+    // The supervisor kills this process; until it does (or without one), end it here.
+    std::thread::sleep(Duration::from_secs(2));
+    // SAFETY: _exit(2) ends the process without running anything of it.
+    unsafe { libc::_exit(128 + libc::SIGKILL) }
+}
+
+impl Dispatch<WlSeat, ()> for Watch {
+    fn event(
+        state: &mut Self,
+        seat: &WlSeat,
+        event: wl_seat::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(caps),
+        } = event
+        {
+            let has = caps.contains(wl_seat::Capability::Pointer);
+            match (has, &state.pointer) {
+                (true, None) => state.pointer = Some(seat.get_pointer(qh, ())),
+                (false, Some(_)) => {
+                    if let Some(p) = state.pointer.take()
+                        && p.version() >= 3
+                    {
+                        p.release();
+                    }
+                    state.focus = None;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Dispatch<WlPointer, ()> for Watch {
+    fn event(
+        state: &mut Self,
+        _: &WlPointer,
+        event: wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_pointer::Event::Enter {
+                surface,
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                state.focus = Some(surface);
+                state.pos = (surface_x, surface_y);
+            }
+            wl_pointer::Event::Leave { .. } => state.focus = None,
+            wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => state.pos = (surface_x, surface_y),
+            wl_pointer::Event::Button {
+                button: BTN_LEFT,
+                state: WEnum::Value(wl_pointer::ButtonState::Pressed),
+                ..
+            } => {
+                if let Some(surface) = state.focus.clone() {
+                    state.click(&surface, state.pos);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Objects whose events the prompt does not use.
+macro_rules! ignore_events {
+    ($($t:ty),*) => {$(
+        impl Dispatch<$t, ()> for Watch {
+            fn event(
+                _: &mut Self,
+                _: &$t,
+                _: <$t as Proxy>::Event,
+                _: &(),
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+            }
+        }
+    )*};
+}
+
+ignore_events!(
+    WlShm,
+    WlShmPool,
+    WlBuffer,
+    WlSurface,
+    WlSubsurface,
+    WpViewport
+);
