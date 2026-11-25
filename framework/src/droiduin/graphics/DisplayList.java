@@ -41,6 +41,8 @@ public final class DisplayList {
 
     private ByteBuffer mBuf;
     private final Canvas mCanvas;
+    /** A bitmap canvas's own list: its bitmaps learn it reads them until the next reset. */
+    private final boolean mBitmapCanvas;
     private boolean mRecording;
     private int mWidth;
     private int mHeight;
@@ -63,6 +65,7 @@ public final class DisplayList {
     public DisplayList() {
         mBuf = ByteBuffer.allocateDirect(16 * 1024).order(ByteOrder.LITTLE_ENDIAN);
         mCanvas = new Canvas(this);
+        mBitmapCanvas = false;
     }
 
     /**
@@ -81,6 +84,7 @@ public final class DisplayList {
     private DisplayList(Function<DisplayList, Canvas> canvasFactory, int capacity) {
         mBuf = ByteBuffer.allocateDirect(capacity).order(ByteOrder.LITTLE_ENDIAN);
         mCanvas = canvasFactory.apply(this);
+        mBitmapCanvas = false;
     }
 
     /**
@@ -90,6 +94,7 @@ public final class DisplayList {
     public DisplayList(Canvas canvas) {
         mBuf = ByteBuffer.allocateDirect(1024).order(ByteOrder.LITTLE_ENDIAN);
         mCanvas = canvas;
+        mBitmapCanvas = true;
     }
 
     /**
@@ -114,6 +119,11 @@ public final class DisplayList {
      */
     public void reset() {
         mBuf.clear();
+        if (mBitmapCanvas) {
+            for (int i = 0; i < mObjectCount; i++) {
+                mObjects[i].removeReader(mCanvas);
+            }
+        }
         java.util.Arrays.fill(mObjects, 0, mObjectCount, null);
         mObjectCount = 0;
         java.util.Arrays.fill(mNodes, 0, mNodeCount, null);
@@ -245,6 +255,9 @@ public final class DisplayList {
         }
         mObjects[i] = bitmap;
         bitmap.setListIndex(this, mGeneration, i);
+        if (mBitmapCanvas) {
+            bitmap.addReader(mCanvas);
+        }
         return i;
     }
 
