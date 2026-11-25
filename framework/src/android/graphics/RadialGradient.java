@@ -26,8 +26,8 @@ public class RadialGradient extends Shader {
 
     @Override
     void write(DisplayList dl) {
-        writeGradient(dl, Op.SHADER_RADIAL, mTile, mGeom[0], mGeom[1], mGeom[2], mGeom[3], mColors,
-                mPositions);
+        writeGradient(dl, mGeom.length == 6 ? Op.SHADER_TWO_POINT_CONICAL : Op.SHADER_RADIAL,
+                mTile, mGeom, mColors, mPositions);
     }
 
     /** Long colors are drawn as their sRGB values ({@link Shader#toArgb}). */
@@ -39,8 +39,20 @@ public class RadialGradient extends Shader {
         this(centerX, centerY, radius, toArgb(new long[] {color0, color1}), null, tile);
     }
 
-    // Not implemented yet.
-    public RadialGradient(float p0, float p1, float p2, float p3, float p4, float p5, long[] p6, float[] p7, android.graphics.Shader.TileMode p8) {
-        throw new droiduin.NotImplemented("android.graphics.RadialGradient#<init>(float,float,float,float,float,float,long[],float[],android.graphics.Shader.TileMode)");
+    /**
+     * A two-point conical gradient (AOSP: Skia's, between the start and end circles); long
+     * colors are drawn as their sRGB values ({@link Shader#toArgb}).
+     */
+    public RadialGradient(float startX, float startY, float startRadius, float endX, float endY,
+            float endRadius, long[] colors, float[] positions, TileMode tileMode) {
+        if (startRadius < 0 || endRadius < 0) {
+            throw new IllegalArgumentException("radius must be >= 0");
+        }
+        int[] argb = toArgb(colors);
+        checkColors(argb, positions);
+        mGeom = new float[] {startX, startY, startRadius, endX, endY, endRadius};
+        mColors = argb;
+        mPositions = positions == null ? null : positions.clone();
+        mTile = tileMode;
     }
 }

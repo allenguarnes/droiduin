@@ -4,7 +4,9 @@ package droiduin.runtime;
  * {@code SAXParserFactory.newInstance()} as on Android (libcore's factory over Expat):
  * namespace-aware unless the app turns it off, so handlers get each element's
  * {@code localName}, which the JDK's default factory leaves empty (Telegram's SVG reader
- * switches on it). Parsing itself is the JDK's.
+ * switches on it). As Expat on Android, it never downloads a document's external DTD
+ * (an app's EntityResolver could supply it there; here it is skipped). Parsing itself is the
+ * JDK's.
  */
 public final class SaxParserFactory extends javax.xml.parsers.SAXParserFactory {
     private static final String NAMESPACES = "http://xml.org/sax/features/namespaces";
@@ -14,6 +16,12 @@ public final class SaxParserFactory extends javax.xml.parsers.SAXParserFactory {
 
     public SaxParserFactory() {
         setNamespaceAware(true);
+        try {
+            mJdk.setFeature(DocumentBuilderFactory.LOAD_EXTERNAL_DTD, false);
+        } catch (javax.xml.parsers.ParserConfigurationException
+                | org.xml.sax.SAXException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     @Override

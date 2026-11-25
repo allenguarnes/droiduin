@@ -31,6 +31,7 @@ final class PackageRecord {
     private ClassLoader mCodeLoader;
     private android.os.Bundle mMetaData;
     private boolean mMetaDataRead;
+    private List<ManifestInfo.PropertyEntry> mProperties;
     private boolean mUnreadableLogged;
 
     PackageRecord(String packageName, Kind kind, ContextImpl.SharedResources resources,
@@ -191,6 +192,18 @@ final class PackageRecord {
             mReceivers = ManifestInfo.components(res, app(), "receiver");
         }
         return mReceivers;
+    }
+
+    /** The manifest's {@code <property>}s, read on first use. */
+    synchronized List<ManifestInfo.PropertyEntry> properties() {
+        if (mProperties == null) {
+            android.content.res.Resources res = manifest();
+            if (res == null) {
+                return List.of();
+            }
+            mProperties = ManifestInfo.properties(res, packageName);
+        }
+        return mProperties;
     }
 
     synchronized PackageSigners signers() {

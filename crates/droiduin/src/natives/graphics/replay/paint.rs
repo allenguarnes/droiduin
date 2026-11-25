@@ -36,6 +36,9 @@ const SHADER_COMPOSE: i32 = 5;
 const SHADER_IMAGE_RAW: i32 = 6;
 /// Shader record kind of `RuntimeShader`.
 const SHADER_RUNTIME: i32 = 7;
+/// Gradient record kind of a two-point `RadialGradient`: two more geometry floats (end y and
+/// end radius) after the usual four.
+const SHADER_TWO_POINT_CONICAL: i32 = 8;
 /// `ComposeShader` nesting limit; deeper records are malformed.
 const MAX_SHADER_DEPTH: u32 = 16;
 const TILE_MODES: [TileMode; 4] = [
@@ -275,6 +278,11 @@ impl Replayer {
         let tile = pick(&TILE_MODES, rd.i()?)?;
         let n = rd.count(4)?;
         let g = [rd.f()?, rd.f()?, rd.f()?, rd.f()?];
+        let end = if kind == SHADER_TWO_POINT_CONICAL {
+            (rd.f()?, rd.f()?)
+        } else {
+            (0.0, 0.0)
+        };
         let matrix = if rd.bool()? { Some(rd.matrix()?) } else { None };
         self.colors.clear();
         for _ in 0..n {
@@ -303,6 +311,12 @@ impl Replayer {
             1 => shaders::linear_gradient((Point::new(g[0], g[1]), Point::new(g[2], g[3])), &g2, m),
             2 => shaders::radial_gradient(((g[0], g[1]), g[2]), &g2, m),
             3 => shaders::sweep_gradient((g[0], g[1]), (0.0, 360.0), &g2, m),
+            SHADER_TWO_POINT_CONICAL => shaders::two_point_conical_gradient(
+                ((g[0], g[1]), g[2]),
+                ((g[3], end.0), end.1),
+                &g2,
+                m,
+            ),
             _ => return Err(Bad),
         })
     }

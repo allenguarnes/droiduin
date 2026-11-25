@@ -36,17 +36,14 @@ public class Shader {
     }
 
     /** kind, tile, n, geometry[4], hasMatrix [, matrix[9]], colors[n], hasPos [, pos[n]]. */
-    final void writeGradient(DisplayList dl, int kind, TileMode tile, float g0, float g1, float g2,
-            float g3, int[] colors, float[] positions) {
+    final void writeGradient(DisplayList dl, int kind, TileMode tile, float[] geom, int[] colors,
+            float[] positions) {
         int n = colors.length;
-        dl.ensure(4 * (n * 2 + 20));
+        dl.ensure(4 * (n * 2 + geom.length + 16));
         dl.i(kind);
         dl.i(tile.ordinal());
         dl.i(n);
-        dl.f(g0);
-        dl.f(g1);
-        dl.f(g2);
-        dl.f(g3);
+        dl.floats(geom, 0, geom.length);
         dl.i(mLocalMatrix == null ? 0 : 1);
         if (mLocalMatrix != null) {
             dl.floats(mLocalMatrix.mValues, 0, 9);

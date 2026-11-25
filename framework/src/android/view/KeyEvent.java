@@ -605,7 +605,8 @@ public class KeyEvent extends android.view.InputEvent implements android.os.Parc
     }
 
     /** Enter, space, D-pad center or numpad enter (hidden in AOSP). */
-    static boolean isConfirmKey(int keyCode) {
+    @droiduin.Internal
+    public static boolean isConfirmKey(int keyCode) {
         switch (keyCode) {
             case KeyEvent.KEYCODE_DPAD_CENTER:
             case KeyEvent.KEYCODE_ENTER:

@@ -7,7 +7,9 @@ package droiduin.app;
  * {@code java.vendor}, {@code java.runtime.name}), the ABI name ({@code os.arch}) and the
  * default HTTP user agent ({@code http.agent}), and Android's default SAX parser factory
  * ({@code javax.xml.parsers.SAXParserFactory}: namespace-aware, see
- * {@link droiduin.runtime.SaxParserFactory}). Libraries choose their Android code paths
+ * {@link droiduin.runtime.SaxParserFactory}) and DOM factory
+ * ({@code javax.xml.parsers.DocumentBuilderFactory}: no external DTDs, see
+ * {@link droiduin.runtime.DocumentBuilderFactory}). Libraries choose their Android code paths
  * from these (OkHttp, Retrofit, libGDX, JNA, Kotlin's stdlib).
  *
  * <p>The JDK itself reads none of them after startup ({@code os.arch} is captured in
@@ -41,6 +43,8 @@ final class VmProperties {
         System.setProperty("os.arch", android.os.Build.SUPPORTED_ABIS[0]);
         System.setProperty("javax.xml.parsers.SAXParserFactory",
                 droiduin.runtime.SaxParserFactory.class.getName());
+        System.setProperty("javax.xml.parsers.DocumentBuilderFactory",
+                droiduin.runtime.DocumentBuilderFactory.class.getName());
         System.setProperty("http.agent", "Dalvik/2.1.0 (Linux; U; Android "
                 + android.os.Build.VERSION.RELEASE + "; " + android.os.Build.MODEL + " Build/"
                 + android.os.Build.ID + ")");

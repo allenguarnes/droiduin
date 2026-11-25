@@ -97,6 +97,87 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         return r;
     }
 
+    /**
+     * The {@code <property>} {@code name} of {@code packageName}'s application (component
+     * null) or component; NameNotFoundException when the package, the component or the
+     * property is missing (AOSP).
+     */
+    private android.content.pm.PackageManager.Property property(String name,
+            String packageName, String component) throws NameNotFoundException {
+        PackageRecord r = record(packageName);
+        if (r == null) {
+            throw new NameNotFoundException(packageName);
+        }
+        for (ManifestInfo.PropertyEntry e : r.properties()) {
+            android.content.pm.PackageManager.Property p = e.property();
+            if (p.getName().equals(name) && java.util.Objects.equals(p.getClassName(), component)
+                    && (component != null) != e.tag().equals("application")) {
+                return p;
+            }
+        }
+        throw new NameNotFoundException(component != null ? component + ": " + name : name);
+    }
+
+    @Override
+    public android.content.pm.PackageManager.Property getProperty(String p0, String p1)
+            throws NameNotFoundException {
+        return property(java.util.Objects.requireNonNull(p0),
+                java.util.Objects.requireNonNull(p1), null);
+    }
+
+    @Override
+    public android.content.pm.PackageManager.Property getProperty(String p0,
+            android.content.ComponentName p1) throws NameNotFoundException {
+        return property(java.util.Objects.requireNonNull(p0), p1.getPackageName(),
+                p1.getClassName());
+    }
+
+    /** The {@code <property>}s {@code name} of {@code tags} elements in every visible package. */
+    private java.util.List<android.content.pm.PackageManager.Property> queryProperty(
+            String name, String... tags) {
+        java.util.ArrayList<android.content.pm.PackageManager.Property> out =
+                new java.util.ArrayList<>();
+        for (PackageRecord r : visibleRecords()) {
+            for (ManifestInfo.PropertyEntry e : r.properties()) {
+                if (e.property().getName().equals(name)
+                        && java.util.Arrays.asList(tags).contains(e.tag())) {
+                    out.add(e.property());
+                }
+            }
+        }
+        return out;
+    }
+
+    @Override
+    public java.util.List<android.content.pm.PackageManager.Property> queryApplicationProperty(
+            String p0) {
+        return queryProperty(p0, "application");
+    }
+
+    @Override
+    public java.util.List<android.content.pm.PackageManager.Property> queryActivityProperty(
+            String p0) {
+        return queryProperty(p0, "activity", "activity-alias");
+    }
+
+    @Override
+    public java.util.List<android.content.pm.PackageManager.Property> queryProviderProperty(
+            String p0) {
+        return queryProperty(p0, "provider");
+    }
+
+    @Override
+    public java.util.List<android.content.pm.PackageManager.Property> queryReceiverProperty(
+            String p0) {
+        return queryProperty(p0, "receiver");
+    }
+
+    @Override
+    public java.util.List<android.content.pm.PackageManager.Property> queryServiceProperty(
+            String p0) {
+        return queryProperty(p0, "service");
+    }
+
     /** The app and each installed package it sees. */
     private java.util.List<PackageRecord> visibleRecords() {
         java.util.ArrayList<PackageRecord> out = new java.util.ArrayList<>();

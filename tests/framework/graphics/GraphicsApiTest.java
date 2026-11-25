@@ -20,6 +20,7 @@ import android.graphics.Path;
 import android.graphics.Picture;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
+import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Region;
@@ -74,6 +75,7 @@ public class GraphicsApiTest {
         regions();
         canvasDraws();
         paintPaths();
+        conicalGradient();
         bitmaps();
         camera();
         movie();
@@ -190,6 +192,24 @@ public class GraphicsApiTest {
                 && near(Color.green(px), 0xa0) && near(Color.blue(px), 0x80));
     }
 
+    /**
+     * A two-point conical RadialGradient: about red at the start circle's center (t is a
+     * little above 0 there: the cone's circles grow), blue at the end one's.
+     */
+    static void conicalGradient() {
+        Bitmap b = Bitmap.createBitmap(40, 10, Bitmap.Config.ARGB_8888);
+        Paint p = new Paint();
+        p.setShader(new RadialGradient(5, 5, 2, 35, 5, 4,
+                new long[] {Color.pack(Color.RED), Color.pack(Color.BLUE)}, null,
+                Shader.TileMode.CLAMP));
+        new Canvas(b).drawPaint(p);
+        int start = b.getPixel(5, 5), mid = b.getPixel(20, 5), end = b.getPixel(35, 5);
+        check("two-point gradient " + Integer.toHexString(start) + " " + Integer.toHexString(mid)
+                + " " + Integer.toHexString(end), Color.red(start) > 200 && Color.blue(start) < 40
+                && end == Color.BLUE
+                && Color.red(mid) > 60 && Color.blue(mid) > 60);
+    }
+
     static void paintPaths() {
         Paint p = new Paint();
         p.setTextSize(40);
@@ -245,6 +265,29 @@ public class GraphicsApiTest {
         Bitmap fromPic = Bitmap.createBitmap(pic);
         check("createBitmap(Picture)", fromPic.getWidth() == 10 && fromPic.getHeight() == 20
                 && fromPic.getPixel(5, 15) == Color.RED && !fromPic.isMutable());
+
+        // Decoding into a pooled bitmap (Fresco's decoders require the same object back).
+        Bitmap enc = Bitmap.createBitmap(3, 2, Bitmap.Config.ARGB_8888);
+        enc.eraseColor(Color.GREEN);
+        ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+        enc.compress(Bitmap.CompressFormat.PNG, 100, encoded);
+        byte[] png3x2 = encoded.toByteArray();
+        Bitmap pooled = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888);
+        BitmapFactory.Options reuse = new BitmapFactory.Options();
+        reuse.inBitmap = pooled;
+        reuse.inMutable = true;
+        Bitmap into = BitmapFactory.decodeByteArray(png3x2, 0, png3x2.length, reuse);
+        check("decode into inBitmap", into == pooled && into.getWidth() == 3
+                && into.getHeight() == 2 && into.getPixel(2, 1) == Color.GREEN
+                && into.getAllocationByteCount() == 64 && into.isMutable());
+        reuse.inBitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+        boolean tooSmall = false;
+        try {
+            BitmapFactory.decodeByteArray(png3x2, 0, png3x2.length, reuse);
+        } catch (IllegalArgumentException e) {
+            tooSmall = true;
+        }
+        check("decode into a too small inBitmap throws", tooSmall);
 
         Bitmap src = Bitmap.createBitmap(4, 2, Bitmap.Config.ARGB_8888);
         src.setPixel(0, 0, Color.RED);

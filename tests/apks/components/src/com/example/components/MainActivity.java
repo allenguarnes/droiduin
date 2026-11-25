@@ -258,6 +258,27 @@ public class MainActivity extends Activity {
         } catch (PackageManager.NameNotFoundException e) {
             throw new RuntimeException(e);
         }
+        String property;
+        try {
+            PackageManager.Property split = pm.getProperty("com.example.split", getPackageName());
+            PackageManager.Property res = pm.getProperty("com.example.res",
+                    new ComponentName(this, "com.example.components.Providers$Data"));
+            String missing;
+            try {
+                pm.getProperty("com.example.res", getPackageName());
+                missing = "found";
+            } catch (PackageManager.NameNotFoundException e) {
+                missing = "NameNotFound";
+            }
+            property = "split=" + split.isBoolean() + "/" + split.getBoolean() + " res="
+                    + (res.isResourceId() && res.getResourceId() == R.string.label) + "/"
+                    + res.getClassName() + " missing=" + missing + " query="
+                    + pm.queryProviderProperty("com.example.res").size() + ","
+                    + pm.queryApplicationProperty("com.example.res").size();
+        } catch (PackageManager.NameNotFoundException e) {
+            property = "NameNotFound " + e.getMessage();
+        }
+        Log.d(TAG, "package property " + property);
         String other;
         try {
             pm.getPackageInfo("com.example.other", 0);
