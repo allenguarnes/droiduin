@@ -198,7 +198,7 @@ D/System: os fd wrote=5,2 seek=0 read=ho,5 pread=lo size=7 allocated=4096 mapped
 D/System: debug heap=true,true pss=true,true cpu=true gc=true unknown=null classes=true
 D/System: tts init=-1 lang=-2 set=-2 speak=-1 voices=null rate=0 engines=0 speaking=false recognition=false
 D/System: packages label=System instant=false
-D/System: packages installed=1,com.example.system apps=1 installer=null android=android,OK webview=NameNotFound installs=false
+D/System: packages installed=2,com.example.system apps=2 installer=null android=android,OK webview=NameNotFound installs=false
 D/System: pfd distinct=true detachedOpen=true
 D/System: sync master=true auto=false active=false current=0 badExtra=IllegalArgument wallpaper same=true colors=null supported=false
 D/System: widgetHost ids=1,true bound=false providers=1 provider=true min=110x40 period=1800000 resize=3 category=1 configure=.MainActivity label=Widget view=2,true,0 padding=8 forPackage=0 afterDelete=0
