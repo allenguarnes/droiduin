@@ -13,7 +13,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * {@code <provider>} of the manifest after {@code Application.attachBaseContext} and before
  * {@code Application.onCreate}, highest {@code initOrder} first, and attaches it to the
  * Application ({@link ContentProvider#attachInfo}, which calls {@code onCreate}). This is
- * what runs {@code androidx.startup.InitializationProvider} and the like. Then
+ * what runs {@code androidx.startup.InitializationProvider} and the like. A provider used
+ * before its turn (another provider's {@code onCreate} queries it) is created then, as AOSP
+ * {@code ActivityThread.acquireProvider} installs a same-process provider on demand. Then
  * {@link android.content.ContentResolver} finds a provider by authority here, falling back to
  * the built-in system providers, then other apps' (through droiduin-system,
  * {@link RemoteProviders}).
@@ -24,6 +26,12 @@ public final class Providers {
     /** Created providers by authority. */
     private static final ConcurrentHashMap<String, ContentProvider> sByAuthority =
             new ConcurrentHashMap<>();
+
+    /** Providers of this process not created yet, by authority (during {@link #install}). */
+    private static final ConcurrentHashMap<String, ProviderInfo> sPending =
+            new ConcurrentHashMap<>();
+
+    private static Context sApp;
 
     private Providers() {}
 
@@ -39,25 +47,59 @@ public final class Providers {
         }
         // Stable: equal initOrder keeps manifest order.
         infos.sort((a, b) -> Integer.compare(b.initOrder, a.initOrder));
+        sApp = app;
         for (ProviderInfo info : infos) {
-            long start = System.nanoTime();
-            ContentProvider provider;
-            try {
-                provider = (ContentProvider) app.getClassLoader().loadClass(info.name)
-                        .getDeclaredConstructor().newInstance();
-                provider.attachInfo(app, new ProviderInfo(info));
-            } catch (ReflectiveOperationException | RuntimeException e) {
-                throw new RuntimeException("Unable to get provider " + info.name + ": " + e, e);
-            }
             for (String authority : info.authority.split(";")) {
-                sByAuthority.put(authority, provider);
-            }
-            if (android.util.Log.DIAGNOSTICS) {
-                android.util.Log.d(TAG, new StringBuilder("Installed ").append(info.name)
-                        .append(" in ").append((System.nanoTime() - start) / 1000).append(" us")
-                        .toString());
+                sPending.put(authority, info);
             }
         }
+        for (ProviderInfo info : infos) {
+            create(info);
+        }
+        sApp = null;
+    }
+
+    /** Creates and attaches {@code info}'s provider unless it already was. */
+    private static synchronized void create(ProviderInfo info) {
+        String[] authorities = info.authority.split(";");
+        // Removed first: a provider its own onCreate reaches (directly or through another)
+        // isn't created twice.
+        if (sPending.remove(authorities[0]) != info) {
+            return;
+        }
+        for (String authority : authorities) {
+            sPending.remove(authority);
+        }
+        long start = System.nanoTime();
+        ContentProvider provider;
+        try {
+            provider = (ContentProvider) sApp.getClassLoader().loadClass(info.name)
+                    .getDeclaredConstructor().newInstance();
+            provider.attachInfo(sApp, new ProviderInfo(info));
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            throw new RuntimeException("Unable to get provider " + info.name + ": " + e, e);
+        }
+        for (String authority : authorities) {
+            sByAuthority.put(authority, provider);
+        }
+        if (android.util.Log.DIAGNOSTICS) {
+            android.util.Log.d(TAG, new StringBuilder("Installed ").append(info.name)
+                    .append(" in ").append((System.nanoTime() - start) / 1000).append(" us")
+                    .toString());
+        }
+    }
+
+    /** This process's provider for {@code authority}, created now if it's still pending. */
+    private static ContentProvider local(String authority) {
+        ContentProvider provider = sByAuthority.get(authority);
+        if (provider == null && !sPending.isEmpty()) {
+            ProviderInfo pending = sPending.get(authority);
+            if (pending != null) {
+                create(pending);
+                provider = sByAuthority.get(authority);
+            }
+        }
+        return provider;
     }
 
     /**
@@ -68,7 +110,7 @@ public final class Providers {
         if (authority == null) {
             return null;
         }
-        ContentProvider provider = sByAuthority.get(authority);
+        ContentProvider provider = local(authority);
         if (provider == null) {
             provider = SystemProviders.get(authority);
         }
@@ -77,6 +119,6 @@ public final class Providers {
 
     /** This process's own provider for {@code authority}, or null. */
     static ContentProvider own(String authority) {
-        return authority != null ? sByAuthority.get(authority) : null;
+        return authority != null ? local(authority) : null;
     }
 }

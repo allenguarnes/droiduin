@@ -49,11 +49,15 @@ import java.util.HashSet;
  * opaque and SurfaceFlinger shows black where the app drew nothing.
  *
  * <p>With the system property {@code droiduin.dump_views=1}, the hierarchy (class, id,
- * window bounds) is logged after the first layout.
+ * window bounds) is logged after the first layout; with {@code 2}, also each TextView's text
+ * (quoted) and each Checkable's state ({@code checked} or {@code unchecked}).
  */
 public final class ViewRoot implements ViewParent {
     private static final String TAG = "ViewRoot";
-    private static final boolean DUMP_VIEWS = "1".equals(System.getProperty("droiduin.dump_views"));
+    private static final String DUMP_VIEWS_LEVEL = System.getProperty("droiduin.dump_views");
+    private static final boolean DUMP_VIEWS =
+            "1".equals(DUMP_VIEWS_LEVEL) || "2".equals(DUMP_VIEWS_LEVEL);
+    private static final boolean DUMP_VIEW_STATE = "2".equals(DUMP_VIEWS_LEVEL);
     private static boolean sLoggedNoSink;
     private static final HashSet<String> sLoggedUnsupported = new HashSet<>();
 
@@ -640,6 +644,14 @@ public final class ViewRoot implements ViewParent {
                 .append(location[1] + view.getHeight()).append(']');
         if (view.getVisibility() != View.VISIBLE) {
             sb.append(view.getVisibility() == View.GONE ? " GONE" : " INVISIBLE");
+        }
+        if (DUMP_VIEW_STATE) {
+            if (view instanceof android.widget.Checkable) {
+                sb.append(((android.widget.Checkable) view).isChecked() ? " checked" : " unchecked");
+            }
+            if (view instanceof android.widget.TextView) {
+                sb.append(" \"").append(((android.widget.TextView) view).getText()).append('"');
+            }
         }
         Log.d(TAG, sb.toString());
         if (view instanceof ViewGroup) {

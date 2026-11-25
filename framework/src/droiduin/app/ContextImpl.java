@@ -881,6 +881,8 @@ public final class ContextImpl extends Context {
                 c -> android.media.MediaRouter.get());
         service(LAUNCHER_APPS_SERVICE, android.content.pm.LauncherApps.class, true,
                 android.content.pm.LauncherApps::new);
+        service(CROSS_PROFILE_APPS_SERVICE, android.content.pm.CrossProfileApps.class, false,
+                c -> android.content.pm.CrossProfileApps.get());
         service(DISPLAY_SERVICE, android.hardware.display.DisplayManager.class, true,
                 android.hardware.display.DisplayManager::new);
         service(STORAGE_SERVICE, android.os.storage.StorageManager.class, false,

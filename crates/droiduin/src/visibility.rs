@@ -1,5 +1,6 @@
 //! Package visibility (Android 11+): which other installed packages an app sees. An app sees
-//! every package when it requests `QUERY_ALL_PACKAGES`, else those its manifest's
+//! every package when it targets API 29 or lower (visibility applies from API 30 on) or
+//! requests `QUERY_ALL_PACKAGES`, else those its manifest's
 //! `<queries><package>` names and those it installed itself (the installer in
 //! `packages.list`, written by `droiduin install --installer`, which every sandbox can read:
 //! the app sees a package it installed even while that package's app dir isn't bound in). The framework's PackageManager answers from
@@ -20,9 +21,13 @@ use crate::manifest::Manifest;
 
 const QUERY_ALL_PACKAGES: &str = "android.permission.QUERY_ALL_PACKAGES";
 
+/// The first API level whose apps see only some packages (Android 11, `R`).
+const FILTERED_FROM_SDK: i64 = 30;
+
 /// The installed packages other than itself that the app of `manifest` sees.
 pub(crate) fn visible(prefix: &Prefix, manifest: &Manifest) -> io::Result<Vec<Package>> {
-    let all = manifest.permissions.iter().any(|p| p == QUERY_ALL_PACKAGES);
+    let all = manifest.target_sdk < FILTERED_FROM_SDK
+        || manifest.permissions.iter().any(|p| p == QUERY_ALL_PACKAGES);
     let me = &manifest.package;
     Ok(packages::read(&prefix.packages_list())?
         .into_iter()
