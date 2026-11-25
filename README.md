@@ -63,6 +63,7 @@ flowchart TB
     end
 
     web["WebView helper<br/><i>Chromium, in its own process</i>"]
+    speech["Speech helper<br/><i>text-to-speech for all apps,<br/>in its own process</i>"]
     hub["Droiduin Hub<br/><i>install and manage apps, settings,<br/>WebView engine updates</i>"]
 
     subgraph desktop["Your Linux desktop"]
@@ -70,12 +71,14 @@ flowchart TB
         wl["Wayland<br/>compositor"]
         gpu["GPU<br/>(Vulkan / OpenGL)"]
         snd["PipeWire<br/>(audio)"]
-        dbus["Notifications, media controls,<br/>location, screen reader"]
+        dbus["Notifications, media controls,<br/>location, screen reader, speech service"]
     end
 
     apk --> install --> run
     hub -. installs .-> install
     fw <-->|web pages| web
+    fw <-->|speech| speech
+    speech -.-> dbus
     natives --> wl & gpu & snd & dbus
 ```
 
