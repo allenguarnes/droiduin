@@ -2,10 +2,16 @@
 //! which the app's log shares. They say what no app callback shows: main-frame navigations
 //! (start, redirect, commit, finish with the HTTP status), load errors (aborted ones too),
 //! new-window requests and what became of them, requests the helper refused or cancelled,
-//! and prompts it denied, so a page that waits forever shows what it waits for.
+//! prompts it denied, JavaScript dialogs and the app's answer, a renderer's end, every
+//! XHR/`fetch` when sent and with its outcome (`xhr POST <url> sent`, `... HTTP 500`,
+//! `... failed (net error -102)`), other subresources that fail, and the names of the
+//! cookies a navigation's (a frame's too) or an XHR's response or redirect sets
+//! (`navigation <url> sets cookies a, b`), so a page that waits forever shows what it waits
+//! for.
 //!
 //! Logs hold no secrets: a URL appears as its scheme, host and path only ([`Url`]), never its
-//! query, fragment or user info, and no cookie, header or body is ever printed.
+//! query, fragment or user info; a cookie by its name only ([`cookie_name`]), never its value;
+//! no header, body or dialog text is ever printed.
 
 use std::{
     fmt::{self, Display},
@@ -50,9 +56,52 @@ impl Display for Url<'_> {
     }
 }
 
+/// The name of the cookie a `Set-Cookie` header value sets, never its value: what precedes
+/// the first `=` of its first `;`-separated part (RFC 6265 section 5.2), or `(no name)`.
+pub fn cookie_name(set_cookie: &str) -> &str {
+    let pair = set_cookie.split(';').next().unwrap_or_default();
+    match pair.split_once('=') {
+        Some((name, _)) if !name.trim().is_empty() => name.trim(),
+        _ => "(no name)",
+    }
+}
+
+/// What the log calls a request of CEF resource type `kind`.
+pub fn resource_kind(kind: crate::cef::cef_resource_type_t) -> &'static str {
+    use crate::cef::*;
+    match kind {
+        RT_MAIN_FRAME => "navigation",
+        RT_SUB_FRAME => "frame",
+        RT_STYLESHEET => "stylesheet",
+        RT_SCRIPT => "script",
+        RT_IMAGE => "image",
+        RT_FONT_RESOURCE => "font",
+        RT_MEDIA => "media",
+        RT_WORKER | RT_SHARED_WORKER | RT_SERVICE_WORKER => "worker",
+        RT_XHR => "xhr",
+        RT_PING => "ping",
+        RT_CSP_REPORT => "csp report",
+        RT_FAVICON => "favicon",
+        _ => "subresource",
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Url;
+    use super::{Url, cookie_name};
+
+    #[test]
+    fn cookie_names_without_values() {
+        assert_eq!(
+            cookie_name("oauth_token=s3cr3t; Path=/; Secure; HttpOnly"),
+            "oauth_token"
+        );
+        assert_eq!(cookie_name(" SID = x=y"), "SID");
+        assert_eq!(cookie_name("s3cr3t"), "(no name)");
+        assert_eq!(cookie_name("s3cr3t; a=b"), "(no name)");
+        assert_eq!(cookie_name("=s3cr3t"), "(no name)");
+        assert_eq!(cookie_name(""), "(no name)");
+    }
 
     fn shown(url: &str) -> String {
         Url(url).to_string()

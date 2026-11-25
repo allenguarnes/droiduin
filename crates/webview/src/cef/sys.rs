@@ -4332,6 +4332,19 @@ pub struct Cef {
     ) -> ::std::os::raw::c_int,
     pub cef_string_utf16_clear: unsafe extern "C" fn(str_: *mut cef_string_utf16_t),
     pub cef_string_userfree_utf16_free: unsafe extern "C" fn(str_: cef_string_userfree_utf16_t),
+    pub cef_string_multimap_alloc: unsafe extern "C" fn() -> cef_string_multimap_t,
+    pub cef_string_multimap_size: unsafe extern "C" fn(map: cef_string_multimap_t) -> usize,
+    pub cef_string_multimap_key: unsafe extern "C" fn(
+        map: cef_string_multimap_t,
+        index: usize,
+        key: *mut cef_string_t,
+    ) -> ::std::os::raw::c_int,
+    pub cef_string_multimap_value: unsafe extern "C" fn(
+        map: cef_string_multimap_t,
+        index: usize,
+        value: *mut cef_string_t,
+    ) -> ::std::os::raw::c_int,
+    pub cef_string_multimap_free: unsafe extern "C" fn(map: cef_string_multimap_t),
     pub cef_dictionary_value_create: unsafe extern "C" fn() -> *mut cef_dictionary_value_t,
     pub cef_request_create: unsafe extern "C" fn() -> *mut cef_request_t,
     pub cef_post_data_create: unsafe extern "C" fn() -> *mut cef_post_data_t,
@@ -4412,6 +4425,16 @@ impl Cef {
             unsafe { __library.get(b"cef_string_utf16_clear\0") }.map(|sym| *sym)?;
         let cef_string_userfree_utf16_free =
             unsafe { __library.get(b"cef_string_userfree_utf16_free\0") }.map(|sym| *sym)?;
+        let cef_string_multimap_alloc =
+            unsafe { __library.get(b"cef_string_multimap_alloc\0") }.map(|sym| *sym)?;
+        let cef_string_multimap_size =
+            unsafe { __library.get(b"cef_string_multimap_size\0") }.map(|sym| *sym)?;
+        let cef_string_multimap_key =
+            unsafe { __library.get(b"cef_string_multimap_key\0") }.map(|sym| *sym)?;
+        let cef_string_multimap_value =
+            unsafe { __library.get(b"cef_string_multimap_value\0") }.map(|sym| *sym)?;
+        let cef_string_multimap_free =
+            unsafe { __library.get(b"cef_string_multimap_free\0") }.map(|sym| *sym)?;
         let cef_dictionary_value_create =
             unsafe { __library.get(b"cef_dictionary_value_create\0") }.map(|sym| *sym)?;
         let cef_request_create =
@@ -4461,6 +4484,11 @@ impl Cef {
             cef_string_utf16_set,
             cef_string_utf16_clear,
             cef_string_userfree_utf16_free,
+            cef_string_multimap_alloc,
+            cef_string_multimap_size,
+            cef_string_multimap_key,
+            cef_string_multimap_value,
+            cef_string_multimap_free,
             cef_dictionary_value_create,
             cef_request_create,
             cef_post_data_create,
@@ -4509,6 +4537,31 @@ impl Cef {
     }
     pub unsafe fn cef_string_userfree_utf16_free(&self, str_: cef_string_userfree_utf16_t) {
         unsafe { (self.cef_string_userfree_utf16_free)(str_) }
+    }
+    pub unsafe fn cef_string_multimap_alloc(&self) -> cef_string_multimap_t {
+        unsafe { (self.cef_string_multimap_alloc)() }
+    }
+    pub unsafe fn cef_string_multimap_size(&self, map: cef_string_multimap_t) -> usize {
+        unsafe { (self.cef_string_multimap_size)(map) }
+    }
+    pub unsafe fn cef_string_multimap_key(
+        &self,
+        map: cef_string_multimap_t,
+        index: usize,
+        key: *mut cef_string_t,
+    ) -> ::std::os::raw::c_int {
+        unsafe { (self.cef_string_multimap_key)(map, index, key) }
+    }
+    pub unsafe fn cef_string_multimap_value(
+        &self,
+        map: cef_string_multimap_t,
+        index: usize,
+        value: *mut cef_string_t,
+    ) -> ::std::os::raw::c_int {
+        unsafe { (self.cef_string_multimap_value)(map, index, value) }
+    }
+    pub unsafe fn cef_string_multimap_free(&self, map: cef_string_multimap_t) {
+        unsafe { (self.cef_string_multimap_free)(map) }
     }
     pub unsafe fn cef_dictionary_value_create(&self) -> *mut cef_dictionary_value_t {
         unsafe { (self.cef_dictionary_value_create)() }
