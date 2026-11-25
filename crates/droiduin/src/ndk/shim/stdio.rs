@@ -87,6 +87,9 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"ungetc" => b_ungetc as *const () as usize,
         b"ungetwc" => b_ungetwc as *const () as usize,
         b"fread" => b_fread as *const () as usize,
+        // glibc's take their arguments in another order.
+        b"__fread_chk" => b_fread_chk as *const () as usize,
+        b"__fgets_chk" => b_fgets_chk as *const () as usize,
         b"fwrite" => b_fwrite as *const () as usize,
         b"__fwrite_chk" => b_fwrite_chk as *const () as usize,
         b"fseek" => b_fseek as *const () as usize,
@@ -151,6 +154,32 @@ unsafe extern "C" fn b_ungetwc(c: u32, f: *mut File) -> u32 {
 }
 unsafe extern "C" fn b_fread(p: *mut c_void, size: size_t, n: size_t, f: *mut File) -> size_t {
     unsafe { fread(p, size, n, host(f)) }
+}
+/// Bionic's fortify check for `fread`: `buf` holds `buf_size` bytes. An overflowing
+/// `size * n` goes on to `fread`, which fails it.
+unsafe extern "C" fn b_fread_chk(
+    p: *mut c_void,
+    size: size_t,
+    n: size_t,
+    f: *mut File,
+    buf_size: size_t,
+) -> size_t {
+    if size.checked_mul(n).is_some_and(|total| total > buf_size) {
+        super::bionic::fatal("fread: prevented write past end of buffer");
+    }
+    unsafe { fread(p, size, n, host(f)) }
+}
+/// Bionic's fortify check for `fgets`: `s` holds `s_size` bytes.
+unsafe extern "C" fn b_fgets_chk(
+    s: *mut c_char,
+    n: c_int,
+    f: *mut File,
+    s_size: size_t,
+) -> *mut c_char {
+    if n < 0 || n as size_t > s_size {
+        super::bionic::fatal("fgets: prevented write past end of buffer");
+    }
+    unsafe { fgets(s, n, host(f)) }
 }
 unsafe extern "C" fn b_fwrite(p: *const c_void, size: size_t, n: size_t, f: *mut File) -> size_t {
     unsafe { fwrite(p, size, n, host(f)) }

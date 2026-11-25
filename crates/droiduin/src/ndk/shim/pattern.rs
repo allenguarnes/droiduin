@@ -8,8 +8,10 @@
 //!   (`GLOB_APPEND` continues it, `globfree` frees it), whose path vector the app's
 //!   `gl_pathv` points to. `GLOB_ALTDIRFUNC` fails with `GLOB_NOSYS`; `GLOB_QUOTE` is
 //!   glibc's default and `GLOB_LIMIT` is ignored.
+//! - `fnmatch`'s `FNM_NOESCAPE` (1) and `FNM_PATHNAME` (2) are swapped against glibc's;
+//!   the other flags and the results match.
 //!
-//! Spec references: bionic `libc/include/regex.h`, `glob.h` @ android-15.0.0_r36.
+//! Spec references: bionic `libc/include/regex.h`, `glob.h`, `fnmatch.h` @ android-15.0.0_r36.
 
 use std::{
     ffi::{c_char, c_int},
@@ -27,8 +29,23 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"regfree" => regfree as *const () as usize,
         b"glob" => glob as *const () as usize,
         b"globfree" => globfree as *const () as usize,
+        b"fnmatch" => fnmatch as *const () as usize,
         _ => return None,
     })
+}
+
+// ---- fnmatch ----
+
+/// Bionic's `FNM_NOESCAPE`/`FNM_PATHNAME` bits swapped into glibc's.
+fn fnmatch_flags(flags: c_int) -> c_int {
+    (flags & !3) | (flags & 1) << 1 | (flags & 2) >> 1
+}
+
+/// # Safety
+/// As `fnmatch`.
+unsafe extern "C" fn fnmatch(pattern: *const c_char, s: *const c_char, flags: c_int) -> c_int {
+    // SAFETY: per the contract.
+    unsafe { ::libc::fnmatch(pattern, s, fnmatch_flags(flags)) }
 }
 
 // ---- regex ----
@@ -314,6 +331,19 @@ mod tests {
     use std::ffi::CStr;
 
     use super::*;
+
+    #[test]
+    fn fnmatch_takes_bionic_flags() {
+        const NOESCAPE: c_int = 1;
+        const PATHNAME: c_int = 2;
+        // SAFETY: NUL-terminated strings.
+        let m = |p: &CStr, s: &CStr, f| unsafe { fnmatch(p.as_ptr(), s.as_ptr(), f) };
+        assert_eq!(m(c"a*", c"a/b", 0), 0);
+        assert_eq!(m(c"a*", c"a/b", PATHNAME), ::libc::FNM_NOMATCH);
+        assert_eq!(m(c"a\\*", c"a*", 0), 0);
+        assert_eq!(m(c"a\\*", c"a\\x", NOESCAPE), 0);
+        assert_eq!(m(c"a\\*", c"a\\x", 0), ::libc::FNM_NOMATCH);
+    }
 
     #[test]
     fn regex_compiles_and_matches_with_wide_offsets() {

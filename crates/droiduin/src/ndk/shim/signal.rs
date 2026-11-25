@@ -43,6 +43,7 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"sigdelset" | b"sigdelset64" => delset as *const () as usize,
         b"sigismember" | b"sigismember64" => ismember as *const () as usize,
         b"sigaction" | b"sigaction64" => sigaction as *const () as usize,
+        b"signal" => signal as *const () as usize,
         b"sigprocmask" | b"sigprocmask64" => droiduin_ndk_sigprocmask as *const () as usize,
         b"pthread_sigmask" | b"pthread_sigmask64" => pthread_sigmask as *const () as usize,
         b"sigsuspend" | b"sigsuspend64" => sigsuspend as *const () as usize,
@@ -327,6 +328,28 @@ unsafe extern "C" fn signalfd(fd: c_int, mask: *const Set, flags: c_int) -> c_in
     }
 }
 
+/// Bionic's `signal`: [`sigaction`] with `SA_RESTART`, so the JVM's signals chain as there.
+extern "C" fn signal(sig: c_int, handler: usize) -> usize {
+    let act = Sigaction {
+        flags: ::libc::SA_RESTART,
+        handler,
+        mask: 0,
+        restorer: 0,
+    };
+    let mut old = Sigaction {
+        flags: 0,
+        handler: 0,
+        mask: 0,
+        restorer: 0,
+    };
+    // SAFETY: valid bionic structs.
+    if unsafe { sigaction(sig, &act, &mut old) } == -1 {
+        ::libc::SIG_ERR
+    } else {
+        old.handler
+    }
+}
+
 /// # Safety
 /// As `ppoll`, with a bionic set (or null).
 unsafe extern "C" fn ppoll(
@@ -494,6 +517,16 @@ mod tests {
         }
         assert_eq!(s, (1 << (::libc::SIGUSR1 - 1)) | (1 << 63));
         assert_eq!(narrow(&wide(s)), s);
+    }
+
+    #[test]
+    fn signal_goes_through_sigaction() {
+        extern "C" fn handler(_: c_int) {}
+        let h = handler as *const () as usize;
+        // SIGWINCH is ignored by default and unused by the test runner.
+        assert_eq!(signal(::libc::SIGWINCH, h), ::libc::SIG_DFL);
+        assert_eq!(signal(::libc::SIGWINCH, ::libc::SIG_DFL), h);
+        assert_eq!(signal(0, h), ::libc::SIG_ERR);
     }
 
     #[test]

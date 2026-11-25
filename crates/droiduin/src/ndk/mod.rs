@@ -36,7 +36,10 @@
 //!   `sigsetjmp`/`siglongjmp` keep the mask in the rest of bionic's buffer.
 //! - `long double` is IEEE binary128 on bionic x86_64 (x87 80-bit on glibc): `strtold`,
 //!   `wcstold`, `strtold_l` are reimplemented over `strtod`.
-//! - `strerror_r` is POSIX on bionic (`__xpg_strerror_r`), `__gnu_strerror_r` the GNU one.
+//! - `strerror_r` is POSIX on bionic (`__xpg_strerror_r`), `__gnu_strerror_r` the GNU one;
+//!   likewise `basename` (and bionic's `dirname` leaves its argument alone). `fnmatch` swaps
+//!   two flag bits, `struct termios` is the kernel's 36 bytes (glibc's is 60), and `signal`
+//!   goes through the translated `sigaction`.
 //! - Bionic-only fortify checks (`__strlen_chk`, `__strncpy_chk2`, ...), `__assert2`,
 //!   `__system_property_get`, `android_set_abort_message`, `android_get_device_api_level`.
 //! - `dl*` and `dl_iterate_phdr` answer for our libraries (`dl_iterate_phdr` then chains to

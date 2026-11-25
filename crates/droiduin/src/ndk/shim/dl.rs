@@ -1,6 +1,7 @@
 //! Bionic's `libdl` (also exported by its `libc`): `dlopen`, `dlsym`, `dladdr`, `dlerror`,
 //! `dlclose` and `dl_iterate_phdr` over the libraries our loader mapped, falling back to
-//! glibc's for host objects (so libc++'s unwinder also sees the JVM's frames' objects).
+//! glibc's for host objects (so libc++'s unwinder also sees the JVM's frames' objects), and
+//! `android_get_exported_namespace` (no linker namespaces here: always null).
 //!
 //! Handles are a `Library` or a `SystemLib` address, or [`DEFAULT`] for `dlopen(NULL)`.
 //! `RTLD_DEFAULT` is 0 and `RTLD_NEXT` -1 on bionic LP64, as on glibc.
@@ -67,6 +68,7 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"dlerror" => b_dlerror as *const () as usize,
         b"dlclose" => b_dlclose as *const () as usize,
         b"dl_iterate_phdr" => b_dl_iterate_phdr as *const () as usize,
+        b"android_get_exported_namespace" => get_exported_namespace as *const () as usize,
         // The linker's own entry points behind libdl, which take the caller's address
         // (namespace selection on Android, ignored here); Meta's loaders call them directly.
         b"__loader_dlopen" => b_dlopen as *const () as usize,
@@ -76,6 +78,7 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"__loader_dlerror" => b_dlerror as *const () as usize,
         b"__loader_dlclose" => b_dlclose as *const () as usize,
         b"__loader_dl_iterate_phdr" => b_dl_iterate_phdr as *const () as usize,
+        b"__loader_android_get_exported_namespace" => get_exported_namespace as *const () as usize,
         _ => return None,
     })
 }
@@ -110,6 +113,12 @@ unsafe extern "C" fn b_android_dlopen_ext(
 ) -> *mut c_void {
     // SAFETY: per the contract.
     unsafe { b_dlopen(name, flags) }
+}
+
+/// There are no linker namespaces here: every name is unknown, which bionic answers with
+/// null, and callers then load without one (`android_dlopen_ext` ignores it anyway).
+extern "C" fn get_exported_namespace(_name: *const c_char) -> *mut c_void {
+    ptr::null_mut()
 }
 
 /// The library a handle from [`b_dlopen`] refers to, if it is one of ours.
