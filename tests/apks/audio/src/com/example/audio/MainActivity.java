@@ -193,6 +193,15 @@ public class MainActivity extends Activity {
 
     // ---- AudioTrack ----
 
+    /** Waits up to 2 s for the head to reach {@code frames}. */
+    private static void waitHead(AudioTrack track, int frames) throws InterruptedException {
+        long start = SystemClock.elapsedRealtime();
+        while (track.getPlaybackHeadPosition() < frames
+                && SystemClock.elapsedRealtime() - start < 2000) {
+            Thread.sleep(5);
+        }
+    }
+
     private void streamTrack() throws Exception {
         int min = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_16BIT);
@@ -263,6 +272,26 @@ public class MainActivity extends Activity {
             Thread.sleep(10);
         }
         Log.d(TAG, "stopped head=" + track.getPlaybackHeadPosition());
+        // A player's seek (Instagram's editor loops this way): stop() and flush() while
+        // playing drop the undrained data and rewind the head at once; playing the new data
+        // counts from 0 again.
+        track.write(pcm, 0, pcm.length / 2, AudioTrack.WRITE_NON_BLOCKING);
+        track.play();
+        waitHead(track, RATE / 20);
+        track.stop();
+        int stopHead = track.getPlaybackHeadPosition();
+        track.flush();
+        int flushHead = track.getPlaybackHeadPosition();
+        track.write(pcm, 0, RATE / 10, AudioTrack.WRITE_NON_BLOCKING);
+        track.play();
+        long seekStart = SystemClock.elapsedRealtime();
+        waitHead(track, RATE / 20);
+        int seekHead = track.getPlaybackHeadPosition();
+        Log.d(TAG, "seek stopHead=" + stopHead + " flushHead=" + flushHead + " replays="
+                + (seekHead > 0 && seekHead <= RATE / 10) + " fresh="
+                + (SystemClock.elapsedRealtime() - seekStart < 1000));
+        track.pause();
+        track.flush();
         track.release();
         Log.d(TAG, "released state=" + track.getState() + " write="
                 + track.write(pcm, 0, 10));

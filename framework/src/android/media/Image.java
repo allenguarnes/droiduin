@@ -20,7 +20,7 @@ public abstract class Image implements java.lang.AutoCloseable {
         return new android.hardware.SyncFence((android.hardware.SyncFence) null);
     }
     public abstract int getFormat();
-    /** AOSP's base: null, as for an image not backed by a hardware buffer (none is here). */
+    /** AOSP's base: null, as for an image not backed by a hardware buffer. */
     public android.hardware.HardwareBuffer getHardwareBuffer() {
         return null;
     }

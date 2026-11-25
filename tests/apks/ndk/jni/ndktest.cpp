@@ -56,6 +56,18 @@ struct AndroidBitmapInfo { unsigned width, height, stride; int format; unsigned 
 int AndroidBitmap_getInfo(JNIEnv *env, jobject bitmap, AndroidBitmapInfo *info);
 int AndroidBitmap_lockPixels(JNIEnv *env, jobject bitmap, void **pixels);
 int AndroidBitmap_unlockPixels(JNIEnv *env, jobject bitmap);
+struct AHardwareBuffer;
+struct AHardwareBuffer_Desc { unsigned width, height, layers, format; unsigned long usage; unsigned stride, rfu0; unsigned long rfu1; };
+struct AHardwareBuffer_Plane { void *data; unsigned pixelStride, rowStride; };
+struct AHardwareBuffer_Planes { unsigned planeCount; AHardwareBuffer_Plane planes[4]; };
+int AHardwareBuffer_allocate(const AHardwareBuffer_Desc *desc, AHardwareBuffer **out);
+void AHardwareBuffer_release(AHardwareBuffer *b);
+void AHardwareBuffer_describe(const AHardwareBuffer *b, AHardwareBuffer_Desc *out);
+int AHardwareBuffer_lock(AHardwareBuffer *b, unsigned long usage, int fence, const void *rect, void **out);
+int AHardwareBuffer_lockPlanes(AHardwareBuffer *b, unsigned long usage, int fence, const void *rect, AHardwareBuffer_Planes *out);
+int AHardwareBuffer_unlock(AHardwareBuffer *b, int *fence);
+AHardwareBuffer *AHardwareBuffer_fromHardwareBuffer(JNIEnv *env, jobject hb);
+jobject AHardwareBuffer_toHardwareBuffer(JNIEnv *env, AHardwareBuffer *b);
 
 int *__errno(void);
 int tlsdesc_get(void);
@@ -449,6 +461,38 @@ extern "C" jstring Java_com_example_ndk_MainActivity_bitmap(JNIEnv *env, jclass,
     __android_log_print(4, "NdkNative", "bitmap %ux%u lock+unlock %ld us", info.width, info.height,
                         (now_us() - t0) / rounds);
     return NewStringUTF(env, out);
+}
+
+// Describes the Java buffer and writes its first pixel (RGBA bytes) through a CPU lock.
+extern "C" jstring Java_com_example_ndk_MainActivity_hardwareBuffer(JNIEnv *env, jclass, jobject hb) {
+    AHardwareBuffer *b = AHardwareBuffer_fromHardwareBuffer(env, hb);
+    if (!b) return NewStringUTF(env, "fromHardwareBuffer failed");
+    AHardwareBuffer_Desc d;
+    AHardwareBuffer_describe(b, &d);
+    unsigned char *px;
+    if (AHardwareBuffer_lock(b, 0x30, -1, 0, (void **)&px) != 0) return NewStringUTF(env, "lock failed");
+    px[0] = 0x11, px[1] = 0x22, px[2] = 0x33, px[3] = 0xff;
+    int fence = 5;
+    int unlocked = AHardwareBuffer_unlock(b, &fence);
+    char s[96];
+    snprintf(s, sizeof s, "%ux%u format %u stride %u unlock %d fence %d", d.width, d.height,
+             d.format, d.stride, unlocked, fence);
+    return NewStringUTF(env, s);
+}
+
+// A native 6x4 YCbCr 4:2:0 buffer (3 planes, V after Y and U) as a Java HardwareBuffer;
+// null if its planes are wrong.
+extern "C" jobject Java_com_example_ndk_MainActivity_yuvBuffer(JNIEnv *env, jclass) {
+    AHardwareBuffer_Desc yd = {6, 4, 1, 0x23, 0x33, 0, 0, 0};
+    AHardwareBuffer *yuv;
+    if (AHardwareBuffer_allocate(&yd, &yuv) != 0) return 0;
+    AHardwareBuffer_Planes p;
+    int r = AHardwareBuffer_lockPlanes(yuv, 0x3, -1, 0, &p);
+    long v = (unsigned char *)p.planes[2].data - (unsigned char *)p.planes[0].data;
+    AHardwareBuffer_unlock(yuv, 0);
+    jobject o = r == 0 && p.planeCount == 3 && v == 24 + 6 ? AHardwareBuffer_toHardwareBuffer(env, yuv) : 0;
+    AHardwareBuffer_release(yuv);
+    return o;
 }
 
 static void *tls_thread(void *arg) {

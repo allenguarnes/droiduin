@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.res.AssetManager;
 import android.graphics.Bitmap;
+import android.hardware.HardwareBuffer;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.Surface;
@@ -60,6 +61,12 @@ public class MainActivity extends Activity {
 
     /** AndroidBitmap_getInfo/lockPixels/unlockPixels: reads and writes pixels. */
     static native String bitmap(Bitmap bitmap);
+
+    /** AHardwareBuffer_fromHardwareBuffer/describe/lock/unlock: writes the first pixel. */
+    static native String hardwareBuffer(HardwareBuffer buffer);
+
+    /** AHardwareBuffer_allocate/lockPlanes/toHardwareBuffer: a native YUV buffer. */
+    static native HardwareBuffer yuvBuffer();
 
     /** __thread variables (general dynamic and TLS descriptors) on two threads. */
     static native String tls();
@@ -154,6 +161,20 @@ public class MainActivity extends Activity {
         String got = bitmap(b);
         Log.d(TAG, "bitmap " + got + " java " + Integer.toHexString(b.getPixel(0, 0)) + " "
                 + Integer.toHexString(b.getPixel(1079, 1919)));
+        HardwareBuffer hb = HardwareBuffer.create(4, 2, HardwareBuffer.RGBA_8888, 1,
+                HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE | HardwareBuffer.USAGE_GPU_COLOR_OUTPUT
+                        | HardwareBuffer.USAGE_CPU_WRITE_OFTEN);
+        String hbGot = hardwareBuffer(hb);
+        Bitmap wrapped = Bitmap.wrapHardwareBuffer(hb, null);
+        hb.close();
+        HardwareBuffer yuv = yuvBuffer();
+        String yuvDesc = yuv == null ? null
+                : yuv.getWidth() + "x" + yuv.getHeight() + "/" + yuv.getFormat();
+        Log.d(TAG, "hardwareBuffer " + hbGot + " wrap "
+                + Integer.toHexString(wrapped.getPixel(0, 0)) + " mutable=" + wrapped.isMutable()
+                + " closed=" + hb.isClosed() + " yuv=" + yuvDesc
+                + " depth=" + HardwareBuffer.isSupported(4, 4, HardwareBuffer.D_16, 1,
+                        HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE));
         Log.d(TAG, "tls " + tls());
         Log.d(TAG, "net " + net());
         Log.d(TAG, "regex " + regex());

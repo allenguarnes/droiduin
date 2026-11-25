@@ -2,8 +2,9 @@
 # End-to-end android.media test with the audio test APK on the null sink, which consumes audio
 # at real-time rate and never reaches an audio server (DROIDUIN_AUDIO=null): AudioTrack
 # streaming (blocking writes paced by playback, head position rate, timestamps, marker and
-# periodic notifications, non-blocking partial writes, flush, stop drain), a float track from
-# the Builder, a static track with loop points, the null sink's pacing (head after 500 ms is
+# periodic notifications, non-blocking partial writes, flush, stop drain, a seek as stop() and
+# flush() while playing: the head reads 0 at once and counts the new data from 0), a float
+# track from the Builder, a static track with loop points, the null sink's pacing (head after 500 ms is
 # rate / 2), SoundPool loads (raw resource, asset fds; AAC through the system FFmpeg, or failing
 # without it) and plays, MediaPlayer prepareAsync -> start -> completion for WAV/Ogg/MP3/FLAC
 # plus seekTo, replay and stop/prepare, VideoView playing the WAV (audio only), AAC (plays
@@ -61,6 +62,7 @@ D/Audio: stream written=22050 blockedPaced=true headRate=true timestamp=true tsF
 D/Audio: nonblocking partial=true playState=2 headAfterFlush=0
 D/Audio: stop playState=1
 D/Audio: stopped head=0
+D/Audio: seek stopHead=0 flushHead=0 replays=true fresh=true
 D/Audio: released state=0 write=-3
 D/Audio: float frameSize=8 capacity>0=true floats=9600 direct=38400 pos=38400 shorts=-3 volume=0 stream=3
 D/Audio: ac3 rejected

@@ -18,11 +18,14 @@
 package android.hardware;
 
 /**
- * Graphics buffers shared with the GPU and other processes: none can be allocated here (no
- * gralloc), which is AOSP's answer on a device that supports none of the requested
- * configurations: {@link #isSupported} is false and {@link #create} throws the
- * IllegalArgumentException AOSP throws when allocation fails. No instance is ever handed out,
- * so instance members act as on a closed buffer.
+ * A graphics buffer in plain memory (natives: {@code ndk/shim/hardware_buffer.rs}), shared with
+ * native code as the same {@code AHardwareBuffer}. Color formats, {@code BLOB} and
+ * {@code YCBCR_420_888} allocate with any usage but protected content; depth and stencil
+ * formats need a GPU allocator and fail as on a device without them. Each object holds one
+ * reference to its native buffer, dropped by {@link #close} (or once unreachable).
+ *
+ * <p>ponytail: the host's EGL can't import these (no {@code EGLImage} from a HardwareBuffer),
+ * so GL pipelines that render into one still fail at that step; the natives name the upgrade.
  */
 public final class HardwareBuffer implements java.lang.AutoCloseable, android.os.Parcelable {
     public static final int BLOB = 33;
@@ -60,22 +63,75 @@ public final class HardwareBuffer implements java.lang.AutoCloseable, android.os
     public static final int YCBCR_420_888 = 35;
     public static final int YCBCR_P010 = 54;
     public static final int YCBCR_P210 = 60;
-    private HardwareBuffer() {
+    private static final class Holder {
+        static final java.lang.ref.Cleaner CLEANER = java.lang.ref.Cleaner.create();
     }
 
-    /** AOSP's argument checks, then its allocation-failure exception. */
+    /** Drops the object's native reference once, on close or when unreachable. */
+    private static final class NativeRef implements Runnable {
+        private long mHandle;
+
+        NativeRef(long handle) {
+            mHandle = handle;
+        }
+
+        @Override
+        public synchronized void run() {
+            if (mHandle != 0) {
+                nRelease(mHandle);
+                mHandle = 0;
+            }
+        }
+
+        synchronized long handle() {
+            return mHandle;
+        }
+    }
+
+    private final NativeRef mRef;
+    private final java.lang.ref.Cleaner.Cleanable mCleanable;
+    private final int mWidth;
+    private final int mHeight;
+    private final int mFormat;
+    private final int mLayers;
+    private final long mUsage;
+    private final long mId;
+
+    /** Takes over one native reference. */
+    private HardwareBuffer(long handle) {
+        long[] d = new long[6];
+        nDescribe(handle, d);
+        mWidth = (int) d[0];
+        mHeight = (int) d[1];
+        mFormat = (int) d[2];
+        mLayers = (int) d[3];
+        mUsage = d[4];
+        mId = d[5];
+        mRef = new NativeRef(handle);
+        mCleanable = Holder.CLEANER.register(this, mRef);
+    }
+
+    /** {@code AHardwareBuffer_toHardwareBuffer}: wraps a native buffer it already acquired. */
+    private static HardwareBuffer fromNative(long handle) {
+        return new HardwareBuffer(handle);
+    }
+
     public static HardwareBuffer create(int width, int height, int format, int layers,
             long usage) {
         checkArgs(width, height, format, layers);
-        throw new IllegalArgumentException("Unable to create a HardwareBuffer, either the "
-                + "dimensions passed were too large, too many image layers were requested, "
-                + "or an invalid set of usage flags or invalid format was passed");
+        long handle = nAllocate(width, height, format, layers, usage);
+        if (handle == 0) {
+            throw new IllegalArgumentException("Unable to create a HardwareBuffer, either the "
+                    + "dimensions passed were too large, too many image layers were requested, "
+                    + "or an invalid set of usage flags or invalid format was passed");
+        }
+        return new HardwareBuffer(handle);
     }
 
     public static boolean isSupported(int width, int height, int format, int layers,
             long usage) {
         checkArgs(width, height, format, layers);
-        return false;
+        return nSupported(width, height, format, layers, usage);
     }
 
     private static void checkArgs(int width, int height, int format, int layers) {
@@ -93,16 +149,42 @@ public final class HardwareBuffer implements java.lang.AutoCloseable, android.os
         }
     }
 
-    private static IllegalStateException closed(String name) {
+    /** The native {@code AHardwareBuffer*} (not acquired), 0 once closed. */
+    @droiduin.Internal
+    public long nativeHandle() {
+        return mRef.handle();
+    }
+
+    /**
+     * The buffer's memory (Android's layout, stride = width), valid until {@link #close}:
+     * callers keep this object open while they use it.
+     */
+    @droiduin.Internal
+    public java.nio.ByteBuffer pixels() {
+        long h = mRef.handle();
+        if (h == 0) {
+            throw closed("memory");
+        }
+        return nBuffer(h).order(java.nio.ByteOrder.nativeOrder());
+    }
+
+    private IllegalStateException closed(String name) {
         return new IllegalStateException("This HardwareBuffer has been closed and its "
                 + name + " cannot be obtained.");
     }
 
+    private void checkOpen(String name) {
+        if (isClosed()) {
+            throw closed(name);
+        }
+    }
+
     public void close() {
+        mCleanable.clean();
     }
 
     public boolean isClosed() {
-        return true;
+        return mRef.handle() == 0;
     }
 
     public int describeContents() {
@@ -110,31 +192,45 @@ public final class HardwareBuffer implements java.lang.AutoCloseable, android.os
     }
 
     public int getFormat() {
-        throw closed("format");
+        checkOpen("format");
+        return mFormat;
     }
 
     public int getHeight() {
-        throw closed("height");
+        checkOpen("height");
+        return mHeight;
     }
 
     public long getId() {
-        throw closed("id");
+        checkOpen("id");
+        return mId;
     }
 
     public int getLayers() {
-        throw closed("layer count");
+        checkOpen("layer count");
+        return mLayers;
     }
 
     public long getUsage() {
-        throw closed("usage");
+        checkOpen("usage");
+        return mUsage;
     }
 
     public int getWidth() {
-        throw closed("width");
+        checkOpen("width");
+        return mWidth;
     }
 
+    /** There are no other processes to hand the buffer to. */
     public void writeToParcel(android.os.Parcel dest, int flags) {
-        throw new IllegalStateException("This HardwareBuffer has been closed and cannot be "
-                + "written to a parcel.");
+        throw new UnsupportedOperationException("HardwareBuffers are not parcelable here");
     }
+
+    private static native long nAllocate(int width, int height, int format, int layers,
+            long usage);
+    private static native boolean nSupported(int width, int height, int format, int layers,
+            long usage);
+    private static native void nRelease(long handle);
+    private static native void nDescribe(long handle, long[] out);
+    private static native java.nio.ByteBuffer nBuffer(long handle);
 }

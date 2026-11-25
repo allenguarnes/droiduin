@@ -94,6 +94,7 @@ fn platform() -> Option<&'static Platform> {
 /// Binds the natives of the framework classes the native glue calls into.
 pub(crate) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     activity::register(env)?;
+    hardware_buffer::register(env)?;
     input::register(env)?;
     choreographer::register(env)
 }
