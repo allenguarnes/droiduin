@@ -7,8 +7,8 @@
 # lists TTS engines), three sentences queued with utterance ids whose start, word ranges and
 # done come in order, a QUEUE_FLUSH mid-sentence (the interrupted sentence and a queued one
 # report onStop), silence, synthesizeToFile failing on an engine that plays itself, and
-# ACTION_CHECK_TTS_DATA, then ACTION_INSTALL_TTS_DATA and the TTS settings opening the hub's
-# Speech page (headless: logged, not run). The fake server's log shows the rate, voice and volume the engine
+# ACTION_CHECK_TTS_DATA, then ACTION_INSTALL_TTS_DATA opening the hub's Components page at
+# Natural voices and the TTS settings its Speech page (headless: logged, not run). The fake server's log shows the rate, voice and volume the engine
 # set. Runs sandboxed (the host process starts the helper) and unsandboxed, each with stored
 # defaults the app reads back (Settings.Secure.TTS_DEFAULT_*, getDefaultEngine/Voice).
 #
@@ -150,8 +150,9 @@ for mode in sandboxed unsandboxed; do
         echo "want: $want_ssip" >&2
         exit 1
     fi
-    [ "$(grep -c '^I/HostIntents: Headless: not running /nonexistent/droiduin-hub --page speech$' "$root/$mode.log")" = 2 ] || {
-        echo "FAIL: $mode: the TTS install and settings intents didn't open the Speech page:" >&2
+    opened=$(sed -n 's|^I/HostIntents: Headless: not running /nonexistent/droiduin-hub --page ||p' "$root/$mode.log" | tr '\n' ' ')
+    [ "$opened" = "components:natural speech " ] || {
+        echo "FAIL: $mode: the TTS install and settings intents opened hub pages: $opened" >&2
         grep '^I/HostIntents' "$root/$mode.log" >&2
         exit 1
     }

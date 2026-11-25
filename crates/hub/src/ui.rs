@@ -15,8 +15,8 @@
 
 use gpui::{
     Anchor, AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement,
-    Pixels, RenderOnce, SharedString, Styled as _, Window, div, img, prelude::FluentBuilder as _,
-    px,
+    Pixels, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window, div, img, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _,
@@ -56,7 +56,8 @@ impl gpui::AssetSource for Assets {
 const CONTENT_WIDTH: Pixels = px(760.);
 
 /// A page: a scrolling column with the page's title (and optionally an icon, a tag, a
-/// description, an action on the right and a back button above), then its sections.
+/// description, an action on the right and a back button above), then its sections. A page
+/// that scrolls itself (to an entry) passes its own [`ScrollHandle`].
 #[derive(IntoElement)]
 pub struct Page {
     id: ElementId,
@@ -66,6 +67,7 @@ pub struct Page {
     tag: Option<AnyElement>,
     action: Option<AnyElement>,
     back: Option<AnyElement>,
+    scroll: Option<ScrollHandle>,
     children: Vec<AnyElement>,
 }
 
@@ -80,8 +82,15 @@ impl Page {
             tag: None,
             action: None,
             back: None,
+            scroll: None,
             children: Vec::new(),
         }
+    }
+
+    /// Scrolls with `handle`, for a page that scrolls to its own content.
+    pub fn scroll(mut self, handle: &ScrollHandle) -> Page {
+        self.scroll = Some(handle.clone());
+        self
     }
 
     pub fn description(mut self, description: impl Into<SharedString>) -> Page {
@@ -152,27 +161,38 @@ impl RenderOnce for Page {
                     ),
             )
             .children(self.action);
-        div()
-            .id(self.id)
-            .size_full()
+        let content = v_flex()
+            .w_full()
+            .max_w(CONTENT_WIDTH)
+            .mx_auto()
+            .px_8()
+            .pt_6()
+            .pb_10()
+            .gap_8()
             .child(
                 v_flex()
-                    .w_full()
-                    .max_w(CONTENT_WIDTH)
-                    .mx_auto()
-                    .px_8()
-                    .pt_6()
-                    .pb_10()
-                    .gap_8()
-                    .child(
-                        v_flex()
-                            .gap_3()
-                            .children(self.back.map(|b| h_flex().child(b)))
-                            .child(header),
-                    )
-                    .children(self.children),
+                    .gap_3()
+                    .children(self.back.map(|b| h_flex().child(b)))
+                    .child(header),
             )
-            .overflow_y_scrollbar()
+            .children(self.children);
+        let page = div().id(self.id).size_full();
+        match self.scroll {
+            None => page
+                .child(content)
+                .overflow_y_scrollbar()
+                .into_any_element(),
+            Some(handle) => div()
+                .relative()
+                .size_full()
+                .child(
+                    page.track_scroll(&handle)
+                        .overflow_y_scroll()
+                        .child(content),
+                )
+                .vertical_scrollbar(&handle)
+                .into_any_element(),
+        }
     }
 }
 

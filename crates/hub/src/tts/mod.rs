@@ -1,43 +1,34 @@
 //! The Speech page: text-to-speech for apps (`android.speech.tts`, served by the prefix's
 //! `droiduin-speech` helper). Sections:
 //! - Engine: the engines apps can use (System voices through speech-dispatcher, with a hint
-//!   when it isn't running; Natural voices once downloaded; any other the helper offers) and
-//!   the default one, `droiduin.tts_engine`. When Natural voices finish installing and no
-//!   default was chosen, they become the default.
+//!   when it isn't running; Natural voices once downloaded, with a link to manage them on the
+//!   Components page; any other the helper offers) and the default one, `droiduin.tts_engine`.
+//!   Until Natural voices are downloaded, an offer in their place sends the user to them on
+//!   the Components page, which downloads, updates and removes them.
 //! - Voice: what apps get when they set nothing themselves: the default engine's voice
 //!   (`droiduin.tts_voice_<engine>`), rate and pitch (`droiduin.tts_rate`, `tts_pitch`; the
 //!   helper fills them in, as Android's `Settings.Secure.TTS_DEFAULT_*`), and a preview.
-//! - Natural voices: the Kokoro component (`natural`): download with progress and cancel,
-//!   update when this hub installs a newer version (the old one is then removed: no
-//!   rollback), check its files, remove; and the credits of what it downloads.
 //!
 //! This module holds the page's state and actions; `view` renders it.
 //!
-//! The helper is asked for its engines when the page is first shown and after the component
-//! changes, never at the hub's start. Network, disk and helper work runs on threads, with
+//! The helper is asked for its engines when the page is first shown and after Natural voices
+//! are installed or removed, never at the hub's start. Helper work runs on threads, with
 //! results coming back over channels. Log lines start with `hub: speech`.
 
 mod helper;
-mod natural;
 mod playback;
 mod view;
 mod voices;
 
-use std::{
-    path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+use std::{path::PathBuf, sync::Arc};
 
-use gpui::{AppContext as _, Context, Entity, SharedString, Subscription, Window};
+use gpui::{AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Window};
 use gpui_component::slider::{SliderEvent, SliderState};
 use prefix::{Prefix, components::Component};
-use speech::engine::kokoro::{self, component::Progress};
+use speech::engine::kokoro;
 
 use self::helper::{Listing, Spoken, Stopper, Utterance};
-use crate::prefs::Prefs;
+use crate::{components::natural, prefs::Prefs};
 
 /// speech-dispatcher's engine id.
 const SYSTEM: &str = "speechd";
@@ -50,15 +41,13 @@ pub struct SpeechPage {
     root: PathBuf,
     prefs: Entity<Prefs>,
     kokoro: Component,
-    /// Bytes a download fetches.
-    download_size: u64,
+    /// Natural voices' download size, in MB.
+    natural_size: u64,
     /// The helper's engines; `None` until first asked.
     listing: Option<Result<Listing, String>>,
     listing_busy: bool,
-    /// The Natural voices job running.
-    job: Option<Job>,
-    /// The last job's result.
-    message: Option<SharedString>,
+    /// Asked again while a listing was running: list again when it ends.
+    listing_stale: bool,
     /// The preview speaking.
     preview: Option<Arc<Stopper>>,
     /// The last preview's error.
@@ -68,22 +57,10 @@ pub struct SpeechPage {
     _subscriptions: Vec<Subscription>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum JobKind {
-    Install,
-    Verify,
-}
+/// The page asks the hub to show Natural voices on the Components page.
+pub struct GetNaturalVoices;
 
-struct Job {
-    kind: JobKind,
-    progress: Option<Progress>,
-    cancel: Arc<AtomicBool>,
-}
-
-enum Report {
-    Progress(Progress),
-    Done(Result<String, String>),
-}
+impl EventEmitter<GetNaturalVoices> for SpeechPage {}
 
 /// An engine as the page shows it.
 struct Shown {
@@ -107,10 +84,6 @@ fn on_thread<T: Send + 'static>(
     let (tx, rx) = async_channel::bounded(1);
     std::thread::spawn(move || _ = tx.send_blocking(f()));
     rx
-}
-
-fn megabytes(bytes: u64) -> u64 {
-    (bytes + (1 << 19)) >> 20
 }
 
 impl SpeechPage {
@@ -149,11 +122,10 @@ impl SpeechPage {
             root: prefix.root.clone(),
             prefs,
             kokoro: kokoro::component(&prefix.root),
-            download_size: kokoro::component::download_size(),
+            natural_size: natural::download_megabytes(),
             listing: None,
             listing_busy: false,
-            job: None,
-            message: None,
+            listing_stale: false,
             preview: None,
             preview_message: None,
             rate,
@@ -173,9 +145,19 @@ impl SpeechPage {
         }
     }
 
+    /// Natural voices were installed or removed: lists the engines again, if they were
+    /// listed before (else the page lists them when shown).
+    pub fn natural_voices_changed(&mut self, cx: &mut Context<Self>) {
+        if self.listing.is_some() || self.listing_busy {
+            self.refresh(cx);
+        }
+        cx.notify();
+    }
+
     /// Asks the helper for its engines and voices again.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.listing_busy {
+            self.listing_stale = true;
             return;
         }
         self.listing_busy = true;
@@ -200,6 +182,9 @@ impl SpeechPage {
                 }
                 p.listing = Some(listing);
                 p.listing_busy = false;
+                if std::mem::take(&mut p.listing_stale) {
+                    p.refresh(cx);
+                }
                 cx.notify();
             });
         })
@@ -210,7 +195,13 @@ impl SpeechPage {
         self.listing.as_ref().and_then(|l| l.as_ref().ok())
     }
 
-    /// The engines to show: System and Natural voices always, then any other the helper has.
+    /// Whether Natural voices are downloaded.
+    fn natural_installed(&self) -> bool {
+        self.kokoro.current().is_some()
+    }
+
+    /// The engines to show: System voices always, Natural voices once downloaded, then any
+    /// other the helper has.
     fn engines(&self) -> Vec<Shown> {
         let listing = self.listing();
         let has = |id: &str| listing.is_some_and(|l| l.engine(id).is_some());
@@ -229,19 +220,15 @@ impl SpeechPage {
             },
             available: has(SYSTEM),
         };
-        let installed = self.kokoro.current().is_some();
-        let natural = Shown {
-            id: kokoro::ID.into(),
-            label: "Droiduin Natural voices".into(),
-            description: match installed {
-                true => "Lifelike English voices that run on this computer.".into(),
-                false => "Lifelike English voices that run on this computer. Download them \
-                          below."
-                    .into(),
-            },
-            available: has(kokoro::ID),
-        };
-        let mut out = vec![system, natural];
+        let mut out = vec![system];
+        if self.natural_installed() {
+            out.push(Shown {
+                id: kokoro::ID.into(),
+                label: "Droiduin Natural voices".into(),
+                description: "Lifelike English voices that run on this computer.".into(),
+                available: has(kokoro::ID),
+            });
+        }
         for e in listing.map_or(&[][..], |l| &l.engines[..]) {
             if e.info.id != SYSTEM && e.info.id != kokoro::ID {
                 out.push(Shown {
@@ -270,106 +257,9 @@ impl SpeechPage {
         self.edit(cx, |s| s.set_tts_engine(Some(&id)));
     }
 
-    fn run(&mut self, kind: JobKind, cx: &mut Context<Self>) {
-        if self.job.is_some() {
-            return;
-        }
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.job = Some(Job {
-            kind,
-            progress: None,
-            cancel: cancel.clone(),
-        });
-        self.message = None;
-        cx.notify();
-        let (tx, rx) = async_channel::unbounded::<Report>();
-        let component = self.kokoro.clone();
-        std::thread::spawn(move || {
-            let result = match kind {
-                JobKind::Install => {
-                    eprintln!(
-                        "hub: speech: downloading Natural voices {}",
-                        kokoro::component::VERSION
-                    );
-                    natural::install(&component, cancel, &mut |p| {
-                        _ = tx.send_blocking(Report::Progress(p));
-                    })
-                    .map(|replaced| {
-                        if let Some(v) = replaced {
-                            eprintln!("hub: speech: removed Natural voices {v}");
-                        }
-                        "Natural voices installed".to_owned()
-                    })
-                }
-                JobKind::Verify => match component.current_dir() {
-                    Some(dir) => natural::verify(dir)
-                        .map(|()| "All files are intact".to_owned())
-                        .map_err(|e| format!("{e}. Remove the voices and download them again.")),
-                    None => Err("not installed".into()),
-                },
-            };
-            _ = tx.send_blocking(Report::Done(result));
-        });
-        cx.spawn(async move |this, cx| {
-            while let Ok(report) = rx.recv().await {
-                let alive = this.update(cx, |p, cx| {
-                    match report {
-                        Report::Progress(progress) => {
-                            if let Some(job) = &mut p.job {
-                                job.progress = Some(progress);
-                            }
-                        }
-                        Report::Done(result) => p.finished(kind, result, cx),
-                    }
-                    cx.notify();
-                });
-                if alive.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
-    }
-
-    fn finished(&mut self, kind: JobKind, result: Result<String, String>, cx: &mut Context<Self>) {
-        self.job = None;
-        let line = match &result {
-            Ok(m) => m.clone(),
-            Err(e) if e == natural::CANCELLED => "Download cancelled".to_owned(),
-            Err(e) => format!("Failed: {e}"),
-        };
-        eprintln!("hub: speech: {line}");
-        self.message = Some(line.into());
-        if kind == JobKind::Install && result.is_ok() {
-            if self.prefs.read(cx).store().tts_engine().is_none() {
-                eprintln!("hub: speech: Natural voices are now the default");
-                self.edit(cx, |s| s.set_tts_engine(Some(kokoro::ID)));
-            }
-            self.refresh(cx);
-        }
-    }
-
-    fn cancel(&mut self, cx: &mut Context<Self>) {
-        if let Some(job) = &self.job {
-            eprintln!("hub: speech: cancelling");
-            job.cancel.store(true, Ordering::Relaxed);
-            cx.notify();
-        }
-    }
-
-    fn remove(&mut self, cx: &mut Context<Self>) {
-        let line = match self.kokoro.remove_all() {
-            Ok(()) => "Natural voices removed".to_owned(),
-            Err(e) => format!("Failed: {e}"),
-        };
-        eprintln!("hub: speech: {line}");
-        if self.prefs.read(cx).store().tts_engine() == Some(kokoro::ID) {
-            // Back to the first engine the helper has, and Natural voices become the default
-            // again when downloaded again.
-            self.edit(cx, |s| s.set_tts_engine(None));
-        }
-        self.message = Some(line.into());
-        self.refresh(cx);
+    fn get_natural_voices(&mut self, cx: &mut Context<Self>) {
+        eprintln!("hub: speech: get Natural voices");
+        cx.emit(GetNaturalVoices);
     }
 
     fn listen(&mut self, cx: &mut Context<Self>) {
@@ -453,7 +343,5 @@ mod tests {
         assert_eq!(factor(1.0000001), None);
         assert_eq!(factor(1.2500001), Some(1.25));
         assert_eq!(factor(0.5), Some(0.5));
-        assert_eq!(megabytes(200 << 20), 200);
-        assert_eq!(megabytes((1 << 20) - 1), 1);
     }
 }

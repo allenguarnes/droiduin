@@ -43,7 +43,8 @@ import android.util.Log;
  * desktop's settings app at the matching module for what the desktop owns (Wi-Fi,
  * Bluetooth, display, language, sound, keyboard, power, location: {@code systemsettings} on
  * KDE, {@code gnome-control-center} on GNOME, when installed), and do nothing otherwise.
- * Text-to-speech's settings and voice installs open the hub too ({@link TtsIntents}).
+ * Text-to-speech's settings and voice installs open the hub too ({@link TtsIntents}: the Speech
+ * page, and the Components page at Natural voices).
  * </ul>
  * Programs start detached from the app, without the app's activation token (in the sandbox,
  * from its host process), and never in headless runs ({@code droiduin.headless}), except an

@@ -1,6 +1,6 @@
-//! Natural voices (Kokoro) as a hub-managed component (`speech::engine::kokoro::component`):
-//! its state, downloading it with the hub's HTTP client (cancellable), checking its files,
-//! and the credits the page shows for what it downloads.
+//! Installing Natural voices (`speech::engine::kokoro::component`): which version is
+//! installed, downloading it with the hub's HTTP client (cancellable), and checking its
+//! files.
 
 use std::{
     io::{self, Read},
@@ -33,36 +33,6 @@ pub fn state(component: &Component) -> State {
         Some(v) => State::Outdated(v),
     }
 }
-
-/// One credit: what, whose, its license and where to read it.
-pub struct Credit {
-    pub name: &'static str,
-    pub by: &'static str,
-    pub license: &'static str,
-    pub url: &'static str,
-}
-
-/// What a download installs, with its licenses.
-pub const CREDITS: [Credit; 3] = [
-    Credit {
-        name: "Kokoro-82M",
-        by: "hexgrad; ONNX export by onnx-community",
-        license: "Apache-2.0",
-        url: "https://huggingface.co/hexgrad/Kokoro-82M",
-    },
-    Credit {
-        name: "ONNX Runtime",
-        by: "Microsoft",
-        license: "MIT",
-        url: "https://github.com/microsoft/onnxruntime/blob/main/LICENSE",
-    },
-    Credit {
-        name: "CMU Pronouncing Dictionary",
-        by: "Carnegie Mellon University",
-        license: "BSD-2-Clause",
-        url: "https://github.com/cmusphinx/cmudict/blob/master/LICENSE",
-    },
-];
 
 /// A body that fails once `cancel` is set, which ends the install and cleans it up.
 struct Cancellable {
