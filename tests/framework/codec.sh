@@ -17,7 +17,8 @@
 # descriptor, with orientation and location, on the software encoder and again on the
 # hardware one when listed, and VP8 (NV12) to WebM, each read back with MediaExtractor and
 # decoded to its colour; an input Surface drawn with GL at eglPresentationTimeANDROID times and a persistent
-# one drawn with Canvas; MediaRecorder from a Surface; AAC to MP4 and Opus to Ogg decoded back
+# one drawn with Canvas; MediaRecorder from a Surface; AAC (with a camera app's recording keys:
+# AACObjectMain, which Android encodes as LC, max-input-size, pcm-encoding) to MP4 and Opus to Ogg decoded back
 # to the sine. Each encoder check runs when MediaCodecList lists that encoder (its encoders
 # depend on the system FFmpeg's build), else expects the app's "skip:" line.
 # Fixtures are generated into target/ with the ffmpeg CLI. Skips when FFmpeg

@@ -94,27 +94,65 @@ fn ffmpeg_profile(mime: &str, profile: i32, family: Family) -> Option<c_int> {
         "video/x-vnd.on2.vp8" => (profile == 0x1).then_some(ANY),
         "video/x-vnd.on2.vp9" => (profile == 0x1).then_some(0),
         "video/av01" => (profile == 0x1).then_some(0),
-        "audio/mp4a-latm" => match profile {
-            2 => Some(1),
-            5 if family == Family::FdkAac => Some(4),
-            29 if family == Family::FdkAac => Some(28),
-            _ => None,
-        },
+        // Like AOSP's c2.android.aac.encoder, which takes any profile and encodes LC for
+        // one it can't make (Main, LTP, ...): LC for whatever the encoder lacks.
+        "audio/mp4a-latm" => Some(match (profile, family) {
+            (5, Family::FdkAac) => 4,
+            (29, Family::FdkAac) => 28,
+            _ => 1,
+        }),
         _ => Some(ANY),
     }
 }
 
-/// H.264 `level_idc` for Android's AVC level constant (0: the encoder's choice).
-fn avc_level(level: i32) -> c_int {
-    const IDC: [c_int; 20] = [
-        10, 9, 11, 12, 13, 20, 21, 22, 30, 31, 32, 40, 41, 42, 50, 51, 52, 60, 61, 62,
-    ];
+/// H.264 levels in the order of Android's `AVCLevel*` bits (1, 1b, 1.1 ... 6.2): `level_idc`,
+/// macroblocks per second, macroblocks per frame and kbit/s (H.264 Table A-1).
+const AVC_LEVELS: [(c_int, u64, u64, u64); 20] = [
+    (10, 1_485, 99, 64),
+    (9, 1_485, 99, 128),
+    (11, 3_000, 396, 192),
+    (12, 6_000, 396, 384),
+    (13, 11_880, 396, 768),
+    (20, 11_880, 396, 2_000),
+    (21, 19_800, 792, 4_000),
+    (22, 20_250, 1_620, 4_000),
+    (30, 40_500, 1_620, 10_000),
+    (31, 108_000, 3_600, 14_000),
+    (32, 216_000, 5_120, 20_000),
+    (40, 245_760, 8_192, 20_000),
+    (41, 245_760, 8_192, 50_000),
+    (42, 522_240, 8_704, 50_000),
+    (50, 589_824, 22_080, 135_000),
+    (51, 983_040, 36_864, 240_000),
+    (52, 2_073_600, 36_864, 240_000),
+    (60, 4_177_920, 139_264, 240_000),
+    (61, 8_355_840, 139_264, 480_000),
+    (62, 16_711_680, 139_264, 800_000),
+];
+
+/// H.264 `level_idc` for the config's Android AVC level constant (-99, the encoder's choice,
+/// when unset). A level too low for the size, frame rate or bitrate is raised to the lowest
+/// that fits, as Android's encoders do: hardware encoders (NVENC, VA-API) refuse to open
+/// otherwise.
+fn avc_level(config: &Config) -> c_int {
+    let level = config.level;
     if level <= 0 || level.count_ones() != 1 {
         return -99;
     }
-    IDC.get(level.trailing_zeros() as usize)
-        .copied()
-        .unwrap_or(-99)
+    let asked = level.trailing_zeros() as usize;
+    let mbs = |side: i32| (side.max(0) as u64).div_ceil(16);
+    let (w, h) = (mbs(config.width), mbs(config.height));
+    let fs = w * h;
+    let mbps = (fs as f64 * f64::from(config.fps.max(1.0))).ceil() as u64;
+    let kbps = config.bitrate.max(0) as u64 / 1000;
+    let fits = |&(_, max_mbps, max_fs, max_br): &(c_int, u64, u64, u64)| {
+        mbps <= max_mbps && fs <= max_fs && w.max(h).pow(2) <= 8 * max_fs && kbps <= max_br
+    };
+    let least = AVC_LEVELS
+        .iter()
+        .position(fits)
+        .unwrap_or(AVC_LEVELS.len() - 1);
+    AVC_LEVELS.get(asked.max(least)).map_or(-99, |l| l.0)
 }
 
 impl Encoder {
@@ -263,7 +301,7 @@ impl Encoder {
                 };
                 layout::set(p, par::FRAMERATE, rate);
                 if self.backend.mime == "video/avc" {
-                    layout::set::<c_int>(p, par::LEVEL, avc_level(config.level));
+                    layout::set::<c_int>(p, par::LEVEL, avc_level(config));
                 } else {
                     layout::set::<c_int>(p, par::LEVEL, -99);
                 }
@@ -378,7 +416,7 @@ impl Encoder {
         if !name.is_empty() {
             self.opt("profile", name);
         }
-        let level = avc_level(config.level);
+        let level = avc_level(config);
         if self.backend.mime == "video/avc" && level > 0 {
             self.opt("level", &level.to_string());
         }
@@ -599,11 +637,31 @@ mod tests {
         assert_eq!(ffmpeg_profile("video/avc", 0x20, Family::X264), None);
         assert_eq!(ffmpeg_profile("video/hevc", 0x2, Family::X265), None);
         assert_eq!(ffmpeg_profile("audio/mp4a-latm", 2, Family::Aac), Some(1));
-        assert_eq!(ffmpeg_profile("audio/mp4a-latm", 5, Family::Aac), None);
+        assert_eq!(ffmpeg_profile("audio/mp4a-latm", 5, Family::Aac), Some(1));
+        assert_eq!(
+            ffmpeg_profile("audio/mp4a-latm", 5, Family::FdkAac),
+            Some(4)
+        );
+        // AACObjectMain, which Instagram asks for: LC, as on Android.
+        assert_eq!(ffmpeg_profile("audio/mp4a-latm", 1, Family::Aac), Some(1));
         assert_eq!(ffmpeg_profile("audio/opus", 0, Family::LibOpus), Some(-99));
-        // AVCLevel31 = 0x200, AVCLevel1b = 0x2.
-        assert_eq!(avc_level(0x200), 31);
-        assert_eq!(avc_level(0x2), 9);
-        assert_eq!(avc_level(0), -99);
+        let avc = |level, width, height, bitrate| {
+            avc_level(&Config {
+                level,
+                width,
+                height,
+                bitrate,
+                ..Config::default()
+            })
+        };
+        // AVCLevel31 = 0x200, AVCLevel1b = 0x2, at sizes and rates they allow.
+        assert_eq!(avc(0x200, 320, 240, 0), 31);
+        assert_eq!(avc(0x2, 128, 96, 0), 9);
+        assert_eq!(avc(0, 320, 240, 0), -99);
+        // AVCLevel3 (0x100) for 720x1280 at 30 fps, as a camera app asks: raised to 3.1, and
+        // to 3.2 for 16 Mbit/s; 1080x1920 needs 4.
+        assert_eq!(avc(0x100, 720, 1280, 3_000_000), 31);
+        assert_eq!(avc(0x100, 720, 1280, 16_000_000), 32);
+        assert_eq!(avc(0x100, 1080, 1920, 0), 40);
     }
 }
