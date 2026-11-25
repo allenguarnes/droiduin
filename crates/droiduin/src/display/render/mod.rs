@@ -38,6 +38,8 @@ mod gl;
 mod raster;
 mod vulkan;
 
+pub(super) use raster::reserve;
+
 use std::{
     io,
     sync::{Arc, Condvar, Mutex, MutexGuard},
