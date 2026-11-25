@@ -737,13 +737,14 @@ extern "system" fn open(mut env: JNIEnv, _: JClass, media: jlong) -> jlong {
     }
 }
 
-/// {sample rate, channels (1 or 2), duration in ms or -1}.
+/// {sample rate, channels (1 or 2), duration in ms or -1, 1 if the source has video}.
 extern "system" fn info(env: JNIEnv, _: JClass, handle: jlong, out: JLongArray) {
     let d = &player(handle).decoder;
     let values = [
         jlong::from(d.rate),
         d.channels as jlong,
         d.duration_ms().map_or(-1, |ms| ms as jlong),
+        jlong::from(d.has_video()),
     ];
     let _ = env.set_long_array_region(&out, 0, &values);
 }

@@ -32,13 +32,15 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
     public static final int SEEK_PREVIOUS_SYNC = 0;
     public static final int VIDEO_SCALING_MODE_SCALE_TO_FIT = 1;
     public static final int VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING = 2;
-    // Droiduin: audio-only player. A data source is opened when it is set (files, descriptors,
-    // content streams) or at prepare (http(s), via HttpURLConnection on the preparing thread).
-    // Each prepared source is a Session: a native decoder (WAV, Ogg Vorbis, MP3, FLAC in Rust,
-    // anything else through the system FFmpeg; without it AAC and Opus fail with
-    // MEDIA_ERROR_UNSUPPORTED) feeding a native output stream from a worker
-    // thread, which also prepares asynchronously, seeks and drains at the end. Video is not
-    // decoded: setDisplay/setSurface are accepted and ignored.
+    // Droiduin: a data source is opened when it is set (files, descriptors, content streams;
+    // twice, the second handle for a video track) or at prepare (http(s), via
+    // HttpURLConnection on the preparing thread). Each prepared source is a Session: a native
+    // audio decoder (WAV, Ogg Vorbis, MP3, FLAC in Rust, anything else through the system
+    // FFmpeg; without it AAC and Opus fail with MEDIA_ERROR_UNSUPPORTED) feeding a native
+    // output stream from a worker thread, which also prepares asynchronously, seeks and drains
+    // at the end. When FFmpeg finds a video stream (or no audio one), a VideoOutput plays it
+    // into the setSurface/setDisplay Surface on its own thread, paced by the session clock:
+    // the audio position, or a wall clock for video without audio.
     private static final String TAG = "MediaPlayer";
     private static final int IDLE = 0;
     private static final int INITIALIZED = 1;
@@ -68,15 +70,27 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
     private OnSeekCompleteListener mOnSeekComplete;
     private OnBufferingUpdateListener mOnBufferingUpdate;
     private OnVideoSizeChangedListener mOnVideoSizeChanged;
+    /** The video output Surface (setSurface/setDisplay), kept across sources. */
+    private android.view.Surface mSurface;
 
     /** One opened data source and, once prepared, its decoder, stream and worker. */
     private final class Session implements Runnable {
         long media;
+        /** A second handle on the same source, for its video track (0: none). */
+        long videoMedia;
         final String url;
         final java.util.Map<String, String> headers;
         java.net.HttpURLConnection connection;
+        java.net.HttpURLConnection videoConnection;
         long decoder;
         NativeAudio.StreamRef stream;
+        VideoOutput video;
+        int videoWidth;
+        int videoHeight;
+        /** Without audio: System.nanoTime() when the clock last started at baseMs, else -1. */
+        long wallNs = -1;
+        /** Without audio: the video showed its last frame. */
+        boolean videoEnded;
         int rate;
         int channels;
         long durationMs = -1;
@@ -90,48 +104,114 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
         boolean quit;
         Thread worker;
 
-        Session(long media, String url, java.util.Map<String, String> headers) {
+        Session(long media, long videoMedia, String url,
+                java.util.Map<String, String> headers) {
             this.media = media;
+            this.videoMedia = videoMedia;
             this.url = url;
             this.headers = headers;
         }
 
-        /** Opens the decoder and stream; the caller doesn't hold mLock (http may block). */
+        /**
+         * Opens the audio decoder and stream and the video output; the caller doesn't hold
+         * mLock (http may block). A source with video but no audio track plays silently.
+         */
         void open() throws java.io.IOException {
             long m;
+            long vm;
+            android.view.Surface surface;
             synchronized (mLock) {
                 m = media;
                 media = 0;
+                vm = videoMedia;
+                videoMedia = 0;
+                surface = mSurface;
             }
             if (m == 0) {
-                m = openUrl();
+                m = openUrl(false);
             }
-            long d = NativeAudio.nOpen(m);
-            long[] info = new long[3];
-            NativeAudio.nInfo(d, info);
-            int streamType = AudioAttributes.toLegacyStreamType(mAttributes);
+            long d = 0;
+            long[] info = new long[4];
+            java.io.IOException audioError = null;
+            try {
+                d = NativeAudio.nOpen(m);
+                NativeAudio.nInfo(d, info);
+            } catch (java.io.IOException e) {
+                audioError = e;
+            }
+            VideoOutput v = null;
+            if (audioError == null ? info[3] != 0 : vm != 0 || url != null) {
+                try {
+                    if (vm == 0 && url != null) {
+                        vm = openUrl(true);
+                    }
+                    if (vm != 0) {
+                        long h = vm;
+                        vm = 0;
+                        v = VideoOutput.open(h, surface, this::videoClockUs, this::videoEnd,
+                                () -> post(this, () -> info(MEDIA_INFO_VIDEO_RENDERING_START)));
+                    }
+                } catch (java.io.IOException | RuntimeException e) {
+                    android.util.Log.w(TAG, "video: " + e.getMessage());
+                }
+            }
+            if (vm != 0) {
+                NativeAudio.nMediaFree(vm);
+            }
+            if (d == 0 && v == null) {
+                throw audioError;
+            }
+            long s = 0;
             int r = (int) info[0];
             int ch = (int) info[1];
-            // Half a second of float PCM: few decoder wakeups, quick enough seeks.
-            long s = NativeAudio.nCreateTrack(NativeAudio.F32, ch, r, streamType, false,
-                    r / 2 * ch * 4, Math.max(256, r / 25));
+            if (d != 0) {
+                int streamType = AudioAttributes.toLegacyStreamType(mAttributes);
+                // Half a second of float PCM: few decoder wakeups, quick enough seeks.
+                s = NativeAudio.nCreateTrack(NativeAudio.F32, ch, r, streamType, false,
+                        r / 2 * ch * 4, Math.max(256, r / 25));
+            }
             synchronized (mLock) {
                 decoder = d;
-                stream = new NativeAudio.StreamRef(s);
-                rate = r;
-                channels = ch;
-                durationMs = info[2];
-                NativeAudio.nSetVolume(s, mVolumeLeft, mVolumeRight);
+                video = v;
+                if (s != 0) {
+                    stream = new NativeAudio.StreamRef(s);
+                    rate = r;
+                    channels = ch;
+                    durationMs = info[2];
+                    NativeAudio.nSetVolume(s, mVolumeLeft, mVolumeRight);
+                }
+                if (v != null) {
+                    if (mSurface != surface) {
+                        v.setSurface(mSurface);
+                    }
+                    videoWidth = v.width;
+                    videoHeight = v.height;
+                    if (durationMs < 0 && v.durationUs >= 0) {
+                        durationMs = v.durationUs / 1000;
+                    }
+                }
+                if (quit) {
+                    // Released while opening: the worker (or close) frees the rest.
+                    if (v != null) {
+                        v.release();
+                        video = null;
+                    }
+                }
             }
         }
 
-        private long openUrl() throws java.io.IOException {
+        /** Opens the URL; {@code forVideo} on a second connection for the video track. */
+        private long openUrl(boolean forVideo) throws java.io.IOException {
             if (url == null) {
                 throw new java.io.IOException("No data source");
             }
             java.net.HttpURLConnection c = MediaHttp.request(url, headers);
             synchronized (mLock) {
-                connection = c;
+                if (forVideo) {
+                    videoConnection = c;
+                } else {
+                    connection = c;
+                }
                 if (quit) {
                     c.disconnect();
                     throw new java.io.IOException("released");
@@ -140,20 +220,84 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
             return MediaHttp.open(c);
         }
 
+        /** The clock the video follows, in µs; -1 while it is stopped. */
+        private long videoClockUs() {
+            synchronized (mLock) {
+                if (quit || mSession != this || mState != STARTED || seekMs >= 0) {
+                    return -1;
+                }
+                return positionUs();
+            }
+        }
+
+        /** The video showed its last frame: true to loop it. */
+        private boolean videoEnd() {
+            synchronized (mLock) {
+                if (mLooping) {
+                    return true;
+                }
+                if (decoder == 0) {
+                    videoEnded = true;
+                    mLock.notifyAll();
+                }
+                return false;
+            }
+        }
+
+        boolean opened() {
+            return decoder != 0 || video != null;
+        }
+
         long positionMs() {
+            return positionUs() / 1000;
+        }
+
+        /** The playback position: the audio clock, else the wall clock (under mLock). */
+        long positionUs() {
             if (seekMs >= 0) {
-                return seekMs;
+                return seekMs * 1000;
             }
-            if (stream == null || rate == 0) {
-                return baseMs;
-            }
-            long ms = baseMs + NativeAudio.nPosition(stream.handle) * 1000 / rate;
+            long us = rawUs();
+            long d = durationMs * 1000;
             if (durationMs > 0 && mLooping) {
-                ms %= durationMs;
+                us %= d;
             } else if (durationMs > 0) {
-                ms = Math.min(ms, durationMs);
+                us = Math.min(us, d);
             }
-            return ms;
+            return us;
+        }
+
+        /** Time played since baseMs, plus baseMs: past the duration once looping (µs). */
+        long rawUs() {
+            long us = baseMs * 1000;
+            if (stream != null && rate != 0) {
+                us += NativeAudio.nPosition(stream.handle) * 1_000_000 / rate;
+            } else if (stream == null && wallNs >= 0) {
+                us += (System.nanoTime() - wallNs) / 1000;
+            }
+            return us;
+        }
+
+        /** Starts the clock at the current position (under mLock). */
+        void play() {
+            if (stream != null) {
+                NativeAudio.nPlay(stream.handle);
+            } else if (wallNs < 0) {
+                wallNs = System.nanoTime();
+            }
+            if (video != null) {
+                video.wake();
+            }
+        }
+
+        /** Stops the clock where it is (under mLock). */
+        void pauseClock() {
+            if (stream != null) {
+                NativeAudio.nPause(stream.handle);
+            } else if (wallNs >= 0) {
+                baseMs = positionMs();
+                wallNs = -1;
+            }
         }
 
         /** Stops output now and drops what is queued (wakes a blocked pump). */
@@ -161,6 +305,9 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
             if (stream != null) {
                 NativeAudio.nPause(stream.handle);
                 NativeAudio.nFlush(stream.handle);
+            } else if (wallNs >= 0) {
+                baseMs = positionMs();
+                wallNs = -1;
             }
         }
 
@@ -182,6 +329,13 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
                 }
                 if (connection != null) {
                     connection.disconnect();
+                }
+                if (videoConnection != null) {
+                    videoConnection.disconnect();
+                }
+                if (video != null) {
+                    video.release();
+                    video = null;
                 }
                 mLock.notifyAll();
                 free = worker == null;
@@ -206,6 +360,14 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
                     NativeAudio.nMediaFree(media);
                     media = 0;
                 }
+                if (videoMedia != 0) {
+                    NativeAudio.nMediaFree(videoMedia);
+                    videoMedia = 0;
+                }
+                if (video != null) {
+                    video.release();
+                    video = null;
+                }
             }
         }
 
@@ -223,6 +385,7 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
             final int seek = 1;
             final int pump = 2;
             final int drain = 3;
+            final int complete = 4;
             while (true) {
                 int action;
                 long target = 0;
@@ -236,13 +399,17 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
                             action = prepare;
                             break;
                         }
-                        if (seekMs >= 0 && decoder != 0) {
+                        if (seekMs >= 0 && opened()) {
                             action = seek;
                             target = seekMs;
                             break;
                         }
                         if (mSession == this && mState == STARTED && decoder != 0) {
                             action = eof ? drain : pump;
+                            break;
+                        }
+                        if (mSession == this && mState == STARTED && videoEnded) {
+                            action = complete;
                             break;
                         }
                         try {
@@ -267,6 +434,15 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
                     case pump:
                         doPump();
                         break;
+                    case complete:
+                        synchronized (mLock) {
+                            videoEnded = false;
+                            wallNs = -1;
+                            baseMs = durationMs > 0 ? durationMs : positionMs();
+                            mState = COMPLETED;
+                        }
+                        post(this, () -> completed(this));
+                        break;
                     default:
                         doDrain();
                         break;
@@ -276,11 +452,20 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
 
         private void doSeek(long target) {
             boolean ok = true;
-            try {
-                NativeAudio.nSeek(decoder, target);
-            } catch (java.io.IOException e) {
-                ok = false;
-                android.util.Log.w(TAG, "seekTo(" + target + "): " + e.getMessage());
+            if (decoder != 0) {
+                try {
+                    NativeAudio.nSeek(decoder, target);
+                } catch (java.io.IOException e) {
+                    ok = false;
+                    android.util.Log.w(TAG, "seekTo(" + target + "): " + e.getMessage());
+                }
+            }
+            VideoOutput v;
+            synchronized (mLock) {
+                v = video;
+            }
+            if (v != null) {
+                v.seekAndWait(target * 1000);
             }
             boolean notify;
             synchronized (mLock) {
@@ -291,9 +476,11 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
                 if (ok) {
                     baseMs = target;
                     eof = false;
+                    videoEnded = false;
+                    wallNs = -1;
                 }
-                if (mState == STARTED) {
-                    NativeAudio.nPlay(stream.handle);
+                if (mState == STARTED && seekMs < 0) {
+                    play();
                 }
             }
             if (!notify) {
@@ -387,9 +574,28 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
     }
 
     private void notifyPrepared() {
+        // As AOSP: the video size (0x0 without video) comes before onPrepared.
+        int w;
+        int h;
+        synchronized (mLock) {
+            Session s = mSession;
+            w = s != null ? s.videoWidth : 0;
+            h = s != null ? s.videoHeight : 0;
+        }
+        OnVideoSizeChangedListener sizes = mOnVideoSizeChanged;
+        if (sizes != null) {
+            sizes.onVideoSizeChanged(this, w, h);
+        }
         OnPreparedListener l = mOnPrepared;
         if (l != null) {
             l.onPrepared(this);
+        }
+    }
+
+    private void info(int what) {
+        OnInfoListener l = mOnInfo;
+        if (l != null) {
+            l.onInfo(this, what, 0);
         }
     }
 
@@ -435,18 +641,39 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
         throw new IllegalStateException(op + " called in state " + mState);
     }
 
-    /** Sets a new source (opened media handle and/or URL) in the IDLE state. */
-    private void setSource(long media, String url, java.util.Map<String, String> headers) {
+    /**
+     * Sets a new source in the IDLE state: opened media handles (the second, 0 if none, for
+     * the video track) and/or a URL.
+     */
+    private void setSource(long media, long videoMedia, String url,
+            java.util.Map<String, String> headers) {
         synchronized (mLock) {
             if (mState != IDLE) {
                 if (media != 0) {
                     NativeAudio.nMediaFree(media);
                 }
+                if (videoMedia != 0) {
+                    NativeAudio.nMediaFree(videoMedia);
+                }
                 throw new IllegalStateException("setDataSource called in state " + mState);
             }
-            mSession = new Session(media, url, headers);
+            mSession = new Session(media, videoMedia, url, headers);
             mState = INITIALIZED;
         }
+    }
+
+    /** Opens a seekable source twice (audio and video handles) with NativeAudio.nMedia. */
+    private void setMedia(String path, java.io.FileDescriptor fd, long offset, long length,
+            MediaDataSource source) throws java.io.IOException {
+        long media = NativeAudio.nMedia(path, fd, offset, length, source);
+        long video;
+        try {
+            video = NativeAudio.nMedia(path, fd, offset, length, source);
+        } catch (java.io.IOException | RuntimeException e) {
+            NativeAudio.nMediaFree(media);
+            throw e;
+        }
+        setSource(media, video, null, null);
     }
 
     private void setPath(String path, java.util.Map<String, String> headers) throws java.io.IOException {
@@ -454,7 +681,7 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
             throw new IllegalArgumentException("null path");
         }
         if (MediaHttp.isHttp(path)) {
-            setSource(0, path, headers);
+            setSource(0, 0, path, headers);
             return;
         }
         if (path.toLowerCase(java.util.Locale.ROOT).startsWith("file://")) {
@@ -465,7 +692,7 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
                 throw new IllegalStateException("setDataSource called in state " + mState);
             }
         }
-        setSource(NativeAudio.nMedia(path, null, 0, -1, null), null, null);
+        setMedia(path, null, 0, -1, null);
     }
 
     private void endSession(int newState) {
@@ -627,10 +854,16 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
         throw new droiduin.NotImplemented("android.media.MediaPlayer#getTrackInfo()");
     }
     public int getVideoHeight() {
-        return 0;
+        synchronized (mLock) {
+            Session s = mSession;
+            return s != null && mState != IDLE && mState != ERROR ? s.videoHeight : 0;
+        }
     }
     public int getVideoWidth() {
-        return 0;
+        synchronized (mLock) {
+            Session s = mSession;
+            return s != null && mState != IDLE && mState != ERROR ? s.videoWidth : 0;
+        }
     }
     public boolean isLooping() {
         return mLooping;
@@ -645,7 +878,7 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
             requireState("pause", STARTED, PAUSED, COMPLETED);
             if (mState == STARTED) {
                 mState = PAUSED;
-                NativeAudio.nPause(mSession.stream.handle);
+                mSession.pauseClock();
             }
         }
     }
@@ -664,7 +897,7 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
                 mState = PREPARING;
             }
         }
-        if (s.decoder == 0) {
+        if (!s.opened()) {
             try {
                 s.open();
             } catch (java.io.IOException e) {
@@ -687,7 +920,7 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
             requireState("prepareAsync", INITIALIZED, STOPPED);
             Session s = mSession;
             mState = PREPARING;
-            if (s.decoder != 0) {
+            if (s.opened()) {
                 s.seekMs = 0;
                 s.seekNotifies = false;
                 post(s, () -> prepared(s));
@@ -799,11 +1032,22 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
                 }
             }
         }
+        // As AOSP: a descriptor when the provider gives one (seekable, and video plays),
+        // else a stream (audio only).
+        try (android.content.res.AssetFileDescriptor afd =
+                p0.getContentResolver().openAssetFileDescriptor(p1, "r")) {
+            if (afd != null) {
+                setDataSource(afd);
+                return;
+            }
+        } catch (java.io.FileNotFoundException | RuntimeException e) {
+            // No descriptor: fall through to the stream.
+        }
         java.io.InputStream in = p0.getContentResolver().openInputStream(p1);
         if (in == null) {
             throw new java.io.FileNotFoundException(p1.toString());
         }
-        setSource(NativeAudio.nMedia(null, null, 0, -1, in), null, null);
+        setSource(NativeAudio.nMedia(null, null, 0, -1, in), 0, null, null);
     }
     public void setDataSource(String p0) throws java.io.IOException, java.lang.IllegalArgumentException, java.lang.IllegalStateException, java.lang.SecurityException {
         setPath(p0, null);
@@ -826,7 +1070,7 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
                 throw new IllegalStateException("setDataSource called in state " + mState);
             }
         }
-        setSource(NativeAudio.nMedia(null, p0, p1, p2, null), null, null);
+        setMedia(null, p0, p1, p2, null);
     }
     public void setDataSource(android.media.MediaDataSource p0) throws java.lang.IllegalArgumentException, java.lang.IllegalStateException {
         if (p0 == null) {
@@ -838,19 +1082,26 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
             }
         }
         try {
-            setSource(NativeAudio.nMedia(null, null, 0, -1, p0), null, null);
+            setMedia(null, null, 0, -1, p0);
         } catch (java.io.IOException e) {
             throw new IllegalArgumentException(e.getMessage(), e);
         }
     }
     public void setDisplay(android.view.SurfaceHolder p0) {
-        // Audio only: no video output.
+        setSurface(p0 != null ? p0.getSurface() : null);
     }
     public void setDrmPropertyString(String p0, String p1) throws android.media.MediaPlayer.NoDrmSchemeException {
         throw new droiduin.NotImplemented("android.media.MediaPlayer#setDrmPropertyString(java.lang.String,java.lang.String)");
     }
     public void setLooping(boolean p0) {
-        mLooping = p0;
+        synchronized (mLock) {
+            Session s = mSession;
+            if (mLooping && !p0 && s != null && s.durationMs > 0 && s.seekMs < 0) {
+                // Count the position from the current pass from now on.
+                s.baseMs -= s.rawUs() / (s.durationMs * 1000) * s.durationMs;
+            }
+            mLooping = p0;
+        }
     }
     public void setNextMediaPlayer(android.media.MediaPlayer p0) {
         throw new droiduin.NotImplemented("android.media.MediaPlayer#setNextMediaPlayer(android.media.MediaPlayer)");
@@ -919,7 +1170,18 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
         // No screen lock to hold.
     }
     public void setSurface(android.view.Surface p0) {
-        // Audio only: no video output.
+        synchronized (mLock) {
+            mSurface = p0;
+            Session s = mSession;
+            if (s == null || s.video == null) {
+                return;
+            }
+            s.video.setSurface(p0);
+            if (p0 != null && (mState == PREPARED || mState == PAUSED || mState == COMPLETED)) {
+                // Not playing: show the current frame on the new Surface.
+                s.video.seek(s.positionUs());
+            }
+        }
     }
     public void setSyncParams(android.media.SyncParams p0) {
         throw new droiduin.NotImplemented("android.media.MediaPlayer#setSyncParams(android.media.SyncParams)");
@@ -929,7 +1191,7 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
                 && p0 != VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING) {
             throw new IllegalArgumentException("Scaling mode " + p0 + " is not supported");
         }
-        // Audio only: no video output to scale.
+        // Frames are always scaled to fit the Surface.
     }
     public void setVolume(float p0, float p1) {
         synchronized (mLock) {
@@ -957,7 +1219,7 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
             }
             mState = STARTED;
             if (s.seekMs < 0) {
-                NativeAudio.nPlay(s.stream.handle);
+                s.play();
             }
             s.startWorker();
             mLock.notifyAll();
@@ -969,6 +1231,7 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
             Session s = mSession;
             s.haltOutput();
             s.eof = false;
+            s.videoEnded = false;
             s.baseMs = 0;
             mState = STOPPED;
         }

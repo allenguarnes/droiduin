@@ -473,6 +473,11 @@ impl Decoder {
         }
     }
 
+    /// Whether the source also has a video stream (only FFmpeg containers can).
+    pub(crate) fn has_video(&self) -> bool {
+        matches!(&self.codec, Codec::Ffmpeg(f) if f.has_video)
+    }
+
     pub(crate) fn duration_ms(&self) -> Option<u64> {
         self.duration
             .map(|frames| frames * 1000 / u64::from(self.rate))

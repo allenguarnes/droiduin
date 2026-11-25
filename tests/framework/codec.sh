@@ -24,6 +24,15 @@
 # encoded frames per second at 720p and 1080p from buffers and from a GL input Surface, per
 # hardware and software encoder; µs per frame decoding H.264/HEVC/VP9/AV1 at 720x1280 and
 # 1080x1920 without and with rendering to a SurfaceTexture) are printed, not compared.
+# MediaPlayer video (a third run, VideoActivity): an M4A-soundtracked H.264 clip of one color
+# per second plays from an asset descriptor (prepareAsync) into a SurfaceView, read back with
+# PixelCopy: the size and onVideoSizeChanged before onPrepared, the first frame shown after
+# prepare with MEDIA_INFO_VIDEO_RENDERING_START, the picture following the audio clock, seeks
+# while paused (also to a frame between key frames) showing the frame at the target, a switch
+# to a second SurfaceView while playing and clearing it, looping, completion on the last
+# frame. A VideoView plays the same picture without audio from a file path (wall clock),
+# seeks while playing and completes. Decode-and-show rates through the decoder's Surface
+# output at 720p and 1080p are printed (D/CodecPerf: show).
 # The encoder probe runs once per prefix and machine configuration: the first run probes and
 # caches the result (data/system/media_codecs.toml), and a second run, which only lists the
 # encoders, reads the cache and lists the same ones. The first-query times of both are printed.
@@ -81,6 +90,18 @@ for size in 720x1280 1080x1920; do
     optional "surf-av1-$size.mp4" -f lavfi -i "$src" -c:v libsvtav1 -preset 12 \
         -pix_fmt yuv420p
 done
+gen perf1080.mp4 -f lavfi -i testsrc2=s=1920x1080:r=30:d=4 -c:v libx264 -pix_fmt yuv420p \
+    -preset veryfast
+# One second each of red, green, blue and white at 10 fps, key frames at 0 and 2 s only.
+colors="color=c=red:s=320x240:r=10:d=1[r];color=c=lime:s=320x240:r=10:d=1[g];"
+colors="${colors}color=c=blue:s=320x240:r=10:d=1[b];color=c=white:s=320x240:r=10:d=1[w];"
+colors="${colors}[r][g][b][w]concat=n=4:v=1:a=0[v]"
+x264="-c:v libx264 -pix_fmt yuv420p -x264-params keyint=20:min-keyint=20:scenecut=0"
+# shellcheck disable=SC2086
+gen colors.mp4 -filter_complex "$colors" -f lavfi \
+    -i "aevalsrc=0.5*sin(440*2*PI*t):s=44100:d=4" -map "[v]" -map 0:a $x264 -c:a aac -b:a 32k
+# shellcheck disable=SC2086
+gen colors-v.mp4 -filter_complex "$colors" -map "[v]" $x264
 sh tests/apks/codec/build.sh "$fx" > /dev/null
 
 # A fresh prefix, so the translation is never a stale cached one.
@@ -224,7 +245,34 @@ if [ "$listed2" != "$listed" ]; then
     echo "FAIL: the cached encoders differ: '$listed2', probed '$listed'" >&2
     exit 1
 fi
+vlog=$(DROIDUIN_ROOT=$root timeout 120 target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 tests/apks/codec/build/codec.apk --component .VideoActivity 2>&1) || {
+    echo "FAIL: the video droiduin run exited nonzero:" >&2
+    echo "$vlog" >&2
+    exit 1
+}
+vgot=$(echo "$vlog" | grep '^D/Video: ' || true)
+vwant=$(cat <<'WANT'
+D/Video: prepared=true size=320x240 sizeChanged=320x240 duration~4s=true first=red renderingStart=1
+D/Video: play 1.5s=green 2.5s=blue playing=true
+D/Video: paused held=true seek 3.5s=white@3500 0.5s=red@500 1.9s=green@1900 playing=false
+D/Video: switch new@2.5s=blue old=green cleared@3.5s=blue
+D/Video: loop wrapped=true color=red completions=1 last=white playing=false
+D/Video: videoview prepared=true size=320x240 1.5s=green seek 2.5s=true,blue completed=true last=white
+D/Video: done
+WANT
+)
+if [ "$vgot" != "$vwant" ]; then
+    echo "FAIL: video log differs" >&2
+    printf '%s\n' "$vwant" > "$root/want-video.txt"
+    printf '%s\n' "$vgot" > "$root/got-video.txt"
+    diff -u "$root/want-video.txt" "$root/got-video.txt" >&2 || true
+    echo "full log:" >&2
+    echo "$vlog" >&2
+    exit 1
+fi
 echo "$log" | grep '^D/CodecPerf: '
+echo "$vlog" | grep '^D/CodecPerf: \|^D/MediaPlayer: video '
 echo "first query, probed: ${probe#I/droiduin: media codecs: }"
 echo "first query, cached: ${cached#I/droiduin: media codecs: }"
-echo "ok: codec ($(echo "$got" | wc -l) checks)"
+echo "ok: codec ($(echo "$got" | wc -l) checks, $(echo "$vgot" | wc -l) video checks)"

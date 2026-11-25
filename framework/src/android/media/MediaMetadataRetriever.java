@@ -191,7 +191,7 @@ public class MediaMetadataRetriever implements java.lang.AutoCloseable {
     }
 
     /** Cover art: FFmpeg reports an attached picture as a one-packet image "video" stream. */
-    private static boolean isPicture(String mime) {
+    static boolean isPicture(String mime) {
         return mime.endsWith("-mjpeg") || mime.endsWith("-png") || mime.endsWith("-bmp")
                 || mime.endsWith("-gif") || mime.endsWith("-webp");
     }
