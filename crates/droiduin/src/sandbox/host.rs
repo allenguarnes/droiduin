@@ -47,6 +47,9 @@
 //!     portal's `IsCameraPresent`);
 //!   - `camera`: when the app's camera answer is Allow, asks the camera portal for access
 //!     and answers `ok` with the PipeWire remote's fd (`crate::camera::portal`);
+//!   - `speech`: answers `ok` with a connection to the prefix's `droiduin-speech` helper,
+//!     started here (outside the sandbox, so it can reach the desktop's speech service and
+//!     serve every app) when none runs (`speech::connect`);
 //!   - `print-present` (answers `yes` or `no`): whether the desktop's portal prints
 //!     (`crate::print`);
 //!   - `print-prepare <title>`: the desktop's print dialog (`PreparePrint`); the answer is
@@ -275,6 +278,14 @@ fn serve(listener: UnixListener, host: Host) {
                 let answer = host.camera();
                 if let Err(e) = &answer {
                     eprintln!("W/droiduin: sandbox host refused the camera: {e}");
+                }
+                let _ = super::answer_fd(&stream, answer);
+                return;
+            }
+            if request == ["speech"] {
+                let answer = speech::connect::connect(&host.prefix.root).map(OwnedFd::from);
+                if let Err(e) = &answer {
+                    eprintln!("W/droiduin: no speech helper: {e}");
                 }
                 let _ = super::answer_fd(&stream, answer);
                 return;

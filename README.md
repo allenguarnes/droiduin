@@ -107,6 +107,7 @@ In plain words:
 - **Per-app languages:** an app can follow the desktop language or use its own, chosen in the app's own language picker (Android 13+) or on its page in the Hub; the choice is kept across restarts and applies right away.
 - **Apps with add-ons:** an app can read APK files and install packages through Android's PackageInstaller once you turn on its **Install other apps** switch in the Hub (Mihon's source extensions, for example). Add-ons get no menu entry, and apps see other installed apps only as Android 11+ allows. An app can open another installed app it sees (an app store's **Open** button), and uninstall the apps it installed after you confirm.
 - **Web content:** `WebView` through Chromium, with a sandbox and a JavaScript bridge.
+- **Text-to-speech:** Android's `TextToSpeech` speaks through your desktop's speech service (speech-dispatcher), shown to apps as the engine "Droiduin System voices" with that service's voices: queued sentences, stopping, speech rate, pitch, volume and voice choice, and the per-sentence and per-word progress e-book readers use to follow along. It needs speech-dispatcher running (most desktops start it on demand); without it apps see no engine. Saving speech to a file isn't possible with it, since your desktop's service plays the sound itself.
 
 **Not supported (yet or by design):**
 

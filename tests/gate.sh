@@ -134,6 +134,7 @@ hub() { cargo clippy -q -p hub --all-targets -- -D warnings && cargo build -q -p
 prebuild() {
     cargo build -q &&
         cargo build -q -p droiduin -p wl-inject -p webview -p settings --example dump &&
+        cargo build -q -p speech --examples &&
         cargo build -q -p dbus-lite --examples
 }
 rust() {

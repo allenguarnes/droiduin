@@ -472,6 +472,10 @@ public final class ActivityTask {
                 DocumentPicker.start(intent, caller, requestCode);
                 return;
             }
+            if (!blocked && n == 1 && TtsIntents.handles(intent)) {
+                TtsIntents.start(intent, caller, requestCode);
+                return;
+            }
             if (blocked || n == 1 && HostIntents.start(intent, mPackageName)) {
                 if (requestCode >= 0 && caller != null) {
                     postResult(caller, requestCode, Activity.RESULT_CANCELED, null);

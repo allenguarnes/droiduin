@@ -38,6 +38,7 @@ fn main() -> ExitCode {
         },
         _ => return usage(),
     };
+    close_inherited(fd);
     // SAFETY: the starter passed us this listening socket, which nothing else here owns.
     let listener = unsafe { UnixListener::from_raw_fd(fd) };
     if let Err(e) = rustix::io::fcntl_setfd(&listener, rustix::io::FdFlags::CLOEXEC) {
@@ -59,6 +60,29 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("droiduin-speech: {e}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// Closes every descriptor but stdio and `keep`: the process that started us (the sandbox's
+/// host process among them) may have left its own sockets open across exec, and this helper
+/// outlives it.
+fn close_inherited(keep: i32) {
+    let Ok(dir) = std::fs::read_dir("/proc/self/fd") else {
+        return;
+    };
+    let fds: Vec<i32> = dir
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse().ok())
+        .filter(|fd| *fd > 2 && *fd != keep)
+        .collect();
+    for fd in fds {
+        // SAFETY: single-threaded here; the listing's own descriptor, closed by now, is
+        // skipped by the check.
+        unsafe {
+            if rustix::io::fcntl_getfd(std::os::fd::BorrowedFd::borrow_raw(fd)).is_ok() {
+                drop(std::os::fd::OwnedFd::from_raw_fd(fd));
+            }
         }
     }
 }

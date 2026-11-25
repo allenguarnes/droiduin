@@ -20,11 +20,20 @@ use std::{
 
 #[allow(dead_code)] // the example's entry point; tests use `serve`
 fn main() {
-    let path = std::env::args()
-        .nth(1)
-        .expect("usage: fake_speechd <socket path>");
+    let path = std::path::PathBuf::from(
+        std::env::args()
+            .nth(1)
+            .expect("usage: fake_speechd <socket path>"),
+    );
     let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path).expect("bind");
+    // Through the directory's descriptor: test paths under target/ can pass `sun_path`'s limit.
+    let dir = std::fs::File::open(path.parent().expect("a directory")).expect("open dir");
+    let name = path.file_name().expect("a socket name").to_string_lossy();
+    let via = format!(
+        "/proc/self/fd/{}/{name}",
+        std::os::fd::AsRawFd::as_raw_fd(&dir)
+    );
+    let listener = UnixListener::bind(via).expect("bind");
     println!("ready");
     serve(listener, |line| println!("{line}"));
 }

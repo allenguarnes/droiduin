@@ -87,6 +87,7 @@ crates/apk/         zero-copy parsers for Android's compiled resources (resource
 crates/apigen/      generates android.* API stubs from AOSP API files, and checks the framework against them
 crates/hub/         droiduin-hub, the GUI app manager (GPUI)
 crates/webview/     droiduin-webview, the Chromium (CEF) helper process
+crates/speech/      droiduin-speech, the text-to-speech helper (one per prefix, shared by all apps): its protocol, engine queue and engines (speech-dispatcher over SSIP)
 crates/prefix/      the ~/.droiduin layout, shared by the CLI and the hub
 crates/settings/    Android global settings: the store, host desktop sync, the Material You palette
 crates/dbus-lite/   a small blocking D-Bus client and service library
@@ -167,7 +168,7 @@ Tests must never touch the desktop session they run in:
 
 - **Use a scratch prefix and data dir.** Every `droiduin install` or `run` in a test sets both `DROIDUIN_ROOT` and `XDG_DATA_HOME` under `target/`. Otherwise test apps appear in your app menu.
 - **Don't read host settings.** Set `DROIDUIN_HOST=none`, so settings come from the store only. Tests never change the host's own theme, fonts or input settings.
-- **Keep sound off.** Set `DROIDUIN_AUDIO=null`.
+- **Keep sound off.** Set `DROIDUIN_AUDIO=null` (which also keeps text-to-speech off your desktop's speech-dispatcher; `tests/framework/tts.sh` points it at a fake one instead).
 - **Drive input only in your own compositor.** Input goes only to a compositor the test started (`wl-inject` and cage), never the inherited `WAYLAND_DISPLAY`.
 - **Use a private D-Bus bus.** Tests that need D-Bus start their own bus with a config that allows no service activation (copy `tests/hub/bus.conf`), never the session bus.
 - **Kill only what you started.** Kill processes by the PIDs your test started, never by name pattern.
@@ -188,6 +189,7 @@ Apps run sandboxed in tests too: a path an app reads or writes outside the prefi
 | `DROIDUIN_CAMERA_PERF=1` | print the camera pipeline's per-stage timings and frame rates every 2 s |
 | `DROIDUIN_NO_USERNS=1` | run apps unsandboxed, as on a system without unprivileged user namespaces |
 | `DROIDUIN_PORTAL_BUS=<address>` | the file chooser portal's bus (tests run a fake one, `crates/dbus-lite/examples/fake_file_chooser`); headless runs show no chooser without it |
+| `DROIDUIN_SPEECHD_SOCKET=<path>` | the speech-dispatcher socket text-to-speech uses (tests run a fake one, `crates/speech/examples/fake_speechd`). Without it, runs with `DROIDUIN_AUDIO=null` have no speech engine, so tests never speak through your desktop |
 
 ### Debug properties
 

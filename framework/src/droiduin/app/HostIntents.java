@@ -43,6 +43,7 @@ import android.util.Log;
  * desktop's settings app at the matching module for what the desktop owns (Wi-Fi,
  * Bluetooth, display, language, sound, keyboard, power, location: {@code systemsettings} on
  * KDE, {@code gnome-control-center} on GNOME, when installed), and do nothing otherwise.
+ * Text-to-speech's settings and voice installs open the hub too ({@link TtsIntents}).
  * </ul>
  * Programs start detached from the app, without the app's activation token (in the sandbox,
  * from its host process), and never in headless runs ({@code droiduin.headless}), except an
@@ -66,8 +67,8 @@ public final class HostIntents {
      */
     static ResolveInfo resolve(Intent intent, String packageName) {
         Intent target = unwrap(intent);
-        if (!handles(intent, packageName)
-                && (target == null || !DocumentPicker.handles(target))) {
+        if (!handles(intent, packageName) && (target == null
+                || !DocumentPicker.handles(target) && !TtsIntents.handles(target))) {
             return null;
         }
         ApplicationInfo app = new ApplicationInfo();
@@ -153,7 +154,7 @@ public final class HostIntents {
     }
 
     /** Opens the hub at {@code page}, for {@code why} (logged). */
-    private static void openHub(String page, String why) {
+    static void openHub(String page, String why) {
         String hub = hub();
         if (hub == null) {
             Log.i(TAG, "No droiduin-hub for " + why + "; ignored");
