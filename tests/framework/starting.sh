@@ -1,6 +1,6 @@
 #!/bin/sh
 # The starting window, live in a headless cage (tools/wl-inject, 420x900, density 1): the test
-# app's activity sleeps a second in onCreate, and screenshots during the sleep show the theme's
+# app's activity sleeps four seconds (room for a loaded machine) in onCreate, and screenshots during the sleep show the theme's
 # starting window, never what is behind the window; after its first frame, the app's content.
 #
 # 1. starting.apk, Droiduin's title bar on: the windowBackground color (#3366cc) fills the

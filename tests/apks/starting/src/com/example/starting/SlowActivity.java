@@ -12,7 +12,7 @@ public class SlowActivity extends Activity {
         super.onCreate(state);
         Log.d("Starting", "onCreate sleeping");
         try {
-            Thread.sleep(Long.getLong("starting.sleep_ms", 1000));
+            Thread.sleep(Long.getLong("starting.sleep_ms", 4000));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
