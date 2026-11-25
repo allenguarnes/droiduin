@@ -15,7 +15,10 @@
 # the window callback, the desktop no-ops (lock screen, backup, legacy media buttons) and
 # answers (no picture-in-picture, bubbles or voice interaction; immersive mode, per-Activity
 # preferences, splash screen, state dump, trackball), and Second started through an
-# IntentSender for a result (delivered before onResume); then Main finishes and starts Second at once, and Second still starts (a trampoline).
+# IntentSender for a result (delivered before onResume), then by a fragment for a result
+# (delivered to the fragment only), a createPendingResult intent sent (its result delivered
+# with the send's code, one-shot), and sun.misc.BASE64Encoder/Decoder (renamed by the
+# translator; lines as libcore's); then Main finishes and starts Second at once, and Second still starts (a trampoline).
 # Then a live phase in a headless cage (wl-inject): a click on Main starts Second in the same
 # window (its color replaces Main's); a click on Second starts Translucent (a
 # Theme.Translucent.NoTitleBar square), which leaves Second drawn around it and only paused;
@@ -223,6 +226,18 @@ onRestart
 onStart
 onActivityResult 9 -1 answer
 onResume
+onPause
+onStop
+onRestart
+onStart
+fragment result 3 -1 answer
+onResume
+pending same=true activity=false
+onPause
+onActivityResult 5 42 pending
+onResume
+pending again=Canceled
+base64 class=droiduin.runtime.BASE64Encoder encode=81,76 buffer=82,true round=true short=AQID
 onPause
 onStop
 onDestroy'

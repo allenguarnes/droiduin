@@ -1,6 +1,6 @@
 //! Dex file model: the string, type, proto, field, method, and class tables,
 //! plus encoded values and annotations. Parsing lives in `parse`, instruction
-//! decoding in `decode`.
+//! decoding in `decode`, class renames for the host in `rename`.
 //!
 //! Format reference: AOSP `art/libdexfile/dex/dex_file.h` and
 //! <https://source.android.com/docs/core/runtime/dex-format>.
@@ -13,6 +13,7 @@ mod builder;
 mod decode;
 mod insn;
 mod parse;
+mod rename;
 
 #[cfg(test)]
 pub(crate) use builder::DexBuilder;
@@ -244,9 +245,14 @@ impl Dex {
         Cow::Owned(String::from_utf16_lossy(&units))
     }
 
-    /// Descriptor of type `idx`, e.g. `Ljava/lang/String;`.
+    /// Descriptor of type `idx`, e.g. `Ljava/lang/String;`, as the host links it: classes
+    /// the host can't supply under their own name come out renamed ([`rename`]).
     pub fn type_desc(&self, idx: u32) -> Cow<'_, str> {
-        self.str(self.types[idx as usize])
+        let desc = self.str(self.types[idx as usize]);
+        match rename::rename(&desc) {
+            Some(renamed) => Cow::Owned(renamed),
+            None => desc,
+        }
     }
 
     /// Method descriptor of proto `idx`, e.g. `(ILjava/lang/String;)V`; `None`
