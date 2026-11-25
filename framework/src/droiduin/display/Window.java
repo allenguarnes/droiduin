@@ -489,6 +489,13 @@ public final class Window extends Surface implements FrameSink {
         }
     }
 
+    /** Asks the compositor to minimize this window; nothing when there is no display. */
+    public void minimize() {
+        if (mId >= 0) {
+            Bridge.minimize(mId);
+        }
+    }
+
     /** As {@link #requestActivation()}, with a token another client handed over. */
     public void requestActivation(String token) {
         if (mId >= 0 && !mFocused) {

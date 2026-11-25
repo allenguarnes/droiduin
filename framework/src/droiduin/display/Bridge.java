@@ -87,6 +87,11 @@ final class Bridge {
         nActivate(id);
     }
 
+    /** Asks the compositor to minimize toplevel {@code id} (xdg_toplevel.set_minimized). */
+    static void minimize(int id) {
+        nMinimize(id);
+    }
+
     /** Asks the compositor to focus toplevel {@code id} with a handed-over activation token. */
     static void activate(int id, String token) {
         nActivateWith(id, token);
@@ -471,6 +476,7 @@ final class Bridge {
     private static native void nSetTitle(int id, String title);
 
     private static native void nActivate(int id);
+    private static native void nMinimize(int id);
 
     private static native void nActivateWith(int id, String token);
 

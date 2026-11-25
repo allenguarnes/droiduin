@@ -13,7 +13,7 @@
 //! client set the clipboard. Toplevels take the app's package and get its desktop file id as
 //! `app_id`, and are sized by the app's size mode and the window defaults (from the
 //! permissions file, `crate::live_settings`); `nSetShape` locks a toplevel to the shape of
-//! the activity it shows. `nSetTitle` retitles them, `nActivate` asks for focus, and `nOutput` reads the
+//! the activity it shows. `nSetTitle` retitles them, `nActivate` asks for focus, `nMinimize` minimizes them, and `nOutput` reads the
 //! modes of the output a window is on (`onOutputs` when outputs change). `nIdleInhibit` keeps
 //! the screen awake while a window is visible; `nSetOpaque` marks a window opaque. `nSetTextInput` names the editor an input
 //! method serves (`zwp_text_input_v3`), whose edits come back through `onTextInput`.
@@ -471,6 +471,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 set_title as *mut c_void,
             ),
             native("nActivate", "(I)V", activate as *mut c_void),
+            native("nMinimize", "(I)V", minimize as *mut c_void),
             native(
                 "nActivateWith",
                 "(ILjava/lang/String;)V",
@@ -657,6 +658,10 @@ extern "system" fn activate(_: JNIEnv, _: JClass, id: jint) {
         d.activate(id as u32);
         Ok(())
     });
+}
+
+extern "system" fn minimize(_: JNIEnv, _: JClass, id: jint) {
+    with_display(|d| d.minimize(id as u32));
 }
 
 extern "system" fn activate_with(mut env: JNIEnv, _: JClass, id: jint, token: JString) {
