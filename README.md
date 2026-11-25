@@ -188,6 +188,8 @@ Droiduin stands on the work of these projects:
 - **[GPUI](https://www.gpui.rs)** and [gpui-component](https://github.com/longbridge/gpui-component): Droiduin Hub's interface.
 - **[Smithay Client Toolkit](https://github.com/Smithay/client-toolkit)** and [wayland-rs](https://github.com/Smithay/wayland-rs): windows and input on Wayland.
 - **[PipeWire](https://pipewire.org):** audio output.
+- **[Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M)** by hexgrad (Apache-2.0, in the [ONNX export](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) by onnx-community), run through **[ONNX Runtime](https://onnxruntime.ai)** (MIT) and [ort](https://github.com/pykeio/ort): the natural text-to-speech voices. The model and runtime are downloaded separately, not bundled.
+- **[The CMU Pronouncing Dictionary](https://github.com/cmusphinx/cmudict)** (BSD-2-Clause): English pronunciations for those voices, with phoneme conventions and rules from **[misaki](https://github.com/hexgrad/misaki)** (Apache-2.0).
 - **[Outfit](https://github.com/Outfitio/Outfit-Fonts)** by Rodrigo Fuenzalida and the Outfit Project Authors: the typeface of the Droiduin logo.
 - The many Rust crates listed in `Cargo.lock`, and every project named in [NOTICE](NOTICE).
 
