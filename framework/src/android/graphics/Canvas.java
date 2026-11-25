@@ -149,6 +149,13 @@ public class Canvas {
         }
     }
 
+    /** Replays the pending ops now: a bitmap they read is about to change or be freed. */
+    void flushPending() {
+        synchronized (mLock) {
+            flush();
+        }
+    }
+
     /** Drops the pending ops (the bitmap is being recycled). {@link #mLock} held. */
     void discard() {
         mPending = false;

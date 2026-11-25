@@ -2,6 +2,7 @@ import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.BitmapRegionDecoder;
+import android.graphics.BitmapShader;
 import android.graphics.BlurMaskFilter;
 import android.graphics.Camera;
 import android.graphics.Canvas;
@@ -17,6 +18,8 @@ import android.graphics.Movie;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Picture;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Region;
@@ -284,6 +287,27 @@ public class GraphicsApiTest {
         Bitmap glow = px.extractAlpha(blur, offset);
         check("extractAlpha blurred " + Arrays.toString(offset), offset[0] < 0
                 && offset[0] == offset[1] && glow.getWidth() == 2 - 2 * offset[0]);
+
+        // A glyph tinted by SRC_IN over a solid-color bitmap shader whose bitmap is recycled
+        // (or changed) before anything reads the glyph: the pending draw replays first.
+        Bitmap glyph = Bitmap.createBitmap(20, 20, Bitmap.Config.ARGB_8888);
+        Canvas gc = new Canvas(glyph);
+        gc.drawCircle(10, 10, 8, new Paint());
+        Bitmap tint = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888);
+        new Canvas(tint).drawColor(Color.WHITE);
+        Paint srcIn = new Paint();
+        srcIn.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_IN));
+        srcIn.setShader(new BitmapShader(tint, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT));
+        gc.drawRect(0, 0, 20, 20, srcIn);
+        tint.recycle();
+        Bitmap stamp = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888);
+        stamp.eraseColor(Color.RED);
+        gc.drawBitmap(stamp, 0, 0, null);
+        stamp.eraseColor(Color.BLUE);
+        check("source recycled or changed after a pending draw "
+                + Integer.toHexString(glyph.getPixel(10, 10)) + " "
+                + Integer.toHexString(glyph.getPixel(1, 1)),
+                glyph.getPixel(10, 10) == Color.WHITE && glyph.getPixel(1, 1) == Color.RED);
 
         Bitmap pool = Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888);
         pool.reconfigure(5, 5, Bitmap.Config.RGB_565);

@@ -108,6 +108,13 @@ public final class Bitmap implements android.os.Parcelable {
 
     /** The canvas with draws not yet replayed into these pixels; guarded by {@code this}. */
     private Canvas mWriter;
+    /**
+     * Bitmap canvases whose pending draws read these pixels (drawn, or as a shader); guarded by
+     * {@code this}. They replay before the pixels change or are freed, as Android draws at once.
+     * Weak: a canvas dropped with draws pending is never replayed anyway.
+     */
+    private java.lang.ref.WeakReference<Canvas>[] mReaders;
+    private int mReaderCount;
 
     private Bitmap(long handle, int width, int height, Config config, boolean mutable,
             boolean hasAlpha, int density, int chunkLength) {
@@ -227,6 +234,72 @@ public final class Bitmap implements android.os.Parcelable {
                 mWriter.flush();
             }
         }
+    }
+
+    /** {@code canvas}'s pending draws now read these pixels. */
+    @Internal
+    public synchronized void addReader(Canvas canvas) {
+        int free = -1;
+        for (int i = 0; i < mReaderCount; i++) {
+            Canvas c = mReaders[i].get();
+            if (c == canvas) {
+                return;
+            }
+            if (c == null) {
+                free = i;
+            }
+        }
+        java.lang.ref.WeakReference<Canvas> ref = new java.lang.ref.WeakReference<>(canvas);
+        if (free >= 0) {
+            mReaders[free] = ref;
+            return;
+        }
+        if (mReaders == null) {
+            mReaders = newReaders(2);
+        } else if (mReaderCount == mReaders.length) {
+            mReaders = java.util.Arrays.copyOf(mReaders, mReaderCount * 2);
+        }
+        mReaders[mReaderCount++] = ref;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static java.lang.ref.WeakReference<Canvas>[] newReaders(int n) {
+        return new java.lang.ref.WeakReference[n];
+    }
+
+    /** {@code canvas} replayed or dropped its pending draws. */
+    @Internal
+    public synchronized void removeReader(Canvas canvas) {
+        for (int i = 0; i < mReaderCount; i++) {
+            if (mReaders[i].get() == canvas) {
+                mReaders[i] = mReaders[--mReaderCount];
+                mReaders[mReaderCount] = null;
+                return;
+            }
+        }
+    }
+
+    /**
+     * Before these pixels change or are freed: replays the canvases whose pending draws read
+     * them, then this bitmap's own pending draws. Called with no lock held (each reader locks
+     * its own target, then this bitmap: the canvas lock order).
+     */
+    private void syncForWrite() {
+        java.lang.ref.WeakReference<Canvas>[] readers = null;
+        synchronized (this) {
+            if (mReaderCount > 0) {
+                readers = java.util.Arrays.copyOf(mReaders, mReaderCount);
+            }
+        }
+        if (readers != null) {
+            for (java.lang.ref.WeakReference<Canvas> r : readers) {
+                Canvas c = r.get();
+                if (c != null) {
+                    c.flushPending();
+                }
+            }
+        }
+        syncPending();
     }
 
     private static Bitmap wrapNew(long handle, int width, int height, Config config,
@@ -505,6 +578,7 @@ public final class Bitmap implements android.os.Parcelable {
     }
 
     public void recycle() {
+        syncForWrite();
         synchronized (this) {
             if (mWriter != null) {
                 mWriter.discard();
@@ -649,7 +723,7 @@ public final class Bitmap implements android.os.Parcelable {
     }
 
     public void setPixel(int x, int y, int color) {
-        syncPending();
+        syncForWrite();
         synchronized (DisplayList.HANDLE_LOCK) {
             checkRecycled("Can't call setPixel() on a recycled bitmap");
             checkMutable();
@@ -672,7 +746,7 @@ public final class Bitmap implements android.os.Parcelable {
 
     private void setPixelsUnchecked(int[] pixels, int offset, int stride, int x, int y,
             int width, int height) {
-        syncPending();
+        syncForWrite();
         synchronized (DisplayList.HANDLE_LOCK) {
             nSetPixels(mReleaser.handle, pixels, offset, stride, x, y, width, height);
         }
@@ -680,7 +754,7 @@ public final class Bitmap implements android.os.Parcelable {
     }
 
     public void eraseColor(int c) {
-        syncPending();
+        syncForWrite();
         synchronized (DisplayList.HANDLE_LOCK) {
             checkRecycled("Can't erase a recycled bitmap");
             checkMutable();
@@ -780,7 +854,7 @@ public final class Bitmap implements android.os.Parcelable {
         if (!src.isDirect() || src.capacity() < getByteCount()) {
             throw new IllegalArgumentException("Buffer not large enough for pixels");
         }
-        syncPending();
+        syncForWrite();
         synchronized (DisplayList.HANDLE_LOCK) {
             checkRecycled("Can't copy to a recycled bitmap");
             nWriteDirect(mReleaser.handle, src);
@@ -882,7 +956,7 @@ public final class Bitmap implements android.os.Parcelable {
             out.asIntBuffer().put(src);
             b.position(b.position() + (size >> 2));
         }
-        syncPending();
+        syncForWrite();
         synchronized (DisplayList.HANDLE_LOCK) {
             checkRecycled("copyPixelsFromBuffer called on recycled bitmap");
             nCopyPixelsFrom(mReleaser.handle, raw);
@@ -1006,7 +1080,7 @@ public final class Bitmap implements android.os.Parcelable {
         if (h == 0) {
             throw new OutOfMemoryError("cannot allocate a " + p0 + "x" + p1 + " bitmap");
         }
-        syncPending();
+        syncForWrite();
         synchronized (DisplayList.HANDLE_LOCK) {
             nFree(mReleaser.handle);
             mReleaser.handle = h;
