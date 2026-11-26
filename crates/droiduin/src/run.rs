@@ -507,6 +507,9 @@ pub(crate) fn class_path(framework: &Path, libraries: &[PathBuf]) -> OsString {
 ///   RAM (16 GB here): libraries that size caches from `Runtime.maxMemory()` (an `LruCache` of
 ///   an eighth) could grow to gigabytes, and G1 sizes its structures for that heap.
 ///   ActivityManager's large memory class reports it.
+/// - `-XX:MaxDirectMemorySize=64g`: direct `ByteBuffer`s are otherwise capped at the max
+///   heap, which `-Xmx` just lowered to 512 MB; Android doesn't cap them. A limit, not a
+///   reservation.
 ///
 /// Measured for settled RSS (`tests/bench/memory.sh --gpu`, medians, JDK 25, 64 GB machine;
 /// OpenCalc / Markor / Feeder / NewPipe at about 230 / 275 / 395 / 405 MB before):
@@ -545,6 +548,7 @@ pub(crate) fn class_path(framework: &Path, libraries: &[PathBuf]) -> OsString {
 /// work), `-XX:-UsePerfData`, `-Xss256k`, `-XX:MaxMetaspaceSize`.
 pub(crate) const VM_FLAGS: &[&str] = &[
     "-Xmx512m",
+    "-XX:MaxDirectMemorySize=64g",
     "-Xms16m",
     "-XX:TrimNativeHeapInterval=5000",
     "-XX:+IgnoreUnrecognizedVMOptions",

@@ -9,8 +9,9 @@
 //!   translation (`classes.jar`, rewritten when the APK or the translator changes) and the
 //!   VM flags that shape it (`run::VM_FLAGS`, then `-XX:` and heap options: the app's raised
 //!   memory limit and those given with `-J`; the creation gets them too; the heap's size
-//!   decides how the VM compresses object pointers, which the cache records). Anything else names another file, so a stale cache is never
-//!   mapped (HotSpot would print errors and run without any class sharing).
+//!   decides how the VM compresses object pointers, which the cache records). Anything else
+//!   names another file, so a stale cache is never mapped (HotSpot would print errors and run
+//!   without any class sharing).
 //! - `aot.aotconf`, the training data of the run that recorded it (`-XX:AOTMode=record`),
 //!   which HotSpot writes when the VM exits.
 //! - `aot.lock`: held by a recording run's processes for their lifetime and by the creation.
