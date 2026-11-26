@@ -42,7 +42,8 @@
 #   Companion's ILicensingService across apps and checks its license twice: the Companion
 #   gets a token for the account from microG's authenticator (droiduin-system's account
 #   manager, caller identity from the broker), asks the fake's checkLicense, and answers
-#   LICENSED and NOT_LICENSED with the signed data of each nonce.
+#   LICENSED and NOT_LICENSED with the signed data of each nonce;
+# - then, its clients gone, microG and the Companion exit (background limits, idle exit).
 # Startup and binding times are printed.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -232,7 +233,7 @@ Permission to android.permission.GET_ACCOUNTS: checked
 Permission to android.permission.POST_NOTIFICATIONS: checked
 Permission to android.permission.READ_PHONE_STATE: checked
 Permission to android.permission.RECEIVE_SMS: checked
-Permission to android.permission.SYSTEM_ALERT_WINDOW: unchecked
+Permission to android.permission.SYSTEM_ALERT_WINDOW: checked
 Permission to interact with work profile: checked
 Battery optimizations ignored: checked" "$results"
 
@@ -300,6 +301,23 @@ for want in "POST android.googleapis.com/auth" "GET play-fe.googleapis.com/fdfe/
         fail=1
     fi
 done
+
+# Its clients gone, microG (started in the background for them) and the Companion exit:
+# within Android's background settle time (60 s) plus the idle time, had they started
+# services of their own.
+waited=0
+for pkg in com.google.android.gms com.android.vending; do
+    lock="$t/prefix/data/data/$pkg/.droiduin_launch.lock"
+    while [ -f "$lock" ] && ! flock -n "$lock" true && [ $waited -lt 150 ]; do
+        sleep 1
+        waited=$((waited + 1))
+    done
+    if [ -f "$lock" ] && ! flock -n "$lock" true; then
+        echo "FAIL: $pkg still runs with no client" >&2
+        fail=1
+    fi
+done
+echo "  microG exited ${waited} s after its last client"
 
 if [ $fail != 0 ]; then
     echo "logs: $t/selfcheck.log $t/client.log $t/signin.log $t/lvl.log $t/prefix/log/" >&2

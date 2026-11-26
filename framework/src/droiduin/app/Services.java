@@ -28,7 +28,8 @@ import java.util.concurrent.Executor;
  * ({@code onRebind} next time if it returned true), and {@code onDestroy} once the service is
  * neither started nor bound with {@code BIND_AUTO_CREATE}. Binders are the service's own
  * objects: {@code onServiceConnected} hands over exactly what {@code onBind} returned.
- * Services live as long as the process; nothing restarts them. A service of another of the
+ * Services live as long as the process (started ones of a process in the background are
+ * stopped by background limits, see {@link AppThread}); nothing restarts them. A service of another of the
  * app's processes ({@link Processes}) is started there if that process runs; binding and
  * stopping stay in this process. Services declared {@code android:isolatedProcess} are
  * refused (start returns null, bind false): see {@link #refuseIsolated}. An intent none of the
@@ -67,6 +68,8 @@ public final class Services {
         final ComponentName name;
         Service service;
         boolean started;
+        /** It called {@code startForeground} (and not {@code stopForeground} since). */
+        boolean foreground;
         int lastStartId;
         final ArrayList<Binding> bindings = new ArrayList<>();
 
@@ -460,10 +463,57 @@ public final class Services {
         });
     }
 
-    /** Whether no service runs (none created, started or bound). */
-    static boolean isIdle() {
+    /** {@code startForeground}/{@code stopForeground} of {@code service}. */
+    public static void foreground(Service service, boolean on) {
         synchronized (sLock) {
-            return sRecords.isEmpty();
+            for (Record r : sRecords.values()) {
+                if (r.service == service) {
+                    r.foreground = on;
+                }
+            }
+        }
+        AppThread.idle();
+    }
+
+    /** Whether a service runs in the foreground (any thread). */
+    static boolean hasForeground() {
+        synchronized (sLock) {
+            for (Record r : sRecords.values()) {
+                if (r.foreground && r.service != null) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    /** Whether a service is started (not stopped since). */
+    static boolean anyStarted() {
+        synchronized (sLock) {
+            for (Record r : sRecords.values()) {
+                if (r.started) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    /**
+     * The app went idle in the background (see {@link AppThread}): as AOSP's
+     * {@code ActiveServices.stopInBackgroundLocked}, every started service not in the
+     * foreground is stopped ({@code onDestroy} unless still bound).
+     */
+    static void stopInBackground() {
+        synchronized (sLock) {
+            for (Record r : sRecords.values()) {
+                if (r.started && !r.foreground) {
+                    Log.w(TAG, "Stopping service due to app idle: "
+                            + r.name.flattenToShortString());
+                    r.started = false;
+                    postDestroyIfUnused(r);
+                }
+            }
         }
     }
 }

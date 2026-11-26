@@ -4,7 +4,8 @@ package android.app;
  * Base class of the app's services. {@code droiduin.app.Services} creates them in this
  * process and drives their lifecycle on the main thread; there is no binder, so
  * {@link #onBind} returns the object clients get. {@link #startForeground} posts its
- * notification as an ongoing one.
+ * notification as an ongoing one; a foreground service keeps the app's process running with
+ * no window, and exempts it from background limits ({@code droiduin.app.AppThread}).
  */
 public abstract class Service extends android.content.ContextWrapper implements android.content.ComponentCallbacks2 {
     public static final int START_CONTINUATION_MASK = 15;
@@ -71,6 +72,7 @@ public abstract class Service extends android.content.ContextWrapper implements 
         mForegroundServiceType = p2;
         p1.flags |= Notification.FLAG_FOREGROUND_SERVICE | Notification.FLAG_ONGOING_EVENT;
         NotificationManager.get(this).notify(p0, p1);
+        droiduin.app.Services.foreground(this, true);
     }
     @Deprecated public final void stopForeground(boolean p0) {
         stopForeground(p0 ? STOP_FOREGROUND_REMOVE : STOP_FOREGROUND_LEGACY);
@@ -82,6 +84,7 @@ public abstract class Service extends android.content.ContextWrapper implements 
         mForegroundId = 0;
         mForegroundNotification = null;
         mForegroundServiceType = 0;
+        droiduin.app.Services.foreground(this, false);
     }
     public final void stopSelf() {
         stopSelf(-1);

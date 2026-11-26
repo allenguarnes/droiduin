@@ -18,5 +18,6 @@
         <activity android:name=".ShownActivity" android:exported="false" />
         <receiver android:name=".PrivateReceiver" android:exported="false" />
         <service android:name=".PendingService" android:exported="false" />
+        <service android:name=".PlayerService" android:exported="false" />
     </application>
 </manifest>

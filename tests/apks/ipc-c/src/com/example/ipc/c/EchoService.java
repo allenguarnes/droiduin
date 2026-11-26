@@ -15,7 +15,8 @@ import android.util.Log;
  * provider and {@link #REVOKE} revokes one package's; {@link #SEND_PI} answers a
  * PendingIntent's creator, then sends it; {@link #HOLD} keeps a PendingIntent under a name
  * and {@link #FIRE} sends them all (ipc-b asks, once ipc-a is gone), answering a summary
- * line; {@link #KILL} kills this process (for a service restart).
+ * line; {@link #KILL} kills this process (for a service restart); {@link #LINGER} starts
+ * {@link LingerService} in the given mode.
  */
 public class EchoService extends Service {
     static final String TAG = "IpcC";
@@ -26,6 +27,7 @@ public class EchoService extends Service {
     static final int HOLD = 5;
     static final int KILL = 6;
     static final int FIRE = 7;
+    static final int LINGER = 8;
     private static final java.util.HashMap<String, PendingIntent> sHeld =
             new java.util.HashMap<>();
 
@@ -76,6 +78,11 @@ public class EchoService extends Service {
                     return true;
                 case FIRE:
                     reply.writeString(fire());
+                    return true;
+                case LINGER:
+                    startService(new Intent(EchoService.this, LingerService.class)
+                            .putExtra("mode", data.readString()));
+                    reply.writeInt(1);
                     return true;
                 default:
                     return false;

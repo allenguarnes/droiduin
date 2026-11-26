@@ -37,7 +37,7 @@ final class RemoteServices {
     /** Client connections bound to other apps' services. */
     private static final IdentityHashMap<ServiceConnection, Dispatcher> sDispatchers =
             new IdentityHashMap<>();
-    /** Host bindings by broker id. */
+    /** Host bindings by broker id (guarded by itself; changed on the main thread). */
     private static final HashMap<Long, ServiceConnection> sHosted = new HashMap<>();
 
     private RemoteServices() {}
@@ -123,7 +123,11 @@ final class RemoteServices {
             }
         }
         new Handler(android.os.Looper.getMainLooper()).post(() -> {
-            for (Long id : new java.util.ArrayList<>(sHosted.keySet())) {
+            java.util.ArrayList<Long> ids;
+            synchronized (sHosted) {
+                ids = new java.util.ArrayList<>(sHosted.keySet());
+            }
+            for (Long id : ids) {
                 hostUnbind(id);
             }
         });
@@ -208,15 +212,29 @@ final class RemoteServices {
             @Override
             public void onServiceDisconnected(ComponentName name) {}
         };
-        sHosted.put(id, c);
+        synchronized (sHosted) {
+            sHosted.put(id, c);
+        }
         if (!Services.bind(intent, c, Context.BIND_AUTO_CREATE, null)) {
-            sHosted.remove(id);
+            synchronized (sHosted) {
+                sHosted.remove(id);
+            }
             publish(id, null);
         }
     }
 
+    /** Whether another app is bound to one of this app's services (any thread). */
+    static boolean hosting() {
+        synchronized (sHosted) {
+            return !sHosted.isEmpty();
+        }
+    }
+
     static void hostUnbind(long id) {
-        ServiceConnection c = sHosted.remove(id);
+        ServiceConnection c;
+        synchronized (sHosted) {
+            c = sHosted.remove(id);
+        }
         if (c == null) {
             return;
         }

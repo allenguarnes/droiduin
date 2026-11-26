@@ -22,15 +22,24 @@
 //!
 //! The framework comes from `--framework <dir>`, else `../framework` beside this binary
 //! (`target/framework` for a cargo build). Every file is written under a temporary name and
-//! renamed, so running setup again replaces an install in place.
+//! renamed, so running setup again replaces an install in place: processes still running the
+//! previous version keep the files they opened (the old inodes), never a half-written one.
+//!
+//! Then the prefix's background processes move to the new version, as a phone reboots after a
+//! system update ([`restart_background`]): apps not in use (no window, no foreground service)
+//! are stopped and start again, on this version, when something needs them; the broker is
+//! stopped (apps connect to the next one, which systemd's socket or the next app starts, and
+//! register again, as after a broker crash). Apps in use keep running and are listed, to be
+//! restarted by the user.
 
 use std::{
     env, fs, io,
+    os::unix::ffi::OsStrExt as _,
     path::{Path, PathBuf},
     process::Command,
 };
 
-use prefix::{Prefix, packages};
+use prefix::{APP_INSTANCE, Prefix, instance, packages};
 
 use crate::{Result, USAGE, desktop};
 
@@ -158,6 +167,7 @@ pub fn run(args: &[String]) -> Result<()> {
     if let Err(e) = crate::ffmpeg::encoder_cache::probe_in_helper(&prefix.root) {
         eprintln!("droiduin: media encoders were not probed: {e}");
     }
+    restart_background(&prefix);
     // The `droiduin` a shell runs: the first on PATH. Another one (an old `cargo install`)
     // there would shadow this installation.
     let first = env::var_os("PATH").and_then(|p| {
@@ -200,7 +210,123 @@ fn hub_entry(exec: &[String]) -> String {
     out
 }
 
-/// Copies `src` to `dst` through `<dst>.tmp` (permissions included). Returns `dst`.
+/// The state file each app process keeps in its data dir, before its process index
+/// (`droiduin.app.AppThread`): "foreground" while it has an activity task or a foreground
+/// service, else "background".
+const APP_STATE: &str = ".droiduin_state.";
+
+/// Moves the prefix's background processes to the version just installed (see the module
+/// doc).
+fn restart_background(prefix: &Prefix) {
+    let mut in_use = Vec::new();
+    for package in packages::read(&prefix.packages_list()).unwrap_or_default() {
+        let dir = prefix.data_dir(&package.name);
+        if !instance::running(&dir, APP_INSTANCE) {
+            continue;
+        }
+        if app_in_use(&dir) {
+            in_use.push(package.name);
+            continue;
+        }
+        // It starts again, on this version, when something needs it.
+        if let Err(e) = crate::stop::run(std::slice::from_ref(&package.name)) {
+            eprintln!("droiduin: {e}");
+            in_use.push(package.name);
+        }
+    }
+    for pid in broker_pids(&prefix.root) {
+        // SAFETY: kill(2) of this user's droiduin-system of this prefix (`broker_pids`).
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+        println!("Restarted droiduin-system (apps connect to the new one)");
+    }
+    if !in_use.is_empty() {
+        println!(
+            "Still running the previous version: {} (restart them to update)",
+            in_use.join(", ")
+        );
+    }
+}
+
+/// Whether the running app in data dir `dir` is in use: one of its processes says so in its
+/// state file ([`APP_STATE`]). Versions before state files wrote none: then an app the broker
+/// started in the background (`run --background`, the instance holder's command line) counts
+/// as not in use, any other as in use.
+fn app_in_use(dir: &Path) -> bool {
+    let mut stated = false;
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let is_state = name.to_str().is_some_and(|n| {
+            n.strip_prefix(APP_STATE)
+                .is_some_and(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit()))
+        });
+        if !is_state {
+            continue;
+        }
+        stated = true;
+        if fs::read_to_string(entry.path()).is_ok_and(|s| s.trim() == "foreground") {
+            return true;
+        }
+    }
+    if stated {
+        return false;
+    }
+    let cmdline = instance::holder(dir, APP_INSTANCE)
+        .and_then(|pid| fs::read(format!("/proc/{pid}/cmdline")).ok());
+    !cmdline.is_some_and(|c| c.split(|&b| b == 0).any(|arg| arg == b"--background"))
+}
+
+/// This user's running `droiduin-system` processes of the prefix at `root`: the prefix each
+/// serves is the one its environment names (`DROIDUIN_ROOT`, relative to its working
+/// directory; else `~/.droiduin`), as `Prefix::from_env` reads it there.
+fn broker_pids(root: &Path) -> Vec<i32> {
+    use std::os::unix::fs::MetadataExt as _;
+    // SAFETY: getuid(2) has no failure and no memory effects.
+    let me = unsafe { libc::getuid() };
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_owned());
+    let mut found = Vec::new();
+    for entry in fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|p| p.parse::<i32>().ok())
+        else {
+            continue;
+        };
+        let proc = entry.path();
+        let ours = fs::metadata(&proc).is_ok_and(|m| m.uid() == me);
+        let broker =
+            fs::read_to_string(proc.join("comm")).is_ok_and(|c| c.trim_end() == "droiduin-system");
+        if !ours || !broker {
+            continue;
+        }
+        let Ok(environ) = fs::read(proc.join("environ")) else {
+            continue;
+        };
+        let var = |name: &[u8]| {
+            environ.split(|&b| b == 0).find_map(|kv| {
+                kv.strip_prefix(name)?
+                    .strip_prefix(b"=")
+                    .filter(|v| !v.is_empty())
+                    .map(|v| PathBuf::from(std::ffi::OsStr::from_bytes(v)))
+            })
+        };
+        let served = match var(b"DROIDUIN_ROOT") {
+            Some(r) if r.is_relative() => fs::read_link(proc.join("cwd")).map(|cwd| cwd.join(r)),
+            Some(r) => Ok(r),
+            None => var(b"HOME")
+                .map(|h| h.join(".droiduin"))
+                .ok_or_else(|| io::ErrorKind::NotFound.into()),
+        };
+        if served
+            .and_then(|p| p.canonicalize())
+            .is_ok_and(|p| p == root)
+        {
+            found.push(pid);
+        }
+    }
+    found
+}
+
 /// Installs and starts the broker's systemd user units (socket activation), when the user
 /// has a systemd instance; the units written. Failures leave the on-demand start in place.
 fn broker_units(bin: &Path) -> Vec<PathBuf> {
@@ -262,6 +388,8 @@ fn broker_units(bin: &Path) -> Vec<PathBuf> {
     written
 }
 
+/// Copies `src` to `dst` through `<dst>.tmp` (permissions included): a new file renamed over
+/// the old one, so running processes keep the old one whole. Returns `dst`.
 fn copy_file(src: &Path, dst: &Path) -> Result<PathBuf> {
     let tmp = tmp_path(dst);
     fs::copy(src, &tmp).map_err(|e| format!("{}: {e}", src.display()))?;
@@ -270,7 +398,8 @@ fn copy_file(src: &Path, dst: &Path) -> Result<PathBuf> {
 }
 
 /// Replaces the directory `dst` with a copy of the files directly in `src` (built in
-/// `<dst>.tmp`, then swapped in). Returns `dst`.
+/// `<dst>.tmp`, then swapped in by two renames, the old one moved aside to `<dst>.old` and
+/// removed after: `dst` is missing only between the renames). Returns `dst`.
 fn copy_dir(src: &Path, dst: &Path) -> Result<PathBuf> {
     let tmp = tmp_path(dst);
     remove_dir(&tmp)?;
@@ -282,8 +411,16 @@ fn copy_dir(src: &Path, dst: &Path) -> Result<PathBuf> {
             fs::copy(entry.path(), tmp.join(entry.file_name()))?;
         }
     }
-    remove_dir(dst)?;
+    let mut old = dst.as_os_str().to_owned();
+    old.push(".old");
+    let old = PathBuf::from(old);
+    remove_dir(&old)?;
+    match fs::rename(dst, &old) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
     fs::rename(&tmp, dst)?;
+    remove_dir(&old)?;
     Ok(dst.to_owned())
 }
 
@@ -303,6 +440,19 @@ fn remove_dir(dir: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_in_use_follows_its_processes_state_files() {
+        let dir = env::temp_dir().join(format!("droiduin-setup-state-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(".droiduin_state.0"), "background\n").unwrap();
+        // A temporary file of a write in progress is not a state.
+        fs::write(dir.join(".droiduin_state.1.tmp"), "foreground\n").unwrap();
+        assert!(!app_in_use(&dir));
+        fs::write(dir.join(".droiduin_state.1"), "foreground\n").unwrap();
+        assert!(app_in_use(&dir));
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn hub_entry_runs_the_installed_binary() {

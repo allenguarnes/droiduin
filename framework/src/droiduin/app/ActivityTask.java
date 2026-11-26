@@ -139,6 +139,8 @@ public final class ActivityTask {
             }
         });
         sCurrent = this;
+        // In use now: the background clock and setup's state file (AppThread).
+        AppThread.idle();
     }
 
     /**
@@ -783,6 +785,13 @@ public final class ActivityTask {
         if (mWindow != null) {
             mWindow.close();
         }
+        if (sCurrent == this && Processes.isMainProcess() && !AppThread.attached()
+                && Services.hasForeground()) {
+            // A foreground service keeps the process, as Android keeps a removed task's
+            // process with one (ActivityTaskSupervisor.killTaskProcessesIfPossible): it runs
+            // on attached, so it ends once idle.
+            AppThread.attach();
+        }
         if (AppThread.attached()) {
             // The process hosts components for other apps: it ends once idle (AppThread),
             // and a later activity start opens a new task.
@@ -792,6 +801,7 @@ public final class ActivityTask {
             AppThread.idle();
             return;
         }
+        AppThread.exiting();
         final Runnable quit = new Runnable() {
             @Override
             public void run() {

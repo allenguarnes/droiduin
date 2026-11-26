@@ -23,6 +23,9 @@ import java.util.concurrent.TimeUnit;
  * rules, then exits: ipc-b sends them later, ipc-a no longer running;
  * <li>service-restart: binds ipc-c's service, has its process killed, and is disconnected,
  * then connected again to the restarted service;
+ * <li>linger-plain, linger-foreground: binds ipc-c's service, which starts a service of its
+ * own (as a foreground service, or not), and exits;
+ * <li>player: starts its own foreground service (a music player's), and its task ends;
  * <li>display: starts ipc-c's activity, from inside the test's cage;
  * <li>restart: after the test killed droiduin-system, finds ipc-b's service and reaches its
  * runtime receiver, which ipc-b registered again on its new connection.
@@ -48,6 +51,12 @@ public class BrokerActivity extends Activity {
                         pending();
                     } else if ("service-restart".equals(step)) {
                         serviceRestart();
+                    } else if ("linger-plain".equals(step)) {
+                        linger("plain");
+                    } else if ("linger-foreground".equals(step)) {
+                        linger("foreground");
+                    } else if ("player".equals(step)) {
+                        startService(new Intent(BrokerActivity.this, PlayerService.class));
                     } else if ("display".equals(step)) {
                         display();
                     } else if ("restart".equals(step)) {
@@ -164,6 +173,12 @@ public class BrokerActivity extends Activity {
         log("service restart disconnected " + gone + " connected again " + back
                 + " new binder " + (c.binder != first) + " echo " + (echo != null
                 && echo.startsWith("echo:again:")));
+        unbindService(c);
+    }
+
+    private void linger(String mode) throws Exception {
+        Conn c = bindC();
+        log("linger " + mode + " " + (transact(c.binder, 8, mode, null) == 1));
         unbindService(c);
     }
 
