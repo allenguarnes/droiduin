@@ -687,11 +687,6 @@ public final class Launcher {
             startLaunches(packageName, null, mainLooper);
             Processes.startInbox(new Handler(mainLooper), loader);
             AppThread.attach();
-            if (startKind == 0 && args.length > 10
-                    && Processes.indexOf(args[10]) != Processes.index()) {
-                // A launch for another process, taken while no main process ran.
-                attachFor(args[10]);
-            }
             Looper.loop();
             return;
         }

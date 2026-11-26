@@ -23,8 +23,9 @@ import java.io.IOException;
  *
  * <p>A process attaches ({@link #attach}) when the broker starts the app in the background
  * for it ({@code droiduin run --background [--process <name>]}: no window until an activity
- * starts) or asks a running app for it (a launch message, which the main process passes to
- * another process as an envelope, starting it if needed); the main process also when its
+ * starts) or asks a running app for it (a launch message, which reaches another process
+ * than the main one as an envelope, from the main process or, while none runs, from the
+ * supervisor, starting it if needed); the main process also when its
  * task ends while a foreground service runs. A process asked while it is attached attaches
  * again: the broker that asks is not the one it knew (that one ended, and this process did
  * not reach its successor). An attached process does not end with its last activity: once

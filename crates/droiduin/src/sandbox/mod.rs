@@ -116,8 +116,8 @@ pub(crate) struct Setup<'a> {
     pub processes: &'a [String],
     /// The index of the process to start first.
     pub first: usize,
-    /// The launch socket, which the supervisor watches while no main process runs.
-    pub listener: Option<std::os::fd::BorrowedFd<'a>>,
+    /// The launch socket, which the supervisor serves while no main process runs.
+    pub listener: Option<&'a prefix::instance::Primary>,
 }
 
 /// One app's sandbox, from its permissions at launch.

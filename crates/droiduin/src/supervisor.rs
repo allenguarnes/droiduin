@@ -33,12 +33,16 @@
 //! the envelope already in its inbox ([`Start::Envelope`]), and its startup reads it there.
 //! Envelopes come from the framework (`droiduin.app.Processes`): the xdg-activation token, a
 //! NUL, binder names, a NUL, then a `Parcel` that starts with the envelope's kind; only
-//! [`first_envelope`] looks into one, in the new process.
+//! [`first_envelope`] looks into one, in the new process. The one envelope the supervisor
+//! makes itself is [`ATTACH_ENVELOPE`].
 //!
 //! Requests run one at a time in arrival order, and a process's requests are all handled
 //! before its exit counts, so a process may start another and exit at once (crash screens).
-//! While no main process runs, the supervisor also watches the launch socket (`launch`): a
-//! desktop launch then forks a main process ([`Start::Launch`]) that takes it. The supervisor
+//! While no main process runs, the supervisor also serves the launch socket (`launch`), one
+//! message per wake: a background start for another process than the main one (the broker's
+//! `run --background --process <name>`) becomes an [`ATTACH_ENVELOPE`] for that process,
+//! started for it if it does not run; a stop request ends the app; any other launch forks a
+//! main process ([`Start::Launch`]) that takes the message ([`take_launch`]). The supervisor
 //! forwards termination signals to every app process, reaps orphans (a sandboxed app's
 //! `exec-native` children) without counting them, and exits with the status of the last app
 //! process once none is left.
@@ -49,14 +53,16 @@
 
 use std::{
     fs, io,
-    os::fd::{AsRawFd as _, BorrowedFd, FromRawFd as _, OwnedFd, RawFd},
+    os::fd::{AsFd as _, AsRawFd as _, FromRawFd as _, OwnedFd, RawFd},
     path::PathBuf,
     sync::{
-        OnceLock,
+        Mutex, OnceLock,
         atomic::{AtomicI32, Ordering},
     },
     time::{Duration, Instant},
 };
+
+use prefix::instance::{Primary, Request as LaunchRequest};
 
 /// Most processes an app gets; the manifest's further process names run in the main process.
 pub(crate) const MAX_PROCESSES: usize = system::index::MAX_PROCESSES;
@@ -75,14 +81,19 @@ pub(crate) const CLOSING_EVERY: Duration = Duration::from_millis(500);
 /// How long a process with a close pending may stay silent before the app is stopped.
 const CLOSING_SILENCE: Duration = Duration::from_secs(3);
 
+/// The envelope that has a process attach to `droiduin-system`, as `droiduin.app.Processes`
+/// writes it (`attach`): no token, no binder names, then the parcel: the kind (`ATTACH`, 2)
+/// and an empty intent array, both little-endian `i32`s.
+const ATTACH_ENVELOPE: &[u8] = &[0, 0, 2, 0, 0, 0, 0, 0, 0, 0];
+
 /// How an app process came to be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Start {
     /// The process the `run` that started the app is for: the main process, or the one a
     /// background start names (`run --background --process`).
     First,
-    /// A main process for a desktop launch while none ran: the launch waits on the launch
-    /// socket.
+    /// A main process for a launch while none ran: the launch's message is
+    /// [`take_launch`]'s.
     Launch,
     /// Started for the envelope that waits in its inbox.
     Envelope,
@@ -102,6 +113,26 @@ struct Channel {
 }
 
 static CHANNEL: OnceLock<Channel> = OnceLock::new();
+
+/// The launch a [`Start::Launch`] process was forked for.
+static LAUNCH: Mutex<Option<LaunchRequest>> = Mutex::new(None);
+
+/// The launch request this [`Start::Launch`] process was started for, once.
+pub(crate) fn take_launch() -> Option<LaunchRequest> {
+    LAUNCH.lock().ok()?.take()
+}
+
+/// The process index a launch `message` (the activation token, then the intent options)
+/// names with `--background --process <name>`, when it is another than the main one.
+fn background_process(message: &[String], names: &[String]) -> Option<usize> {
+    let [_, background, process, name, ..] = message else {
+        return None;
+    };
+    if background != "--background" || process != "--process" {
+        return None;
+    }
+    names.iter().skip(1).position(|n| n == name).map(|i| i + 1)
+}
 
 /// Sends `envelope` for process `header` (its index) to the supervisor. Returns once it is queued: the sender may exit right after.
 pub(crate) fn send(header: u16, envelope: &[u8]) -> io::Result<()> {
@@ -289,8 +320,8 @@ struct Child {
 
 struct Supervisor<'a> {
     names: &'a [String],
-    /// The launch socket, watched while no main process runs.
-    listener: Option<BorrowedFd<'a>>,
+    /// The launch socket, served while no main process runs.
+    listener: Option<&'a Primary>,
     /// The supervisor's end of the control socket, and the end app processes share.
     control: OwnedFd,
     shared: OwnedFd,
@@ -305,7 +336,7 @@ struct Supervisor<'a> {
 pub(crate) fn supervise(
     names: &[String],
     first: usize,
-    listener: Option<BorrowedFd>,
+    listener: Option<&Primary>,
     enter: impl FnOnce() -> io::Result<()>,
 ) -> Role {
     let (control, shared) = seqpacket().unwrap_or_else(|e| {
@@ -350,7 +381,7 @@ impl Supervisor<'_> {
         );
         let watch = self.listener.filter(|_| self.children[0].is_none());
         if let Some(l) = watch {
-            fds.push(pollfd(l.as_raw_fd()));
+            fds.push(pollfd(l.as_fd().as_raw_fd()));
         }
         let deadline = self
             .children
@@ -379,10 +410,10 @@ impl Supervisor<'_> {
             );
             self.stop(true);
         }
-        let launch = watch.is_some() && fds.last().is_some_and(|f| f.revents != 0);
-        if launch
+        if let Some(l) = watch
+            && fds.last().is_some_and(|f| f.revents != 0)
             && self.children[0].is_none()
-            && let Some(role) = self.start(0, Start::Launch, None)
+            && let Some(role) = self.launch(l)
         {
             return Some(role);
         }
@@ -452,22 +483,57 @@ impl Supervisor<'_> {
                         c.closing = pending.then(|| Instant::now() + CLOSING_SILENCE);
                     }
                 }
-                Ok(Request::Deliver { index, envelope }) => match &self.children[index] {
-                    // Not waiting on a stuck process: the supervisor serves them all.
-                    Some(c) => {
-                        if let Err(e) = send_on(&c.inbox, envelope, libc::MSG_DONTWAIT) {
-                            eprintln!("W/droiduin: envelope for {} lost: {e}", self.names[index]);
-                        }
+                Ok(Request::Deliver { index, envelope }) => {
+                    if let Some(role) = self.deliver(index, envelope) {
+                        return Some(role);
                     }
-                    None => {
-                        if let Some(role) = self.start(index, Start::Envelope, Some(envelope)) {
-                            return Some(role);
-                        }
-                    }
-                },
+                }
                 Err(why) => eprintln!("W/droiduin: request dropped: {why}"),
             }
         }
+    }
+
+    /// Gives process `index` `envelope`, starting it if it does not run; `Some` in the newly
+    /// forked process.
+    fn deliver(&mut self, index: usize, envelope: &[u8]) -> Option<Role> {
+        match &self.children[index] {
+            // Not waiting on a stuck process: the supervisor serves them all.
+            Some(c) => {
+                if let Err(e) = send_on(&c.inbox, envelope, libc::MSG_DONTWAIT) {
+                    eprintln!("W/droiduin: envelope for {} lost: {e}", self.names[index]);
+                }
+                None
+            }
+            None => self.start(index, Start::Envelope, Some(envelope)),
+        }
+    }
+
+    /// Takes one message from launch socket `primary` while no main process runs (see the
+    /// module docs); `Some` in a newly forked app process.
+    fn launch(&mut self, primary: &Primary) -> Option<Role> {
+        let request = match primary.accept() {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("W/droiduin: launch request dropped: {e}");
+                return None;
+            }
+        };
+        if crate::launch::is_stop(&request.message) {
+            eprintln!("I/droiduin: stop requested");
+            let _ = request.reply("stopping");
+            self.stop(false);
+        }
+        if let Some(index) = background_process(&request.message, self.names) {
+            let _ = request.reply("delivered");
+            return self.deliver(index, ATTACH_ENVELOPE);
+        }
+        let role = self.start(0, Start::Launch, None)?;
+        // In the new main process, which answers it. (The supervisor's copy of the
+        // connection closed as this returned `None` there.)
+        if let Ok(mut launch) = LAUNCH.lock() {
+            *launch = Some(request);
+        }
+        Some(role)
     }
 
     /// Sends `sig` to app process `pid`; a SIGKILL is waited for.
@@ -763,6 +829,28 @@ mod tests {
         assert_eq!(parse(&request(SIGNAL, &body), 1), Err("bad signal request"));
         let body = [(-1i32).to_le_bytes(), 9i32.to_le_bytes()].concat();
         assert_eq!(parse(&request(SIGNAL, &body), 1), Err("bad signal request"));
+    }
+
+    #[test]
+    fn finds_the_process_of_a_background_launch() {
+        let names = ["app".to_owned(), "app:a".to_owned(), "app:b".to_owned()];
+        let message = |opts: &[&str]| -> Vec<String> {
+            std::iter::once("token")
+                .chain(opts.iter().copied())
+                .map(str::to_owned)
+                .collect()
+        };
+        let index = |opts: &[&str]| background_process(&message(opts), &names);
+        assert_eq!(index(&["--background", "--process", "app:b"]), Some(2));
+        // The main process, a name the app does not have and other launches: a main process
+        // takes them.
+        assert_eq!(index(&["--background", "--process", "app"]), None);
+        assert_eq!(index(&["--background", "--process", "app:c"]), None);
+        assert_eq!(index(&["--background"]), None);
+        assert_eq!(index(&["--action", "--process", "app:b"]), None);
+        assert_eq!(index(&[]), None);
+        assert_eq!(background_process(&[], &names), None);
+        assert_eq!(token_and_kind(ATTACH_ENVELOPE), (String::new(), 2));
     }
 
     #[test]
