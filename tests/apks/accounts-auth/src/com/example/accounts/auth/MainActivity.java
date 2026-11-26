@@ -6,7 +6,10 @@ import android.app.Activity;
 import android.os.Bundle;
 import android.util.Log;
 
-/** Setup: the owner adds ada explicitly, with a password, user data and a cached token. */
+/**
+ * Setup: the owner adds ada explicitly, with a password, user data and a cached token, then
+ * carol through its own authenticator from this activity (AuthActivity, in another process).
+ */
 public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
@@ -32,7 +35,17 @@ public class MainActivity extends Activity {
         log("authenticator " + types);
         log("accounts " + am.getAccountsByType(Authenticator.TYPE).length + " visibility client "
                 + am.getAccountVisibility(ada, "com.example.accounts.client"));
-        finish();
+        Bundle options = new Bundle();
+        options.putString("name", "carol");
+        am.addAccount(Authenticator.TYPE, null, null, options, this, future -> {
+            try {
+                log("in-app added " + future.getResult().getString(AccountManager.KEY_ACCOUNT_NAME)
+                        + " accounts " + am.getAccountsByType(Authenticator.TYPE).length);
+            } catch (Exception e) {
+                log("in-app add failed " + e);
+            }
+            finish();
+        }, null);
     }
 
     private static void log(String s) {

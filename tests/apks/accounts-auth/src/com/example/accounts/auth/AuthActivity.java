@@ -7,7 +7,10 @@ import android.app.Activity;
 import android.os.Bundle;
 import android.util.Log;
 
-/** The "sign-in screen": adds bob, visible to the client, and answers the request. */
+/**
+ * The "sign-in screen" (its own process): adds the account named in the request's options
+ * (bob by default, visible to the client), and answers the request.
+ */
 public class AuthActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
@@ -15,10 +18,13 @@ public class AuthActivity extends Activity {
         AccountAuthenticatorResponse response =
                 getIntent().getParcelableExtra(AccountManager.KEY_ACCOUNT_AUTHENTICATOR_RESPONSE);
         AccountManager am = AccountManager.get(this);
-        Account bob = new Account("bob", Authenticator.TYPE);
+        String name = getIntent().getStringExtra("name");
+        Account bob = new Account(name != null ? name : "bob", Authenticator.TYPE);
         boolean added = am.addAccountExplicitly(bob, "pw", null);
-        am.setAccountVisibility(bob, "com.example.accounts.client",
-                AccountManager.VISIBILITY_VISIBLE);
+        if (name == null) {
+            am.setAccountVisibility(bob, "com.example.accounts.client",
+                    AccountManager.VISIBILITY_VISIBLE);
+        }
         Log.d("AccountsAuth", "AuthActivity added " + added + " response " + (response != null));
         Bundle result = new Bundle();
         result.putString(AccountManager.KEY_ACCOUNT_NAME, bob.name);

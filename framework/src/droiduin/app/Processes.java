@@ -3,6 +3,7 @@ package droiduin.app;
 import android.content.Intent;
 import android.content.pm.ComponentInfo;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.Parcel;
 import android.util.Log;
 
@@ -23,9 +24,13 @@ import java.nio.charset.StandardCharsets;
  * ({@link ActivityTask}), which starts the target process if it does not run, and a service
  * start ({@link Services}), dropped when the target does not run. Sending returns once the
  * supervisor has the envelope, so the sender may exit right after (crash screens,
- * ProcessPhoenix). An envelope is the xdg-activation token (UTF-8, empty for none), a NUL, then
- * a {@link Parcel}: the kind, then the intents. There are no results, bindings or broadcasts
- * across processes.
+ * ProcessPhoenix). An envelope is the xdg-activation token (UTF-8, empty for none), a NUL, the
+ * names of the parcel's binders (one per line, empty for an entry that is none), a NUL, then
+ * a {@link Parcel}: the kind, then the intents. Binders in the intents (an account
+ * authenticator's response, a result receiver) are registered with droiduin-system under those
+ * names ({@code <package>/xprocess.<n>}, kept for the process's life) and looked up by the
+ * receiving process; file descriptors don't cross. There are no results, bindings or
+ * broadcasts across processes.
  *
  * <p>A process started for an envelope reads it first ({@link #receive}); later ones arrive on
  * the inbox thread ({@link #startInbox}) and run on the main thread. A process other than the
@@ -103,15 +108,25 @@ public final class Processes {
 
     private static boolean send(int header, String token, Parcel p) {
         byte[] body;
+        StringBuilder names = new StringBuilder();
         try {
-            body = p.marshall();
+            java.util.List<Object> objects = p.envelopeObjects();
+            for (int i = 0; i < objects.size(); i++) {
+                if (i > 0) {
+                    names.append('\n');
+                }
+                names.append(register(objects.get(i)));
+            }
+            body = p.marshallData();
         } finally {
             p.recycle();
         }
         byte[] t = (token == null ? "" : token).getBytes(StandardCharsets.UTF_8);
-        byte[] envelope = new byte[t.length + 1 + body.length];
+        byte[] n = names.toString().getBytes(StandardCharsets.UTF_8);
+        byte[] envelope = new byte[t.length + 1 + n.length + 1 + body.length];
         System.arraycopy(t, 0, envelope, 0, t.length);
-        System.arraycopy(body, 0, envelope, t.length + 1, body.length);
+        System.arraycopy(n, 0, envelope, t.length + 1, n.length);
+        System.arraycopy(body, 0, envelope, t.length + n.length + 2, body.length);
         if (Log.DIAGNOSTICS) {
             Log.i(TAG, "Envelope for " + sNames[header & ~IF_RUNNING] + " (" + envelope.length
                     + " bytes)");
@@ -125,6 +140,41 @@ public final class Processes {
      */
     public static boolean signal(int pid, int signal) {
         return nSignal(pid, signal);
+    }
+
+    private static int sRegistered;
+
+    /** The name a binder in an envelope goes under ({@link #send}); "" for anything else. */
+    private static String register(Object o) {
+        if (!(o instanceof IBinder b)) {
+            if (o != null) {
+                Log.w(TAG, "A file descriptor does not cross to another process");
+            }
+            return "";
+        }
+        // A binder of another process goes through a local one that forwards to it.
+        android.os.Binder local = b instanceof android.os.Binder own ? own : new Forward(b);
+        String name;
+        synchronized (Processes.class) {
+            name = "xprocess." + sIndex + "." + ++sRegistered;
+        }
+        android.os.ServiceManager.addService(name, local);
+        return name;
+    }
+
+    /** Forwards calls to a binder of another process. */
+    private static final class Forward extends android.os.Binder {
+        private final IBinder mTarget;
+
+        Forward(IBinder target) {
+            mTarget = target;
+        }
+
+        @Override
+        protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
+                throws android.os.RemoteException {
+            return mTarget.transact(code, data, reply, flags);
+        }
     }
 
     /** One received envelope. */
@@ -152,9 +202,23 @@ public final class Processes {
             nul++;
         }
         String token = nul == 0 ? null : new String(b, 0, nul, StandardCharsets.UTF_8);
+        int end = nul + 1;
+        while (end < b.length && b[end] != 0) {
+            end++;
+        }
+        String names = new String(b, nul + 1, end - nul - 1, StandardCharsets.UTF_8);
         Parcel p = Parcel.obtain();
         try {
-            p.unmarshall(b, nul + 1, b.length - nul - 1);
+            p.unmarshall(b, end + 1, b.length - end - 1);
+            if (!names.isEmpty()) {
+                java.util.ArrayList<Object> objects = new java.util.ArrayList<>();
+                for (String name : names.split("\n", -1)) {
+                    objects.add(name.isEmpty() ? null
+                            : android.os.ServiceManager.getService(
+                                    android.app.ActivityThread.currentPackageName() + "/" + name));
+                }
+                p.setEnvelopeObjects(objects);
+            }
             p.setDataPosition(0);
             int kind = p.readInt();
             Intent[] intents = p.createTypedArray(Intent.CREATOR);

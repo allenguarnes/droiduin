@@ -6,7 +6,7 @@ import android.app.Activity;
 import android.os.Bundle;
 import android.util.Log;
 
-/** Cleanup: removes bob through the authenticator (removal allowed) and ada explicitly. */
+/** Cleanup: removes bob through the authenticator (removal allowed), ada and carol explicitly. */
 public class RemoveActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
@@ -23,7 +23,8 @@ public class RemoveActivity extends Activity {
             Log.d("AccountsAuth", "removed bob " + removed + " left "
                     + am.getAccountsByType(Authenticator.TYPE).length);
             boolean ada = am.removeAccountExplicitly(new Account("ada", Authenticator.TYPE));
-            Log.d("AccountsAuth", "removed ada " + ada + " left "
+            boolean carol = am.removeAccountExplicitly(new Account("carol", Authenticator.TYPE));
+            Log.d("AccountsAuth", "removed ada " + ada + " carol " + carol + " left "
                     + am.getAccountsByType(Authenticator.TYPE).length);
             finish();
         }, null);

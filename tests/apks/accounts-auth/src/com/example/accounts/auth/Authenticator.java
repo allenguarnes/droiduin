@@ -31,6 +31,7 @@ final class Authenticator extends AbstractAccountAuthenticator {
         Log.d("AccountsAuth", "addAccount " + accountType + " from "
                 + mContext.getPackageManager().getNameForUid(uid));
         Intent intent = new Intent(mContext, AuthActivity.class)
+                .putExtras(options)
                 .putExtra(AccountManager.KEY_ACCOUNT_AUTHENTICATOR_RESPONSE, response)
                 .putExtra("callerUid", uid);
         Bundle b = new Bundle();

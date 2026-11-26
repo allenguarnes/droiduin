@@ -11,7 +11,10 @@
             </intent-filter>
         </activity>
         <activity android:name=".RemoveActivity" android:exported="false" />
-        <activity android:name=".AuthActivity" android:exported="true" />
+        <!-- Its own process: requests from the app itself reach it in an envelope between the
+             app's processes, the authenticator response with them. -->
+        <activity android:name=".AuthActivity" android:exported="true"
+            android:process=":auth" />
         <service android:name=".AuthService" android:exported="true">
             <intent-filter>
                 <action android:name="android.accounts.AccountAuthenticator" />

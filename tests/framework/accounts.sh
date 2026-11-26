@@ -5,7 +5,9 @@
 # fallback (DROIDUIN_KEYRING=file: never the desktop's keyring or session bus):
 # - the authenticator's owner adds ada explicitly (a second add and another type refused),
 #   reads its password, user data and a token it cached; the authenticator is found by type
-#   from the install-time component index (its type a string resource);
+#   from the install-time component index (its type a string resource); then adds carol from
+#   its own activity through its authenticator, whose activity runs in another of its
+#   processes (the authenticator response crossing between the app's processes);
 # - the client sees no account of the type (not visible to it), may not read ada's password
 #   or remove it; adds one through the authenticator, whose KEY_INTENT activity the client
 #   starts across apps and which adds bob visible to the client: the result carries the
@@ -18,7 +20,8 @@
 #   LOGIN_ACCOUNTS_CHANGED broadcast reach the client;
 # - the store: metadata in data/system/accounts (0600, no secrets), secrets in
 #   data/system/accounts.secrets (0600);
-# - the owner removes bob through the authenticator (removal allowed) and ada explicitly.
+# - the owner removes bob through the authenticator (removal allowed), ada and carol
+#   explicitly.
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null DROIDUIN_KEYRING=file
@@ -70,7 +73,9 @@ run setup com.example.accounts.auth
 check setup "D/AccountsAuth: added true again false foreign type false
 D/AccountsAuth: password secret data v token cached-ada
 D/AccountsAuth: authenticator com.example.accounts.auth custom false label true
-D/AccountsAuth: accounts 1 visibility client 4" \
+D/AccountsAuth: accounts 1 visibility client 4
+D/AccountsAuth: addAccount com.example.accounts from com.example.accounts.auth
+D/AccountsAuth: in-app added carol accounts 2" \
     "$(grep -e '^D/AccountsAuth: ' -e '^E/' "$t/setup.log")"
 
 run client com.example.accounts.client
@@ -99,9 +104,16 @@ if ! grep -q "$(printf 'password\tsecret')" "$sys/accounts.secrets"; then
     fail=1
 fi
 
+# The authenticator's process the client's requests started exits once idle; the next run
+# must start a new one (a running one would take it as a launch message).
+lock="$DROIDUIN_ROOT/data/data/com.example.accounts.auth/.droiduin_launch.lock"
+for _ in $(seq 60); do
+    flock -n "$lock" true && break
+    sleep 0.5
+done
 run remove com.example.accounts.auth --component com.example.accounts.auth.RemoveActivity
-check remove "D/AccountsAuth: removed bob true left 1
-D/AccountsAuth: removed ada true left 0" \
+check remove "D/AccountsAuth: removed bob true left 2
+D/AccountsAuth: removed ada true carol true left 0" \
     "$(grep -e '^D/AccountsAuth: ' -e '^E/' "$t/remove.log")"
 
 [ "$fail" = 0 ] || exit 1
