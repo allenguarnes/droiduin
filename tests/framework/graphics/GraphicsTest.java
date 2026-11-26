@@ -1,9 +1,11 @@
 import android.graphics.Bitmap;
 import android.graphics.BitmapShader;
 import android.graphics.BlendMode;
+import android.graphics.BlendModeColorFilter;
 import android.graphics.ComposeShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorSpace;
 import android.graphics.BlurMaskFilter;
 import android.graphics.ComposePathEffect;
 import android.graphics.CornerPathEffect;
@@ -159,6 +161,7 @@ public class GraphicsTest {
         picture(new File(args[0], "picture.png"));
         runtimeShaders(new File(args[0], "runtime.png"));
         layers(new File(args[0], "layers.png"));
+        shadows(new File(args[0], "shadows.png"));
         imageDecoder(new File(args[0], "decoder.webp"));
         bench();
 
@@ -625,6 +628,129 @@ public class GraphicsTest {
         layerFrame(dl, out, 2, 0, "software layer rendered");
         img = layerFrame(dl, out, 0, 1, "software: reused");
         probe(img, 50, 10, 0x80FFFF00, "layer: software nested layer");
+    }
+
+    /**
+     * Drop shadows follow the drawing's alpha and spread past its node, one cell each on
+     * white: text and a bitmap of a disc drawn with a shadow-layer paint; Lottie's render-node
+     * drop shadow (the content drawn again through a node whose effect blurs a SRC_IN color
+     * filter); Compose's shape shadow (a disc blurred by a BlurMaskFilter into an ALPHA_8
+     * bitmap, drawn tinted at a negative offset from an unclipped node); a decal-blurred node;
+     * and Compose's GraphicsLayer shadow (the content drawn through an unclipped node with a
+     * black SRC_IN layer color filter, alpha and a decal blur), drawn again so its kept layer
+     * is reused. Pixels next to each shape are darkened; inside its bounding box but away
+     * from the shape, they are not.
+     */
+    static void shadows(File out) throws Exception {
+        DisplayList dl = new DisplayList();
+        Canvas c = dl.beginRecording(300, 60);
+        c.drawColor(Color.WHITE);
+        Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
+        text.setColor(Color.WHITE);
+        text.setTextSize(40);
+        text.setShadowLayer(4, 3, 3, 0xFF000000);
+        c.drawText("I", 20, 45, text);
+
+        Paint white = new Paint(Paint.ANTI_ALIAS_FLAG);
+        white.setColor(Color.WHITE);
+        Bitmap disc = Bitmap.createBitmap(30, 30, Bitmap.Config.ARGB_8888);
+        new Canvas(disc).drawCircle(15, 15, 8, white);
+        Paint shadowed = new Paint();
+        shadowed.setShadowLayer(4, 3, 3, 0xFF000000);
+        c.drawBitmap(disc, 75, 15, shadowed);
+
+        RenderNode content = new RenderNode("content");
+        content.setPosition(0, 0, 30, 30);
+        content.beginRecording().drawCircle(15, 15, 8, white);
+        content.endRecording();
+        RenderNode shadow = new RenderNode("shadow");
+        shadow.setPosition(0, 0, 30, 30);
+        shadow.setRenderEffect(RenderEffect.createBlurEffect(3, 3,
+                RenderEffect.createColorFilterEffect(
+                        new PorterDuffColorFilter(Color.BLACK, PorterDuff.Mode.SRC_IN)),
+                Shader.TileMode.CLAMP));
+        Canvas sc = shadow.beginRecording(30, 30);
+        sc.translate(3, 3);
+        sc.drawRenderNode(content);
+        shadow.endRecording();
+        c.save();
+        c.translate(135, 15);
+        c.drawRenderNode(shadow);
+        c.drawRenderNode(content);
+        c.restore();
+
+        Bitmap blurred = Bitmap.createBitmap(null, 40, 40, Bitmap.Config.ALPHA_8, true,
+                ColorSpace.get(ColorSpace.Named.SRGB));
+        Paint mask = new Paint(Paint.ANTI_ALIAS_FLAG);
+        mask.setMaskFilter(new BlurMaskFilter(6, BlurMaskFilter.Blur.NORMAL));
+        new Canvas(blurred).drawCircle(20, 20, 8, mask);
+        Paint tint = new Paint();
+        tint.setColorFilter(new PorterDuffColorFilter(0xC0000000, PorterDuff.Mode.SRC_IN));
+        RenderNode button = new RenderNode("button");
+        button.setPosition(200, 20, 220, 40);
+        button.setClipToBounds(false);
+        button.beginRecording().drawBitmap(blurred, -10, -10, tint);
+        button.endRecording();
+        c.drawRenderNode(button);
+
+        RenderNode scrim = new RenderNode("scrim");
+        scrim.setPosition(255, 20, 275, 40);
+        scrim.setClipToBounds(false);
+        scrim.setRenderEffect(RenderEffect.createBlurEffect(6, 6, Shader.TileMode.DECAL));
+        scrim.beginRecording().drawColor(Color.BLACK);
+        scrim.endRecording();
+        c.drawRenderNode(scrim);
+        dl.endRecording();
+        Debug.renderPng(dl, 300, 60, out.getPath());
+        BufferedImage img = ImageIO.read(out);
+        darker(img, 23, 47, "text shadow below the glyph");
+        probe(img, 40, 15, Color.WHITE, "text shadow: away from the glyph");
+        darker(img, 98, 33, "bitmap shadow next to the disc");
+        probe(img, 77, 17, Color.WHITE, "bitmap shadow: bitmap corner, away from the disc");
+        darker(img, 158, 33, "render node shadow next to the disc");
+        probe(img, 137, 17, Color.WHITE, "render node shadow: node corner, away from the disc");
+        darker(img, 210, 30, "shape shadow at its center");
+        darker(img, 197, 30, "shape shadow past its unclipped node");
+        probe(img, 191, 12, Color.WHITE, "shape shadow: bitmap corner, away from the disc");
+        darker(img, 252, 30, "decal blur past its unclipped node");
+
+        RenderNode icon = new RenderNode("icon");
+        icon.setPosition(40, 40, 80, 80);
+        icon.setClipToBounds(false);
+        icon.beginRecording().drawCircle(20, 20, 8, white);
+        icon.endRecording();
+        RenderNode glow = new RenderNode("glow");
+        glow.setPosition(40, 40, 80, 80);
+        glow.setClipToBounds(false);
+        Paint black = new Paint();
+        black.setColorFilter(new BlendModeColorFilter(Color.BLACK, BlendMode.SRC_IN));
+        glow.setUseCompositingLayer(true, black);
+        glow.setAlpha(0.7f);
+        glow.setTranslationY(4);
+        glow.setRenderEffect(RenderEffect.createBlurEffect(20, 20, Shader.TileMode.DECAL));
+        Canvas gc = glow.beginRecording();
+        gc.translate(-40, -40);
+        gc.drawRenderNode(icon);
+        glow.endRecording();
+        DisplayList layered = new DisplayList();
+        Canvas lc = layered.beginRecording(120, 120);
+        lc.drawColor(Color.WHITE);
+        lc.drawRenderNode(glow);
+        lc.drawRenderNode(icon);
+        layered.endRecording();
+        for (String frame : new String[] {"in place", "rendered", "kept"}) {
+            Debug.renderPng(layered, 120, 120, out.getPath());
+            img = ImageIO.read(out);
+            darker(img, 60, 74, "layer shadow below the disc, " + frame);
+            darker(img, 37, 64, "layer shadow past its unclipped node, " + frame);
+            probe(img, 60, 60, Color.WHITE, "layer shadow: the disc on top, " + frame);
+        }
+    }
+
+    /** Checks that the pixel at {@code x, y} is darker than white (a shadow reaches it). */
+    static void darker(BufferedImage img, int x, int y, String what) {
+        int got = img.getRGB(x, y);
+        check(what + " at " + x + "," + y + ": " + hex(got), (got & 0xFF) < 0xFA);
     }
 
     /** Renders {@code dl} and checks the layer renders and reuses it took. */
