@@ -31,9 +31,13 @@
 //! - [`WELCOME`] `uid`, `pid` (the virtual pid the broker stamps the process's calls with:
 //!   unique per broker, so `Binder.getCallingPid()` tells processes apart. It is not
 //!   `Process.myPid()`, which stays the kernel's pid in the app's sandbox, as `killProcess`,
-//!   `/proc/self` and native code need, and which another app's sandbox may repeat; so the
-//!   framework decides permissions by uid only, and a process's calls to its own binders
-//!   never cross the broker.)
+//!   `/proc/self` and native code need, and which another app's sandbox may repeat (every
+//!   sandboxed app's main process is pid 2); so the framework decides permissions by uid
+//!   only, and a process's calls to its own binders never cross the broker. Virtual pids
+//!   start at [`FIRST_VIRTUAL_PID`], above every pid the kernel gives, so a caller's pid
+//!   never equals the receiver's own `myPid()`: an app that looks its caller up among its
+//!   own processes by pid (microG's package check, through `getRunningAppProcesses`) would
+//!   take the other app for itself.)
 //! - [`TRANSACTION`] `aux` (the target binder's cookie), `code`, `flags`, `uid`/`pid` (the
 //!   caller, stamped by the broker), `thread` (the thread to run it on, 0 for any), `txn`
 //!   (the broker id to reply with; 0 for one-way calls).
@@ -73,6 +77,9 @@ pub const DISPLAY_ENV: &[&str] = &[
 ];
 /// Longest value of a [`DISPLAY_ENV`] entry.
 pub const ENV_VALUE_MAX: usize = 4096;
+/// The first virtual pid ([`WELCOME`]): one above the highest pid Linux can give
+/// (`PID_MAX_LIMIT`, 2^22), whatever `kernel.pid_max` is.
+pub const FIRST_VIRTUAL_PID: u32 = (1 << 22) + 1;
 
 // Kinds, app to broker.
 pub const HELLO: u16 = 1;
