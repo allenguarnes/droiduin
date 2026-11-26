@@ -29,6 +29,10 @@ public class WindowInsetsTest {
         WindowInsets desk = WindowInsets.forFrame(800, 600);
         check(!desk.hasInsets() && !desk.isConsumed() && desk.getFrame().getWidth() == 800,
                 "desktop insets");
+        check(!desk.isVisible(WindowInsets.Type.ime())
+                && desk.isVisible(WindowInsets.Type.systemBars())
+                && !new WindowInsets.Builder().build().isVisible(WindowInsets.Type.ime()),
+                "no soft keyboard");
         System.out.println("ok: WindowInsetsTest");
     }
 }

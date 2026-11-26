@@ -29,7 +29,7 @@ const TYPE_BYTE_BUFFER: i32 = 5;
 const MEDIA_FORMAT: &str = "android/media/MediaFormat";
 
 /// The `AMEDIAFORMAT_KEY_*` data symbols and their strings.
-const KEYS: [(&[u8], &CStr); 40] = [
+const KEYS: [(&[u8], &CStr); 41] = [
     (b"AMEDIAFORMAT_KEY_AAC_PROFILE", c"aac-profile"),
     (b"AMEDIAFORMAT_KEY_BIT_RATE", c"bitrate"),
     (b"AMEDIAFORMAT_KEY_BITRATE_MODE", c"bitrate-mode"),
@@ -59,6 +59,7 @@ const KEYS: [(&[u8], &CStr); 40] = [
     (b"AMEDIAFORMAT_KEY_IS_ADTS", c"is-adts"),
     (b"AMEDIAFORMAT_KEY_IS_SYNC_FRAME", c"is-sync-frame"),
     (b"AMEDIAFORMAT_KEY_LANGUAGE", c"language"),
+    (b"AMEDIAFORMAT_KEY_LATENCY", c"latency"),
     (b"AMEDIAFORMAT_KEY_LEVEL", c"level"),
     (b"AMEDIAFORMAT_KEY_LOW_LATENCY", c"low-latency"),
     (b"AMEDIAFORMAT_KEY_MAX_HEIGHT", c"max-height"),

@@ -244,6 +244,48 @@ struct SLQueue {
 };
 SLresult slCreateEngine(SLObjectItf *engine, unsigned n_options, const void *options, unsigned n,
                         const SLInterfaceID *ids, const unsigned *required);
+
+// <media/NdkMediaCodec.h> (API 28+ parts), <media/NdkImageReader.h>, <android/surface_control.h>,
+// <android/sensor.h>, <android/multinetwork.h>, <pthread.h> cleanup handlers.
+struct AMediaCodecOnAsyncNotifyCallback {
+    void (*input)(AMediaCodec *, void *, int);
+    void (*output)(AMediaCodec *, void *, int, AMediaCodecBufferInfo *);
+    void (*format)(AMediaCodec *, void *, AMediaFormat *);
+    void (*error)(AMediaCodec *, void *, int, int, const char *);
+};
+int AMediaCodec_setAsyncNotifyCallback(AMediaCodec *c, AMediaCodecOnAsyncNotifyCallback cb, void *data);
+int AMediaCodec_getName(AMediaCodec *c, char **out);
+void AMediaCodec_releaseName(AMediaCodec *c, char *name);
+extern const char *AMEDIAFORMAT_KEY_LATENCY;
+int AImageReader_newWithUsage(int w, int h, int format, unsigned long usage, int max, void **out);
+void *ASurfaceControl_createFromWindow(void *window, const char *name);
+int ASensor_getMinDelay(const void *sensor);
+int android_setsocknetwork(unsigned long network, int fd);
+struct __pthread_cleanup_t { __pthread_cleanup_t *prev; void (*routine)(void *); void *arg; };
+void __pthread_cleanup_push(__pthread_cleanup_t *c, void (*routine)(void *), void *arg);
+void __pthread_cleanup_pop(__pthread_cleanup_t *c, int execute);
+void pthread_exit(void *value);
+int open(const char *path, int flags, ...);
+int close(int fd);
+int pipe2(int fds[2], int flags);
+const char *strrchr(const char *s, int c);
+// <android/font_matcher.h>, <android/system_fonts.h>, <android/font.h> (API 29).
+struct AFontMatcher;
+struct AFont;
+struct ASystemFontIterator;
+AFontMatcher *AFontMatcher_create(void);
+void AFontMatcher_destroy(AFontMatcher *m);
+void AFontMatcher_setStyle(AFontMatcher *m, unsigned short weight, bool italic);
+void AFontMatcher_setLocales(AFontMatcher *m, const char *tags);
+AFont *AFontMatcher_match(const AFontMatcher *m, const char *family, const unsigned short *text,
+                          unsigned len, unsigned *run);
+void AFont_close(AFont *f);
+const char *AFont_getFontFilePath(const AFont *f);
+unsigned short AFont_getWeight(const AFont *f);
+bool AFont_isItalic(const AFont *f);
+ASystemFontIterator *ASystemFontIterator_open(void);
+AFont *ASystemFontIterator_next(ASystemFontIterator *it);
+void ASystemFontIterator_close(ASystemFontIterator *it);
 }
 
 static __thread int tls_value = 5;
@@ -822,6 +864,191 @@ extern "C" jstring Java_com_example_ndk_MainActivity_media(JNIEnv *env, jclass) 
     return NewStringUTF(env, out);
 }
 
+// libmediandk in async mode: the same A-law decode, driven from the codec's callbacks (on its
+// own thread), the codec's name, and the latency key.
+struct AsyncDecode { sem_t done; AMediaCodec *c; int fed, decoded, eos, formats; bool callback_thread; };
+
+static void async_input(AMediaCodec *c, void *data, int index) {
+    AsyncDecode *d = (AsyncDecode *)data;
+    if (d->fed >= 2) return;
+    size_t cap = 0;
+    unsigned char *buf = AMediaCodec_getInputBuffer(c, index, &cap);
+    size_t n = d->fed == 0 && cap >= 160 ? 160 : 0;
+    for (size_t i = 0; i < n; i++) buf[i] = 0xd5;
+    AMediaCodec_queueInputBuffer(c, index, 0, n, d->fed * 20000, d->fed == 0 ? 0 : 4);
+    d->fed++;
+}
+
+static void async_output(AMediaCodec *c, void *data, int index, AMediaCodecBufferInfo *info) {
+    AsyncDecode *d = (AsyncDecode *)data;
+    d->decoded += info->size;
+    AMediaCodec_releaseOutputBuffer(c, index, false);
+    if (info->flags & 4) {
+        d->eos = 1;
+        sem_post(&d->done);
+    }
+}
+
+static void async_format(AMediaCodec *, void *data, AMediaFormat *f) {
+    ((AsyncDecode *)data)->formats++;
+    AMediaFormat_delete(f);
+}
+
+static void async_error(AMediaCodec *, void *data, int, int, const char *) {
+    sem_post(&((AsyncDecode *)data)->done);
+}
+
+extern "C" jstring Java_com_example_ndk_MainActivity_mediaAsync(JNIEnv *env, jclass) {
+    AsyncDecode d = {};
+    sem_init(&d.done, 0, 0);
+    d.c = AMediaCodec_createDecoderByType("audio/g711-alaw");
+    if (!d.c) return NewStringUTF(env, "no decoder");
+    char *name = 0;
+    int named = AMediaCodec_getName(d.c, &name);
+    AMediaCodecOnAsyncNotifyCallback cb = {async_input, async_output, async_format, async_error};
+    int set = AMediaCodec_setAsyncNotifyCallback(d.c, cb, &d);
+    AMediaFormat *f = AMediaFormat_new();
+    AMediaFormat_setString(f, AMEDIAFORMAT_KEY_MIME, "audio/g711-alaw");
+    AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_SAMPLE_RATE, 8000);
+    AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_CHANNEL_COUNT, 1);
+    AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_LATENCY, 1);
+    int configured = AMediaCodec_configure(d.c, f, 0, 0, 0);
+    AMediaFormat_delete(f);
+    int started = AMediaCodec_start(d.c);
+    timespec until;
+    clock_gettime(0, &until);
+    until.tv_sec += 10;
+    int waited = sem_timedwait(&d.done, &until);
+    AMediaCodec_stop(d.c);
+    AMediaCodec_delete(d.c);
+    char out[200];
+    snprintf(out, sizeof out, "name %d %s set %d configure %d start %d wait %d decoded %d eos %d formats %d key %s",
+             named, name ? name : "-", set, configured, started, waited, d.decoded, d.eos, d.formats,
+             AMEDIAFORMAT_KEY_LATENCY);
+    AMediaCodec_releaseName(0, name);
+    return NewStringUTF(env, out);
+}
+
+// <android/imagedecoder.h> (API 30).
+extern "C" {
+struct AImageDecoder;
+struct AImageDecoderHeaderInfo;
+struct ARect { int left, top, right, bottom; };
+int AImageDecoder_createFromBuffer(const void *buffer, size_t length, AImageDecoder **out);
+void AImageDecoder_delete(AImageDecoder *d);
+const AImageDecoderHeaderInfo *AImageDecoder_getHeaderInfo(const AImageDecoder *d);
+int AImageDecoderHeaderInfo_getWidth(const AImageDecoderHeaderInfo *h);
+int AImageDecoderHeaderInfo_getHeight(const AImageDecoderHeaderInfo *h);
+const char *AImageDecoderHeaderInfo_getMimeType(const AImageDecoderHeaderInfo *h);
+int AImageDecoderHeaderInfo_getAndroidBitmapFormat(const AImageDecoderHeaderInfo *h);
+size_t AImageDecoder_getMinimumStride(AImageDecoder *d);
+int AImageDecoder_decodeImage(AImageDecoder *d, void *pixels, size_t stride, size_t size);
+int AImageDecoder_setTargetSize(AImageDecoder *d, int width, int height);
+int AImageDecoder_setCrop(AImageDecoder *d, ARect crop);
+bool AImageDecoder_isAnimated(AImageDecoder *d);
+}
+
+// AImageDecoder on an encoded 4x2 image in a direct buffer, its left half one color and its
+// right half another: the header, a full decode (RGBA bytes), a buffer too small, then scaled
+// to 2x1 and cropped to its right pixel.
+extern "C" jstring Java_com_example_ndk_MainActivity_imageDecoder(JNIEnv *env, jclass, jobject buf, jint len) {
+    void *data = fn<void *(*)(JNIEnv *, jobject)>(env, 230)(env, buf); // GetDirectBufferAddress
+    AImageDecoder *d = 0;
+    int bad = AImageDecoder_createFromBuffer("nope", 4, &d);
+    int made = AImageDecoder_createFromBuffer(data, len, &d);
+    if (made != 0 || !d) return NewStringUTF(env, "create failed");
+    const AImageDecoderHeaderInfo *h = AImageDecoder_getHeaderInfo(d);
+    unsigned char px[32] = {};
+    size_t stride = AImageDecoder_getMinimumStride(d);
+    int full = AImageDecoder_decodeImage(d, px, stride, sizeof px);
+    unsigned char *last = px + stride + 12;
+    char out[300];
+    int n = snprintf(out, sizeof out, "bad %d create %d %dx%d %s format %d stride %zu decode %d %02x%02x%02x%02x %02x%02x%02x%02x",
+                     bad, made, AImageDecoderHeaderInfo_getWidth(h), AImageDecoderHeaderInfo_getHeight(h),
+                     AImageDecoderHeaderInfo_getMimeType(h), AImageDecoderHeaderInfo_getAndroidBitmapFormat(h),
+                     stride, full, px[0], px[1], px[2], px[3], last[0], last[1], last[2], last[3]);
+    int small = AImageDecoder_decodeImage(d, px, stride, 8);
+    int scaled = AImageDecoder_setTargetSize(d, 2, 1);
+    int cropped = AImageDecoder_setCrop(d, ARect{1, 0, 2, 1});
+    px[0] = px[1] = px[2] = px[3] = 0;
+    int part = AImageDecoder_decodeImage(d, px, AImageDecoder_getMinimumStride(d), 4);
+    snprintf(out + n, sizeof out - n, " short %d scale %d crop %d decode %d %02x%02x%02x%02x animated %d",
+             small, scaled, cropped, part, px[0], px[1], px[2], px[3], AImageDecoder_isAnimated(d));
+    AImageDecoder_delete(d);
+    return NewStringUTF(env, out);
+}
+
+// The system font API: the font for a Latin run in sans-serif bold (a space stays in the run,
+// a Han character ends it), and the system font set.
+extern "C" jstring Java_com_example_ndk_MainActivity_fonts(JNIEnv *env, jclass) {
+    AFontMatcher *m = AFontMatcher_create();
+    AFontMatcher_setStyle(m, 700, false);
+    AFontMatcher_setLocales(m, "en-US");
+    const unsigned short text[] = {'a', 'b', ' ', 0x6f22};
+    unsigned run = 0;
+    AFont *f = AFontMatcher_match(m, "sans-serif", text, 4, &run);
+    const char *path = f ? AFont_getFontFilePath(f) : "";
+    const char *base = strrchr(path, '/');
+    int fd = f ? open(path, 0) : -1;
+    char out[200];
+    snprintf(out, sizeof out, "match %s weight %d italic %d run %u readable %d", base ? base + 1 : "-",
+             f ? AFont_getWeight(f) : 0, f ? AFont_isItalic(f) : -1, run, fd >= 0);
+    if (fd >= 0) close(fd);
+    if (f) AFont_close(f);
+    AFontMatcher_destroy(m);
+    int count = 0;
+    ASystemFontIterator *it = ASystemFontIterator_open();
+    while (AFont *s = ASystemFontIterator_next(it)) {
+        count++;
+        AFont_close(s);
+    }
+    ASystemFontIterator_close(it);
+    snprintf(out + strlen(out), sizeof out - strlen(out), " system %d", count > 0);
+    return NewStringUTF(env, out);
+}
+
+// Bionic's pthread_cleanup_push/pop (functions, unlike glibc's macros) and pthread_exit running
+// the pushed handlers; android_setsocknetwork; what the shim leaves unsupported answers as the
+// NDK documents a failure.
+static int cleaned;
+static void cleanup(void *arg) { cleaned = cleaned * 10 + (int)(long)arg; }
+static void *exiting_thread(void *) {
+    __pthread_cleanup_t c;
+    __pthread_cleanup_push(&c, cleanup, (void *)3);
+    pthread_exit(0);
+    return 0;
+}
+
+extern "C" jstring Java_com_example_ndk_MainActivity_bionicExtras(JNIEnv *env, jclass) {
+    __pthread_cleanup_t a, b;
+    __pthread_cleanup_push(&a, cleanup, (void *)1);
+    __pthread_cleanup_push(&b, cleanup, (void *)2);
+    __pthread_cleanup_pop(&b, 0);
+    __pthread_cleanup_pop(&a, 1);
+    pthread_t t;
+    pthread_create(&t, 0, exiting_thread, 0);
+    pthread_join(t, 0);
+    int fds[2];
+    pipe2(fds, 0);
+    int net = android_setsocknetwork(0, fds[0]);
+    close(fds[0]);
+    close(fds[1]);
+    int bad = android_setsocknetwork(0, fds[0]);
+    void *reader = 0;
+    int image = AImageReader_newWithUsage(64, 64, 1, 0, 2, &reader);
+    char out[160];
+    snprintf(out, sizeof out, "cleanup %d net %d bad %d errno %d image %d surface %s delay %d", cleaned,
+             net, bad, *__errno(), image, ASurfaceControl_createFromWindow(0, "x") ? "made" : "null",
+             ASensor_getMinDelay(0));
+    return NewStringUTF(env, out);
+}
+
+// @CriticalNative (ART: no JNIEnv, no jclass): six integer arguments (two on the stack in the
+// JNI convention) and a double, registered from JNI_OnLoad.
+static long critical_mix(long a, long b, int c, double d, long e, long f, long g) {
+    return a + 10 * b + 100 * c + (long)(1000 * d) + 10000 * e + 100000 * f + 1000000 * g;
+}
+
 // ANativeWindow CPU path: fills a half-size RGBA buffer with `argb` (scaled to the surface).
 extern "C" jstring Java_com_example_ndk_MainActivity_window(JNIEnv *env, jclass, jobject surface, jint argb) {
     ANativeWindow *w = ANativeWindow_fromSurface(env, surface);
@@ -1124,6 +1351,10 @@ extern "C" jint JNI_OnLoad(JavaVM *vm, void *) {
     if (!c) return -1;
     static const JNINativeMethod methods[] = {{"add", "(II)I", (void *)add}};
     if (RegisterNatives(env, c, methods, 1) != 0) return -1;
+    // As ART's, FindClass does not initialize Critical (its initializer logs when it runs).
+    jclass critical = FindClass(env, "com/example/ndk/Critical");
+    static const JNINativeMethod crit[] = {{"mix", "(JJIDJJJ)J", (void *)critical_mix}};
+    if (!critical || RegisterNatives(env, critical, crit, 1) != 0) return -1;
     __android_log_print(3, "NdkNative", "JNI_OnLoad found %s", "MainActivity");
     return 0x10006;
 }

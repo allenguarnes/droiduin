@@ -15,5 +15,7 @@
         </activity>
         <provider android:name=".MainActivity$Types" android:exported="false"
             android:authorities="com.example.content.types" />
+        <provider android:name=".MainActivity$Recent" android:exported="false"
+            android:authorities="com.example.content.recent" />
     </application>
 </manifest>

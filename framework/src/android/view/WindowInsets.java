@@ -38,7 +38,7 @@ public final class WindowInsets {
             int frameHeight) {
         mTypeInsets = typeInsets != null ? typeInsets.clone() : filled();
         mTypeMaxInsets = typeMaxInsets != null ? typeMaxInsets.clone() : filled();
-        mTypeVisible = visible != null ? visible.clone() : allVisible();
+        mTypeVisible = visible != null ? visible.clone() : defaultVisible();
         mBoundingRects = new java.util.List[SIZE];
         mSystemWindowInsetsConsumed = systemConsumed;
         mStableInsetsConsumed = stableConsumed;
@@ -69,9 +69,14 @@ public final class WindowInsets {
         return a;
     }
 
-    private static boolean[] allVisible() {
+    /**
+     * What shows unless told otherwise: every type but the soft keyboard, which a desktop
+     * never shows (apps hide parts of their UI, such as a bottom bar, while it is up).
+     */
+    private static boolean[] defaultVisible() {
         boolean[] v = new boolean[SIZE];
         java.util.Arrays.fill(v, true);
+        v[Integer.numberOfTrailingZeros(Type.IME)] = false;
         return v;
     }
 
@@ -281,7 +286,7 @@ public final class WindowInsets {
         public Builder() {
             mTypeInsets = filled();
             mTypeMaxInsets = filled();
-            mTypeVisible = allVisible();
+            mTypeVisible = defaultVisible();
             mBoundingRects = new java.util.List[SIZE];
         }
         public Builder(android.view.WindowInsets p0) {
@@ -335,6 +340,10 @@ public final class WindowInsets {
                 if ((p0 & (1 << i)) != 0) {
                     mTypeInsets[i] = p1;
                 }
+            }
+            if ((p0 & Type.IME) != 0 && !Insets.NONE.equals(p1)) {
+                // A keyboard that takes space shows (it is hidden by default here).
+                mTypeVisible[Integer.numberOfTrailingZeros(Type.IME)] = true;
             }
             if ((p0 & SYSTEM_WINDOW_TYPES) != 0) {
                 mSystemInsetsConsumed = false;

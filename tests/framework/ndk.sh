@@ -18,7 +18,13 @@
 # AHardwareBuffers as EGLImages on a surfaceless GLES 3 context (cleared through a texture FBO
 # and a renderbuffer FBO and read under a CPU lock; written under a lock and sampled), ELF TLS
 # (__thread through __tls_get_addr and TLS descriptors) on two threads, getaddrinfo, regex,
-# semaphores, an A-law decode through libmediandk's AMediaCodec (an unknown type refused),
+# semaphores, an A-law decode through libmediandk's AMediaCodec (an unknown type refused) and
+# again in async mode (callbacks on the codec's thread; its name, the latency key), the font
+# for a Latin run through AFontMatcher and the ASystemFontIterator set, AImageDecoder on a
+# PNG (header, a full decode, a short buffer refused, scaled and cropped), bionic's
+# pthread_cleanup_push/pop (pthread_exit runs them), android_setsocknetwork, the documented
+# failures of AImageReader and ASurfaceControl, a @CriticalNative method JNI_OnLoad registers
+# after a FindClass that, as on ART, leaves the class uninitialized,
 # an OpenSL ES buffer queue played on the null sink, an OpenSL ES recorder (voice
 # communication preset; "Allow privately" by default, so 200 ms of silence delivered in
 # real time, then again with the microphone denied: creation fails), FileDescriptor.descriptor
@@ -49,6 +55,7 @@ export DROIDUIN_HOST=none
 export DROIDUIN_AUDIO=null
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
+[ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
 sh tests/apks/ndk/build.sh > /dev/null
 sh tests/build.sh -p droiduin -p wl-inject
 
@@ -71,6 +78,12 @@ D/Ndk: net 127.0.0.1:80 family 2 canon ok
 D/Ndk: regex comp 0 nsub 2 exec 0 [4,10) [4,7) [8,10) miss 1
 D/Ndk: sem wait 0 timedwait -1 errno 110
 D/Ndk: media configure 0 start 0 decoded 320 bytes eos 1 format 8000,1 changed 1 first 8 stop 0
+D/Ndk: media async name 0 c2.droiduin.g711.alaw.decoder set 0 configure 0 start 0 wait 0 decoded 320 eos 1 formats 1 key latency
+D/Ndk: fonts match Roboto-Regular.ttf weight 700 italic 0 run 3 readable 1 system 1
+D/Ndk: image decoder bad -9 create 0 4x2 image/png format 1 stride 16 decode 0 112233ff 445566ff short -5 scale 0 crop 0 decode 0 445566ff animated 0
+D/Ndk: bionic cleanup 13 net 0 bad -1 errno 9 image -10002 surface null delay 0
+D/Ndk: Critical initialized
+D/Ndk: critical 7654321
 D/Ndk: sles played 30 buffers, full queue 7, position >= 150 ms, real time
 D/Ndk: sles record recorded 20 buffers, preset 4, late config 1, state 1, silence, real time
 D/Ndk: descriptor main PK thread PK unmapped fail

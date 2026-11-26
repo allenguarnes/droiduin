@@ -2,11 +2,13 @@
 //!
 //! - [`App`]: the dex files of one app, translated together.
 //! - [`types`]: per-instruction register categories (which JVM local kinds hold valid values).
+//! - `enums`: the names of enum constants, for annotations.
 //! - `meta`: class header, fields, and metadata attributes (signatures, annotations, inner classes).
 //! - `codegen`: method bodies, dex instructions to JVM bytecode.
 
 mod app;
 mod codegen;
+mod enums;
 mod meta;
 pub mod types;
 
@@ -244,18 +246,18 @@ impl<'a> Translator<'a> {
         }
     }
 
-    /// The class the JVM verifier fails to load when it checks that a value of type
+    /// Whether the JVM verifier fails to load a class when it checks that a value of type
     /// `from` is assignable to type `to` (descriptors, with their type indices when they
     /// have one; JVMS §4.10.1.2 `isJavaAssignable`). HotSpot loads `to` unless it is
     /// `Object` or the same type, then `from` unless `to` is an interface; array types
-    /// compare their element types. `None` when every class it loads exists.
-    fn missing_in_assign(
+    /// compare their element types.
+    fn assign_loads_missing(
         &self,
         from: &str,
         from_ty: Option<u32>,
         to: &str,
         to_ty: Option<u32>,
-    ) -> Option<String> {
+    ) -> bool {
         let dims = from
             .bytes()
             .zip(to.bytes())
@@ -263,22 +265,17 @@ impl<'a> Translator<'a> {
             .count();
         let (from, to) = (&from[dims..], &to[dims..]);
         if from == to || to == "Ljava/lang/Object;" || !to.starts_with('L') {
-            return None;
+            return false;
         }
         // Element types of arrays have no type index at hand.
         let kind = |desc: &str, ty: Option<u32>| match ty.filter(|_| dims == 0) {
             Some(t) => self.kind(t),
             None => self.kind_of_desc(desc),
         };
-        let missing = |desc: &str| Some(internal(desc).to_owned());
         match kind(to, to_ty) {
-            ClassKind::Missing => missing(to),
-            ClassKind::Class
-                if from.starts_with('L') && kind(from, from_ty) == ClassKind::Missing =>
-            {
-                missing(from)
-            }
-            _ => None,
+            ClassKind::Missing => true,
+            ClassKind::Class => from.starts_with('L') && kind(from, from_ty) == ClassKind::Missing,
+            _ => false,
         }
     }
 

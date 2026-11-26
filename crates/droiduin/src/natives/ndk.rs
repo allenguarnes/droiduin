@@ -15,7 +15,14 @@ use jni::{
     sys::{jclass, jint, jlong},
 };
 
-use super::{egl, graphics::bitmap::from_handle, message_queue::event_loop};
+use super::{
+    egl,
+    graphics::{
+        bitmap::from_handle,
+        text::{fonts, system},
+    },
+    message_queue::event_loop,
+};
 use crate::ndk;
 
 const NATIVE_LOADER: &str = "droiduin/runtime/NativeLoader";
@@ -50,6 +57,9 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         egl_error: egl::take_error,
         wl_display: egl::wayland_display,
         watch_main_fd,
+        system_fonts,
+        match_font,
+        image_codec: super::graphics::bitmap::codec,
     });
     env.register_native_methods(
         NATIVE_LOADER,
@@ -337,4 +347,35 @@ extern "system" fn call_on_load<'l>(env: JNIEnv<'l>, _: JClass<'l>, addr: jlong)
             ptr::null_mut(),
         )
     }
+}
+
+/// The system font set, for `ASystemFontIterator`.
+fn system_fonts() -> Vec<ndk::shim::FontFile> {
+    system::fonts().iter().filter_map(font_file).collect()
+}
+
+/// `AFontMatcher_match`: the font of the set for the first run of `text`, and its length.
+fn match_font(
+    family: &str,
+    weight: i32,
+    italic: bool,
+    locales: &str,
+    text: &[u16],
+) -> Option<(ndk::shim::FontFile, usize)> {
+    let (font, run) = system::match_run(family, weight, italic, locales, text)?;
+    Some((font_file(font)?, run))
+}
+
+/// What an `AFont*` tells of a font of the set (every one has a file).
+fn font_file(font: &system::SystemFont) -> Option<ndk::shim::FontFile> {
+    use std::os::unix::ffi::OsStrExt;
+    let info = fonts::face_info(font.id)?;
+    Some(ndk::shim::FontFile {
+        path: std::ffi::CString::new(info.file?.as_os_str().as_bytes()).ok()?,
+        index: info.ttc_index,
+        weight: info.weight.clamp(1, 1000) as u16,
+        italic: info.italic,
+        locale: font.locale.and_then(|l| std::ffi::CString::new(l).ok()),
+        axes: info.axes,
+    })
 }

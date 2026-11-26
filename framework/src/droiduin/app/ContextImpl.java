@@ -852,6 +852,8 @@ public final class ContextImpl extends Context {
                 android.app.AppOpsManager::create);
         service(USAGE_STATS_SERVICE, android.app.usage.UsageStatsManager.class, false,
                 c -> android.app.usage.UsageStatsManager.get());
+        service(NETWORK_STATS_SERVICE, android.app.usage.NetworkStatsManager.class, false,
+                c -> android.app.usage.NetworkStatsManager.get());
         service(ALARM_SERVICE, android.app.AlarmManager.class, false,
                 android.app.AlarmManager::get);
         service(CONNECTIVITY_SERVICE, android.net.ConnectivityManager.class, false,

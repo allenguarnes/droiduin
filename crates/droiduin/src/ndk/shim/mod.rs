@@ -4,8 +4,8 @@
 //! A lookup asks the translated functions first (libc: [`malloc`] when counting the app's
 //! allocations, [`bionic`], [`exit`], [`fortify`], [`stdio`], [`signal`],
 //! [`netdb`], [`sem`], [`pattern`], [`dl`]; [`log`]; libandroid and friends: [`android`], [`shared_memory`], [`hardware_buffer`],
-//! [`configuration`], [`bitmap`], [`window`], [`activity`], [`looper`], [`input`],
-//! [`choreographer`], [`trace`], [`sensor`]; [`egl`] (with [`buffer_texture`]); [`vulkan`]; [`opensles`]; [`media`]), refuses the names
+//! [`configuration`], [`bitmap`], [`image_decoder`], [`window`], [`activity`], [`looper`], [`input`],
+//! [`choreographer`], [`trace`], [`sensor`], [`font`], [`surface_control`]; [`egl`] (with [`buffer_texture`]); [`vulkan`]; [`opensles`]; [`media`]), refuses the names
 //! whose bionic ABI differs from glibc's and that have no translation yet
 //! ([`UNSUPPORTED`]), then forwards to the host library with the same ABI (`dlsym` on its
 //! own handle, never `RTLD_DEFAULT`, so nothing else in the process, such as libjvm or
@@ -26,9 +26,11 @@ mod configuration;
 mod dl;
 mod egl;
 mod exit;
+mod font;
 mod fortify;
 pub(crate) mod go;
 mod hardware_buffer;
+mod image_decoder;
 mod input;
 mod jvm_signals;
 mod log;
@@ -43,6 +45,7 @@ mod sensor;
 mod shared_memory;
 mod signal;
 mod stdio;
+mod surface_control;
 mod trace;
 mod vulkan;
 mod window;
@@ -58,6 +61,7 @@ use jni::JNIEnv;
 pub(crate) use android::set_vm;
 pub(crate) use egl::NATIVE_BUFFER_EXTENSIONS;
 pub(crate) use exit::run_all as run_exit_handlers;
+pub(crate) use font::FontFile;
 pub(crate) use malloc::{live_bytes as malloc_live_bytes, track as track_malloc};
 
 use crate::display::Subsurface;
@@ -85,6 +89,14 @@ pub(crate) struct Platform {
     /// Has the calling (main) thread's `MessageQueue` run `f` whenever `fd` is readable;
     /// false if it cannot.
     pub watch_main_fd: fn(&mut JNIEnv, RawFd, fn()) -> bool,
+    /// `natives/graphics/text`: the system font set, and the font of it for the first run of
+    /// a UTF-16 text in a family at a weight, italic or not, with comma-separated locales
+    /// (with the run's length).
+    pub system_fonts: fn() -> Vec<FontFile>,
+    pub match_font: font::MatchFont,
+    /// `natives/graphics/bitmap`: a codec for a copy of encoded image data, if it is an
+    /// image `BitmapFactory` decodes.
+    pub image_codec: fn(&[u8]) -> Option<skia_safe::Codec<'static>>,
 }
 
 static PLATFORM: OnceLock<Platform> = OnceLock::new();
@@ -104,6 +116,7 @@ pub(crate) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     activity::register(env)?;
     hardware_buffer::register(env)?;
     input::register(env)?;
+    media::register(env)?;
     choreographer::register(env)
 }
 
@@ -197,6 +210,7 @@ pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
         .or_else(|| hardware_buffer::lookup(name))
         .or_else(|| configuration::lookup(name))
         .or_else(|| bitmap::lookup(name))
+        .or_else(|| image_decoder::lookup(name))
         .or_else(|| window::lookup(name))
         .or_else(|| activity::lookup(name))
         .or_else(|| looper::lookup(name))
@@ -204,6 +218,8 @@ pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
         .or_else(|| choreographer::lookup(name))
         .or_else(|| trace::lookup(name))
         .or_else(|| sensor::lookup(name))
+        .or_else(|| font::lookup(name))
+        .or_else(|| surface_control::lookup(name))
         .or_else(|| egl::lookup(name))
         .or_else(|| vulkan::lookup(name))
         .or_else(|| opensles::lookup(name))

@@ -205,7 +205,7 @@ impl CodeBuilder<'_> {
                     }
                     out.extend_from_slice(&rel(i, *default)?.to_be_bytes());
                     out.extend_from_slice(&low.to_be_bytes());
-                    out.extend_from_slice(&(low + targets.len() as i32 - 1).to_be_bytes());
+                    out.extend_from_slice(&(low + (targets.len() as i32 - 1)).to_be_bytes());
                     for t in targets {
                         out.extend_from_slice(&rel(i, *t)?.to_be_bytes());
                     }
@@ -256,6 +256,21 @@ mod tests {
         assert_eq!(invert(0xa4), 0xa3); // if_icmple -> if_icmpgt
         assert_eq!(invert(0xa5), 0xa6); // if_acmpeq -> if_acmpne
         assert_eq!(invert(0xc6), 0xc7);
+    }
+
+    #[test]
+    fn tableswitch_up_to_int_max() {
+        let mut pool = ConstantPool::default();
+        let mut c = CodeBuilder::new(&mut pool, 49);
+        let (a, b) = (c.new_label(), c.new_label());
+        c.iconst(0);
+        c.tableswitch(i32::MAX - 1, &[a, b], a);
+        c.bind(a);
+        c.bind(b);
+        c.return_void();
+        let code = c.finish(0).unwrap();
+        // tableswitch, 2 bytes of padding, default, low, high.
+        assert_eq!(code.bytes[12..16], i32::MAX.to_be_bytes());
     }
 
     #[test]

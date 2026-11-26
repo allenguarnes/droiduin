@@ -18,6 +18,12 @@ use crate::dex::{
 };
 use crate::{Error, Result};
 
+/// ART's marker of a native method called without `JNIEnv*` and `jclass` (build
+/// visibility, but ART reads it at run time), and the run-time visible annotation the
+/// translation adds for it, which Droiduin's `RegisterNatives` looks for.
+const CRITICAL_NATIVE: &str = "Ldalvik/annotation/optimization/CriticalNative;";
+const CRITICAL_NATIVE_MARK: &str = "Ldroiduin/runtime/CriticalNative;";
+
 /// Annotation visibilities in dex `annotation_item`.
 const VISIBILITY_BUILD: u8 = 0;
 const VISIBILITY_RUNTIME: u8 = 1;
@@ -45,7 +51,7 @@ pub(crate) fn class_file(t: &Translator, def: &ClassDef) -> Result<ClassFile> {
     cf.fields
         .reserve_exact(def.static_fields.len() + def.instance_fields.len());
     for (i, f) in def.static_fields.iter().enumerate() {
-        let mut jf = field(dex, f)?;
+        let mut jf = field(t, f)?;
         // Dex applies static values to non-final fields too; so does the JVM (§4.7.2).
         // The rest are assigned at the start of `<clinit>` (see `codegen::statics`).
         if let Some(v) = def.static_values.get(i) {
@@ -58,11 +64,11 @@ pub(crate) fn class_file(t: &Translator, def: &ClassDef) -> Result<ClassFile> {
         cf.fields.push(jf);
     }
     for f in &def.instance_fields {
-        cf.fields.push(field(dex, f)?);
+        cf.fields.push(field(t, f)?);
     }
 
     annotations(
-        dex,
+        t,
         &def.annotations,
         &mut cf.visible_annotations,
         &mut cf.invisible_annotations,
@@ -127,7 +133,7 @@ pub(crate) fn method(t: &Translator, def: &ClassDef, method: &Method) -> Result<
         .get(method.method as usize)
         .ok_or_else(|| Error(format!("method index {} out of range", method.method)))?;
     let mut jm = JMethod::new(acc, &dex.str(r.name), &method_descriptor(dex, r.proto)?);
-    method_attributes(dex, def, method, r.name, &mut jm)
+    method_attributes(t, def, method, r.name, &mut jm)
         .map_err(|e| Error(format!("method {}{}: {}", jm.name, jm.descriptor, e.0)))?;
     Ok(jm)
 }
@@ -135,18 +141,29 @@ pub(crate) fn method(t: &Translator, def: &ClassDef, method: &Method) -> Result<
 /// Signature, Exceptions, annotations, parameter annotations, and AnnotationDefault
 /// of `method`, whose name is string `name`.
 fn method_attributes(
-    dex: &Dex,
+    t: &Translator,
     def: &ClassDef,
     method: &Method,
     name: u32,
     jm: &mut JMethod,
 ) -> Result<()> {
+    let dex = t.dex;
     annotations(
-        dex,
+        t,
         &method.annotations,
         &mut jm.visible_annotations,
         &mut jm.invisible_annotations,
     )?;
+    if jm
+        .invisible_annotations
+        .iter()
+        .any(|a| a.type_desc == CRITICAL_NATIVE)
+    {
+        jm.visible_annotations.push(JAnnotation {
+            type_desc: CRITICAL_NATIVE_MARK.into(),
+            elements: Vec::new(),
+        });
+    }
     for (kind, a) in system_annotations(dex, &method.annotations) {
         match kind {
             System::Signature => jm.signature = Some(signature(dex, a)?),
@@ -176,7 +193,7 @@ fn method_attributes(
             .map(|set| {
                 set.iter()
                     .filter(|a| a.visibility == VISIBILITY_RUNTIME)
-                    .map(|a| annotation(dex, &a.annotation))
+                    .map(|a| annotation(t, &a.annotation))
                     .collect()
             })
             .collect::<Result<_>>()?;
@@ -192,7 +209,7 @@ fn method_attributes(
                 return Err(bad_annotation("AnnotationDefault"));
             };
             if let Some((_, v)) = values.elements.iter().find(|(n, _)| *n == name) {
-                jm.annotation_default = Some(element_value(dex, v)?);
+                jm.annotation_default = Some(element_value(t, v)?);
             }
         }
     }
@@ -200,12 +217,13 @@ fn method_attributes(
 }
 
 /// A field's declaration with its annotations and signature; no `ConstantValue`.
-fn field(dex: &Dex, f: &Field) -> Result<JField> {
+fn field(t: &Translator, f: &Field) -> Result<JField> {
+    let dex = t.dex;
     let r = field_ref(dex, f.field)?;
     let mut jf = JField::new(f.access as u16, &dex.str(r.name), &dex.type_desc(r.ty));
     let attrs = |jf: &mut JField| -> Result<()> {
         annotations(
-            dex,
+            t,
             &f.annotations,
             &mut jf.visible_annotations,
             &mut jf.invisible_annotations,
@@ -321,35 +339,38 @@ fn system_annotations<'d>(
 
 /// Appends the runtime (visible) and build (invisible) annotations of `list`. System ones are skipped.
 fn annotations(
-    dex: &Dex,
+    t: &Translator,
     list: &[Annotation],
     visible: &mut Vec<JAnnotation>,
     invisible: &mut Vec<JAnnotation>,
 ) -> Result<()> {
     for a in list {
         match a.visibility {
-            VISIBILITY_RUNTIME => visible.push(annotation(dex, &a.annotation)?),
-            VISIBILITY_BUILD => invisible.push(annotation(dex, &a.annotation)?),
+            VISIBILITY_RUNTIME => visible.push(annotation(t, &a.annotation)?),
+            VISIBILITY_BUILD => invisible.push(annotation(t, &a.annotation)?),
             _ => {}
         }
     }
     Ok(())
 }
 
-fn annotation(dex: &Dex, a: &EncodedAnnotation) -> Result<JAnnotation> {
+fn annotation(t: &Translator, a: &EncodedAnnotation) -> Result<JAnnotation> {
+    let dex = t.dex;
     Ok(JAnnotation {
         type_desc: dex.type_desc(a.ty).into_owned(),
         elements: a
             .elements
             .iter()
-            .map(|(name, v)| Ok((dex.str(*name).into_owned(), element_value(dex, v)?)))
+            .map(|(name, v)| Ok((dex.str(*name).into_owned(), element_value(t, v)?)))
             .collect::<Result<_>>()?,
     })
 }
 
 /// Annotation element value. Dex-only kinds (null, method, field, method type and
-/// handle) cannot appear in a JVM annotation.
-fn element_value(dex: &Dex, v: &EncodedValue) -> Result<ElementValue> {
+/// handle) cannot appear in a JVM annotation. An enum value is the constant's `name()`,
+/// which an app's own enum may hold in a field of another name (see `enums`).
+fn element_value(t: &Translator, v: &EncodedValue) -> Result<ElementValue> {
+    let dex = t.dex;
     use ElementValue as E;
     use EncodedValue as V;
     Ok(match *v {
@@ -365,15 +386,20 @@ fn element_value(dex: &Dex, v: &EncodedValue) -> Result<ElementValue> {
         V::Type(ty) => E::Class(dex.type_desc(ty).into_owned()),
         V::Enum(f) => {
             let r = field_ref(dex, f)?;
+            let field = dex.str(r.name);
+            let name = t
+                .app
+                .class_of(t.dex_index, r.class)
+                .and_then(|c| t.app.enum_constant_name(c, &field));
             E::Enum {
                 type_desc: dex.type_desc(r.class).into_owned(),
-                name: dex.str(r.name).into_owned(),
+                name: name.unwrap_or_else(|| field.into_owned()),
             }
         }
-        V::Annotation(ref a) => E::Annotation(annotation(dex, a)?),
+        V::Annotation(ref a) => E::Annotation(annotation(t, a)?),
         V::Array(ref vs) => E::Array(
             vs.iter()
-                .map(|v| element_value(dex, v))
+                .map(|v| element_value(t, v))
                 .collect::<Result<_>>()?,
         ),
         V::Null | V::MethodType(_) | V::MethodHandle(_) | V::Field(_) | V::Method(_) => {
@@ -646,8 +672,10 @@ mod tests {
                 V::Float(f32::NAN),
             ]),
         ]);
-        let dex = b.0;
-        let ElementValue::Array(got) = element_value(&dex, &v).unwrap() else {
+        let dexes = [b.0];
+        let app = crate::translate::App::new(&dexes, &crate::translate::NoClassInfo);
+        let t = Translator::new(&app, 0);
+        let ElementValue::Array(got) = element_value(&t, &v).unwrap() else {
             panic!()
         };
         assert_eq!(
@@ -672,7 +700,7 @@ mod tests {
         );
         assert!(matches!(inner[2], ElementValue::Float(f) if f.is_nan()));
         for bad in [V::Null, V::Method(0)] {
-            assert!(element_value(&dex, &bad).is_err());
+            assert!(element_value(&t, &bad).is_err());
         }
     }
 
@@ -918,6 +946,7 @@ mod tests {
             ),
             b.anno(VISIBILITY_RUNTIME, "LVisible;", vec![]),
             b.anno(VISIBILITY_BUILD, "LInvisible;", vec![]),
+            b.anno(VISIBILITY_BUILD, CRITICAL_NATIVE, vec![]),
         ];
         let params = vec![
             vec![b.anno(VISIBILITY_BUILD, "LInvisible;", vec![])],
@@ -944,6 +973,9 @@ mod tests {
         assert_eq!(jm.signature.as_deref(), Some("()TT;"));
         assert_eq!(jm.visible_annotations[0].type_desc, "LVisible;");
         assert_eq!(jm.invisible_annotations[0].type_desc, "LInvisible;");
+        // @CriticalNative stays as it was, plus the run-time mark.
+        assert_eq!(jm.invisible_annotations[1].type_desc, CRITICAL_NATIVE);
+        assert_eq!(jm.visible_annotations[1].type_desc, CRITICAL_NATIVE_MARK);
         assert_eq!(jm.visible_parameter_annotations.len(), 2);
         assert!(jm.visible_parameter_annotations[0].is_empty());
         assert_eq!(

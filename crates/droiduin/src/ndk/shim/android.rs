@@ -157,6 +157,16 @@ unsafe fn asset<'a>(a: *mut c_void) -> &'a mut Asset {
     unsafe { &mut *(a as *mut Asset) }
 }
 
+/// The bytes of a live asset from its read position on.
+///
+/// # Safety
+/// `a` is a live asset, not closed while the bytes are used.
+pub(super) unsafe fn asset_rest<'a>(a: *mut c_void) -> &'a [u8] {
+    // SAFETY: per the contract.
+    let a = unsafe { asset(a) };
+    &a.data[a.pos.min(a.data.len())..]
+}
+
 /// # Safety
 /// `a` is a live asset; `buf` holds `count` bytes.
 unsafe extern "C" fn asset_read(a: *mut c_void, buf: *mut c_void, count: usize) -> c_int {

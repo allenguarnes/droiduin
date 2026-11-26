@@ -7,7 +7,11 @@
 //!   `AI_MASK` with `EAI_BADFLAGS`.
 //! - `h_errno` is `*__get_h_errno()` on bionic, `*__h_errno_location()` on glibc.
 //!
-//! Spec reference: bionic `libc/include/netdb.h` @ android-15.0.0_r36.
+//! Also libandroid's `android_setsocknetwork` (`android/multinetwork.h`): the process has
+//! one network, the host's, so binding a socket to a network only checks the descriptor.
+//!
+//! Spec reference: bionic `libc/include/netdb.h`, NDK `android/multinetwork.h` @
+//! android-15.0.0_r36.
 
 use std::ffi::{c_char, c_int, c_void};
 
@@ -20,12 +24,19 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"gai_strerror" => gai_strerror as *const () as usize,
         b"getnameinfo" => getnameinfo as *const () as usize,
         b"__get_h_errno" => h_errno_location as *const () as usize,
+        b"android_setsocknetwork" => set_sock_network as *const () as usize,
         _ => return None,
     })
 }
 
 unsafe extern "C" {
     fn __h_errno_location() -> *mut c_int;
+}
+
+/// `android_setsocknetwork(network, fd)`: 0, or -1 with `EBADF` for a bad descriptor.
+extern "C" fn set_sock_network(_network: u64, fd: c_int) -> c_int {
+    // SAFETY: F_GETFD only reads the descriptor's flags (EBADF when it is not open).
+    unsafe { ::libc::fcntl(fd, ::libc::F_GETFD) }.min(0)
 }
 
 const EAI_BADFLAGS: c_int = 3;

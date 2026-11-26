@@ -10,7 +10,7 @@ mod fallback;
 pub(crate) mod fonts;
 mod icu;
 mod shape;
-mod system;
+pub(crate) mod system;
 
 use std::cell::RefCell;
 use std::ffi::c_void;
