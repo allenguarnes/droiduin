@@ -353,11 +353,16 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
      * resolve order: filter priority, then match quality). An explicit component resolves
      * to itself; an intent for another package resolves to nothing. With
      * {@link #MATCH_DEFAULT_ONLY}, filters must have {@code CATEGORY_DEFAULT}, as for
-     * {@code startActivity}.
+     * {@code startActivity}. An intent without a component that has a selector resolves as
+     * its selector, as on Android (NewPipe's "Open in browser" selects a browser with a bare
+     * {@code http://} selector for a link its own filters take).
      */
     java.util.List<android.content.pm.ResolveInfo> queryOwn(android.content.Intent intent,
             int flags) {
         java.util.ArrayList<android.content.pm.ResolveInfo> out = new java.util.ArrayList<>();
+        if (intent.getComponent() == null && intent.getSelector() != null) {
+            intent = intent.getSelector();
+        }
         android.content.ComponentName component = intent.getComponent();
         if (component != null) {
             ManifestInfo.ActivityEntry e = activity(component);

@@ -48,6 +48,16 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="image/*" />
             </intent-filter>
+            <!-- Web links by scheme-specific part only (as NewPipe's Bandcamp radio links): not
+                 every http link, so not a browser for a bare http:// selector. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:sspPattern="example.net/?show=*" />
+            </intent-filter>
         </activity>
         <!-- Not exported: its filter is no desktop handler. -->
         <activity android:name=".HiddenActivity" android:exported="false">

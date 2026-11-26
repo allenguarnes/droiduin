@@ -775,6 +775,16 @@ public final class ManifestInfo {
                         filter.addDataPath(value, android.os.PatternMatcher.PATTERN_ADVANCED_GLOB);
                 case android.R.attr.pathSuffix ->
                         filter.addDataPath(value, android.os.PatternMatcher.PATTERN_SUFFIX);
+                case android.R.attr.ssp -> filter.addDataSchemeSpecificPart(value,
+                        android.os.PatternMatcher.PATTERN_LITERAL);
+                case android.R.attr.sspPrefix -> filter.addDataSchemeSpecificPart(value,
+                        android.os.PatternMatcher.PATTERN_PREFIX);
+                case android.R.attr.sspPattern -> filter.addDataSchemeSpecificPart(value,
+                        android.os.PatternMatcher.PATTERN_SIMPLE_GLOB);
+                case android.R.attr.sspAdvancedPattern -> filter.addDataSchemeSpecificPart(value,
+                        android.os.PatternMatcher.PATTERN_ADVANCED_GLOB);
+                case android.R.attr.sspSuffix -> filter.addDataSchemeSpecificPart(value,
+                        android.os.PatternMatcher.PATTERN_SUFFIX);
                 case android.R.attr.mimeType -> {
                     try {
                         filter.addDataType(value);
