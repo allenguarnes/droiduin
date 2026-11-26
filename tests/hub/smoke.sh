@@ -52,8 +52,13 @@
 # "I understand, download" installs the package with installer droiduin-component (the
 # hub's log); Check files finds it intact. Then `--page app:com.google.android.gms`: its
 # page offers "Manage in Components" instead of Uninstall, which opens the entry, where
-# Remove uninstalls it and forgets the version.
-# Screenshots: microg*.png.
+# Remove uninstalls it and forgets the version. While it is installed the sidebar has the
+# Google Play services page: "Accounts and settings" on the entry opens it, with the Google
+# device check read as off (`droiduin microg device-check`); its switch asks droiduin to
+# turn it on, which fails here (the stand-in has no setup service) and is shown as failed
+# and off. `--page play-services` opens the page, and Components at microG's entry once
+# microG is removed.
+# Screenshots: microg*.png, play-services*.png.
 # Run 5: links, in a prefix of its own: two apps whose desktop entries claim
 # examplescheme:, the first the default in mimeapps.list. Make default on the
 # second's page writes it to $XDG_CONFIG_HOME/mimeapps.list, and the Links page
@@ -555,8 +560,10 @@ else
 fi
 # Run 10: microG. Opened at its entry (scrolled to its top), Download is at (410,255); the
 # notice then pushes the card down, its "I understand, download" at (453,473); once
-# installed, Check files is at (377,255), Remove at (471,255). On microG's app page scrolled
-# to its end, "Manage in Components" (instead of Uninstall) is at (919,538).
+# installed, Check files is at (377,255), Remove at (471,255), Accounts and settings at
+# (602,255); on the Google Play services page the device check's switch is at (990,441). On
+# microG's app page scrolled to its end, "Manage in Components" (instead of Uninstall) is at
+# (919,538).
 if command -v python3 > /dev/null; then
     release=$root/microg-release
     mkdir -p "$release/files"
@@ -583,6 +590,30 @@ wait 600
 screenshot $root/microg-installed.png
 click 377 255
 wait-log "^hub: components: All files are intact" 20000
+wait 600
+click 602 255
+wait-log "^hub: components: microG's accounts and settings"
+wait-log "^hub: page Google Play services"
+wait-log "^hub: device check: off" 20000
+wait 800
+screenshot $root/play-services.png
+click 990 441
+wait-log "^hub: device check: turning on"
+wait-log "^hub: device check: failed: " 90000
+wait 600
+screenshot $root/play-services-failed.png
+EOF
+    cat > "$root/play-services.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait-log "^hub: page Google Play services"
+wait-log "^hub: device check: off" 20000
+EOF
+    cat > "$root/play-services-gone.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait-log "^hub: components: showing microg"
+wait-log "^hub: page Components"
+wait 600
+screenshot $root/play-services-gone.png
 EOF
     cat > "$root/microg-apps.steps" << EOF
 wait-log "^hub: first frame" 20000
@@ -604,7 +635,9 @@ EOF
     hub_env="$hub_env DROIDUIN_MICROG_RELEASE=$release/release \
         DROIDUIN_MICROG_CERT_PIN=$(cat tests/apks/gms/build/cert.sha256)"
     run_hub microg --page components:microg
+    run_hub play-services --page play-services
     run_hub microg-apps --page app:com.google.android.gms
+    run_hub play-services-gone --page play-services
     hub_env=$saved_env
     grep -q '^hub: components: droiduin install --installer droiduin-component .*/com\.google\.android\.gms\.apk$' \
         "$root/microg.log" || { echo "FAIL: microG not installed by the component" >&2; exit 1; }

@@ -1,14 +1,15 @@
-//! The Google accounts under microG's Components entry: what droiduin-system's account
+//! The Google accounts on the Google Play services page: what droiduin-system's account
 //! manager holds for microG's account types (through `droiduin accounts`), each with Remove,
-//! and Add account, which opens microG's own sign-in screen. Read when the entry first shows
-//! microG installed, again after each change, and whenever the hub's window is activated
-//! (coming back from the sign-in screen or an app that added or removed an account). Log lines start with `hub: accounts`.
+//! and Add account, which opens microG's own sign-in screen. Read when the page is first
+//! shown, again after each change, and whenever the page is shown or the hub's window is
+//! activated (coming back from the sign-in screen or an app that added or removed an
+//! account). Log lines start with `hub: accounts`.
 
 use gpui::{Context, SharedString};
 use gpui_component::{Disableable as _, Sizable as _, button::Button};
 
-use super::{ComponentsPage, install};
-use crate::ui::Row;
+use super::PlayServicesPage;
+use crate::{components::microg::droiduin, ui::Row};
 
 /// microG's account types (personal, work).
 const TYPES: [&str; 2] = ["com.google", "com.google.work"];
@@ -23,18 +24,18 @@ pub struct Accounts {
 }
 
 impl Accounts {
-    /// Forgets the list (microG was installed or removed): the next card reads it again.
+    /// Forgets the list: the page reads it again when it next draws.
     pub fn reset(&mut self) {
         self.list = None;
     }
 
-    /// The rows for the card, reading the list first if needed.
-    pub fn rows(page: &mut ComponentsPage, cx: &mut Context<ComponentsPage>) -> Vec<Row> {
-        let a = &page.microg.accounts;
+    /// The rows for the page, reading the list first if needed.
+    pub fn rows(page: &mut PlayServicesPage, cx: &mut Context<PlayServicesPage>) -> Vec<Row> {
+        let a = &page.accounts;
         if a.list.is_none() && !a.busy {
             Self::work(page, None, cx);
         }
-        let a = &page.microg.accounts;
+        let a = &page.accounts;
         let busy = a.busy;
         let mut rows = Vec::new();
         for (kind, name) in a.list.iter().flatten() {
@@ -96,11 +97,11 @@ impl Accounts {
 
     /// On a thread: removes `remove` (if any), then reads the list.
     fn work(
-        page: &mut ComponentsPage,
+        page: &mut PlayServicesPage,
         remove: Option<(String, String)>,
-        cx: &mut Context<ComponentsPage>,
+        cx: &mut Context<PlayServicesPage>,
     ) {
-        let a = &mut page.microg.accounts;
+        let a = &mut page.accounts;
         if a.busy {
             return;
         }
@@ -109,8 +110,7 @@ impl Accounts {
         std::thread::spawn(move || {
             let removed = remove.map(|(kind, name)| {
                 eprintln!("hub: accounts: removing an account of type {kind}");
-                install::droiduin(&["accounts", "remove", &kind, &name])
-                    .map(|()| format!("Removed {name}"))
+                droiduin(&["accounts", "remove", &kind, &name]).map(|()| format!("Removed {name}"))
             });
             _ = tx.send_blocking((removed, list()));
         });
@@ -119,7 +119,7 @@ impl Accounts {
                 return;
             };
             _ = this.update(cx, |p, cx| {
-                let a = &mut p.microg.accounts;
+                let a = &mut p.accounts;
                 a.busy = false;
                 a.message = match (removed, &list) {
                     (Some(Err(e)), _) => Some(format!("Failed: {e}").into()),

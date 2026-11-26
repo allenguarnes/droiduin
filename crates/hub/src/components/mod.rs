@@ -1,7 +1,8 @@
 //! The Components page: the one place for the parts Droiduin downloads separately, each an
 //! entry of the same shape (`card`): the WebView engine (`webview`, CEF behind
 //! `android.webkit.WebView`), Natural voices (`natural`, Kokoro for text-to-speech) and
-//! Google Play services (`microg`, microG's GmsCore and Companion).
+//! Google Play services (`microg`, microG's GmsCore and Companion; its accounts and settings
+//! are on the Google Play services page, which its entry links to once installed).
 //!
 //! Another page (Speech's "Get Natural voices") or a command line (`--page
 //! components:natural`, an app's `ACTION_INSTALL_TTS_DATA`) can open the page at one entry:
@@ -16,15 +17,12 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::{
     Context, EventEmitter, IntoElement, ParentElement as _, Render, ScrollHandle, Styled as _,
-    Subscription, Window, canvas, div, point, prelude::FluentBuilder as _, px,
+    Window, canvas, div, point, prelude::FluentBuilder as _, px,
 };
 use prefix::Prefix;
 
 use self::{card::ComponentCard, microg::MicroG, natural::Natural, webview::WebView};
-use crate::{
-    prefs::Prefs,
-    ui::{self, Page},
-};
+use crate::{prefs::Prefs, ui::Page};
 
 /// The entries' keys, in page order.
 const ENTRIES: [&str; 3] = [webview::KEY, natural::KEY, microg::KEY];
@@ -43,15 +41,14 @@ pub struct ComponentsPage {
     reveal: Rc<Cell<bool>>,
     /// Counts focus requests, so an older one's timer doesn't end a newer highlight.
     requests: u32,
-    /// Re-reads microG's accounts when the hub's window is activated again: its sign-in
-    /// screen is another app's window, so the hub learns of a new account on coming back.
-    _activation: Subscription,
 }
 
 /// What other pages hear from this one.
 pub enum Event {
     /// Natural voices were installed or removed.
     NaturalVoicesChanged,
+    /// microG's entry asks for the Google Play services page.
+    ShowPlayServices,
 }
 
 impl EventEmitter<Event> for ComponentsPage {}
@@ -65,7 +62,6 @@ impl ComponentsPage {
     pub fn new(
         prefix: &Prefix,
         prefs: gpui::Entity<Prefs>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> ComponentsPage {
         let mut page = ComponentsPage {
@@ -76,15 +72,14 @@ impl ComponentsPage {
             focus: None,
             reveal: Rc::default(),
             requests: 0,
-            _activation: cx.observe_window_activation(window, |page, window, cx| {
-                if window.is_window_active() && page.microg.installed() {
-                    page.microg.reset_accounts();
-                    cx.notify();
-                }
-            }),
         };
         WebView::start(&mut page, cx);
         page
+    }
+
+    /// Whether microG is installed (the Google Play services page is offered).
+    pub fn microg_installed(&self) -> bool {
+        self.microg.installed()
     }
 
     /// Whether `key` names an entry (`--page components:<key>`).
@@ -158,11 +153,7 @@ impl Render for ComponentsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let webview = self.webview.card(cx);
         let natural = self.natural.card(cx);
-        let mut microg = self.microg.card(cx);
-        if self.microg.installed() {
-            let rows = microg::Accounts::rows(self, cx);
-            microg = microg.below(ui::Card::new().header("Accounts", None).children(rows));
-        }
+        let microg = self.microg.card(cx);
         Page::new("components-page", "Components")
             .description("Parts that some apps need, downloaded separately.")
             .scroll(&self.scroll)

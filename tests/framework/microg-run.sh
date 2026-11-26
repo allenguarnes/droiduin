@@ -4,8 +4,9 @@
 # target/microg-dl, as the pinned file names) and the test skips without them; pass --fetch
 # to download them from microG's GitHub release (checked against their SHA-256).
 #
-# microG checks in with Google on its own, so everything after the download runs in a new
-# network namespace with no interface but a down loopback, with the host resolver's sockets
+# microG talks to Google on its own, so everything after the download runs in a new
+# network namespace with no interface but a loopback and a dummy link (a default route that
+# drops everything, so apps see a network), with the host resolver's sockets
 # (systemd-resolved, avahi, nscd) hidden: no route to Google, no name lookups. The test
 # checks that before starting anything and fails otherwise. Nothing signs in to Google: the
 # only server is tests/framework/google-fake.py on the namespace's loopback, which the test
@@ -43,6 +44,12 @@
 #   gets a token for the account from microG's authenticator (droiduin-system's account
 #   manager, caller identity from the broker), asks the fake's checkLicense, and answers
 #   LICENSED and NOT_LICENSED with the signed data of each nonce;
+# - the Google device check (the hub's switch, `droiduin microg device-check`), off by
+#   default: on has microG's own setup service (ProvisionService, started through
+#   droiduin-system as microG) turn on device registration, SafetyNet and DroidGuard in
+#   microG's settings, read back from its shared preferences, and microG then tries to check
+#   in (the request reaches the fake, which has no answer for it: no device is registered);
+#   off turns the three off again;
 # - then, its clients gone, microG and the Companion exit (background limits, idle exit).
 # Startup and binding times are printed.
 set -eu
@@ -113,6 +120,12 @@ if [ -z "${DROIDUIN_MICROG_OFFLINE:-}" ]; then
         mount --bind "$5/cacerts" "$6"
         if [ -n "$7" ]; then mount --bind "$5/bundle.crt" "$7"; fi
         ip link set lo up
+        # A default route over a dummy link, so apps see a network (microG checks in only
+        # with one); what is sent there is dropped.
+        ip link add dummy0 type dummy
+        ip addr add 10.99.0.2/24 dev dummy0
+        ip link set dummy0 up
+        ip route add default via 10.99.0.1 dev dummy0
         python3 -I "$8" "$5/server.pem" "$5/server.key" "$5/requests.log" 2> "$5/server.err" &
         server=$!
         for _ in $(seq 50); do
@@ -129,9 +142,9 @@ if [ -z "${DROIDUIN_MICROG_OFFLINE:-}" ]; then
         "$PWD/tests/framework/google-fake.py"
 fi
 
-# Offline from here: only a loopback interface, and no host name resolves but the fake's
-# (to the loopback).
-if [ "$(awk 'NR > 2 { sub(":", "", $1); print $1 }' /proc/self/net/dev)" != lo ]; then
+# Offline from here: only a loopback and a dummy interface, and no host name resolves but the
+# fake's (to the loopback).
+if [ "$(awk 'NR > 2 { sub(":", "", $1); print $1 }' /proc/self/net/dev | sort | tr '\n' ' ')" != "dummy0 lo " ]; then
     echo "FAIL: not isolated: network interfaces $(awk 'NR > 2 { print $1 }' /proc/self/net/dev)" >&2
     exit 1
 fi
@@ -302,6 +315,34 @@ for want in "POST android.googleapis.com/auth" "GET play-fe.googleapis.com/fdfe/
     fi
 done
 
+# The Google device check: off by default; on and off through microG's own setup service.
+device_settings() { # "<key> <value>" of the three settings, sorted
+    sed -n 's/.*<boolean name="\(checkin_enable_service\|safetynet_enabled\|droidguard_enabled\)" value="\([a-z]*\)".*/\1 \2/p' \
+        "$prefs/com.google.android.gms_preferences.xml" | sort
+}
+# (droiduin-system may have exited since the last client: one started here starts microG
+# with this framework.)
+export DROIDUIN_FRAMEWORK="$fw"
+check "device check, by default" off "$($d microg device-check 2>&1)"
+check "device check on" on "$(timeout 120 $d microg device-check on 2>&1)"
+check "device check, turned on" on "$($d microg device-check 2>&1)"
+check "microG's settings, device check on" "checkin_enable_service true
+droidguard_enabled true
+safetynet_enabled true" "$(device_settings)"
+# Device registration turned on: microG checks in at once (the fake has no answer for it).
+for _ in $(seq 300); do
+    grep -qx "POST android.clients.google.com/checkin" "$DROIDUIN_GOOGLE_FAKE/requests.log" && break
+    sleep 0.1
+done
+if ! grep -qx "POST android.clients.google.com/checkin" "$DROIDUIN_GOOGLE_FAKE/requests.log"; then
+    echo "FAIL: microG did not try to check in after the device check was turned on" >&2
+    fail=1
+fi
+check "device check off" off "$(timeout 120 $d microg device-check off 2>&1)"
+check "microG's settings, device check off" "checkin_enable_service false
+droidguard_enabled false
+safetynet_enabled false" "$(device_settings)"
+
 # Its clients gone, microG (started in the background for them) and the Companion exit:
 # within Android's background settle time (60 s) plus the idle time, had they started
 # services of their own.
@@ -327,4 +368,4 @@ grep -h -e '^I/Launcher: Resumed' "$t/selfcheck.log" | sed 's/^/  /'
 echo "$log" | grep -e '^I/GmsClient: ' | sed 's/^/  /'
 echo "$signin" | grep -e '^I/SignIn: ' | sed 's/^/  /'
 echo "$lvl" | grep -e '^I/LvlClient: ' | sed 's/^/  /'
-echo "ok: microg-run (self-check, GMS service broker round trip, Gservices provider, sign-in, Play licensing; offline)"
+echo "ok: microg-run (self-check, GMS service broker round trip, Gservices provider, sign-in, Play licensing, device check switch; offline)"
