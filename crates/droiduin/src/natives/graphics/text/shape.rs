@@ -1,5 +1,6 @@
-//! Text shaping through Skia's HarfBuzz shaper (`SkShaper` with ICU bidi and script runs and
-//! fontconfig fallback for scripts the face lacks), plus a per-thread LRU of shaped runs.
+//! Text shaping through Skia's HarfBuzz shaper (`SkShaper` with ICU bidi and script runs), one
+//! call per run of one font ([`fallback`]: emoji and characters the face lacks) and one bidi
+//! level, plus a per-thread LRU of shaped runs.
 //!
 //! Android re-measures the same strings constantly (onMeasure, layout, draw, every frame); here
 //! a run is shaped once per (text, font, letter spacing, features, bidi mode) and repeats cost
@@ -18,13 +19,13 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
 use std::sync::Mutex;
 
-use skia_safe::shaper::BiDiRunIterator;
 use skia_safe::shaper::run_handler::{Buffer, RunInfo};
-use skia_safe::shaper::{Feature, RunHandler};
+use skia_safe::shaper::{Feature, RunHandler, RunIterator};
 use skia_safe::shapers::hb;
 use skia_safe::shapers::primitive::{primitive_text, trivial_bidi_run_iterator};
 use skia_safe::{Font, GlyphId, Point, Rect, Shaper, TextBlob, TextBlobBuilder};
 
+use super::fallback;
 use super::fonts::{self, FontKey};
 
 // android.graphics.Paint bidi flags (hidden API, as minikin takes them); 0 is BIDI_LTR.
@@ -216,6 +217,9 @@ struct Shaping {
     /// UTF-16 index of each UTF-8 byte offset that starts a character.
     to_utf16: Vec<u32>,
     features: Vec<Feature>,
+    /// Font runs (end byte offset, font) and bidi runs (end byte offset, level).
+    items: Vec<(usize, Font)>,
+    levels: Vec<(usize, u8)>,
 }
 
 impl Shaping {
@@ -228,6 +232,8 @@ impl Shaping {
             utf8: String::new(),
             to_utf16: Vec::new(),
             features: Vec::new(),
+            items: Vec::new(),
+            levels: Vec::new(),
         }
     }
 
@@ -235,10 +241,11 @@ impl Shaping {
         // Skia's HarfBuzz shaper applies a font's scale X twice (in the glyph advances it gives
         // HarfBuzz, then again on HarfBuzz's positions): shape unscaled and scale once below.
         let scale_x = style.font.scale_x;
-        let font = fonts::font(FontKey {
+        let key = FontKey {
             scale_x: 1.0,
             ..style.font
-        })?;
+        };
+        let font = fonts::font(key)?;
         self.utf8.clear();
         self.to_utf16.clear();
         let mut u = 0u32;
@@ -261,39 +268,63 @@ impl Shaping {
 
         let text = self.utf8.as_str();
         let len = text.len();
-        let mut fonts = Shaper::new_font_mgr_run_iterator(text, &font, fonts::fallback());
+        self.items.clear();
+        fallback::itemize(text, key, &font, &mut self.items);
         let level = match style.bidi {
             BIDI_RTL | BIDI_FORCE_RTL => 1,
             BIDI_DEFAULT_LTR => 0xFE,
             BIDI_DEFAULT_RTL => 0xFF,
             _ => 0,
         };
-        let mut icu_bidi = match style.bidi {
+        // Bidi runs over the whole paragraph; forced directions, or an iterator ICU refused,
+        // give one run at the paragraph level.
+        self.levels.clear();
+        let icu_bidi = match style.bidi {
             BIDI_FORCE_LTR | BIDI_FORCE_RTL => None,
             _ => Shaper::new_icu_bidi_run_iterator(text, level),
         };
-        // Forced directions, or an iterator ICU refused: one run at the paragraph level.
-        let mut trivial;
-        let bidi: &mut BiDiRunIterator = match &mut icu_bidi {
-            Some(it) => it,
-            None => {
-                trivial = trivial_bidi_run_iterator(level & 1, len);
-                &mut trivial
+        match icu_bidi {
+            Some(mut it) => {
+                while !it.at_end() {
+                    it.consume();
+                    self.levels
+                        .push((it.end_of_current_run(), it.current_level()));
+                }
             }
-        };
-        let mut scripts = hb::script_run_iterator(text, None);
-        let mut langs = Shaper::new_trivial_language_run_iterator("en", len);
+            None => self.levels.push((len, level & 1)),
+        }
+
+        // Each piece of one font and one bidi level is shaped on its own; runs come back in
+        // logical order.
         let mut out = Collect::default();
-        self.shaper.shape_with_iterators_and_features(
-            text,
-            &mut fonts,
-            bidi,
-            &mut scripts,
-            &mut langs,
-            &self.features,
-            f32::MAX,
-            &mut out,
-        );
+        let (mut at, mut f, mut b) = (0, 0, 0);
+        while at < len && f < self.items.len() && b < self.levels.len() {
+            let (font_end, ref font) = self.items[f];
+            let (level_end, level) = self.levels[b];
+            let end = font_end.min(level_end).min(len);
+            let piece = &text[at..end];
+            let first = out.glyphs.len();
+            let mut fonts = Shaper::new_trivial_font_run_iterator(font, piece.len());
+            let mut bidi = trivial_bidi_run_iterator(level, piece.len());
+            let mut scripts = hb::script_run_iterator(piece, None);
+            let mut langs = Shaper::new_trivial_language_run_iterator("en", piece.len());
+            self.shaper.shape_with_iterators_and_features(
+                piece,
+                &mut fonts,
+                &mut bidi,
+                &mut scripts,
+                &mut langs,
+                &self.features,
+                f32::MAX,
+                &mut out,
+            );
+            for c in &mut out.clusters[first..] {
+                *c += at as u32;
+            }
+            at = end;
+            f += usize::from(font_end == end);
+            b += usize::from(level_end == end);
+        }
 
         let mut out = visual(out);
         if scale_x != 1.0 {

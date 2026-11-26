@@ -1,5 +1,6 @@
 //! ICU line breaking (UAX #14) and bidi levels (UAX #9) for `android.text` layouts, the work
-//! AOSP hands to minikin and ICU.
+//! AOSP hands to minikin and ICU, and the Unicode emoji properties (UTS #51) font fallback
+//! picks the emoji font by.
 //!
 //! Calls the ICU C API that Skia's prebuilt `skunicode_icu` links statically (unrenamed
 //! symbols, the same ICU SkShaper and SkParagraph use), so there is no second ICU. The line
@@ -43,6 +44,33 @@ unsafe extern "C" {
     fn ubidi_getLevels(bidi: *mut UBiDi, status: *mut i32) -> *const u8;
     fn ubidi_getParaLevel(bidi: *const UBiDi) -> u8;
     fn ubidi_close(bidi: *mut UBiDi);
+    fn u_hasBinaryProperty(c: i32, which: i32) -> i8;
+}
+
+// ICU `UProperty` values (uchar.h).
+const UCHAR_EMOJI: i32 = 57;
+const UCHAR_EMOJI_PRESENTATION: i32 = 58;
+const UCHAR_EXTENDED_PICTOGRAPHIC: i32 = 64;
+
+/// Whether `c` has `property`.
+fn has(c: char, property: i32) -> bool {
+    // SAFETY: a pure lookup in ICU's compiled-in property tables.
+    unsafe { u_hasBinaryProperty(c as i32, property) != 0 }
+}
+
+/// UTS #51 `Emoji`: has an emoji form (text or emoji presentation by default).
+pub(crate) fn is_emoji(c: char) -> bool {
+    has(c, UCHAR_EMOJI)
+}
+
+/// UTS #51 `Emoji_Presentation`: shown as emoji without a variation selector.
+pub(crate) fn is_emoji_presentation(c: char) -> bool {
+    has(c, UCHAR_EMOJI_PRESENTATION)
+}
+
+/// UTS #51 `Extended_Pictographic`: may continue a ZWJ sequence.
+pub(crate) fn is_pictographic(c: char) -> bool {
+    has(c, UCHAR_EXTENDED_PICTOGRAPHIC)
 }
 
 /// ICU error codes are > 0 (warnings < 0).
@@ -146,6 +174,14 @@ mod tests {
         out.clear();
         assert!(line_breaks(&[], &mut out));
         assert_eq!(out, vec![0]);
+    }
+
+    #[test]
+    fn emoji_properties() {
+        assert!(is_emoji('\u{2764}') && !is_emoji_presentation('\u{2764}'));
+        assert!(is_emoji_presentation('\u{1F602}') && is_pictographic('\u{1F602}'));
+        assert!(is_emoji('1') && !is_emoji_presentation('1') && !is_pictographic('1'));
+        assert!(!is_emoji('a') && !is_pictographic('\u{200D}'));
     }
 
     #[test]

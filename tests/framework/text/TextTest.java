@@ -51,6 +51,7 @@ public class TextTest {
         segments();
         fontVariations(new File(args[0], "variations.png"));
         systemFonts();
+        emoji(new File(args[0], "emoji.png"));
         render(new File(args[0], "text.png"));
         spans(new File(args[0], "spans.png"));
         bench();
@@ -208,6 +209,92 @@ public class TextTest {
         int heavyInk = ink(img, 0, 60), regularInk = ink(img, 60, 120);
         check("heavy draws more ink: " + heavyInk + " > " + regularInk,
                 heavyInk > regularInk * 13 / 10);
+    }
+
+    /**
+     * Emoji presentation as on Android: emoji (Emoji_Presentation, a VS16 selector, ZWJ,
+     * modifier, keycap and flag sequences, and emoji the primary font lacks) draw from the
+     * color emoji font, each sequence as one glyph; VS15 asks for a text glyph. Pixel checks
+     * run only when the host has a color emoji font ({@code droiduin.test.colorEmoji}).
+     */
+    static void emoji(File out) throws Exception {
+        String[][] rows = {
+            // text, expected: "c" color, "t" text (no color), "-" either, then the number of
+            // clusters.
+            {"\u2764", "c", "1"}, {"\ud83d\ude4c", "c", "1"}, {"\ud83d\udd25", "c", "1"},
+            {"\ud83d\udc4f", "c", "1"}, {"\ud83d\ude22", "c", "1"}, {"\ud83d\ude0d", "c", "1"},
+            {"\ud83d\ude2e", "c", "1"}, {"\ud83d\ude02", "c", "1"},
+            {"\u2764\ufe0f", "c", "1"}, {"\u263a", "c", "1"}, {"\u263a\ufe0f", "c", "1"},
+            {"\u263a\ufe0e", "t", "1"},
+            // Family (Noto draws it in gray: no color check), rainbow flag.
+            {"\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67", "-", "1"},
+            {"\ud83c\udff3\ufe0f\u200d\ud83c\udf08", "c", "1"},
+            {"\ud83d\udc4d\ud83c\udffd", "c", "1"}, {"\ud83c\uddf5\ud83c\udded", "c", "1"},
+            {"1\ufe0f\u20e3", "c", "1"}, {"a\u2764\ufe0fb", "c", "3"},
+        };
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setTextSize(40);
+        p.setColor(Color.BLACK);
+        int cell = 100;
+        DisplayList dl = new DisplayList();
+        Canvas c = dl.beginRecording(cell * rows.length, cell);
+        c.drawColor(Color.WHITE);
+        float em = p.measureText("\ud83d\ude02");
+        for (int i = 0; i < rows.length; i++) {
+            String s = rows[i][0];
+            c.save();
+            c.clipRect(i * cell, 0, (i + 1) * cell, cell);
+            c.drawText(s, i * cell + 5, 45, p);
+            c.restore();
+            int glyphs = glyphCount(p, s);
+            check("emoji " + i + " shapes as " + rows[i][2] + " cluster(s): " + glyphs,
+                    glyphs == Integer.parseInt(rows[i][2]));
+        }
+        dl.endRecording();
+        Debug.renderPng(dl, cell * rows.length, cell, out.getPath());
+        if (!Boolean.getBoolean("droiduin.test.colorEmoji")) {
+            System.out.println("skip: no color emoji font, pixel checks skipped");
+            return;
+        }
+        BufferedImage img = ImageIO.read(out);
+        for (int i = 0; i < rows.length; i++) {
+            if (rows[i][1].equals("-")) {
+                continue;
+            }
+            int colored = colored(img, i * cell, (i + 1) * cell);
+            boolean color = colored > 40;
+            check("emoji " + i + " " + (rows[i][1].equals("c") ? "color" : "text") + " ("
+                    + colored + " colored px)", color == rows[i][1].equals("c"));
+        }
+        check("emoji width " + em, em > 30 && em < 70);
+    }
+
+    /** Clusters in {@code s} with a non-zero advance, as Paint reports them. */
+    static int glyphCount(Paint p, String s) {
+        float[] adv = new float[s.length()];
+        p.getTextRunAdvances(s.toCharArray(), 0, s.length(), 0, s.length(), false, adv, 0);
+        int n = 0;
+        for (float a : adv) {
+            if (a > 0) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /** Saturated pixels in columns {@code [left, right)}. */
+    static int colored(BufferedImage img, int left, int right) {
+        int n = 0;
+        for (int y = 0; y < img.getHeight(); y++) {
+            for (int x = left; x < right; x++) {
+                int rgb = img.getRGB(x, y);
+                int r = (rgb >> 16) & 0xff, g = (rgb >> 8) & 0xff, b = rgb & 0xff;
+                if (Math.max(r, Math.max(g, b)) - Math.min(r, Math.min(g, b)) > 60) {
+                    n++;
+                }
+            }
+        }
+        return n;
     }
 
     /** Dark pixels in rows {@code [top, bottom)}. */
@@ -716,6 +803,16 @@ public class TextTest {
         double warmNs = (System.nanoTime() - t) / 1e6;
         System.out.printf("measureText(12 chars): cold %.0f ns, cached %.0f ns (%s)%n", coldNs,
                 warmNs, sink > 0 ? "ok" : "?");
+        // Cold with emoji: font fallback to the emoji font and a ZWJ sequence, 12 units.
+        for (int i = 0; i < n; i++) {
+            cold[i] = String.format("Hi%04d \ud83d\ude02\ud83d\udc4d\ud83c\udffd", i);
+        }
+        t = System.nanoTime();
+        for (String s : cold) {
+            sink += p.measureText(s);
+        }
+        System.out.printf("measureText(emoji, 13 units): cold %.0f ns%n",
+                (System.nanoTime() - t) / (double) n);
 
         // StaticLayout: 3 paragraphs at 400 dp (density 2.625: 1050 px, 16 sp = 42 px).
         TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG);

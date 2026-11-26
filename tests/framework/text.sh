@@ -15,5 +15,8 @@ rm -rf "$out" && mkdir -p "$out/classes"
 javac --release 21 -XDignore.symbol.file -nowarn -cp "$fw/framework.jar" -d "$out/classes" \
     tests/framework/text/TextTest.java
 sh tests/build.sh --release -p droiduin
+# Emoji pixel checks need a color emoji font on the host.
+color_emoji=false
+fc-list ':color=true' family 2>/dev/null | grep -q . && color_emoji=true
 target/release/droiduin exec "-J-Djava.class.path=$fw/framework.jar:$out/classes" \
-    -J-Djava.awt.headless=true "-J-Ddroiduin.fonts=$fw/fonts" TextTest "$out"
+    -J-Djava.awt.headless=true "-J-Ddroiduin.test.colorEmoji=$color_emoji" "-J-Ddroiduin.fonts=$fw/fonts" TextTest "$out"

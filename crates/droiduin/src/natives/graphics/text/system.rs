@@ -6,8 +6,9 @@
 //! On Droiduin those are the bundled fonts ([`fonts`]: Roboto at every `fonts.xml` weight and
 //! slant, normal and condensed, and Droid Sans Mono) plus the host files fontconfig picks for
 //! the other `fonts.xml` families (`serif`, and the named fonts behind `casual`, `cursive`, ...
-//! when the host has them) and for the scripts `fonts.xml` lists fallbacks for (emoji, CJK per
-//! locale, Arabic, Hebrew, Indic, ...), each tagged with that fallback's locale. Never every
+//! when the host has them) and for the scripts `fonts.xml` lists fallbacks for (CJK per locale,
+//! Arabic, Hebrew, Indic, ...), each tagged with that fallback's locale, and the color emoji
+//! font shaping falls back to ([`emoji_face`]). Never every
 //! host font: apps see a standard set, as on a device (the full host list is a fingerprint and
 //! can be thousands of files).
 //!
@@ -30,8 +31,8 @@ pub(crate) struct SystemFont {
 }
 
 /// The `fonts.xml` fallback families: locale, fontconfig language (empty: none), and a
-/// character of the script the font must cover.
-const FALLBACKS: [(&str, &str, u32); 26] = [
+/// character of the script the font must cover. Emoji (`und-Zsye`) is [`emoji_face`].
+const FALLBACKS: [(&str, &str, u32); 25] = [
     ("und-Arab", "ar", 0x0627),
     ("und-Ethi", "am", 0x1200),
     ("und-Hebr", "he", 0x05D0),
@@ -57,8 +58,21 @@ const FALLBACKS: [(&str, &str, u32); 26] = [
     ("zh-Hant", "zh-tw", 0x4E00),
     ("ja", "ja", 0x3042),
     ("ko", "ko", 0xAC00),
-    ("und-Zsye", "", 0x1F600),
 ];
+
+/// The host's emoji font as a table face id, found once per process: fontconfig's color emoji
+/// font (`emoji:color=true`, as `fonts.xml` lists NotoColorEmoji), else the best match of the
+/// `emoji` generic family; either must cover U+1F600.
+pub(crate) fn emoji_face() -> Option<i32> {
+    static FACE: OnceLock<Option<i32>> = OnceLock::new();
+    *FACE.get_or_init(|| {
+        let fc = Fc::get()?;
+        let m = ["emoji:color=true:charset=1f600", "emoji:charset=1f600"]
+            .into_iter()
+            .find_map(|q| fc.find(q, Some(0x1F600)))?;
+        fonts::file_face(&m.file, m.index, None)
+    })
+}
 
 /// The system font set, built on first use.
 pub(crate) fn fonts() -> &'static [SystemFont] {
@@ -133,6 +147,12 @@ fn build() -> Vec<SystemFont> {
                 add(&mut set, m, (weight, false), Some(locale));
             }
         }
+    }
+    if let Some(id) = emoji_face() {
+        set.push(SystemFont {
+            id,
+            locale: Some("und-Zsye"),
+        });
     }
     set
 }
