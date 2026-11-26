@@ -1,9 +1,16 @@
 //! Seat input: `wl_pointer`, `wl_touch` and `wl_keyboard` (xkbcommon via sctk) translated to
 //! [`Event`]s in buffer pixels.
 //!
-//! Pointer motion is coalesced: a motion queued right behind another motion of the same window
-//! (the main thread fell behind) replaces it, as Android batches motion per frame. Presses,
-//! releases, scrolls, touch and keys are kept one for one.
+//! Pointer motion is batched: a motion queued right behind another motion of the same window
+//! (the main thread fell behind) marks that one `more`, and the framework folds the run into
+//! one `MotionEvent` with the earlier samples as history, as Android's input consumer batches
+//! motion per frame. Presses, releases, scrolls, touch and keys are kept one for one.
+//!
+//! Every input event carries the compositor's event time on `SystemClock.uptimeMillis`'s
+//! clock ([`uptime_ms`]), so velocity (flings) stays right however late the main thread
+//! handles it. `wl_pointer.enter`/`leave` carry no time and take the time they are read.
+//! `zwp_input_timestamps_v1` (ns) is not used: wlroots-based compositors don't offer it, and
+//! `MotionEvent` times are ms.
 //!
 //! Positions are in the window's content px: a letterboxed or decorated window's content is
 //! offset in its surface (`letterbox`). Input on letterbox bars reaches no app: the pointer
@@ -34,6 +41,38 @@ use wayland_client::{
 
 use super::{Event, PointerKind, State, TouchKind, WindowId, caption::Hit};
 
+/// A Wayland input time further back than this (or ahead of the clock) is not on
+/// `CLOCK_MONOTONIC`: the compositor's clock has another base.
+const MAX_AGE_MS: u32 = 10_000;
+
+/// `CLOCK_MONOTONIC` in ms: Java's `SystemClock.uptimeMillis` (HotSpot's `System.nanoTime`).
+fn monotonic_ms() -> u64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` is a valid out-pointer; CLOCK_MONOTONIC always exists on Linux.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    ts.tv_sec as u64 * 1000 + ts.tv_nsec as u64 / 1_000_000
+}
+
+/// A Wayland input event time (`u32` ms, which compositors take from `CLOCK_MONOTONIC`) on
+/// `SystemClock.uptimeMillis`'s clock. The 32-bit wrap (every ~49.7 days) is undone against
+/// the current time; a time ahead of it or more than [`MAX_AGE_MS`] behind is on another
+/// clock, and the event takes the time it is read.
+fn uptime_ms(wl_ms: u32) -> u64 {
+    uptime_ms_at(monotonic_ms(), wl_ms)
+}
+
+fn uptime_ms_at(now: u64, wl_ms: u32) -> u64 {
+    let age = (now as u32).wrapping_sub(wl_ms);
+    if age <= MAX_AGE_MS {
+        now.saturating_sub(u64::from(age))
+    } else {
+        now
+    }
+}
+
 impl State {
     fn px(&self, window: WindowId, pos: (f64, f64)) -> (f32, f32) {
         let (x, y, _) = self.content_px(window, pos);
@@ -54,23 +93,22 @@ impl State {
                 code: e.raw_code,
                 utf8: e.utf8,
                 modifiers: self.modifiers,
+                time_ms: uptime_ms(e.time),
             });
         }
     }
 
-    fn push_pointer(&mut self, window: WindowId, x: f32, y: f32, kind: PointerKind) {
+    fn push_pointer(&mut self, window: WindowId, x: f32, y: f32, kind: PointerKind, time_ms: u64) {
         if kind == PointerKind::Motion
             && let Some(Event::Pointer {
                 window: w,
-                x: last_x,
-                y: last_y,
                 kind: PointerKind::Motion,
-                modifiers,
+                more,
+                ..
             }) = self.events.back_mut()
             && *w == window
         {
-            (*last_x, *last_y, *modifiers) = (x, y, self.modifiers);
-            return;
+            *more = true;
         }
         self.events.push_back(Event::Pointer {
             window,
@@ -78,10 +116,12 @@ impl State {
             y,
             kind,
             modifiers: self.modifiers,
+            time_ms,
+            more: false,
         });
     }
 
-    fn touch(&mut self, id: i32, pos: Option<(f64, f64)>, kind: TouchKind) {
+    fn touch(&mut self, id: i32, pos: Option<(f64, f64)>, kind: TouchKind, time: u32) {
         let Some(i) = self.touches.iter().position(|t| t.0 == id) else {
             return;
         };
@@ -99,6 +139,7 @@ impl State {
             x,
             y,
             kind,
+            time_ms: uptime_ms(time),
         });
     }
 }
@@ -143,10 +184,17 @@ impl PointerHandler for State {
             let Some(s) = self.win(window).map(|w| w.size) else {
                 continue;
             };
+            let time = match e.kind {
+                PointerEventKind::Motion { time }
+                | PointerEventKind::Press { time, .. }
+                | PointerEventKind::Release { time, .. }
+                | PointerEventKind::Axis { time, .. } => uptime_ms(time),
+                PointerEventKind::Enter { .. } | PointerEventKind::Leave { .. } => monotonic_ms(),
+            };
             if let PointerEventKind::Leave { .. } = e.kind {
                 self.chrome_leave(conn, window);
                 if !std::mem::take(&mut self.pointer_out) {
-                    self.push_pointer(window, x, y, PointerKind::Leave);
+                    self.push_pointer(window, x, y, PointerKind::Leave, time);
                 }
                 continue;
             }
@@ -161,7 +209,7 @@ impl PointerHandler for State {
             if hit != Hit::Content && self.pointer_buttons == 0 {
                 let entering = matches!(e.kind, PointerEventKind::Enter { .. });
                 if !std::mem::replace(&mut self.pointer_out, true) && !entering {
-                    self.push_pointer(window, x, y, PointerKind::Leave);
+                    self.push_pointer(window, x, y, PointerKind::Leave, time);
                 }
                 self.chrome_pointer(conn, window, e, hit);
                 continue;
@@ -172,7 +220,7 @@ impl PointerHandler for State {
             if std::mem::take(&mut self.pointer_out)
                 && !matches!(e.kind, PointerEventKind::Enter { .. })
             {
-                self.push_pointer(window, x, y, PointerKind::Enter);
+                self.push_pointer(window, x, y, PointerKind::Enter, time);
             }
             let kind = match e.kind {
                 PointerEventKind::Enter { .. } => PointerKind::Enter,
@@ -201,7 +249,7 @@ impl PointerHandler for State {
                     stop: horizontal.stop || vertical.stop,
                 },
             };
-            self.push_pointer(window, x, y, kind);
+            self.push_pointer(window, x, y, kind, time);
         }
     }
 }
@@ -213,7 +261,7 @@ impl TouchHandler for State {
         _: &QueueHandle<Self>,
         _: &WlTouch,
         serial: u32,
-        _: u32,
+        time: u32,
         surface: WlSurface,
         id: i32,
         position: (f64, f64),
@@ -225,14 +273,22 @@ impl TouchHandler for State {
         match self.hit(window, position) {
             Hit::Content => {
                 self.touches.push((id, window, 0.0, 0.0));
-                self.touch(id, Some(position), TouchKind::Down);
+                self.touch(id, Some(position), TouchKind::Down, time);
             }
             hit => self.chrome_touch(window, serial, hit),
         }
     }
 
-    fn up(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlTouch, _: u32, _: u32, id: i32) {
-        self.touch(id, None, TouchKind::Up);
+    fn up(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlTouch,
+        _: u32,
+        time: u32,
+        id: i32,
+    ) {
+        self.touch(id, None, TouchKind::Up, time);
     }
 
     fn motion(
@@ -240,11 +296,11 @@ impl TouchHandler for State {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &WlTouch,
-        _: u32,
+        time: u32,
         id: i32,
         position: (f64, f64),
     ) {
-        self.touch(id, Some(position), TouchKind::Motion);
+        self.touch(id, Some(position), TouchKind::Motion, time);
     }
 
     fn shape(
@@ -424,4 +480,25 @@ impl SeatHandler for State {
     }
 
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn input_times_map_onto_the_monotonic_clock() {
+        let now = 5_000_000_123;
+        // Past times keep their age, through the 32-bit wrap too.
+        assert_eq!(uptime_ms_at(now, now as u32), now);
+        assert_eq!(uptime_ms_at(now, (now - 250) as u32), now - 250);
+        let after_wrap = (1u64 << 32) + 20;
+        assert_eq!(uptime_ms_at(after_wrap, u32::MAX - 9), after_wrap - 30);
+        // Times ahead, or too old to be on this clock, are read now.
+        assert_eq!(uptime_ms_at(now, (now + 5) as u32), now);
+        assert_eq!(uptime_ms_at(now, (now - 60_000) as u32), now);
+        assert_eq!(uptime_ms_at(now, 7), now);
+        // Early after boot, nothing goes below zero.
+        assert_eq!(uptime_ms_at(3, u32::MAX), 0);
+    }
 }

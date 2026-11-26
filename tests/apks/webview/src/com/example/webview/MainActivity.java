@@ -9,6 +9,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.MotionEvent;
+import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -62,7 +63,9 @@ import java.util.Collections;
  *
  * <p>{@code webtest.mode=scroll} shows a 20000 px tall page filling the window; 2 s after its
  * first scroll it logs where it rests ({@code scroll rest <scrollY>}), so a touchpad swipe's
- * fling shows as a rest further than the fingers moved.
+ * fling shows as a rest further than the fingers moved. With {@code webtest.stall=<ms>} the
+ * main thread sleeps that long on the swipe's first move ({@code scroll stalled}), so the rest
+ * of the swipe and the lift reach the app late, at once, as behind a busy main thread.
  *
  * <p>{@code webtest.mode=repaint} shows {@link #REPAINT} instead: three 100x100 boxes (top-left,
  * at (400, 300), bottom-right) over a full-window background. On load the page repaints one
@@ -409,6 +412,22 @@ public class MainActivity extends Activity {
                 Log.d(TAG, "scroll " + title);
             }
         });
+        final long stall = Long.getLong("webtest.stall", 0);
+        if (stall > 0) {
+            web.setOnTouchListener(new View.OnTouchListener() {
+                private boolean mStalled;
+
+                @Override
+                public boolean onTouch(View v, MotionEvent event) {
+                    if (event.getActionMasked() == MotionEvent.ACTION_MOVE && !mStalled) {
+                        mStalled = true;
+                        SystemClock.sleep(stall);
+                        Log.d(TAG, "scroll stalled " + stall + " ms");
+                    }
+                    return false;
+                }
+            });
+        }
         web.loadData("<html><head><title>ready</title></head>"
                 + "<body style='margin:0;height:20000px;background:linear-gradient(red,blue)'>"
                 + "<script>addEventListener('scroll', () => setTimeout(() =>"

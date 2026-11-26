@@ -1,6 +1,7 @@
 package droiduin.display;
 
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.WindowManagerGlobal;
@@ -374,17 +375,19 @@ final class Bridge {
 
     /**
      * {@code kind}: 0 enter, 1 leave, 2 motion, 3 button down, 4 button up; {@code metaState}:
-     * the keyboard's modifiers at the event.
+     * the keyboard's modifiers at the event; {@code time}: when it happened
+     * ({@link android.os.SystemClock#uptimeMillis} clock, as for every input upcall);
+     * {@code more}: another motion of this window comes right after this one.
      */
     private static void onPointer(int id, int kind, float x, float y, int button,
-            int metaState) {
+            int metaState, long time, boolean more) {
         Surface w = window(id);
-        if (w != null && (kind == 3 || kind == 4) && sideButton(w, kind == 3, button)) {
+        if (w != null && (kind == 3 || kind == 4) && sideButton(w, kind == 3, button, time)) {
             return;
         }
         if (w != null && !blocked(w, kind == 3, kind == 4, kind == 2)) {
             w.input().pointer(w.root(), kind, x - w.insetLeft(), y - w.insetTop(), button,
-                    metaState);
+                    metaState, time, more);
         }
     }
 
@@ -395,16 +398,17 @@ final class Bridge {
      * {@code metaState}: the keyboard's modifiers at the event.
      */
     private static void onScroll(int id, float x, float y, float dx, float dy, int stepsX,
-            int stepsY, boolean finger, boolean stop, int metaState) {
+            int stepsY, boolean finger, boolean stop, int metaState, long time) {
         Surface w = window(id);
         if (w != null && !WindowManagerGlobal.getInstance().isTouchBlocked(w.root())
                 && w.input().scroll(w.root(), x - w.insetLeft(), y - w.insetTop(), dx, dy,
-                        stepsX, stepsY, finger, stop, metaState)) {
+                        stepsX, stepsY, finger, stop, metaState, time)) {
             if (Log.DIAGNOSTICS) {
                 Log.i(TAG, "Back from a touchpad swipe");
             }
-            key(w, true, KeyEvent.KEYCODE_BACK, 0);
-            key(w, false, KeyEvent.KEYCODE_BACK, 0);
+            final long now = SystemClock.uptimeMillis();
+            key(w, true, KeyEvent.KEYCODE_BACK, 0, now);
+            key(w, false, KeyEvent.KEYCODE_BACK, 0, now);
         }
     }
 
@@ -412,8 +416,9 @@ final class Bridge {
     private static void onBack(int id) {
         Surface w = window(id);
         if (w != null) {
-            key(w, true, KeyEvent.KEYCODE_BACK, 0);
-            key(w, false, KeyEvent.KEYCODE_BACK, 0);
+            final long now = SystemClock.uptimeMillis();
+            key(w, true, KeyEvent.KEYCODE_BACK, 0, now);
+            key(w, false, KeyEvent.KEYCODE_BACK, 0, now);
         }
     }
 
@@ -437,7 +442,7 @@ final class Bridge {
      * {@code KEYCODE_FORWARD} press or release for the key target (the back button only when
      * the Hub's switch is on). Whether {@code button} was one.
      */
-    private static boolean sideButton(Surface w, boolean down, int button) {
+    private static boolean sideButton(Surface w, boolean down, int button, long time) {
         int keyCode;
         if (button == BTN_SIDE || button == BTN_BACK) {
             if (!BackKeys.mouse()) {
@@ -449,40 +454,41 @@ final class Bridge {
         } else {
             return false;
         }
-        key(w, down, keyCode, 0);
+        key(w, down, keyCode, 0, time);
         return true;
     }
 
     /** A key press or release for {@code w}'s key target, as from the keyboard. */
-    private static void key(Surface w, boolean pressed, int keyCode, int scanCode) {
-        onKeyTo(w, pressed, keyCode, scanCode, 0, -1, false);
+    private static void key(Surface w, boolean pressed, int keyCode, int scanCode, long time) {
+        onKeyTo(w, pressed, keyCode, scanCode, 0, -1, false, time);
     }
 
-    /** {@code kind}: 0 down, 1 motion, 2 up, 3 cancel (all points). */
-    private static void onTouch(int id, int kind, int pointer, float x, float y) {
+    /** {@code kind}: 0 down, 1 motion, 2 up, 3 cancel (all points; no {@code time}). */
+    private static void onTouch(int id, int kind, int pointer, float x, float y, long time) {
         Surface w = window(id);
         if (w != null && !blocked(w, kind == 0, kind == 2 || kind == 3, kind == 1)) {
-            w.input().touch(w.root(), kind, pointer, x - w.insetLeft(), y - w.insetTop());
+            w.input().touch(w.root(), kind, pointer, x - w.insetLeft(), y - w.insetTop(), time);
         }
     }
 
     /** {@code unicode} is -1 when the layout produced no printable character. */
     private static void onKey(int id, boolean pressed, int keyCode, int scanCode, int metaState,
-            int unicode) {
+            int unicode, long time) {
         Surface w = window(id);
         if (w != null) {
-            onKeyTo(w, pressed, keyCode, scanCode, metaState, unicode, true);
+            onKeyTo(w, pressed, keyCode, scanCode, metaState, unicode, true, time);
         }
     }
 
     private static void onKeyTo(Surface w, boolean pressed, int keyCode, int scanCode,
-            int metaState, int unicode, boolean repeats) {
+            int metaState, int unicode, boolean repeats, long time) {
         ViewRoot target = WindowManagerGlobal.getInstance().keyTarget(w.root());
         Surface t = target != w.root() ? surfaceOf(target) : null;
         if (t != null) {
-            t.input().key(target, pressed, keyCode, scanCode, metaState, unicode, repeats);
+            t.input().key(target, pressed, keyCode, scanCode, metaState, unicode, repeats, time);
         } else {
-            w.input().key(w.root(), pressed, keyCode, scanCode, metaState, unicode, repeats);
+            w.input().key(w.root(), pressed, keyCode, scanCode, metaState, unicode, repeats,
+                    time);
         }
     }
 

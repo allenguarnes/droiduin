@@ -12,7 +12,13 @@ import droiduin.view.ViewRoot;
 
 /**
  * Turns one window's Wayland input into {@link MotionEvent}s and {@link KeyEvent}s for its
- * {@link ViewRoot}, stamped with {@link SystemClock#uptimeMillis} at dispatch.
+ * {@link ViewRoot}, stamped with the compositor's event times (on the
+ * {@link SystemClock#uptimeMillis} clock), as Android stamps them with the input device's: a
+ * late main thread doesn't stretch the gaps between moves, which velocity (flings) reads.
+ * Events Droiduin makes itself (key repeats, the end of a wheel burst, a cancel) take the time
+ * they are made. Pointer motions queued behind a busy main thread arrive marked {@code more}
+ * and become one MOVE (or HOVER_MOVE) with the earlier ones as its history, as Android's input
+ * consumer batches them.
  *
  * <ul>
  *   <li>Pointer: as Android's cursor input mapper, the first pressed button starts a
@@ -71,6 +77,11 @@ final class Input {
     private final Handler mHandler = new Handler(Looper.myLooper());
     private ViewRoot mRoot;
     private int mMetaState;
+    /** The time of the event being handled, {@link SystemClock#uptimeMillis} clock. */
+    private long mEventTime;
+    /** A pointer motion batch waiting for its last sample, and where it goes. */
+    private MotionEvent mBatch;
+    private ViewRoot mBatchRoot;
 
     // Pointer.
     private int mButtons;
@@ -128,6 +139,7 @@ final class Input {
                 return;
             }
             mRepeatCount++;
+            mEventTime = SystemClock.uptimeMillis();
             sendKey(mRoot, KeyEvent.ACTION_DOWN, mRepeatKeyCode, mRepeatScanCode, mRepeatUnicode,
                     mRepeatCount);
             mHandler.postDelayed(this, Math.max(1, 1000 / Bridge.sRepeatRate));
@@ -143,6 +155,11 @@ final class Input {
 
     /** Ends key repeat and forgets pressed buttons and touches (focus loss, close). */
     void reset() {
+        if (mBatch != null) {
+            mBatch.recycle();
+            mBatch = null;
+            mBatchRoot = null;
+        }
         mHandler.removeCallbacks(mRepeat);
         mRepeatScanCode = -1;
         mButtons = 0;
@@ -166,20 +183,28 @@ final class Input {
      * interactive move), and its release never comes here. Then {@link #reset}.
      */
     void cancel(ViewRoot root) {
+        flushMotion();
+        mEventTime = SystemClock.uptimeMillis();
         if (mButtons != 0) {
             sendPointer(root, MotionEvent.ACTION_CANCEL, mPointerX, mPointerY);
         }
-        touch(root, 3, 0, 0, 0);
+        touch(root, 3, 0, 0, 0, 0);
         reset();
     }
 
     // ---- pointer ----
 
-    void pointer(ViewRoot root, int kind, float x, float y, int button, int metaState) {
+    /** {@code more}: another motion follows right after this one (class comment). */
+    void pointer(ViewRoot root, int kind, float x, float y, int button, int metaState,
+            long time, boolean more) {
+        if (kind != 2) {
+            flushMotion();
+        }
         if (root == null) {
             return;
         }
         mMetaState = metaState;
+        mEventTime = time;
         if (mSwipe != SWIPE_NONE) {
             endSwipe(root, kind == 1 ? MotionEvent.ACTION_CANCEL : MotionEvent.ACTION_UP);
         }
@@ -196,11 +221,7 @@ final class Input {
                 }
                 break;
             case 2: // motion
-                if (dragging) {
-                    sendPointer(root, MotionEvent.ACTION_MOVE, x, y);
-                } else {
-                    hover(root, MotionEvent.ACTION_HOVER_MOVE, x, y);
-                }
+                motion(root, x, y, more);
                 break;
             case 3: { // button down
                 final int bit = buttonBit(button);
@@ -212,7 +233,7 @@ final class Input {
                     if (mHovering) {
                         hover(root, MotionEvent.ACTION_HOVER_EXIT, x, y);
                     }
-                    mPointerDownTime = SystemClock.uptimeMillis();
+                    mPointerDownTime = mEventTime;
                     mPointerTool = bit == MotionEvent.BUTTON_PRIMARY
                             ? MotionEvent.TOOL_TYPE_FINGER : MotionEvent.TOOL_TYPE_MOUSE;
                     sendPointer(root, MotionEvent.ACTION_DOWN, x, y);
@@ -236,21 +257,71 @@ final class Input {
         }
     }
 
+    /**
+     * A pointer motion: a MOVE while a button is held, else a HOVER_MOVE. With {@code more} it
+     * waits as a sample of {@link #mBatch} for the motion after it.
+     */
+    private void motion(ViewRoot root, float x, float y, boolean more) {
+        final boolean hover = mButtons == 0;
+        if (hover) {
+            mHovering = true;
+            fillMouse(x, y, 0f);
+        } else {
+            mPointerX = x;
+            mPointerY = y;
+            fillMouse(x, y, 1f);
+            mProps[0].toolType = mPointerTool;
+        }
+        if (mBatch != null && mBatchRoot == root) {
+            mBatch.addBatch(mEventTime, mCoords, mMetaState);
+        } else {
+            flushMotion();
+            mBatch = MotionEvent.obtain(hover ? mEventTime : mPointerDownTime, mEventTime,
+                    hover ? MotionEvent.ACTION_HOVER_MOVE : MotionEvent.ACTION_MOVE, 1, mProps,
+                    mCoords, mMetaState, mButtons, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0);
+            mBatchRoot = root;
+        }
+        if (!more) {
+            flushMotion();
+        }
+    }
+
+    /** Dispatches the motion batch, if one is waiting. */
+    private void flushMotion() {
+        final MotionEvent ev = mBatch;
+        if (ev == null) {
+            return;
+        }
+        final ViewRoot root = mBatchRoot;
+        mBatch = null;
+        mBatchRoot = null;
+        try {
+            if (ev.getActionMasked() == MotionEvent.ACTION_HOVER_MOVE) {
+                root.dispatchGenericMotion(ev);
+            } else {
+                root.dispatchTouch(ev);
+            }
+        } finally {
+            ev.recycle();
+        }
+    }
+
     /** Sends a hover event; ENTER and EXIT track whether the pointer hovers the window. */
     private void hover(ViewRoot root, int action, float x, float y) {
         mHovering = action != MotionEvent.ACTION_HOVER_EXIT;
-        final long now = SystemClock.uptimeMillis();
         fillMouse(x, y, 0f);
-        dispatchGeneric(root, now, action, mMetaState);
+        dispatchGeneric(root, mEventTime, action, mMetaState);
     }
 
     /** A scroll; true when it ended a touchpad swipe that is Back ({@link BackSwipe}). */
     boolean scroll(ViewRoot root, float x, float y, float dx, float dy, int stepsX, int stepsY,
-            boolean finger, boolean stop, int metaState) {
+            boolean finger, boolean stop, int metaState, long time) {
+        flushMotion();
         if (root == null) {
             return false;
         }
         mMetaState = metaState;
+        mEventTime = time;
         final boolean touchpad = finger && mButtons == 0;
         if (heldBack() && (stop && dx == 0f && dy == 0f || !touchpad)) {
             // Lifted (or another source took over) while held: Back, or nothing.
@@ -303,7 +374,8 @@ final class Input {
         }
         mSwipeX = mWheelAt[0];
         mSwipeY = mWheelAt[1];
-        mSwipeDownTime = SystemClock.uptimeMillis();
+        mEventTime = SystemClock.uptimeMillis();
+        mSwipeDownTime = mEventTime;
         sendSwipe(target, MotionEvent.ACTION_DOWN, 0f, 0f);
         sendSwipe(target, MotionEvent.ACTION_UP, 0f, 0f);
     }
@@ -402,7 +474,7 @@ final class Input {
         fillMouse(x, y, 0f);
         mCoords[0].setAxisValue(MotionEvent.AXIS_HSCROLL, h);
         mCoords[0].setAxisValue(MotionEvent.AXIS_VSCROLL, v);
-        dispatchGeneric(root, SystemClock.uptimeMillis(), MotionEvent.ACTION_SCROLL, meta);
+        dispatchGeneric(root, mEventTime, MotionEvent.ACTION_SCROLL, meta);
     }
 
     /** One touchpad scroll frame: {@code dx}/{@code dy} px (positive: right, down). */
@@ -414,7 +486,7 @@ final class Input {
                 }
                 mCursorX = mSwipeX = x;
                 mCursorY = mSwipeY = y;
-                mSwipeDownTime = SystemClock.uptimeMillis();
+                mSwipeDownTime = mEventTime;
                 mSwipe = sendSwipe(root, MotionEvent.ACTION_DOWN, 0f, 0f) ? SWIPE_TOUCH
                         : SWIPE_SCROLL;
             }
@@ -471,7 +543,7 @@ final class Input {
         c.pressure = 1f;
         c.setAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE, scrollX);
         c.setAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE, scrollY);
-        return MotionEvent.obtain(mSwipeDownTime, SystemClock.uptimeMillis(), action, 1,
+        return MotionEvent.obtain(mSwipeDownTime, mEventTime, action, 1,
                 mProps, mCoords, mMetaState, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0,
                 action == MotionEvent.ACTION_CANCEL ? FLAG_IS_GENERATED_GESTURE
                         | MotionEvent.FLAG_CANCELED : FLAG_IS_GENERATED_GESTURE,
@@ -479,7 +551,7 @@ final class Input {
     }
 
     private void dispatchGeneric(ViewRoot root, long downTime, int action, int metaState) {
-        MotionEvent ev = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, 1,
+        MotionEvent ev = MotionEvent.obtain(downTime, mEventTime, action, 1,
                 mProps, mCoords, metaState, mButtons, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0);
         try {
             root.dispatchGenericMotion(ev);
@@ -521,10 +593,13 @@ final class Input {
 
     // ---- touch ----
 
-    void touch(ViewRoot root, int kind, int id, float x, float y) {
+    /** {@code kind} 3 (cancel) has no {@code time}: it takes its own. */
+    void touch(ViewRoot root, int kind, int id, float x, float y, long time) {
+        flushMotion();
         if (root == null) {
             return;
         }
+        mEventTime = kind == 3 ? SystemClock.uptimeMillis() : time;
         if (kind == 3) { // cancel
             if (mTouchCount > 0) {
                 fillTouch();
@@ -558,7 +633,7 @@ final class Input {
             action = MotionEvent.ACTION_MOVE;
         } else if (kind == 0) {
             if (mTouchCount == 1) {
-                mTouchDownTime = SystemClock.uptimeMillis();
+                mTouchDownTime = mEventTime;
                 action = MotionEvent.ACTION_DOWN;
             } else {
                 action = MotionEvent.ACTION_POINTER_DOWN
@@ -610,7 +685,7 @@ final class Input {
 
     private void dispatch(ViewRoot root, long downTime, int action, int count, int buttons,
             int source) {
-        MotionEvent ev = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, count,
+        MotionEvent ev = MotionEvent.obtain(downTime, mEventTime, action, count,
                 mProps, mCoords, mMetaState, buttons, 1f, 1f, 0, 0, source, 0);
         try {
             root.dispatchTouch(ev);
@@ -623,15 +698,17 @@ final class Input {
 
     /** A key press or release; {@code repeats}: holding it repeats it, as keyboard keys do. */
     void key(ViewRoot root, boolean pressed, int keyCode, int scanCode, int metaState,
-            int unicode, boolean repeats) {
+            int unicode, boolean repeats, long time) {
+        flushMotion();
         mMetaState = metaState;
         if (root == null) {
             return;
         }
         mRoot = root;
+        mEventTime = time;
         if (pressed) {
             mHandler.removeCallbacks(mRepeat);
-            mKeyDownTime = SystemClock.uptimeMillis();
+            mKeyDownTime = mEventTime;
             sendKey(root, KeyEvent.ACTION_DOWN, keyCode, scanCode, unicode, 0);
             if (repeats && Bridge.sRepeatRate > 0 && !KeyEvent.isModifierKey(keyCode)) {
                 mRepeatKeyCode = keyCode;
@@ -655,7 +732,7 @@ final class Input {
             int repeat) {
         // ponytail: one downTime for all held keys (the last pressed); track per key if apps
         // compare it across chords.
-        KeyEvent ev = new KeyEvent(mKeyDownTime, SystemClock.uptimeMillis(), action, keyCode,
+        KeyEvent ev = new KeyEvent(mKeyDownTime, mEventTime, action, keyCode,
                 repeat, mMetaState, 0, scanCode, 0, InputDevice.SOURCE_KEYBOARD);
         if (unicode >= 0) {
             ev.setUnicodeChar(unicode);

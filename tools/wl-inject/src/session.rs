@@ -96,7 +96,6 @@ pub struct Session {
     pointer: ZwlrVirtualPointerV1,
     keyboard: ZwpVirtualKeyboardV1,
     keymap: Keymap,
-    start: Instant,
     output_manager: ZwlrOutputManagerV1,
     /// The clipboard globals, or why cage lacks them (reported when a step needs them).
     clip: Result<clipboard::Clip, String>,
@@ -185,7 +184,6 @@ impl Session {
             pointer,
             keyboard,
             keymap,
-            start: Instant::now(),
             output_manager,
             clip,
             seat,
@@ -344,8 +342,11 @@ impl Session {
         &mut self.cage
     }
 
+    /// An input event time: `CLOCK_MONOTONIC` ms, as libinput stamps real devices' events
+    /// (wlroots hands virtual devices' times to clients as given).
     fn time(&self) -> u32 {
-        self.start.elapsed().as_millis() as u32
+        let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+        (t.tv_sec as u64 * 1000 + t.tv_nsec as u64 / 1_000_000) as u32
     }
 
     // --- pointer ---

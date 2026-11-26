@@ -130,7 +130,7 @@ if [ -n "$fetch" ] && ! ls "$cache"/component/*/libcef.so > /dev/null 2>&1; then
     set -- $(python3 -I -c '
 import json, sys
 v = [x for x in json.load(open(sys.argv[1]))["linux64"]["versions"] if x["channel"] == "stable"]
-key = lambda x: tuple(int(n) for n in x["cef_version"].split("+")[0].split("."))
+key = lambda x: tuple(int(n) for n in x["cef_version"].split("+")[0].split(".") if n.isdigit())
 b = max(v, key=key)
 f = [f for f in b["files"] if f["type"] == "minimal"][0]
 print(f["name"], f["sha1"], b["cef_version"])' "$cache/index.json")
@@ -936,8 +936,9 @@ fi
 echo "ok: webview cookie order (helper started 4 s late)"
 
 # Touchpad scrolling (MainActivity.scroll): a two-finger swipe of 300 px scrolls the page, and
-# Chromium's own touchpad fling carries it on after the fingers lift.
-log=$root/scroll.log
+# Chromium's own touchpad fling carries it on after the fingers lift. The second run stalls the
+# main thread for 150 ms on the swipe's first move, so the rest of it and the lift reach the app
+# late and at once: the fling still comes, as input carries the compositor's event times.
 cat > "$root/steps" <<'EOF'
 wait-log "^D/WebTest: scroll ready$" 60000
 wait 1000
@@ -946,14 +947,21 @@ wait-log "^D/WebTest: scroll rest " 10000
 key Escape
 wait-exit 15000
 EOF
-DROIDUIN_AUDIO=null target/debug/wl-inject --log "$log" --script "$root/steps" -- \
-    env DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" \
-    target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
-    -J-Dwebtest.mode=scroll "$apk" ||
-    fail "wl-inject failed (scroll)" "$log"
-rest=$(sed -n 's/^D.WebTest: scroll rest \([0-9]*\)$/\1/p' "$log" | head -1)
-[ "${rest:-0}" -gt 600 ] || fail "touchpad swipe: page rests at '$rest', want a fling past 600" "$log"
-echo "ok: webview touchpad swipe (300 px, fling to $rest)"
+for stall in 0 150; do
+    log=$root/scroll$stall.log
+    DROIDUIN_AUDIO=null target/debug/wl-inject --log "$log" --script "$root/steps" -- \
+        env DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" \
+        target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
+        -J-Dwebtest.mode=scroll -J-Dwebtest.stall=$stall "$apk" ||
+        fail "wl-inject failed (scroll, stall $stall ms)" "$log"
+    if [ $stall -gt 0 ]; then
+        check "$log" "main thread stalled mid-swipe" "^D/WebTest: scroll stalled $stall ms$"
+    fi
+    rest=$(sed -n 's/^D.WebTest: scroll rest \([0-9]*\)$/\1/p' "$log" | head -1)
+    [ "${rest:-0}" -gt 600 ] ||
+        fail "touchpad swipe (stall $stall ms): page rests at '$rest', want a fling past 600" "$log"
+    echo "ok: webview touchpad swipe (300 px, main thread stalled $stall ms, fling to $rest)"
+done
 
 # Repaints: three 100x100 boxes at (0,0), (400,300) and the bottom-right corner of the
 # 1280x720 output end blue, yellow and cyan over white.
