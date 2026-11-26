@@ -7,12 +7,14 @@ package android.graphics.fonts;
  * <p>Fonts that text shaping picked ({@code PositionedGlyphs.getFont}) come from
  * {@link #ofFace}: one object per native face, with the system file (or, for fonts loaded from
  * memory, the bytes read on first {@link #getBuffer}).
+ *
+ * <p>Font bytes live once, in the native face (Skia's copy); this object keeps only the file
+ * it came from, if any.
  */
 public final class Font {
     /** {@link #ofFace} results by native face id. */
     private static Font[] sFaces = new Font[16];
 
-    private final byte[] mData;
     /** {@link #getBuffer}'s buffer once made. */
     private java.nio.ByteBuffer mBuffer;
     private final java.io.File mFile;
@@ -21,9 +23,8 @@ public final class Font {
     private final FontVariationAxis[] mAxes;
     private final android.graphics.Typeface mTypeface;
 
-    private Font(byte[] data, java.io.File file, FontStyle style, int ttcIndex,
+    private Font(java.io.File file, FontStyle style, int ttcIndex,
             FontVariationAxis[] axes, android.graphics.Typeface typeface) {
-        mData = data;
         mFile = file;
         mStyle = style;
         mTtcIndex = ttcIndex;
@@ -51,7 +52,7 @@ public final class Font {
         }
         boolean italic = info[1] != 0;
         String path = nFile(id);
-        Font f = new Font(null, path == null ? null : new java.io.File(path),
+        Font f = new Font(path == null ? null : new java.io.File(path),
                 new FontStyle(info[0], italic ? FontStyle.FONT_SLANT_ITALIC
                         : FontStyle.FONT_SLANT_UPRIGHT),
                 info[2], axes, android.graphics.Typeface.ofFace(id, info[0], italic));
@@ -74,7 +75,7 @@ public final class Font {
     public android.graphics.fonts.FontVariationAxis[] getAxes() {
         return mAxes == null ? null : mAxes.clone();
     }
-    /** The font file: the loaded bytes, else the file mapped read-only, else the face's data. */
+    /** The font file: the file mapped read-only, else the native face's bytes. */
     public java.nio.ByteBuffer getBuffer() {
         java.nio.ByteBuffer b;
         synchronized (this) {
@@ -87,9 +88,6 @@ public final class Font {
     }
 
     private java.nio.ByteBuffer buffer() {
-        if (mData != null) {
-            return java.nio.ByteBuffer.wrap(mData).asReadOnlyBuffer();
-        }
         if (mFile != null) {
             try (java.nio.channels.FileChannel ch = java.nio.channels.FileChannel.open(
                     mFile.toPath())) {
@@ -98,8 +96,13 @@ public final class Font {
                 // Fall back to the bytes Skia holds.
             }
         }
+        return java.nio.ByteBuffer.wrap(faceBytes()).asReadOnlyBuffer();
+    }
+
+    /** The native face's font file bytes (empty if it has none). */
+    private byte[] faceBytes() {
         byte[] data = nData(mTypeface.nativeId());
-        return java.nio.ByteBuffer.wrap(data == null ? new byte[0] : data).asReadOnlyBuffer();
+        return data == null ? new byte[0] : data;
     }
     public java.io.File getFile() {
         return mFile;
@@ -199,7 +202,7 @@ public final class Font {
             }, null);
         }
         public Builder(android.graphics.fonts.Font p0) {
-            this(() -> p0.mData, p0.mFile);
+            this(p0::faceBytes, p0.mFile);
             mWeight = p0.mStyle.getWeight();
             mSlant = p0.mStyle.getSlant();
             mTtcIndex = p0.mTtcIndex;
@@ -240,7 +243,7 @@ public final class Font {
             }
             FontStyle style = new FontStyle(t.getWeight(),
                     t.isItalic() ? FontStyle.FONT_SLANT_ITALIC : FontStyle.FONT_SLANT_UPRIGHT);
-            return new Font(data, mFile, style, mTtcIndex, mAxes, t);
+            return new Font(mFile, style, mTtcIndex, mAxes, t);
         }
         public android.graphics.fonts.Font.Builder setFontVariationSettings(String p0) {
             mAxes = FontVariationAxis.fromFontVariationSettings(p0);

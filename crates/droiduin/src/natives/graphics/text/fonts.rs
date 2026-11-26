@@ -196,10 +196,9 @@ impl Table {
         }
         self.loaded = true;
         let Some(dir) = dir() else { return };
-        let read = |name: &str| {
-            let bytes = std::fs::read(dir.join(name)).ok()?;
-            mgr().new_from_data(Data::new_copy(&bytes), None)
-        };
+        // Mapped, not read: the pages are the page cache's, shared by every app process, and
+        // only the tables shaping touches become resident.
+        let read = |name: &str| mgr().new_from_data(Data::from_filename(dir.join(name))?, None);
         self.roboto = read("Roboto-Regular.ttf");
         self.mono = read("DroidSansMono.ttf");
     }
@@ -280,18 +279,18 @@ impl Table {
     }
 }
 
-/// Registers font file `bytes` (face `ttc_index` of a collection, at variation `axes` as
+/// Registers font file `data` (face `ttc_index` of a collection, at variation `axes` as
 /// `(tag, value)`) as a new face. Its weight and slant come from the font unless `weight` is
-/// positive or `italic` given. Returns the face's id, weight and italic; `None` if the bytes
-/// are not a font.
+/// positive or `italic` given. Returns the face's id, weight and italic; `None` if `data` is
+/// not a font.
 pub(crate) fn typeface_from_data(
-    bytes: &[u8],
+    data: Data,
     ttc_index: u32,
     axes: &[(u32, f32)],
     weight: i32,
     italic: Option<bool>,
 ) -> Option<(i32, i32, bool)> {
-    let mut typeface = mgr().new_from_data(Data::new_copy(bytes), ttc_index)?;
+    let mut typeface = mgr().new_from_data(data, ttc_index)?;
     if !axes.is_empty() {
         let coords: Vec<Coordinate> = axes
             .iter()
@@ -668,11 +667,11 @@ pub(super) mod tests {
             eprintln!("skipped: run framework/fonts/build.sh");
             return;
         }
-        let bytes = std::fs::read(dir().unwrap().join("DroidSansMono.ttf")).unwrap();
-        assert!(typeface_from_data(b"not a font", 0, &[], 0, None).is_none());
-        let (id, weight, italic) = typeface_from_data(&bytes, 0, &[], 0, None).unwrap();
+        let data = Data::from_filename(dir().unwrap().join("DroidSansMono.ttf")).unwrap();
+        assert!(typeface_from_data(Data::new_copy(b"not a font"), 0, &[], 0, None).is_none());
+        let (id, weight, italic) = typeface_from_data(data.clone(), 0, &[], 0, None).unwrap();
         assert_eq!((weight, italic), (400, false));
-        let (bold, ..) = typeface_from_data(&bytes, 0, &[], 700, None).unwrap();
+        let (bold, ..) = typeface_from_data(data, 0, &[], 700, None).unwrap();
         let family = format!("\0{id},{bold}");
         // The family's own faces resolve to themselves; styles in between pick the closest.
         assert_eq!(typeface_id(&format!("\0{id}"), 400, false), Some(id));
