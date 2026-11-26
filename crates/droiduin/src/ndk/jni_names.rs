@@ -4,8 +4,9 @@
 //! Spec reference: JNI specification ch. 2 "Resolving Native Method Names": `/` becomes
 //! `_`, and `_1` = `_`, `_2` = `;`, `_3` = `[`, `_0xxxx` = the UTF-16 unit xxxx. An
 //! unescaped `_` separates path segments and the method name; `__` starts the argument
-//! descriptor of the long form. Java identifiers never start with a digit, so `_0`..`_3`
-//! are never separators.
+//! descriptor of the long form, unless an escape that can't start one follows (`_0`..`_2`:
+//! a name segment starting with `_`, as gomobile's `go.Universe._init`). Java identifiers
+//! never start with a digit, so `_0`..`_3` are never separators.
 
 /// A decoded `Java_` symbol.
 #[derive(Debug, PartialEq)]
@@ -42,7 +43,10 @@ fn find_double_underscore(s: &str) -> Option<usize> {
     let mut i = 0;
     while i + 1 < b.len() {
         if b[i] == b'_' {
-            if b[i + 1] == b'_' {
+            // `__` then `0`..`2` is a separator then an escape (`Universe__1init`: the
+            // method `_init`): no argument descriptor starts with a Unicode escape, `_`
+            // or `;`.
+            if b[i + 1] == b'_' && !matches!(b.get(i + 2), Some(b'0'..=b'2')) {
                 return Some(i);
             }
             // Skip the escape's code character so `_1_` is not misread.
@@ -153,6 +157,18 @@ mod tests {
         assert_eq!(
             decode("Java_my_1pkg_Outer_00024Inner_do_1it"),
             name("my_pkg/Outer$Inner", "do_it", None)
+        );
+    }
+
+    #[test]
+    fn decodes_names_starting_with_underscore() {
+        assert_eq!(
+            decode("Java_go_Universe__1init"),
+            name("go/Universe", "_init", None)
+        );
+        assert_eq!(
+            decode("Java_go_Seq__1_1init__I"),
+            name("go/Seq", "__init", Some("I"))
         );
     }
 
