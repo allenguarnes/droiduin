@@ -52,11 +52,14 @@ public final class Processes {
 
     private static String[] sNames = new String[0];
     private static int sIndex;
+    /** The app's package: envelope binders are registered under it. */
+    private static String sPackage;
 
     private Processes() {}
 
     /** Reads the process list and this process's place in it; returns this process's name. */
     static String init(String packageName) {
+        sPackage = packageName;
         String names = System.getProperty("droiduin.processes");
         sNames = names == null || names.isEmpty() ? new String[] {packageName}
                 : names.split(",");
@@ -237,8 +240,7 @@ public final class Processes {
                 java.util.ArrayList<Object> objects = new java.util.ArrayList<>();
                 for (String name : names.split("\n", -1)) {
                     objects.add(name.isEmpty() ? null
-                            : android.os.ServiceManager.getService(
-                                    android.app.ActivityThread.currentPackageName() + "/" + name));
+                            : android.os.ServiceManager.getService(sPackage + "/" + name));
                 }
                 p.setEnvelopeObjects(objects);
             }
