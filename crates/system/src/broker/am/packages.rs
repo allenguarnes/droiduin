@@ -96,6 +96,37 @@ impl Packages {
         self.all.iter().find(|p| p.uid == uid)
     }
 
+    /// The enabled account authenticator service for account type `kind`, and its package
+    /// (the first installed, as Android keeps the first registration of a type).
+    pub fn authenticator(&self, kind: &str) -> Option<(&Package, &Component)> {
+        self.all.iter().find_map(|p| {
+            let c = p.index.components.iter().find(|c| {
+                c.kind == Kind::Service
+                    && c.enabled()
+                    && c.authenticator
+                        .as_ref()
+                        .is_some_and(|a| a.account_type == kind)
+            })?;
+            Some((p, c))
+        })
+    }
+
+    /// Every enabled authenticator, by package install order.
+    pub fn authenticators(&self) -> impl Iterator<Item = (&Package, &Component)> {
+        self.all.iter().flat_map(|p| {
+            p.index
+                .components
+                .iter()
+                .filter(|c| c.kind == Kind::Service && c.enabled() && c.authenticator.is_some())
+                .map(move |c| (p, c))
+        })
+    }
+
+    /// Whether two packages are signed by the same key.
+    pub fn same_signers(&self, a: &Package, b: &Package) -> bool {
+        !a.signers.is_empty() && a.signers == b.signers
+    }
+
     /// The enabled provider with `authority`, and its package.
     pub fn provider(&self, authority: &str) -> Option<(&Package, &Component)> {
         self.all.iter().find_map(|p| {
@@ -328,6 +359,7 @@ mod tests {
                 authorities: Vec::new(),
                 read_permission: None,
                 write_permission: None,
+                authenticator: None,
             }],
             ..Index::default()
         };

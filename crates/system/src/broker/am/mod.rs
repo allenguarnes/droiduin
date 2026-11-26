@@ -31,8 +31,9 @@
 //! The parts: `services` (start, stop, bind), `broadcasts` (registered and manifest
 //! receivers, ordered results), `providers` (content providers and URI grants),
 //! `activities` (starts and results across apps, binder owners), `pending` (`PendingIntent`
-//! records).
+//! records), `accounts` (the account manager).
 
+mod accounts;
 mod activities;
 mod broadcasts;
 mod packages;
@@ -86,6 +87,16 @@ pub(crate) const PENDING_REGISTER: u32 = 21;
 pub(crate) const PENDING_SEND: u32 = 22;
 pub(crate) const PENDING_INFO: u32 = 23;
 pub(crate) const PENDING_CANCEL: u32 = 24;
+pub(crate) const ACCOUNTS_GET: u32 = 25;
+pub(crate) const ACCOUNT_ADD: u32 = 26;
+pub(crate) const ACCOUNT_REMOVE: u32 = 27;
+pub(crate) const ACCOUNT_RENAME: u32 = 28;
+pub(crate) const ACCOUNT_READ: u32 = 29;
+pub(crate) const ACCOUNT_WRITE: u32 = 30;
+pub(crate) const TOKEN_INVALIDATE: u32 = 31;
+pub(crate) const ACCOUNT_VISIBILITIES: u32 = 32;
+pub(crate) const AUTHENTICATORS: u32 = 33;
+pub(crate) const ACCOUNT_SESSION: u32 = 34;
 
 // Calls from it: to an application thread...
 const SCHEDULE_START_SERVICE: u32 = 1;
@@ -96,6 +107,7 @@ const SCHEDULE_RECEIVER: u32 = 5;
 const SCHEDULE_GET_PROVIDER: u32 = 6;
 const SCHEDULE_ACTIVITY: u32 = 7;
 const SCHEDULE_SEND_PENDING: u32 = 8;
+const SCHEDULE_ACCOUNT_SESSION: u32 = 9;
 // ...to a service connection, a registered receiver, a result receiver.
 const CONNECTED: u32 = 1;
 const DISCONNECTED: u32 = 2;
@@ -167,6 +179,7 @@ pub(crate) struct Am {
     grants: Vec<providers::Grant>,
     results: Table<activities::ResultTo>,
     pending: Table<pending::Record>,
+    accounts: accounts::Accounts,
 }
 
 impl Am {
@@ -182,6 +195,7 @@ impl Am {
             grants: Vec::new(),
             results: Table::new(),
             pending: Table::new(),
+            accounts: accounts::Accounts::new(),
         }
     }
 
@@ -287,6 +301,16 @@ impl Broker {
             PENDING_SEND => self.am_pending_send(&caller, frame, &mut r, fds),
             PENDING_INFO => self.am_pending_info(&caller, frame, &mut r),
             PENDING_CANCEL => self.am_pending_cancel(&caller, frame, &mut r),
+            ACCOUNTS_GET => self.am_accounts_get(&caller, &mut r),
+            ACCOUNT_ADD => self.am_account_add(&caller, &mut r),
+            ACCOUNT_REMOVE => self.am_account_remove(&caller, &mut r),
+            ACCOUNT_RENAME => self.am_account_rename(&caller, &mut r),
+            ACCOUNT_READ => self.am_account_read(&caller, &mut r),
+            ACCOUNT_WRITE => self.am_account_write(&caller, &mut r),
+            TOKEN_INVALIDATE => self.am_token_invalidate(&mut r),
+            ACCOUNT_VISIBILITIES => self.am_account_visibilities(&caller, &mut r),
+            AUTHENTICATORS => self.am_authenticators(),
+            ACCOUNT_SESSION => self.am_account_session(&caller, frame, &mut r, fds),
             _ => None,
         };
         if oneway {
@@ -420,6 +444,10 @@ impl Broker {
         }
         let mut data = head.to_vec();
         let mut fds = Vec::new();
+        // The payload's references go after the delivery is sent: a binder going back to its
+        // own process has no handle there, so releasing it first would tell the owner to drop
+        // it before the delivery naming it arrives.
+        let mut release = Vec::new();
         if let Some(p) = payload {
             data.extend_from_slice(&p.data);
             for o in &p.objects {
@@ -436,11 +464,10 @@ impl Broker {
                 });
             }
             fds = p.fds.into_iter().collect();
-            for o in p.objects {
-                if let Held::Node(n) = o {
-                    self.unref(n);
-                }
-            }
+            release.extend(p.objects.into_iter().filter_map(|o| match o {
+                Held::Node(n) => Some(n),
+                _ => None,
+            }));
         }
         self.objects = objects;
         let header = Header {
@@ -455,6 +482,9 @@ impl Broker {
             ..Header::default()
         };
         self.send_header(to, header, &data, &mut fds);
+        for n in release {
+            self.unref(n);
+        }
     }
 
     /// Calls `package`'s application thread now if its process is attached, else queues the

@@ -1,0 +1,363 @@
+//! The account store, as AOSP's `AccountManagerService` databases keep it for one user:
+//! accounts (type and name, in the order they were added) with their previous name, user
+//! data and per-package visibility in `data/system/accounts` (0600 text, rewritten through
+//! a rename on every change), and their secrets (password, cached auth tokens) in the
+//! keyring ([`Keyring`]). Read on first use; the broker is its only writer.
+//!
+//! Text format (fields tab-separated and escaped as the component index):
+//!
+//! ```text
+//! droiduin-accounts 1
+//! account <type> <name>
+//! previous <name>
+//! data <key> <value>
+//! visible <package> <visibility>
+//! ```
+//!
+//! Secrets (a keyring item's value, or a section of the fallback file): `password <p>` and
+//! `token <tokenType> <token>` lines.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use system::index::{escape, unescape};
+
+use super::keyring::{self, Keyring};
+
+const MAGIC: &str = "droiduin-accounts 1";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Account {
+    pub kind: String,
+    pub name: String,
+    pub previous_name: Option<String>,
+    pub user_data: Vec<(String, String)>,
+    pub visibility: Vec<(String, i32)>,
+    pub password: Option<String>,
+    pub tokens: Vec<(String, String)>,
+}
+
+impl Account {
+    pub fn new(kind: &str, name: &str) -> Account {
+        Account {
+            kind: kind.to_owned(),
+            name: name.to_owned(),
+            ..Account::default()
+        }
+    }
+
+    pub fn is(&self, kind: &str, name: &str) -> bool {
+        self.kind == kind && self.name == name
+    }
+
+    pub fn data(&self, key: &str) -> Option<&str> {
+        lookup(&self.user_data, key)
+    }
+
+    pub fn token(&self, token_type: &str) -> Option<&str> {
+        lookup(&self.tokens, token_type)
+    }
+
+    pub fn visibility(&self, package: &str) -> Option<i32> {
+        self.visibility
+            .iter()
+            .find(|(p, _)| p == package)
+            .map(|(_, v)| *v)
+    }
+
+    /// The secrets as text (empty: none).
+    fn secrets(&self) -> String {
+        let mut out = String::new();
+        if let Some(p) = &self.password {
+            line(&mut out, &["password", p]);
+        }
+        for (t, v) in &self.tokens {
+            line(&mut out, &["token", t, v]);
+        }
+        out
+    }
+
+    fn set_secrets(&mut self, text: &str) {
+        for l in text.lines() {
+            let f: Vec<String> = l.split('\t').map(unescape).collect();
+            match f.as_slice() {
+                [k, p] if k == "password" => self.password = Some(p.clone()),
+                [k, t, v] if k == "token" => {
+                    set(&mut self.tokens, t, Some(v));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn lookup<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    pairs
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
+}
+
+/// Sets (or with `None` removes) `key` in `pairs`; whether it changed.
+pub(crate) fn set(pairs: &mut Vec<(String, String)>, key: &str, value: Option<&str>) -> bool {
+    let at = pairs.iter().position(|(k, _)| k == key);
+    match (at, value) {
+        (Some(i), Some(v)) if pairs[i].1 == v => false,
+        (Some(i), Some(v)) => {
+            pairs[i].1 = v.to_owned();
+            true
+        }
+        (None, Some(v)) => {
+            pairs.push((key.to_owned(), v.to_owned()));
+            true
+        }
+        (Some(i), None) => {
+            pairs.remove(i);
+            true
+        }
+        (None, None) => false,
+    }
+}
+
+fn line(out: &mut String, fields: &[&str]) {
+    for (i, f) in fields.iter().enumerate() {
+        if i > 0 {
+            out.push('\t');
+        }
+        escape(f, out);
+    }
+    out.push('\n');
+}
+
+pub(crate) struct Store {
+    /// `data/system` of the prefix (`None`: nothing is written).
+    dir: Option<PathBuf>,
+    prefix: String,
+    keyring: Option<Keyring>,
+    accounts: Vec<Account>,
+}
+
+impl Store {
+    pub fn new(dir: Option<PathBuf>, prefix: String) -> Store {
+        Store {
+            dir,
+            prefix,
+            keyring: None,
+            accounts: Vec::new(),
+        }
+    }
+
+    /// The accounts, read on first use.
+    pub fn all(&mut self) -> &[Account] {
+        self.load();
+        &self.accounts
+    }
+
+    pub fn find(&mut self, kind: &str, name: &str) -> Option<&Account> {
+        self.load();
+        self.accounts.iter().find(|a| a.is(kind, name))
+    }
+
+    /// Adds `account`; false if one of its type and name exists.
+    pub fn add(&mut self, account: Account) -> bool {
+        if self.find(&account.kind, &account.name).is_some() {
+            return false;
+        }
+        let secrets = !account.secrets().is_empty();
+        self.accounts.push(account);
+        self.save();
+        if secrets {
+            self.save_secrets(self.accounts.len() - 1);
+        }
+        true
+    }
+
+    pub fn remove(&mut self, kind: &str, name: &str) -> bool {
+        self.load();
+        let Some(i) = self.accounts.iter().position(|a| a.is(kind, name)) else {
+            return false;
+        };
+        let gone = self.accounts.remove(i);
+        self.save();
+        if !gone.secrets().is_empty() {
+            self.put_secrets(&gone.kind, &gone.name, "");
+        }
+        true
+    }
+
+    /// Changes `account` with `change`, which says what it changed: (metadata, secrets).
+    /// False when there is no such account.
+    pub fn update(
+        &mut self,
+        kind: &str,
+        name: &str,
+        change: impl FnOnce(&mut Account) -> (bool, bool),
+    ) -> bool {
+        self.load();
+        let Some(i) = self.accounts.iter().position(|a| a.is(kind, name)) else {
+            return false;
+        };
+        let (meta, secrets) = change(&mut self.accounts[i]);
+        if meta {
+            self.save();
+        }
+        if secrets {
+            self.save_secrets(i);
+        }
+        true
+    }
+
+    /// Renames an account (its secrets move to the new name).
+    pub fn rename(&mut self, kind: &str, name: &str, to: &str) -> bool {
+        self.load();
+        if self.accounts.iter().any(|a| a.is(kind, to)) {
+            return false;
+        }
+        let Some(i) = self.accounts.iter().position(|a| a.is(kind, name)) else {
+            return false;
+        };
+        let a = &mut self.accounts[i];
+        a.previous_name = Some(std::mem::replace(&mut a.name, to.to_owned()));
+        let had = !a.secrets().is_empty();
+        self.save();
+        if had {
+            self.put_secrets(kind, name, "");
+            self.save_secrets(i);
+        }
+        true
+    }
+
+    fn load(&mut self) {
+        if self.keyring.is_some() {
+            return;
+        }
+        let mut keyring = Keyring::open(self.dir.as_deref(), &self.prefix);
+        if let Some(dir) = &self.dir {
+            self.accounts = read(&dir.join("accounts"));
+        }
+        for ((kind, name), text) in keyring.load() {
+            if let Some(a) = self.accounts.iter_mut().find(|a| a.is(&kind, &name)) {
+                a.set_secrets(&text);
+            }
+        }
+        self.keyring = Some(keyring);
+    }
+
+    fn save(&self) {
+        let Some(dir) = &self.dir else { return };
+        let mut text = String::from(MAGIC);
+        text.push('\n');
+        for a in &self.accounts {
+            line(&mut text, &["account", &a.kind, &a.name]);
+            if let Some(p) = &a.previous_name {
+                line(&mut text, &["previous", p]);
+            }
+            for (k, v) in &a.user_data {
+                line(&mut text, &["data", k, v]);
+            }
+            for (p, v) in &a.visibility {
+                line(&mut text, &["visible", p, &v.to_string()]);
+            }
+        }
+        let r = fs::create_dir_all(dir)
+            .and_then(|()| keyring::write_private(&dir.join("accounts"), text.as_bytes()));
+        if let Err(e) = r {
+            eprintln!("W/droiduin-system: accounts not stored: {e}");
+        }
+    }
+
+    fn save_secrets(&mut self, i: usize) {
+        let a = &self.accounts[i];
+        let (kind, name, text) = (a.kind.clone(), a.name.clone(), a.secrets());
+        self.put_secrets(&kind, &name, &text);
+    }
+
+    fn put_secrets(&mut self, kind: &str, name: &str, text: &str) {
+        let all: Vec<(keyring::Key, String)> = self
+            .accounts
+            .iter()
+            .map(|a| ((a.kind.clone(), a.name.clone()), a.secrets()))
+            .collect();
+        if let Some(k) = self.keyring.as_mut() {
+            k.put(&(kind.to_owned(), name.to_owned()), text, &all);
+        }
+    }
+}
+
+fn read(path: &Path) -> Vec<Account> {
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut lines = text.lines();
+    if lines.next() != Some(MAGIC) {
+        eprintln!(
+            "W/droiduin-system: {} is not an account store",
+            path.display()
+        );
+        return Vec::new();
+    }
+    let mut out: Vec<Account> = Vec::new();
+    for l in lines {
+        let f: Vec<String> = l.split('\t').map(unescape).collect();
+        match f.as_slice() {
+            [k, t, n] if k == "account" => out.push(Account::new(t, n)),
+            [k, p] if k == "previous" => {
+                if let Some(a) = out.last_mut() {
+                    a.previous_name = Some(p.clone());
+                }
+            }
+            [k, key, v] if k == "data" => {
+                if let Some(a) = out.last_mut() {
+                    a.user_data.push((key.clone(), v.clone()));
+                }
+            }
+            [k, p, v] if k == "visible" => {
+                if let (Some(a), Ok(v)) = (out.last_mut(), v.parse()) {
+                    a.visibility.push((p.clone(), v));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn persists_metadata_and_secrets() {
+        let dir = std::env::temp_dir().join(format!("droiduin-accounts-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        // SAFETY: tests of this module are the only ones reading it.
+        unsafe { std::env::set_var("DROIDUIN_KEYRING", "file") };
+        let mut s = Store::new(Some(dir.clone()), "/p".into());
+        let mut a = Account::new("t", "ada\tx");
+        a.password = Some("secret".into());
+        a.user_data.push(("k".into(), "v".into()));
+        assert!(s.add(a));
+        assert!(!s.add(Account::new("t", "ada\tx")));
+        assert!(s.update("t", "ada\tx", |a| {
+            set(&mut a.tokens, "scope", Some("tok"));
+            a.visibility.push(("com.x".into(), 1));
+            (true, true)
+        }));
+        assert!(s.rename("t", "ada\tx", "bob"));
+        let mut again = Store::new(Some(dir.clone()), "/p".into());
+        let b = again.find("t", "bob").unwrap().clone();
+        assert_eq!(b.previous_name.as_deref(), Some("ada\tx"));
+        assert_eq!(b.password.as_deref(), Some("secret"));
+        assert_eq!(b.token("scope"), Some("tok"));
+        assert_eq!(b.data("k"), Some("v"));
+        assert_eq!(b.visibility("com.x"), Some(1));
+        // Secrets never land in the metadata file.
+        let meta = fs::read_to_string(dir.join("accounts")).unwrap();
+        assert!(!meta.contains("secret") && !meta.contains("tok"));
+        assert!(again.remove("t", "bob"));
+        assert!(Store::new(Some(dir.clone()), "/p".into()).all().is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

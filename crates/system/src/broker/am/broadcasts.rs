@@ -37,7 +37,7 @@ use super::{
     Caller, Outgoing, PERFORM_RECEIVE, Payload, RESULT_DENIED, RESULT_OK, SCHEDULE_RECEIVER,
     packages::SYSTEM_UID,
     parcel::{Reader, Writer},
-    read_id, read_intent, write_id,
+    read_id, read_intent, write_id, write_intent,
 };
 use crate::broker::{Broker, Id};
 
@@ -124,6 +124,9 @@ pub(crate) fn protected(action: &str) -> bool {
         "android.intent.action.NEW_OUTGOING_CALL",
         "android.intent.action.DEVICE_STORAGE_LOW",
         "android.intent.action.DEVICE_STORAGE_OK",
+        "android.accounts.LOGIN_ACCOUNTS_CHANGED",
+        "android.accounts.action.ACCOUNT_REMOVED",
+        "android.accounts.action.VISIBLE_ACCOUNTS_CHANGED",
     ];
     const PREFIXES: &[&str] = &[
         "android.intent.action.PACKAGE_",
@@ -249,35 +252,84 @@ impl Broker {
             });
             self.am_next_receiver(id);
         } else {
-            for (_, t) in targets {
-                match t {
-                    Target::Registered { conn, node, .. } => {
-                        let copy = self.am_copy(&payload);
-                        let head = delivery_head(None, false, initial_code, None, None);
-                        self.am_send(conn, node, PERFORM_RECEIVE, &head, &[], Some(copy));
-                        self.unref(node);
-                    }
-                    manifest => {
-                        let copy = self.am_copy(&payload);
-                        let id = self.am.broadcasts.insert(Broadcast {
-                            payload: copy,
-                            targets: VecDeque::from([manifest]),
-                            current: None,
-                            ordered: false,
-                            result_code: initial_code,
-                            result_data: None,
-                            result_to: None,
-                            deadline: None,
-                        });
-                        self.am_next_receiver(id);
-                    }
-                }
-            }
-            self.am_release(payload);
+            self.am_deliver(targets, payload, initial_code);
         }
         let mut w = Writer::new();
         w.int(RESULT_OK).int(count as i32);
         Some(w.data)
+    }
+
+    /// Delivers an unordered broadcast's `payload` to `targets` (each registered receiver
+    /// at once, each manifest receiver in its own delivery).
+    fn am_deliver(&mut self, targets: Vec<(i32, Target)>, payload: Payload, code: i32) {
+        for (_, t) in targets {
+            match t {
+                Target::Registered { conn, node, .. } => {
+                    let copy = self.am_copy(&payload);
+                    let head = delivery_head(None, false, code, None, None);
+                    self.am_send(conn, node, PERFORM_RECEIVE, &head, &[], Some(copy));
+                    self.unref(node);
+                }
+                manifest => {
+                    let copy = self.am_copy(&payload);
+                    let id = self.am.broadcasts.insert(Broadcast {
+                        payload: copy,
+                        targets: VecDeque::from([manifest]),
+                        current: None,
+                        ordered: false,
+                        result_code: code,
+                        result_data: None,
+                        result_to: None,
+                        deadline: None,
+                    });
+                    self.am_next_receiver(id);
+                }
+            }
+        }
+        self.am_release(payload);
+    }
+
+    /// Sends `action` with string `extras` from the system (Android's system server) to the
+    /// registered receivers of other apps and the manifest receivers of running ones.
+    pub(super) fn am_system_broadcast(&mut self, action: &str, extras: &[(&str, &str)]) {
+        let intent = Intent {
+            action: Some(action.to_owned()),
+            ..Intent::default()
+        };
+        let system = Caller {
+            conn: Id::from_u64(u64::MAX),
+            uid: SYSTEM_UID,
+            package: "android".to_owned(),
+        };
+        let targets = self.am_receivers_for(&system, &intent, None);
+        if targets.is_empty() {
+            return;
+        }
+        let mut w = Writer::new();
+        write_intent(&mut w, &intent, None);
+        // The Intent parcel (`Intent.writeToParcel`): action, no data Uri, type, identifier,
+        // flags, package, component, bounds, categories, selector, clip data, then extras.
+        w.string(Some(action))
+            .int(0)
+            .string(None)
+            .string(None)
+            .int(0)
+            .string(None)
+            .string(None)
+            .int(0)
+            .int(0)
+            .int(0)
+            .int(0);
+        match extras.is_empty() {
+            true => w.int(-1),
+            false => w.string_bundle(extras),
+        };
+        let payload = Payload {
+            data: w.data,
+            objects: Vec::new(),
+            fds: Vec::new(),
+        };
+        self.am_deliver(targets, payload, 0);
     }
 
     /// The receivers of other packages `intent` from `caller` goes to, by priority (the

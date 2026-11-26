@@ -101,6 +101,23 @@ impl Writer {
         self
     }
 
+    /// A `Bundle` of strings, as `Parcel.writeBundle` writes one: its length, the magic,
+    /// the count, then each key and value (`VAL_STRING`).
+    pub fn string_bundle(&mut self, entries: &[(&str, &str)]) -> &mut Writer {
+        const BUNDLE_MAGIC: i32 = 0x4C44_4E42;
+        const VAL_STRING: i32 = 0;
+        let length_at = self.data.len();
+        self.int(-1).int(BUNDLE_MAGIC);
+        let start = self.data.len();
+        self.int(entries.len() as i32);
+        for (k, v) in entries {
+            self.string(Some(k)).int(VAL_STRING).string(Some(v));
+        }
+        let length = (self.data.len() - start) as i32;
+        self.data[length_at..length_at + 4].copy_from_slice(&length.to_le_bytes());
+        self
+    }
+
     /// An object reference to entry `index` (`None`: null).
     pub fn object(&mut self, index: Option<usize>) -> &mut Writer {
         self.int(index.map_or(-1, |i| i as i32))
