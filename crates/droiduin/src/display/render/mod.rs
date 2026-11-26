@@ -122,6 +122,18 @@ fn purge(backend: &mut dyn Backend) {
         // Completes the frees the GPU still had to sign off.
         context.flush_submit_and_sync_cpu().ok();
     }
+    publish_gpu_cache(backend);
+}
+
+/// Hands the GPU cache's size to the native memory statistics, when they are on.
+fn publish_gpu_cache(backend: &mut dyn Backend) {
+    if crate::natives::native_stats::on()
+        && let Some(context) = backend.gpu()
+    {
+        crate::natives::native_stats::publish_gpu_cache(
+            context.resource_cache_usage().resource_bytes,
+        );
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -608,6 +620,7 @@ impl Ctx {
                 continue;
             }
             drew = true;
+            publish_gpu_cache(&mut *backend);
             if starting {
                 // Not a frame of the app: no stats, and redraws record it again.
                 let _ = self.conn.flush();

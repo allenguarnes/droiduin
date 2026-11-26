@@ -150,6 +150,12 @@ pub fn set_buffer(
     }
 }
 
+/// Bytes of the views' current frame buffers (older ones that images still hold are left out),
+/// for the native memory statistics.
+pub fn mapped_bytes() -> usize {
+    with(|m| m.values().map(|v| v.mapping.len).sum())
+}
+
 /// Slot `slot` of the latest buffer holds the newest frame (reader thread); an older frame
 /// not yet taken is released.
 pub fn frame(view: u32, slot: u32) {

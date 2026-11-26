@@ -534,6 +534,7 @@ public final class Launcher {
         System.setErr(logStream());
         android.os.Process.setProcessName(Processes.init(packageName));
         VmProperties.install();
+        droiduin.runtime.NativeStats.start();
         Thread.setDefaultUncaughtExceptionHandler(new KillApplicationHandler());
         try {
             start(args, start);
