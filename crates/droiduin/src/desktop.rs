@@ -327,8 +327,11 @@ pub fn refresh(data_home: &Path) {
         quiet(Command::new("update-desktop-database").arg("-q").arg(apps));
     }
     let hicolor = data_home.join("icons/hicolor");
-    // Without an index.theme the cache tool refuses the directory (and needs none).
-    if hicolor.join("index.theme").is_file() {
+    // GTK trusts a theme directory's icon cache over the files beside it, so an existing cache
+    // (other installers write one, index.theme or not) must list the new icons, or GTK apps
+    // (resource monitors, docks) show a generic icon. Without a cache GTK reads the
+    // directories and none is needed.
+    if hicolor.join("icon-theme.cache").is_file() {
         quiet(
             Command::new("gtk-update-icon-cache")
                 .args(["-q", "-t", "-f"])
