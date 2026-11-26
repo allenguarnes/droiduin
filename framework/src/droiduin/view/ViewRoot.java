@@ -106,6 +106,8 @@ public final class ViewRoot implements ViewParent {
     private boolean mKeepScreenOn;
     /** A view's keep-screen-on or visibility, or the window flags, changed since. */
     private boolean mAttributesChanged = true;
+    /** The root view's visibility the window manager last heard of. */
+    private int mViewVisibility = View.VISIBLE;
     /** The root drawn under this one (the Activity below a translucent one), or null. */
     private ViewRoot mUnderlay;
     /** The root this one is drawn under, or null. */
@@ -490,6 +492,11 @@ public final class ViewRoot implements ViewParent {
         if (mAttributesChanged) {
             mAttributesChanged = false;
             setKeepScreenOn(keepsScreenOn());
+            final int visibility = mView.getVisibility();
+            if (visibility != mViewVisibility) {
+                mViewVisibility = visibility;
+                WindowManagerGlobal.getInstance().rootVisibilityChanged(this);
+            }
         }
         if (mDirty) {
             if (mAttachInfo.treeObserver.dispatchOnPreDraw()) {

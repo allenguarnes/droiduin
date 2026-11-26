@@ -175,6 +175,14 @@ final class Bridge {
         nSetOverlayInput(id, input);
     }
 
+    /**
+     * Gives dialog {@code id} input over its whole surface, or none (the pointer goes to the
+     * windows below).
+     */
+    static void setDialogInput(int id, boolean input) {
+        nSetDialogInput(id, input);
+    }
+
     /** Starts the compositor's interactive move of overlay {@code id} for the latest press. */
     static void moveOverlay(int id) {
         nMoveOverlay(id);
@@ -554,6 +562,8 @@ final class Bridge {
     private static native boolean nResizeOverlay(int id, int width, int height);
 
     private static native void nSetOverlayInput(int id, boolean input);
+
+    private static native void nSetDialogInput(int id, boolean input);
 
     private static native void nMoveOverlay(int id);
 

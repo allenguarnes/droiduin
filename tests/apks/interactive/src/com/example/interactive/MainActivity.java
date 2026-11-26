@@ -56,7 +56,9 @@ import android.widget.TextView;
  * {@code Close}). With {@code interactive.spin}, an indeterminate ProgressBar spins under the
  * Button; a number is how long, in ms, before the Activity finishes. With
  * {@code interactive.overlay}, the Activity starts {@link OverlayService}, which shows an
- * overlay window and finishes the Activity (tag {@code Overlay}).
+ * overlay window and finishes the Activity (tag {@code Overlay}). With
+ * {@code interactive.cover}, a full-size window covers the Activity once it is shown
+ * ({@link CoverWindow}).
  */
 public class MainActivity extends Activity {
     private TextView status;
@@ -137,6 +139,15 @@ public class MainActivity extends Activity {
         }
         if (System.getProperty("interactive.pull") != null) {
             showPull();
+        }
+        final String cover = System.getProperty("interactive.cover");
+        if (cover != null) {
+            status.post(new Runnable() {
+                @Override
+                public void run() {
+                    CoverWindow.show(MainActivity.this, cover.equals("alt"));
+                }
+            });
         }
     }
 

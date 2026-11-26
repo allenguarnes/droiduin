@@ -126,8 +126,10 @@ public final class SubWindow extends Surface {
     /** An overlay's position from its attributes, to see an app drag it. */
     private int mX;
     private int mY;
-    /** An overlay's surface takes input. */
+    /** An overlay's or dialog's surface takes input. */
     private boolean mInputOn;
+    /** A dialog takes touches (the window manager's {@link #setTouchable}). */
+    private boolean mTouchable = true;
     /** An overlay that can't be shown said so. */
     private boolean mLoggedHeadless;
 
@@ -188,6 +190,23 @@ public final class SubWindow extends Surface {
     @Override
     int id() {
         return mId;
+    }
+
+    /**
+     * Whether the window takes touches (no {@code FLAG_NOT_TOUCHABLE}, root view shown): a
+     * dialog that doesn't lets the pointer through to the windows below, as Android's input
+     * dispatcher skips it. Overlays follow their attributes themselves; a popup's input is
+     * set when it opens.
+     */
+    public void setTouchable(boolean touchable) {
+        mTouchable = touchable;
+        if (mKind == DIALOG && mId >= 0 && mInputOn != touchable) {
+            mInputOn = touchable;
+            if (!touchable && mInput.pressed()) {
+                mInput.cancel(mRoot);
+            }
+            Bridge.setDialogInput(mId, touchable);
+        }
     }
 
     /** Whether this is an overlay window, a desktop window of its own. */
@@ -427,6 +446,11 @@ public final class SubWindow extends Surface {
         final int flags = mParams.flags;
         if (mKind == DIALOG) {
             mId = Bridge.createDialog(this, parentId, mFrame);
+            mInputOn = true;
+            if (mId >= 0 && !mTouchable) {
+                mInputOn = false;
+                Bridge.setDialogInput(mId, false);
+            }
             mParent.invalidate(); // a new subsurface shows with the parent's next commit
         } else {
             final boolean touchable =

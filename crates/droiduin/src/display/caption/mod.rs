@@ -697,7 +697,7 @@ impl State {
 
 impl Display {
     /// Draws the chrome of windows whose look changed, shows the last frame of windows whose
-    /// letterbox moved, and acts on bar clicks that need more than the protocol state.
+    /// letterbox moved (both with their dialogs placed again), and acts on bar clicks that need more than the protocol state.
     pub(super) fn flush_chrome(&mut self) {
         for (id, pending) in std::mem::take(&mut self.state.pending) {
             match pending {
@@ -714,6 +714,7 @@ impl Display {
             }
         }
         for id in ids {
+            self.state.place_dialogs(id);
             if let Some(w) = self.state.win(id)
                 && w.configured
                 && let Some((size, layout)) = self.state.frame_target(id)

@@ -120,8 +120,17 @@ impl PointerHandler for State {
         events: &[PointerEvent],
     ) {
         for e in events {
-            if let PointerEventKind::Enter { .. } = e.kind {
-                self.apply_cursor(conn);
+            match e.kind {
+                // No button press of ours outlives the pointer focus: a surface destroyed
+                // under a held button (an app window removed on a press) takes its release
+                // with it, and an enter starts afresh. A count left over would keep every
+                // later event off the title bar (it reads as a drag held from the content).
+                PointerEventKind::Enter { .. } => {
+                    self.pointer_buttons = 0;
+                    self.apply_cursor(conn);
+                }
+                PointerEventKind::Leave { .. } => self.pointer_buttons = 0,
+                _ => {}
             }
             let Some(window) = self.window_of(&e.surface) else {
                 continue;

@@ -24,6 +24,13 @@
 # 5. HiDPI (cage at scale 2): the bar is 80 px and Back works at its scaled place.
 # 6. When weston is installed: on its desktop shell (no decoration protocol, floating), the
 #    bar is drawn and the floating window keeps its content size (450x800 dp).
+# 7. Full-size app windows over the Activity (-Dinteractive.cover: added through the
+#    WindowManager as Telegram's photo viewer and story editor are): the window covers the
+#    content, never the bar, which keeps its input; clearing FLAG_NOT_FOCUSABLE (or, with
+#    Telegram's attributes, FLAG_ALT_FOCUSABLE_IM) with updateViewLayout gives it focus and
+#    keys; a window removed on a press (its release never comes) leaves the bar working; a
+#    hidden window (root view GONE) lets clicks and keys through to the Activity; Close ends
+#    the app while a window is shown.
 # The swipe detector's rules are unit-tested (tests/framework/units/BackSwipeTest.java), the
 # bar's layout, hit-testing and menu in crates/droiduin/src/display/caption.
 set -eu
@@ -318,4 +325,63 @@ if command -v weston > /dev/null; then
     floating=weston
 fi
 
-echo "ok: caption (Back from the bar, Alt+Left, the side button and a touchpad swipe, each switchable; moveTaskToBack minimizes; content and input below the bar; size menu modes stored, Rotate; the Hub's sizes, ratios and default mode in the menu; window buttons; App info; title bar setting; HiDPI; floating: $floating)"
+# 7. Full-size app windows over the Activity (as Telegram's photo viewer and story editor).
+cover=3050a0
+cat > "$root/cover.steps" << EOF
+wait-log "^D/Cover: shown" 30000
+wait 500
+screenshot $root/cover.png
+expect-pixel 200 4 #$app 4
+expect-pixel 10 200 #$cover 4
+click 300 20
+wait-log "size menu open"
+click 300 20
+wait 300
+click 100 280
+wait-log "^D/Cover: focusable$"
+type hi
+wait-log "^D/Cover: text hi$"
+down 320 280
+wait 300
+up
+wait-log "^D/Cover: removed$"
+wait 300
+click 20 20
+wait-exit 15000
+EOF
+prefix cover
+props=-J-Dinteractive.cover=1 run cover always
+want cover '^D/Back: onBackPressed$'
+cat > "$root/cover-alt.steps" << EOF
+wait-log "^D/Cover: shown" 30000
+wait 500
+click 100 280
+wait-log "^D/Cover: focusable$"
+type hi
+wait-log "^D/Cover: text hi$"
+click 100 680
+wait-log "^D/Cover: hidden$"
+wait 300
+click 210 495
+wait-log "^D/Input: click 1$"
+type x
+wait-log "^D/Input: key KEYCODE_X "
+click 300 20
+wait-log "size menu open"
+click 300 20
+wait 300
+click 398 20
+wait-exit 15000
+EOF
+prefix cover-alt
+props=-J-Dinteractive.cover=alt run cover-alt always
+cat > "$root/cover-close.steps" << EOF
+wait-log "^D/Cover: shown" 30000
+wait 500
+click 398 20
+wait-exit 15000
+EOF
+prefix cover-close
+props=-J-Dinteractive.cover=1 run cover-close always
+want cover-close '^I/ActivityTask: Removing the task'
+echo "ok: caption (Back from the bar, Alt+Left, the side button and a touchpad swipe, each switchable; moveTaskToBack minimizes; content and input below the bar; size menu modes stored, Rotate; the Hub's sizes, ratios and default mode in the menu; window buttons; App info; title bar setting; HiDPI; full-size app windows keep the bar, focus, keys and close; floating: $floating)"

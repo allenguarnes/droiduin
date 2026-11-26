@@ -497,6 +497,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 "(IZ)V",
                 set_overlay_input as *mut c_void,
             ),
+            native("nSetDialogInput", "(IZ)V", set_dialog_input as *mut c_void),
             native("nMoveOverlay", "(I)V", move_overlay as *mut c_void),
             native("nSetCursor", "(I)V", set_cursor as *mut c_void),
             native(
@@ -826,6 +827,11 @@ extern "system" fn resize_overlay(
 
 extern "system" fn set_overlay_input(_: JNIEnv, _: JClass, id: jint, input: jboolean) {
     with_display(|d| d.set_overlay_input(id as u32, input != 0));
+}
+
+/// Gives dialog `id` input over its whole surface, or none.
+extern "system" fn set_dialog_input(_: JNIEnv, _: JClass, id: jint, input: jboolean) {
+    with_display(|d| d.set_dialog_input(id as u32, input != 0));
 }
 
 /// Starts the compositor's interactive move of overlay `id` for the latest press.
