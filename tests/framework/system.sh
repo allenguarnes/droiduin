@@ -30,7 +30,7 @@
 # the VM system properties as ART reports them, android.system.Os (a socketpair too; descriptor,
 # memory map and process calls on libc) and StatFs on Android
 # paths, process figures (android.os.Debug), text to speech without an engine, the sync framework without accounts, the
-# wallpaper service, device facts a Play client reports (resource locales, shared libraries,
+# wallpaper service, the default trust manager's key exchange names, device facts a Play client reports (resource locales, shared libraries,
 # ConfigurationInfo, web-link domains, archived packages), a widget host without bound widgets (the app's own provider listed;
 # generated widget previews stored per category), a service bound through one Context wrapper
 # and unbound through another, one bound with an executor, an isolated-process service refused,
@@ -152,6 +152,7 @@ D/System: wifi scans=0 scan=false ssid=<unknown ssid> mac=02:00:00:00:00:00 5ghz
 D/System: bluetooth same=true feature=true le=false enabled=false state=10 enable=false discovery=false,false bonded=0 address=02:00:00:00:00:00 scanner=null valid=true,false device=00:11:22:AA:BB:CC,null,10 socket=IOException parcel=true gatt=0
 D/System: accounts all=0 byType=0 authenticators=1 same=true updates=0
 D/System: trust chain=1,true same=true user=false auth=UNKNOWN rejected
+D/System: trustAuthTypes GENERIC=ok RSA=ok ECDHE_ECDSA=ok =IllegalArgumentException
 D/System: deviceInfo locales=true,true,true,true,false,true libs=2 config=3,2,1,3.2 archived=null domains={system.example.com=0},true,com.example.system other=NameNotFound
 D/System: shortcuts [a:3d, b:1d, c:2d] pkg=true label=Label a action=android.intent.action.VIEW noAction=IllegalArgument afterRemove=2 cleared=0 max=15 pin=false same=true
 D/System: users me=UserHandle{0} hidden=0,0 parcel=true forUid=true binder=true creator=true service=true unlocked=true profiles=[UserHandle{0}] managed=false name=Owner

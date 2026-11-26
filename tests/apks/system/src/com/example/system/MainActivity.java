@@ -149,6 +149,7 @@ public class MainActivity extends Activity {
         bluetooth();
         accounts();
         trust();
+        trustAuthTypes();
         deviceInfo();
         shortcuts();
         users();
@@ -1304,6 +1305,49 @@ public class MainActivity extends Activity {
                 + " same=" + (accounts == AccountManager.get(getApplicationContext()))
                 + " updates=" + updates[0]);
     }
+
+    /**
+     * The default trust manager takes any key exchange name, as Android's: TLS 1.3 as an app's
+     * own conscrypt names it ("GENERIC") and "RSA" for an ECDSA leaf; an empty one is refused.
+     */
+    private void trustAuthTypes() {
+        String line = "trustAuthTypes";
+        try {
+            java.security.cert.CertificateFactory cf =
+                    java.security.cert.CertificateFactory.getInstance("X.509");
+            java.security.cert.X509Certificate ca = (java.security.cert.X509Certificate)
+                    cf.generateCertificate(new java.io.ByteArrayInputStream(
+                            android.util.Base64.decode(TEST_CA, 0)));
+            java.security.cert.X509Certificate leaf = (java.security.cert.X509Certificate)
+                    cf.generateCertificate(new java.io.ByteArrayInputStream(
+                            android.util.Base64.decode(TEST_LEAF, 0)));
+            java.security.KeyStore ks = java.security.KeyStore.getInstance(
+                    java.security.KeyStore.getDefaultType());
+            ks.load(null, null);
+            ks.setCertificateEntry("ca", ca);
+            javax.net.ssl.TrustManagerFactory factory = javax.net.ssl.TrustManagerFactory
+                    .getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+            factory.init(ks);
+            javax.net.ssl.X509TrustManager tm =
+                    (javax.net.ssl.X509TrustManager) factory.getTrustManagers()[0];
+            java.security.cert.X509Certificate[] chain = {leaf, ca};
+            for (String authType : new String[] {"GENERIC", "RSA", "ECDHE_ECDSA", ""}) {
+                try {
+                    tm.checkServerTrusted(chain, authType);
+                    line += " " + authType + "=ok";
+                } catch (Exception e) {
+                    line += " " + authType + "=" + e.getClass().getSimpleName();
+                }
+            }
+        } catch (Exception e) {
+            line += " " + e;
+        }
+        Log.d(TAG, line);
+    }
+
+    /** A test CA and an ECDSA leaf it issued (digitalSignature, serverAuth), valid to 2126. */
+    private static final String TEST_CA = "MIIBfDCCASKgAwIBAgIUc6kR74F87mHFFc/gaOQ2gAsOv1UwCgYIKoZIzj0EAwIwGzEZMBcGA1UEAwwQRHJvaWR1aW4gVGVzdCBDQTAgFw0yNjExMjYxNzQzMjZaGA8yMTI2MTEwMjE3NDMyNlowGzEZMBcGA1UEAwwQRHJvaWR1aW4gVGVzdCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABHT197GHUJtgODtbxJl0QzA4b4iP+Pj3QM2Q+p9nAxlSnHL3BFkB6UXNZGavG7s1OBiT8zqA79q1JMiwgaAma8ejQjBAMB0GA1UdDgQWBBS8ag0SHA9KEa91Xx3AtnaJPqEViDAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAKBggqhkjOPQQDAgNIADBFAiBFY/3Or5Q+3Iy23Ip4/iwOzqQxfKJmSDmClt9tdAeISwIhAPsvK0Ox0DerbbEbvB253Tp4D1RgH1xuK6z4k37VxZzy";
+    private static final String TEST_LEAF = "MIIBfzCCASWgAwIBAgIUQpuZLDvSIKC78Hmnv0UUve2J2gIwCgYIKoZIzj0EAwIwGzEZMBcGA1UEAwwQRHJvaWR1aW4gVGVzdCBDQTAgFw0yNjExMjYxNzQzMjZaGA8yMTI2MTEwMjE3NDMyNlowFjEUMBIGA1UEAwwLZXhhbXBsZS5jb20wWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAASoR4GBTAyj85C34skeFkgfWjHGpRNEiyypX0FdxzoRfdkJPlQVlMTi0e/SDodVueuQRLOsLTfOon0s80jgB8cpo0owSDAJBgNVHRMEAjAAMA4GA1UdDwEB/wQEAwIHgDATBgNVHSUEDDAKBggrBgEFBQcDATAWBgNVHREEDzANggtleGFtcGxlLmNvbTAKBggqhkjOPQQDAgNIADBFAiEAnsrX315OGfVcZlV/KXw9/0x+sIJK2102Lr0WKO+9JjICIGd4qvFeZT2UEBszzHiTR8zPuTrcK4WKNq17QfjqkVlh";
 
     /** X509TrustManagerExtensions over a host trust manager: trusted chain, rejection. */
     private void trust() {
