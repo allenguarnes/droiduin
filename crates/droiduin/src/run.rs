@@ -311,6 +311,13 @@ pub fn run(args: &[String]) -> Result<()> {
     if entered == sandbox::Entered::Sandboxed {
         crate::natives::documents::set_mounts(document_mounts);
     }
+    // Before any driver loads, in this process and its helpers.
+    // SAFETY: the process is single-threaded here (no other thread reads the environment).
+    if let Some(gpu) = unsafe { gpu_driver::select() }
+        && verbose()
+    {
+        eprintln!("I/droiduin: GPU drivers for {gpu}");
+    }
     // Threads only from here: entering the sandbox needs a single-threaded process.
     let settings = live_settings::start(&prefix.root);
     if !headless {

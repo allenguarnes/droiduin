@@ -143,7 +143,7 @@ pub(super) fn prewarm() {
         return;
     }
     vulkan::prewarm(move || {
-        let Ok(gpu_buffers) = super::probe() else {
+        let Ok(gpu_buffers) = gpu_driver::compositor_takes_gpu_buffers() else {
             return false;
         };
         // The settings thread, started just before this one, takes about 0.2 ms, less than

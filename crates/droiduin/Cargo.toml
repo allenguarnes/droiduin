@@ -21,6 +21,7 @@ libloading = "0.9"
 libsqlite3-sys = { version = "0.40.0", default-features = false, features = ["bundled", "pkg-config", "vcpkg"] }
 nanomp3 = { version = "0.2.0", default-features = false, features = ["std"] }
 pipewire = { version = "0.10.1", default-features = false, features = ["v0_3_50"] }
+gpu-driver = { version = "0.1.0", path = "../gpu-driver" }
 prefix = { version = "0.1.0", path = "../prefix" }
 rustix = { version = "1.1.6", default-features = false, features = ["event", "fs", "mm", "net", "std"] }
 settings = { version = "0.1.0", path = "../settings" }

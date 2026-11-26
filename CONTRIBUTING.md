@@ -90,6 +90,7 @@ crates/webview/     droiduin-webview, the Chromium (CEF) helper process
 crates/speech/      droiduin-speech, the text-to-speech helper (one per prefix, shared by all apps): its protocol, engine queues, pitch stage and engines (src/engine/: speech-dispatcher over SSIP, Kokoro through ONNX Runtime with its English front end and component installer, a test engine). The engines are behind the `engines` feature (on by default; the helper and the hub use it), so droiduin, which only talks the protocol, doesn't build ONNX Runtime's bindings
 crates/prefix/      the ~/.droiduin layout, shared by the CLI and the hub
 crates/settings/    Android global settings: the store, host desktop sync, the Material You palette
+crates/gpu-driver/  limits the host's Vulkan loader and EGL (glvnd) to the drivers of the GPUs present, shared by the CLI and the hub
 crates/dbus-lite/   a small blocking D-Bus client and service library
 crates/system/      droiduin-system, the per-user Binder broker between apps (socket-activated), its wire protocol, and its activity manager (cross-app components; component index format)
 framework/src/      Droiduin's android.* framework in Java (handwritten and AOSP-derived)
@@ -190,6 +191,7 @@ Apps run sandboxed in tests too: a path an app reads or writes outside the prefi
 | `DROIDUIN_KEYRING=file` | account secrets in the prefix's 0600 file (`data/system/accounts.secrets`), never the desktop's Secret Service |
 | `DROIDUIN_KEYRING_BUS=<address>` | the bus to look for a Secret Service on instead of the session bus (tests: a private bus with a fake one) |
 | `DROIDUIN_RENDERER=vulkan\|gl\|raster` | force a renderer |
+| `VK_LOADER_DRIVERS_SELECT`, `__EGL_VENDOR_LIBRARY_FILENAMES` | droiduin and the hub set them at start to the drivers of the GPUs present (`crates/gpu-driver`), unless you already steer driver choice (any of these, `VK_ICD_FILENAMES`, `VK_DRIVER_FILES`, `VK_LOADER_DRIVERS_DISABLE`, `__EGL_VENDOR_LIBRARY_DIRS`, PRIME offload such as `DRI_PRIME` or `__NV_PRIME_RENDER_OFFLOAD`): then they leave the loaders alone |
 | `DROIDUIN_FRAMESTATS=<file>` | write per-frame render timings to a file |
 | `DROIDUIN_CAPTION=always\|off` | force Droiduin's title bar on or off (`tools/wl-inject` starts apps with `off` unless set, so click coordinates don't include the bar) |
 | `DROIDUIN_CAMERA_PERF=1` | print the camera pipeline's per-stage timings and frame rates every 2 s |
