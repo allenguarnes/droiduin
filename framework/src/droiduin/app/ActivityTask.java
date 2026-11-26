@@ -258,6 +258,12 @@ public final class ActivityTask {
         if (task == null) {
             throw new IllegalStateException("No activity task in this process");
         }
+        if (task.mEnded) {
+            // The app outlived its task (an overlay window kept it): a new task, as for a
+            // later launch.
+            Launcher.startNewTask(intents[intents.length - 1]);
+            return;
+        }
         task.start(caller, intents, requestCode);
     }
 
