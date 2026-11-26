@@ -23,7 +23,9 @@ package android.app;
  * {@link #MODE_ALLOWED}; one guarded by a permission the app does not hold is
  * {@link #MODE_IGNORED}, or its default mode (usually {@link #MODE_DEFAULT}) for
  * app-op permissions such as usage stats, so apps fall back to their permission check; an op
- * without a permission has its AOSP default mode. Another uid or package gets
+ * without a permission has its AOSP default mode. {@code android:system_alert_window} ("Display
+ * over other apps") is always {@link #MODE_ALLOWED}: on a desktop any window can sit over other
+ * apps' windows. Another uid or package gets
  * {@link #MODE_IGNORED}, as AOSP does for a package it cannot verify. Modes change only with
  * the permissions, and mode listeners are kept but never called; noting records nothing.
  * Started ops are counted for {@link #isOpActive} and active listeners.
@@ -117,7 +119,9 @@ public class AppOpsManager {
         op("android:read_icc_sms", "android.permission.READ_SMS", OTHER, MODE_ALLOWED);
         op("android:write_icc_sms", null, OTHER, MODE_ALLOWED);
         op("android:write_settings", "android.permission.WRITE_SETTINGS", APP_OP, MODE_DEFAULT);
-        op("android:system_alert_window", "android.permission.SYSTEM_ALERT_WINDOW", APP_OP, MODE_DEFAULT);
+        // Droiduin: "Display over other apps" is always allowed (every desktop window can sit
+        // over other apps'), so the op is too, declared or not.
+        op("android:system_alert_window", "android.permission.SYSTEM_ALERT_WINDOW", APP_OP, MODE_ALLOWED);
         op("android:access_notifications", "android.permission.ACCESS_NOTIFICATIONS", APP_OP, MODE_DEFAULT);
         op("android:camera", "android.permission.CAMERA", RUNTIME, MODE_ALLOWED);
         op("android:record_audio", "android.permission.RECORD_AUDIO", RUNTIME, MODE_ALLOWED);

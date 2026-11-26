@@ -768,6 +768,15 @@ public final class Launcher {
                 remoteResult, caller);
     }
 
+    /**
+     * Main thread: a new task for this app's activity {@code intent}, started after its last
+     * task ended (by a service whose overlay window kept the app running).
+     */
+    static void startNewTask(Intent intent) {
+        Log.i(TAG, "Starting a new task for " + intent);
+        openLaunchTask(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    }
+
     /** Main thread: a new task for a launch's {@code intent}, or the launcher activity. */
     private static void openLaunchTask(Intent intent) {
         AppState st = sState;

@@ -77,6 +77,9 @@ final class Input {
     private long mPointerDownTime;
     /** The gesture's tool type: finger for a primary-button gesture, else mouse. */
     private int mPointerTool;
+    /** Where the pointer's last press or drag event was, px in the window. */
+    private float mPointerX;
+    private float mPointerY;
     private boolean mHovering;
 
     // Touchpad scroll: none, a fake finger, or ACTION_SCROLL (the window ignored the DOWN).
@@ -151,6 +154,23 @@ final class Input {
         mTouchCount = 0;
         mHandler.removeCallbacks(mWheelEnd);
         mWheelRoot = null;
+    }
+
+    /** Whether a button or a touch is held down on the window. */
+    boolean pressed() {
+        return mButtons != 0 || mTouchCount > 0;
+    }
+
+    /**
+     * Cancels the gesture held down ({@code ACTION_CANCEL}): the compositor took it over (an
+     * interactive move), and its release never comes here. Then {@link #reset}.
+     */
+    void cancel(ViewRoot root) {
+        if (mButtons != 0) {
+            sendPointer(root, MotionEvent.ACTION_CANCEL, mPointerX, mPointerY);
+        }
+        touch(root, 3, 0, 0, 0);
+        reset();
     }
 
     // ---- pointer ----
@@ -480,6 +500,8 @@ final class Input {
     }
 
     private void sendPointer(ViewRoot root, int action, float x, float y) {
+        mPointerX = x;
+        mPointerY = y;
         fillMouse(x, y, action == MotionEvent.ACTION_UP ? 0f : 1f);
         mProps[0].toolType = mPointerTool;
         dispatch(root, mPointerDownTime, action, 1, mButtons, InputDevice.SOURCE_MOUSE);

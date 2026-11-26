@@ -15,7 +15,8 @@ import java.util.ArrayList;
 /**
  * The native surface of a window added through {@code WindowManager.addView} on top of
  * another one (its parent): {@link #DIALOG} is a subsurface of the parent's surface,
- * {@link #POPUP} an {@code xdg_popup}, {@link #TOAST} a popup without grab or input.
+ * {@link #POPUP} an {@code xdg_popup}, {@link #TOAST} a popup without grab or input; or of an
+ * overlay window ({@link #OVERLAY}), which has no parent.
  *
  * <p>The surface opens once the root has measured its content ({@link #contentSize}). Both
  * kinds are placed the way Android's window manager places a window in its parent,
@@ -54,11 +55,28 @@ import java.util.ArrayList;
  *
  * <p>The compositor closing a popup (popup_done) runs the close action the window manager
  * supplies (an outside touch); losing the connection closes every window (Back for a dialog).
+ *
+ * <p>An overlay ("display over other apps": {@code TYPE_APPLICATION_OVERLAY} and the
+ * deprecated system alert types) is a desktop window of its own: an undecorated toplevel of
+ * its measured content size (Rust {@code display/overlay.rs}), opened without any Activity
+ * window, connecting to the display first if the app has no window yet (a service's), and
+ * kept when the Activity windows close: while one is shown the app's process stays
+ * ({@link Window#afterOverlays}). The compositor places it ({@code x}/{@code y} only place it
+ * in the headless snapshot and for the app's own idea of its screen position); when the app
+ * changes {@code x}/{@code y} during a press on it, the app is dragging it, and the drag is
+ * handed to the compositor's interactive move (the app's gesture is cancelled). Without
+ * {@code FLAG_NOT_TOUCHABLE} it takes input over its whole surface, with it none. A window
+ * that takes no touches and fills the screen both ways is a screen-wide decoration (a dim,
+ * a drop target shown during a drag) that a desktop window can't be: it is laid out and drawn
+ * headless only. The compositor closing an overlay hides it, as Android's window manager
+ * hides the overlays of an app whose permission was taken back: the app's views stay
+ * attached, and it removes them itself.
  */
 public final class SubWindow extends Surface {
     public static final int POPUP = 0;
     public static final int DIALOG = 1;
     public static final int TOAST = 2;
+    public static final int OVERLAY = 3;
 
     // xdg_positioner anchor/gravity values: none, top, bottom, left, right, then corners.
     private static final int[][] EDGES = {
@@ -103,8 +121,15 @@ public final class SubWindow extends Surface {
     /** Placement in the parent, px: computed, then as the compositor reports it. */
     private final Rect mFrame = new Rect();
     private final int[] mPlace = new int[8];
-    /** Surface insets around the content, px; empty for dialogs. */
+    /** Surface insets around the content, px; empty for dialogs and overlays. */
     private final Rect mInsets = new Rect();
+    /** An overlay's position from its attributes, to see an app drag it. */
+    private int mX;
+    private int mY;
+    /** An overlay's surface takes input. */
+    private boolean mInputOn;
+    /** An overlay that can't be shown said so. */
+    private boolean mLoggedHeadless;
 
     /**
      * A surface for {@code root}, on top of {@code parent}; {@code onClose} runs when the
@@ -117,11 +142,13 @@ public final class SubWindow extends Surface {
         mKind = kind;
         mParams = params;
         mOnClose = onClose;
+        mX = params.x;
+        mY = params.y;
     }
 
     /** Makes this the root's frame sink; the surface opens after its first measure. */
     public void attach() {
-        if (mKind != DIALOG) {
+        if (mKind == POPUP || mKind == TOAST) {
             // AOSP ViewRootImpl.setView: insets for the root's Z unless set by the window.
             if (!mParams.hasManualSurfaceInsets) {
                 mParams.setSurfaceInsets(mRoot.getView(), false, true);
@@ -144,8 +171,12 @@ public final class SubWindow extends Surface {
         mParams = params;
         // ponytail: new insets apply only before the surface opens (they would need a new
         // input region); AOSP changes them only for manual insets (PhoneWindow.setElevation).
-        if (mKind != DIALOG && mId < 0 && !params.preservePreviousSurfaceInsets) {
+        if ((mKind == POPUP || mKind == TOAST) && mId < 0
+                && !params.preservePreviousSurfaceInsets) {
             mInsets.set(params.surfaceInsets);
+        }
+        if (mKind == OVERLAY) {
+            overlayParams();
         }
         if (mWidth > 0) {
             place();
@@ -159,12 +190,24 @@ public final class SubWindow extends Surface {
         return mId;
     }
 
+    /** Whether this is an overlay window, a desktop window of its own. */
+    public boolean isOverlay() {
+        return mKind == OVERLAY;
+    }
+
     /** Destroys the surface; the root stops drawing into it. */
     public void destroy() {
         sOpen.remove(this);
         mHandler.removeCallbacks(mOpenRetry);
         mInput.reset();
         mClosed = true;
+        closeSurface();
+        if (mKind == OVERLAY) {
+            overlayGone();
+        }
+    }
+
+    private void closeSurface() {
         if (mId >= 0) {
             Bridge.destroy(mId);
             mId = -1;
@@ -173,6 +216,83 @@ public final class SubWindow extends Surface {
             mCallbackPending = false;
             Window.subCallbackDone(false);
         }
+    }
+
+    // ---- overlays ----
+
+    /** Whether an overlay is shown, or will be once measured. */
+    private boolean overlayShown() {
+        return mKind == OVERLAY && !mClosed && showable() && Bridge.connected();
+    }
+
+    /** Whether any overlay window is shown, or will be once measured. */
+    static boolean anyOverlayShown() {
+        for (SubWindow w : sOpen) {
+            if (w.overlayShown()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** An overlay closed or was hidden: if it was the last, the app may end. */
+    private static void overlayGone() {
+        if (!anyOverlayShown()) {
+            Window.overlaysGone();
+        }
+    }
+
+    /**
+     * Whether an overlay can be a desktop window: not one that takes no touches and fills
+     * the screen both ways (see the class comment).
+     */
+    private boolean showable() {
+        return (mParams.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) == 0
+                || mParams.width != WindowManager.LayoutParams.MATCH_PARENT
+                || mParams.height != WindowManager.LayoutParams.MATCH_PARENT;
+    }
+
+    private boolean touchable() {
+        return (mParams.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) == 0;
+    }
+
+    /**
+     * New attributes of an overlay: a move during a press is the app dragging it, which the
+     * compositor's interactive move takes over; touchability changes its input region; a
+     * window that can no longer be shown closes its surface (and one that now can opens it,
+     * in {@link #place}).
+     */
+    private void overlayParams() {
+        final boolean moved = mParams.x != mX || mParams.y != mY;
+        mX = mParams.x;
+        mY = mParams.y;
+        if (mId < 0) {
+            return;
+        }
+        if (!showable()) {
+            closeSurface();
+            overlayGone();
+            return;
+        }
+        if (moved && mInput.pressed()) {
+            mInput.cancel(mRoot);
+            Bridge.moveOverlay(mId);
+        }
+        if (touchable() != mInputOn) {
+            mInputOn = touchable();
+            Bridge.setOverlayInput(mId, mInputOn);
+        }
+    }
+
+    /** The overlay's title: its attributes', else the app's label. */
+    private String overlayTitle() {
+        final CharSequence title = mParams.getTitle();
+        if (title != null && title.length() > 0) {
+            return title.toString();
+        }
+        final android.content.Context context = mRoot.getView().getContext();
+        return String.valueOf(context.getApplicationInfo()
+                .loadLabel(context.getPackageManager()));
     }
 
     /** Draws every open sub-window's views at its place, for the headless snapshot. */
@@ -235,6 +355,10 @@ public final class SubWindow extends Surface {
         }
         if (mId < 0) {
             open();
+        } else if (mKind == OVERLAY) {
+            if (old.width() != mFrame.width() || old.height() != mFrame.height()) {
+                Bridge.resizeOverlay(mId, mWidth, mHeight);
+            }
         } else if (old.equals(mFrame)) {
             return;
         } else if (mKind == DIALOG) {
@@ -247,8 +371,12 @@ public final class SubWindow extends Surface {
 
     /** The frame in the parent and the positioner, from the attributes and content size. */
     private void computeFrame() {
-        final int pw = mParent != null ? mParent.getWidth() : mWidth;
-        final int ph = mParent != null ? mParent.getHeight() : mHeight;
+        final android.util.DisplayMetrics screen = mKind == OVERLAY
+                ? mRoot.getView().getResources().getDisplayMetrics() : null;
+        final int pw = screen != null ? screen.widthPixels
+                : mParent != null ? mParent.getWidth() : mWidth;
+        final int ph = screen != null ? screen.heightPixels
+                : mParent != null ? mParent.getHeight() : mHeight;
         int gravity = mParams.gravity;
         if (gravity == 0) {
             gravity = mKind == DIALOG ? Gravity.CENTER : Gravity.TOP | Gravity.LEFT;
@@ -266,6 +394,25 @@ public final class SubWindow extends Surface {
     }
 
     private void open() {
+        if (mKind == OVERLAY) {
+            if (!showable()) {
+                if (!mLoggedHeadless && android.util.Log.DIAGNOSTICS) {
+                    mLoggedHeadless = true;
+                    android.util.Log.i("SubWindow", "Overlay window filling the screen without"
+                            + " input: drawn headless only");
+                }
+                return;
+            }
+            if (!Bridge.connectForOverlay()) {
+                return; // drawn headless only
+            }
+            final android.content.Context context = mRoot.getView().getContext();
+            mInputOn = touchable();
+            mId = Bridge.createOverlay(this, overlayTitle(), context.getPackageName(), mWidth,
+                    mHeight, mInputOn);
+            opened();
+            return;
+        }
         final Surface parent = mParent != null && mParent.getFrameSink() instanceof Surface
                 ? (Surface) mParent.getFrameSink() : null;
         final int parentId = Bridge.idOf(parent);
@@ -291,6 +438,10 @@ public final class SubWindow extends Surface {
             mId = Bridge.createPopup(this, parentId, mPlace, mWidth, mHeight,
                     (grab ? 1 : 0) | (input ? 0 : 2), mInsets);
         }
+        opened();
+    }
+
+    private void opened() {
         updateIdleInhibit();
         if (mId < 0) {
             android.util.Log.w("SubWindow", "Could not open a surface; drawing headless");
@@ -386,6 +537,14 @@ public final class SubWindow extends Surface {
     void onClose() {
         mInput.reset();
         if (mClosed) {
+            return;
+        }
+        if (mKind == OVERLAY) {
+            // Hidden (see the class comment); the app keeps its views.
+            android.util.Log.i("SubWindow", "Overlay window closed (the user, or the display went away); hidden");
+            mClosed = true;
+            closeSurface();
+            overlayGone();
             return;
         }
         if (mKind != DIALOG && mId >= 0) {

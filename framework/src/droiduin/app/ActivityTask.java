@@ -262,6 +262,12 @@ public final class ActivityTask {
         if (task == null) {
             throw new IllegalStateException("No activity task in this process");
         }
+        if (task.mEnded) {
+            // The app outlived its task (an overlay window kept it): a new task, as for a
+            // later launch.
+            Launcher.startNewTask(intents[intents.length - 1]);
+            return;
+        }
         task.start(caller, intents, requestCode);
     }
 
@@ -760,7 +766,8 @@ public final class ActivityTask {
 
     /**
      * The last Activity is gone: close the window and end the main loop once its queue goes
-     * idle, so the app's last posts (from onDestroy, coroutine dispatches) still run. An app
+     * idle (after the overlay windows still shown close), so the app's last posts (from
+     * onDestroy, coroutine dispatches) still run. An app
      * that keeps the queue busy is cut off after {@link #END_DEADLINE_MS}. {@code removed}:
      * the task was removed, which its started services hear first
      * ({@link Services#taskRemoved}). Once only.
@@ -791,14 +798,20 @@ public final class ActivityTask {
                 mMainLooper.quitSafely();
             }
         };
-        mMainLooper.getQueue().addIdleHandler(new MessageQueue.IdleHandler() {
+        // An overlay window still shown keeps the app until it closes.
+        droiduin.display.Window.afterOverlays(new Runnable() {
             @Override
-            public boolean queueIdle() {
-                quit.run();
-                return false;
+            public void run() {
+                mMainLooper.getQueue().addIdleHandler(new MessageQueue.IdleHandler() {
+                    @Override
+                    public boolean queueIdle() {
+                        quit.run();
+                        return false;
+                    }
+                });
+                mMain.postDelayed(quit, END_DEADLINE_MS);
             }
         });
-        mMain.postDelayed(quit, END_DEADLINE_MS);
     }
 
     // ---- visibility ----

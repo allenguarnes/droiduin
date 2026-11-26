@@ -499,12 +499,13 @@ public final class ViewRoot implements ViewParent {
         }
         if (first) {
             mFirst = false;
-            // Focus can apply now. An Activity window without compositor focus yet takes it
-            // after the first frame, like a newly mapped window.
+            // Focus can apply now. An Activity window (no attributes of a sub-window or
+            // overlay) without compositor focus yet takes it after the first frame, like a
+            // newly mapped window.
             mAttachInfo.handler.post(new Runnable() {
                 @Override
                 public void run() {
-                    if (!mWindowFocusReported && mParentRoot == null) {
+                    if (!mWindowFocusReported && mParentRoot == null && mParams == null) {
                         mSurfaceFocused = true;
                     }
                     if (!WindowManagerGlobal.getInstance().updateWindowFocus()
