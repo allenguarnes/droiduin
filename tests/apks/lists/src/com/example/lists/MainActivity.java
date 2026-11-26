@@ -54,6 +54,7 @@ public class MainActivity extends Activity {
 
     private ListView mList;
     private int mGetViews;
+    private int mGridGetViews;
     private int mRecycled;
     private int mLastFirst = -1;
     private boolean mFlung;
@@ -212,7 +213,13 @@ public class MainActivity extends Activity {
             cells[i] = "Cell " + i;
         }
         ((GridView) findViewById(R.id.grid)).setAdapter(
-                new ArrayAdapter<String>(this, R.layout.row, cells));
+                new ArrayAdapter<String>(this, R.layout.row, cells) {
+                    @Override
+                    public View getView(int position, View convertView, ViewGroup parent) {
+                        mGridGetViews++;
+                        return super.getView(position, convertView, parent);
+                    }
+                });
 
         final Spinner spinner = (Spinner) findViewById(R.id.spinner);
         final ArrayAdapter<String> fruit = new ArrayAdapter<String>(this,
@@ -342,6 +349,22 @@ public class MainActivity extends Activity {
         return String.valueOf(((TextView) v).getText());
     }
 
+    /**
+     * The getView calls of a measure and layout with unchanged data: one, as on Android, for
+     * the scrap view the measure sizes the cells with; the children are put back as they are.
+     * (An image loader's binding requests a layout; were that layout to bind the children
+     * again, it would cancel and restart every load, every frame.)
+     */
+    private int gridRelayoutGetViews(GridView grid) {
+        final int before = mGridGetViews;
+        final View cell = grid.getChildAt(4);
+        grid.requestLayout();
+        grid.measure(View.MeasureSpec.makeMeasureSpec(grid.getWidth(), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(grid.getHeight(), View.MeasureSpec.EXACTLY));
+        grid.layout(grid.getLeft(), grid.getTop(), grid.getRight(), grid.getBottom());
+        return grid.getChildAt(4) == cell ? mGridGetViews - before : -1;
+    }
+
     private void checkLayout() {
         ListView list = mList;
         Log.d(TAG, "list children=" + list.getChildCount() + " first="
@@ -352,7 +375,8 @@ public class MainActivity extends Activity {
         GridView grid = (GridView) findViewById(R.id.grid);
         Log.d(TAG, "grid columns=" + grid.getNumColumns() + " width=" + grid.getColumnWidth()
                 + " children=" + grid.getChildCount() + " cell4=" + bounds(grid.getChildAt(4))
-                + " " + text(grid.getChildAt(4)) + " cell8=" + bounds(grid.getChildAt(8)));
+                + " " + text(grid.getChildAt(4)) + " cell8=" + bounds(grid.getChildAt(8))
+                + " relayout getView=" + gridRelayoutGetViews(grid));
 
         Spinner spinner = (Spinner) findViewById(R.id.spinner);
         Log.d(TAG, "spinner position=" + spinner.getSelectedItemPosition() + " item="
