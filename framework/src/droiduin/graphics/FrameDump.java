@@ -11,7 +11,8 @@ import java.util.HashSet;
 
 /**
  * Frame dumps for diagnosing drawing bugs: with {@code -Ddroiduin.dump_frame=<dir>}, the next
- * frame each window draws {@code droiduin.dump_frame_delay} seconds after start (default 10),
+ * frame each window draws {@code droiduin.dump_frame_delay} seconds after the app's first frame
+ * (default 10),
  * and again after each time a file named {@code dump-now} is created in that directory (looked
  * for at most once a second), is written to {@code <dir>/frame-<n>/}: per window (root list
  * {@code <id>}), {@code list-<id>.skp}, the frame as a Skia picture for Skia's debugger, with
@@ -27,6 +28,7 @@ public final class FrameDump {
     /** Nanoseconds a dump stays open for windows that have not drawn yet. */
     private static final long OPEN_NS = 3_000_000_000L;
     private static final long CHECK_NS = 1_000_000_000L;
+    private static final long DELAY_NS = ON ? (long) (delaySeconds() * 1e9) : 0;
 
     private static final long sStart = System.nanoTime();
     private static boolean sFirstDone;
@@ -57,11 +59,7 @@ public final class FrameDump {
     }
 
     private static boolean triggered(long now) {
-        if (!sFirstDone) {
-            long delay = (long) (delaySeconds() * 1e9);
-            if (now - sStart < delay) {
-                return false;
-            }
+        if (!sFirstDone && now - sStart >= DELAY_NS) {
             sFirstDone = true;
             return true;
         }
