@@ -222,20 +222,33 @@ public class VideoActivity extends Activity {
     /**
      * Decode-and-show rates with the SurfaceView on screen and scrolled out of view: a surface
      * nobody sees must not hold the decoder back (Android drops frames there, never waits).
+     * Shown and hidden alternate for three rounds and each side keeps its best rate, so a
+     * busy machine (other tests, the JIT warming up in the first round) slowing one decode
+     * doesn't decide the comparison; a decoder held back by the hidden surface is slow in
+     * every hidden round.
      */
     private void hidden(LinearLayout root) throws Exception {
         awaitSurface(mSurfaceB);
-        long shown = show("perf720.mp4", "show visible ");
+        long shown = 0;
+        long hidden = 0;
+        for (int round = 0; round < 3; round++) {
+            scrollTo(root, 0);
+            shown = Math.max(shown, show("perf720.mp4", "show visible "));
+            scrollTo(root, 10 * H);
+            hidden = Math.max(hidden, show("perf720.mp4", "show hidden "));
+        }
+        Log.d(TAG, "hidden valid=" + mSurfaceB.getHolder().getSurface().isValid()
+                + " fullRate=" + (hidden * 10 >= shown * 7));
+    }
+
+    private void scrollTo(LinearLayout root, int y) throws InterruptedException {
         CountDownLatch scrolled = new CountDownLatch(1);
         runOnUiThread(() -> {
-            root.scrollTo(0, 10 * H);
+            root.scrollTo(0, y);
             scrolled.countDown();
         });
         scrolled.await();
-        SystemClock.sleep(300); // the next frame places the surface out of view
-        long hidden = show("perf720.mp4", "show hidden ");
-        Log.d(TAG, "hidden valid=" + mSurfaceB.getHolder().getSurface().isValid()
-                + " fullRate=" + (hidden * 10 >= shown * 7));
+        SystemClock.sleep(300); // the next frame places the surface
     }
 
     /** Decodes {@code asset} into {@code mSurfaceB}, rendering every frame; returns the fps. */

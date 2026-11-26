@@ -46,7 +46,9 @@
 # Hidden video (live, a fourth run inside a headless cage through tools/wl-inject,
 # -Dvideo.hidden=1): decoding into a SurfaceView scrolled out of view, whose subsurface the
 # compositor no longer shows nor sends frame callbacks, runs at (at least 70% of) the rate
-# with it shown: the decoder never waits on the display. Both rates are printed.
+# with it shown: the decoder never waits on the display. Shown and hidden alternate for three
+# rounds and each keeps its best rate, so a load spike in one round doesn't decide it. The
+# rates are printed.
 # Feed playback (live, in a cage, PlaybackActivity): a 1080x1920 video into a TextureView for
 # 5 s reaches the view; frame counts, latency, CPU and memory are printed.
 # The encoder probe runs once per prefix and machine configuration: the first run probes and
