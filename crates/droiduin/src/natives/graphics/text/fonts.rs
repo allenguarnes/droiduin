@@ -196,10 +196,9 @@ impl Table {
         }
         self.loaded = true;
         let Some(dir) = dir() else { return };
-        let read = |name: &str| {
-            let bytes = std::fs::read(dir.join(name)).ok()?;
-            mgr().new_from_data(Data::new_copy(&bytes), None)
-        };
+        // Mapped, not read: the pages are the page cache's, shared by every app process, and
+        // only the tables shaping touches become resident.
+        let read = |name: &str| mgr().new_from_data(Data::from_filename(dir.join(name))?, None);
         self.roboto = read("Roboto-Regular.ttf");
         self.mono = read("DroidSansMono.ttf");
     }
