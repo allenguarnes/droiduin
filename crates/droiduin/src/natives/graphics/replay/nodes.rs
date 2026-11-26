@@ -150,6 +150,7 @@ impl Replayer {
             };
         }
         canvas.restore_to_count(save);
+        self.end_alphas(canvas);
         result
     }
 

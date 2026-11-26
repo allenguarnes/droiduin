@@ -24,6 +24,19 @@
 //! of negative Z draw at the begin op sorted by Z, those of non-zero Z are skipped in order,
 //! and those of positive Z draw at the end op sorted by Z (ties in recording order).
 //!
+//! Paint draws follow hwui's `SkiaCanvas::applyLooper`: a paint with a shadow layer draws the
+//! same thing first, offset, with the shadow paint (`BlurDrawLooper`: the shadow color replaces
+//! the paint's, and a blur mask filter). `MODULATE_ALPHA` (a view or render node without
+//! overlapping rendering) multiplies the alpha of every draw's paint until the canvas restores
+//! below it, as hwui's `AlphaFilterCanvas` does instead of a layer; layers' paints and elevation
+//! shadows are not multiplied.
+//!
+//! A bitmap canvas (and a software layer) replays as Android's software canvas does: an
+//! alpha-only bitmap drawn with a blur mask filter blurs the bitmap's alpha (the framework's
+//! `SK_SUPPORT_LEGACY_ALPHA_BITMAP_AS_COVERAGE`). Elsewhere a bitmap's mask filter blurs its
+//! destination rect, the image clipped to it, as Ganesh (hwui's renderer) and Skia's raster
+//! backend both do.
+//!
 //! `SAVE_LAYER_EFFECT` is a render effect: a layer composited with an alpha, blend mode and
 //! color filter through an image filter tree (`RenderEffect`). `LAYER`, the last op of a node's
 //! prologue, draws the node through a compositing layer kept between frames ([`layers`]).
@@ -45,8 +58,8 @@ use std::fmt;
 use skia_safe::canvas::{PointMode, SaveLayerRec, SrcRectConstraint, lattice::Lattice};
 use skia_safe::vertices::{Builder as VerticesBuilder, BuilderFlags, VertexMode};
 use skia_safe::{
-    BlendMode, Canvas, ClipOp, Color, Color4f, FilterMode, Font, Image, M44, Matrix, Paint,
-    PaintStyle, Point, RRect, Rect, TileMode,
+    BlendMode, BlurStyle, Canvas, ClipOp, Color, Color4f, ColorType, FilterMode, Font, Image,
+    ImageFilter, M44, Matrix, Paint, PaintStyle, Point, RRect, Rect, TileMode, image_filters,
 };
 
 use super::text::{self, Style};
@@ -102,6 +115,19 @@ mod op {
     pub const DRAW_VERTICES: u8 = 34;
     pub const DRAW_GLYPHS: u8 = 35;
     pub const LAYER: u8 = 36;
+    pub const MODULATE_ALPHA: u8 = 37;
+}
+
+/// What a frame is replayed for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Target {
+    /// A window's frame (and PNG renders): drawn as hwui's renderer draws.
+    Window,
+    /// A bitmap's pixels: drawn as Android's software canvas draws.
+    Bitmap,
+    /// A frame dump: as `Window`, with every layer drawn in place (none kept or composited
+    /// from an image, so the picture holds all of the drawing).
+    Dump,
 }
 
 /// A malformed op buffer: the byte offset of the op that failed to decode.
@@ -173,6 +199,14 @@ struct Replayer {
     layers: layers::Layers,
     /// While a kept layer renders: the frame's device px to the layer's (shadow lights).
     light: Option<Matrix>,
+    /// The `MODULATE_ALPHA` multiplier of draws' paints, and the open multipliers: the save
+    /// count each was set at (it ends when the canvas restores below) and the one before.
+    alpha: f32,
+    alphas: Vec<(usize, f32)>,
+    /// Software canvas semantics (`Target::Bitmap`, software layers).
+    software: bool,
+    /// Layers drawn in place, not kept (`Target::Dump`).
+    dumping: bool,
 }
 
 impl Default for Replayer {
@@ -191,6 +225,10 @@ impl Default for Replayer {
             layer: None,
             layers: layers::Layers::default(),
             light: None,
+            alpha: 1.0,
+            alphas: Vec::new(),
+            software: false,
+            dumping: false,
         }
     }
 }
@@ -205,6 +243,7 @@ pub(crate) fn replay(
     ops: &[u8],
     images: &[Option<Image>],
     canvas: &Canvas,
+    target: Target,
 ) -> Result<(), Malformed> {
     let list = List {
         ops,
@@ -215,14 +254,18 @@ pub(crate) fn replay(
         id: 0,
         version: 0,
     };
-    replay_frame(&[list], canvas)
+    replay_frame(&[list], canvas, target)
 }
 
 /// Replays the root list of `frame` (and the nodes it draws) into `canvas`. The list's save
 /// count 1 and identity matrix map to the canvas state on entry, which is restored on return,
 /// success or not. A malformed nested list fails the root op that draws it. One frame of the
-/// root list's kept layers ([`layers`]).
-pub(crate) fn replay_frame(frame: &[List], canvas: &Canvas) -> Result<(), Malformed> {
+/// root list's kept layers ([`layers`]), except for a dump.
+pub(crate) fn replay_frame(
+    frame: &[List],
+    canvas: &Canvas,
+    target: Target,
+) -> Result<(), Malformed> {
     let Some(root) = frame.first() else {
         return Ok(());
     };
@@ -232,11 +275,19 @@ pub(crate) fn replay_frame(frame: &[List], canvas: &Canvas) -> Result<(), Malfor
         r.in_prologue = false;
         r.layer = None;
         r.light = None;
-        r.layers.begin(root.id);
+        r.alpha = 1.0;
+        r.alphas.clear();
+        r.software = target == Target::Bitmap;
+        r.dumping = target == Target::Dump;
+        if !r.dumping {
+            r.layers.begin(root.id);
+        }
         let result = r
             .run(frame, root, canvas)
             .map_err(|offset| Malformed { offset });
-        r.layers.end();
+        if !r.dumping {
+            r.layers.end();
+        }
         result
     })
 }
@@ -263,7 +314,57 @@ impl Replayer {
             }
         }
         canvas.restore_to_count(base);
+        self.end_alphas(canvas);
         result
+    }
+
+    /// Ends the `MODULATE_ALPHA` multipliers set at save counts the canvas restored below.
+    fn end_alphas(&mut self, canvas: &Canvas) {
+        let count = canvas.save_count();
+        while let Some(&(at, before)) = self.alphas.last() {
+            if count >= at {
+                break;
+            }
+            self.alpha = before;
+            self.alphas.pop();
+        }
+    }
+
+    /// Draws with `paint`, its alpha multiplied under `MODULATE_ALPHA` (hwui's
+    /// `AlphaFilterCanvas::onFilter`, truncating).
+    fn modulated<T>(&self, paint: &Paint, draw: impl Fn(&Paint) -> T) {
+        if self.alpha < 1.0 {
+            let mut p = paint.clone();
+            p.set_alpha((paint.alpha() as f32 * self.alpha) as u8);
+            draw(&p);
+        } else {
+            draw(paint);
+        }
+    }
+
+    /// Draws with `slot`'s paint as hwui's `applyLooper`: the shadow layer first (offset, with
+    /// the shadow paint), then the paint, each [`Self::modulated`].
+    fn looped<T>(&self, canvas: &Canvas, slot: &Slot, draw: impl Fn(&Paint) -> T) {
+        self.looped_masked(canvas, slot, |p, _| {
+            draw(p);
+        });
+    }
+
+    /// [`Self::looped`], also passing the blur (sigma, style) of each paint's mask filter.
+    fn looped_masked(
+        &self,
+        canvas: &Canvas,
+        slot: &Slot,
+        draw: impl Fn(&Paint, Option<(f32, BlurStyle)>),
+    ) {
+        if let Some(offset) = slot.shadow {
+            canvas.save();
+            canvas.translate(offset);
+            let mask = Some((slot.shadow_sigma, BlurStyle::Normal));
+            self.modulated(&slot.shadow_paint, |p| draw(p, mask));
+            canvas.restore();
+        }
+        self.modulated(&slot.paint, |p| draw(p, slot.mask));
     }
 
     fn slot(&self, s: usize) -> R<&Slot> {
@@ -325,11 +426,21 @@ impl Replayer {
             op::RESTORE => {
                 if canvas.save_count() > base + 1 {
                     canvas.restore();
+                    self.end_alphas(canvas);
                 }
             }
             op::RESTORE_TO_COUNT => {
                 let n = usize::try_from(rd.i()?).map_err(|_| Bad)?;
                 canvas.restore_to_count(base + n.max(1));
+                self.end_alphas(canvas);
+            }
+            op::MODULATE_ALPHA => {
+                let a = rd.f()?;
+                if !(0.0..=1.0).contains(&a) {
+                    return Err(Bad);
+                }
+                self.alphas.push((canvas.save_count(), self.alpha));
+                self.alpha *= a;
             }
             op::TRANSLATE => {
                 canvas.translate(rd.point()?);
@@ -370,40 +481,49 @@ impl Replayer {
             }
             op::DRAW_VERTICES => self.draw_vertices(rd, images, arg, canvas)?,
             op::DRAW_COLOR => {
-                let color = Color::new(rd.i()? as u32);
+                let mut color = Color::new(rd.i()? as u32);
                 let mode = pick(&BLEND_MODES, rd.i()?)?;
+                if self.alpha < 1.0 {
+                    color = color.with_a((color.a() as f32 * self.alpha) as u8);
+                }
                 canvas.draw_color(color, mode);
             }
             op::DRAW_PAINT => {
-                canvas.draw_paint(&self.slot(arg)?.paint);
+                // hwui draws paints without the shadow layer.
+                self.modulated(&self.slot(arg)?.paint, |p| canvas.draw_paint(p));
             }
             op::DRAW_RECT => {
                 let r = rd.rect()?;
-                canvas.draw_rect(r, &self.slot(arg)?.paint);
+                self.looped(canvas, self.slot(arg)?, |p| canvas.draw_rect(r, p));
             }
             op::DRAW_OVAL => {
                 let r = rd.rect()?;
-                canvas.draw_oval(r, &self.slot(arg)?.paint);
+                self.looped(canvas, self.slot(arg)?, |p| canvas.draw_oval(r, p));
             }
             op::DRAW_RRECT => {
                 let r = rd.rect()?;
                 let (rx, ry) = (rd.f()?, rd.f()?);
-                canvas.draw_rrect(RRect::new_rect_xy(r, rx, ry), &self.slot(arg)?.paint);
+                let rr = RRect::new_rect_xy(r, rx, ry);
+                self.looped(canvas, self.slot(arg)?, |p| canvas.draw_rrect(rr, p));
             }
             op::DRAW_CIRCLE => {
                 let c = rd.point()?;
                 let radius = rd.f()?;
-                canvas.draw_circle(c, radius, &self.slot(arg)?.paint);
+                self.looped(canvas, self.slot(arg)?, |p| {
+                    canvas.draw_circle(c, radius, p)
+                });
             }
             op::DRAW_ARC => {
                 let r = rd.rect()?;
                 let (start, sweep) = (rd.f()?, rd.f()?);
                 let center = rd.bool()?;
-                canvas.draw_arc(r, start, sweep, center, &self.slot(arg)?.paint);
+                self.looped(canvas, self.slot(arg)?, |p| {
+                    canvas.draw_arc(r, start, sweep, center, p);
+                });
             }
             op::DRAW_LINE => {
                 let (a, b) = (rd.point()?, rd.point()?);
-                canvas.draw_line(a, b, &self.slot(arg)?.paint);
+                self.looped(canvas, self.slot(arg)?, |p| canvas.draw_line(a, b, p));
             }
             op::DRAW_POINTS => {
                 let mode = pick(&[PointMode::Points, PointMode::Lines], rd.i()?)?;
@@ -415,11 +535,13 @@ impl Replayer {
                 for _ in 0..n / 2 {
                     self.points.push(rd.point()?);
                 }
-                canvas.draw_points(mode, &self.points, &self.slot(arg)?.paint);
+                self.looped(canvas, self.slot(arg)?, |p| {
+                    canvas.draw_points(mode, &self.points, p);
+                });
             }
             op::DRAW_PATH => {
                 let path = read_path(rd)?;
-                canvas.draw_path(&path, &self.slot(arg)?.paint);
+                self.looped(canvas, self.slot(arg)?, |p| canvas.draw_path(&path, p));
             }
             op::DRAW_TEXT => {
                 let origin = rd.point()?;
@@ -450,10 +572,12 @@ impl Replayer {
                 };
                 let at = origin + Point::new(dx, 0.0);
                 if let Some(blob) = shaped.blob() {
-                    canvas.draw_text_blob(blob, at, &slot.paint);
+                    self.looped(canvas, slot, |p| {
+                        canvas.draw_text_blob(blob, at, p);
+                    });
                 }
                 if slot.decorations != 0 {
-                    draw_decorations(canvas, slot, font, at, shaped.advance);
+                    self.draw_decorations(canvas, slot, font, at, shaped.advance);
                 }
             }
             op::DRAW_GLYPHS => {
@@ -478,26 +602,46 @@ impl Replayer {
                     ..slot.text.font
                 };
                 let font = text::font(key).ok_or(Bad)?;
-                canvas.draw_glyphs_at(
-                    &self.units,
-                    self.points.as_slice(),
-                    Point::default(),
-                    &font,
-                    &slot.paint,
-                );
+                self.looped(canvas, slot, |p| {
+                    canvas.draw_glyphs_at(
+                        &self.units,
+                        self.points.as_slice(),
+                        Point::default(),
+                        &font,
+                        p,
+                    );
+                });
             }
             op::DRAW_IMAGE_RECT => {
                 let image = object(images, rd.i()?)?;
                 let (src, dst) = (rd.rect()?, rd.rect()?);
                 let slot = self.image_paint(arg)?;
                 if let Some(image) = image {
-                    canvas.draw_image_rect_with_sampling_options(
-                        image,
-                        Some((&src, SrcRectConstraint::Fast)),
-                        dst,
-                        sampling(slot.is_some_and(|s| s.filter)),
-                        slot.map_or(&self.plain, |s| &s.paint),
-                    );
+                    let sampling = sampling(slot.is_some_and(|s| s.filter));
+                    let draw = |p: &Paint| {
+                        canvas.draw_image_rect_with_sampling_options(
+                            image,
+                            Some((&src, SrcRectConstraint::Fast)),
+                            dst,
+                            sampling,
+                            p,
+                        );
+                    };
+                    match slot {
+                        None => self.modulated(&self.plain, draw),
+                        Some(s) if self.software && image.color_type() == ColorType::Alpha8 => {
+                            self.looped_masked(canvas, s, |p, mask| match mask {
+                                Some(blur) if p.color_filter().is_none() => {
+                                    let mut p = p.clone();
+                                    p.set_mask_filter(None);
+                                    p.set_image_filter(alpha_blur(blur));
+                                    draw(&p);
+                                }
+                                _ => draw(p),
+                            });
+                        }
+                        Some(s) => self.looped(canvas, s, draw),
+                    }
                 }
             }
             op::DRAW_IMAGE_LATTICE => {
@@ -524,7 +668,13 @@ impl Replayer {
                     } else {
                         FilterMode::Nearest
                     };
-                    canvas.draw_image_lattice(image, &lattice, dst, filter, slot.map(|s| &s.paint));
+                    let draw = |p: &Paint| {
+                        canvas.draw_image_lattice(image, &lattice, dst, filter, Some(p));
+                    };
+                    match slot {
+                        Some(s) => self.looped(canvas, s, draw),
+                        None => self.modulated(&self.plain, draw),
+                    }
                 }
             }
             op::PAINT => {
@@ -575,16 +725,20 @@ impl Replayer {
             }
             op::LAYER => {
                 let bounds = rd.rect()?;
-                let paint = read_layer_paint(rd)?;
+                let mut paint = read_layer_paint(rd)?;
                 if !self.in_prologue || bounds.left != 0.0 || bounds.top != 0.0 || arg > 3 {
                     return Err(Bad);
+                }
+                // hwui draws the layer's image with a paint, which a multiplier applies to.
+                if self.alpha < 1.0 {
+                    paint.set_alpha((paint.alpha() as f32 * self.alpha) as u8);
                 }
                 self.layer = Some(layers::Layer {
                     width: bounds.right,
                     height: bounds.bottom,
                     paint,
                     software: arg == 2,
-                    keep: arg != 3,
+                    keep: arg != 3 && !self.dumping,
                 });
             }
             _ => return Err(Bad),
@@ -646,27 +800,34 @@ impl Replayer {
         }
         let vertices = b.detach();
         let slot = self.image_paint(arg)?;
-        let mut paint = slot.map_or_else(|| self.plain.clone(), |s| s.paint.clone());
-        if obj >= 0 {
+        let image = if obj >= 0 {
             let Some(image) = object(images, obj)? else {
                 return Ok(());
             };
             let filter = slot.is_some_and(|s| s.filter);
-            paint.set_shader(image.to_shader(
-                (TileMode::Clamp, TileMode::Clamp),
-                sampling(filter),
-                None,
-            ));
-        } else if !has_texs {
-            // Legacy Skia behavior hwui keeps: no texture coordinates, no shader.
-            paint.set_shader(None);
-        }
-        let blend = if paint.shader().is_some() {
-            BlendMode::Modulate
+            image.to_shader((TileMode::Clamp, TileMode::Clamp), sampling(filter), None)
         } else {
-            BlendMode::Dst
+            None
         };
-        canvas.draw_vertices(&vertices, blend, &paint);
+        let draw = |base: &Paint| {
+            let mut paint = base.clone();
+            if obj >= 0 {
+                paint.set_shader(image.clone());
+            } else if !has_texs {
+                // Legacy Skia behavior hwui keeps: no texture coordinates, no shader.
+                paint.set_shader(None);
+            }
+            let blend = if paint.shader().is_some() {
+                BlendMode::Modulate
+            } else {
+                BlendMode::Dst
+            };
+            canvas.draw_vertices(&vertices, blend, &paint);
+        };
+        match slot {
+            Some(s) => self.looped(canvas, s, draw),
+            None => self.modulated(&self.plain, draw),
+        }
         Ok(())
     }
 }
@@ -725,20 +886,37 @@ fn clip_op(rd: &mut Reader) -> R<ClipOp> {
     pick(&[ClipOp::Difference, ClipOp::Intersect], rd.i()?)
 }
 
-/// Underline and strike-through of a text run `advance` px wide drawn at `at`, as filled
-/// rects in the text's paint (hwui `drawTextDecorations`).
-fn draw_decorations(canvas: &Canvas, slot: &Slot, font: &Font, at: Point, advance: f32) {
-    let [under_pos, under_thick, strike_pos, strike_thick] = text::decorations(font);
-    let mut paint = slot.paint.clone();
-    paint.set_style(PaintStyle::Fill);
-    let line = |pos: f32, thick: f32| {
-        let top = at.y + pos;
-        canvas.draw_rect(Rect::new(at.x, top, at.x + advance, top + thick), &paint);
-    };
-    if slot.decorations & UNDERLINE_TEXT_FLAG != 0 {
-        line(under_pos, under_thick);
+impl Replayer {
+    /// Underline and strike-through of a text run `advance` px wide drawn at `at`, as filled
+    /// rects in the text's paint (hwui `drawTextDecorations`, through `drawRect`'s looper).
+    fn draw_decorations(&self, canvas: &Canvas, slot: &Slot, font: &Font, at: Point, advance: f32) {
+        let [under_pos, under_thick, strike_pos, strike_thick] = text::decorations(font);
+        self.looped(canvas, slot, |p| {
+            let mut paint = p.clone();
+            paint.set_style(PaintStyle::Fill);
+            let line = |pos: f32, thick: f32| {
+                let top = at.y + pos;
+                canvas.draw_rect(Rect::new(at.x, top, at.x + advance, top + thick), &paint);
+            };
+            if slot.decorations & UNDERLINE_TEXT_FLAG != 0 {
+                line(under_pos, under_thick);
+            }
+            if slot.decorations & STRIKE_THRU_TEXT_FLAG != 0 {
+                line(strike_pos, strike_thick);
+            }
+        });
     }
-    if slot.decorations & STRIKE_THRU_TEXT_FLAG != 0 {
-        line(strike_pos, strike_thick);
+}
+
+/// The image filter that blurs a draw's alpha as a blur mask filter of `(sigma, style)` blurs
+/// a mask (`SkBlurMask`): normal; solid, the draw over its blur; outer, the blur outside the
+/// draw; inner, the blur inside it. The sigma follows the matrix, as Android's blurs.
+fn alpha_blur((sigma, style): (f32, BlurStyle)) -> Option<ImageFilter> {
+    let blur = image_filters::blur((sigma, sigma), None, None, None)?;
+    match style {
+        BlurStyle::Normal => Some(blur),
+        BlurStyle::Solid => image_filters::blend(BlendMode::SrcOver, blur, None, None),
+        BlurStyle::Outer => image_filters::blend(BlendMode::SrcOut, None, blur, None),
+        BlurStyle::Inner => image_filters::blend(BlendMode::SrcIn, None, blur, None),
     }
 }

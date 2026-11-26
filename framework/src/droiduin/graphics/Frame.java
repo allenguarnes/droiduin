@@ -40,6 +40,8 @@ final class Frame {
     DisplayList props;
 
     private DisplayList[] mLists = new DisplayList[4];
+    /** The node of each frame list (null for the root), for frame dumps. */
+    private RenderNode[] mNodes = new RenderNode[4];
 
     void build(DisplayList root) {
         int stamp = ++sStamp;
@@ -83,6 +85,16 @@ final class Frame {
         }
     }
 
+    /** Frame list {@code k}'s list. */
+    DisplayList listAt(int k) {
+        return mLists[k];
+    }
+
+    /** Frame list {@code k}'s render node, or null for the root. */
+    RenderNode nodeAt(int k) {
+        return mNodes[k];
+    }
+
     /** The prologue buffer, or null when no node is drawn. */
     ByteBuffer propsBuffer() {
         return props == null ? null : props.buffer();
@@ -96,6 +108,7 @@ final class Frame {
     void release() {
         Arrays.fill(buffers, 0, listCount, null);
         Arrays.fill(mLists, 0, listCount, null);
+        Arrays.fill(mNodes, 0, listCount, null);
     }
 
     private int index(RenderNode node, int stamp) {
@@ -112,10 +125,12 @@ final class Frame {
         int k = listCount++;
         if (k == mLists.length) {
             mLists = Arrays.copyOf(mLists, k * 2);
+            mNodes = Arrays.copyOf(mNodes, k * 2);
             buffers = Arrays.copyOf(buffers, k * 2);
             lists = Arrays.copyOf(lists, k * 2 * STRIDE);
         }
         mLists[k] = list;
+        mNodes[k] = node;
         buffers[k] = list.buffer();
         int o = k * STRIDE;
         if (node == null) {

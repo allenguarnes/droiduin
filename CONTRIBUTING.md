@@ -205,12 +205,13 @@ Apps run sandboxed in tests too: a path an app reads or writes outside the prefi
 
 ### Debug properties
 
-Pass these to `droiduin run` as `-J-D<property>=1`.
+Pass these to `droiduin run` as `-J-D<property>=1` (or the value shown).
 
 | Property | Effect |
 |---|---|
 | `droiduin.dump_views` | `1`: log each window's view tree (classes, ids, bounds) after its first layout; `2`: also TextView text and checked states |
 | `droiduin.no_layer_cache` | turn off layer caching: views with a layer record their drawing every frame and every layer is drawn again, to tell whether a drawing bug (stale or missing content) comes from the cache |
+| `droiduin.dump_frame` | `<dir>` (an absolute path): dump frames to that directory, to see what an app draws. The next frame each window draws 10 s after start (`droiduin.dump_frame_delay=<seconds>` changes that), and again after each time you create a file named `dump-now` there, goes to `<dir>/frame-<n>/`: per window, `list-<id>.skp` (the frame as a Skia picture, with every layer drawn in place and the bitmaps embedded as PNG; open it in [Skia's debugger](https://debugger.skia.org)), `list-<id>.png` (that picture rendered) and `list-<id>.txt` (the frame's render nodes with their bounds, alpha, overlapping rendering, clips, elevation, layer and render effect). A window draws only when something changes, so hover or scroll it after a trigger. Off by default; the dump holds only what the window draws |
 
 ## Submitting changes
 

@@ -622,8 +622,9 @@ public final class RenderNode {
     /**
      * Writes the ops that apply this node's properties before its recording replays (hwui
      * {@code RenderNodeDrawable}): move to its position, its transform, the bounds and clip
-     * rect clips, the outline clip, then an alpha or effect layer over its bounds, or the
-     * cached compositing layer (with the node's alpha). Allocation-free; call under
+     * rect clips, the outline clip, then an alpha or effect layer over its bounds (or for a
+     * node without overlapping rendering, its alpha multiplied into each draw), or the cached
+     * compositing layer (with the node's alpha). Allocation-free; call under
      * {@link DisplayList#HANDLE_LOCK}.
      */
     @Internal
@@ -673,7 +674,14 @@ public final class RenderNode {
                     mRenderEffect);
             return;
         }
-        if (mAlpha < 1) {
+        if (mAlpha < 1 && !mOverlapping && mRenderEffect == null) {
+            // hwui multiplies the alpha into each draw, with no layer and nothing clipped
+            // (RenderNodeDrawable::setViewProperties; a render effect makes a layer anyway).
+            p.op(Op.MODULATE_ALPHA, 0, 4);
+            p.f(mAlpha);
+        } else if (mAlpha < 1) {
+            // hwui's layer (promoted to one, RenderProperties::promotedToLayer) is the node's
+            // size: what it draws outside its bounds is cut.
             p.op(Op.SAVE_LAYER_ALPHA, 0, 24);
             p.f(0);
             p.f(0);
@@ -684,6 +692,61 @@ public final class RenderNode {
         }
         if (mRenderEffect != null) {
             Canvas.writeEffectLayer(p, 0, 0, w, h, null, mRenderEffect);
+        }
+    }
+
+    /**
+     * Appends this node's drawing properties for a frame dump ({@code droiduin.dump_frame}):
+     * bounds, transform, alpha and overlapping rendering, clips, elevation, layer and render
+     * effect. Nothing the app draws.
+     */
+    @Internal
+    public void describe(StringBuilder sb) {
+        sb.append("node ").append(mId)
+                .append(" bounds=(").append(mLeft).append(',').append(mTop).append(',')
+                .append(mRight).append(',').append(mBottom).append(')')
+                .append(" alpha=").append(mAlpha)
+                .append(" overlappingRendering=").append(mOverlapping)
+                .append(" clipToBounds=").append(mClipToBounds);
+        if (mHasClipRect) {
+            sb.append(" clipRect=").append(mClipRect.toShortString());
+        }
+        Outline o = mOutline;
+        if (o != null && !o.isEmpty()) {
+            sb.append(" outline=").append(o.mMode == Outline.MODE_PATH ? "path" : "rect "
+                    + o.mRect.toShortString() + " radius " + o.mRadius)
+                    .append(" outlineAlpha=").append(o.getAlpha());
+        }
+        if (mClipToOutline) {
+            sb.append(" clipToOutline");
+        }
+        if (mElevation != 0 || mTranslationZ != 0) {
+            sb.append(" elevation=").append(mElevation).append(" translationZ=")
+                    .append(mTranslationZ);
+        }
+        float[] m = matrix();
+        if (!mIdentity) {
+            sb.append(" matrix=[");
+            for (int i = 0; i < 9; i++) {
+                sb.append(i == 0 ? "" : " ").append(m[i]);
+            }
+            sb.append(']');
+        }
+        if (mCompositingLayer) {
+            sb.append(" layer=").append(mSoftwareLayer ? "software" : "hardware");
+            if (mLayerPaint != null) {
+                sb.append(" layerPaintAlpha=").append(mLayerPaint.getAlpha())
+                        .append(mLayerPaint.getColorFilter() != null ? " layerColorFilter" : "")
+                        .append(mLayerPaint.getBlendMode() != null
+                                ? " layerBlendMode=" + mLayerPaint.getBlendMode() : "");
+            }
+        }
+        if (mRenderEffect != null) {
+            sb.append(" renderEffect");
+        }
+        if (mProjectBackwards || mProjectionReceiver) {
+            sb.append(mProjectBackwards ? " projectBackwards" : "")
+                    .append(mProjectionReceiver ? " projectionReceiver" : "");
         }
     }
 

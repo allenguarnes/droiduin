@@ -3,7 +3,8 @@
 //! renditions), text ([`text`]: typefaces, shaped `Paint` measurement, `android.text` line
 //! breaking), bitmaps ([`bitmap`]), `Movie` and `AnimatedImageDrawable` frames ([`movie`]), `Path.op`/`isConvex` and
 //! `Paint.getFillPath` ([`pathops`]), `Region` path scan conversion ([`region`]),
-//! `PdfDocument` ([`pdf`]), `PdfRenderer` ([`pdf_renderer`]) and AGSL runtime effects ([`runtime_effect`]).
+//! `PdfDocument` ([`pdf`]), `PdfRenderer` ([`pdf_renderer`]), AGSL runtime effects ([`runtime_effect`])
+//! and frame dumps ([`dump`]).
 //!
 //! Drawing makes no JNI call per op: `Canvas` records into a direct `ByteBuffer`, and one call
 //! per frame ([`record_picture`]) replays it ([`replay`]). The call carries a whole
@@ -12,6 +13,7 @@
 //! pointer; whoever takes ownership frees it (`nFreePicture`).
 
 pub(crate) mod bitmap;
+mod dump;
 mod movie;
 mod ninepatch;
 mod pathops;
@@ -31,7 +33,7 @@ use jni::sys::{jint, jlong};
 use jni::{JNIEnv, NativeMethod};
 use skia_safe::{Color, Image, Picture, PictureRecorder, Rect, surfaces};
 
-use replay::{List, layer_stats as layer_counters, replay, replay_frame};
+use replay::{List, Target, layer_stats as layer_counters, replay, replay_frame};
 
 const PAINT: &str = "android/graphics/Paint";
 const IAE: &str = "java/lang/IllegalArgumentException";
@@ -104,6 +106,14 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             ),
             m!("nLayerStats", "()[J", layer_stats),
         ],
+    )?;
+    env.register_native_methods(
+        "droiduin/graphics/FrameDump",
+        &[m!(
+            "nDumpFrame",
+            "([Ljava/lang/Object;[II[I[JILjava/nio/ByteBuffer;IIILjava/lang/String;)V",
+            dump::dump_frame
+        )],
     )?;
     env.register_native_methods(
         "android/graphics/Bitmap",
@@ -243,9 +253,10 @@ fn replay_args(
     env: &mut JNIEnv,
     a: &FrameArgs,
     canvas: &skia_safe::Canvas,
+    target: Target,
 ) -> Result<(), Option<String>> {
     with_frame(env, a, |frame| {
-        replay_frame(frame, canvas).map_err(|e| Some(e.to_string()))
+        replay_frame(frame, canvas, target).map_err(|e| Some(e.to_string()))
     })?
 }
 
@@ -389,7 +400,7 @@ extern "system" fn record_picture<'l>(
     };
     let mut rec = PictureRecorder::new();
     let canvas = rec.begin_recording(Rect::from_wh(width as f32, height as f32), false);
-    if let Err(e) = replay_args(&mut env, &frame, canvas) {
+    if let Err(e) = replay_args(&mut env, &frame, canvas, Target::Window) {
         if let Some(e) = e {
             throw(&mut env, IAE, &e);
         }
@@ -459,7 +470,7 @@ extern "system" fn replay_into<'l>(
     // SAFETY: a non-zero handle is live: Java holds the handle lock across this call.
     let target = unsafe { bitmap::from_handle(target) };
     match with_frame(&mut env, &frame, |lists| {
-        target.draw(|canvas| replay_frame(lists, canvas))
+        target.draw(|canvas| replay_frame(lists, canvas, Target::Bitmap))
     }) {
         Ok(Some(Ok(()))) | Err(None) => {}
         Ok(Some(Err(e))) => throw(&mut env, IAE, &e.to_string()),
@@ -487,7 +498,7 @@ extern "system" fn rasterize<'l>(
     let target = unsafe { bitmap::from_handle(handle) };
     let r = target.draw(|canvas| {
         canvas.clear(Color::TRANSPARENT);
-        replay(ops, &[], canvas)
+        replay(ops, &[], canvas, Target::Bitmap)
     });
     match r {
         Some(Ok(())) => {}
@@ -528,7 +539,7 @@ extern "system" fn render_png<'l>(
     let Some(mut surface) = surfaces::raster_n32_premul((width, height)) else {
         return throw(&mut env, IAE, "bad surface size");
     };
-    if let Err(e) = replay_args(&mut env, &frame, surface.canvas()) {
+    if let Err(e) = replay_args(&mut env, &frame, surface.canvas(), Target::Window) {
         if let Some(e) = e {
             throw(&mut env, IAE, &e);
         }
@@ -588,7 +599,7 @@ extern "system" fn raster_replay_nanos<'l>(
     for k in 0..=n {
         canvas.clear(Color::TRANSPARENT);
         let t = Instant::now();
-        if let Err(e) = replay_args(&mut env, &frame, canvas) {
+        if let Err(e) = replay_args(&mut env, &frame, canvas, Target::Window) {
             if let Some(e) = e {
                 throw(&mut env, IAE, &e);
             }

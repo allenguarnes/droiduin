@@ -92,6 +92,13 @@ pub(super) struct Slot {
     pub(super) decorations: i32,
     /// Bilinear bitmap sampling (`FILTER_BITMAP_FLAG`).
     pub(super) filter: bool,
+    /// The shadow layer's offset, when the paint has one; drawn first with `shadow_paint`.
+    pub(super) shadow: Option<Point>,
+    /// hwui's `BlurDrawLooper` paint: this paint with the shadow color and a blur mask filter.
+    pub(super) shadow_paint: Paint,
+    pub(super) shadow_sigma: f32,
+    /// The mask filter's blur (sigma, style), for software draws of alpha-only bitmaps.
+    pub(super) mask: Option<(f32, BlurStyle)>,
 }
 
 impl Default for Slot {
@@ -114,6 +121,10 @@ impl Default for Slot {
             align: 0,
             decorations: 0,
             filter: false,
+            shadow: None,
+            shadow_paint: Paint::default(),
+            shadow_sigma: 0.0,
+            mask: None,
         }
     }
 }
@@ -180,7 +191,7 @@ impl Replayer {
         let filter = read_color_filter(rd)?;
         let shadow = read_shadow(rd)?;
         let path_effect = read_path_effect(rd, 0)?;
-        let mask_filter = read_mask_filter(rd)?;
+        let mask = read_mask_filter(rd)?;
         let font = text::font(key).ok_or(Bad)?;
 
         let slot = &mut self.scopes[self.depth].slots[s];
@@ -203,9 +214,17 @@ impl Replayer {
             .set_blend_mode(blend)
             .set_shader(shader)
             .set_color_filter(filter)
-            .set_image_filter(shadow)
             .set_path_effect(path_effect)
-            .set_mask_filter(mask_filter);
+            .set_mask_filter(mask.and_then(|(sigma, style)| MaskFilter::blur(style, sigma, true)));
+        slot.mask = mask;
+        slot.shadow = shadow.map(|(offset, color, sigma)| {
+            slot.shadow_sigma = sigma;
+            let sp = &mut slot.shadow_paint;
+            *sp = p.clone();
+            sp.set_color(color)
+                .set_mask_filter(MaskFilter::blur(BlurStyle::Normal, sigma, true));
+            offset
+        });
         Ok(())
     }
 
@@ -322,9 +341,11 @@ impl Replayer {
     }
 }
 
-/// Decodes a paint's shadow layer (f radius, 0 for none; else f dx dy, i argb) as a drop
-/// shadow under the draw, with hwui's radius-to-sigma conversion.
-fn read_shadow(rd: &mut Reader) -> R<Option<ImageFilter>> {
+/// Decodes a paint's shadow layer (f radius, 0 for none; else f dx dy, i argb): its offset,
+/// color and blur sigma (hwui's radius-to-sigma conversion). hwui's `BlurDrawLooper` draws it
+/// as the same draw first, offset, with the paint's color (alpha included) replaced by the
+/// shadow color and a blur mask filter that follows the matrix.
+fn read_shadow(rd: &mut Reader) -> R<Option<(Point, Color, f32)>> {
     let radius = rd.f()?;
     if radius == 0.0 {
         return Ok(None);
@@ -334,15 +355,7 @@ fn read_shadow(rd: &mut Reader) -> R<Option<ImageFilter>> {
     if !(radius > 0.0 && radius.is_finite()) {
         return Err(Bad);
     }
-    let sigma = 0.57735 * radius + 0.5;
-    Ok(image_filters::drop_shadow(
-        offset,
-        (sigma, sigma),
-        color,
-        None,
-        None,
-        None,
-    ))
+    Ok(Some((offset, color, 0.57735 * radius + 0.5)))
 }
 
 /// Decodes an effect record (`RenderEffect.write`) into an image filter; `None` is the layer's
@@ -526,8 +539,8 @@ fn read_path_effect(rd: &mut Reader, depth: usize) -> R<Option<PathEffect>> {
 }
 
 /// Decodes a mask filter record (`MaskFilter.write`): kind 0 none, 1 blur (f sigma, i
-/// SkBlurStyle).
-fn read_mask_filter(rd: &mut Reader) -> R<Option<MaskFilter>> {
+/// SkBlurStyle). Android's blur follows the matrix (`SkMaskFilter::MakeBlur`'s default).
+fn read_mask_filter(rd: &mut Reader) -> R<Option<(f32, BlurStyle)>> {
     Ok(match rd.i()? {
         0 => None,
         1 => {
@@ -541,7 +554,8 @@ fn read_mask_filter(rd: &mut Reader) -> R<Option<MaskFilter>> {
                 ],
                 rd.i()?,
             )?;
-            MaskFilter::blur(style, sigma, false)
+            // As `SkMaskFilter::MakeBlur`: no filter for a sigma that blurs nothing.
+            (sigma > 0.0 && sigma.is_finite()).then_some((sigma, style))
         }
         _ => return Err(Bad),
     })

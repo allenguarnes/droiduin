@@ -2032,7 +2032,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
                 drawShadow(canvas, outline, z, alpha, sx, sy);
             }
             if (mLayerType == LAYER_TYPE_NONE) {
-                if (alpha < 1f) {
+                if (alpha < 1f && !getHasOverlappingRendering() && mRenderEffect == null) {
+                    // AOSP: hwui multiplies the alpha into each draw, with no layer.
+                    canvas.saveModulatingAlpha(alpha);
+                } else if (alpha < 1f) {
                     canvas.saveLayerAlpha(sx, sy, sx + w, sy + h, (int) (255 * alpha));
                 }
                 if (mRenderEffect != null) {

@@ -60,6 +60,12 @@ package droiduin.graphics;
  *                     [f[2n] texs], [i[n] argb], u16[nIndices] padded to 4; blended with the
  *                     shader by modulate, else the vertex colors replace the paint color (as
  *                     hwui); slot = paint slot + 1, 0 for none
+ * MODULATE_ALPHA      f alpha (0..1); multiplies the alpha of every later draw's paint (not
+ *                     layers' paints, nor elevation shadows) until the canvas restores below
+ *                     its save count here: a view or render node without overlapping
+ *                     rendering faded without a layer (hwui's AlphaFilterCanvas). Paint
+ *                     draws also draw the paint's shadow layer first, offset, with the shadow
+ *                     color and a blur mask filter (hwui's BlurDrawLooper)
  * REORDER_END         i n, then n x (i node, f[9] matrix at its draw); the section's render
  *                     nodes. Nodes of non-zero Z are skipped at their DRAW_RENDER_NODE; those
  *                     of positive Z draw here sorted by Z (ties in order), with shadows, each
@@ -133,6 +139,7 @@ public final class Op {
     public static final int DRAW_VERTICES = 34;
     public static final int DRAW_GLYPHS = 35;
     public static final int LAYER = 36;
+    public static final int MODULATE_ALPHA = 37;
 
     public static final int VERB_MOVE = 0;
     public static final int VERB_LINE = 1;
