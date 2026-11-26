@@ -10,11 +10,10 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
-import java.util.ArrayList;
 
 /**
- * Stage 0: starts WorkerService, tries to kill a process that isn't the app's, then restarts
- * the app through PhoenixActivity. Stage 1 (the restarted main process): crashes. Stage 2 (a
+ * Stage 0: starts WorkerService (which restarts the app through PhoenixActivity) and tries to
+ * kill a process that isn't the app's. Stage 1 (the restarted main process): crashes. Stage 2 (a
  * desktop launch while only the crash screen runs): marks the run done and finishes.
  */
 public class MainActivity extends Activity {
@@ -31,13 +30,6 @@ public class MainActivity extends Activity {
             if (victim > 0) {
                 Process.killProcess(victim);
             }
-            ArrayList<Intent> restart = new ArrayList<>();
-            restart.add(new Intent(this, MainActivity.class)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
-            startActivity(new Intent(this, PhoenixActivity.class)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    .putParcelableArrayListExtra("restart", restart)
-                    .putExtra("pid", Process.myPid()));
         } else if (stage == 1) {
             writeStage(2);
             new Handler().post(new Runnable() {
