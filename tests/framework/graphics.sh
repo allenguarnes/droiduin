@@ -2,7 +2,9 @@
 # End-to-end graphics test: tests/framework/graphics/GraphicsTest.java records
 # through android.graphics.Canvas under `droiduin exec` with framework.jar,
 # renders a PNG through droiduin.graphics.Debug, probes pixels, checks text
-# measurement, and prints record/replay/measure timings. GraphicsApiTest.java then checks the
+# measurement, checks that drop shadows (shadow layers, render-effect shadows, Compose's shape
+# and graphics-layer shadows) follow the drawing's alpha and spread past unclipped nodes, and
+# prints record/replay/measure timings. GraphicsApiTest.java then checks the
 # API around the core canvas (regions, extra draws, text and fill paths, bitmap pixels and
 # configs, Camera, Movie, glyph-level text (TextRunShaper, drawGlyphs, MeasuredText),
 # AnimatedImageDrawable frames, ImageDecoder EXIF orientation, PdfDocument,
