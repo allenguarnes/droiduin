@@ -10,10 +10,11 @@ use std::{
         mpsc::{self, Receiver, Sender},
     },
     thread,
+    time::Duration,
 };
 
 use dbus_lite::Connection;
-use rustix::event::{EventfdFlags, PollFd, PollFlags, eventfd, poll};
+use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
 
 /// The sending end, held by the callers.
 pub(crate) struct BusThread<R> {
@@ -62,13 +63,19 @@ impl<R> Inbox<R> {
 
     /// Waits until `bus` (when given) has input or a request arrives.
     pub(crate) fn wait(&self, bus: Option<&Connection>) {
+        self.wait_for(bus, None);
+    }
+
+    /// [`Inbox::wait`], for at most `timeout` when given.
+    pub(crate) fn wait_for(&self, bus: Option<&Connection>, timeout: Option<Duration>) {
+        let timeout = timeout.and_then(|t| Timespec::try_from(t).ok());
         let bus = bus.map(Connection::fd);
         let mut fds = Vec::with_capacity(2);
         fds.push(PollFd::new(&*self.wake, PollFlags::IN));
         if let Some(bus) = &bus {
             fds.push(PollFd::new(bus, PollFlags::IN));
         }
-        if poll(&mut fds, None).is_ok() && fds[0].revents().contains(PollFlags::IN) {
+        if poll(&mut fds, timeout.as_ref()).is_ok() && fds[0].revents().contains(PollFlags::IN) {
             let mut count = [0u8; 8];
             let _ = rustix::io::read(&*self.wake, &mut count);
         }

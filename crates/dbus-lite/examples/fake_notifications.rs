@@ -4,11 +4,14 @@
 //!
 //! Output lines: `ready`, then `Notify id=… app=… replaces=… icon=… summary=… body=…
 //! actions=k|label|… hints=name:value,… timeout=…` (hints sorted; `image-data` as
-//! `WxH`), `CloseNotification id=…`, `GetCapabilities`. Newlines in strings print as `\n`.
+//! `WxH`), `Notify refused summary=…`, `CloseNotification id=…`, `GetCapabilities`.
+//! Newlines in strings print as `\n`.
 //!
 //! Test control on interface `org.droiduin.FakeNotifications` (e.g. with `dbus-send`):
 //! `Invoke(u id, s action[, s token])` emits `ActionInvoked` (after `ActivationToken` with
-//! the token, if given), `Close(u id, u reason)` emits `NotificationClosed`.
+//! the token, if given), `Close(u id, u reason)` emits `NotificationClosed`,
+//! `Refuse(s summary, u count)` answers the next `count` `Notify` calls with that summary with
+//! an error, as a server limiting a client that posts too fast does.
 //!
 //! Spec: <https://specifications.freedesktop.org/notification-spec/latest/>.
 
@@ -25,6 +28,7 @@ fn main() -> io::Result<()> {
     conn.request_name(NAME)?;
     println!("ready");
     let mut next_id = 1u32;
+    let mut refuse: Option<(String, u32)> = None;
     loop {
         let call = match conn.next_call() {
             Ok(call) => call,
@@ -60,6 +64,20 @@ fn main() -> io::Result<()> {
                     Arg::Str("1.2"),
                 ],
             )?,
+            (Some(NAME), "Notify")
+                if refuse.as_ref().is_some_and(|(summary, count)| {
+                    *count > 0 && matches!(call.body.get(3), Some(Value::Str(s)) if s == summary)
+                }) =>
+            {
+                let (summary, count) = refuse.as_mut().unwrap();
+                *count -= 1;
+                println!("Notify refused summary={summary}");
+                conn.reply_error(
+                    &call,
+                    "org.freedesktop.Notifications.Error.ExcessNotificationGeneration",
+                    "test server: too many notifications",
+                )?;
+            }
             (Some(NAME), "Notify") => {
                 let replaces = uint(&call, 1);
                 let id = if replaces != 0 {
@@ -105,6 +123,12 @@ fn main() -> io::Result<()> {
                     "ActionInvoked",
                     &[Arg::U32(uint(&call, 0)), Arg::Str(action)],
                 )?;
+            }
+            (Some(CONTROL), "Refuse") => {
+                conn.reply(&call, &[])?;
+                if let Some(Value::Str(summary)) = call.body.first() {
+                    refuse = Some((summary.clone(), uint(&call, 1)));
+                }
             }
             (Some(CONTROL), "Close") => {
                 conn.reply(&call, &[])?;
