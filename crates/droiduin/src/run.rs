@@ -264,7 +264,7 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     ro.push(java_home);
     let storage_props = sandbox.storage_props();
-    let packages = crate::visibility::visible(&prefix, &manifest)
+    let packages = crate::visibility::visible(&prefix, &manifest.package)
         .unwrap_or_default()
         .iter()
         .map(|p| prefix.app_dir(&p.name))

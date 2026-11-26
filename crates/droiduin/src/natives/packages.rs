@@ -79,17 +79,18 @@ fn new_string(env: &mut JNIEnv, s: Option<&str>) -> jstring {
 /// `nativeVisible(own apk)`: name, APK path and uid (empty when it has none yet) of each
 /// package the app sees, flattened.
 extern "system" fn visible(mut env: JNIEnv, _: JClass, apk: JString) -> jobjectArray {
-    // The app's own manifest, read once: it does not change while the app runs.
-    static MANIFEST: OnceLock<Option<Manifest>> = OnceLock::new();
+    // The app's package, from its manifest, read once: it does not change while the app runs.
+    static PACKAGE: OnceLock<Option<String>> = OnceLock::new();
     let apk = string(&mut env, &apk).unwrap_or_default();
-    let manifest = MANIFEST.get_or_init(|| {
+    let package = PACKAGE.get_or_init(|| {
         Manifest::read(Path::new(&apk))
             .inspect_err(|e| eprintln!("W/droiduin: package visibility: {e}"))
             .ok()
+            .map(|m| m.package)
     });
-    let found = manifest
-        .as_ref()
-        .and_then(|m| visibility::visible(&Prefix::from_env().ok()?, m).ok())
+    let found = package
+        .as_deref()
+        .and_then(|me| visibility::visible(&Prefix::from_env().ok()?, me).ok())
         .unwrap_or_default();
     let uids: Vec<String> = found
         .iter()

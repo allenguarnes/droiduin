@@ -1,6 +1,8 @@
 //! An APK's component index (`system::index`), read from its binary manifest at install, so
-//! the `droiduin-system` broker can reach the app's components from other apps without
-//! parsing APKs: the permissions it defines and requests, and each activity (and alias),
+//! the `droiduin-system` broker can reach the app's components from other apps and package
+//! visibility (`system::visibility`) can decide who sees it without parsing APKs: its target
+//! API, `<queries>` and `android:forceQueryable`, the permissions it defines and requests, and
+//! each activity (and alias),
 //! service, receiver and provider with its exported and enabled state, permission, process,
 //! intent filters and provider authorities, and the account authenticators its services are
 //! (`android.accounts.AccountAuthenticator` meta-data, whose XML is read from the APK).
@@ -45,6 +47,7 @@ const ATTR_ACCOUNT_TYPE: u32 = 0x0101_028f;
 const ATTR_SMALL_ICON: u32 = 0x0101_029e;
 const ATTR_ACCOUNT_PREFERENCES: u32 = 0x0101_029f;
 const ATTR_CUSTOM_TOKENS: u32 = 0x0101_033b;
+const ATTR_FORCE_QUERYABLE: u32 = 0x0101_0608;
 /// The meta-data (and intent action) of an account authenticator service.
 const AUTHENTICATOR_META_DATA: &str = "android.accounts.AccountAuthenticator";
 /// Providers stopped being exported by default at API 17.
@@ -225,6 +228,8 @@ fn parse(axml: &[u8]) -> Result<(Index, Vec<(usize, u32)>)> {
                             permission: string_attr(&p, ATTR_PERMISSION, "permission")?,
                             process: string_attr(&p, ATTR_PROCESS, "process")?,
                         };
+                        index.force_queryable =
+                            bool_attr(&p, ATTR_FORCE_QUERYABLE, "forceQueryable")? == Some(true);
                     }
                     (3, "activity" | "activity-alias" | "service" | "receiver" | "provider") => {
                         current = component(&p, &name, &package, &app)?;

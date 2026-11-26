@@ -564,13 +564,7 @@ impl Host {
 
     /// Whether the app sees installed package `package` (`crate::visibility`).
     fn sees(&self, package: &str) -> io::Result<bool> {
-        let list = prefix::packages::read(&self.prefix.packages_list())?;
-        let Some(me) = list.iter().find(|p| p.name == self.package) else {
-            return Ok(false);
-        };
-        let manifest = crate::manifest::Manifest::read(Path::new(&me.apk))
-            .map_err(|e| io::Error::other(e.to_string()))?;
-        Ok(crate::visibility::visible(&self.prefix, &manifest)?
+        Ok(crate::visibility::visible(&self.prefix, &self.package)?
             .iter()
             .any(|p| p.name == package))
     }

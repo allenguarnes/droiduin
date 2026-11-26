@@ -1,10 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Signs in to a (fake) Google account through microG for tests/framework/microg-run.sh. -->
+<!-- Checks for Google Play services and signs in to a (fake) Google account through microG
+     for tests/framework/microg-run.sh. No <queries>, as Instagram: microG's packages are
+     visible to every app. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.example.signin">
-    <queries>
-        <package android:name="com.google.android.gms" />
-    </queries>
     <application android:label="Sign-in Client">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>

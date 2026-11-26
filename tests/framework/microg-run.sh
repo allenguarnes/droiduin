@@ -20,14 +20,18 @@
 #   the view dump: signature spoofing, both packages installed with the right signature,
 #   the permissions it asks for, battery optimizations (the legacy Services Framework,
 #   GsfProxy, isn't part of the release and is reported missing, as on a phone without it);
-# - a client app (tests/apks/gmsclient) speaking Google Play services' binder protocol binds
-#   microG's Clearcut logger service (which starts microG in the background through
-#   droiduin-system), calls IGmsServiceBroker.getService and gets the API's binder back in
+# - a client app (tests/apks/gmsclient, targeting API 35 with no <queries>, as Instagram:
+#   droiduin-system sees microG's packages as force-queryable system packages) speaking
+#   Google Play services' binder protocol binds microG's Clearcut logger service (which
+#   starts microG in the background through droiduin-system), calls IGmsServiceBroker.getService and gets the API's binder back in
 #   IGmsCallbacks.onPostInitComplete, from microG's uid;
 # - the same client reads the Gservices provider (content://com.google.android.gsf.gservices):
 #   a value stored in microG's gservices database (as check-in would store it) comes back for
 #   its prefix, and an unknown prefix gives null, as microG answers.
-# - sign-in: a client (tests/apks/signin) calls AccountManager.addAccount for com.google from
+# - an app with no <queries> (tests/apks/signin, targeting API 35, as Instagram) sees both
+#   packages, force-queryable system packages, as Google's client library checks them:
+#   enabled, recent enough, Google's certificate through microG's spoofing;
+# - sign-in: that client calls AccountManager.addAccount for com.google from
 #   its activity; microG's authenticator answers with its LoginActivity, which the client
 #   starts across apps into microG's own :ui process (the authenticator response crossing
 #   processes), and which exchanges the OAuth token the client passed (as a finished web
@@ -266,7 +270,9 @@ signin=$(timeout 300 $d run --framework "$fw" -J-Ddroiduin.headless=1 com.exampl
     exit 1
 }
 echo "$signin" > "$t/signin.log"
-check sign-in "D/SignIn: added droiduin.test@example.com com.google
+check sign-in "D/SignIn: com.google.android.gms recent=true enabled=true google=true
+D/SignIn: com.android.vending recent=true enabled=true google=true
+D/SignIn: added droiduin.test@example.com com.google
 D/SignIn: visible 0" "$(echo "$signin" | grep '^D/SignIn: ' || true)"
 sys=$t/prefix/data/system
 check "account store" "account	com.google	droiduin.test@example.com" \

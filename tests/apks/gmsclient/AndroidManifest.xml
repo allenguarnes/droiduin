@@ -1,13 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- A client of Google Play services speaking its binder protocol as Google's client library
-     does (tests/framework/microg-run.sh): the <queries> and permission that library's
-     manifest adds to every app using it. -->
+     does (tests/framework/microg-run.sh), with the permission that library's manifest adds to
+     every app using it but not its <queries>, as Instagram: microG's packages are visible to
+     every app. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.example.gmsclient">
     <uses-permission android:name="com.google.android.providers.gsf.permission.READ_GSERVICES" />
-    <queries>
-        <package android:name="com.google.android.gms" />
-    </queries>
     <application android:label="GMS Client">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>

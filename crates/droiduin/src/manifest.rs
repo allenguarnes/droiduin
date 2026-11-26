@@ -1,7 +1,7 @@
 //! What the launcher and the installer need from an APK's binary `AndroidManifest.xml`:
 //! the package, split name, version, launcher activity, theme, label, icons and app category, the
 //! desktop handlers its VIEW intent filters ask for and the links they take, its static shortcuts resource, the
-//! permissions it requests, the packages its `<queries>` name, the shared libraries it
+//! permissions it requests, the shared libraries it
 //! uses (see [`Manifest::library_jars`]), and its `android:localeConfig` resource.
 //!
 //! Attribute ids are from AOSP `frameworks/base/core/res/res/values/public.xml`; an
@@ -104,8 +104,6 @@ pub struct Manifest {
     pub shortcuts: u32,
     /// `<uses-permission>` (and `-sdk-23`) names, in manifest order.
     pub permissions: Vec<String>,
-    /// `<queries><package android:name>`: the other packages it declares it looks at.
-    pub queries: Vec<String>,
     /// `android:process` names of `<activity>` elements other than the package's own, in
     /// manifest order without repeats (`:name` qualified with the package): the app's
     /// processes besides the main one.
@@ -207,11 +205,9 @@ impl Manifest {
         let (mut handlers, mut skipped) = (Vec::new(), Vec::new());
         let mut links = Vec::new();
         let mut permissions = Vec::new();
-        let mut queries = Vec::new();
         let mut processes: Vec<String> = Vec::new();
         let (mut min_sdk, mut target_sdk) = (None, None);
         let mut libraries = Vec::new();
-        let mut in_queries = false;
         loop {
             match p.next()? {
                 Event::EndDocument => break,
@@ -249,10 +245,6 @@ impl Manifest {
                                 let required = bool_attr(&p, ATTR_REQUIRED, "required")?;
                                 libraries.push((name, required.unwrap_or(true)));
                             }
-                        }
-                        (2, "queries") => in_queries = true,
-                        (3, "package") if in_queries => {
-                            queries.extend(string_attr(&p, ATTR_NAME, "name")?);
                         }
                         (2, "application") => {
                             application = string_attr(&p, ATTR_NAME, "name")?;
@@ -324,7 +316,6 @@ impl Manifest {
                     }
                 }
                 Event::EndTag => match (p.depth(), p.name()?.map(|n| n.to_string()).as_deref()) {
-                    (2, Some("queries")) => in_queries = false,
                     (4, Some("intent-filter")) => {
                         let Some(c) = component.as_mut() else {
                             continue;
@@ -383,7 +374,6 @@ impl Manifest {
             links,
             shortcuts,
             permissions,
-            queries,
             processes,
             target_sdk: target_sdk.or(min_sdk).unwrap_or(1),
             libraries,
