@@ -279,8 +279,11 @@ impl Shaping {
         // Bidi runs over the whole paragraph; forced directions, or an iterator ICU refused,
         // give one run at the paragraph level.
         self.levels.clear();
+        // Below U+0590 nothing is right-to-left: an LTR paragraph is all level 0, no ICU needed.
+        let ltr = level == 0 || level == 0xFE;
         let icu_bidi = match style.bidi {
             BIDI_FORCE_LTR | BIDI_FORCE_RTL => None,
+            _ if ltr && units.iter().all(|&u| u < 0x590) => None,
             _ => Shaper::new_icu_bidi_run_iterator(text, level),
         };
         match icu_bidi {
