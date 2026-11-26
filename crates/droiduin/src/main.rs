@@ -13,6 +13,7 @@ macro_rules! eprintln {
 }
 
 mod a11y;
+mod accounts;
 mod apk_set;
 mod app_locales;
 mod audio;
@@ -71,6 +72,7 @@ fn self_exe() -> std::io::Result<std::path::PathBuf> {
 
 const USAGE: &str = "usage:
   droiduin --version | -V
+  droiduin accounts [list | remove <type> <name>]
   droiduin clear-data <package>
   droiduin demo-window
   droiduin exec [--vm <libjvm.so>] [-J<vm-option>]... <main-class> [args...]
@@ -91,6 +93,9 @@ the app's output to log/<package>.log in the prefix instead (earlier runs': .log
 --verbose adds Droiduin's own diagnostic lines to the output, for reporting problems (also on
 when the hub's Detailed logs is). --background starts the app with no window for another
 app's components (droiduin-system does this); it ends once nothing runs in it.
+
+accounts lists the accounts apps added (type, a tab, name; one per line), or removes one,
+through droiduin-system's account manager (secrets included).
 
 stop ends a running app and all its processes, even one that hangs (SIGTERM, then SIGKILL
 after 2 s); the hub then shows it as stopped, not crashed.
@@ -119,6 +124,7 @@ fn main() {
             Ok(())
         }
         // Internal: `run` starts it in the background.
+        Some("accounts") => accounts::run(&args[1..]),
         Some("aot-cache") => cds::create(&args[1..]),
         Some("clear-data") => install::clear_data(&args[1..]),
         Some("demo-window") => display::demo::run(&args[1..]),

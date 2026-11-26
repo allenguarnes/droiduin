@@ -1,11 +1,11 @@
-//! The few `android.os.Parcel` items the activity manager reads and writes itself: 32-bit
-//! integers, strings (UTF-16 with a length prefix, NUL-terminated, padded to 4 bytes) and
-//! object references (an index into the frame's object entries, -1 for null). Everything
-//! else in a request (the intent's own parcel, which always comes last) is forwarded
-//! untouched.
+//! The few `android.os.Parcel` items the broker's activity manager (and host-side clients of
+//! it, as `accounts`) read and write themselves: 32-bit integers, strings (UTF-16 with a
+//! length prefix, NUL-terminated, padded to 4 bytes) and object references (an index into the
+//! frame's object entries, -1 for null). Everything else in a request (the intent's own
+//! parcel, which always comes last) is forwarded untouched.
 
 /// Reads items from parcel data; a short or malformed parcel reads as `None`.
-pub(crate) struct Reader<'a> {
+pub struct Reader<'a> {
     data: &'a [u8],
     pos: usize,
 }
@@ -66,8 +66,14 @@ impl<'a> Reader<'a> {
 }
 
 /// Writes parcel items.
-pub(crate) struct Writer {
+pub struct Writer {
     pub data: Vec<u8>,
+}
+
+impl Default for Writer {
+    fn default() -> Writer {
+        Writer::new()
+    }
 }
 
 impl Writer {

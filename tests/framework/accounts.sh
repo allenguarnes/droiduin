@@ -20,8 +20,9 @@
 #   LOGIN_ACCOUNTS_CHANGED broadcast reach the client;
 # - the store: metadata in data/system/accounts (0600, no secrets), secrets in
 #   data/system/accounts.secrets (0600);
-# - the owner removes bob through the authenticator (removal allowed), ada and carol
-#   explicitly.
+# - droiduin accounts (the hub's view) lists all three and removes carol as the system;
+# - the owner removes bob through the authenticator (removal allowed) and ada explicitly
+#   (carol is gone already).
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null DROIDUIN_KEYRING=file
@@ -104,6 +105,13 @@ if ! grep -q "$(printf 'password\tsecret')" "$sys/accounts.secrets"; then
     fail=1
 fi
 
+# The host's own view (droiduin accounts, the hub's Accounts rows): every account, and one
+# removed as the system.
+check "accounts list" "com.example.accounts	ada
+com.example.accounts	carol
+com.example.accounts	bob" "$($d accounts 2>&1)"
+$d accounts remove com.example.accounts carol || fail=1
+
 # The authenticator's process the client's requests started exits once idle; the next run
 # must start a new one (a running one would take it as a launch message).
 lock="$DROIDUIN_ROOT/data/data/com.example.accounts.auth/.droiduin_launch.lock"
@@ -112,8 +120,8 @@ for _ in $(seq 60); do
     sleep 0.5
 done
 run remove com.example.accounts.auth --component com.example.accounts.auth.RemoveActivity
-check remove "D/AccountsAuth: removed bob true left 2
-D/AccountsAuth: removed ada true carol true left 0" \
+check remove "D/AccountsAuth: removed bob true left 1
+D/AccountsAuth: removed ada true carol false left 0" \
     "$(grep -e '^D/AccountsAuth: ' -e '^E/' "$t/remove.log")"
 
 [ "$fail" = 0 ] || exit 1

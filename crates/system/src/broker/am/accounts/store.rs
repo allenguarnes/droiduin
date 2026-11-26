@@ -135,6 +135,8 @@ pub(crate) struct Store {
     /// `data/system` of the prefix (`None`: nothing is written).
     dir: Option<PathBuf>,
     prefix: String,
+    loaded: bool,
+    /// Opened once there is an account (listing an empty store never touches D-Bus).
     keyring: Option<Keyring>,
     accounts: Vec<Account>,
 }
@@ -144,6 +146,7 @@ impl Store {
         Store {
             dir,
             prefix,
+            loaded: false,
             keyring: None,
             accounts: Vec::new(),
         }
@@ -166,6 +169,10 @@ impl Store {
             return false;
         }
         let secrets = !account.secrets().is_empty();
+        if secrets {
+            // Before the account exists: what the keyring holds is read into the others only.
+            self.open_keyring();
+        }
         self.accounts.push(account);
         self.save();
         if secrets {
@@ -230,19 +237,30 @@ impl Store {
     }
 
     fn load(&mut self) {
-        if self.keyring.is_some() {
+        if self.loaded {
             return;
         }
-        let mut keyring = Keyring::open(self.dir.as_deref(), &self.prefix);
+        self.loaded = true;
         if let Some(dir) = &self.dir {
             self.accounts = read(&dir.join("accounts"));
         }
-        for ((kind, name), text) in keyring.load() {
-            if let Some(a) = self.accounts.iter_mut().find(|a| a.is(&kind, &name)) {
-                a.set_secrets(&text);
-            }
+        if !self.accounts.is_empty() {
+            self.open_keyring();
         }
-        self.keyring = Some(keyring);
+    }
+
+    /// Opens the keyring and reads every account's secrets from it.
+    fn open_keyring(&mut self) -> &mut Keyring {
+        if self.keyring.is_none() {
+            let mut keyring = Keyring::open(self.dir.as_deref(), &self.prefix);
+            for ((kind, name), text) in keyring.load() {
+                if let Some(a) = self.accounts.iter_mut().find(|a| a.is(&kind, &name)) {
+                    a.set_secrets(&text);
+                }
+            }
+            self.keyring = Some(keyring);
+        }
+        self.keyring.as_mut().expect("opened")
     }
 
     fn save(&self) {
@@ -280,9 +298,8 @@ impl Store {
             .iter()
             .map(|a| ((a.kind.clone(), a.name.clone()), a.secrets()))
             .collect();
-        if let Some(k) = self.keyring.as_mut() {
-            k.put(&(kind.to_owned(), name.to_owned()), text, &all);
-        }
+        self.open_keyring()
+            .put(&(kind.to_owned(), name.to_owned()), text, &all);
     }
 }
 

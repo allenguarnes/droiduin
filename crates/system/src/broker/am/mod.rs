@@ -37,7 +37,6 @@ mod accounts;
 mod activities;
 mod broadcasts;
 mod packages;
-mod parcel;
 mod pending;
 mod providers;
 mod services;
@@ -51,6 +50,11 @@ use std::{
 };
 
 use prefix::Prefix;
+use system::accounts::{
+    ACCOUNT_ADD, ACCOUNT_READ, ACCOUNT_REMOVE, ACCOUNT_RENAME, ACCOUNT_SESSION,
+    ACCOUNT_VISIBILITIES, ACCOUNT_WRITE, ACCOUNTS_GET, AUTHENTICATORS, TOKEN_INVALIDATE,
+};
+use system::parcel;
 use system::{
     intent::Intent,
     protocol::{self, Frame, Header, Object},
@@ -87,16 +91,7 @@ pub(crate) const PENDING_REGISTER: u32 = 21;
 pub(crate) const PENDING_SEND: u32 = 22;
 pub(crate) const PENDING_INFO: u32 = 23;
 pub(crate) const PENDING_CANCEL: u32 = 24;
-pub(crate) const ACCOUNTS_GET: u32 = 25;
-pub(crate) const ACCOUNT_ADD: u32 = 26;
-pub(crate) const ACCOUNT_REMOVE: u32 = 27;
-pub(crate) const ACCOUNT_RENAME: u32 = 28;
-pub(crate) const ACCOUNT_READ: u32 = 29;
-pub(crate) const ACCOUNT_WRITE: u32 = 30;
-pub(crate) const TOKEN_INVALIDATE: u32 = 31;
-pub(crate) const ACCOUNT_VISIBILITIES: u32 = 32;
-pub(crate) const AUTHENTICATORS: u32 = 33;
-pub(crate) const ACCOUNT_SESSION: u32 = 34;
+// 25 to 34: the account manager's (`system::accounts`).
 
 // Calls from it: to an application thread...
 const SCHEDULE_START_SERVICE: u32 = 1;
