@@ -8,6 +8,8 @@
 # AnimatedImageDrawable frames, ImageDecoder EXIF orientation, PdfDocument,
 # ColorStateListDrawable) on bitmap canvases. RenderScriptTest.java checks RenderScript's CPU
 # driver (allocations, intrinsic kernel pixels, compiled scripts refused) and times its blur.
+# BitmapGcTest.java churns 1.5 GB of bitmaps under the app VM's GC flags and checks their
+# native pixels stay bounded (a collection is requested as they grow).
 set -eu
 cd "$(dirname "$0")/../.."
 fw=target/framework
@@ -18,7 +20,7 @@ out=target/graphicstest
 rm -rf "$out" && mkdir -p "$out/classes"
 javac --release 21 -XDignore.symbol.file -nowarn -cp "$fw/framework.jar" -d "$out/classes" \
     tests/framework/graphics/GraphicsTest.java tests/framework/graphics/GraphicsApiTest.java \
-    tests/framework/graphics/RenderScriptTest.java
+    tests/framework/graphics/RenderScriptTest.java tests/framework/graphics/BitmapGcTest.java
 sh tests/build.sh --release -p droiduin
 target/release/droiduin exec "-J-Djava.class.path=$fw/framework.jar:$out/classes" \
     -J-Djava.awt.headless=true GraphicsTest "$out"
@@ -26,3 +28,5 @@ target/release/droiduin exec "-J-Djava.class.path=$fw/framework.jar:$out/classes
     -J-Djava.awt.headless=true GraphicsApiTest
 target/release/droiduin exec "-J-Djava.class.path=$fw/framework.jar:$out/classes" \
     -J-Djava.awt.headless=true RenderScriptTest
+target/release/droiduin exec "-J-Djava.class.path=$fw/framework.jar:$out/classes" \
+    -J-Djava.awt.headless=true -J-Xmx512m -J-XX:+ExplicitGCInvokesConcurrent BitmapGcTest

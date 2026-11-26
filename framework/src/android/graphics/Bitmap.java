@@ -64,9 +64,14 @@ public final class Bitmap implements android.os.Parcelable {
     private static volatile int sDefaultDensity = 160;
     private static java.lang.ref.Cleaner sCleaner;
 
-    /** Frees the native handle once: from {@link #recycle} or after the bitmap is collected. */
+    /**
+     * Frees the native handle once: from {@link #recycle} or after the bitmap is collected.
+     * Counts its pixel bytes as live native memory ({@link NativeBytes}) until then.
+     */
     private static final class Releaser implements Runnable {
         long handle;
+        /** Pixel bytes counted for the handle (its first allocation; later ones fit in it). */
+        long bytes;
 
         Releaser(long handle) {
             this.handle = handle;
@@ -78,9 +83,64 @@ public final class Bitmap implements android.os.Parcelable {
                 if (handle != 0) {
                     nFree(handle);
                     handle = 0;
+                    NativeBytes.freed(bytes);
                 }
             }
         }
+    }
+
+    /**
+     * Pixel memory of live native bitmaps, and a collection when it grows, as AOSP's Bitmap
+     * registers its pixels with the runtime ({@code NativeAllocationRegistry}): the Java GC
+     * sees only small Bitmap objects, so pixels of dropped bitmaps (old ones, or any in an app
+     * that allocates little else on the Java heap) would otherwise wait for an unrelated
+     * collection. When the live bytes grow past the level after the last collection by more
+     * than that level, and at least {@link #MIN_GROWTH}, a collection is requested from a
+     * daemon thread, never the allocating one: {@code System.gc()} is a concurrent G1 cycle
+     * here ({@code -XX:+ExplicitGCInvokesConcurrent}), so app threads only see its short young
+     * pause, and its Cleaner frees the dead bitmaps' pixels.
+     */
+    private static final class NativeBytes {
+        static final long MIN_GROWTH = 64L << 20;
+        static final java.util.concurrent.atomic.AtomicLong sLive =
+                new java.util.concurrent.atomic.AtomicLong();
+        /** Live bytes after the last collection (or lower since: frees bring it down). */
+        static volatile long sBaseline;
+        static final java.util.concurrent.atomic.AtomicBoolean sCollecting =
+                new java.util.concurrent.atomic.AtomicBoolean();
+
+        static void allocated(long bytes) {
+            long live = sLive.addAndGet(bytes);
+            long base = sBaseline;
+            if (live - base > Math.max(MIN_GROWTH, base)
+                    && sCollecting.compareAndSet(false, true)) {
+                Thread t = new Thread(NativeBytes::collect, "BitmapGC");
+                t.setDaemon(true);
+                t.start();
+            }
+        }
+
+        static void freed(long bytes) {
+            long live = sLive.addAndGet(-bytes);
+            if (live < sBaseline) {
+                sBaseline = live;
+            }
+        }
+
+        private static void collect() {
+            try {
+                System.gc();
+            } finally {
+                sBaseline = sLive.get();
+                sCollecting.set(false);
+            }
+        }
+    }
+
+    /** Pixel bytes held by live native bitmaps (not yet recycled or collected). */
+    @Internal
+    public static long nativeBytes() {
+        return NativeBytes.sLive.get();
     }
 
     private final Releaser mReleaser;
@@ -127,6 +187,10 @@ public final class Bitmap implements android.os.Parcelable {
         mDensity = density;
         mChunkLoaded = chunkLength == 0;
         mAllocationByteCount = getByteCount();
+        if (handle != 0) {
+            mReleaser.bytes = mAllocationByteCount;
+            NativeBytes.allocated(mAllocationByteCount);
+        }
         cleaner().register(this, mReleaser);
     }
 
