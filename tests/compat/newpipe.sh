@@ -43,17 +43,15 @@ $d install --framework "$fw" "$apk" > "$root/install.log" 2>&1 || {
 $d clear-data "$pkg" > /dev/null
 rm -f "$root"/*.log "$root"/*.png "$root"/*.steps
 
-# Coordinates (420x900): the first-run notice's OK (359,563), the toolbar title (210,28; a
-# first click there lets the next reach the app), the drawer button (28,28), its "Gaming
-# trends" entry (120,425), a kiosk's first video (250,100); the player is the top 236 rows.
+# Coordinates (420x900): the first-run notice's OK (359,563), the drawer button (28,28), its
+# "Gaming trends" entry (120,425), a kiosk's first video (250,100); the player is the top 236
+# rows.
 cat > "$root/run.steps" << EOF
 wait-log "^I/Window: First frame on screen" 180000
 wait 12000
 click 359 563
 wait 3000
 screenshot $root/live.png
-click 210 28
-wait 1000
 click 28 28
 wait 3000
 click 120 425
