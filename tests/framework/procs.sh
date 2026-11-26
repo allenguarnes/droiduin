@@ -4,8 +4,9 @@
 # - the main process starts a service of a process name without activities (:worker), which
 #   runs in the main process, and fails to kill a process that is not the app's (a sleep this
 #   test started, which lives on);
-# - it restarts the app as ProcessPhoenix does: an activity in :phoenix kills the main
-#   process (exit 137), starts it again and exits; the new main process has its own statics;
+# - once created, that service restarts the app as ProcessPhoenix does: an activity in
+#   :phoenix kills the main process (exit 137), starts it again and exits; the new main
+#   process has its own statics;
 # - the new main process crashes; its crash handler opens a crash screen in :crash and exits
 #   with 10; the crash screen starts a service of :crash, in its own process;
 # - a `droiduin run` while only the crash screen runs reaches a new main process, whose
