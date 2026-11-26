@@ -318,6 +318,10 @@ impl Backend for Gl {
         self.egl.destroy_surface(self.display, win.surface).ok();
         drop(win.native);
     }
+
+    fn gpu(&mut self) -> Option<&mut DirectContext> {
+        Some(&mut self.skia)
+    }
 }
 
 impl Drop for Gl {

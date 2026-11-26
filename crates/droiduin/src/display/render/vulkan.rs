@@ -687,6 +687,10 @@ impl Backend for Vulkan {
         unsafe { self.gpu.device.device_wait_idle().ok() };
         win.destroy(&self.gpu);
     }
+
+    fn gpu(&mut self) -> Option<&mut DirectContext> {
+        Some(&mut self.context)
+    }
 }
 
 impl Drop for Vulkan {
