@@ -28,10 +28,13 @@
 //!   code after an unconditional transfer, handler instructions, trampolines.
 //! - **Missing classes:** HotSpot's verifier loads the classes an assignability check
 //!   needs (a value passed, stored, returned or thrown as a different class; a catch
-//!   type) and fails the whole class when one does not exist. ART fails only the code
-//!   that runs. So a method whose checks need a missing class becomes one that throws
-//!   `NoClassDefFoundError` naming it, and a catch of a missing type is dropped (ART
-//!   never matches it). Field types and signatures load nothing.
+//!   type) and fails the whole class when one does not exist. ART's verifier only
+//!   soft-fails: the method runs, and an instruction fails when it runs and resolves the
+//!   missing class (an `invoke` of its method, a field of it). So a value whose check would
+//!   load a missing class gets a `checkcast` to the type it is used as: the verifier then
+//!   compares names, and the code fails where ART's would (a `null` passes, as on ART), not
+//!   at the method's entry. A catch of a missing type is dropped (ART never matches it).
+//!   Field types and signatures load nothing.
 
 mod bridge;
 mod bypass;
@@ -64,9 +67,6 @@ use crate::translate::types::{
 };
 use crate::translate::{ClassKind, Translator, meta};
 use crate::{Error, Result};
-
-/// Error prefix of an emission that needs a missing class, followed by its internal name.
-const MISSING: &str = "needs missing class ";
 
 /// The JVM `Code` for `method`, built with `cf.code()`. `None` for abstract and native methods.
 pub(crate) fn method_code(
@@ -137,18 +137,8 @@ pub(crate) fn method_code(
         },
         r => r,
     }
-    .or_else(|(at, e)| match e.0.strip_prefix(MISSING) {
-        Some(class) => missing_class_code(dex, method, cf, class).map_err(|e| (None, e)),
-        None => Err((at, e)),
-    })
     .map(Some)
     .map_err(|(at, e)| fail(at, e))
-}
-
-/// Code for `method` that throws `NoClassDefFoundError(class)`: what ART does when a
-/// method whose verification needs the missing `class` runs.
-fn missing_class_code(dex: &Dex, method: &Method, cf: &mut ClassFile, class: &str) -> Result<Code> {
-    throw_code(dex, method, cf, "java/lang/NoClassDefFoundError", class)
 }
 
 /// Code for `method` that throws a new `error` (internal name) with message `message`.
@@ -262,7 +252,6 @@ impl Body<'_> {
             news: Vec::new(),
             ends: false,
             tramps: Vec::new(),
-            missing: None,
             outline: None,
             replays: Vec::new(),
             helper: None,
@@ -361,9 +350,6 @@ impl Body<'_> {
             i += 1;
         }
         g.split = None;
-        if let Some(class) = g.missing.take() {
-            return Err((None, Error(format!("{MISSING}{class}"))));
-        }
         match scope {
             Scope::Part(p) => {
                 if let Some(next) = &p.next {
@@ -413,8 +399,6 @@ struct Gen<'a, 'c> {
     /// The current instruction ended in an unconditional transfer mid-way (`throw null`).
     ends: bool,
     tramps: Vec<Trampoline>,
-    /// The first class a verifier check of the code so far needs but cannot load.
-    missing: Option<String>,
     /// Emitting the method around outlined regions ([`outline`]).
     outline: Option<&'c outline::Caller<'c>>,
     /// In such a caller: `(switch, region, label)`, where the switch sends the keys that
@@ -466,15 +450,17 @@ impl Gen<'_, '_> {
         }
     }
 
-    /// Records in `missing` a class that the verifier's check that a value of type `from`
-    /// is assignable to `to` (a descriptor, with its type index if any) cannot load.
+    /// Casts the value of type `from` on the stack to `to` (a descriptor, with its type index
+    /// if any) when the verifier's check that it is assignable would load a missing class.
     fn check_assign(&mut self, from: TypeId, to: &str, to_ty: Option<u32>) {
-        if self.missing.is_some() || to_ty == Some(from.0) {
+        if to_ty == Some(from.0) {
             return;
         }
         let from_ty = (from.0 < self.dex.types.len() as u32).then_some(from.0);
         let from = self.types.desc(self.dex, from);
-        self.missing = self.t.missing_in_assign(&from, from_ty, to, to_ty);
+        if self.t.assign_loads_missing(&from, from_ty, to, to_ty) {
+            self.c.checkcast(internal(to));
+        }
     }
 
     /// Loads array `r` for an access of `kind` (`None` for `arraylength`). An array
@@ -1108,9 +1094,9 @@ mod tests {
     }
 
     #[test]
-    fn method_needing_a_missing_class_throws_when_called() {
+    fn missing_class_fails_where_it_is_used() {
         // HotSpot would fail all of Lib: `bad` passes a Missing as a Number, and `safe`
-        // catches MissingEx.
+        // catches MissingEx. As on ART, `bad` runs until it calls Missing's method.
         let mut b = DexBuilder::default();
         let (obj, num) = ("Ljava/lang/Object;", "Ljava/lang/Number;");
         let println = b.method("Ljava/io/PrintStream;", "println", &[obj], "V");
@@ -1119,8 +1105,10 @@ mod tests {
         let safe = b.method("LLib;", "safe", &[], "V");
         let bad = b.method("LLib;", "bad", &["LMissing;"], "V");
         let take = b.method("LLib;", "take", &[num], "V");
+        let use_missing = b.method("LMissing;", "m", &[], "V");
         let main = b.method("LMain;", "main", &["[Ljava/lang/String;"], "V");
         let (s_good, missing_ex) = (b.s("good"), b.t("LMissingEx;"));
+        let s_took = b.s("took");
         let ncdfe = b.t("Ljava/lang/NoClassDefFoundError;");
         let lib = ClassDef {
             ty: b.t("LLib;"),
@@ -1170,11 +1158,29 @@ mod tests {
                         0x1071,
                         take as u16,
                         0x0000, // invoke-static {v0}, take(Number)
+                        0x106e,
+                        use_missing as u16,
+                        0x0000, // invoke-virtual {v0}, Missing.m
                         0x000e, // return-void
                     ],
                     vec![],
                 ),
-                method(take, 1, 1, vec![0x000e], vec![]),
+                method(
+                    take,
+                    3,
+                    1,
+                    vec![
+                        0x0062,
+                        out as u16, // sget-object v0, System.out
+                        0x011a,
+                        s_took as u16, // const-string v1, "took"
+                        0x206e,
+                        println as u16,
+                        0x0010, // invoke-virtual {v0, v1}, println(Object)
+                        0x000e, // return-void
+                    ],
+                    vec![],
+                ),
             ],
             ..ClassDef::default()
         };
@@ -1223,7 +1229,7 @@ mod tests {
                 "missing_class",
                 "Main"
             ),
-            "good\ngood\njava.lang.NoClassDefFoundError: Missing\n"
+            "good\ngood\ntook\njava.lang.NoClassDefFoundError: Missing\n"
         );
     }
 
