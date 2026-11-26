@@ -21,7 +21,10 @@ use gpui::{
 use prefix::Prefix;
 
 use self::{card::ComponentCard, microg::MicroG, natural::Natural, webview::WebView};
-use crate::{prefs::Prefs, ui::Page};
+use crate::{
+    prefs::Prefs,
+    ui::{self, Page},
+};
 
 /// The entries' keys, in page order.
 const ENTRIES: [&str; 3] = [webview::KEY, natural::KEY, microg::KEY];
@@ -145,7 +148,11 @@ impl Render for ComponentsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let webview = self.webview.card(cx);
         let natural = self.natural.card(cx);
-        let microg = self.microg.card(cx);
+        let mut microg = self.microg.card(cx);
+        if self.microg.installed() {
+            let rows = microg::Accounts::rows(self, cx);
+            microg = microg.below(ui::Card::new().header("Accounts", None).children(rows));
+        }
         Page::new("components-page", "Components")
             .description("Parts that some apps need, downloaded separately.")
             .scroll(&self.scroll)
