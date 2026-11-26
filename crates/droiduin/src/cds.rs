@@ -1,7 +1,7 @@
 //! The app's ahead-of-time cache for `droiduin run` (no zygote, but a cache that makes a cold
-//! VM cheap): a JDK 25 AOT cache (JEP 483, 514, 515), which holds the JDK, framework and app
-//! classes an app's runs load, already parsed, linked and partly initialized, plus method
-//! profiles from its first run, so the JIT starts from them.
+//! VM cheap): a JDK 25 AOT cache (JEP 483, 514), which holds the JDK, framework and app
+//! classes an app's runs load, already parsed, linked and partly initialized. It keeps no
+//! method profiles (JEP 515), which cost memory for no measured gain (`run::VM_FLAGS`).
 //!
 //! Files, all in the app dir (`data/app/<pkg>/`):
 //! - `aot-<id>.aot`, the cache. `<id>` hashes what HotSpot checks it against: the JDK's

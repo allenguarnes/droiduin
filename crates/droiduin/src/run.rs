@@ -497,15 +497,37 @@ pub(crate) fn class_path(framework: &Path, libraries: &[PathBuf]) -> OsString {
 ///   what the process freed after a peak, mostly C2's compiler arenas (peaking at ~70 MB):
 ///   -5 / -23 / -65 / -43 MB. A trim takes 1-1.5 ms off the app's threads; first frame and
 ///   scroll frame times unchanged.
+/// - `-XX:-AOTRecordTraining -XX:-AOTReplayTraining` (diagnostic): the AOT cache keeps no
+///   method profiles from its recording run (JEP 515), so the JIT starts from scratch as it
+///   did before the cache. Replaying them compiles the recorded hot methods early, at a
+///   memory cost after use (`--gpu --use`, calc / OpenCalc / Markor / Feeder / NewPipe at
+///   182 / 212 / 239 / 307 / 332 MB before): -2 / -3 / -8 / -13 / -13 MB, 3 MB of it the
+///   cache's resident profiles, the rest C heap. First frame unchanged (calc -4 ms, OpenCalc
+///   and Markor -14, Feeder +2, NewPipe +4, all within run-to-run spread) and so are scroll
+///   frame times, the first cold pass included (`tests/bench/scroll.sh`). Diagnostic flags
+///   may go away in a later JDK, whose VM would then refuse to start: check them when moving
+///   past JDK 25.
 ///
 /// Measured and not adopted: `-XX:G1PeriodicGCInterval` (its concurrent cycles grow and touch
 /// a small heap: +2..6 MB), `-XX:+UseCompactObjectHeaders` (live heaps are 13-25 MB, so it
 /// saves nothing; the AOT cache grows 2-3 MB), `-XX:G1HeapRegionSize=2m` and `-Xms8m`/`32m`/
-/// `64m` (no better than 16m), `-XX:ArchiveRelocationMode=0` (the AOT cache stays fully
-/// resident). Earlier, on calc and for startup: `-XX:+UseSerialGC` (raised RSS),
-/// `-XX:TieredStopAtLevel=1` (46% slower CPU work), `-XX:-UsePerfData`, `-Xss256k`,
-/// `-XX:MaxMetaspaceSize`.
-pub(crate) const VM_FLAGS: &[&str] = &["-Xms16m", "-XX:TrimNativeHeapInterval=5000"];
+/// `64m` (no better than 16m), `-XX:-AOTClassLinking` (NewPipe's first frame +46 ms for
+/// -8 MB), `-XX:ArchiveRelocationMode=0`. The VM otherwise maps the AOT cache at a random
+/// address and patches its pointers, which writes nearly every page: 16-46 MB of it becomes
+/// the process's own memory. Mapped where it was created, its read-only half stays page cache
+/// (shared by the app's processes, reclaimable): -8 / -12 / -15 / -20 / -23 MB anonymous,
+/// RSS and PSS unchanged for one process, but NewPipe's first frame +10-13 ms (the page faults
+/// that relocation took on its worker threads land on the app's), still +5 with the cache
+/// prefaulted (`MADV_POPULATE_WRITE`) on 4 threads after the VM starts. Earlier, on calc and
+/// for startup: `-XX:+UseSerialGC` (raised RSS), `-XX:TieredStopAtLevel=1` (46% slower CPU
+/// work), `-XX:-UsePerfData`, `-Xss256k`, `-XX:MaxMetaspaceSize`.
+pub(crate) const VM_FLAGS: &[&str] = &[
+    "-Xms16m",
+    "-XX:TrimNativeHeapInterval=5000",
+    "-XX:+UnlockDiagnosticVMOptions",
+    "-XX:-AOTRecordTraining",
+    "-XX:-AOTReplayTraining",
+];
 
 /// Starts a VM with `class_path` (see [`class_path`]; apps load through their own class
 /// loader), with the framework resources beside it, then [`VM_FLAGS`], then `opts`.

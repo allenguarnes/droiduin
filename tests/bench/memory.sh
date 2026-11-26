@@ -11,8 +11,9 @@
 # and prints one TSV row per run, then the median of the runs:
 #   RSS, PSS, anonymous and file-backed memory (smaps_rollup), the RSS of the Java heap's
 #   mappings, the AOT cache, libjvm, GPU driver libraries, fonts and other anonymous memory
-#   (smaps grouped by mapping), the Java heap committed and used (GC.heap_info), threads, and
-#   the launch-to-first-frame time (live).
+#   (smaps grouped by mapping), the AOT cache's anonymous part (the pages the VM wrote to; the
+#   rest is page cache, shared by the app's processes and reclaimable), the Java heap
+#   committed and used (GC.heap_info), threads, and the launch-to-first-frame time (live).
 # All sizes are MB. --nmt adds the JVM's native memory summary (VM.native_memory) and
 # --histo a class histogram, both as files beside the run's smaps breakdown
 # (target/bench/memory/<app>/<mode>-<n>.*); --nmt also changes the AOT cache's key, so it
@@ -143,8 +144,9 @@ measure() {
             next
         }
         /^Rss:/ { rss[cat] += $2 }
-        END { printf "%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f", rss["javaheap"] / 1024, rss["aot"] / 1024,
-                  rss["libjvm"] / 1024, rss["driver"] / 1024, rss["fonts"] / 1024, rss["anon"] / 1024 }
+        /^Anonymous:/ && cat == "aot" { aotanon += $2 }
+        END { printf "%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f", rss["javaheap"] / 1024, rss["aot"] / 1024,
+                  aotanon / 1024, rss["libjvm"] / 1024, rss["driver"] / 1024, rss["fonts"] / 1024, rss["anon"] / 1024 }
     ' "$2.smaps" > "$2.cats"
     roll=$(awk '/^(Rss|Pss|Anonymous):/ { v[$1] = $2 } /^Pss_File:/ { f = $2 }
         END { printf "%.0f\t%.0f\t%.0f\t%.0f", v["Rss:"] / 1024, v["Pss:"] / 1024, v["Anonymous:"] / 1024, f / 1024 }' \
@@ -154,7 +156,7 @@ measure() {
     printf '%s\t%s\t%s\t%s' "$roll" "$(cat "$2.cats")" "${hc:-	}" "$threads"
 }
 
-printf 'app\tmode\trun\tfirst_ms\trss\tpss\tanon\tpss_file\tjavaheap_rss\taot_rss\tlibjvm_rss\tdriver_rss\tfonts_rss\tother_anon_rss\theap_committed\theap_used\tthreads\n'
+printf 'app\tmode\trun\tfirst_ms\trss\tpss\tanon\tpss_file\tjavaheap_rss\taot_rss\taot_anon\tlibjvm_rss\tdriver_rss\tfonts_rss\tother_anon_rss\theap_committed\theap_used\tthreads\n'
 for target in "$@"; do
     case $target in
         calc) sh tests/apks/calc/build.sh > /dev/null; apk=tests/apks/calc/build/calc.apk ;;
