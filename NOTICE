@@ -369,3 +369,10 @@ microG (https://microg.org, GmsCore and its Companion, Apache-2.0) is not distri
 this product; droiduin-hub downloads microG's official release APKs at the user's request.
 Those APKs include Cronet (BSD-3-Clause), MapLibre Native (BSD-2-Clause), Conscrypt and
 OpenCV (Apache-2.0), under their own licenses.
+
+The test app tests/apks/gmsclient reproduces interface definitions from microG GmsCore
+(Copyright microG Project Team, Apache-2.0), v0.3.18.252432:
+  tests/apks/gmsclient/aidl/com/google/android/gms/common/internal/{IGmsServiceBroker,IGmsCallbacks}.aidl
+                                                    play-services-basement/src/main/aidl/com/google/android/gms/common/internal/ (parts)
+  tests/apks/gmsclient/src/com/google/android/gms/common/internal/GetServiceRequest.java
+                                                    the field layout of play-services-basement's GetServiceRequest
