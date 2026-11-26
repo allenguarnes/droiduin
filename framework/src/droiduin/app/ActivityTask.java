@@ -474,6 +474,10 @@ public final class ActivityTask {
                 }
                 return;
             }
+            if (!blocked && n == 1 && AccountChooser.handles(intent)) {
+                AccountChooser.start(intent, caller, requestCode);
+                return;
+            }
             if (component != null && !blocked && n == 1
                     && RemoteActivities.start(caller, intent, requestCode)) {
                 return;

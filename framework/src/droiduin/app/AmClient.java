@@ -59,6 +59,17 @@ public final class AmClient {
     static final int PENDING_SEND = 22;
     static final int PENDING_INFO = 23;
     static final int PENDING_CANCEL = 24;
+    // The account manager (crates/system/src/broker/am/accounts).
+    public static final int ACCOUNTS_GET = 25;
+    public static final int ACCOUNT_ADD = 26;
+    public static final int ACCOUNT_REMOVE = 27;
+    public static final int ACCOUNT_RENAME = 28;
+    public static final int ACCOUNT_READ = 29;
+    public static final int ACCOUNT_WRITE = 30;
+    public static final int TOKEN_INVALIDATE = 31;
+    public static final int ACCOUNT_VISIBILITIES = 32;
+    public static final int AUTHENTICATORS = 33;
+    public static final int ACCOUNT_SESSION = 34;
 
     // Its calls to an application thread...
     static final int SCHEDULE_START_SERVICE = 1;
@@ -69,6 +80,7 @@ public final class AmClient {
     static final int SCHEDULE_GET_PROVIDER = 6;
     static final int SCHEDULE_ACTIVITY = 7;
     static final int SCHEDULE_SEND_PENDING = 8;
+    static final int SCHEDULE_ACCOUNT_SESSION = 9;
     // ...to a service connection, a registered receiver, a result receiver.
     static final int CONNECTED = 1;
     static final int DISCONNECTED = 2;
@@ -76,10 +88,10 @@ public final class AmClient {
     static final int SEND_RESULT = 1;
 
     // Statuses in replies.
-    static final int RESULT_OK = 0;
-    static final int RESULT_NOT_FOUND = -1;
-    static final int RESULT_DENIED = -2;
-    static final int RESULT_FAILED = -3;
+    public static final int RESULT_OK = 0;
+    public static final int RESULT_NOT_FOUND = -1;
+    public static final int RESULT_DENIED = -2;
+    public static final int RESULT_FAILED = -3;
 
     // PendingIntent kinds (android.app.PendingIntent's).
     static final int PENDING_BROADCAST = 2;
@@ -106,7 +118,7 @@ public final class AmClient {
     }
 
     /** A synchronous call; the reply, positioned at its start (the caller recycles it). */
-    static Parcel call(int code, Parcel data) throws RemoteException {
+    public static Parcel call(int code, Parcel data) throws RemoteException {
         IBinder am = ServiceManager.activityManager();
         Parcel reply = Parcel.obtain();
         try {
@@ -131,7 +143,7 @@ public final class AmClient {
     }
 
     /** A synchronous call answered with one int; {@code fallback} when it fails. */
-    static int callInt(int code, Parcel data, int fallback) {
+    public static int callInt(int code, Parcel data, int fallback) {
         try {
             Parcel reply = call(code, data);
             try {

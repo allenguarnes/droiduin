@@ -46,13 +46,19 @@ final class RemoteBroadcasts {
         return RemoteServices.mayBeRemote(intent, ownPackage);
     }
 
-    /** Whether other apps may send a broadcast {@code filter} takes. */
+    /** Protected broadcasts droiduin-system itself sends (its account manager). */
+    private static final java.util.Set<String> FROM_BROKER = java.util.Set.of(
+            android.accounts.AccountManager.LOGIN_ACCOUNTS_CHANGED_ACTION,
+            android.accounts.AccountManager.ACTION_ACCOUNT_REMOVED);
+
+    /** Whether other apps (or the broker) may send a broadcast {@code filter} takes. */
     private static boolean exportable(IntentFilter filter, int flags) {
         if ((flags & Context.RECEIVER_NOT_EXPORTED) != 0) {
             return false;
         }
         for (Iterator<String> it = filter.actionsIterator(); it != null && it.hasNext();) {
-            if (!it.next().startsWith("android.")) {
+            String action = it.next();
+            if (!action.startsWith("android.") || FROM_BROKER.contains(action)) {
                 return true;
             }
         }

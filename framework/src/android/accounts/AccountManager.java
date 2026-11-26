@@ -1,21 +1,32 @@
 package android.accounts;
 
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Parcel;
+import droiduin.app.AmClient;
+
 /**
- * The {@code account} service. The app's own authenticators (services answering
- * {@link #ACTION_AUTHENTICATOR_INTENT} with {@link #AUTHENTICATOR_META_DATA_NAME} meta-data)
- * declare the account types it manages, and accounts of those types are kept in an
- * {@link AccountStore} in the app's data dir: added and removed explicitly, renamed, with
- * passwords, user data, cached auth tokens and package visibility, as AOSP lets an
- * authenticator's own package do. Listeners hear of every change. Requests an authenticator
- * would serve (adding accounts interactively, new tokens, credentials, features, sessions)
- * are not bound to it: they complete their future with AOSP's bind failure, an
- * {@link AuthenticatorException}, except a token already cached (unless the authenticator has
- * custom tokens) and account removal, which AbstractAccountAuthenticator allows by default.
- * Accounts of other types do not exist: reads give null (or nothing), writes are dropped and
- * explicit adds and removes return false. Callbacks run on the given handler or the main
- * thread. {@link #newChooseAccountIntent} names AOSP's chooser, which nothing here declares.
+ * The {@code account} service: a client of droiduin-system's account manager
+ * (crates/system/src/broker/am/accounts), which keeps every app's accounts for the user, their
+ * secrets in the desktop keyring, and decides who sees what (Android 8 visibility). An app
+ * adds, removes and edits accounts of the types its own authenticators declare; other apps
+ * see the accounts visible to them. Requests an authenticator serves (adding an account
+ * interactively, a new auth token, credentials, features, removal) go through the broker to
+ * the authenticator's process (which is started if needed) and answer this app's
+ * {@link Task} binder; a returned {@link #KEY_INTENT} is started from the given activity, as
+ * AOSP's AmsTask does. Changes reach listeners through the system's
+ * {@link #LOGIN_ACCOUNTS_CHANGED_ACTION} broadcast. {@link #newChooseAccountIntent} opens
+ * Droiduin's account chooser ({@code droiduin.app.AccountChooser}). Accounts the app kept in
+ * its own data dir before (an older Droiduin) move to the broker on first use.
+ *
+ * <p>Not here: the add-account and update-credentials sessions of API 26
+ * ({@code startAddAccountSession}, {@code finishSession}: AuthenticatorException), the user's
+ * grant dialog for another app's tokens (a non-owner gets cached tokens of accounts it sees;
+ * authenticators with custom tokens, as Google's, decide themselves), and choosing among
+ * several accounts in {@link #getAuthTokenByFeatures}.
  */
 public class AccountManager {
+    private static final String TAG = "AccountManager";
     private static AccountManager sInstance;
     private static final android.accounts.Account[] NONE = {};
     public static final String ACTION_ACCOUNT_REMOVED = "android.accounts.action.ACCOUNT_REMOVED";
@@ -59,12 +70,29 @@ public class AccountManager {
     public static final int VISIBILITY_USER_MANAGED_NOT_VISIBLE = 4;
     public static final int VISIBILITY_USER_MANAGED_VISIBLE = 2;
     public static final int VISIBILITY_VISIBLE = 1;
-    private final String mPackageName;
-    private final AccountStore mStore;
+
+    // ACCOUNT_READ/ACCOUNT_WRITE fields (crates/system/src/broker/am/accounts/mod.rs).
+    private static final int FIELD_PASSWORD = 0;
+    private static final int FIELD_USER_DATA = 1;
+    private static final int FIELD_AUTH_TOKEN = 2;
+    private static final int FIELD_PREVIOUS_NAME = 3;
+    private static final int FIELD_VISIBILITY = 4;
+    // Session methods (droiduin.app.AccountSessions).
+    private static final int ADD_ACCOUNT = 0;
+    private static final int GET_AUTH_TOKEN = 1;
+    private static final int CONFIRM_CREDENTIALS = 2;
+    private static final int UPDATE_CREDENTIALS = 3;
+    private static final int EDIT_PROPERTIES = 4;
+    private static final int HAS_FEATURES = 5;
+    private static final int REMOVAL_ALLOWED = 6;
+    private static final int IS_CREDENTIALS_UPDATE_SUGGESTED = 7;
+    /** ACCOUNT_SESSION's reply when the broker had the token cached. */
+    private static final int RESULT_CACHED = 1;
+
     private final android.content.Context mContext;
-    /** The app's authenticators by account type; parsed on first use. Guarded by mStore. */
-    private java.util.LinkedHashMap<String, AuthenticatorDescription> mAuthenticators;
     private final java.util.ArrayList<Listener> mListeners = new java.util.ArrayList<>();
+    /** The receiver of the system's accounts broadcast, once a listener is added. */
+    private android.content.BroadcastReceiver mReceiver;
 
     /** An accounts listener, its handler and the types it hears about (null: all). */
     private record Listener(OnAccountsUpdateListener listener, android.os.Handler handler,
@@ -73,136 +101,261 @@ public class AccountManager {
 
     AccountManager(android.content.Context context) {
         mContext = context;
-        mPackageName = context.getPackageName();
-        mStore = new AccountStore(new java.io.File(context.getDataDir(), ".droiduin_accounts"));
     }
 
-    public android.accounts.AccountManagerFuture<android.os.Bundle> addAccount(String p0, String p1, String[] p2, android.os.Bundle p3, android.app.Activity p4, android.accounts.AccountManagerCallback<android.os.Bundle> p5, android.os.Handler p6) {
-        requireType(p0);
-        return fail(p5, p6);
+    public static synchronized android.accounts.AccountManager get(android.content.Context p0) {
+        if (sInstance == null) {
+            android.content.Context app = p0.getApplicationContext();
+            sInstance = new AccountManager(app != null ? app : p0);
+            sInstance.migrate();
+        }
+        return sInstance;
+    }
+
+    // ---- accounts ----
+
+    public android.accounts.Account[] getAccounts() {
+        return accounts(null, null);
+    }
+    public android.accounts.Account[] getAccountsByType(String p0) {
+        return accounts(p0, null);
+    }
+    public android.accounts.Account[] getAccountsByTypeForPackage(String p0, String p1) {
+        return accounts(p0, p1);
+    }
+    public java.util.Map<android.accounts.Account, java.lang.Integer> getAccountsAndVisibilityForPackage(String p0, String p1) {
+        java.util.LinkedHashMap<Account, Integer> out = new java.util.LinkedHashMap<>();
+        for (Account a : accounts(p1, p0)) {
+            out.put(a, getAccountVisibility(a, p0));
+        }
+        return out;
+    }
+    public android.accounts.AccountManagerFuture<android.accounts.Account[]> getAccountsByTypeAndFeatures(String p0, String[] p1, android.accounts.AccountManagerCallback<android.accounts.Account[]> p2, android.os.Handler p3) {
+        if (p0 == null) throw new IllegalArgumentException("type is null");
+        Account[] all = getAccountsByType(p0);
+        if (p1 == null || p1.length == 0 || all.length == 0) {
+            return done(all, p2, p3);
+        }
+        // AOSP's GetAccountsByTypeAndFeatureSession: hasFeatures for each account in turn.
+        Task<Account[]> task = new Task<>(null, p2, p3, null);
+        Thread t = new Thread(() -> {
+            java.util.ArrayList<Account> found = new java.util.ArrayList<>();
+            try {
+                for (Account a : all) {
+                    if (hasFeatures(a, p1, null, null).getResult()) {
+                        found.add(a);
+                    }
+                }
+                task.set(found.toArray(new Account[0]));
+            } catch (OperationCanceledException | java.io.IOException | AuthenticatorException
+                    | RuntimeException e) {
+                task.fail(e);
+            }
+        }, "AccountFeatures");
+        t.setDaemon(true);
+        t.start();
+        return task;
     }
     public boolean addAccountExplicitly(android.accounts.Account p0, String p1, android.os.Bundle p2) {
-        requireAccount(p0);
-        AccountStore.Entry entry = new AccountStore.Entry();
-        entry.password = p1;
-        if (p2 != null) {
-            for (String key : p2.keySet()) {
-                String value = p2.getString(key);
-                if (key != null && value != null) {
-                    entry.userData.put(key, value);
-                }
-            }
-        }
-        synchronized (mStore) {
-            if (!managed(p0.type) || !mStore.add(p0, entry)) {
-                return false;
-            }
-        }
-        accountsChanged();
-        return true;
+        return addAccountExplicitly(p0, p1, p2, null);
     }
     public boolean addAccountExplicitly(android.accounts.Account p0, String p1, android.os.Bundle p2, java.util.Map<java.lang.String, java.lang.Integer> p3) {
-        if (!addAccountExplicitly(p0, p1, p2)) {
-            return false;
-        }
-        if (p3 != null) {
-            for (java.util.Map.Entry<String, Integer> e : p3.entrySet()) {
-                setAccountVisibility(p0, e.getKey(), e.getValue());
-            }
-        }
-        return true;
-    }
-    public void addOnAccountsUpdatedListener(android.accounts.OnAccountsUpdateListener p0, android.os.Handler p1, boolean p2) {
-        addOnAccountsUpdatedListener(p0, p1, p2, null);
-    }
-    public void addOnAccountsUpdatedListener(android.accounts.OnAccountsUpdateListener p0, android.os.Handler p1, boolean p2, String[] p3) {
-        if (p0 == null) throw new IllegalArgumentException("the listener is null");
-        Listener l = new Listener(p0, p1,
-                p3 == null ? null : new java.util.HashSet<>(java.util.Arrays.asList(p3)));
-        synchronized (mListeners) {
-            for (Listener added : mListeners) {
-                if (added.listener == p0) {
-                    throw new IllegalStateException("this listener is already added");
+        requireAccount(p0);
+        Parcel p = Parcel.obtain();
+        p.writeString(p0.name);
+        p.writeString(p0.type);
+        p.writeString(p1);
+        java.util.ArrayList<String[]> data = new java.util.ArrayList<>();
+        if (p2 != null) {
+            for (String key : p2.keySet()) {
+                Object value = p2.get(key);
+                if (key != null && value instanceof String s) {
+                    data.add(new String[] {key, s});
                 }
             }
-            mListeners.add(l);
         }
-        if (p2) {
-            post(l, getAccounts());
+        p.writeInt(data.size());
+        for (String[] kv : data) {
+            p.writeString(kv[0]);
+            p.writeString(kv[1]);
+        }
+        int n = p3 != null ? p3.size() : 0;
+        p.writeInt(n);
+        if (p3 != null) {
+            for (java.util.Map.Entry<String, Integer> e : p3.entrySet()) {
+                p.writeString(e.getKey());
+                p.writeInt(e.getValue() != null ? e.getValue() : VISIBILITY_UNDEFINED);
+            }
+        }
+        return AmClient.callInt(AmClient.ACCOUNT_ADD, p, 0) == 1;
+    }
+    public boolean removeAccountExplicitly(android.accounts.Account p0) {
+        requireAccount(p0);
+        Parcel p = Parcel.obtain();
+        p.writeString(p0.name);
+        p.writeString(p0.type);
+        int status = AmClient.callInt(AmClient.ACCOUNT_REMOVE, p, 0);
+        if (status == AmClient.RESULT_DENIED) {
+            throw new SecurityException("uid " + android.os.Process.myUid()
+                    + " cannot explicitly remove accounts of type: " + p0.type);
+        }
+        return status == 1;
+    }
+    @Deprecated public android.accounts.AccountManagerFuture<java.lang.Boolean> removeAccount(android.accounts.Account p0, android.accounts.AccountManagerCallback<java.lang.Boolean> p1, android.os.Handler p2) {
+        requireAccount(p0);
+        Task<Boolean> task = new Task<>(null, p1, p2,
+                b -> b.getBoolean(KEY_BOOLEAN_RESULT));
+        return task.start(REMOVAL_ALLOWED, p0.type, p0.name, null, null, 0, null);
+    }
+    public android.accounts.AccountManagerFuture<android.os.Bundle> removeAccount(android.accounts.Account p0, android.app.Activity p1, android.accounts.AccountManagerCallback<android.os.Bundle> p2, android.os.Handler p3) {
+        requireAccount(p0);
+        return new Task<Bundle>(p1, p2, p3, b -> b)
+                .start(REMOVAL_ALLOWED, p0.type, p0.name, null, null, p1 != null ? 1 : 0, null);
+    }
+    public android.accounts.AccountManagerFuture<android.accounts.Account> renameAccount(android.accounts.Account p0, String p1, android.accounts.AccountManagerCallback<android.accounts.Account> p2, android.os.Handler p3) {
+        requireAccount(p0);
+        if (android.text.TextUtils.isEmpty(p1)) throw new IllegalArgumentException("newName is empty or null.");
+        Parcel p = Parcel.obtain();
+        p.writeString(p0.name);
+        p.writeString(p0.type);
+        p.writeString(p1);
+        Account result = p0;
+        try {
+            Parcel reply = AmClient.call(AmClient.ACCOUNT_RENAME, p);
+            try {
+                int status = reply.readInt();
+                if (status == AmClient.RESULT_DENIED) {
+                    throw new SecurityException("uid " + android.os.Process.myUid()
+                            + " cannot rename accounts of type: " + p0.type);
+                }
+                result = new Account(reply.readString(), p0.type);
+            } finally {
+                reply.recycle();
+            }
+        } catch (android.os.RemoteException e) {
+            android.util.Log.w(TAG, "Account not renamed: " + e);
+        } finally {
+            p.recycle();
+        }
+        return done(result, p2, p3);
+    }
+    public String getPreviousName(android.accounts.Account p0) {
+        requireAccount(p0);
+        return readString(FIELD_PREVIOUS_NAME, p0, null);
+    }
+    public boolean notifyAccountAuthenticated(android.accounts.Account p0) {
+        requireAccount(p0);
+        // AOSP records the time for KEY_LAST_AUTHENTICATED_TIME; here: whether the owner has it.
+        return java.util.Arrays.asList(getAccountsByType(p0.type)).contains(p0)
+                && ownsType(p0.type);
+    }
+
+    // ---- visibility ----
+
+    public int getAccountVisibility(android.accounts.Account p0, String p1) {
+        requireAccount(p0);
+        java.util.Objects.requireNonNull(p1, "packageName cannot be null");
+        Parcel p = request(FIELD_VISIBILITY, p0, p1);
+        try {
+            Parcel reply = AmClient.call(AmClient.ACCOUNT_READ, p);
+            try {
+                int status = reply.readInt();
+                denied(status, p0);
+                return status == 1 ? reply.readInt() : VISIBILITY_NOT_VISIBLE;
+            } finally {
+                reply.recycle();
+            }
+        } catch (android.os.RemoteException e) {
+            return VISIBILITY_NOT_VISIBLE;
+        } finally {
+            p.recycle();
         }
     }
-    public String blockingGetAuthToken(android.accounts.Account p0, String p1, boolean p2) throws android.accounts.AuthenticatorException, java.io.IOException, android.accounts.OperationCanceledException {
+    public boolean setAccountVisibility(android.accounts.Account p0, String p1, int p2) {
         requireAccount(p0);
-        requireTokenType(p1);
-        return getAuthToken(p0, p1, p2, null, null).getResult().getString(KEY_AUTHTOKEN);
+        java.util.Objects.requireNonNull(p1, "packageName cannot be null");
+        return write(FIELD_VISIBILITY, p0, p1, null, p2);
+    }
+    public java.util.Map<java.lang.String, java.lang.Integer> getPackagesAndVisibilityForAccount(android.accounts.Account p0) {
+        requireAccount(p0);
+        Parcel p = Parcel.obtain();
+        p.writeString(p0.name);
+        p.writeString(p0.type);
+        java.util.HashMap<String, Integer> out = new java.util.HashMap<>();
+        try {
+            Parcel reply = AmClient.call(AmClient.ACCOUNT_VISIBILITIES, p);
+            try {
+                for (int n = reply.readInt(); n > 0; n--) {
+                    out.put(reply.readString(), reply.readInt());
+                }
+            } finally {
+                reply.recycle();
+            }
+        } catch (android.os.RemoteException e) {
+            android.util.Log.w(TAG, "Visibility not read: " + e);
+        } finally {
+            p.recycle();
+        }
+        return out;
+    }
+
+    // ---- secrets and user data (the type's owner only) ----
+
+    public String getPassword(android.accounts.Account p0) {
+        requireAccount(p0);
+        return readString(FIELD_PASSWORD, p0, null);
+    }
+    public void setPassword(android.accounts.Account p0, String p1) {
+        requireAccount(p0);
+        write(FIELD_PASSWORD, p0, null, p1, 0);
     }
     public void clearPassword(android.accounts.Account p0) {
         requireAccount(p0);
         setPassword(p0, null);
     }
-    public android.accounts.AccountManagerFuture<android.os.Bundle> confirmCredentials(android.accounts.Account p0, android.os.Bundle p1, android.app.Activity p2, android.accounts.AccountManagerCallback<android.os.Bundle> p3, android.os.Handler p4) {
+    public String getUserData(android.accounts.Account p0, String p1) {
         requireAccount(p0);
-        return fail(p3, p4);
+        if (p1 == null) throw new IllegalArgumentException("key is null");
+        return readString(FIELD_USER_DATA, p0, p1);
     }
-    public android.accounts.AccountManagerFuture<android.os.Bundle> editProperties(String p0, android.app.Activity p1, android.accounts.AccountManagerCallback<android.os.Bundle> p2, android.os.Handler p3) {
+    public void setUserData(android.accounts.Account p0, String p1, String p2) {
+        requireAccount(p0);
+        if (p1 == null) throw new IllegalArgumentException("key is null");
+        write(FIELD_USER_DATA, p0, p1, p2, 0);
+    }
+    public String peekAuthToken(android.accounts.Account p0, String p1) {
+        requireAccount(p0);
+        requireTokenType(p1);
+        return readString(FIELD_AUTH_TOKEN, p0, p1);
+    }
+    public void setAuthToken(android.accounts.Account p0, String p1, String p2) {
+        requireAccount(p0);
+        requireTokenType(p1);
+        write(FIELD_AUTH_TOKEN, p0, p1, p2, 0);
+    }
+    public void invalidateAuthToken(String p0, String p1) {
         requireType(p0);
-        return fail(p2, p3);
-    }
-    public android.accounts.AccountManagerFuture<android.os.Bundle> finishSession(android.os.Bundle p0, android.app.Activity p1, android.accounts.AccountManagerCallback<android.os.Bundle> p2, android.os.Handler p3) {
-        if (p0 == null) throw new IllegalArgumentException("sessionBundle is null");
-        return fail(p2, p3);
-    }
-    public static synchronized android.accounts.AccountManager get(android.content.Context p0) {
-        if (sInstance == null) {
-            android.content.Context app = p0.getApplicationContext();
-            sInstance = new AccountManager(app != null ? app : p0);
+        if (p1 == null) {
+            return;
         }
-        return sInstance;
+        Parcel p = Parcel.obtain();
+        p.writeString(p0);
+        p.writeString(p1);
+        AmClient.callInt(AmClient.TOKEN_INVALIDATE, p, 0);
     }
-    public int getAccountVisibility(android.accounts.Account p0, String p1) {
-        requireAccount(p0);
-        java.util.Objects.requireNonNull(p1, "packageName cannot be null");
-        synchronized (mStore) {
-            AccountStore.Entry entry = mStore.get(p0);
-            if (entry == null) {
-                return VISIBILITY_NOT_VISIBLE;
-            }
-            if (p1.equals(mPackageName)) {
-                return VISIBILITY_VISIBLE;
-            }
-            Integer v = entry.visibility.get(p1);
-            return v != null ? v : VISIBILITY_UNDEFINED;
-        }
-    }
-    public android.accounts.Account[] getAccounts() {
-        synchronized (mStore) {
-            return mStore.accounts(null);
-        }
-    }
-    public java.util.Map<android.accounts.Account, java.lang.Integer> getAccountsAndVisibilityForPackage(String p0, String p1) {
-        java.util.LinkedHashMap<Account, Integer> out = new java.util.LinkedHashMap<>();
-        for (Account a : getAccountsByType(p1)) {
-            out.put(a, getAccountVisibility(a, p0));
-        }
-        return out;
-    }
-    public android.accounts.Account[] getAccountsByType(String p0) {
-        synchronized (mStore) {
-            return mStore.accounts(p0);
-        }
-    }
-    public android.accounts.AccountManagerFuture<android.accounts.Account[]> getAccountsByTypeAndFeatures(String p0, String[] p1, android.accounts.AccountManagerCallback<android.accounts.Account[]> p2, android.os.Handler p3) {
-        if (p0 == null) throw new IllegalArgumentException("type is null");
-        // Features are the authenticator's to check (hasFeatures), which is never bound.
-        return done(p1 == null || p1.length == 0 ? getAccountsByType(p0) : NONE, p2, p3);
-    }
-    public android.accounts.Account[] getAccountsByTypeForPackage(String p0, String p1) {
-        return getAccountsByType(p0);
+
+    // ---- authenticator requests ----
+
+    public android.accounts.AccountManagerFuture<android.os.Bundle> addAccount(String p0, String p1, String[] p2, android.os.Bundle p3, android.app.Activity p4, android.accounts.AccountManagerCallback<android.os.Bundle> p5, android.os.Handler p6) {
+        requireType(p0);
+        return new Task<Bundle>(p4, p5, p6, b -> b)
+                .start(ADD_ACCOUNT, p0, null, p1, p2, p4 != null ? 1 : 0, p3);
     }
     public android.accounts.AccountManagerFuture<android.os.Bundle> getAuthToken(android.accounts.Account p0, String p1, android.os.Bundle p2, android.app.Activity p3, android.accounts.AccountManagerCallback<android.os.Bundle> p4, android.os.Handler p5) {
         requireAccount(p0);
         requireTokenType(p1);
-        return cachedToken(p0, p1, p4, p5);
+        return new Task<Bundle>(p3, p4, p5, b -> b)
+                .start(GET_AUTH_TOKEN, p0.type, p0.name, p1, null, p3 != null ? 1 : 0, p2);
     }
     @Deprecated public android.accounts.AccountManagerFuture<android.os.Bundle> getAuthToken(android.accounts.Account p0, String p1, boolean p2, android.accounts.AccountManagerCallback<android.os.Bundle> p3, android.os.Handler p4) {
         return getAuthToken(p0, p1, null, p2, p3, p4);
@@ -210,7 +363,21 @@ public class AccountManager {
     public android.accounts.AccountManagerFuture<android.os.Bundle> getAuthToken(android.accounts.Account p0, String p1, android.os.Bundle p2, boolean p3, android.accounts.AccountManagerCallback<android.os.Bundle> p4, android.os.Handler p5) {
         requireAccount(p0);
         requireTokenType(p1);
-        return cachedToken(p0, p1, p4, p5);
+        return new Task<Bundle>(null, p4, p5, b -> b)
+                .start(GET_AUTH_TOKEN, p0.type, p0.name, p1, null, p3 ? 2 : 0, p2);
+    }
+    public String blockingGetAuthToken(android.accounts.Account p0, String p1, boolean p2) throws android.accounts.AuthenticatorException, java.io.IOException, android.accounts.OperationCanceledException {
+        requireAccount(p0);
+        requireTokenType(p1);
+        Bundle b = getAuthToken(p0, p1, p2, null, null).getResult();
+        if (b == null) {
+            return null;
+        }
+        String token = b.getString(KEY_AUTHTOKEN);
+        if (token == null && b.getParcelable(KEY_INTENT) != null) {
+            android.util.Log.w(TAG, "blockingGetAuthToken: the authenticator asks for the user");
+        }
+        return token;
     }
     public android.accounts.AccountManagerFuture<android.os.Bundle> getAuthTokenByFeatures(String p0, String p1, String[] p2, android.app.Activity p3, android.os.Bundle p4, android.os.Bundle p5, android.accounts.AccountManagerCallback<android.os.Bundle> p6, android.os.Handler p7) {
         requireType(p0);
@@ -220,7 +387,7 @@ public class AccountManager {
             return getAuthToken(accounts[0], p1, p5, p3, p6, p7);
         }
         if (accounts.length > 1) {
-            // AOSP asks the user to choose, which needs an activity and a chooser.
+            // AOSP asks the user to choose in ChooseAccountActivity.
             return fail(p6, p7);
         }
         if (p3 != null) return addAccount(p0, p1, p2, p4, p3, p6, p7);
@@ -231,68 +398,71 @@ public class AccountManager {
         none.putString(KEY_AUTHTOKEN, null);
         return done(none, p6, p7);
     }
-    public android.accounts.AuthenticatorDescription[] getAuthenticatorTypes() {
-        synchronized (mStore) {
-            return authenticators().values().toArray(new AuthenticatorDescription[0]);
-        }
-    }
-    public java.util.Map<java.lang.String, java.lang.Integer> getPackagesAndVisibilityForAccount(android.accounts.Account p0) {
+    public android.accounts.AccountManagerFuture<android.os.Bundle> confirmCredentials(android.accounts.Account p0, android.os.Bundle p1, android.app.Activity p2, android.accounts.AccountManagerCallback<android.os.Bundle> p3, android.os.Handler p4) {
         requireAccount(p0);
-        synchronized (mStore) {
-            AccountStore.Entry entry = mStore.get(p0);
-            return entry != null ? new java.util.HashMap<>(entry.visibility)
-                    : new java.util.HashMap<>();
-        }
+        return new Task<Bundle>(p2, p3, p4, b -> b)
+                .start(CONFIRM_CREDENTIALS, p0.type, p0.name, null, null, p2 != null ? 1 : 0, p1);
     }
-    public String getPassword(android.accounts.Account p0) {
+    public android.accounts.AccountManagerFuture<android.os.Bundle> updateCredentials(android.accounts.Account p0, String p1, android.os.Bundle p2, android.app.Activity p3, android.accounts.AccountManagerCallback<android.os.Bundle> p4, android.os.Handler p5) {
         requireAccount(p0);
-        synchronized (mStore) {
-            AccountStore.Entry entry = mStore.get(p0);
-            return entry != null ? entry.password : null;
-        }
+        return new Task<Bundle>(p3, p4, p5, b -> b)
+                .start(UPDATE_CREDENTIALS, p0.type, p0.name, p1, null, p3 != null ? 1 : 0, p2);
     }
-    public String getPreviousName(android.accounts.Account p0) {
-        requireAccount(p0);
-        synchronized (mStore) {
-            AccountStore.Entry entry = mStore.get(p0);
-            return entry != null ? entry.previousName : null;
-        }
-    }
-    public String getUserData(android.accounts.Account p0, String p1) {
-        requireAccount(p0);
-        if (p1 == null) throw new IllegalArgumentException("key is null");
-        synchronized (mStore) {
-            AccountStore.Entry entry = mStore.get(p0);
-            return entry != null ? entry.userData.get(p1) : null;
-        }
+    public android.accounts.AccountManagerFuture<android.os.Bundle> editProperties(String p0, android.app.Activity p1, android.accounts.AccountManagerCallback<android.os.Bundle> p2, android.os.Handler p3) {
+        requireType(p0);
+        return new Task<Bundle>(p1, p2, p3, b -> b)
+                .start(EDIT_PROPERTIES, p0, null, null, null, p1 != null ? 1 : 0, null);
     }
     public android.accounts.AccountManagerFuture<java.lang.Boolean> hasFeatures(android.accounts.Account p0, String[] p1, android.accounts.AccountManagerCallback<java.lang.Boolean> p2, android.os.Handler p3) {
         requireAccount(p0);
         if (p1 == null) throw new IllegalArgumentException("features is null");
-        return fail(p2, p3);
-    }
-    public void invalidateAuthToken(String p0, String p1) {
-        requireType(p0);
-        if (p1 == null) {
-            return;
-        }
-        synchronized (mStore) {
-            boolean changed = false;
-            for (Account a : mStore.accounts(p0)) {
-                changed |= mStore.get(a).authTokens.values().removeIf(p1::equals);
-            }
-            if (changed) {
-                mStore.save();
-            }
-        }
+        return new Task<Boolean>(null, p2, p3, b -> b.getBoolean(KEY_BOOLEAN_RESULT))
+                .start(HAS_FEATURES, p0.type, p0.name, null, p1, 0, null);
     }
     public android.accounts.AccountManagerFuture<java.lang.Boolean> isCredentialsUpdateSuggested(android.accounts.Account p0, String p1, android.accounts.AccountManagerCallback<java.lang.Boolean> p2, android.os.Handler p3) {
         requireAccount(p0);
         if (android.text.TextUtils.isEmpty(p1)) throw new IllegalArgumentException("status token is empty");
+        return new Task<Boolean>(null, p2, p3, b -> b.getBoolean(KEY_BOOLEAN_RESULT))
+                .start(IS_CREDENTIALS_UPDATE_SUGGESTED, p0.type, p0.name, p1, null, 0, null);
+    }
+    public android.accounts.AccountManagerFuture<android.os.Bundle> startAddAccountSession(String p0, String p1, String[] p2, android.os.Bundle p3, android.app.Activity p4, android.accounts.AccountManagerCallback<android.os.Bundle> p5, android.os.Handler p6) {
+        requireType(p0);
+        return fail(p5, p6);
+    }
+    public android.accounts.AccountManagerFuture<android.os.Bundle> startUpdateCredentialsSession(android.accounts.Account p0, String p1, android.os.Bundle p2, android.app.Activity p3, android.accounts.AccountManagerCallback<android.os.Bundle> p4, android.os.Handler p5) {
+        requireAccount(p0);
+        return fail(p4, p5);
+    }
+    public android.accounts.AccountManagerFuture<android.os.Bundle> finishSession(android.os.Bundle p0, android.app.Activity p1, android.accounts.AccountManagerCallback<android.os.Bundle> p2, android.os.Handler p3) {
+        if (p0 == null) throw new IllegalArgumentException("sessionBundle is null");
         return fail(p2, p3);
     }
+
+    // ---- authenticators, chooser, listeners ----
+
+    public android.accounts.AuthenticatorDescription[] getAuthenticatorTypes() {
+        java.util.ArrayList<AuthenticatorDescription> out = new java.util.ArrayList<>();
+        try {
+            Parcel reply = AmClient.call(AmClient.AUTHENTICATORS, Parcel.obtain());
+            try {
+                for (int n = reply.readInt(); n > 0; n--) {
+                    String type = reply.readString();
+                    String pkg = reply.readString();
+                    out.add(new AuthenticatorDescription(type, pkg, reply.readInt(),
+                            reply.readInt(), reply.readInt(), reply.readInt(),
+                            reply.readInt() != 0));
+                }
+            } finally {
+                reply.recycle();
+            }
+        } catch (android.os.RemoteException e) {
+            android.util.Log.w(TAG, "Authenticators not read: " + e);
+        }
+        return out.toArray(new AuthenticatorDescription[0]);
+    }
     @Deprecated public static android.content.Intent newChooseAccountIntent(android.accounts.Account p0, java.util.ArrayList<android.accounts.Account> p1, String[] p2, boolean p3, String p4, String p5, String[] p6, android.os.Bundle p7) {
-        return newChooseAccountIntent(p0, p1, p2, p4, p5, p6, p7);
+        return newChooseAccountIntent(p0, p1, p2, p4, p5, p6, p7)
+                .putExtra("alwaysPromptForAccount", p3);
     }
     public static android.content.Intent newChooseAccountIntent(android.accounts.Account p0, java.util.List<android.accounts.Account> p1, String[] p2, String p3, String p4, String[] p5, android.os.Bundle p6) {
         android.content.Intent intent = new android.content.Intent();
@@ -306,218 +476,174 @@ public class AccountManager {
         intent.putExtra("addAccountRequiredFeatures", p5);
         return intent;
     }
-    public boolean notifyAccountAuthenticated(android.accounts.Account p0) {
-        requireAccount(p0);
-        synchronized (mStore) {
-            return mStore.get(p0) != null;
-        }
+    public void addOnAccountsUpdatedListener(android.accounts.OnAccountsUpdateListener p0, android.os.Handler p1, boolean p2) {
+        addOnAccountsUpdatedListener(p0, p1, p2, null);
     }
-    public String peekAuthToken(android.accounts.Account p0, String p1) {
-        requireAccount(p0);
-        requireTokenType(p1);
-        synchronized (mStore) {
-            AccountStore.Entry entry = mStore.get(p0);
-            return entry != null ? entry.authTokens.get(p1) : null;
-        }
-    }
-    @Deprecated public android.accounts.AccountManagerFuture<java.lang.Boolean> removeAccount(android.accounts.Account p0, android.accounts.AccountManagerCallback<java.lang.Boolean> p1, android.os.Handler p2) {
-        requireAccount(p0);
-        return done(removeAccountExplicitly(p0), p1, p2);
-    }
-    public android.accounts.AccountManagerFuture<android.os.Bundle> removeAccount(android.accounts.Account p0, android.app.Activity p1, android.accounts.AccountManagerCallback<android.os.Bundle> p2, android.os.Handler p3) {
-        requireAccount(p0);
-        android.os.Bundle result = new android.os.Bundle();
-        result.putBoolean(KEY_BOOLEAN_RESULT, removeAccountExplicitly(p0));
-        return done(result, p2, p3);
-    }
-    public boolean removeAccountExplicitly(android.accounts.Account p0) {
-        requireAccount(p0);
-        synchronized (mStore) {
-            if (!mStore.remove(p0)) {
-                return false;
+    public void addOnAccountsUpdatedListener(android.accounts.OnAccountsUpdateListener p0, android.os.Handler p1, boolean p2, String[] p3) {
+        if (p0 == null) throw new IllegalArgumentException("the listener is null");
+        Listener l = new Listener(p0, p1,
+                p3 == null ? null : new java.util.HashSet<>(java.util.Arrays.asList(p3)));
+        boolean first;
+        synchronized (mListeners) {
+            for (Listener added : mListeners) {
+                if (added.listener == p0) {
+                    throw new IllegalStateException("this listener is already added");
+                }
             }
+            first = mListeners.isEmpty();
+            mListeners.add(l);
         }
-        accountsChanged();
-        return true;
+        if (first) {
+            android.content.IntentFilter filter =
+                    new android.content.IntentFilter(LOGIN_ACCOUNTS_CHANGED_ACTION);
+            mReceiver = new android.content.BroadcastReceiver() {
+                @Override
+                public void onReceive(android.content.Context context,
+                        android.content.Intent intent) {
+                    accountsChanged();
+                }
+            };
+            mContext.registerReceiver(mReceiver, filter,
+                    android.content.Context.RECEIVER_EXPORTED);
+        }
+        if (p2) {
+            post(l, getAccounts());
+        }
     }
     public void removeOnAccountsUpdatedListener(android.accounts.OnAccountsUpdateListener p0) {
         if (p0 == null) throw new IllegalArgumentException("listener is null");
+        android.content.BroadcastReceiver unregister = null;
         synchronized (mListeners) {
-            mListeners.removeIf(l -> l.listener == p0);
-        }
-    }
-    public android.accounts.AccountManagerFuture<android.accounts.Account> renameAccount(android.accounts.Account p0, String p1, android.accounts.AccountManagerCallback<android.accounts.Account> p2, android.os.Handler p3) {
-        requireAccount(p0);
-        if (android.text.TextUtils.isEmpty(p1)) throw new IllegalArgumentException("newName is empty or null.");
-        Account renamed = new Account(p1, p0.type);
-        synchronized (mStore) {
-            if (mStore.get(p0) == null || mStore.get(renamed) != null) {
-                // AOSP leaves both alone when the account is missing or the name is taken.
-                return done(p0, p2, p3);
-            }
-            mStore.rename(p0, renamed);
-        }
-        accountsChanged();
-        return done(renamed, p2, p3);
-    }
-    public boolean setAccountVisibility(android.accounts.Account p0, String p1, int p2) {
-        requireAccount(p0);
-        java.util.Objects.requireNonNull(p1, "packageName cannot be null");
-        synchronized (mStore) {
-            AccountStore.Entry entry = mStore.get(p0);
-            if (entry == null) {
-                return false;
-            }
-            entry.visibility.put(p1, p2);
-            mStore.save();
-            return true;
-        }
-    }
-    public void setAuthToken(android.accounts.Account p0, String p1, String p2) {
-        requireAccount(p0);
-        requireTokenType(p1);
-        synchronized (mStore) {
-            AccountStore.Entry entry = mStore.get(p0);
-            if (entry == null) {
+            if (!mListeners.removeIf(l -> l.listener == p0)) {
+                android.util.Log.e(TAG, "Listener was not previously added");
                 return;
             }
-            if (p2 == null) {
-                entry.authTokens.remove(p1);
-            } else {
-                entry.authTokens.put(p1, p2);
+            if (mListeners.isEmpty()) {
+                unregister = mReceiver;
+                mReceiver = null;
             }
-            mStore.save();
         }
-    }
-    public void setPassword(android.accounts.Account p0, String p1) {
-        requireAccount(p0);
-        synchronized (mStore) {
-            AccountStore.Entry entry = mStore.get(p0);
-            if (entry == null || java.util.Objects.equals(entry.password, p1)) {
-                return;
-            }
-            entry.password = p1;
-            // AOSP: a new password invalidates the account's cached tokens.
-            entry.authTokens.clear();
-            mStore.save();
+        if (unregister != null) {
+            mContext.unregisterReceiver(unregister);
         }
-    }
-    public void setUserData(android.accounts.Account p0, String p1, String p2) {
-        requireAccount(p0);
-        if (p1 == null) throw new IllegalArgumentException("key is null");
-        synchronized (mStore) {
-            AccountStore.Entry entry = mStore.get(p0);
-            if (entry == null) {
-                return;
-            }
-            if (p2 == null) {
-                entry.userData.remove(p1);
-            } else {
-                entry.userData.put(p1, p2);
-            }
-            mStore.save();
-        }
-    }
-    public android.accounts.AccountManagerFuture<android.os.Bundle> startAddAccountSession(String p0, String p1, String[] p2, android.os.Bundle p3, android.app.Activity p4, android.accounts.AccountManagerCallback<android.os.Bundle> p5, android.os.Handler p6) {
-        requireType(p0);
-        return fail(p5, p6);
-    }
-    public android.accounts.AccountManagerFuture<android.os.Bundle> startUpdateCredentialsSession(android.accounts.Account p0, String p1, android.os.Bundle p2, android.app.Activity p3, android.accounts.AccountManagerCallback<android.os.Bundle> p4, android.os.Handler p5) {
-        requireAccount(p0);
-        return fail(p4, p5);
-    }
-    public android.accounts.AccountManagerFuture<android.os.Bundle> updateCredentials(android.accounts.Account p0, String p1, android.os.Bundle p2, android.app.Activity p3, android.accounts.AccountManagerCallback<android.os.Bundle> p4, android.os.Handler p5) {
-        requireAccount(p0);
-        return fail(p4, p5);
     }
 
-    /** Whether {@code type} is one of the app's own authenticator types. Lock mStore. */
-    private boolean managed(String type) {
-        return authenticators().containsKey(type);
+    // ---- broker calls ----
+
+    /** Accounts of {@code type} (all for null) visible to this app, or to {@code pkg}. */
+    private Account[] accounts(String type, String pkg) {
+        Parcel p = Parcel.obtain();
+        p.writeString(type);
+        p.writeString(pkg);
+        try {
+            Parcel reply = AmClient.call(AmClient.ACCOUNTS_GET, p);
+            try {
+                int n = reply.readInt();
+                Account[] out = new Account[Math.max(n, 0)];
+                for (int i = 0; i < n; i++) {
+                    String name = reply.readString();
+                    out[i] = new Account(name, reply.readString());
+                }
+                return out;
+            } finally {
+                reply.recycle();
+            }
+        } catch (android.os.RemoteException e) {
+            android.util.Log.w(TAG, "Accounts not read: " + e);
+            return NONE;
+        } finally {
+            p.recycle();
+        }
+    }
+
+    private static Parcel request(int field, Account account, String key) {
+        Parcel p = Parcel.obtain();
+        p.writeInt(field);
+        p.writeString(account.name);
+        p.writeString(account.type);
+        p.writeString(key);
+        return p;
+    }
+
+    /** A string field of {@code account}; SecurityException when this app may not read it. */
+    private static String readString(int field, Account account, String key) {
+        Parcel p = request(field, account, key);
+        try {
+            Parcel reply = AmClient.call(AmClient.ACCOUNT_READ, p);
+            try {
+                int status = reply.readInt();
+                denied(status, account);
+                return status == 1 ? reply.readString() : null;
+            } finally {
+                reply.recycle();
+            }
+        } catch (android.os.RemoteException e) {
+            android.util.Log.w(TAG, "Account not read: " + e);
+            return null;
+        } finally {
+            p.recycle();
+        }
+    }
+
+    private static boolean write(int field, Account account, String key, String value,
+            int number) {
+        Parcel p = request(field, account, key);
+        p.writeString(value);
+        p.writeInt(number);
+        int status = AmClient.callInt(AmClient.ACCOUNT_WRITE, p, 0);
+        denied(status, account);
+        return status == 1;
+    }
+
+    /** AOSP's answer to a non-owner touching an account's data. */
+    private static void denied(int status, Account account) {
+        if (status == AmClient.RESULT_DENIED) {
+            throw new SecurityException("uid " + android.os.Process.myUid()
+                    + " is different than the authenticator's uid for type " + account.type);
+        }
+    }
+
+    /** Whether one of this app's authenticators declares {@code type}. */
+    private boolean ownsType(String type) {
+        for (AuthenticatorDescription d : getAuthenticatorTypes()) {
+            if (d.type.equals(type)) {
+                return mContext.getPackageName().equals(d.packageName);
+            }
+        }
+        return false;
     }
 
     /**
-     * AOSP AccountAuthenticatorCache over the app's own services: each
-     * {@code <account-authenticator>} meta-data names a type, its label, icons, preferences and
-     * whether it caches tokens itself. Lock mStore.
+     * Moves the accounts an older Droiduin kept in the app's data dir
+     * ({@code .droiduin_accounts}) to droiduin-system, then deletes the file.
      */
-    private java.util.LinkedHashMap<String, AuthenticatorDescription> authenticators() {
-        if (mAuthenticators != null) {
-            return mAuthenticators;
+    private void migrate() {
+        java.io.File file = new java.io.File(mContext.getDataDir(), ".droiduin_accounts");
+        if (!file.exists()) {
+            return;
         }
-        mAuthenticators = new java.util.LinkedHashMap<>();
-        android.content.pm.PackageManager pm = mContext.getPackageManager();
-        android.content.Intent intent = new android.content.Intent(ACTION_AUTHENTICATOR_INTENT)
-                .setPackage(mPackageName);
-        for (android.content.pm.ResolveInfo ri : pm.queryIntentServices(intent,
-                android.content.pm.PackageManager.GET_META_DATA)) {
-            try (android.content.res.XmlResourceParser p =
-                    ri.serviceInfo.loadXmlMetaData(pm, AUTHENTICATOR_META_DATA_NAME)) {
-                if (p == null) {
-                    continue;
-                }
-                int event;
-                while ((event = p.next()) != org.xmlpull.v1.XmlPullParser.END_DOCUMENT
-                        && event != org.xmlpull.v1.XmlPullParser.START_TAG) {
-                    // skip to the root element
-                }
-                if (!AUTHENTICATOR_ATTRIBUTES_NAME.equals(p.getName())) {
-                    continue;
-                }
-                android.content.res.TypedArray a = mContext.getResources().obtainAttributes(p,
-                        AUTHENTICATOR_ATTRS);
-                String type = a.getString(0);
-                if (!android.text.TextUtils.isEmpty(type)) {
-                    mAuthenticators.put(type, new AuthenticatorDescription(type, mPackageName,
-                            a.getResourceId(1, 0), a.getResourceId(2, 0),
-                            a.getResourceId(3, 0), a.getResourceId(4, 0),
-                            a.getBoolean(5, false)));
-                }
-                a.recycle();
-            } catch (org.xmlpull.v1.XmlPullParserException | java.io.IOException
-                    | RuntimeException e) {
-                android.util.Log.w("AccountManager", "Authenticator of "
-                        + ri.serviceInfo.name + " not read: " + e);
+        AccountStore old = new AccountStore(file);
+        boolean all = true;
+        for (Account a : old.accounts(null)) {
+            AccountStore.Entry e = old.get(a);
+            Bundle data = new Bundle();
+            for (java.util.Map.Entry<String, String> d : e.userData.entrySet()) {
+                data.putString(d.getKey(), d.getValue());
+            }
+            if (!addAccountExplicitly(a, e.password, data, e.visibility)) {
+                all = false;
+                continue;
+            }
+            for (java.util.Map.Entry<String, String> t : e.authTokens.entrySet()) {
+                setAuthToken(a, t.getKey(), t.getValue());
             }
         }
-        return mAuthenticators;
+        if (all && file.delete()) {
+            android.util.Log.i(TAG, "Accounts moved to droiduin-system");
+        }
     }
 
-    /** AOSP com.android.internal.R.styleable.AccountAuthenticator, in its order. */
-    private static final int[] AUTHENTICATOR_ATTRS = {
-        android.R.attr.accountType,
-        android.R.attr.label,
-        android.R.attr.icon,
-        android.R.attr.smallIcon,
-        android.R.attr.accountPreferences,
-        android.R.attr.customTokens,
-    };
-
-    /**
-     * AOSP's token cache answer: a token the authenticator set or the app cached for the
-     * account, unless the authenticator caches its own; else the authenticator would be asked.
-     */
-    private AccountManagerFuture<android.os.Bundle> cachedToken(Account account,
-            String tokenType, AccountManagerCallback<android.os.Bundle> callback,
-            android.os.Handler handler) {
-        String token;
-        synchronized (mStore) {
-            AuthenticatorDescription d = authenticators().get(account.type);
-            AccountStore.Entry entry = mStore.get(account);
-            token = d != null && !d.customTokens && entry != null
-                    ? entry.authTokens.get(tokenType) : null;
-        }
-        if (token == null) {
-            return fail(callback, handler);
-        }
-        android.os.Bundle result = new android.os.Bundle();
-        result.putString(KEY_ACCOUNT_NAME, account.name);
-        result.putString(KEY_ACCOUNT_TYPE, account.type);
-        result.putString(KEY_AUTHTOKEN, token);
-        return done(result, callback, handler);
-    }
-
-    /** Tells every listener the accounts of its types, as after AOSP's accounts broadcast. */
+    /** Tells every listener the accounts of its types, after the system's broadcast. */
     private void accountsChanged() {
         Account[] accounts = getAccounts();
         Listener[] listeners;
@@ -553,52 +679,220 @@ public class AccountManager {
         if (authTokenType == null) throw new IllegalArgumentException("authTokenType is null");
     }
 
-    /** A request no authenticator can serve: AOSP's "bind failure". */
+    /** A request nothing can serve: AOSP's "bind failure". */
     private static <T> AccountManagerFuture<T> fail(AccountManagerCallback<T> callback,
             android.os.Handler handler) {
-        return new Done<>(null, new AuthenticatorException("bind failure"), callback, handler);
+        Task<T> t = new Task<>(null, callback, handler, null);
+        t.fail(new AuthenticatorException("bind failure"));
+        return t;
     }
 
     private static <T> AccountManagerFuture<T> done(T result, AccountManagerCallback<T> callback,
             android.os.Handler handler) {
-        return new Done<>(result, null, callback, handler);
+        Task<T> t = new Task<>(null, callback, handler, null);
+        t.set(result);
+        return t;
     }
 
-    /** A future completed at creation; its callback runs on the handler (else main thread). */
-    private static final class Done<T> implements AccountManagerFuture<T> {
-        private final T mResult;
-        private final AuthenticatorException mError;
+    /**
+     * AOSP's AmsTask and its Response: a request's future, and the binder the authenticator
+     * answers (through droiduin.app.AccountSessions). Its callback runs on the handler, else
+     * the main thread.
+     */
+    private static final class Task<T> extends android.os.Binder implements AccountManagerFuture<T> {
+        private final android.app.Activity mActivity;
+        private final AccountManagerCallback<T> mCallback;
+        private final android.os.Handler mHandler;
+        private final java.util.function.Function<Bundle, T> mConvert;
+        private final java.util.concurrent.CountDownLatch mDone =
+                new java.util.concurrent.CountDownLatch(1);
+        private T mResult;
+        private Exception mError;
+        private boolean mCancelled;
 
-        Done(T result, AuthenticatorException error, AccountManagerCallback<T> callback,
-                android.os.Handler handler) {
-            mResult = result;
-            mError = error;
-            if (callback != null) {
-                (handler != null ? handler : new android.os.Handler(android.os.Looper.getMainLooper()))
-                        .post(() -> callback.run(this));
+        Task(android.app.Activity activity, AccountManagerCallback<T> callback, Handler handler,
+                java.util.function.Function<Bundle, T> convert) {
+            mActivity = activity;
+            mCallback = callback;
+            mHandler = handler;
+            mConvert = convert;
+        }
+
+        /** Sends the request to the broker. */
+        Task<T> start(int method, String type, String name, String tokenType, String[] strings,
+                int flags, Bundle options) {
+            Parcel p = Parcel.obtain();
+            p.writeInt(method);
+            p.writeString(type);
+            p.writeString(name);
+            p.writeString(tokenType);
+            int n = strings != null ? strings.length : 0;
+            p.writeInt(n);
+            for (int i = 0; i < n; i++) {
+                p.writeString(strings[i]);
+            }
+            p.writeInt(flags);
+            // Forwarded to the authenticator: this binder and the options.
+            p.writeStrongBinder(this);
+            p.writeBundle(options);
+            int status;
+            String token = null;
+            try {
+                Parcel reply = AmClient.call(AmClient.ACCOUNT_SESSION, p);
+                try {
+                    status = reply.readInt();
+                    if (status == RESULT_CACHED) {
+                        token = reply.readString();
+                    }
+                } finally {
+                    reply.recycle();
+                }
+            } catch (android.os.RemoteException e) {
+                fail(new AuthenticatorException("droiduin-system: " + e));
+                return this;
+            } finally {
+                p.recycle();
+            }
+            switch (status) {
+                case AmClient.RESULT_OK -> { }
+                case RESULT_CACHED -> {
+                    Bundle b = new Bundle();
+                    b.putString(KEY_ACCOUNT_NAME, name);
+                    b.putString(KEY_ACCOUNT_TYPE, type);
+                    b.putString(KEY_AUTHTOKEN, token);
+                    set(mConvert.apply(b));
+                }
+                case AmClient.RESULT_DENIED -> throw new SecurityException("uid "
+                        + android.os.Process.myUid() + " cannot do that with accounts of type: "
+                        + type);
+                default -> fail(new AuthenticatorException(name != null
+                        ? "account " + name + " of type " + type + " not found"
+                        : "no authenticator for type " + type));
+            }
+            return this;
+        }
+
+        @Override
+        protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
+            switch (code) {
+                case AccountAuthenticatorResponse.ON_RESULT -> {
+                    android.app.Application app = droiduin.app.Services.application();
+                    Bundle b = data.readBundle(app != null ? app.getClassLoader() : null);
+                    if (b == null) {
+                        fail(new AuthenticatorException("null bundle returned"));
+                        return true;
+                    }
+                    android.content.Intent intent = b.getParcelable(KEY_INTENT);
+                    if (intent != null && mActivity != null) {
+                        // The authenticator's activity answers later.
+                        mActivity.runOnUiThread(() -> mActivity.startActivity(intent));
+                        return true;
+                    }
+                    try {
+                        set(mConvert.apply(b));
+                    } catch (RuntimeException e) {
+                        fail(e);
+                    }
+                }
+                case AccountAuthenticatorResponse.ON_ERROR -> {
+                    int error = data.readInt();
+                    String message = data.readString();
+                    fail(switch (error) {
+                        case ERROR_CODE_CANCELED -> new OperationCanceledException(message);
+                        case ERROR_CODE_NETWORK_ERROR -> new java.io.IOException(message);
+                        case ERROR_CODE_UNSUPPORTED_OPERATION ->
+                                new UnsupportedOperationException(message);
+                        case ERROR_CODE_BAD_ARGUMENTS -> new IllegalArgumentException(message);
+                        default -> new AuthenticatorException(message);
+                    });
+                }
+                case AccountAuthenticatorResponse.ON_CONTINUED -> { }
+                default -> {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        void set(T result) {
+            finish(result, null);
+        }
+
+        void fail(Exception error) {
+            finish(null, error);
+        }
+
+        private void finish(T result, Exception error) {
+            synchronized (this) {
+                if (mDone.getCount() == 0) {
+                    return;
+                }
+                mResult = result;
+                mError = error;
+                mDone.countDown();
+            }
+            if (mCallback != null) {
+                (mHandler != null ? mHandler
+                        : new android.os.Handler(android.os.Looper.getMainLooper()))
+                        .post(() -> mCallback.run(this));
             }
         }
 
         public boolean cancel(boolean mayInterruptIfRunning) {
-            return false;
-        }
-
-        public boolean isCancelled() {
-            return false;
-        }
-
-        public boolean isDone() {
+            synchronized (this) {
+                if (mDone.getCount() == 0) {
+                    return false;
+                }
+                mCancelled = true;
+            }
+            fail(new OperationCanceledException());
             return true;
         }
 
-        public T getResult() throws AuthenticatorException {
-            if (mError != null) throw mError;
-            return mResult;
+        public synchronized boolean isCancelled() {
+            return mCancelled;
+        }
+
+        public boolean isDone() {
+            return mDone.getCount() == 0;
+        }
+
+        public T getResult() throws OperationCanceledException, java.io.IOException,
+                AuthenticatorException {
+            return getResult(-1, null);
         }
 
         public T getResult(long timeout, java.util.concurrent.TimeUnit unit)
-                throws AuthenticatorException {
-            return getResult();
+                throws OperationCanceledException, java.io.IOException, AuthenticatorException {
+            if (!isDone() && android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                IllegalStateException e = new IllegalStateException(
+                        "calling this from your main thread can lead to deadlock");
+                android.util.Log.e(TAG, "calling this from your main thread can lead to deadlock and/or ANRs", e);
+                throw e;
+            }
+            try {
+                if (unit == null) {
+                    mDone.await();
+                } else if (!mDone.await(timeout, unit)) {
+                    cancel(true);
+                    throw new OperationCanceledException();
+                }
+            } catch (InterruptedException e) {
+                cancel(true);
+                throw new OperationCanceledException();
+            }
+            Exception error;
+            synchronized (this) {
+                error = mError;
+            }
+            if (error == null) {
+                return mResult;
+            }
+            if (error instanceof OperationCanceledException e) throw e;
+            if (error instanceof java.io.IOException e) throw e;
+            if (error instanceof AuthenticatorException e) throw e;
+            if (error instanceof RuntimeException e) throw e;
+            throw new AuthenticatorException(error);
         }
     }
 }
