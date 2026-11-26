@@ -191,7 +191,7 @@ D/System: appOps same=true usage=0 camera=0 contacts=1 alert=0 pip=0 other=1 sta
 D/System: usageStats same=true events=false,false type=0 stats=0 bucket=10 inactive=false
 D/System: vmRuntime is64Bit=true vmInstructionSet=x86_64 vmVersion=2.1.0 getTargetSdkVersion=35 isJavaDebuggable=false exempt=ok same=true nonMovable=UnsupportedOperationException addressOf=UnsupportedOperationException
 D/System: serviceManager get=android.view.IWindowManager check=null list=3 themeResId=true,0
-D/System: reports op=com.example.system,true referrer=null
+D/System: reports op=com.example.system,true referrer=null launchedFrom=null,-1
 D/System: referrer named=android-app://x.y
 D/System: sysUi heard=4
 D/System: resolve label=System icon=true sorted=Alpha,System

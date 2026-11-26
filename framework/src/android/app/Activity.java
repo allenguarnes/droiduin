@@ -222,11 +222,20 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public Object getLastNonConfigurationInstance() {
         return mLastNonConfigurationInstance;
     }
+    /**
+     * Android names the launching app only when it shared its identity
+     * ({@code ActivityOptions.setShareIdentityEnabled}) or is this app itself. Nothing shares
+     * an identity here, so this is the app's own package for a start by one of its own
+     * activities for a result (the one start whose caller the activity knows), else null,
+     * as for a start from the home screen.
+     */
     public String getLaunchedFromPackage() {
-        throw new droiduin.NotImplemented("android.app.Activity#getLaunchedFromPackage()");
+        String caller = getCallingPackage();
+        return getPackageName().equals(caller) ? caller : null;
     }
     public int getLaunchedFromUid() {
-        throw new droiduin.NotImplemented("android.app.Activity#getLaunchedFromUid()");
+        return getLaunchedFromPackage() != null ? android.os.Process.myUid()
+                : android.os.Process.INVALID_UID;
     }
     public android.view.LayoutInflater getLayoutInflater() {
         return getWindow().getLayoutInflater();
