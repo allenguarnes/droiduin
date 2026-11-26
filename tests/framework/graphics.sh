@@ -7,7 +7,8 @@
 # prints record/replay/measure timings. GraphicsApiTest.java then checks the
 # API around the core canvas (regions, extra draws, text and fill paths, bitmap pixels and
 # configs, Camera, Movie, glyph-level text (TextRunShaper, drawGlyphs, MeasuredText),
-# AnimatedImageDrawable frames, ImageDecoder EXIF orientation, PdfDocument,
+# decodes into an existing bitmap (BitmapFactory and BitmapRegionDecoder inBitmap, AOSP's sizes
+# for inSampleSize, RGB_565), AnimatedImageDrawable frames, ImageDecoder EXIF orientation, PdfDocument,
 # ColorStateListDrawable) on bitmap canvases. RenderScriptTest.java checks RenderScript's CPU
 # driver (allocations, intrinsic kernel pixels, compiled scripts refused) and times its blur.
 # BitmapGcTest.java churns 1.5 GB of bitmaps under the app VM's GC flags and checks their

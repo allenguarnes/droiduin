@@ -120,6 +120,8 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         &[
             m!("nCreate", "(IIIZ)J", bitmap::create),
             m!("nFree", "(J)V", bitmap::free),
+            m!("nRetain", "(J)V", bitmap::retain),
+            m!("nReconfigure", "(JIIIZ)Z", bitmap::reconfigure),
             m!("nCopy", "(JIIZ)J", bitmap::copy),
             m!("nGetPixel", "(JII)I", bitmap::get_pixel),
             m!("nSetPixel", "(JIII)V", bitmap::set_pixel),
@@ -210,7 +212,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     )?;
     env.register_native_methods(
         "android/graphics/BitmapFactory",
-        &[m!("nDecode", "([BIIIIZZ[I)J", bitmap::decode_byte_array)],
+        &[m!("nDecode", "([BIIIIIZZZJ[I)J", bitmap::decode_byte_array)],
     )?;
     env.register_native_methods(
         "android/graphics/BitmapRegionDecoder",
@@ -218,7 +220,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             m!("nCreate", "([B[I)J", region_decoder::create),
             m!(
                 "nDecodeRegion",
-                "(JIIIIIIZ[I)J",
+                "(JIIIIIIZJ[I)J",
                 region_decoder::decode_region
             ),
             m!("nFree", "(J)V", region_decoder::free),

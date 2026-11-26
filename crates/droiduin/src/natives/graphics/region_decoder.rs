@@ -21,7 +21,9 @@ use skia_safe::{
     AlphaType, Bitmap, Codec, Contains, Data, EncodedImageFormat, IRect, ISize, ImageInfo,
 };
 
-use super::bitmap::{Decoded, NativeBitmap, alloc, decoders, hand_over};
+use super::bitmap::{
+    ARGB_8888, Decoded, NativeBitmap, alloc, decoders, hand_over_reused, retained,
+};
 
 /// `nCreate(data)`: a handle over a copy of `data` (0 if it is not a supported image), with
 /// `outSize` = `[width, height]`.
@@ -43,8 +45,10 @@ pub(super) extern "system" fn create<'l>(
     Box::into_raw(Box::new(data)) as jlong
 }
 
-/// `nDecodeRegion(handle, left, top, right, bottom, outWidth, outHeight, mutable, outInfo)`:
-/// a bitmap handle of the rectangle (inside the image) scaled to the output size, or 0.
+/// `nDecodeRegion(handle, left, top, right, bottom, outWidth, outHeight, mutable, reuse,
+/// outInfo)`: a bitmap handle of the rectangle (inside the image) scaled to the output size,
+/// or 0. `reuse` is a bitmap handle Java retained for this call (0 for none): when the output
+/// fits in that bitmap as N32, it is written at its top left and `reuse` is returned.
 #[allow(clippy::too_many_arguments)]
 pub(super) extern "system" fn decode_region<'l>(
     mut env: JNIEnv<'l>,
@@ -57,24 +61,29 @@ pub(super) extern "system" fn decode_region<'l>(
     out_width: jint,
     out_height: jint,
     mutable: jboolean,
+    reuse: jlong,
     out: JIntArray<'l>,
 ) -> jlong {
     // SAFETY: Java passes a live handle from `create` (it frees it only once, after use).
     let data = unsafe { &*(h as *const Data) };
+    // SAFETY: Java retained `reuse` for this call.
+    let reused = unsafe { retained(reuse) };
     let rect = IRect::new(left, top, right, bottom);
-    let decoded =
-        region(data, rect, ISize::new(out_width, out_height)).map(|(bitmap, opaque)| Decoded {
-            width: out_width,
-            height: out_height,
-            opaque,
-            origin: 1,
-            bitmap: Some(std::sync::Arc::new(NativeBitmap::new(
-                bitmap,
-                None,
-                mutable == 0,
-            ))),
-        });
-    hand_over(&mut env, decoded, &out)
+    let size = ISize::new(out_width, out_height);
+    let decoded = region(data, rect, size, reused.as_deref()).map(|(bitmap, opaque)| Decoded {
+        width: out_width,
+        height: out_height,
+        opaque,
+        origin: 1,
+        config: ARGB_8888,
+        bitmap: bitmap.map(|b| std::sync::Arc::new(NativeBitmap::new(b, None, mutable == 0))),
+    });
+    hand_over_reused(
+        &mut env,
+        decoded,
+        reused.as_deref().map(|b| (b, reuse)),
+        &out,
+    )
 }
 
 pub(super) extern "system" fn free<'l>(_: JNIEnv<'l>, _: JClass<'l>, h: jlong) {
@@ -82,9 +91,16 @@ pub(super) extern "system" fn free<'l>(_: JNIEnv<'l>, _: JClass<'l>, h: jlong) {
     drop(unsafe { Box::from_raw(h as *mut Data) });
 }
 
-/// Decodes `rect` of the image in `data` to an N32 bitmap of `out` size; also whether it is
-/// opaque. `None` if `rect` is not a non-empty part of the image or decoding fails.
-fn region(data: &Data, rect: IRect, out: ISize) -> Option<(Bitmap, bool)> {
+/// Decodes `rect` of the image in `data` to N32 pixels of `out` size: at the top left of
+/// `reuse` when they fit there ([`NativeBitmap::decode_window`]; no bitmap is returned then),
+/// else in a new bitmap. Also whether the image is opaque. `None` if `rect` is not a non-empty
+/// part of the image or decoding fails.
+fn region(
+    data: &Data,
+    rect: IRect,
+    out: ISize,
+    reuse: Option<&NativeBitmap>,
+) -> Option<(Option<Bitmap>, bool)> {
     let mut codec = Codec::from_data_with_decoders(data.clone(), &decoders())?;
     let full = codec.dimensions();
     if rect.is_empty() || out.is_empty() || !IRect::from_size(full).contains(rect) {
@@ -96,14 +112,19 @@ fn region(data: &Data, rect: IRect, out: ISize) -> Option<(Bitmap, bool)> {
     } else {
         AlphaType::Premul
     };
-    let mut bitmap = alloc(&ImageInfo::new_n32(out, alpha, None))?;
-    let ok = if codec.encoded_format() == EncodedImageFormat::WEBP {
-        webp(&mut codec, rect, alpha, &mut bitmap)
-    } else {
-        scanlines(&mut codec, rect, alpha, &mut bitmap)
-            .unwrap_or_else(|| whole(&mut codec, rect, alpha, &mut bitmap))
+    let mut decode = |dst: &mut Bitmap| {
+        if codec.encoded_format() == EncodedImageFormat::WEBP {
+            webp(&mut codec, rect, alpha, dst)
+        } else {
+            scanlines(&mut codec, rect, alpha, dst)
+                .unwrap_or_else(|| whole(&mut codec, rect, alpha, dst))
+        }
     };
-    ok.then_some((bitmap, opaque))
+    if reuse.is_some_and(|r| r.decode_window(out, alpha, &mut decode)) {
+        return Some((None, opaque));
+    }
+    let mut bitmap = alloc(&ImageInfo::new_n32(out, alpha, None))?;
+    decode(&mut bitmap).then_some((Some(bitmap), opaque))
 }
 
 /// WebP: decodes the subset at about the output's scale in one call. libwebp crops at even
@@ -284,7 +305,7 @@ fn sample(src: &Bitmap, xs: &[usize], ys: &[usize], dst: &mut Bitmap) {
 fn put_row(dst: &mut Bitmap, i: usize, src: &[u8], xs: &[usize]) {
     let stride = dst.row_bytes();
     // SAFETY: row `i < height` of `dst`'s own pixels, `xs.len() * 4 <= stride` bytes; nothing
-    // else uses the freshly allocated bitmap.
+    // else uses the bitmap during the decode (new, or a window of a locked one).
     let out = unsafe {
         std::slice::from_raw_parts_mut(dst.pixels().cast::<u8>().add(i * stride), xs.len() * 4)
     };
@@ -359,18 +380,22 @@ mod tests {
         assert!(d.iter().all(|&d| d < 24), "{p:?}: {c:?} want {want:?}");
     }
 
+    fn fresh(data: &Data, rect: IRect, out: ISize) -> Bitmap {
+        region(data, rect, out, None).unwrap().0.unwrap()
+    }
+
     fn check(data: &Data) {
         // One quadrant at full size.
-        let (b, _) = region(data, IRect::new(32, 0, 64, 32), ISize::new(32, 32)).unwrap();
+        let b = fresh(data, IRect::new(32, 0, 64, 32), ISize::new(32, 32));
         near(&b, (0, 0), Color::GREEN);
         near(&b, (27, 27), Color::GREEN);
         // The whole image at sample 4.
-        let (b, _) = region(data, IRect::new(0, 0, 64, 64), ISize::new(16, 16)).unwrap();
+        let b = fresh(data, IRect::new(0, 0, 64, 64), ISize::new(16, 16));
         for (i, c) in QUADRANTS.into_iter().enumerate() {
             near(&b, ((i % 2) as i32 * 8 + 4, (i / 2) as i32 * 8 + 4), c);
         }
         // Odd edges across the center at sample 2: left/top half red-ish, bottom right white.
-        let (b, _) = region(data, IRect::new(17, 17, 47, 47), ISize::new(15, 15)).unwrap();
+        let b = fresh(data, IRect::new(17, 17, 47, 47), ISize::new(15, 15));
         near(&b, (2, 2), Color::RED);
         near(&b, (12, 2), Color::GREEN);
         near(&b, (2, 12), Color::BLUE);
@@ -388,7 +413,39 @@ mod tests {
     #[test]
     fn rejects_rectangles_outside() {
         let data = encoded(EncodedImageFormat::PNG);
-        assert!(region(&data, IRect::new(60, 0, 70, 10), ISize::new(10, 10)).is_none());
-        assert!(region(&data, IRect::new(0, 0, 0, 10), ISize::new(1, 10)).is_none());
+        assert!(region(&data, IRect::new(60, 0, 70, 10), ISize::new(10, 10), None).is_none());
+        assert!(region(&data, IRect::new(0, 0, 0, 10), ISize::new(1, 10), None).is_none());
+    }
+
+    #[test]
+    fn region_into_an_existing_bitmap() {
+        let data = encoded(EncodedImageFormat::PNG);
+        let (rect, out) = (IRect::new(32, 0, 64, 32), ISize::new(16, 16));
+        let reuse = NativeBitmap::new(
+            alloc(&ImageInfo::new_n32_premul((20, 20), None)).unwrap(),
+            None,
+            false,
+        );
+        let (bitmap, _) = region(&data, rect, out, Some(&reuse)).unwrap();
+        assert!(bitmap.is_none());
+        let image = reuse.image().unwrap();
+        assert_eq!(image.dimensions(), ISize::new(20, 20));
+        let mut px = [0u8; 4];
+        let info = ImageInfo::new_n32_premul((1, 1), None);
+        assert!(image.read_pixels(
+            &info,
+            &mut px,
+            4,
+            (15, 15),
+            skia_safe::image::CachingHint::Disallow
+        ));
+        assert_eq!(px, [0, 255, 0, 255], "green in BGRA and RGBA");
+        // Too small for the output: a new bitmap.
+        let small = NativeBitmap::new(
+            alloc(&ImageInfo::new_n32_premul((8, 8), None)).unwrap(),
+            None,
+            false,
+        );
+        assert!(region(&data, rect, out, Some(&small)).unwrap().0.is_some());
     }
 }

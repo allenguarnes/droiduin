@@ -21,7 +21,9 @@ package android.graphics;
  * its own at the asked {@code inSampleSize} without decoding the rest of the image (WebP and
  * scanline codecs; others decode the whole image per call, see {@code region_decoder.rs}).
  * Output sizes follow AOSP (subset / sample, at least 1), and a rectangle that reaches past the
- * image keeps its size with the outside left transparent.
+ * image keeps its size with the outside left transparent. A mutable {@code inBitmap} keeps its
+ * size and gets the region at its top left, clipped to it, as AOSP: decoded straight into its
+ * allocation when the region fits, else copied in.
  */
 public final class BitmapRegionDecoder {
     private static java.lang.ref.Cleaner sCleaner;
@@ -147,23 +149,49 @@ public final class BitmapRegionDecoder {
                 dst.set(0, 0, outW, outH);
             }
             boolean mutable = options != null && options.inMutable;
-            int[] info = new int[5];
+            // AOSP: a mutable inBitmap keeps its size and gets the region at its top left,
+            // clipped to it; an immutable one is ignored.
+            Bitmap reuse = options != null && options.inBitmap != null
+                    && options.inBitmap.isMutable() ? options.inBitmap : null;
+            if (reuse != null && reuse.isRecycled()) {
+                throw new IllegalArgumentException("Cannot reuse a recycled Bitmap");
+            }
+            // A region inside the image decodes straight into a reused bitmap it fits in.
+            long retained = reuse != null && whole ? reuse.retainForDecode() : 0;
+            int[] info = new int[6];
             long bitmap = nDecodeRegion(mReleaser.handle, in.left, in.top, in.right, in.bottom,
-                    Math.max(1, dst.width()), Math.max(1, dst.height()), mutable, info);
+                    Math.max(1, dst.width()), Math.max(1, dst.height()), mutable, retained,
+                    info);
             if (bitmap == 0) {
                 return null;
             }
-            Bitmap part = Bitmap.fromDecode(bitmap, info, mutable,
-                    Bitmap.defaultDensity());
-            Bitmap out = part;
-            if (!whole) { // ponytail: past the edge the result is mutable whatever inMutable says
-                out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
-                new Canvas(out).drawBitmap(part, dst.left, dst.top, null);
+            Bitmap out;
+            if (bitmap == retained) {
+                info[0] = reuse.getWidth();
+                info[1] = reuse.getHeight();
+                reuse.reinit(info);
+                out = reuse;
+            } else {
+                Bitmap part = Bitmap.fromDecode(bitmap, info, mutable, Bitmap.defaultDensity());
+                out = part;
+                if (!whole) { // ponytail: past the edge the result is mutable whatever inMutable says
+                    out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
+                    new Canvas(out).drawBitmap(part, dst.left, dst.top, null);
+                    part.recycle();
+                }
+                if (reuse != null) {
+                    // It doesn't fit, or reaches past the image: copied in, clipped.
+                    Paint src = new Paint();
+                    src.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC));
+                    new Canvas(reuse).drawBitmap(out, 0, 0, src);
+                    out.recycle();
+                    out = reuse;
+                }
             }
             if (options != null) {
                 options.outWidth = outW;
                 options.outHeight = outH;
-                options.outConfig = Bitmap.Config.ARGB_8888;
+                options.outConfig = out.getConfig();
             }
             return out;
         }
@@ -207,10 +235,13 @@ public final class BitmapRegionDecoder {
     /**
      * Decodes {@code [left, top, right, bottom)} (inside the image) scaled to
      * {@code outWidth x outHeight}; a bitmap handle or 0, with {@code outInfo} as
-     * {@code BitmapFactory.nDecode}.
+     * {@code BitmapFactory.nDecode}. {@code reuse} is a handle from
+     * {@code Bitmap.retainForDecode} or 0: when the output fits in that bitmap as ARGB_8888,
+     * it is written at its top left (the bitmap keeps its size) and {@code reuse} is returned.
      */
     private static native long nDecodeRegion(long handle, int left, int top, int right,
-            int bottom, int outWidth, int outHeight, boolean mutable, int[] outInfo);
+            int bottom, int outWidth, int outHeight, boolean mutable, long reuse,
+            int[] outInfo);
 
     private static native void nFree(long handle);
 }

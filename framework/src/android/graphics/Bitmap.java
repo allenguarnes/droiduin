@@ -203,36 +203,43 @@ public final class Bitmap implements android.os.Parcelable {
 
     /**
      * Wraps a new native handle from a decode (see {@code BitmapFactory.nDecode}):
-     * {@code info} is {@code [width, height, opaque, chunk length]}.
+     * {@code info} is {@code [width, height, opaque, chunk length]}, then optionally the EXIF
+     * origin and the config's ordinal (ARGB_8888 without it).
      */
     @Internal
     public static Bitmap fromDecode(long handle, int[] info, boolean mutable, int density) {
-        return new Bitmap(handle, info[0], info[1], Config.ARGB_8888, mutable, info[2] == 0,
+        return new Bitmap(handle, info[0], info[1], decodedConfig(info), mutable, info[2] == 0,
                 density, info[3]);
     }
 
+    private static Config decodedConfig(int[] info) {
+        return info.length > 5 ? Config.values()[info[5]] : Config.ARGB_8888;
+    }
+
     /**
-     * A decode into this bitmap ({@code BitmapFactory.Options.inBitmap}): takes over native
-     * handle {@code handle} (see {@link #fromDecode}) as its pixels, reconfigured to the
-     * decoded size as AOSP's decoder does. Throws, freeing the handle, when the decoded pixels
-     * need more than this bitmap's allocation, as AOSP.
+     * Before a decode into this bitmap ({@code BitmapFactory.Options.inBitmap}): flushes
+     * pending draws and returns the native handle with one more reference, which the decode's
+     * native call drops (so the decode runs outside the handle lock); 0 if recycled.
      */
-    @Internal
-    public void adoptDecode(long handle, int[] info) {
-        if ((long) info[0] * info[1] * 4 > getAllocationByteCount()) {
-            synchronized (DisplayList.HANDLE_LOCK) {
-                nFree(handle);
-            }
-            throw new IllegalArgumentException("Problem decoding into existing bitmap");
-        }
+    long retainForDecode() {
         syncForWrite();
         synchronized (DisplayList.HANDLE_LOCK) {
-            nFree(mReleaser.handle);
-            mReleaser.handle = handle;
+            long h = mReleaser.handle;
+            if (h != 0) {
+                nRetain(h);
+            }
+            return h;
         }
+    }
+
+    /**
+     * After a decode wrote into this bitmap's allocation, laid out again at the decoded size
+     * and config (AOSP {@code reinitBitmap}): {@code info} as {@link #fromDecode}.
+     */
+    void reinit(int[] info) {
         mWidth = info[0];
         mHeight = info[1];
-        mConfig = Config.ARGB_8888;
+        mConfig = decodedConfig(info);
         mHasAlpha = info[2] == 0;
         mColorSpace = null;
         mChunkLoaded = info[3] == 0;
@@ -894,6 +901,16 @@ public final class Bitmap implements android.os.Parcelable {
 
     private static native void nFree(long handle);
 
+    /** One more reference on {@code handle}, for a native decode into it to drop. */
+    private static native void nRetain(long handle);
+
+    /**
+     * Lays the first allocation out again as {@code width x height} of {@code config}, in
+     * place, keeping its bytes; false if it is too small.
+     */
+    private static native boolean nReconfigure(long handle, int width, int height, int config,
+            boolean hasAlpha);
+
     private static native long nCopy(long handle, int width, int height, boolean filter);
 
     private static native int nGetPixel(long handle, int x, int y);
@@ -1144,8 +1161,8 @@ public final class Bitmap implements android.os.Parcelable {
         return mGainmap != null;
     }
     /**
-     * As AOSP, within the first allocation's size; ARGB_4444 becomes ARGB_8888. The pixels are
-     * undefined afterwards (AOSP reinterprets the memory; here it starts transparent).
+     * As AOSP: the same allocation laid out again, within its first size; ARGB_4444 becomes
+     * ARGB_8888. The pixels are undefined afterwards (the memory is reinterpreted).
      */
     public void reconfigure(int p0, int p1, android.graphics.Bitmap.Config p2) {
         checkRecycled("Can't call reconfigure() on a recycled bitmap");
@@ -1169,14 +1186,17 @@ public final class Bitmap implements android.os.Parcelable {
                     "Bitmap not large enough to support new configuration");
         }
         boolean alpha = config == Config.RGB_565 ? false : mHasAlpha || config == Config.ALPHA_8;
-        long h = nCreate(p0, p1, config.ordinal(), alpha);
-        if (h == 0) {
-            throw new OutOfMemoryError("cannot allocate a " + p0 + "x" + p1 + " bitmap");
-        }
         syncForWrite();
+        boolean fits;
         synchronized (DisplayList.HANDLE_LOCK) {
-            nFree(mReleaser.handle);
-            mReleaser.handle = h;
+            fits = nReconfigure(mReleaser.handle, p0, p1, config.ordinal(), alpha);
+        }
+        if (!fits) {
+            mConfig = old;
+            mWidth = oldW;
+            mHeight = oldH;
+            throw new IllegalArgumentException(
+                    "Bitmap not large enough to support new configuration");
         }
         mHasAlpha = alpha;
         mColorSpace = null;

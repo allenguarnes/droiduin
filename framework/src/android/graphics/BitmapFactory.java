@@ -25,9 +25,12 @@ import android.util.TypedValue;
  * Decodes PNG, JPEG, WebP, BMP, GIF (first frame), ICO and WBMP through Skia's codecs. Density
  * scaling follows AOSP ({@code inDensity}, {@code inTargetDensity}, {@code inScreenDensity},
  * {@code inScaled}) and happens at decode time, like AOSP's. Resource images decode natively
- * from the APK and are shared process-wide. A mutable {@code inBitmap} gets the decoded pixels
- * and is returned, as AOSP (image loaders such as Fresco check for it); resource decodes
- * ignore it. {@code inPreferredConfig} and color spaces are ignored (pixels are ARGB_8888).
+ * from the APK and are shared process-wide. {@code inSampleSize} gives AOSP's sizes (JPEG
+ * rounds up, PNG down, WebP to nearest), which image loaders size their pooled bitmaps by.
+ * A mutable {@code inBitmap} is decoded into as AOSP: its allocation is laid out again at the
+ * decoded size and config, and it is returned; a decode that fails with one set, or whose
+ * pixels don't fit it, throws. Resource decodes ignore it. {@code inPreferredConfig} RGB_565
+ * applies to opaque images; other configs and color spaces are ignored (ARGB_8888).
  */
 public class BitmapFactory {
     public BitmapFactory() {
@@ -143,19 +146,25 @@ public class BitmapFactory {
 
     private static Bitmap decode(byte[] data, int offset, int length, Rect outPadding,
             Options opts) {
-        int[] info = new int[5];
+        validate(opts);
+        int[] info = new int[6];
         boolean bounds = opts != null && opts.inJustDecodeBounds;
+        boolean mutable = opts != null && opts.inMutable;
         // AOSP decodes into a mutable inBitmap and returns it; an immutable one is ignored.
         Bitmap reuse = opts != null && opts.inBitmap != null && opts.inBitmap.isMutable()
                 ? opts.inBitmap : null;
-        long h = nDecode(data, offset, length, sourceDensity(opts), targetDensity(opts), bounds,
-                reuse != null || (opts != null && opts.inMutable), info);
+        boolean scales = scales(opts);
+        long retained = reuse != null ? reuse.retainForDecode() : 0;
+        long h = nDecode(data, offset, length, opts != null ? opts.inSampleSize : 1,
+                scales ? opts.inDensity : 0, scales ? opts.inTargetDensity : 0, bounds,
+                reuse != null || mutable,
+                opts != null && opts.inPreferredConfig == Bitmap.Config.RGB_565, retained, info);
         if (opts != null) {
             opts.outMimeType = mimeType(data, offset, length);
             if (opts.outMimeType != null) {
                 opts.outWidth = info[0];
                 opts.outHeight = info[1];
-                opts.outConfig = Bitmap.Config.ARGB_8888;
+                opts.outConfig = Bitmap.Config.values()[info[5]];
                 opts.origin = info[4];
             } else {
                 opts.outWidth = -1;
@@ -163,14 +172,39 @@ public class BitmapFactory {
             }
         }
         if (h == 0) {
+            // AOSP: no bitmap with inBitmap set, whatever the reason (too small an
+            // allocation, undecodable data, inJustDecodeBounds).
+            if (opts != null && opts.inBitmap != null) {
+                throw new IllegalArgumentException("Problem decoding into existing bitmap");
+            }
             return null;
         }
-        if (reuse != null) {
-            reuse.adoptDecode(h, info);
+        if (h == retained) {
+            reuse.reinit(info);
             return finish(reuse, outPadding, opts);
         }
-        return finish(Bitmap.fromDecode(h, info, opts != null && opts.inMutable,
-                Bitmap.DENSITY_NONE), outPadding, opts);
+        return finish(Bitmap.fromDecode(h, info, mutable, Bitmap.DENSITY_NONE), outPadding,
+                opts);
+    }
+
+    /** AOSP {@code Options.validate}, without its color space checks. */
+    private static void validate(Options opts) {
+        if (opts == null) {
+            return;
+        }
+        if (opts.inBitmap != null) {
+            if (opts.inBitmap.getConfig() == Bitmap.Config.HARDWARE) {
+                throw new IllegalArgumentException(
+                        "Bitmaps with Config.HARDWARE are always immutable");
+            }
+            if (opts.inBitmap.isRecycled()) {
+                throw new IllegalArgumentException("Cannot reuse a recycled Bitmap");
+            }
+        }
+        if (opts.inMutable && opts.inPreferredConfig == Bitmap.Config.HARDWARE) {
+            throw new IllegalArgumentException("Bitmaps with Config.HARDWARE cannot be "
+                    + "decoded into - they are immutable");
+        }
     }
 
     /**
@@ -200,17 +234,22 @@ public class BitmapFactory {
         return bitmap;
     }
 
+    /** Whether the decode scales by the densities (AOSP {@code doDecode}). */
+    private static boolean scales(Options opts) {
+        return opts != null && opts.inScaled && opts.inDensity != 0 && opts.inTargetDensity != 0
+                && opts.inDensity != opts.inScreenDensity;
+    }
+
     /**
-     * The density the native decode scales from: {@code inDensity} when scaling applies (AOSP
-     * {@code doDecode}), times {@code inSampleSize}; 0 for no scaling.
+     * For a resource decode, which takes densities only: the density it scales from,
+     * {@code inDensity} when scaling applies, times {@code inSampleSize}; 0 for no scaling.
      */
     static int sourceDensity(Options opts) {
         if (opts == null) {
             return 0;
         }
         int sample = Math.max(1, opts.inSampleSize);
-        if (opts.inScaled && opts.inDensity != 0 && opts.inTargetDensity != 0
-                && opts.inDensity != opts.inScreenDensity) {
+        if (scales(opts)) {
             return opts.inDensity * sample;
         }
         return sample > 1 ? DisplayMetrics.DENSITY_DEFAULT * sample : 0;
@@ -221,8 +260,7 @@ public class BitmapFactory {
         if (source == 0) {
             return 0;
         }
-        if (opts.inScaled && opts.inDensity != 0 && opts.inTargetDensity != 0
-                && opts.inDensity != opts.inScreenDensity) {
+        if (scales(opts)) {
             return opts.inTargetDensity;
         }
         return DisplayMetrics.DENSITY_DEFAULT;
@@ -286,11 +324,15 @@ public class BitmapFactory {
     }
 
     /**
-     * Decodes {@code data[offset, offset + length)}, scaling by
-     * {@code targetDensity / inDensity} when both are non-zero. Returns a bitmap handle, or 0
-     * when the data is not an image or only bounds were asked; {@code outInfo} gets
-     * {@code [width, height, opaque, nine-patch chunk length]}.
+     * Decodes {@code data[offset, offset + length)}, sampled by {@code sample}
+     * ({@code inSampleSize}) and then scaled by {@code targetDensity / inDensity} when both are
+     * non-zero; {@code rgb565} decodes an opaque image to RGB_565. Returns a bitmap handle, or
+     * 0 when the data is not an image or only bounds were asked; {@code outInfo} gets
+     * {@code [width, height, opaque, nine-patch chunk length, EXIF origin, config ordinal]}.
+     * {@code reuse} is a handle from {@code Bitmap.retainForDecode} or 0: the pixels then go
+     * into that bitmap's allocation and {@code reuse} is returned, or 0 if they don't fit.
      */
-    private static native long nDecode(byte[] data, int offset, int length, int inDensity,
-            int targetDensity, boolean boundsOnly, boolean mutable, int[] outInfo);
+    private static native long nDecode(byte[] data, int offset, int length, int sample,
+            int inDensity, int targetDensity, boolean boundsOnly, boolean mutable,
+            boolean rgb565, long reuse, int[] outInfo);
 }

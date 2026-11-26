@@ -1,7 +1,9 @@
 //! Native bitmaps behind `android.graphics.Bitmap`: pixel storage, decoding through Skia's
 //! codecs (PNG, JPEG, BMP, GIF, ICO, WBMP; no WebP in the pinned prebuilt), density scaling at
 //! decode time (AOSP `BitmapFactory.cpp`), nine-patch chunks, and a process-wide cache of
-//! decoded resource images.
+//! decoded resource images. A mutable bitmap's allocation can be laid out again in place
+//! (AOSP `Bitmap::reconfigure`), which is how a decode writes into an existing bitmap
+//! (`BitmapFactory.Options.inBitmap`).
 //!
 //! A handle is an `Arc<NativeBitmap>` pointer (`Arc::into_raw`); each Java `Bitmap` owns one
 //! strong count and drops it in `nFree` (recycle or cleaner). Replay never copies pixels per
@@ -19,8 +21,8 @@ use skia_safe::codec::{
     bmp_decoder, gif_decoder, ico_decoder, jpeg_decoder, png_decoder, wbmp_decoder, webp_decoder,
 };
 use skia_safe::{
-    AlphaType, Bitmap, Codec, Color, ColorType, Data, FilterMode, IRect, ISize, Image, ImageInfo,
-    MipmapMode, SamplingOptions, images,
+    AlphaType, Bitmap, Codec, Color, ColorType, Data, EncodedImageFormat, FilterMode, IRect, ISize,
+    Image, ImageInfo, MipmapMode, SamplingOptions, images,
 };
 
 use super::ninepatch;
@@ -41,6 +43,38 @@ const CONFIGS: [ColorType; 7] = [
 struct Pixels {
     bitmap: Bitmap,
     image: Option<Image>,
+    /// The first allocation, once the pixels were laid out again ([`Pixels::reconfigure`]):
+    /// `bitmap` is then a view of its memory.
+    backing: Option<Bitmap>,
+    /// Serialized nine-patch chunk (see [`ninepatch`]), scaled like the pixels.
+    chunk: Option<Box<[u8]>>,
+}
+
+impl Pixels {
+    /// AOSP `Bitmap::reconfigure`: lays the allocation out as `info` with tight rows, in
+    /// place. The pixels are whatever the memory held. False, with nothing changed, if the
+    /// bitmap is immutable or `info` needs more bytes than the first allocation has.
+    fn reconfigure(&mut self, info: &ImageInfo) -> bool {
+        if self.bitmap.is_immutable() || info.is_empty() {
+            return false;
+        }
+        let owner = self.backing.as_ref().unwrap_or(&self.bitmap);
+        let row_bytes = info.min_row_bytes();
+        if info.compute_byte_size(row_bytes) > owner.compute_byte_size() {
+            return false;
+        }
+        let mut view = Bitmap::new();
+        // SAFETY: `info` fits in `owner`'s pixel memory (checked above), which `backing` keeps
+        // allocated for as long as `bitmap` views it. The view stays mutable, so images of
+        // it are copies and never outlive the memory.
+        if !unsafe { view.install_pixels(info, owner.pixmap().addr().cast_mut(), row_bytes) } {
+            return false;
+        }
+        let first = std::mem::replace(&mut self.bitmap, view);
+        self.backing.get_or_insert(first);
+        self.image = None;
+        true
+    }
 }
 
 // SAFETY: an `SkBitmap` is a pixel pointer plus an atomically refcounted pixel ref. It is only
@@ -49,8 +83,6 @@ unsafe impl Send for Pixels {}
 
 pub(crate) struct NativeBitmap {
     pixels: Mutex<Pixels>,
-    /// Serialized nine-patch chunk (see [`ninepatch`]), scaled like the pixels.
-    chunk: Option<Box<[u8]>>,
 }
 
 impl NativeBitmap {
@@ -67,8 +99,9 @@ impl NativeBitmap {
             pixels: Mutex::new(Pixels {
                 bitmap,
                 image: None,
+                backing: None,
+                chunk,
             }),
-            chunk,
         }
     }
 
@@ -146,6 +179,44 @@ impl NativeBitmap {
         b.notify_pixels_changed();
         true
     }
+
+    /// A region decode into this bitmap (AOSP `RecyclingClippingPixelAllocator`): it keeps its
+    /// size and becomes N32 with alpha type `alpha`, and `f` writes a `size` N32 window at its
+    /// top left. False, with the layout unchanged, if the bitmap is immutable, smaller than
+    /// `size` or too small for N32, or if `f` fails.
+    pub(super) fn decode_window(
+        &self,
+        size: ISize,
+        alpha: AlphaType,
+        f: impl FnOnce(&mut Bitmap) -> bool,
+    ) -> bool {
+        let mut p = self.lock();
+        let old = p.bitmap.info().clone();
+        if size.width > old.width() || size.height > old.height() {
+            return false;
+        }
+        let info = ImageInfo::new_n32(old.dimensions(), alpha, None);
+        if !p.reconfigure(&info) {
+            return false;
+        }
+        let mut window = Bitmap::new();
+        // SAFETY: the window is the top left of the pixels just laid out (same row bytes, no
+        // larger), which the lock keeps in place while `f` runs.
+        let ok = unsafe {
+            window.install_pixels(
+                &info.with_dimensions(size),
+                p.bitmap.pixels(),
+                p.bitmap.row_bytes(),
+            )
+        } && f(&mut window);
+        if ok {
+            p.chunk = None;
+        } else {
+            p.reconfigure(&old);
+        }
+        p.bitmap.notify_pixels_changed();
+        ok
+    }
 }
 
 /// A decode result: the header info Java needs, and the pixels unless only bounds were asked.
@@ -155,28 +226,36 @@ pub(crate) struct Decoded {
     pub opaque: bool,
     /// EXIF orientation (`SkEncodedOrigin`, 1 = as stored); `ImageDecoder` applies it.
     pub origin: i32,
+    /// `Bitmap.Config` ordinal of the pixels.
+    pub config: i32,
+    /// New pixels; `None` for a bounds-only decode and for one into an existing bitmap.
     pub bitmap: Option<Arc<NativeBitmap>>,
 }
 
+/// `Bitmap.Config` ordinals a decode produces.
+const RGB_565: i32 = 1;
+pub(super) const ARGB_8888: i32 = 3;
+
 impl Decoded {
-    /// Writes `[width, height, opaque, chunk length, origin]` into Java's `outInfo`.
-    fn write_info(&self, env: &mut JNIEnv, out: &JIntArray) {
+    /// Writes `[width, height, opaque, chunk length, origin, config]` into Java's `outInfo`
+    /// (as much as it has room for); `reused` is the bitmap decoded into, if any.
+    fn write_info(&self, env: &mut JNIEnv, out: &JIntArray, reused: Option<&NativeBitmap>) {
         let chunk = self
             .bitmap
-            .as_ref()
-            .and_then(|b| b.chunk.as_ref())
-            .map_or(0, |c| c.len() as jint);
-        let _ = env.set_int_array_region(
-            out,
-            0,
-            &[
-                self.width,
-                self.height,
-                jint::from(self.opaque),
-                chunk,
-                self.origin,
-            ],
-        );
+            .as_deref()
+            .or(reused)
+            .and_then(|b| b.lock().chunk.as_ref().map(|c| c.len() as jint))
+            .unwrap_or(0);
+        let info = [
+            self.width,
+            self.height,
+            jint::from(self.opaque),
+            chunk,
+            self.origin,
+            self.config,
+        ];
+        let room = env.get_array_length(out).unwrap_or(0) as usize;
+        let _ = env.set_int_array_region(out, 0, &info[..room.min(info.len())]);
     }
 
     /// The Java handle: one strong count for the Java `Bitmap`, or 0 for a bounds-only decode.
@@ -202,36 +281,96 @@ pub(crate) fn codec(data: &[u8]) -> Option<Codec<'static>> {
     Codec::from_data_with_decoders(Data::new_copy(data), &decoders())
 }
 
-/// Decodes `data` to N32 pixels, scaled by `target_density / in_density` when both are
-/// non-zero and differ (rounded as AOSP: `int(size * scale + 0.5)`). `None` if the data is not
-/// a supported image.
-pub(crate) fn decode(
-    data: &[u8],
-    in_density: i32,
-    target_density: i32,
-    bounds_only: bool,
-    mutable: bool,
-) -> Option<Decoded> {
+/// What a decode asks for (`BitmapFactory.Options`).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Request {
+    /// `inSampleSize`; below 1 is 1.
+    pub sample: i32,
+    /// The decoded size scales by `target_density / in_density` when both are non-zero.
+    pub in_density: i32,
+    pub target_density: i32,
+    pub bounds_only: bool,
+    pub mutable: bool,
+    /// `inPreferredConfig` is RGB_565: an opaque image without a nine-patch chunk decodes to
+    /// it, as AOSP. Anything else is N32.
+    pub rgb565: bool,
+}
+
+/// AOSP's decoded size for `inSampleSize`: `SkAndroidCodec::getSampledDimensions` (JPEG
+/// rounds up at its native 1/2, 1/4 and 1/8, WebP rounds to nearest, others round down), then
+/// `BitmapFactory.cpp`'s fine scale to `size / sample` when that is off by more than a pixel.
+fn sampled_size(codec: &Codec, sample: i32) -> ISize {
+    let dims = codec.dimensions();
+    if sample <= 1 {
+        return dims;
+    }
+    let div =
+        |size: ISize, by: i32| ISize::new((size.width / by).max(1), (size.height / by).max(1));
+    let native = |by: i32| codec.get_scaled_dimensions(1.0 / by as f32);
+    let size = match codec.encoded_format() {
+        EncodedImageFormat::WEBP => native(sample),
+        EncodedImageFormat::JPEG => match [8, 4, 2].into_iter().find(|by| sample % by == 0) {
+            Some(by) => div(native(by), sample / by),
+            None => div(dims, sample),
+        },
+        _ => div(dims, sample),
+    };
+    let fine = |full: i32, got: i32| {
+        let exact = full / sample;
+        (full % sample == 0 && exact != got) || (exact + 1 != got && exact != got)
+    };
+    if fine(dims.width, size.width) || fine(dims.height, size.height) {
+        div(dims, sample)
+    } else {
+        size
+    }
+}
+
+/// Decodes `data` as `req` asks: sampled by `inSampleSize`, then scaled by the density ratio
+/// (rounded as AOSP: `int(size * scale + 0.5)`). With `reuse`, the pixels go into that
+/// bitmap's allocation, laid out again at the decoded size and config, and the result has no
+/// bitmap of its own. `None` if the data is not a supported image, or if `reuse` is immutable
+/// or its allocation is too small (it is then unchanged).
+pub(crate) fn decode(data: &[u8], req: &Request, reuse: Option<&NativeBitmap>) -> Option<Decoded> {
     let mut codec = codec(data)?;
     let dims = codec.dimensions();
+    let sample = req.sample.max(1);
+    let sampled = sampled_size(&codec, sample);
+    let (in_density, target_density) = (req.in_density, req.target_density);
     let scale = if in_density > 0 && target_density > 0 && in_density != target_density {
         target_density as f32 / in_density as f32
     } else {
         1.0
     };
-    let scaled = ISize::new(
-        ((dims.width as f32 * scale + 0.5) as i32).max(1),
-        ((dims.height as f32 * scale + 0.5) as i32).max(1),
-    );
+    let scaled = if scale != 1.0 {
+        ISize::new(
+            ((sampled.width as f32 * scale + 0.5) as i32).max(1),
+            ((sampled.height as f32 * scale + 0.5) as i32).max(1),
+        )
+    } else {
+        sampled
+    };
     let opaque = codec.info().alpha_type() == AlphaType::Opaque;
+    let want_565 = req.rgb565 && opaque;
+    let chunk = if want_565 || !req.bounds_only {
+        ninepatch::find(data)
+    } else {
+        None
+    };
+    let (config, color_type) = if want_565 && chunk.is_none() {
+        (RGB_565, ColorType::RGB565)
+    } else {
+        (ARGB_8888, ColorType::N32)
+    };
     let mut decoded = Decoded {
         width: scaled.width,
         height: scaled.height,
         opaque,
         origin: codec.origin() as i32,
+        config,
         bitmap: None,
     };
-    if bounds_only {
+    if req.bounds_only {
         return Some(decoded);
     }
     let alpha = if opaque {
@@ -240,41 +379,75 @@ pub(crate) fn decode(
         AlphaType::Premul
     };
     // Downscaling (density, inSampleSize): JPEG and WebP decode straight to a smaller size
-    // (JPEG in 1/8 steps, never below the target); other codecs report `dims`.
-    let decode_dims = if scale < 1.0 {
-        codec.get_scaled_dimensions(scale)
+    // (JPEG in 1/8 steps); other codecs report `dims`.
+    let fit =
+        (scaled.width as f32 / dims.width as f32).max(scaled.height as f32 / dims.height as f32);
+    let decode_dims = if fit < 1.0 {
+        codec.get_scaled_dimensions(fit)
     } else {
         dims
     };
-    let info = ImageInfo::new_n32(decode_dims, alpha, None);
-    let mut bitmap = alloc(&info)?;
-    {
-        let mut pm = bitmap.peek_pixels()?;
-        let row_bytes = pm.row_bytes();
-        let bytes = pm.bytes_mut()?;
-        use skia_safe::codec::Result as R;
-        match codec.get_pixels_with_options(&info, bytes, row_bytes, None) {
-            R::Success | R::IncompleteInput | R::ErrorInInput => {}
-            _ => return None,
-        }
-    }
-    if scaled != decode_dims {
-        let dst = alloc(&info.with_dimensions(scaled))?;
-        let mut dst_pm = dst.peek_pixels()?;
-        let sampling = SamplingOptions::new(FilterMode::Linear, MipmapMode::None);
-        if !bitmap.pixmap().scale_pixels(&mut dst_pm, sampling) {
-            return None;
-        }
-        bitmap = dst;
-    }
-    let chunk = ninepatch::find(data).map(|mut c| {
-        if scale != 1.0 {
-            c.scale(scale);
+    let info = ImageInfo::new(scaled, color_type, alpha, None);
+    let chunk = chunk.map(|mut c| {
+        if scale != 1.0 || sample != 1 {
+            c.scale(scale / sample as f32);
         }
         c.serialize().into_boxed_slice()
     });
-    decoded.bitmap = Some(Arc::new(NativeBitmap::new(bitmap, chunk, !mutable)));
+    if let Some(reuse) = reuse {
+        let mut p = reuse.lock();
+        let old = p.bitmap.info().clone();
+        if !p.reconfigure(&info) {
+            return None;
+        }
+        if !fill(&mut codec, decode_dims, &p.bitmap) {
+            p.reconfigure(&old);
+            return None;
+        }
+        p.chunk = chunk;
+        p.bitmap.notify_pixels_changed();
+    } else {
+        let bitmap = alloc(&info)?;
+        if !fill(&mut codec, decode_dims, &bitmap) {
+            return None;
+        }
+        decoded.bitmap = Some(Arc::new(NativeBitmap::new(bitmap, chunk, !req.mutable)));
+    }
     Some(decoded)
+}
+
+/// Decodes the image at `decode_dims` (a size the codec offers) into every pixel of `dst`:
+/// straight into its memory when the size matches and the codec writes its color type, else
+/// through N32 pixels scaled (linear) or converted. Incomplete input counts as decoded.
+fn fill(codec: &mut Codec, decode_dims: ISize, dst: &Bitmap) -> bool {
+    use skia_safe::codec::Result as R;
+    let decoded = |r: R| matches!(r, R::Success | R::IncompleteInput | R::ErrorInInput);
+    let Some(mut dst_pm) = dst.peek_pixels() else {
+        return false;
+    };
+    let info = dst.info();
+    if decode_dims == info.dimensions() {
+        let row_bytes = dst_pm.row_bytes();
+        let direct = dst_pm
+            .bytes_mut()
+            .is_some_and(|b| decoded(codec.get_pixels_with_options(info, b, row_bytes, None)));
+        if direct || info.color_type() == ColorType::N32 {
+            return direct;
+        }
+    }
+    let tmp_info = ImageInfo::new_n32(decode_dims, info.alpha_type(), None);
+    let Some(tmp) = alloc(&tmp_info) else {
+        return false;
+    };
+    let Some(mut tmp_pm) = tmp.peek_pixels() else {
+        return false;
+    };
+    let row_bytes = tmp_pm.row_bytes();
+    let ok = tmp_pm
+        .bytes_mut()
+        .is_some_and(|b| decoded(codec.get_pixels_with_options(&tmp_info, b, row_bytes, None)));
+    let sampling = SamplingOptions::new(FilterMode::Linear, MipmapMode::None);
+    ok && tmp.pixmap().scale_pixels(&mut dst_pm, sampling)
 }
 
 pub(super) fn alloc(info: &ImageInfo) -> Option<Bitmap> {
@@ -330,10 +503,16 @@ pub(crate) fn decode_shared(
             height,
             opaque,
             origin: 1,
+            config: ARGB_8888,
             bitmap: Some(b),
         });
     }
-    let decoded = decode(&load()?, in_density, target_density, false, false)?;
+    let req = Request {
+        in_density,
+        target_density,
+        ..Request::default()
+    };
+    let decoded = decode(&load()?, &req, None)?;
     if let Some(b) = &decoded.bitmap {
         let mut map = SHARED.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, w| w.strong_count() > 0);
@@ -365,8 +544,42 @@ pub(super) extern "system" fn create<'l>(
         .map_or(0, |b| Arc::into_raw(Arc::new(b)) as jlong)
 }
 
-/// A transparent mutable bitmap; `None` if the size is invalid or allocation fails.
-fn new_bitmap(width: i32, height: i32, config: i32, has_alpha: bool) -> Option<NativeBitmap> {
+/// `Bitmap.nRetain(h)`: one more count on a live handle, for a decode into the bitmap
+/// ([`decode_byte_array`], `region_decoder::decode_region`), which drops it.
+pub(super) extern "system" fn retain<'l>(_: JNIEnv<'l>, _: JClass<'l>, h: jlong) {
+    // SAFETY: Java passes its live handle, under the display list handle lock.
+    unsafe { Arc::increment_strong_count(h as *const NativeBitmap) };
+}
+
+/// Takes over the count `Bitmap.nRetain` added to handle `h` (0 is none).
+///
+/// # Safety
+/// A non-zero `h` must hold a count from [`retain`] that nothing else drops.
+pub(super) unsafe fn retained(h: jlong) -> Option<Arc<NativeBitmap>> {
+    // SAFETY: per the contract.
+    (h != 0).then(|| unsafe { Arc::from_raw(h as *const NativeBitmap) })
+}
+
+/// `Bitmap.nReconfigure(h, width, height, config, hasAlpha)`: lays the allocation out again
+/// in place ([`Pixels::reconfigure`]); false if it does not fit.
+pub(super) extern "system" fn reconfigure<'l>(
+    _: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    width: jint,
+    height: jint,
+    config: jint,
+    has_alpha: jboolean,
+) -> jboolean {
+    // SAFETY: Java passes its live handle.
+    let mut p = unsafe { from_handle(h) }.lock();
+    let ok = p.reconfigure(&config_info(width, height, config, has_alpha != 0));
+    p.bitmap.notify_pixels_changed();
+    jboolean::from(ok)
+}
+
+/// The pixel layout of a `width x height` bitmap of `Bitmap.Config` ordinal `config`.
+fn config_info(width: i32, height: i32, config: i32, has_alpha: bool) -> ImageInfo {
     let ct = usize::try_from(config)
         .ok()
         .and_then(|c| CONFIGS.get(c))
@@ -377,7 +590,12 @@ fn new_bitmap(width: i32, height: i32, config: i32, has_alpha: bool) -> Option<N
     } else {
         AlphaType::Premul
     };
-    let bitmap = alloc(&ImageInfo::new((width, height), ct, alpha, None))?;
+    ImageInfo::new((width, height), ct, alpha, None)
+}
+
+/// A transparent mutable bitmap; `None` if the size is invalid or allocation fails.
+fn new_bitmap(width: i32, height: i32, config: i32, has_alpha: bool) -> Option<NativeBitmap> {
+    let bitmap = alloc(&config_info(width, height, config, has_alpha))?;
     bitmap.erase_color(Color::TRANSPARENT);
     Some(NativeBitmap::new(bitmap, None, false))
 }
@@ -655,7 +873,7 @@ pub(super) extern "system" fn ninepatch_chunk<'l>(
     h: jlong,
 ) -> jbyteArray {
     // SAFETY: Java passes its live handle.
-    match &unsafe { from_handle(h) }.chunk {
+    match &unsafe { from_handle(h) }.lock().chunk {
         Some(c) => env
             .byte_array_from_slice(c)
             .map_or(std::ptr::null_mut(), JByteArray::into_raw),
@@ -712,7 +930,9 @@ pub(super) extern "system" fn compress<'l>(
 // ---- JNI: android.graphics.BitmapFactory ----
 
 /// Decodes `data[offset..offset + length]`; 0 (and no exception) if it is not an image or
-/// only bounds were asked. `outInfo` gets `[width, height, opaque, chunk length]`.
+/// only bounds were asked. `outInfo` gets `[width, height, opaque, chunk length, origin,
+/// config]`. `reuse` is a handle Java retained for this call (0 for none): the pixels go into
+/// that bitmap and its handle is returned, or 0 if it is too small.
 #[allow(clippy::too_many_arguments)]
 pub(super) extern "system" fn decode_byte_array<'l>(
     mut env: JNIEnv<'l>,
@@ -720,12 +940,17 @@ pub(super) extern "system" fn decode_byte_array<'l>(
     data: JByteArray<'l>,
     offset: jint,
     length: jint,
+    sample: jint,
     in_density: jint,
     target_density: jint,
     bounds_only: jboolean,
     mutable: jboolean,
+    rgb565: jboolean,
+    reuse: jlong,
     out: JIntArray<'l>,
 ) -> jlong {
+    // SAFETY: Java retained `reuse` for this call.
+    let reused = unsafe { retained(reuse) };
     let Ok(n) = usize::try_from(length) else {
         return 0;
     };
@@ -738,24 +963,40 @@ pub(super) extern "system" fn decode_byte_array<'l>(
     }
     // SAFETY: i8 and u8 have the same layout.
     let bytes = unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast::<u8>(), n) };
-    let decoded = decode(
-        bytes,
+    let req = Request {
+        sample,
         in_density,
         target_density,
-        bounds_only != 0,
-        mutable != 0,
-    );
-    hand_over(&mut env, decoded, &out)
+        bounds_only: bounds_only != 0,
+        mutable: mutable != 0,
+        rgb565: rgb565 != 0,
+    };
+    // AOSP sizes the image without looking at the bitmap to reuse.
+    let target = reused.as_deref().filter(|_| !req.bounds_only);
+    let decoded = decode(bytes, &req, target);
+    hand_over_reused(&mut env, decoded, target.map(|b| (b, reuse)), &out)
 }
 
 /// Writes a decode result to Java: `outInfo`, then the handle (0 for none).
 pub(crate) fn hand_over(env: &mut JNIEnv, decoded: Option<Decoded>, out: &JIntArray) -> jlong {
-    match decoded {
-        Some(d) => {
-            d.write_info(env, out);
-            d.into_handle()
-        }
-        None => 0,
+    hand_over_reused(env, decoded, None, out)
+}
+
+/// [`hand_over`] for a decode that may have gone into `reused` (the bitmap and its Java
+/// handle): a result without pixels of its own then returns that handle.
+pub(super) fn hand_over_reused(
+    env: &mut JNIEnv,
+    decoded: Option<Decoded>,
+    reused: Option<(&NativeBitmap, jlong)>,
+    out: &JIntArray,
+) -> jlong {
+    let Some(d) = decoded else {
+        return 0;
+    };
+    d.write_info(env, out, reused.map(|r| r.0));
+    match (&d.bitmap, reused) {
+        (None, Some((_, handle))) => handle,
+        _ => d.into_handle(),
     }
 }
 
@@ -797,28 +1038,122 @@ mod tests {
     #[test]
     fn decode_scales_by_density() {
         let data = png(10, 6, Color::RED);
-        let d = decode(&data, 160, 320, false, false).unwrap();
+        let density = |in_density, target_density, bounds_only| Request {
+            in_density,
+            target_density,
+            bounds_only,
+            ..Request::default()
+        };
+        let plain = Request::default();
+        let d = decode(&data, &density(160, 320, false), None).unwrap();
         assert_eq!((d.width, d.height), (20, 12));
         let b = d.bitmap.unwrap();
         assert_eq!(b.lock().bitmap.dimensions(), ISize::new(20, 12));
         assert_eq!(b.lock().bitmap.get_color((19, 11)), Color::RED);
         // 1.5x rounds like AOSP: int(10 * 1.5 + 0.5) = 15, int(6 * 1.5 + 0.5) = 9.
-        let d = decode(&data, 320, 480, true, false).unwrap();
+        let d = decode(&data, &density(320, 480, true), None).unwrap();
         assert_eq!((d.width, d.height), (15, 9));
         assert!(d.bitmap.is_none(), "bounds only");
-        assert!(decode(b"garbage", 0, 0, false, false).is_none());
+        assert!(decode(b"garbage", &plain, None).is_none());
         let jpeg = encoded(8, 8, Color::BLUE, EncodedImageFormat::JPEG);
-        let d = decode(&jpeg, 0, 0, false, false).expect("JPEG decoder present");
+        let d = decode(&jpeg, &plain, None).expect("JPEG decoder present");
         assert_eq!((d.width, d.height, d.opaque), (8, 8, true));
         // A JPEG downscale decodes at the reduced size directly.
         let jpeg = encoded(64, 40, Color::BLUE, EncodedImageFormat::JPEG);
-        let d = decode(&jpeg, 640, 160, false, false).unwrap();
+        let d = decode(&jpeg, &density(640, 160, false), None).unwrap();
         assert_eq!((d.width, d.height), (16, 10));
         let c = d.bitmap.unwrap().lock().bitmap.get_color((8, 5));
         assert!(c.b() > 240 && c.r() < 16 && c.g() < 16, "{c:?}");
         let webp = encoded(8, 8, Color::BLUE, EncodedImageFormat::WEBP);
-        let d = decode(&webp, 0, 0, false, false).expect("WebP decoder present");
+        let d = decode(&webp, &plain, None).expect("WebP decoder present");
         assert_eq!((d.width, d.height), (8, 8));
+    }
+
+    #[test]
+    fn sample_size_rounds_as_aosp() {
+        let size = |format, sample| {
+            let data = encoded(101, 51, Color::BLUE, format);
+            let req = Request {
+                sample,
+                ..Request::default()
+            };
+            let d = decode(&data, &req, None).unwrap();
+            let dims = d.bitmap.unwrap().lock().bitmap.dimensions();
+            assert_eq!((d.width, d.height), (dims.width, dims.height));
+            (d.width, d.height)
+        };
+        // PNG rounds down, JPEG up at its native scales, WebP to nearest.
+        assert_eq!(size(EncodedImageFormat::PNG, 2), (50, 25));
+        assert_eq!(size(EncodedImageFormat::JPEG, 2), (51, 26));
+        assert_eq!(size(EncodedImageFormat::JPEG, 3), (33, 17));
+        assert_eq!(size(EncodedImageFormat::WEBP, 2), (51, 26));
+        assert_eq!(size(EncodedImageFormat::PNG, 200), (1, 1));
+        // Sampling, then density: int(50 * 1.5 + 0.5) = 75, int(25 * 1.5 + 0.5) = 38.
+        let req = Request {
+            sample: 2,
+            in_density: 160,
+            target_density: 240,
+            bounds_only: true,
+            ..Request::default()
+        };
+        let d = decode(&png(101, 51, Color::RED), &req, None).unwrap();
+        assert_eq!((d.width, d.height), (75, 38));
+    }
+
+    #[test]
+    fn decode_into_existing_allocation() {
+        let reuse = new_bitmap(20, 10, ARGB_8888, true).unwrap();
+        let first = reuse.lock().bitmap.pixmap().addr();
+        let d = decode(&png(6, 4, Color::RED), &Request::default(), Some(&reuse)).unwrap();
+        assert!(d.bitmap.is_none());
+        {
+            let p = reuse.lock();
+            assert_eq!(p.bitmap.dimensions(), ISize::new(6, 4));
+            assert_eq!(p.bitmap.pixmap().addr(), first, "same allocation");
+            assert_eq!(p.bitmap.row_bytes(), 24);
+            assert_eq!(p.bitmap.get_color((5, 3)), Color::RED);
+        }
+        // Larger than the decode before it, still inside the first allocation; RGB_565 for an
+        // opaque image when asked.
+        let req = Request {
+            rgb565: true,
+            ..Request::default()
+        };
+        let jpeg = encoded(20, 20, Color::BLUE, EncodedImageFormat::JPEG);
+        let d = decode(&jpeg, &req, Some(&reuse)).unwrap();
+        assert_eq!((d.width, d.height, d.config), (20, 20, RGB_565));
+        {
+            let p = reuse.lock();
+            assert_eq!(p.bitmap.pixmap().addr(), first);
+            assert_eq!(p.bitmap.color_type(), ColorType::RGB565);
+            let c = p.bitmap.get_color((19, 19));
+            assert!(c.b() > 240 && c.r() < 16 && c.g() < 16, "{c:?}");
+        }
+        assert!(reuse.image().is_some());
+        // Too small (20x20 N32 in 800 bytes), not an image, immutable: unchanged.
+        assert!(decode(&jpeg, &Request::default(), Some(&reuse)).is_none());
+        assert!(decode(b"garbage", &req, Some(&reuse)).is_none());
+        assert_eq!(reuse.lock().bitmap.color_type(), ColorType::RGB565);
+        let fixed = decode(&png(2, 2, Color::RED), &Request::default(), None).unwrap();
+        let small = png(1, 1, Color::RED);
+        assert!(decode(&small, &Request::default(), fixed.bitmap.as_deref()).is_none());
+    }
+
+    #[test]
+    fn region_window_keeps_the_size() {
+        let b = new_bitmap(8, 8, 1, false).unwrap(); // RGB_565: 128 bytes
+        assert!(!b.decode_window(ISize::new(2, 2), AlphaType::Premul, |_| true));
+        let b = new_bitmap(8, 8, ARGB_8888, true).unwrap();
+        assert!(!b.decode_window(ISize::new(9, 2), AlphaType::Opaque, |_| true));
+        assert!(b.decode_window(ISize::new(3, 2), AlphaType::Opaque, |w| {
+            w.erase_color(Color::GREEN);
+            w.dimensions() == ISize::new(3, 2)
+        }));
+        let p = b.lock();
+        assert_eq!(p.bitmap.dimensions(), ISize::new(8, 8));
+        assert_eq!(p.bitmap.alpha_type(), AlphaType::Opaque);
+        assert_eq!(p.bitmap.get_color((2, 1)), Color::GREEN);
+        assert_ne!(p.bitmap.get_color((3, 1)), Color::GREEN);
     }
 
     #[test]
