@@ -37,7 +37,8 @@ import android.widget.Toast;
  * A long-press on the Dialog button opens a dialog with an EditText, whose text OK logs, and a
  * Spinner, whose dropdown (a popup of the dialog) logs the picked item. With
  * -Dpopup.dialog=1 the dialog opens from onCreate (for headless
- * snapshots). With -Dpopup.crash=1 the PopupMenu's Gamma item throws (for the explorer
+ * snapshots); with -Dpopup.hold=<ms> too, a pre-draw listener cancels the Activity's draws for
+ * that long, as a splash screen's keep-on-screen condition does. With -Dpopup.crash=1 the PopupMenu's Gamma item throws (for the explorer
  * check). With -Dpopup.actionbar=1 the Activity runs on Theme.Material.Light, whose window
  * decor has the framework action bar: the label as title, a subtitle, the up button and an
  * options menu with one action item and two overflow items. With -Dpopup.picker=date or =time
@@ -120,6 +121,25 @@ public class MainActivity extends Activity {
         registerForContextMenu(findViewById(R.id.toast));
         if (System.getProperty("popup.dialog") != null) {
             showDialog();
+        }
+        final String hold = System.getProperty("popup.hold");
+        if (hold != null) {
+            // As androidx SplashScreen's keep-on-screen condition: the Activity's draws are
+            // canceled until the time is up, while a dialog shows.
+            final long until = android.os.SystemClock.uptimeMillis() + Long.parseLong(hold);
+            final View content = findViewById(android.R.id.content);
+            content.getViewTreeObserver().addOnPreDrawListener(
+                    new android.view.ViewTreeObserver.OnPreDrawListener() {
+                        @Override
+                        public boolean onPreDraw() {
+                            if (android.os.SystemClock.uptimeMillis() < until) {
+                                return false;
+                            }
+                            content.getViewTreeObserver().removeOnPreDrawListener(this);
+                            Log.d(TAG, "hold released");
+                            return true;
+                        }
+                    });
         }
         if (System.getProperty("popup.location") != null) {
             showLocationPopups();
