@@ -412,7 +412,7 @@ fn main() {
             eprintln!("hub: page {}", page.title());
             let later = later.clone();
             let speech = cx.new(|cx| SpeechPage::new(&prefix, prefs.clone(), cx));
-            let components = cx.new(|cx| ComponentsPage::new(&prefix, prefs.clone(), cx));
+            let components = cx.new(|cx| ComponentsPage::new(&prefix, prefs.clone(), window, cx));
             let hub = cx.new(|cx| {
                 cx.spawn_in(window, async move |hub: gpui::WeakEntity<Hub>, cx| {
                     while let Ok(args) = later.recv().await {
