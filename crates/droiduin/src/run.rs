@@ -19,6 +19,9 @@
 //! broker runs it so): no window and no launcher activity until an activity starts, so apps
 //! without one run too; the framework attaches to the broker and ends the process once
 //! nothing runs in it. A running app gets `--background` as its launch message instead.
+//! With `--process <name>` the work is for that process of the app (a service or provider
+//! with an `android:process` of its own): the main process, which takes the launch either
+//! way, has the supervisor start it.
 //!
 //! `--log` (desktop entries and the hub launch apps with it) sends the process's stdout and
 //! stderr, Java, Rust and native code alike, to `log/<pkg>.log` in the prefix, keeping two
@@ -118,11 +121,17 @@ pub fn run(args: &[String]) -> Result<()> {
         .unwrap_or_default();
     tune_malloc();
     let (mut log, mut detailed, mut background, mut args) = (false, false, false, args);
+    let mut process = None;
     while let [flag, rest @ ..] = args {
-        match flag.as_str() {
-            "--log" => log = true,
-            "--verbose" => detailed = true,
-            "--background" => background = true,
+        match (flag.as_str(), rest) {
+            ("--log", _) => log = true,
+            ("--verbose", _) => detailed = true,
+            ("--background", _) => background = true,
+            ("--process", [name, rest @ ..]) => {
+                process = Some(name.clone());
+                args = rest;
+                continue;
+            }
             _ => break,
         }
         args = rest;
@@ -135,6 +144,10 @@ pub fn run(args: &[String]) -> Result<()> {
     if background {
         // The Launcher's (and a running app's launch message's) marker; no intent options.
         intent.args = vec!["--background".to_owned()];
+        // The process the broker has work for, when not the main one.
+        if let Some(process) = process {
+            intent.args.extend(["--process".to_owned(), process]);
+        }
     }
     let mut prefix = Prefix::from_env()?;
     // The sandbox binds parts of the prefix at their paths: use the ones the kernel sees.
@@ -289,8 +302,18 @@ pub fn run(args: &[String]) -> Result<()> {
         .iter()
         .map(|p| prefix.app_dir(&p.name))
         .collect();
+    // As the broker counts them (`Index::processes`). An APK run without an install is no
+    // package to the broker, which then can't reach its services and providers in other
+    // processes: only its activities get processes, as without an index.
+    let index = system::index::Index::read(&app_dir);
     let mut processes = vec![manifest.package.clone()];
-    processes.extend(manifest.processes.iter().cloned());
+    match uid.is_none() || index.components.is_empty() {
+        true => processes.extend(manifest.processes.iter().cloned()),
+        false => {
+            let names = index.processes(&manifest.package);
+            processes.extend(names.into_iter().map(str::to_owned));
+        }
+    }
     processes.truncate(supervisor::MAX_PROCESSES);
     let (entered, role) = sandbox.enter(sandbox::Setup {
         ro,
@@ -300,6 +323,10 @@ pub fn run(args: &[String]) -> Result<()> {
         processes: &processes,
         listener: Some(std::os::fd::AsFd::as_fd(&primary)),
     });
+    opts.push(format!(
+        "-Ddroiduin.processes.activity={}",
+        manifest.processes.join(",")
+    ));
     let primary = process_setup(role, primary, &processes, &mut opts, &mut intent)?;
     if role.start != Start::First {
         // Translated by the first process, unless that failed.
@@ -438,8 +465,9 @@ fn process_setup(
             token
         }
         _ => {
-            opts.push("-Ddroiduin.process.envelope=1".to_owned());
-            supervisor::first_token()?
+            let (token, kind) = supervisor::first_envelope()?;
+            opts.push(format!("-Ddroiduin.process.envelope={kind}"));
+            token
         }
     };
     // SAFETY: the process is single-threaded here (no other thread reads the environment).

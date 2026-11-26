@@ -13,22 +13,27 @@ import java.io.IOException;
 
 /**
  * This process's application thread: the binder through which droiduin-system's activity
- * manager ({@link AmClient}) asks it to host the app's components for other apps (start,
+ * manager ({@link AmClient}) asks it to host the app's components for other apps, and its
+ * services and providers for the app's other processes ({@link Processes}) (start,
  * stop, bind and unbind services, run manifest receivers, hand out a provider, start an
  * activity, send one of its PendingIntents another app sent, run an account request for its
  * authenticator). Only the broker holds it, and every call is checked to come from the broker
  * itself (the system uid it stamps its own calls with). Calls run on the main thread, as on
  * Android.
  *
- * <p>The main process attaches ({@link #attach}) when the broker starts the app in the
- * background ({@code droiduin run --background}: no window until an activity starts), when
- * the broker asks a running app to (a launch message), or when its task ends while a
- * foreground service runs. An attached process does not end with its last activity: once
+ * <p>A process attaches ({@link #attach}) when the broker starts the app in the background
+ * for it ({@code droiduin run --background [--process <name>]}: no window until an activity
+ * starts) or asks a running app for it (a launch message, which the main process passes to
+ * another process as an envelope, starting it if needed); the main process also when its
+ * task ends while a foreground service runs. A process asked while it is attached attaches
+ * again: the broker that asks is not the one it knew (that one ended, and this process did
+ * not reach its successor). An attached process does not end with its last activity: once
  * nothing needs it for {@link #IDLE_MS}, it asks the broker to detach, which refuses while
  * work for it is under way, and exits; the broker starts it again for later work. What needs
  * it, as Android's process importance counts it: an activity task, a foreground service, a
- * binding from another app, a receiver or account request running, or a started service.
- * Bindings the app made to its own services don't count (AOSP's OomAdjuster skips a
+ * binding from another app or another of the app's processes, a receiver or account
+ * request running, or a started service.
+ * Bindings a process made to its own services don't count (AOSP's OomAdjuster skips a
  * process's bindings to itself): such a process is cached on Android, and exits here.
  *
  * <p>Background limits (API 26+), as AOSP's ActiveServices.stopInBackgroundLocked: a
@@ -76,21 +81,18 @@ public final class AppThread extends Binder {
         sMain = new Handler(main);
     }
 
-    /** Takes cross-app work from now on (main process only); whether the broker agreed. */
+    /**
+     * Takes droiduin-system's work for this process from now on (again, when it was
+     * attached: see the class doc); whether the broker agreed.
+     */
     public static boolean attach() {
         synchronized (sLock) {
-            if (sAttached) {
-                return true;
-            }
-            if (!Processes.isMainProcess()) {
-                Log.w(TAG, "Only the main process hosts components for other apps");
-                return false;
-            }
             if (sInstance == null) {
                 sInstance = new AppThread();
             }
             Parcel p = Parcel.obtain();
             p.writeStrongBinder(sInstance);
+            p.writeString(Processes.isMainProcess() ? null : Processes.name());
             sAttached = AmClient.callInt(AmClient.ATTACH, p, AmClient.RESULT_FAILED)
                     == AmClient.RESULT_OK;
             if (!sAttached) {
@@ -114,7 +116,7 @@ public final class AppThread extends Binder {
         attach();
     }
 
-    /** Whether the process hosts components for other apps (it then outlives its task). */
+    /** Whether the process hosts components for others (it then outlives its task). */
     static boolean attached() {
         synchronized (sLock) {
             return sAttached;

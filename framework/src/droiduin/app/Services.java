@@ -18,7 +18,7 @@ import java.util.List;
 import java.util.concurrent.Executor;
 
 /**
- * The app's services, all in this process and on its main thread, with no activity manager.
+ * The app's services of this process, on its main thread, with no activity manager.
  * {@code startService}, {@code stopService}, {@code bindService} and {@code unbindService}
  * resolve the intent now (explicit, else the app's own {@code <service>} intent filters) and
  * update the service's state; its callbacks run from the main loop afterwards, in Android's
@@ -29,9 +29,10 @@ import java.util.concurrent.Executor;
  * neither started nor bound with {@code BIND_AUTO_CREATE}. Binders are the service's own
  * objects: {@code onServiceConnected} hands over exactly what {@code onBind} returned.
  * Services live as long as the process (started ones of a process in the background are
- * stopped by background limits, see {@link AppThread}); nothing restarts them. A service of another of the
- * app's processes ({@link Processes}) is started there if that process runs; binding and
- * stopping stay in this process. Services declared {@code android:isolatedProcess} are
+ * stopped by background limits, see {@link AppThread}); nothing restarts them. A service of
+ * another of the app's processes ({@link Processes}) is started, stopped and bound there
+ * through droiduin-system, as another app's is ({@link RemoteServices}): its binder is a
+ * proxy, and its process starts in the background if it does not run. Services declared {@code android:isolatedProcess} are
  * refused (start returns null, bind false): see {@link #refuseIsolated}. An intent none of the
  * app's services takes goes to another app's service through droiduin-system
  * ({@link RemoteServices}).
@@ -165,10 +166,8 @@ public final class Services {
         }
         final Intent copy = new Intent(intent).setComponent(
                 new ComponentName(info.packageName, info.name));
-        int process = Processes.indexOf(info.processName);
-        if (process != Processes.index()) {
-            Processes.startService(process, copy);
-            return copy.getComponent();
+        if (!Processes.isLocal(info)) {
+            return AmClient.startService(copy);
         }
         final Record r;
         final int startId;
@@ -195,6 +194,10 @@ public final class Services {
         if (info == null) {
             return RemoteServices.mayBeRemote(intent, sApp.getPackageName())
                     && AmClient.stopService(intent);
+        }
+        if (!Processes.isLocal(info)) {
+            return AmClient.stopService(new Intent(intent).setComponent(
+                    new ComponentName(info.packageName, info.name)));
         }
         synchronized (sLock) {
             Record r = sRecords.get(info.name);
@@ -244,6 +247,11 @@ public final class Services {
         }
         if (refuseIsolated(info, "bind", intent)) {
             return false;
+        }
+        if (!Processes.isLocal(info)) {
+            return RemoteServices.bind(new Intent(intent).setComponent(
+                    new ComponentName(info.packageName, info.name)), connection, flags,
+                    executor, sMain);
         }
         final Record r;
         final Binding b;

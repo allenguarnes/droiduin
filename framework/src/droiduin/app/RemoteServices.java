@@ -15,9 +15,10 @@ import java.util.IdentityHashMap;
 import java.util.concurrent.Executor;
 
 /**
- * Services of other apps, through droiduin-system's activity manager ({@link AmClient}).
+ * Services of other apps, and of the app's other processes ({@link Processes}), through
+ * droiduin-system's activity manager ({@link AmClient}).
  *
- * <p>Client side: a {@code bindService} the app's own services don't take goes to the
+ * <p>Client side: a {@code bindService} the services of this process don't take goes to the
  * broker with a {@link Dispatcher}, the connection's binder (AOSP's
  * {@code LoadedApk.ServiceDispatcher.InnerConnection}), on which the broker later calls
  * {@code connected} (the service's binder, or none: {@code onNullBinding}) and
@@ -122,11 +123,12 @@ final class RemoteServices {
                 }
             }
         }
+        // The bindings hosted now: those the new broker asks for later stay.
+        final java.util.ArrayList<Long> ids;
+        synchronized (sHosted) {
+            ids = new java.util.ArrayList<>(sHosted.keySet());
+        }
         new Handler(android.os.Looper.getMainLooper()).post(() -> {
-            java.util.ArrayList<Long> ids;
-            synchronized (sHosted) {
-                ids = new java.util.ArrayList<>(sHosted.keySet());
-            }
             for (Long id : ids) {
                 hostUnbind(id);
             }

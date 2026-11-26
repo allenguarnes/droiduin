@@ -262,7 +262,9 @@ public final class ActivityTask {
     public static void startActivities(Activity caller, Intent[] intents, int requestCode) {
         ActivityTask task = sCurrent;
         if (task == null) {
-            throw new IllegalStateException("No activity task in this process");
+            // A process started in the background (for a service or provider of it).
+            Launcher.startWithoutTask(intents);
+            return;
         }
         if (task.mEnded) {
             // The app outlived its task (an overlay window kept it): a new task, as for a

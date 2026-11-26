@@ -640,8 +640,11 @@ public final class Launcher {
         warmJdkCaches();
         final boolean headless = "1".equals(System.getProperty("droiduin.headless"))
                 || System.getenv("WAYLAND_DISPLAY") == null;
-        // Started by droiduin-system for another app: no window until an activity starts.
-        final boolean background = args.length > 8 && BACKGROUND.equals(args[8]);
+        // Started for droiduin-system (by it, or by the main process it asked, with an
+        // envelope): no window until an activity starts.
+        final int startKind = Processes.startKind();
+        final boolean background = startKind == Processes.ATTACH
+                || startKind == 0 && args.length > 8 && BACKGROUND.equals(args[8]);
         final ContextImpl.SharedResources resources = new ContextImpl.SharedResources(apkPath,
                 System.getProperty("droiduin.framework_res"), defaultMetrics(headless));
         Permissions.init(packageName, resources::requestedPermissions);
@@ -680,10 +683,16 @@ public final class Launcher {
         sState = new AppState(access, packageName, apkPath, dataDir, loader, mainLooper,
                 resources, app, pm, activityClass, theme, label, headless);
         if (background) {
-            Log.i(TAG, "Started in the background for another app");
+            Log.i(TAG, "Started in the background for another app or process");
             startLaunches(packageName, null, mainLooper);
             Processes.startInbox(new Handler(mainLooper), loader);
             AppThread.attach();
+            if (startKind == 0 && args.length > 10) {
+                // ponytail: a start for another process comes up here in the main process,
+                // which passes it on and exits when idle; the supervisor could start that
+                // process first if the extra start (one VM, a few hundred ms) matters.
+                attachFor(args[10]);
+            }
             Looper.loop();
             return;
         }
@@ -694,25 +703,25 @@ public final class Launcher {
         java.util.ArrayList<android.content.pm.ActivityInfo> belowInfos =
                 new java.util.ArrayList<>();
         java.util.ArrayList<Intent> belowIntents = new java.util.ArrayList<>();
-        if (Processes.startedByEnvelope()) {
-            Processes.Envelope first = Processes.receive(loader);
-            if (first != null && first.kind == Processes.ACTIVITY) {
-                Log.i(TAG, "Started by another process of the app");
-                ActivityTask.offerActivationToken(first.token);
-                for (Intent i : first.intents) {
-                    java.util.List<android.content.pm.ResolveInfo> found = pm.queryOwn(i,
-                            android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
-                    if (found.isEmpty()) {
-                        Log.w(TAG, "No activity handles " + i);
-                        continue;
-                    }
-                    if (info != null) {
-                        belowInfos.add(info);
-                        belowIntents.add(intent);
-                    }
-                    info = found.get(0).activityInfo;
-                    intent = i.setComponent(new ComponentName(packageName, info.name));
+        // Its activities' envelope waits in the inbox.
+        final Processes.Envelope first = startKind == Processes.ACTIVITY
+                ? Processes.receive(loader) : null;
+        if (first != null) {
+            Log.i(TAG, "Started by another process of the app");
+            ActivityTask.offerActivationToken(first.token);
+            for (Intent i : first.intents) {
+                java.util.List<android.content.pm.ResolveInfo> found = pm.queryOwn(i,
+                        android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+                if (found.isEmpty()) {
+                    Log.w(TAG, "No activity handles " + i);
+                    continue;
                 }
+                if (info != null) {
+                    belowInfos.add(info);
+                    belowIntents.add(intent);
+                }
+                info = found.get(0).activityInfo;
+                intent = i.setComponent(new ComponentName(packageName, info.name));
             }
         }
         if (info == null && !Processes.isMainProcess()) {
@@ -798,6 +807,30 @@ public final class Launcher {
         openLaunchTask(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
 
+    /**
+     * {@code startActivity} in a process that never had a task (any thread): the app's
+     * activity of another process starts there, one of this process in a new task, and
+     * anything else goes to other apps.
+     */
+    static void startWithoutTask(Intent[] intents) {
+        final Intent last = intents[intents.length - 1];
+        java.util.List<android.content.pm.ResolveInfo> found = sState.pm.queryOwn(last,
+                android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+        if (found.isEmpty()) {
+            if (!RemoteActivities.start(null, last, -1)) {
+                throw new android.content.ActivityNotFoundException(
+                        "No Activity found to handle " + last);
+            }
+            return;
+        }
+        int process = Processes.indexOf(found.get(0).activityInfo.processName);
+        if (process != Processes.index()) {
+            Processes.startActivities(process, intents, null);
+            return;
+        }
+        new Handler(sState.mainLooper).post(() -> startNewTask(last));
+    }
+
     /** Main thread: a new task for a launch's {@code intent}, or the launcher activity. */
     private static void openLaunchTask(Intent intent) {
         AppState st = sState;
@@ -875,14 +908,27 @@ public final class Launcher {
         }
     }
 
+    /**
+     * Main process: droiduin-system has work for process {@code name} of the app (null: this
+     * one), which attaches to it ({@code --background [--process <name>]}).
+     */
+    private static void attachFor(String name) {
+        int index = name == null ? 0 : Processes.indexOf(name);
+        if (index == 0) {
+            AppThread.attach();
+        } else {
+            Processes.attach(index);
+        }
+    }
+
     private static void postLaunch(final String[] message) {
         sLaunchHandler.post(new Runnable() {
             @Override
             public void run() {
                 String token = message[0].isEmpty() ? null : message[0];
-                if (message.length == 2 && BACKGROUND.equals(message[1])) {
+                if (message.length >= 2 && BACKGROUND.equals(message[1])) {
                     // droiduin-system has work for this app (see AppThread).
-                    AppThread.attach();
+                    attachFor(message.length > 3 ? message[3] : null);
                     return;
                 }
                 Intent intent = message.length == 1 ? null

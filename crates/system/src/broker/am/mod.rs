@@ -13,12 +13,18 @@
 //! another.
 //!
 //! Processes: an app process attaches when it first hosts or uses cross-app components. Work
-//! for a package whose process isn't attached waits in its queue while the broker starts it
-//! (`droiduin run --background <pkg>`: no window, no launcher activity, sandboxed as any run;
-//! a running app gets it as a launch message and attaches). A background process exits when
+//! for a process that isn't attached waits in its queue while the broker starts it
+//! (`droiduin run --background [--process <name>] <pkg>`: no window, no launcher activity,
+//! sandboxed as any run; a running app gets it as a launch message, and the process attaches,
+//! again if it was attached to a broker that is gone). A background process exits when
 //! it is idle (no started or bound service, receiver, activity or call in progress), after
 //! asking the broker ([`DETACH`]), which refuses while work for it is under way, so nothing
 //! sent to it is lost. Starts that don't attach within [`START_TIMEOUT`] fail their work.
+//!
+//! A package's services and providers that declare an `android:process` of their own run in
+//! that process (`Index::processes`), which attaches under its name; everything else runs in
+//! the main process. Each has its own entry ([`proc_key`]), and a package's own requests for
+//! a service or provider of another of its processes come here like another app's.
 //!
 //! An app started for an activity start gets the display environment of the connection that
 //! asked (its HELLO; else the latest one with a display), so its window opens where the caller
@@ -56,12 +62,13 @@ use system::accounts::{
 };
 use system::parcel;
 use system::{
+    index::Component,
     intent::Intent,
     protocol::{self, Frame, Header, Object},
 };
 
 use self::{
-    packages::{Packages, SYSTEM_UID},
+    packages::{Package, Packages, SYSTEM_UID},
     parcel::{Reader, Writer},
 };
 use super::{Broker, Id, Refusal, table::Table};
@@ -147,7 +154,24 @@ struct Outgoing {
     binding: Option<Id>,
 }
 
-/// A package's process, as far as the activity manager knows.
+/// The key in [`Am::procs`] of the process component `c` of package `p` runs in: the package
+/// for its main process, `<package>/<process name>` for another of its processes.
+fn proc_key(p: &Package, c: &Component) -> String {
+    match p.index.processes(&p.name).contains(&c.process.as_str()) {
+        true => format!("{}/{}", p.name, c.process),
+        false => p.name.clone(),
+    }
+}
+
+/// A process key's package and, for a process other than the main one, its name.
+fn key_parts(key: &str) -> (&str, Option<&str>) {
+    match key.split_once('/') {
+        Some((package, process)) => (package, Some(process)),
+        None => (key, None),
+    }
+}
+
+/// One of a package's processes, as far as the activity manager knows.
 #[derive(Default)]
 struct Proc {
     /// The attached connection and its application thread.
@@ -166,6 +190,7 @@ pub(crate) struct Am {
     packages: Packages,
     /// The `droiduin` executable that starts apps.
     droiduin: Option<PathBuf>,
+    /// By process key ([`proc_key`]).
     procs: HashMap<String, Proc>,
     bindings: Table<services::Binding>,
     receivers: Table<broadcasts::Registered>,
@@ -271,7 +296,7 @@ impl Broker {
         let mut r = Reader::new(frame.data);
         let reply = match h.code {
             ATTACH => self.am_attach(&caller, frame, &mut r),
-            DETACH => Some(self.am_detach(&caller)),
+            DETACH => Some(self.am_detach(caller.conn)),
             START_SERVICE => self.am_start_service(&caller, frame, &mut r, fds),
             STOP_SERVICE => self.am_stop_service(&caller, frame, &mut r, fds),
             BIND_SERVICE => self.am_bind_service(&caller, frame, &mut r, fds),
@@ -482,28 +507,23 @@ impl Broker {
         }
     }
 
-    /// Calls `package`'s application thread now if its process is attached, else queues the
+    /// Calls the application thread of process `key` now if it is attached, else queues the
     /// call and starts the process in the background.
-    fn am_schedule(&mut self, package: &str, out: Outgoing) {
-        self.am_schedule_with(package, out, None);
+    fn am_schedule(&mut self, key: &str, out: Outgoing) {
+        self.am_schedule_with(key, out, None);
     }
 
     /// [`Broker::am_schedule`], starting the process with display environment `env` (for an
     /// activity start) when it doesn't run.
-    fn am_schedule_with(
-        &mut self,
-        package: &str,
-        out: Outgoing,
-        env: Option<Vec<(String, String)>>,
-    ) {
-        let proc = self.am.procs.entry(package.to_owned()).or_default();
+    fn am_schedule_with(&mut self, key: &str, out: Outgoing, env: Option<Vec<(String, String)>>) {
+        let proc = self.am.procs.entry(key.to_owned()).or_default();
         if let (Some(conn), Some(thread), false) = (proc.conn, proc.thread, proc.detaching) {
             self.am_send(conn, thread, out.code, &out.data, &[], out.payload);
             return;
         }
         proc.queue.push_back(out);
         if proc.conn.is_none() && proc.deadline.is_none() {
-            self.am_start_process(package, env.as_deref());
+            self.am_start_process(key, env.as_deref());
         }
     }
 
@@ -516,9 +536,10 @@ impl Broker {
         }
     }
 
-    /// Starts `package` in the background (see the module doc), with display environment
+    /// Starts process `key` in the background (see the module doc), with display environment
     /// `env` in place of the broker's own when given.
-    fn am_start_process(&mut self, package: &str, env: Option<&[(String, String)]>) {
+    fn am_start_process(&mut self, key: &str, env: Option<&[(String, String)]>) {
+        let (package, process) = key_parts(key);
         let started = self.am.droiduin.as_ref().map(|droiduin| {
             let mut command = Command::new(droiduin);
             if let Some(env) = env.filter(|e| !e.is_empty()) {
@@ -528,6 +549,9 @@ impl Broker {
                 command.envs(env.iter().map(|(k, v)| (k, v)));
             }
             command.args(["run", "--log", "--background"]);
+            if let Some(process) = process {
+                command.args(["--process", process]);
+            }
             // The framework the apps of this broker run with (`droiduin run` exports it, and
             // the broker inherits it from the app that started it); else the prefix's.
             if let Some(framework) = std::env::var_os(FRAMEWORK_ENV).filter(|f| !f.is_empty()) {
@@ -554,11 +578,11 @@ impl Broker {
             Some(Ok(child)) => {
                 // Reaped by the kernel: the broker ignores SIGCHLD (`main`).
                 drop(child);
-                if let Some(p) = self.am.procs.get_mut(package) {
+                if let Some(p) = self.am.procs.get_mut(key) {
                     p.deadline = Some(Instant::now() + START_TIMEOUT);
                 }
                 if crate::verbose() {
-                    eprintln!("I/droiduin-system: starting {package}");
+                    eprintln!("I/droiduin-system: starting {key}");
                 }
             }
             other => {
@@ -566,17 +590,32 @@ impl Broker {
                     Some(Err(e)) => e.to_string(),
                     _ => "no droiduin executable".to_owned(),
                 };
-                eprintln!("W/droiduin-system: {package} not started: {why}");
-                self.am_fail_queue(package);
+                eprintln!("W/droiduin-system: {key} not started: {why}");
+                self.am_fail_queue(key);
             }
         }
     }
 
-    /// `ATTACH(application thread)`: the caller's process takes cross-app work.
+    /// `ATTACH(application thread, process name)`: the caller's process takes work for
+    /// others; the name is null for the package's main process. A process attached already
+    /// (to a broker before this one, as far as it knows) attaches again.
     fn am_attach(&mut self, caller: &Caller, frame: &Frame, r: &mut Reader) -> Option<Vec<u8>> {
         let node = self.am_node(caller.conn, frame, r.object()?)?;
+        let key = match r.string().flatten() {
+            None => Some(caller.package.clone()),
+            Some(process) => self
+                .am
+                .packages
+                .get(&caller.package)
+                .filter(|p| p.index.processes(&p.name).contains(&process.as_str()))
+                .map(|p| format!("{}/{process}", p.name)),
+        };
+        let Some(key) = key else {
+            self.am_drop_unheld(node);
+            return Some(Writer::new().int(RESULT_FAILED).data.clone());
+        };
         self.am_hold(node);
-        let proc = self.am.procs.entry(caller.package.clone()).or_default();
+        let proc = self.am.procs.entry(key.clone()).or_default();
         let old = proc.thread.replace(node);
         proc.conn = Some(caller.conn);
         proc.deadline = None;
@@ -584,11 +623,13 @@ impl Broker {
         if let Some(old) = old {
             self.unref(old);
         }
-        self.am_results_attached(&caller.package, caller.conn);
+        if key == caller.package {
+            self.am_results_attached(&caller.package, caller.conn);
+        }
         let queue = self
             .am
             .procs
-            .get_mut(&caller.package)
+            .get_mut(&key)
             .map(|p| std::mem::take(&mut p.queue))
             .unwrap_or_default();
         for out in queue {
@@ -599,40 +640,39 @@ impl Broker {
 
     /// `DETACH()`: the caller's process wants to exit; 1 when it may (nothing is under way
     /// for it), 0 when it must stay.
-    fn am_detach(&mut self, caller: &Caller) -> Vec<u8> {
-        let busy = self.am_busy(&caller.package, caller.conn);
-        if !busy
-            && let Some(p) = self.am.procs.get_mut(&caller.package)
-            && p.conn == Some(caller.conn)
-        {
+    fn am_detach(&mut self, conn: Id) -> Vec<u8> {
+        let Some(key) = self.am_attached_key(conn) else {
+            return Writer::new().int(1).data.clone();
+        };
+        let busy = self.am_busy(&key, conn);
+        if !busy && let Some(p) = self.am.procs.get_mut(&key) {
             p.detaching = true;
         }
         Writer::new().int(i32::from(!busy)).data.clone()
     }
 
-    /// Whether work for `package`'s process `conn` is under way: calls queued for it,
+    /// The key of the process attached as `conn`.
+    fn am_attached_key(&self, conn: Id) -> Option<String> {
+        let mut procs = self.am.procs.iter();
+        procs.find_map(|(key, p)| (p.conn == Some(conn)).then(|| key.clone()))
+    }
+
+    /// Whether work for process `key`, attached as `conn`, is under way: calls queued for it,
     /// bindings it hasn't answered or still serves, receivers it hasn't finished, providers
     /// it was asked for.
-    fn am_busy(&self, package: &str, conn: Id) -> bool {
-        self.am
-            .procs
-            .get(package)
-            .is_some_and(|p| !p.queue.is_empty())
+    fn am_busy(&self, key: &str, conn: Id) -> bool {
+        self.am.procs.get(key).is_some_and(|p| !p.queue.is_empty())
             || self
                 .am
                 .bindings
                 .iter()
-                .any(|(_, b)| b.package == package && !b.dead)
+                .any(|(_, b)| b.proc == key && !b.dead)
             || self
                 .am
                 .broadcasts
                 .iter()
-                .any(|(_, b)| b.current_package() == Some(package))
-            || self
-                .am
-                .provider_waits
-                .iter()
-                .any(|(_, w)| w.package == package)
+                .any(|(_, b)| b.current_package() == Some(key))
+            || self.am.provider_waits.iter().any(|(_, w)| w.proc == key)
             || self
                 .am
                 .results
@@ -640,9 +680,10 @@ impl Broker {
                 .any(|(_, r)| r.target_conn == Some(conn))
     }
 
-    /// Fails the queued work of `package`, whose process won't come.
-    fn am_fail_queue(&mut self, package: &str) {
-        let queue = match self.am.procs.get_mut(package) {
+    /// Fails the queued work of process `key`, which won't come. (Receivers, activity
+    /// results and account sessions are the main process's: its key is the package.)
+    fn am_fail_queue(&mut self, key: &str) {
+        let queue = match self.am.procs.get_mut(key) {
             Some(p) => {
                 p.deadline = None;
                 std::mem::take(&mut p.queue)
@@ -654,10 +695,10 @@ impl Broker {
                 self.am_release(p);
             }
         }
-        self.am_bindings_failed(package);
-        self.am_broadcasts_failed(package);
-        self.am_provider_waits_failed(package);
-        self.am_results_failed(package, None);
+        self.am_bindings_failed(key);
+        self.am_broadcasts_failed(key);
+        self.am_provider_waits_failed(key);
+        self.am_results_failed(key, None);
     }
 
     /// Time passed: starts that didn't attach fail, receivers that didn't finish are
@@ -678,12 +719,13 @@ impl Broker {
         self.reap();
     }
 
-    /// `conn` closed (`c` was its package): its process, its bindings, receivers, waits and
-    /// results go; work queued for its package starts a new process.
-    pub(super) fn am_closed(&mut self, conn: Id, package: &str) {
+    /// `conn` closed: the process attached as it, its bindings, receivers, waits and results
+    /// go; work queued for that process starts a new one.
+    pub(super) fn am_closed(&mut self, conn: Id) {
+        let key = self.am_attached_key(conn);
         let mut restart = false;
-        if let Some(p) = self.am.procs.get_mut(package)
-            && p.conn == Some(conn)
+        if let Some(key) = key.as_deref()
+            && let Some(p) = self.am.procs.get_mut(key)
         {
             p.conn = None;
             // After a granted detach nothing was under way for it, and what came since
@@ -699,32 +741,24 @@ impl Broker {
                 self.unref(n);
             }
             if crashed {
-                self.am_bindings_target_died(package);
-                self.am_broadcasts_target_died(package);
-                self.am_provider_waits_failed(package);
-                self.am_results_failed(package, Some(conn));
+                self.am_bindings_target_died(key);
+                self.am_broadcasts_target_died(key);
+                self.am_provider_waits_failed(key);
+                self.am_results_failed(key, Some(conn));
             }
         }
         self.am_bindings_client_died(conn);
         self.am_receivers_died(conn);
         self.am_provider_waits_client_died(conn);
         self.am_results_caller_died(conn);
-        let starting = self
-            .am
-            .procs
-            .get(package)
-            .is_some_and(|p| p.deadline.is_some());
-        if restart && !starting {
-            self.am_start_process(package, None);
-        }
-        if self
-            .am
-            .procs
-            .get(package)
-            .is_some_and(|p| p.conn.is_none() && p.queue.is_empty() && p.deadline.is_none())
+        if let Some(key) = key.as_deref()
+            && restart
+            && self.am.procs.get(key).is_some_and(|p| p.deadline.is_none())
         {
-            self.am.procs.remove(package);
+            self.am_start_process(key, None);
         }
+        let procs = &mut self.am.procs;
+        procs.retain(|_, p| p.conn.is_some() || !p.queue.is_empty() || p.deadline.is_some());
     }
 
     /// `CHECK_PERMISSION(permission, uid)`: 0 when `uid` holds it, -1 otherwise

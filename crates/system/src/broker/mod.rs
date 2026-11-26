@@ -908,7 +908,7 @@ impl Broker {
         for node in c.by_node.into_keys() {
             self.unref(node);
         }
-        self.am_closed(conn, &c.package);
+        self.am_closed(conn);
         self.reap();
     }
 

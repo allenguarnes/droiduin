@@ -1,14 +1,17 @@
-//! The app's processes: one per `android:process` name that declares an activity
-//! (`Manifest::processes`, after the main process, index 0), each its own JVM; components of
-//! any other process name run in the main process. The supervisor, a single-threaded process
-//! with no VM (PID 1 of a sandboxed app's PID namespace, else the `run` process itself), forks
-//! them and carries one-way envelopes between them; there is no Binder.
+//! The app's processes: one per `android:process` name of its activities, services and
+//! providers (`system::index::Index::processes`, after the main process, index 0), each its
+//! own JVM; components of any name past [`MAX_PROCESSES`] run in the main process. The
+//! supervisor, a single-threaded process with no VM (PID 1 of a sandboxed app's PID
+//! namespace, else the `run` process itself), forks them on demand and carries one-way
+//! envelopes between them; their Binder calls to each other go through `droiduin-system`,
+//! as between apps.
 //!
-//! An app process asks for an activity or service start in another process over the control
-//! socket, a `SOCK_SEQPACKET` socket shared by all of them: a request is a little-endian `u16`
-//! header, then an envelope of at most [`MAX_ENVELOPE`] bytes. The header's low 15 bits index
-//! the process list; [`IF_RUNNING`] drops the envelope when that process does not run instead
-//! of starting it; [`SIGNAL`] is a signal for another app process (`Process.killProcess`), with
+//! An app process asks for an activity start in another process, or for that process to
+//! attach to `droiduin-system` (which has a service or provider of it to reach), over the
+//! control socket, a `SOCK_SEQPACKET` socket shared by all of them: a request is a
+//! little-endian `u16` header, then an envelope of at most [`MAX_ENVELOPE`] bytes. The header
+//! indexes the process list, and a process that does not run is started for its envelope;
+//! [`SIGNAL`] is a signal for another app process (`Process.killProcess`), with
 //! its pid and signal number as two `i32`s, refused for any pid the supervisor did not start. A
 //! SIGKILL is waited for before the next request, so a start that follows it (ProcessPhoenix:
 //! kill the main process, then start it again) finds the process gone. [`STOP`] ends the
@@ -28,7 +31,8 @@
 //! `SOCK_SEQPACKET` pair made when it was forked; a process that does not run is forked with
 //! the envelope already in its inbox ([`Start::Envelope`]), and its startup reads it there.
 //! Envelopes come from the framework (`droiduin.app.Processes`): the xdg-activation token, a
-//! NUL, then a `Parcel`; only [`first_token`] looks into one, in the new process.
+//! NUL, binder names, a NUL, then a `Parcel` that starts with the envelope's kind; only
+//! [`first_envelope`] looks into one, in the new process.
 //!
 //! Requests run one at a time in arrival order, and a process's requests are all handled
 //! before its exit counts, so a process may start another and exit at once (crash screens).
@@ -54,11 +58,9 @@ use std::{
 };
 
 /// Most processes an app gets; the manifest's further process names run in the main process.
-pub(crate) const MAX_PROCESSES: usize = 16;
+pub(crate) const MAX_PROCESSES: usize = system::index::MAX_PROCESSES;
 /// Largest envelope: one socket message (the default socket buffer holds ~208 KiB).
 pub(crate) const MAX_ENVELOPE: usize = 200 * 1024;
-/// Header bit: deliver only to a running process, never start it.
-pub(crate) const IF_RUNNING: u16 = 0x8000;
 /// Header of a signal request.
 pub(crate) const SIGNAL: u16 = u16::MAX;
 /// Header of a stop request.
@@ -99,8 +101,7 @@ struct Channel {
 
 static CHANNEL: OnceLock<Channel> = OnceLock::new();
 
-/// Sends `envelope` for process `header` (an index, maybe with [`IF_RUNNING`]) to the
-/// supervisor. Returns once it is queued: the sender may exit right after.
+/// Sends `envelope` for process `header` (its index) to the supervisor. Returns once it is queued: the sender may exit right after.
 pub(crate) fn send(header: u16, envelope: &[u8]) -> io::Result<()> {
     if envelope.len() > MAX_ENVELOPE {
         return Err(io::Error::new(
@@ -166,8 +167,9 @@ pub(crate) fn receive() -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-/// The activation token of the envelope waiting in the inbox (left there), empty for none.
-pub(crate) fn first_token() -> io::Result<String> {
+/// The activation token (empty for none) and the kind of the envelope waiting in the inbox
+/// (left there).
+pub(crate) fn first_envelope() -> io::Result<(String, u8)> {
     let inbox = channel()?.inbox.as_raw_fd();
     let mut buf = vec![0u8; 4096];
     // SAFETY: recv(2) into a live buffer of its length; MSG_PEEK leaves the message queued.
@@ -176,8 +178,16 @@ pub(crate) fn first_token() -> io::Result<String> {
         return Err(io::Error::last_os_error());
     }
     buf.truncate(n as usize);
-    let end = buf.iter().position(|&b| b == 0).unwrap_or(0);
-    Ok(String::from_utf8_lossy(&buf[..end]).into_owned())
+    Ok(token_and_kind(&buf))
+}
+
+/// An envelope's token and kind: the token ends at the first NUL, the binder names at the
+/// second, and the parcel after them starts with the kind (0 when the peeked part is short).
+fn token_and_kind(envelope: &[u8]) -> (String, u8) {
+    let mut parts = envelope.splitn(3, |&b| b == 0);
+    let token = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
+    let kind = parts.nth(1).and_then(|parcel| parcel.first().copied());
+    (token, kind.unwrap_or(0))
 }
 
 fn channel() -> io::Result<&'static Channel> {
@@ -211,22 +221,10 @@ fn send_on(fd: &OwnedFd, msg: &[u8], flags: libc::c_int) -> io::Result<()> {
 /// A checked request (see the module docs).
 #[derive(Debug, PartialEq)]
 enum Request<'a> {
-    Deliver {
-        index: usize,
-        if_running: bool,
-        envelope: &'a [u8],
-    },
-    Signal {
-        pid: i32,
-        sig: i32,
-    },
-    Stop {
-        now: bool,
-    },
-    Closing {
-        pid: i32,
-        pending: bool,
-    },
+    Deliver { index: usize, envelope: &'a [u8] },
+    Signal { pid: i32, sig: i32 },
+    Stop { now: bool },
+    Closing { pid: i32, pending: bool },
 }
 
 /// Checks request `msg` for a list of `count` processes.
@@ -262,7 +260,7 @@ fn parse(msg: &[u8], count: usize) -> Result<Request<'_>, &'static str> {
         }
         return Ok(Request::Signal { pid, sig });
     }
-    let index = (header & !IF_RUNNING) as usize;
+    let index = header as usize;
     if index >= count {
         return Err("no such process");
     }
@@ -274,7 +272,6 @@ fn parse(msg: &[u8], count: usize) -> Result<Request<'_>, &'static str> {
     }
     Ok(Request::Deliver {
         index,
-        if_running: header & IF_RUNNING != 0,
         envelope: body,
     })
 }
@@ -452,18 +449,13 @@ impl Supervisor<'_> {
                         c.closing = pending.then(|| Instant::now() + CLOSING_SILENCE);
                     }
                 }
-                Ok(Request::Deliver {
-                    index,
-                    if_running,
-                    envelope,
-                }) => match &self.children[index] {
+                Ok(Request::Deliver { index, envelope }) => match &self.children[index] {
                     // Not waiting on a stuck process: the supervisor serves them all.
                     Some(c) => {
                         if let Err(e) = send_on(&c.inbox, envelope, libc::MSG_DONTWAIT) {
                             eprintln!("W/droiduin: envelope for {} lost: {e}", self.names[index]);
                         }
                     }
-                    None if if_running => {}
                     None => {
                         if let Some(role) = self.start(index, Start::Envelope, Some(envelope)) {
                             return Some(role);
@@ -741,19 +733,9 @@ mod tests {
             parse(&msg, 2),
             Ok(Request::Deliver {
                 index: 1,
-                if_running: false,
                 envelope: b"env"
             })
         );
-        let msg = request(1 | IF_RUNNING, b"env");
-        assert!(matches!(
-            parse(&msg, 2),
-            Ok(Request::Deliver {
-                index: 1,
-                if_running: true,
-                ..
-            })
-        ));
         assert_eq!(parse(&request(2, b"env"), 2), Err("no such process"));
         assert_eq!(parse(&request(0x7ffe, b"env"), 2), Err("no such process"));
         assert_eq!(parse(&request(0, b""), 2), Err("empty envelope"));
@@ -828,8 +810,13 @@ mod tests {
             control: a,
             inbox: b,
         });
-        assert_eq!(first_token().unwrap(), "tok");
+        assert_eq!(first_envelope().unwrap(), ("tok".to_owned(), 0));
         assert_eq!(receive().unwrap().unwrap(), b"tok\0rest");
+        assert_eq!(
+            token_and_kind(b"tok\0a\nb\0\x02\0\0\0"),
+            ("tok".to_owned(), 2)
+        );
+        assert_eq!(token_and_kind(b"\0\0\x01\0\0\0x"), (String::new(), 1));
         send_on(&channel().unwrap().control, &big, 0).unwrap();
         assert_eq!(receive().unwrap().unwrap(), big);
     }

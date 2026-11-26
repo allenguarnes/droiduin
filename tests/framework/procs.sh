@@ -1,12 +1,14 @@
 #!/bin/sh
-# End-to-end multi-process test: the procs test APK (tests/apks/procs) runs headless, sandboxed
-# and with DROIDUIN_NO_USERNS=1, through one session:
-# - the main process starts a service of a process name without activities (:worker), which
-#   runs in the main process, and fails to kill a process that is not the app's (a sleep this
-#   test started, which lives on);
-# - once created, that service restarts the app as ProcessPhoenix does: an activity in
+# End-to-end multi-process test: the procs test APK (tests/apks/procs), installed, runs
+# headless, sandboxed and with DROIDUIN_NO_USERNS=1, through one session:
+# - the main process binds a service of a process name without activities (:worker): the
+#   supervisor starts that process for it (asked by droiduin-system), the binder is a proxy
+#   and answers with :worker's own pid; the main process also fails to kill a process that is
+#   not the app's (a sleep this test started, which lives on);
+# - started, that service restarts the app as ProcessPhoenix does: an activity in
 #   :phoenix kills the main process (exit 137), starts it again and exits; the new main
-#   process has its own statics;
+#   process has its own statics; :worker, its client gone and its service stopped, exits
+#   idle (exit 0);
 # - the new main process crashes; its crash handler opens a crash screen in :crash and exits
 #   with 10; the crash screen starts a service of :crash, in its own process;
 # - a `droiduin run` while only the crash screen runs reaches a new main process, whose
@@ -24,12 +26,17 @@ export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
 sh tests/apks/procs/build.sh > /dev/null
 sh tests/build.sh -p droiduin
 
+sh tests/build.sh -p system
+
 t=$PWD/target/framework-tests/procs
 apk=$PWD/tests/apks/procs/build/procs.apk
 pkg=com.example.procs
 d=$PWD/target/debug/droiduin
 rm -rf "$t"
 mkdir -p "$t/home"
+# One prefix for both sessions: droiduin-system, which may outlive the first, serves the
+# prefix it started with.
+root=$t/prefix
 # Nothing of the desktop session: no bus is reachable.
 export HOME="$t/home" XDG_DATA_HOME="$t/xdg"
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$t/no-bus" DBUS_SYSTEM_BUS_ADDRESS="unix:path=$t/no-bus"
@@ -46,6 +53,8 @@ victim=$!
 run=
 trap 'kill $victim $run 2>/dev/null || true' EXIT
 
+DROIDUIN_ROOT="$root" "$d" install --framework target/framework "$apk" > /dev/null 2>&1
+
 fail=0
 check() { # check <mode> <what> <want> <got>
     if [ "$3" != "$4" ]; then
@@ -61,44 +70,48 @@ check() { # check <mode> <what> <want> <got>
 session() {
     mode=$1
     shift
-    root=$t/$mode
-    log=$root.log
+    log=$t/$mode.log
+    rm -f "$root/data/data/$pkg/files/stage"
     env "$@" DROIDUIN_ROOT="$root" timeout 180 "$d" run --framework target/framework \
-        -J-Ddroiduin.headless=1 "$apk" --component .MainActivity --ei "victim=$victim" > "$log" 2>&1 &
+        -J-Ddroiduin.headless=1 "$pkg" --component .MainActivity --ei "victim=$victim" > "$log" 2>&1 &
     run=$!
     for _ in $(seq 600); do
         grep -q "D/Procs: crash screen pid" "$log" && break
         sleep 0.1
     done
     env "$@" DROIDUIN_ROOT="$root" timeout 60 "$d" run --framework target/framework \
-        -J-Ddroiduin.headless=1 "$apk" --component .MainActivity --extra from=desktop \
-        > "$root.second.log" 2>&1 || true
+        -J-Ddroiduin.headless=1 "$pkg" --component .MainActivity --extra from=desktop \
+        > "$t/$mode.second.log" 2>&1 || true
     status=0
     wait $run || status=$?
     run=
     check "$mode" "outer run exit status" 0 "$status"
     check "$mode" "the second run reaches the new main process" \
-        "I/droiduin: $pkg is running: delivered" "$(cat "$root.second.log")"
+        "I/droiduin: $pkg is running: delivered" "$(cat "$t/$mode.second.log")"
 
     procs=$(grep 'D/Procs: app onCreate' "$log" | sed 's/.*process=\([^ ]*\) .*named=\(.*\)/\1 \2/')
     check "$mode" "Application.onCreate once per process, in order" "$pkg true
+$pkg:worker true
 $pkg:phoenix true
 $pkg true
 $pkg:crash true
 $pkg true" "$procs"
     pids=$(grep 'D/Procs: app onCreate' "$log" | sed 's/.* pid=\([0-9]*\).*/\1/')
-    check "$mode" "a pid per process" 5 "$(echo "$pids" | sort -u | wc -l | tr -d ' ')"
+    check "$mode" "a pid per process" 6 "$(echo "$pids" | sort -u | wc -l | tr -d ' ')"
     p1=$(echo "$pids" | sed -n 1p)
-    p2=$(echo "$pids" | sed -n 2p)
-    p3=$(echo "$pids" | sed -n 3p)
-    p4=$(echo "$pids" | sed -n 4p)
-    p5=$(echo "$pids" | sed -n 5p)
+    pw=$(echo "$pids" | sed -n 2p)
+    p2=$(echo "$pids" | sed -n 3p)
+    p3=$(echo "$pids" | sed -n 4p)
+    p4=$(echo "$pids" | sed -n 5p)
+    p5=$(echo "$pids" | sed -n 6p)
 
     steps=$(grep -E 'D/Procs: |I/droiduin: process .* exited' "$log" \
         | grep -v 'app onCreate' | sed 's/^\[[^]]*\] //')
     check "$mode" "the session's steps" "$(sort << EOF
 D/Procs: main onCreate stage=0 counter=0 pid=$p1 from=null
-D/Procs: WorkerService onCreate process=$pkg pid=$p1
+D/Procs: WorkerService onCreate process=$pkg:worker pid=$pw
+D/Procs: worker bound proxy=true pid=$pw
+I/droiduin: process $pkg:worker (pid $pw) exited with 0
 D/Procs: phoenix onCreate counter=0 pid=$p2
 I/droiduin: process $pkg (pid $p1) exited with 137
 D/Procs: main onCreate stage=1 counter=0 pid=$p3 from=null
@@ -124,12 +137,15 @@ EOF
         }
     }
     before "exited with 137" "main onCreate stage=1"
+    before "worker bound" "phoenix onCreate"
     before "crash screen pid" "main onCreate stage=2"
     # Every process's exit is in the log when the outer run returns (the step set above), and
     # the crash screen comes after the crash: the crashing process may still be exiting (its
     # VM writes the AOT cache's training data), as on Android.
     before "crashed: stage 1 crash" "crash screen pid"
     # Lines of other processes than the main one carry their name.
+    check "$mode" "the worker's lines carry its name" 1 \
+        "$(grep -c "^\[$pkg:worker\] D/Procs: WorkerService onCreate" "$log")"
     check "$mode" "the crash screen's lines carry its name" 1 \
         "$(grep -c "^\[$pkg:crash\] D/Procs: crash screen pid" "$log")"
     grep -q "signal 9 to $victim refused" "$log" || {

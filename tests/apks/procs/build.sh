@@ -2,7 +2,7 @@
 # Builds build/procs.apk with SDK build-tools only (no Gradle): an app with activities in
 # three processes (main, :phoenix, :crash) that restarts itself the way ProcessPhoenix does,
 # then crashes into a crash screen in another process, the way crash reporters do. Services in
-# a process without activities (:worker) and in :crash. Unsigned.
+# a process of their own (:worker, bound from the main process) and in :crash. Unsigned.
 set -eu
 cd "$(dirname "$0")"
 . ../once.sh
