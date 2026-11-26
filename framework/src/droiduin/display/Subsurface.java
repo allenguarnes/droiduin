@@ -14,7 +14,7 @@ import droiduin.view.ViewRoot;
  * <p>A SurfaceTexture's surface ({@link #createTexture}) is headless with a consumer: its
  * frames (software posts, or EGL swaps read back natively) count up, each one reported to
  * {@code SurfaceTexture.onNativeFrame}, and {@link #copyFrame} copies the latest into a
- * Bitmap.
+ * Bitmap, or {@link #showFrame} makes a Bitmap draw it (a TextureView).
  *
  * <p>Headless SurfaceView surfaces keep their placement and last frame (GL swaps are read
  * back), so a window snapshot composites them ({@link #drawHeadless}).
@@ -100,6 +100,24 @@ public final class Subsurface {
     }
 
     /**
+     * Shows the last frame through the native bitmap {@code bitmap} (one of the frame's size
+     * from {@link #frameBitmap}): what it draws becomes an image of the frame, alpha forced to
+     * opaque if {@code opaque}, with no copy into its own pixels, which stay as they were (a
+     * consumer that only draws the frame). The frame's number, or -1.
+     */
+    public static long showFrame(long handle, long bitmap, boolean opaque) {
+        return nShowFrame(handle, bitmap, opaque);
+    }
+
+    /**
+     * A new native bitmap handle of {@code width} x {@code height} for {@link #showFrame}, its
+     * own pixels never written (no memory touched); 0 for an invalid size.
+     */
+    public static long frameBitmap(int width, int height) {
+        return nFrameBitmap(width, height);
+    }
+
+    /**
      * The presentation time (ns) the producer set for the frame just produced
      * ({@code eglPresentationTimeANDROID}), {@code Long.MIN_VALUE} if none; cleared.
      */
@@ -135,11 +153,18 @@ public final class Subsurface {
                 if (size == 0 || !nPlacement(handle, place) || (place[4] != 0) != above) {
                     continue;
                 }
-                android.graphics.Bitmap frame = android.graphics.Bitmap.createBitmap(
-                        (int) (size >>> 32), (int) size, android.graphics.Bitmap.Config.ARGB_8888);
+                int w = (int) (size >>> 32);
+                int h = (int) size;
+                long bitmap = nFrameBitmap(w, h);
+                if (bitmap == 0) {
+                    continue;
+                }
+                android.graphics.Bitmap frame = android.graphics.Bitmap.fromDecode(bitmap,
+                        new int[] {w, h, 0, 0}, false,
+                        android.graphics.Bitmap.defaultDensity());
                 // ponytail: the surface's PixelFormat is not known here; below-window frames
                 // are drawn opaque (the default), on-top ones with their alpha (overlays).
-                if (nCopyFrame(handle, frame.nativeHandle(), !above) >= 0) {
+                if (nShowFrame(handle, frame.nativeHandle(), !above) >= 0) {
                     int save = canvas.save();
                     canvas.clipRect(place[5], place[6], place[5] + place[7], place[6] + place[8]);
                     canvas.drawBitmap(frame, null, new android.graphics.Rect(place[0], place[1],
@@ -170,4 +195,6 @@ public final class Subsurface {
     private static native long nFrames(long handle);
     private static native long nFrameSize(long handle);
     private static native long nCopyFrame(long handle, long bitmap, boolean opaque);
+    private static native long nShowFrame(long handle, long bitmap, boolean opaque);
+    private static native long nFrameBitmap(int width, int height);
 }

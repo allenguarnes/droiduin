@@ -47,6 +47,8 @@
 # -Dvideo.hidden=1): decoding into a SurfaceView scrolled out of view, whose subsurface the
 # compositor no longer shows nor sends frame callbacks, runs at (at least 70% of) the rate
 # with it shown: the decoder never waits on the display. Both rates are printed.
+# Feed playback (live, in a cage, PlaybackActivity): a 1080x1920 video into a TextureView for
+# 5 s reaches the view; frame counts, latency, CPU and memory are printed.
 # The encoder probe runs once per prefix and machine configuration: the first run probes and
 # caches the result (data/system/media_codecs.toml), and a second run, which only lists the
 # encoders, reads the cache and lists the same ones. The first-query times of both are printed.
@@ -327,7 +329,29 @@ if ! grep -qx 'D/Video: hidden valid=true fullRate=true' "$hlog"; then
     grep '^D/Video: \|^D/CodecPerf: \|^E/' "$hlog" >&2 || cat "$hlog" >&2
     exit 1
 fi
+# Feed-style playback (live, in a headless cage): 1080x1920 at 30 fps through MediaCodec into
+# a TextureView for 5 s; frames must reach the view. Its frame counts, release-to-view latency,
+# CPU and memory are printed, not compared.
+plog=$root/playback.log
+cat > "$root/playback.steps" <<'STEPS'
+wait-log "^D/Playback: done" 60000
+wait-exit 30000
+STEPS
+timeout -k 10 120 target/debug/wl-inject --size 540x960 --log "$plog" \
+    --script "$root/playback.steps" -- env DROIDUIN_ROOT="$root" target/debug/droiduin run \
+    --framework target/framework -J-Ddroiduin.density=1 -J-Dplayback.seconds=5 \
+    tests/apks/codec/build/codec.apk --component .PlaybackActivity || {
+    echo "FAIL: the playback run failed:" >&2
+    cat "$plog" >&2
+    exit 1
+}
+if ! grep -q '^D/Playback: summary .* shown=[1-9]' "$plog"; then
+    echo "FAIL: no TextureView frames in playback:" >&2
+    grep '^D/Playback\|^E/' "$plog" >&2 || cat "$plog" >&2
+    exit 1
+fi
 echo "$log" | grep '^D/CodecPerf: '
+grep '^D/Playback: summary' "$plog"
 echo "$vlog" | grep '^D/CodecPerf: \|^D/MediaPlayer: video '
 grep '^D/CodecPerf: ' "$hlog"
 echo "first query, probed: ${probe#I/droiduin: media codecs: }"

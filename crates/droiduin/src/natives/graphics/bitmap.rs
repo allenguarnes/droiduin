@@ -93,8 +93,8 @@ impl NativeBitmap {
     }
 
     /// Makes `image`, of the bitmap's size with its pixels kept elsewhere (a WebView frame in
-    /// shared memory), what replay draws until the next mutation or image. False if the size
-    /// differs.
+    /// shared memory, a TextureView frame), what replay draws until the next mutation or image.
+    /// False if the size differs.
     pub fn show(&self, image: Image) -> bool {
         let mut p = self.lock();
         if (image.width(), image.height()) != (p.bitmap.width(), p.bitmap.height()) {
