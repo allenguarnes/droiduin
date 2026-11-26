@@ -128,6 +128,8 @@ public final class SubWindow extends Surface {
     private int mY;
     /** An overlay's surface takes input. */
     private boolean mInputOn;
+    /** An overlay that can't be shown said so. */
+    private boolean mLoggedHeadless;
 
     /**
      * A surface for {@code root}, on top of {@code parent}; {@code onClose} runs when the
@@ -393,7 +395,15 @@ public final class SubWindow extends Surface {
 
     private void open() {
         if (mKind == OVERLAY) {
-            if (!showable() || !Bridge.connectForOverlay()) {
+            if (!showable()) {
+                if (!mLoggedHeadless && android.util.Log.DIAGNOSTICS) {
+                    mLoggedHeadless = true;
+                    android.util.Log.i("SubWindow", "Overlay window filling the screen without"
+                            + " input: drawn headless only");
+                }
+                return;
+            }
+            if (!Bridge.connectForOverlay()) {
                 return; // drawn headless only
             }
             final android.content.Context context = mRoot.getView().getContext();
@@ -531,7 +541,7 @@ public final class SubWindow extends Surface {
         }
         if (mKind == OVERLAY) {
             // Hidden (see the class comment); the app keeps its views.
-            android.util.Log.i("SubWindow", "Overlay window closed by the user; hidden");
+            android.util.Log.i("SubWindow", "Overlay window closed (the user, or the display went away); hidden");
             mClosed = true;
             closeSurface();
             overlayGone();
