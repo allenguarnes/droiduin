@@ -163,7 +163,7 @@ public class TextureView extends View {
         return true;
     }
 
-    /** Copies a new frame into {@link #mFrame} (AOSP {@code applyUpdate}). */
+    /** Shows a new frame through {@link #mFrame} (AOSP {@code applyUpdate}). */
     private void applyUpdate() {
         if (!mUpdateLayer) {
             return;
@@ -178,9 +178,15 @@ public class TextureView extends View {
         final int fh = (int) size;
         Bitmap frame = mFrame;
         if (frame == null || frame.getWidth() != fw || frame.getHeight() != fh) {
-            frame = Bitmap.createBitmap(fw, fh, Bitmap.Config.ARGB_8888);
+            // Drawn from the frames' images only: its own pixels are never touched.
+            long bitmap = Subsurface.frameBitmap(fw, fh);
+            if (bitmap == 0) {
+                return;
+            }
+            frame = Bitmap.fromDecode(bitmap, new int[] {fw, fh, 0, 0}, false,
+                    Bitmap.defaultDensity());
         }
-        if (Subsurface.copyFrame(handle, frame.nativeHandle(), mOpaque) < 0) {
+        if (Subsurface.showFrame(handle, frame.nativeHandle(), mOpaque) < 0) {
             mUpdateLayer = true; // resized under us; try again on the next draw
             invalidate();
             return;

@@ -1,6 +1,6 @@
 //! `droiduin.display.Subsurface` natives: the [`Subsurface`] behind an `android.view.Surface`
 //! of a SurfaceView, or of a SurfaceTexture (a headless texture surface whose frames a
-//! TextureView copies into a Bitmap, [`copy_frame`]).
+//! TextureView shows through a Bitmap, [`show_frame`]).
 //!
 //! A handle is an `Arc<Subsurface>` pointer (`Arc::into_raw`); each `nCreate` or `nRetain`
 //! is one reference, dropped by `nRelease`. EGL window surfaces take their own
@@ -10,6 +10,12 @@
 //!
 //! Headless SurfaceView surfaces are listed ([`HEADLESS`]) for window snapshots, which
 //! composite each placed one's last frame ([`headless`], [`placement`]).
+//!
+//! Frames a consumer takes become immutable images over buffers of the surface's
+//! [`FramePool`]: a buffer goes back to the pool when Skia drops its image (the bitmap shows a
+//! newer frame and no recording or replay holds it), so a playing video reuses two or three
+//! buffers instead of a mutable bitmap that each recording snapshots, a frame-sized allocation
+//! per frame.
 
 use std::{
     ffi::c_void,
@@ -21,16 +27,95 @@ use jni::{
     objects::{JClass, JIntArray},
     sys::{jboolean, jint, jlong, jlongArray},
 };
-use skia_safe::{IRect, Picture};
+use skia_safe::{AlphaType, ColorType, Data, IRect, ISize, ImageInfo, Picture, images};
 
 use super::display::with_display;
-use super::graphics::bitmap::from_handle;
+use super::graphics::bitmap::{NativeBitmap, external_handle, from_handle};
 use crate::display::{SubPlacement, Subsurface};
 
 const CLASS: &str = "droiduin/display/Subsurface";
 
 /// Headless SurfaceView surfaces, oldest first.
 static HEADLESS: Mutex<Vec<Weak<Subsurface>>> = Mutex::new(Vec::new());
+
+/// The frame pool of each surface a consumer has taken frames from; dropped with the surface.
+static POOLS: Mutex<Vec<(Weak<Subsurface>, Arc<FramePool>)>> = Mutex::new(Vec::new());
+
+/// Free frame buffers of one surface. Buffers in use belong to the images over them.
+#[derive(Default)]
+struct FramePool {
+    free: Mutex<Vec<Vec<u8>>>,
+}
+
+impl FramePool {
+    /// Free buffers kept: frames come back one at a time, each soon taken again.
+    const KEEP: usize = 2;
+
+    /// The pool of the surface behind `handle`, made on first use.
+    fn of(handle: jlong) -> Arc<FramePool> {
+        let ptr = handle as *const Subsurface;
+        let mut pools = POOLS.lock().unwrap_or_else(|e| e.into_inner());
+        // A live one only: a dead surface's address may be reused.
+        let live = |s: &Weak<Subsurface>| std::ptr::eq(s.as_ptr(), ptr) && s.strong_count() > 0;
+        if let Some((_, pool)) = pools.iter().find(|(s, _)| live(s)) {
+            return pool.clone();
+        }
+        pools.retain(|(s, _)| s.strong_count() > 0);
+        let pool = Arc::new(FramePool::default());
+        // A new reference only to take its `Weak`, dropped at once.
+        if let Some(sub) = subsurface(handle) {
+            pools.push((Arc::downgrade(&sub), pool.clone()));
+        }
+        pool
+    }
+
+    /// A buffer of `len` bytes, its old contents left: free if there is one, else new.
+    fn take(self: &Arc<Self>, len: usize) -> PooledFrame {
+        let reused = {
+            let mut free = self.free.lock().unwrap_or_else(|e| e.into_inner());
+            free.iter()
+                .position(|b| b.len() == len)
+                .map(|i| free.swap_remove(i))
+        };
+        PooledFrame {
+            buf: reused.unwrap_or_else(|| vec![0; len]),
+            pool: Arc::downgrade(self),
+        }
+    }
+}
+
+/// Drops the pools of surfaces that are gone.
+fn drop_dead_pools() {
+    let mut pools = POOLS.lock().unwrap_or_else(|e| e.into_inner());
+    if !pools.is_empty() {
+        pools.retain(|(s, _)| s.strong_count() > 0);
+    }
+}
+
+/// A frame buffer that returns to its pool when dropped (by Skia, with the last reference to
+/// the image's data).
+struct PooledFrame {
+    buf: Vec<u8>,
+    pool: Weak<FramePool>,
+}
+
+impl AsRef<[u8]> for PooledFrame {
+    fn as_ref(&self) -> &[u8] {
+        &self.buf
+    }
+}
+
+impl Drop for PooledFrame {
+    fn drop(&mut self) {
+        let Some(pool) = self.pool.upgrade() else {
+            return;
+        };
+        let mut free = pool.free.lock().unwrap_or_else(|e| e.into_inner());
+        if free.len() < FramePool::KEEP {
+            free.push(std::mem::take(&mut self.buf));
+        }
+    }
+}
 
 pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     let class = match env.find_class(CLASS) {
@@ -57,6 +142,8 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             native("nFrames", "(J)J", frames as *mut c_void),
             native("nFrameSize", "(J)J", frame_size as *mut c_void),
             native("nCopyFrame", "(JJZ)J", copy_frame as *mut c_void),
+            native("nShowFrame", "(JJZ)J", show_frame as *mut c_void),
+            native("nFrameBitmap", "(II)J", frame_bitmap as *mut c_void),
             native("nHeadless", "()[J", headless as *mut c_void),
             native("nPlacement", "(J[I)Z", placement as *mut c_void),
             native("nTakeTimestamp", "(J)J", take_timestamp as *mut c_void),
@@ -176,6 +263,7 @@ fn release_handle(handle: jlong) {
         // SAFETY: the caller hands back one reference from `create`, `retain` or
         // `headless`, once.
         drop(unsafe { Arc::from_raw(handle as *const Subsurface) });
+        drop_dead_pools();
     }
 }
 
@@ -263,6 +351,69 @@ extern "system" fn copy_frame(
         .unwrap_or(-1)
 }
 
+/// Shows the last frame through the bitmap `bitmap` (its size): an immutable image over a
+/// pooled copy of the frame, alpha forced to opaque when `opaque`, becomes what the bitmap
+/// draws ([`NativeBitmap::show`]); its own pixels are left as they were. Returns the frame's
+/// number, or -1 if there is none or the size differs.
+extern "system" fn show_frame(
+    _: JNIEnv,
+    _: JClass,
+    handle: jlong,
+    bitmap: jlong,
+    opaque: jboolean,
+) -> jlong {
+    if handle == 0 || bitmap == 0 {
+        return -1;
+    }
+    // SAFETY: the Java Bitmap holds its handle across this call.
+    let target = unsafe { from_handle(bitmap) };
+    show_pooled(borrow(handle), &FramePool::of(handle), target, opaque != 0)
+}
+
+/// [`show_frame`] of `sub`'s last frame through `target`, with buffers from `pool`.
+fn show_pooled(
+    sub: &Subsurface,
+    pool: &Arc<FramePool>,
+    target: &NativeBitmap,
+    opaque: bool,
+) -> jlong {
+    let frame = sub.read_frame(|data, (w, h), n| {
+        let len = w as usize * h as usize * 4;
+        if w <= 0 || h <= 0 || data.len() < len {
+            return None;
+        }
+        let mut buf = pool.take(len);
+        buf.buf.copy_from_slice(&data[..len]);
+        if opaque {
+            for px in buf.buf.as_chunks_mut::<4>().0 {
+                px[3] = 0xff;
+            }
+        }
+        Some((buf, (w, h), n))
+    });
+    let Some(Some((buf, (w, h), n))) = frame else {
+        return -1;
+    };
+    let alpha = if opaque {
+        AlphaType::Opaque
+    } else {
+        AlphaType::Premul
+    };
+    let info = ImageInfo::new(ISize::new(w, h), ColorType::BGRA8888, alpha, None);
+    let image = images::raster_from_data(&info, Data::new_with_owner(buf), w as usize * 4);
+    if image.is_some_and(|image| target.show(image)) {
+        n as jlong
+    } else {
+        -1
+    }
+}
+
+/// A new `width` x `height` bitmap handle for [`show_frame`], its own pixels never written
+/// (0 if the size is invalid).
+extern "system" fn frame_bitmap(_: JNIEnv, _: JClass, width: jint, height: jint) -> jlong {
+    external_handle(width, height)
+}
+
 /// The presentation time (ns) set for the frame just produced (`eglPresentationTimeANDROID`),
 /// `Long.MIN_VALUE` if none.
 extern "system" fn take_timestamp(_: JNIEnv, _: JClass, handle: jlong) -> jlong {
@@ -326,4 +477,77 @@ extern "system" fn placement(env: JNIEnv, _: JClass, handle: jlong, out: JIntArr
     env.set_int_array_region(&out, 0, &[x, y, w, h, p.above as i32, cx, cy, cw, ch])
         .is_ok()
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The address of the pixels `target` draws.
+    fn shown_pixels(target: &NativeBitmap) -> usize {
+        let image = target.image().expect("an image");
+        image.peek_pixels().expect("raster").addr() as usize
+    }
+
+    #[test]
+    fn frames_reuse_pooled_buffers() {
+        let sub = Subsurface::texture(4, 2);
+        let pool = Arc::new(FramePool::default());
+        let handle = external_handle(4, 2);
+        // SAFETY: a live handle from `external_handle`, released below.
+        let target = unsafe { from_handle(handle) };
+        let store = |b: u8| {
+            sub.store_frame(4, 2, |dst| {
+                dst.fill(b);
+                true
+            })
+        };
+        store(0x40);
+        assert_eq!(show_pooled(&sub, &pool, target, true), 1);
+        let first = target.image().unwrap();
+        let first_px = shown_pixels(target);
+        // Opaque: alpha forced; the frame's other bytes kept.
+        assert_eq!(
+            first.peek_pixels().unwrap().bytes().unwrap()[..4],
+            [0x40, 0x40, 0x40, 0xff]
+        );
+        // A recording still holds the first frame: the second one gets another buffer.
+        store(0x41);
+        assert_eq!(show_pooled(&sub, &pool, target, false), 2);
+        let second_px = shown_pixels(target);
+        assert_ne!(second_px, first_px);
+        assert_eq!(
+            target
+                .image()
+                .unwrap()
+                .peek_pixels()
+                .unwrap()
+                .bytes()
+                .unwrap()[3],
+            0x41
+        );
+        // Once nothing holds it, the first frame's buffer takes the third.
+        drop(first);
+        store(0x42);
+        assert_eq!(show_pooled(&sub, &pool, target, false), 3);
+        assert_eq!(shown_pixels(target), first_px);
+        // And the second's, free again, the fourth: two buffers in all.
+        store(0x43);
+        assert_eq!(show_pooled(&sub, &pool, target, false), 4);
+        assert_eq!(shown_pixels(target), second_px);
+        // SAFETY: the handle's own count, dropped once.
+        drop(unsafe { Arc::from_raw(handle as *const NativeBitmap) });
+    }
+
+    #[test]
+    fn pools_go_with_their_surfaces() {
+        let handle = Arc::into_raw(Subsurface::texture(2, 2)) as jlong;
+        let pool = Arc::downgrade(&FramePool::of(handle));
+        assert!(Arc::ptr_eq(
+            &FramePool::of(handle),
+            &pool.upgrade().unwrap()
+        ));
+        release_handle(handle);
+        assert!(pool.upgrade().is_none());
+    }
 }

@@ -520,6 +520,12 @@ pub(crate) fn class_path(framework: &Path, libraries: &[PathBuf]) -> OsString {
 /// - `-XX:MaxDirectMemorySize=64g`: direct `ByteBuffer`s are otherwise capped at the max
 ///   heap, which `-Xmx` just lowered to 512 MB; Android doesn't cap them. A limit, not a
 ///   reservation.
+/// - `-XX:+ExplicitGCInvokesConcurrent`: `System.gc()` starts a concurrent G1 cycle (app
+///   threads see its young pause only) instead of a full stop-the-world collection, as ART's
+///   explicit GC is concurrent too. Bitmaps request one from a daemon thread when their native
+///   pixels grow past the level after the last collection (`android.graphics.Bitmap`,
+///   AOSP's `NativeAllocationRegistry` counterpart), so pixels of dropped bitmaps don't wait
+///   for the Java heap to fill.
 ///
 /// Measured for settled RSS (`tests/bench/memory.sh --gpu`, medians, JDK 25, 64 GB machine;
 /// OpenCalc / Markor / Feeder / NewPipe at about 230 / 275 / 395 / 405 MB before):
@@ -559,6 +565,7 @@ pub(crate) fn class_path(framework: &Path, libraries: &[PathBuf]) -> OsString {
 pub(crate) const VM_FLAGS: &[&str] = &[
     "-Xmx512m",
     "-XX:MaxDirectMemorySize=64g",
+    "-XX:+ExplicitGCInvokesConcurrent",
     "-Xms16m",
     "-XX:TrimNativeHeapInterval=5000",
     "-XX:+IgnoreUnrecognizedVMOptions",
