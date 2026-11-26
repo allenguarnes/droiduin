@@ -152,6 +152,11 @@ public class MainActivity extends Activity {
         log("select " + join(cr.query(images, new String[] {"_display_name"},
                 "width > ? AND (_display_name LIKE ? OR bucket_display_name = ?)",
                 new String[] {"30", "b%", "Sub"}, "_display_name DESC"), 0));
+        // SQLite's ICU REGEXP, as on Android: the pattern must match the whole value.
+        log("regexp " + join(cr.query(images, new String[] {"_display_name"},
+                "_data REGEXP '.*/Pictures/[^/]+\\.(png|jpg)$' AND _data NOT REGEXP '/[^/]+$'"
+                        + " AND _display_name NOT REGEXP ?",
+                new String[] {"(?i)A\\..*"}, "_display_name"), 0));
         Bundle args = new Bundle();
         args.putInt(ContentResolver.QUERY_ARG_LIMIT, 1);
         args.putInt(ContentResolver.QUERY_ARG_OFFSET, 1);

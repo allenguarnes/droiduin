@@ -1,8 +1,14 @@
 //! SQL functions and collations a connection gets beyond stock SQLite:
 //! the `LOCALIZED` and `UNICODE` collations of AOSP
-//! `external/sqlite/android/sqlite3_android.cpp`, and app-defined scalar and
-//! aggregate functions (`SQLiteDatabase.setCustom*Function`,
+//! `external/sqlite/android/sqlite3_android.cpp`, the `REGEXP` operator of
+//! SQLite's ICU extension (`ext/icu/icu.c`, which AOSP builds in with
+//! `SQLITE_ENABLE_ICU`), and app-defined scalar and aggregate functions
+//! (`SQLiteDatabase.setCustom*Function`,
 //! `core/jni/android_database_SQLiteConnection.cpp`).
+//!
+//! `REGEXP` uses the ICU regular expressions Skia's prebuilt `skunicode_icu`
+//! links statically (see `natives/graphics/text/icu.rs`), so patterns have
+//! Android's syntax, and like there the pattern must match the whole text.
 //!
 //! AOSP backs both collations with an ICU collator at primary strength. We
 //! have no ICU, so they compare case-insensitively by Unicode lowercase
@@ -65,6 +71,146 @@ pub(super) fn register_collation(db: *mut ffi::sqlite3, name: &CStr) -> c_int {
             Some(collate),
             None,
         )
+    }
+}
+
+#[repr(C)]
+struct URegularExpression {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+struct UText {
+    _private: [u8; 0],
+}
+
+unsafe extern "C" {
+    fn uregex_open(
+        pattern: *const u16,
+        len: i32,
+        flags: u32,
+        parse_error: *mut c_void,
+        status: *mut i32,
+    ) -> *mut URegularExpression;
+    fn uregex_close(regex: *mut URegularExpression);
+    fn uregex_setText(regex: *mut URegularExpression, text: *const u16, len: i32, status: *mut i32);
+    fn uregex_setUText(regex: *mut URegularExpression, text: *mut UText, status: *mut i32);
+    fn uregex_matches(regex: *mut URegularExpression, start: i32, status: *mut i32) -> i8;
+    fn utext_openUTF8(ut: *mut UText, s: *const c_char, len: i64, status: *mut i32) -> *mut UText;
+    fn utext_close(ut: *mut UText) -> *mut UText;
+    fn u_errorName(code: i32) -> *const c_char;
+}
+
+/// Registers `regexp(pattern, text)`, which SQLite calls for `text REGEXP pattern`.
+pub(super) fn register_regexp(db: *mut ffi::sqlite3) -> c_int {
+    // SAFETY: `db` is open; the function has no user data.
+    unsafe {
+        ffi::sqlite3_create_function_v2(
+            db,
+            c"regexp".as_ptr(),
+            2,
+            ffi::SQLITE_UTF8 | ffi::SQLITE_DETERMINISTIC | ffi::SQLITE_INNOCUOUS,
+            std::ptr::null_mut(),
+            Some(regexp),
+            None,
+            None,
+            None,
+        )
+    }
+}
+
+/// An ICU status as a `Result`: codes above zero are errors (`U_FAILURE`).
+fn icu(call: &'static str, status: i32) -> Result<(), String> {
+    if status <= 0 {
+        return Ok(());
+    }
+    // SAFETY: `u_errorName` returns a static NUL-terminated name for any code.
+    let name = unsafe { CStr::from_ptr(u_errorName(status)) }.to_string_lossy();
+    Err(format!("ICU error: {call}(): {name}"))
+}
+
+/// Compiles `pattern`; ICU copies it. NUL-terminated as in SQLite's extension: ICU refuses
+/// an explicit length of zero, but takes the empty pattern this way.
+fn compile(pattern: &[u8]) -> Result<*mut URegularExpression, String> {
+    let pattern: Vec<u16> = String::from_utf8_lossy(pattern)
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let mut status = 0;
+    // SAFETY: `pattern` ends in a NUL; no parse error details are asked for.
+    let regex = unsafe { uregex_open(pattern.as_ptr(), -1, 0, std::ptr::null_mut(), &mut status) };
+    icu("uregex_open", status)?;
+    Ok(regex)
+}
+
+/// Whether `regex` matches all of `text`, as SQLite's ICU extension asks (`uregex_matches`).
+///
+/// # Safety
+/// `regex` must be open and used by this thread only.
+unsafe fn matches(regex: *mut URegularExpression, text: &[u8]) -> Result<bool, String> {
+    let mut status = 0;
+    // SAFETY: `regex` is open (caller). The UText and the expression borrow `text` only
+    // until the expression is pointed at the empty string and the UText closed, below.
+    unsafe {
+        let ut = utext_openUTF8(
+            std::ptr::null_mut(),
+            text.as_ptr().cast::<c_char>(),
+            text.len() as i64,
+            &mut status,
+        );
+        icu("utext_openUTF8", status)?;
+        uregex_setUText(regex, ut, &mut status);
+        let matched = status <= 0 && uregex_matches(regex, 0, &mut status) != 0;
+        let mut ignored = 0;
+        uregex_setText(regex, [0u16].as_ptr(), 0, &mut ignored);
+        utext_close(ut);
+        icu("uregex_matches", status)?;
+        Ok(matched)
+    }
+}
+
+unsafe extern "C" fn drop_regex(regex: *mut c_void) {
+    // SAFETY: `regex` came from `uregex_open` in `compile`.
+    unsafe { uregex_close(regex.cast::<URegularExpression>()) };
+}
+
+/// `regexp(pattern, text)`: 1 if `pattern` matches all of `text`, NULL if either is NULL.
+/// The compiled pattern stays with the statement (auxiliary data of argument 0) while the
+/// pattern is constant, so a query compiles it once, not once per row.
+unsafe extern "C" fn regexp(
+    ctx: *mut ffi::sqlite3_context,
+    _argc: c_int,
+    argv: *mut *mut ffi::sqlite3_value,
+) {
+    // SAFETY: SQLite passes two arguments and runs a statement on one thread at a time.
+    let r = unsafe {
+        let Some(text) = value_text(*argv.add(1)) else {
+            return;
+        };
+        let cached = ffi::sqlite3_get_auxdata(ctx, 0).cast::<URegularExpression>();
+        if !cached.is_null() {
+            matches(cached, text)
+        } else {
+            let Some(pattern) = value_text(*argv) else {
+                return;
+            };
+            compile(pattern).and_then(|regex| {
+                let r = matches(regex, text);
+                // SQLite owns the expression from here; it frees it at once when the
+                // pattern isn't constant.
+                ffi::sqlite3_set_auxdata(ctx, 0, regex.cast::<c_void>(), Some(drop_regex));
+                r
+            })
+        }
+    };
+    // SAFETY: `ctx` is live; SQLite copies the message.
+    unsafe {
+        match r {
+            Ok(matched) => ffi::sqlite3_result_int(ctx, matched as c_int),
+            Err(msg) => {
+                ffi::sqlite3_result_error(ctx, msg.as_ptr().cast::<c_char>(), msg.len() as c_int)
+            }
+        }
     }
 }
 
@@ -280,5 +426,33 @@ mod tests {
             Ordering::Equal
         );
         assert_eq!(compare(b"b", b"A"), Ordering::Greater);
+    }
+
+    fn regexp_matches(pattern: &str, text: &str) -> Result<bool, String> {
+        let regex = compile(pattern.as_bytes())?;
+        // SAFETY: just opened, used here only, closed below.
+        unsafe {
+            let r = matches(regex, text.as_bytes());
+            uregex_close(regex);
+            r
+        }
+    }
+
+    #[test]
+    fn regexp_matches_the_whole_text_with_icu_syntax() {
+        assert_eq!(
+            regexp_matches(r".*/\.pending-[^/]+$", "/a/.pending-1-x"),
+            Ok(true)
+        );
+        assert_eq!(
+            regexp_matches(r"/\.pending-[^/]+$", "/a/.pending-1-x"),
+            Ok(false)
+        );
+        assert_eq!(regexp_matches(r"(?i)straße\p{Nd}+", "STRAßE٣4"), Ok(true));
+        assert_eq!(regexp_matches("", ""), Ok(true));
+        assert_eq!(
+            regexp_matches("a(", "a"),
+            Err("ICU error: uregex_open(): U_REGEX_MISMATCHED_PAREN".into())
+        );
     }
 }
