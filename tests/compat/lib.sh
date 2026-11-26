@@ -54,7 +54,9 @@ install_app() {
 # with the first app frame that led to it. An uncaught exception (the JVM's "Exception in
 # thread", the framework's "FATAL EXCEPTION" log, or its note that the main thread's went to an
 # app's crash handler) wins over exceptions that were only logged before it; without one, the
-# first exception-looking line counts.
+# first logged exception with a stack trace counts, under whatever log tag the app printed it
+# (an app's own crash handler logs "Error on thread ..." and the trace under its tag); and
+# without that, the first exception-looking line.
 first_failure() {
     n=$(grep -n -m1 -e '^Exception in thread\|^E/AndroidRuntime: FATAL EXCEPTION: ' \
         -e '^W/droiduin: uncaught exception on the main thread' "$1" | cut -d: -f1)
@@ -65,7 +67,24 @@ first_failure() {
             -e 's/^uncaught exception on the main thread, .*/Exception in thread "main" /' |
             sed '/^Exception in thread "[^"]*" $/{N;s/\n//}'
     else
-        cat "$1"
+        # The first line that names a class and is followed by a frame, with the lines of its
+        # trace: those under the same log tag, the tag and the indentation it adds removed.
+        trace=$(awk '
+            {
+                tag = ""; line = $0
+                if (match(line, /^[VDIWEF]\/[^:]*: /)) { tag = substr(line, 1, RLENGTH); line = substr(line, RLENGTH + 1) }
+                body = line; sub(/^[ \t]+/, "", body)
+            }
+            on && tag != trace_tag { next }
+            on && body ~ /^(at |\.\.\. )/ { print "\t" body; next }
+            on && body ~ /^Caused by: / { print body; next }
+            on { exit }
+            head != "" && tag == trace_tag && body ~ /^at / {
+                print "Exception in thread \"logged\" " head; print "\t" body; on = 1; next
+            }
+            { head = ""; if (body ~ /^([a-z][a-z0-9_]*\.)+[A-Za-z0-9_$]+(: |$)/) { head = body; trace_tag = tag } }
+        ' "$1")
+        if [ -n "$trace" ]; then printf '%s\n' "$trace"; else cat "$1"; fi
     fi | awk '
         /^Exception in thread|^java\.|^droiduin\.NotImplemented|^Caused by: / && !done {
             line = $0; sub(/^Caused by: /, "", line); sub(/^Exception in thread "[^"]*" /, "", line)
