@@ -34,6 +34,7 @@
 //! locale_config = "en,de-DE,fr"
 //! window = "ratio:16:9"
 //! max_heap = "2048"
+//! full_logs_until = "1800000000"
 //! ```
 //!
 //! Permissions are handled per [`Group`], AOSP's runtime permission groups
@@ -55,7 +56,9 @@
 //! `window_size`, `window_mode`, `window_remember`, `title_bar` and the `back_*` switches in
 //! `[default]` are the [`WindowDefaults`], and `[window_sizes]` and `[window_ratios]` the
 //! user's [`WindowPresets`] ([`crate::window`]). `max_heap` is the app's memory limit in MB
-//! ([`crate::heap`]; none: [`heap::DEFAULT_MB`]), read at launch. Quoted keys
+//! ([`crate::heap`]; none: [`heap::DEFAULT_MB`]), read at launch. `full_logs_until` is when the
+//! app's full logs turn themselves off (Unix seconds; [`crate::full_logs_on`]), read at
+//! launch. Quoted keys
 //! starting with `/` in an app's table are the files and folders it keeps from the file
 //! chooser ([`crate::documents`]).
 //!
@@ -394,6 +397,8 @@ pub struct AppPermissions {
     /// Its memory limit in MB, one of [`heap::CHOICES_MB`] but the default; `None` has
     /// [`heap::DEFAULT_MB`].
     pub max_heap: Option<u32>,
+    /// When its full logs turn off (Unix seconds); `None`: off ([`crate::full_logs_on`]).
+    pub full_logs_until: Option<u64>,
 }
 
 /// The runtime permissions of one prefix.
@@ -470,6 +475,18 @@ impl Permissions {
     pub fn set_max_heap(&mut self, package: &str, mb: u32) {
         self.apps.entry(package.to_owned()).or_default().max_heap =
             (mb != heap::DEFAULT_MB).then_some(mb);
+    }
+
+    /// When `package`'s own full logs turn off (Unix seconds); `None` when they are off.
+    pub fn full_logs_until(&self, package: &str) -> Option<u64> {
+        self.apps.get(package).and_then(|a| a.full_logs_until)
+    }
+
+    pub fn set_full_logs_until(&mut self, package: &str, until: Option<u64>) {
+        self.apps
+            .entry(package.to_owned())
+            .or_default()
+            .full_logs_until = until;
     }
 
     /// How `package`'s window may be sized: its own mode, else the default mode (which is
@@ -631,6 +648,8 @@ impl Permissions {
                             .parse()
                             .ok()
                             .filter(|mb| *mb != heap::DEFAULT_MB && heap::CHOICES_MB.contains(mb));
+                    } else if key == "full_logs_until" {
+                        app.full_logs_until = value.parse().ok();
                     } else if key == "locales" {
                         app.locales = parse_locale_tags(&value).unwrap_or_default();
                     } else if key == "locale_config" {
@@ -723,6 +742,7 @@ impl Permissions {
                 && app.locale_config.is_none()
                 && app.window.is_none()
                 && app.max_heap.is_none()
+                && app.full_logs_until.is_none()
             {
                 continue;
             }
@@ -754,6 +774,9 @@ impl Permissions {
             }
             if let Some(mb) = app.max_heap {
                 let _ = writeln!(out, "max_heap = \"{mb}\"");
+            }
+            if let Some(until) = app.full_logs_until {
+                let _ = writeln!(out, "full_logs_until = \"{until}\"");
             }
             for d in &app.documents {
                 push_quoted(&mut out, &d.path.to_string_lossy());
@@ -1066,6 +1089,7 @@ mod tests {
         };
         p.apps.entry("org.x".into()).or_default().window = Some(SizeMode::Ratio(16, 9));
         p.set_max_heap("org.x", 2048);
+        p.set_full_logs_until("org.x", Some(1_800_000_000));
         p.persist_document(
             "org.x",
             DocumentGrant {
@@ -1095,6 +1119,10 @@ mod tests {
         assert_eq!(p.folder(Folder::Movies), Mapping::Default);
         assert!(text.contains("\ndevice = \"pixel_9\"\n"), "{text}");
         assert!(text.contains("\nmax_heap = \"2048\"\n"), "{text}");
+        assert!(
+            text.contains("\nfull_logs_until = \"1800000000\"\n"),
+            "{text}"
+        );
         assert_eq!(
             (p.max_heap("org.x"), p.max_heap("com.example.maps")),
             (2048, 512)

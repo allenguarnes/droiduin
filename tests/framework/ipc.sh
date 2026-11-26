@@ -75,6 +75,11 @@ if [ -z "${DROIDUIN_GATE_RT:-}" ]; then
     rm -rf "$XDG_RUNTIME_DIR"
     mkdir -m 700 "$XDG_RUNTIME_DIR"
 fi
+# Full logs for every app for the next hour, as the hub's switch sets them: the checks read
+# the debug lines of ipc-c's background runs (`run --log`).
+mkdir -p "$DROIDUIN_ROOT/data/system"
+printf '[droiduin]\nfull_logs_until = "%s"\n' $(($(date +%s) + 3600)) \
+    > "$DROIDUIN_ROOT/data/system/settings.toml"
 d="target/debug/droiduin"
 $d install --framework target/framework tests/apks/ipc-b/build/ipc-b.apk > /dev/null 2>&1
 $d install --framework target/framework tests/apks/ipc-a/build/ipc-a.apk > /dev/null 2>&1

@@ -778,7 +778,11 @@ impl AppsPage {
                     "Advanced",
                     "Settings few apps need.",
                 )
-                .child(Card::new().child(self.memory_limit(&p.name, cx))),
+                .child(
+                    Card::new()
+                        .child(self.memory_limit(&p.name, cx))
+                        .child(self.full_logs(&p.name, cx)),
+                ),
             )
         })
     }
@@ -817,6 +821,29 @@ impl AppsPage {
                     });
                 },
             ))
+    }
+
+    /// The Full logs row of `package`: its own switch, locked on while the one for all apps
+    /// is.
+    fn full_logs(&self, package: &str, cx: &mut Context<Self>) -> Row {
+        let p = self.prefs.read(cx);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let by_all = settings::full_logs_on(p.store().full_logs_until(), now);
+        let (prefs, owned) = (self.prefs.clone(), package.to_owned());
+        ui::full_logs_row(
+            SharedString::from(format!("full-logs-{package}")),
+            ui::FullLogsFor::App { by_all },
+            p.permissions().full_logs_until(package),
+            p.effective().time_format,
+            move |until, cx| {
+                eprintln!("hub: {owned} full logs until {until:?}");
+                prefs.update(cx, |p, cx| {
+                    p.edit_permissions(cx, |ps| ps.set_full_logs_until(&owned, until))
+                });
+            },
+        )
     }
 
     /// `p`'s declared permission groups, each with its answer; for an add-on, only when it

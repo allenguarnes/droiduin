@@ -438,6 +438,8 @@ pub fn uninstall(args: &[String]) -> Result<()> {
     }
     desktop::uninstall(&desktop::data_home()?, package)?;
     remove_dir(&app_dir)?;
+    // Its logs go even when its data stays: they tell what it did.
+    prefix::logs::remove(&prefix.log_file(package))?;
     if !keep_data {
         remove_dir(&prefix.data_dir(package))?;
         // Its shared storage of its own and its dirs in the shared one (see `sandbox`), as

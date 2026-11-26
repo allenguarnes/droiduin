@@ -33,6 +33,14 @@
 #     twice (then once more from itself, framework in place, and warns when another
 #     droiduin comes first on PATH), and that prefix's droiduin installs an app without
 #     --framework.
+#  5. app logs (`run --log`, in the setup prefix), with tests/apks/exits, which logs fake
+#     credentials at debug and warning level: the log dir is 0700 and its files 0600; by
+#     default the log has warnings and errors but no debug lines, credentials redacted; a
+#     crash writes the debug lines before it as crash context, and its reason is recorded;
+#     the app's own Full logs switch writes every line, still redacted; three runs are kept;
+#     setup scrubs a log an older version wrote (filter, redaction, retention, modes, logs of
+#     apps no longer installed) and changes nothing the second time; uninstall and
+#     clear-data remove the app's logs.
 set -eu
 cd "$(dirname "$0")/../.."
 # Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
@@ -47,6 +55,7 @@ fw=target/framework
 [ -f "$fw/framework-res.apk" ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/calc/build.sh > /dev/null
 sh tests/apks/hello/build.sh > /dev/null
+sh tests/apks/exits/build.sh > /dev/null
 sh tests/build.sh
 # The audio backend never touches the desktop's sound server.
 export DROIDUIN_AUDIO=null
@@ -501,4 +510,68 @@ out=$("$DROIDUIN_ROOT/bin/droiduin" install "$calc" 2>&1) || fail "install after
 [ "$("$DROIDUIN_ROOT/bin/droiduin" list)" = "com.example.calc	1.0 (1)	Calculator" ] ||
     fail "list after setup: $("$DROIDUIN_ROOT/bin/droiduin" list)"
 
-echo "ok: install (failed install, calc, AOT cache, concurrent installs, adaptive and vector icons, upgrade, uninstall, permissions on uninstall, clear-data, setup)"
+# --- 5. app logs ------------------------------------------------------------------------
+logs=$DROIDUIN_ROOT/log
+"$droiduin" install --framework "$fw" tests/apks/exits/build/exits.apk > /dev/null 2>&1 ||
+    fail "install exits"
+edata=$DROIDUIN_ROOT/data/data/com.example.exits
+elog=$logs/com.example.exits.log
+mkdir -p "$edata/files"
+# exits_run <mode>: a headless launch as the desktop does it, with the log's own rules (no
+# DROIDUIN_VERBOSE).
+exits_run() {
+    echo "$1" > "$edata/files/mode"
+    env -u DROIDUIN_VERBOSE timeout 120 "$droiduin" run --log --framework "$fw" \
+        -J-Ddroiduin.headless=1 com.example.exits > /dev/null 2>&1 || true
+}
+# context <log>: its crash context's lines; outside <log>: the others.
+context() { sed -n '/^I\/droiduin: crash context: /,/^I\/droiduin: end of crash context$/p' "$1"; }
+outside() { sed '/^I\/droiduin: crash context: /,/^I\/droiduin: end of crash context$/d' "$1"; }
+exits_run 300
+[ "$(stat -c %a "$logs") $(stat -c %a "$elog")" = "700 600" ] ||
+    fail "log modes: $(stat -c '%a %n' "$logs" "$elog")"
+grep -qx 'W/Exits: Authorization: ‹redacted›' "$elog" || fail "standard log: $(cat "$elog")"
+grep -q '^I/droiduin: com.example.exits log, started at .*, warnings and errors only$' "$elog" ||
+    fail "standard log: no start line: $(cat "$elog")"
+grep -q '^D/' "$elog" && fail "standard log has debug lines: $(cat "$elog")"
+exits_run crash
+grep -qx 'reason java.lang.IllegalStateException: exits: crashing on start as asked' \
+    "$edata/.droiduin_exit" || fail "crash reason: $(cat "$edata/.droiduin_exit")"
+context "$elog" | grep -qx 'D/Exits: mode crash, Auth=‹redacted›' || fail "crash context: $(cat "$elog")"
+outside "$elog" | grep -q '^D/' && fail "debug lines outside the crash context: $(cat "$elog")"
+[ "$(grep -n 'crash context: ' "$elog" | cut -d: -f1)" -lt \
+    "$(grep -n 'FATAL EXCEPTION' "$elog" | cut -d: -f1)" ] || fail "context after the crash: $(cat "$elog")"
+# The app's own switch (the hub's Advanced section) for the next hour.
+printf '\n[app."com.example.exits"]\nfull_logs_until = "%s"\n' $(($(date +%s) + 3600)) \
+    >> "$DROIDUIN_ROOT/data/system/permissions.toml"
+exits_run 300
+grep -qx 'D/Exits: mode 300, Auth=‹redacted›' "$elog" || fail "full log: $(cat "$elog")"
+grep -q '^I/droiduin: com.example.exits log, started at .*, full$' "$elog" ||
+    fail "full log: no start line: $(cat "$elog")"
+grep -rq PlantedFakeToken "$logs" && fail "a credential reached the logs: $(grep -r PlantedFakeToken "$logs")"
+exits_run 300
+[ -e "$elog.2" ] && [ ! -e "$elog.3" ] || fail "kept runs: $(ls "$logs")"
+
+# An older version's logs: every line, credentials, nine runs, readable by all; an app
+# since uninstalled; Detailed logs off.
+calclog=$logs/com.example.calc.log
+printf '%s\n' 'I/droiduin: com.example.calc log, started at 1 (Unix time)' \
+    'D/Calc: token=PlantedFakeToken0123456789' 'W/Calc: Set-Cookie: SID=PlantedFakeToken0123456789' \
+    > "$calclog"
+echo old > "$calclog.7" && echo old > "$logs/com.example.gone.log"
+chmod 644 "$calclog" "$calclog.7" && chmod 755 "$logs"
+printf '[droiduin]\ndetailed_logs = "0"\n' >> "$DROIDUIN_ROOT/data/system/settings.toml"
+for i in 1 2; do
+    out=$("$DROIDUIN_ROOT/bin/droiduin" setup --framework "$sfw" 2>&1) || fail "setup scrub $i: $out"
+    [ "$(cat "$calclog")" = "I/droiduin: com.example.calc log, started at 1 (Unix time)
+W/Calc: Set-Cookie: ‹redacted›" ] || fail "setup scrub $i: $(cat "$calclog")"
+    [ "$(stat -c %a "$logs") $(stat -c %a "$calclog")" = "700 600" ] || fail "setup scrub $i: modes"
+    expect_gone "$calclog.7" "$logs/com.example.gone.log"
+    grep -q detailed_logs "$DROIDUIN_ROOT/data/system/settings.toml" && fail "detailed_logs kept"
+done
+"$droiduin" clear-data com.example.calc > /dev/null || fail "clear-data calc"
+expect_gone "$calclog"
+"$droiduin" uninstall com.example.exits > /dev/null || fail "uninstall exits"
+[ -z "$(ls "$logs")" ] || fail "uninstall left logs: $(ls "$logs")"
+
+echo "ok: install (failed install, calc, AOT cache, concurrent installs, adaptive and vector icons, upgrade, uninstall, permissions on uninstall, clear-data, setup, app logs)"

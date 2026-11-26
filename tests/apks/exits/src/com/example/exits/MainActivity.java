@@ -12,13 +12,16 @@ import java.io.IOException;
  * Ends as {@code files/mode} in its data dir says, for the hub's launch states test:
  * {@code crash} throws on start; {@code hang} blocks its main thread for good half a second
  * after starting (logging {@code D/Exits: hanging}); a number of milliseconds finishes after
- * that long (a clean exit); without the file it stays up.
+ * that long (a clean exit); without the file it stays up. It first logs a debug and a warning
+ * line with fake credentials in them, for the log tests (tests/framework/install.sh).
  */
 public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         String mode = mode();
+        android.util.Log.d("Exits", "mode " + mode + ", Auth=ya29.PlantedFakeToken0123456789");
+        android.util.Log.w("Exits", "Authorization: Bearer PlantedFakeToken0123456789");
         if (mode.equals("crash")) {
             throw new IllegalStateException("exits: crashing on start as asked");
         }

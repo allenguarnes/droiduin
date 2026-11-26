@@ -100,7 +100,10 @@ pub use permissions::{
     permissions_path, reset_app, retain_apps, update as update_permissions,
 };
 pub use storage::{Folder, Mapping, UserDirs};
-pub use store::{Namespace, NightMode, Pref, Renderer, Store, TimeFormat, store_path};
+pub use store::{
+    FULL_LOGS_FOR, Namespace, NightMode, Pref, Renderer, Store, TimeFormat, full_logs_on,
+    store_path,
+};
 pub use watch::{Snapshot, Watcher, watch};
 pub use window::{
     BackKeys, PresetKind, SizeMode, TitleBar, WindowDefaults, WindowPreset, WindowPresets,

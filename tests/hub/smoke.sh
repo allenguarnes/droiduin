@@ -8,7 +8,8 @@
 # same, and the hub reloads the list), clicks a control right after a page
 # switch (a click that arrives before the next frame must hit the new page),
 # turns off "follow host" for the accent color and switches night mode, checking
-# the log, the window background and settings.toml, then visits every page.
+# the log, the window background and settings.toml, turns Full logs for all apps on and
+# off again on the Developer page, then visits every page.
 # Run 2: `droiduin-hub --install` installs tests/apks/hello (the path the file
 # chooser takes once a file is picked; the portal chooser itself can't run here).
 # Run 3: `--install` without a file (the menu) opens the hub, and a second hub
@@ -16,7 +17,7 @@
 # Run 4: `--page app:com.example.hello` opens hello's page; its "Install other
 # apps" switch on, the Samsung Galaxy S24 as its device identity, Don't allow
 # for its notifications, Remove for a folder it keeps from the file chooser and 1 GB
-# as its memory limit (Advanced), then on the Privacy page "Ask each time" for new
+# as its memory limit and its own Full logs on (Advanced), then on the Privacy page "Ask each time" for new
 # requests and Tokyo as the custom location reach permissions.toml.
 # Run 7 (after run 4): on the Windows page, "Remember each app's last size" off,
 # Tablet as the default size, the desktop's title bar and the touchpad swipe as Back off;
@@ -154,7 +155,7 @@ run_hub() {
 # Appearance click then follows the page switch with no wait on purpose. On
 # Appearance, the theme's Light and Dark are at (934,158) and (982,158), the
 # accent's "Match desktop" switch at (883,243). On Developer, scrolled to its end, the
-# Detailed logs switch is at (989,611).
+# Full logs switch is at (989,611).
 cat > "$root/ui.steps" << EOF
 wait-log "^hub: first frame" 20000
 wait 300
@@ -184,17 +185,21 @@ wait-log "^hub: page Developer"
 scroll 700 500 0 10
 wait 500
 click 989 611
+wait-log "^hub: full logs for all apps until Some"
 wait 700
 screenshot $root/developer.png
+click 989 611
+wait-log "^hub: full logs for all apps until None"
 click 62 362
 wait-log "^hub: page About"
 screenshot $root/about.png
 EOF
 run_hub ui
 settings=$root/prefix/data/system/settings.toml
-for line in 'night_mode = "dark"' 'accent = "#4285F4"' 'detailed_logs = "1"'; do
+for line in 'night_mode = "dark"' 'accent = "#4285F4"'; do
     grep -qF "$line" "$settings" || { echo "FAIL: settings.toml lacks $line" >&2; exit 1; }
 done
+! grep -q full_logs_until "$settings" || { echo "FAIL: full logs still on" >&2; exit 1; }
 [ -d "$root/prefix/data/app/org.example.one" ] && { echo "FAIL: app dir not removed" >&2; exit 1; }
 grep -q '^hub: forgot the permissions of org.example.gone' "$root/ui.log" ||
     { echo "FAIL: the hub kept an uninstalled package's permissions" >&2; exit 1; }
@@ -253,7 +258,8 @@ grep -qx 'locales = "de"' "$root/prefix/data/system/permissions.toml" || {
 # answering it drops the "Not asked yet" note, so the kept folder's Remove is
 # clicked scrolled to the page's end, at (971,283). Scrolled to the end again, the collapsed
 # Advanced section's chevron is at (1012,632); opened and scrolled to the end, its Memory
-# limit menu is at (935,611), 1 GB at (903,619). On Privacy, "Ask each time"
+# limit menu is at (935,515), 1 GB at (903,576) (the menu opens downward), and its Full
+# logs switch at (989,611). On Privacy, "Ask each time"
 # is at (416,239), Tokyo at (878,413).
 perms=$root/prefix/data/system/permissions.toml
 mkdir -p "$root/Kept"
@@ -279,11 +285,16 @@ click 1012 632
 wait 300
 scroll 600 400 0 30
 wait 500
-click 935 611
+click 935 515
 wait 500
 screenshot $root/advanced.png
-click 903 619
+click 903 576
 wait-log "^hub: com.example.hello memory limit = 1024 MB"
+wait 500
+click 989 611
+wait-log "^hub: com.example.hello full logs until Some"
+wait 300
+screenshot $root/full-logs.png
 click 82 110
 wait-log "^hub: page Privacy"
 wait 300
@@ -297,7 +308,8 @@ EOF
 run_hub permissions --page app:com.example.hello
 ! grep -q Kept "$perms" || { echo "FAIL: the removed folder is still kept" >&2; exit 1; }
 for line in 'new_requests = "ask"' 'stand_in_place = "Tokyo"' 'stand_in_location = "35.6812,139.7671"' \
-    'notifications = "deny"' 'install_packages = "true"' 'device = "galaxy_s24"' 'max_heap = "1024"'; do
+    'notifications = "deny"' 'install_packages = "true"' 'device = "galaxy_s24"' 'max_heap = "1024"' \
+    'full_logs_until = "'; do
     grep -qF "$line" "$perms" || { echo "FAIL: permissions.toml lacks $line" >&2; cat "$perms" >&2; exit 1; }
 done
 # Run 7: window sizes. On Windows, the Remember switch is at (990,508), the default size's

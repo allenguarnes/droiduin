@@ -661,6 +661,8 @@ pub(crate) fn finish(status: i32) -> ! {
     if let Some(r) = EXIT_RECORD.get()
         && std::process::id() != 1
     {
+        // The log is complete before its crash reason is read.
+        crate::app_log::finish(status);
         let mut record = prefix::last_exit::LastExit {
             status,
             reason: None,
