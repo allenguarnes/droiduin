@@ -929,6 +929,55 @@ extern "C" jstring Java_com_example_ndk_MainActivity_mediaAsync(JNIEnv *env, jcl
     return NewStringUTF(env, out);
 }
 
+// <android/imagedecoder.h> (API 30).
+extern "C" {
+struct AImageDecoder;
+struct AImageDecoderHeaderInfo;
+struct ARect { int left, top, right, bottom; };
+int AImageDecoder_createFromBuffer(const void *buffer, size_t length, AImageDecoder **out);
+void AImageDecoder_delete(AImageDecoder *d);
+const AImageDecoderHeaderInfo *AImageDecoder_getHeaderInfo(const AImageDecoder *d);
+int AImageDecoderHeaderInfo_getWidth(const AImageDecoderHeaderInfo *h);
+int AImageDecoderHeaderInfo_getHeight(const AImageDecoderHeaderInfo *h);
+const char *AImageDecoderHeaderInfo_getMimeType(const AImageDecoderHeaderInfo *h);
+int AImageDecoderHeaderInfo_getAndroidBitmapFormat(const AImageDecoderHeaderInfo *h);
+size_t AImageDecoder_getMinimumStride(AImageDecoder *d);
+int AImageDecoder_decodeImage(AImageDecoder *d, void *pixels, size_t stride, size_t size);
+int AImageDecoder_setTargetSize(AImageDecoder *d, int width, int height);
+int AImageDecoder_setCrop(AImageDecoder *d, ARect crop);
+bool AImageDecoder_isAnimated(AImageDecoder *d);
+}
+
+// AImageDecoder on an encoded 4x2 image in a direct buffer, its left half one color and its
+// right half another: the header, a full decode (RGBA bytes), a buffer too small, then scaled
+// to 2x1 and cropped to its right pixel.
+extern "C" jstring Java_com_example_ndk_MainActivity_imageDecoder(JNIEnv *env, jclass, jobject buf, jint len) {
+    void *data = fn<void *(*)(JNIEnv *, jobject)>(env, 230)(env, buf); // GetDirectBufferAddress
+    AImageDecoder *d = 0;
+    int bad = AImageDecoder_createFromBuffer("nope", 4, &d);
+    int made = AImageDecoder_createFromBuffer(data, len, &d);
+    if (made != 0 || !d) return NewStringUTF(env, "create failed");
+    const AImageDecoderHeaderInfo *h = AImageDecoder_getHeaderInfo(d);
+    unsigned char px[32] = {};
+    size_t stride = AImageDecoder_getMinimumStride(d);
+    int full = AImageDecoder_decodeImage(d, px, stride, sizeof px);
+    unsigned char *last = px + stride + 12;
+    char out[300];
+    int n = snprintf(out, sizeof out, "bad %d create %d %dx%d %s format %d stride %zu decode %d %02x%02x%02x%02x %02x%02x%02x%02x",
+                     bad, made, AImageDecoderHeaderInfo_getWidth(h), AImageDecoderHeaderInfo_getHeight(h),
+                     AImageDecoderHeaderInfo_getMimeType(h), AImageDecoderHeaderInfo_getAndroidBitmapFormat(h),
+                     stride, full, px[0], px[1], px[2], px[3], last[0], last[1], last[2], last[3]);
+    int small = AImageDecoder_decodeImage(d, px, stride, 8);
+    int scaled = AImageDecoder_setTargetSize(d, 2, 1);
+    int cropped = AImageDecoder_setCrop(d, ARect{1, 0, 2, 1});
+    px[0] = px[1] = px[2] = px[3] = 0;
+    int part = AImageDecoder_decodeImage(d, px, AImageDecoder_getMinimumStride(d), 4);
+    snprintf(out + n, sizeof out - n, " short %d scale %d crop %d decode %d %02x%02x%02x%02x animated %d",
+             small, scaled, cropped, part, px[0], px[1], px[2], px[3], AImageDecoder_isAnimated(d));
+    AImageDecoder_delete(d);
+    return NewStringUTF(env, out);
+}
+
 // The system font API: the font for a Latin run in sans-serif bold (a space stays in the run,
 // a Han character ends it), and the system font set.
 extern "C" jstring Java_com_example_ndk_MainActivity_fonts(JNIEnv *env, jclass) {

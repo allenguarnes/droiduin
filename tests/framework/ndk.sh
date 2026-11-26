@@ -20,7 +20,8 @@
 # (__thread through __tls_get_addr and TLS descriptors) on two threads, getaddrinfo, regex,
 # semaphores, an A-law decode through libmediandk's AMediaCodec (an unknown type refused) and
 # again in async mode (callbacks on the codec's thread; its name, the latency key), the font
-# for a Latin run through AFontMatcher and the ASystemFontIterator set, bionic's
+# for a Latin run through AFontMatcher and the ASystemFontIterator set, AImageDecoder on a
+# PNG (header, a full decode, a short buffer refused, scaled and cropped), bionic's
 # pthread_cleanup_push/pop (pthread_exit runs them), android_setsocknetwork, the documented
 # failures of AImageReader and ASurfaceControl, a @CriticalNative method JNI_OnLoad registers
 # after a FindClass that, as on ART, leaves the class uninitialized,
@@ -79,6 +80,7 @@ D/Ndk: sem wait 0 timedwait -1 errno 110
 D/Ndk: media configure 0 start 0 decoded 320 bytes eos 1 format 8000,1 changed 1 first 8 stop 0
 D/Ndk: media async name 0 c2.droiduin.g711.alaw.decoder set 0 configure 0 start 0 wait 0 decoded 320 eos 1 formats 1 key latency
 D/Ndk: fonts match Roboto-Regular.ttf weight 700 italic 0 run 3 readable 1 system 1
+D/Ndk: image decoder bad -9 create 0 4x2 image/png format 1 stride 16 decode 0 112233ff 445566ff short -5 scale 0 crop 0 decode 0 445566ff animated 0
 D/Ndk: bionic cleanup 13 net 0 bad -1 errno 9 image -10002 surface null delay 0
 D/Ndk: Critical initialized
 D/Ndk: critical 7654321

@@ -86,6 +86,9 @@ public class MainActivity extends Activity {
     /** AMediaCodec in async mode (setAsyncNotifyCallback), getName, the latency key. */
     static native String mediaAsync();
 
+    /** AImageDecoder on {@code length} bytes of an encoded image in a direct buffer. */
+    static native String imageDecoder(java.nio.ByteBuffer image, int length);
+
     /** AFontMatcher_match and ASystemFontIterator. */
     static native String fonts();
 
@@ -201,6 +204,17 @@ public class MainActivity extends Activity {
         Log.d(TAG, "media " + media());
         Log.d(TAG, "media async " + mediaAsync());
         Log.d(TAG, "fonts " + fonts());
+        Bitmap halves = Bitmap.createBitmap(4, 2, Bitmap.Config.ARGB_8888);
+        for (int x = 0; x < 4; x++) {
+            for (int y = 0; y < 2; y++) {
+                halves.setPixel(x, y, x < 2 ? 0xff112233 : 0xff445566);
+            }
+        }
+        java.io.ByteArrayOutputStream png = new java.io.ByteArrayOutputStream();
+        halves.compress(Bitmap.CompressFormat.PNG, 100, png);
+        java.nio.ByteBuffer image = java.nio.ByteBuffer.allocateDirect(png.size());
+        image.put(png.toByteArray());
+        Log.d(TAG, "image decoder " + imageDecoder(image, png.size()));
         Log.d(TAG, "bionic " + bionicExtras());
         Log.d(TAG, "critical " + Critical.mix(1, 2, 3, 4.0, 5, 6, 7));
         Log.d(TAG, "sles " + sles());

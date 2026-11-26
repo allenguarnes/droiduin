@@ -59,6 +59,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         watch_main_fd,
         system_fonts,
         match_font,
+        image_codec: super::graphics::bitmap::codec,
     });
     env.register_native_methods(
         NATIVE_LOADER,

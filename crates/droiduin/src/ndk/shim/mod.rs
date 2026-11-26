@@ -4,7 +4,7 @@
 //! A lookup asks the translated functions first (libc: [`malloc`] when counting the app's
 //! allocations, [`bionic`], [`exit`], [`fortify`], [`stdio`], [`signal`],
 //! [`netdb`], [`sem`], [`pattern`], [`dl`]; [`log`]; libandroid and friends: [`android`], [`shared_memory`], [`hardware_buffer`],
-//! [`configuration`], [`bitmap`], [`window`], [`activity`], [`looper`], [`input`],
+//! [`configuration`], [`bitmap`], [`image_decoder`], [`window`], [`activity`], [`looper`], [`input`],
 //! [`choreographer`], [`trace`], [`sensor`], [`font`], [`surface_control`]; [`egl`] (with [`buffer_texture`]); [`vulkan`]; [`opensles`]; [`media`]), refuses the names
 //! whose bionic ABI differs from glibc's and that have no translation yet
 //! ([`UNSUPPORTED`]), then forwards to the host library with the same ABI (`dlsym` on its
@@ -30,6 +30,7 @@ mod font;
 mod fortify;
 pub(crate) mod go;
 mod hardware_buffer;
+mod image_decoder;
 mod input;
 mod jvm_signals;
 mod log;
@@ -93,6 +94,9 @@ pub(crate) struct Platform {
     /// (with the run's length).
     pub system_fonts: fn() -> Vec<FontFile>,
     pub match_font: font::MatchFont,
+    /// `natives/graphics/bitmap`: a codec for a copy of encoded image data, if it is an
+    /// image `BitmapFactory` decodes.
+    pub image_codec: fn(&[u8]) -> Option<skia_safe::Codec<'static>>,
 }
 
 static PLATFORM: OnceLock<Platform> = OnceLock::new();
@@ -206,6 +210,7 @@ pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
         .or_else(|| hardware_buffer::lookup(name))
         .or_else(|| configuration::lookup(name))
         .or_else(|| bitmap::lookup(name))
+        .or_else(|| image_decoder::lookup(name))
         .or_else(|| window::lookup(name))
         .or_else(|| activity::lookup(name))
         .or_else(|| looper::lookup(name))

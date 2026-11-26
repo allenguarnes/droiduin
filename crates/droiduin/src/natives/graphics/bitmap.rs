@@ -197,6 +197,11 @@ pub(super) fn decoders() -> [Decoder; 7] {
     ]
 }
 
+/// A codec for a copy of `data`, if it is an image of a supported format.
+pub(crate) fn codec(data: &[u8]) -> Option<Codec<'static>> {
+    Codec::from_data_with_decoders(Data::new_copy(data), &decoders())
+}
+
 /// Decodes `data` to N32 pixels, scaled by `target_density / in_density` when both are
 /// non-zero and differ (rounded as AOSP: `int(size * scale + 0.5)`). `None` if the data is not
 /// a supported image.
@@ -207,7 +212,7 @@ pub(crate) fn decode(
     bounds_only: bool,
     mutable: bool,
 ) -> Option<Decoded> {
-    let mut codec = Codec::from_data_with_decoders(Data::new_copy(data), &decoders())?;
+    let mut codec = codec(data)?;
     let dims = codec.dimensions();
     let scale = if in_density > 0 && target_density > 0 && in_density != target_density {
         target_density as f32 / in_density as f32
