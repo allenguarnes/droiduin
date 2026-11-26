@@ -330,10 +330,6 @@ pub fn run(args: &[String]) -> Result<()> {
         first: first.unwrap_or(0),
         listener: Some(std::os::fd::AsFd::as_fd(&primary)),
     });
-    opts.push(format!(
-        "-Ddroiduin.processes.activity={}",
-        manifest.processes.join(",")
-    ));
     let primary = process_setup(role, primary, &processes, &mut opts, &mut intent)?;
     if role.start != Start::First {
         // Translated by the first process, unless that failed.

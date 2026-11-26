@@ -18,8 +18,9 @@ import java.util.Iterator;
  * app's own receivers stay in {@link Broadcasts}.
  *
  * <p>Sending: an intent that may reach other apps (no package or component of this app's
- * own) also goes to the broker, which delivers it to other apps' registered and manifest
- * receivers. An ordered one runs this app's receivers first, then the other apps' with the
+ * own), or any intent when the app has other processes, also goes to the broker, which
+ * delivers it to other apps' registered and manifest receivers, and to the app's manifest
+ * receivers of its other processes. An ordered one runs this app's receivers first, then the other apps' with the
  * result so far, and ends at the result receiver through a {@link Receiver} binder (or here,
  * at once, when no other app takes it). A protected system broadcast the app sends reaches
  * only its own receivers: the broker refuses it from apps (Android throws instead; apps and
@@ -41,9 +42,12 @@ final class RemoteBroadcasts {
 
     private RemoteBroadcasts() {}
 
-    /** Whether {@code intent} may reach another app's receivers. */
+    /**
+     * Whether {@code intent} may reach another app's receivers, or the app's own in another
+     * of its processes.
+     */
     static boolean mayBeRemote(Intent intent, String ownPackage) {
-        return RemoteServices.mayBeRemote(intent, ownPackage);
+        return RemoteServices.mayBeRemote(intent, ownPackage) || Processes.count() > 1;
     }
 
     /** Protected broadcasts droiduin-system itself sends (its account manager). */

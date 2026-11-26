@@ -4,8 +4,10 @@
 //! manifest `<receiver>`s of the component indexes, which run in their app's process (started
 //! in the background when needed).
 //!
-//! A sender's own package gets its broadcast in its own process (its framework's
-//! `Broadcasts`); the broker delivers to the other packages. Manifest receivers of a package
+//! A sender's own process gets its broadcast itself (its framework's `Broadcasts`); the
+//! broker delivers to the other packages, and to the manifest receivers of the sender's
+//! package that run in its other processes (`super::proc_key`), exported or not. Manifest
+//! receivers of a package
 //! whose app doesn't run get only explicit broadcasts (a component or package set) and those
 //! sent with `FLAG_INCLUDE_STOPPED_PACKAGES`, so implicit broadcasts don't start every app
 //! that listens (Android's stopped-package rule and its Android 8 limit on implicit
@@ -64,8 +66,17 @@ pub(crate) struct Registered {
 
 /// Where one delivery goes.
 enum Target {
-    Registered { conn: Id, node: Id, package: String },
-    Manifest { package: String, class: String },
+    Registered {
+        conn: Id,
+        node: Id,
+        package: String,
+    },
+    Manifest {
+        package: String,
+        /// The key of the receiver's process (`super::proc_key`).
+        proc: String,
+        class: String,
+    },
 }
 
 impl Target {
@@ -92,8 +103,25 @@ pub(crate) struct Broadcast {
 
 impl Broadcast {
     /// The package the delivery in progress went to.
-    pub fn current_package(&self) -> Option<&str> {
+    fn current_package(&self) -> Option<&str> {
         self.current.as_ref().map(Target::package)
+    }
+
+    /// The process key of the manifest delivery in progress.
+    fn current_proc(&self) -> Option<&str> {
+        match &self.current {
+            Some(Target::Manifest { proc, .. }) => Some(proc),
+            _ => None,
+        }
+    }
+
+    /// Whether the delivery in progress went to process `key`, attached as `conn`.
+    pub fn delivering_to(&self, key: &str, conn: Id) -> bool {
+        match &self.current {
+            Some(Target::Manifest { proc, .. }) => proc == key,
+            Some(Target::Registered { conn: c, .. }) => *c == conn,
+            None => false,
+        }
     }
 }
 
@@ -202,8 +230,9 @@ impl Broker {
         Some(Writer::new().int(ids.len() as i32).data.clone())
     }
 
-    /// `BROADCAST(ordered, receiverPermission, resultTo, initialCode, initialData, intent)`:
-    /// status, then how many receivers of other packages it goes to.
+    /// `BROADCAST(process, ordered, receiverPermission, resultTo, initialCode, initialData,
+    /// intent)`, `process` the sender's (null for the main one): status, then how many
+    /// receivers outside the sender's process it goes to.
     pub(super) fn am_broadcast(
         &mut self,
         caller: &Caller,
@@ -211,6 +240,7 @@ impl Broker {
         r: &mut Reader,
         fds: &mut Vec<OwnedFd>,
     ) -> Option<Vec<u8>> {
+        let process = r.string()?;
         let ordered = r.int()? != 0;
         let receiver_permission = r.string()?;
         let result_index = r.object()?;
@@ -221,7 +251,12 @@ impl Broker {
         if caller.uid != SYSTEM_UID && intent.action.as_deref().is_some_and(protected) {
             return Some(Writer::new().int(RESULT_DENIED).data.clone());
         }
-        let targets = self.am_receivers_for(caller, &intent, receiver_permission.as_deref());
+        let targets = self.am_receivers_for(
+            caller,
+            process.as_deref(),
+            &intent,
+            receiver_permission.as_deref(),
+        );
         let count = targets.len();
         if count == 0 {
             // The sender runs its result receiver itself, in order with its own broadcasts.
@@ -301,7 +336,7 @@ impl Broker {
             uid: SYSTEM_UID,
             package: "android".to_owned(),
         };
-        let targets = self.am_receivers_for(&system, &intent, None);
+        let targets = self.am_receivers_for(&system, None, &intent, None);
         if targets.is_empty() {
             return;
         }
@@ -332,11 +367,12 @@ impl Broker {
         self.am_deliver(targets, payload, 0);
     }
 
-    /// The receivers of other packages `intent` from `caller` goes to, by priority (the
-    /// registered ones' nodes held once each).
+    /// The receivers `intent` from process `process` (null: the main one) of `caller` goes
+    /// to, outside that process, by priority (the registered ones' nodes held once each).
     fn am_receivers_for(
         &mut self,
         caller: &Caller,
+        process: Option<&str>,
         intent: &Intent,
         receiver_permission: Option<&str>,
     ) -> Vec<(i32, Target)> {
@@ -365,16 +401,28 @@ impl Broker {
         let explicit = intent.component.is_some() || intent.package.is_some();
         let wake = explicit || intent.flags & FLAG_INCLUDE_STOPPED_PACKAGES != 0;
         let prefix = packages.prefix();
+        // The sender's process key (`super::proc_key`).
+        let sender = match process {
+            Some(name) => format!("{}/{name}", caller.package),
+            None => caller.package.clone(),
+        };
         for (p, c) in packages.resolve(Kind::Receiver, intent, false, None) {
-            if p.name == caller.package
-                || !c.exported()
+            let own = p.name == caller.package;
+            let proc = super::proc_key(p, c);
+            if own && proc == sender
+                || !own && !c.exported()
                 || !packages.holds(caller.uid, c.permission.as_deref(), Some(&p.name))
                 || !packages.holds(p.uid, receiver_permission, None)
             {
                 continue;
             }
-            let running = self.am.procs.get(&p.name).is_some_and(|x| x.conn.is_some())
-                || prefix.is_some_and(|x| x.running(&p.name));
+            let running = match own {
+                true => self.am.procs.get(&proc).is_some_and(|x| x.conn.is_some()),
+                false => {
+                    self.am.procs.get(&p.name).is_some_and(|x| x.conn.is_some())
+                        || prefix.is_some_and(|x| x.running(&p.name))
+                }
+            };
             if !running && !wake {
                 continue;
             }
@@ -389,6 +437,7 @@ impl Broker {
                 priority,
                 Target::Manifest {
                     package: p.name.clone(),
+                    proc,
                     class: c.name.clone(),
                 },
             ));
@@ -429,11 +478,11 @@ impl Broker {
                 Target::Registered { .. } => None,
             },
         );
-        let attached = self
-            .am
-            .procs
-            .get(target.package())
-            .is_some_and(|p| p.conn.is_some());
+        let proc = match &target {
+            Target::Manifest { proc, .. } => proc,
+            Target::Registered { package, .. } => package,
+        };
+        let attached = self.am.procs.get(proc).is_some_and(|p| p.conn.is_some());
         let wait = RECEIVER_TIMEOUT
             + if attached {
                 Duration::ZERO
@@ -448,10 +497,10 @@ impl Broker {
                 let (conn, node) = (*conn, *node);
                 self.am_send(conn, node, PERFORM_RECEIVE, &head, &[], Some(payload));
             }
-            Target::Manifest { package, .. } => {
-                let package = package.clone();
+            Target::Manifest { proc, .. } => {
+                let proc = proc.clone();
                 self.am_schedule(
-                    &package,
+                    &proc,
                     Outgoing {
                         code: SCHEDULE_RECEIVER,
                         data: head,
@@ -567,13 +616,14 @@ impl Broker {
         }
     }
 
-    /// `package`'s process died (or never came): deliveries to it are skipped.
-    pub(super) fn am_broadcasts_target_died(&mut self, package: &str) {
+    /// Process `key` died (or never came): manifest deliveries to it are skipped (registered
+    /// receivers go with their connection, [`Broker::am_receivers_died`]).
+    pub(super) fn am_broadcasts_target_died(&mut self, key: &str) {
         let ids: Vec<Id> = self
             .am
             .broadcasts
             .iter()
-            .filter(|(_, b)| b.current_package() == Some(package))
+            .filter(|(_, b)| b.current_proc() == Some(key))
             .map(|(id, _)| id)
             .collect();
         for id in ids {
@@ -581,8 +631,8 @@ impl Broker {
         }
     }
 
-    pub(super) fn am_broadcasts_failed(&mut self, package: &str) {
-        self.am_broadcasts_target_died(package);
+    pub(super) fn am_broadcasts_failed(&mut self, key: &str) {
+        self.am_broadcasts_target_died(key);
     }
 
     /// Connection `conn` is gone: its registrations, deliveries to it and result receivers.

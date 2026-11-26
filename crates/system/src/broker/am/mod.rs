@@ -671,7 +671,7 @@ impl Broker {
                 .am
                 .broadcasts
                 .iter()
-                .any(|(_, b)| b.current_package() == Some(key))
+                .any(|(_, b)| b.delivering_to(key, conn))
             || self.am.provider_waits.iter().any(|(_, w)| w.proc == key)
             || self
                 .am

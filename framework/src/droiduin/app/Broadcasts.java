@@ -65,7 +65,7 @@ public final class Broadcasts {
         Handler main = new Handler(app.getMainLooper());
         synchronized (sRegistrations) {
             for (ManifestInfo.ComponentEntry e : pm.receivers()) {
-                if (e.info.name == null || !Processes.hostsReceiver(e.info)) {
+                if (e.info.name == null || !Processes.isLocal(e.info)) {
                     continue;
                 }
                 sExplicit.add(new Registration(null, null, app, main, e.info.name));
