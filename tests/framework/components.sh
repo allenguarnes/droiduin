@@ -14,6 +14,8 @@
 # its volume asked, removed), and a MediaBrowser on the app's own MediaBrowserService (root
 # hints, a paged detached subscription, a missing item). A <queries> <provider> is not
 # installed. The app's and a service's layout inflaters are bound to the component itself.
+# The activity service reports the app's memory limit (512 MB unless the user raised it, as
+# a second run checks).
 set -eu
 cd "$(dirname "$0")/../.."
 # Installs never reach the user's ~/.local/share; keep the gate's own target/ dir.
@@ -51,7 +53,7 @@ D/Components: assets typed=file text,10 image=FileNotFound raw=true batch=3,4 ba
 D/Components: package version=4.2/42 services=5 providers=3 receivers=2 activities=null resolve=com.example.components.Providers$Data meta greeting=hello count=3 flag=true label=Label text res=true
 D/Components: package property split=true/true res=true/com.example.components.Providers$Data missing=NameNotFound query=1,0
 D/Components: package other=NameNotFound receivers disabled=0 default=1 services=1
-D/Components: activity manager class>0=true large>=class=true lowRam=false mem=true processes=1 monkey=false same=true
+D/Components: activity manager class=256 large=512 max=512 lowRam=false mem=true processes=1 monkey=false same=true
 D/Components: system services n=22 bad=[ ] unknown=null/null searchable=null
 D/Components: launcher apps=1 main=.MainActivity label=Components user=true other=0 profiles=true enabled=true/false activity=true shortcuts=0
 D/Components: media router2 routes=0 same=true features=[android.media.route.feature.LIVE_AUDIO] scan=true equal=true route=true/[android.media.route.feature.REMOTE_PLAYBACK]/10 router routes=1 default=true category=System user=null
@@ -103,4 +105,18 @@ if [ "$got" != "$want" ]; then
     echo "$log" >&2
     exit 1
 fi
+# A raised memory limit (the hub's Advanced choice) reaches the VM and the activity service.
+mkdir -p "$root/data/system"
+printf '[app."com.example.components"]\nmax_heap = "1024"\n' >> "$root/data/system/permissions.toml"
+log=$(DROIDUIN_ROOT=$root timeout 120 target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 tests/apks/components/build/components.apk 2>&1) || {
+    echo "FAIL: droiduin run with a raised memory limit exited nonzero:" >&2
+    echo "$log" >&2
+    exit 1
+}
+echo "$log" | grep -q '^D/Components: activity manager class=256 large=1024 max=1024 ' || {
+    echo "FAIL: raised memory limit not seen:" >&2
+    echo "$log" | grep 'activity manager' >&2
+    exit 1
+}
 echo "ok: components ($(echo "$got" | wc -l) lines)"

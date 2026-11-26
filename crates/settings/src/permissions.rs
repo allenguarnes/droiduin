@@ -33,6 +33,7 @@
 //! locales = "de-DE,fr"
 //! locale_config = "en,de-DE,fr"
 //! window = "ratio:16:9"
+//! max_heap = "2048"
 //! ```
 //!
 //! Permissions are handled per [`Group`], AOSP's runtime permission groups
@@ -53,7 +54,8 @@
 //! of its manifest's. `window` is the app's own [`SizeMode`] (none: `window_mode`'s);
 //! `window_size`, `window_mode`, `window_remember`, `title_bar` and the `back_*` switches in
 //! `[default]` are the [`WindowDefaults`], and `[window_sizes]` and `[window_ratios]` the
-//! user's [`WindowPresets`] ([`crate::window`]). Quoted keys
+//! user's [`WindowPresets`] ([`crate::window`]). `max_heap` is the app's memory limit in MB
+//! ([`crate::heap`]; none: [`heap::DEFAULT_MB`]), read at launch. Quoted keys
 //! starting with `/` in an app's table are the files and folders it keeps from the file
 //! chooser ([`crate::documents`]).
 //!
@@ -76,6 +78,7 @@ use std::{
 
 use crate::device::Identity;
 use crate::documents::DocumentGrant;
+use crate::heap;
 use crate::storage::{Folder, Mapping};
 use crate::store::{
     is_bare_key, is_blank_or_comment, parse_entry, parse_string, push_quoted, write_atomic,
@@ -388,6 +391,9 @@ pub struct AppPermissions {
     pub locale_config: Option<Vec<String>>,
     /// How its window may be sized; `None` follows [`WindowDefaults::mode`].
     pub window: Option<SizeMode>,
+    /// Its memory limit in MB, one of [`heap::CHOICES_MB`] but the default; `None` has
+    /// [`heap::DEFAULT_MB`].
+    pub max_heap: Option<u32>,
 }
 
 /// The runtime permissions of one prefix.
@@ -449,6 +455,21 @@ impl Permissions {
             .get(package)
             .and_then(|a| a.device)
             .unwrap_or(self.default_device)
+    }
+
+    /// `package`'s memory limit in MB, as chosen (see [`heap::limit`] for what this machine
+    /// allows).
+    pub fn max_heap(&self, package: &str) -> u32 {
+        self.apps
+            .get(package)
+            .and_then(|a| a.max_heap)
+            .unwrap_or(heap::DEFAULT_MB)
+    }
+
+    /// Sets `package`'s memory limit in MB (the default is not stored).
+    pub fn set_max_heap(&mut self, package: &str, mb: u32) {
+        self.apps.entry(package.to_owned()).or_default().max_heap =
+            (mb != heap::DEFAULT_MB).then_some(mb);
     }
 
     /// How `package`'s window may be sized: its own mode, else the default mode (which is
@@ -605,6 +626,11 @@ impl Permissions {
                         app.device = Identity::from_key(&value);
                     } else if key == "window" {
                         app.window = SizeMode::from_key(&value);
+                    } else if key == "max_heap" {
+                        app.max_heap = value
+                            .parse()
+                            .ok()
+                            .filter(|mb| *mb != heap::DEFAULT_MB && heap::CHOICES_MB.contains(mb));
                     } else if key == "locales" {
                         app.locales = parse_locale_tags(&value).unwrap_or_default();
                     } else if key == "locale_config" {
@@ -696,6 +722,7 @@ impl Permissions {
                 && app.locales.is_empty()
                 && app.locale_config.is_none()
                 && app.window.is_none()
+                && app.max_heap.is_none()
             {
                 continue;
             }
@@ -724,6 +751,9 @@ impl Permissions {
             }
             if let Some(mode) = app.window {
                 let _ = writeln!(out, "window = \"{}\"", mode.key());
+            }
+            if let Some(mb) = app.max_heap {
+                let _ = writeln!(out, "max_heap = \"{mb}\"");
             }
             for d in &app.documents {
                 push_quoted(&mut out, &d.path.to_string_lossy());
@@ -848,7 +878,7 @@ pub fn retain_apps(permissions: &Path, mut keep: impl FnMut(&str) -> bool) -> io
 /// Forgets what `package` was allowed and given (clear data, as Android resets an app's
 /// runtime permissions and URI grants): its answers, kept files and folders, the languages
 /// it declared at run time, and its access log. The user's choices for it in the hub
-/// (window, languages, device, sandbox, installing apps) stay.
+/// (window, languages, device, sandbox, installing apps, memory limit) stay.
 pub fn reset_app(permissions: &Path, package: &str) -> io::Result<()> {
     update(permissions, |p| {
         if let Some(app) = p.apps.get_mut(package) {
@@ -1035,6 +1065,7 @@ mod tests {
             },
         };
         p.apps.entry("org.x".into()).or_default().window = Some(SizeMode::Ratio(16, 9));
+        p.set_max_heap("org.x", 2048);
         p.persist_document(
             "org.x",
             DocumentGrant {
@@ -1063,6 +1094,11 @@ mod tests {
         assert!(p.install_packages("org.x") && !p.install_packages("com.example.maps"));
         assert_eq!(p.folder(Folder::Movies), Mapping::Default);
         assert!(text.contains("\ndevice = \"pixel_9\"\n"), "{text}");
+        assert!(text.contains("\nmax_heap = \"2048\"\n"), "{text}");
+        assert_eq!(
+            (p.max_heap("org.x"), p.max_heap("com.example.maps")),
+            (2048, 512)
+        );
         assert_eq!(p.device("org.x"), Identity::Droiduin);
         assert_eq!(p.device("com.example.maps").key(), "pixel_9");
         assert!(
@@ -1087,6 +1123,20 @@ mod tests {
             p.clone()
                 .release_document("org.x", Path::new("/home/u/Manga \"x\""))
         );
+    }
+
+    #[test]
+    fn max_heap_keeps_only_raised_choices() {
+        let p = Permissions::parse(
+            "[app.\"a\"]\nmax_heap = \"4096\"\n[app.\"b\"]\nmax_heap = \"512\"\n\
+             [app.\"c\"]\nmax_heap = \"1500\"\n",
+        );
+        assert_eq!(p.apps["a"].max_heap, Some(4096));
+        assert_eq!((p.apps["b"].max_heap, p.apps["c"].max_heap), (None, None));
+        let mut p = p;
+        p.set_max_heap("a", 512);
+        assert_eq!(p.apps["a"].max_heap, None);
+        assert!(!p.format().contains("max_heap"));
     }
 
     #[test]

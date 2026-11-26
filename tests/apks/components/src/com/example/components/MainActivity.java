@@ -304,8 +304,10 @@ public class MainActivity extends Activity {
         ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
         ActivityManager.MemoryInfo mem = new ActivityManager.MemoryInfo();
         am.getMemoryInfo(mem);
-        Log.d(TAG, "activity manager class>0=" + (am.getMemoryClass() > 0) + " large>=class="
-                + (am.getLargeMemoryClass() >= am.getMemoryClass()) + " lowRam="
+        // The memory classes against the VM's real limit (droiduin's -Xmx).
+        Log.d(TAG, "activity manager class=" + am.getMemoryClass() + " large="
+                + am.getLargeMemoryClass() + " max=" + (Runtime.getRuntime().maxMemory() >> 20)
+                + " lowRam="
                 + am.isLowRamDevice() + " mem=" + (mem.totalMem > 0 && mem.availMem > 0)
                 + " processes=" + am.getRunningAppProcesses().size()
                 + " monkey=" + ActivityManager.isUserAMonkey()

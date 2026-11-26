@@ -16,6 +16,8 @@
 //!   [`update_permissions`].
 //! - [`Identity`]: the device an app sees, Droiduin's own or one of the phone [`Profile`]s
 //!   ([`profiles`]), chosen per app in [`Permissions`].
+//! - [`heap`]: an app's memory limit (its Java heap's), the default and the choices this
+//!   machine allows, chosen per app in [`Permissions`].
 //! - [`WindowDefaults`], [`SizeMode`] and [`WindowPresets`]: the size app windows open at,
 //!   how apps' windows may be sized (by default and each app's own), and the user's lists of
 //!   sizes and ratios, kept in [`Permissions`] ([`crate::window`]).
@@ -78,6 +80,7 @@
 mod device;
 mod documents;
 mod effective;
+pub mod heap;
 mod host;
 mod palette;
 mod permissions;

@@ -7,8 +7,9 @@
 //! - `aot-<id>.aot`, the cache. `<id>` hashes what HotSpot checks it against: the JDK's
 //!   identity, the class path (framework.jar and the shared libraries' jars), the app's
 //!   translation (`classes.jar`, rewritten when the APK or the translator changes) and the
-//!   VM flags that shape it (`run::VM_FLAGS`, then `-XX:` and heap options given with `-J`;
-//!   the creation gets them too). Anything else names another file, so a stale cache is never
+//!   VM flags that shape it (`run::VM_FLAGS`, then `-XX:` and heap options: the app's raised
+//!   memory limit and those given with `-J`; the creation gets them too; the heap's size
+//!   decides how the VM compresses object pointers, which the cache records). Anything else names another file, so a stale cache is never
 //!   mapped (HotSpot would print errors and run without any class sharing).
 //! - `aot.aotconf`, the training data of the run that recorded it (`-XX:AOTMode=record`),
 //!   which HotSpot writes when the VM exits.

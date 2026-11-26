@@ -77,7 +77,8 @@ public class ActivityManager {
         return new java.util.ArrayList<>(); // no start records are kept
     }
     public int getLargeMemoryClass() {
-        return Math.max(getMemoryClass(), Math.min(heapMegabytes(), 512));
+        // The app's real limit: 512 MB unless the user raised it (droiduin's -Xmx).
+        return Math.max(getMemoryClass(), heapMegabytes());
     }
     public int getLauncherLargeIconDensity() {
         return mContext.getResources().getDisplayMetrics().densityDpi;
