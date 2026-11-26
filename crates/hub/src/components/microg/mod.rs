@@ -188,6 +188,11 @@ impl MicroG {
         .detach();
     }
 
+    /// Makes the card read the accounts again (one may have been added or removed elsewhere).
+    pub fn reset_accounts(&mut self) {
+        self.accounts.reset();
+    }
+
     /// Whether microG's packages are installed (its accounts are shown).
     pub fn installed(&self) -> bool {
         install::state(&self.component) != State::NotInstalled

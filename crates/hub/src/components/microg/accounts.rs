@@ -1,7 +1,8 @@
 //! The Google accounts under microG's Components entry: what droiduin-system's account
 //! manager holds for microG's account types (through `droiduin accounts`), each with Remove,
 //! and Add account, which opens microG's own sign-in screen. Read when the entry first shows
-//! microG installed, and again after each change. Log lines start with `hub: accounts`.
+//! microG installed, again after each change, and whenever the hub's window is activated
+//! (coming back from the sign-in screen or an app that added or removed an account). Log lines start with `hub: accounts`.
 
 use gpui::{Context, SharedString};
 use gpui_component::{Disableable as _, Sizable as _, button::Button};

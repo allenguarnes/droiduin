@@ -16,7 +16,7 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::{
     Context, EventEmitter, IntoElement, ParentElement as _, Render, ScrollHandle, Styled as _,
-    Window, canvas, div, point, prelude::FluentBuilder as _, px,
+    Subscription, Window, canvas, div, point, prelude::FluentBuilder as _, px,
 };
 use prefix::Prefix;
 
@@ -43,6 +43,9 @@ pub struct ComponentsPage {
     reveal: Rc<Cell<bool>>,
     /// Counts focus requests, so an older one's timer doesn't end a newer highlight.
     requests: u32,
+    /// Re-reads microG's accounts when the hub's window is activated again: its sign-in
+    /// screen is another app's window, so the hub learns of a new account on coming back.
+    _activation: Subscription,
 }
 
 /// What other pages hear from this one.
@@ -62,6 +65,7 @@ impl ComponentsPage {
     pub fn new(
         prefix: &Prefix,
         prefs: gpui::Entity<Prefs>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> ComponentsPage {
         let mut page = ComponentsPage {
@@ -72,6 +76,12 @@ impl ComponentsPage {
             focus: None,
             reveal: Rc::default(),
             requests: 0,
+            _activation: cx.observe_window_activation(window, |page, window, cx| {
+                if window.is_window_active() && page.microg.installed() {
+                    page.microg.reset_accounts();
+                    cx.notify();
+                }
+            }),
         };
         WebView::start(&mut page, cx);
         page
