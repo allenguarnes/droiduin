@@ -28,7 +28,9 @@
 # an OpenSL ES buffer queue played on the null sink, an OpenSL ES recorder (voice
 # communication preset; "Allow privately" by default, so 200 ms of silence delivered in
 # real time, then again with the microphone denied: creation fails), FileDescriptor.descriptor
-# (ART's name for HotSpot's fd) on the main thread and an attached one, native and Java logs
+# (ART's name for HotSpot's fd) on the main thread and an attached one, a native thread
+# with a 32 KiB stack attaching to the VM (ART attaches on any stack; HotSpot needs about
+# 100 KiB, so small stacks are raised), native and Java logs
 # while descriptor 2 is a pipe (as gomobile's runtime sets it: the log is not stderr), the error for a
 # missing library, JNI 21's IsVirtualThread, a native exit handler (run on an attached thread at System.exit, not after
 # SIGTERM), and libndkexec.so (a bionic executable shipped as a library) started with
@@ -87,6 +89,7 @@ D/Ndk: critical 7654321
 D/Ndk: sles played 30 buffers, full queue 7, position >= 150 ms, real time
 D/Ndk: sles record recorded 20 buffers, preset 4, late config 1, state 1, silence, real time
 D/Ndk: descriptor main PK thread PK unmapped fail
+D/Ndk: small stack attach 0
 I/Ndk: native log while stderr is a pipe
 D/Ndk: java log while stderr is a pipe
 D/Ndk: stderr pipe got [stderr text]
