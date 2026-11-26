@@ -81,6 +81,8 @@ javac --release 21 -XDstringConcat=inline -encoding UTF-8 -implicit:none -Xmaxer
     -d "$out/classes" "@$out/sources.txt"
 # shellcheck disable=SC2086
 (IFS=$nl; cargo run -q -p apigen --release -- check framework/src "$out/classes" $files)
+# Service registrations (e.g. the lenient charset name provider) ship in the jar as-is.
+cp -R framework/src/META-INF "$out/classes/"
 jar --create --file "$out/framework.jar" -C "$out/classes" .
 
 # Optional shared libraries, one jar each beside framework.jar: on an app's class path only
