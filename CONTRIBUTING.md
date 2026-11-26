@@ -20,7 +20,7 @@ DROIDUIN_ROOT=$PWD/target/dev XDG_DATA_HOME=$PWD/target/dev/xdg \
   target/release/droiduin run --framework target/framework path/to/app.apk
 ```
 
-App logs go to stderr in logcat style (`I/Tag: message`), Java exceptions included. Apps started from the app menu or the Hub run with `run --log`, which writes the same output to `~/.droiduin/log/<package>.log` instead (earlier runs: `.log.1` to `.log.9`). Droiduin's own diagnostic lines (window, cursor and input events, frame and media statistics, timings, the WebView helper's `I/WebView: view <n>:` lines) print only with detailed logs on: `run --verbose`, the Hub's Detailed logs switch (`droiduin.detailed_logs` in the settings store, which `run` reads), or `DROIDUIN_VERBOSE=1`. Off, the log keeps the app's output at every level, Droiduin's warnings and errors, and one-time notes such as the renderer and startup time; `Log.isLoggable` reports Android's default level, `INFO` (`DEBUG` with detailed logs on), so libraries' debug output stays out.
+App logs go to stderr in logcat style (`I/Tag: message`), Java exceptions included. Apps started from the app menu or the Hub run with `run --log`, which sends the output through a writer process to `~/.droiduin/log/<package>.log` instead (`app_log.rs`; the directory is 0700, files 0600; earlier runs: `.log.1` and `.log.2`, none older than 7 days, `prefix::logs`). Every line written is redacted first (`redact.rs`: authorization and cookie headers, bearer, Google and JSON web tokens, fields named like `password`, `token`, `SID`, `secret`). By default the file keeps warnings and errors (`W/`, `E/`, `F/`, unprefixed lines), `I/droiduin:` lines and the first-frame line the Hub waits for; the other lines go through an in-memory ring of the last 400 that is written as crash context when the app crashes, stops responding or ends abnormally. Full logs keep every line and turn on Droiduin's own diagnostic lines (window, cursor and input events, frame and media statistics, timings, the WebView helper's `I/WebView: view <n>:` lines): `run --verbose`, `DROIDUIN_VERBOSE=1`, or the Hub's Full logs switches, which turn themselves off after 24 hours (`droiduin.full_logs_until` in the settings store for all apps, an app's `full_logs_until` in `permissions.toml`; `run` reads both). Off, Droiduin prints its warnings and errors and one-time notes such as the renderer and startup time; `Log.isLoggable` reports Android's default level, `INFO` (`DEBUG` with full logs on), so libraries' debug output stays out. Uninstall and clear data delete the app's logs; `droiduin setup` filters and redacts logs an older version wrote.
 
 ## Where to start
 
@@ -184,7 +184,7 @@ Apps run sandboxed in tests too: a path an app reads or writes outside the prefi
 | Variable | Effect |
 |---|---|
 | `DROIDUIN_ROOT` | prefix directory (default `~/.droiduin`) |
-| `DROIDUIN_VERBOSE=1` | detailed logs: Droiduin's own diagnostic lines (what `run --verbose` sets for the app, the framework and the WebView helper). End-to-end tests that check those lines export it |
+| `DROIDUIN_VERBOSE=1` | full logs: Droiduin's own diagnostic lines, and every line in `run --log` files (what `run --verbose` sets for the app, the framework and the WebView helper). End-to-end tests that check those lines export it |
 | `DROIDUIN_HOST=none` | ignore the host desktop's settings (theme, fonts, accent) |
 | `DROIDUIN_AUDIO=null` | silent audio sink |
 | `DROIDUIN_KEYRING=file` | account secrets in the prefix's 0600 file (`data/system/accounts.secrets`), never the desktop's Secret Service |

@@ -21,19 +21,21 @@
 //! nothing runs in it. A running app gets `--background` as its launch message instead.
 //!
 //! `--log` (desktop entries and the hub launch apps with it) sends the process's stdout and
-//! stderr, Java, Rust and native code alike, to `log/<pkg>.log` in the prefix, keeping nine
-//! earlier runs as `.log.1` (the run before) to `.log.9`, so a crash leaves a trace. Only the
-//! app process does: a run that hands its intent to a running one leaves that process's log
+//! stderr, Java, Rust and native code alike, to `log/<pkg>.log` in the prefix, keeping two
+//! earlier runs as `.log.1` (the run before) and `.log.2` (`prefix::logs`), so a crash leaves
+//! a trace. What of it is written, redacted, and by which process: `app_log`. Only the app
+//! process does: a run that hands its intent to a running one leaves that process's log
 //! alone. How the run ended is recorded for the hub (`supervisor::finish`). A `--log` run
 //! also moves into a systemd scope of the app's own, unless the desktop already gave it one
 //! (`app_scope`), so the app is not charged to (or stopped with) whatever started it. A run
 //! without `--log` (from a terminal) stays in its caller's cgroup.
 //!
-//! Detailed logs (`--verbose`, or the hub's Detailed logs: `droiduin.detailed_logs` in the
-//! settings store, read here so desktop entries need no flag) add Droiduin's own diagnostic
-//! lines, for reporting problems: `DROIDUIN_VERBOSE=1` for this process ([`verbose`]), the
-//! framework (`android.util.Log.DIAGNOSTICS`) and the processes it starts (the WebView helper).
-//! Off, the log holds the app's own output, warnings, errors and one-time essentials.
+//! Full logs (`--verbose`, an inherited `DROIDUIN_VERBOSE=1`, or the hub's Full logs switches,
+//! for all apps or this one, read here so desktop entries need no flag: `app_log::full_for`)
+//! add Droiduin's own diagnostic lines, for reporting problems: `DROIDUIN_VERBOSE=1` for this
+//! process ([`verbose`]), the framework (`android.util.Log.DIAGNOSTICS`) and the processes it
+//! starts (the WebView helper); and the log file keeps every line (`app_log`). Off, Droiduin
+//! prints warnings, errors and one-time essentials.
 //!
 //! The app's AOT cache (class data sharing): see `cds`.
 //!
@@ -139,11 +141,6 @@ pub fn run(args: &[String]) -> Result<()> {
     if let Ok(root) = prefix.root.canonicalize() {
         prefix.root = root;
     }
-    set_verbose(
-        detailed
-            || settings::Store::load(&settings::store_path(&prefix.root))
-                .is_ok_and(|s| s.detailed_logs()),
-    );
     let mut apk = resolve_target(&prefix, target)?;
     let mut manifest = Manifest::read(&apk)?;
     // The desktop picks an app's entry by a link's scheme alone: a link this app's filters
@@ -165,6 +162,7 @@ pub fn run(args: &[String]) -> Result<()> {
             }
         }
     }
+    set_verbose(detailed || crate::app_log::full_for(&prefix.root, &manifest.package));
     let activity = match (manifest.activity.clone(), background) {
         (Some(activity), _) => activity,
         (None, true) => String::new(),
@@ -201,14 +199,22 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     let document_mounts = sandbox.expose_documents();
     let mut scope = None;
+    let mut log_file = None;
     if log {
         let path = prefix.log_file(&manifest.package);
-        match redirect_output(&path) {
-            Ok(()) => eprintln!(
-                "I/droiduin: {} log, started at {} (Unix time)",
-                manifest.package,
-                launched.as_secs()
-            ),
+        match crate::app_log::open(&path) {
+            Ok(file) => {
+                eprintln!(
+                    "I/droiduin: {} log, started at {} (Unix time), {}",
+                    manifest.package,
+                    launched.as_secs(),
+                    match verbose() {
+                        true => "full",
+                        false => "warnings and errors only",
+                    }
+                );
+                log_file = Some(file);
+            }
             Err(e) => eprintln!("W/droiduin: no log at {}: {e}", path.display()),
         }
         // Asked for here, made before the first process starts (below), so they all follow.
@@ -247,6 +253,10 @@ pub fn run(args: &[String]) -> Result<()> {
     // The first process this run starts (`aot-cache live`, below, then the sandbox's).
     if let Some(scope) = scope {
         scope.finish();
+    }
+    // In the app's scope, before anything of the app starts (`app_log`).
+    if let Some(file) = log_file {
+        crate::app_log::start(file, verbose());
     }
     let aot = cds::AotCache::new(&app_dir, &java_home, &class_path, &jar.path, &vm_args.opts);
     let (mut opts, cds) = aot.opts(jar.current, headless)?;
@@ -441,33 +451,6 @@ fn set_verbose(on: bool) {
 pub(crate) fn verbose() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| env::var_os(VERBOSE_ENV).is_some_and(|v| v == "1"))
-}
-
-/// Earlier runs' logs kept beside the current one: `.log.1` (the run before) to `.log.N`.
-const OLD_LOGS: u32 = 9;
-
-/// Points stdout and stderr at a new `path`, after shifting the earlier logs up one
-/// (`.log` to `.log.1`, `.log.1` to `.log.2`, ...; the oldest is dropped).
-fn redirect_output(path: &Path) -> std::io::Result<()> {
-    use std::os::fd::AsRawFd as _;
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    for n in (1..OLD_LOGS).rev() {
-        let _ = fs::rename(
-            path.with_extension(format!("log.{n}")),
-            path.with_extension(format!("log.{}", n + 1)),
-        );
-    }
-    let _ = fs::rename(path, path.with_extension("log.1"));
-    let file = fs::File::create(path)?;
-    for fd in [libc::STDOUT_FILENO, libc::STDERR_FILENO] {
-        // SAFETY: dup2 of an open descriptor onto a standard stream; `file` is still open.
-        if unsafe { libc::dup2(file.as_raw_fd(), fd) } < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-    }
-    Ok(())
 }
 
 /// The APK `target` names: an installed package's `base.apk`, else a path to an APK.

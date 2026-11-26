@@ -17,7 +17,8 @@
 //! (`system::client`).
 //!
 //! Installed apps' desktop entries are then rewritten by the installed binary
-//! (`desktop-entry`), so they pick up this version's launch options.
+//! (`desktop-entry`), so they pick up this version's launch options, and the apps' logs are
+//! brought in line with this version's (`app_log::tidy`).
 //!
 //! The framework comes from `--framework <dir>`, else `../framework` beside this binary
 //! (`target/framework` for a cargo build). Every file is written under a temporary name and
@@ -127,6 +128,10 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     if let Err(e) = crate::install::migrate_installer_files(&prefix) {
         eprintln!("droiduin: installers were not moved into packages.list: {e}");
+    }
+    // Apps' logs: private, kept a while, and what older versions wrote filtered and redacted.
+    if let Err(e) = crate::app_log::tidy(&prefix) {
+        eprintln!("droiduin: the apps' logs were not tidied: {e}");
     }
     // Packages installed by versions before per-package uids get theirs now.
     if let Err(e) = packages::update(&prefix.packages_list(), |_| ()) {

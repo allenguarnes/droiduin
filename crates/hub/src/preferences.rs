@@ -344,7 +344,8 @@ impl Render for DeveloperPage {
             .map_or(NOT_DETECTED.into(), |s| format!("{s:.1}×"));
         let renderer = eff.renderer;
         let density = eff.density_factor;
-        let detailed_logs = p.store().detailed_logs();
+        let full_logs_until = p.store().full_logs_until();
+        let time_format = eff.time_format;
         let scales = SCALES.iter().zip(&self.scales).map(|(scale, state)| {
             Row::new(scale.title).control(slider_control(
                 state,
@@ -399,26 +400,19 @@ impl Render for DeveloperPage {
                     "For reporting a problem with an app.",
                     cx,
                 )
-                .child(
-                    Card::new().child(
-                        Row::new("Detailed logs")
-                            .description(
-                                "Adds Droiduin's own diagnostics to each app's log. Turn on, \
-                                 reproduce the problem, then attach the log to your report.",
-                            )
-                            .control(
-                                Switch::new("detailed-logs")
-                                    .accessibility_label("Detailed logs")
-                                    .checked(detailed_logs)
-                                    .on_click(cx.listener(|this, on: &bool, _, cx| {
-                                        let on = *on;
-                                        this.prefs.update(cx, |p, cx| {
-                                            p.edit(cx, |s| s.set_detailed_logs(on))
-                                        });
-                                    })),
-                            ),
-                    ),
-                ),
+                .child(Card::new().child(ui::full_logs_row(
+                    "full-logs",
+                    ui::FullLogsFor::All,
+                    full_logs_until,
+                    time_format,
+                    {
+                        let prefs = self.prefs.clone();
+                        move |until, cx| {
+                            eprintln!("hub: full logs for all apps until {until:?}");
+                            prefs.update(cx, |p, cx| p.edit(cx, |s| s.set_full_logs_until(until)));
+                        }
+                    },
+                ))),
             )
     }
 }

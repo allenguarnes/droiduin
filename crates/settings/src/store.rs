@@ -98,6 +98,17 @@ pub enum Renderer {
     Raster,
 }
 
+/// How long full logs stay on once turned on (seconds): apps' logs then hold every line, so
+/// the switches turn themselves off (`droiduin.full_logs_until`, an app's
+/// `full_logs_until` in the permissions).
+pub const FULL_LOGS_FOR: u64 = 24 * 3600;
+
+/// Whether full logs that turn off at `until` are on at `now` (Unix seconds). A time further
+/// than [`FULL_LOGS_FOR`] ahead was not set by a switch (or the clock went back): off.
+pub fn full_logs_on(until: Option<u64>, now: u64) -> bool {
+    until.is_some_and(|u| u > now && u <= now + FULL_LOGS_FOR)
+}
+
 /// The value meaning "use the host's setting".
 const FOLLOW_HOST: &str = "follow_host";
 
@@ -107,7 +118,9 @@ pub(crate) const ACCENT: (Namespace, &str) = (Namespace::Droiduin, "accent");
 pub(crate) const LOCALE: (Namespace, &str) = (Namespace::Droiduin, "locale");
 pub(crate) const RENDERER: (Namespace, &str) = (Namespace::Droiduin, "renderer");
 pub(crate) const DENSITY_FACTOR: (Namespace, &str) = (Namespace::Droiduin, "density_factor");
+/// Replaced by [`FULL_LOGS_UNTIL`] ([`Store::migrate_detailed_logs`]).
 const DETAILED_LOGS: (Namespace, &str) = (Namespace::Droiduin, "detailed_logs");
+const FULL_LOGS_UNTIL: (Namespace, &str) = (Namespace::Droiduin, "full_logs_until");
 const TTS_ENGINE: (Namespace, &str) = (Namespace::Droiduin, "tts_engine");
 const TTS_RATE: (Namespace, &str) = (Namespace::Droiduin, "tts_rate");
 const TTS_PITCH: (Namespace, &str) = (Namespace::Droiduin, "tts_pitch");
@@ -300,19 +313,27 @@ impl Store {
         }
     }
 
-    /// `droiduin.detailed_logs`: whether apps' logs carry Droiduin's own diagnostic lines
-    /// (`1`), for reporting problems; off when missing or anything else.
-    pub fn detailed_logs(&self) -> bool {
-        self.get(DETAILED_LOGS.0, DETAILED_LOGS.1) == Some("1")
+    /// `droiduin.full_logs_until`: when the full logs of every app turn themselves off, in
+    /// seconds since the Unix epoch (see [`full_logs_on`]); `None` when they are off.
+    pub fn full_logs_until(&self) -> Option<u64> {
+        self.get(FULL_LOGS_UNTIL.0, FULL_LOGS_UNTIL.1)
+            .and_then(|v| v.trim().parse().ok())
     }
 
-    pub fn set_detailed_logs(&mut self, on: bool) {
-        match on {
-            true => self.set(DETAILED_LOGS.0, DETAILED_LOGS.1, "1"),
-            false => {
-                self.remove(DETAILED_LOGS.0, DETAILED_LOGS.1);
-            }
+    pub fn set_full_logs_until(&mut self, until: Option<u64>) {
+        self.set_or_remove(FULL_LOGS_UNTIL, until.map(|u| u.to_string()));
+    }
+
+    /// Replaces an older version's `droiduin.detailed_logs = "1"` with full logs on for
+    /// [`FULL_LOGS_FOR`] from `now` (Unix seconds). Returns whether the store changed.
+    pub fn migrate_detailed_logs(&mut self, now: u64) -> bool {
+        let Some(old) = self.remove(DETAILED_LOGS.0, DETAILED_LOGS.1) else {
+            return false;
+        };
+        if old == "1" && self.full_logs_until().is_none() {
+            self.set_full_logs_until(Some(now + FULL_LOGS_FOR));
         }
+        true
     }
 
     /// `droiduin.tts_engine`: the id of the user's text-to-speech engine (`speechd`, ...);
@@ -636,7 +657,7 @@ accent = "#4285f4"
         assert_eq!(store.locales(), Pref::FollowHost);
         assert_eq!(store.density_factor(), None);
         assert_eq!(store.renderer(), Renderer::Auto);
-        assert!(!store.detailed_logs());
+        assert_eq!(store.full_logs_until(), None);
     }
 
     #[test]
@@ -652,7 +673,7 @@ accent = "#4285f4"
         store.set_time_12_24(Pref::Set(TimeFormat::H24));
         store.set_renderer(Renderer::Vulkan);
         store.set_density_factor(Some(1.25));
-        store.set_detailed_logs(true);
+        store.set_full_logs_until(Some(1_800_000_000));
         store.set(Namespace::Secure, "odd\nkey", "tab\there \"q\" \u{1}");
 
         let text = store.format();
@@ -667,12 +688,31 @@ accent = "#4285f4"
         assert_eq!(back.animator_duration_scale(), Pref::Set(0.0));
         assert_eq!(back.renderer(), Renderer::Vulkan);
         assert_eq!(back.density_factor(), Some(1.25));
-        assert!(back.detailed_logs());
+        assert_eq!(back.full_logs_until(), Some(1_800_000_000));
 
         store.set_night_mode(Pref::FollowHost);
         store.set_renderer(Renderer::Auto);
         assert_eq!(store.get(Namespace::Droiduin, "night_mode"), None);
         assert_eq!(store.get(Namespace::Droiduin, "renderer"), None);
+    }
+
+    #[test]
+    fn full_logs_turn_themselves_off() {
+        let now = 1_800_000_000;
+        assert!(full_logs_on(Some(now + FULL_LOGS_FOR), now));
+        assert!(!full_logs_on(Some(now), now));
+        assert!(!full_logs_on(Some(now + FULL_LOGS_FOR + 1), now));
+        assert!(!full_logs_on(None, now));
+
+        // Detailed logs on: full logs for a day from the upgrade; off: nothing.
+        let mut store = Store::parse("[droiduin]\ndetailed_logs = \"1\"\n");
+        assert!(store.migrate_detailed_logs(now));
+        assert_eq!(store.full_logs_until(), Some(now + FULL_LOGS_FOR));
+        assert_eq!(store.get(Namespace::Droiduin, "detailed_logs"), None);
+        assert!(!store.migrate_detailed_logs(now + 5));
+        let mut store = Store::parse("[droiduin]\ndetailed_logs = \"0\"\n");
+        assert!(store.migrate_detailed_logs(now));
+        assert_eq!(store.full_logs_until(), None);
     }
 
     #[test]

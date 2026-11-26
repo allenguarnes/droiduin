@@ -15,7 +15,7 @@
 //! data/system/media_codecs.toml  the media encoders that open on this machine (droiduin's probe)
 //! data/media/0/          shared storage (`/sdcard`) of apps whose storage permission is Allow
 //! data/media/private/<pkg>/   app-only shared storage of the others
-//! log/<pkg>.log          output of the app's last run started with `run --log`; the run before: .log.1
+//! log/<pkg>.log          output of the app's last run started with `run --log` (private; see `logs`); the runs before: .log.1, .log.2
 //! ```
 //!
 //! Also shared: the desktop's URI scheme handlers and default applications (`mimeapps`), and
@@ -24,6 +24,7 @@
 pub mod components;
 pub mod instance;
 pub mod last_exit;
+pub mod logs;
 pub mod microg;
 pub mod mimeapps;
 pub mod packages;
@@ -123,9 +124,14 @@ impl Prefix {
         self.data_dir(package).join(".droiduin_window")
     }
 
+    /// `log/`: the apps' logs (`logs`).
+    pub fn log_dir(&self) -> PathBuf {
+        self.root.join("log")
+    }
+
     /// Where `run --log` writes the app's output.
     pub fn log_file(&self, package: &str) -> PathBuf {
-        self.root.join("log").join(format!("{package}.log"))
+        self.log_dir().join(format!("{package}.log"))
     }
 
     /// `data/system/sandbox_status`: `ok`, or `unavailable: <why>` when the last launch
@@ -144,9 +150,11 @@ impl Prefix {
         self.root.join("data/system/packages.list")
     }
 
-    /// Empties `data/data/<pkg>` (keeping the directory); a missing one is already clear.
-    /// `package` must be a valid package name (no `/`, no `..`): callers check.
+    /// Empties `data/data/<pkg>` (keeping the directory) and removes the app's logs; a missing
+    /// one is already clear. `package` must be a valid package name (no `/`, no `..`): callers
+    /// check.
     pub fn clear_data(&self, package: &str) -> io::Result<()> {
+        logs::remove(&self.log_file(package))?;
         let dir = self.data_dir(package);
         let entries = match fs::read_dir(&dir) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -180,8 +188,12 @@ mod tests {
         fs::create_dir_all(data.join("shared_prefs")).unwrap();
         fs::write(data.join("shared_prefs/p.xml"), "x").unwrap();
         fs::write(data.join("f"), "x").unwrap();
+        fs::create_dir_all(prefix.log_dir()).unwrap();
+        fs::write(prefix.log_file("a.b"), "x").unwrap();
+        fs::write(prefix.log_file("a.b.c"), "x").unwrap();
         prefix.clear_data("a.b").unwrap();
         assert!(data.is_dir());
+        assert!(!prefix.log_file("a.b").exists() && prefix.log_file("a.b.c").exists());
         assert_eq!(fs::read_dir(&data).unwrap().count(), 0);
         prefix.clear_data("missing").unwrap();
         fs::remove_dir_all(root).unwrap();

@@ -1,7 +1,7 @@
 //! The hub's visual system, shared by every page: the scrolling [`Page`] with its title, a
 //! [`section`] (heading and a short description) or a [`CollapsedSection`], a [`Card`] of setting [`Row`]s, the
-//! [`segmented`] choice, the [`menu_button`] choice, the [`AppIcon`], and the icons the hub
-//! draws ([`Assets`]). Pages build from these instead of styling their
+//! [`segmented`] choice, the [`menu_button`] choice, the [`AppIcon`], the [`full_logs_row`]
+//! (on two pages), and the icons the hub draws ([`Assets`]). Pages build from these instead of styling their
 //! own, so spacing, type sizes and colors (all from the theme) match across pages and themes.
 //!
 //! The rules:
@@ -19,14 +19,16 @@ use gpui::{
     Window, div, img, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
     button::{Button, ButtonGroup, ButtonVariants as _},
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
     scroll::ScrollableElement as _,
+    switch::Switch,
     v_flex,
 };
 use gpui_kit_assets::IconName as Lucide;
+use settings::TimeFormat;
 
 use crate::paths;
 
@@ -547,5 +549,88 @@ impl RenderOnce for AppIcon {
             .text_size(size * 0.45)
             .child(initial)
             .into_any_element()
+    }
+}
+
+/// Who a [`full_logs_row`] is for.
+pub enum FullLogsFor {
+    /// Every app (the Developer page's Troubleshooting section).
+    All,
+    /// One app (its page's Advanced section); `by_all`: the switch for all apps is on.
+    App { by_all: bool },
+}
+
+/// The Full logs switch (`app_log` in the runtime): on while `until` (Unix seconds) is ahead
+/// (`settings::full_logs_on`), showing when it turns itself off in the `format` clock; `set`
+/// gets the new time, `None` to turn it off. An app's switch shows checked and locked while
+/// the one for all apps is on.
+pub fn full_logs_row(
+    id: impl Into<ElementId>,
+    who: FullLogsFor,
+    until: Option<u64>,
+    format: Option<TimeFormat>,
+    set: impl Fn(Option<u64>, &mut App) + 'static,
+) -> Row {
+    let now = unix_now();
+    let on = settings::full_logs_on(until, now);
+    let by_all = matches!(who, FullLogsFor::App { by_all: true });
+    let (saves, starts) = match who {
+        FullLogsFor::All => ("everything apps log", "an app starts"),
+        FullLogsFor::App { .. } => ("everything the app logs", "the app starts"),
+    };
+    let state = match (by_all, until.filter(|_| on)) {
+        (true, _) => "On for all apps (Developer → Troubleshooting).".to_owned(),
+        (false, Some(until)) => format!("On until {}.", clock(until, now, format)),
+        (false, None) => format!("Takes effect the next time {starts}."),
+    };
+    Row::new("Full logs")
+        .description(format!(
+            "Saves {saves}, for reporting a problem. Passwords and sign-in tokens are blanked \
+             out. Turns itself off after a day. {state}"
+        ))
+        .control(
+            Switch::new(id)
+                .accessibility_label("Full logs")
+                .checked(on || by_all)
+                .disabled(by_all)
+                .on_click(move |on: &bool, _, cx| {
+                    set(on.then(|| unix_now() + settings::FULL_LOGS_FOR), cx)
+                }),
+        )
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Local time `at` (Unix seconds), with "tomorrow" when that is not today's date at `now`:
+/// "14:32", "tomorrow 2:32 PM".
+fn clock(at: u64, now: u64, format: Option<TimeFormat>) -> String {
+    let (Some(t), Some(today)) = (local(at), local(now)) else {
+        return String::new();
+    };
+    let time = match format {
+        Some(TimeFormat::H12) => {
+            let h = (t.tm_hour + 11) % 12 + 1;
+            let half = if t.tm_hour < 12 { "AM" } else { "PM" };
+            format!("{h}:{:02} {half}", t.tm_min)
+        }
+        _ => format!("{:02}:{:02}", t.tm_hour, t.tm_min),
+    };
+    match (t.tm_year, t.tm_yday) == (today.tm_year, today.tm_yday) {
+        true => time,
+        false => format!("tomorrow {time}"),
+    }
+}
+
+/// `secs` (Unix seconds) in the local time zone.
+fn local(secs: u64) -> Option<libc::tm> {
+    let t = libc::time_t::try_from(secs).ok()?;
+    // SAFETY: localtime_r(3) fills the zeroed `tm` from a valid time; both outlive the call.
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        (!libc::localtime_r(&t, &mut tm).is_null()).then_some(tm)
     }
 }
