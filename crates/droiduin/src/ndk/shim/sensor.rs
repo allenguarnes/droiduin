@@ -1,6 +1,7 @@
 //! `ASensorManager` (libandroid) with no sensors, as the Java `SensorManager`: the sensor
 //! list is empty, default sensors are null, and an event queue can be made (games make one
 //! before asking for sensors) but never has events. Enabling a sensor fails with `-EINVAL`.
+//! With no `ASensor*` to ask about, its getters answer for none (`ASensor_getMinDelay`: 0).
 //!
 //! Spec reference: NDK `android/sensor.h` @ android-15.0.0_r36.
 
@@ -39,6 +40,7 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         | b"ASensorManager_createHardwareBufferDirectChannel"
         | b"ASensorManager_configureDirectReport" => invalid as *const () as usize,
         b"ASensorManager_destroyDirectChannel" => nothing as *const () as usize,
+        b"ASensor_getMinDelay" => zero as *const () as usize,
         _ => return None,
     })
 }

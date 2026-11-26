@@ -3,16 +3,19 @@
 //! `long double` parsing and `fmaxl`, `setjmp`, `strerror_r`, `mallinfo`, POSIX
 //! `basename`/`dirname` (glibc's `basename` is the GNU one and its `dirname` writes into its
 //! argument; bionic's return per-thread buffers), `tcgetattr`/`tcsetattr` on the kernel's
-//! 36-byte `struct termios` (glibc's is 60), system properties and Android's libc extras
-//! (bionic's own fortify checks are in [`super::fortify`]).
+//! 36-byte `struct termios` (glibc's is 60), system properties, bionic's
+//! `pthread_cleanup_push`/`pop` (functions over a caller-provided record, where glibc's are
+//! macros over its own unwinding buffers; `pthread_exit` runs them, then glibc's) and
+//! Android's libc extras (bionic's own fortify checks are in [`super::fortify`]).
 //!
 //! Spec references: bionic `libc/include/bits/sysconf.h`, `unistd.h` (`_PC_*`),
 //! `libgen.h`, `bionic/libgen.cpp`, `bits/termios_inlines.h`,
 //! `ctype.h`, `upstream-openbsd/lib/libc/gen/ctype_.c`, `malloc.h`, `sys/system_properties.h`, `android/set_abort_message.h`,
+//! `pthread.h`, `bionic/pthread_exit.cpp`,
 //! `android/api-level.h` @ android-15.0.0_r36; IEEE 754-2008 binary128.
 
 use std::{
-    cell::UnsafeCell,
+    cell::{Cell, UnsafeCell},
     ffi::{CStr, c_char, c_int, c_long, c_void},
 };
 
@@ -62,6 +65,9 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"android_set_abort_message" => set_abort_message as *const () as usize,
         b"android_get_device_api_level" => api_level as *const () as usize,
         b"android_get_application_target_sdk_version" => api_level as *const () as usize,
+        b"__pthread_cleanup_push" => cleanup_push as *const () as usize,
+        b"__pthread_cleanup_pop" => cleanup_pop as *const () as usize,
+        b"pthread_exit" => pthread_exit as *const () as usize,
         _ => return None,
     })
 }
@@ -421,6 +427,68 @@ unsafe extern "C" fn set_abort_message(msg: *const c_char) {
 
 extern "C" fn api_level() -> c_int {
     35
+}
+
+/// Bionic's `__pthread_cleanup_t`, in the caller's frame while pushed.
+#[repr(C)]
+struct Cleanup {
+    prev: *mut Cleanup,
+    routine: Option<unsafe extern "C" fn(*mut c_void)>,
+    arg: *mut c_void,
+}
+
+thread_local! {
+    /// The innermost pushed cleanup record of this thread.
+    static CLEANUP: Cell<*mut Cleanup> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+/// # Safety
+/// `c` is writable and stays valid until popped (`pthread_cleanup_push`'s block).
+unsafe extern "C" fn cleanup_push(
+    c: *mut Cleanup,
+    routine: Option<unsafe extern "C" fn(*mut c_void)>,
+    arg: *mut c_void,
+) {
+    // SAFETY: per the contract.
+    unsafe {
+        (*c).routine = routine;
+        (*c).arg = arg;
+        (*c).prev = CLEANUP.get();
+    }
+    CLEANUP.set(c);
+}
+
+/// # Safety
+/// `c` is this thread's innermost pushed record.
+unsafe extern "C" fn cleanup_pop(c: *mut Cleanup, execute: c_int) {
+    // SAFETY: per the contract.
+    let c = unsafe { &*c };
+    CLEANUP.set(c.prev);
+    if execute != 0
+        && let Some(routine) = c.routine
+    {
+        // SAFETY: the routine the app pushed, with its argument.
+        unsafe { routine(c.arg) };
+    }
+}
+
+/// Runs the thread's pushed cleanups, innermost first, then ends it with glibc's, which
+/// unwinds the thread's stack (forced unwinding): this frame lets it through ("C-unwind").
+extern "C-unwind" fn pthread_exit(value: *mut c_void) -> ! {
+    unsafe extern "C-unwind" {
+        #[link_name = "pthread_exit"]
+        fn glibc_pthread_exit(value: *mut c_void) -> !;
+    }
+    loop {
+        let c = CLEANUP.get();
+        if c.is_null() {
+            break;
+        }
+        // SAFETY: pushed records stay valid until popped.
+        unsafe { cleanup_pop(c, 1) };
+    }
+    // SAFETY: glibc's pthread_exit, which does not return.
+    unsafe { glibc_pthread_exit(value) }
 }
 
 /// OpenBSD's ctype flags, as bionic's `ctype.h` names them.

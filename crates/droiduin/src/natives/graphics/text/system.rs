@@ -14,6 +14,11 @@
 //! fontconfig is called directly (`dlopen`, the library Skia already loaded): Skia's
 //! fontconfig faces don't expose their file, which `Font.getFile` needs. The set is built once
 //! per process, on first use (~70 fontconfig matches).
+//!
+//! The NDK's `AFontMatcher_match` picks from the same set ([`match_run`]), as Minikin's
+//! itemization picks a font for the first run of a text: the family's font when it covers the
+//! first character, else a fallback font that does (one of the text's locales first), and the
+//! run goes on while that font stays the right one.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::PathBuf;
@@ -23,9 +28,11 @@ use libloading::Library;
 
 use super::fonts;
 
-/// A font of the set: a table face id, and the `fonts.xml` locale of its fallback family.
+/// A font of the set: a table face id, the `fonts.xml` family it stands for (none for a
+/// fallback font), and the `fonts.xml` locale of its fallback family.
 pub(crate) struct SystemFont {
     pub id: i32,
+    pub family: Option<&'static str>,
     pub locale: Option<&'static str>,
 }
 
@@ -91,13 +98,13 @@ fn build() -> Vec<SystemFont> {
     // asked for.
     type Key = (PathBuf, u32, Option<(i32, bool)>, Option<&'static str>);
     let mut seen: Vec<Key> = Vec::new();
-    let mut add = |set: &mut Vec<SystemFont>, m: Match, style: (i32, bool), locale| {
+    let mut add = |set: &mut Vec<SystemFont>, m: Match, style: (i32, bool), family, locale| {
         let key = (m.file, m.index, m.variable.then_some(style), locale);
         if seen.contains(&key) {
             return;
         }
         if let Some(id) = fonts::file_face(&key.0, key.1, key.2) {
-            set.push(SystemFont { id, locale });
+            set.push(SystemFont { id, family, locale });
         }
         seen.push(key);
     };
@@ -117,7 +124,7 @@ fn build() -> Vec<SystemFont> {
                 if let Some(m) = fc.find(&query, None)
                     && (generic || m.family_is(family))
                 {
-                    add(&mut set, m, (weight, italic), None);
+                    add(&mut set, m, (weight, italic), Some(family), None);
                 }
             }
         }
@@ -130,7 +137,7 @@ fn build() -> Vec<SystemFont> {
                 query.push_str(lang);
             }
             if let Some(m) = fc.find(&query, Some(ch)) {
-                add(&mut set, m, (weight, false), Some(locale));
+                add(&mut set, m, (weight, false), None, Some(locale));
             }
         }
     }
@@ -138,15 +145,165 @@ fn build() -> Vec<SystemFont> {
 }
 
 /// Adds bundled `family` at `weight`/`italic`; false when it isn't a bundled file.
-fn push_bundled(set: &mut Vec<SystemFont>, family: &str, weight: i32, italic: bool) -> bool {
+fn push_bundled(
+    set: &mut Vec<SystemFont>,
+    family: &'static str,
+    weight: i32,
+    italic: bool,
+) -> bool {
     let Some(id) = fonts::typeface_id(family, weight, italic) else {
         return false;
     };
     if fonts::face_info(id).is_none_or(|i| i.file.is_none()) {
         return false;
     }
-    set.push(SystemFont { id, locale: None });
+    set.push(SystemFont {
+        id,
+        family: Some(family),
+        locale: None,
+    });
     true
+}
+
+/// The font of the set for the first run of `text` (UTF-16) in `family` at `weight`/`italic`
+/// with the comma-separated language tags `locales`, and the run's length in UTF-16 units;
+/// `None` for an empty text or an empty set. A family the set lacks is `sans-serif`.
+pub(crate) fn match_run(
+    family: &str,
+    weight: i32,
+    italic: bool,
+    locales: &str,
+    text: &[u16],
+) -> Option<(&'static SystemFont, usize)> {
+    let set = fonts();
+    let first = char::decode_utf16(text.iter().copied())
+        .next()?
+        .map_or(0xfffd, u32::from);
+    let primary = family_font(set, family, weight, italic)?;
+    let primary_face = fonts::typeface(primary.id)?;
+    let covers = |t: &skia_safe::Typeface, c: u32| t.unichar_to_glyph(c as i32) != 0;
+    let (font, face) = if sticks(first) || covers(&primary_face, first) {
+        (primary, primary_face.clone())
+    } else {
+        fallback(set, first, weight, italic, locales)
+            .and_then(|f| Some((f, fonts::typeface(f.id)?)))
+            .unwrap_or((primary, primary_face.clone()))
+    };
+    let is_primary = std::ptr::eq(font, primary);
+    let mut len = 0;
+    for c in char::decode_utf16(text.iter().copied()) {
+        let c = c.map_or(0xfffd, u32::from);
+        // The family's font takes back what it covers; marks and spaces stay with the run.
+        let stays = len == 0
+            || sticks(c)
+            || if is_primary {
+                covers(&face, c)
+            } else {
+                covers(&face, c) && !covers(&primary_face, c)
+            };
+        if !stays {
+            break;
+        }
+        len += if c > 0xffff { 2 } else { 1 };
+    }
+    Some((font, len))
+}
+
+/// Whether `c` stays in the run before it (Minikin's sticky characters): spaces, joiners,
+/// variation selectors and combining marks.
+fn sticks(c: u32) -> bool {
+    matches!(c,
+        0x20 | 0xa0 | 0x200c | 0x200d | 0xfe00..=0xfe0f | 0xe0100..=0xe01ef
+        | 0x0300..=0x036f | 0x1ab0..=0x1aff | 0x1dc0..=0x1dff | 0x20d0..=0x20ff | 0xfe20..=0xfe2f)
+}
+
+/// The font of the set standing for `family` (an unknown one: `sans-serif`), closest to the
+/// style.
+fn family_font(
+    set: &'static [SystemFont],
+    family: &str,
+    weight: i32,
+    italic: bool,
+) -> Option<&'static SystemFont> {
+    // Aliases (`sans-serif-medium`, `arial`, ...) as typefaces resolve them, to a bundled file.
+    if let Some(id) = fonts::typeface_id(family, weight, italic)
+        && let Some(f) = set.iter().find(|f| f.id == id)
+    {
+        return Some(f);
+    }
+    let of = |name: &str| {
+        set.iter()
+            .filter(|f| f.family.is_some_and(|n| n.eq_ignore_ascii_case(name)))
+            .collect::<Vec<_>>()
+    };
+    let mut named = of(family);
+    if named.is_empty() {
+        named = of("sans-serif");
+    }
+    closest(named.into_iter(), weight, italic).or_else(|| set.first())
+}
+
+/// A fallback font covering `c`: of one of `locales` first (in order), else any.
+fn fallback(
+    set: &'static [SystemFont],
+    c: u32,
+    weight: i32,
+    italic: bool,
+    locales: &str,
+) -> Option<&'static SystemFont> {
+    let covering =
+        |f: &&SystemFont| fonts::typeface(f.id).is_some_and(|t| t.unichar_to_glyph(c as i32) != 0);
+    let fallbacks = || set.iter().filter(|f| f.family.is_none());
+    for tag in locales.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+        let found = closest(
+            fallbacks()
+                .filter(|f| f.locale.is_some_and(|l| same_language(l, tag)))
+                .filter(covering),
+            weight,
+            italic,
+        );
+        if found.is_some() {
+            return found;
+        }
+    }
+    closest(fallbacks().filter(covering), weight, italic)
+        .or_else(|| closest(set.iter().filter(covering), weight, italic))
+}
+
+/// Whether a font's `fonts.xml` locale serves language tag `tag`: same language, and for
+/// Chinese the same script (Traditional for Taiwan, Hong Kong and Macau).
+fn same_language(locale: &str, tag: &str) -> bool {
+    let lang = |t: &str| {
+        t.split(['-', '_'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    };
+    if lang(locale) != lang(tag) {
+        return false;
+    }
+    if lang(tag) != "zh" {
+        return true;
+    }
+    let traditional = |t: &str| {
+        t.split(['-', '_'])
+            .skip(1)
+            .any(|s| ["hant", "tw", "hk", "mo"].contains(&s.to_ascii_lowercase().as_str()))
+    };
+    traditional(locale) == traditional(tag)
+}
+
+/// The font of `fonts` closest to `weight`/`italic` (slant first, then weight).
+fn closest<'a>(
+    fonts: impl Iterator<Item = &'a SystemFont>,
+    weight: i32,
+    italic: bool,
+) -> Option<&'a SystemFont> {
+    fonts.min_by_key(|f| {
+        let info = fonts::face_info(f.id);
+        let (w, i) = info.map_or((400, false), |i| (i.weight, i.italic));
+        (i != italic, (w - weight).abs())
+    })
 }
 
 /// A fontconfig match.

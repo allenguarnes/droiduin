@@ -2,7 +2,10 @@
 //! - input and output buffers are the codec's direct `ByteBuffer`s: their address and
 //!   capacity, valid until the buffer is queued or released, as on Android;
 //! - output to a native window is not supported (`configure` with a window fails with
-//!   `AMEDIA_ERROR_UNSUPPORTED`), nor are crypto and async callbacks.
+//!   `AMEDIA_ERROR_UNSUPPORTED`), nor is crypto;
+//! - async callbacks (`setAsyncNotifyCallback`) come from `droiduin.ndk.NativeCodecCallback`,
+//!   the Java codec's callback, on a thread of the codec's own (as the NDK's codec looper);
+//! - an encoder's input surface is the Java codec's, as an `ANativeWindow`.
 //!
 //! Every call runs inside its own JNI local frame, so decode loops on the app's native
 //! threads (attached once, permanently) do not pile up local references.
@@ -10,23 +13,30 @@
 //! Spec reference: NDK `media/NdkMediaCodec.h` @ android-15.0.0_r36.
 
 use std::{
-    ffi::{CStr, c_char, c_void},
+    ffi::{CStr, CString, c_char, c_void},
     ptr,
+    sync::Mutex,
 };
 
 use jni::{
-    JNIEnv,
+    JNIEnv, NativeMethod,
     errors::Error,
-    objects::{GlobalRef, JByteBuffer, JObject, JString, JValue},
+    objects::{GlobalRef, JByteBuffer, JClass, JObject, JString, JValue},
+    sys::{jint, jlong},
 };
 
-use super::super::android::VM;
+use super::super::{android::VM, window};
 use super::{
     ERROR_INVALID_OBJECT, ERROR_INVALID_PARAMETER, ERROR_UNKNOWN, ERROR_UNSUPPORTED, OK, Status,
     format,
 };
 
 const MEDIA_CODEC: &str = "android/media/MediaCodec";
+const NATIVE_CALLBACK: &str = "droiduin/ndk/NativeCodecCallback";
+
+/// `AMEDIACODEC_ERROR_INSUFFICIENT_RESOURCE`, `AMEDIACODEC_ERROR_RECLAIMED`: as Java's codes.
+const ERROR_INSUFFICIENT_RESOURCE: i32 = 1100;
+const ERROR_RECLAIMED: i32 = 1101;
 
 pub(super) fn lookup(name: &[u8]) -> Option<usize> {
     Some(match name {
@@ -46,14 +56,67 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"AMediaCodec_getOutputFormat" => get_output_format as *const () as usize,
         b"AMediaCodec_releaseOutputBuffer" => release_output as *const () as usize,
         b"AMediaCodec_releaseOutputBufferAtTime" => release_output_at as *const () as usize,
+        b"AMediaCodec_getName" => get_name as *const () as usize,
+        b"AMediaCodec_releaseName" => release_name as *const () as usize,
+        b"AMediaCodec_signalEndOfInputStream" => signal_eos as *const () as usize,
+        b"AMediaCodec_createInputSurface" => create_input_surface as *const () as usize,
+        b"AMediaCodec_setAsyncNotifyCallback" => set_async_callback as *const () as usize,
         _ => return None,
     })
 }
 
-/// An `AMediaCodec*`: the Java codec and a reused `MediaCodec.BufferInfo`.
+/// Binds `NativeCodecCallback`'s natives.
+pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
+    env.register_native_methods(
+        NATIVE_CALLBACK,
+        &[
+            NativeMethod {
+                name: "nInput".into(),
+                sig: "(JI)V".into(),
+                fn_ptr: on_input as *mut c_void,
+            },
+            NativeMethod {
+                name: "nOutput".into(),
+                sig: "(JIIIJI)V".into(),
+                fn_ptr: on_output as *mut c_void,
+            },
+            NativeMethod {
+                name: "nFormat".into(),
+                sig: "(JLandroid/media/MediaFormat;)V".into(),
+                fn_ptr: on_format as *mut c_void,
+            },
+            NativeMethod {
+                name: "nError".into(),
+                sig: "(JIILjava/lang/String;)V".into(),
+                fn_ptr: on_error as *mut c_void,
+            },
+        ],
+    )
+}
+
+/// An `AMediaCodec*`: the Java codec and a reused `MediaCodec.BufferInfo`, and the async
+/// callbacks once set.
 struct Codec {
     codec: GlobalRef,
     info: GlobalRef,
+    callback: Mutex<Option<Async>>,
+}
+
+/// `AMediaCodecOnAsyncNotifyCallback`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct AsyncCallbacks {
+    on_input: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, i32)>,
+    on_output: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, i32, *mut BufferInfo)>,
+    on_format: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void)>,
+    on_error: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, Status, i32, *const c_char)>,
+}
+
+/// The app's callbacks and their user data, and the Java callback forwarding to them.
+struct Async {
+    callbacks: AsyncCallbacks,
+    data: usize,
+    java: GlobalRef,
 }
 
 /// `AMediaCodecBufferInfo`.
@@ -131,6 +194,7 @@ unsafe fn create(factory: &str, name: *const c_char) -> *mut c_void {
         Ok(Codec {
             codec: env.new_global_ref(codec)?,
             info: env.new_global_ref(info)?,
+            callback: Mutex::new(None),
         })
     });
     made.map_or(ptr::null_mut(), |c| Box::into_raw(Box::new(c)).cast())
@@ -181,7 +245,16 @@ unsafe extern "C" fn codec_delete(c: *mut c_void) -> Status {
     // SAFETY: per the contract.
     unsafe { call_void(c, "release") };
     // SAFETY: per the contract; made by `create`.
-    drop(unsafe { Box::from_raw(c.cast::<Codec>()) });
+    let codec = unsafe { Box::from_raw(c.cast::<Codec>()) };
+    // No callback runs once this returns (one in progress on another thread finishes first).
+    if let Some(a) = codec
+        .callback
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    {
+        with_env(|env| env.call_method(&a.java, "detach", "()V", &[]).map(|_| ()));
+    }
     OK
 }
 
@@ -449,4 +522,211 @@ unsafe extern "C" fn release_output_at(c: *mut c_void, index: usize, timestamp_n
         .map(|_| ())
     })
     .map_or(ERROR_UNKNOWN, |()| OK)
+}
+
+/// The codec's name in `*out`, a C string for [`release_name`].
+///
+/// # Safety
+/// `c` is null or a live `AMediaCodec*`; `out` null or writable.
+unsafe extern "C" fn get_name(c: *mut c_void, out: *mut *mut c_char) -> Status {
+    // SAFETY: per the contract.
+    let Some(c) = (unsafe { codec(c) }) else {
+        return ERROR_INVALID_OBJECT;
+    };
+    if out.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let name = with_env(|env| {
+        let s = env
+            .call_method(&c.codec, "getName", "()Ljava/lang/String;", &[])?
+            .l()?;
+        Ok(String::from(env.get_string(&JString::from(s))?))
+    });
+    let Some(name) = name.and_then(|n| CString::new(n).ok()) else {
+        return ERROR_UNKNOWN;
+    };
+    // SAFETY: per the contract.
+    unsafe { *out = name.into_raw() };
+    OK
+}
+
+/// # Safety
+/// `name` is null or from [`get_name`], not used afterwards.
+unsafe extern "C" fn release_name(_c: *mut c_void, name: *mut c_char) {
+    if !name.is_null() {
+        // SAFETY: per the contract; made by `CString::into_raw`.
+        drop(unsafe { CString::from_raw(name) });
+    }
+}
+
+/// # Safety
+/// `c` is null or a live `AMediaCodec*`.
+unsafe extern "C" fn signal_eos(c: *mut c_void) -> Status {
+    // SAFETY: per the contract.
+    unsafe { call_void(c, "signalEndOfInputStream") }
+}
+
+/// The encoder's input surface as a new `ANativeWindow*` in `*out` (the caller releases it).
+///
+/// # Safety
+/// `c` is null or a live `AMediaCodec*`; `out` null or writable.
+unsafe extern "C" fn create_input_surface(c: *mut c_void, out: *mut *mut c_void) -> Status {
+    // SAFETY: per the contract.
+    let Some(c) = (unsafe { codec(c) }) else {
+        return ERROR_INVALID_OBJECT;
+    };
+    if out.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let made = with_env(|env| {
+        let surface = env
+            .call_method(
+                &c.codec,
+                "createInputSurface",
+                "()Landroid/view/Surface;",
+                &[],
+            )?
+            .l()?;
+        // SAFETY: the JNI environment of this thread and a live local reference.
+        Ok(unsafe { window::from_surface(env.get_raw(), surface.as_raw()) })
+    });
+    match made {
+        Some(w) if !w.is_null() => {
+            // SAFETY: per the contract.
+            unsafe { *out = w };
+            OK
+        }
+        _ => ERROR_UNKNOWN,
+    }
+}
+
+/// Puts the codec in async mode: `callbacks` with `data` from a thread of the codec's own.
+///
+/// # Safety
+/// `c` is null or a live `AMediaCodec*`; the callbacks are null or valid functions.
+unsafe extern "C" fn set_async_callback(
+    c: *mut c_void,
+    callbacks: AsyncCallbacks,
+    data: *mut c_void,
+) -> Status {
+    let handle = c as jlong;
+    // SAFETY: per the contract.
+    let Some(c) = (unsafe { codec(c) }) else {
+        return ERROR_INVALID_OBJECT;
+    };
+    let mut slot = c.callback.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(a) = slot.as_mut() {
+        a.callbacks = callbacks;
+        a.data = data as usize;
+        return OK;
+    }
+    let java = with_env(|env| {
+        let cb = env
+            .call_static_method(
+                NATIVE_CALLBACK,
+                "attach",
+                "(Landroid/media/MediaCodec;J)Ldroiduin/ndk/NativeCodecCallback;",
+                &[JValue::Object(c.codec.as_obj()), JValue::Long(handle)],
+            )?
+            .l()?;
+        env.new_global_ref(cb)
+    });
+    let Some(java) = java else {
+        return ERROR_UNKNOWN;
+    };
+    *slot = Some(Async {
+        callbacks,
+        data: data as usize,
+        java,
+    });
+    OK
+}
+
+/// The app's callbacks and user data for the codec `handle`, if set.
+fn callbacks(handle: jlong) -> Option<(*mut c_void, AsyncCallbacks, *mut c_void)> {
+    let c = handle as *mut c_void;
+    // SAFETY: `NativeCodecCallback` passes the handle of a live codec: `codec_delete` detaches
+    // it, waiting for a callback in progress, before freeing the codec.
+    let codec = unsafe { codec(c) }?;
+    let slot = codec.callback.lock().unwrap_or_else(|e| e.into_inner());
+    slot.as_ref()
+        .map(|a| (c, a.callbacks, a.data as *mut c_void))
+}
+
+extern "system" fn on_input(_env: JNIEnv, _class: JClass, handle: jlong, index: jint) {
+    if let Some((c, cb, data)) = callbacks(handle)
+        && let Some(f) = cb.on_input
+    {
+        // SAFETY: the app's callback, with the arguments the NDK passes.
+        unsafe { f(c, data, index) };
+    }
+}
+
+extern "system" fn on_output(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    index: jint,
+    offset: jint,
+    size: jint,
+    time_us: jlong,
+    flags: jint,
+) {
+    if let Some((c, cb, data)) = callbacks(handle)
+        && let Some(f) = cb.on_output
+    {
+        let mut info = BufferInfo {
+            offset,
+            size,
+            presentation_time_us: time_us,
+            flags: flags as u32,
+        };
+        // SAFETY: the app's callback, with the arguments the NDK passes.
+        unsafe { f(c, data, index, &mut info) };
+    }
+}
+
+/// The new format goes to the app, which owns it (as `NdkMediaCodec.cpp` passes it).
+extern "system" fn on_format(mut env: JNIEnv, _class: JClass, handle: jlong, java: JObject) {
+    let Some((c, cb, data)) = callbacks(handle) else {
+        return;
+    };
+    let Some(f) = cb.on_format else {
+        return;
+    };
+    match format::from_java(&mut env, &java) {
+        Ok(format) => {
+            let format = Box::into_raw(Box::new(format)).cast();
+            // SAFETY: the app's callback, with the arguments the NDK passes.
+            unsafe { f(c, data, format) };
+        }
+        Err(_) => log_exception(&mut env),
+    }
+}
+
+extern "system" fn on_error(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    error: jint,
+    action: jint,
+    detail: JString,
+) {
+    let Some((c, cb, data)) = callbacks(handle) else {
+        return;
+    };
+    let Some(f) = cb.on_error else {
+        return;
+    };
+    let status = match error {
+        ERROR_INSUFFICIENT_RESOURCE | ERROR_RECLAIMED => error,
+        _ => ERROR_UNKNOWN,
+    };
+    let detail = env
+        .get_string(&detail)
+        .ok()
+        .and_then(|d| CString::new(String::from(d)).ok())
+        .unwrap_or_default();
+    // SAFETY: the app's callback, with the arguments the NDK passes.
+    unsafe { f(c, data, status, action, detail.as_ptr()) };
 }

@@ -636,6 +636,17 @@ pub(crate) fn face_info(id: i32) -> Option<FaceInfo> {
     })
 }
 
+/// The Skia face of table entry `id`.
+pub(crate) fn typeface(id: i32) -> Option<Typeface> {
+    Some(
+        table()
+            .faces
+            .get(usize::try_from(id).ok()?)?
+            .typeface
+            .clone(),
+    )
+}
+
 /// The font file bytes of table entry `id`, for a font with no file.
 pub(crate) fn face_data(id: i32) -> Option<Vec<u8>> {
     let typeface = table()

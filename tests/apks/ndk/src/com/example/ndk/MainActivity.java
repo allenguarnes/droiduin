@@ -83,6 +83,15 @@ public class MainActivity extends Activity {
     /** AMediaCodec/AMediaFormat (libmediandk): an A-law decode. */
     static native String media();
 
+    /** AMediaCodec in async mode (setAsyncNotifyCallback), getName, the latency key. */
+    static native String mediaAsync();
+
+    /** AFontMatcher_match and ASystemFontIterator. */
+    static native String fonts();
+
+    /** pthread cleanup handlers, android_setsocknetwork, unsupported NDK APIs' failures. */
+    static native String bionicExtras();
+
     /** sem_init/sem_post/sem_wait/sem_timedwait. */
     static native String sem();
 
@@ -190,6 +199,9 @@ public class MainActivity extends Activity {
         Log.d(TAG, "regex " + regex());
         Log.d(TAG, "sem " + sem());
         Log.d(TAG, "media " + media());
+        Log.d(TAG, "media async " + mediaAsync());
+        Log.d(TAG, "fonts " + fonts());
+        Log.d(TAG, "bionic " + bionicExtras());
         Log.d(TAG, "sles " + sles());
         Log.d(TAG, "sles record " + slesRecord());
         try (FileInputStream in = new FileInputStream(getPackageCodePath())) {
