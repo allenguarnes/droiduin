@@ -47,8 +47,18 @@ public class MainActivity extends Activity {
     private final CountDownLatch mAfterDone = new CountDownLatch(1);
     private final CountDownLatch mSilenceDone = new CountDownLatch(1);
 
+    /**
+     * Held while a call and the line reporting its result are logged, and by every log line,
+     * so progress callbacks (on the speech connection's thread, in no order relative to the
+     * call returning: UtteranceProgressListener runs them on a background thread) log after
+     * that line.
+     */
+    static final Object ORDER = new Object();
+
     static void log(String s) {
-        Log.d(TAG, s);
+        synchronized (ORDER) {
+            Log.d(TAG, s);
+        }
     }
 
     @Override
@@ -168,10 +178,12 @@ public class MainActivity extends Activity {
         quiet.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 0.5f);
         HashMap<String, String> old = new HashMap<>();
         old.put(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "u3");
-        log("speak " + mTts.speak("One.", TextToSpeech.QUEUE_ADD, null, "u1") + " "
-                + mTts.speak("Two words.", TextToSpeech.QUEUE_ADD, quiet, "u2") + " "
-                + mTts.speak("Three.", TextToSpeech.QUEUE_ADD, old) + " speaking="
-                + mTts.isSpeaking());
+        synchronized (ORDER) {
+            log("speak " + mTts.speak("One.", TextToSpeech.QUEUE_ADD, null, "u1") + " "
+                    + mTts.speak("Two words.", TextToSpeech.QUEUE_ADD, quiet, "u2") + " "
+                    + mTts.speak("Three.", TextToSpeech.QUEUE_ADD, old) + " speaking="
+                    + mTts.isSpeaking());
+        }
         await(mThreeDone);
 
         // A flush mid-sentence: the long one is interrupted, the queued one never starts.
@@ -181,7 +193,9 @@ public class MainActivity extends Activity {
         mTts.speak("After.", TextToSpeech.QUEUE_FLUSH, null, "after");
         await(mAfterDone);
 
-        log("silence " + mTts.playSilentUtterance(100, TextToSpeech.QUEUE_ADD, "pause"));
+        synchronized (ORDER) {
+            log("silence " + mTts.playSilentUtterance(100, TextToSpeech.QUEUE_ADD, "pause"));
+        }
         await(mSilenceDone);
         log("file " + mTts.synthesizeToFile("Nope.", null,
                 new File(getCacheDir(), "nope.wav"), "file") + " speaking="

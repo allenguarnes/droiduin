@@ -20,7 +20,7 @@ mod roles;
 mod text;
 mod tree;
 
-use std::{env, io};
+use std::{env, io, time::Duration};
 
 use dbus_lite::{Arg, Connection, Value};
 
@@ -35,6 +35,8 @@ pub(crate) use tree::invalidate;
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const REGISTRY_PATH: &str = "/org/a11y/atspi/registry";
 const SOCKET: &str = "org.a11y.atspi.Socket";
+/// How often a window change the busy UI thread could not report yet is tried again.
+const WINDOWS_RETRY: Duration = Duration::from_millis(100);
 
 /// An action for the framework to perform on a node (`performAccessibilityAction`), with
 /// its arguments: selection bounds or a progress value's bits in `i0`/`i1`, new text.
@@ -154,6 +156,12 @@ struct Bridged {
     queried: bool,
     /// What [`Host::state`] last said.
     told: (bool, u32, bool),
+    /// The windows announced (`Window:Create`), in the root's order. Kept here rather than
+    /// taken from the root's last report, which answering a call on the root updates too.
+    windows: Vec<u64>,
+    /// Windows came or went while the UI thread was too busy to say which: reported as
+    /// soon as it answers, else `Window:Create` would never be sent for them.
+    windows_pending: bool,
 }
 
 fn run(inbox: &Inbox<Request>, host: Host) {
@@ -196,7 +204,8 @@ fn run(inbox: &Inbox<Request>, host: Host) {
             // Events an action caused go out before later calls see the new state.
             bridged.requests(inbox);
         }
-        inbox.wait(Some(&bridged.conn));
+        let retry = bridged.windows_pending.then_some(WINDOWS_RETRY);
+        inbox.wait_for(Some(&bridged.conn), retry);
     }
 }
 
@@ -255,6 +264,8 @@ fn connect(host: Host, name: String, locale: String) -> io::Result<Bridged> {
         focused: node::NONE,
         queried: false,
         told: (false, 0, false),
+        windows: Vec::new(),
+        windows_pending: false,
     };
     bridged.tell();
     Ok(bridged)
@@ -289,6 +300,12 @@ impl Bridged {
     }
 
     fn requests(&mut self, inbox: &Inbox<Request>) {
+        if self.windows_pending {
+            // Before the requests: a window's Create goes out before what happens to it next.
+            if let Err(e) = self.windows() {
+                eprintln!("W/droiduin: accessibility event not sent: {e}");
+            }
+        }
         while let Some(request) = inbox.next() {
             let result = match request {
                 Request::Start { .. } => Ok(()),
@@ -470,10 +487,12 @@ impl Bridged {
     /// Windows came or went: the root's children changed, and a window opened or closed.
     fn windows(&mut self) -> io::Result<()> {
         tree::invalidate();
-        let Some((before, now)) = self.tree.report(APP) else {
+        let report = self.tree.report(APP);
+        self.windows_pending = report.is_none() && self.tree.busy();
+        let Some((_, now)) = report else {
             return Ok(());
         };
-        let before = before.map(|b| b.children).unwrap_or_default();
+        let before = std::mem::replace(&mut self.windows, now.children.clone());
         for (i, &window) in before.iter().enumerate() {
             if !now.children.contains(&window) {
                 self.emit(window, events::WINDOW, "Destroy", "", (0, 0), Arg::Str(""))?;
