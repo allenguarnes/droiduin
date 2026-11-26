@@ -24,7 +24,10 @@
 //! stderr, Java, Rust and native code alike, to `log/<pkg>.log` in the prefix, keeping nine
 //! earlier runs as `.log.1` (the run before) to `.log.9`, so a crash leaves a trace. Only the
 //! app process does: a run that hands its intent to a running one leaves that process's log
-//! alone. How the run ended is recorded for the hub (`supervisor::finish`).
+//! alone. How the run ended is recorded for the hub (`supervisor::finish`). A `--log` run
+//! also moves into a systemd scope of the app's own, unless the desktop already gave it one
+//! (`app_scope`), so the app is not charged to (or stopped with) whatever started it. A run
+//! without `--log` (from a terminal) stays in its caller's cgroup.
 //!
 //! Detailed logs (`--verbose`, or the hub's Detailed logs: `droiduin.detailed_logs` in the
 //! settings store, read here so desktop entries need no flag) add Droiduin's own diagnostic
@@ -197,6 +200,7 @@ pub fn run(args: &[String]) -> Result<()> {
         sandbox.expose(&mut intent);
     }
     let document_mounts = sandbox.expose_documents();
+    let mut scope = None;
     if log {
         let path = prefix.log_file(&manifest.package);
         match redirect_output(&path) {
@@ -207,6 +211,8 @@ pub fn run(args: &[String]) -> Result<()> {
             ),
             Err(e) => eprintln!("W/droiduin: no log at {}: {e}", path.display()),
         }
+        // Asked for here, made before the first process starts (below), so they all follow.
+        scope = crate::app_scope::enter(&manifest.package);
     }
     let framework = prefix.framework_dir(vm_args.framework.as_deref())?;
     // Installs the app makes (its PackageInstaller, through the sandbox host) use the same
@@ -237,6 +243,10 @@ pub fn run(args: &[String]) -> Result<()> {
     // Ahead of the command line's options, so a `-J-Xmx` there wins; it shapes the cache.
     if let Some(opt) = raised_heap(&prefix, &manifest.package) {
         vm_args.opts.insert(0, opt);
+    }
+    // The first process this run starts (`aot-cache live`, below, then the sandbox's).
+    if let Some(scope) = scope {
+        scope.finish();
     }
     let aot = cds::AotCache::new(&app_dir, &java_home, &class_path, &jar.path, &vm_args.opts);
     let (mut opts, cds) = aot.opts(jar.current, headless)?;
