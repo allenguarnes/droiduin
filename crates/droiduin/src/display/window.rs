@@ -138,11 +138,7 @@ impl Display {
         if let Some(h) = &s.hang {
             h.raise(parent, &surface);
         }
-        let (ox, oy) = s.content_offset_logical(parent);
-        role.set_position(
-            ox + px_to_logical_signed(x, scale_120),
-            oy + px_to_logical_signed(y, scale_120),
-        );
+        set_dialog_position(&role, s.content_offset_logical(parent), (x, y), scale_120);
         let logical = (
             px_to_logical(width, scale_120),
             px_to_logical(height, scale_120),
@@ -266,16 +262,24 @@ impl Display {
             return Err(io::Error::other("not a dialog"));
         };
         let scale_120 = w.size.scale_120;
-        role.set_position(
-            ox + px_to_logical_signed(x, scale_120),
-            oy + px_to_logical_signed(y, scale_120),
-        );
         w.pos = (x, y);
+        set_dialog_position(role, (ox, oy), w.pos, scale_120);
         let logical = (
             px_to_logical(width, scale_120),
             px_to_logical(height, scale_120),
         );
         self.state.resize(id, logical, scale_120);
+        Ok(())
+    }
+
+    /// Gives dialog `id` input over its whole surface, or none: the pointer goes through it to
+    /// the windows below (a window that takes no touches, or is hidden).
+    pub fn set_dialog_input(&mut self, id: WindowId, input: bool) -> io::Result<()> {
+        let Some(Shell::Dialog { surface, .. }) = self.state.win(id).map(|w| &w.shell) else {
+            return Err(io::Error::other("not a dialog"));
+        };
+        self.state.set_input(surface, input)?;
+        surface.commit();
         Ok(())
     }
 
@@ -327,7 +331,35 @@ impl Display {
     }
 }
 
+/// Puts a dialog at `pos` px in its parent's content, which starts at `offset` (logical) in
+/// the parent's surface.
+fn set_dialog_position(
+    role: &WlSubsurface,
+    (ox, oy): (i32, i32),
+    (x, y): (i32, i32),
+    scale_120: u32,
+) {
+    role.set_position(
+        ox + px_to_logical_signed(x, scale_120),
+        oy + px_to_logical_signed(y, scale_120),
+    );
+}
+
 impl State {
+    /// Window `id`'s content may have moved in its surface (its title bar came or went, its
+    /// shadow room with floating, its letterbox): its dialogs are placed in it again, so they
+    /// stay on the content and never over the title bar. Applies with `id`'s next commit.
+    pub(super) fn place_dialogs(&self, id: WindowId) {
+        let offset = self.content_offset_logical(id);
+        for w in self.windows.iter().flatten() {
+            if w.parent == Some(id)
+                && let Shell::Dialog { role, .. } = &w.shell
+            {
+                set_dialog_position(role, offset, w.pos, w.size.scale_120);
+            }
+        }
+    }
+
     /// The `xdg_surface` a popup of `id` attaches to: `id`'s own, or for a dialog that of the
     /// nearest toplevel or popup below it, with `id`'s position in its window geometry (px).
     fn xdg_parent(&self, mut id: WindowId) -> Option<(XdgSurfaceProxy, (i32, i32))> {

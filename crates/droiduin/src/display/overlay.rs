@@ -129,7 +129,7 @@ impl State {
         }
     }
 
-    fn set_input(
+    pub(super) fn set_input(
         &self,
         surface: &wayland_client::protocol::wl_surface::WlSurface,
         input: bool,

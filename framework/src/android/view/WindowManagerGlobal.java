@@ -27,12 +27,15 @@ import java.util.ArrayList;
  * <p>Without a system server, this is also the input and focus policy of Android's window
  * manager, per desktop window: the task's window with the windows on top of it, and each
  * overlay with its own (the compositor stacks and focuses desktop windows). Window focus goes
- * to the topmost focusable window of the desktop window that has the compositor's keyboard
- * focus (of the task's when that one has none, as for an overlay that is not focusable), keys
- * go to that window, and a press below a touch-modal window (focusable, touchable and
- * without {@code FLAG_NOT_TOUCH_MODAL}) of the same desktop window is delivered to that
- * window as {@code ACTION_OUTSIDE} instead; windows with {@code FLAG_WATCH_OUTSIDE_TOUCH}
- * above the touched one get {@code ACTION_OUTSIDE} too. The topmost window with
+ * to the topmost focusable window (AOSP {@code canReceiveKeys}: no {@code FLAG_NOT_FOCUSABLE}
+ * and its root view shown, re-checked when either changes) of the desktop window that has
+ * the compositor's keyboard focus (of the task's when that one has none, as for an overlay
+ * that is not focusable), keys go to that window, and a press below a touch-modal window
+ * (focusable, touchable and without {@code FLAG_NOT_TOUCH_MODAL}) of the same desktop window
+ * is delivered to that window as {@code ACTION_OUTSIDE} instead; windows with
+ * {@code FLAG_WATCH_OUTSIDE_TOUCH} above the touched one get {@code ACTION_OUTSIDE} too. A
+ * window that takes no touches ({@code FLAG_NOT_TOUCHABLE}, or hidden) lets the pointer
+ * through to the windows below it. The topmost window with
  * {@code FLAG_DIM_BEHIND} dims every window below it in its desktop window by its
  * {@code dimAmount}: each such window draws a black scrim over its own frame, which is the
  * dim layer's effect without a surface of its own. A window resized re-measures and re-places
@@ -45,6 +48,8 @@ public final class WindowManagerGlobal {
 
     /** Bottom to top. */
     private final ArrayList<Record> mWindows = new ArrayList<>();
+    /** The window with window focus, as last decided (logged when it changes). */
+    private Record mFocused;
 
     private static final class Record {
         final View view;
@@ -80,14 +85,25 @@ public final class WindowManagerGlobal {
             return r.surface != null && r.surface.isOverlay() ? r : null;
         }
 
+        /** Whether its root view is shown (AOSP hides the surface of a window that isn't). */
+        boolean shown() {
+            return !removing && view.getVisibility() == View.VISIBLE;
+        }
+
+        /** AOSP {@code WindowState.canReceiveKeys}: focusable and shown. */
         boolean focusable() {
-            return (params.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0;
+            return (params.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0
+                    && shown();
+        }
+
+        boolean touchable() {
+            return (params.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) == 0
+                    && shown();
         }
 
         boolean touchModal() {
-            return (params.flags & (WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                    | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                    | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)) == 0;
+            return focusable() && touchable() && (params.flags
+                    & WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL) == 0;
         }
     }
 
@@ -207,6 +223,7 @@ public final class WindowManagerGlobal {
         if (r.surface != null) {
             r.root.setWindowParams(wparams, r.parent != null ? r.parent.root : null);
             r.surface.setParams(wparams);
+            r.surface.setTouchable(r.touchable());
         }
         updateWindowFocus();
         updateDim();
@@ -263,11 +280,28 @@ public final class WindowManagerGlobal {
                 }
             }
             r.root.setDimAmount(dimmer != null ? dimmer.params.dimAmount : 0);
-            if (dimmer == null && !r.removing
+            if (dimmer == null && r.shown()
                     && (r.params.flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0) {
                 dimmers.add(r);
             }
         }
+    }
+
+    /**
+     * {@code root}'s view was shown or hidden ({@code View.setVisibility} on a window's root):
+     * a hidden window takes neither focus nor touches and dims nothing, as AOSP hides its
+     * surface.
+     */
+    public void rootVisibilityChanged(ViewRoot root) {
+        final Record r = recordOf(root);
+        if (r == null) {
+            return;
+        }
+        if (r.surface != null) {
+            r.surface.setTouchable(r.touchable());
+        }
+        updateWindowFocus();
+        updateDim();
     }
 
     /** {@code root}'s window has a new size: the windows on top of it are measured and placed again. */
@@ -378,6 +412,14 @@ public final class WindowManagerGlobal {
             }
         }
         final Record target = focused != null ? focusTarget(focused) : null;
+        if (target != mFocused) {
+            mFocused = target;
+            if (target != null && Log.DIAGNOSTICS) {
+                Log.d(TAG, "window focus: " + target.view.getClass().getName() + " (type "
+                        + target.params.type + ", flags 0x"
+                        + Integer.toHexString(target.params.flags) + ")");
+            }
+        }
         for (Object o : mWindows.toArray()) {
             Record r = (Record) o;
             r.root.applyWindowFocus(r == target);
@@ -400,7 +442,7 @@ public final class WindowManagerGlobal {
     private Record topFocusable(Record group) {
         for (int i = mWindows.size() - 1; i >= 0; i--) {
             Record r = mWindows.get(i);
-            if (r.focusable() && !r.removing && r.overlay() == group) {
+            if (r.focusable() && r.overlay() == group) {
                 return r;
             }
         }
@@ -408,14 +450,13 @@ public final class WindowManagerGlobal {
     }
 
     /**
-     * The topmost window that takes touches (not a toast, not {@code FLAG_NOT_TOUCHABLE}, not
-     * being removed); null when there is none.
+     * The topmost window that takes touches (not a toast, not {@code FLAG_NOT_TOUCHABLE}, shown,
+     * not being removed); null when there is none.
      */
     public ViewRoot topTouchable() {
         for (int i = mWindows.size() - 1; i >= 0; i--) {
             Record r = mWindows.get(i);
-            if (!r.removing && r.params.type != WindowManager.LayoutParams.TYPE_TOAST
-                    && (r.params.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) == 0) {
+            if (r.params.type != WindowManager.LayoutParams.TYPE_TOAST && r.touchable()) {
                 return r.root;
             }
         }
