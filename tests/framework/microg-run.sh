@@ -27,8 +27,14 @@
 # - the same client reads the Gservices provider (content://com.google.android.gsf.gservices):
 #   a value stored in microG's gservices database (as check-in would store it) comes back for
 #   its prefix, and an unknown prefix gives null, as microG answers.
-# - with a fake Google account in droiduin-system's store (as microG's sign-in would leave it)
-#   and microG's licensing turned on, a Play licensing client (tests/apks/lvlclient) binds the
+# - sign-in: a client (tests/apks/signin) calls AccountManager.addAccount for com.google from
+#   its activity; microG's authenticator answers with its LoginActivity, which the client
+#   starts across apps into microG's own :ui process (the authenticator response crossing
+#   processes), and which exchanges the OAuth token the client passed (as a finished web
+#   sign-in leaves it; the WebView part is not covered here) at the fake's auth endpoint:
+#   the account lands in droiduin-system's store, the master token in its secrets file, and
+#   the client gets the account's name back (it is not visible to the client afterwards);
+# - with that account and microG's licensing turned on, a Play licensing client (tests/apks/lvlclient) binds the
 #   Companion's ILicensingService across apps and checks its license twice: the Companion
 #   gets a token for the account from microG's authenticator (droiduin-system's account
 #   manager, caller identity from the broker), asks the fake's checkLicense, and answers
@@ -64,6 +70,7 @@ if [ -z "${DROIDUIN_MICROG_OFFLINE:-}" ]; then
     [ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
     sh tests/apks/gmsclient/build.sh > /dev/null
     sh tests/apks/lvlclient/build.sh > /dev/null
+    sh tests/apks/signin/build.sh > /dev/null
     cargo build -q -p droiduin -p system -p wl-inject
     empty=$PWD/target/framework-tests/microg-run-empty
     mkdir -p "$empty"
@@ -175,6 +182,7 @@ for apk in "$DROIDUIN_MICROG_APKS/$gms" "$DROIDUIN_MICROG_APKS/$vending"; do
 done
 $d install --framework "$fw" tests/apks/gmsclient/build/gmsclient.apk > /dev/null 2>&1
 $d install --framework "$fw" tests/apks/lvlclient/build/lvlclient.apk > /dev/null 2>&1
+$d install --framework "$fw" tests/apks/signin/build/signin.apk > /dev/null 2>&1
 # microG's licensing setting (off by default), in its default shared preferences.
 prefs=$t/prefix/data/data/com.google.android.gms/shared_prefs
 mkdir -p "$prefs"
@@ -184,15 +192,6 @@ cat > "$prefs/com.google.android.gms_preferences.xml" <<PREFS
     <boolean name="vending_licensing" value="true" />
 </map>
 PREFS
-# A Google account as microG's sign-in leaves it (master token as the password), in
-# droiduin-system's store and its secrets file (DROIDUIN_KEYRING=file).
-sys=$t/prefix/data/system
-mkdir -p "$sys"
-printf 'droiduin-accounts 1\naccount\tcom.google\tdroiduin.test@example.com\ndata\tflags\t1\ndata\tservices\tandroid,googleplay\n' \
-    > "$sys/accounts"
-printf 'droiduin-account-secrets 1\naccount\tcom.google\tdroiduin.test@example.com\npassword\taas_et/droiduin-fake-master-token\n' \
-    > "$sys/accounts.secrets"
-chmod 600 "$sys/accounts" "$sys/accounts.secrets"
 
 # Self-Check (density 1 at 480x1000: every result fits the first layout's dump).
 cat > "$t/steps" <<STEPS
@@ -259,6 +258,24 @@ D/GmsClient: gservices droiduin: [name, value] droiduin:test=1
 D/GmsClient: gservices missing: null
 D/GmsClient: done" "$(echo "$log" | grep '^D/GmsClient: ' || true)"
 
+# Sign-in: addAccount for com.google starts microG's LoginActivity (its :ui process) with an
+# OAuth token, which it exchanges at the fake for the account's master token.
+signin=$(timeout 300 $d run --framework "$fw" -J-Ddroiduin.headless=1 com.example.signin 2>&1) || {
+    echo "FAIL: the sign-in client exited nonzero:" >&2
+    echo "$signin" >&2
+    exit 1
+}
+echo "$signin" > "$t/signin.log"
+check sign-in "D/SignIn: added droiduin.test@example.com com.google
+D/SignIn: visible 0" "$(echo "$signin" | grep '^D/SignIn: ' || true)"
+sys=$t/prefix/data/system
+check "account store" "account	com.google	droiduin.test@example.com" \
+    "$(grep '^account' "$sys/accounts" 2> /dev/null || true)"
+if ! grep -q "$(printf 'password\taas_et/droiduin-fake-master-token')" "$sys/accounts.secrets"; then
+    echo "FAIL: the master token is not in the secrets file" >&2
+    fail=1
+fi
+
 # Play licensing through the Companion, its auth token from microG's authenticator.
 lvl=$(timeout 300 $d run --framework "$fw" -J-Ddroiduin.headless=1 com.example.lvlclient 2>&1) || {
     echo "FAIL: the licensing client exited nonzero:" >&2
@@ -279,10 +296,11 @@ for want in "POST android.googleapis.com/auth" "GET play-fe.googleapis.com/fdfe/
 done
 
 if [ $fail != 0 ]; then
-    echo "logs: $t/selfcheck.log $t/client.log $t/lvl.log $t/prefix/log/" >&2
+    echo "logs: $t/selfcheck.log $t/client.log $t/signin.log $t/lvl.log $t/prefix/log/" >&2
     exit 1
 fi
 grep -h -e '^I/Launcher: Resumed' "$t/selfcheck.log" | sed 's/^/  /'
 echo "$log" | grep -e '^I/GmsClient: ' | sed 's/^/  /'
+echo "$signin" | grep -e '^I/SignIn: ' | sed 's/^/  /'
 echo "$lvl" | grep -e '^I/LvlClient: ' | sed 's/^/  /'
-echo "ok: microg-run (self-check, GMS service broker round trip, Gservices provider, Play licensing; offline)"
+echo "ok: microg-run (self-check, GMS service broker round trip, Gservices provider, sign-in, Play licensing; offline)"
