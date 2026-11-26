@@ -4,7 +4,12 @@ import android.os.Binder;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Parcel;
+import android.os.SystemClock;
 import android.util.Log;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
 
 /**
  * This process's application thread: the binder through which droiduin-system's activity
@@ -16,16 +21,40 @@ import android.util.Log;
  * Android.
  *
  * <p>The main process attaches ({@link #attach}) when the broker starts the app in the
- * background ({@code droiduin run --background}: no window until an activity starts), or
- * when the broker asks a running app to (a launch message). An attached process does not
- * end with its last activity: once nothing runs in it (no activity, started or bound
- * service, receiver) for {@link #IDLE_MS}, it asks the broker to detach, which refuses while
- * work for it is under way, and exits; the broker starts it again for later work.
+ * background ({@code droiduin run --background}: no window until an activity starts), when
+ * the broker asks a running app to (a launch message), or when its task ends while a
+ * foreground service runs. An attached process does not end with its last activity: once
+ * nothing needs it for {@link #IDLE_MS}, it asks the broker to detach, which refuses while
+ * work for it is under way, and exits; the broker starts it again for later work. What needs
+ * it, as Android's process importance counts it: an activity task, a foreground service, a
+ * binding from another app, a receiver or account request running, or a started service.
+ * Bindings the app made to its own services don't count (AOSP's OomAdjuster skips a
+ * process's bindings to itself): such a process is cached on Android, and exits here.
+ *
+ * <p>Background limits (API 26+), as AOSP's ActiveServices.stopInBackgroundLocked: a
+ * process with no task, no foreground service and no binding from another app is in the
+ * background; once it has been for the background settle time
+ * ({@code Settings.Global "activity_manager_constants"} {@code background_settle_time},
+ * default 60 s, as ActivityManagerConstants), the started services of an app targeting API
+ * 26 or later are stopped ("Stopping service due to app idle") and the process exits once
+ * idle. Older targets keep their started services, as Android's background check exempts
+ * them. Android also exempts apps on the battery-optimization allowlist; here that report is
+ * a stand-in every app gets, so no app is exempt.
+ *
+ * <p>For {@code droiduin setup}, every process (attached or not) keeps
+ * {@code <data dir>/.droiduin_state.<process index>} saying whether it is in use (an activity
+ * task or a foreground service: "foreground") or not ("background"); setup stops the app's
+ * processes after an update only when none is in use. A process ending with its task removes
+ * its file.
  */
 public final class AppThread extends Binder {
     private static final String TAG = "AppThread";
     /** How long a process with nothing running stays (Android keeps it cached longer). */
     private static final long IDLE_MS = 3000;
+    /** AOSP ActivityManagerConstants.DEFAULT_BACKGROUND_SETTLE_TIME. */
+    private static final long BACKGROUND_SETTLE_MS = 60_000;
+    /** The process state file's name, before the process index (read by droiduin setup). */
+    private static final String STATE_FILE = ".droiduin_state.";
 
     private static final Object sLock = new Object();
     private static AppThread sInstance;
@@ -33,6 +62,10 @@ public final class AppThread extends Binder {
     private static Handler sMain;
     /** Manifest receivers running for other apps (main thread). */
     private static int sReceivers;
+    /** When the process went to the background (uptime ms); 0 in the foreground (sLock). */
+    private static long sBackgroundSince;
+    /** The in-use state last written to the state file; null: none written (sLock). */
+    private static Boolean sStateWritten;
 
     private final Runnable mIdleCheck = this::idleCheck;
 
@@ -88,15 +121,78 @@ public final class AppThread extends Binder {
         }
     }
 
-    /** Something that kept the process running ended: it may be idle soon. */
+    /**
+     * Something that keeps the process running started or ended (any thread): the background
+     * clock and the state file follow, and an attached process checks whether it is idle soon.
+     */
     static void idle() {
+        boolean inUse = inUse();
+        backgroundSince(inUse || RemoteServices.hosting());
         AppThread t;
+        boolean write;
         synchronized (sLock) {
             t = sAttached ? sInstance : null;
+            write = sStateWritten == null || sStateWritten != inUse;
+            sStateWritten = inUse;
+        }
+        if (write) {
+            writeState(inUse);
         }
         if (t != null && sMain != null) {
             sMain.removeCallbacks(t.mIdleCheck);
             sMain.postDelayed(t.mIdleCheck, IDLE_MS);
+        }
+    }
+
+    /**
+     * Notes whether the process is in the foreground (in use, or bound by another app); when it
+     * went to the background (uptime ms), 0 while in the foreground.
+     */
+    private static long backgroundSince(boolean foreground) {
+        synchronized (sLock) {
+            if (foreground) {
+                sBackgroundSince = 0;
+            } else if (sBackgroundSince == 0) {
+                sBackgroundSince = SystemClock.uptimeMillis();
+            }
+            return sBackgroundSince;
+        }
+    }
+
+    /** The process ends (its task ended, or idle): its state file goes. */
+    static void exiting() {
+        File f = stateFile();
+        if (f != null) {
+            f.delete();
+        }
+    }
+
+    /** Whether the user sees the app: an activity task, or a foreground service. */
+    private static boolean inUse() {
+        return ActivityTask.isRunning() || Services.hasForeground();
+    }
+
+    private static File stateFile() {
+        android.app.Application app = Services.application();
+        return app == null ? null : new File(app.getDataDir(), STATE_FILE + Processes.index());
+    }
+
+    /** Writes the state file (see the class doc) through a temporary file and a rename. */
+    private static void writeState(boolean inUse) {
+        File f = stateFile();
+        if (f == null) {
+            return;
+        }
+        File tmp = new File(f.getPath() + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            out.write((inUse ? "foreground\n" : "background\n").getBytes(
+                    java.nio.charset.StandardCharsets.US_ASCII));
+        } catch (IOException e) {
+            Log.w(TAG, "State not written: " + e);
+            return;
+        }
+        if (!tmp.renameTo(f)) {
+            tmp.delete();
         }
     }
 
@@ -109,14 +205,31 @@ public final class AppThread extends Binder {
         idle();
     }
 
-    /** Main thread: nothing runs in the process. */
+    /** Main thread: nothing needs the process (see the class doc). */
     private static boolean nothingRuns() {
-        return sReceivers == 0 && Services.isIdle() && !ActivityTask.isRunning()
-                && !AccountSessions.running();
+        return sReceivers == 0 && !inUse() && !RemoteServices.hosting()
+                && !AccountSessions.running() && !Services.anyStarted();
     }
 
-    /** Main thread: exits if nothing runs and the broker agrees. */
+    /**
+     * Main thread: stops the started services once the process has been in the background for
+     * the settle time (see the class doc), then exits if nothing runs and the broker agrees.
+     */
     private void idleCheck() {
+        long since = backgroundSince(inUse() || RemoteServices.hosting());
+        boolean busy = sReceivers != 0 || AccountSessions.running();
+        if (since != 0 && !busy && Services.anyStarted() && restrictedInBackground()) {
+            long left = since + backgroundSettleMs() - SystemClock.uptimeMillis();
+            if (left > 0) {
+                sMain.removeCallbacks(mIdleCheck);
+                sMain.postDelayed(mIdleCheck, left);
+                return;
+            }
+            // Stopped services' onDestroy runs before the next check.
+            Services.stopInBackground();
+            idle();
+            return;
+        }
         if (!nothingRuns()) {
             return;
         }
@@ -125,7 +238,34 @@ public final class AppThread extends Binder {
             return;
         }
         Log.i(TAG, "Nothing runs: exiting");
+        exiting();
         Looper.getMainLooper().quitSafely();
+    }
+
+    /** Whether background limits apply: the app targets API 26+ (AOSP's background check). */
+    private static boolean restrictedInBackground() {
+        android.app.Application app = Services.application();
+        return app != null && app.getApplicationInfo().targetSdkVersion
+                >= android.os.Build.VERSION_CODES.O;
+    }
+
+    /** {@code background_settle_time} of {@code Settings.Global "activity_manager_constants"}. */
+    private static long backgroundSettleMs() {
+        String constants = android.provider.Settings.Global.getString(null,
+                "activity_manager_constants");
+        if (constants != null) {
+            for (String pair : constants.split(",")) {
+                int eq = pair.indexOf('=');
+                if (eq > 0 && pair.substring(0, eq).trim().equals("background_settle_time")) {
+                    try {
+                        return Math.max(0, Long.parseLong(pair.substring(eq + 1).trim()));
+                    } catch (NumberFormatException e) {
+                        break;
+                    }
+                }
+            }
+        }
+        return BACKGROUND_SETTLE_MS;
     }
 
     @Override

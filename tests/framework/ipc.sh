@@ -303,6 +303,97 @@ check "service restart" \
     "$(step service-restart)"
 stopped com.example.ipc.c
 
+# Background limits, with a 2 s settle time (Android's is 60 s): a service ipc-c started
+# itself is stopped once ipc-c is in the background (its client gone), and ipc-c exits.
+printf '[droiduin]\nfull_logs_until = "%s"\n[global]\nactivity_manager_constants = "%s"\n' \
+    $(($(date +%s) + 3600)) "background_settle_time=2000" > "$DROIDUIN_ROOT/data/system/settings.toml"
+check "linger" "D/IpcA: linger plain true" "$(step linger-plain)"
+started=$(date +%s)
+check "service stopped in the background" "D/IpcC: LingerService onDestroy
+D/IpcC: LingerService onStartCommand plain
+W/Services: Stopping service due to app idle: com.example.ipc.c/.LingerService" \
+    "$(logged com.example.ipc.c 3 -e 'LingerService' -e 'due to app idle')"
+stopped com.example.ipc.c && echo "ipc: ipc-c exited $(($(date +%s) - started)) s after its client (settle 2 s)"
+rm -f "$DROIDUIN_ROOT"/log/com.example.ipc.c.log*
+# A foreground service keeps it: still running well past the settle and idle times.
+check "linger foreground" "D/IpcA: linger foreground true" "$(step linger-foreground)"
+sleep 8
+lock="$DROIDUIN_ROOT/data/data/com.example.ipc.c/.droiduin_launch.lock"
+if flock -n "$lock" true; then
+    echo "FAIL: ipc-c with a foreground service exited in the background" >&2
+    fail=1
+fi
+check "foreground service kept" "D/IpcC: LingerService onStartCommand foreground" \
+    "$(logged com.example.ipc.c 1 -e 'LingerService' -e 'due to app idle' -e 'Nothing runs')"
+# A music player: its foreground service outlives its window.
+timeout 300 $d run --framework target/framework -J-Ddroiduin.headless=1 com.example.ipc.a \
+    --component com.example.ipc.a.BrokerActivity --extra step=player > "$t/step-player.log" 2>&1 &
+ppid=$!
+for _ in $(seq 120); do
+    grep -q '^D/IpcA: player in the foreground' "$t/step-player.log" && break
+    sleep 0.5
+done
+sleep 8
+if ! kill -0 "$ppid" 2> /dev/null; then
+    echo "FAIL: ipc-a's foreground service ended with its window:" >&2
+    cat "$t/step-player.log" >&2
+    fail=1
+fi
+$d stop com.example.ipc.c > /dev/null
+# An update (`droiduin setup`): ipc-c, running in the background only (a started service,
+# Android's 60 s settle time again), is stopped; ipc-a, in use (its foreground service), keeps
+# running on the old version and is listed; the broker is restarted and ipc-a connects again.
+printf '[droiduin]\nfull_logs_until = "%s"\n' $(($(date +%s) + 3600)) \
+    > "$DROIDUIN_ROOT/data/system/settings.toml"
+# ipc-a runs (its player): the step goes to that process, whose log has its line.
+step linger-plain > /dev/null
+for _ in $(seq 120); do
+    grep -q '^D/IpcA: linger plain true' "$t/step-player.log" && break
+    sleep 0.5
+done
+check "linger before setup" "D/IpcA: linger plain true" \
+    "$(grep '^D/IpcA: linger' "$t/step-player.log")"
+broker_of_prefix() {
+    for p in $(pgrep -x droiduin-system || true); do
+        if tr '\0' '\n' < "/proc/$p/environ" 2> /dev/null | grep -qx "DROIDUIN_ROOT=$DROIDUIN_ROOT"; then
+            echo "$p"
+        fi
+    done
+}
+old_broker=$(broker_of_prefix)
+setup_out=$($d setup --framework target/framework 2>&1) || {
+    echo "FAIL: setup:" >&2
+    echo "$setup_out" >&2
+    fail=1
+}
+echo "$setup_out" > "$t/setup.log"
+check "setup restarts" "com.example.ipc.c stopped
+Restarted droiduin-system (apps connect to the new one)
+Still running the previous version: com.example.ipc.a (restart them to update)" \
+    "$(echo "$setup_out" | grep -e ' stopped' -e '^Restarted' -e '^Still running')"
+if ! flock -n "$DROIDUIN_ROOT/data/data/com.example.ipc.c/.droiduin_launch.lock" true; then
+    echo "FAIL: ipc-c still runs after setup" >&2
+    fail=1
+fi
+for _ in $(seq 20); do
+    [ -z "$old_broker" ] || [ ! -d "/proc/$old_broker" ] && break
+    sleep 0.5
+done
+if [ -z "$old_broker" ] || [ -d "/proc/$old_broker" ]; then
+    echo "FAIL: setup did not stop droiduin-system ($old_broker)" >&2
+    fail=1
+fi
+for _ in $(seq 60); do
+    grep -q 'Connected to droiduin-system again' "$t/step-player.log" && break
+    sleep 0.5
+done
+if ! kill -0 "$ppid" 2> /dev/null || ! grep -q 'Connected to droiduin-system again' "$t/step-player.log"; then
+    echo "FAIL: ipc-a (in use) did not keep running and connect to the new broker" >&2
+    fail=1
+fi
+$d stop com.example.ipc.a > /dev/null
+wait "$ppid" 2> /dev/null || true
+
 # An activity the broker starts opens on the caller's display: ipc-a runs in the test's cage
 # (WAYLAND_DISPLAY as an absolute path, so the broker's runtime dir stays the test's).
 rt=$XDG_RUNTIME_DIR

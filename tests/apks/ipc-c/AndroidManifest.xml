@@ -14,6 +14,7 @@
                 <action android:name="com.example.ipc.c.ECHO" />
             </intent-filter>
         </service>
+        <service android:name=".LingerService" android:exported="false" />
         <service android:name=".GuardedService" android:exported="true"
             android:permission="com.example.ipc.c.BIND_GUARDED" />
         <receiver android:name=".PingReceiver" android:exported="true">
