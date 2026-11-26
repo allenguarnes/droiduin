@@ -81,9 +81,11 @@ if [ -z "${DROIDUIN_GATE_RT:-}" ]; then
     mkdir -m 700 "$XDG_RUNTIME_DIR"
 fi
 # Full logs for every app for the next hour, as the hub's switch sets them: the checks read
-# the debug lines of ipc-c's background runs (`run --log`).
+# the debug lines of ipc-c's background runs (`run --log`). Processes other than the main one
+# exit after 3 s idle, not 30 s (AppThread), as the main one does.
 mkdir -p "$DROIDUIN_ROOT/data/system"
-printf '[droiduin]\nfull_logs_until = "%s"\n' $(($(date +%s) + 3600)) \
+printf '[droiduin]\nfull_logs_until = "%s"\n[global]\nactivity_manager_constants = "%s"\n' \
+    $(($(date +%s) + 3600)) "max_empty_time_millis=3000" \
     > "$DROIDUIN_ROOT/data/system/settings.toml"
 d="target/debug/droiduin"
 $d install --framework target/framework tests/apks/ipc-b/build/ipc-b.apk > /dev/null 2>&1
@@ -317,7 +319,8 @@ stopped com.example.ipc.c
 # Background limits, with a 2 s settle time (Android's is 60 s): a service ipc-c started
 # itself is stopped once ipc-c is in the background (its client gone), and ipc-c exits.
 printf '[droiduin]\nfull_logs_until = "%s"\n[global]\nactivity_manager_constants = "%s"\n' \
-    $(($(date +%s) + 3600)) "background_settle_time=2000" > "$DROIDUIN_ROOT/data/system/settings.toml"
+    $(($(date +%s) + 3600)) "background_settle_time=2000,max_empty_time_millis=3000" \
+    > "$DROIDUIN_ROOT/data/system/settings.toml"
 check "linger" "D/IpcA: linger plain true" "$(step linger-plain)"
 started=$(date +%s)
 check "service stopped in the background" "D/IpcC: LingerService onDestroy

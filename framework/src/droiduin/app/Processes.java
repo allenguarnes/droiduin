@@ -24,9 +24,9 @@ import java.nio.charset.StandardCharsets;
  * <p>A service or provider of another process is reached as another app's is, through
  * droiduin-system ({@link RemoteServices}, {@link RemoteProviders}): Binder calls, the
  * process started in the background when it does not run and gone again when idle
- * ({@link AppThread}). A manifest receiver runs in its own process when that process has
- * activities (as before services had processes), else also in the main process; a broadcast
- * stays in the process that sent it (or goes to other apps).
+ * ({@link AppThread}). A manifest receiver runs in its process: a broadcast reaches those of
+ * the sending process in it, and goes through droiduin-system to those of the app's other
+ * processes ({@link RemoteBroadcasts}), which start for it as for another app's.
  *
  * <p>Besides that, processes send each other one-way envelopes through the supervisor, which
  * starts the target process if it does not run: an activity start ({@link ActivityTask}), and
@@ -38,8 +38,8 @@ import java.nio.charset.StandardCharsets;
  * what it starts for), then the intents. Binders in the intents (an account
  * authenticator's response, a result receiver) are registered with droiduin-system under those
  * names ({@code <package>/xprocess.<n>}, kept for the process's life) and looked up by the
- * receiving process; file descriptors don't cross. There are no activity results or
- * broadcasts across processes.
+ * receiving process; file descriptors don't cross. There are no activity results across
+ * processes.
  *
  * <p>A process started for an envelope reads it first ({@link #receive}); later ones arrive on
  * the inbox thread ({@link #startInbox}) and run on the main thread. A process other than the
@@ -52,25 +52,28 @@ public final class Processes {
 
     private static String[] sNames = new String[0];
     private static int sIndex;
-    /** The process names that declare activities ({@code -Ddroiduin.processes.activity}). */
-    private static java.util.List<String> sActivityProcesses = java.util.List.of();
+    /** The app's package: envelope binders are registered under it. */
+    private static String sPackage;
 
     private Processes() {}
 
     /** Reads the process list and this process's place in it; returns this process's name. */
     static String init(String packageName) {
+        sPackage = packageName;
         String names = System.getProperty("droiduin.processes");
         sNames = names == null || names.isEmpty() ? new String[] {packageName}
                 : names.split(",");
         int index = Integer.getInteger("droiduin.process", 0);
         sIndex = index >= 0 && index < sNames.length ? index : 0;
-        String activity = System.getProperty("droiduin.processes.activity", "");
-        sActivityProcesses = java.util.List.of(activity.isEmpty() ? new String[0]
-                : activity.split(","));
         if (sIndex != 0) {
             prefixOutput(sNames[sIndex]);
         }
         return sNames[sIndex];
+    }
+
+    /** How many processes the app has. */
+    static int count() {
+        return sNames.length;
     }
 
     /** This process's index: 0 for the main process. */
@@ -100,16 +103,6 @@ public final class Processes {
     /** Whether component {@code info} runs in this process. */
     static boolean isLocal(ComponentInfo info) {
         return indexOf(info.processName) == sIndex;
-    }
-
-    /**
-     * Whether manifest receiver {@code info} takes this process's broadcasts: one of this
-     * process, and in the main process also one of a process without activities (where its
-     * services' and providers' processes ran before they were processes of their own).
-     */
-    static boolean hostsReceiver(ComponentInfo info) {
-        return isLocal(info)
-                || (sIndex == 0 && !sActivityProcesses.contains(info.processName));
     }
 
     /**
@@ -247,8 +240,7 @@ public final class Processes {
                 java.util.ArrayList<Object> objects = new java.util.ArrayList<>();
                 for (String name : names.split("\n", -1)) {
                     objects.add(name.isEmpty() ? null
-                            : android.os.ServiceManager.getService(
-                                    android.app.ActivityThread.currentPackageName() + "/" + name));
+                            : android.os.ServiceManager.getService(sPackage + "/" + name));
                 }
                 p.setEnvelopeObjects(objects);
             }

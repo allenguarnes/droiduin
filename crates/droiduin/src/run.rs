@@ -20,8 +20,8 @@
 //! without one run too; the framework attaches to the broker and ends the process once
 //! nothing runs in it. A running app gets `--background` as its launch message instead.
 //! With `--process <name>` the work is for that process of the app (a service or provider
-//! with an `android:process` of its own): the main process, which takes the launch either
-//! way, has the supervisor start it.
+//! with an `android:process` of its own): this run starts that process alone; a running app's
+//! main process, which takes the launch message, has the supervisor start it.
 //!
 //! `--log` (desktop entries and the hub launch apps with it) sends the process's stdout and
 //! stderr, Java, Rust and native code alike, to `log/<pkg>.log` in the prefix, keeping two
@@ -145,8 +145,10 @@ pub fn run(args: &[String]) -> Result<()> {
         // The Launcher's (and a running app's launch message's) marker; no intent options.
         intent.args = vec!["--background".to_owned()];
         // The process the broker has work for, when not the main one.
-        if let Some(process) = process {
-            intent.args.extend(["--process".to_owned(), process]);
+        if let Some(process) = &process {
+            intent
+                .args
+                .extend(["--process".to_owned(), process.clone()]);
         }
     }
     let mut prefix = Prefix::from_env()?;
@@ -315,18 +317,19 @@ pub fn run(args: &[String]) -> Result<()> {
         }
     }
     processes.truncate(supervisor::MAX_PROCESSES);
+    // A background start for another process than the main one starts that process, not the
+    // main one to pass the work on. (A running app gets the start as a launch message.)
+    let named = process.filter(|_| background);
+    let first = named.and_then(|name| processes.iter().position(|p| *p == name));
     let (entered, role) = sandbox.enter(sandbox::Setup {
         ro,
         packages,
         vm_opts: &vm_args.opts,
         headless,
         processes: &processes,
+        first: first.unwrap_or(0),
         listener: Some(std::os::fd::AsFd::as_fd(&primary)),
     });
-    opts.push(format!(
-        "-Ddroiduin.processes.activity={}",
-        manifest.processes.join(",")
-    ));
     let primary = process_setup(role, primary, &processes, &mut opts, &mut intent)?;
     if role.start != Start::First {
         // Translated by the first process, unless that failed.
@@ -443,7 +446,8 @@ fn process_setup(
     opts.push(format!("-Ddroiduin.processes={}", processes.join(",")));
     opts.push(format!("-Ddroiduin.process={}", role.index));
     if role.start == Start::First {
-        return Ok(Some(primary));
+        // The supervisor keeps the launch socket while no main process runs.
+        return Ok((role.index == 0).then_some(primary));
     }
     *opts = cds::later_process(std::mem::take(opts));
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);

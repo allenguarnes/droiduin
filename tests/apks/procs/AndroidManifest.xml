@@ -13,5 +13,13 @@
         <activity android:name=".CrashActivity" android:process=":crash" />
         <service android:name=".WorkerService" android:process=":worker" />
         <service android:name=".CrashService" android:process=":crash" />
+        <service android:name=".PingService" android:process=":ping" />
+        <service android:name=".PongService" android:process=":pong" />
+        <receiver android:name=".HelloReceiver" android:process=":pong"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.example.procs.HELLO" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

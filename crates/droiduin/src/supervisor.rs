@@ -2,7 +2,8 @@
 //! providers (`system::index::Index::processes`, after the main process, index 0), each its
 //! own JVM; components of any name past [`MAX_PROCESSES`] run in the main process. The
 //! supervisor, a single-threaded process with no VM (PID 1 of a sandboxed app's PID
-//! namespace, else the `run` process itself), forks them on demand and carries one-way
+//! namespace, else the `run` process itself), forks them on demand (first the one the run is
+//! for: the main process, or the process a background start names) and carries one-way
 //! envelopes between them; their Binder calls to each other go through `droiduin-system`,
 //! as between apps.
 //!
@@ -77,7 +78,8 @@ const CLOSING_SILENCE: Duration = Duration::from_secs(3);
 /// How an app process came to be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Start {
-    /// The main process of the `run` that started the app.
+    /// The process the `run` that started the app is for: the main process, or the one a
+    /// background start names (`run --background --process`).
     First,
     /// A main process for a desktop launch while none ran: the launch waits on the launch
     /// socket.
@@ -297,11 +299,12 @@ struct Supervisor<'a> {
     status: i32,
 }
 
-/// Becomes the supervisor of `names` (main process first) and starts the main process.
+/// Becomes the supervisor of `names` (main process first) and starts process `first`.
 /// Returns only in app processes, after `enter` (the sandbox's per-process setup); the
 /// supervisor exits once no app process is left. Single-threaded callers only.
 pub(crate) fn supervise(
     names: &[String],
+    first: usize,
     listener: Option<BorrowedFd>,
     enter: impl FnOnce() -> io::Result<()>,
 ) -> Role {
@@ -318,7 +321,7 @@ pub(crate) fn supervise(
         status: 0,
     };
     forward_signals(false);
-    let role = match s.start(0, Start::First, None) {
+    let role = match s.start(first, Start::First, None) {
         Some(role) => role,
         None => loop {
             if let Some(role) = s.step() {

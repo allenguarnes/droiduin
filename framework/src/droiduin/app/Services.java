@@ -176,6 +176,8 @@ public final class Services {
             r.started = true;
             startId = ++r.lastStartId;
         }
+        // Busy now (an idle process tells the broker: AppThread).
+        AppThread.idle();
         sMain.post(new Runnable() {
             @Override
             public void run() {

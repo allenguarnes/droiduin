@@ -392,6 +392,7 @@ public final class AmClient {
     static int broadcast(Intent intent, String receiverPermission, boolean ordered,
             IBinder resultTo, int code, String data) {
         Parcel p = Parcel.obtain();
+        p.writeString(Processes.isMainProcess() ? null : Processes.name());
         p.writeInt(ordered ? 1 : 0);
         p.writeString(receiverPermission);
         p.writeStrongBinder(resultTo);
