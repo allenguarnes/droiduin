@@ -4,13 +4,19 @@
 //! Handles are boxed [`Decoder`]s and [`Demuxer`]s owned by the Java objects, which serialize
 //! calls per handle and free each once. Decoded frames go straight into the codec's direct
 //! output `ByteBuffer`s; samples straight into the caller's buffer.
+//!
+//! A codec's buffers are anonymous mappings of their own (`map_buffer`): only the pages a
+//! codec touched take memory, and when the codec stops they are dropped at once
+//! (`discard_buffer`) while the address range stays mapped until the `ByteBuffer` is
+//! unreachable (`unmap_buffer`), so an app that still holds a stopped codec's buffer reads
+//! zeros instead of freed memory.
 
 use std::ffi::c_void;
 
 use jni::{
     JNIEnv, NativeMethod,
     objects::{JByteArray, JByteBuffer, JClass, JIntArray, JLongArray, JObjectArray, JString},
-    sys::{jboolean, jint, jlong, jobjectArray, jstring},
+    sys::{jboolean, jint, jlong, jobject, jobjectArray, jstring},
 };
 
 use super::{audio::take_media, surface::subsurface};
@@ -54,6 +60,18 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             native("nCopy", "(JLjava/nio/ByteBuffer;)I", copy as *mut c_void),
             native("nFlush", "(J)V", flush as *mut c_void),
             native("nFree", "(J)V", free as *mut c_void),
+            native("nMapBuffer", "(I)J", map_buffer as *mut c_void),
+            native(
+                "nWrapBuffer",
+                "(JI)Ljava/nio/ByteBuffer;",
+                wrap_buffer as *mut c_void,
+            ),
+            native(
+                "nDiscardBuffer",
+                "(Ljava/nio/ByteBuffer;)V",
+                discard_buffer as *mut c_void,
+            ),
+            native("nUnmapBuffer", "(JI)V", unmap_buffer as *mut c_void),
             native(
                 "nToArgb",
                 "(Ljava/nio/ByteBuffer;II[I)V",
@@ -304,6 +322,49 @@ extern "system" fn flush(_: JNIEnv, _: JClass, handle: jlong) {
 extern "system" fn free(_: JNIEnv, _: JClass, handle: jlong) {
     // SAFETY: from `create`, freed exactly once by Java.
     drop(unsafe { Box::from_raw(handle as *mut Decoder) });
+}
+
+/// A zeroed private mapping of `size` bytes for a codec buffer (0: out of memory).
+extern "system" fn map_buffer(_: JNIEnv, _: JClass, size: jint) -> jlong {
+    // SAFETY: a fresh anonymous mapping at an address the kernel picks.
+    let p = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            size.max(1) as usize,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+            -1,
+            0,
+        )
+    };
+    if p == libc::MAP_FAILED { 0 } else { p as jlong }
+}
+
+/// A direct `ByteBuffer` over a [`map_buffer`] mapping (null on a JNI failure).
+extern "system" fn wrap_buffer(mut env: JNIEnv, _: JClass, addr: jlong, size: jint) -> jobject {
+    // SAFETY: `addr` is a mapping of `size` bytes that outlives the buffer: Java unmaps it
+    // only once the buffer is unreachable.
+    unsafe { env.new_direct_byte_buffer(addr as *mut u8, size.max(0) as usize) }
+        .map_or(std::ptr::null_mut(), |b| b.into_raw())
+}
+
+/// Returns the memory of a [`wrap_buffer`] buffer to the system; it stays mapped and reads
+/// as zeros from now on.
+extern "system" fn discard_buffer(env: JNIEnv, _: JClass, buffer: JByteBuffer) {
+    if let (Ok(p), Ok(cap)) = (
+        env.get_direct_buffer_address(&buffer),
+        env.get_direct_buffer_capacity(&buffer),
+    ) {
+        // SAFETY: the buffer's own page-aligned anonymous mapping; dropping its pages leaves
+        // it valid for whoever still reads or writes it.
+        unsafe { libc::madvise(p.cast(), cap.max(1), libc::MADV_DONTNEED) };
+    }
+}
+
+extern "system" fn unmap_buffer(_: JNIEnv, _: JClass, addr: jlong, size: jint) {
+    // SAFETY: a `map_buffer` mapping of `size` bytes whose buffer is unreachable; unmapped
+    // exactly once by Java.
+    unsafe { libc::munmap(addr as *mut c_void, size.max(1) as usize) };
 }
 
 /// An I420 direct buffer to ARGB pixels (MediaMetadataRetriever's frames as Bitmaps).

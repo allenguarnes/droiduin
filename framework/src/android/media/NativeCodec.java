@@ -35,6 +35,38 @@ final class NativeCodec {
     static native int nCopy(long codec, java.nio.ByteBuffer dst);
     static native void nFlush(long codec);
     static native void nFree(long codec);
+
+    /**
+     * A zeroed direct buffer (native byte order) for a codec, over a mapping of its own: only
+     * the pages touched take memory, {@link #discard} returns them, and the mapping goes
+     * once the buffer and its views are unreachable.
+     */
+    static java.nio.ByteBuffer buffer(int size) {
+        long addr = nMapBuffer(size);
+        java.nio.ByteBuffer b = addr != 0 ? nWrapBuffer(addr, size) : null;
+        if (b == null) {
+            if (addr != 0) {
+                nUnmapBuffer(addr, size);
+            }
+            throw new OutOfMemoryError("codec buffer of " + size + " bytes");
+        }
+        NativeAudio.CLEANER.register(b, () -> nUnmapBuffer(addr, size));
+        return b.order(java.nio.ByteOrder.nativeOrder());
+    }
+
+    /**
+     * Frees the memory of a {@link #buffer} now. The buffer stays valid for an app that kept
+     * it: it reads as zeros, and what the app writes takes memory until the buffer is
+     * unreachable.
+     */
+    static void discard(java.nio.ByteBuffer buffer) {
+        nDiscardBuffer(buffer);
+    }
+
+    private static native long nMapBuffer(int size);
+    private static native java.nio.ByteBuffer nWrapBuffer(long addr, int size);
+    private static native void nDiscardBuffer(java.nio.ByteBuffer buffer);
+    private static native void nUnmapBuffer(long addr, int size);
     /** An I420 frame to ARGB pixels. */
     static native void nToArgb(java.nio.ByteBuffer i420, int width, int height, int[] argb);
     /**
