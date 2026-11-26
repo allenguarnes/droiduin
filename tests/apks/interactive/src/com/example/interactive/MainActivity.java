@@ -54,7 +54,9 @@ import android.widget.TextView;
  * {@code interactive.close}, the Activity starts {@link CloseService} and
  * a click starts {@link SecondActivity}; both Activities log their destruction (tag
  * {@code Close}). With {@code interactive.spin}, an indeterminate ProgressBar spins under the
- * Button; a number is how long, in ms, before the Activity finishes.
+ * Button; a number is how long, in ms, before the Activity finishes. With
+ * {@code interactive.overlay}, the Activity starts {@link OverlayService}, which shows an
+ * overlay window and finishes the Activity (tag {@code Overlay}).
  */
 public class MainActivity extends Activity {
     private TextView status;
@@ -89,6 +91,10 @@ public class MainActivity extends Activity {
         });
         if (System.getProperty("interactive.close") != null) {
             startService(new android.content.Intent(this, CloseService.class));
+        }
+        if (System.getProperty("interactive.overlay") != null) {
+            OverlayService.activity = this;
+            startService(new android.content.Intent(this, OverlayService.class));
         }
         String spin = System.getProperty("interactive.spin");
         if (spin != null) {
@@ -682,6 +688,9 @@ public class MainActivity extends Activity {
         super.onDestroy();
         if (System.getProperty("interactive.close") != null) {
             Log.d("Close", "main destroyed");
+        }
+        if (System.getProperty("interactive.overlay") != null) {
+            OverlayService.activityDestroyed();
         }
     }
 

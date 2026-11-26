@@ -128,6 +128,8 @@ public final class Window extends Surface implements FrameSink {
     /** The window driving {@link Frames}, and sub-window frame callbacks outstanding. */
     private static Window sDriver;
     private static int sSubCallbacks;
+    /** What runs once the last overlay window closes: the app's end, deferred by them. */
+    private static Runnable sAfterOverlays;
     private boolean mSnapshotPosted;
     private boolean mSnapshotWritten;
     /** Snapshot settling: when the first frame was drawn, and the last sign of activity. */
@@ -229,6 +231,8 @@ public final class Window extends Surface implements FrameSink {
     public static Window open(String title, String packageName, Resources resources, int theme,
             java.util.function.IntSupplier appIcon) {
         sAppLabel = title;
+        // A new task: an end that waited for overlay windows is called off.
+        sAfterOverlays = null;
         if (!Bridge.connect()) {
             return null;
         }
@@ -569,7 +573,12 @@ public final class Window extends Surface implements FrameSink {
         mConfigurationCallback = callback;
     }
 
-    /** Destroys the window and closes the display connection; before the Looper quits. */
+    /**
+     * Destroys the window and closes the display connection; before the Looper quits. While
+     * an overlay window is shown, only this window goes: the connection stays for the
+     * overlays, frames go on without this window's clock, and the app's end waits for them
+     * ({@link #afterOverlays}).
+     */
     public void close() {
         mInput.reset();
         if (mSnapshotPosted && !mSnapshotWritten) {
@@ -587,9 +596,14 @@ public final class Window extends Surface implements FrameSink {
             mHandler.removeCallbacks(mUnpacedFrame);
             mUnpacedPosted = false;
             mWanted = false;
-            Frames.stop();
             saveSize();
-            Bridge.disconnect();
+            if (SubWindow.anyOverlayShown()) {
+                Frames.setDriver(null);
+                Bridge.destroy(mId);
+            } else {
+                Frames.stop();
+                Bridge.disconnect();
+            }
             sMain = null;
             if (mFrames > 0 && Log.DIAGNOSTICS) {
                 Log.i(TAG, String.format("%d frames, main thread avg %.3f ms, max %.3f ms "
@@ -674,6 +688,39 @@ public final class Window extends Surface implements FrameSink {
             mOpaque = opaque;
             mHoles = holes;
             Bridge.setOpaque(mId, opaque, holes);
+        }
+    }
+
+    /**
+     * Runs {@code end} (the app's end, after its last Activity window closed) now, or once
+     * the last overlay window closes when one is shown: an overlay keeps the app running, as
+     * the service showing it does on Android. Opening a new task window calls it off.
+     */
+    public static void afterOverlays(Runnable end) {
+        if (SubWindow.anyOverlayShown()) {
+            Log.i(TAG, "Overlay windows still shown; the app ends when they close");
+            sAfterOverlays = end;
+        } else {
+            end.run();
+        }
+    }
+
+    /**
+     * The last overlay window closed. Without a task window the display connection closes,
+     * and an end that waited for the overlays runs.
+     */
+    static void overlaysGone() {
+        if (sMain != null) {
+            return;
+        }
+        final Runnable end = sAfterOverlays;
+        sAfterOverlays = null;
+        if (end != null) {
+            Frames.stop();
+        }
+        Bridge.disconnect();
+        if (end != null) {
+            end.run();
         }
     }
 

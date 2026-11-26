@@ -14,20 +14,26 @@ import java.util.ArrayList;
  * through a {@link WindowManager} gets a {@link ViewRoot}, and every window above an Activity
  * window gets a native surface ({@link SubWindow}) picked by its type: sub-window types
  * (panels, popups) become popups of their parent window, {@code TYPE_TOAST} a popup without
- * input, other system types popups without a grab, and application types (dialogs)
- * subsurfaces inside their parent window.
+ * input, overlay types ("display over other apps": {@code TYPE_APPLICATION_OVERLAY} and the
+ * deprecated system alert types, AOSP {@code isSystemAlertWindowType}) desktop windows of
+ * their own without a parent, other system types popups without a grab, and application
+ * types (dialogs) subsurfaces inside their parent window.
  *
  * <p>A window's parent is the window whose token its attributes carry, else the window of
  * the {@link Window} its window manager belongs to (a dialog shown before its Activity is
- * visible waits for it), else the topmost Activity window.
+ * visible waits for it), else the topmost Activity window. An overlay has none: it needs no
+ * Activity window, and closing them leaves it open.
  *
  * <p>Without a system server, this is also the input and focus policy of Android's window
- * manager: window focus goes to the topmost focusable window while the app has the
- * compositor's keyboard focus, keys go to that window, and a press below a touch-modal
- * window (focusable, touchable and without {@code FLAG_NOT_TOUCH_MODAL}) is delivered to
- * that window as {@code ACTION_OUTSIDE} instead; windows with
- * {@code FLAG_WATCH_OUTSIDE_TOUCH} above the touched one get {@code ACTION_OUTSIDE} too.
- * The topmost window with {@code FLAG_DIM_BEHIND} dims every window below it by its
+ * manager, per desktop window: the task's window with the windows on top of it, and each
+ * overlay with its own (the compositor stacks and focuses desktop windows). Window focus goes
+ * to the topmost focusable window of the desktop window that has the compositor's keyboard
+ * focus (of the task's when that one has none, as for an overlay that is not focusable), keys
+ * go to that window, and a press below a touch-modal window (focusable, touchable and
+ * without {@code FLAG_NOT_TOUCH_MODAL}) of the same desktop window is delivered to that
+ * window as {@code ACTION_OUTSIDE} instead; windows with {@code FLAG_WATCH_OUTSIDE_TOUCH}
+ * above the touched one get {@code ACTION_OUTSIDE} too. The topmost window with
+ * {@code FLAG_DIM_BEHIND} dims every window below it in its desktop window by its
  * {@code dimAmount}: each such window draws a black scrim over its own frame, which is the
  * dim layer's effect without a surface of its own. A window resized re-measures and re-places
  * the windows on top of it.
@@ -60,6 +66,18 @@ public final class WindowManagerGlobal {
 
         boolean isActivity() {
             return params.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
+        }
+
+        /**
+         * The overlay this window is in (itself, or the overlay below its parents); null for
+         * the task's windows.
+         */
+        Record overlay() {
+            Record r = this;
+            while (r.parent != null) {
+                r = r.parent;
+            }
+            return r.surface != null && r.surface.isOverlay() ? r : null;
         }
 
         boolean focusable() {
@@ -111,18 +129,21 @@ public final class WindowManagerGlobal {
             updateDim();
             return;
         }
-        Record parent = parentOf(wparams, parentWindow);
+        final boolean overlay = isOverlayType(type);
+        Record parent = overlay ? null : parentOf(wparams, parentWindow);
         ViewRoot parentRoot = parent != null ? parent.root : null;
         ViewRoot root = new ViewRoot(view,
                 parentRoot != null ? parentRoot.getWidth() : metrics.widthPixels,
                 parentRoot != null ? parentRoot.getHeight() : metrics.heightPixels);
         final Record r = new Record(view, root, wparams);
         r.parent = parent;
-        if (parent == null && parentWindow != null) {
+        if (parent == null && parentWindow != null && !overlay) {
             r.pendingParent = parentWindow;
         }
         final int kind;
-        if (type >= WindowManager.LayoutParams.FIRST_SUB_WINDOW
+        if (overlay) {
+            kind = SubWindow.OVERLAY;
+        } else if (type >= WindowManager.LayoutParams.FIRST_SUB_WINDOW
                 && type <= WindowManager.LayoutParams.LAST_SUB_WINDOW) {
             kind = SubWindow.POPUP;
         } else if (type == WindowManager.LayoutParams.TYPE_TOAST) {
@@ -146,7 +167,21 @@ public final class WindowManagerGlobal {
         updateDim();
     }
 
-    /** Applies new attributes to a window. */
+    /** AOSP {@code WindowManager.LayoutParams.isSystemAlertWindowType}. */
+    private static boolean isOverlayType(int type) {
+        switch (type) {
+            case WindowManager.LayoutParams.TYPE_PHONE:
+            case WindowManager.LayoutParams.TYPE_PRIORITY_PHONE:
+            case WindowManager.LayoutParams.TYPE_SYSTEM_ALERT:
+            case WindowManager.LayoutParams.TYPE_SYSTEM_ERROR:
+            case WindowManager.LayoutParams.TYPE_SYSTEM_OVERLAY:
+            case WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY:
+                return true;
+            default:
+                return false;
+        }
+    }
+
     /** The root views of the windows, bottom to top (AOSP {@code getWindowViews}). */
     public java.util.List<View> getWindowViews() {
         ArrayList<View> views = new ArrayList<>(mWindows.size());
@@ -156,6 +191,7 @@ public final class WindowManagerGlobal {
         return views;
     }
 
+    /** Applies new attributes to a window. */
     public void updateViewLayout(View view, ViewGroup.LayoutParams params) {
         if (!(params instanceof WindowManager.LayoutParams)) {
             throw new IllegalArgumentException("Params must be WindowManager.LayoutParams");
@@ -216,15 +252,20 @@ public final class WindowManagerGlobal {
 
     /** AOSP's dim layer: below the topmost dimming window, every window is dimmed by it. */
     private void updateDim() {
-        float dim = 0;
-        boolean dimmer = false;
+        final ArrayList<Record> dimmers = new ArrayList<>(2); // one per desktop window
         for (int i = mWindows.size() - 1; i >= 0; i--) {
             final Record r = mWindows.get(i);
-            r.root.setDimAmount(dim);
-            if (!dimmer && !r.removing
+            final Record group = r.overlay();
+            Record dimmer = null;
+            for (int j = 0; j < dimmers.size() && dimmer == null; j++) {
+                if (dimmers.get(j).overlay() == group) {
+                    dimmer = dimmers.get(j);
+                }
+            }
+            r.root.setDimAmount(dimmer != null ? dimmer.params.dimAmount : 0);
+            if (dimmer == null && !r.removing
                     && (r.params.flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0) {
-                dimmer = true;
-                dim = r.params.dimAmount;
+                dimmers.add(r);
             }
         }
     }
@@ -330,22 +371,36 @@ public final class WindowManagerGlobal {
         if (mWindows.isEmpty()) {
             return false;
         }
-        boolean appFocused = false;
-        for (int i = 0, n = mWindows.size(); i < n; i++) {
-            appFocused |= mWindows.get(i).root.isSurfaceFocused();
+        Record focused = null;
+        for (int i = mWindows.size() - 1; i >= 0 && focused == null; i--) {
+            if (mWindows.get(i).root.isSurfaceFocused()) {
+                focused = mWindows.get(i);
+            }
         }
-        final Record target = topFocusable();
+        final Record target = focused != null ? focusTarget(focused) : null;
         for (Object o : mWindows.toArray()) {
             Record r = (Record) o;
-            r.root.applyWindowFocus(appFocused && r == target);
+            r.root.applyWindowFocus(r == target);
         }
         return true;
     }
 
-    private Record topFocusable() {
+    /**
+     * The window that gets focus and keys while {@code received}'s desktop window has the
+     * compositor's keyboard focus: its topmost focusable window, else (an overlay without
+     * one) the task's.
+     */
+    private Record focusTarget(Record received) {
+        final Record group = received.overlay();
+        final Record top = topFocusable(group);
+        return top != null || group == null ? top : topFocusable(null);
+    }
+
+    /** The topmost focusable window of desktop window {@code group} (null: the task's). */
+    private Record topFocusable(Record group) {
         for (int i = mWindows.size() - 1; i >= 0; i--) {
             Record r = mWindows.get(i);
-            if (r.focusable() && !r.removing) {
+            if (r.focusable() && !r.removing && r.overlay() == group) {
                 return r;
             }
         }
@@ -369,27 +424,27 @@ public final class WindowManagerGlobal {
 
     /** Where a key the compositor delivered to {@code received} goes. */
     public ViewRoot keyTarget(ViewRoot received) {
-        if (recordOf(received) == null) {
-            return received;
-        }
-        final Record top = topFocusable();
+        final Record r = recordOf(received);
+        final Record top = r != null ? focusTarget(r) : null;
         return top != null ? top.root : received;
     }
 
     /**
-     * A press on {@code target}: windows above it that watch outside touches get
-     * {@code ACTION_OUTSIDE}, and so does the first touch-modal window above it, which
-     * consumes the press (returns true).
+     * A press on {@code target}: windows above it in its desktop window that watch outside
+     * touches get {@code ACTION_OUTSIDE}, and so does the first touch-modal window above it
+     * there, which consumes the press (returns true).
      */
     public boolean dispatchOutsideTouch(ViewRoot target) {
-        final int t = mWindows.indexOf(recordOf(target));
+        final Record t0 = recordOf(target);
+        final int t = mWindows.indexOf(t0);
         if (t < 0) {
             return false;
         }
+        final Record group = t0.overlay();
         final Object[] above = mWindows.subList(t + 1, mWindows.size()).toArray();
         for (int i = above.length - 1; i >= 0; i--) {
             final Record r = (Record) above[i];
-            if (!mWindows.contains(r)) {
+            if (!mWindows.contains(r) || r.overlay() != group) {
                 continue;
             }
             final boolean modal = r.touchModal();
@@ -404,11 +459,16 @@ public final class WindowManagerGlobal {
         return false;
     }
 
-    /** Whether a touch-modal window is above {@code target} (scrolls there go nowhere). */
+    /**
+     * Whether a touch-modal window of its desktop window is above {@code target} (scrolls
+     * there go nowhere).
+     */
     public boolean isTouchBlocked(ViewRoot target) {
-        final int t = mWindows.indexOf(recordOf(target));
+        final Record r = recordOf(target);
+        final int t = mWindows.indexOf(r);
         for (int i = mWindows.size() - 1; t >= 0 && i > t; i--) {
-            if (mWindows.get(i).touchModal()) {
+            final Record above = mWindows.get(i);
+            if (above.touchModal() && above.overlay() == r.overlay()) {
                 return true;
             }
         }

@@ -14,6 +14,9 @@
 //! focus is a toplevel's (or grabbing popup's): the framework routes keys to its topmost
 //! focusable window, a dialog included.
 //!
+//! Overlay windows (Android's "display over other apps" types) are toplevels of their own,
+//! without decorations and sized by the framework (`overlay`).
+//!
 //! SurfaceViews get `wl_subsurface`s of their window (`subsurface`), which app threads fill
 //! directly.
 //!
@@ -67,6 +70,7 @@ mod input;
 mod letterbox;
 mod metrics;
 mod output;
+mod overlay;
 mod reader;
 mod render;
 mod sizing;
@@ -273,6 +277,8 @@ struct Win {
     applied_geometry: Option<[u32; 4]>,
     /// A toplevel's black backdrop, shown while it is opaque.
     backdrop: Option<backdrop::Backdrop>,
+    /// An overlay window (`overlay`): a toplevel sized by the framework.
+    overlay: bool,
 }
 
 /// Smallest window side in dp.
@@ -695,6 +701,7 @@ impl Display {
             decor: None,
             applied_geometry: None,
             backdrop: None,
+            overlay: false,
         }));
         id
     }
@@ -895,6 +902,17 @@ impl State {
             .map(|i| i as WindowId)
     }
 
+    /// The scale to assume for a new window until the compositor names its own.
+    fn scale_guess(&self) -> u32 {
+        let output = &self.output;
+        initial_scale_120(
+            output
+                .outputs()
+                .filter_map(|o| output.info(&o))
+                .map(|i| i.scale_factor),
+        )
+    }
+
     /// A surface with its fractional-scale and viewport objects (when the compositor has them).
     fn new_surface(
         &self,
@@ -921,6 +939,10 @@ impl State {
         w.scale_known = true;
         let s = w.size;
         if s.scale_120 == scale_120 {
+            return;
+        }
+        if w.overlay {
+            self.rescale_overlay(id, scale_120);
             return;
         }
         self.resize(id, (s.width_logical, s.height_logical), scale_120);
@@ -1138,15 +1160,11 @@ impl WindowHandler for State {
         let Some(w) = self.win(id) else {
             return;
         };
-        let guess = (!w.scale_known).then(|| {
-            let output = &self.output;
-            initial_scale_120(
-                output
-                    .outputs()
-                    .filter_map(|o| output.info(&o))
-                    .map(|i| i.scale_factor),
-            )
-        });
+        let guess = (!w.scale_known).then(|| self.scale_guess());
+        if w.overlay {
+            self.configure_overlay(id, &configure, guess);
+            return;
+        }
         let factor = self.factor;
         let Some(w) = self.win_mut(id) else {
             return;

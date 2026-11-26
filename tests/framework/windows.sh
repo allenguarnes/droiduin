@@ -16,7 +16,13 @@
 #    turned (800:450 -> 450x253 at y=273); portrait again is the preset's own shape, which
 #    fits 450x800, so no bars.
 # 3. Locked size 300x400: centered at its size (60,250).
-# 4. When weston is installed, on its headless desktop shell (floating windows, 1600x1000,
+# 4. Overlay windows: the interactive APK's service (-Dinteractive.overlay) sees "display
+#    over other apps" granted and adds a TYPE_APPLICATION_OVERLAY window from its own context;
+#    it opens as a toplevel of its own (cage maximizes every parentless toplevel, so it fills
+#    the output), the Activity finishes and the window stays, with the app running. Dragging
+#    it hands the drag to the compositor's move (the app's gesture is cancelled); a click
+#    removes it, and with it gone the app exits.
+# 5. When weston is installed, on its headless desktop shell (floating windows, 1600x1000,
 #    its own socket): the 16:9 window takes its own ratio-correct size (800x450, the phone
 #    preset's long side) with no bars, and turns to 450x800 when the app asks for portrait
 #    (-Dinteractive.window=turn: no input reaches weston here); remembered as maximized, it
@@ -44,7 +50,8 @@ app='#edecf3'
 
 # run NAME MODE: runs the interactive APK with window mode MODE (none: the default;
 # default:MODE: no mode of its own, MODE as the default mode) and the steps in
-# $root/NAME.steps, in an output of $size (default 420x900).
+# $root/NAME.steps, in an output of $size (default 420x900), with the system property $prop
+# (default interactive.window=1).
 run() {
     perms=$root/prefix/data/system/permissions.toml
     case $2 in
@@ -55,7 +62,7 @@ run() {
     log=$root/$1.log
     target/debug/wl-inject --size "${size:-420x900}" --log "$log" --script "$root/$1.steps" -- \
         env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
-        -J-Ddroiduin.density=1 -J-Dinteractive.window=1 \
+        -J-Ddroiduin.density=1 -J-D"${prop:-interactive.window=1}" \
         tests/apks/interactive/build/interactive.apk || {
         echo "FAIL: $1: wl-inject failed; app log:" >&2
         grep -v '\[INFO\]' "$log" >&2 || true
@@ -179,6 +186,36 @@ expect size 'window 0: size mode size:300x400, lock Size(300, 400)
 window 0: letterbox 300x400 at 60,250 in 420x900 logical
 300x400 dp, 300x400 px, view 300x400, portrait'
 
+cat > "$root/overlay.steps" << EOF
+wait-log "^D/Overlay: shown" 30000
+wait-log "^D/Overlay: after activity" 10000
+wait 300
+screenshot $root/overlay.png
+expect-pixel 210 450 #3366cc 4
+drag 100 100 200 200
+wait-log "^D/Overlay: drag cancelled"
+click 210 450
+wait-log "^D/Overlay: removed"
+wait-exit 10000
+EOF
+prop=interactive.overlay=1 run overlay none
+got=$(grep '^D/Overlay: \|^I/droiduin: window [0-9]*: overlay\|^I/Window: Overlay' \
+    "$root/overlay.log" | sed 's/^[DI]\/[a-zA-Z]*: //')
+want='canDrawOverlays=true op=0 permission=0
+window 1: overlay app_id=droiduin-com.example.interactive size 200x120 px
+shown 200x120
+activity destroyed
+Overlay windows still shown; the app ends when they close
+after activity attached=true
+drag cancelled
+window 1: overlay move started
+removed attached=false
+service destroyed'
+if [ "$got" != "$want" ]; then
+    printf 'FAIL: overlay:\n--- want\n%s\n--- got\n%s\n' "$want" "$got" >&2
+    exit 1
+fi
+
 # wrun NAME VALUE: runs the interactive APK (16:9) under weston with
 # -Dinteractive.window=VALUE; the app finishes by itself, and weston ends with it.
 wrun() {
@@ -216,4 +253,4 @@ window 0: lock Ratio(Ratio { w: 9, h: 16 }) (Shape { orientation: 1, min_aspect:
     floating=weston
 fi
 
-echo "ok: windows (locked ratio and size letterboxed in a forced size, the default mode for apps without their own, bars take no input, the app sees its content size; Auto locks a requested orientation; rotation turns the lock; floating: $floating)"
+echo "ok: windows (locked ratio and size letterboxed in a forced size, the default mode for apps without their own, bars take no input, the app sees its content size; Auto locks a requested orientation; rotation turns the lock; overlay windows are desktop windows of their own that outlive the Activity; floating: $floating)"

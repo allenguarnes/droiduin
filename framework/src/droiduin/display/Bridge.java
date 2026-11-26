@@ -28,6 +28,8 @@ import droiduin.view.ViewRoot;
 final class Bridge {
     private static final String TAG = "Bridge";
     private static Surface[] sWindows = new Surface[0];
+    /** The connection is up. */
+    private static boolean sConnected;
 
     /** Key repeat from the seat ({@code wl_keyboard.repeat_info}); rate 0 = no repeat. */
     static int sRepeatRate = 25;
@@ -37,13 +39,38 @@ final class Bridge {
 
     /** Connects on the calling thread, which must own the prepared Looper. */
     static boolean connect() {
-        return nConnect(Looper.myQueue());
+        sConnected = nConnect(Looper.myQueue());
+        return sConnected;
+    }
+
+    /**
+     * Connects (main thread) for a window opened without the task's (an overlay), unless the
+     * app runs headless ({@code droiduin.headless}, no {@code WAYLAND_DISPLAY}, a snapshot or
+     * the explorer). Whether the connection is up.
+     */
+    static boolean connectForOverlay() {
+        if (sConnected) {
+            return true;
+        }
+        if ("1".equals(System.getProperty("droiduin.headless"))
+                || System.getenv("WAYLAND_DISPLAY") == null
+                || System.getProperty("droiduin.snapshot") != null
+                || droiduin.explore.Explorer.ENABLED) {
+            return false;
+        }
+        return connect();
+    }
+
+    /** Whether the connection is up. */
+    static boolean connected() {
+        return sConnected;
     }
 
     /** Destroys every window and closes the connection; before the Looper quits. */
     static void disconnect() {
         nDisconnect();
         sWindows = new Surface[0];
+        sConnected = false;
     }
 
     /**
@@ -126,6 +153,31 @@ final class Bridge {
         return register(nCreatePopup(parent, place[0], place[1], place[2], place[3], place[4],
                 place[5], place[6], place[7], width, height, flags, insets.left, insets.top,
                 insets.right, insets.bottom), window);
+    }
+
+    /**
+     * Opens an overlay window ("display over other apps") of app {@code packageName}: a
+     * toplevel of its own, undecorated, of {@code width} x {@code height} px of content and,
+     * without {@code input}, an empty input region. Returns its id, or -1.
+     */
+    static int createOverlay(SubWindow window, String title, String packageName, int width,
+            int height, boolean input) {
+        return register(nCreateOverlay(title, packageName, width, height, input), window);
+    }
+
+    /** Resizes overlay {@code id} to {@code width} x {@code height} px of content. */
+    static boolean resizeOverlay(int id, int width, int height) {
+        return nResizeOverlay(id, width, height);
+    }
+
+    /** Gives overlay {@code id} input over its whole surface, or none. */
+    static void setOverlayInput(int id, boolean input) {
+        nSetOverlayInput(id, input);
+    }
+
+    /** Starts the compositor's interactive move of overlay {@code id} for the latest press. */
+    static void moveOverlay(int id) {
+        nMoveOverlay(id);
     }
 
     /** Shows {@code PointerIcon} type {@code type} as the cursor. */
@@ -291,6 +343,7 @@ final class Bridge {
     /** Window {@code -1}: the connection is gone, and with it every window. */
     private static void onClose(int id) {
         if (id < 0) {
+            sConnected = false;
             for (Surface w : sWindows.clone()) {
                 if (w != null) {
                     w.onClose();
@@ -494,6 +547,15 @@ final class Bridge {
             int anchorWidth, int anchorHeight, int anchor, int gravity, int offsetX, int offsetY,
             int width, int height, int flags, int insetLeft, int insetTop, int insetRight,
             int insetBottom);
+
+    private static native int nCreateOverlay(String title, String packageName, int width,
+            int height, boolean input);
+
+    private static native boolean nResizeOverlay(int id, int width, int height);
+
+    private static native void nSetOverlayInput(int id, boolean input);
+
+    private static native void nMoveOverlay(int id);
 
     private static native void nSetCursor(int type);
 

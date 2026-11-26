@@ -486,6 +486,18 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 "(IIIIIIIIIIIIIIII)I",
                 create_popup as *mut c_void,
             ),
+            native(
+                "nCreateOverlay",
+                "(Ljava/lang/String;Ljava/lang/String;IIZ)I",
+                create_overlay as *mut c_void,
+            ),
+            native("nResizeOverlay", "(III)Z", resize_overlay as *mut c_void),
+            native(
+                "nSetOverlayInput",
+                "(IZ)V",
+                set_overlay_input as *mut c_void,
+            ),
+            native("nMoveOverlay", "(I)V", move_overlay as *mut c_void),
             native("nSetCursor", "(I)V", set_cursor as *mut c_void),
             native(
                 "nSetCursorImage",
@@ -773,6 +785,52 @@ extern "system" fn create_popup(
         .map(|id| id as jint)
     })
     .unwrap_or(-1)
+}
+
+/// An overlay window of `package` (its `app_id` is the package's desktop file id) with
+/// `width` x `height` px of content; `input`: false gives it an empty input region.
+extern "system" fn create_overlay(
+    mut env: JNIEnv,
+    _: JClass,
+    title: JString,
+    package: JString,
+    width: jint,
+    height: jint,
+    input: jboolean,
+) -> jint {
+    let (Ok(title), Ok(package)) = (env.get_string(&title), env.get_string(&package)) else {
+        return -1;
+    };
+    let (title, package) = (String::from(title), String::from(package));
+    let app_id = desktop::app_id(&package);
+    let size = (width.max(1) as u32, height.max(1) as u32);
+    with_display(|d| {
+        d.create_overlay(&title, &app_id, size, input != 0)
+            .map(|id| id as jint)
+    })
+    .unwrap_or(-1)
+}
+
+extern "system" fn resize_overlay(
+    _: JNIEnv,
+    _: JClass,
+    id: jint,
+    width: jint,
+    height: jint,
+) -> jboolean {
+    let size = (width.max(1) as u32, height.max(1) as u32);
+    with_display(|d| d.resize_overlay(id as u32, size))
+        .is_some()
+        .into()
+}
+
+extern "system" fn set_overlay_input(_: JNIEnv, _: JClass, id: jint, input: jboolean) {
+    with_display(|d| d.set_overlay_input(id as u32, input != 0));
+}
+
+/// Starts the compositor's interactive move of overlay `id` for the latest press.
+extern "system" fn move_overlay(_: JNIEnv, _: JClass, id: jint) {
+    with_display(|d| d.move_overlay(id as u32));
 }
 
 /// Shows `PointerIcon` type `t` as the pointer's cursor.
