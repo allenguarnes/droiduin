@@ -85,6 +85,7 @@ public class GraphicsApiTest {
         pdf();
         pdfRenderer();
         regionDecoder();
+        decodeIntoBitmap();
         yuvImage();
         drawables();
         if (failures > 0) {
@@ -879,6 +880,25 @@ public class GraphicsApiTest {
         Bitmap past = d.decodeRegion(new Rect(12, 12, 20, 20), null);
         check("region past the edge", past.getWidth() == 8 && past.getPixel(1, 1) == Color.WHITE
                 && Color.alpha(past.getPixel(6, 6)) == 0);
+        // Into an existing bitmap: it keeps its size, the region lands at its top left.
+        BitmapFactory.Options into = new BitmapFactory.Options();
+        into.inBitmap = Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888);
+        into.inBitmap.eraseColor(Color.BLACK);
+        Bitmap reused = d.decodeRegion(new Rect(8, 0, 16, 8), into);
+        check("region into inBitmap " + reused.getWidth(), reused == into.inBitmap
+                && reused.getWidth() == 10 && reused.getHeight() == 10
+                && reused.getPixel(7, 7) == Color.GREEN && reused.getPixel(8, 8) == Color.BLACK
+                && into.outWidth == 8);
+        // One it doesn't fit in is filled as far as it goes; so is one past the image's edge.
+        into.inBitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888);
+        reused = d.decodeRegion(new Rect(0, 8, 16, 16), into);
+        check("region clipped to inBitmap", reused == into.inBitmap && reused.getWidth() == 4
+                && reused.getPixel(3, 3) == Color.BLUE);
+        into.inBitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888);
+        into.inBitmap.eraseColor(Color.BLACK);
+        reused = d.decodeRegion(new Rect(12, 12, 20, 20), into);
+        check("region past the edge into inBitmap", reused == into.inBitmap
+                && reused.getPixel(1, 1) == Color.WHITE && Color.alpha(reused.getPixel(6, 6)) == 0);
         String outside;
         try {
             d.decodeRegion(new Rect(16, 0, 20, 4), null);
@@ -904,6 +924,169 @@ public class GraphicsApiTest {
             notImage = "IOException";
         }
         check("region of non-image " + notImage, notImage.equals("IOException"));
+    }
+
+    /** A 101x51 image, left half red and right half blue, in {@code format}. */
+    static byte[] halves(Bitmap.CompressFormat format) {
+        Bitmap src = Bitmap.createBitmap(101, 51, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(src);
+        Paint p = new Paint();
+        p.setColor(Color.RED);
+        c.drawRect(0, 0, 50, 51, p);
+        p.setColor(Color.BLUE);
+        c.drawRect(50, 0, 101, 51, p);
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        src.compress(format, 100, out);
+        return out.toByteArray();
+    }
+
+    /**
+     * BitmapFactory.Options.inBitmap as image loaders' bitmap pools use it (Glide sizes the
+     * pooled bitmap from the size it expects of inSampleSize and the densities): the decode
+     * lays the bitmap's allocation out again and writes into it.
+     */
+    static void decodeIntoBitmap() {
+        Bitmap.CompressFormat[] formats = {Bitmap.CompressFormat.PNG, Bitmap.CompressFormat.JPEG,
+                Bitmap.CompressFormat.WEBP_LOSSLESS};
+        // AOSP's sizes at inSampleSize 2: PNG rounds down, JPEG up, WebP to nearest.
+        int[][] sampled = {{50, 25}, {51, 26}, {51, 26}};
+        for (int i = 0; i < formats.length; i++) {
+            String name = "inBitmap " + formats[i] + " ";
+            byte[] data = halves(formats[i]);
+            Bitmap fresh = BitmapFactory.decodeByteArray(data, 0, data.length);
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inMutable = true;
+            o.inBitmap = Bitmap.createBitmap(128, 64, Bitmap.Config.ARGB_8888);
+            int allocation = o.inBitmap.getAllocationByteCount();
+            Bitmap into = BitmapFactory.decodeByteArray(data, 0, data.length, o);
+            check(name + "larger " + into.getWidth() + "x" + into.getHeight(), into == o.inBitmap
+                    && into.getWidth() == 101 && into.getHeight() == 51 && into.sameAs(fresh)
+                    && into.getAllocationByteCount() == allocation
+                    && into.getByteCount() == 101 * 51 * 4 && into.isMutable()
+                    && o.outWidth == 101);
+
+            // The same bitmap again, sampled: the size a pool computes ahead, exactly.
+            o.inSampleSize = 2;
+            BitmapFactory.Options plain = new BitmapFactory.Options();
+            plain.inSampleSize = 2;
+            Bitmap half = BitmapFactory.decodeByteArray(data, 0, data.length, plain);
+            into = BitmapFactory.decodeByteArray(data, 0, data.length, o);
+            check(name + "sampled " + into.getWidth() + "x" + into.getHeight(),
+                    into == o.inBitmap && into.getWidth() == sampled[i][0]
+                    && into.getHeight() == sampled[i][1] && into.sameAs(half)
+                    && into.getAllocationByteCount() == allocation
+                    && Color.red(into.getPixel(10, 10)) > 240
+                    && Color.blue(into.getPixel(40, 10)) > 240);
+            o.inBitmap = Bitmap.createBitmap(sampled[i][0], sampled[i][1],
+                    Bitmap.Config.ARGB_8888);
+            check(name + "exact fit", BitmapFactory.decodeByteArray(data, 0, data.length, o)
+                    .sameAs(half));
+
+            // Sampled, then scaled by the densities, as AOSP: int(size * 1.5 + 0.5).
+            o.inDensity = 160;
+            o.inTargetDensity = 240;
+            int w = (int) (sampled[i][0] * 1.5f + 0.5f);
+            int h = (int) (sampled[i][1] * 1.5f + 0.5f);
+            o.inBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            into = BitmapFactory.decodeByteArray(data, 0, data.length, o);
+            check(name + "sampled and scaled " + into.getWidth() + "x" + into.getHeight(),
+                    into == o.inBitmap && into.getWidth() == w && into.getHeight() == h
+                    && into.getDensity() == 240);
+            o.inDensity = 0;
+            o.inTargetDensity = 0;
+
+            // One pixel too few: AOSP's IllegalArgumentException, the bitmap untouched.
+            o.inBitmap = Bitmap.createBitmap(sampled[i][0], sampled[i][1] - 1,
+                    Bitmap.Config.ARGB_8888);
+            o.inBitmap.eraseColor(Color.GREEN);
+            String thrown = "none";
+            try {
+                BitmapFactory.decodeByteArray(data, 0, data.length, o);
+            } catch (IllegalArgumentException e) {
+                thrown = e.getMessage();
+            }
+            check(name + "too small: " + thrown,
+                    "Problem decoding into existing bitmap".equals(thrown)
+                    && o.inBitmap.getHeight() == sampled[i][1] - 1
+                    && o.inBitmap.getPixel(1, 1) == Color.GREEN);
+        }
+
+        // Glide's Downsampler: a power-of-two inSampleSize, then the rest of the scale as
+        // densities near Integer.MAX_VALUE, into a pooled bitmap of exactly the size it expects.
+        byte[] image = halves(Bitmap.CompressFormat.PNG);
+        BitmapFactory.Options g = new BitmapFactory.Options();
+        double factor = 34 / 50.0;
+        g.inSampleSize = 2;
+        g.inScaled = true;
+        g.inDensity = (int) Math.round(Integer.MAX_VALUE * factor);
+        g.inTargetDensity = (int) Math.round(g.inDensity * factor);
+        g.inBitmap = Bitmap.createBitmap(34, 17, Bitmap.Config.ARGB_8888);
+        Bitmap pooled = BitmapFactory.decodeByteArray(image, 0, image.length, g);
+        check("inBitmap as Glide sizes it " + pooled.getWidth() + "x" + pooled.getHeight(),
+                pooled == g.inBitmap && pooled.getWidth() == 34 && pooled.getHeight() == 17
+                && Color.red(pooled.getPixel(5, 5)) > 240 && Color.blue(pooled.getPixel(30, 5)) > 240);
+
+        // RGB_565 for an opaque image, in a pooled RGB_565 bitmap's bytes; an image with alpha
+        // stays ARGB_8888 and no longer fits them.
+        byte[] jpeg = halves(Bitmap.CompressFormat.JPEG);
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inPreferredConfig = Bitmap.Config.RGB_565;
+        o.inBitmap = Bitmap.createBitmap(101, 51, Bitmap.Config.RGB_565);
+        Bitmap into = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, o);
+        check("inBitmap RGB_565 " + into.getConfig(), into == o.inBitmap
+                && into.getConfig() == Bitmap.Config.RGB_565 && o.outConfig == Bitmap.Config.RGB_565
+                && into.getByteCount() == 101 * 51 * 2 && !into.hasAlpha()
+                && Color.red(into.getPixel(10, 10)) > 240 && Color.blue(into.getPixel(90, 10)) > 240);
+        byte[] png = halves(Bitmap.CompressFormat.PNG);
+        boolean threw = false;
+        try {
+            BitmapFactory.decodeByteArray(png, 0, png.length, o);
+        } catch (IllegalArgumentException e) {
+            threw = true;
+        }
+        check("inBitmap RGB_565 too small for alpha", threw);
+        o.inBitmap = null;
+        Bitmap fresh565 = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, o);
+        check("inPreferredConfig RGB_565", fresh565.getConfig() == Bitmap.Config.RGB_565
+                && BitmapFactory.decodeByteArray(png, 0, png.length, o).getConfig()
+                        == Bitmap.Config.ARGB_8888);
+
+        // AOSP throws whenever a decode with inBitmap set returns nothing, and refuses a
+        // recycled one; an immutable one is ignored.
+        o = new BitmapFactory.Options();
+        o.inBitmap = Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888);
+        String errors = "";
+        try {
+            BitmapFactory.decodeByteArray(new byte[] {1, 2, 3, 4}, 0, 4, o);
+        } catch (IllegalArgumentException e) {
+            errors += "garbage,";
+        }
+        o.inJustDecodeBounds = true;
+        try {
+            BitmapFactory.decodeByteArray(png, 0, png.length, o);
+        } catch (IllegalArgumentException e) {
+            errors += "bounds:" + o.outWidth + ",";
+        }
+        o.inJustDecodeBounds = false;
+        Bitmap kept = o.inBitmap;
+        o.inBitmap = Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888);
+        o.inBitmap.recycle();
+        try {
+            BitmapFactory.decodeByteArray(png, 0, png.length, o);
+        } catch (IllegalArgumentException e) {
+            errors += "recycled";
+        }
+        o.inBitmap = BitmapFactory.decodeByteArray(png, 0, png.length);
+        Bitmap other = BitmapFactory.decodeByteArray(png, 0, png.length, o);
+        check("inBitmap errors " + errors, errors.equals("garbage,bounds:101,recycled")
+                && kept.getWidth() == 200 && other != o.inBitmap && other.getWidth() == 101);
+
+        // reconfigure keeps the allocation: its bytes read back in the new layout.
+        Bitmap pool = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888);
+        pool.setPixel(1, 1, Color.BLUE);
+        pool.reconfigure(8, 2, Bitmap.Config.ARGB_8888);
+        check("reconfigure in place", pool.getPixel(5, 0) == Color.BLUE
+                && pool.getAllocationByteCount() == 64);
     }
 
     /** A 4x4 NV21 frame, left half black and right half white, compressed to a JPEG. */
