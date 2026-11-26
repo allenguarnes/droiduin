@@ -10,7 +10,8 @@
 //! filters, their elements) belong to it:
 //!
 //! ```text
-//! droiduin-components 1
+//! droiduin-components 2
+//! sdk <targetSdkVersion>
 //! permission <name> <protectionLevel>
 //! uses <name>
 //! query <package> / query-authority <authority> / query-intent (then its filter elements)
@@ -21,7 +22,12 @@
 //! action <a> / category <c> / scheme <s> / type <mime>
 //! host <host> <port|-1>
 //! path <literal|prefix|glob|suffix> <path>
+//! authenticator <type> <label> <icon> <smallIcon> <preferences> <customTokens 0|1>  (service)
 //! ```
+//!
+//! An `authenticator` line is a service's `android.accounts.AccountAuthenticator` meta-data
+//! (its `<account-authenticator>` XML, resolved at install): the account type it manages,
+//! the resource ids of its label, icons and preferences, and `android:customTokens`.
 //!
 //! `<flags>` is a sum of [`EXPORTED`], [`ENABLED`] and [`GRANT_URIS`]. Unknown lines are
 //! skipped (later versions may add some), so a reader never fails on a newer file.
@@ -32,7 +38,9 @@ use crate::intent::{Filter, PathKind};
 
 /// The index's file name in the app dir.
 pub const FILE: &str = "components";
-const MAGIC: &str = "droiduin-components 1";
+const MAGIC: &str = "droiduin-components 2";
+/// Version 1 files lack `authenticator` lines; they are read, and rewritten by `droiduin`.
+const MAGIC_V1: &str = "droiduin-components 1";
 
 /// `android:exported` (with Android's default: true when the component has filters).
 pub const EXPORTED: u32 = 1;
@@ -78,6 +86,19 @@ pub struct PermissionDef {
     pub protection: u32,
 }
 
+/// A service's `<account-authenticator>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Authenticator {
+    pub account_type: String,
+    /// Resource ids (0 when not set).
+    pub label: u32,
+    pub icon: u32,
+    pub small_icon: u32,
+    pub preferences: u32,
+    /// `android:customTokens`: the authenticator caches tokens itself.
+    pub custom_tokens: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Component {
     pub kind: Kind,
@@ -93,6 +114,8 @@ pub struct Component {
     pub authorities: Vec<String>,
     pub read_permission: Option<String>,
     pub write_permission: Option<String>,
+    /// Services: the account authenticator it is.
+    pub authenticator: Option<Authenticator>,
 }
 
 impl Component {
@@ -107,6 +130,8 @@ impl Component {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Index {
+    /// `android:targetSdkVersion` (0: unknown, a version 1 file).
+    pub target_sdk: u32,
     pub permissions: Vec<PermissionDef>,
     /// `<uses-permission>` names.
     pub uses: Vec<String>,
@@ -139,6 +164,7 @@ impl Index {
             }
             out.push('\n');
         };
+        line(&["sdk", &self.target_sdk.to_string()]);
         for p in &self.permissions {
             line(&["permission", &p.name, &p.protection.to_string()]);
         }
@@ -172,6 +198,17 @@ impl Index {
             if let Some(p) = &c.write_permission {
                 line(&["write", p]);
             }
+            if let Some(a) = &c.authenticator {
+                line(&[
+                    "authenticator",
+                    &a.account_type,
+                    &a.label.to_string(),
+                    &a.icon.to_string(),
+                    &a.small_icon.to_string(),
+                    &a.preferences.to_string(),
+                    if a.custom_tokens { "1" } else { "0" },
+                ]);
+            }
             for f in &c.filters {
                 line(&["filter", &f.priority.to_string()]);
                 filter_lines(f, &mut line);
@@ -183,7 +220,7 @@ impl Index {
     /// Reads index text; `None` when it is not one.
     pub fn parse(text: &str) -> Option<Index> {
         let mut lines = text.lines();
-        if lines.next()? != MAGIC {
+        if !matches!(lines.next()?, MAGIC | MAGIC_V1) {
             return None;
         }
         let mut index = Index::default();
@@ -200,6 +237,7 @@ impl Index {
                     name: name.to_owned(),
                     protection: f(2).and_then(|p| p.parse().ok()).unwrap_or(0),
                 }),
+                ("sdk", Some(v)) => index.target_sdk = v.parse().unwrap_or(0),
                 ("uses", Some(name)) => index.uses.push(name.to_owned()),
                 ("query", Some(name)) => index.queries.push(name.to_owned()),
                 ("query-authority", Some(name)) => index.query_authorities.push(name.to_owned()),
@@ -219,7 +257,22 @@ impl Index {
                         authorities: Vec::new(),
                         read_permission: None,
                         write_permission: None,
+                        authenticator: None,
                     })
+                }
+                ("authenticator", Some(t)) => {
+                    let id = |i| f(i).and_then(|v| v.parse().ok()).unwrap_or(0);
+                    let a = Authenticator {
+                        account_type: t.to_owned(),
+                        label: id(2),
+                        icon: id(3),
+                        small_icon: id(4),
+                        preferences: id(5),
+                        custom_tokens: f(6) == Some("1"),
+                    };
+                    if let Some(c) = index.components.last_mut() {
+                        c.authenticator = Some(a);
+                    }
                 }
                 ("authority", Some(a)) => {
                     if let Some(c) = index.components.last_mut() {
@@ -277,6 +330,16 @@ impl Index {
         Some(index)
     }
 
+    /// Whether `app_dir`'s index file is of the current version.
+    pub fn current(app_dir: &Path) -> bool {
+        use io::BufRead as _;
+        let Ok(file) = fs::File::open(app_dir.join(FILE)) else {
+            return false;
+        };
+        let mut first = String::new();
+        io::BufReader::new(file).read_line(&mut first).is_ok() && first.trim_end() == MAGIC
+    }
+
     /// Reads `app_dir`'s index; an empty one when there is none (or it is unreadable).
     pub fn read(app_dir: &Path) -> Index {
         fs::read_to_string(app_dir.join(FILE))
@@ -315,7 +378,9 @@ fn filter_lines(f: &Filter, line: &mut impl FnMut(&[&str])) {
     }
 }
 
-fn escape(s: &str, out: &mut String) {
+/// Appends `s` to `out` as a tab-separated field (`\t`, `\n`, `\\` escaped); also the
+/// format of the broker's account files.
+pub fn escape(s: &str, out: &mut String) {
     for c in s.chars() {
         match c {
             '\t' => out.push_str("\\t"),
@@ -326,7 +391,8 @@ fn escape(s: &str, out: &mut String) {
     }
 }
 
-fn unescape(s: &str) -> String {
+/// A field [`escape`] wrote.
+pub fn unescape(s: &str) -> String {
     if !s.contains('\\') {
         return s.to_owned();
     }
@@ -354,6 +420,7 @@ mod tests {
     #[test]
     fn round_trips() {
         let index = Index {
+            target_sdk: 35,
             permissions: vec![PermissionDef {
                 name: "com.example.READ".into(),
                 protection: 2,
@@ -384,6 +451,14 @@ mod tests {
                     authorities: Vec::new(),
                     read_permission: None,
                     write_permission: None,
+                    authenticator: Some(Authenticator {
+                        account_type: "com.example".into(),
+                        label: 0x7f01_0001,
+                        icon: 0x7f02_0001,
+                        small_icon: 0,
+                        preferences: 0,
+                        custom_tokens: true,
+                    }),
                 },
                 Component {
                     kind: Kind::Provider,
@@ -395,6 +470,7 @@ mod tests {
                     authorities: vec!["a1".into(), "a2".into()],
                     read_permission: Some("r".into()),
                     write_permission: Some("w".into()),
+                    authenticator: None,
                 },
             ],
         };
@@ -403,5 +479,12 @@ mod tests {
         // Unknown lines are skipped.
         let newer = format!("{MAGIC}\nshiny\tthing\nuses\tx\n");
         assert_eq!(Index::parse(&newer).unwrap().uses, ["x"]);
+        // Version 1 files are read.
+        assert_eq!(
+            Index::parse(&format!("{MAGIC_V1}\nuses\tx\n"))
+                .unwrap()
+                .uses,
+            ["x"]
+        );
     }
 }
