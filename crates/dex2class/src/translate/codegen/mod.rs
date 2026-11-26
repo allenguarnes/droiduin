@@ -247,6 +247,7 @@ impl Body<'_> {
             dex,
             def: self.def,
             insns,
+            tries: &code.tries,
             types: self.types,
             index,
             labels,
@@ -373,7 +374,7 @@ impl Body<'_> {
             _ => {}
         }
         let none = |e| (None, e);
-        g.exceptions(&code.tries, &emitted).map_err(none)?;
+        g.exceptions(&emitted).map_err(none)?;
         g.frames(&emitted, cond_frames, buf, &need);
         let max_locals = g.locals.max().map_err(none)?;
         *layout = Some(g.locals);
@@ -386,6 +387,8 @@ struct Gen<'a, 'c> {
     dex: &'a Dex,
     def: &'a ClassDef,
     insns: &'a [(Addr, Insn)],
+    /// Try blocks, without catches of missing classes.
+    tries: &'a [Try],
     types: &'a MethodTypes,
     /// Instruction index by address; `u32::MAX` inside an instruction.
     index: Vec<u32>,
@@ -633,6 +636,13 @@ impl Gen<'_, '_> {
                 self.def(i, *dst, REF);
             }
             ConstClass { dst, ty } => {
+                // Loading a class runs no initializer, so an unread class constant is
+                // dropped (class preloaders name thousands, each costing metaspace on
+                // HotSpot), unless a handler sees it fail: feature checks such as
+                // `try { X.class } catch (NoClassDefFoundError e)`.
+                if self.post(i, *dst) & REF == 0 && !self.catches_load_failure(i) {
+                    return Ok(Emitted::Nothing);
+                }
                 self.c.ldc_class(internal(&d.type_desc(*ty)));
                 self.def(i, *dst, REF);
             }
@@ -1057,7 +1067,7 @@ fn lit_arith(op: LitOp) -> ArithOp {
 #[cfg(test)]
 mod tests {
     use crate::dex::{ClassDef, Code, DexBuilder, Method, Try, access};
-    use crate::translate::{ClassInfo, ClassKind, run_on_jvm};
+    use crate::translate::{ClassInfo, ClassKind, Supers, run_on_jvm};
 
     /// Classes whose name starts with `Missing` do not exist.
     struct SomeMissing;
@@ -1068,6 +1078,17 @@ mod tests {
                 true => ClassKind::Missing,
                 false => ClassKind::Class,
             }
+        }
+
+        fn supers(&self, name: &str) -> Option<Supers> {
+            let superclass = match name {
+                "java/lang/IllegalStateException" => "java/lang/RuntimeException",
+                _ => return None,
+            };
+            Some(Supers {
+                superclass: Some(superclass.to_owned()),
+                interfaces: vec![],
+            })
         }
     }
 
@@ -1289,6 +1310,95 @@ mod tests {
         assert_eq!(
             out,
             "5\njava.lang.VerifyError: LT;->pick(IZ)I @0x0003: v1 must be ref but is int\n"
+        );
+    }
+
+    #[test]
+    fn unread_class_constant_loads_only_where_a_handler_sees_it_fail() {
+        // Loading MissingA (no try) or MissingC (only Exception handlers) would throw
+        // uncaught; MissingB's and MissingD's handlers see the failure; String is read.
+        let mut b = DexBuilder::default();
+        let obj = "Ljava/lang/Object;";
+        let println = b.method("Ljava/io/PrintStream;", "println", &[obj], "V");
+        let out = b.field("Ljava/lang/System;", "Ljava/io/PrintStream;", "out");
+        let main = b.method("LMain;", "main", &["[Ljava/lang/String;"], "V");
+        let [a, bb, c, dd, string] = [
+            "LMissingA;",
+            "LMissingB;",
+            "LMissingC;",
+            "LMissingD;",
+            "Ljava/lang/String;",
+        ]
+        .map(|t| b.t(t) as u16);
+        let (ncdfe, ise, exc) = (
+            b.t("Ljava/lang/NoClassDefFoundError;"),
+            b.t("Ljava/lang/IllegalStateException;"),
+            b.t("Ljava/lang/Exception;"),
+        );
+        let [s_ncdfe, s_exc, s_all] = ["ncdfe", "exception", "all"].map(|s| b.s(s) as u16);
+        // A handler: print `s`, then go back to `to` (relative to the goto at `at`).
+        let handler = |s: u16, at: i32, to: i32| {
+            let off = (to - at) as i8 as u8 as u16;
+            [
+                0x000d,
+                0x0162,
+                out as u16,
+                0x001a,
+                s,
+                0x206e,
+                println as u16,
+                0x0001,
+            ]
+            .into_iter()
+            .chain([(off << 8) | 0x28])
+        };
+        let mut insns = vec![
+            0x001c,
+            a, // 0: const-class v0, MissingA (unread, no try)
+            0x001c,
+            bb, // 2: const-class v0, MissingB (unread, catch NoClassDefFoundError)
+            0x001c,
+            c, // 4: const-class v0, MissingC (unread, catch ISE, Exception)
+            0x001c,
+            dd, // 6: const-class v0, MissingD (unread, catch-all)
+            0x001c,
+            string, // 8: const-class v0, String (read)
+            0x0162,
+            out as u16, // 10: sget-object v1, System.out
+            0x206e,
+            println as u16,
+            0x0001, // 12: invoke-virtual {v1, v0}, println(Object)
+            0x000e, // 15: return-void
+        ];
+        insns.extend(handler(s_ncdfe, 24, 4)); // 16
+        insns.extend(handler(s_exc, 33, 6)); // 25
+        insns.extend(handler(s_all, 42, 8)); // 34
+        let at = |start, end, catches, catch_all| Try {
+            start,
+            end,
+            catches,
+            catch_all,
+        };
+        let tries = vec![
+            at(2, 4, vec![(ncdfe, 16)], None),
+            at(4, 6, vec![(ise, 25), (exc, 25)], None),
+            at(6, 8, vec![], Some(34)),
+        ];
+        b.0.classes = vec![ClassDef {
+            ty: b.t("LMain;"),
+            access: access::PUBLIC,
+            superclass: Some(b.t(obj)),
+            direct_methods: vec![method(main, 3, 1, insns, tries)],
+            ..ClassDef::default()
+        }];
+        assert_eq!(
+            run_on_jvm(
+                std::slice::from_ref(&b.0),
+                &SomeMissing,
+                "dead_const_class",
+                "Main"
+            ),
+            "ncdfe\nall\nclass java.lang.String\n"
         );
     }
 }
