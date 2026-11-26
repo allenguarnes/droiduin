@@ -53,6 +53,10 @@ fn main() -> ExitCode {
 fn run() -> io::Result<()> {
     let listener = listener()?;
     rustix::io::ioctl_fionbio(&listener, true)?;
+    // An inherited listener (systemd's, a client's) is not close-on-exec: the apps the broker
+    // starts must not keep it, or connections made after the broker ended would wait in a
+    // socket nobody accepts from.
+    rustix::io::fcntl_setfd(&listener, rustix::io::FdFlags::CLOEXEC)?;
     let epoll = epoll::create(epoll::CreateFlags::CLOEXEC)?;
     epoll::add(
         &epoll,

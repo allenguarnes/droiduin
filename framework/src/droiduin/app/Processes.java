@@ -34,7 +34,8 @@ import java.nio.charset.StandardCharsets;
  * Sending returns once the supervisor has the envelope, so the sender may exit right after
  * (crash screens, ProcessPhoenix). An envelope is the xdg-activation token (UTF-8, empty for none), a NUL, the
  * names of the parcel's binders (one per line, empty for an entry that is none), a NUL, then
- * a {@link Parcel}: the kind, then the intents. Binders in the intents (an account
+ * a {@link Parcel}: the kind (its first byte, which the launcher reads to tell the new process
+ * what it starts for), then the intents. Binders in the intents (an account
  * authenticator's response, a result receiver) are registered with droiduin-system under those
  * names ({@code <package>/xprocess.<n>}, kept for the process's life) and looked up by the
  * receiving process; file descriptors don't cross. There are no activity results or
@@ -111,9 +112,12 @@ public final class Processes {
                 || (sIndex == 0 && !sActivityProcesses.contains(info.processName));
     }
 
-    /** Whether this process was started for an envelope, which waits in its inbox. */
-    static boolean startedByEnvelope() {
-        return "1".equals(System.getProperty("droiduin.process.envelope"));
+    /**
+     * The kind of the envelope this process was started for, which waits in its inbox
+     * ({@code -Ddroiduin.process.envelope}); 0 when it was not started for one.
+     */
+    static int startKind() {
+        return Integer.getInteger("droiduin.process.envelope", 0);
     }
 
     /** Starts {@code intents} (resolved to activities of process {@code index}) there. */

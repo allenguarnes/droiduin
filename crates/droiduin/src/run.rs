@@ -465,8 +465,9 @@ fn process_setup(
             token
         }
         _ => {
-            opts.push("-Ddroiduin.process.envelope=1".to_owned());
-            supervisor::first_token()?
+            let (token, kind) = supervisor::first_envelope()?;
+            opts.push(format!("-Ddroiduin.process.envelope={kind}"));
+            token
         }
     };
     // SAFETY: the process is single-threaded here (no other thread reads the environment).

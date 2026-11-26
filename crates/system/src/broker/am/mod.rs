@@ -661,10 +661,7 @@ impl Broker {
     /// bindings it hasn't answered or still serves, receivers it hasn't finished, providers
     /// it was asked for.
     fn am_busy(&self, key: &str, conn: Id) -> bool {
-        self.am
-            .procs
-            .get(key)
-            .is_some_and(|p| !p.queue.is_empty())
+        self.am.procs.get(key).is_some_and(|p| !p.queue.is_empty())
             || self
                 .am
                 .bindings

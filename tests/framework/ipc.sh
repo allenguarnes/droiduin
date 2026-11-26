@@ -47,6 +47,8 @@
 #   and the activity (headless) as its own;
 # - service-restart: ipc-c's process is killed while ipc-a is bound with BIND_AUTO_CREATE:
 #   ipc-a is disconnected, the broker restarts ipc-c, and ipc-a is connected again;
+# - a new broker: ipc-c, attached to a broker that is killed while it can't connect again,
+#   attaches to the next one when that asks it to (no start timeout);
 # - display: from inside the test's own cage (wl-inject), ipc-a starts ipc-c's activity;
 #   the broker, started without a display, starts ipc-c on ipc-a's (its WAYLAND_DISPLAY);
 # - restart: ipc-b registered its service and a runtime receiver; the test kills the broker
@@ -334,6 +336,29 @@ if flock -n "$lock" true; then
 fi
 check "foreground service kept" "D/IpcC: LingerService onStartCommand foreground" \
     "$(logged com.example.ipc.c 1 -e 'LingerService' -e 'due to app idle' -e 'Nothing runs')"
+broker_of_prefix() {
+    for p in $(pgrep -x droiduin-system || true); do
+        if tr '\0' '\n' < "/proc/$p/environ" 2> /dev/null | grep -qx "DROIDUIN_ROOT=$DROIDUIN_ROOT"; then
+            echo "$p"
+        fi
+    done
+}
+# A new broker meets an app attached to one that is gone: ipc-c (kept by its foreground
+# service) loses its broker while the runtime dir is out of reach, so it can't connect again
+# on its own; the next broker, started for ipc-a's bind, asks ipc-c to attach (`run
+# --background`, a launch message to the running app), and it does, at once.
+gone=$(broker_of_prefix)
+chmod 000 "$XDG_RUNTIME_DIR"
+kill $gone
+logged com.example.ipc.c 1 -e 'Not connected to droiduin-system again' > /dev/null
+chmod 700 "$XDG_RUNTIME_DIR"
+started=$(date +%s)
+check "attach to a new broker" "D/IpcA: linger plain true" "$(step linger-plain)"
+took=$(($(date +%s) - started))
+if [ "$took" -ge 30 ]; then
+    echo "FAIL: ipc-c took $took s to attach to the new broker" >&2
+    fail=1
+fi
 # A music player: its foreground service outlives its window.
 timeout 300 $d run --framework target/framework -J-Ddroiduin.headless=1 com.example.ipc.a \
     --component com.example.ipc.a.BrokerActivity --extra step=player > "$t/step-player.log" 2>&1 &
@@ -362,13 +387,6 @@ for _ in $(seq 120); do
 done
 check "linger before setup" "D/IpcA: linger plain true" \
     "$(grep '^D/IpcA: linger' "$t/step-player.log")"
-broker_of_prefix() {
-    for p in $(pgrep -x droiduin-system || true); do
-        if tr '\0' '\n' < "/proc/$p/environ" 2> /dev/null | grep -qx "DROIDUIN_ROOT=$DROIDUIN_ROOT"; then
-            echo "$p"
-        fi
-    done
-}
 old_broker=$(broker_of_prefix)
 setup_out=$($d setup --framework target/framework 2>&1) || {
     echo "FAIL: setup:" >&2

@@ -640,13 +640,11 @@ public final class Launcher {
         warmJdkCaches();
         final boolean headless = "1".equals(System.getProperty("droiduin.headless"))
                 || System.getenv("WAYLAND_DISPLAY") == null;
-        // Started for another process's envelope: its activities, or droiduin-system's work.
-        final Processes.Envelope first = Processes.startedByEnvelope()
-                ? Processes.receive(loader) : null;
-        // Started for droiduin-system (by it, or by the main process it asked): no window
-        // until an activity starts.
-        final boolean background = first != null ? first.kind != Processes.ACTIVITY
-                : args.length > 8 && BACKGROUND.equals(args[8]);
+        // Started for droiduin-system (by it, or by the main process it asked, with an
+        // envelope): no window until an activity starts.
+        final int startKind = Processes.startKind();
+        final boolean background = startKind == Processes.ATTACH
+                || startKind == 0 && args.length > 8 && BACKGROUND.equals(args[8]);
         final ContextImpl.SharedResources resources = new ContextImpl.SharedResources(apkPath,
                 System.getProperty("droiduin.framework_res"), defaultMetrics(headless));
         Permissions.init(packageName, resources::requestedPermissions);
@@ -689,7 +687,7 @@ public final class Launcher {
             startLaunches(packageName, null, mainLooper);
             Processes.startInbox(new Handler(mainLooper), loader);
             AppThread.attach();
-            if (first == null && args.length > 10) {
+            if (startKind == 0 && args.length > 10) {
                 // ponytail: a start for another process comes up here in the main process,
                 // which passes it on and exits when idle; the supervisor could start that
                 // process first if the extra start (one VM, a few hundred ms) matters.
@@ -705,6 +703,9 @@ public final class Launcher {
         java.util.ArrayList<android.content.pm.ActivityInfo> belowInfos =
                 new java.util.ArrayList<>();
         java.util.ArrayList<Intent> belowIntents = new java.util.ArrayList<>();
+        // Its activities' envelope waits in the inbox.
+        final Processes.Envelope first = startKind == Processes.ACTIVITY
+                ? Processes.receive(loader) : null;
         if (first != null) {
             Log.i(TAG, "Started by another process of the app");
             ActivityTask.offerActivationToken(first.token);

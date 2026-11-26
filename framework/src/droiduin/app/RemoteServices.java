@@ -123,11 +123,12 @@ final class RemoteServices {
                 }
             }
         }
+        // The bindings hosted now: those the new broker asks for later stay.
+        final java.util.ArrayList<Long> ids;
+        synchronized (sHosted) {
+            ids = new java.util.ArrayList<>(sHosted.keySet());
+        }
         new Handler(android.os.Looper.getMainLooper()).post(() -> {
-            java.util.ArrayList<Long> ids;
-            synchronized (sHosted) {
-                ids = new java.util.ArrayList<>(sHosted.keySet());
-            }
             for (Long id : ids) {
                 hostUnbind(id);
             }

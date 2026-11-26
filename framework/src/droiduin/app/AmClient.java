@@ -106,9 +106,11 @@ public final class AmClient {
     /** The connection to droiduin-system was opened again after it ended (any thread). */
     public static void reconnected() {
         Log.i(TAG, "Connected to droiduin-system again: registering again");
-        AppThread.reattach();
         RemoteBroadcasts.reregister();
+        // Before attaching: the new broker's work, which comes right after the attach, must
+        // not be taken for bindings the old one left behind.
         RemoteServices.reconnected();
+        AppThread.reattach();
     }
 
     /** Whether the calling binder transaction comes from the activity manager. */

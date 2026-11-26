@@ -31,7 +31,8 @@
 //! `SOCK_SEQPACKET` pair made when it was forked; a process that does not run is forked with
 //! the envelope already in its inbox ([`Start::Envelope`]), and its startup reads it there.
 //! Envelopes come from the framework (`droiduin.app.Processes`): the xdg-activation token, a
-//! NUL, then a `Parcel`; only [`first_token`] looks into one, in the new process.
+//! NUL, binder names, a NUL, then a `Parcel` that starts with the envelope's kind; only
+//! [`first_envelope`] looks into one, in the new process.
 //!
 //! Requests run one at a time in arrival order, and a process's requests are all handled
 //! before its exit counts, so a process may start another and exit at once (crash screens).
@@ -166,8 +167,9 @@ pub(crate) fn receive() -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-/// The activation token of the envelope waiting in the inbox (left there), empty for none.
-pub(crate) fn first_token() -> io::Result<String> {
+/// The activation token (empty for none) and the kind of the envelope waiting in the inbox
+/// (left there).
+pub(crate) fn first_envelope() -> io::Result<(String, u8)> {
     let inbox = channel()?.inbox.as_raw_fd();
     let mut buf = vec![0u8; 4096];
     // SAFETY: recv(2) into a live buffer of its length; MSG_PEEK leaves the message queued.
@@ -176,8 +178,16 @@ pub(crate) fn first_token() -> io::Result<String> {
         return Err(io::Error::last_os_error());
     }
     buf.truncate(n as usize);
-    let end = buf.iter().position(|&b| b == 0).unwrap_or(0);
-    Ok(String::from_utf8_lossy(&buf[..end]).into_owned())
+    Ok(token_and_kind(&buf))
+}
+
+/// An envelope's token and kind: the token ends at the first NUL, the binder names at the
+/// second, and the parcel after them starts with the kind (0 when the peeked part is short).
+fn token_and_kind(envelope: &[u8]) -> (String, u8) {
+    let mut parts = envelope.splitn(3, |&b| b == 0);
+    let token = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
+    let kind = parts.nth(1).and_then(|parcel| parcel.first().copied());
+    (token, kind.unwrap_or(0))
 }
 
 fn channel() -> io::Result<&'static Channel> {
@@ -211,21 +221,10 @@ fn send_on(fd: &OwnedFd, msg: &[u8], flags: libc::c_int) -> io::Result<()> {
 /// A checked request (see the module docs).
 #[derive(Debug, PartialEq)]
 enum Request<'a> {
-    Deliver {
-        index: usize,
-        envelope: &'a [u8],
-    },
-    Signal {
-        pid: i32,
-        sig: i32,
-    },
-    Stop {
-        now: bool,
-    },
-    Closing {
-        pid: i32,
-        pending: bool,
-    },
+    Deliver { index: usize, envelope: &'a [u8] },
+    Signal { pid: i32, sig: i32 },
+    Stop { now: bool },
+    Closing { pid: i32, pending: bool },
 }
 
 /// Checks request `msg` for a list of `count` processes.
@@ -811,8 +810,13 @@ mod tests {
             control: a,
             inbox: b,
         });
-        assert_eq!(first_token().unwrap(), "tok");
+        assert_eq!(first_envelope().unwrap(), ("tok".to_owned(), 0));
         assert_eq!(receive().unwrap().unwrap(), b"tok\0rest");
+        assert_eq!(
+            token_and_kind(b"tok\0a\nb\0\x02\0\0\0"),
+            ("tok".to_owned(), 2)
+        );
+        assert_eq!(token_and_kind(b"\0\0\x01\0\0\0x"), (String::new(), 1));
         send_on(&channel().unwrap().control, &big, 0).unwrap();
         assert_eq!(receive().unwrap().unwrap(), big);
     }
