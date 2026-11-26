@@ -25,7 +25,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Accounts: a type without an authenticator here (reads empty, writes refused, authenticator
+ * Accounts: a type without an authenticator here (reads and writes refused, authenticator
  * requests failing through their futures and callbacks) and the app's own authenticator type
  * (explicit add, password, user data, cached tokens, listener, rename, visibility, removal),
  * the role and grammatical inflection services, the
@@ -55,9 +55,10 @@ final class OsServices {
                 null);
         Log.d(MainActivity.TAG, "osServices accounts service="
                 + (context.getSystemService(Context.ACCOUNT_SERVICE) == am) + " userData="
-                + am.getUserData(ada, "k") + " added=" + am.addAccountExplicitly(ada, "pw", null)
-                + " removed=" + am.removeAccountExplicitly(ada) + " visibility="
-                + am.getAccountVisibility(ada, "x") + " token=" + token + " callback=" + callback
+                + attempt(() -> am.getUserData(ada, "k")) + " added="
+                + attempt(() -> am.addAccountExplicitly(ada, "pw", null)) + " removed="
+                + attempt(() -> am.removeAccountExplicitly(ada)) + " visibility="
+                + attempt(() -> am.getAccountVisibility(ada, "x")) + " token=" + token + " callback=" + callback
                 + " features=" + none.getString(AccountManager.KEY_ACCOUNT_NAME) + ","
                 + none.getString(AccountManager.KEY_AUTHTOKEN) + " choose="
                 + choose.getComponent().flattenToShortString());
@@ -140,21 +141,19 @@ final class OsServices {
         String type = "com.example.system.account";
         Account bob = new Account("bob", type);
         android.accounts.AuthenticatorDescription[] auths = am.getAuthenticatorTypes();
-        CountDownLatch heard = new CountDownLatch(1);
-        int[] seen = {-1};
-        android.accounts.OnAccountsUpdateListener listener = accounts -> {
-            seen[0] = accounts.length;
-            heard.countDown();
-        };
-        HandlerThread thread = new HandlerThread("own-accounts");
-        thread.start();
-        am.addOnAccountsUpdatedListener(listener, new Handler(thread.getLooper()), false,
-                new String[] {type});
+        // Called once the main thread is free: the change broadcast arrives there, as on
+        // Android, so the listener can't be awaited here.
+        am.addOnAccountsUpdatedListener(new android.accounts.OnAccountsUpdateListener() {
+            @Override
+            public void onAccountsUpdated(Account[] accounts) {
+                Log.d(MainActivity.TAG, "osServices accountsListener heard=true");
+                am.removeOnAccountsUpdatedListener(this);
+            }
+        }, null, false, new String[] {type});
         Bundle data = new Bundle();
         data.putString("k", "v");
         boolean added = am.addAccountExplicitly(bob, "pw", data);
         boolean again = am.addAccountExplicitly(bob, "other", null);
-        boolean listened = heard.await(5, TimeUnit.SECONDS);
         am.setAuthToken(bob, "full", "t1");
         String cached = am.getAuthToken(bob, "full", null, false, null, null).getResult()
                 .getString(AccountManager.KEY_AUTHTOKEN);
@@ -166,7 +165,7 @@ final class OsServices {
         Account robert = am.renameAccount(bob, "robert", null, null).getResult();
         Log.d(MainActivity.TAG, "osServices ownAccounts auth=" + auths.length + ":"
                 + auths[0].type + "," + auths[0].packageName + "," + auths[0].customTokens
-                + " added=" + added + "," + again + " listener=" + listened + "," + seen[0]
+                + " added=" + added + "," + again
                 + " password=" + am.getPassword(robert) + " userData=" + am.getUserData(robert, "k")
                 + " token=" + cached + "," + invalidated + "," + afterPassword + " renamed="
                 + robert.name + "," + am.getPreviousName(robert) + "," + am.getAccountsByType(type).length
@@ -174,8 +173,6 @@ final class OsServices {
                 + am.setAccountVisibility(robert, "x", AccountManager.VISIBILITY_VISIBLE) + ","
                 + am.getAccountVisibility(robert, "x") + " removed=" + am.removeAccountExplicitly(robert)
                 + " left=" + am.getAccounts().length);
-        am.removeOnAccountsUpdatedListener(listener);
-        thread.quit();
     }
 
     /**
@@ -261,6 +258,15 @@ final class OsServices {
         Log.d(MainActivity.TAG, "osServices extras keys=" + new java.util.TreeSet<>(b.keySet())
                 + " s=" + b.getCharSequence("s") + " b=" + b.getBoolean("b") + " i=" + b.getInt("i")
                 + " f=" + b.getFloat("f"));
+    }
+
+    /** {@code call}'s result, or the simple name of what it threw. */
+    private static String attempt(java.util.concurrent.Callable<?> call) {
+        try {
+            return String.valueOf(call.call());
+        } catch (Exception e) {
+            return e.getClass().getSimpleName();
+        }
     }
 
     private static String read(ParcelFileDescriptor fd) throws java.io.IOException {

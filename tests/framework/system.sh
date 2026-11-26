@@ -90,9 +90,13 @@ sh tests/build.sh
 root=target/framework-tests/system
 apk=tests/apks/system/build/system.apk
 rm -rf "$root"
+# Installed, not run from the APK: droiduin-system's account manager knows an app's
+# authenticators from its install.
+DROIDUIN_ROOT=$root target/debug/droiduin install --framework target/framework "$apk" \
+    > /dev/null
 log=$(XDG_CURRENT_DESKTOP=KDE DROIDUIN_ROOT=$root target/debug/droiduin run \
     --framework target/framework -J-Ddroiduin.headless=1 -J-Ddroiduin.hub=hub \
-    -J-Ddroiduin.desktop_settings=settings "$apk" 2>&1) || {
+    -J-Ddroiduin.desktop_settings=settings com.example.system 2>&1) || {
     echo "FAIL: droiduin run exited nonzero:" >&2
     echo "$log" >&2
     exit 1
@@ -122,7 +126,8 @@ if ! echo "$log" | grep -qxF "$vsync"; then
 fi
 # Speech recognition errors and frame commit callbacks are posted: no fixed point either.
 for async in 'D/System: longTail speech available=false error=5' \
-        'D/System: longTail frameCommit ran unregistered=true'; do
+        'D/System: longTail frameCommit ran unregistered=true' \
+        'D/System: osServices accountsListener heard=true'; do
     if ! echo "$log" | grep -qxF "$async"; then
         echo "FAIL: missing posted line: $async" >&2
         echo "$log" >&2
@@ -131,7 +136,8 @@ for async in 'D/System: longTail speech available=false error=5' \
 done
 got=$(echo "$log" | grep '^D/System: ' | grep -vxF -e "$visible" -e "$complete" -e "$vsync" \
     -e 'D/System: longTail speech available=false error=5' \
-    -e 'D/System: longTail frameCommit ran unregistered=true' || true)
+    -e 'D/System: longTail frameCommit ran unregistered=true' \
+    -e 'D/System: osServices accountsListener heard=true' || true)
 want='D/System: process com.example.system com.example.system pid=true tid=true isolated=false app=true
 D/System: transition running=false
 D/System: small shadow=2.0,1.0,3.0,ff112233 single=true hint=true cells=0 sms=false playback=0 localeMin=false bounds=true replace=^2 and y ^1 broadcastOptions=ns:k
@@ -216,8 +222,8 @@ D/System: caStore some=true named=true back=true set=Unsupported
 D/System: keystore legacy type=EC subject=CN=legacy serial=7 verify=true
 D/System: mediaScanner notConnected=IllegalState finished=true connected=true,false connected main=false scanned /sdcard/a.png,null static /sdcard/b.mp3,null
 D/System: androidPaths external=true storage=sdcard primary=true data=true
-D/System: osServices accounts service=true userData=null added=false removed=false visibility=3 token=AuthenticatorException:bind failure callback=true features=null,null choose=android/.accounts.ChooseTypeAndAccountActivity
-D/System: osServices ownAccounts auth=1:com.example.system.account,com.example.system,false added=true,false listener=true,1 password=pw2 userData=v token=t1,null,null renamed=robert,bob,1 visibility=1,true,1 removed=true left=0
+D/System: osServices accounts service=true userData=SecurityException added=false removed=SecurityException visibility=SecurityException token=AuthenticatorException:account ada of type com.example.system not found callback=true features=null,null choose=android/.accounts.ChooseTypeAndAccountActivity
+D/System: osServices ownAccounts auth=1:com.example.system.account,com.example.system,false added=true,false password=pw2 userData=v token=t1,null,null renamed=robert,bob,1 visibility=1,true,1 removed=true left=0
 D/System: osServices role=false,false grammar=0,2,0 masterSync=false adapters=0
 D/System: osServices fds pipe=hi parcelDup=true socket=yo
 D/System: osServices extras keys=[b, f, i, s] s=text b=true i=7 f=1.5
