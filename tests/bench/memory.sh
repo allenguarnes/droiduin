@@ -14,7 +14,8 @@
 #   (smaps grouped by mapping), the AOT cache's anonymous part (the pages the VM wrote to; the
 #   rest is page cache, shared by the app's processes and reclaimable), the app's translated
 #   jars and its APKs (file pages of data/app/<pkg>/*.jar and *.apk), the Java heap
-#   committed and used (GC.heap_info), threads, and the launch-to-first-frame time (live).
+#   committed and used (GC.heap_info), the metaspace committed and used and the classes
+#   loaded, all and from the AOT cache (VM.metaspace), threads, and the launch-to-first-frame time (live).
 # All sizes are MB. --nmt adds the JVM's native memory summary (VM.native_memory) and
 # --histo a class histogram, both as files beside the run's smaps breakdown
 # (target/bench/memory/<app>/<mode>-<n>.*); --nmt also changes the AOT cache's key, so it
@@ -157,10 +158,18 @@ measure() {
         "$2.rollup")
     hc=$(echo "$heap" | grep -m1 -o 'committed [0-9]*K, used [0-9]*K' |
         awk '{ gsub(/[K,]/, ""); printf "%.0f\t%.0f", $2 / 1024, $4 / 1024 }')
-    printf '%s\t%s\t%s\t%s' "$roll" "$(cat "$2.cats")" "${hc:-	}" "$threads"
+    # Metaspace: the metadata of the classes outside the AOT cache (its classes' is mapped),
+    # and the loaded classes, all and from the cache.
+    meta=$(timeout 15 jcmd "$1" VM.metaspace 2> /dev/null || true)
+    echo "$meta" > "$2.meta"
+    ms=$(echo "$meta" | awk '
+        /^Metaspace *used/ { gsub(/[K,]/, ""); c = $5 / 1024; u = $3 / 1024 }
+        /^Total Usage/ { n = $(NF - 3); s = $(NF - 1); gsub(/\(/, "", s) }
+        END { printf "%.0f\t%.0f\t%s\t%s", c, u, n, s }')
+    printf '%s\t%s\t%s\t%s\t%s' "$roll" "$(cat "$2.cats")" "${hc:-	}" "${ms:-			}" "$threads"
 }
 
-printf 'app\tmode\trun\tfirst_ms\trss\tpss\tanon\tpss_file\tjavaheap_rss\taot_rss\taot_anon\tlibjvm_rss\tdriver_rss\tfonts_rss\tother_anon_rss\tjar_rss\tapk_rss\theap_committed\theap_used\tthreads\n'
+printf 'app\tmode\trun\tfirst_ms\trss\tpss\tanon\tpss_file\tjavaheap_rss\taot_rss\taot_anon\tlibjvm_rss\tdriver_rss\tfonts_rss\tother_anon_rss\tjar_rss\tapk_rss\theap_committed\theap_used\tmeta_committed\tmeta_used\tclasses\tshared_classes\tthreads\n'
 for target in "$@"; do
     case $target in
         calc) sh tests/apks/calc/build.sh > /dev/null; apk=tests/apks/calc/build/calc.apk ;;

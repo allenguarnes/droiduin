@@ -13,7 +13,7 @@
 //!   names another file, so a stale cache is never mapped (HotSpot would print errors and run
 //!   without any class sharing).
 //! - `aot.aotconf`, the training data of the run that recorded it (`-XX:AOTMode=record`),
-//!   which HotSpot writes when the VM exits.
+//!   which HotSpot writes when the VM exits and the creation deletes when done.
 //! - `aot.lock`: held by a recording run's processes for their lifetime and by the creation.
 //! - `aot.headless`: the cache was recorded headless (icon rendering, tests) and lacks the
 //!   display classes, so the first live run records it again.
@@ -22,12 +22,19 @@
 //!
 //! Lifecycle: a launch maps the cache when it exists. Otherwise the first process of a run
 //! records, holding the lock, and starts `droiduin aot-cache` detached beforehand, which
-//! waits for that lock, so the cache is created (`java -XX:AOTMode=create`, ~1-2 s at
-//! nice 10) only once the app has exited and no launch ever waits for it. It names the cache
-//! from the files as they are then (a run that translated the app rewrote `classes.jar`),
-//! renames it into place only if they did not change meanwhile, and deletes older caches and
-//! the CDS archives of older Droiduin versions. A launch while the creation runs, or after it
-//! failed, starts without a cache: the cache never fails a launch.
+//! waits for that lock, so the cache is created (`java -XX:AOTMode=create`, at nice 10) only
+//! once the app has exited and no running app waits for it. It names the cache from the files
+//! as they are then (a run that translated the app rewrote `classes.jar`), renames it into
+//! place only if they did not change meanwhile, and deletes older caches and the CDS archives
+//! of older Droiduin versions. A launch while the creation runs (the app was closed just now)
+//! waits for it, up to [`CREATION_WAIT`], then starts without a cache; after a failed
+//! creation it starts without one too: the cache never fails a launch. No window shows during
+//! the wait: the starting window is the framework's, drawn once the VM runs.
+//!
+//! The cache has no dynamic top layer (`-XX:ArchiveClassesAtExit` over it, for the classes a
+//! later run loads outside it): JDK 25's dynamic dump crashes the VM at exit (SIGSEGV in
+//! `FileMapInfo::remove_bitmap_zeros`) over an AOT cache, which would change the app's exit
+//! status.
 //!
 //! An app's **later processes** (`crate::supervisor`) never record (see [`later_process`]).
 //! While the first process records, no cache exists yet, so they start without one.
@@ -39,7 +46,8 @@ use std::{
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::Instant,
+    thread,
+    time::{Duration, Instant},
 };
 
 use prefix::Prefix;
@@ -86,6 +94,15 @@ impl AotCache {
         self.app_dir.join(name)
     }
 
+    /// Whether the cache is being created: the training data of a run that exited lately is
+    /// there. A lock held without it is a recording run's, and older data means a stuck
+    /// creation: neither is waited for.
+    fn creating(&self) -> bool {
+        fs::metadata(self.file("aot.aotconf"))
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age < CREATION_FRESH))
+    }
+
     /// `aot-<id>.aot` for the files as they are now; `None` when one cannot be identified.
     fn path(&self) -> Option<PathBuf> {
         let mut id = jvm::jdk_id(&self.java_home)?;
@@ -107,28 +124,57 @@ impl AotCache {
     /// The VM options for the first process of a run, and a summary for the log. `current`:
     /// whether the app's translation is current (else this run rewrites `classes.jar`, and no
     /// cache made from the old one may be mapped). May take the lock for this process's
-    /// lifetime and start the creation (see the module docs).
+    /// lifetime and start the creation, or wait for one (see the module docs).
     pub(crate) fn opts(&self, current: bool, headless: bool) -> Result<(Vec<String>, String)> {
+        self.opts_waiting(current, headless, CREATION_WAIT)
+    }
+
+    /// [`Self::opts`], waiting up to `wait` for a creation in progress.
+    fn opts_waiting(
+        &self,
+        current: bool,
+        headless: bool,
+        wait: Duration,
+    ) -> Result<(Vec<String>, String)> {
         let path = self.path().filter(|_| current);
-        if let Some(path) = &path
-            && path.is_file()
-            && (headless || !self.file("aot.headless").exists())
-        {
-            return Ok((
+        // A cache recorded headless lacks the display classes a live run loads.
+        let usable = || {
+            path.as_deref()
+                .filter(|p| p.is_file() && (headless || !self.file("aot.headless").exists()))
+        };
+        let mapped = |path: &Path, waited: &str| {
+            Ok((
                 vec![format!("-XX:AOTCache={}", path.display())],
-                "AOT cache".to_owned(),
-            ));
+                format!("AOT cache{waited}"),
+            ))
+        };
+        if let Some(path) = usable() {
+            return mapped(path, "");
+        }
+        fs::create_dir_all(&self.app_dir)?;
+        let lock = File::create(self.file("aot.lock"))?;
+        let mut locked = lock.try_lock().is_ok();
+        let mut waited = String::new();
+        if !locked && path.is_some() && self.creating() {
+            // Waiting a little beats a whole run without the cache.
+            let t0 = Instant::now();
+            locked = wait_for_lock(&lock, wait);
+            waited = format!(", waited {} ms for it", t0.elapsed().as_millis());
+            if let Some(path) = usable() {
+                return mapped(path, &waited);
+            }
         }
         let failed = fs::read_to_string(self.file("aot.failed")).ok();
         if let (Some(path), Some(failed)) = (&path, failed)
             && path.file_name().is_some_and(|n| *n == *failed)
         {
-            return Ok((Vec::new(), "no AOT cache: its creation failed".to_owned()));
+            return Ok((
+                Vec::new(),
+                format!("no AOT cache: its creation failed{waited}"),
+            ));
         }
-        fs::create_dir_all(&self.app_dir)?;
-        let lock = File::create(self.file("aot.lock"))?;
-        if lock.try_lock().is_err() {
-            return Ok((Vec::new(), "no AOT cache yet: creating it".to_owned()));
+        if !locked {
+            return Ok((Vec::new(), format!("no AOT cache yet: creating it{waited}")));
         }
         let config = self.file("aot.aotconf");
         // An older run's training data (it was never turned into a cache).
@@ -229,6 +275,30 @@ impl AotCache {
             );
         }
         Ok(())
+    }
+}
+
+/// How long a launch waits for the cache being created before it starts without one: a launch
+/// right after the recording run exits waits for the rest of the creation (measured at nice 10
+/// on a 16-thread desktop: calc 0.3 s, AntennaPod 0.6 s, NewPipe 0.9 s, Instagram 1.5-2 s
+/// logged out and ~5 s logged in), up to twice the longest for slower machines. Without the
+/// cache the whole session runs slower and larger (Instagram +120 MB).
+const CREATION_WAIT: Duration = Duration::from_secs(10);
+
+/// Training data older than this is not a creation in progress ([`AotCache::creating`]).
+const CREATION_FRESH: Duration = Duration::from_secs(60);
+
+/// Waits up to `bound` to take `lock`; whether it did.
+fn wait_for_lock(lock: &File, bound: Duration) -> bool {
+    let t0 = Instant::now();
+    loop {
+        if lock.try_lock().is_ok() {
+            return true;
+        }
+        if t0.elapsed() >= bound {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -339,22 +409,43 @@ mod tests {
     }
 
     #[test]
-    fn launch_maps_records_or_waits() {
+    fn launch_maps_waits_or_starts_without() {
         let dir = test_dir("aot-launch");
         let c = cache(&dir, &[]);
         let path = c.path().unwrap();
         fs::write(&path, "").unwrap();
-        let summary = |current, headless| c.opts(current, headless).unwrap().1;
+        let wait = Duration::from_millis(300);
+        let summary = |current, headless| c.opts_waiting(current, headless, wait).unwrap().1;
         assert_eq!(summary(true, false), "AOT cache");
         // A headless cache serves headless runs only.
         fs::write(dir.join("aot.headless"), "").unwrap();
         assert_eq!(summary(true, true), "AOT cache");
-        // A creation in progress holds the lock.
+        // The lock without fresh training data is a recording run's: no wait.
         let lock = File::create(dir.join("aot.lock")).unwrap();
         lock.lock().unwrap();
         assert_eq!(summary(true, false), "no AOT cache yet: creating it");
-        assert_eq!(summary(false, true), "no AOT cache yet: creating it");
-        drop(lock);
+        // With it, a creation in progress: a live run waits for it, then starts without.
+        fs::write(dir.join("aot.aotconf"), "x").unwrap();
+        let s = summary(true, false);
+        assert!(
+            s.starts_with("no AOT cache yet: creating it, waited "),
+            "{s}"
+        );
+        // A stale translation never waits for a cache of the old one.
+        assert_eq!(summary(false, false), "no AOT cache yet: creating it");
+        // The creation finishes during the wait: the run maps what it made.
+        let creation = thread::spawn({
+            let dir = dir.clone();
+            move || {
+                thread::sleep(Duration::from_millis(50));
+                fs::remove_file(dir.join("aot.headless")).unwrap();
+                fs::remove_file(dir.join("aot.aotconf")).unwrap();
+                drop(lock);
+            }
+        });
+        let s = summary(true, false);
+        creation.join().unwrap();
+        assert!(s.starts_with("AOT cache, waited "), "{s}");
         // A failed creation stops recording for that cache only.
         fs::remove_file(&path).unwrap();
         fs::write(

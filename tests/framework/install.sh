@@ -9,7 +9,8 @@
 #     headless writes a snapshot and records the app's AOT cache, which a detached process
 #     creates once the run has exited (marked headless), and the runs after that map it.
 #     Touching framework.jar (a copy) makes the cache stale: the next run records again, and
-#     the new cache replaces the old one and the CDS archives of earlier versions.
+#     the new cache replaces the old one and the CDS archives of earlier versions; a run
+#     started while it is being created (the lock held) waits for it and maps it.
 #     Reinstalling keeps the data dir, the cached translation and the cache.
 #  2. two icon APKs built here from calc's resources and dex, installed concurrently (both
 #     recorded once in packages.list under its lock): an adaptive icon (color
@@ -242,7 +243,17 @@ touch "$fw/framework.jar"
 run_calc 'recording the AOT cache'
 wait_cache
 expect_gone "$cache" "$app/app.jsa" "$DROIDUIN_ROOT/data/dalvik-cache"
-run_calc 'AOT cache'
+# A launch while the cache is being created waits for it: here a creation that holds the lock
+# for a second with the training data there, then puts the cache in place and deletes it.
+cache=$caches
+mv "$cache" "$cache.held"
+: > "$app/aot.aotconf"
+flock "$app/aot.lock" sh -c "sleep 1; mv '$cache.held' '$cache'; rm '$app/aot.aotconf'" &
+held=$!
+sleep 0.2
+run_calc 'AOT cache, waited [0-9]* ms for it'
+wait "$held"
+echo "$log" | grep -e '^I/droiduin: JVM' | sed 's/^/  run (waited): /'
 
 # --log: the output goes to log/<pkg>.log (nothing on stderr), the run before to .log.1.
 applog=$DROIDUIN_ROOT/log/com.example.calc.log
