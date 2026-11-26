@@ -18,6 +18,12 @@ use crate::dex::{
 };
 use crate::{Error, Result};
 
+/// ART's marker of a native method called without `JNIEnv*` and `jclass` (build
+/// visibility, but ART reads it at run time), and the run-time visible annotation the
+/// translation adds for it, which Droiduin's `RegisterNatives` looks for.
+const CRITICAL_NATIVE: &str = "Ldalvik/annotation/optimization/CriticalNative;";
+const CRITICAL_NATIVE_MARK: &str = "Ldroiduin/runtime/CriticalNative;";
+
 /// Annotation visibilities in dex `annotation_item`.
 const VISIBILITY_BUILD: u8 = 0;
 const VISIBILITY_RUNTIME: u8 = 1;
@@ -147,6 +153,16 @@ fn method_attributes(
         &mut jm.visible_annotations,
         &mut jm.invisible_annotations,
     )?;
+    if jm
+        .invisible_annotations
+        .iter()
+        .any(|a| a.type_desc == CRITICAL_NATIVE)
+    {
+        jm.visible_annotations.push(JAnnotation {
+            type_desc: CRITICAL_NATIVE_MARK.into(),
+            elements: Vec::new(),
+        });
+    }
     for (kind, a) in system_annotations(dex, &method.annotations) {
         match kind {
             System::Signature => jm.signature = Some(signature(dex, a)?),
@@ -918,6 +934,7 @@ mod tests {
             ),
             b.anno(VISIBILITY_RUNTIME, "LVisible;", vec![]),
             b.anno(VISIBILITY_BUILD, "LInvisible;", vec![]),
+            b.anno(VISIBILITY_BUILD, CRITICAL_NATIVE, vec![]),
         ];
         let params = vec![
             vec![b.anno(VISIBILITY_BUILD, "LInvisible;", vec![])],
@@ -944,6 +961,9 @@ mod tests {
         assert_eq!(jm.signature.as_deref(), Some("()TT;"));
         assert_eq!(jm.visible_annotations[0].type_desc, "LVisible;");
         assert_eq!(jm.invisible_annotations[0].type_desc, "LInvisible;");
+        // @CriticalNative stays as it was, plus the run-time mark.
+        assert_eq!(jm.invisible_annotations[1].type_desc, CRITICAL_NATIVE);
+        assert_eq!(jm.visible_annotations[1].type_desc, CRITICAL_NATIVE_MARK);
         assert_eq!(jm.visible_parameter_annotations.len(), 2);
         assert!(jm.visible_parameter_annotations[0].is_empty());
         assert_eq!(

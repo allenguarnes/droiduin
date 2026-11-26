@@ -29,6 +29,20 @@ public final class NativeLoader {
             StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
     /** Per class loader: its {@link JniOnLoad}'s {@code call} method. */
     private static final Map<ClassLoader, Method> TRAMPOLINES = new WeakHashMap<>();
+    /** Per class: name and descriptor of its {@link CriticalNative} methods. */
+    private static final ClassValue<java.util.Set<String>> CRITICAL = new ClassValue<>() {
+        @Override
+        protected java.util.Set<String> computeValue(Class<?> c) {
+            java.util.Set<String> out = new java.util.HashSet<>();
+            for (Method m : c.getDeclaredMethods()) {
+                if (m.isAnnotationPresent(CriticalNative.class)) {
+                    out.add(m.getName() + MethodType.methodType(m.getReturnType(),
+                            m.getParameterTypes()).toMethodDescriptorString());
+                }
+            }
+            return out;
+        }
+    };
 
     /** Set when the process ends as Android ends an app's process: no exit(). */
     private static volatile boolean sKilled;
@@ -156,6 +170,15 @@ public final class NativeLoader {
                 }
             }
         }
+    }
+
+    /**
+     * Called natively by {@code RegisterNatives}: whether {@code c}'s method {@code name} with
+     * descriptor {@code desc} is a {@code @CriticalNative} one.
+     */
+    private static boolean isCriticalNative(Class<?> c, String name, String desc) {
+        java.util.Set<String> critical = CRITICAL.get(c);
+        return !critical.isEmpty() && critical.contains(name + desc);
     }
 
     private static List<Method> nativeMethods(ClassLoader loader, String internalName) {

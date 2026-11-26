@@ -22,7 +22,8 @@
 # again in async mode (callbacks on the codec's thread; its name, the latency key), the font
 # for a Latin run through AFontMatcher and the ASystemFontIterator set, bionic's
 # pthread_cleanup_push/pop (pthread_exit runs them), android_setsocknetwork, the documented
-# failures of AImageReader and ASurfaceControl,
+# failures of AImageReader and ASurfaceControl, a @CriticalNative method JNI_OnLoad registers
+# after a FindClass that, as on ART, leaves the class uninitialized,
 # an OpenSL ES buffer queue played on the null sink, an OpenSL ES recorder (voice
 # communication preset; "Allow privately" by default, so 200 ms of silence delivered in
 # real time, then again with the microphone denied: creation fails), FileDescriptor.descriptor
@@ -79,6 +80,8 @@ D/Ndk: media configure 0 start 0 decoded 320 bytes eos 1 format 8000,1 changed 1
 D/Ndk: media async name 0 c2.droiduin.g711.alaw.decoder set 0 configure 0 start 0 wait 0 decoded 320 eos 1 formats 1 key latency
 D/Ndk: fonts match Roboto-Regular.ttf weight 700 italic 0 run 3 readable 1 system 1
 D/Ndk: bionic cleanup 13 net 0 bad -1 errno 9 image -10002 surface null delay 0
+D/Ndk: Critical initialized
+D/Ndk: critical 7654321
 D/Ndk: sles played 30 buffers, full queue 7, position >= 150 ms, real time
 D/Ndk: sles record recorded 20 buffers, preset 4, late config 1, state 1, silence, real time
 D/Ndk: descriptor main PK thread PK unmapped fail

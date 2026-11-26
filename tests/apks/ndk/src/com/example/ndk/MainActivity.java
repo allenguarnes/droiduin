@@ -202,6 +202,7 @@ public class MainActivity extends Activity {
         Log.d(TAG, "media async " + mediaAsync());
         Log.d(TAG, "fonts " + fonts());
         Log.d(TAG, "bionic " + bionicExtras());
+        Log.d(TAG, "critical " + Critical.mix(1, 2, 3, 4.0, 5, 6, 7));
         Log.d(TAG, "sles " + sles());
         Log.d(TAG, "sles record " + slesRecord());
         try (FileInputStream in = new FileInputStream(getPackageCodePath())) {

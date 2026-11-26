@@ -994,6 +994,12 @@ extern "C" jstring Java_com_example_ndk_MainActivity_bionicExtras(JNIEnv *env, j
     return NewStringUTF(env, out);
 }
 
+// @CriticalNative (ART: no JNIEnv, no jclass): six integer arguments (two on the stack in the
+// JNI convention) and a double, registered from JNI_OnLoad.
+static long critical_mix(long a, long b, int c, double d, long e, long f, long g) {
+    return a + 10 * b + 100 * c + (long)(1000 * d) + 10000 * e + 100000 * f + 1000000 * g;
+}
+
 // ANativeWindow CPU path: fills a half-size RGBA buffer with `argb` (scaled to the surface).
 extern "C" jstring Java_com_example_ndk_MainActivity_window(JNIEnv *env, jclass, jobject surface, jint argb) {
     ANativeWindow *w = ANativeWindow_fromSurface(env, surface);
@@ -1296,6 +1302,10 @@ extern "C" jint JNI_OnLoad(JavaVM *vm, void *) {
     if (!c) return -1;
     static const JNINativeMethod methods[] = {{"add", "(II)I", (void *)add}};
     if (RegisterNatives(env, c, methods, 1) != 0) return -1;
+    // As ART's, FindClass does not initialize Critical (its initializer logs when it runs).
+    jclass critical = FindClass(env, "com/example/ndk/Critical");
+    static const JNINativeMethod crit[] = {{"mix", "(JJIDJJJ)J", (void *)critical_mix}};
+    if (!critical || RegisterNatives(env, critical, crit, 1) != 0) return -1;
     __android_log_print(3, "NdkNative", "JNI_OnLoad found %s", "MainActivity");
     return 0x10006;
 }

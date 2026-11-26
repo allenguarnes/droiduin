@@ -1,8 +1,27 @@
-//! ART names on HotSpot's JNI: native code written for Android looks up members by their
-//! ART names, some of which HotSpot's `java.*` classes spell differently (Conscrypt's
-//! `JNI_OnLoad` reads `FileDescriptor.descriptor`, which HotSpot calls `fd`, and aborts
-//! when the lookup fails). [`FIELDS`] maps those names; [`install`] makes HotSpot's JNI
-//! answer them.
+//! ART behavior on HotSpot's JNI, where native code written for Android depends on it:
+//! - names: native code looks up members by their ART names, some of which HotSpot's
+//!   `java.*` classes spell differently (Conscrypt's `JNI_OnLoad` reads
+//!   `FileDescriptor.descriptor`, which HotSpot calls `fd`, and aborts when the lookup
+//!   fails). [`FIELDS`] maps those names.
+//! - `FindClass` loads a class without initializing it on ART; HotSpot's initializes it. A
+//!   `JNI_OnLoad` that finds a class to register its natives must not run its static
+//!   initializer then (YouTube's libgoogle3 finds Yoga's `YogaNative`, whose initializer loads
+//!   `libyoga`, a library the app maps to libgoogle3 only once `JNI_OnLoad` has returned). For
+//!   a caller in an app's class loader, `FindClass` is `Class.forName(name, false, loader)`
+//!   with that loader (ART's choice: the calling native method's class's loader), and a
+//!   missing class throws `NoClassDefFoundError` as both JVMs do. Callers in the boot loader
+//!   (the JDK, the framework's own natives) and threads with no Java frame keep HotSpot's
+//!   `FindClass`.
+//! - `@CriticalNative` methods (static, primitive arguments and result) are called on ART
+//!   without `JNIEnv*` and `jclass`: their functions take the Java arguments first. HotSpot
+//!   would pass both, which such a function reads as its first two arguments (μpb's natives in
+//!   YouTube then wrote through the `jclass` into a class object, corrupting the heap).
+//!   `RegisterNatives` binds them through an adapter ([`THUNK`]); the translator
+//!   marks them with the run-time visible `droiduin.runtime.CriticalNative`, which
+//!   `NativeLoader.isCriticalNative` looks up. Every native, `Java_*` functions included, is
+//!   bound through `RegisterNatives` (`natives/ndk.rs`).
+//!
+//! [`install`] makes HotSpot's JNI do all three.
 //!
 //! # Design
 //!
@@ -26,15 +45,20 @@
 //! class (or a subclass), so code that already uses HotSpot's names sees no change. When
 //! the HotSpot name fails too, the original `NoSuchFieldError` is thrown again.
 //!
-//! Only `GetFieldID` is patched: every mapped member is an instance field. Members
-//! left unmapped on purpose:
+//! `GetFieldID`, `FindClass` and `RegisterNatives` are patched: every mapped member is an
+//! instance field. The
+//! `FindClass` path costs three JVMTI queries for the caller's loader and a `Class.forName`
+//! call (a few microseconds; apps cache the classes they find). Members left unmapped on
+//! purpose:
 //! - `Reference.referent` and `Throwable.backtrace`: same name and type on HotSpot.
 //! - `String.count`/`value`: ART stores the length with a compression flag and the
 //!   characters inline; HotSpot has `byte[] value` plus `coder`. A mapping would hand out
 //!   fields with different meanings, so the lookup fails as before.
 //!
-//! Spec references: JNI specification ch. 4 (`GetFieldID`); JVMTI specification, "JNI
-//! Function Interception" (`GetJNIFunctionTable`, `SetJNIFunctionTable`).
+//! Spec references: JNI specification ch. 4 (`GetFieldID`, `FindClass`); JVMTI specification,
+//! "JNI Function Interception" (`GetJNIFunctionTable`, `SetJNIFunctionTable`),
+//! `GetFrameLocation`, `GetMethodDeclaringClass`, `GetClassLoader`; ART
+//! `runtime/jni/jni_internal.cc` (`FindClass`, `GetClassLoader`) @ android-15.0.0_r36.
 
 use std::{
     ffi::{CStr, c_char, c_void},
@@ -42,7 +66,10 @@ use std::{
     sync::OnceLock,
 };
 
-use jni::sys::{JNINativeInterface_, JavaVM, jclass, jfieldID, jint};
+use jni::sys::{
+    JNINativeInterface_, JNINativeMethod, JavaVM, jclass, jfieldID, jint, jmethodID, jobject,
+    jvalue,
+};
 
 /// An instance field ART and HotSpot name differently.
 struct Field {
@@ -86,8 +113,50 @@ type GetFieldId = unsafe extern "system" fn(
 /// HotSpot's own `GetFieldID`.
 static GET_FIELD_ID: OnceLock<GetFieldId> = OnceLock::new();
 
+type FindClass = unsafe extern "system" fn(*mut jni::sys::JNIEnv, *const c_char) -> jclass;
+
+/// HotSpot's own `FindClass`.
+static FIND_CLASS: OnceLock<FindClass> = OnceLock::new();
+
+type RegisterNatives =
+    unsafe extern "system" fn(*mut jni::sys::JNIEnv, jclass, *const JNINativeMethod, jint) -> jint;
+
+/// HotSpot's own `RegisterNatives`.
+static REGISTER_NATIVES: OnceLock<RegisterNatives> = OnceLock::new();
+
+const NATIVE_LOADER: &CStr = c"droiduin/runtime/NativeLoader";
+
+// JVMTI functions (jvmti.h).
+type GetFrameLocation =
+    unsafe extern "system" fn(*mut c_void, jobject, jint, *mut jmethodID, *mut i64) -> jint;
+type GetMethodDeclaringClass =
+    unsafe extern "system" fn(*mut c_void, jmethodID, *mut jclass) -> jint;
+type GetClassLoader = unsafe extern "system" fn(*mut c_void, jclass, *mut jobject) -> jint;
+
+/// What the `FindClass` path needs: the JVMTI env it keeps for the process, its three
+/// queries, and `java.lang.Class` with `forName(String, boolean, ClassLoader)`.
+struct Finder {
+    jvmti: *mut c_void,
+    frame_location: GetFrameLocation,
+    declaring_class: GetMethodDeclaringClass,
+    class_loader: GetClassLoader,
+    /// `java.lang.Class` (a global reference) and `forName`, set on first use.
+    for_name: OnceLock<(usize, usize)>,
+}
+
+// SAFETY: a JVMTI env may be used from any thread; the rest are function pointers and a
+// global reference.
+unsafe impl Send for Finder {}
+// SAFETY: as above.
+unsafe impl Sync for Finder {}
+
+static FINDER: OnceLock<Finder> = OnceLock::new();
+
 const JVMTI_VERSION_1_2: jint = 0x3001_0200;
 // jvmtiInterface_1 slots: function number (jvmti.h) minus one.
+const JVMTI_GET_FRAME_LOCATION: usize = 18;
+const JVMTI_GET_CLASS_LOADER: usize = 56;
+const JVMTI_GET_METHOD_DECLARING_CLASS: usize = 64;
 const JVMTI_DEALLOCATE: usize = 46;
 const JVMTI_SET_JNI_FUNCTION_TABLE: usize = 119;
 const JVMTI_GET_JNI_FUNCTION_TABLE: usize = 120;
@@ -128,21 +197,48 @@ pub(crate) fn install(vm: *mut JavaVM) -> Result<(), String> {
         let result = if err != 0 || table.is_null() {
             Err(format!("GetJNIFunctionTable failed ({err})"))
         } else {
-            let r = match (*table).GetFieldID {
-                Some(orig) => {
-                    let _ = GET_FIELD_ID.set(orig);
+            let r = match (
+                (*table).GetFieldID,
+                (*table).FindClass,
+                (*table).RegisterNatives,
+            ) {
+                (Some(get_field), Some(find_class), Some(register)) => {
+                    let _ = GET_FIELD_ID.set(get_field);
+                    let _ = FIND_CLASS.set(find_class);
+                    let _ = REGISTER_NATIVES.set(register);
+                    let _ = FINDER.set(Finder {
+                        jvmti: env,
+                        frame_location: std::mem::transmute::<*const c_void, GetFrameLocation>(
+                            slot(JVMTI_GET_FRAME_LOCATION),
+                        ),
+                        declaring_class: std::mem::transmute::<
+                            *const c_void,
+                            GetMethodDeclaringClass,
+                        >(slot(
+                            JVMTI_GET_METHOD_DECLARING_CLASS,
+                        )),
+                        class_loader: std::mem::transmute::<*const c_void, GetClassLoader>(slot(
+                            JVMTI_GET_CLASS_LOADER,
+                        )),
+                        for_name: OnceLock::new(),
+                    });
                     (*table).GetFieldID = Some(get_field_id);
+                    (*table).FindClass = Some(find_class_art);
+                    (*table).RegisterNatives = Some(register_natives);
                     match set_table(env, table) {
                         0 => Ok(()),
                         e => Err(format!("SetJNIFunctionTable failed ({e})")),
                     }
                 }
-                None => Err("no GetFieldID".into()),
+                _ => Err("no GetFieldID, FindClass or RegisterNatives".into()),
             };
             deallocate(env, table.cast());
             r
         };
-        dispose(env);
+        // The env stays for `FindClass` once installed.
+        if result.is_err() {
+            dispose(env);
+        }
         result
     }
 }
@@ -169,6 +265,349 @@ unsafe extern "system" fn get_field_id(
     // SAFETY: `env` is the calling thread's env, with the NoSuchFieldError pending; every
     // function used here may be called once it is cleared.
     unsafe { retry(env, class, field, sig, orig) }
+}
+
+/// `FindClass` as ART's: the class from the calling native method's class loader, not
+/// initialized (see the module docs); HotSpot's for boot-loader callers and frameless threads.
+unsafe extern "system" fn find_class_art(
+    env: *mut jni::sys::JNIEnv,
+    name: *const c_char,
+) -> jclass {
+    // SAFETY: installed only after both were set.
+    let (orig, finder) = unsafe {
+        (
+            *FIND_CLASS.get().unwrap_unchecked(),
+            FINDER.get().unwrap_unchecked(),
+        )
+    };
+    if name.is_null() {
+        // SAFETY: HotSpot's own handles (and reports) a null name.
+        return unsafe { orig(env, name) };
+    }
+    // SAFETY: `env` is the calling thread's env; JVMTI queries on the current thread with
+    // out pointers to locals; local references made here are deleted.
+    unsafe {
+        let f = &**env;
+        let mut method: jmethodID = ptr::null_mut();
+        let mut location = 0i64;
+        let mut class: jclass = ptr::null_mut();
+        let mut loader: jobject = ptr::null_mut();
+        if (finder.frame_location)(finder.jvmti, ptr::null_mut(), 0, &mut method, &mut location)
+            != 0
+            || method.is_null()
+            || (finder.declaring_class)(finder.jvmti, method, &mut class) != 0
+            || class.is_null()
+        {
+            return orig(env, name);
+        }
+        let found = (finder.class_loader)(finder.jvmti, class, &mut loader);
+        f.DeleteLocalRef.unwrap_unchecked()(env, class);
+        if found != 0 || loader.is_null() {
+            return orig(env, name);
+        }
+        let found = for_name(env, finder, orig, name, loader);
+        f.DeleteLocalRef.unwrap_unchecked()(env, loader);
+        found
+    }
+}
+
+/// `Class.forName(name with dots, false, loader)`, a missing class as `NoClassDefFoundError`.
+///
+/// # Safety
+/// `env` is the calling thread's env; `name` a C string; `loader` a live reference.
+unsafe fn for_name(
+    env: *mut jni::sys::JNIEnv,
+    finder: &Finder,
+    orig: FindClass,
+    name: *const c_char,
+    loader: jobject,
+) -> jclass {
+    // SAFETY: per the contract; every table entry HotSpot fills is non-null.
+    unsafe {
+        let f = &**env;
+        let &(class, method) = match finder.for_name.get() {
+            Some(c) => c,
+            None => {
+                let class = orig(env, c"java/lang/Class".as_ptr());
+                let method = f.GetStaticMethodID.unwrap_unchecked()(
+                    env,
+                    class,
+                    c"forName".as_ptr(),
+                    c"(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;".as_ptr(),
+                );
+                if class.is_null() || method.is_null() {
+                    f.ExceptionClear.unwrap_unchecked()(env);
+                    return orig(env, name);
+                }
+                let global = f.NewGlobalRef.unwrap_unchecked()(env, class);
+                f.DeleteLocalRef.unwrap_unchecked()(env, class);
+                finder
+                    .for_name
+                    .get_or_init(|| (global as usize, method as usize))
+            }
+        };
+        // The binary name: dots for slashes (arrays keep their descriptor form).
+        let jni_name = CStr::from_ptr(name).to_bytes();
+        let mut dotted = [0u8; 256];
+        let mut heap = Vec::new();
+        let buf: &mut [u8] = if jni_name.len() < dotted.len() {
+            &mut dotted[..=jni_name.len()]
+        } else {
+            heap.resize(jni_name.len() + 1, 0);
+            &mut heap
+        };
+        for (d, &c) in buf.iter_mut().zip(jni_name) {
+            *d = if c == b'/' { b'.' } else { c };
+        }
+        let jname = f.NewStringUTF.unwrap_unchecked()(env, buf.as_ptr().cast());
+        if jname.is_null() {
+            return ptr::null_mut();
+        }
+        let args = [jvalue { l: jname }, jvalue { z: 0 }, jvalue { l: loader }];
+        let found = f.CallStaticObjectMethodA.unwrap_unchecked()(
+            env,
+            class as jclass,
+            method as jmethodID,
+            args.as_ptr(),
+        );
+        f.DeleteLocalRef.unwrap_unchecked()(env, jname);
+        let error = f.ExceptionOccurred.unwrap_unchecked()(env);
+        if error.is_null() {
+            return found;
+        }
+        // ClassNotFoundException becomes NoClassDefFoundError naming the class, as FindClass
+        // throws; linkage errors pass through.
+        f.ExceptionClear.unwrap_unchecked()(env);
+        let cnfe = orig(env, c"java/lang/ClassNotFoundException".as_ptr());
+        let replace = !cnfe.is_null() && f.IsInstanceOf.unwrap_unchecked()(env, error, cnfe) != 0;
+        if replace {
+            let ncdfe = orig(env, c"java/lang/NoClassDefFoundError".as_ptr());
+            f.ThrowNew.unwrap_unchecked()(env, ncdfe, name);
+            f.DeleteLocalRef.unwrap_unchecked()(env, ncdfe);
+        } else {
+            f.Throw.unwrap_unchecked()(env, error);
+        }
+        if !cnfe.is_null() {
+            f.DeleteLocalRef.unwrap_unchecked()(env, cnfe);
+        }
+        f.DeleteLocalRef.unwrap_unchecked()(env, error);
+        ptr::null_mut()
+    }
+}
+
+/// `RegisterNatives`: HotSpot's, with each `@CriticalNative` method's function behind an
+/// adapter that drops `JNIEnv*` and `jclass`.
+unsafe extern "system" fn register_natives(
+    env: *mut jni::sys::JNIEnv,
+    class: jclass,
+    methods: *const JNINativeMethod,
+    count: jint,
+) -> jint {
+    // SAFETY: installed only after REGISTER_NATIVES was set.
+    let orig = unsafe { *REGISTER_NATIVES.get().unwrap_unchecked() };
+    if methods.is_null() || count <= 0 {
+        // SAFETY: the caller's arguments, passed on unchanged.
+        return unsafe { orig(env, class, methods, count) };
+    }
+    // SAFETY: JNI passes `count` entries with C-string names and descriptors.
+    let list = unsafe { std::slice::from_raw_parts(methods, count as usize) };
+    let primitive = |m: &JNINativeMethod| {
+        // SAFETY: as above.
+        !m.signature.is_null() && primitive_only(unsafe { CStr::from_ptr(m.signature) }.to_bytes())
+    };
+    if !list.iter().any(primitive) {
+        // SAFETY: the caller's arguments, passed on unchanged.
+        return unsafe { orig(env, class, methods, count) };
+    }
+    let mut adapted = list.to_vec();
+    let mut thunks = Thunks::default();
+    for m in adapted.iter_mut().filter(|m| primitive(m)) {
+        // SAFETY: `env` is the calling thread's env; the strings are the caller's.
+        if !unsafe { is_critical(env, class, m.name, m.signature) } {
+            continue;
+        }
+        // SAFETY: as above.
+        let sig = unsafe { CStr::from_ptr(m.signature) }.to_bytes();
+        match fits_adapter(sig).then(|| thunks.add(m.fnPtr)).flatten() {
+            Some(thunk) => m.fnPtr = thunk,
+            None => eprintln!(
+                "W/droiduin: @CriticalNative {}{} has no adapter; called as a JNI native",
+                // SAFETY: as above.
+                unsafe { CStr::from_ptr(m.name) }.to_string_lossy(),
+                String::from_utf8_lossy(sig),
+            ),
+        }
+    }
+    thunks.seal();
+    // SAFETY: the caller's class and the adapted copy of its methods.
+    unsafe { orig(env, class, adapted.as_ptr(), count) }
+}
+
+/// Whether descriptor `sig` has only primitive arguments and result (what `@CriticalNative`
+/// allows).
+fn primitive_only(sig: &[u8]) -> bool {
+    let Some(rest) = sig.strip_prefix(b"(") else {
+        return false;
+    };
+    let Some(close) = rest.iter().position(|&c| c == b')') else {
+        return false;
+    };
+    let (args, ret) = (&rest[..close], &rest[close + 1..]);
+    args.iter().all(|c| b"ZBCSIJFD".contains(c))
+        && matches!(
+            ret,
+            [b'Z' | b'B' | b'C' | b'S' | b'I' | b'J' | b'F' | b'D' | b'V']
+        )
+}
+
+/// Whether `NativeLoader.isCriticalNative(class, name, sig)` says so (false without the
+/// framework, or on any failure).
+///
+/// # Safety
+/// `env` is the calling thread's env; `name` and `sig` are C strings.
+unsafe fn is_critical(
+    env: *mut jni::sys::JNIEnv,
+    class: jclass,
+    name: *const c_char,
+    sig: *const c_char,
+) -> bool {
+    static LOOKUP: OnceLock<Option<(usize, usize)>> = OnceLock::new();
+    // SAFETY: per the contract; every table entry HotSpot fills is non-null.
+    unsafe {
+        let f = &**env;
+        if f.ExceptionCheck.unwrap_unchecked()(env) != 0 {
+            return false;
+        }
+        let lookup = LOOKUP.get_or_init(|| {
+            let orig = *FIND_CLASS.get()?;
+            let loader = orig(env, NATIVE_LOADER.as_ptr());
+            if loader.is_null() {
+                f.ExceptionClear.unwrap_unchecked()(env);
+                return None;
+            }
+            let method = f.GetStaticMethodID.unwrap_unchecked()(
+                env,
+                loader,
+                c"isCriticalNative".as_ptr(),
+                c"(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;)Z".as_ptr(),
+            );
+            if method.is_null() {
+                f.ExceptionClear.unwrap_unchecked()(env);
+                return None;
+            }
+            let global = f.NewGlobalRef.unwrap_unchecked()(env, loader);
+            f.DeleteLocalRef.unwrap_unchecked()(env, loader);
+            Some((global as usize, method as usize))
+        });
+        let Some((loader, method)) = *lookup else {
+            return false;
+        };
+        let jname = f.NewStringUTF.unwrap_unchecked()(env, name);
+        let jsig = f.NewStringUTF.unwrap_unchecked()(env, sig);
+        let args = [jvalue { l: class }, jvalue { l: jname }, jvalue { l: jsig }];
+        let critical = !jname.is_null()
+            && !jsig.is_null()
+            && f.CallStaticBooleanMethodA.unwrap_unchecked()(
+                env,
+                loader as jclass,
+                method as jmethodID,
+                args.as_ptr(),
+            ) != 0;
+        if f.ExceptionCheck.unwrap_unchecked()(env) != 0 {
+            f.ExceptionClear.unwrap_unchecked()(env);
+        }
+        f.DeleteLocalRef.unwrap_unchecked()(env, jname);
+        f.DeleteLocalRef.unwrap_unchecked()(env, jsig);
+        critical
+    }
+}
+
+/// Whether the one adapter ([`THUNK`]) serves a `@CriticalNative` of descriptor `sig`
+/// (primitive only): on x86-64 its integer arguments move down two registers, the fifth and
+/// sixth from the caller's stack into `r8`/`r9`, and floating-point ones stay in their `xmm`
+/// registers. That holds while the function takes at most six integer and eight
+/// floating-point arguments, so none of its own are on the stack (System V AMD64 ABI
+/// §3.2.3).
+fn fits_adapter(sig: &[u8]) -> bool {
+    let close = sig.iter().position(|&c| c == b')').unwrap_or(sig.len());
+    let args = sig.get(1..close).unwrap_or_default();
+    let floats = args.iter().filter(|c| b"FD".contains(c)).count();
+    args.len() - floats <= 6 && floats <= 8
+}
+
+/// The adapter: `JNIEnv*` and `jclass` dropped, then a jump to the function (patched into
+/// bytes [`THUNK_TARGET`]..+8).
+const THUNK: [u8; 38] = [
+    0x48, 0x89, 0xd7, // mov rdi, rdx
+    0x48, 0x89, 0xce, // mov rsi, rcx
+    0x4c, 0x89, 0xc2, // mov rdx, r8
+    0x4c, 0x89, 0xc9, // mov rcx, r9
+    0x4c, 0x8b, 0x44, 0x24, 0x08, // mov r8, [rsp + 8]
+    0x4c, 0x8b, 0x4c, 0x24, 0x10, // mov r9, [rsp + 16]
+    0x49, 0xbb, 0, 0, 0, 0, 0, 0, 0, 0, // movabs r11, function
+    0x41, 0xff, 0xe3, // jmp r11
+    0xcc, 0xcc, 0xcc, // int3 padding
+];
+const THUNK_TARGET: usize = 24;
+/// Bytes per adapter, 16-aligned.
+const THUNK_SIZE: usize = 48;
+
+/// The adapters one `RegisterNatives` call makes: pages written, then made executable
+/// ([`Thunks::seal`]) before the functions are registered, so no page is ever writable and
+/// executable at once. They are never freed (natives stay registered with their class).
+#[derive(Default)]
+struct Thunks {
+    pages: Vec<*mut u8>,
+    /// Bytes used in the last page.
+    used: usize,
+}
+
+impl Thunks {
+    const PAGE: usize = 4096;
+
+    /// An adapter for `function`, or `None` when no memory can be mapped.
+    fn add(&mut self, function: *mut c_void) -> Option<*mut c_void> {
+        if self.pages.is_empty() || self.used + THUNK_SIZE > Self::PAGE {
+            // SAFETY: a fresh anonymous private mapping.
+            let page = unsafe {
+                ::libc::mmap(
+                    ptr::null_mut(),
+                    Self::PAGE,
+                    ::libc::PROT_READ | ::libc::PROT_WRITE,
+                    ::libc::MAP_PRIVATE | ::libc::MAP_ANONYMOUS,
+                    -1,
+                    0,
+                )
+            };
+            if page == ::libc::MAP_FAILED {
+                return None;
+            }
+            self.pages.push(page.cast());
+            self.used = 0;
+        }
+        let mut code = THUNK;
+        code[THUNK_TARGET..THUNK_TARGET + 8].copy_from_slice(&(function as u64).to_le_bytes());
+        // SAFETY: `used + THUNK_SIZE` fits in the last page, mapped writable above.
+        let at = unsafe { self.pages.last()?.add(self.used) };
+        // SAFETY: as above; the page is not executable yet.
+        unsafe { ptr::copy_nonoverlapping(code.as_ptr(), at, code.len()) };
+        self.used += THUNK_SIZE;
+        Some(at.cast())
+    }
+
+    /// Makes the pages read-only and executable.
+    fn seal(self) {
+        for page in self.pages {
+            // SAFETY: a page `add` mapped.
+            unsafe {
+                ::libc::mprotect(
+                    page.cast(),
+                    Self::PAGE,
+                    ::libc::PROT_READ | ::libc::PROT_EXEC,
+                )
+            };
+        }
+    }
 }
 
 /// Looks `field` up by its HotSpot name if `class` is (a subclass of) its declaring class;
@@ -207,6 +646,46 @@ unsafe fn retry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    extern "C" fn sum6(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 {
+        a + 10 * b + 100 * c + 1000 * d + 10_000 * e + 100_000 * f
+    }
+
+    extern "C" fn mixed(a: i32, x: f64, b: i64, y: f32) -> f64 {
+        a as f64 + x * 10.0 + b as f64 * 100.0 + y as f64 * 1000.0
+    }
+
+    #[test]
+    fn critical_adapter_drops_env_and_class() {
+        let mut thunks = Thunks::default();
+        let six = thunks.add(sum6 as *mut c_void).unwrap();
+        let mix = thunks.add(mixed as *mut c_void).unwrap();
+        thunks.seal();
+        // Called as HotSpot calls a static JNI native: env and class first.
+        type Jni6 = extern "C" fn(usize, usize, i64, i64, i64, i64, i64, i64) -> i64;
+        type JniMixed = extern "C" fn(usize, usize, i32, f64, i64, f32) -> f64;
+        // SAFETY: the adapters forward to functions of these argument lists, minus two.
+        let (six, mix) = unsafe {
+            (
+                std::mem::transmute::<*mut c_void, Jni6>(six),
+                std::mem::transmute::<*mut c_void, JniMixed>(mix),
+            )
+        };
+        assert_eq!(six(0xe, 0xc, 1, 2, 3, 4, 5, 6), 654_321);
+        assert_eq!(mix(0xe, 0xc, 1, 2.0, 3, 4.0), 4321.0);
+    }
+
+    #[test]
+    fn critical_natives_the_adapter_serves() {
+        assert!(primitive_only(b"(JJ)V"));
+        assert!(primitive_only(b"()Z"));
+        assert!(!primitive_only(b"(J[I)V"));
+        assert!(!primitive_only(b"(J)Ljava/lang/String;"));
+        assert!(fits_adapter(b"(JJJJJJ)J"));
+        assert!(fits_adapter(b"(IDDDDDDDDJ)V"));
+        assert!(!fits_adapter(b"(JJJJJJJ)J"));
+        assert!(!fits_adapter(b"(FFFFFFFFF)V"));
+    }
 
     #[test]
     fn maps_art_only_fields_by_name_and_descriptor() {
