@@ -104,6 +104,8 @@ pub(crate) enum Start {
 pub(crate) struct Role {
     pub index: usize,
     pub start: Start,
+    /// No process of this index ran before in this run.
+    pub fresh: bool,
 }
 
 /// This app process's ends of the control socket and of its inbox.
@@ -326,6 +328,8 @@ struct Supervisor<'a> {
     control: OwnedFd,
     shared: OwnedFd,
     children: Vec<Option<Child>>,
+    /// Which processes ran or run, by index.
+    started: Vec<bool>,
     /// The exit status of the app process that ended last.
     status: i32,
 }
@@ -349,6 +353,7 @@ pub(crate) fn supervise(
         control,
         shared,
         children: names.iter().map(|_| None).collect(),
+        started: vec![false; names.len()],
         status: 0,
     };
     forward_signals(false);
@@ -625,7 +630,11 @@ impl Supervisor<'_> {
                 control,
                 inbox: theirs,
             });
-            return Some(Role { index, start });
+            return Some(Role {
+                index,
+                start,
+                fresh: !self.started[index],
+            });
         }
         if pid < 0 {
             eprintln!(
@@ -641,6 +650,7 @@ impl Supervisor<'_> {
             std::process::exit(1);
         }
         TARGETS[index].store(pid, Ordering::Relaxed);
+        self.started[index] = true;
         self.children[index] = Some(Child {
             pid,
             // SAFETY: pidfd_open returned a new descriptor we own.

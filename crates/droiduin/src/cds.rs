@@ -20,10 +20,11 @@
 //! - `aot.failed`: the `<id>` whose creation failed, so launches stop recording for it.
 //! - `aot.log`: the last creation's output.
 //!
-//! Lifecycle: a launch maps the cache when it exists. Otherwise the first process of a run
-//! records, holding the lock, and starts `droiduin aot-cache` detached beforehand, which
-//! waits for that lock, so the cache is created (`java -XX:AOTMode=create`, at nice 10) only
-//! once the app has exited and no running app waits for it. It names the cache from the files
+//! Lifecycle: a launch maps the cache when it exists. Otherwise the run's main process
+//! records, its processes holding the lock, and the run starts `droiduin aot-cache` detached
+//! beforehand, which waits for that lock, so the cache is created (`java -XX:AOTMode=create`,
+//! at nice 10) only once the app has exited and no running app waits for it (from nothing,
+//! quietly, when no main process ran or it left no training data). It names the cache from the files
 //! as they are then (a run that translated the app rewrote `classes.jar`), renames it into
 //! place only if they did not change meanwhile, and deletes older caches and the CDS archives
 //! of older Droiduin versions. A launch while the creation runs (the app was closed just now)
@@ -36,8 +37,12 @@
 //! `FileMapInfo::remove_bitmap_zeros`) over an AOT cache, which would change the app's exit
 //! status.
 //!
-//! An app's **later processes** (`crate::supervisor`) never record (see [`later_process`]).
-//! While the first process records, no cache exists yet, so they start without one.
+//! Only the **main process** records, and only the first one of a run, whether the run
+//! started with it or with another process (`crate::supervisor`; a background start for a
+//! service in a process of its own): another process's run loads none of the display classes
+//! the main process needs, and a cache made from it would leave every launch to load them
+//! unshared. The app's other processes, and a main process started again, map the cache when
+//! the run began with one and start without one otherwise ([`not_recording`]).
 
 use std::{
     env,
@@ -121,10 +126,12 @@ impl AotCache {
         Some(self.file(&format!("{CACHE_PREFIX}{:016x}.aot", jvm::fnv1a(&id))))
     }
 
-    /// The VM options for the first process of a run, and a summary for the log. `current`:
+    /// The VM options for the processes of a run (but [`not_recording`]'s part for those that
+    /// don't record), and a summary for the log. `current`:
     /// whether the app's translation is current (else this run rewrites `classes.jar`, and no
-    /// cache made from the old one may be mapped). May take the lock for this process's
-    /// lifetime and start the creation, or wait for one (see the module docs).
+    /// cache made from the old one may be mapped). May take the lock for the lifetime of this
+    /// process and those forked from it, and start the creation, or wait for one (see the
+    /// module docs).
     pub(crate) fn opts(&self, current: bool, headless: bool) -> Result<(Vec<String>, String)> {
         self.opts_waiting(current, headless, CREATION_WAIT)
     }
@@ -192,7 +199,7 @@ impl AotCache {
                 // Recording warns about every class it skips, into the app's log.
                 "-Xlog:aot=error".to_owned(),
             ],
-            "recording the AOT cache".to_owned(),
+            RECORDING.to_owned(),
         ))
     }
 
@@ -312,11 +319,16 @@ fn shapes_cache(opt: &str) -> bool {
         || opt.starts_with("-Xm")
 }
 
-/// [`AotCache::opts`]' options for an app process after the first: it never records.
-pub(crate) fn later_process(opts: Vec<String>) -> Vec<String> {
-    opts.into_iter()
-        .filter(|o| o != "-XX:AOTMode=record" && !o.starts_with("-XX:AOTConfiguration="))
-        .collect()
+/// What [`AotCache::opts`] says of a run that records.
+const RECORDING: &str = "recording the AOT cache";
+
+/// Makes [`AotCache::opts`]' options and `summary` those of an app process that does not
+/// record (any but the run's first main process): without the recording.
+pub(crate) fn not_recording(opts: &mut Vec<String>, summary: &mut String) {
+    opts.retain(|o| o != "-XX:AOTMode=record" && !o.starts_with("-XX:AOTConfiguration="));
+    if summary == RECORDING {
+        *summary = "no AOT cache yet: this process does not record it".to_owned();
+    }
 }
 
 /// Deletes the AOT caches in `app_dir` but `keep`, and the CDS archive of earlier versions
@@ -458,8 +470,8 @@ mod tests {
     }
 
     #[test]
-    fn later_processes_never_record() {
-        let opts = [
+    fn other_processes_never_record() {
+        let mut opts = [
             "-XX:AOTMode=record",
             "-XX:AOTConfiguration=/a/aot.aotconf",
             "-XX:AOTCache=/a/aot-1.aot",
@@ -467,7 +479,15 @@ mod tests {
         ]
         .map(String::from)
         .to_vec();
-        assert_eq!(later_process(opts), ["-XX:AOTCache=/a/aot-1.aot", "-Dx=1"]);
+        let mut summary = RECORDING.to_owned();
+        not_recording(&mut opts, &mut summary);
+        assert_eq!(opts, ["-XX:AOTCache=/a/aot-1.aot", "-Dx=1"]);
+        assert_eq!(summary, "no AOT cache yet: this process does not record it");
+        // A mapped cache stays.
+        let mut summary = "AOT cache".to_owned();
+        not_recording(&mut opts, &mut summary);
+        assert_eq!(opts, ["-XX:AOTCache=/a/aot-1.aot", "-Dx=1"]);
+        assert_eq!(summary, "AOT cache");
     }
 
     #[test]
