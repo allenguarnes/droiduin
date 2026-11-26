@@ -1123,8 +1123,8 @@ public final class ContextImpl extends Context {
     public android.content.Intent registerReceiver(android.content.BroadcastReceiver p0, android.content.IntentFilter p1, String p2, android.os.Handler p3, int p4) {
         // Receivers other apps may reach are also registered with droiduin-system
         // ({@link RemoteBroadcasts}). The host's network changes are sent (sticky) by the services that watch it: start
-        // them, which publishes their current state. The battery isn't watched: its sticky
-        // intent is read now.
+        // them, which publishes their current state, as the audio service does the ringer mode. The
+        // battery isn't watched: its sticky intent is read now.
         if (p1.hasAction(android.net.ConnectivityManager.CONNECTIVITY_ACTION)) {
             android.net.ConnectivityManager.get();
         }
@@ -1134,6 +1134,9 @@ public final class ContextImpl extends Context {
         }
         if (p1.hasAction(android.content.Intent.ACTION_BATTERY_CHANGED)) {
             Broadcasts.stick(android.os.BatteryManager.changedIntent());
+        }
+        if (p1.hasAction(android.media.AudioManager.RINGER_MODE_CHANGED_ACTION)) {
+            android.media.AudioManager.get(); // publishes the sticky ringer mode
         }
         android.content.Intent sticky = Broadcasts.register(this, p0, p1, p3);
         RemoteBroadcasts.register(this, p0, p1, p2, p3, p4);
