@@ -111,6 +111,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let launched = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
+    limit_malloc_arenas();
     let (mut log, mut detailed, mut background, mut args) = (false, false, false, args);
     while let [flag, rest @ ..] = args {
         match flag.as_str() {
@@ -342,6 +343,21 @@ pub fn run(args: &[String]) -> Result<()> {
     live_settings::attach_vm(env.get_java_vm()?);
     exec::run_main(&mut env, LAUNCHER_CLASS, &launcher_args)?;
     exit_vm(&mut env)
+}
+
+/// Caps the C library's malloc arenas at 8 for this process and the app processes it forks
+/// (the VM runs in them, through JNI); set before any thread starts. glibc otherwise gives
+/// threads up to 8 arenas per CPU, and each keeps its own free memory: the VM's compiler and
+/// GC threads, Skia, the driver and the app's own threads spread over dozens. Settled RSS
+/// (`tests/bench/memory.sh --gpu --use`, medians, with [`VM_FLAGS`]): Markor 242 -> 237 MB,
+/// Feeder 315 -> 307, NewPipe 340 -> 331; first frame and scroll frame times unchanged. Fewer
+/// arenas save more (2: -6 / -19 / -20 MB) but slow allocation-bound parallel work, such as
+/// a translation this process makes when the app's jar is stale (NewPipe 0.50 s; 2 arenas
+/// 0.75 s, 4 0.60 s, 8 0.53 s). Setting `MALLOC_ARENA_MAX` from here would be too late: glibc
+/// reads it before `main`.
+fn limit_malloc_arenas() {
+    // SAFETY: plain libc call with a valid parameter; no other thread runs yet.
+    unsafe { libc::mallopt(libc::M_ARENA_MAX, 8) };
 }
 
 /// Readies app process `role` (see `supervisor`) before its VM starts: its VM options, the
