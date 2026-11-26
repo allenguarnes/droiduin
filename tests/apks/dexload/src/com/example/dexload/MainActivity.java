@@ -62,7 +62,9 @@ public class MainActivity extends Activity {
         ClassLoader app = getClassLoader();
         Log.d(TAG, "app pathLoader=" + (app instanceof PathClassLoader) + " path="
                 + app.toString().contains("DexPathList[[zip file \"") + " lib="
-                + ((BaseDexClassLoader) app).findLibrary("none"));
+                + ((BaseDexClassLoader) app).findLibrary("none") + " arrays="
+                + (app.loadClass("[B") == byte[].class) + ","
+                + (app.loadClass("[Lcom/example/dexload/Shared;") == Shared[].class));
 
         long t0 = System.nanoTime();
         DexClassLoader dcl = new DexClassLoader(jar.getPath(), null, libs.getPath(), app);

@@ -5,7 +5,8 @@
 # through an interface the app defines, getResource on the jar, findLibrary, toString),
 # reads its own translated classes as resources (served from the mapped translated jar),
 # InMemoryDexClassLoader, DelegateLastClassLoader (own classes before the parent's) and
-# DexFile, and checks its own loader is a PathClassLoader. Then what Meta's dextricks does
+# DexFile, and checks its own loader is a PathClassLoader that loads array classes by name
+# (as ART's does; Chromium's JNI code asks it for [B). Then what Meta's dextricks does
 # through Android's private loader fields: reads BaseDexClassLoader.pathList's dexElements
 # (the app's own dex file), appends an element made with DexPathList.makeDexElements to a
 # loader, and splices a loader in as the app loader's ClassLoader.parent that defines app
@@ -27,7 +28,7 @@ sh tests/build.sh
 
 root=target/framework-tests/dexload
 rm -rf "$root"
-want='D/DexLoad: app pathLoader=true path=true lib=null
+want='D/DexLoad: app pathLoader=true path=true lib=null arrays=true,true
 D/DexLoad: dex reflect=plugin iface=plugin greets app (app, greeter) own=true greeter=true
 D/DexLoad: resource hello from the plugin jar missing=null lib=true noLib=null
 D/DexLoad: toString dalvik.system.DexClassLoader[DexPathList[[zip file "<files>/plugin.jar"],nativeLibraryDirectories=[<files>/libs]]]

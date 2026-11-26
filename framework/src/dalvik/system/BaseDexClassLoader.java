@@ -121,9 +121,17 @@ public class BaseDexClassLoader extends ClassLoader {
         mResources = resources.toArray(new ZipResources[0]);
     }
 
-    /** Android's {@code ClassLoader.loadClass}: loaded, else {@link #parent}, else own. */
+    /**
+     * Android's {@code ClassLoader.loadClass}: loaded, else {@link #parent}, else own. An array
+     * name ({@code [B}, {@code [Ljava.lang.String;}) is the array class of an element type this
+     * loader finds, as ART's lookup by descriptor gives it (Chromium's JNI code asks for
+     * {@code [B} this way); the JDK's {@code loadClass} takes no array names.
+     */
     @Override
     protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+        if (name.startsWith("[")) {
+            return Class.forName(name.replace('/', '.'), false, this);
+        }
         synchronized (getClassLoadingLock(name)) {
             Class<?> c = findLoadedClass(name);
             if (c != null) {
