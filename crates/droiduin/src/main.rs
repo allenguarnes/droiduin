@@ -81,7 +81,8 @@ const USAGE: &str = "usage:
   droiduin exec [--vm <libjvm.so>] [-J<vm-option>]... <main-class> [args...]
   droiduin install [--framework <dir>] [--vm <libjvm.so>] [-J<vm-option>]... <app.apk> [<split.apk>...] | <bundle>
   droiduin list
-  droiduin run [--log] [--verbose] [--background] [--framework <dir>] [--vm <libjvm.so>] [-J<vm-option>]... <package|app.apk>
+  droiduin run [--log] [--verbose] [--background [--process <name>]] [--framework <dir>] [--vm <libjvm.so>]
+      [-J<vm-option>]... <package|app.apk>
       [--action <A>] [--data <uri|path>] [--type <mime>] [--component <class>]
       [--extra|--ei|--el|--ez <key>=<value>]... [--view <uri|path>] [--shortcut <id>]
   droiduin setup [--framework <dir>]
@@ -95,7 +96,9 @@ the app's running process; with no intent, a running app's window is raised. --l
 the app's output to log/<package>.log in the prefix instead (earlier runs': .log.1 to .log.9).
 --verbose adds Droiduin's own diagnostic lines to the output, for reporting problems (also on
 when the hub's Detailed logs is). --background starts the app with no window for another
-app's components (droiduin-system does this); it ends once nothing runs in it.
+app's components (droiduin-system does this); it ends once nothing runs in it. --process
+(internal, for droiduin-system) names the app process (an android:process of its manifest)
+that start is for, in place of the main one.
 
 accounts lists the accounts apps added (type, a tab, name; one per line), or removes one,
 through droiduin-system's account manager (secrets included).
