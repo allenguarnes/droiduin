@@ -21,7 +21,12 @@
 # no main process first, and it stays its 30 s before it exits idle.
 # Last, a background start for :ping, whose Application binds :pong's service and sends
 # :pong's manifest receiver a broadcast; :pong's binds :ping's. The broadcast runs in :pong
-# alone, and the two processes, bound to each other, both exit idle.
+# alone, its answer reaches the receivers :ping and :pong registered at runtime (not exported)
+# once each, and the two processes, bound to each other, both exit idle. droiduin-system's
+# start of :pong goes to the supervisor, which starts it itself: no main process runs.
+# The AOT cache: a process other than the main one never records it (the :worker run leaves
+# no training data and no cache); in a run that began with :worker, the main process a later
+# launch starts does, and the cache is created once the run has ended.
 # Asserted from the shared log: each process's name and pid, Application.onCreate once per
 # process, the exit codes, the order where it is fixed, and that the outer `run` ends after
 # the last process (every exit is logged by then).
@@ -192,6 +197,11 @@ check direct "only :worker exited" "I/droiduin: process $pkg:worker exited with 
     echo "FAIL (direct): :worker exited idle after $took s, before its 30 s" >&2
     fail=1
 }
+app=$root/data/app/$pkg
+check direct ":worker does not record the AOT cache" 1 \
+    "$(grep -c 'JVM start [0-9]* ms (no AOT cache yet: this process does not record it)' "$log")"
+check direct "no AOT training data or cache from :worker" "" \
+    "$(find "$app" -name 'aot.aotconf' -o -name 'aot-*')"
 
 # :ping and :pong, bound to each other, with the short idle time.
 printf '[global]\nactivity_manager_constants = "max_empty_time_millis=3000"\n' \
@@ -203,13 +213,51 @@ DROIDUIN_ROOT="$root" timeout 90 "$d" run --background --process "$pkg:ping" \
 check cycle "exit status" 0 "$status"
 check cycle "the broadcast runs in :pong only" "[$pkg:pong] D/Procs: hello received in $pkg:pong" \
     "$(grep 'hello received' "$log")"
+check cycle "the answer reaches both processes' runtime receivers once" \
+    "[$pkg:ping] D/Procs: heard $pkg:pong in $pkg:ping
+[$pkg:pong] D/Procs: heard $pkg:pong in $pkg:pong" "$(grep 'D/Procs: heard' "$log" | sort)"
+check cycle "only :ping and :pong started" "$pkg:ping
+$pkg:pong" "$(grep 'D/Procs: app onCreate' "$log" | sed 's/.*process=\([^ ]*\) .*/\1/' | sort)"
 check cycle "both bound" "[$pkg:ping] D/Procs: bound PongService
 [$pkg:pong] D/Procs: bound PingService" "$(grep 'D/Procs: bound' "$log" | sort)"
-check cycle "both exited idle" "I/droiduin: process $pkg:ping exited with 0
+check cycle "both exited idle, and no other process" "I/droiduin: process $pkg:ping exited with 0
 I/droiduin: process $pkg:pong exited with 0" \
-    "$(grep -E "I/droiduin: process $pkg:p[io]ng .*exited" "$log" | sed 's/ (pid [0-9]*)//' | sort)"
+    "$(grep 'I/droiduin: process .* exited' "$log" | sed 's/ (pid [0-9]*)//' | sort)"
+
+# A run that begins with :worker; a launch then starts the main process (stage 2: its
+# activity finishes at once), which records the AOT cache.
+log=$t/aot.log
+echo 2 > "$root/data/data/$pkg/files/stage"
+DROIDUIN_ROOT="$root" timeout 90 "$d" run --background --process "$pkg:worker" \
+    --framework target/framework -J-Ddroiduin.headless=1 "$pkg" > "$log" 2>&1 &
+run=$!
+for _ in $(seq 300); do
+    grep -q "D/Procs: app onCreate" "$log" && break
+    sleep 0.1
+done
+check aot "the launch reaches the running app" "I/droiduin: $pkg is running: delivered" \
+    "$(DROIDUIN_ROOT="$root" timeout 60 "$d" run --framework target/framework \
+        -J-Ddroiduin.headless=1 "$pkg" --component .MainActivity --extra from=aot 2>&1)"
+status=0
+wait $run || status=$?
+run=
+check aot "exit status" 0 "$status"
+check aot "the main process started after :worker" "$pkg:worker
+$pkg" "$(grep 'D/Procs: app onCreate' "$log" | sed 's/.*process=\([^ ]*\) .*/\1/')"
+check aot "only the main process records" \
+    "no AOT cache yet: this process does not record it
+recording the AOT cache" "$(sed -n 's/.*JVM start [0-9]* ms (\([^)]*\)).*/\1/p' "$log")"
+# The detached creation consumes the training data, then lets go of the lock.
+for _ in $(seq 600); do
+    [ -e "$app/aot.aotconf" ] || break
+    sleep 0.1
+done
+flock "$app/aot.lock" true
+check aot "one AOT cache, from the main process's run" 1 \
+    "$(find "$app" -name 'aot-*.aot' | wc -l | tr -d ' ')"
 if [ "$fail" != 0 ]; then
     echo "logs: $t/*.log" >&2
+    [ ! -e "$app/aot.log" ] || cat "$app/aot.log" >&2
     exit 1
 fi
 echo "ok: procs (sandboxed and unsandboxed)"

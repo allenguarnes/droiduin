@@ -1,12 +1,15 @@
-//! Broadcasts across apps. Receivers come from two places: runtime registrations an app made
-//! visible to others ([`REGISTER_RECEIVER`](super::REGISTER_RECEIVER): its `IIntentReceiver`
-//! and filter; receivers registered `RECEIVER_NOT_EXPORTED` stay in their process), and the
-//! manifest `<receiver>`s of the component indexes, which run in their app's process (started
-//! in the background when needed).
+//! Broadcasts across apps and across an app's processes. Receivers come from two places:
+//! runtime registrations ([`REGISTER_RECEIVER`](super::REGISTER_RECEIVER): its
+//! `IIntentReceiver`, whether other apps may send to it, and its filter; an app with one
+//! process keeps receivers registered `RECEIVER_NOT_EXPORTED` to itself), and the manifest
+//! `<receiver>`s of the component indexes, which run in their app's process (started in the
+//! background when needed).
 //!
 //! A sender's own process gets its broadcast itself (its framework's `Broadcasts`); the
-//! broker delivers to the other packages, and to the manifest receivers of the sender's
-//! package that run in its other processes (`super::proc_key`), exported or not. Manifest
+//! broker delivers to the other packages, and to the receivers of the sender's package in
+//! its other processes, exported or not: the runtime ones of its other connections (each
+//! process has its own), and the manifest ones that run in another process
+//! (`super::proc_key`). Manifest
 //! receivers of a package
 //! whose app doesn't run get only explicit broadcasts (a component or package set) and those
 //! sent with `FLAG_INCLUDE_STOPPED_PACKAGES`, so implicit broadcasts don't start every app
@@ -52,13 +55,15 @@ const REGISTRATIONS_MAX: usize = 1000;
 /// Longest list in a registered filter.
 const FILTER_LIST_MAX: i32 = 256;
 
-/// A runtime receiver of another app's process.
+/// A runtime receiver of an app's process.
 pub(crate) struct Registered {
     conn: Id,
     /// Its `IIntentReceiver` (held).
     node: Id,
     package: String,
     uid: u32,
+    /// Other packages may send to it; its own package's other processes always may.
+    exported: bool,
     filter: Filter,
     /// What a sender must hold.
     permission: Option<String>,
@@ -167,7 +172,7 @@ pub(crate) fn protected(action: &str) -> bool {
 }
 
 impl Broker {
-    /// `REGISTER_RECEIVER(receiver, permission, filter)`.
+    /// `REGISTER_RECEIVER(receiver, permission, exported, filter)`.
     pub(super) fn am_register_receiver(
         &mut self,
         caller: &Caller,
@@ -176,6 +181,7 @@ impl Broker {
     ) -> Option<Vec<u8>> {
         let index = r.object()?;
         let permission = r.string()?;
+        let exported = r.int()? != 0;
         let filter = read_filter(r)?;
         let node = self.am_node(caller.conn, frame, index)?;
         let count = self
@@ -200,6 +206,7 @@ impl Broker {
             node,
             package: caller.package.clone(),
             uid: caller.uid,
+            exported,
             filter,
             permission,
         });
@@ -380,7 +387,12 @@ impl Broker {
         let mut out: Vec<(i32, Target)> = Vec::new();
         if intent.component.is_none() {
             for (_, x) in self.am.receivers.iter() {
-                if x.package == caller.package
+                // The sender's process (its connection) runs its own receivers itself.
+                let reachable = match x.package == caller.package {
+                    true => x.conn != caller.conn,
+                    false => x.exported,
+                };
+                if !reachable
                     || intent.package.as_ref().is_some_and(|p| *p != x.package)
                     || !x.filter.matches(intent, false)
                     || !packages.holds(x.uid, receiver_permission, None)
