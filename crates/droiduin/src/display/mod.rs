@@ -121,15 +121,12 @@ use smithay_client_toolkit::{
     shm::{Shm, ShmHandler},
 };
 use wayland_client::{
-    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
+    Connection, EventQueue, Proxy, QueueHandle,
     backend::WaylandError,
-    globals::{GlobalList, GlobalListContents, registry_queue_init},
+    globals::{GlobalList, registry_queue_init},
     protocol::{
-        wl_buffer, wl_keyboard, wl_output,
-        wl_registry::{self, WlRegistry},
-        wl_subcompositor::WlSubcompositor,
-        wl_surface::WlSurface,
-        wl_touch,
+        wl_buffer, wl_keyboard, wl_output, wl_subcompositor::WlSubcompositor,
+        wl_surface::WlSurface, wl_touch,
     },
 };
 
@@ -295,29 +292,6 @@ struct ScaleOf(WindowId);
 pub(crate) fn prewarm() {
     render::prewarm();
     caption::prewarm();
-}
-
-/// Whether the compositor takes GPU buffers, asked on a short-lived connection of its own, for
-/// renderer setup before the display connects.
-fn probe() -> io::Result<bool> {
-    let conn = Connection::connect_to_env().map_err(io_err)?;
-    let (globals, _) = registry_queue_init::<Probe>(&conn).map_err(io_err)?;
-    Ok(takes_gpu_buffers(&globals))
-}
-
-/// [`probe`]'s event queue state: it reads the initial global list only.
-struct Probe;
-
-impl Dispatch<WlRegistry, GlobalListContents> for Probe {
-    fn event(
-        _: &mut Probe,
-        _: &WlRegistry,
-        _: wl_registry::Event,
-        _: &GlobalListContents,
-        _: &Connection,
-        _: &QueueHandle<Probe>,
-    ) {
-    }
 }
 
 /// GPU buffers reach the compositor as dmabufs (or through legacy `wl_drm`). Without either,

@@ -1479,6 +1479,7 @@ dependencies = [
  "claxon",
  "dbus-lite",
  "dex2class",
+ "gpu-driver",
  "hayro",
  "hound",
  "jni 0.21.1",
@@ -2212,6 +2213,10 @@ dependencies = [
  "thiserror 2.0.21",
  "windows 0.62.2",
 ]
+
+[[package]]
+name = "gpu-driver"
+version = "0.1.0"
 
 [[package]]
 name = "gpui-base"
@@ -3135,6 +3140,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "crabz2",
+ "gpu-driver",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",

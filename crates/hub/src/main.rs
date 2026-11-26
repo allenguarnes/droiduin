@@ -365,6 +365,12 @@ fn serve(primary: prefix::instance::Primary) -> async_channel::Receiver<Args> {
 
 fn main() {
     let started = std::time::Instant::now();
+    // Before GPUI's renderer (wgpu: Vulkan, and GL over EGL) loads any driver; the apps the
+    // hub starts inherit it.
+    // SAFETY: no other thread runs yet.
+    if let Some(gpu) = unsafe { gpu_driver::select() } {
+        eprintln!("hub: GPU drivers for {gpu}");
+    }
     let args = parse_args(std::env::args_os().skip(1)).unwrap_or_else(|e| {
         eprintln!("droiduin-hub: {e}\n{USAGE}");
         std::process::exit(2);
