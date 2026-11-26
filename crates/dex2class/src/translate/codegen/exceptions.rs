@@ -5,8 +5,9 @@ use super::{Emitted, Gen};
 use crate::Result;
 use crate::class::Label;
 use crate::desc::internal;
-use crate::dex::{Insn, Try};
+use crate::dex::Insn;
 use crate::translate::types::{REF, can_throw};
+use crate::translate::{Supers, Translator};
 
 /// An exception handler's entry: binds `label`, stores or pops the exception, jumps to `handler`.
 #[derive(Debug, Clone, Copy)]
@@ -29,13 +30,60 @@ fn merge_catch(prev: Option<Option<u32>>, entry: Option<u32>) -> Option<u32> {
     }
 }
 
+/// Whether a catch of `catch` (an internal name) can catch a failure to load a class,
+/// a `LinkageError` (`NoClassDefFoundError`, `IllegalAccessError`, ...): it is
+/// `LinkageError`, one of its superclasses or subclasses, or a class whose superclass
+/// chain is unknown.
+fn catches_linkage_error(t: &Translator, catch: &str) -> bool {
+    if matches!(catch, "java/lang/Throwable" | "java/lang/Error") {
+        return true;
+    }
+    let mut c = catch.to_owned();
+    for _ in 0..64 {
+        match c.as_str() {
+            "java/lang/LinkageError" => return true,
+            // Exception, or an ancestor other than LinkageError: not a LinkageError.
+            "java/lang/Throwable"
+            | "java/lang/Error"
+            | "java/lang/Exception"
+            | "java/lang/RuntimeException" => return false,
+            _ => {}
+        }
+        match t.supers(&c) {
+            Some(Supers {
+                superclass: Some(s),
+                ..
+            }) => c = s,
+            Some(_) => return false,
+            None => return true,
+        }
+    }
+    true
+}
+
 impl Gen<'_, '_> {
+    /// Whether a handler of a try covering instruction `i` can catch a failure to load a
+    /// class: a catch-all, or a catch that [`catches_linkage_error`].
+    pub(super) fn catches_load_failure(&self, i: usize) -> bool {
+        let addr = self.insns[i].0;
+        self.tries
+            .iter()
+            .filter(|t| (t.start..t.end).contains(&addr))
+            .any(|t| {
+                t.catch_all.is_some()
+                    || t.catches.iter().any(|&(ty, _)| {
+                        catches_linkage_error(self.t, internal(&self.dex.type_desc(ty)))
+                    })
+            })
+    }
+
     /// Exception table and handler trampolines, after the body.
     ///
     /// Each dex try becomes one JVM range per run of throwing instructions (code-free
     /// instructions don't break a run; non-throwing ones and result stores do), with
     /// the try's catches in order, then its catch-all.
-    pub(super) fn exceptions(&mut self, tries: &[Try], emitted: &[Emitted]) -> Result<()> {
+    pub(super) fn exceptions(&mut self, emitted: &[Emitted]) -> Result<()> {
+        let tries = self.tries;
         if tries.is_empty() {
             return Ok(());
         }
