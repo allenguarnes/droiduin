@@ -4,7 +4,10 @@
 # 1. Without the CEF component (always; no network, no CEF): headless at density 2 with a
 #    snapshot, in a fresh prefix. The WebView draws its placeholder (#eeeeee), logs that the
 #    component is missing, and the app's own tap on it goes through the hub launcher, which
-#    does not start the hub in a headless run. No crash, no NotImplemented.
+#    does not start the hub in a headless run. No crash, no NotImplemented. The AndroidX
+#    WebKit support library's glue is reached as that library does it: algorithmic darkening
+#    is listed and set through it, and a call it doesn't have throws
+#    UnsupportedOperationException.
 # 2. With real CEF (opt-in): only when a component is cached at target/cef-cache/component/
 #    <version>/; pass --fetch to download CEF's newest stable Linux minimal build once into
 #    target/cef-cache (about 340 MB, checked against the index's SHA-1). Runs the app inside a
@@ -100,6 +103,8 @@ check "$log" "tap" '^I/WebView: Opening the hub.s Components page$'
     fail "only the tap on the placeholder's text opens the hub" "$log"
 check "$log" "hub launcher" '^I/HostIntents: Opening hub page components with /nonexistent/droiduin-hub$'
 check "$log" "headless" '^I/HostIntents: Headless: not running /nonexistent/droiduin-hub --page components$'
+check "$log" "support library glue" \
+    '^D/WebTest: support library listed=true false -> true/true other=unsupported$'
 if grep -q -e 'Exception' -e 'NotImplemented' -e 'FATAL' "$log"; then
     fail "an exception was logged" "$log"
 fi

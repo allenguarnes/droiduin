@@ -6,7 +6,8 @@
 # a .nomedia folder, a one-second video and FLAC song (ffmpeg CLI), a PNG and a PDF download.
 # Checks, with storage Allow:
 # - each collection's rows and columns (size, EXIF orientation and date, duration, tags,
-#   relative path, bucket), selection with IN/LIKE/AND/OR/numeric compares and arguments,
+#   relative path, bucket), selection with IN/LIKE/AND/OR/numeric compares and arguments
+#   and with REGEXP (whole-value matches, as SQLite's ICU extension does on Android),
 #   sort, limit/offset (honored), the GROUP BY selection idiom, audio albums; hidden,
 #   .nomedia and (for this API level) non-media files left out; DCIM, which maps to the same
 #   Pictures folder, not indexed twice;
@@ -140,6 +141,7 @@ volume=external_primary pending=0 taken=1704164645000
 image dl.png image/png 40x30 o=0 rel=Download/ bucket=Download data=$data/Download/dl.png size=ok \
 volume=external_primary pending=0
 select c.gif,b.jpg
+regexp b.jpg
 limit b.jpg honored=4
 albums by group Download,Pictures,Sub
 video clip.mp4 video/mp4 64x48 duration=1000

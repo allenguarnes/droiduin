@@ -308,6 +308,11 @@ public class MainActivity extends Activity {
         web.getSettings().setJavaScriptEnabled(true);
         web.addJavascriptInterface(new Bridge(), "droid");
         Log.d(TAG, "user agent " + web.getSettings().getUserAgentString());
+        try {
+            Log.d(TAG, "support library " + SupportLib.darkening(web.getSettings()));
+        } catch (ReflectiveOperationException e) {
+            Log.d(TAG, "support library " + e);
+        }
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {

@@ -17,7 +17,9 @@
 # java.* members the host JDK lacks.
 #
 # Outputs (target/compat/): results.tsv, scan/<pkg>.tsv, report.md, run/<pkg>/{install,run}.log
-# and snapshot.png.
+# and snapshot.png. Each run also leaves a copy of results.tsv as it was when the run ended in
+# history/<date>-<time>-<commit>.tsv ("-dirty" with uncommitted changes), so a later run
+# can be compared with it app by app.
 #
 # usage: tests/compat/survey.sh [--timeout <s>] [<package>...]   (default: every app, 60 s)
 set -eu
@@ -85,5 +87,11 @@ grep -v '^#' tests/compat/apps.tsv | while IFS='	' read -r pkg ver cat sha; do
     echo "   $outcome ${failure:-}" >&2
 done
 
+mkdir -p "$out/history"
+commit=$(git rev-parse --short HEAD)
+[ -z "$(git status --porcelain --untracked-files=no)" ] || commit=$commit-dirty
+kept=$out/history/$(date +%Y-%m-%d-%H%M%S)-$commit.tsv
+cp "$results" "$kept"
 sh tests/compat/report.sh "$out" > "$out/report.md"
+echo "results: $results (kept as $kept)" >&2
 echo "report: $out/report.md" >&2

@@ -122,7 +122,9 @@ pub(super) extern "system" fn open(
             fail_open(&mut env, db, "Could not set busy timeout");
             return 0;
         }
-        if functions::register_collation(db, c"UNICODE") != ffi::SQLITE_OK {
+        if functions::register_collation(db, c"UNICODE") != ffi::SQLITE_OK
+            || functions::register_regexp(db) != ffi::SQLITE_OK
+        {
             fail_open(&mut env, db, "Could not register Android SQL functions.");
             return 0;
         }
