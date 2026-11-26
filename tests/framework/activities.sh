@@ -24,7 +24,10 @@
 # Theme.Translucent.NoTitleBar square), which leaves Second drawn around it and only paused;
 # clicks on the square make it opaque (Second stops) and translucent again (Second restarts);
 # Escape twice goes back through Second to Main (its color again), and Escape on Main ends the
-# app. The live lifecycle log must show Android's order.
+# app. The live lifecycle log must show Android's order. A root phase starts Translucent
+# first (as another app's link opens a confirmation Activity): with nothing of the app beneath,
+# its empty area shows its theme's colorBackground (opaque window), not what is behind the
+# window, and a bottom sheet's dim darkens that color by half.
 set -eu
 cd "$(dirname "$0")/../.."
 # Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
@@ -351,4 +354,44 @@ if [ "$opacity" != "I/droiduin: window 0: opaque" ]; then
     echo "$opacity" >&2
     exit 1
 fi
-echo "ok: activities ($(echo "$got" | wc -l) steps; up $(echo "$got_up" | wc -l) steps; misc $(echo "$got_misc" | wc -l) steps; live: one window, translucent over Second, Escape three times)"
+
+rootp=$root/root
+mkdir -p "$rootp"
+cat > "$rootp/steps" <<'STEPS'
+wait-log "^D/Acts: Translucent.onResume$" 30000
+wait 500
+expect-pixel 50 50 #30c060 8
+expect-pixel 200 300 #e0d0a0 8
+click 50 50
+wait-log "^D/Acts: Translucent.sheet shown$"
+wait 500
+expect-pixel 200 300 #706850 8
+expect-pixel 200 750 #3060c0 8
+key Escape
+wait-log "^D/Acts: Translucent.sheet dismissed$"
+wait 500
+expect-pixel 200 300 #e0d0a0 8
+key Escape
+wait-log "^D/Acts: Translucent.onDestroy$"
+STEPS
+target/debug/wl-inject --size 480x800 --log "$rootp/app.log" --script "$rootp/steps" -- \
+    env DROIDUIN_ROOT="$rootp/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Ddroiduin.activities_live=1 \
+    tests/apks/activities/build/activities.apk --component .TranslucentActivity --extra q=root || {
+    echo "FAIL: root phase: wl-inject failed; app log:" >&2
+    grep -v '\[INFO\]' "$rootp/app.log" >&2 || true
+    exit 1
+}
+if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$rootp/app.log"; then
+    echo "FAIL: root phase: framework gaps or uncaught exceptions:" >&2
+    grep -B2 -A6 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$rootp/app.log" >&2
+    exit 1
+fi
+# Backed, the translucent root stays opaque from its first frame.
+opacity=$(grep -E '^I/droiduin: window 0: (opaque|translucent)' "$rootp/app.log" || true)
+if [ "$opacity" != "I/droiduin: window 0: opaque" ]; then
+    echo "FAIL: root phase: window opacity changes differ:" >&2
+    echo "$opacity" >&2
+    exit 1
+fi
+echo "ok: activities ($(echo "$got" | wc -l) steps; up $(echo "$got_up" | wc -l) steps; misc $(echo "$got_misc" | wc -l) steps; live: one window, translucent over Second, Escape three times; root: translucent backed with its theme color, dimmed by a sheet)"

@@ -24,7 +24,9 @@ import android.widget.FrameLayout;
  * {@code windowMinWidthMajor}/{@code Minor} and {@code windowCloseOnTouchOutside}, and show
  * the title above the content ({@code dialog_title_material})
  * unless {@code FEATURE_NO_TITLE} or {@code windowNoTitle}. The window's default format is
- * opaque, translucent for {@code windowIsTranslucent} and floating themes. Without an action bar the options
+ * opaque, translucent for {@code windowIsTranslucent} and floating themes; a translucent,
+ * non-floating Activity window with nothing of its app beneath is backed with the theme's
+ * {@code colorBackground} ({@link #backing}). Without an action bar the options
  * panel opens as a popup menu at the window's top end. Context menus open as popups at the
  * pointer. Desktop windows have no system bars: the bar colors,
  * divider, contrast flags and the {@link WindowInsetsController} appearance, behavior and
@@ -43,6 +45,8 @@ public final class PhoneWindow extends Window {
     private int mVolumeControlStream = -1;
     private final BackDispatcher mBackDispatcher = new BackDispatcher();
     private boolean mIsFloating;
+    /** The theme's {@code colorBackground} as an opaque color, else black ({@link #backing}). */
+    private int mBacking = 0xff000000;
     /** Floating windows: minimum width in portrait (minor) and landscape (major). */
     final TypedValue mMinWidthMinor = new TypedValue();
     final TypedValue mMinWidthMajor = new TypedValue();
@@ -109,6 +113,22 @@ public final class PhoneWindow extends Window {
         if (mIsFloating || theme.resolveAttribute(android.R.attr.windowIsTranslucent, tv, true)
                 && tv.data != 0) {
             setDefaultWindowFormat(android.graphics.PixelFormat.TRANSLUCENT);
+        }
+        if (theme.resolveAttribute(android.R.attr.colorBackground, tv, true)) {
+            int color = 0;
+            if (tv.type >= TypedValue.TYPE_FIRST_COLOR_INT
+                    && tv.type <= TypedValue.TYPE_LAST_COLOR_INT) {
+                color = tv.data;
+            } else if (tv.resourceId != 0) {
+                try {
+                    color = context.getColor(tv.resourceId);
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "Cannot load colorBackground " + tv.string, e);
+                }
+            }
+            if (android.graphics.Color.alpha(color) != 0) {
+                mBacking = color | 0xff000000;
+            }
         }
         // AOSP generateLayout: floating windows dim what is behind them unless the theme
         // says otherwise.
@@ -469,6 +489,17 @@ public final class PhoneWindow extends Window {
     @Override
     public boolean isFloating() {
         return mIsFloating;
+    }
+
+    /**
+     * The opaque color a translucent, non-floating Activity window shows where nothing of its
+     * app is beneath it (it is the lowest Activity drawn; on a phone the launcher would be):
+     * the theme's {@code colorBackground}, else black. 0 for other windows, which keep
+     * showing what is behind them.
+     */
+    int backing() {
+        return mIsFloating || !android.graphics.PixelFormat.formatHasAlpha(getAttributes().format)
+                ? 0 : mBacking;
     }
 
     @Override
