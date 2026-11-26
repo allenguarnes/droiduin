@@ -11,6 +11,12 @@
 //! (spec 1.2: sent just before `ActionInvoked`) goes with the action, so the app's window
 //! can ask for focus with it.
 //!
+//! The framework paces updates (a few per second at most); should the server still reject a
+//! `Notify` (KDE answers a client that posts too fast with `ExcessNotificationGeneration`),
+//! the worker backs off: it keeps only the latest state of each notification and tries again
+//! after [`MIN_BACKOFF`], doubling up to [`MAX_BACKOFF`] while the server keeps refusing. The
+//! first refusal logs one warning; later ones show only in detailed logs.
+//!
 //! The worker starts on the first `nNotify`. Without a session bus or a notification server
 //! it logs one line and exits; requests are then dropped and the framework only records
 //! notifications. `DROIDUIN_HOST=none` (tests) never uses the desktop's session bus: only a
@@ -18,7 +24,13 @@
 //!
 //! Spec: <https://specifications.freedesktop.org/notification-spec/latest/>.
 
-use std::{collections::HashMap, env, ffi::c_void, sync::OnceLock};
+use std::{
+    collections::HashMap,
+    env,
+    ffi::c_void,
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
 
 use dbus_lite::{Arg, Connection, Signal, Value};
 use jni::{
@@ -42,6 +54,10 @@ const INTERFACE: &str = "org.freedesktop.Notifications";
 const FLAG_RESIDENT: jint = 1;
 const FLAG_TRANSIENT: jint = 2;
 const FLAG_SILENT: jint = 4;
+
+/// The first wait after the server refuses a `Notify`, doubled per refusal up to the second.
+const MIN_BACKOFF: Duration = Duration::from_secs(1);
+const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
 /// One notification as the framework hands it over.
 struct Note {
@@ -253,19 +269,20 @@ fn run(inbox: &Inbox<Request>, vm: &JavaVM) {
     let mut ids: HashMap<i32, u32> = HashMap::new();
     // Server id -> the activation token for its next action.
     let mut tokens: HashMap<u32, String> = HashMap::new();
+    // Notifications to send, the latest state of each, oldest first.
+    let mut held: Vec<Note> = Vec::new();
+    let mut backoff = Backoff::default();
     loop {
         while let Some(request) = inbox.next() {
             match request {
                 Request::Notify(note) => {
-                    let replaces = ids.get(&note.key).copied().unwrap_or(0);
-                    match send_notify(&mut conn, &note, replaces, markup) {
-                        Ok(id) => {
-                            ids.insert(note.key, id);
-                        }
-                        Err(e) => eprintln!("W/droiduin: notification not shown: {e}"),
-                    }
+                    held.retain(|n| n.key != note.key);
+                    held.push(note);
+                    // In order with the closes around it, unless backing off.
+                    flush(&mut conn, &mut held, &mut ids, &mut backoff, markup);
                 }
                 Request::Close(key) => {
+                    held.retain(|n| n.key != key);
                     if let Some(id) = ids.remove(&key)
                         && let Err(e) = conn.call(
                             DESTINATION,
@@ -280,6 +297,7 @@ fn run(inbox: &Inbox<Request>, vm: &JavaVM) {
                 }
             }
         }
+        flush(&mut conn, &mut held, &mut ids, &mut backoff, markup);
         match conn.drain_signals() {
             Ok(signals) => {
                 for signal in signals {
@@ -293,7 +311,79 @@ fn run(inbox: &Inbox<Request>, vm: &JavaVM) {
                 return;
             }
         }
-        inbox.wait(Some(&conn));
+        let timeout = if held.is_empty() {
+            None
+        } else {
+            backoff.remaining()
+        };
+        inbox.wait_for(Some(&conn), timeout);
+    }
+}
+
+/// Sends the held notifications, oldest first, until the server refuses one (it stays held).
+fn flush(
+    conn: &mut Connection,
+    held: &mut Vec<Note>,
+    ids: &mut HashMap<i32, u32>,
+    backoff: &mut Backoff,
+    markup: bool,
+) {
+    while !held.is_empty() && backoff.remaining().is_none() {
+        let note = held.remove(0);
+        let replaces = ids.get(&note.key).copied().unwrap_or(0);
+        match send_notify(conn, &note, replaces, markup) {
+            Ok(id) => {
+                ids.insert(note.key, id);
+                backoff.succeeded();
+            }
+            Err(e) => {
+                backoff.failed(note.key, &e);
+                held.insert(0, note);
+            }
+        }
+    }
+}
+
+/// How long `Notify` waits after the server refused one.
+#[derive(Default)]
+struct Backoff {
+    /// When the next try may go out; `None` while the server accepts.
+    until: Option<Instant>,
+    /// The wait after the next refusal.
+    next: Duration,
+    /// The one warning has been logged.
+    warned: bool,
+}
+
+impl Backoff {
+    /// The time left to wait, or `None` when a `Notify` may go out.
+    fn remaining(&self) -> Option<Duration> {
+        let left = self.until?.saturating_duration_since(Instant::now());
+        (!left.is_zero()).then_some(left)
+    }
+
+    fn succeeded(&mut self) {
+        self.until = None;
+        self.next = MIN_BACKOFF;
+    }
+
+    fn failed(&mut self, key: i32, e: &std::io::Error) {
+        let wait = self.next.clamp(MIN_BACKOFF, MAX_BACKOFF);
+        self.until = Some(Instant::now() + wait);
+        self.next = (wait * 2).min(MAX_BACKOFF);
+        if !self.warned {
+            self.warned = true;
+            eprintln!(
+                "W/droiduin: notification not shown, retrying in {} s: {e} \
+                 (further refusals only in detailed logs)",
+                wait.as_secs()
+            );
+        } else if crate::run::verbose() {
+            eprintln!(
+                "I/droiduin: notification {key} refused, retrying in {} s: {e}",
+                wait.as_secs()
+            );
+        }
     }
 }
 
@@ -471,6 +561,23 @@ mod tests {
     #[test]
     fn converts_argb_to_rgba() {
         assert_eq!(rgba(&[0x80112233u32 as i32]), [0x11, 0x22, 0x33, 0x80]);
+    }
+
+    #[test]
+    fn backs_off_doubling_until_accepted() {
+        let mut backoff = Backoff::default();
+        assert_eq!(backoff.remaining(), None);
+        let e = std::io::Error::other("refused");
+        let mut waits = Vec::new();
+        for _ in 0..7 {
+            backoff.failed(1, &e);
+            waits.push(backoff.remaining().unwrap().as_secs_f32().round() as u64);
+        }
+        assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30]);
+        backoff.succeeded();
+        assert_eq!(backoff.remaining(), None);
+        backoff.failed(1, &e);
+        assert!(backoff.remaining().unwrap() <= MIN_BACKOFF);
     }
 
     #[test]

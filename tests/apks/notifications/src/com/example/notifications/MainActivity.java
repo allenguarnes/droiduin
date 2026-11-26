@@ -19,7 +19,9 @@ import android.widget.RemoteViews;
 /**
  * Creates channels and posts notifications, then waits for the desktop (a fake server in the
  * test) to click and dismiss them: the PendingIntents land in {@link Events}. With
- * {@code -Dnotifications.offline=1} it finishes right after posting.
+ * {@code -Dnotifications.offline=1} it finishes right after posting. With
+ * {@code -Dnotifications.progress=1} it instead posts a burst of progress updates (see
+ * {@link #progress}).
  */
 public class MainActivity extends Activity {
     static final String TAG = "Notifications";
@@ -56,6 +58,10 @@ public class MainActivity extends Activity {
         }
         Log.d(TAG, "channels" + channels + " group="
                 + mNm.getNotificationChannelGroup("g").getChannels().size());
+        if (System.getProperty("notifications.progress") != null) {
+            new Thread(this::progress).start();
+            return;
+        }
 
         Bitmap icon = Bitmap.createBitmap(4, 2, Bitmap.Config.ARGB_8888);
         icon.eraseColor(Color.RED);
@@ -119,6 +125,46 @@ public class MainActivity extends Activity {
                 Log.d(TAG, "timed out");
                 finishTest();
             }, 60000);
+        }
+    }
+
+    /**
+     * From a worker thread, as WorkManager does: a progress notification updated 100 times in
+     * about 2 s, then (after the last state had time to arrive) a new title with
+     * only-alert-once, a cancel, and a notification the test's server refuses at first, whose
+     * dismissal ends the test.
+     */
+    private void progress() {
+        Notification.Builder b = new Notification.Builder(this, "chat")
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("Downloading")
+                .setOngoing(true)
+                .setOnlyAlertOnce(true);
+        long start = android.os.SystemClock.uptimeMillis();
+        for (int i = 0; i < 100; i++) {
+            mNm.notify(5, b.setContentText(i + " / 100").setProgress(100, i, false).build());
+            sleep(20);
+        }
+        Log.d(TAG, "progress posted in " + (android.os.SystemClock.uptimeMillis() - start)
+                + " ms");
+        sleep(1500);
+        mNm.notify(5, b.setContentTitle("Installing").setContentText("")
+                .setProgress(0, 0, false).build());
+        sleep(200);
+        mNm.cancel(5);
+        mNm.notify(6, new Notification.Builder(this, "chat")
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("Retry")
+                .setDeleteIntent(event(5, "delete"))
+                .build());
+        Log.d(TAG, "retry posted");
+    }
+
+    private static void sleep(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 

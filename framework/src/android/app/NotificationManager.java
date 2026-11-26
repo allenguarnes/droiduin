@@ -17,6 +17,14 @@ package android.app;
  * auto-cancel); a dismissal sends the delete intent. Without a session bus or a notification
  * server, notifications are only recorded.
  *
+ * <p>Updates are paced so that apps posting progress many times a second (WorkManager
+ * foreground notifications, downloads) don't flood the desktop, whose server may reject a
+ * client that posts too fast. A new notification, and an update that says something new
+ * ({@link #changesContent}), go out at once; progress updates to one notification go out at
+ * most every {@link #MIN_UPDATE_INTERVAL_MS}, silently. On top of that, updates of the whole app
+ * stay under AOSP's per-package enqueue rate. Where Android drops updates over that rate, an
+ * update here waits instead and shows the latest state: the last update always arrives.
+ *
  * <p>Channels and groups live in memory for the process lifetime; apps create them at each
  * start, as Android allows. Every app may notify; there is no do-not-disturb state.
  */
@@ -81,6 +89,18 @@ public class NotificationManager {
     private static final int FLAG_RESIDENT = 1;
     private static final int FLAG_TRANSIENT = 2;
     private static final int FLAG_SILENT = 4;
+    /** Progress updates of one notification ({@link #changesContent}): one per this, ms. */
+    private static final long MIN_UPDATE_INTERVAL_MS = 500;
+    /**
+     * Desktop sends per second at most before updates wait: AOSP
+     * {@code NotificationManagerService.MAX_PACKAGE_ENQUEUE_RATE} (one app per process).
+     */
+    private static final int MAX_PACKAGE_ENQUEUE_RATE = 5;
+    /** {@link #progressState} values. */
+    private static final int PROGRESS_NONE = 0;
+    private static final int PROGRESS_INDETERMINATE = 1;
+    private static final int PROGRESS_RUNNING = 2;
+    private static final int PROGRESS_DONE = 3;
 
     private static NotificationManager sInstance;
 
@@ -97,6 +117,10 @@ public class NotificationManager {
     /** The next desktop key: one per posted (tag, id), reused by updates. */
     private int mNextKey = 1;
     private String mLabel;
+    /** Uptimes of the last {@link #MAX_PACKAGE_ENQUEUE_RATE} desktop sends, a ring. */
+    private final long[] mSent = new long[MAX_PACKAGE_ENQUEUE_RATE];
+    /** The ring's oldest entry, overwritten by the next send. */
+    private int mSentNext;
 
     private static final class Record {
         final String tag;
@@ -107,6 +131,16 @@ public class NotificationManager {
         Runnable timeout;
         /** An action was invoked: a close that follows is the server's, not a dismissal. */
         boolean invoked;
+        /** The state last sent to the desktop (null before the first) and its uptime. */
+        Notification shown;
+        long shownAt;
+        /** A paced update waiting for its turn: it sends {@link #n} as it is then. */
+        Runnable pending;
+        long pendingAt;
+        /** The waiting update says something new, so it may alert. */
+        boolean pendingAlerts;
+        /** Updates replaced before they were sent, for detailed logs. */
+        int skipped;
 
         Record(String tag, int id, int key) {
             this.tag = tag;
@@ -117,6 +151,7 @@ public class NotificationManager {
 
     private NotificationManager(android.content.Context context) {
         mContext = context;
+        java.util.Arrays.fill(mSent, Long.MIN_VALUE / 2);
     }
 
     /** The process's manager (one app per process). */
@@ -146,6 +181,10 @@ public class NotificationManager {
         Record r = mRecords.remove(recordKey(tag, id));
         if (r != null && r.timeout != null) {
             mHandler.removeCallbacks(r.timeout);
+        }
+        if (r != null && r.pending != null) {
+            mHandler.removeCallbacks(r.pending);
+            r.pending = null;
         }
         return r;
     }
@@ -185,8 +224,132 @@ public class NotificationManager {
         return mLabel;
     }
 
+    /**
+     * Whether update {@code b} says something new next to the shown {@code a}, so it goes out
+     * at once and may alert. Only an update that keeps a running progress bar (determinate or
+     * not) and its title and style is a progress update; its text usually counts the
+     * progress, so it doesn't count.
+     */
+    private static boolean changesContent(Notification a, Notification b) {
+        int progress = progressState(b);
+        if (progress == PROGRESS_NONE || progress == PROGRESS_DONE
+                || progressState(a) != progress) {
+            return true;
+        }
+        for (String key : new String[] {Notification.EXTRA_TITLE, Notification.EXTRA_TITLE_BIG,
+                Notification.EXTRA_TEMPLATE}) {
+            if (!extra(a, key).equals(extra(b, key))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String extra(Notification n, String key) {
+        Object value = n.extras.get(key);
+        return value == null ? "" : value.toString();
+    }
+
+    private static int progressState(Notification n) {
+        android.os.Bundle e = n.extras;
+        if (e.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE)) {
+            return PROGRESS_INDETERMINATE;
+        }
+        int max = e.getInt(Notification.EXTRA_PROGRESS_MAX, 0);
+        if (max <= 0) {
+            return PROGRESS_NONE;
+        }
+        return e.getInt(Notification.EXTRA_PROGRESS) >= max ? PROGRESS_DONE : PROGRESS_RUNNING;
+    }
+
+    /** The earliest uptime the app may send another update without passing its rate. */
+    private long nextSendSlot() {
+        return mSent[mSentNext] + 1000;
+    }
+
+    /** Notes that {@code n} goes to the desktop now for {@code r}. Holds this lock. */
+    private void markSent(Record r, Notification n, long now) {
+        r.shown = n;
+        r.shownAt = now;
+        r.pendingAlerts = false;
+        r.skipped = 0;
+        mSent[mSentNext] = now;
+        mSentNext = (mSentNext + 1) % mSent.length;
+    }
+
+    /**
+     * Sends {@code r}'s latest state at uptime {@code at} or later, unless an update is
+     * already waiting to (it sends the latest state too). Holds this lock.
+     */
+    private void defer(Record r, boolean alerts, long at) {
+        r.pendingAlerts |= alerts;
+        if (r.pending != null) {
+            r.skipped++;
+            if (r.pendingAt <= at) {
+                return;
+            }
+            mHandler.removeCallbacks(r.pending);
+        } else {
+            r.pending = () -> sendPending(r);
+        }
+        r.pendingAt = at;
+        mHandler.postAtTime(r.pending, at);
+    }
+
+    /** A waiting update's turn (main thread): sends it, or waits for the app's rate. */
+    private void sendPending(Record r) {
+        Notification n;
+        boolean silent;
+        int skipped;
+        synchronized (this) {
+            if (r.pending == null || mRecords.get(recordKey(r.tag, r.id)) != r) {
+                return;
+            }
+            long now = android.os.SystemClock.uptimeMillis();
+            long slot = nextSendSlot();
+            if (slot > now) {
+                r.pendingAt = slot;
+                mHandler.postAtTime(r.pending, slot);
+                return;
+            }
+            r.pending = null;
+            n = r.n;
+            silent = !r.pendingAlerts || (n.flags & Notification.FLAG_ONLY_ALERT_ONCE) != 0;
+            skipped = r.skipped;
+            markSent(r, n, now);
+        }
+        send(r, n, silent, skipped);
+    }
+
+    /**
+     * Shows {@code n} for {@code r} if it is still the record's latest state; one send per
+     * record at a time, so states reach the desktop in order.
+     */
+    private void send(Record r, Notification n, boolean silent, int skipped) {
+        int importance = importance(n);
+        synchronized (r) {
+            synchronized (this) {
+                if (mRecords.get(recordKey(r.tag, r.id)) != r) {
+                    return;
+                }
+                if (r.n != n) {
+                    // A newer state is on its way (sent by its own call or waiting).
+                    r.pendingAlerts |= !silent;
+                    return;
+                }
+            }
+            if (skipped > 0 && android.util.Log.DIAGNOSTICS) {
+                android.util.Log.d(TAG, "Notification " + recordKey(r.tag, r.id) + ": "
+                        + skipped + " updates coalesced");
+            }
+            if (importance != IMPORTANCE_NONE) {
+                show(r.key, n, importance, silent);
+            }
+        }
+    }
+
     /** Hands {@code n} to the desktop as notification {@code key}. */
-    private void show(int key, Notification n, int importance, boolean update) {
+    private void show(int key, Notification n, int importance, boolean silent) {
         android.os.Bundle e = n.extras;
         String template = e.getString(Notification.EXTRA_TEMPLATE, "");
         CharSequence title = e.getCharSequence(Notification.EXTRA_TITLE);
@@ -290,8 +453,7 @@ public class NotificationManager {
         if (importance <= IMPORTANCE_MIN) {
             flags |= FLAG_TRANSIENT;
         }
-        if (importance <= IMPORTANCE_LOW
-                || update && (n.flags & Notification.FLAG_ONLY_ALERT_ONCE) != 0) {
+        if (importance <= IMPORTANCE_LOW || silent) {
             flags |= FLAG_SILENT;
         }
         int urgency = importance <= IMPORTANCE_LOW ? 0 : importance >= IMPORTANCE_MAX ? 2 : 1;
@@ -528,7 +690,10 @@ public class NotificationManager {
     public void cancel(String p0, int p1) {
         Record r = remove(p0, p1);
         if (r != null) {
-            nCancel(r.key);
+            // After a send in progress, so the close is the last word.
+            synchronized (r) {
+                nCancel(r.key);
+            }
         }
     }
     public void cancelAll() {
@@ -699,11 +864,11 @@ public class NotificationManager {
         }
         Notification n = p2.clone();
         Record r;
-        boolean update;
+        boolean silent;
+        int skipped;
         synchronized (this) {
             String k = recordKey(p0, p1);
             r = mRecords.get(k);
-            update = r != null;
             if (r == null) {
                 r = new Record(p0, p1, mNextKey++);
                 mRecords.put(k, r);
@@ -719,11 +884,27 @@ public class NotificationManager {
                 r.timeout = () -> cancel(p0, p1);
                 mHandler.postDelayed(r.timeout, n.getTimeoutAfter());
             }
+            long now = android.os.SystemClock.uptimeMillis();
+            boolean alerts = r.shown == null || changesContent(r.shown, n);
+            long at = now;
+            if (r.shown != null) {
+                // As on Android, only updates are held to the app's rate.
+                at = Math.max(alerts ? now : r.shownAt + MIN_UPDATE_INTERVAL_MS, nextSendSlot());
+            }
+            if (at > now) {
+                defer(r, alerts, at);
+                return;
+            }
+            if (r.pending != null) {
+                mHandler.removeCallbacks(r.pending);
+                r.pending = null;
+            }
+            silent = !alerts || r.shown != null
+                    && (n.flags & Notification.FLAG_ONLY_ALERT_ONCE) != 0;
+            skipped = r.skipped;
+            markSent(r, n, now);
         }
-        int importance = importance(n);
-        if (importance != IMPORTANCE_NONE) {
-            show(r.key, n, importance, update);
-        }
+        send(r, n, silent, skipped);
     }
     public void notifyAsPackage(String p0, String p1, int p2, android.app.Notification p3) {
         throw new droiduin.NotImplemented("android.app.NotificationManager#notifyAsPackage(java.lang.String,java.lang.String,int,android.app.Notification)");
