@@ -156,12 +156,43 @@ fn forward_within(sock: &str, message: &[String], timeout: Duration) -> io::Resu
 
 impl Primary {
     /// Waits for the next message. A connection that sends a malformed message (not UTF-8)
-    /// or none within the timeout is an error; the caller goes on accepting.
+    /// or not all of it within the wait of a later process is an error; the caller goes on
+    /// accepting.
     pub fn accept(&self) -> io::Result<Request> {
+        self.accept_within(WAIT)
+    }
+
+    /// [`Primary::accept`] for a caller that has more to serve than this socket: a connection
+    /// has `limit` to send its whole message (a client sends it at once as it connects, so a
+    /// short limit only drops a stalled one; a [`claim`] dropped by it tries again).
+    pub fn accept_within(&self, limit: Duration) -> io::Result<Request> {
         let (mut stream, _) = self.listener.accept()?;
-        stream.set_read_timeout(Some(WAIT))?;
+        let deadline = Instant::now() + limit;
         let mut bytes = Vec::new();
-        stream.read_to_end(&mut bytes)?;
+        let mut buf = [0; 4096];
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the message did not arrive in time",
+                ));
+            }
+            stream.set_read_timeout(Some(left))?;
+            match stream.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => bytes.extend_from_slice(&buf[..n]),
+                // The read timed out (the next turn reports it), or a signal came.
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut
+                            | io::ErrorKind::Interrupted
+                    ) => {}
+                Err(e) => return Err(e),
+            }
+        }
         let text = String::from_utf8(bytes)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "message is not UTF-8"))?;
         let message = text.split_terminator('\0').map(str::to_owned).collect();
@@ -214,5 +245,35 @@ mod tests {
         assert_eq!(server.join().unwrap(), message);
         assert_eq!(holder(&dir, "app"), None, "released with the primary");
         fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_stalled_connection_is_dropped_within_the_limit() {
+        let dir = std::env::temp_dir().join(format!("prefix-stall-{}", std::process::id()));
+        let Instance::Primary(primary) = claim(&dir, "app", &[]).unwrap() else {
+            panic!("first claim is not the primary");
+        };
+        // Connects, sends part of a message and never finishes it.
+        let mut stalled = UnixStream::connect(dir.join("app.sock")).unwrap();
+        stalled.write_all(b"--action").unwrap();
+        let start = Instant::now();
+        let err = primary.accept_within(Duration::from_millis(100)).err();
+        assert_eq!(err.map(|e| e.kind()), Some(io::ErrorKind::TimedOut));
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "bounded by the limit"
+        );
+        // The next client is served as usual.
+        let server = thread::spawn(move || {
+            let request = primary.accept_within(Duration::from_secs(5)).unwrap();
+            let got = request.message.clone();
+            request.reply("ok").unwrap();
+            got
+        });
+        let message = ["--stop".to_owned()];
+        assert_eq!(send(&dir, "app", &message, WAIT).unwrap(), "ok");
+        assert_eq!(server.join().unwrap(), message);
+        drop(stalled);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

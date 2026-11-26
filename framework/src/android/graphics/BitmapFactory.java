@@ -25,11 +25,12 @@ import android.util.TypedValue;
  * Decodes PNG, JPEG, WebP, BMP, GIF (first frame), ICO and WBMP through Skia's codecs. Density
  * scaling follows AOSP ({@code inDensity}, {@code inTargetDensity}, {@code inScreenDensity},
  * {@code inScaled}) and happens at decode time, like AOSP's. Resource images decode natively
- * from the APK and are shared process-wide. {@code inSampleSize} gives AOSP's sizes (JPEG
+ * from the APK and are shared process-wide, except with an {@code inSampleSize} above 1, which
+ * decodes the file's bytes like a stream. {@code inSampleSize} gives AOSP's sizes (JPEG
  * rounds up, PNG down, WebP to nearest), which image loaders size their pooled bitmaps by.
  * A mutable {@code inBitmap} is decoded into as AOSP: its allocation is laid out again at the
  * decoded size and config, and it is returned; a decode that fails with one set, or whose
- * pixels don't fit it, throws. Resource decodes ignore it. {@code inPreferredConfig} RGB_565
+ * pixels don't fit it, throws. Shared resource decodes ignore it. {@code inPreferredConfig} RGB_565
  * applies to opaque images; other configs and color spaces are ignored (ARGB_8888).
  */
 public class BitmapFactory {
@@ -75,11 +76,21 @@ public class BitmapFactory {
         if (opts == null) {
             opts = new Options();
         }
+        if (opts.inSampleSize > 1) {
+            // Sampled pixels are not the shared ones: decode the file's bytes, as AOSP.
+            try (java.io.InputStream is = res.openRawResource(id, value)) {
+                return decodeResourceStream(res, value, is, null, opts);
+            } catch (Resources.NotFoundException | java.io.IOException e) {
+                return null;
+            }
+        }
         resourceDensities(res, value, opts);
+        boolean scales = scales(opts);
         int[] info = new int[5];
         long h;
         try {
-            h = res.decodeImage(value, id, sourceDensity(opts), targetDensity(opts), info);
+            h = res.decodeImage(value, id, scales ? opts.inDensity : 0,
+                    scales ? opts.inTargetDensity : 0, info);
         } catch (Resources.NotFoundException e) {
             return null;
         }
@@ -238,32 +249,6 @@ public class BitmapFactory {
     private static boolean scales(Options opts) {
         return opts != null && opts.inScaled && opts.inDensity != 0 && opts.inTargetDensity != 0
                 && opts.inDensity != opts.inScreenDensity;
-    }
-
-    /**
-     * For a resource decode, which takes densities only: the density it scales from,
-     * {@code inDensity} when scaling applies, times {@code inSampleSize}; 0 for no scaling.
-     */
-    static int sourceDensity(Options opts) {
-        if (opts == null) {
-            return 0;
-        }
-        int sample = Math.max(1, opts.inSampleSize);
-        if (scales(opts)) {
-            return opts.inDensity * sample;
-        }
-        return sample > 1 ? DisplayMetrics.DENSITY_DEFAULT * sample : 0;
-    }
-
-    static int targetDensity(Options opts) {
-        int source = sourceDensity(opts);
-        if (source == 0) {
-            return 0;
-        }
-        if (scales(opts)) {
-            return opts.inTargetDensity;
-        }
-        return DisplayMetrics.DENSITY_DEFAULT;
     }
 
     private static String mimeType(byte[] d, int off, int len) {

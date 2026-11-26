@@ -80,6 +80,9 @@ const STOP_GRACE: Duration = Duration::from_secs(2);
 pub(crate) const CLOSING_EVERY: Duration = Duration::from_millis(500);
 /// How long a process with a close pending may stay silent before the app is stopped.
 const CLOSING_SILENCE: Duration = Duration::from_secs(3);
+/// How long a connection to the launch socket has to send its message: the supervisor serves
+/// nothing else meanwhile, and a launcher sends it at once.
+const LAUNCH_READ: Duration = Duration::from_secs(1);
 
 /// The envelope that has a process attach to `droiduin-system`, as `droiduin.app.Processes`
 /// writes it (`attach`): no token, no binder names, then the parcel: the kind (`ATTACH`, 2)
@@ -516,7 +519,7 @@ impl Supervisor<'_> {
     /// Takes one message from launch socket `primary` while no main process runs (see the
     /// module docs); `Some` in a newly forked app process.
     fn launch(&mut self, primary: &Primary) -> Option<Role> {
-        let request = match primary.accept() {
+        let request = match primary.accept_within(LAUNCH_READ) {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("W/droiduin: launch request dropped: {e}");

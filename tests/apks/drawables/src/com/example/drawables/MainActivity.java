@@ -93,6 +93,16 @@ public class MainActivity extends Activity {
         Log.d(TAG, "decodeResource scaled=" + scaled.getWidth() + " density="
                 + scaled.getDensity() + " unscaled=" + unscaled.getWidth() + " density="
                 + unscaled.getDensity());
+        // inSampleSize first (a 5 px PNG rounds down to 2), then the density (2x).
+        BitmapFactory.Options half = new BitmapFactory.Options();
+        half.inSampleSize = 2;
+        Bitmap sampled = BitmapFactory.decodeResource(res, R.drawable.only_mdpi, half);
+        half.inScaled = false;
+        Bitmap sampledUnscaled = BitmapFactory.decodeResource(res, R.drawable.only_mdpi, half);
+        Log.d(TAG, "decodeResource sampled=" + sampled.getWidth() + "x" + sampled.getHeight()
+                + " density=" + sampled.getDensity() + " out=" + half.outWidth + " unscaled="
+                + sampledUnscaled.getWidth() + " density=" + sampledUnscaled.getDensity()
+                + " pixel=" + hex(sampled.getPixel(1, 1)));
         dot.setBounds(0, 0, 8, 8);
         dot.draw(c);
         mdpi.setBounds(20, 0, 20 + mdpi.getIntrinsicWidth(), mdpi.getIntrinsicHeight());
