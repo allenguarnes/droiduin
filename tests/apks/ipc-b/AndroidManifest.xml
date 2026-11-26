@@ -3,6 +3,7 @@
     package="com.example.ipc.b">
     <queries>
         <package android:name="com.example.ipc.a" />
+        <package android:name="com.example.ipc.c" />
     </queries>
     <application android:label="IPC B">
         <activity android:name=".MainActivity" android:exported="true">
@@ -11,5 +12,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name=".FireActivity" android:exported="true" />
     </application>
 </manifest>

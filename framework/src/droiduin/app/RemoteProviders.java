@@ -23,9 +23,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>Client side: {@link #get} asks the broker for an authority no provider here has and
  * wraps the binder it returns as a {@link Client}, a {@link ContentProvider} whose calls go
  * to the provider's process, so {@link android.content.ContentResolver} uses it like a local
- * one. Cursors come back whole (columns and rows in the reply: at most about 1 MB of rows,
- * Android's binder limit, with no windowing); {@code openFile} returns the descriptor the
- * provider opened.
+ * one. Cursors come back whole: columns and rows in the reply, or, past
+ * {@link #INLINE_ROWS_MAX} bytes of rows, the rows in a sealed memfd beside it, so a query
+ * isn't bound by the 1 MB of a binder call (Android pages such results through
+ * {@code CursorWindow}s); {@code openFile} returns the descriptor the provider opened.
  *
  * <p>Host side: {@link #publish} gives the broker a {@link Transport} for one of this app's
  * providers. Each call is checked with the broker first, as AOSP's
@@ -44,6 +45,10 @@ final class RemoteProviders {
 
     // Cursor values.
     private static final int NULL = 0, LONG = 1, DOUBLE = 2, STRING = 3, BLOB = 4;
+    // How a reply carries a cursor.
+    private static final int NO_CURSOR = 0, ROWS_INLINE = 1, ROWS_IN_FD = 2;
+    /** Most bytes of rows a reply carries itself. */
+    private static final int INLINE_ROWS_MAX = 256 * 1024;
 
     private static final ConcurrentHashMap<String, Client> sClients = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Transport> sTransports =
@@ -111,21 +116,24 @@ final class RemoteProviders {
             p.writeStringArray(projection);
             p.writeBundle(args);
             Parcel reply = call(QUERY, p);
+            Parcel rows = null;
             try {
-                if (reply.readInt() == 0) {
+                int form = reply.readInt();
+                if (form == NO_CURSOR) {
                     return null;
                 }
                 String[] columns = reply.createStringArray();
-                int rows = reply.readInt();
-                MatrixCursor cursor = new MatrixCursor(columns, Math.max(rows, 1));
+                int count = reply.readInt();
+                rows = form == ROWS_IN_FD ? readRows(reply.readFileDescriptor()) : reply;
+                MatrixCursor cursor = new MatrixCursor(columns, Math.max(count, 1));
                 Object[] row = new Object[columns.length];
-                for (int i = 0; i < rows; i++) {
+                for (int i = 0; i < count; i++) {
                     for (int j = 0; j < columns.length; j++) {
-                        row[j] = switch (reply.readInt()) {
-                            case LONG -> reply.readLong();
-                            case DOUBLE -> reply.readDouble();
-                            case STRING -> reply.readString();
-                            case BLOB -> reply.createByteArray();
+                        row[j] = switch (rows.readInt()) {
+                            case LONG -> rows.readLong();
+                            case DOUBLE -> rows.readDouble();
+                            case STRING -> rows.readString();
+                            case BLOB -> rows.createByteArray();
                             default -> null;
                         };
                     }
@@ -133,7 +141,28 @@ final class RemoteProviders {
                 }
                 return cursor;
             } finally {
+                if (rows != null && rows != reply) {
+                    rows.recycle();
+                }
                 reply.recycle();
+            }
+        }
+
+        /** The rows a provider put in a memfd, as a Parcel. */
+        private Parcel readRows(ParcelFileDescriptor fd) {
+            if (fd == null) {
+                throw new IllegalStateException("Provider " + mAuthority + " sent no rows");
+            }
+            try (ParcelFileDescriptor.AutoCloseInputStream in =
+                    new ParcelFileDescriptor.AutoCloseInputStream(fd)) {
+                // The writer's offset is shared with it: read from the start.
+                in.getChannel().position(0);
+                byte[] bytes = in.readAllBytes();
+                Parcel rows = Parcel.obtain();
+                rows.unmarshall(bytes, 0, bytes.length);
+                return rows;
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException("Provider " + mAuthority + " rows: " + e, e);
             }
         }
 
@@ -379,50 +408,69 @@ final class RemoteProviders {
         }
     }
 
-    /** Writes a cursor's columns and rows (and closes it); 0 for none. */
-    private static void writeCursor(Parcel p, Cursor c) {
+    /**
+     * Writes a cursor's columns, row count and rows (and closes it): the rows inline, or in a
+     * sealed memfd past {@link #INLINE_ROWS_MAX} bytes; {@code NO_CURSOR} for none.
+     */
+    private static void writeCursor(Parcel p, Cursor c) throws android.system.ErrnoException,
+            java.io.IOException {
         if (c == null) {
-            p.writeInt(0);
+            p.writeInt(NO_CURSOR);
             return;
         }
+        Parcel rows = Parcel.obtain();
         try {
-            p.writeInt(1);
             String[] columns = c.getColumnNames();
+            int count = writeRows(rows, c, columns);
+            boolean inline = rows.dataSize() <= INLINE_ROWS_MAX;
+            p.writeInt(inline ? ROWS_INLINE : ROWS_IN_FD);
             p.writeStringArray(columns);
-            int sizeAt = p.dataPosition();
-            p.writeInt(0);
-            int rows = 0;
-            c.moveToPosition(-1);
-            while (c.moveToNext()) {
-                for (int j = 0; j < columns.length; j++) {
-                    switch (c.getType(j)) {
-                        case Cursor.FIELD_TYPE_INTEGER -> {
-                            p.writeInt(LONG);
-                            p.writeLong(c.getLong(j));
-                        }
-                        case Cursor.FIELD_TYPE_FLOAT -> {
-                            p.writeInt(DOUBLE);
-                            p.writeDouble(c.getDouble(j));
-                        }
-                        case Cursor.FIELD_TYPE_STRING -> {
-                            p.writeInt(STRING);
-                            p.writeString(c.getString(j));
-                        }
-                        case Cursor.FIELD_TYPE_BLOB -> {
-                            p.writeInt(BLOB);
-                            p.writeByteArray(c.getBlob(j));
-                        }
-                        default -> p.writeInt(NULL);
-                    }
-                }
-                rows++;
+            p.writeInt(count);
+            if (inline) {
+                p.appendFrom(rows, 0, rows.dataSize());
+                return;
             }
-            int end = p.dataPosition();
-            p.setDataPosition(sizeAt);
-            p.writeInt(rows);
-            p.setDataPosition(end);
+            java.io.FileDescriptor fd = android.system.Os.memfd_create("cursor",
+                    android.system.OsConstants.MFD_CLOEXEC);
+            // Owns fd from here (closed with the reply).
+            ParcelFileDescriptor memfd = ParcelFileDescriptor.dup(fd);
+            p.writeOwnedFileDescriptor(memfd);
+            // Not closed: that would close the descriptor, which the reply sends first.
+            new java.io.FileOutputStream(memfd.getFileDescriptor()).write(rows.marshall());
         } finally {
+            rows.recycle();
             c.close();
         }
+    }
+
+    /** Writes {@code c}'s rows: how many. */
+    private static int writeRows(Parcel p, Cursor c, String[] columns) {
+        int rows = 0;
+        c.moveToPosition(-1);
+        while (c.moveToNext()) {
+            for (int j = 0; j < columns.length; j++) {
+                switch (c.getType(j)) {
+                    case Cursor.FIELD_TYPE_INTEGER -> {
+                        p.writeInt(LONG);
+                        p.writeLong(c.getLong(j));
+                    }
+                    case Cursor.FIELD_TYPE_FLOAT -> {
+                        p.writeInt(DOUBLE);
+                        p.writeDouble(c.getDouble(j));
+                    }
+                    case Cursor.FIELD_TYPE_STRING -> {
+                        p.writeInt(STRING);
+                        p.writeString(c.getString(j));
+                    }
+                    case Cursor.FIELD_TYPE_BLOB -> {
+                        p.writeInt(BLOB);
+                        p.writeByteArray(c.getBlob(j));
+                    }
+                    default -> p.writeInt(NULL);
+                }
+            }
+            rows++;
+        }
+        return rows;
     }
 }

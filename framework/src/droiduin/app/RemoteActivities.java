@@ -30,6 +30,11 @@ final class RemoteActivities {
         return status == AmClient.RESULT_OK;
     }
 
+    /** A binder through which the broker delivers an activity's result to {@code caller}. */
+    static Binder resultReceiver(Activity caller) {
+        return new ResultTo(caller);
+    }
+
     /** Where the broker sends an activity's result. */
     private static final class ResultTo extends Binder {
         final Activity mCaller;

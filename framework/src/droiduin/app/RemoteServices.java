@@ -21,7 +21,10 @@ import java.util.concurrent.Executor;
  * broker with a {@link Dispatcher}, the connection's binder (AOSP's
  * {@code LoadedApk.ServiceDispatcher.InnerConnection}), on which the broker later calls
  * {@code connected} (the service's binder, or none: {@code onNullBinding}) and
- * {@code disconnected} (its process died: {@code onServiceDisconnected}).
+ * {@code disconnected} (its process died: {@code onServiceDisconnected}; a
+ * {@code BIND_AUTO_CREATE} binding is then connected again once the broker restarted the
+ * service). After droiduin-system restarted, connected bindings are disconnected and
+ * {@code BIND_AUTO_CREATE} ones bound again ({@link #reconnected}).
  *
  * <p>Host side: the broker's bind and unbind of one of this app's services for another app
  * become an ordinary binding of {@link Services}, whose connection publishes what
@@ -59,6 +62,11 @@ final class RemoteServices {
             }
         }
         boolean bound = AmClient.bindService(intent, d, flags);
+        if (bound) {
+            synchronized (sDispatchers) {
+                d.requests.add(new Object[] {new Intent(intent), flags});
+            }
+        }
         if (!bound) {
             synchronized (sDispatchers) {
                 if (d.bindings == 0) {
@@ -87,6 +95,40 @@ final class RemoteServices {
         return true;
     }
 
+    /**
+     * droiduin-system restarted and forgot every binding: clients' connected bindings are
+     * disconnected and {@code BIND_AUTO_CREATE} ones bound again; bindings this app hosted
+     * for other apps end (their clients bind again).
+     */
+    static void reconnected() {
+        java.util.ArrayList<Dispatcher> clients;
+        synchronized (sDispatchers) {
+            clients = new java.util.ArrayList<>(sDispatchers.values());
+        }
+        for (Dispatcher d : clients) {
+            ComponentName name = d.connected;
+            if (name != null) {
+                d.connected = null;
+                d.post(() -> d.mConnection.onServiceDisconnected(name));
+            }
+            java.util.ArrayList<Object[]> requests;
+            synchronized (sDispatchers) {
+                requests = new java.util.ArrayList<>(d.requests);
+            }
+            for (Object[] r : requests) {
+                int flags = (Integer) r[1];
+                if ((flags & Context.BIND_AUTO_CREATE) != 0 && !d.unbound) {
+                    AmClient.bindService((Intent) r[0], d, flags);
+                }
+            }
+        }
+        new Handler(android.os.Looper.getMainLooper()).post(() -> {
+            for (Long id : new java.util.ArrayList<>(sHosted.keySet())) {
+                hostUnbind(id);
+            }
+        });
+    }
+
     /** One client connection's binder. */
     private static final class Dispatcher extends Binder {
         final ServiceConnection mConnection;
@@ -94,6 +136,10 @@ final class RemoteServices {
         final Handler mMain;
         int bindings;
         volatile boolean unbound;
+        /** Each bindService: its intent and flags (guarded by sDispatchers). */
+        final java.util.ArrayList<Object[]> requests = new java.util.ArrayList<>();
+        /** The service it is connected to, if any. */
+        volatile ComponentName connected;
 
         Dispatcher(ServiceConnection connection, Executor executor, Handler main) {
             mConnection = connection;
@@ -123,6 +169,7 @@ final class RemoteServices {
             switch (code) {
                 case AmClient.CONNECTED -> {
                     IBinder binder = data.readStrongBinder();
+                    connected = name;
                     post(() -> {
                         if (binder != null) {
                             mConnection.onServiceConnected(name, binder);
@@ -131,7 +178,10 @@ final class RemoteServices {
                         }
                     });
                 }
-                case AmClient.DISCONNECTED -> post(() -> mConnection.onServiceDisconnected(name));
+                case AmClient.DISCONNECTED -> {
+                    connected = null;
+                    post(() -> mConnection.onServiceDisconnected(name));
+                }
                 default -> {
                     return false;
                 }

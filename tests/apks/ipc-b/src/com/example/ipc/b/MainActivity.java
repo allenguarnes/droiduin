@@ -21,7 +21,8 @@ import java.util.List;
 
 /**
  * Registers IIpc with droiduin-system as "com.example.ipc.b/ipc" (ServiceManager, by
- * reflection as apps reach it), says "ready", and serves until ipc-a calls die().
+ * reflection as apps reach it) and a runtime receiver of "com.example.ipc.b.HELLO" for other
+ * apps, says "ready", and serves until ipc-a calls die().
  */
 public class MainActivity extends Activity {
     private static final String TAG = "IpcB";
@@ -167,6 +168,14 @@ public class MainActivity extends Activity {
             Class.forName("android.os.ServiceManager")
                     .getMethod("addService", String.class, IBinder.class)
                     .invoke(null, "ipc", mService);
+            registerReceiver(new android.content.BroadcastReceiver() {
+                @Override
+                public void onReceive(android.content.Context context,
+                        android.content.Intent intent) {
+                    Log.d(TAG, "hello " + intent.getStringExtra("n"));
+                }
+            }, new android.content.IntentFilter("com.example.ipc.b.HELLO"),
+                    android.content.Context.RECEIVER_EXPORTED);
             Log.d(TAG, "ready uid in app range "
                     + (Process.myUid() > 10000 && Process.myUid() <= 19999));
         } catch (ReflectiveOperationException e) {

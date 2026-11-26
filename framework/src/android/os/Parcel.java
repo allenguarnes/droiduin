@@ -135,6 +135,8 @@ public final class Parcel {
     private int mSize;
     /** Live objects (binders, interfaces, file descriptors), written as their index. */
     private ArrayList<Object> mObjects;
+    /** What object indices read from here on count from ({@link #setReadObjectBase}). */
+    private int mObjectBase;
     private boolean mHasFds;
     /** Descriptors received from another process, closed on {@link #recycle}. */
     private ArrayList<ParcelFileDescriptor> mOwnedFds;
@@ -163,6 +165,7 @@ public final class Parcel {
         mPos = 0;
         mSize = 0;
         mObjects = null;
+        mObjectBase = 0;
         mHasFds = false;
         closeOwnedFds();
         if (mData.length > 64 * 1024) {
@@ -824,7 +827,20 @@ public final class Parcel {
 
     private Object readObject() {
         int i = readInt();
+        if (i >= 0) {
+            i += mObjectBase;
+        }
         return i < 0 || mObjects == null || i >= mObjects.size() ? null : mObjects.get(i);
+    }
+
+    /**
+     * Object indices read from here on count from {@code base} (0 to undo): a part of a
+     * parcel from another process whose objects come after another part's, as
+     * droiduin-system sends a PendingIntent's fill-in intent after its own.
+     */
+    @droiduin.Internal
+    public void setReadObjectBase(int base) {
+        mObjectBase = base;
     }
 
     public void writeStrongBinder(IBinder val) {
@@ -960,6 +976,16 @@ public final class Parcel {
     public void writeFileDescriptor(FileDescriptor val) {
         mHasFds |= val != null;
         writeObject(val);
+    }
+
+    /** Writes {@code fd}'s descriptor; this Parcel closes it when recycled. */
+    @droiduin.Internal
+    public void writeOwnedFileDescriptor(ParcelFileDescriptor fd) {
+        writeFileDescriptor(fd.getFileDescriptor());
+        if (mOwnedFds == null) {
+            mOwnedFds = new ArrayList<>();
+        }
+        mOwnedFds.add(fd);
     }
 
     public ParcelFileDescriptor readFileDescriptor() {

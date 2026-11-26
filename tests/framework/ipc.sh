@@ -30,7 +30,26 @@
 # ipc-c granted; has ipc-c send A's PendingIntent (to a receiver only A can reach; the creator
 # ipc-c sees is A); gets an activity result from ipc-c (a no-UI activity); then, ipc-c idle and
 # gone, an implicit broadcast wakes ipc-c's manifest receiver only with
-# FLAG_INCLUDE_STOPPED_PACKAGES (goAsync), and ipc-c exits idle again.
+# FLAG_INCLUDE_STOPPED_PACKAGES (goAsync), and ipc-c exits idle again. Along the way: a
+# query over 1 MB (rows in a memfd), and revoking one package's URI grant leaves another's.
+#
+# Then ipc-a's BrokerActivity, one step per run:
+# - pending: PendingIntents are records in the broker. ipc-a leaves ipc-c (kept running)
+#   PendingIntents for its own private receiver (mutable, updated after ipc-c got it), its
+#   private service and activity, and one it cancels (update, no-create rules checked), and
+#   exits; ipc-b's FireActivity has ipc-c send them: the creator, kinds and mutability come
+#   from the broker, the canceled one is refused, ipc-c can't cancel ipc-a's, and ipc-a,
+#   started in the background, gets the broadcast (with ipc-c's fill-in), the service start
+#   and the activity (headless) as its own;
+# - service-restart: ipc-c's process is killed while ipc-a is bound with BIND_AUTO_CREATE:
+#   ipc-a is disconnected, the broker restarts ipc-c, and ipc-a is connected again;
+# - display: from inside the test's own cage (wl-inject), ipc-a starts ipc-c's activity;
+#   the broker, started without a display, starts ipc-c on ipc-a's (its WAYLAND_DISPLAY);
+# - restart: ipc-b registered its service and a runtime receiver; the test kills the broker
+#   (the one of this test's prefix): ipc-b connects again and registers both again, and a new
+#   ipc-a finds the service and reaches the receiver. (URI grants are not restored: the
+#   broker forgets them, as Android does non-persistable grants on a reboot.)
+# The broker's idle memory and CPU are printed.
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
@@ -41,7 +60,7 @@ unset WAYLAND_DISPLAY DISPLAY
 sh tests/apks/ipc-b/build.sh > /dev/null
 sh tests/apks/ipc-a/build.sh > /dev/null
 sh tests/apks/ipc-c/build.sh > /dev/null
-cargo build -q -p droiduin -p system
+cargo build -q -p droiduin -p system -p wl-inject
 
 t=$PWD/target/framework-tests/ipc
 rm -rf "$t"
@@ -170,11 +189,14 @@ D/IpcA: stopped true
 D/IpcA: ordered result 2 a,c
 D/IpcA: pong from c
 D/IpcA: query 2 rows, first hello, provider saw me true
+D/IpcA: big query 3000 rows whole true
 D/IpcA: type vnd.android.cursor.dir/vnd.example.note
 D/IpcA: insert refused
 D/IpcA: file file from c
 D/IpcA: files before grant refused
 D/IpcA: granted secret
+D/IpcA: grant after revoking b true
+D/IpcA: revoked refused
 D/IpcA: ungranted refused
 D/IpcA: private receiver got pending intent
 D/IpcA: pending creator com.example.ipc.a mine true sent 1 delivered true
@@ -218,6 +240,114 @@ if ! flock -n "$clock" true; then
     echo "FAIL: ipc-c still runs after its idle exit" >&2
     fail=1
 fi
+
+# stopped <package>: waits until no process of it runs (its launch lock is free).
+stopped() {
+    lock="$DROIDUIN_ROOT/data/data/$1/.droiduin_launch.lock"
+    for _ in $(seq 120); do
+        flock -n "$lock" true && return 0
+        sleep 0.5
+    done
+    echo "FAIL: $1 still runs" >&2
+    fail=1
+    return 1
+}
+# logged <package> <count> <grep pattern options...>: waits until the package's background
+# logs have <count> matching lines; prints them.
+logged() {
+    pkg=$1 count=$2
+    shift 2
+    for _ in $(seq 120); do
+        [ "$(cat "$DROIDUIN_ROOT/log/$pkg.log"* 2> /dev/null | grep -c "$@")" -ge "$count" ] && break
+        sleep 0.5
+    done
+    cat "$DROIDUIN_ROOT/log/$pkg.log"* 2> /dev/null | grep "$@" | sort
+}
+step() { # step <name>: ipc-a's BrokerActivity step, headless.
+    timeout 300 $d run --framework target/framework -J-Ddroiduin.headless=1 \
+        com.example.ipc.a --component com.example.ipc.a.BrokerActivity --extra "step=$1" \
+        > "$t/step-$1.log" 2>&1 || {
+        echo "FAIL: ipc-a step $1 exited nonzero:" >&2
+        cat "$t/step-$1.log" >&2
+        fail=1
+    }
+    grep -e '^D/IpcA: ' -e '^E/IpcA: ' "$t/step-$1.log" || true
+}
+
+# PendingIntents sent after their creator exited.
+check pending "D/IpcA: pending update same true
+D/IpcA: pending no create found true missing true
+D/IpcA: pending held 4" "$(step pending)"
+stopped com.example.ipc.a
+timeout 300 $d run --framework target/framework -J-Ddroiduin.headless=1 \
+    com.example.ipc.b --component com.example.ipc.b.FireActivity > "$t/fire.log" 2>&1 || true
+check fire "D/IpcB: fired creator com.example.ipc.a kinds true mutable true sent 3 canceled refused cancel refused" \
+    "$(grep -e '^D/IpcB: ' -e '^E/IpcB: ' "$t/fire.log")"
+check "pending intents as ipc-a" "D/IpcA: pending service started s
+D/IpcA: private receiver got later v2 fill c
+D/IpcA: shown for pending intent" \
+    "$(logged com.example.ipc.a 3 -e '^D/IpcA: pending service' -e '^D/IpcA: private receiver' \
+        -e '^D/IpcA: shown for')"
+stopped com.example.ipc.a
+stopped com.example.ipc.c
+
+# A bound service restarted after its process died.
+check "service restart" \
+    "D/IpcA: service restart disconnected true connected again true new binder true echo true" \
+    "$(step service-restart)"
+stopped com.example.ipc.c
+
+# An activity the broker starts opens on the caller's display: ipc-a runs in the test's cage
+# (WAYLAND_DISPLAY as an absolute path, so the broker's runtime dir stays the test's).
+rt=$XDG_RUNTIME_DIR
+target/debug/wl-inject --log "$t/display.log" --step "wait-log ^D/IpcA:.display.started 120000" \
+    --step "wait-exit 120000" -- sh -c 'echo "socket $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+        WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" XDG_RUNTIME_DIR="$1" \
+        exec "$2" run --framework target/framework -J-Ddroiduin.headless=1 \
+        com.example.ipc.a --component com.example.ipc.a.BrokerActivity --extra step=display' \
+    sh "$rt" "$PWD/$d" > /dev/null 2>&1 || {
+    echo "FAIL: wl-inject (display step) failed:" >&2
+    cat "$t/display.log" >&2
+    fail=1
+}
+export XDG_RUNTIME_DIR="$rt"
+socket=$(sed -n 's/^socket //p' "$t/display.log")
+check "display of a started app" "D/IpcC: display $socket" \
+    "$(logged com.example.ipc.c 1 '^D/IpcC: display ')"
+stopped com.example.ipc.c
+
+# The broker killed while ipc-b runs: ipc-b registers again.
+start_b restart
+broker=""
+for p in $(pgrep -x droiduin-system || true); do
+    if tr '\0' '\n' < "/proc/$p/environ" 2> /dev/null | grep -qx "DROIDUIN_ROOT=$DROIDUIN_ROOT"; then
+        broker=$p
+    fi
+done
+if [ -n "$broker" ]; then
+    # Idle cost: memory, and CPU over 5 s with ipc-b connected and nothing happening.
+    ticks() { awk '{print $14 + $15}' "/proc/$broker/stat"; }
+    before=$(ticks)
+    sleep 5
+    echo "ipc: broker idle: $(grep VmRSS "/proc/$broker/status" | tr -s ' '), $(($(ticks) - before)) CPU ticks in 5 s"
+    kill "$broker"
+    for _ in $(seq 60); do
+        grep -q 'Connected to droiduin-system again' "$t/b-restart.log" && break
+        sleep 0.5
+    done
+    check "restart" "D/IpcA: restart found true
+D/IpcA: restart add 5" "$(step restart)"
+    for _ in $(seq 60); do
+        kill -0 "$bpid" 2> /dev/null || break
+        sleep 0.5
+    done
+    check "receiver after restart" "D/IpcB: hello again" "$(grep '^D/IpcB: hello' "$t/b-restart.log")"
+else
+    echo "FAIL: no droiduin-system of this test's prefix" >&2
+    fail=1
+fi
+kill "$bpid" 2> /dev/null || true
+bpid=""
 
 if [ $fail -ne 0 ]; then
     for f in "$t"/*.log "$DROIDUIN_ROOT"/log/*.log*; do

@@ -20,14 +20,24 @@
 //! asking the broker ([`DETACH`]), which refuses while work for it is under way, so nothing
 //! sent to it is lost. Starts that don't attach within [`START_TIMEOUT`] fail their work.
 //!
+//! An app started for an activity start gets the display environment of the connection that
+//! asked (its HELLO; else the latest one with a display), so its window opens where the caller
+//! runs even when the broker itself started without one (systemd); background starts keep
+//! the broker's own environment.
+//!
+//! Requests are up to 1 MB (Android's binder buffer); larger than a socket message they come
+//! as a memfd, and deliveries that large go out the same way.
+//!
 //! The parts: `services` (start, stop, bind), `broadcasts` (registered and manifest
 //! receivers, ordered results), `providers` (content providers and URI grants),
-//! `activities` (starts and results across apps, binder owners for `PendingIntent`).
+//! `activities` (starts and results across apps, binder owners), `pending` (`PendingIntent`
+//! records).
 
 mod activities;
 mod broadcasts;
 mod packages;
 mod parcel;
+mod pending;
 mod providers;
 mod services;
 
@@ -72,6 +82,10 @@ pub(crate) const ACTIVITY_RESULT: u32 = 17;
 pub(crate) const CHECK_PERMISSION: u32 = 18;
 pub(crate) const BINDER_OWNER: u32 = 19;
 pub(crate) const REVOKE_URI: u32 = 20;
+pub(crate) const PENDING_REGISTER: u32 = 21;
+pub(crate) const PENDING_SEND: u32 = 22;
+pub(crate) const PENDING_INFO: u32 = 23;
+pub(crate) const PENDING_CANCEL: u32 = 24;
 
 // Calls from it: to an application thread...
 const SCHEDULE_START_SERVICE: u32 = 1;
@@ -81,6 +95,7 @@ const SCHEDULE_UNBIND_SERVICE: u32 = 4;
 const SCHEDULE_RECEIVER: u32 = 5;
 const SCHEDULE_GET_PROVIDER: u32 = 6;
 const SCHEDULE_ACTIVITY: u32 = 7;
+const SCHEDULE_SEND_PENDING: u32 = 8;
 // ...to a service connection, a registered receiver, a result receiver.
 const CONNECTED: u32 = 1;
 const DISCONNECTED: u32 = 2;
@@ -97,8 +112,6 @@ const RESULT_FAILED: i32 = -3;
 const FRAMEWORK_ENV: &str = "DROIDUIN_FRAMEWORK";
 /// How long a started process has to attach.
 const START_TIMEOUT: Duration = Duration::from_secs(60);
-/// The largest request the activity manager keeps for later delivery.
-const PAYLOAD_MAX: usize = protocol::INLINE_MAX - 4096;
 
 /// An object of a kept request: a node the broker holds a reference on, a descriptor (its
 /// index in the payload's descriptors), or nothing (an entry the broker consumed).
@@ -153,6 +166,7 @@ pub(crate) struct Am {
     provider_waits: Table<providers::Wait>,
     grants: Vec<providers::Grant>,
     results: Table<activities::ResultTo>,
+    pending: Table<pending::Record>,
 }
 
 impl Am {
@@ -167,6 +181,7 @@ impl Am {
             provider_waits: Table::new(),
             grants: Vec::new(),
             results: Table::new(),
+            pending: Table::new(),
         }
     }
 
@@ -200,13 +215,41 @@ impl Broker {
         fds: &mut Vec<OwnedFd>,
     ) -> Result<(), Refusal> {
         let h = frame.header;
-        let oneway = h.flags & protocol::FLAG_ONEWAY != 0;
-        if h.flags & protocol::FLAG_DATA_IN_FD != 0 || frame.data.len() > PAYLOAD_MAX {
-            if !oneway {
-                self.result(from, h.txn, protocol::TOO_LARGE, None, &[]);
+        if h.flags & protocol::FLAG_DATA_IN_FD == 0 {
+            return self.am_request(from, frame, fds);
+        }
+        // The data is the last descriptor (`Frame::parse` checked it is there); its length
+        // is bounded by `protocol::MAX_DATA`.
+        let mut data = Vec::new();
+        let read = match fds.pop() {
+            Some(fd) => system::client::read_data_fd(&fd, h.data_len as usize, &mut data),
+            None => Err(std::io::ErrorKind::InvalidData.into()),
+        };
+        if read.is_err() {
+            if h.flags & protocol::FLAG_ONEWAY == 0 {
+                self.result(from, h.txn, protocol::BAD_FRAME, None, &[]);
             }
             return Ok(());
         }
+        let inline = Frame {
+            header: Header {
+                flags: h.flags & !protocol::FLAG_DATA_IN_FD,
+                ..h
+            },
+            objects: frame.objects,
+            data: &data,
+        };
+        self.am_request(from, &inline, fds)
+    }
+
+    fn am_request(
+        &mut self,
+        from: Id,
+        frame: &Frame,
+        fds: &mut Vec<OwnedFd>,
+    ) -> Result<(), Refusal> {
+        let h = frame.header;
+        let oneway = h.flags & protocol::FLAG_ONEWAY != 0;
         let Some(c) = self.conns.get(from) else {
             return Ok(());
         };
@@ -238,6 +281,12 @@ impl Broker {
             ACTIVITY_RESULT => self.am_activity_result(&caller, frame, &mut r, fds),
             CHECK_PERMISSION => self.am_check_permission(&mut r),
             BINDER_OWNER => return self.am_binder_owner(&caller, h.txn, frame, &mut r),
+            PENDING_REGISTER => {
+                return self.am_pending_register(&caller, h.txn, frame, &mut r, fds);
+            }
+            PENDING_SEND => self.am_pending_send(&caller, frame, &mut r, fds),
+            PENDING_INFO => self.am_pending_info(&caller, frame, &mut r),
+            PENDING_CANCEL => self.am_pending_cancel(&caller, frame, &mut r),
             _ => None,
         };
         if oneway {
@@ -409,8 +458,19 @@ impl Broker {
     }
 
     /// Calls `package`'s application thread now if its process is attached, else queues the
-    /// call and starts the process.
+    /// call and starts the process in the background.
     fn am_schedule(&mut self, package: &str, out: Outgoing) {
+        self.am_schedule_with(package, out, None);
+    }
+
+    /// [`Broker::am_schedule`], starting the process with display environment `env` (for an
+    /// activity start) when it doesn't run.
+    fn am_schedule_with(
+        &mut self,
+        package: &str,
+        out: Outgoing,
+        env: Option<Vec<(String, String)>>,
+    ) {
         let proc = self.am.procs.entry(package.to_owned()).or_default();
         if let (Some(conn), Some(thread), false) = (proc.conn, proc.thread, proc.detaching) {
             self.am_send(conn, thread, out.code, &out.data, &[], out.payload);
@@ -418,14 +478,30 @@ impl Broker {
         }
         proc.queue.push_back(out);
         if proc.conn.is_none() && proc.deadline.is_none() {
-            self.am_start_process(package);
+            self.am_start_process(package, env.as_deref());
         }
     }
 
-    /// Starts `package` in the background (see the module doc).
-    fn am_start_process(&mut self, package: &str) {
+    /// The display environment for an activity start `conn` asked for: its own, else the
+    /// latest one seen (a caller the broker started headless).
+    fn am_display_env(&self, conn: Id) -> Vec<(String, String)> {
+        match self.conns.get(conn) {
+            Some(c) if super::has_display(&c.env) => c.env.clone(),
+            _ => self.display.clone(),
+        }
+    }
+
+    /// Starts `package` in the background (see the module doc), with display environment
+    /// `env` in place of the broker's own when given.
+    fn am_start_process(&mut self, package: &str, env: Option<&[(String, String)]>) {
         let started = self.am.droiduin.as_ref().map(|droiduin| {
             let mut command = Command::new(droiduin);
+            if let Some(env) = env.filter(|e| !e.is_empty()) {
+                for name in protocol::DISPLAY_ENV {
+                    command.env_remove(name);
+                }
+                command.envs(env.iter().map(|(k, v)| (k, v)));
+            }
             command.args(["run", "--log", "--background"]);
             // The framework the apps of this broker run with (`droiduin run` exports it, and
             // the broker inherits it from the app that started it); else the prefix's.
@@ -608,8 +684,13 @@ impl Broker {
         self.am_receivers_died(conn);
         self.am_provider_waits_client_died(conn);
         self.am_results_caller_died(conn);
-        if restart {
-            self.am_start_process(package);
+        let starting = self
+            .am
+            .procs
+            .get(package)
+            .is_some_and(|p| p.deadline.is_some());
+        if restart && !starting {
+            self.am_start_process(package, None);
         }
         if self
             .am
@@ -631,7 +712,9 @@ impl Broker {
     }
 }
 
-/// Reads an intent summary (what `AmClient.writeIntent` writes before the Intent parcel).
+/// Reads an intent summary (what `AmClient.writeIntent` writes before the Intent parcel). An
+/// app's summary never announces a fill-in intent: only the broker writes those
+/// ([`write_intent`]).
 fn read_intent(r: &mut Reader) -> Option<Intent> {
     let action = r.string()?;
     let data = r.string()?;
@@ -648,6 +731,9 @@ fn read_intent(r: &mut Reader) -> Option<Intent> {
     for _ in 0..n {
         categories.extend(r.string()?);
     }
+    if r.int()? != -1 {
+        return None;
+    }
     Some(Intent {
         action,
         data,
@@ -657,6 +743,31 @@ fn read_intent(r: &mut Reader) -> Option<Intent> {
         component: component_package.zip(component_class),
         flags,
     })
+}
+
+/// Writes an intent summary: what [`read_intent`] reads, except that `fill` may announce a
+/// fill-in intent after the Intent parcel: its `Intent.fillIn` flags and the index of its
+/// first object entry (its parcel's own entries count from there).
+fn write_intent(w: &mut Writer, intent: &Intent, fill: Option<(u32, usize)>) {
+    let (component_package, component_class) = match &intent.component {
+        Some((p, c)) => (Some(p.as_str()), Some(c.as_str())),
+        None => (None, None),
+    };
+    w.string(intent.action.as_deref())
+        .string(intent.data.as_deref())
+        .string(intent.mime.as_deref())
+        .string(intent.package.as_deref())
+        .string(component_package)
+        .string(component_class)
+        .int(intent.flags as i32)
+        .int(intent.categories.len() as i32);
+    for c in &intent.categories {
+        w.string(Some(c));
+    }
+    match fill {
+        Some((flags, first_object)) => w.int(flags as i32).int(first_object as i32),
+        None => w.int(-1),
+    };
 }
 
 /// A broker id as the two ints of a parcel `long`.

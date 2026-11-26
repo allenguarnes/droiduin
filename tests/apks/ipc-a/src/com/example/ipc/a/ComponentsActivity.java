@@ -155,6 +155,15 @@ public class ComponentsActivity extends Activity {
         } else {
             log("query nothing");
         }
+        // Over Android's 1 MB per call.
+        Cursor big = getContentResolver().query(Uri.parse("content://" + C + ".notes/big"),
+                null, null, null, null);
+        boolean whole = big != null && big.moveToLast() && big.getString(1).length() == 400
+                && big.getString(1).startsWith("2999:");
+        log("big query " + (big != null ? big.getCount() : -1) + " rows whole " + whole);
+        if (big != null) {
+            big.close();
+        }
         log("type " + getContentResolver().getType(Uri.parse("content://" + C + ".notes/notes")));
         try {
             getContentResolver().insert(Uri.parse("content://" + C + ".notes/notes"), null);
@@ -185,6 +194,19 @@ public class ComponentsActivity extends Activity {
         Cursor secret = getContentResolver().query(Uri.parse("content://" + C + ".files/secret"),
                 null, null, null, null);
         log("granted " + (secret != null && secret.moveToFirst() ? secret.getString(0) : null));
+        // Revoking another package's grant leaves this one's; revoking this one's ends it.
+        revoke(b, "com.example.ipc.b");
+        Cursor kept = getContentResolver().query(Uri.parse("content://" + C + ".files/secret"),
+                null, null, null, null);
+        log("grant after revoking b " + (kept != null && kept.moveToFirst()));
+        revoke(b, getPackageName());
+        try {
+            getContentResolver().query(Uri.parse("content://" + C + ".files/secret"), null,
+                    null, null, null);
+            log("revoked allowed");
+        } catch (SecurityException e) {
+            log("revoked refused");
+        }
         try {
             getContentResolver().query(Uri.parse("content://" + C + ".files/other"), null, null,
                     null, null);
@@ -231,6 +253,17 @@ public class ComponentsActivity extends Activity {
         sendBroadcast(new Intent(C + ".WAKE").putExtra("n", 2)
                 .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES));
         log("woke");
+    }
+
+    /** Has ipc-c revoke {@code pkg}'s read grant on its files provider's secret. */
+    private void revoke(IBinder b, String pkg) throws Exception {
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        data.writeString(pkg);
+        data.writeString("content://" + C + ".files/secret");
+        b.transact(4, data, reply, 0);
+        data.recycle();
+        reply.recycle();
     }
 
     @Override

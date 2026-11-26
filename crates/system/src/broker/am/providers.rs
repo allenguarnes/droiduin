@@ -13,7 +13,8 @@
 //! Grants: `grantUriPermission`, and `FLAG_GRANT_READ/WRITE_URI_PERMISSION` on an intent's
 //! data delivered to another package, by the provider's own package (if the provider allows
 //! grants, `android:grantUriPermissions`) or by a holder of the same grant. They last until
-//! revoked or the broker exits (no persistable grants).
+//! revoked (every package's, or one package's) or the broker exits (no persistable grants;
+//! a broker restart loses them, as a reboot loses Android's non-persistable ones).
 
 use system::{index::GRANT_URIS, intent::Intent, intent::Uri, protocol};
 
@@ -260,19 +261,28 @@ impl Broker {
         Some(Writer::new().int(status).data.clone())
     }
 
-    /// `REVOKE_URI(uri, modeFlags)`: the provider's package ends grants on `uri` (and below).
+    /// `REVOKE_URI(uri, modeFlags, package)`: the provider's package ends grants on `uri`
+    /// (and below), every package's (`package` null) or only `package`'s.
     pub(super) fn am_revoke_uri(&mut self, caller: &Caller, r: &mut Reader) -> Option<Vec<u8>> {
         let uri = r.string()??;
         let mode = r.int()? as u32 & (GRANT_READ | GRANT_WRITE);
+        let package = r.string()?;
         let authority = Uri::parse(&uri).host.unwrap_or("").to_owned();
-        let owns = self
-            .am
-            .packages
+        let packages = &self.am.packages;
+        let owns = packages
             .provider(&authority)
             .is_some_and(|(p, _)| p.name == caller.package);
+        // Only that package's uid; an unknown package has no grants.
+        let target = match package {
+            Some(p) => match packages.get(&p) {
+                Some(p) => Some(p.uid),
+                None => return Some(Writer::new().int(i32::from(owns)).data.clone()),
+            },
+            None => None,
+        };
         if owns {
             self.am.grants.retain_mut(|g| {
-                if g.uri.starts_with(&uri) {
+                if g.uri.starts_with(&uri) && target.is_none_or(|uid| g.uid == uid) {
                     g.mode &= !mode;
                 }
                 g.mode != 0

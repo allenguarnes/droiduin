@@ -22,6 +22,56 @@ pub struct Intent {
     pub flags: u32,
 }
 
+/// `Intent.FILL_IN_ACTION`, `_DATA`, `_CATEGORIES`, `_COMPONENT`, `_PACKAGE`.
+pub const FILL_IN_ACTION: u32 = 1;
+pub const FILL_IN_DATA: u32 = 2;
+pub const FILL_IN_CATEGORIES: u32 = 4;
+pub const FILL_IN_COMPONENT: u32 = 8;
+pub const FILL_IN_PACKAGE: u32 = 16;
+
+impl Intent {
+    /// `Intent.filterEquals`: the same action, data, type, package, component and
+    /// categories (extras and flags don't count).
+    pub fn filter_equals(&self, other: &Intent) -> bool {
+        let same_categories = self.categories.len() == other.categories.len()
+            && self.categories.iter().all(|c| other.categories.contains(c));
+        self.action == other.action
+            && self.data == other.data
+            && self.mime == other.mime
+            && self.package == other.package
+            && self.component == other.component
+            && same_categories
+    }
+
+    /// `Intent.fillIn(other, flags)` on the parts the broker knows (the framework fills in
+    /// the rest, extras included, from the parcels): a part is taken from `other` when it is
+    /// unset here or `flags` allows overriding it; the component only with
+    /// [`FILL_IN_COMPONENT`]; flags are combined.
+    pub fn fill_in(&mut self, other: &Intent, flags: u32) {
+        if other.action.is_some() && (self.action.is_none() || flags & FILL_IN_ACTION != 0) {
+            self.action.clone_from(&other.action);
+        }
+        let other_data = other.data.is_some() || other.mime.is_some();
+        let own_data = self.data.is_some() || self.mime.is_some();
+        if other_data && (!own_data || flags & FILL_IN_DATA != 0) {
+            self.data.clone_from(&other.data);
+            self.mime.clone_from(&other.mime);
+        }
+        if !other.categories.is_empty()
+            && (self.categories.is_empty() || flags & FILL_IN_CATEGORIES != 0)
+        {
+            self.categories.clone_from(&other.categories);
+        }
+        if other.package.is_some() && (self.package.is_none() || flags & FILL_IN_PACKAGE != 0) {
+            self.package.clone_from(&other.package);
+        }
+        if other.component.is_some() && flags & FILL_IN_COMPONENT != 0 {
+            self.component.clone_from(&other.component);
+        }
+        self.flags |= other.flags;
+    }
+}
+
 /// The parts of a URI filters look at.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Uri<'a> {
@@ -241,6 +291,42 @@ fn mime_matches(filter: &str, mime: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fills_in_and_compares_as_android() {
+        let base = Intent {
+            action: Some("a".into()),
+            categories: vec!["x".into(), "y".into()],
+            component: Some(("p".into(), "p.C".into())),
+            flags: 1,
+            ..Intent::default()
+        };
+        let mut reordered = base.clone();
+        reordered.categories.reverse();
+        reordered.flags = 4;
+        assert!(base.filter_equals(&reordered));
+        let other = Intent {
+            action: Some("b".into()),
+            data: Some("content://h/1".into()),
+            package: Some("q".into()),
+            component: Some(("q".into(), "q.D".into())),
+            flags: 2,
+            ..Intent::default()
+        };
+        let mut filled = base.clone();
+        filled.fill_in(&other, 0);
+        // Set parts stay, unset ones are filled, the component only when allowed.
+        assert_eq!(filled.action.as_deref(), Some("a"));
+        assert_eq!(filled.data.as_deref(), Some("content://h/1"));
+        assert_eq!(filled.package.as_deref(), Some("q"));
+        assert_eq!(filled.component, base.component);
+        assert_eq!(filled.flags, 3);
+        assert!(!filled.filter_equals(&base));
+        let mut forced = base.clone();
+        forced.fill_in(&other, FILL_IN_ACTION | FILL_IN_COMPONENT);
+        assert_eq!(forced.action.as_deref(), Some("b"));
+        assert_eq!(forced.component, other.component);
+    }
 
     fn intent(action: &str, data: Option<&str>, mime: Option<&str>) -> Intent {
         Intent {

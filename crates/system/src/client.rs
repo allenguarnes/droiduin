@@ -53,25 +53,39 @@ pub fn socket_path(runtime_dir: &Path, prefix_root: &Path, default: bool) -> Pat
 }
 
 /// A connection for `package` (uid `uid`) to the broker at `socket`, starting `broker` (the
-/// `droiduin-system` executable, logging to `log`) when nothing listens there. Returns the
-/// connection, after the broker welcomed it, and the virtual pid it gave the process.
+/// `droiduin-system` executable, logging to `log`) when nothing listens there. `env` is the
+/// opener's display environment ([`display_env`]). Returns the connection, after the broker
+/// welcomed it, and the virtual pid it gave the process.
 pub fn open(
     socket: &Path,
     broker: &Path,
     log: &Path,
     uid: u32,
     package: &str,
+    env: &[(String, String)],
 ) -> io::Result<(OwnedFd, u32)> {
     let conn = connect(socket, broker, log)?;
-    match hello(&conn, uid, package) {
+    match hello(&conn, uid, package, env) {
         Ok(pid) => Ok((conn, pid)),
         // The broker was exiting idle as we connected: the next one takes this connect.
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
             let conn = connect(socket, broker, log)?;
-            hello(&conn, uid, package).map(|pid| (conn, pid))
+            hello(&conn, uid, package, env).map(|pid| (conn, pid))
         }
         Err(e) => Err(e),
     }
+}
+
+/// This process's [`protocol::DISPLAY_ENV`] variables (set, non-empty, short enough).
+pub fn display_env() -> Vec<(String, String)> {
+    protocol::DISPLAY_ENV
+        .iter()
+        .filter_map(|&name| {
+            let value = std::env::var(name).ok()?;
+            let ok = !value.is_empty() && value.len() <= protocol::ENV_VALUE_MAX;
+            ok.then(|| (name.to_owned(), value))
+        })
+        .collect()
 }
 
 fn connect(socket: &Path, broker: &Path, log: &Path) -> io::Result<OwnedFd> {
@@ -172,17 +186,25 @@ fn spawn(broker: &Path, listener: &OwnedFd, log: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Sends [`protocol::HELLO`] for `package` and waits for the welcome: the virtual pid.
-pub fn hello(conn: &OwnedFd, uid: u32, package: &str) -> io::Result<u32> {
+/// Sends [`protocol::HELLO`] for `package` with display environment `env` and waits for the
+/// welcome: the virtual pid.
+pub fn hello(conn: &OwnedFd, uid: u32, package: &str, env: &[(String, String)]) -> io::Result<u32> {
+    let mut data = package.as_bytes().to_vec();
+    for (name, value) in env {
+        data.push(0);
+        data.extend_from_slice(name.as_bytes());
+        data.push(b'=');
+        data.extend_from_slice(value.as_bytes());
+    }
     let header = Header {
         kind: protocol::HELLO,
         uid,
-        data_len: package.len() as u32,
+        data_len: data.len() as u32,
         ..Header::default()
     };
     let mut head = [0; HEADER_LEN];
     header.encode(&mut head);
-    send(conn, &mut head, package.as_bytes(), &[])?;
+    send(conn, &mut head, &data, &[])?;
     set_timeout(conn, Some(Duration::from_secs(10)))?;
     let mut buf = vec![0; HEADER_LEN];
     let mut fds = Vec::new();
@@ -233,7 +255,7 @@ pub fn send(conn: impl AsFd, head: &mut [u8], data: &[u8], fds: &[BorrowedFd]) -
 }
 
 /// A sealed memfd holding `data`.
-fn data_fd(data: &[u8]) -> io::Result<OwnedFd> {
+pub fn data_fd(data: &[u8]) -> io::Result<OwnedFd> {
     let fd = rustix::fs::memfd_create(
         "droiduin-parcel",
         MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,

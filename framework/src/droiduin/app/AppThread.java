@@ -10,7 +10,7 @@ import android.util.Log;
  * This process's application thread: the binder through which droiduin-system's activity
  * manager ({@link AmClient}) asks it to host the app's components for other apps (start,
  * stop, bind and unbind services, run manifest receivers, hand out a provider, start an
- * activity). Only the broker holds it, and every call is checked to come from the broker
+ * activity, send one of its PendingIntents another app sent). Only the broker holds it, and every call is checked to come from the broker
  * itself (the system uid it stamps its own calls with). Calls run on the main thread, as on
  * Android.
  *
@@ -67,6 +67,17 @@ public final class AppThread extends Binder {
         }
         idle();
         return sAttached;
+    }
+
+    /** Attaches again on a new connection to droiduin-system, if it was attached. */
+    static void reattach() {
+        synchronized (sLock) {
+            if (!sAttached) {
+                return;
+            }
+            sAttached = false;
+        }
+        attach();
     }
 
     /** Whether the process hosts components for other apps (it then outlives its task). */
@@ -168,6 +179,23 @@ public final class AppThread extends Binder {
                 android.content.Intent intent = AmClient.readIntent(data, loader)
                         .setComponent(new android.content.ComponentName(pkg, cls));
                 work = () -> Launcher.startForOtherApp(intent, caller, result);
+            }
+            case AmClient.SCHEDULE_SEND_PENDING -> {
+                // Another app sent a PendingIntent of this app: send it as this app.
+                int kind = data.readInt();
+                String permission = data.readString();
+                android.content.Intent intent = AmClient.readIntent(data, loader);
+                android.app.Application app = Services.application();
+                work = switch (kind) {
+                    case AmClient.PENDING_BROADCAST -> () -> app.sendBroadcast(intent, permission);
+                    case AmClient.PENDING_SERVICE -> () -> app.startService(intent);
+                    case AmClient.PENDING_FOREGROUND_SERVICE ->
+                            () -> app.startForegroundService(intent);
+                    default -> null;
+                };
+                if (work == null) {
+                    return false;
+                }
             }
             default -> {
                 return false;

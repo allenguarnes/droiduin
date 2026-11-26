@@ -70,6 +70,8 @@ struct Conn {
     uid: u32,
     pid: u32,
     package: String,
+    /// The opener's display environment (`protocol::DISPLAY_ENV` entries of its HELLO).
+    env: Vec<(String, String)>,
     /// Handle `h` is `handles[h - 1]`.
     handles: Vec<Option<Handle>>,
     free_handles: Vec<u32>,
@@ -87,8 +89,12 @@ struct Handle {
 }
 
 struct Node {
-    /// `None` once the owner's connection closed: calls fail as a dead object.
+    /// `None` once the owner's connection closed: calls fail as a dead object; also `None`
+    /// for the broker's own objects ([`Node::record`]).
     owner: Option<Id>,
+    /// The activity manager's `PendingIntent` record this node is the token of (a binder the
+    /// broker owns, as Android's `IIntentSender`; it never dies, it is canceled).
+    record: Option<Id>,
     cookie: u64,
     /// Handles holding it, plus service registrations.
     refs: u32,
@@ -127,6 +133,9 @@ pub(crate) struct Broker {
     nodes: Table<Node>,
     txns: Table<Txn>,
     services: HashMap<String, Id>,
+    /// The display environment of the latest connection that had one: for apps started
+    /// for a caller without a display of its own (an app the broker started headless).
+    display: Vec<(String, String)>,
     next_pid: u32,
     /// Connections to close after the current frame.
     closing: Vec<Id>,
@@ -154,6 +163,7 @@ impl Broker {
             nodes: Table::new(),
             txns: Table::new(),
             services: HashMap::new(),
+            display: Vec::new(),
             next_pid: 1,
             closing: Vec::new(),
             out: Vec::with_capacity(HEADER_LEN + protocol::MAX_OBJECTS * OBJECT_LEN),
@@ -195,6 +205,7 @@ impl Broker {
             uid: 0,
             pid: 0,
             package: String::new(),
+            env: Vec::new(),
             handles: Vec::new(),
             free_handles: Vec::new(),
             by_node: HashMap::new(),
@@ -277,9 +288,23 @@ impl Broker {
     }
 
     fn hello(&mut self, from: Id, frame: &Frame) -> Result<(), Refusal> {
-        let package = std::str::from_utf8(frame.data).map_err(|_| "package is not UTF-8")?;
+        let text = std::str::from_utf8(frame.data).map_err(|_| "HELLO is not UTF-8")?;
+        let mut parts = text.split('\0');
+        let package = parts.next().unwrap_or("");
         if package.is_empty() || package.len() > 255 || package.contains('/') {
             return Err("bad package name");
+        }
+        let mut env = Vec::new();
+        for entry in parts {
+            let (name, value) = entry.split_once('=').ok_or("bad HELLO environment")?;
+            let known = protocol::DISPLAY_ENV.contains(&name);
+            if !known || value.len() > protocol::ENV_VALUE_MAX || env.len() >= 16 {
+                return Err("bad HELLO environment");
+            }
+            env.push((name.to_owned(), value.to_owned()));
+        }
+        if has_display(&env) {
+            self.display.clone_from(&env);
         }
         let pid = self.next_pid;
         self.next_pid = self.next_pid.wrapping_add(1).max(1);
@@ -290,6 +315,7 @@ impl Broker {
         c.uid = frame.header.uid;
         c.pid = pid;
         c.package = package.to_owned();
+        c.env = env;
         let welcome = Header {
             kind: protocol::WELCOME,
             uid: c.uid,
@@ -313,7 +339,13 @@ impl Broker {
             return fail(self, protocol::BAD_HANDLE);
         };
         let Some(to) = self.nodes.get(node_id).and_then(|n| n.owner) else {
-            return fail(self, protocol::DEAD_OBJECT);
+            // A broker object answers pings; its calls go through the activity manager.
+            let status = match self.nodes.get(node_id).and_then(|n| n.record) {
+                Some(_) if h.code == PING_TRANSACTION => protocol::OK,
+                Some(_) => protocol::UNKNOWN_TRANSACTION,
+                None => protocol::DEAD_OBJECT,
+            };
+            return fail(self, status);
         };
         if !self.translate(from, to, frame) {
             let full = !self.room(from, to, frame.header.objects as usize);
@@ -462,6 +494,7 @@ impl Broker {
         }
         let node = self.nodes.insert(Node {
             owner: Some(conn),
+            record: None,
             cookie,
             refs: 0,
             sends: 0,
@@ -571,6 +604,10 @@ impl Broker {
         let Some(n) = self.nodes.remove(node) else {
             return;
         };
+        if let Some(record) = n.record {
+            self.am_pending_freed(record);
+            return;
+        }
         let Some(owner) = n.owner else { return };
         if let Some(c) = self.conns.get_mut(owner) {
             c.cookies.remove(&n.cookie);
@@ -588,7 +625,10 @@ impl Broker {
         let Some(node) = self.handle_node(conn, handle) else {
             return;
         };
-        let dead = self.nodes.get(node).is_none_or(|n| n.owner.is_none());
+        let dead = self
+            .nodes
+            .get(node)
+            .is_none_or(|n| n.owner.is_none() && n.record.is_none());
         if let Some(Some(e)) = self
             .conns
             .get_mut(conn)
@@ -693,8 +733,30 @@ impl Broker {
     }
 
     /// Sends `header` with `self.objects` (when `header.objects` says so), `data` and `fds`
-    /// to `to`, or queues it when its socket is full. A dead peer is closed after this frame.
-    fn send_header(&mut self, to: Id, header: Header, data: &[u8], fds: &mut Vec<OwnedFd>) {
+    /// to `to`, or queues it when its socket is full. Data that would make the message larger
+    /// than [`protocol::INLINE_MAX`] goes in a sealed memfd. A dead peer is closed after this
+    /// frame.
+    fn send_header(&mut self, to: Id, mut header: Header, data: &[u8], fds: &mut Vec<OwnedFd>) {
+        let mut data = data;
+        let objects = if header.objects > 0 {
+            self.objects.len()
+        } else {
+            0
+        };
+        if HEADER_LEN + objects * OBJECT_LEN + data.len() > protocol::INLINE_MAX {
+            match system::client::data_fd(data) {
+                Ok(fd) => {
+                    fds.push(fd);
+                    header.flags |= protocol::FLAG_DATA_IN_FD;
+                    data = &[];
+                }
+                Err(e) => {
+                    eprintln!("W/droiduin-system: no memfd for a large frame: {e}");
+                    self.closing.push(to);
+                    return;
+                }
+            }
+        }
         self.out.clear();
         self.out.resize(HEADER_LEN, 0);
         let mut head = [0u8; HEADER_LEN];
@@ -855,6 +917,15 @@ impl Broker {
     fn conn_ids(&self) -> Vec<Id> {
         self.conns.iter().map(|(id, _)| id).collect()
     }
+}
+
+/// `IBinder.PING_TRANSACTION`.
+const PING_TRANSACTION: u32 = u32::from_be_bytes(*b"_PNG");
+
+/// Whether display environment `env` names a display.
+fn has_display(env: &[(String, String)]) -> bool {
+    env.iter()
+        .any(|(name, _)| name == "WAYLAND_DISPLAY" || name == "DISPLAY")
 }
 
 /// One `sendmsg` of `head` and `data` with `fds`, without blocking.

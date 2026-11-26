@@ -14,6 +14,9 @@
             </intent-filter>
         </activity>
         <activity android:name=".ComponentsActivity" android:exported="true" />
+        <activity android:name=".BrokerActivity" android:exported="true" />
+        <activity android:name=".ShownActivity" android:exported="false" />
         <receiver android:name=".PrivateReceiver" android:exported="false" />
+        <service android:name=".PendingService" android:exported="false" />
     </application>
 </manifest>

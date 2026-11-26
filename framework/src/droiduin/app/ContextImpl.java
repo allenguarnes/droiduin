@@ -1146,14 +1146,15 @@ public final class ContextImpl extends Context {
     @Override
     public void revokeUriPermission(android.net.Uri p0, int p1) {
         if (android.os.ServiceManager.isConnected()) {
-            AmClient.revokeUri(p0, p1);
+            AmClient.revokeUri(p0, p1, null);
         }
     }
 
     @Override
     public void revokeUriPermission(String p0, android.net.Uri p1, int p2) {
-        // ponytail: revokes every app's grant on the URI, not only p0's.
-        revokeUriPermission(p1, p2);
+        if (p0 != null && android.os.ServiceManager.isConnected()) {
+            AmClient.revokeUri(p1, p2, p0);
+        }
     }
 
     @Override
