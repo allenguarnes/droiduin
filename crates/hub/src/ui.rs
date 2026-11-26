@@ -1,5 +1,5 @@
 //! The hub's visual system, shared by every page: the scrolling [`Page`] with its title, a
-//! [`section`] (heading and a short description), a [`Card`] of setting [`Row`]s, the
+//! [`section`] (heading and a short description) or a [`CollapsedSection`], a [`Card`] of setting [`Row`]s, the
 //! [`segmented`] choice, the [`menu_button`] choice, the [`AppIcon`], and the icons the hub
 //! draws ([`Assets`]). Pages build from these instead of styling their
 //! own, so spacing, type sizes and colors (all from the theme) match across pages and themes.
@@ -19,13 +19,14 @@ use gpui::{
     Window, div, img, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _,
+    ActiveTheme as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
     button::{Button, ButtonGroup, ButtonVariants as _},
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
     scroll::ScrollableElement as _,
     v_flex,
 };
+use gpui_kit_assets::IconName as Lucide;
 
 use crate::paths;
 
@@ -217,6 +218,85 @@ pub fn section(
             .child(div().text_base().font_semibold().child(title.into()))
             .child(muted(description, cx)),
     )
+}
+
+/// A [`section`] that starts collapsed, for settings rarely needed: its heading, with a
+/// chevron button, shows or hides its content (children). It stays open while the page
+/// shows it.
+#[derive(IntoElement)]
+pub struct CollapsedSection {
+    id: SharedString,
+    title: SharedString,
+    description: SharedString,
+    children: Vec<AnyElement>,
+}
+
+impl CollapsedSection {
+    pub fn new(
+        id: impl Into<SharedString>,
+        title: impl Into<SharedString>,
+        description: impl Into<SharedString>,
+    ) -> CollapsedSection {
+        CollapsedSection {
+            id: id.into(),
+            title: title.into(),
+            description: description.into(),
+            children: Vec::new(),
+        }
+    }
+}
+
+impl ParentElement for CollapsedSection {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for CollapsedSection {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state(self.id.clone(), cx, |_, _| false);
+        let open = *state.read(cx);
+        let toggle = move |cx: &mut App| {
+            state.update(cx, |o, cx| {
+                *o = !*o;
+                cx.notify();
+            })
+        };
+        let toggle_too = toggle.clone();
+        let verb = if open { "Hide" } else { "Show" };
+        v_flex()
+            .gap_3()
+            .child(
+                h_flex()
+                    .id(self.id.clone())
+                    .gap_3()
+                    .cursor_pointer()
+                    .on_click(move |_, _, cx| toggle(cx))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .gap_1()
+                            .child(div().text_base().font_semibold().child(self.title.clone()))
+                            .child(muted(self.description, cx)),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("{}-toggle", self.id)))
+                            .icon(Icon::new(match open {
+                                true => Lucide::ChevronDown,
+                                false => Lucide::ChevronRight,
+                            }))
+                            .small()
+                            .ghost()
+                            .accessibility_label(format!("{verb} {}", self.title))
+                            .tooltip(verb)
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                toggle_too(cx);
+                            }),
+                    ),
+            )
+            .when(open, |d| d.children(self.children))
+    }
 }
 
 /// A bordered list of rows, with a divider between them and an optional header (a title

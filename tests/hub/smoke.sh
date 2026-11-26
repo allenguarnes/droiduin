@@ -15,8 +15,8 @@
 # started with an APK hands it to the running one (single instance) and exits.
 # Run 4: `--page app:com.example.hello` opens hello's page; its "Install other
 # apps" switch on, the Samsung Galaxy S24 as its device identity, Don't allow
-# for its notifications and Remove for a folder it
-# keeps from the file chooser, then on the Privacy page "Ask each time" for new
+# for its notifications, Remove for a folder it keeps from the file chooser and 1 GB
+# as its memory limit (Advanced), then on the Privacy page "Ask each time" for new
 # requests and Tokyo as the custom location reach permissions.toml.
 # Run 7 (after run 4): on the Windows page, "Remember each app's last size" off,
 # Tablet as the default size, the desktop's title bar and the touchpad swipe as Back off;
@@ -251,7 +251,9 @@ grep -qx 'locales = "de"' "$root/prefix/data/system/permissions.toml" || {
 # (990,454), the Device identity menu button at (916,669), whose menu opens
 # upward to fit, with Samsung Galaxy S24 at (920,646); its only permission (Notifications) has Don't allow at (961,259);
 # answering it drops the "Not asked yet" note, so the kept folder's Remove is
-# clicked scrolled to the page's end, at (971,367). On Privacy, "Ask each time"
+# clicked scrolled to the page's end, at (971,283). Scrolled to the end again, the collapsed
+# Advanced section's chevron is at (1012,632); opened and scrolled to the end, its Memory
+# limit menu is at (935,611), 1 GB at (903,619). On Privacy, "Ask each time"
 # is at (416,239), Tokyo at (878,413).
 perms=$root/prefix/data/system/permissions.toml
 mkdir -p "$root/Kept"
@@ -270,8 +272,18 @@ click 961 259
 wait-log "^hub: com.example.hello notifications = deny"
 scroll 600 400 0 30
 wait 500
-click 971 367
+click 971 283
 wait-log "^hub: com.example.hello: removed .*/Kept"
+wait 300
+click 1012 632
+wait 300
+scroll 600 400 0 30
+wait 500
+click 935 611
+wait 500
+screenshot $root/advanced.png
+click 903 619
+wait-log "^hub: com.example.hello memory limit = 1024 MB"
 click 82 110
 wait-log "^hub: page Privacy"
 wait 300
@@ -285,7 +297,7 @@ EOF
 run_hub permissions --page app:com.example.hello
 ! grep -q Kept "$perms" || { echo "FAIL: the removed folder is still kept" >&2; exit 1; }
 for line in 'new_requests = "ask"' 'stand_in_place = "Tokyo"' 'stand_in_location = "35.6812,139.7671"' \
-    'notifications = "deny"' 'install_packages = "true"' 'device = "galaxy_s24"'; do
+    'notifications = "deny"' 'install_packages = "true"' 'device = "galaxy_s24"' 'max_heap = "1024"'; do
     grep -qF "$line" "$perms" || { echo "FAIL: permissions.toml lacks $line" >&2; cat "$perms" >&2; exit 1; }
 done
 # Run 7: window sizes. On Windows, the Remember switch is at (990,508), the default size's
@@ -296,8 +308,8 @@ done
 # is at (958,400), and once chosen its ratio menu at (377,528), Cinema at (350,673). At the
 # end again (five ratios), "Restore defaults…" is at (940,244) and the dialog's Restore
 # defaults at (692,212). hello is the only app in the list, at y=204. Its page scrolled to
-# the end shows the Window section's Locked ratio at (958,390), and once it is chosen, the
-# ratio menu under it at (377,390), 16:9 at (350,507).
+# the end shows the Window section's Locked ratio at (958,306), and once it is chosen, the
+# ratio menu under it at (377,306), 16:9 at (350,423).
 cat > "$root/windows.steps" << EOF
 wait-log "^hub: first frame" 20000
 wait 500
@@ -352,15 +364,15 @@ wait-log "^hub: app page com.example.hello"
 wait 500
 scroll 600 400 0 30
 wait 500
-click 958 390
+click 958 306
 wait-log "^hub: com.example.hello window = ratio:9:16"
 wait 300
 scroll 600 400 0 30
 wait 500
 screenshot $root/app-window-ratio.png
-click 377 390
+click 377 306
 wait 300
-click 350 507
+click 350 423
 wait-log "^hub: com.example.hello window = ratio:16:9"
 wait 300
 screenshot $root/app-window.png
@@ -532,7 +544,7 @@ fi
 # Run 10: microG. Opened at its entry (scrolled to its top), Download is at (410,255); the
 # notice then pushes the card down, its "I understand, download" at (453,473); once
 # installed, Check files is at (377,255), Remove at (471,255). On microG's app page scrolled
-# to its end, "Manage in Components" (instead of Uninstall) is at (919,622).
+# to its end, "Manage in Components" (instead of Uninstall) is at (919,538).
 if command -v python3 > /dev/null; then
     release=$root/microg-release
     mkdir -p "$release/files"
@@ -567,7 +579,7 @@ wait 600
 scroll 700 400 0 40
 wait 600
 screenshot $root/microg-app-page.png
-click 919 622
+click 919 538
 wait-log "^hub: apps: manage microg in Components"
 wait-log "^hub: components: showing microg"
 wait 800
@@ -621,7 +633,7 @@ grep -q '^com\.example\.intents	' "$root/prefix/data/system/packages.list" || {
     exit 1
 }
 # Run 5: links. On Link B's page scrolled to its end, examplescheme's Make
-# default is at (955,378); on the Links page, the Default button of the first
+# default is at (955,294); on the Links page, the Default button of the first
 # app's row covers (1003,270), the second's (1003,327).
 links=$root/links
 mkdir -p "$links/prefix/data/system" "$links/xdg/applications" "$links/config"
@@ -640,7 +652,7 @@ wait-log "^hub: app page org.example.linkB"
 wait 500
 scroll 600 400 0 30
 wait 500
-click 955 378
+click 955 294
 wait-log "^hub: links: examplescheme now opened by Some..droiduin-org.example.linkB.desktop"
 click 82 146
 wait-log "^hub: page Links"

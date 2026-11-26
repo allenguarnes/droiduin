@@ -1,7 +1,8 @@
 //! The Apps page: installed packages (icon, label, package, version) with a search filter,
 //! and each app's own page: its permission answers, special access (Install other apps,
 //! Full access, see `sandbox`), its language (`language`), links, kept files and folders,
-//! and its data. Actions run the
+//! and its data, then a collapsed Advanced section (its memory limit, `settings::heap`).
+//! Actions run the
 //! `droiduin` CLI (launch, uninstall, install) or clear an app's data; their progress shows
 //! in an output card. The list reloads when `packages.list` changes.
 //!
@@ -9,7 +10,8 @@
 //! its window is up, then "Show" (a launch of a running app brings it forward); a tag says
 //! Running or Crashed, and a crashed app's page says why, with its log. A running (or
 //! launching) app's page has Force stop, which after a confirmation ends all its processes
-//! (`droiduin stop`), even when it hangs; the app then counts as stopped, not crashed.
+//! (`droiduin stop`), even when it hangs; the app then counts as stopped, not crashed. An
+//! app that crashed out of Java heap points to its memory limit.
 //!
 //! A package without a desktop entry has no launcher activity (`droiduin install` writes
 //! entries for apps only): it is an add-on, such as a plugin its app installed through its
@@ -118,6 +120,8 @@ pub struct AppsPage {
     runs: Runs,
     /// The open app's Window section.
     window_size: Entity<crate::windows::AppWindow>,
+    /// This machine's RAM in MB, which bounds the memory limits offered.
+    ram_mb: Option<u64>,
 }
 
 impl AppsPage {
@@ -177,6 +181,7 @@ impl AppsPage {
             search,
             output: None,
             window_size,
+            ram_mb: settings::heap::ram_mb(),
         }
     }
 
@@ -564,7 +569,7 @@ impl AppsPage {
             Card::new().child(
                 Row::new("The app crashed")
                     .leading(Icon::new(Lucide::TriangleAlert).text_color(cx.theme().danger))
-                    .description(why)
+                    .description(crash_note(why))
                     .control(buttons),
             ),
         )
@@ -766,6 +771,52 @@ impl AppsPage {
                     }),
             ),
         )
+        .when(!add_on, |page| {
+            page.child(
+                ui::CollapsedSection::new(
+                    format!("advanced-{}", p.name),
+                    "Advanced",
+                    "Settings few apps need.",
+                )
+                .child(Card::new().child(self.memory_limit(&p.name, cx))),
+            )
+        })
+    }
+
+    /// The memory limit row of `package`: the choices this machine allows.
+    fn memory_limit(&self, package: &str, cx: &mut Context<Self>) -> Row {
+        use settings::heap;
+        const LABEL: &str = "Memory limit";
+        let chosen = self.prefs.read(cx).permissions().max_heap(package);
+        let current = heap::limit(chosen, self.ram_mb);
+        let choices: Vec<u32> = heap::choices(self.ram_mb).collect();
+        let labels = choices
+            .iter()
+            .map(|&mb| match mb == heap::DEFAULT_MB {
+                true => format!("{} (default)", heap::label(mb)).into(),
+                false => heap::label(mb).into(),
+            })
+            .collect();
+        let selected = choices.iter().position(|&mb| mb == current).unwrap_or(0);
+        let (prefs, owned) = (self.prefs.clone(), package.to_owned());
+        Row::new(LABEL)
+            .description(
+                "How much memory the app may use for its data. Raise it only if the app runs \
+                 out of memory. Takes effect the next time the app starts.",
+            )
+            .control(ui::menu_button(
+                SharedString::from(format!("memory-limit-{package}")),
+                LABEL,
+                labels,
+                selected,
+                move |i, _, cx| {
+                    let mb = choices[i];
+                    eprintln!("hub: {owned} memory limit = {mb} MB");
+                    prefs.update(cx, |p, cx| {
+                        p.edit_permissions(cx, |ps| ps.set_max_heap(&owned, mb))
+                    });
+                },
+            ))
     }
 
     /// `p`'s declared permission groups, each with its answer; for an add-on, only when it
@@ -905,6 +956,18 @@ fn details(p: &Package, kind: &Kind) -> String {
 
 /// Whether `p` matches the search box: its label or package name contains `query`,
 /// ignoring case. An empty query matches everything.
+/// The crash card's description for crash reason `why`: when the app ran out of Java heap,
+/// where to raise its memory limit.
+fn crash_note(why: SharedString) -> SharedString {
+    match why.contains("OutOfMemoryError: Java heap space") {
+        true => format!(
+            "{why}. It ran out of memory: you can raise its memory limit under Advanced, below."
+        )
+        .into(),
+        false => why,
+    }
+}
+
 fn matches(p: &Package, query: &str) -> bool {
     let query = query.to_lowercase();
     p.label.to_lowercase().contains(&query) || p.name.to_lowercase().contains(&query)
@@ -945,6 +1008,14 @@ mod tests {
             installer: None,
             uid: None,
         }
+    }
+
+    #[test]
+    fn heap_crashes_point_to_the_memory_limit() {
+        let oom = crash_note("java.lang.OutOfMemoryError: Java heap space".into());
+        assert!(oom.ends_with("raise its memory limit under Advanced, below."));
+        let other = "java.lang.OutOfMemoryError: Metaspace";
+        assert_eq!(crash_note(other.into()), other);
     }
 
     #[test]

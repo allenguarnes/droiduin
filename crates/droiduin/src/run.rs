@@ -122,7 +122,7 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         args = rest;
     }
-    let (vm_args, rest) = VmArgs::parse(args)?;
+    let (mut vm_args, rest) = VmArgs::parse(args)?;
     let [target, intent_opts @ ..] = rest else {
         return Err(USAGE.into());
     };
@@ -234,6 +234,10 @@ pub fn run(args: &[String]) -> Result<()> {
     };
     // Before the cache, which would otherwise record for a JDK that cannot run the app.
     jvm::check_version(&java_home)?;
+    // Ahead of the command line's options, so a `-J-Xmx` there wins; it shapes the cache.
+    if let Some(opt) = raised_heap(&prefix, &manifest.package) {
+        vm_args.opts.insert(0, opt);
+    }
     let aot = cds::AotCache::new(&app_dir, &java_home, &class_path, &jar.path, &vm_args.opts);
     let (mut opts, cds) = aot.opts(jar.current, headless)?;
     // Wall-clock launch time, for the framework's time-to-first-frame log.
@@ -471,6 +475,18 @@ fn resolve_target(prefix: &Prefix, target: &str) -> Result<PathBuf> {
     }
 }
 
+/// The `-Xmx` option of `package`'s raised memory limit (`settings::heap`), as the user
+/// chose it on its hub page and this machine allows; `None` for the default (in
+/// [`VM_FLAGS`]).
+fn raised_heap(prefix: &Prefix, package: &str) -> Option<String> {
+    let chosen = settings::Permissions::load(&settings::permissions_path(&prefix.root))
+        .inspect_err(|e| eprintln!("W/droiduin: permissions: {e}"))
+        .ok()?
+        .max_heap(package);
+    let mb = settings::heap::limit(chosen, settings::heap::ram_mb());
+    (mb != settings::heap::DEFAULT_MB).then(|| format!("-Xmx{mb}m"))
+}
+
 /// The class path of an app's VM: `framework/framework.jar`, then the jars of the shared
 /// `libraries` it uses (the framework's `ApplicationInfo.sharedLibraryFiles` reads them back
 /// from it).
@@ -485,6 +501,12 @@ pub(crate) fn class_path(framework: &Path, libraries: &[PathBuf]) -> OsString {
 
 /// The tuning options every app VM starts with, before the `-J` ones (which override them).
 /// They shape the AOT cache too, so `cds` names and creates it with them.
+///
+/// - `-Xmx512m`: the app's memory limit (`settings::heap::DEFAULT_MB`), Android's `largeHeap`
+///   size, unless the user raised it ([`raised_heap`]). The JVM's default is a quarter of
+///   RAM (16 GB here): libraries that size caches from `Runtime.maxMemory()` (an `LruCache` of
+///   an eighth) could grow to gigabytes, and G1 sizes its structures for that heap.
+///   ActivityManager's large memory class reports it.
 ///
 /// Measured for settled RSS (`tests/bench/memory.sh --gpu`, medians, JDK 25, 64 GB machine;
 /// OpenCalc / Markor / Feeder / NewPipe at about 230 / 275 / 395 / 405 MB before):
@@ -522,6 +544,7 @@ pub(crate) fn class_path(framework: &Path, libraries: &[PathBuf]) -> OsString {
 /// for startup: `-XX:+UseSerialGC` (raised RSS), `-XX:TieredStopAtLevel=1` (46% slower CPU
 /// work), `-XX:-UsePerfData`, `-Xss256k`, `-XX:MaxMetaspaceSize`.
 pub(crate) const VM_FLAGS: &[&str] = &[
+    "-Xmx512m",
     "-Xms16m",
     "-XX:TrimNativeHeapInterval=5000",
     "-XX:+IgnoreUnrecognizedVMOptions",
@@ -562,4 +585,26 @@ pub(crate) fn app_vm(
 fn exit_vm(env: &mut JNIEnv) -> Result<()> {
     env.call_static_method("java/lang/System", "exit", "(I)V", &[JValue::Int(0)])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_limit_is_the_default_unless_raised() {
+        let default = format!("-Xmx{}m", settings::heap::DEFAULT_MB);
+        assert!(VM_FLAGS.contains(&default.as_str()));
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/droiduin-tests/heap");
+        let _ = fs::remove_dir_all(&root);
+        let prefix = Prefix { root };
+        assert_eq!(raised_heap(&prefix, "a.b"), None);
+        let path = settings::permissions_path(&prefix.root);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        settings::update_permissions(&path, |p| p.set_max_heap("a.b", 1024)).unwrap();
+        // 1 GB is allowed on any machine with 4 GB of RAM.
+        assert_eq!(raised_heap(&prefix, "a.b").as_deref(), Some("-Xmx1024m"));
+        assert_eq!(raised_heap(&prefix, "c.d"), None);
+        fs::remove_dir_all(&prefix.root).unwrap();
+    }
 }
