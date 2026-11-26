@@ -52,7 +52,7 @@ if [ -z "${DROIDUIN_MICROG_OFFLINE:-}" ]; then
     [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
     [ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
     sh tests/apks/gmsclient/build.sh > /dev/null
-    cargo build -q -p droiduin -p system -p wl-inject
+    sh tests/build.sh -p droiduin -p system -p wl-inject
     empty=$PWD/target/framework-tests/microg-run-empty
     mkdir -p "$empty"
     # Root in a new user namespace to make the network namespace and hide the resolver
