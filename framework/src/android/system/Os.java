@@ -13,7 +13,7 @@ import java.nio.file.Path;
  * ({@code Environment.hostPath}). Files owned by the host user report the app's uid and gid,
  * as an app's own files do on Android. The environment is the process's with
  * {@link #setenv}/{@link #unsetenv} applied on top; native code does not see those changes.
- * Sockets other than {@link #socketpair}, polling and exec are not implemented.
+ * Sockets other than {@link #socketpair} and exec are not implemented.
  */
 public final class Os {
     private static final int PAGE_SIZE = 4096;
@@ -273,8 +273,26 @@ public final class Os {
         nPipe(read, write);
         return new java.io.FileDescriptor[] {read, write};
     }
+    /**
+     * poll(2) over the structs up to the first null one (Android allows trailing nulls); a
+     * null or closed {@code fd} is skipped. Sets each struct's {@code revents}; an interrupted
+     * call resumes with the time left.
+     */
     public static int poll(android.system.StructPollfd[] p0, int p1) throws android.system.ErrnoException {
-        throw new droiduin.NotImplemented("android.system.Os#poll(android.system.StructPollfd[],int)");
+        int count = 0;
+        while (count < p0.length && p0[count] != null) count++;
+        java.io.FileDescriptor[] fds = new java.io.FileDescriptor[count];
+        short[] events = new short[count];
+        short[] revents = new short[count];
+        for (int i = 0; i < count; i++) {
+            fds[i] = p0[i].fd;
+            events[i] = p0[i].events;
+        }
+        int rc = nPoll(fds, events, revents, p1);
+        for (int i = 0; i < count; i++) {
+            p0[i].revents = revents[i];
+        }
+        return rc;
     }
     public static void posix_fallocate(java.io.FileDescriptor p0, long p1, long p2) throws android.system.ErrnoException {
         nPosixFallocate(p0, p1, p2);
@@ -641,6 +659,9 @@ public final class Os {
             throws ErrnoException;
     private static native void nKill(int pid, int signal) throws ErrnoException;
     private static native int nUmask(int mask);
+    private static native int nPoll(java.io.FileDescriptor[] fds, short[] events,
+            short[] revents, int timeoutMs)
+            throws ErrnoException;
 
     /** The app's uid or gid for the host user's, else {@code id}. */
     private static synchronized int appId(int id, boolean uid) throws IOException {

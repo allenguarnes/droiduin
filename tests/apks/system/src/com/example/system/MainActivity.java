@@ -598,8 +598,19 @@ public class MainActivity extends Activity {
             } catch (android.system.ErrnoException e) {
                 badDomain = android.system.OsConstants.errnoName(e.errno);
             }
+            // poll: nothing to read yet, then one end readable; a trailing null is skipped.
+            android.system.StructPollfd in = new android.system.StructPollfd();
+            in.fd = b;
+            in.events = (short) android.system.OsConstants.POLLIN;
+            android.system.StructPollfd[] fds = {in, null};
+            int idle = android.system.Os.poll(fds, 0);
+            short idleEvents = in.revents;
+            new java.io.FileOutputStream(a).write('!');
+            int ready = android.system.Os.poll(fds, 1000);
             Log.d(TAG, "os socketpair valid=" + a.valid() + "," + b.valid() + " read="
-                    + new String(got, 0, n, "UTF-8") + " bad=" + badDomain);
+                    + new String(got, 0, n, "UTF-8") + " bad=" + badDomain + " poll=" + idle
+                    + "," + idleEvents + "," + ready + ","
+                    + (in.revents == android.system.OsConstants.POLLIN));
             android.system.Os.close(a);
             android.system.Os.close(b);
             file.delete();
@@ -1408,6 +1419,13 @@ public class MainActivity extends Activity {
                 + " config=" + config.reqTouchScreen + "," + config.reqKeyboardType + ","
                 + config.reqInputFeatures + "," + config.getGlEsVersion()
                 + " archived=" + pm.getArchivedPackage(getPackageName());
+        java.util.List<String> holding = new java.util.ArrayList<>();
+        for (android.content.pm.PackageInfo p : pm.getPackagesHoldingPermissions(
+                new String[] {"android.permission.READ_SMS", "android.permission.BLUETOOTH"}, 0)) {
+            holding.add(p.packageName);
+        }
+        line += " holding=" + holding + "," + pm.getPackagesHoldingPermissions(
+                new String[] {"android.permission.READ_SMS"}, 0).size();
         try {
             android.content.pm.verify.domain.DomainVerificationUserState state =
                     domains.getDomainVerificationUserState(getPackageName());
