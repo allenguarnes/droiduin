@@ -103,7 +103,7 @@ impl Gen<'_, '_> {
             let Trampoline { handler, label, .. } = self.tramps[k];
             self.c.bind(label);
             match self.insns[handler].1 {
-                Insn::MoveException { dst } => self.store(REF, dst),
+                Insn::MoveException { dst } => self.def(handler, dst, REF),
                 _ => self.c.pop(),
             }
             self.c.goto(self.labels[handler]);

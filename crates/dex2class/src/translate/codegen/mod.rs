@@ -5,9 +5,9 @@
 //!   use. Parameters are allocated first, in order, so they land in the JVM
 //!   parameter slots (receiver in slot 0; in a constructor that reuses the receiver
 //!   register before its super call, slot 0 is the ghost of `MethodTypes::ghost`).
-//! - **Defs** store into every category the value is still valid in at the next
-//!   instruction (from the inferred frames), so ambiguous constants get a typed
-//!   copy per category. **Uses** load the category the consumer needs. A use
+//! - **Defs** store into every category the value is still valid and live in at the
+//!   next instruction (from the inferred frames), so ambiguous constants get a typed
+//!   copy per category something reads; a dead value is popped. **Uses** load the category the consumer needs. A use
 //!   that needs a specific class of a reference whose type paths disagree on
 //!   (frames say `java/lang/Object`) gets a `checkcast`.
 //! - **Exceptions:** JVM ranges cover only the code of dex instructions that can
