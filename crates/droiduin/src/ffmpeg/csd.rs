@@ -199,6 +199,40 @@ pub(crate) fn usac_frame_length(asc: &[u8]) -> Option<usize> {
         .copied()
 }
 
+/// The picture size a VP9 key frame's uncompressed header gives (VP9 bitstream spec 6.2),
+/// or `None` for another frame or a damaged header. VP9 has no csd to read it from.
+pub(crate) fn vp9_key_frame_size(frame: &[u8]) -> Option<(u32, u32)> {
+    let mut bits = Bits::new(frame);
+    if bits.take(2)? != 2 {
+        return None;
+    }
+    let profile = bits.take(1)? | bits.take(1)? << 1;
+    if profile == 3 {
+        bits.take(1)?;
+    }
+    // show_existing_frame, then frame_type (0: key frame).
+    if bits.take(1)? != 0 || bits.take(1)? != 0 {
+        return None;
+    }
+    // show_frame, error_resilient_mode, then the sync code.
+    bits.take(2)?;
+    if bits.take(24)? != 0x49_83_42 {
+        return None;
+    }
+    if profile >= 2 {
+        bits.take(1)?;
+    }
+    // color_space (7: RGB), color_range and, for profiles 1 and 3, subsampling.
+    let rgb = bits.take(3)? == 7;
+    let odd = profile & 1 == 1;
+    bits.take(match (rgb, odd) {
+        (false, true) => 4,
+        (false, false) | (true, true) => 1,
+        (true, false) => 0,
+    })?;
+    Some((bits.take(16)? + 1, bits.take(16)? + 1))
+}
+
 /// MSB-first bit reader.
 struct Bits<'a> {
     b: &'a [u8],
@@ -370,6 +404,15 @@ mod tests {
         );
         assert_eq!(from_encoder("aac", &[0x12, 0x10]), vec![vec![0x12, 0x10]]);
         assert!(from_encoder("vp8", &[]).is_empty());
+    }
+
+    #[test]
+    fn vp9_key_frame_sizes() {
+        // libvpx's first frame of a 1080x1920 stream (profile 0); then an inter frame.
+        let key = [0x82, 0x49, 0x83, 0x42, 0x00, 0x43, 0x70, 0x77, 0xf6, 0x08];
+        assert_eq!(vp9_key_frame_size(&key), Some((1080, 1920)));
+        assert_eq!(vp9_key_frame_size(&[0x86, 0x00, 0x40]), None);
+        assert_eq!(vp9_key_frame_size(&key[..6]), None);
     }
 
     #[test]

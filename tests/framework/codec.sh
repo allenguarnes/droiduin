@@ -48,7 +48,8 @@
 # compositor no longer shows nor sends frame callbacks, runs at (at least 70% of) the rate
 # with it shown: the decoder never waits on the display. Both rates are printed.
 # Feed playback (live, in a cage, PlaybackActivity): a 1080x1920 video into a TextureView for
-# 5 s reaches the view; frame counts, latency, CPU and memory are printed.
+# 5 s reaches the view while two more decoders stay alive beside it, the older one replaced
+# each second (a feed's preloaded players); frame counts, latency, CPU and memory are printed.
 # The encoder probe runs once per prefix and machine configuration: the first run probes and
 # caches the result (data/system/media_codecs.toml), and a second run, which only lists the
 # encoders, reads the cache and lists the same ones. The first-query times of both are printed.
@@ -330,7 +331,8 @@ if ! grep -qx 'D/Video: hidden valid=true fullRate=true' "$hlog"; then
     exit 1
 fi
 # Feed-style playback (live, in a headless cage): 1080x1920 at 30 fps through MediaCodec into
-# a TextureView for 5 s; frames must reach the view. Its frame counts, release-to-view latency,
+# a TextureView for 5 s, beside two preloaded decoders of which one is replaced each second;
+# frames must reach the view and decoders must have been replaced. Its frame counts, release-to-view latency,
 # CPU and memory are printed, not compared.
 plog=$root/playback.log
 cat > "$root/playback.steps" <<'STEPS'
@@ -340,13 +342,14 @@ STEPS
 timeout -k 10 120 target/debug/wl-inject --size 540x960 --log "$plog" \
     --script "$root/playback.steps" -- env DROIDUIN_ROOT="$root" target/debug/droiduin run \
     --framework target/framework -J-Ddroiduin.density=1 -J-Dplayback.seconds=5 \
+    -J-Dplayback.preloads=2 \
     tests/apks/codec/build/codec.apk --component .PlaybackActivity || {
     echo "FAIL: the playback run failed:" >&2
     cat "$plog" >&2
     exit 1
 }
-if ! grep -q '^D/Playback: summary .* shown=[1-9]' "$plog"; then
-    echo "FAIL: no TextureView frames in playback:" >&2
+if ! grep -q '^D/Playback: summary .* shown=[1-9].* preloaded=[3-9]' "$plog"; then
+    echo "FAIL: no TextureView frames in playback, or its preloaded decoders stalled:" >&2
     grep '^D/Playback\|^E/' "$plog" >&2 || cat "$plog" >&2
     exit 1
 fi

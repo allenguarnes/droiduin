@@ -31,6 +31,11 @@ import java.util.concurrent.atomic.AtomicLong;
  * ({@code [heap]} resident, RSS), the frames released to the surface, the frames that reached
  * the view, frames dropped for lateness, and the mean time from releasing a frame to the view
  * having it ({@code D/Playback}); then a summary line and {@code D/Playback: done}.
+ *
+ * <p>With {@code -Dplayback.preloads=N}, N more decoders stay alive beside it as a feed's
+ * preloaded players do: every {@code -Dplayback.swipe} ms (default 1000) the oldest is released
+ * and a new one decodes the first half second of the next of the {@code surf-*} assets. The
+ * summary then counts the decoders made ({@code preloaded=}).
  */
 public class PlaybackActivity extends Activity {
     private static final String TAG = "Playback";
@@ -44,6 +49,8 @@ public class PlaybackActivity extends Activity {
     private final AtomicInteger mLatencies = new AtomicInteger();
     private final CountDownLatch mSurfaceReady = new CountDownLatch(1);
     private volatile Surface mSurface;
+    private volatile boolean mPlaying = true;
+    private final AtomicInteger mPreloaded = new AtomicInteger();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -95,6 +102,16 @@ public class PlaybackActivity extends Activity {
         }
         setContentView(view);
         int seconds = Integer.getInteger("playback.seconds", 20);
+        int preloads = Integer.getInteger("playback.preloads", 0);
+        if (preloads > 0) {
+            new Thread(() -> {
+                try {
+                    preload(preloads, Integer.getInteger("playback.swipe", 1000));
+                } catch (Throwable t) {
+                    Log.e(TAG, "preload failed", t);
+                }
+            }, "PreloadTest").start();
+        }
         new Thread(() -> {
             try {
                 play(seconds, surfaceView);
@@ -217,13 +234,73 @@ public class PlaybackActivity extends Activity {
         c.stop();
         c.release();
         ex.release();
+        mPlaying = false;
         Log.d(TAG, "summary view=" + (surfaceView ? "surface" : "texture") + " seconds="
                 + seconds + " released=" + released + " shown=" + mShown.get() + " dropped="
-                + dropped + " heapMaxKb=" + maxHeap + " heapMeanKb="
+                + dropped + " preloaded=" + mPreloaded.get() + " heapMaxKb=" + maxHeap + " heapMeanKb="
                 + sumHeap / Math.max(1, samples) + " rssMaxKb=" + maxRss + " rssMeanKb="
                 + sumRss / Math.max(1, samples) + " cpuPct="
                 + (cpuTicks() - cpu0) / Math.max(1, seconds) + " latencyMeanUs="
                 + sumLatencyNs / Math.max(1, latencies) / 1000);
+    }
+
+    /** Keeps {@code alive} decoders that each decoded the start of a video; see the class. */
+    private void preload(int alive, int swipeMs) throws Exception {
+        java.util.ArrayList<String> assets = new java.util.ArrayList<>();
+        for (String name : getAssets().list("")) {
+            if (name.startsWith("surf-")) {
+                assets.add(name);
+            }
+        }
+        java.util.ArrayDeque<MediaCodec> codecs = new java.util.ArrayDeque<>();
+        while (mPlaying) {
+            if (codecs.size() == alive) {
+                MediaCodec old = codecs.removeFirst();
+                old.stop();
+                old.release();
+            }
+            codecs.addLast(preloadOne(assets.get(mPreloaded.getAndIncrement() % assets.size())));
+            SystemClock.sleep(codecs.size() < alive ? 50 : swipeMs);
+        }
+        for (MediaCodec c : codecs) {
+            c.release();
+        }
+    }
+
+    /** A started decoder that has decoded the first 15 frames of {@code asset}. */
+    private MediaCodec preloadOne(String asset) throws Exception {
+        MediaExtractor ex = new MediaExtractor();
+        try (AssetFileDescriptor afd = getAssets().openFd(asset)) {
+            ex.setDataSource(afd);
+        }
+        MediaFormat f = ex.getTrackFormat(0);
+        ex.selectTrack(0);
+        MediaCodec c = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME));
+        c.configure(f, null, null, 0);
+        c.start();
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        long give = SystemClock.uptimeMillis() + 5000;
+        for (int frames = 0, fed = 0; frames < 15 && SystemClock.uptimeMillis() < give; ) {
+            int i = fed < 40 ? c.dequeueInputBuffer(TIMEOUT_US) : -1;
+            if (i >= 0) {
+                int n = ex.readSampleData(c.getInputBuffer(i), 0);
+                if (n < 0) {
+                    fed = 40;
+                    c.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                } else {
+                    fed++;
+                    c.queueInputBuffer(i, 0, n, ex.getSampleTime(), ex.getSampleFlags());
+                    ex.advance();
+                }
+            }
+            int o = c.dequeueOutputBuffer(info, TIMEOUT_US);
+            if (o >= 0) {
+                c.releaseOutputBuffer(o, false);
+                frames++;
+            }
+        }
+        ex.release();
+        return c;
     }
 
     /** Resident kB of the {@code [heap]} mapping (glibc's main arena). */

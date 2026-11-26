@@ -139,6 +139,11 @@ functions! {
         av_packet_free: fn(*mut Ptr);
         av_packet_unref: fn(Ptr);
         av_packet_side_data_new: fn(*mut Ptr, *mut c_int, c_int, usize, c_int) -> Ptr;
+        av_parser_init: fn(c_int) -> Ptr;
+        av_parser_parse2: fn(
+            Ptr, Ptr, *mut *mut u8, *mut c_int, *const u8, c_int, i64, i64, i64
+        ) -> c_int;
+        av_parser_close: fn(Ptr);
     }
     avformat {
         avformat_version: fn() -> c_uint;

@@ -6,6 +6,11 @@
 //! input still becomes extradata. One `AVPacket` and one `AVFrame` are reused for the whole
 //! life of the decoder.
 //!
+//! A video decoder gets the threads its picture size and frame rate call for (`threads.rs`),
+//! read from its first packet. A stream that grows past them (adaptive streaming keeps one
+//! `MediaCodec` across resolutions) gets a new context at the key frame that starts the larger
+//! pictures; the old one drains first, so frames still come out in order.
+//!
 //! xHE-AAC (AAC object type 42) goes to the system FDK decoder when there is one (`fdk.rs`):
 //! FFmpeg's lacks USAC's speech mode. Without FDK, an audio packet FFmpeg doesn't implement
 //! (`AVERROR_PATCHWELCOME`) becomes a frame of silence, warned about once, so playback keeps
@@ -17,6 +22,7 @@ use super::{
     api::{self, Api, ChannelLayout, Ptr},
     csd, fdk,
     layout::{self, frame, packet},
+    threads,
 };
 
 /// An Android decoder type and the FFmpeg codec behind it.
@@ -151,7 +157,8 @@ enum Held {
     Silence(i64),
 }
 
-/// `BUFFER_FLAG_CODEC_CONFIG` / `BUFFER_FLAG_END_OF_STREAM`.
+/// `BUFFER_FLAG_KEY_FRAME` / `BUFFER_FLAG_CODEC_CONFIG` / `BUFFER_FLAG_END_OF_STREAM`.
+const FLAG_KEY: i32 = 1;
 pub(crate) const FLAG_CONFIG: i32 = 2;
 pub(crate) const FLAG_EOS: i32 = 4;
 
@@ -166,6 +173,10 @@ pub(crate) struct Decoder {
     stream: Ptr,
     /// `AVCodecContext *`, null until the first data buffer.
     ctx: Ptr,
+    /// Decoding threads of `ctx` (video).
+    threads: usize,
+    /// The context `ctx` replaced for more threads, while frames remain in it; else null.
+    retiring: Ptr,
     params: Params,
     /// Codec config buffers seen before opening.
     csd: Vec<Vec<u8>>,
@@ -275,6 +286,8 @@ impl Decoder {
             av_codec,
             stream: std::ptr::null_mut(),
             ctx: std::ptr::null_mut(),
+            threads: 0,
+            retiring: std::ptr::null_mut(),
             params,
             csd,
             pkt,
@@ -315,7 +328,7 @@ impl Decoder {
         }
     }
 
-    fn open(&mut self) -> Result<(), String> {
+    fn open(&mut self, first: &[u8]) -> Result<(), String> {
         let asc = self.aac_config();
         if let Some(asc) = asc
             && csd::aac_object_type(asc) == Some(42)
@@ -324,38 +337,91 @@ impl Decoder {
             self.fdk = Some(fdk?);
             return Ok(());
         }
-        self.open_ffmpeg()
+        self.open_ffmpeg(first)
     }
 
-    fn open_ffmpeg(&mut self) -> Result<(), String> {
+    /// Opens FFmpeg's decoder for the stream that starts with packet `first`.
+    fn open_ffmpeg(&mut self, first: &[u8]) -> Result<(), String> {
         // Silence lasts a USAC frame until FFmpeg has decoded one.
         self.audio_samples = self
             .aac_config()
             .and_then(csd::usac_frame_length)
             .unwrap_or(1024);
+        let ctx = self.context()?;
+        // Ours from here, so a failure below still frees it.
+        self.ctx = ctx;
+        self.threads = self.threads_for(ctx, first);
+        self.start(ctx, self.threads)
+    }
+
+    /// A context for the stream, not yet open.
+    fn context(&self) -> Result<Ptr, String> {
         let api = self.api;
-        let video = self.video;
         // SAFETY: fresh FFmpeg objects; extradata is av_malloc'd with zeroed padding and owned
         // by the parameters, then copied by avcodec_parameters_to_context.
         unsafe {
-            let ctx = (api.avcodec_alloc_context3)(self.av_codec);
+            let mut ctx = (api.avcodec_alloc_context3)(self.av_codec);
             if ctx.is_null() {
                 return Err("out of memory".into());
             }
-            self.ctx = ctx;
-            if !self.stream.is_null() {
-                self.check((api.avcodec_parameters_to_context)(ctx, self.stream))?;
+            let ret = if self.stream.is_null() {
+                self.build_parameters(ctx)
             } else {
-                self.check(self.build_parameters(ctx))?;
+                (api.avcodec_parameters_to_context)(ctx, self.stream)
+            };
+            if ret < 0 {
+                (api.avcodec_free_context)(&mut ctx);
             }
-            if video {
-                // Frame and slice threads, as many as cores; one thread when live.
-                (api.av_opt_set_int)(ctx, c"threads".as_ptr(), i64::from(self.live), 0);
+            self.check(ret).map(|()| ctx)
+        }
+    }
+
+    /// The threads to decode the pictures that start at packet `first` with (video); `ctx` is
+    /// a context from [`context`](Self::context). One when live: frame threads delay frames.
+    fn threads_for(&self, ctx: Ptr, first: &[u8]) -> usize {
+        if !self.video || self.live {
+            return 1;
+        }
+        // SAFETY: an unopened context of our codec with its parameters.
+        let size = unsafe { threads::picture(self.api, ctx, self.name, self.id, first) };
+        threads::count(self.name, size, threads::cores())
+    }
+
+    /// Opens `ctx`, a context from [`context`](Self::context), with `threads` threads.
+    fn start(&self, ctx: Ptr, threads: usize) -> Result<(), String> {
+        let api = self.api;
+        // SAFETY: an unopened context of our codec; option names exist on AVCodecContext.
+        unsafe {
+            if self.video {
+                (api.av_opt_set_int)(ctx, c"threads".as_ptr(), threads as i64, 0);
             }
             (api.av_opt_set)(ctx, c"pkt_timebase".as_ptr(), c"1/1000000".as_ptr(), 0);
-            let ret = (api.avcodec_open2)(ctx, self.av_codec, std::ptr::null_mut());
-            self.check(ret)
+            self.check((api.avcodec_open2)(
+                ctx,
+                self.av_codec,
+                std::ptr::null_mut(),
+            ))
         }
+    }
+
+    /// Before key frame `key` goes in: when its pictures need more threads than the open
+    /// context has, a new context takes over from this packet on and the old one drains.
+    fn grow(&mut self, key: &[u8]) {
+        let api = self.api;
+        let Ok(mut ctx) = self.context() else {
+            return;
+        };
+        let threads = self.threads_for(ctx, key);
+        // SAFETY: `ctx` is ours until it replaces the open one; a null packet starts draining.
+        unsafe {
+            if threads <= self.threads || self.start(ctx, threads).is_err() {
+                (api.avcodec_free_context)(&mut ctx);
+                return;
+            }
+            (api.avcodec_send_packet)(self.ctx, std::ptr::null_mut());
+        }
+        self.retiring = std::mem::replace(&mut self.ctx, ctx);
+        self.threads = threads;
     }
 
     /// Sets up `ctx` from the csd buffers and [`Params`].
@@ -426,7 +492,7 @@ impl Decoder {
                 self.eos_pending = true;
                 return Ok(true);
             }
-            self.open()?;
+            self.open(data)?;
         }
         if let Some(fdk) = &mut self.fdk {
             return fdk.queue(data, pts_us, flags & FLAG_EOS != 0);
@@ -435,6 +501,14 @@ impl Decoder {
             return Ok(false);
         }
         if !data.is_empty() {
+            if flags & FLAG_KEY != 0
+                && self.video
+                && !self.live
+                && self.threads < threads::MAX
+                && self.retiring.is_null()
+            {
+                self.grow(data);
+            }
             let api = self.api;
             // SAFETY: the packet is ours; FFmpeg copies non-refcounted data before returning.
             let ret = unsafe {
@@ -504,6 +578,17 @@ impl Decoder {
         let api = self.api;
         let mut ret;
         loop {
+            if !self.retiring.is_null() {
+                // SAFETY: an open, draining context and our frame; freed once it is empty.
+                unsafe {
+                    ret = (api.avcodec_receive_frame)(self.retiring, self.frame);
+                    if ret < 0 {
+                        (api.avcodec_free_context)(&mut self.retiring);
+                        continue;
+                    }
+                }
+                break;
+            }
             // SAFETY: an open context and our frame.
             ret = unsafe { (api.avcodec_receive_frame)(self.ctx, self.frame) };
             if ret == api::EAGAIN && self.eos_pending {
@@ -743,9 +828,12 @@ impl Decoder {
         if let Some(fdk) = &mut self.fdk {
             fdk.flush();
         }
-        if !self.ctx.is_null() {
-            // SAFETY: an open context.
-            unsafe { (self.api.avcodec_flush_buffers)(self.ctx) };
+        // SAFETY: our contexts: one draining (its frames are dropped too), one open.
+        unsafe {
+            (self.api.avcodec_free_context)(&mut self.retiring);
+            if !self.ctx.is_null() {
+                (self.api.avcodec_flush_buffers)(self.ctx);
+            }
         }
     }
 }
@@ -756,6 +844,7 @@ impl Drop for Decoder {
         // SAFETY: our objects, freed once (the free functions accept null).
         unsafe {
             (api.avcodec_free_context)(&mut self.ctx);
+            (api.avcodec_free_context)(&mut self.retiring);
             (api.avcodec_parameters_free)(&mut self.stream);
             (api.av_frame_free)(&mut self.frame);
             (api.av_packet_free)(&mut self.pkt);
@@ -1005,7 +1094,7 @@ mod tests {
         // FFmpeg alone: the speech-mode frames are silent, the rest decode. FFmpeg before
         // 9.1 refuses this stream when it opens it.
         let mut d = Decoder::new(aac, params, vec![asc.clone()]).unwrap();
-        match d.open_ffmpeg() {
+        match d.open_ffmpeg(&[]) {
             Ok(()) => {
                 let (frames, samples, rms, zero) = decode_xhe(&mut d);
                 assert_eq!((frames, samples), (22, 22 * 2048));
@@ -1021,6 +1110,124 @@ mod tests {
             assert_eq!((frames, samples, zero), (22, 22 * 2048, 0));
             assert!((rms - 0.185).abs() < 0.02, "rms {rms}");
         }
+    }
+
+    /// The access units of a raw H.264 stream of `frames` `size` pictures at `fps`, made with
+    /// the ffmpeg CLI (each starts with an access unit delimiter; no B-frames, a key frame
+    /// every 5), or `None` without the CLI or libx264.
+    fn h264_units(size: &str, fps: u32, frames: u32) -> Option<Vec<Vec<u8>>> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(format!("decoder-{size}-{}.h264", std::process::id()));
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-loglevel", "error", "-y", "-f", "lavfi", "-i"])
+            .arg(format!("testsrc2=s={size}:r={fps}"))
+            .args(["-frames:v", &frames.to_string(), "-c:v", "libx264"])
+            .args(["-preset", "ultrafast", "-g", "5", "-bf", "0"])
+            .args(["-x264-params", "aud=1", "-f", "h264"])
+            .arg(&file)
+            .status()
+            .is_ok_and(|s| s.success());
+        let data = std::fs::read(&file).ok();
+        let _ = std::fs::remove_file(&file);
+        let data = data.filter(|_| made)?;
+        let aud = [0, 0, 0, 1, 9];
+        let mut starts: Vec<usize> = (0..data.len())
+            .filter(|&i| data[i..].starts_with(&aud))
+            .collect();
+        starts.push(data.len());
+        Some(
+            starts
+                .windows(2)
+                .map(|w| data[w[0]..w[1]].to_vec())
+                .collect(),
+        )
+    }
+
+    /// Collects the frames that are ready as (pts, width).
+    fn drain(d: &mut Decoder, out: &mut Vec<(i64, i32)>) {
+        let mut buf = vec![0u8; i420_size(3840, 2160)];
+        loop {
+            match d.receive().unwrap() {
+                Received::Format(_) => {}
+                Received::Frame { pts_us, .. } => {
+                    let Format::Video { width, .. } = d.format() else {
+                        panic!("not video");
+                    };
+                    d.copy(&mut buf).unwrap();
+                    out.push((pts_us, width));
+                }
+                Received::Again | Received::End => break,
+            }
+        }
+    }
+
+    /// Queues `units` (key frames flagged when `flag_keys`) with pts from `pts` on, and
+    /// collects the frames that come out.
+    fn play(
+        d: &mut Decoder,
+        units: &[Vec<u8>],
+        pts: i64,
+        flag_keys: bool,
+        out: &mut Vec<(i64, i32)>,
+    ) {
+        for (i, unit) in units.iter().enumerate() {
+            // A key frame's unit carries the SPS (NAL type 7).
+            let key = unit.windows(5).any(|w| w == [0, 0, 0, 1, 0x67]);
+            let flags = if key && flag_keys { FLAG_KEY } else { 0 };
+            while !d.queue(unit, pts + i as i64, flags).unwrap() {
+                drain(d, out);
+            }
+            drain(d, out);
+        }
+    }
+
+    #[test]
+    fn video_threads_follow_the_stream() {
+        if api::api().is_none() {
+            return;
+        }
+        let (Some(small), Some(large)) = (
+            h264_units("320x240", 30, 10),
+            h264_units("3840x2160", 60, 10),
+        ) else {
+            eprintln!("skipped: no ffmpeg CLI with libx264");
+            return;
+        };
+        assert_eq!((small.len(), large.len()), (10, 10));
+        let avc = CODECS.iter().find(|c| c.short == "avc").unwrap();
+        let most = threads::MAX.min(threads::cores());
+        let end = |d: &mut Decoder, out: &mut Vec<(i64, i32)>| {
+            d.queue(&[], 0, FLAG_EOS).unwrap();
+            drain(d, out);
+        };
+
+        // The first packet sets the threads; larger pictures at a flagged key frame get a
+        // new context, and every frame still comes out, in order.
+        let mut d = Decoder::new(avc, Params::default(), Vec::new()).unwrap();
+        let mut out = Vec::new();
+        play(&mut d, &small, 0, true, &mut out);
+        assert_eq!(d.threads, 1);
+        play(&mut d, &large, 10, true, &mut out);
+        assert_eq!(d.threads, most);
+        end(&mut d, &mut out);
+        assert!(d.retiring.is_null());
+        let want: Vec<(i64, i32)> = (0..20)
+            .map(|i| (i, if i < 10 { 320 } else { 3840 }))
+            .collect();
+        assert_eq!(out, want);
+
+        // Unflagged key frames keep the context; a stream that starts large has the threads.
+        let mut d = Decoder::new(avc, Params::default(), Vec::new()).unwrap();
+        let mut out = Vec::new();
+        play(&mut d, &small, 0, false, &mut out);
+        play(&mut d, &large, 10, false, &mut out);
+        assert_eq!(d.threads, 1);
+        end(&mut d, &mut out);
+        assert_eq!(out, want);
+        let mut d = Decoder::new(avc, Params::default(), Vec::new()).unwrap();
+        play(&mut d, &large, 0, false, &mut Vec::new());
+        assert_eq!(d.threads, most);
     }
 
     #[test]

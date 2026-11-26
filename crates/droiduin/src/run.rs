@@ -116,7 +116,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let launched = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
-    limit_malloc_arenas();
+    tune_malloc();
     let (mut log, mut detailed, mut background, mut args) = (false, false, false, args);
     while let [flag, rest @ ..] = args {
         match flag.as_str() {
@@ -386,9 +386,21 @@ pub fn run(args: &[String]) -> Result<()> {
 /// a translation this process makes when the app's jar is stale (NewPipe 0.50 s; 2 arenas
 /// 0.75 s, 4 0.60 s, 8 0.53 s). Setting `MALLOC_ARENA_MAX` from here would be too late: glibc
 /// reads it before `main`.
-fn limit_malloc_arenas() {
-    // SAFETY: plain libc call with a valid parameter; no other thread runs yet.
-    unsafe { libc::mallopt(libc::M_ARENA_MAX, 8) };
+///
+/// Also fixes the size from which an allocation gets its own mapping at 256 KiB. glibc
+/// starts at 128 KiB and raises that to the size of each such block freed (up to 32 MB), so
+/// soon the big, short-lived buffers (decoded pictures, codec buffers, bitmaps) come from
+/// the arenas, which keep them when freed and fragment. With own mappings they go back to
+/// the kernel at `free`. Four video decoders alive, one replaced each second beside a
+/// playing one (the codec test's PlaybackActivity, 30 s): free memory kept 194-271 -> 12-17
+/// MB; NewPipe playing: 85 -> 45 MB, RSS 370 -> 355. Decode and render times per frame, CPU
+/// and scroll frame times (`tests/bench/scroll.sh`) unchanged.
+fn tune_malloc() {
+    // SAFETY: plain libc calls with valid parameters; no other thread runs yet.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 8);
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 256 * 1024);
+    }
 }
 
 /// Readies app process `role` (see `supervisor`) before its VM starts: its VM options, the
