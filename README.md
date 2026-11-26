@@ -92,7 +92,7 @@ In plain words:
 
 ## What works today
 
-- **Real apps:** in our compatibility test of 49 open-source apps from F-Droid, 47 start and draw their main screen. Calculators, note-taking apps, music players, podcast and radio apps, file managers and more. Some apps are also checked end to end, such as the e-book reader Moon+ Reader Pro: its shelf with book covers, and opening and paging through a book.
+- **Real apps:** in our compatibility test of 49 open-source apps from F-Droid, all 49 start and draw their main screen. Calculators, note-taking apps, music players, podcast and radio apps, file managers and more. Some apps are also checked end to end, such as the e-book reader Moon+ Reader Pro: its shelf with book covers, and opening and paging through a book.
 - **Android 15 (API level 35)** is the target. Apps built with classic Android views and with Jetpack Compose both run.
 - **Graphics:** GPU drawing, animations, vector graphics, custom fonts, OpenGL ES and Vulkan games through the native-code loader.
 - **Window sizes:** apps open at a default size you choose in the Hub and remember their last size. A default size mode applies to all apps (automatic, resizable, a locked size or a locked ratio), and each app can override it. One button resets every app's own size mode and remembered size. The sizes and ratios offered, and those in the title bar's size menu, are your own editable lists. Screens made for one orientation keep their shape, with bars only when the desktop holds the window at another size (maximized, tiled).
