@@ -161,7 +161,7 @@ D/Views: textMembers lineHeight=40,40,60 letterSpacing=0.5,+30 break=0 hyphenati
 D/Views: textMembers imeAction=Add,42 editorInfo=Add,42,2
 D/Views: textMembers marquee=3,-1 cursor=true,true,null orientation=false hintOffset=0
 D/Views: textMembers scrollFeedback=true
-D/Views: textMembers exclusion=[Rect(1, 2 - 3, 4)] keepClear=true,[] webviewLoader=true,noGlue
+D/Views: textMembers exclusion=[Rect(1, 2 - 3, 4)] keepClear=true,[] webviewLoader=glue
 D/Views: textLayout ems max=true min=true both=true modes=4,4,-1,-1 pixels=4,-1,30 minWins=true
 D/Views: textLayout scaleX=2.0 width x2.0
 D/Views: textLayout baselines first=50,53 last=30,31 negative=IllegalArgument
