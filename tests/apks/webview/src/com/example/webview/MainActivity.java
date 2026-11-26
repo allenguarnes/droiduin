@@ -9,6 +9,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.MotionEvent;
+import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -62,10 +63,9 @@ import java.util.Collections;
  *
  * <p>{@code webtest.mode=scroll} shows a 20000 px tall page filling the window; 2 s after its
  * first scroll it logs where it rests ({@code scroll rest <scrollY>}), so a touchpad swipe's
- * fling shows as a rest further than the fingers moved. When the fingers lift it logs the
- * longest time between the swipe's events as the WebView got them ({@code scroll swipe
- * events <n> gap <ms>}): over 40 ms the finger counts as stopped (VelocityTracker), so no
- * fling follows.
+ * fling shows as a rest further than the fingers moved. With {@code webtest.stall=<ms>} the
+ * main thread sleeps that long on the swipe's first move ({@code scroll stalled}), so the rest
+ * of the swipe and the lift reach the app late, at once, as behind a busy main thread.
  *
  * <p>{@code webtest.mode=repaint} shows {@link #REPAINT} instead: three 100x100 boxes (top-left,
  * at (400, 300), bottom-right) over a full-window background. On load the page repaints one
@@ -412,26 +412,22 @@ public class MainActivity extends Activity {
                 Log.d(TAG, "scroll " + title);
             }
         });
-        // Sees the swipe's events before the WebView, with the times its fling velocity uses.
-        final long[] swipe = new long[3]; // events, last event time, longest gap
-        web.setOnTouchListener((v, e) -> {
-            if (e.getClassification() != MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE) {
-                return false;
-            }
-            long t = e.getEventTime();
-            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                swipe[0] = 0;
-                swipe[2] = 0;
-            } else {
-                swipe[2] = Math.max(swipe[2], t - swipe[1]);
-            }
-            swipe[0]++;
-            swipe[1] = t;
-            if (e.getActionMasked() == MotionEvent.ACTION_UP) {
-                Log.d(TAG, "scroll swipe events " + swipe[0] + " gap " + swipe[2]);
-            }
-            return false;
-        });
+        final long stall = Long.getLong("webtest.stall", 0);
+        if (stall > 0) {
+            web.setOnTouchListener(new View.OnTouchListener() {
+                private boolean mStalled;
+
+                @Override
+                public boolean onTouch(View v, MotionEvent event) {
+                    if (event.getActionMasked() == MotionEvent.ACTION_MOVE && !mStalled) {
+                        mStalled = true;
+                        SystemClock.sleep(stall);
+                        Log.d(TAG, "scroll stalled " + stall + " ms");
+                    }
+                    return false;
+                }
+            });
+        }
         web.loadData("<html><head><title>ready</title></head>"
                 + "<body style='margin:0;height:20000px;background:linear-gradient(red,blue)'>"
                 + "<script>addEventListener('scroll', () => setTimeout(() =>"

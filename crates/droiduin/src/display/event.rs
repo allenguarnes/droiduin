@@ -1,8 +1,8 @@
 //! Events the display layer hands to its caller (the Java framework, through
 //! `natives::display`).
 //!
-//! Coordinates are buffer pixels (Android `px`). Input carries no compositor timestamps: the
-//! framework stamps events with `uptimeMillis` when it dispatches them.
+//! Coordinates are buffer pixels (Android `px`). Input times are the compositor's, in ms on
+//! `SystemClock.uptimeMillis`'s clock (`CLOCK_MONOTONIC`).
 //! Raw values (evdev button and key codes) are kept for the mapping to Android
 //! `MotionEvent` / `KeyEvent` codes.
 
@@ -40,6 +40,10 @@ pub enum Event {
         /// The keyboard's modifiers at the event: `wl_keyboard.modifiers` follows a modifier's
         /// own key event, so only pointer events see a held Shift (Shift+wheel, Shift+click).
         modifiers: Modifiers,
+        time_ms: u64,
+        /// A motion with another motion of this window queued right behind it: the framework
+        /// batches it into that one's event as a historical sample.
+        more: bool,
     },
     Touch {
         window: WindowId,
@@ -48,6 +52,7 @@ pub enum Event {
         x: f32,
         y: f32,
         kind: TouchKind,
+        time_ms: u64,
     },
     /// Touch sequence cancelled by the compositor (all points).
     TouchCancel { window: WindowId },
@@ -59,6 +64,7 @@ pub enum Event {
         /// Text produced by the press, after compose; `None` on release.
         utf8: Option<String>,
         modifiers: Modifiers,
+        time_ms: u64,
     },
     /// Keyboard focus changed (Android `onWindowFocusChanged`).
     Focus { window: WindowId, focused: bool },

@@ -94,6 +94,10 @@ fn f(v: f32) -> jvalue {
     JValue::Float(v).as_jni()
 }
 
+fn j(v: u64) -> jvalue {
+    JValue::Long(v.try_into().unwrap_or(i64::MAX)).as_jni()
+}
+
 fn z(v: bool) -> jvalue {
     JValue::Bool(v.into()).as_jni()
 }
@@ -107,10 +111,10 @@ impl Upcalls {
             frame: id("onFrame", "(I)V")?,
             close: id("onClose", "(I)V")?,
             focus: id("onFocus", "(IZ)V")?,
-            pointer: id("onPointer", "(IIFFII)V")?,
-            scroll: id("onScroll", "(IFFFFIIZZI)V")?,
-            touch: id("onTouch", "(IIIFF)V")?,
-            key: id("onKey", "(IZIIII)V")?,
+            pointer: id("onPointer", "(IIFFIIJZ)V")?,
+            scroll: id("onScroll", "(IFFFFIIZZIJ)V")?,
+            touch: id("onTouch", "(IIIFFJ)V")?,
+            key: id("onKey", "(IZIIIIJ)V")?,
             repeat: id("onRepeatInfo", "(II)V")?,
             selection: id("onSelection", "()V")?,
             outputs: id("onOutputs", "()V")?,
@@ -174,6 +178,8 @@ impl Upcalls {
                 y,
                 kind,
                 modifiers,
+                time_ms,
+                more,
             } => {
                 let meta = meta_state(&modifiers);
                 let (kind, button) = match kind {
@@ -204,6 +210,7 @@ impl Upcalls {
                                 z(finger),
                                 z(stop),
                                 i(meta),
+                                j(time_ms),
                             ],
                         );
                     }
@@ -211,7 +218,16 @@ impl Upcalls {
                 self.call(
                     env,
                     self.pointer,
-                    &[i(window), i(kind), f(x), f(y), i(button), i(meta)],
+                    &[
+                        i(window),
+                        i(kind),
+                        f(x),
+                        f(y),
+                        i(button),
+                        i(meta),
+                        j(time_ms),
+                        z(more),
+                    ],
                 )
             }
             Event::Touch {
@@ -220,17 +236,26 @@ impl Upcalls {
                 x,
                 y,
                 kind,
-                ..
+                time_ms,
             } => {
                 let kind = match kind {
                     TouchKind::Down => 0,
                     TouchKind::Motion => 1,
                     TouchKind::Up => 2,
                 };
-                self.call(env, self.touch, &[i(window), i(kind), i(id), f(x), f(y)])
+                self.call(
+                    env,
+                    self.touch,
+                    &[i(window), i(kind), i(id), f(x), f(y), j(time_ms)],
+                )
             }
             Event::TouchCancel { window } => {
-                self.call(env, self.touch, &[i(window), i(3), i(0), f(0.0), f(0.0)])
+                // `wl_touch.cancel` has no time: the framework takes its own.
+                self.call(
+                    env,
+                    self.touch,
+                    &[i(window), i(3), i(0), f(0.0), f(0.0), j(0)],
+                )
             }
             Event::Key {
                 window,
@@ -238,7 +263,7 @@ impl Upcalls {
                 code,
                 utf8,
                 modifiers,
-                ..
+                time_ms,
             } => {
                 let meta = meta_state(&modifiers);
                 self.call(
@@ -251,6 +276,7 @@ impl Upcalls {
                         i(code),
                         i(meta),
                         i(unicode(utf8.as_deref())),
+                        j(time_ms),
                     ],
                 )
             }
