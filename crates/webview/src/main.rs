@@ -32,6 +32,7 @@ mod resource;
 mod sandbox;
 mod server;
 mod user_agent;
+mod webauthn;
 
 use std::{
     os::{fd::FromRawFd, unix::net::UnixStream},
@@ -271,6 +272,9 @@ unsafe extern "C" fn on_before_command_line_processing(
             // Nor FedCM (`IdentityCredential`): with no account chooser to show, a page's
             // `navigator.credentials.get({identity})` could wait forever.
             ("disable-features", "FedCm"),
+            // Nor WebAuthn (no `PublicKeyCredential`), as Android's WebView unless the app
+            // opts in: see `webauthn`.
+            ("disable-blink-features", "WebAuth"),
         ]);
         // The browser process knows whether renderers are sandboxed.
         if !sandbox::remote_allowed() {

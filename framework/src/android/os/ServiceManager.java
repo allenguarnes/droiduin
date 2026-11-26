@@ -25,7 +25,12 @@ public final class ServiceManager {
             "activity", "android.app.IActivityManager",
             "package", "android.content.pm.IPackageManager",
             "window", "android.view.IWindowManager");
-    private static final Map<String, IBinder> BINDERS =
+    /**
+     * Binders {@link #getService} answers before anything else, by name: the core services'
+     * placeholders once made. AOSP's field of this name, which apps replace entries of by
+     * reflection (microG's DroidGuard puts a proxy blocking {@code dump()} in place).
+     */
+    private static final Map<String, IBinder> sCache =
             new java.util.concurrent.ConcurrentHashMap<>();
     /** This app's registrations with droiduin-system, by name. */
     private static final Map<String, Binder> ADDED =
@@ -44,10 +49,15 @@ public final class ServiceManager {
     private ServiceManager() {}
 
     /**
-     * Another app's service, {@code <package>/<name>}, from droiduin-system; else a core
-     * service's placeholder binder; else null.
+     * The binder {@code sCache} holds for {@code name}; else another app's service,
+     * {@code <package>/<name>}, from droiduin-system; else a core service's placeholder
+     * binder; else null.
      */
     public static IBinder getService(String name) {
+        IBinder cached = name == null ? null : sCache.get(name);
+        if (cached != null) {
+            return cached;
+        }
         if (name != null && name.indexOf('/') > 0) {
             try {
                 return BinderTransport.getService(name);
@@ -60,7 +70,7 @@ public final class ServiceManager {
         if (descriptor == null) {
             return null;
         }
-        return BINDERS.computeIfAbsent(name, n -> {
+        return sCache.computeIfAbsent(name, n -> {
             Binder b = new Binder();
             b.attachInterface(null, descriptor);
             return b;

@@ -16,7 +16,7 @@
 //! the browser's `extra_info` (`{"view": id, "bridge_key": hex}`, set by `browser`); the key
 //! is what lets this renderer's connection reach the view's objects (`webview::bridge`). The zygote opens the broker connection
 //! ([`connect_broker`]) before it is sandboxed; renderers inherit it and open their own bridge
-//! socket on first use.
+//! socket on first use. Every context also gets `webauthn`'s request guard.
 
 use std::{
     collections::HashMap,
@@ -149,7 +149,8 @@ unsafe extern "C" fn on_context_created(
     let Some(context) = (unsafe { Ref::own(context) }) else {
         return;
     };
-    // Without a bridge (the app said why) the page gets nothing injected.
+    crate::webauthn::install(context.get());
+    // Without a bridge (the app said why) the page gets nothing else injected.
     let Some((view, key)) = with(|r| r.views.get(&id).copied()).filter(|_| BROKER.get().is_some())
     else {
         return;
@@ -173,7 +174,7 @@ unsafe extern "C" fn on_context_created(
     };
     let g = global.get();
     if !multiple_windows {
-        eval(context.get(), include_str!("single_window.js"));
+        drop(eval(context.get(), include_str!("single_window.js")));
     }
     let fixed = V8_PROPERTY_ATTRIBUTE_READONLY | V8_PROPERTY_ATTRIBUTE_DONTDELETE;
     if !dom_storage {
@@ -218,8 +219,8 @@ unsafe extern "C" fn on_context_created(
     }
 }
 
-/// Runs `code` in `context`, ignoring its value; says so on stderr if it threw.
-fn eval(context: *mut cef_v8_context_t, code: &str) {
+/// Runs `code` in `context` and returns its value; says so on stderr if it threw.
+pub fn eval(context: *mut cef_v8_context_t, code: &str) -> Option<Ref<cef_v8_value_t>> {
     let (code, url) = (CefStr::new(code), CefStr::new(""));
     let mut value = std::ptr::null_mut();
     let mut exception = std::ptr::null_mut();
@@ -234,10 +235,10 @@ fn eval(context: *mut cef_v8_context_t, code: &str) {
     );
     // SAFETY: eval hands out a reference to each value it returns.
     let (value, exception) = unsafe { (Ref::own(value), Ref::own(exception)) };
-    drop(value);
     if exception.is_some() {
         eprintln!("webview: a renderer script threw");
     }
+    value
 }
 
 /// Sets `object[key] = value`, giving CEF the reference `value` carries.
