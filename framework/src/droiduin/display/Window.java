@@ -33,7 +33,9 @@ import droiduin.view.ViewRoot;
  * the window is rasterized to that file once the app has settled, with headless SurfaceView
  * surfaces composited below or above it and the sub-windows open by then drawn on top at their
  * places, and the Activity finishes (this works headless too).
- * Settled means: after the first drawn frame, no frame drawn and no main-thread message due
+ * Settled means: after the first drawn frame, no frame drawn, no main-thread message due and
+ * no headless SurfaceView surface waiting for its first frame (its producer thread, GL or
+ * canvas, is not seen by the main thread's queue)
  * for {@code droiduin.snapshot_settle_ms} (default 300), or at the latest
  * {@code droiduin.snapshot_max_ms} (default 3000) after that frame, so content an app loads
  * on a background thread and posts back is in the picture. An app that finishes first is
@@ -178,7 +180,9 @@ public final class Window extends Surface implements FrameSink {
         @Override
         public void run() {
             long now = SystemClock.uptimeMillis();
-            if (!Looper.myQueue().isIdle() || mLastDrawMs > mLastBusyMs) {
+            // A SurfaceView surface still without a frame is the app drawing, off this thread.
+            if (!Looper.myQueue().isIdle() || mLastDrawMs > mLastBusyMs
+                    || Subsurface.headlessPending()) {
                 mLastBusyMs = now;
             }
             if (now - mLastBusyMs >= SNAPSHOT_SETTLE_MS

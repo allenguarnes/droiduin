@@ -177,6 +177,26 @@ public final class Subsurface {
         }
     }
 
+    /**
+     * Whether a placed headless SurfaceView surface with a visible part has no frame yet: its
+     * producer (a GL or canvas thread of the app) has not drawn, so a snapshot would show its
+     * hole empty. Main thread.
+     */
+    public static boolean headlessPending() {
+        long[] handles = nHeadless();
+        if (handles == null) {
+            return false;
+        }
+        boolean pending = false;
+        int[] place = new int[9];
+        for (long handle : handles) {
+            pending |= nFrameSize(handle) == 0 && nPlacement(handle, place) && place[7] > 0
+                    && place[8] > 0;
+            nRelease(handle);
+        }
+        return pending;
+    }
+
     private static native long[] nHeadless();
     private static native long nTakeTimestamp(long handle);
     private static native void nSetPaced(long handle, boolean paced);
