@@ -40,6 +40,14 @@ public final class InstalledPackages {
         return sUids.getOrDefault(packageName, android.os.Process.INVALID_UID);
     }
 
+    /**
+     * The installed package whose app uid is {@code uid}, whether the app sees it or not, or
+     * null: the calling package of a call another app made (its uid stamped by the broker).
+     */
+    static String packageForUid(int uid) {
+        return nativePackageForUid(uid);
+    }
+
     /** The signer certificates of APK file {@code apk} (see {@link PackageSigners}), or null. */
     static String signers(String apk) {
         return nativeSigners(apk);
@@ -108,4 +116,6 @@ public final class InstalledPackages {
     private static native String nativeInstall(String[] apks, String me);
 
     private static native String nativeUninstall(String packageName, String me);
+
+    private static native String nativePackageForUid(int uid);
 }

@@ -33,6 +33,9 @@ public final class Providers {
 
     private static Context sApp;
 
+    /** The package of the other app whose call this thread's provider serves, if any. */
+    private static final ThreadLocal<String> sRemoteCaller = new ThreadLocal<>();
+
     private Providers() {}
 
     /** Creates and attaches the app's enabled providers. A failing provider is fatal. */
@@ -115,6 +118,33 @@ public final class Providers {
             provider = SystemProviders.get(authority);
         }
         return provider != null ? provider : RemoteProviders.get(authority);
+    }
+
+    /**
+     * The calling package of the provider call this thread serves: the other app's for a call
+     * from another app ({@link RemoteProviders}), else the app's own (its own resolver calls
+     * reach its providers directly), as {@code ContentProvider.getCallingPackage}.
+     */
+    public static String callingPackage(Context provider) {
+        String remote = sRemoteCaller.get();
+        if (remote != null) {
+            return remote;
+        }
+        return provider != null ? provider.getPackageName() : null;
+    }
+
+    /**
+     * Marks this thread as serving a call from {@code callerPackage} (another app; null for
+     * the app itself) until {@link #endCall} with the returned value.
+     */
+    static String beginCall(String callerPackage) {
+        String old = sRemoteCaller.get();
+        sRemoteCaller.set(callerPackage);
+        return old;
+    }
+
+    static void endCall(String old) {
+        sRemoteCaller.set(old);
     }
 
     /** This process's own provider for {@code authority}, or null. */

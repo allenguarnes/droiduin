@@ -150,7 +150,8 @@ public class ComponentsActivity extends Activity {
                 null, null, null, null);
         if (cursor != null && cursor.moveToFirst()) {
             log("query " + cursor.getCount() + " rows, first " + cursor.getString(1)
-                    + ", provider saw me " + (cursor.getInt(2) == Process.myUid()));
+                    + ", provider saw me " + (cursor.getInt(2) == Process.myUid())
+                    + " " + cursor.getString(3));
             cursor.close();
         } else {
             log("query nothing");

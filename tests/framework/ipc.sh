@@ -25,8 +25,8 @@
 # onDestroy and its idle exit), calls it, binds it implicitly, is refused a service guarded by
 # a permission it lacks, starts and stops it; sends an ordered broadcast through ipc-c's
 # manifest receiver (result code and data back) whose PONG reaches A's runtime receiver;
-# queries ipc-c's provider (its read permission held, its signature write permission not:
-# insert refused) and reads a file from it; reaches a non-exported provider only for the URI
+# queries ipc-c's provider (which sees A as its calling package; its read permission held,
+# its signature write permission not: insert refused) and reads a file from it; reaches a non-exported provider only for the URI
 # ipc-c granted; has ipc-c send A's PendingIntent (to a receiver only A can reach; the creator
 # ipc-c sees is A); gets an activity result from ipc-c (a no-UI activity); then, ipc-c idle and
 # gone, an implicit broadcast wakes ipc-c's manifest receiver only with
@@ -169,7 +169,7 @@ D/IpcA: started .EchoService
 D/IpcA: stopped true
 D/IpcA: ordered result 2 a,c
 D/IpcA: pong from c
-D/IpcA: query 2 rows, first hello, provider saw me true
+D/IpcA: query 2 rows, first hello, provider saw me true com.example.ipc.a
 D/IpcA: type vnd.android.cursor.dir/vnd.example.note
 D/IpcA: insert refused
 D/IpcA: file file from c
