@@ -84,19 +84,17 @@ fn render(ops: &[u8]) -> (Result<(), Malformed>, Vec<u32>) {
 
 fn render_with(ops: &[u8], images: &[Option<Image>]) -> (Result<(), Malformed>, Vec<u32>) {
     let mut s = surfaces::raster_n32_premul((64, 64)).unwrap();
-    let r = replay(ops, images, s.canvas());
+    let r = replay(ops, images, s.canvas(), Target::Window);
     assert_eq!(s.canvas().save_count(), 1, "replay must restore the canvas");
     let pm = s.peek_pixels().unwrap();
     let px = (0..64 * 64)
-        .map(|i| {
-            let c = pm.get_color((i % 64, i / 64));
-            u32::from(c.a()) << 24
-                | u32::from(c.r()) << 16
-                | u32::from(c.g()) << 8
-                | u32::from(c.b())
-        })
+        .map(|i| argb(pm.get_color((i % 64, i / 64))))
         .collect();
     (r, px)
+}
+
+fn argb(c: Color) -> u32 {
+    u32::from(c.a()) << 24 | u32::from(c.r()) << 16 | u32::from(c.g()) << 8 | u32::from(c.b())
 }
 
 fn sample() -> Ops {
@@ -291,17 +289,11 @@ fn replays_effect_layers() {
 
 fn render_frame(frame: &[List]) -> (Result<(), Malformed>, Vec<u32>) {
     let mut s = surfaces::raster_n32_premul((64, 64)).unwrap();
-    let r = replay_frame(frame, s.canvas());
+    let r = replay_frame(frame, s.canvas(), Target::Window);
     assert_eq!(s.canvas().save_count(), 1, "replay must restore the canvas");
     let pm = s.peek_pixels().unwrap();
     let px = (0..64 * 64)
-        .map(|i| {
-            let c = pm.get_color((i % 64, i / 64));
-            u32::from(c.a()) << 24
-                | u32::from(c.r()) << 16
-                | u32::from(c.g()) << 8
-                | u32::from(c.b())
-        })
+        .map(|i| argb(pm.get_color((i % 64, i / 64))))
         .collect();
     (r, px)
 }
@@ -744,4 +736,101 @@ fn unkept_layers_draw_in_place() {
     }
     let end = layers::stats();
     assert_eq!((end[0] - start[0], end[1] - start[1]), (3, 0));
+}
+
+/// Replays `ops` onto a 64x64 white surface as `target`; returns the ARGB pixels.
+fn render_on_white(ops: &[u8], images: &[Option<Image>], target: Target) -> Vec<u32> {
+    let mut s = surfaces::raster_n32_premul((64, 64)).unwrap();
+    s.canvas().clear(Color::WHITE);
+    assert_eq!(replay(ops, images, s.canvas(), target), Ok(()));
+    let pm = s.peek_pixels().unwrap();
+    (0..64 * 64)
+        .map(|i| argb(pm.get_color((i % 64, i / 64))))
+        .collect()
+}
+
+#[test]
+fn modulates_alpha_until_restored() {
+    let mut o = Ops::default();
+    o.paint(0, 0xFF000000, None);
+    o.op(op::SAVE, 0);
+    // Two multipliers multiply: 0.5 * 0.5.
+    o.op(op::MODULATE_ALPHA, 0).f(0.5);
+    o.op(op::SAVE, 0);
+    o.op(op::MODULATE_ALPHA, 0).f(0.5);
+    o.op(op::DRAW_RECT, 0).f(0.0).f(0.0).f(16.0).f(64.0);
+    o.op(op::RESTORE, 0);
+    o.op(op::DRAW_RECT, 0).f(16.0).f(0.0).f(32.0).f(64.0);
+    o.op(op::DRAW_COLOR, 0).i(0xFF000000u32 as i32).i(3);
+    o.op(op::RESTORE, 0);
+    o.op(op::DRAW_RECT, 0).f(48.0).f(0.0).f(64.0).f(64.0);
+    let px = render_on_white(&o.0, &[], Target::Window);
+    let red = |x: usize| px[32 * 64 + x] >> 16 & 0xFF;
+    // Black at alpha 63 (255 * 0.25, truncated) and 127 over white, then the color at 127 over
+    // all of it; past the restore, opaque.
+    assert!((0x5E..=0x62).contains(&red(8)), "{:x}", red(8));
+    assert!((0x3E..=0x42).contains(&red(24)), "{:x}", red(24));
+    assert!((0x7E..=0x82).contains(&red(40)), "{:x}", red(40));
+    assert_eq!(red(56), 0, "multiplier ends at its restore");
+    let mut bad = Ops::default();
+    bad.op(op::MODULATE_ALPHA, 0).f(1.5);
+    assert_eq!(render(&bad.0).0, Err(Malformed { offset: 0 }));
+}
+
+#[test]
+fn draws_shadow_layers_with_the_shadow_color() {
+    let mut o = Ops::default();
+    // A half-transparent red rect whose shadow layer (radius 1, offset 8, 0) is opaque black:
+    // hwui draws the shadow with the shadow color alone, alpha included.
+    o.paint_head(0, 0x80FF0000).i(0).i(0);
+    o.f(1.0).f(8.0).f(0.0).i(0xFF000000u32 as i32);
+    o.i(0).i(0);
+    o.op(op::DRAW_RECT, 0).f(8.0).f(8.0).f(24.0).f(56.0);
+    let px = render_on_white(&o.0, &[], Target::Window);
+    let at = |x: usize| px[32 * 64 + x];
+    assert_eq!(at(29) & 0xFFFFFF, 0, "opaque shadow: {:08x}", at(29));
+    assert_eq!(at(12) >> 16 & 0xFF, 0xFF, "the draw over white");
+    assert!(
+        at(12) & 0xFF > 0x70,
+        "half-transparent draw: {:08x}",
+        at(12)
+    );
+    assert!(
+        at(20) & 0xFF < 0x10,
+        "the draw over its shadow: {:08x}",
+        at(20)
+    );
+}
+
+/// A 32x32 alpha-only image, opaque in its middle 16x16.
+fn alpha_square() -> Image {
+    use skia_safe::{AlphaType, ColorType, Data, ImageInfo, images};
+    let mut a = [0u8; 32 * 32];
+    for y in 8..24 {
+        a[y * 32 + 8..y * 32 + 24].fill(0xFF);
+    }
+    let info = ImageInfo::new((32, 32), ColorType::Alpha8, AlphaType::Premul, None);
+    images::raster_from_data(&info, Data::new_copy(&a), 32).unwrap()
+}
+
+#[test]
+fn blurs_alpha_bitmaps_on_software_canvases() {
+    let mut o = Ops::default();
+    // Black, BlurMaskFilter(radius 4, NORMAL): sigma 0.57735 * 4 + 0.5.
+    o.paint_head(0, 0xFF000000).i(0).i(0).f(0.0).i(0);
+    o.i(1).f(2.8094).i(0);
+    o.op(op::DRAW_IMAGE_RECT, 1).i(0);
+    for v in [0.0, 0.0, 32.0, 32.0, 16.0, 16.0, 48.0, 48.0] {
+        o.f(v);
+    }
+    let images = [Some(alpha_square())];
+    let soft = render_on_white(&o.0, &images, Target::Bitmap);
+    let hard = render_on_white(&o.0, &images, Target::Window);
+    let red = |px: &[u32], x: usize| px[32 * 64 + x] >> 16 & 0xFF;
+    // Software: the square's alpha blurs past its edge (x 24) and softens inside it.
+    assert!(red(&soft, 22) < 0xF0, "{:x}", red(&soft, 22));
+    assert!(red(&soft, 25) > 0x20, "{:x}", red(&soft, 25));
+    assert!(red(&soft, 32) < 0x08, "{:x}", red(&soft, 32));
+    // hwui (Ganesh): the destination rect blurs; the square inside it stays sharp.
+    assert_eq!((red(&hard, 22), red(&hard, 25)), (0xFF, 0));
 }

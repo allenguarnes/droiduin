@@ -188,6 +188,9 @@ public final class DisplayList {
         synchronized (HANDLE_LOCK) {
             Frame f = frame();
             try {
+                if (FrameDump.ON && FrameDump.due(mId)) {
+                    FrameDump.write(f, mId, mWidth, mHeight);
+                }
                 return nRecordPicture(f.buffers, f.lists, f.listCount, f.refs, f.handles,
                         f.handleCount, f.propsBuffer(), f.propsSize(), mWidth, mHeight);
             } finally {

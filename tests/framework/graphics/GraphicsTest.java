@@ -632,7 +632,7 @@ public class GraphicsTest {
 
     /**
      * Drop shadows follow the drawing's alpha and spread past its node, one cell each on
-     * white: text and a bitmap of a disc drawn with a shadow-layer paint; Lottie's render-node
+     * white: text drawn with a shadow-layer paint (and a bitmap, whose shadow is itself); Lottie's render-node
      * drop shadow (the content drawn again through a node whose effect blurs a SRC_IN color
      * filter); Compose's shape shadow (a disc blurred by a BlurMaskFilter into an ALPHA_8
      * bitmap, drawn tinted at a negative offset from an unclipped node); a decal-blurred node;
@@ -705,7 +705,9 @@ public class GraphicsTest {
         BufferedImage img = ImageIO.read(out);
         darker(img, 23, 47, "text shadow below the glyph");
         probe(img, 40, 15, Color.WHITE, "text shadow: away from the glyph");
-        darker(img, 98, 33, "bitmap shadow next to the disc");
+        // hwui draws a color bitmap's shadow layer as the bitmap itself (the shadow color only
+        // sets the alpha), offset, its rect's edges blurred: a white disc's shadow is white.
+        probe(img, 98, 33, Color.WHITE, "bitmap shadow: the white disc again, not dark");
         probe(img, 77, 17, Color.WHITE, "bitmap shadow: bitmap corner, away from the disc");
         darker(img, 158, 33, "render node shadow next to the disc");
         probe(img, 137, 17, Color.WHITE, "render node shadow: node corner, away from the disc");
@@ -745,6 +747,74 @@ public class GraphicsTest {
             darker(img, 37, 64, "layer shadow past its unclipped node, " + frame);
             probe(img, 60, 60, Color.WHITE, "layer shadow: the disc on top, " + frame);
         }
+        hwuiShadows(out);
+    }
+
+    /**
+     * Shadows as hwui draws them, on white: a faded node (alpha 0.5) without overlapping
+     * rendering has its alpha multiplied into each draw, with no layer, so the shadow layer of
+     * a dot inside it spreads past the node, half dark; with overlapping rendering, the node's
+     * layer is its size and cuts it (RenderNodeDrawable::setViewProperties). A half-transparent
+     * draw's opaque shadow layer stays opaque (BlurDrawLooper replaces the color). A blurred
+     * ALPHA_8 bitmap is soft at its edge: drawn to a window, its destination rect is blurred
+     * (Ganesh); on a bitmap canvas, its alpha (Android's software canvas).
+     */
+    static void hwuiShadows(File out) throws Exception {
+        DisplayList dl = new DisplayList();
+        Canvas c = dl.beginRecording(200, 60);
+        c.drawColor(Color.WHITE);
+        Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
+        dot.setColor(Color.WHITE);
+        dot.setShadowLayer(2, 12, 0, Color.BLACK);
+        for (int i = 0; i < 2; i++) {
+            RenderNode faded = new RenderNode("faded");
+            faded.setPosition(20 + 60 * i, 20, 40 + 60 * i, 40);
+            faded.setClipToBounds(false);
+            faded.setAlpha(0.5f);
+            faded.setHasOverlappingRendering(i == 1);
+            faded.beginRecording().drawCircle(10, 10, 6, dot);
+            faded.endRecording();
+            c.drawRenderNode(faded);
+        }
+        Paint half = new Paint();
+        half.setColor(0x80FF0000);
+        half.setShadowLayer(1, 0, 12, Color.BLACK);
+        c.drawRect(130, 10, 150, 25, half);
+
+        Bitmap solid = Bitmap.createBitmap(20, 20, Bitmap.Config.ALPHA_8);
+        solid.eraseColor(Color.BLACK);
+        Paint blur = new Paint();
+        blur.setColor(Color.BLACK);
+        blur.setMaskFilter(new BlurMaskFilter(4, BlurMaskFilter.Blur.NORMAL));
+        c.drawBitmap(solid, 170, 20, blur);
+        dl.endRecording();
+        Debug.renderPng(dl, 200, 60, out.getPath());
+        BufferedImage img = ImageIO.read(out);
+        int faded = img.getRGB(45, 30) & 0xFF;
+        check("unlayered faded node: its shadow past the node, half dark: " + hex(faded),
+                faded >= 0x70 && faded <= 0x90);
+        probe(img, 105, 30, Color.WHITE, "layered faded node: its shadow cut at the node");
+        int opaque = img.getRGB(140, 33);
+        check("half-transparent draw: opaque shadow layer: " + hex(opaque),
+                (opaque & 0xFFFFFF) == 0);
+        darker(img, 168, 30, "blurred ALPHA_8 bitmap: past its edge");
+        check("blurred ALPHA_8 bitmap: soft inside its edge",
+                (img.getRGB(171, 30) & 0xFF) > 0x10);
+        probe(img, 180, 30, 0xFF000000, "blurred ALPHA_8 bitmap: its middle");
+
+        Bitmap square = Bitmap.createBitmap(40, 40, Bitmap.Config.ALPHA_8);
+        Paint opaqueFill = new Paint();
+        opaqueFill.setColor(Color.BLACK);
+        new Canvas(square).drawRect(14, 14, 26, 26, opaqueFill);
+        Bitmap software = Bitmap.createBitmap(40, 40, Bitmap.Config.ARGB_8888);
+        software.eraseColor(Color.WHITE);
+        new Canvas(software).drawBitmap(square, 0, 0, blur);
+        int past = software.getPixel(12, 20) & 0xFF;
+        int inside = software.getPixel(15, 20) & 0xFF;
+        check("software canvas: a blurred ALPHA_8 bitmap's alpha spreads: " + hex(past),
+                past < 0xF0);
+        check("software canvas: a blurred ALPHA_8 bitmap's alpha softens: " + hex(inside),
+                inside > 0x10);
     }
 
     /** Checks that the pixel at {@code x, y} is darker than white (a shadow reaches it). */

@@ -1358,6 +1358,22 @@ public class Canvas {
     }
 
     /**
+     * Saves, then multiplies the alpha of every draw's paint by {@code alpha} until that save is
+     * restored ({@link Op#MODULATE_ALPHA}): a view without overlapping rendering faded without
+     * a layer, as hwui's {@code AlphaFilterCanvas}. Returns the count to restore to.
+     */
+    @Internal
+    public int saveModulatingAlpha(float alpha) {
+        synchronized (mLock) {
+            int count = save();
+            DisplayList dl = mList;
+            dl.op(Op.MODULATE_ALPHA, 0, 4);
+            dl.f(alpha);
+            return count;
+        }
+    }
+
+    /**
      * Saves a layer over {@code [l, t, r, b]} drawn back through {@code effect} (a view's
      * render effect): one {@link Op#SAVE_LAYER_EFFECT}.
      */

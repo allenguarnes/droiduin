@@ -231,6 +231,12 @@ impl Replayer {
             (Some(inv), Some(o)) => Some(Matrix::concat(&inv, o)),
             (inv, _) => inv,
         };
+        // The content renders on its own, as hwui's layers: without the multipliers of where
+        // the layer is drawn, and a software layer as a software canvas.
+        let outer_alpha = std::mem::replace(&mut self.alpha, 1.0);
+        let outer_alphas = std::mem::take(&mut self.alphas);
+        let outer_software = self.software;
+        self.software |= software;
         let result = if software {
             match surfaces::raster_n32_premul((w, h)) {
                 Some(mut surface) => self
@@ -260,6 +266,9 @@ impl Replayer {
             })
         };
         self.light = outer;
+        self.alpha = outer_alpha;
+        self.alphas = outer_alphas;
+        self.software = outer_software;
         result
     }
 }
