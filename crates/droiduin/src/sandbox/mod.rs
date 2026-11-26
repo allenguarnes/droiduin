@@ -114,6 +114,8 @@ pub(crate) struct Setup<'a> {
     pub headless: bool,
     /// The app's process names, main first (`crate::supervisor`).
     pub processes: &'a [String],
+    /// The index of the process to start first.
+    pub first: usize,
     /// The launch socket, which the supervisor watches while no main process runs.
     pub listener: Option<std::os::fd::BorrowedFd<'a>>,
 }
@@ -328,7 +330,8 @@ impl Sandbox {
     /// callers only.
     pub(crate) fn enter(self, setup: Setup) -> (Entered, Role) {
         let host = |setup: &Setup| {
-            let role = supervisor::supervise(setup.processes, setup.listener, || Ok(()));
+            let role =
+                supervisor::supervise(setup.processes, setup.first, setup.listener, || Ok(()));
             (Entered::Host, role)
         };
         if no_userns() {
@@ -346,7 +349,8 @@ impl Sandbox {
                 eprintln!("W/droiduin: Android paths not mapped (host root): {e}");
                 return host(&setup);
             }
-            let role = supervisor::supervise(setup.processes, setup.listener, || Ok(()));
+            let role =
+                supervisor::supervise(setup.processes, setup.first, setup.listener, || Ok(()));
             return (Entered::FullAccess, role);
         }
         match self.sandbox(&setup) {
@@ -674,7 +678,9 @@ fn run_init(root: &Path, cwd: &Path, setup: &Setup) -> Role {
         eprintln!("E/droiduin: entering the sandbox failed: {e}");
         std::process::exit(1);
     }
-    supervisor::supervise(setup.processes, setup.listener, || enter_app(root, cwd))
+    supervisor::supervise(setup.processes, setup.first, setup.listener, || {
+        enter_app(root, cwd)
+    })
 }
 
 /// An app process: see the module docs.
