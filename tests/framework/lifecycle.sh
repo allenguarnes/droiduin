@@ -6,8 +6,8 @@
 # flags), a layout requested in a frame's animation phase (View.postOnAnimation, a frame
 # callback) done in that frame, a Handler.postDelayed that calls finish(), then teardown, posts
 # made before the main Looper goes idle still run, posts after it quit are refused with a single
-# warning, and a clean exit. Detailed logs: off by default (no diagnostic line such as
-# "I/droiduin: settings"), on with the hub's switch in the settings store.
+# warning, and a clean exit. Full logs: off by default (no diagnostic line such as
+# "I/droiduin: settings"), on with the hub's switch in the settings store (an expiry time).
 set -eu
 cd "$(dirname "$0")/../.."
 # Installs never reach the user's ~/.local/share; keep the gate's own target/ dir.
@@ -73,15 +73,15 @@ fi
     exit 1
 }
 if echo "$log" | grep -q '^I/droiduin: settings '; then
-    echo "FAIL: a diagnostic line without detailed logs" >&2
+    echo "FAIL: a diagnostic line without full logs" >&2
     exit 1
 fi
 mkdir -p "$root/data/system"
-printf '[droiduin]\ndetailed_logs = "1"\n' > "$root/data/system/settings.toml"
+printf '[droiduin]\nfull_logs_until = "%s"\n' $(($(date +%s) + 3600)) > "$root/data/system/settings.toml"
 DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
     -J-Ddroiduin.headless=1 tests/apks/lifecycle/build/lifecycle.apk 2>&1 |
     grep -q '^I/droiduin: settings ' || {
-    echo "FAIL: no diagnostic line with Detailed logs on" >&2
+    echo "FAIL: no diagnostic line with Full logs on" >&2
     exit 1
 }
-echo "ok: lifecycle ($(echo "$got" | wc -l) steps; detailed logs off by default, on by setting)"
+echo "ok: lifecycle ($(echo "$got" | wc -l) steps; full logs off by default, on by setting)"

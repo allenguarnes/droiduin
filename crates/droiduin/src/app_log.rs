@@ -722,7 +722,7 @@ E/AndroidRuntime: java.lang.IllegalStateException: boom
     #[test]
     #[ignore]
     fn per_line_cost() {
-        let line_set = RUN.repeat(1);
+        let line_set = RUN.to_string();
         let input: String = line_set.repeat(20_000);
         let n = input.lines().count();
         for full in [false, true] {
