@@ -2,15 +2,16 @@
 //! (`crate::visibility`), the signer certificates of an APK file (as `droiduin install`
 //! stores them, for `getPackageArchiveInfo`), and installs and uninstalls for the app's
 //! `PackageInstaller`, through the sandbox host when sandboxed (which checks them), else
-//! with the same checks here (`crate::install::install_for`); and whether microG's package
-//! came from the hub's Components page, for its signature rule.
+//! with the same checks here (`crate::install::install_for`); whether microG's package
+//! came from the hub's Components page, for its signature rule; and the package of a uid,
+//! for a provider's `getCallingPackage` in a call from another app.
 
 use std::{ffi::c_void, path::Path, ptr, sync::OnceLock};
 
 use jni::{
     JNIEnv, NativeMethod,
     objects::{JClass, JObject, JObjectArray, JString},
-    sys::{jboolean, jobjectArray, jsize, jstring},
+    sys::{jboolean, jint, jobjectArray, jsize, jstring},
 };
 use prefix::Prefix;
 
@@ -54,6 +55,11 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 install as *mut c_void,
             ),
             method("nativeUninstall", SS_S, uninstall as *mut c_void),
+            method(
+                "nativePackageForUid",
+                "(I)Ljava/lang/String;",
+                package_for_uid as *mut c_void,
+            ),
         ],
     )
 }
@@ -103,6 +109,19 @@ extern "system" fn visible(mut env: JNIEnv, _: JClass, apk: JString) -> jobjectA
         jni::errors::Result::Ok(out.into_raw())
     })();
     result.unwrap_or(ptr::null_mut())
+}
+
+/// `nativePackageForUid(uid)`: the installed package with app uid `uid`, visible to the app
+/// or not (the uid of a call it got: the broker stamped it), or null.
+extern "system" fn package_for_uid(mut env: JNIEnv, _: JClass, uid: jint) -> jstring {
+    let found = u32::try_from(uid).ok().and_then(|uid| {
+        prefix::packages::read(&Prefix::from_env().ok()?.packages_list())
+            .ok()?
+            .into_iter()
+            .find(|p| p.uid == Some(uid))
+            .map(|p| p.name)
+    });
+    new_string(&mut env, found.as_deref())
 }
 
 /// `nativeSigners(apk)`: the APK's signer certificates in the installed `signatures` format,

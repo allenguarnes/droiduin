@@ -52,7 +52,7 @@ D/Components: package version=4.2/42 services=5 providers=3 receivers=2 activiti
 D/Components: package property split=true/true res=true/com.example.components.Providers$Data missing=NameNotFound query=1,0
 D/Components: package other=NameNotFound receivers disabled=0 default=1 services=1
 D/Components: activity manager class>0=true large>=class=true lowRam=false mem=true processes=1 monkey=false same=true
-D/Components: system services n=21 bad=[ ] unknown=null/null searchable=null
+D/Components: system services n=22 bad=[ ] unknown=null/null searchable=null
 D/Components: launcher apps=1 main=.MainActivity label=Components user=true other=0 profiles=true enabled=true/false activity=true shortcuts=0
 D/Components: media router2 routes=0 same=true features=[android.media.route.feature.LIVE_AUDIO] scan=true equal=true route=true/[android.media.route.feature.REMOTE_PLAYBACK]/10 router routes=1 default=true category=System user=null
 D/Components: media user routes=2 categories=2 type=1 selected=true asked=7 after=1/null events added:Kitchen selected:Kitchen volume:7 unselected:Kitchen removed:Kitchen

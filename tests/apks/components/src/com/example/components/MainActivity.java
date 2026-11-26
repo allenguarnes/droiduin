@@ -337,6 +337,7 @@ public class MainActivity extends Activity {
             DEVICE_POLICY_SERVICE, android.app.admin.DevicePolicyManager.class,
             USER_SERVICE, android.os.UserManager.class,
             LAUNCHER_APPS_SERVICE, android.content.pm.LauncherApps.class,
+            CROSS_PROFILE_APPS_SERVICE, android.content.pm.CrossProfileApps.class,
             MEDIA_ROUTER_SERVICE, android.media.MediaRouter.class,
             SEARCH_SERVICE, android.app.SearchManager.class,
         };

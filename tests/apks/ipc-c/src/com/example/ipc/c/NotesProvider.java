@@ -23,9 +23,9 @@ public class NotesProvider extends ContentProvider {
     @Override
     public Cursor query(Uri uri, String[] projection, String selection, String[] args,
             String sortOrder) {
-        MatrixCursor c = new MatrixCursor(new String[] {"_id", "text", "caller"});
-        c.addRow(new Object[] {1L, "hello", Binder.getCallingUid()});
-        c.addRow(new Object[] {2L, "world", Binder.getCallingUid()});
+        MatrixCursor c = new MatrixCursor(new String[] {"_id", "text", "caller", "package"});
+        c.addRow(new Object[] {1L, "hello", Binder.getCallingUid(), getCallingPackage()});
+        c.addRow(new Object[] {2L, "world", Binder.getCallingUid(), getCallingPackage()});
         return c;
     }
 

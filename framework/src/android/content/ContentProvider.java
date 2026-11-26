@@ -67,7 +67,7 @@ public abstract class ContentProvider implements android.content.ComponentCallba
         return null;
     }
     public final String getCallingPackage() {
-        return mContext != null ? mContext.getPackageName() : null;
+        return droiduin.app.Providers.callingPackage(mContext);
     }
     public final String getCallingPackageUnchecked() {
         return getCallingPackage();

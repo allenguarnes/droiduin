@@ -31,7 +31,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * providers. Each call is checked with the broker first, as AOSP's
  * {@code ContentProvider.Transport} enforces: the provider's read or write permission, or a
  * URI grant, for the calling uid ({@code getType} and {@code call} are not checked, as on
- * Android).
+ * Android). While a call runs, the provider's {@code getCallingPackage} is the calling app's
+ * package (the one with the uid the broker stamped on the call).
  */
 final class RemoteProviders {
     private static final int QUERY = 1;
@@ -321,10 +322,13 @@ final class RemoteProviders {
 
         @Override
         protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
+            if (code < QUERY || code > OPEN_FILE) {
+                return false;
+            }
+            int uid = Binder.getCallingUid();
+            String caller = Providers.beginCall(uid == android.os.Process.myUid() ? null
+                    : InstalledPackages.packageForUid(uid));
             try {
-                if (code < QUERY || code > OPEN_FILE) {
-                    return false;
-                }
                 if (code == CALL) {
                     Bundle result = mProvider.call(data.readString(), data.readString(),
                             data.readBundle());
@@ -364,6 +368,8 @@ final class RemoteProviders {
                 reply.writeException(e instanceof FileNotFoundException
                         ? new IllegalArgumentException(e.getMessage()) : e);
                 return true;
+            } finally {
+                Providers.endCall(caller);
             }
         }
 
