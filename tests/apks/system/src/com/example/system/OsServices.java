@@ -206,6 +206,14 @@ final class OsServices {
         android.view.accessibility.CaptioningManager.CaptionStyle style = captions.getUserStyle();
         android.hardware.usb.UsbManager usb =
                 (android.hardware.usb.UsbManager) context.getSystemService(Context.USB_SERVICE);
+        android.nfc.NfcManager nfc =
+                (android.nfc.NfcManager) context.getSystemService(Context.NFC_SERVICE);
+        // Crash reporters attach `logcat -d` output to their reports.
+        Process logcat = Runtime.getRuntime().exec("logcat -d -t 100");
+        int logcatBytes = 0;
+        while (logcat.getInputStream().read() >= 0) {
+            logcatBytes++;
+        }
         android.view.View view = new android.view.View(context);
         android.view.ScrollCaptureTarget target = new android.view.ScrollCaptureTarget(view,
                 new android.graphics.Rect(0, 0, 10, 10), new android.graphics.Point(1, 2),
@@ -241,6 +249,15 @@ final class OsServices {
                 + captions.getFontScale() + "," + Integer.toHexString(style.foregroundColor)
                 + "," + style.hasWindowColor()
                 + " usb=" + usb.getDeviceList().size() + "," + usb.getAccessoryList()
+                + " nfc=" + context.getPackageManager().hasSystemFeature(
+                        android.content.pm.PackageManager.FEATURE_NFC) + ","
+                + nfc.getDefaultAdapter() + ","
+                + android.nfc.NfcAdapter.getDefaultAdapter(context)
+                + " sip=" + android.net.sip.SipManager.isApiSupported(context) + ","
+                + android.net.sip.SipManager.newInstance(context)
+                + " identity=" + android.security.identity.IdentityCredentialStore
+                        .getInstance(context)
+                + " logcat=" + logcat.waitFor() + "," + logcatBytes
                 + " scroll=" + target.getHint() + "," + target.getScrollBounds().width() + ","
                 + (target.getContainingView() == view));
     }

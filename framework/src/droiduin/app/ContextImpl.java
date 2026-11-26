@@ -936,6 +936,8 @@ public final class ContextImpl extends Context {
                 android.view.accessibility.CaptioningManager::new);
         service(USB_SERVICE, android.hardware.usb.UsbManager.class, true,
                 android.hardware.usb.UsbManager::create);
+        service(NFC_SERVICE, android.nfc.NfcManager.class, false,
+                c -> android.nfc.NfcManager.get());
         service(DOMAIN_VERIFICATION_SERVICE,
                 android.content.pm.verify.domain.DomainVerificationManager.class, false,
                 c -> android.content.pm.verify.domain.DomainVerificationManager.create(

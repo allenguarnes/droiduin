@@ -21,6 +21,11 @@ import java.util.StringTokenizer;
  * {@code [<droiduin>, exec-native, <exe>, args...]}: the runtime's own ELF loader runs it in
  * a fresh process. Every other command runs unchanged.
  *
+ * <p>Android's {@code logcat} has no host counterpart; an app sees only its own lines in it,
+ * and droiduin keeps none (they go to stderr). It runs as a process with no output that
+ * exits 0, so crash reporters that attach {@code logcat -d} to their reports get an empty
+ * log instead of an {@code IOException}.
+ *
  * <p>The launcher names the library directory in the {@code droiduin.native_lib_dir} system
  * property; the droiduin binary is the process's own executable, since the app's VM runs in
  * it. Pure JDK: the translator tests run it without the framework.
@@ -32,6 +37,9 @@ public final class ProcessLauncher {
 
     public static Process start(ProcessBuilder pb) throws IOException {
         List<String> command = pb.command();
+        if (isLogcat(command)) {
+            return new EmptyProcess();
+        }
         List<String> exec = execNative(command, pb.directory());
         if (exec == null) {
             return pb.start();
@@ -63,6 +71,9 @@ public final class ProcessLauncher {
             while (st.hasMoreTokens()) {
                 words.add(st.nextToken());
             }
+            if (isLogcat(words)) {
+                return new EmptyProcess();
+            }
             List<String> exec = execNative(words, dir);
             if (exec != null) {
                 return runtime.exec(exec.toArray(new String[0]), envp, dir);
@@ -82,6 +93,9 @@ public final class ProcessLauncher {
 
     public static Process exec(Runtime runtime, String[] cmdarray, String[] envp, File dir)
             throws IOException {
+        if (cmdarray != null && isLogcat(Arrays.asList(cmdarray))) {
+            return new EmptyProcess();
+        }
         List<String> exec = cmdarray == null ? null : execNative(Arrays.asList(cmdarray), dir);
         return runtime.exec(exec == null ? cmdarray : exec.toArray(new String[0]), envp, dir);
     }
@@ -118,6 +132,51 @@ public final class ProcessLauncher {
             return out;
         } catch (IOException e) {
             return null; // missing or unreadable: the start reports it
+        }
+    }
+
+    /** Whether {@code command} runs Android's {@code logcat}, by name or system path. */
+    private static boolean isLogcat(List<String> command) {
+        if (command.isEmpty()) {
+            return false;
+        }
+        String program = command.get(0);
+        return "logcat".equals(program) || "/system/bin/logcat".equals(program);
+    }
+
+    /** A process that has already exited 0 with no output and ignores its input. */
+    private static final class EmptyProcess extends Process {
+        private final InputStream mOut = InputStream.nullInputStream();
+        private final InputStream mErr = InputStream.nullInputStream();
+        private final java.io.OutputStream mIn = java.io.OutputStream.nullOutputStream();
+
+        @Override
+        public java.io.OutputStream getOutputStream() {
+            return mIn;
+        }
+
+        @Override
+        public InputStream getInputStream() {
+            return mOut;
+        }
+
+        @Override
+        public InputStream getErrorStream() {
+            return mErr;
+        }
+
+        @Override
+        public int waitFor() {
+            return 0;
+        }
+
+        @Override
+        public int exitValue() {
+            return 0;
+        }
+
+        @Override
+        public void destroy() {
         }
     }
 
