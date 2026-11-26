@@ -1,11 +1,11 @@
-//! The few `android.os.Parcel` items the activity manager reads and writes itself: 32-bit
-//! integers, strings (UTF-16 with a length prefix, NUL-terminated, padded to 4 bytes) and
-//! object references (an index into the frame's object entries, -1 for null). Everything
-//! else in a request (the intent's own parcel, which always comes last) is forwarded
-//! untouched.
+//! The few `android.os.Parcel` items the broker's activity manager (and host-side clients of
+//! it, as `accounts`) read and write themselves: 32-bit integers, strings (UTF-16 with a
+//! length prefix, NUL-terminated, padded to 4 bytes) and object references (an index into the
+//! frame's object entries, -1 for null). Everything else in a request (the intent's own
+//! parcel, which always comes last) is forwarded untouched.
 
 /// Reads items from parcel data; a short or malformed parcel reads as `None`.
-pub(crate) struct Reader<'a> {
+pub struct Reader<'a> {
     data: &'a [u8],
     pos: usize,
 }
@@ -66,8 +66,14 @@ impl<'a> Reader<'a> {
 }
 
 /// Writes parcel items.
-pub(crate) struct Writer {
+pub struct Writer {
     pub data: Vec<u8>,
+}
+
+impl Default for Writer {
+    fn default() -> Writer {
+        Writer::new()
+    }
 }
 
 impl Writer {
@@ -98,6 +104,23 @@ impl Writer {
         while !self.data.len().is_multiple_of(4) {
             self.data.push(0);
         }
+        self
+    }
+
+    /// A `Bundle` of strings, as `Parcel.writeBundle` writes one: its length, the magic,
+    /// the count, then each key and value (`VAL_STRING`).
+    pub fn string_bundle(&mut self, entries: &[(&str, &str)]) -> &mut Writer {
+        const BUNDLE_MAGIC: i32 = 0x4C44_4E42;
+        const VAL_STRING: i32 = 0;
+        let length_at = self.data.len();
+        self.int(-1).int(BUNDLE_MAGIC);
+        let start = self.data.len();
+        self.int(entries.len() as i32);
+        for (k, v) in entries {
+            self.string(Some(k)).int(VAL_STRING).string(Some(v));
+        }
+        let length = (self.data.len() - start) as i32;
+        self.data[length_at..length_at + 4].copy_from_slice(&length.to_le_bytes());
         self
     }
 

@@ -1,0 +1,125 @@
+package com.example.accounts.client;
+
+import android.accounts.Account;
+import android.accounts.AccountManager;
+import android.accounts.OnAccountsUpdateListener;
+import android.app.Activity;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.os.Bundle;
+import android.os.Process;
+import android.util.Log;
+
+import java.util.Arrays;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Uses com.example.accounts.auth's accounts: what it may not see or touch, adding one through
+ * the authenticator's activity, tokens with the caller identity the system gave the
+ * authenticator, the token cache, features, the account chooser, and change notices.
+ */
+public class MainActivity extends Activity {
+    static final String TYPE = "com.example.accounts";
+    private final CountDownLatch mPicked = new CountDownLatch(1);
+    private volatile String mPick;
+    private volatile int mBroadcasts;
+    private volatile boolean mHeardBob;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        registerReceiver(new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                mBroadcasts++;
+            }
+        }, new IntentFilter(AccountManager.LOGIN_ACCOUNTS_CHANGED_ACTION),
+                Context.RECEIVER_EXPORTED);
+        AccountManager.get(this).addOnAccountsUpdatedListener(new OnAccountsUpdateListener() {
+            @Override
+            public void onAccountsUpdated(Account[] accounts) {
+                if (!mHeardBob && Arrays.asList(accounts).contains(new Account("bob", TYPE))) {
+                    mHeardBob = true;
+                }
+            }
+        }, null, false);
+        Thread t = new Thread(this::steps, "steps");
+        t.start();
+    }
+
+    private void steps() {
+        AccountManager am = AccountManager.get(this);
+        Account ada = new Account("ada", TYPE);
+        Account bob = new Account("bob", TYPE);
+        try {
+            log("visible before " + am.getAccountsByType(TYPE).length + " all "
+                    + am.getAccounts().length);
+            try {
+                am.getPassword(ada);
+                log("password read");
+            } catch (SecurityException e) {
+                log("password denied");
+            }
+            try {
+                am.removeAccountExplicitly(ada);
+                log("removed");
+            } catch (SecurityException e) {
+                log("remove denied");
+            }
+            Bundle added = am.addAccount(TYPE, "scope", null, null, this, null, null)
+                    .getResult(30, TimeUnit.SECONDS);
+            log("added " + added.getString(AccountManager.KEY_ACCOUNT_NAME) + " "
+                    + added.getString(AccountManager.KEY_ACCOUNT_TYPE) + " caller uid mine "
+                    + (added.getInt("callerUid") == Process.myUid()));
+            log("visible after " + Arrays.toString(am.getAccountsByType(TYPE)));
+            Bundle forged = new Bundle();
+            forged.putInt(AccountManager.KEY_CALLER_UID, 4242);
+            forged.putString(AccountManager.KEY_ANDROID_PACKAGE_NAME, "com.example.forged");
+            String t1 = am.getAuthToken(bob, "scope", forged, this, null, null)
+                    .getResult(30, TimeUnit.SECONDS).getString(AccountManager.KEY_AUTHTOKEN);
+            String[] f = t1.split(":");
+            log("token " + f[0] + " uid mine " + (Integer.parseInt(f[1]) == Process.myUid())
+                    + " package " + f[2] + " pid set " + (Integer.parseInt(f[3]) > 0));
+            String t2 = am.blockingGetAuthToken(bob, "scope", true);
+            log("token cached " + t1.equals(t2));
+            am.invalidateAuthToken(TYPE, t1);
+            String t3 = am.blockingGetAuthToken(bob, "scope", true);
+            log("token after invalidate " + t3.split(":")[0]);
+            log("features f1 " + am.hasFeatures(bob, new String[] {"f1"}, null, null).getResult()
+                    + " by f2 " + am.getAccountsByTypeAndFeatures(TYPE, new String[] {"f2"}, null,
+                            null).getResult().length);
+            runOnUiThread(() -> startActivityForResult(AccountManager.newChooseAccountIntent(null,
+                    null, new String[] {TYPE}, null, null, null, null), 7));
+            mPicked.await(30, TimeUnit.SECONDS);
+            log("picked " + mPick);
+            try {
+                am.removeAccount(bob, null, null, null);
+                log("removeAccount allowed");
+            } catch (SecurityException e) {
+                log("removeAccount denied");
+            }
+            Thread.sleep(500);
+            log("heard bob " + mHeardBob + " broadcasts " + (mBroadcasts > 0));
+        } catch (Exception e) {
+            Log.e("AccountsClient", "failed", e);
+            log("failed " + e);
+        }
+        runOnUiThread(this::finish);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == 7) {
+            mPick = resultCode + " " + (data != null
+                    ? data.getStringExtra(AccountManager.KEY_ACCOUNT_NAME) : null);
+            mPicked.countDown();
+        }
+    }
+
+    private static void log(String s) {
+        Log.d("AccountsClient", s);
+    }
+}

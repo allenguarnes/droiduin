@@ -28,7 +28,8 @@
 # queries ipc-c's provider (which sees A as its calling package; its read permission held,
 # its signature write permission not: insert refused) and reads a file from it; reaches a non-exported provider only for the URI
 # ipc-c granted; has ipc-c send A's PendingIntent (to a receiver only A can reach; the creator
-# ipc-c sees is A); gets an activity result from ipc-c (a no-UI activity); then, ipc-c idle and
+# ipc-c sees is A); gets an activity result from ipc-c (a no-UI activity, whose
+# getCallingPackage is A); then, ipc-c idle and
 # gone, an implicit broadcast wakes ipc-c's manifest receiver only with
 # FLAG_INCLUDE_STOPPED_PACKAGES (goAsync), and ipc-c exits idle again. Along the way: a
 # query over 1 MB (rows in a memfd), and revoking one package's URI grant leaves another's.
@@ -200,7 +201,7 @@ D/IpcA: revoked refused
 D/IpcA: ungranted refused
 D/IpcA: private receiver got pending intent
 D/IpcA: pending creator com.example.ipc.a mine true sent 1 delivered true
-D/IpcA: result 7 42 x!
+D/IpcA: result 7 42 x! from com.example.ipc.a
 D/IpcA: unbound
 D/IpcA: woke"
 # The PONG may arrive before or after the ordered result.

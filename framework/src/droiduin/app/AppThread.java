@@ -10,7 +10,8 @@ import android.util.Log;
  * This process's application thread: the binder through which droiduin-system's activity
  * manager ({@link AmClient}) asks it to host the app's components for other apps (start,
  * stop, bind and unbind services, run manifest receivers, hand out a provider, start an
- * activity, send one of its PendingIntents another app sent). Only the broker holds it, and every call is checked to come from the broker
+ * activity, send one of its PendingIntents another app sent, run an account request for its
+ * authenticator). Only the broker holds it, and every call is checked to come from the broker
  * itself (the system uid it stamps its own calls with). Calls run on the main thread, as on
  * Android.
  *
@@ -110,7 +111,8 @@ public final class AppThread extends Binder {
 
     /** Main thread: nothing runs in the process. */
     private static boolean nothingRuns() {
-        return sReceivers == 0 && Services.isIdle() && !ActivityTask.isRunning();
+        return sReceivers == 0 && Services.isIdle() && !ActivityTask.isRunning()
+                && !AccountSessions.running();
     }
 
     /** Main thread: exits if nothing runs and the broker agrees. */
@@ -179,6 +181,11 @@ public final class AppThread extends Binder {
                 android.content.Intent intent = AmClient.readIntent(data, loader)
                         .setComponent(new android.content.ComponentName(pkg, cls));
                 work = () -> Launcher.startForOtherApp(intent, caller, result);
+            }
+            case AmClient.SCHEDULE_ACCOUNT_SESSION -> {
+                // Another app's account request for this app's authenticator.
+                AccountSessions.Request request = AccountSessions.read(data, loader, pkg);
+                work = () -> AccountSessions.run(request);
             }
             case AmClient.SCHEDULE_SEND_PENDING -> {
                 // Another app sent a PendingIntent of this app: send it as this app.

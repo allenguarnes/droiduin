@@ -1,7 +1,8 @@
 //! One component's entry on the Components page, the same for every component: its name and
 //! a short description, an update notice, a card with its status, version and download size
 //! (plus any rows of its own), its actions, the running job's progress, the last job's
-//! result, and the credits of what it downloads.
+//! result, a section of its own below them (microG's accounts), and the credits of what it
+//! downloads.
 
 use gpui::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
@@ -50,6 +51,8 @@ pub struct ComponentCard {
     actions: Vec<AnyElement>,
     progress: Option<AnyElement>,
     message: Option<SharedString>,
+    /// Below the actions: the entry's own section (microG's accounts).
+    below: Option<AnyElement>,
     credits: &'static [Credit],
     /// Where the credited parts come from.
     source: &'static str,
@@ -76,6 +79,7 @@ impl ComponentCard {
             actions: Vec::new(),
             progress: None,
             message: None,
+            below: None,
             credits: &[],
             source: "",
             highlighted: false,
@@ -114,6 +118,11 @@ impl ComponentCard {
     /// The last job's result.
     pub fn message(mut self, message: Option<SharedString>) -> ComponentCard {
         self.message = message;
+        self
+    }
+
+    pub fn below(mut self, below: impl IntoElement) -> ComponentCard {
+        self.below = Some(below.into_any_element());
         self
     }
 
@@ -177,6 +186,7 @@ impl RenderOnce for ComponentCard {
             })
             .children(self.progress)
             .when_some(self.message, |d, m| d.child(ui::muted(m, cx)))
+            .children(self.below)
             .children(credits);
         // The highlight's border and padding are always there (transparent when off), so the
         // entry doesn't move when it fades; a negative margin keeps the content aligned with

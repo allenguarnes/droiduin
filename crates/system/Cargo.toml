@@ -12,5 +12,6 @@ path = "src/main.rs"
 
 [dependencies]
 prefix = { path = "../prefix" }
+dbus-lite = { path = "../dbus-lite" }
 libc = { version = "0.2", default-features = false }
 rustix = { version = "1.1.6", default-features = false, features = ["event", "fs", "net", "std"] }

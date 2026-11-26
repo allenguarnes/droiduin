@@ -119,6 +119,9 @@ rm -rf "$log"
 mkdir -p "$log/xdg"
 # Safety net: nothing a test installs may land in the user's ~/.local/share (app menu).
 export XDG_DATA_HOME="$PWD/$log/xdg"
+# Safety net: account secrets never reach the user's desktop keyring.
+export DROIDUIN_KEYRING=file
+unset DROIDUIN_KEYRING_BUS
 # Test APK builds are shared between scripts: tests/apks/once.sh builds each once per run.
 DROIDUIN_GATE_RUN="$$-$(date +%s)"
 export DROIDUIN_GATE_RUN

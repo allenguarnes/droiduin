@@ -4,12 +4,16 @@
 //! Download with progress and cancel (cancel works while downloading; installing, which
 //! translates the apps, runs to its end), update when this hub pins a newer release (the
 //! packages update in place, keeping their data), check the installed APKs, remove (the
-//! packages and their data); and the credits of what microG bundles.
+//! packages and their data); the Google accounts once installed (`accounts`); and the credits
+//! of what microG bundles.
 //!
 //! Network, disk and `droiduin` work runs on a thread; its progress comes back over a
 //! channel. Log lines start with `hub: components`.
 
+mod accounts;
 mod install;
+
+pub use accounts::Accounts;
 
 use std::sync::{
     Arc,
@@ -58,6 +62,7 @@ pub struct MicroG {
     confirming: bool,
     job: Option<Job>,
     message: Option<SharedString>,
+    accounts: Accounts,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -121,6 +126,7 @@ impl MicroG {
             confirming: false,
             job: None,
             message: None,
+            accounts: Accounts::default(),
         }
     }
 
@@ -182,8 +188,14 @@ impl MicroG {
         .detach();
     }
 
+    /// Whether microG's packages are installed (its accounts are shown).
+    pub fn installed(&self) -> bool {
+        install::state(&self.component) != State::NotInstalled
+    }
+
     fn finished(&mut self, result: Result<String, String>) {
         self.job = None;
+        self.accounts.reset();
         let line = match result {
             Ok(m) => m,
             Err(e) if e == install::CANCELLED => "Download cancelled".to_owned(),

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Signs in to a (fake) Google account through microG for tests/framework/microg-run.sh. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.signin">
+    <queries>
+        <package android:name="com.google.android.gms" />
+    </queries>
+    <application android:label="Sign-in Client">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

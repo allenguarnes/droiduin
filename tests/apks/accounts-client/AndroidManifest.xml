@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The app of tests/framework/accounts.sh using another app's accounts. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.accounts.client">
+    <queries>
+        <package android:name="com.example.accounts.auth" />
+    </queries>
+    <application android:label="Accounts Client">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

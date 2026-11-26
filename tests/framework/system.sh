@@ -79,6 +79,9 @@ export DROIDUIN_VERBOSE=1
 case ${XDG_DATA_HOME:-} in "$PWD"/target/*) ;; *) export XDG_DATA_HOME="$PWD/target/framework-tests/xdg" ;; esac
 # Settings from the store only, never from the desktop running the test; no sound out.
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
+# Account secrets in the prefix's file, never the desktop's keyring.
+export DROIDUIN_KEYRING=file
+unset DROIDUIN_KEYRING_BUS
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/system/build.sh > /dev/null

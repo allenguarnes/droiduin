@@ -1,0 +1,128 @@
+#!/bin/sh
+# End-to-end account manager (droiduin-system's, crates/system/src/broker/am/accounts) with a
+# test authenticator app (tests/apks/accounts-auth, account type com.example.accounts) and a
+# client app (tests/apks/accounts-client), in a fresh prefix, secrets in the 0600 file
+# fallback (DROIDUIN_KEYRING=file: never the desktop's keyring or session bus):
+# - the authenticator's owner adds ada explicitly (a second add and another type refused),
+#   reads its password, user data and a token it cached; the authenticator is found by type
+#   from the install-time component index (its type a string resource); then adds carol from
+#   its own activity through its authenticator, whose activity runs in another of its
+#   processes (the authenticator response crossing between the app's processes);
+# - the client sees no account of the type (not visible to it), may not read ada's password
+#   or remove it; adds one through the authenticator, whose KEY_INTENT activity the client
+#   starts across apps and which adds bob visible to the client: the result carries the
+#   caller uid the authenticator was given (the client's, from the broker);
+# - getAuthToken: the authenticator gets the client's real uid, package and pid even though
+#   the client put forged KEY_CALLER_UID/KEY_ANDROID_PACKAGE_NAME into its options; the token
+#   is cached (no second call) until invalidated;
+# - features (hasFeatures, getAccountsByTypeAndFeatures), the account chooser (one account:
+#   returned without asking), removeAccount refused to a non-owner, the accounts listener and
+#   LOGIN_ACCOUNTS_CHANGED broadcast reach the client;
+# - the store: metadata in data/system/accounts (0600, no secrets), secrets in
+#   data/system/accounts.secrets (0600);
+# - droiduin accounts (the hub's view) lists all three and removes carol as the system;
+# - the owner removes bob through the authenticator (removal allowed) and ada explicitly
+#   (carol is gone already).
+set -eu
+cd "$(dirname "$0")/../.."
+export DROIDUIN_HOST=none DROIDUIN_AUDIO=null DROIDUIN_KEYRING=file
+# Apps the broker starts inherit its environment: never a window on the desktop, never the
+# desktop's session bus.
+unset WAYLAND_DISPLAY DISPLAY DBUS_SESSION_BUS_ADDRESS DROIDUIN_KEYRING_BUS
+[ -f target/framework/framework.jar ] || sh framework/build.sh
+[ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
+sh tests/apks/accounts-auth/build.sh > /dev/null
+sh tests/apks/accounts-client/build.sh > /dev/null
+sh tests/build.sh -p droiduin -p system
+
+t=$PWD/target/framework-tests/accounts
+rm -rf "$t"
+mkdir -p "$t"
+export DROIDUIN_ROOT="$t/prefix" XDG_DATA_HOME="$t/xdg-data"
+if [ -z "${DROIDUIN_GATE_RT:-}" ]; then
+    export XDG_RUNTIME_DIR="$PWD/target/accounts-rt"
+    rm -rf "$XDG_RUNTIME_DIR"
+    mkdir -m 700 "$XDG_RUNTIME_DIR"
+fi
+d="target/debug/droiduin"
+$d install --framework target/framework tests/apks/accounts-auth/build/accounts-auth.apk > /dev/null 2>&1
+$d install --framework target/framework tests/apks/accounts-client/build/accounts-client.apk > /dev/null 2>&1
+
+fail=0
+check() { # check <name> <want> <got>
+    if [ "$2" != "$3" ]; then
+        echo "FAIL: $1" >&2
+        printf '%s\n' "$2" > "$t/want.txt"
+        printf '%s\n' "$3" > "$t/got.txt"
+        diff -u "$t/want.txt" "$t/got.txt" >&2 || true
+        fail=1
+    fi
+}
+# run <log> <package> [args]: the app's lines (tag AccountsAuth or AccountsClient).
+run() {
+    log=$1
+    shift
+    timeout 300 $d run --framework target/framework -J-Ddroiduin.headless=1 "$@" \
+        > "$t/$log.log" 2>&1 || {
+        echo "FAIL: $* exited nonzero:" >&2
+        cat "$t/$log.log" >&2
+        exit 1
+    }
+}
+
+run setup com.example.accounts.auth
+check setup "D/AccountsAuth: added true again false foreign type false
+D/AccountsAuth: password secret data v token cached-ada
+D/AccountsAuth: authenticator com.example.accounts.auth custom false label true
+D/AccountsAuth: accounts 1 visibility client 4
+D/AccountsAuth: addAccount com.example.accounts from com.example.accounts.auth
+D/AccountsAuth: in-app added carol accounts 2" \
+    "$(grep -e '^D/AccountsAuth: ' -e '^E/' "$t/setup.log")"
+
+run client com.example.accounts.client
+check client "D/AccountsClient: visible before 0 all 0
+D/AccountsClient: password denied
+D/AccountsClient: remove denied
+D/AccountsClient: added bob com.example.accounts caller uid mine true
+D/AccountsClient: visible after [Account {name=bob, type=com.example.accounts}]
+D/AccountsClient: token tok1 uid mine true package com.example.accounts.client pid set true
+D/AccountsClient: token cached true
+D/AccountsClient: token after invalidate tok2
+D/AccountsClient: features f1 true by f2 0
+D/AccountsClient: picked -1 bob
+D/AccountsClient: removeAccount denied
+D/AccountsClient: heard bob true broadcasts true" \
+    "$(grep -e '^D/AccountsClient: ' -e '^E/AccountsClient' "$t/client.log")"
+
+sys="$DROIDUIN_ROOT/data/system"
+check "store modes" "600 600" "$(stat -c %a "$sys/accounts" "$sys/accounts.secrets" | tr '\n' ' ' | sed 's/ $//')"
+if grep -q -e secret -e 'tok[0-9]' "$sys/accounts"; then
+    echo "FAIL: secrets in the account metadata file" >&2
+    fail=1
+fi
+if ! grep -q "$(printf 'password\tsecret')" "$sys/accounts.secrets"; then
+    echo "FAIL: ada's password not in the secrets file" >&2
+    fail=1
+fi
+
+# The host's own view (droiduin accounts, the hub's Accounts rows): every account, and one
+# removed as the system.
+check "accounts list" "com.example.accounts	ada
+com.example.accounts	carol
+com.example.accounts	bob" "$($d accounts 2>&1)"
+$d accounts remove com.example.accounts carol || fail=1
+
+# The authenticator's process the client's requests started exits once idle; the next run
+# must start a new one (a running one would take it as a launch message).
+lock="$DROIDUIN_ROOT/data/data/com.example.accounts.auth/.droiduin_launch.lock"
+for _ in $(seq 60); do
+    flock -n "$lock" true && break
+    sleep 0.5
+done
+run remove com.example.accounts.auth --component com.example.accounts.auth.RemoveActivity
+check remove "D/AccountsAuth: removed bob true left 1
+D/AccountsAuth: removed ada true carol false left 0" \
+    "$(grep -e '^D/AccountsAuth: ' -e '^E/' "$t/remove.log")"
+
+[ "$fail" = 0 ] || exit 1
+echo "accounts: ok"

@@ -2,7 +2,8 @@
 //! the `droiduin-system` broker can reach the app's components from other apps without
 //! parsing APKs: the permissions it defines and requests, and each activity (and alias),
 //! service, receiver and provider with its exported and enabled state, permission, process,
-//! intent filters and provider authorities.
+//! intent filters and provider authorities, and the account authenticators its services are
+//! (`android.accounts.AccountAuthenticator` meta-data, whose XML is read from the APK).
 //!
 //! Android's defaults apply: `exported` is true for a component with intent filters (false
 //! without), and for a provider of an app targeting API < 17; a component's `permission`
@@ -12,7 +13,7 @@
 
 use std::{fs::File, io::Read as _, path::Path};
 
-use apk::{Event, XmlParser};
+use apk::{Event, ResourceTable, Typed, XmlParser};
 use system::{
     index::{self, Component, Index, Kind, PermissionDef},
     intent::{Filter, PathKind},
@@ -24,7 +25,8 @@ use crate::{
     manifest::{
         ATTR_EXPORTED, ATTR_HOST, ATTR_MIME_TYPE, ATTR_NAME, ATTR_PATH, ATTR_PATH_PATTERN,
         ATTR_PATH_PREFIX, ATTR_PATH_SUFFIX, ATTR_PORT, ATTR_PROCESS, ATTR_SCHEME,
-        ATTR_TARGET_ACTIVITY, bool_attr, enabled, int_attr, qualify, string_attr,
+        ATTR_TARGET_ACTIVITY, attr_index, attr_string, bool_attr, enabled, int_attr, qualify,
+        reference_attr, string_attr,
     },
 };
 
@@ -36,6 +38,15 @@ const ATTR_AUTHORITIES: u32 = 0x0101_0018;
 const ATTR_GRANT_URI_PERMISSIONS: u32 = 0x0101_001b;
 const ATTR_PRIORITY: u32 = 0x0101_001c;
 const ATTR_TARGET_SDK_VERSION: u32 = 0x0101_0270;
+const ATTR_RESOURCE: u32 = 0x0101_0025;
+const ATTR_LABEL: u32 = 0x0101_0001;
+const ATTR_ICON: u32 = 0x0101_0002;
+const ATTR_ACCOUNT_TYPE: u32 = 0x0101_028f;
+const ATTR_SMALL_ICON: u32 = 0x0101_029e;
+const ATTR_ACCOUNT_PREFERENCES: u32 = 0x0101_029f;
+const ATTR_CUSTOM_TOKENS: u32 = 0x0101_033b;
+/// The meta-data (and intent action) of an account authenticator service.
+const AUTHENTICATOR_META_DATA: &str = "android.accounts.AccountAuthenticator";
 /// Providers stopped being exported by default at API 17.
 const PROVIDER_EXPORT_DEFAULT_BEFORE_SDK: i64 = 17;
 
@@ -45,9 +56,10 @@ pub(crate) fn store(apk: &Path, app_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Writes the index of an app installed before indexes existed (`run` and `setup` call this).
+/// Writes the index of an app installed before indexes (or their current version) existed
+/// (`run` and `setup` call this).
 pub(crate) fn ensure(apk: &Path, app_dir: &Path) {
-    if app_dir.join(index::FILE).exists() {
+    if Index::current(app_dir) {
         return;
     }
     if let Err(e) = store(apk, app_dir) {
@@ -61,7 +73,77 @@ pub(crate) fn read(apk: &Path) -> Result<Index> {
     let mut entry = zip.by_name("AndroidManifest.xml")?;
     let mut axml = Vec::with_capacity(entry.size() as usize);
     entry.read_to_end(&mut axml)?;
-    parse(&axml).map_err(|e| format!("{}: AndroidManifest.xml: {e}", apk.display()).into())
+    drop(entry);
+    let (mut index, authenticators) =
+        parse(&axml).map_err(|e| format!("{}: AndroidManifest.xml: {e}", apk.display()))?;
+    if !authenticators.is_empty() {
+        let mut arsc = Vec::new();
+        if let Ok(mut e) = zip.by_name("resources.arsc") {
+            e.read_to_end(&mut arsc)?;
+        }
+        let table = ResourceTable::new(&[&arsc])?;
+        for (i, id) in authenticators {
+            match authenticator(&mut zip, &table, id) {
+                Ok(a) => index.components[i].authenticator = a,
+                Err(e) => eprintln!(
+                    "W/droiduin: {}: authenticator {}: {e}",
+                    apk.display(),
+                    index.components[i].name
+                ),
+            }
+        }
+    }
+    Ok(index)
+}
+
+/// The `<account-authenticator>` of XML resource `id`; `None` without an account type.
+fn authenticator(
+    zip: &mut ZipArchive<File>,
+    table: &ResourceTable,
+    id: u32,
+) -> Result<Option<index::Authenticator>> {
+    let file = table
+        .entry(id)?
+        .and_then(|e| {
+            let v = e.value()?;
+            e.string(v).ok().flatten().map(|s| s.to_string())
+        })
+        .ok_or("no XML file")?;
+    let mut xml = Vec::new();
+    zip.by_name(&file)?.read_to_end(&mut xml)?;
+    let mut p = XmlParser::new(&xml)?;
+    loop {
+        match p.next()? {
+            Event::EndDocument => return Ok(None),
+            Event::StartTag => break,
+            _ => {}
+        }
+    }
+    if p.name()?.is_none_or(|n| n != "account-authenticator") {
+        return Ok(None);
+    }
+    let account_type = match attr_index(&p, ATTR_ACCOUNT_TYPE, "accountType")? {
+        Some(i) => match p.attribute(i).map(|a| a.value.typed()) {
+            Some(Typed::Reference(r)) => table.entry(r)?.and_then(|e| {
+                let v = e.value()?;
+                e.string(v).ok().flatten().map(|s| s.to_string())
+            }),
+            _ => attr_string(&p, i)?,
+        },
+        None => None,
+    };
+    let Some(account_type) = account_type.filter(|t| !t.is_empty()) else {
+        return Ok(None);
+    };
+    let reference = |id, name| reference_attr(&p, id, name).map(|r| r.unwrap_or(0));
+    Ok(Some(index::Authenticator {
+        account_type,
+        label: reference(ATTR_LABEL, "label")?,
+        icon: reference(ATTR_ICON, "icon")?,
+        small_icon: reference(ATTR_SMALL_ICON, "smallIcon")?,
+        preferences: reference(ATTR_ACCOUNT_PREFERENCES, "accountPreferences")?,
+        custom_tokens: bool_attr(&p, ATTR_CUSTOM_TOKENS, "customTokens")? == Some(true),
+    }))
 }
 
 /// The `<application>` attributes components inherit.
@@ -72,9 +154,13 @@ struct App {
     process: Option<String>,
 }
 
-fn parse(axml: &[u8]) -> Result<Index> {
+/// The manifest's index, and the authenticator meta-data resources of its services (index in
+/// `components`, XML resource id).
+fn parse(axml: &[u8]) -> Result<(Index, Vec<(usize, u32)>)> {
     let mut p = XmlParser::new(axml)?;
     let mut index = Index::default();
+    let mut authenticators = Vec::new();
+    let mut authenticator_xml = None;
     let mut package = String::new();
     let mut target_sdk = 1;
     let mut app = App::default();
@@ -142,6 +228,7 @@ fn parse(axml: &[u8]) -> Result<Index> {
                     }
                     (3, "activity" | "activity-alias" | "service" | "receiver" | "provider") => {
                         current = component(&p, &name, &package, &app)?;
+                        authenticator_xml = None;
                     }
                     (4, "intent-filter") => {
                         if let Some((c, _)) = current.as_mut() {
@@ -151,6 +238,15 @@ fn parse(axml: &[u8]) -> Result<Index> {
                                 ..Filter::default()
                             });
                         }
+                    }
+                    (4, "meta-data")
+                        if current
+                            .as_ref()
+                            .is_some_and(|(c, _)| c.kind == Kind::Service)
+                            && string_attr(&p, ATTR_NAME, "name")?.as_deref()
+                                == Some(AUTHENTICATOR_META_DATA) =>
+                    {
+                        authenticator_xml = reference_attr(&p, ATTR_RESOURCE, "resource")?;
                     }
                     (5, element @ ("action" | "category" | "data")) => {
                         let Some(f) = current.as_mut().and_then(|(c, _)| c.filters.last_mut())
@@ -177,13 +273,22 @@ fn parse(axml: &[u8]) -> Result<Index> {
                     if exported.unwrap_or(default) {
                         c.flags |= index::EXPORTED;
                     }
+                    // Android binds an authenticator only through its filter's action.
+                    if let Some(id) = authenticator_xml.take()
+                        && c.filters
+                            .iter()
+                            .any(|f| f.actions.iter().any(|a| a == AUTHENTICATOR_META_DATA))
+                    {
+                        authenticators.push((index.components.len(), id));
+                    }
                     index.components.push(c);
                 }
             }
             _ => {}
         }
     }
-    Ok(index)
+    index.target_sdk = u32::try_from(target_sdk).unwrap_or(0);
+    Ok((index, authenticators))
 }
 
 /// The component an element at depth 3 starts, with its explicit `exported` value.
@@ -232,6 +337,7 @@ fn component(
         authorities: Vec::new(),
         read_permission: None,
         write_permission: None,
+        authenticator: None,
     };
     if kind == Kind::Provider {
         c.permission = string_attr(p, ATTR_PERMISSION, "permission")?;

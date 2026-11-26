@@ -88,6 +88,7 @@ public final class ActivityTask {
     private boolean mEnded;
     /** The broker result the next launched record reports to ({@link #startForOtherApp}). */
     private long mNextRemoteResult;
+    private String mNextRemoteCaller;
     /** The bottom Activity's intent when finishing every Activity began. */
     private Intent mRootIntent;
     private final Runnable mCloseRequest;
@@ -235,7 +236,7 @@ public final class ActivityTask {
      * Starts this app's activity {@code intent} (its component set) for another app; when it
      * finishes, its result goes to the broker's result {@code remoteResult} (0: none).
      */
-    static void startForOtherApp(Intent intent, long remoteResult) {
+    static void startForOtherApp(Intent intent, String caller, long remoteResult) {
         ActivityTask task = sCurrent;
         List<ResolveInfo> found = task.mPackageManager.queryOwn(intent, 0);
         if (found.isEmpty()) {
@@ -247,6 +248,7 @@ public final class ActivityTask {
         }
         ActivityInfo info = found.get(0).activityInfo;
         task.mNextRemoteResult = remoteResult;
+        task.mNextRemoteCaller = caller;
         task.launch(null, new Intent[] {intent}, new ActivityInfo[] {info}, -1);
         task.activate();
     }
@@ -474,6 +476,10 @@ public final class ActivityTask {
                 }
                 return;
             }
+            if (!blocked && n == 1 && AccountChooser.handles(intent)) {
+                AccountChooser.start(intent, caller, requestCode);
+                return;
+            }
             if (component != null && !blocked && n == 1
                     && RemoteActivities.start(caller, intent, requestCode)) {
                 return;
@@ -649,7 +655,9 @@ public final class ActivityTask {
         }
         Launcher record = template.create(info, intent, resultTo, requestCode);
         record.mRemoteResult = mNextRemoteResult;
+        record.mRemoteCaller = mNextRemoteCaller;
         mNextRemoteResult = 0;
+        mNextRemoteCaller = null;
         mStack.add(record);
         record.launchOrThrow();
         if (record.isResumed()) {

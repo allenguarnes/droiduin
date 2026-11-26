@@ -7,7 +7,12 @@
 # microG checks in with Google on its own, so everything after the download runs in a new
 # network namespace with no interface but a down loopback, with the host resolver's sockets
 # (systemd-resolved, avahi, nscd) hidden: no route to Google, no name lookups. The test
-# checks that before starting anything and fails otherwise. Nothing signs in.
+# checks that before starting anything and fails otherwise. Nothing signs in to Google: the
+# only server is tests/framework/google-fake.py on the namespace's loopback, which the test
+# reaches by pointing Google's host names at 127.0.0.1 in a bind-mounted /etc/hosts and
+# trusting a test CA made for this run in bind-mounted copies of the JDK trust store and the
+# host CA bundle (both mounts exist only inside the test's namespace; the product has no
+# test hooks for it). Account secrets use the file fallback (never the desktop keyring).
 #
 # In a fresh prefix: installs GmsCore and the Companion as the Components page does
 # (--installer droiduin-component, microG's own certificate), then
@@ -22,6 +27,18 @@
 # - the same client reads the Gservices provider (content://com.google.android.gsf.gservices):
 #   a value stored in microG's gservices database (as check-in would store it) comes back for
 #   its prefix, and an unknown prefix gives null, as microG answers.
+# - sign-in: a client (tests/apks/signin) calls AccountManager.addAccount for com.google from
+#   its activity; microG's authenticator answers with its LoginActivity, which the client
+#   starts across apps into microG's own :ui process (the authenticator response crossing
+#   processes), and which exchanges the OAuth token the client passed (as a finished web
+#   sign-in leaves it; the WebView part is not covered here) at the fake's auth endpoint:
+#   the account lands in droiduin-system's store, the master token in its secrets file, and
+#   the client gets the account's name back (it is not visible to the client afterwards);
+# - with that account and microG's licensing turned on, a Play licensing client (tests/apks/lvlclient) binds the
+#   Companion's ILicensingService across apps and checks its license twice: the Companion
+#   gets a token for the account from microG's authenticator (droiduin-system's account
+#   manager, caller identity from the broker), asks the fake's checkLicense, and answers
+#   LICENSED and NOT_LICENSED with the signed data of each nonce.
 # Startup and binding times are printed.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -52,34 +69,86 @@ if [ -z "${DROIDUIN_MICROG_OFFLINE:-}" ]; then
     [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
     [ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
     sh tests/apks/gmsclient/build.sh > /dev/null
+    sh tests/apks/lvlclient/build.sh > /dev/null
+    sh tests/apks/signin/build.sh > /dev/null
     sh tests/build.sh -p droiduin -p system -p wl-inject
     empty=$PWD/target/framework-tests/microg-run-empty
     mkdir -p "$empty"
-    # Root in a new user namespace to make the network namespace and hide the resolver
-    # sockets, then back to this user's ids in a nested one (droiduin's sandbox maps them).
+    # The fake's names, its certificate from a CA made for this run, and trust stores that
+    # add that CA (the JDK's, for the apps' Java TLS; the host bundle, for AndroidCAStore).
+    fake=$PWD/target/framework-tests/microg-run-fake
+    rm -rf "$fake" && mkdir -p "$fake"
+    names="android.googleapis.com play-fe.googleapis.com accounts.google.com www.googleapis.com android.clients.google.com"
+    echo "127.0.0.1 localhost $names" > "$fake/hosts"
+    openssl req -x509 -newkey rsa:2048 -nodes -keyout "$fake/ca.key" -out "$fake/ca.pem" \
+        -days 2 -subj "/CN=Droiduin test CA (microg-run)" \
+        -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign 2> /dev/null
+    openssl req -newkey rsa:2048 -nodes -keyout "$fake/server.key" -out "$fake/server.csr" \
+        -subj "/CN=droiduin-google-fake" 2> /dev/null
+    printf 'subjectAltName=%s\nextendedKeyUsage=serverAuth\n' \
+        "$(echo "$names" | sed 's/\([^ ]*\)/DNS:\1/g; s/ /,/g')" > "$fake/server.ext"
+    openssl x509 -req -in "$fake/server.csr" -CA "$fake/ca.pem" -CAkey "$fake/ca.key" \
+        -CAcreateserial -days 2 -extfile "$fake/server.ext" -out "$fake/server.pem" 2> /dev/null
+    jdk_cacerts=$(realpath "${JAVA_HOME:?}/lib/security/cacerts")
+    cp "$jdk_cacerts" "$fake/cacerts" && chmod u+w "$fake/cacerts"
+    keytool -importcert -noprompt -storepass changeit -alias droiduin-test-ca \
+        -file "$fake/ca.pem" -keystore "$fake/cacerts" > /dev/null 2>&1
+    host_bundle=$(realpath /etc/ssl/certs/ca-certificates.crt 2> /dev/null || true)
+    if [ -n "$host_bundle" ]; then
+        cat "$host_bundle" "$fake/ca.pem" > "$fake/bundle.crt"
+    fi
+    # Root in a new user namespace to make the network namespace, hide the resolver sockets,
+    # mount the fake's hosts and trust stores, bring the loopback up and start the fake; then
+    # back to this user's ids in a nested one (droiduin's sandbox maps them).
     exec unshare --user --map-root-user --net --mount sh -c '
         for d in /run/systemd/resolve /run/avahi-daemon /run/nscd /var/run/nscd; do
             if [ -d "$d" ]; then mount --bind "$0" "$d"; fi
         done
-        exec unshare --user --map-user="$1" --map-group="$2" \
-            env DROIDUIN_MICROG_OFFLINE=1 DROIDUIN_MICROG_APKS="$3" sh "$4"' \
-        "$empty" "$(id -u)" "$(id -g)" "$dl" "$0"
+        mount --bind "$5/hosts" /etc/hosts
+        mount --bind "$5/cacerts" "$6"
+        if [ -n "$7" ]; then mount --bind "$5/bundle.crt" "$7"; fi
+        ip link set lo up
+        python3 -I "$8" "$5/server.pem" "$5/server.key" "$5/requests.log" 2> "$5/server.err" &
+        server=$!
+        for _ in $(seq 50); do
+            grep -q ready "$5/requests.log" 2> /dev/null && break
+            sleep 0.1
+        done
+        unshare --user --map-user="$1" --map-group="$2" \
+            env DROIDUIN_MICROG_OFFLINE=1 DROIDUIN_MICROG_APKS="$3" DROIDUIN_GOOGLE_FAKE="$5" \
+            sh "$4"
+        rc=$?
+        kill "$server"
+        exit $rc' \
+        "$empty" "$(id -u)" "$(id -g)" "$dl" "$0" "$fake" "$jdk_cacerts" "$host_bundle" \
+        "$PWD/tests/framework/google-fake.py"
 fi
 
-# Offline from here: only a loopback interface, and no host name resolves.
+# Offline from here: only a loopback interface, and no host name resolves but the fake's
+# (to the loopback).
 if [ "$(awk 'NR > 2 { sub(":", "", $1); print $1 }' /proc/self/net/dev)" != lo ]; then
     echo "FAIL: not isolated: network interfaces $(awk 'NR > 2 { print $1 }' /proc/self/net/dev)" >&2
     exit 1
 fi
-if getent hosts android.googleapis.com > /dev/null 2>&1; then
-    echo "FAIL: not isolated: android.googleapis.com resolves" >&2
+if getent hosts www.google.com > /dev/null 2>&1; then
+    echo "FAIL: not isolated: www.google.com resolves" >&2
+    exit 1
+fi
+if [ "$(getent hosts android.googleapis.com | awk '{ print $1 }' | sort -u)" != 127.0.0.1 ]; then
+    echo "FAIL: android.googleapis.com does not resolve to the fake on the loopback" >&2
+    exit 1
+fi
+if ! grep -q '^ready$' "$DROIDUIN_GOOGLE_FAKE/requests.log" 2> /dev/null; then
+    echo "FAIL: the fake Google server did not start:" >&2
+    cat "$DROIDUIN_GOOGLE_FAKE/server.err" >&2
     exit 1
 fi
 
 # Detailed logs: the checks read Droiduin's diagnostic lines.
-export DROIDUIN_VERBOSE=1 DROIDUIN_HOST=none DROIDUIN_AUDIO=null
-# Apps the broker starts inherit its environment: never a window on the desktop.
-unset WAYLAND_DISPLAY DISPLAY
+export DROIDUIN_VERBOSE=1 DROIDUIN_HOST=none DROIDUIN_AUDIO=null DROIDUIN_KEYRING=file
+# Apps the broker starts inherit its environment: never a window on the desktop, never the
+# desktop's session bus (its keyring).
+unset WAYLAND_DISPLAY DISPLAY DBUS_SESSION_BUS_ADDRESS DROIDUIN_KEYRING_BUS
 t=$PWD/target/framework-tests/microg-run
 rm -rf "$t" && mkdir -p "$t"
 export DROIDUIN_ROOT="$t/prefix" XDG_DATA_HOME="$t/xdg-data"
@@ -112,6 +181,17 @@ for apk in "$DROIDUIN_MICROG_APKS/$gms" "$DROIDUIN_MICROG_APKS/$vending"; do
     }
 done
 $d install --framework "$fw" tests/apks/gmsclient/build/gmsclient.apk > /dev/null 2>&1
+$d install --framework "$fw" tests/apks/lvlclient/build/lvlclient.apk > /dev/null 2>&1
+$d install --framework "$fw" tests/apks/signin/build/signin.apk > /dev/null 2>&1
+# microG's licensing setting (off by default), in its default shared preferences.
+prefs=$t/prefix/data/data/com.google.android.gms/shared_prefs
+mkdir -p "$prefs"
+cat > "$prefs/com.google.android.gms_preferences.xml" <<PREFS
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <boolean name="vending_licensing" value="true" />
+</map>
+PREFS
 
 # Self-Check (density 1 at 480x1000: every result fits the first layout's dump).
 cat > "$t/steps" <<STEPS
@@ -178,10 +258,49 @@ D/GmsClient: gservices droiduin: [name, value] droiduin:test=1
 D/GmsClient: gservices missing: null
 D/GmsClient: done" "$(echo "$log" | grep '^D/GmsClient: ' || true)"
 
+# Sign-in: addAccount for com.google starts microG's LoginActivity (its :ui process) with an
+# OAuth token, which it exchanges at the fake for the account's master token.
+signin=$(timeout 300 $d run --framework "$fw" -J-Ddroiduin.headless=1 com.example.signin 2>&1) || {
+    echo "FAIL: the sign-in client exited nonzero:" >&2
+    echo "$signin" >&2
+    exit 1
+}
+echo "$signin" > "$t/signin.log"
+check sign-in "D/SignIn: added droiduin.test@example.com com.google
+D/SignIn: visible 0" "$(echo "$signin" | grep '^D/SignIn: ' || true)"
+sys=$t/prefix/data/system
+check "account store" "account	com.google	droiduin.test@example.com" \
+    "$(grep '^account' "$sys/accounts" 2> /dev/null || true)"
+if ! grep -q "$(printf 'password\taas_et/droiduin-fake-master-token')" "$sys/accounts.secrets"; then
+    echo "FAIL: the master token is not in the secrets file" >&2
+    fail=1
+fi
+
+# Play licensing through the Companion, its auth token from microG's authenticator.
+lvl=$(timeout 300 $d run --framework "$fw" -J-Ddroiduin.headless=1 com.example.lvlclient 2>&1) || {
+    echo "FAIL: the licensing client exited nonzero:" >&2
+    echo "$lvl" >&2
+    exit 1
+}
+echo "$lvl" > "$t/lvl.log"
+check licensing "D/LvlClient: nonce 1001: code 0 signed 0|1001|com.example.lvlclient signature true
+D/LvlClient: nonce 2002: code 1 signed 1|2002|com.example.lvlclient signature true" \
+    "$(echo "$lvl" | grep '^D/LvlClient: ' || true)"
+requests=$(grep -v '^ready$' "$DROIDUIN_GOOGLE_FAKE/requests.log" || true)
+for want in "POST android.googleapis.com/auth" "GET play-fe.googleapis.com/fdfe/apps/checkLicense"; do
+    if ! echo "$requests" | grep -qx "$want"; then
+        echo "FAIL: the fake got no $want; it got:" >&2
+        echo "$requests" >&2
+        fail=1
+    fi
+done
+
 if [ $fail != 0 ]; then
-    echo "logs: $t/selfcheck.log $t/client.log $t/prefix/log/" >&2
+    echo "logs: $t/selfcheck.log $t/client.log $t/signin.log $t/lvl.log $t/prefix/log/" >&2
     exit 1
 fi
 grep -h -e '^I/Launcher: Resumed' "$t/selfcheck.log" | sed 's/^/  /'
 echo "$log" | grep -e '^I/GmsClient: ' | sed 's/^/  /'
-echo "ok: microg-run (self-check, GMS service broker round trip, Gservices provider; offline)"
+echo "$signin" | grep -e '^I/SignIn: ' | sed 's/^/  /'
+echo "$lvl" | grep -e '^I/LvlClient: ' | sed 's/^/  /'
+echo "ok: microg-run (self-check, GMS service broker round trip, Gservices provider, sign-in, Play licensing; offline)"

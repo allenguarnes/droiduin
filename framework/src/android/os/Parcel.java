@@ -234,6 +234,27 @@ public final class Parcel {
         return java.util.Arrays.copyOf(mData, mSize);
     }
 
+    /**
+     * The objects (binders, descriptors) the data refers to, in order: for envelopes between
+     * an app's processes ({@code droiduin.app.Processes}), which carry them separately.
+     */
+    @droiduin.Internal
+    public java.util.List<Object> envelopeObjects() {
+        return mObjects == null ? java.util.List.of() : new ArrayList<>(mObjects);
+    }
+
+    /** {@link #marshall} without its check: the objects travel separately. */
+    @droiduin.Internal
+    public byte[] marshallData() {
+        return java.util.Arrays.copyOf(mData, mSize);
+    }
+
+    /** Gives an unmarshalled parcel the objects its data refers to. */
+    @droiduin.Internal
+    public void setEnvelopeObjects(java.util.List<Object> objects) {
+        mObjects = objects.isEmpty() ? null : new ArrayList<>(objects);
+    }
+
     private void closeOwnedFds() {
         if (mOwnedFds != null) {
             for (ParcelFileDescriptor fd : mOwnedFds) {
