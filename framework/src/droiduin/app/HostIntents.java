@@ -43,6 +43,8 @@ import android.util.Log;
  * desktop's settings app at the matching module for what the desktop owns (Wi-Fi,
  * Bluetooth, display, language, sound, keyboard, power, location: {@code systemsettings} on
  * KDE, {@code gnome-control-center} on GNOME, when installed), and do nothing otherwise.
+ * "Display over other apps" ({@code ACTION_MANAGE_OVERLAY_PERMISSION}) opens nothing: it is
+ * always granted, and the app returns at once.
  * Text-to-speech's settings and voice installs open the hub too ({@link TtsIntents}: the Speech
  * page, and the Components page at Natural voices).
  * </ul>
@@ -140,6 +142,13 @@ public final class HostIntents {
     /** A settings intent: the hub page or desktop module it names, else nothing. */
     private static void openSettings(Intent intent) {
         String action = intent.getAction().substring(SETTINGS_PREFIX.length());
+        if (action.equals("action.MANAGE_OVERLAY_PERMISSION")) {
+            // Always granted (Settings.canDrawOverlays): nothing to show. The app gets
+            // RESULT_CANCELED, as from Android's page, which sets no result; apps check
+            // canDrawOverlays again on return.
+            Log.i(TAG, "Display over other apps is always allowed; nothing to open");
+            return;
+        }
         String page = hubPage(action, intent);
         if (page != null) {
             openHub(page, intent.getAction());
@@ -176,7 +185,7 @@ public final class HostIntents {
             case "APPLICATION_DETAILS_SETTINGS", "APP_NOTIFICATION_SETTINGS",
                     "CHANNEL_NOTIFICATION_SETTINGS", "APP_NOTIFICATION_BUBBLE_SETTINGS",
                     "APP_LOCALE_SETTINGS", "APP_OPEN_BY_DEFAULT_SETTINGS",
-                    "action.MANAGE_OVERLAY_PERMISSION", "action.MANAGE_WRITE_SETTINGS",
+                    "action.MANAGE_WRITE_SETTINGS",
                     "MANAGE_APP_ALL_FILES_ACCESS_PERMISSION", "MANAGE_UNKNOWN_APP_SOURCES",
                     "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS", "REQUEST_SCHEDULE_EXACT_ALARM",
                     "MANAGE_APP_USE_FULL_SCREEN_INTENT" -> {

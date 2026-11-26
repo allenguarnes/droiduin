@@ -148,11 +148,12 @@ public final class Settings {
         throw new droiduin.NotImplemented("android.provider.Settings#<init>()");
     }
     /**
-     * False: drawing over other apps is a special access the user grants in system settings,
-     * denied by default, and there are no system overlay windows to grant it for.
+     * True: on a desktop every app window can already sit over other apps' windows, so
+     * "Display over other apps" is always granted; overlay windows are desktop windows of their
+     * own ({@code android.view.WindowManagerGlobal}).
      */
     public static boolean canDrawOverlays(android.content.Context p0) {
-        return false;
+        return true;
     }
     public static final class Global extends android.provider.Settings.NameValueTable {
         public static final String ADB_ENABLED = "adb_enabled";
