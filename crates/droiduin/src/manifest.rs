@@ -2,7 +2,8 @@
 //! the package, split name, version, launcher activity, theme, label, icons and app category, the
 //! desktop handlers its VIEW intent filters ask for and the links they take, its static shortcuts resource, the
 //! permissions it requests, the packages its `<queries>` name, the shared libraries it
-//! uses (see [`Manifest::library_jars`]), and its `android:localeConfig` resource.
+//! uses (see [`Manifest::library_jars`]), its `android:localeConfig` resource, and whether it is
+//! `android:forceQueryable`.
 //!
 //! Attribute ids are from AOSP `frameworks/base/core/res/res/values/public.xml`; an
 //! attribute is found by id first, then by name in the android namespace.
@@ -53,6 +54,7 @@ const ATTR_REQUIRED: u32 = 0x0101_028e;
 const ATTR_ROUND_ICON: u32 = 0x0101_052c;
 const ATTR_APP_CATEGORY: u32 = 0x0101_0545;
 const ATTR_LOCALE_CONFIG: u32 = 0x0101_065b;
+const ATTR_FORCE_QUERYABLE: u32 = 0x0101_0608;
 const ACTION_MAIN: &str = "android.intent.action.MAIN";
 const CATEGORY_LAUNCHER: &str = "android.intent.category.LAUNCHER";
 const ACTION_VIEW: &str = "android.intent.action.VIEW";
@@ -117,6 +119,9 @@ pub struct Manifest {
     /// `<application android:localeConfig>`: the XML resource listing the languages the app
     /// supports, 0 if none.
     pub locale_config: u32,
+    /// `<application android:forceQueryable>`: every app may see it, if it is a system
+    /// package (`crate::visibility`).
+    pub force_queryable: bool,
 }
 
 /// The `<activity>` or `<activity-alias>` being read.
@@ -200,6 +205,7 @@ impl Manifest {
         let mut application = None;
         let mut category = None;
         let mut locale_config = 0;
+        let mut force_queryable = false;
         let mut app_looks = Looks::default();
         let mut activity: Option<(String, Looks, u32)> = None;
         let mut component: Option<Component> = None;
@@ -261,6 +267,9 @@ impl Manifest {
                             app_looks = Looks::read(&p)?;
                             locale_config = reference_attr(&p, ATTR_LOCALE_CONFIG, "localeConfig")?
                                 .unwrap_or(0);
+                            force_queryable =
+                                bool_attr(&p, ATTR_FORCE_QUERYABLE, "forceQueryable")?
+                                    .unwrap_or(false);
                         }
                         (3, "activity" | "activity-alias") => {
                             let pkg = package.as_deref().ok_or("<manifest> has no package")?;
@@ -388,6 +397,7 @@ impl Manifest {
             target_sdk: target_sdk.or(min_sdk).unwrap_or(1),
             libraries,
             locale_config,
+            force_queryable,
             package,
         })
     }
