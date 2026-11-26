@@ -365,7 +365,7 @@ sh tests/apks/intents/build.sh > /dev/null
 out=$("$droiduin" install --framework "$fw" tests/apks/intents/build/intents.apk 2>&1) ||
     fail "install intents: $out"
 echo "$out" | grep -qx 'Opens text/plain x-scheme-handler/cctscheme x-scheme-handler/examplescheme x-scheme-handler/myscheme' || fail "handlers: $out"
-echo "$out" | grep -q '^Not registered for https image/\* (web links stay with the browser' ||
+echo "$out" | grep -q '^Not registered for http https image/\* (web links stay with the browser' ||
     fail "skipped handlers: $out"
 ientry=$XDG_DATA_HOME/applications/droiduin-com.example.intents.desktop
 irun="env DROIDUIN_ROOT=$DROIDUIN_ROOT $droiduin run --log com.example.intents"
