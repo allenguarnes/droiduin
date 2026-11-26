@@ -305,6 +305,8 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/widget/VideoView.java               frameworks/base core/java/android/widget/VideoView.java
   framework/src/android/net/nsd/NsdServiceInfo.java         packages/modules/Connectivity framework-t/src/android/net/nsd/NsdServiceInfo.java
   framework/src/android/accounts/AuthenticatorDescription.java frameworks/base core/java/android/accounts/AuthenticatorDescription.java
+  framework/src/android/provider/SearchRecentSuggestions.java frameworks/base core/java/android/provider/SearchRecentSuggestions.java
+  framework/src/android/content/SearchRecentSuggestionsProvider.java frameworks/base core/java/android/content/SearchRecentSuggestionsProvider.java
 
 Fonts fetched at build time by framework/fonts/build.sh (not committed) are AOSP's
 Roboto (Apache-2.0, external/roboto-fonts) and Droid Sans Mono (Apache-2.0,
