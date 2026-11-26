@@ -15,7 +15,11 @@
 //! - Google's token formats anywhere: OAuth access tokens `ya29.…`, refresh tokens `1//…`,
 //!   master tokens `aas_et/…`, `oauth2_4/…` authorization codes, `g.a000…` session cookies
 //!   and `AIza…` API keys;
-//! - JSON Web Tokens (`eyJ…​.…`, 20 characters or more).
+//! - JSON Web Tokens (`eyJ…​.…`, 20 characters or more);
+//! - the name part of email addresses (`‹redacted›@example.com`): personal data, not a
+//!   credential, but sign-in logs (microG's) print the account's address, and the domain is
+//!   all a bug report needs. `Class@1a2b` (Java's object strings) has no dotted domain and
+//!   stays.
 //!
 //! Only these shapes go: ordinary lines (`D/Tag: message`, URLs, times, `key=value` fields
 //! with other names) pass unchanged and without a copy. A line already redacted passes
@@ -86,7 +90,7 @@ pub(crate) fn redact(line: &[u8]) -> Cow<'_, [u8]> {
     let mut copied = 0;
     let mut i = 0;
     while i < line.len() {
-        let Some((start, end)) = secret_at(line, i) else {
+        let Some((start, end)) = secret_at(line, i, copied) else {
             i += 1;
             continue;
         };
@@ -105,9 +109,11 @@ pub(crate) fn redact(line: &[u8]) -> Cow<'_, [u8]> {
     }
 }
 
-/// The secret a rule finds at byte `i` of `line`, as a byte range that starts at or after `i`.
-fn secret_at(line: &[u8], i: usize) -> Option<(usize, usize)> {
+/// The secret a rule finds at byte `i` of `line`, as a byte range that starts at or after `i`
+/// (an email address's name, before its `@`, at or after `from`: bytes not yet copied).
+fn secret_at(line: &[u8], i: usize, from: usize) -> Option<(usize, usize)> {
     match line[i] {
+        b'@' => email_name(line, i, from),
         b'=' | b':' => field_value(line, i),
         b'b' | b'B' => bearer(line, i),
         b'e' => jwt(line, i),
@@ -191,6 +197,28 @@ fn field_value(line: &[u8], sep: usize) -> Option<(usize, usize)> {
         return None;
     }
     Some((start, end))
+}
+
+/// The name part of an email address whose `@` is at `at`: name bytes back to `from` at
+/// most, then a domain of dot-separated labels ending in an alphabetic label of 2 or more.
+fn email_name(line: &[u8], at: usize, from: usize) -> Option<(usize, usize)> {
+    let is_name =
+        |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'%' | b'+' | b'-');
+    let start = line[from..at]
+        .iter()
+        .rposition(|&b| !is_name(b))
+        .map_or(from, |p| from + p + 1);
+    if start == at {
+        return None;
+    }
+    let is_domain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-');
+    let end = token_end(line, at + 1, is_domain);
+    let domain = line[at + 1..end]
+        .strip_suffix(b".")
+        .unwrap_or(&line[at + 1..end]);
+    let tld = domain.rsplit(|&b| b == b'.').next()?;
+    (domain.contains(&b'.') && tld.len() >= 2 && tld.iter().all(u8::is_ascii_alphabetic))
+        .then_some((start, at))
 }
 
 /// The token after `Bearer ` at `i`.
@@ -290,6 +318,27 @@ mod tests {
     }
 
     #[test]
+    fn blanks_email_names_and_keeps_domains() {
+        assert_eq!(
+            r("D/GmsHttpFormClient: Email=someone.else+x@gmail.com"),
+            "D/GmsHttpFormClient: Email=‹redacted›@gmail.com"
+        );
+        assert_eq!(
+            r("I/A: to a@b.example.org."),
+            "I/A: to ‹redacted›@b.example.org."
+        );
+        assert_eq!(r("I/A: ‹redacted›@gmail.com"), "I/A: ‹redacted›@gmail.com");
+        for kept in [
+            "D/X: android.view.View@5a46efa7",
+            "D/X: @Override",
+            "D/X: user@localhost",
+            "D/X: a@b.c1",
+        ] {
+            assert_eq!(r(kept), kept);
+        }
+    }
+
+    #[test]
     fn blanks_known_credentials_and_keeps_their_keys() {
         let cases = [
             // microG's sign-in exchange (shapes as GmsHttpFormClient logs them).
@@ -307,7 +356,7 @@ mod tests {
             ),
             (
                 "D/Auth: Email=someone@example.com&EncryptedPasswd=AFcb4K+abc/def==&service=ac2dm",
-                "D/Auth: Email=someone@example.com&EncryptedPasswd=‹redacted›&service=ac2dm",
+                "D/Auth: Email=‹redacted›@example.com&EncryptedPasswd=‹redacted›&service=ac2dm",
             ),
             ("D/X: Passwd=hunter2 next", "D/X: Passwd=‹redacted› next"),
             ("D/X: password: hunter2", "D/X: password: ‹redacted›"),

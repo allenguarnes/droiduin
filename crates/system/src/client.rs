@@ -17,7 +17,10 @@ use std::{
     mem::MaybeUninit,
     os::{
         fd::{AsFd, AsRawFd as _, BorrowedFd, OwnedFd},
-        unix::{fs::DirBuilderExt as _, process::CommandExt as _},
+        unix::{
+            fs::{DirBuilderExt as _, OpenOptionsExt as _},
+            process::CommandExt as _,
+        },
     },
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -141,6 +144,7 @@ fn spawn(broker: &Path, listener: &OwnedFd, log: &Path) -> io::Result<()> {
     let out = fs::OpenOptions::new()
         .create(true)
         .append(true)
+        .mode(0o600)
         .open(log)
         .or_else(|_| File::create("/dev/null"))?;
     let listen = listener.as_raw_fd();
