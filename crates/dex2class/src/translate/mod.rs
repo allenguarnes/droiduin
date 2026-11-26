@@ -2,11 +2,13 @@
 //!
 //! - [`App`]: the dex files of one app, translated together.
 //! - [`types`]: per-instruction register categories (which JVM local kinds hold valid values).
+//! - `enums`: the names of enum constants, for annotations.
 //! - `meta`: class header, fields, and metadata attributes (signatures, annotations, inner classes).
 //! - `codegen`: method bodies, dex instructions to JVM bytecode.
 
 mod app;
 mod codegen;
+mod enums;
 mod meta;
 pub mod types;
 

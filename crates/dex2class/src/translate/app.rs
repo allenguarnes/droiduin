@@ -5,9 +5,11 @@
 //! another.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use super::ClassInfo;
 use super::codegen::{self, SyntheticInit};
+use super::enums;
 use crate::dex::{ClassDef, Dex};
 
 /// All dex files of an app, with app-wide class ids: class def `i` of dex `d` is class
@@ -22,6 +24,8 @@ pub struct App<'a> {
     classes: Vec<Vec<u32>>,
     /// Constructors to add, sorted by class.
     inits: Vec<SyntheticInit>,
+    /// [`enums::constant_names`] of the enums annotations have named so far, by class.
+    enum_names: Mutex<HashMap<u32, Arc<HashMap<String, String>>>>,
 }
 
 impl<'a> App<'a> {
@@ -50,6 +54,7 @@ impl<'a> App<'a> {
             base,
             classes,
             inits: Vec::new(),
+            enum_names: Mutex::default(),
         };
         app.inits = codegen::synthetic_inits(&app);
         app
@@ -76,6 +81,22 @@ impl<'a> App<'a> {
     pub(crate) fn superclass(&self, class: u32) -> Option<u32> {
         let (d, def) = self.def(class);
         self.class_of(d, def.superclass?)
+    }
+
+    /// The `name()` of the constant in static field `field` of enum `class`: what a JVM
+    /// annotation names it by.
+    pub(crate) fn enum_constant_name(&self, class: u32, field: &str) -> Option<String> {
+        let names = {
+            let mut cache = self.enum_names.lock().unwrap_or_else(|e| e.into_inner());
+            cache
+                .entry(class)
+                .or_insert_with(|| {
+                    let (d, def) = self.def(class);
+                    Arc::new(enums::constant_names(&self.dexes[d], def))
+                })
+                .clone()
+        };
+        names.get(field).cloned()
     }
 
     /// Constructors to add to `class`.
