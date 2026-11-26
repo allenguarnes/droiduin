@@ -29,8 +29,8 @@
 #    content, never the bar, which keeps its input; clearing FLAG_NOT_FOCUSABLE (or, with
 #    Telegram's attributes, FLAG_ALT_FOCUSABLE_IM) with updateViewLayout gives it focus and
 #    keys; a window removed on a press (its release never comes) leaves the bar working; a
-#    hidden window (root view GONE) lets clicks and keys through to the Activity; Close ends
-#    the app while a window is shown.
+#    hidden window (root view GONE) shows the Activity and lets clicks and keys through;
+#    Close ends the app while a window is shown.
 # The swipe detector's rules are unit-tested (tests/framework/units/BackSwipeTest.java), the
 # bar's layout, hit-testing and menu in crates/droiduin/src/display/caption.
 set -eu
@@ -362,6 +362,8 @@ wait-log "^D/Cover: text hi$"
 click 100 680
 wait-log "^D/Cover: hidden$"
 wait 300
+screenshot $root/cover-hidden.png
+expect-pixel 10 200 #$app 8
 click 210 495
 wait-log "^D/Input: click 1$"
 type x

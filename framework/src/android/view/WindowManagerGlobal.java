@@ -280,7 +280,7 @@ public final class WindowManagerGlobal {
                 }
             }
             r.root.setDimAmount(dimmer != null ? dimmer.params.dimAmount : 0);
-            if (dimmer == null && !r.removing
+            if (dimmer == null && r.shown()
                     && (r.params.flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0) {
                 dimmers.add(r);
             }
@@ -289,7 +289,8 @@ public final class WindowManagerGlobal {
 
     /**
      * {@code root}'s view was shown or hidden ({@code View.setVisibility} on a window's root):
-     * a hidden window takes neither focus nor touches, as AOSP hides its surface.
+     * a hidden window takes neither focus nor touches and dims nothing, as AOSP hides its
+     * surface.
      */
     public void rootVisibilityChanged(ViewRoot root) {
         final Record r = recordOf(root);
@@ -300,6 +301,7 @@ public final class WindowManagerGlobal {
             r.surface.setTouchable(r.touchable());
         }
         updateWindowFocus();
+        updateDim();
     }
 
     /** {@code root}'s window has a new size: the windows on top of it are measured and placed again. */

@@ -167,7 +167,10 @@ public final class ViewRoot implements ViewParent {
             mUnderlay.mAttachInfo.drawingTime = SystemClock.uptimeMillis();
             mUnderlay.drawContent(canvas);
         }
-        mView.draw(canvas);
+        // A sub-window whose root view is hidden shows nothing (AOSP hides its surface).
+        if (mParams == null || mView.getVisibility() == View.VISIBLE) {
+            mView.draw(canvas);
+        }
         if (mDimAmount > 0) {
             canvas.drawColor(Math.round(Math.min(mDimAmount, 1f) * 255) << 24);
         }
@@ -495,6 +498,7 @@ public final class ViewRoot implements ViewParent {
             final int visibility = mView.getVisibility();
             if (visibility != mViewVisibility) {
                 mViewVisibility = visibility;
+                mDirty = true;
                 WindowManagerGlobal.getInstance().rootVisibilityChanged(this);
             }
         }
