@@ -26,7 +26,7 @@ thread_local! {
     static ERROR: RefCell<Option<CString>> = const { RefCell::new(None) };
 }
 
-fn set_error(msg: String) {
+pub(super) fn set_error(msg: String) {
     ERROR.with(|e| *e.borrow_mut() = Some(CString::new(msg).unwrap_or_default()));
 }
 
@@ -135,7 +135,7 @@ fn handle_lib(handle: usize) -> Option<&'static Library> {
 
 /// # Safety
 /// `name` is NUL-terminated.
-unsafe extern "C" fn b_dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void {
+pub(super) unsafe extern "C" fn b_dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void {
     // SAFETY: per the contract.
     let sym = unsafe { CStr::from_ptr(name) }.to_bytes();
     let h = handle as usize;

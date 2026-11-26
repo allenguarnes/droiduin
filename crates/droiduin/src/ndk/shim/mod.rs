@@ -26,6 +26,7 @@ mod dl;
 mod egl;
 mod exit;
 mod fortify;
+pub(crate) mod go;
 mod hardware_buffer;
 mod input;
 mod jvm_signals;
