@@ -122,9 +122,14 @@ public final class HostIntents {
      * the host checks that the app sees it.
      */
     static void launch(String packageName) {
-        String droiduin = ProcessHandle.current().info().command().orElse("droiduin");
+        String exe;
+        try {
+            exe = droiduin.runtime.ProcessLauncher.droiduin();
+        } catch (java.io.IOException e) {
+            exe = "droiduin";
+        }
         Log.i(TAG, "Launching " + packageName);
-        run(new String[] {"launch", packageName}, false, droiduin, "run", "--log", packageName);
+        run(new String[] {"launch", packageName}, false, exe, "run", "--log", packageName);
     }
 
     /** Requests to turn Bluetooth on, declined: the adapter is always off. */

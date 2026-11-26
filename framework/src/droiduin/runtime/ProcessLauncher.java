@@ -130,7 +130,8 @@ public final class ProcessLauncher {
     }
 
     /** The droiduin binary: this process's executable. */
-    private static String droiduin() throws IOException {
+    /** This process's {@code droiduin} executable, the rebuilt one when it was replaced. */
+    public static String droiduin() throws IOException {
         String path = droiduin;
         if (path == null) {
             path = Files.readSymbolicLink(Path.of("/proc/self/exe")).toString();

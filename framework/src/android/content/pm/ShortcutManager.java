@@ -282,8 +282,7 @@ public class ShortcutManager {
     private void rewriteDesktopEntry() {
         synchronized (DESKTOP_ENTRY_LOCK) {
             try {
-                String exe = java.nio.file.Files.readSymbolicLink(
-                        java.nio.file.Paths.get("/proc/self/exe")).toString();
+                String exe = droiduin.runtime.ProcessLauncher.droiduin();
                 Process p = new ProcessBuilder(exe, "desktop-entry", mPackageName)
                         .inheritIO().start();
                 if (p.waitFor() != 0) {
