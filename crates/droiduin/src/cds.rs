@@ -7,9 +7,9 @@
 //! - `aot-<id>.aot`, the cache. `<id>` hashes what HotSpot checks it against: the JDK's
 //!   identity, the class path (framework.jar and the shared libraries' jars), the app's
 //!   translation (`classes.jar`, rewritten when the APK or the translator changes) and the
-//!   VM flags that shape it (`-XX:` and heap options given with `-J`). Anything else names
-//!   another file, so a stale cache is never mapped (HotSpot would print errors and run
-//!   without any class sharing).
+//!   VM flags that shape it (`run::VM_FLAGS`, then `-XX:` and heap options given with `-J`;
+//!   the creation gets them too). Anything else names another file, so a stale cache is never
+//!   mapped (HotSpot would print errors and run without any class sharing).
 //! - `aot.aotconf`, the training data of the run that recorded it (`-XX:AOTMode=record`),
 //!   which HotSpot writes when the VM exits.
 //! - `aot.lock`: held by a recording run's processes for their lifetime and by the creation.
@@ -42,7 +42,7 @@ use std::{
 
 use prefix::Prefix;
 
-use crate::{Result, USAGE, jvm};
+use crate::{Result, USAGE, jvm, run::VM_FLAGS};
 
 /// Prefix of the cache's file name, `aot-<id>.aot`.
 const CACHE_PREFIX: &str = "aot-";
@@ -91,7 +91,11 @@ impl AotCache {
             id.push(0);
             jvm::content_id(&entry, &mut id).ok()?;
         }
-        for flag in &self.flags {
+        for flag in VM_FLAGS
+            .iter()
+            .copied()
+            .chain(self.flags.iter().map(String::as_str))
+        {
             id.push(0);
             id.extend_from_slice(flag.as_bytes());
         }
@@ -188,6 +192,7 @@ impl AotCache {
             .arg(format!("-XX:AOTCache={}", tmp.display()))
             // Exactly the class path `run::app_vm` gives apps: HotSpot checks it.
             .arg(format!("-Djava.class.path={}", self.class_path.display()))
+            .args(VM_FLAGS)
             .args(&self.flags)
             .status();
         let _ = fs::remove_file(&config);

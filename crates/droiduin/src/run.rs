@@ -111,6 +111,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let launched = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
+    limit_malloc_arenas();
     let (mut log, mut detailed, mut background, mut args) = (false, false, false, args);
     while let [flag, rest @ ..] = args {
         match flag.as_str() {
@@ -344,6 +345,21 @@ pub fn run(args: &[String]) -> Result<()> {
     exit_vm(&mut env)
 }
 
+/// Caps the C library's malloc arenas at 8 for this process and the app processes it forks
+/// (the VM runs in them, through JNI); set before any thread starts. glibc otherwise gives
+/// threads up to 8 arenas per CPU, and each keeps its own free memory: the VM's compiler and
+/// GC threads, Skia, the driver and the app's own threads spread over dozens. Settled RSS
+/// (`tests/bench/memory.sh --gpu --use`, medians, with [`VM_FLAGS`]): Markor 242 -> 237 MB,
+/// Feeder 315 -> 307, NewPipe 340 -> 331; first frame and scroll frame times unchanged. Fewer
+/// arenas save more (2: -6 / -19 / -20 MB) but slow allocation-bound parallel work, such as
+/// a translation this process makes when the app's jar is stale (NewPipe 0.50 s; 2 arenas
+/// 0.75 s, 4 0.60 s, 8 0.53 s). Setting `MALLOC_ARENA_MAX` from here would be too late: glibc
+/// reads it before `main`.
+fn limit_malloc_arenas() {
+    // SAFETY: plain libc call with a valid parameter; no other thread runs yet.
+    unsafe { libc::mallopt(libc::M_ARENA_MAX, 8) };
+}
+
 /// Readies app process `role` (see `supervisor`) before its VM starts: its VM options, the
 /// activation token for its first window, and the intent of the desktop launch that started
 /// it. Returns the launch socket for the main process to serve.
@@ -467,11 +483,32 @@ pub(crate) fn class_path(framework: &Path, libraries: &[PathBuf]) -> OsString {
     path
 }
 
+/// The tuning options every app VM starts with, before the `-J` ones (which override them).
+/// They shape the AOT cache too, so `cds` names and creates it with them.
+///
+/// Measured for settled RSS (`tests/bench/memory.sh --gpu`, medians, JDK 25, 64 GB machine;
+/// OpenCalc / Markor / Feeder / NewPipe at about 230 / 275 / 395 / 405 MB before):
+/// - `-Xms16m`: G1 otherwise starts with 1/64 of RAM (~1 GB here) and touches eden regions
+///   of that heap before its first collection: -7 / -10 / -21 / -17 MB, first frame and
+///   scroll frame times unchanged (two or three young pauses of ~1-3 ms at startup instead
+///   of none). The maximum heap, which apps read, is unchanged.
+/// - `-XX:TrimNativeHeapInterval=5000`: every 5 s a VM thread returns the C library heap's
+///   free memory to the OS (`malloc_trim`; it pauses during safepoints). malloc otherwise keeps
+///   what the process freed after a peak, mostly C2's compiler arenas (peaking at ~70 MB):
+///   -5 / -23 / -65 / -43 MB. A trim takes 1-1.5 ms off the app's threads; first frame and
+///   scroll frame times unchanged.
+///
+/// Measured and not adopted: `-XX:G1PeriodicGCInterval` (its concurrent cycles grow and touch
+/// a small heap: +2..6 MB), `-XX:+UseCompactObjectHeaders` (live heaps are 13-25 MB, so it
+/// saves nothing; the AOT cache grows 2-3 MB), `-XX:G1HeapRegionSize=2m` and `-Xms8m`/`32m`/
+/// `64m` (no better than 16m), `-XX:ArchiveRelocationMode=0` (the AOT cache stays fully
+/// resident). Earlier, on calc and for startup: `-XX:+UseSerialGC` (raised RSS),
+/// `-XX:TieredStopAtLevel=1` (46% slower CPU work), `-XX:-UsePerfData`, `-Xss256k`,
+/// `-XX:MaxMetaspaceSize`.
+pub(crate) const VM_FLAGS: &[&str] = &["-Xms16m", "-XX:TrimNativeHeapInterval=5000"];
+
 /// Starts a VM with `class_path` (see [`class_path`]; apps load through their own class
-/// loader), with the framework resources beside it, then `opts`. No tuning flags:
-/// `-XX:+UseSerialGC`, `-XX:TieredStopAtLevel=1`, `-XX:-UsePerfData`, `-Xss256k` and
-/// `-XX:MaxMetaspaceSize` were measured on calc and none helped startup or RSS enough
-/// (SerialGC raised RSS; C1-only saved ~2.5 MB but risks steady-state frame times).
+/// loader), with the framework resources beside it, then [`VM_FLAGS`], then `opts`.
 pub(crate) fn app_vm(
     framework: &Path,
     class_path: &OsString,
@@ -488,6 +525,7 @@ pub(crate) fn app_vm(
         // Bundled fonts (framework/fonts/build.sh); without them text uses the system fonts.
         format!("-Ddroiduin.fonts={}", framework.join("fonts").display()),
     ];
+    all.extend(VM_FLAGS.iter().map(|f| f.to_string()));
     all.extend(opts);
     let lib = match lib {
         Some(lib) => lib.to_owned(),
