@@ -7,16 +7,20 @@
 //! matters (array element types, `null`, uninitialized objects).
 //!
 //! A value of ambiguous type (`const 0`, `const-wide`) is valid in every
-//! category it could be; codegen stores it into each of them. Uses then pick a
+//! category it could be; codegen stores it into each of them that is live. Uses then pick a
 //! category the operand must have (from method, field, array, or op types).
 //!
 //! Wide values live in the low register's categories; the high register is
 //! invalid (cats 0) while the pair holds a wide value.
 //!
+//! Categories nothing reads later are dropped ([`live`]), so a value is stored only where
+//! it is used, and dead registers are `Top` in stack map frames.
+//!
 //! Reference types are [`TypeId`]s, so frames are plain `Copy` data. Uninitialized
 //! objects (JVMS 4.10.1.2) are tracked so codegen can emit verification types.
 
 mod infer;
+mod live;
 
 use std::borrow::Cow;
 

@@ -360,11 +360,23 @@ impl Ctx<'_> {
 
 /// Infers the pre-state of every instruction of `method` (declared in class type `class_ty`).
 /// `insns` is [`decode`] of the method's code.
+/// Frames hold only live categories ([`super::live`]).
 pub fn infer(
     dex: &Dex,
     class_ty: u32,
     method: &Method,
     insns: &[(Addr, Insn)],
+) -> Result<MethodTypes> {
+    infer_valid(dex, class_ty, method, insns, true)
+}
+
+/// [`infer`]; with `prune` false, frames keep every valid category, dead or not.
+fn infer_valid(
+    dex: &Dex,
+    class_ty: u32,
+    method: &Method,
+    insns: &[(Addr, Insn)],
+    prune: bool,
 ) -> Result<MethodTypes> {
     let name = || method_name(dex, method.method);
     let code = method
@@ -548,6 +560,25 @@ pub fn infer(
         let (i, f) = failed.swap_remove(k);
         return Err(fail(insns[i].0, f.msg));
     }
+    if prune {
+        let rejected_at: Vec<usize> = failed.iter().map(|f| f.0).collect();
+        let method_live = live::Method {
+            dex,
+            insns,
+            tries: &code.tries,
+            handlers: &handlers,
+            spans: &spans,
+            regs,
+            ret: ctx.ret,
+        };
+        live::prune(
+            &method_live,
+            &rejected_at,
+            &mut w.slots,
+            w.width,
+            &w.reached,
+        );
+    }
     let rejected = failed
         .into_iter()
         .map(|(i, f)| (i, format!("{} @{:#06x}: {}", name(), insns[i].0, f.msg)))
@@ -662,12 +693,20 @@ mod tests {
 
     /// Infers `insns`, giving instruction `i` address `i`.
     fn run(s: &(Dex, u32, Method), insns: Vec<Insn>) -> Result<MethodTypes> {
-        let insns: Vec<_> = insns
+        infer_valid(&s.0, s.1, &s.2, &addressed(insns), false)
+    }
+
+    /// [`run`] with frames narrowed to live categories, as [`infer`] returns them.
+    fn run_live(s: &(Dex, u32, Method), insns: Vec<Insn>) -> Result<MethodTypes> {
+        infer(&s.0, s.1, &s.2, &addressed(insns))
+    }
+
+    fn addressed(insns: Vec<Insn>) -> Vec<(Addr, Insn)> {
+        insns
             .into_iter()
             .enumerate()
             .map(|(i, x)| (i as Addr, x))
-            .collect();
-        infer(&s.0, s.1, &s.2, &insns)
+            .collect()
     }
 
     fn reg(t: &MethodTypes, i: usize, r: usize) -> RegType {
@@ -935,6 +974,97 @@ mod tests {
             panic!()
         };
         assert_eq!(t.desc(&s.0, str_ty), "Ljava/lang/String;");
+    }
+
+    #[test]
+    fn live_categories_only() {
+        let s = setup(&[], "I", 2);
+        let t = run_live(
+            &s,
+            vec![
+                Const { dst: 0, value: 5 },
+                Const { dst: 1, value: 9 },
+                BinaryLit {
+                    op: LitOp::Add,
+                    dst: 1,
+                    src: 0,
+                    lit: 1,
+                },
+                Return {
+                    kind: ValueKind::Single,
+                    src: 1,
+                },
+            ],
+        )
+        .unwrap();
+        // v0 is read as an int only: its float copy is dead.
+        assert_eq!(reg(&t, 1, 0), RegType::prim(INT));
+        // The second const is overwritten before any read, v0 dies after its read.
+        assert_eq!(reg(&t, 2, 1), RegType::default());
+        assert_eq!(reg(&t, 3, 0), RegType::default());
+        assert_eq!(reg(&t, 3, 1), RegType::prim(INT));
+    }
+
+    #[test]
+    fn live_through_handler_before_the_write() {
+        let mut s = setup(&[], "I", 2);
+        let ioe = ty(&mut s.0, "Ljava/io/IOException;");
+        s.2.code.as_mut().unwrap().tries = vec![Try {
+            start: 0,
+            end: 2,
+            catches: vec![(ioe, 3)],
+            catch_all: None,
+        }];
+        let t = run_live(
+            &s,
+            vec![
+                Const { dst: 0, value: 7 },
+                ConstString { dst: 0, string: 0 },
+                Throw { reg: 0 },
+                MoveException { dst: 1 },
+                Return {
+                    kind: ValueKind::Single,
+                    src: 0,
+                },
+            ],
+        )
+        .unwrap();
+        // The handler reads v0's int, which const-string throws before overwriting.
+        assert_eq!(reg(&t, 1, 0), RegType::prim(INT));
+        assert_eq!(reg(&t, 3, 0), RegType::prim(INT));
+        // The caught exception is never read.
+        assert_eq!(reg(&t, 4, 1), RegType::default());
+    }
+
+    #[test]
+    fn dead_uninitialized_this_stays() {
+        let mut s = setup(&[], "V", 2);
+        let obj = ty(&mut s.0, "Ljava/lang/Object;");
+        let sup = init(&mut s.0, obj);
+        s.0.methods[0].name = s.0.methods[sup as usize].name;
+        s.2.access = 0;
+        s.2.code.as_mut().unwrap().ins = 1;
+        let t = run_live(
+            &s,
+            vec![
+                Move {
+                    kind: ValueKind::Object,
+                    dst: 0,
+                    src: 1,
+                },
+                Invoke {
+                    kind: InvokeKind::Direct,
+                    method: sup,
+                    args: vec![0],
+                },
+                ReturnVoid,
+            ],
+        )
+        .unwrap();
+        // v1 is never read again, but frames carry `flagThisUninit` only through a local
+        // holding `uninitializedThis`.
+        assert_eq!(reg(&t, 1, 1), RegType::reference(RefType::UninitThis));
+        assert_eq!(reg(&t, 2, 1), RegType::default());
     }
 
     #[test]
