@@ -82,6 +82,7 @@ public class MainActivity extends Activity {
     private static final int H = 200;
 
     private long mBase;
+    private final ArrayList<Drawable.Callback> mCallbacks = new ArrayList<>();
     private int mFrameRequests;
     private View mView;
 
@@ -179,6 +180,15 @@ public class MainActivity extends Activity {
                         + box.getHeight() + " twin " + b[0] + " " + b[1]);
             }
         });
+    }
+
+    /**
+     * Keeps {@code cb} for the whole run: a Drawable holds its callback weakly (AOSP), so one
+     * referenced only from there can be collected mid-check and its counts stop.
+     */
+    private Drawable.Callback keep(Drawable.Callback cb) {
+        mCallbacks.add(cb);
+        return cb;
     }
 
     /** Runs the frame at {@code ms} after the base time. */
@@ -617,7 +627,7 @@ public class MainActivity extends Activity {
             @Override
             public void unscheduleDrawable(Drawable who, Runnable what) {}
         };
-        spin.setCallback(cb);
+        spin.setCallback(keep(cb));
         final ArrayList<String> events = new ArrayList<>();
         spin.registerAnimationCallback(new Animatable2.AnimationCallback() {
             @Override
@@ -751,7 +761,7 @@ public class MainActivity extends Activity {
         final AnimatedVectorDrawable props = (AnimatedVectorDrawable) getDrawable(
                 R.drawable.props_avd);
         final int[] invalidations = new int[1];
-        props.setCallback(new Drawable.Callback() {
+        props.setCallback(keep(new Drawable.Callback() {
             @Override
             public void invalidateDrawable(Drawable who) {
                 invalidations[0]++;
@@ -762,7 +772,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void unscheduleDrawable(Drawable who, Runnable what) {}
-        });
+        }));
         props.setBounds(0, 0, 48, 48);
         props.start();
         frame(t);
@@ -853,7 +863,7 @@ public class MainActivity extends Activity {
         RippleDrawable r = new RippleDrawable(ColorStateList.valueOf(0xFF0000FF), null,
                 new ColorDrawable(Color.WHITE));
         final int[] invalidations = new int[1];
-        r.setCallback(new Drawable.Callback() {
+        r.setCallback(keep(new Drawable.Callback() {
             @Override
             public void invalidateDrawable(Drawable who) {
                 invalidations[0]++;
@@ -864,7 +874,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void unscheduleDrawable(Drawable who, Runnable what) {}
-        });
+        }));
         r.setBounds(0, 0, 100, 100);
         DisplayList dl = new DisplayList();
         Canvas c = dl.beginRecording(W, H);
@@ -1258,7 +1268,7 @@ public class MainActivity extends Activity {
         AnimationDrawable ad = (AnimationDrawable) getDrawable(R.drawable.frames);
         final ArrayList<Runnable> scheduled = new ArrayList<>();
         final long[] when = new long[1];
-        ad.setCallback(new Drawable.Callback() {
+        ad.setCallback(keep(new Drawable.Callback() {
             @Override
             public void invalidateDrawable(Drawable who) {}
 
@@ -1272,7 +1282,7 @@ public class MainActivity extends Activity {
             public void unscheduleDrawable(Drawable who, Runnable what) {
                 scheduled.remove(what);
             }
-        });
+        }));
         ad.start();
         StringBuilder sb = new StringBuilder("frames " + ad.getNumberOfFrames() + " oneshot="
                 + ad.isOneShot() + " running=" + ad.isRunning() + ":");
