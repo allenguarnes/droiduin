@@ -9,7 +9,8 @@
 //! lacks fall back to fontconfig at shaping time ([`fallback`]).
 //!
 //! Font files an app loads (`Typeface.createFromAsset`, `Font.Builder`, ...) become faces of
-//! their own ([`typeface_from_data`]); a family of them is named `"\0<id>,<id>,..."`, and a
+//! their own ([`typeface_from_data`]), once per file: loading the same bytes again reuses the
+//! first load's Skia face; a family of them is named `"\0<id>,<id>,..."`, and a
 //! style request picks the closest of those faces as minikin does (weight distance in hundreds,
 //! plus 2 for a slant mismatch).
 //!
@@ -103,6 +104,42 @@ struct Table {
     loaded: bool,
     roboto: Option<Typeface>,
     mono: Option<Typeface>,
+    /// Font files apps loaded, one per entry [`typeface_from_data`] made.
+    files: Vec<Loaded>,
+}
+
+/// A font file an app loaded, the request it came with, and the table entry it made.
+struct Loaded {
+    /// Shared by every load of the same bytes.
+    data: Data,
+    ttc_index: u32,
+    axes: Box<[(u32, f32)]>,
+    /// The weight and italic asked for (`<= 0` and `None`: the font's own).
+    request: (i32, Option<bool>),
+    id: i32,
+}
+
+impl Loaded {
+    /// Whether this is face `ttc_index` of `data` at variation `axes`.
+    fn is(&self, data: &Data, ttc_index: u32, axes: &[(u32, f32)]) -> bool {
+        self.ttc_index == ttc_index
+            && self.axes.len() == axes.len()
+            && self
+                .axes
+                .iter()
+                .zip(axes)
+                .all(|(a, b)| a.0 == b.0 && a.1.to_bits() == b.1.to_bits())
+            && self.data.as_bytes() == data.as_bytes()
+    }
+}
+
+/// What an earlier load of a font file gives a new one ([`Table::earlier`]).
+enum Earlier {
+    /// The same request: its entry's id, weight and italic.
+    Entry(i32, i32, bool),
+    /// Another style of the same face: the bytes and Skia face to share.
+    Face(Data, Typeface),
+    None,
 }
 
 static TABLE: LazyLock<Mutex<Table>> = LazyLock::new(|| {
@@ -113,6 +150,7 @@ static TABLE: LazyLock<Mutex<Table>> = LazyLock::new(|| {
         loaded: false,
         roboto: None,
         mono: None,
+        files: Vec::new(),
     })
 });
 
@@ -169,6 +207,34 @@ fn family(name: &str) -> Family<'_> {
 }
 
 impl Table {
+    /// What earlier loads of face `ttc_index` of `data` at variation `axes` give a load with
+    /// `request` (weight, italic).
+    fn earlier(
+        &self,
+        data: &Data,
+        ttc_index: u32,
+        axes: &[(u32, f32)],
+        request: (i32, Option<bool>),
+    ) -> Earlier {
+        let mut same = self.files.iter().filter(|f| f.is(data, ttc_index, axes));
+        let Some(first) = same.next() else {
+            return Earlier::None;
+        };
+        match std::iter::once(first)
+            .chain(same)
+            .find(|f| f.request == request)
+        {
+            Some(f) => {
+                let e = &self.faces[f.id as usize];
+                Earlier::Entry(f.id, e.weight, e.italic)
+            }
+            None => Earlier::Face(
+                first.data.clone(),
+                self.faces[first.id as usize].typeface.clone(),
+            ),
+        }
+    }
+
     /// The id of `family`'s face at `weight`/`italic`, if already in the table.
     fn find(&self, family: &str, weight: i32, italic: bool) -> Option<i32> {
         self.ids.get(family)?.iter().copied().find(|&i| {
@@ -280,9 +346,14 @@ impl Table {
 }
 
 /// Registers font file `data` (face `ttc_index` of a collection, at variation `axes` as
-/// `(tag, value)`) as a new face. Its weight and slant come from the font unless `weight` is
+/// `(tag, value)`) as a face. Its weight and slant come from the font unless `weight` is
 /// positive or `italic` given. Returns the face's id, weight and italic; `None` if `data` is
 /// not a font.
+///
+/// A file loaded again (the same bytes, index and axes, as each `Font.Builder.build` or asset
+/// read brings) reuses the first load: the same request returns its entry, another style gets
+/// an entry over the same Skia face, so the bytes, the FreeType face and Skia's glyph caches
+/// exist once.
 pub(crate) fn typeface_from_data(
     data: Data,
     ttc_index: u32,
@@ -290,34 +361,60 @@ pub(crate) fn typeface_from_data(
     weight: i32,
     italic: Option<bool>,
 ) -> Option<(i32, i32, bool)> {
-    let mut typeface = mgr().new_from_data(data, ttc_index)?;
-    if !axes.is_empty() {
-        let coords: Vec<Coordinate> = axes
-            .iter()
-            .map(|&(tag, value)| Coordinate {
-                axis: FourByteTag::new(tag),
-                value,
-            })
-            .collect();
-        let args = FontArguments::new().set_variation_design_position(VariationPosition {
-            coordinates: &coords,
-        });
-        typeface = typeface.clone_with_arguments(&args)?;
-    }
+    let request = (weight, italic);
+    let (data, typeface) = match table().earlier(&data, ttc_index, axes, request) {
+        Earlier::Entry(id, weight, italic) => return Some((id, weight, italic)),
+        Earlier::Face(data, typeface) => (data, typeface),
+        Earlier::None => {
+            let typeface = from_data(data.clone(), ttc_index, axes)?;
+            (data, typeface)
+        }
+    };
     let style = typeface.font_style();
-    let weight = if weight > 0 { weight } else { *style.weight() };
-    let italic = italic.unwrap_or(style.slant() != Slant::Upright);
+    let face_weight = if weight > 0 { weight } else { *style.weight() };
+    let face_italic = italic.unwrap_or(style.slant() != Slant::Upright);
     let mut t = table();
+    // Another thread may have loaded the same request meanwhile.
+    if let Earlier::Entry(id, weight, italic) = t.earlier(&data, ttc_index, axes, request) {
+        return Some((id, weight, italic));
+    }
     let family = format!("\0{}", t.faces.len());
     let face = Face {
-        weight,
-        italic,
+        weight: face_weight,
+        italic: face_italic,
         typeface,
         fake_bold: false,
         fake_italic: false,
         file: None,
     };
-    Some((t.push(&family, face), weight, italic))
+    let id = t.push(&family, face);
+    t.files.push(Loaded {
+        data,
+        ttc_index,
+        axes: axes.into(),
+        request,
+        id,
+    });
+    Some((id, face_weight, face_italic))
+}
+
+/// A Skia face of font file `data`: face `ttc_index` of a collection, at variation `axes`.
+fn from_data(data: Data, ttc_index: u32, axes: &[(u32, f32)]) -> Option<Typeface> {
+    let typeface = mgr().new_from_data(data, ttc_index)?;
+    if axes.is_empty() {
+        return Some(typeface);
+    }
+    let coords: Vec<Coordinate> = axes
+        .iter()
+        .map(|&(tag, value)| Coordinate {
+            axis: FourByteTag::new(tag),
+            value,
+        })
+        .collect();
+    let args = FontArguments::new().set_variation_design_position(VariationPosition {
+        coordinates: &coords,
+    });
+    typeface.clone_with_arguments(&args)
 }
 
 /// The face of table entry `typeface` with variation `axes` (`(tag, value)`, later ones
@@ -685,5 +782,41 @@ pub(super) mod tests {
         drop(t);
         let italic = typeface_id(&family, 400, true).unwrap() as usize;
         assert!(table().faces[italic].fake_italic);
+    }
+
+    #[test]
+    fn loaded_once() {
+        if !bundled() {
+            eprintln!("skipped: run framework/fonts/build.sh");
+            return;
+        }
+        // Copies of one file, as each `Font.Builder.build` reads it again.
+        let file = std::fs::read(dir().unwrap().join("DroidSansMono.ttf")).unwrap();
+        let load = |weight, axes: &[(u32, f32)]| {
+            typeface_from_data(Data::new_copy(&file), 0, axes, weight, None).unwrap()
+        };
+        let (first, ..) = load(0, &[]);
+        assert_eq!(load(0, &[]).0, first);
+        // Another style: an entry of its own over the same Skia face and bytes.
+        let (bold, weight, _) = load(700, &[]);
+        assert_ne!(bold, first);
+        assert_eq!(weight, 700);
+        let t = table();
+        let face = |id: i32| &t.faces[id as usize].typeface;
+        assert_eq!(face(first).unique_id(), face(bold).unique_id());
+        let bytes = |id| {
+            t.files
+                .iter()
+                .find(|f| f.id == id)
+                .unwrap()
+                .data
+                .as_bytes()
+                .as_ptr()
+        };
+        assert_eq!(bytes(first), bytes(bold));
+        drop(t);
+        // Another variation is another face.
+        let wght = u32::from_be_bytes(*b"wght");
+        assert_ne!(load(0, &[(wght, 500.0)]).0, first);
     }
 }
