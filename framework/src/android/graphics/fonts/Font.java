@@ -22,9 +22,17 @@ public final class Font {
     private final int mTtcIndex;
     private final FontVariationAxis[] mAxes;
     private final android.graphics.Typeface mTypeface;
+    /** The language tags of the system fallback family this font belongs to, or null. */
+    private final String mLocales;
 
     private Font(java.io.File file, FontStyle style, int ttcIndex,
             FontVariationAxis[] axes, android.graphics.Typeface typeface) {
+        this(file, style, ttcIndex, axes, typeface, null);
+    }
+
+    private Font(java.io.File file, FontStyle style, int ttcIndex,
+            FontVariationAxis[] axes, android.graphics.Typeface typeface, String locales) {
+        mLocales = locales;
         mFile = file;
         mStyle = style;
         mTtcIndex = ttcIndex;
@@ -61,6 +69,11 @@ public final class Font {
         }
         sFaces[id] = f;
         return f;
+    }
+
+    /** This font as a member of a fallback family for language tags {@code locales}. */
+    Font withLocales(String locales) {
+        return new Font(mFile, mStyle, mTtcIndex, mAxes, mTypeface, locales);
     }
 
     private static native int[] nInfo(int id);
@@ -111,7 +124,7 @@ public final class Font {
         throw new droiduin.NotImplemented("android.graphics.fonts.Font#getGlyphBounds(int,android.graphics.Paint,android.graphics.RectF)");
     }
     public android.os.LocaleList getLocaleList() {
-        return android.os.LocaleList.getEmptyLocaleList();
+        return android.os.LocaleList.forLanguageTags(mLocales);
     }
     /** The metrics of this font at the paint's size, scale and skew. */
     public void getMetrics(android.graphics.Paint paint, android.graphics.Paint.FontMetrics out) {
@@ -120,8 +133,9 @@ public final class Font {
         p.setTypeface(mTypeface);
         p.getFontMetrics(out);
     }
+    /** Equal for fonts of the same file; else the native face's id. */
     public int getSourceIdentifier() {
-        throw new droiduin.NotImplemented("android.graphics.fonts.Font#getSourceIdentifier()");
+        return mFile != null ? mFile.getPath().hashCode() : mTypeface.nativeId();
     }
     public android.graphics.fonts.FontStyle getStyle() {
         return mStyle;
@@ -136,7 +150,8 @@ public final class Font {
             return true;
         }
         if (!(o instanceof Font f) || mTtcIndex != f.mTtcIndex || !mStyle.equals(f.mStyle)
-                || !java.util.Arrays.equals(mAxes, f.mAxes)) {
+                || !java.util.Arrays.equals(mAxes, f.mAxes)
+                || !java.util.Objects.equals(mLocales, f.mLocales)) {
             return false;
         }
         if (mTypeface == f.mTypeface || mFile != null && mFile.equals(f.mFile)) {
@@ -147,13 +162,15 @@ public final class Font {
 
     @Override
     public int hashCode() {
-        return java.util.Objects.hash(mStyle, mTtcIndex, java.util.Arrays.hashCode(mAxes));
+        return java.util.Objects.hash(mStyle, mTtcIndex, java.util.Arrays.hashCode(mAxes),
+                mLocales);
     }
 
     @Override
     public String toString() {
         return "Font {path=" + mFile + ", style=" + mStyle + ", ttcIndex=" + mTtcIndex
-                + ", axes=" + FontVariationAxis.toFontVariationSettings(mAxes) + "}";
+                + ", axes=" + FontVariationAxis.toFontVariationSettings(mAxes)
+                + (mLocales == null ? "" : ", localeList=" + mLocales) + "}";
     }
 
     /** Reads its source when built; a failed read surfaces as {@link #build}'s IOException. */

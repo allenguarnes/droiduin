@@ -50,6 +50,7 @@ public class TextTest {
         precomputed();
         segments();
         fontVariations(new File(args[0], "variations.png"));
+        systemFonts();
         render(new File(args[0], "text.png"));
         spans(new File(args[0], "spans.png"));
         bench();
@@ -230,6 +231,37 @@ public class TextTest {
     }
 
     /** DynamicLayout lays its Spannable out again after edits and UpdateLayout span changes. */
+    /**
+     * SystemFonts.getAvailableFonts: the bundled Roboto at every fonts.xml style, every file
+     * readable, and a font built back from one of them.
+     */
+    static void systemFonts() throws Exception {
+        long t0 = System.nanoTime();
+        java.util.Set<android.graphics.fonts.Font> fonts =
+                android.graphics.fonts.SystemFonts.getAvailableFonts();
+        long t1 = System.nanoTime();
+        System.out.printf("system fonts: %d in %.1f ms%n", fonts.size(), (t1 - t0) / 1e6);
+        int roboto = 0;
+        boolean readable = true;
+        for (android.graphics.fonts.Font f : fonts) {
+            File file = f.getFile();
+            readable &= file != null && file.canRead();
+            if (file != null && file.getName().equals("Roboto-Regular.ttf")) {
+                roboto++;
+            }
+        }
+        check("system fonts: 36 Roboto styles (" + roboto + ")", roboto == 36);
+        check("system fonts: every file readable", readable);
+        check("system fonts: cached", android.graphics.fonts.SystemFonts.getAvailableFonts() == fonts);
+        android.graphics.fonts.Font last = null;
+        for (android.graphics.fonts.Font f : fonts) {
+            last = f;
+        }
+        android.graphics.fonts.Font built = new android.graphics.fonts.Font.Builder(last.getFile())
+                .setTtcIndex(last.getTtcIndex()).build();
+        check("system fonts: Font.Builder(file) builds " + last, built.getFile().equals(last.getFile()));
+    }
+
     static void dynamicLayout() {
         TextPaint p = textPaint();
         android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder("aaa");
