@@ -28,8 +28,13 @@ import java.io.IOException;
  * task ends while a foreground service runs. A process asked while it is attached attaches
  * again: the broker that asks is not the one it knew (that one ended, and this process did
  * not reach its successor). An attached process does not end with its last activity: once
- * nothing needs it for {@link #IDLE_MS}, it asks the broker to detach, which refuses while
- * work for it is under way, and exits; the broker starts it again for later work. What needs
+ * nothing needs it for its idle time, it asks the broker to detach, which refuses while
+ * work for it is under way, and exits; the broker starts it again for later work. The idle
+ * time is {@link #IDLE_MS} for the main process and {@link #EMPTY_MS} for the others, which
+ * hold the services other apps bind again and again (a push service bound every few seconds
+ * was started ten times in 150 s with the short time); tests shorten the latter
+ * ({@code Settings.Global "activity_manager_constants"} {@code max_empty_time_millis}, the
+ * name of AOSP's limit for an empty process). What needs
  * it, as Android's process importance counts it: an activity task, a foreground service, a
  * binding from another app or another of the app's processes, a receiver or account
  * request running, or a started service.
@@ -54,8 +59,10 @@ import java.io.IOException;
  */
 public final class AppThread extends Binder {
     private static final String TAG = "AppThread";
-    /** How long a process with nothing running stays (Android keeps it cached longer). */
+    /** How long the main process with nothing running stays (Android keeps it cached longer). */
     private static final long IDLE_MS = 3000;
+    /** How long another process with nothing running stays. */
+    private static final long EMPTY_MS = 30_000;
     /** AOSP ActivityManagerConstants.DEFAULT_BACKGROUND_SETTLE_TIME. */
     private static final long BACKGROUND_SETTLE_MS = 60_000;
     /** The process state file's name, before the process index (read by droiduin setup). */
@@ -142,7 +149,8 @@ public final class AppThread extends Binder {
         }
         if (t != null && sMain != null) {
             sMain.removeCallbacks(t.mIdleCheck);
-            sMain.postDelayed(t.mIdleCheck, IDLE_MS);
+            sMain.postDelayed(t.mIdleCheck, Processes.isMainProcess() ? IDLE_MS
+                    : constant("max_empty_time_millis", EMPTY_MS));
         }
     }
 
@@ -221,7 +229,8 @@ public final class AppThread extends Binder {
         long since = backgroundSince(inUse() || RemoteServices.hosting());
         boolean busy = sReceivers != 0 || AccountSessions.running();
         if (since != 0 && !busy && Services.anyStarted() && restrictedInBackground()) {
-            long left = since + backgroundSettleMs() - SystemClock.uptimeMillis();
+            long left = since + constant("background_settle_time", BACKGROUND_SETTLE_MS)
+                    - SystemClock.uptimeMillis();
             if (left > 0) {
                 sMain.removeCallbacks(mIdleCheck);
                 sMain.postDelayed(mIdleCheck, left);
@@ -251,14 +260,17 @@ public final class AppThread extends Binder {
                 >= android.os.Build.VERSION_CODES.O;
     }
 
-    /** {@code background_settle_time} of {@code Settings.Global "activity_manager_constants"}. */
-    private static long backgroundSettleMs() {
+    /**
+     * {@code key} of {@code Settings.Global "activity_manager_constants"} (milliseconds), or
+     * {@code fallback}.
+     */
+    private static long constant(String key, long fallback) {
         String constants = android.provider.Settings.Global.getString(null,
                 "activity_manager_constants");
         if (constants != null) {
             for (String pair : constants.split(",")) {
                 int eq = pair.indexOf('=');
-                if (eq > 0 && pair.substring(0, eq).trim().equals("background_settle_time")) {
+                if (eq > 0 && pair.substring(0, eq).trim().equals(key)) {
                     try {
                         return Math.max(0, Long.parseLong(pair.substring(eq + 1).trim()));
                     } catch (NumberFormatException e) {
@@ -267,7 +279,7 @@ public final class AppThread extends Binder {
                 }
             }
         }
-        return BACKGROUND_SETTLE_MS;
+        return fallback;
     }
 
     @Override

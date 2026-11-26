@@ -8,13 +8,17 @@
 # - started, that service restarts the app as ProcessPhoenix does: an activity in
 #   :phoenix kills the main process (exit 137), starts it again and exits; the new main
 #   process has its own statics; :worker, its client gone and its service stopped, exits
-#   idle (exit 0);
+#   idle (exit 0; the idle time of a process other than the main one is shortened here, with
+#   the activity manager constant max_empty_time_millis);
 # - the new main process crashes; its crash handler opens a crash screen in :crash and exits
 #   with 10; the crash screen starts a service of :crash, in its own process;
 # - a `droiduin run` while only the crash screen runs reaches a new main process, whose
 #   activity ends the session.
 # - the crash screen's process opens its own connection to droiduin-system (lazily, through
 #   the sandbox host when sandboxed), registers a binder and finds it again.
+# Then, with the default idle time, a background start for :worker while the app does not run
+# (`run --background --process`, as droiduin-system starts it) brings up that process alone,
+# no main process first, and it stays its 30 s before it exits idle.
 # Asserted from the shared log: each process's name and pid, Application.onCreate once per
 # process, the exit codes, the order where it is fixed, and that the outer `run` ends after
 # the last process (every exit is logged by then).
@@ -54,6 +58,9 @@ run=
 trap 'kill $victim $run 2>/dev/null || true' EXIT
 
 DROIDUIN_ROOT="$root" "$d" install --framework target/framework "$apk" > /dev/null 2>&1
+mkdir -p "$root/data/system"
+printf '[global]\nactivity_manager_constants = "max_empty_time_millis=3000"\n' \
+    > "$root/data/system/settings.toml"
 
 fail=0
 check() { # check <mode> <what> <want> <got>
@@ -164,6 +171,24 @@ EOF
 
 session sandbox
 session host DROIDUIN_NO_USERNS=1
+
+# A background start for :worker alone, with the default idle time.
+rm "$root/data/system/settings.toml"
+log=$t/direct.log
+began=$(date +%s)
+status=0
+DROIDUIN_ROOT="$root" timeout 120 "$d" run --background --process "$pkg:worker" \
+    --framework target/framework -J-Ddroiduin.headless=1 "$pkg" > "$log" 2>&1 || status=$?
+took=$(($(date +%s) - began))
+check direct "exit status" 0 "$status"
+check direct "only :worker started" "$pkg:worker" \
+    "$(grep 'D/Procs: app onCreate' "$log" | sed 's/.*process=\([^ ]*\) .*/\1/')"
+check direct "only :worker exited" "I/droiduin: process $pkg:worker exited with 0" \
+    "$(grep 'I/droiduin: process .* exited' "$log" | sed 's/ (pid [0-9]*)//')"
+[ "$took" -ge 30 ] || {
+    echo "FAIL (direct): :worker exited idle after $took s, before its 30 s" >&2
+    fail=1
+}
 if [ "$fail" != 0 ]; then
     echo "logs: $t/*.log" >&2
     exit 1
