@@ -110,14 +110,27 @@ impl Writer {
     /// A `Bundle` of strings, as `Parcel.writeBundle` writes one: its length, the magic,
     /// the count, then each key and value (`VAL_STRING`).
     pub fn string_bundle(&mut self, entries: &[(&str, &str)]) -> &mut Writer {
-        const BUNDLE_MAGIC: i32 = 0x4C44_4E42;
         const VAL_STRING: i32 = 0;
+        self.bundle(entries, |w, v| _ = w.int(VAL_STRING).string(Some(v)))
+    }
+
+    /// A `Bundle` of booleans, as [`Writer::string_bundle`] (`VAL_BOOLEAN`).
+    pub fn bool_bundle(&mut self, entries: &[(&str, bool)]) -> &mut Writer {
+        const VAL_BOOLEAN: i32 = 9;
+        self.bundle(entries, |w, v| _ = w.int(VAL_BOOLEAN).int((*v).into()))
+    }
+
+    /// A `Bundle`: its length, the magic, the count, then each key and its value as `value`
+    /// writes it (the type, then the value).
+    fn bundle<T>(&mut self, entries: &[(&str, T)], value: impl Fn(&mut Writer, &T)) -> &mut Writer {
+        const BUNDLE_MAGIC: i32 = 0x4C44_4E42;
         let length_at = self.data.len();
         self.int(-1).int(BUNDLE_MAGIC);
         let start = self.data.len();
         self.int(entries.len() as i32);
         for (k, v) in entries {
-            self.string(Some(k)).int(VAL_STRING).string(Some(v));
+            self.string(Some(k));
+            value(self, v);
         }
         let length = (self.data.len() - start) as i32;
         self.data[length_at..length_at + 4].copy_from_slice(&length.to_le_bytes());

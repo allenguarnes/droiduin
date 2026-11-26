@@ -7,9 +7,8 @@
 use std::{io, os::fd::OwnedFd};
 
 use crate::{
-    client,
+    am::call,
     parcel::{Reader, Writer},
-    protocol::{self, Frame, HEADER_LEN, Header},
 };
 
 pub const ACCOUNTS_GET: u32 = 25;
@@ -47,43 +46,4 @@ pub fn remove(conn: &OwnedFd, kind: &str, name: &str) -> io::Result<bool> {
     w.string(Some(name)).string(Some(kind));
     let reply = call(conn, ACCOUNT_REMOVE, &w.data)?;
     Ok(Reader::new(&reply).int() == Some(1))
-}
-
-/// A synchronous call to the activity manager: the reply's data.
-fn call(conn: &OwnedFd, code: u32, data: &[u8]) -> io::Result<Vec<u8>> {
-    let header = Header {
-        kind: protocol::TRANSACT,
-        handle: 0,
-        code,
-        thread: 1,
-        txn: 1,
-        data_len: data.len() as u32,
-        ..Header::default()
-    };
-    let mut head = [0; HEADER_LEN];
-    header.encode(&mut head);
-    client::send(conn, &mut head, data, &[])?;
-    let mut buf = Vec::new();
-    let mut fds = Vec::new();
-    loop {
-        let n = client::recv(conn, &mut buf, &mut fds)?;
-        let frame = Frame::parse(&buf[..n], fds.len())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad frame"))?;
-        if frame.header.kind != protocol::REPLIED {
-            continue;
-        }
-        if frame.header.status != protocol::OK {
-            return Err(io::Error::other(format!(
-                "droiduin-system refused call {code}: {}",
-                frame.header.status
-            )));
-        }
-        if frame.header.flags & protocol::FLAG_DATA_IN_FD != 0 {
-            let mut out = Vec::new();
-            let fd = fds.pop().ok_or(io::ErrorKind::InvalidData)?;
-            client::read_data_fd(&fd, frame.header.data_len as usize, &mut out)?;
-            return Ok(out);
-        }
-        return Ok(frame.data.to_vec());
-    }
 }
