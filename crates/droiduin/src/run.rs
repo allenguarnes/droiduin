@@ -20,8 +20,9 @@
 //! without one run too; the framework attaches to the broker and ends the process once
 //! nothing runs in it. A running app gets `--background` as its launch message instead.
 //! With `--process <name>` the work is for that process of the app (a service or provider
-//! with an `android:process` of its own): this run starts that process alone; a running app's
-//! main process, which takes the launch message, has the supervisor start it.
+//! with an `android:process` of its own): this run starts that process alone; of a running
+//! app, the main process, which takes the launch message, has the supervisor start it, and
+//! the supervisor itself does while no main process runs.
 //!
 //! `--log` (desktop entries and the hub launch apps with it) sends the process's stdout and
 //! stderr, Java, Rust and native code alike, to `log/<pkg>.log` in the prefix, keeping two
@@ -274,7 +275,7 @@ pub fn run(args: &[String]) -> Result<()> {
         crate::app_log::start(file, verbose());
     }
     let aot = cds::AotCache::new(&app_dir, &java_home, &class_path, &jar.path, &vm_args.opts);
-    let (mut opts, cds) = aot.opts(jar.current, headless)?;
+    let (mut opts, mut cds) = aot.opts(jar.current, headless)?;
     // Wall-clock launch time, for the framework's time-to-first-frame log.
     opts.push(format!("-Ddroiduin.launch_ms={}", launched.as_millis()));
     // The package's uid (Process.myUid); an APK file run without an install has the first
@@ -328,8 +329,11 @@ pub fn run(args: &[String]) -> Result<()> {
         headless,
         processes: &processes,
         first: first.unwrap_or(0),
-        listener: Some(std::os::fd::AsFd::as_fd(&primary)),
+        listener: Some(&primary),
     });
+    if role.index != 0 || !role.fresh {
+        cds::not_recording(&mut opts, &mut cds);
+    }
     let primary = process_setup(role, primary, &processes, &mut opts, &mut intent)?;
     if role.start != Start::First {
         // Translated by the first process, unless that failed.
@@ -449,7 +453,6 @@ fn process_setup(
         // The supervisor keeps the launch socket while no main process runs.
         return Ok((role.index == 0).then_some(primary));
     }
-    *opts = cds::later_process(std::mem::take(opts));
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     opts.push(format!(
         "-Ddroiduin.launch_ms={}",
@@ -457,12 +460,7 @@ fn process_setup(
     ));
     let token = match role.start {
         Start::Launch => {
-            let request = primary.accept()?;
-            if launch::is_stop(&request.message) {
-                // Asked to stop while only other processes ran: end them all.
-                launch::stop(request);
-                std::process::exit(0);
-            }
+            let request = supervisor::take_launch().ok_or("no launch to take")?;
             let token = request.message.first().cloned().unwrap_or_default();
             intent.args = request.message.get(1..).unwrap_or_default().to_vec();
             let _ = request.reply("delivered");

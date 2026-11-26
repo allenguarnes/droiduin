@@ -24,9 +24,10 @@ import java.nio.charset.StandardCharsets;
  * <p>A service or provider of another process is reached as another app's is, through
  * droiduin-system ({@link RemoteServices}, {@link RemoteProviders}): Binder calls, the
  * process started in the background when it does not run and gone again when idle
- * ({@link AppThread}). A manifest receiver runs in its process: a broadcast reaches those of
- * the sending process in it, and goes through droiduin-system to those of the app's other
- * processes ({@link RemoteBroadcasts}), which start for it as for another app's.
+ * ({@link AppThread}). A receiver runs in its process: a broadcast reaches those of the
+ * sending process in it, and goes through droiduin-system to those of the app's other
+ * processes ({@link RemoteBroadcasts}): the receivers registered there, and the manifest
+ * ones, whose process starts for it as for another app's.
  *
  * <p>Besides that, processes send each other one-way envelopes through the supervisor, which
  * starts the target process if it does not run: an activity start ({@link ActivityTask}), and

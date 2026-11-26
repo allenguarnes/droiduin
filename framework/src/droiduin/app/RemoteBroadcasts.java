@@ -14,13 +14,13 @@ import java.util.IdentityHashMap;
 import java.util.Iterator;
 
 /**
- * Broadcasts between apps, through droiduin-system's activity manager ({@link AmClient}); the
- * app's own receivers stay in {@link Broadcasts}.
+ * Broadcasts between apps and between the app's processes, through droiduin-system's activity
+ * manager ({@link AmClient}); this process's own receivers stay in {@link Broadcasts}.
  *
  * <p>Sending: an intent that may reach other apps (no package or component of this app's
  * own), or any intent when the app has other processes, also goes to the broker, which
- * delivers it to other apps' registered and manifest receivers, and to the app's manifest
- * receivers of its other processes. An ordered one runs this app's receivers first, then the other apps' with the
+ * delivers it to other apps' registered and manifest receivers, and to the app's receivers,
+ * registered and manifest, in its other processes. An ordered one runs this app's receivers first, then the other apps' with the
  * result so far, and ends at the result receiver through a {@link Receiver} binder (or here,
  * at once, when no other app takes it). A protected system broadcast the app sends reaches
  * only its own receivers: the broker refuses it from apps (Android throws instead; apps and
@@ -29,6 +29,8 @@ import java.util.Iterator;
  * <p>Receiving: a runtime receiver registered without {@code RECEIVER_NOT_EXPORTED} for an
  * action other apps may send (not a protected {@code android.*} one) is also registered with
  * the broker, as a {@link Receiver} (AOSP's {@code LoadedApk.ReceiverDispatcher.InnerReceiver}).
+ * When the app has other processes, one registered with {@code RECEIVER_NOT_EXPORTED} for
+ * such an action is too, as not exported: only the app's other processes reach it.
  * A manifest receiver runs here when the broker schedules it ({@link #hostReceive}), the
  * process started in the background if needed. Both tell the broker when they finished, so
  * ordered broadcasts go on and the process can go idle. Result extras stay in each process.
@@ -55,11 +57,11 @@ final class RemoteBroadcasts {
             android.accounts.AccountManager.LOGIN_ACCOUNTS_CHANGED_ACTION,
             android.accounts.AccountManager.ACTION_ACCOUNT_REMOVED);
 
-    /** Whether other apps (or the broker) may send a broadcast {@code filter} takes. */
-    private static boolean exportable(IntentFilter filter, int flags) {
-        if ((flags & Context.RECEIVER_NOT_EXPORTED) != 0) {
-            return false;
-        }
+    /**
+     * Whether another process (an app's, or the broker) may send a broadcast {@code filter}
+     * takes.
+     */
+    private static boolean sendable(IntentFilter filter) {
         for (Iterator<String> it = filter.actionsIterator(); it != null && it.hasNext();) {
             String action = it.next();
             if (!action.startsWith("android.") || FROM_BROKER.contains(action)) {
@@ -73,15 +75,21 @@ final class RemoteBroadcasts {
 
     static void register(Context context, BroadcastReceiver receiver, IntentFilter filter,
             String permission, Handler handler, int flags) {
-        if (receiver == null || !exportable(filter, flags)) {
+        if (receiver == null || !sendable(filter)) {
+            return;
+        }
+        boolean exported = (flags & Context.RECEIVER_NOT_EXPORTED) == 0;
+        if (!exported && Processes.count() == 1) {
             return;
         }
         Receiver r = new Receiver(receiver, context,
                 handler != null ? handler : new Handler(context.getMainLooper()));
         r.mFilter = filter;
         r.mPermission = permission;
-        if (!AmClient.registerReceiver(r, filter, permission)) {
-            Log.w(TAG, "Receiver for " + filter.getAction(0) + " not visible to other apps");
+        r.mExported = exported;
+        if (!AmClient.registerReceiver(r, filter, permission, exported)) {
+            Log.w(TAG, "Receiver for " + filter.getAction(0)
+                    + " not visible outside this process");
             return;
         }
         synchronized (sRegistered) {
@@ -114,8 +122,10 @@ final class RemoteBroadcasts {
             }
         }
         for (Receiver r : all) {
-            if (!r.mGone && !AmClient.registerReceiver(r, r.mFilter, r.mPermission)) {
-                Log.w(TAG, "Receiver for " + r.mFilter.getAction(0) + " not registered again");
+            if (!r.mGone
+                    && !AmClient.registerReceiver(r, r.mFilter, r.mPermission, r.mExported)) {
+                Log.w(TAG, "Receiver for " + r.mFilter.getAction(0)
+                        + " not registered again");
             }
         }
     }
@@ -128,6 +138,7 @@ final class RemoteBroadcasts {
         /** What it was registered with (none for a result receiver). */
         IntentFilter mFilter;
         String mPermission;
+        boolean mExported;
         volatile boolean mGone;
         /** An ordered broadcast's end: runs after its result receiver (which may be none). */
         Runnable mDone;

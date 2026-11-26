@@ -3,7 +3,8 @@
 # three processes (main, :phoenix, :crash) that restarts itself the way ProcessPhoenix does,
 # then crashes into a crash screen in another process, the way crash reporters do. Services in
 # a process of their own (:worker, bound from the main process) and in :crash; two more, in :ping
-# and :pong, bound to each other, and a receiver in :pong for a broadcast from :ping. Unsigned.
+# and :pong, bound to each other, a receiver in :pong for a broadcast from :ping, and runtime
+# receivers in both for its answer. Unsigned.
 set -eu
 cd "$(dirname "$0")"
 . ../once.sh

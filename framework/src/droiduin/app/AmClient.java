@@ -339,11 +339,16 @@ public final class AmClient {
         post(ACTIVITY_RESULT, p);
     }
 
-    /** Registers runtime receiver {@code receiver} (a binder) with its filter. */
-    static boolean registerReceiver(IBinder receiver, IntentFilter filter, String permission) {
+    /**
+     * Registers runtime receiver {@code receiver} (a binder) with its filter; other apps may
+     * send to it when {@code exported}, the app's other processes either way.
+     */
+    static boolean registerReceiver(IBinder receiver, IntentFilter filter, String permission,
+            boolean exported) {
         Parcel p = Parcel.obtain();
         p.writeStrongBinder(receiver);
         p.writeString(permission);
+        p.writeInt(exported ? 1 : 0);
         p.writeInt(filter.getPriority());
         writeList(p, filter.actionsIterator(), filter.countActions());
         writeList(p, filter.categoriesIterator(), filter.countCategories());
