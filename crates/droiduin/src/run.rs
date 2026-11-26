@@ -467,11 +467,27 @@ pub(crate) fn class_path(framework: &Path, libraries: &[PathBuf]) -> OsString {
     path
 }
 
+/// The tuning options every app VM starts with, before the `-J` ones (which override them).
+/// They shape the AOT cache too, so `cds` names and creates it with them.
+///
+/// Measured for settled RSS (`tests/bench/memory.sh --gpu`, medians, JDK 25, 64 GB machine;
+/// OpenCalc / Markor / Feeder / NewPipe at about 230 / 275 / 395 / 405 MB before):
+/// - `-Xms16m`: G1 otherwise starts with 1/64 of RAM (~1 GB here) and touches eden regions
+///   of that heap before its first collection: -7 / -10 / -21 / -17 MB, first frame and
+///   scroll frame times unchanged (two or three young pauses of ~1-3 ms at startup instead
+///   of none). The maximum heap, which apps read, is unchanged.
+///
+/// Measured and not adopted: `-XX:G1PeriodicGCInterval` (its concurrent cycles grow and touch
+/// a small heap: +2..6 MB), `-XX:+UseCompactObjectHeaders` (live heaps are 13-25 MB, so it
+/// saves nothing; the AOT cache grows 2-3 MB), `-XX:G1HeapRegionSize=2m` and `-Xms8m`/`32m`/
+/// `64m` (no better than 16m), `-XX:ArchiveRelocationMode=0` (the AOT cache stays fully
+/// resident). Earlier, on calc and for startup: `-XX:+UseSerialGC` (raised RSS),
+/// `-XX:TieredStopAtLevel=1` (46% slower CPU work), `-XX:-UsePerfData`, `-Xss256k`,
+/// `-XX:MaxMetaspaceSize`.
+pub(crate) const VM_FLAGS: &[&str] = &["-Xms16m"];
+
 /// Starts a VM with `class_path` (see [`class_path`]; apps load through their own class
-/// loader), with the framework resources beside it, then `opts`. No tuning flags:
-/// `-XX:+UseSerialGC`, `-XX:TieredStopAtLevel=1`, `-XX:-UsePerfData`, `-Xss256k` and
-/// `-XX:MaxMetaspaceSize` were measured on calc and none helped startup or RSS enough
-/// (SerialGC raised RSS; C1-only saved ~2.5 MB but risks steady-state frame times).
+/// loader), with the framework resources beside it, then [`VM_FLAGS`], then `opts`.
 pub(crate) fn app_vm(
     framework: &Path,
     class_path: &OsString,
@@ -488,6 +504,7 @@ pub(crate) fn app_vm(
         // Bundled fonts (framework/fonts/build.sh); without them text uses the system fonts.
         format!("-Ddroiduin.fonts={}", framework.join("fonts").display()),
     ];
+    all.extend(VM_FLAGS.iter().map(|f| f.to_string()));
     all.extend(opts);
     let lib = match lib {
         Some(lib) => lib.to_owned(),
