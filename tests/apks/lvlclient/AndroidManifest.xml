@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A Play licensing (LVL) client for tests/framework/microg-run.sh: binds the Companion's
+     ILicensingService and checks its own license. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.lvlclient">
+    <uses-permission android:name="com.android.vending.CHECK_LICENSE" />
+    <queries>
+        <package android:name="com.android.vending" />
+    </queries>
+    <application android:label="LVL Client">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
