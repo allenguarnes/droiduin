@@ -581,7 +581,70 @@ pub(crate) fn app_vm(
         Some(lib) => lib.to_owned(),
         None => jvm::find_libjvm()?,
     };
-    jvm::create_vm(&lib, &all)
+    let vm = jvm::create_vm(&lib, &all)?;
+    open_java_base(&mut vm.get_env()?)?;
+    Ok(vm)
+}
+
+/// Opens java.base's `java.*` and `javax.*` packages to every unnamed module (the framework's
+/// and the apps' class loaders), as `--add-opens` would: Android has no module
+/// encapsulation, and apps reflect into core classes' private members (microG swaps
+/// `KeyStore.keyStoreSpi`, libraries read `Thread`, `Throwable` or collection fields). The
+/// JDK's own internal packages (`jdk.internal.*`, `sun.*`), which Android doesn't have, stay
+/// closed. No sun.misc.Unsafe path opens with this: `jdk.unsupported` opens that one already,
+/// and the translator's redirects keep apps off it.
+///
+/// At run time through JNI, which calls `Module`'s package-private method without access
+/// checks, rather than as VM options: any `--add-opens` turns off the AOT cache's archived
+/// module graph ("full module graph: disabled", `-Xlog:cds`) and the class linking built on
+/// it. 58 packages on JDK 25: 0.6-0.7 ms per launch (release build, calc headless; time to
+/// Resumed unchanged).
+fn open_java_base(env: &mut JNIEnv) -> Result<()> {
+    use jni::{
+        objects::{JObjectArray, JString},
+        signature::{Primitive, ReturnType},
+        sys::jvalue,
+    };
+    env.with_local_frame(16, |env| -> jni::errors::Result<()> {
+        let object = env.find_class("java/lang/Object")?;
+        let base = env
+            .call_method(&object, "getModule", "()Ljava/lang/Module;", &[])?
+            .l()?;
+        let packages = env
+            .call_method(&base, "getPackages", "()Ljava/util/Set;", &[])?
+            .l()?;
+        let packages = JObjectArray::from(
+            env.call_method(&packages, "toArray", "()[Ljava/lang/Object;", &[])?
+                .l()?,
+        );
+        let open = env.get_method_id(
+            "java/lang/Module",
+            "implAddOpensToAllUnnamed",
+            "(Ljava/lang/String;)V",
+        )?;
+        for i in 0..env.get_array_length(&packages)? {
+            let name = JString::from(env.get_object_array_element(&packages, i)?);
+            let wanted = {
+                let s = env.get_string(&name)?;
+                let s = s.to_bytes();
+                s.starts_with(b"java.") || s.starts_with(b"javax.")
+            };
+            if wanted {
+                // SAFETY: `open` is Module's (String)void method and `base` a Module.
+                unsafe {
+                    env.call_method_unchecked(
+                        &base,
+                        open,
+                        ReturnType::Primitive(Primitive::Void),
+                        &[jvalue { l: name.as_raw() }],
+                    )
+                }?;
+            }
+            env.delete_local_ref(name)?;
+        }
+        Ok(())
+    })?;
+    Ok(())
 }
 
 /// Ends the process through `System.exit(0)`, so the VM runs its exit work: shutdown hooks,

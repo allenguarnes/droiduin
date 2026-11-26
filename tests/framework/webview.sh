@@ -246,7 +246,8 @@ function probe(name, f) {
     try {
         var p = f();
     } catch (e) {
-        return end('threw ' + e.name);
+        // After this script, once every probe has started (one that throws counts too).
+        return Promise.resolve().then(function() { end('threw ' + e.name) });
     }
     setTimeout(function() { if (!settled) end('pending') }, 4000);
     p.then(function(v) { if (!settled) end('resolved ' + v) },
@@ -256,7 +257,12 @@ probe('uvpaa', function() { return PublicKeyCredential.isUserVerifyingPlatformAu
 probe('conditional', function() { return PublicKeyCredential.isConditionalMediationAvailable() });
 probe('webauthn', function() { return navigator.credentials.get({publicKey:
     {challenge: new Uint8Array(16), timeout: 2000, rpId: '127.0.0.1'}}) });
+probe('webauthn-create', function() { return navigator.credentials.create({publicKey: {challenge: new Uint8Array(16),
+    rp: {name: 'x'}, user: {id: new Uint8Array(4), name: 'x', displayName: 'x'},
+    pubKeyCredParams: [{type: 'public-key', alg: -7}]}}) });
 probe('password', function() { return navigator.credentials.get({password: true, mediation: 'silent'}) });
+r('credentials natives ' + [navigator.credentials.get, navigator.credentials.create].map(function(f) {
+    return f.name + ' ' + (Function.prototype.toString.call(f) == 'function ' + f.name + '() { [native code] }') }));
 probe('fedcm', function() { return navigator.credentials.get({identity: {providers:
     [{configURL: location.origin + '/fedcm.json', clientId: 'x'}]}}) });
 probe('notification', function() { return Notification.requestPermission() });
@@ -281,7 +287,22 @@ document.body.appendChild(f);
 fetch('/xr').then(function(x) { return x.text() })
     .then(function(t) { r('redirected fetch ' + t) }, function(e) { r('redirected fetch failed ' + e) });
 document.getElementById('go').onclick = function() { document.getElementById('f').submit() };
-f.onload = function() { setTimeout(function() { r('consent ready') }, 500) };
+// A WebAuthn request this origin may make (localhost is a secure context and a valid RP ID),
+// as Google's passkey challenge does: it must not leave the page waiting.
+var webauthn = new Promise(function(done) {
+    setTimeout(function() { done('pending') }, 4000);
+    try {
+        navigator.credentials.get({publicKey: {challenge: new Uint8Array(16), timeout: 2000,
+            rpId: 'localhost', userVerification: 'preferred'}})
+            .then(function(v) { done('resolved ' + v) }, function(e) { done('rejected ' + e.name) });
+    } catch (e) {
+        done('threw ' + e.name);
+    }
+}).then(function(s) { r('consent webauthn ' + s) });
+f.onload = function() {
+    Promise.all([webauthn, new Promise(function(ok) { setTimeout(ok, 500) })])
+        .then(function() { r('consent ready') });
+};
 </script></body></html>"""
 FRAME = b"""<script>
 function r(s) { console.log('signin ' + s) }
@@ -712,8 +733,9 @@ echo "ok: webview identity (Android user agent and client hints, X-Requested-Wit
 
 # A sign-in flow (MainActivity.SignIn) set up as Aurora Store sets up Google's, across two
 # sites (127.0.0.1 over TLS, localhost): no credential or permission API leaves a page waiting
-# (no FedCM, as on Android); "I agree" calls window.open, which without multiple windows loads
-# in the same WebView and returns its window; the next page's cross-site frame sees Android's
+# (no FedCM and no WebAuthn, as on Android: a WebAuthn request is declined at once); "I agree"
+# calls window.open, which without multiple windows loads in the same WebView and returns its
+# window; the next page's cross-site frame sees Android's
 # user agent, client hints and no window.chrome, and gets the third-party cookie; a same-origin
 # fetch that redirects cross-origin works (no preflight); a target=_blank form POSTs in place
 # and its 302 to the other site sets an HttpOnly cookie that getCookie reads; an unknown scheme
@@ -743,6 +765,15 @@ DROIDUIN_AUDIO=null target/debug/wl-inject --log "$log" --script "$root/steps" -
     fail "wl-inject failed (signin)" "$log"
 check "$log" "no FedCM" '^D/WebTest: signin apis credentials=object .* identity=undefined '
 check "$log" "FedCM request" '^D/WebTest: signin probe fedcm rejected NotSupportedError$'
+# No WebAuthn, as Android's WebView without the app's opt-in: no PublicKeyCredential, and a
+# request made anyway is declined at once (Chromium's own would never settle here: no dialog).
+check "$log" "no WebAuthn" '^D/WebTest: signin apis credentials=object publickey=undefined '
+check "$log" "no platform authenticator check" '^D/WebTest: signin probe uvpaa threw ReferenceError$'
+check "$log" "WebAuthn get" '^D/WebTest: signin probe webauthn rejected NotAllowedError$'
+check "$log" "WebAuthn create" '^D/WebTest: signin probe webauthn-create rejected NotAllowedError$'
+check "$log" "WebAuthn get (valid RP ID)" '^D/WebTest: signin consent webauthn rejected NotAllowedError$'
+check "$log" "other credential requests" '^D/WebTest: signin probe password resolved null$'
+check "$log" "native credential methods" '^D/WebTest: signin credentials natives get true,create true$'
 if grep -q '^D/WebTest: signin probe .* pending$' "$log"; then
     fail "a credential or permission API never settled" "$log"
 fi

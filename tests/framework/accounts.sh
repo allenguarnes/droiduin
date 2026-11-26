@@ -3,6 +3,9 @@
 # test authenticator app (tests/apks/accounts-auth, account type com.example.accounts) and a
 # client app (tests/apks/accounts-client), in a fresh prefix, secrets in the 0600 file
 # fallback (DROIDUIN_KEYRING=file: never the desktop's keyring or session bus):
+# - the authenticator reflects as microG's DroidGuard does: into a core class's private field
+#   (AndroidKeyStore's KeyStore.keyStoreSpi; Android has no module encapsulation) and the hidden
+#   ServiceManager.sCache, whose entries getService answers;
 # - the authenticator's owner adds ada explicitly (a second add and another type refused),
 #   reads its password, user data and a token it cached; the authenticator is found by type
 #   from the install-time component index (its type a string resource); then adds carol from
@@ -71,7 +74,8 @@ run() {
 }
 
 run setup com.example.accounts.auth
-check setup "D/AccountsAuth: added true again false foreign type false
+check setup "D/AccountsAuth: reflection keyStoreSpi true sCache true
+D/AccountsAuth: added true again false foreign type false
 D/AccountsAuth: password secret data v token cached-ada
 D/AccountsAuth: authenticator com.example.accounts.auth custom false label true
 D/AccountsAuth: accounts 1 visibility client 4
