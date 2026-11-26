@@ -37,6 +37,11 @@ public final class DecorView extends FrameLayout {
         return mWindow.getAttributes().format;
     }
 
+    /** {@link PhoneWindow#backing}: this window's color where nothing is beneath it, or 0. */
+    int backing() {
+        return mWindow.backing();
+    }
+
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         super.onMeasure(widthMeasureSpec, heightMeasureSpec);

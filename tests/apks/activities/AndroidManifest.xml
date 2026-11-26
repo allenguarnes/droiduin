@@ -10,7 +10,7 @@
         </activity>
         <activity android:name=".SecondActivity" />
         <activity android:name=".TranslucentActivity"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+            android:theme="@style/Translucent" />
         <activity android:name=".MiscActivity" android:screenOrientation="landscape" />
         <activity android:name=".UpParentActivity" android:parentActivityName=".MainActivity" />
         <activity android:name=".UpChildActivity"
