@@ -10,10 +10,10 @@
 //! links statically (see `natives/graphics/text/icu.rs`), so patterns have
 //! Android's syntax, and like there the pattern must match the whole text.
 //!
-//! AOSP backs both collations with an ICU collator at primary strength. We
-//! have no ICU, so they compare case-insensitively by Unicode lowercase
-//! mapping (accents still differ), which matches ICU for the common
-//! case-only differences.
+//! AOSP backs both collations with an ICU collator at primary strength.
+//! Ours don't use ICU's collator: they compare case-insensitively by Unicode
+//! lowercase mapping (accents still differ), which matches ICU for the
+//! common case-only differences.
 
 use std::cmp::Ordering;
 use std::ffi::{CStr, c_char, c_int, c_void};
