@@ -55,7 +55,9 @@
 //! stack guard at `%fs:0x28`, so `-fstack-protector` code works unchanged. NDK code
 //! before API 29 uses emulated TLS (pthread keys, in the library itself); ELF TLS
 //! (`PT_TLS`, API 29+) is dynamic TLS of our own ([`tls`]): `__tls_get_addr` and TLSDESC,
-//! with initial exec refused as bionic refuses it for `dlopen`ed libraries.
+//! with initial exec refused as bionic refuses it for `dlopen`ed libraries. Bionic's
+//! `TLS_SLOT_APP` (`%fs:0x10`) is glibc's thread self pointer here, so Go's runtime, which
+//! keeps its `g` there on Android 10+, is steered to its pthread-key slot ([`shim::go`]).
 //!
 //! **JNI** (`natives/ndk.rs`, `droiduin.runtime.NativeLoader`): dex2class rewrites the
 //! app's `System.loadLibrary`/`System.load`/`Runtime.load*` calls to `NativeLoader`, which
@@ -160,9 +162,15 @@ fn map_tree(path: &Path, new: &mut Vec<&'static Library>) -> Result<(), String> 
     }
     let group = local_group(new[0]);
     for lib in new.iter() {
-        lib.relocate(&mut |name| lookup_in(&group, name), &mut |name| {
-            lookup_tls_in(&group, name)
-        })
+        let go = shim::go::is_runtime(lib);
+        lib.relocate(
+            &mut |name| {
+                go.then(|| shim::go::bind(name))
+                    .flatten()
+                    .or_else(|| lookup_in(&group, name))
+            },
+            &mut |name| lookup_tls_in(&group, name),
+        )
         .map_err(|e| format!("{}: {e}", lib.file_name))?;
     }
     Ok(())

@@ -809,9 +809,19 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         return null;
     }
 
+    /** The visible packages granted any of the permissions ({@link #checkPermission}). */
     @Override
     public java.util.List<android.content.pm.PackageInfo> getPackagesHoldingPermissions(String[] p0, int p1) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#getPackagesHoldingPermissions(String[],int)");
+        java.util.ArrayList<android.content.pm.PackageInfo> out = new java.util.ArrayList<>();
+        for (PackageRecord r : visibleRecords()) {
+            for (String permission : p0) {
+                if (checkPermission(permission, r.packageName) == PERMISSION_GRANTED) {
+                    out.add(r.packageInfo(p1));
+                    break;
+                }
+            }
+        }
+        return out;
     }
 
     @Override

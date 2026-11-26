@@ -101,6 +101,12 @@ public class MainActivity extends Activity {
     /** FileDescriptor.descriptor (ART's name) on this thread and an attached one. */
     static native String descriptor(FileDescriptor fd);
 
+    /**
+     * With {@code on}, points descriptor 2 at a pipe (as gomobile's runtime does) and logs
+     * natively; without, points it back and returns what reached the pipe.
+     */
+    static native String stderrPipe(boolean on);
+
     int pending = 2;
 
     /**
@@ -191,6 +197,9 @@ public class MainActivity extends Activity {
         } catch (IOException e) {
             Log.d(TAG, "descriptor " + e);
         }
+        stderrPipe(true);
+        Log.d(TAG, "java log while stderr is a pipe");
+        Log.d(TAG, "stderr pipe got [" + stderrPipe(false) + "]");
         try {
             System.loadLibrary("doesnotexist");
         } catch (UnsatisfiedLinkError e) {

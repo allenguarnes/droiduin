@@ -1,16 +1,18 @@
 //! `Os` calls on descriptors and file metadata: open, read/write (arrays and direct buffers,
 //! positional too), lseek, stat/lstat/fstat, statvfs/fstatvfs, sync and size calls, fcntl,
-//! dup/dup2, pipe, owner and mode, sendfile and memfd_create.
+//! dup/dup2, pipe, owner and mode, sendfile, memfd_create and poll.
 
 use std::ffi::c_void;
 
 use jni::{
     JNIEnv, NativeMethod,
-    objects::{JByteArray, JByteBuffer, JClass, JLongArray, JObject, JString},
+    objects::{
+        JByteArray, JByteBuffer, JClass, JLongArray, JObject, JObjectArray, JShortArray, JString,
+    },
     sys::{jboolean, jint, jlong, jobject},
 };
 
-use super::{c_string, check, fd_num, method, new_fd, retry, set_pair, throw_errno};
+use super::{c_string, check, errno, fd_num, method, new_fd, retry, set_pair, throw_errno};
 
 const FD: &str = "Ljava/io/FileDescriptor;";
 
@@ -58,6 +60,7 @@ pub(super) fn methods() -> Vec<NativeMethod> {
             &format!("(Ljava/lang/String;I){FD}"),
             memfd_create as *mut c_void,
         ),
+        method("nPoll", &format!("([{FD}[S[SI)I"), poll as *mut c_void),
     ]
 }
 
@@ -471,4 +474,60 @@ extern "system" fn memfd_create<'l>(
         Some(fd) => new_fd(&mut env, fd).into_raw(),
         None => std::ptr::null_mut(),
     }
+}
+
+/// poll(2) of `fds` (a null one is -1, which poll skips) for `events`, the results into
+/// `revents`: the number of ready descriptors. Interrupted by a signal, it waits again for the
+/// time left, as AOSP's `Linux_poll`.
+extern "system" fn poll<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    fds: JObjectArray<'l>,
+    events: JShortArray<'l>,
+    revents: JShortArray<'l>,
+    timeout_ms: jint,
+) -> jint {
+    let Ok(count) = env.get_array_length(&fds) else {
+        return -1;
+    };
+    let mut wanted = vec![0i16; count as usize];
+    if env.get_short_array_region(&events, 0, &mut wanted).is_err() {
+        return -1;
+    }
+    let mut pollfds = Vec::with_capacity(count as usize);
+    for (i, events) in wanted.into_iter().enumerate() {
+        let Ok(fd) = env.get_object_array_element(&fds, i as jint) else {
+            return -1;
+        };
+        let fd = fd_num(&mut env, &fd);
+        pollfds.push(libc::pollfd {
+            fd,
+            events,
+            revents: 0,
+        });
+    }
+    let deadline = (timeout_ms > 0)
+        .then(|| std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms as u64));
+    let mut timeout = timeout_ms;
+    let rc = loop {
+        // SAFETY: `pollfds` holds `count` initialized structs.
+        let rc =
+            unsafe { libc::poll(pollfds.as_mut_ptr(), pollfds.len() as libc::nfds_t, timeout) };
+        if rc >= 0 || errno() != libc::EINTR {
+            break rc;
+        }
+        if let Some(deadline) = deadline {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                break 0;
+            }
+            timeout = left.as_millis().clamp(1, i32::MAX as u128) as i32;
+        }
+    };
+    let Some(rc) = check(&mut env, "poll", rc) else {
+        return -1;
+    };
+    let ready: Vec<i16> = pollfds.iter().map(|p| p.revents).collect();
+    let _ = env.set_short_array_region(&revents, 0, &ready);
+    rc
 }

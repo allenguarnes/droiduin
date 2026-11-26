@@ -30,6 +30,8 @@
 #    the visible display frame is in screen coordinates in every window.
 # 3. Live again with the dialog opened from onCreate: it must wait for the Activity window
 #    to be mapped (else the compositor sees no parent and maximizes it), then OK closes it.
+#    Again while a pre-draw listener holds the Activity's draws for 1.5 s (a splash screen's
+#    keep-on-screen condition): the hold ends, and the dialog shows over the Activity.
 # 4. The framework action bar (-Dpopup.actionbar=1, Theme.Material.Light): headless, the
 #    snapshot shows the bar (colorPrimary) with the up arrow, label title, subtitle, the "Add"
 #    action item and the overflow button; live, the up button reports android.R.id.home, the
@@ -381,6 +383,27 @@ target/debug/wl-inject --size 420x900 --log "$early" --script "$root/steps-early
     env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
     -J-Ddroiduin.density=1 -J-Dpopup.dialog=1 "$apk" || fail "early dialog" "$early"
 cat "$early" >> "$log"
+
+# 3b. The dialog from onCreate while the Activity's draws are held (canceled by a pre-draw
+# listener for 1.5 s, as a splash screen holds them): frames keep running though the dialog's
+# surface waits for its parent's next commit, so the hold ends and both draw.
+held=$root/held.log
+cat > "$root/steps-held" <<STEPS
+wait-log "^D/Popup: hold released" 30000
+wait-log "^I/Window: First frame on screen" 10000
+wait 1000
+expect-pixel 60 380 #ffffff 4
+expect-pixel 60 300 #565656 6
+key Escape
+wait 300
+key Escape
+wait-exit 30000
+STEPS
+target/debug/wl-inject --size 420x900 --log "$held" --script "$root/steps-held" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dpopup.dialog=1 -J-Dpopup.hold=1500 "$apk" ||
+    fail "dialog over held draws" "$held"
+cat "$held" >> "$log"
 
 # ---- 4. the framework action bar ----
 DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \

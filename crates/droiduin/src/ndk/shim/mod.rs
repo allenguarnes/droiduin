@@ -26,6 +26,7 @@ mod dl;
 mod egl;
 mod exit;
 mod fortify;
+pub(crate) mod go;
 mod hardware_buffer;
 mod input;
 mod jvm_signals;
@@ -93,8 +94,10 @@ fn platform() -> Option<&'static Platform> {
     PLATFORM.get()
 }
 
-/// Binds the natives of the framework classes the native glue calls into.
+/// Binds the natives of the framework classes the native glue calls into, and points native
+/// logging at its own copy of stderr ([`log::init`]).
 pub(crate) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
+    log::init();
     activity::register(env)?;
     hardware_buffer::register(env)?;
     input::register(env)?;

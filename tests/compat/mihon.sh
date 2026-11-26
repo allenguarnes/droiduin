@@ -36,7 +36,7 @@ command -v cage > /dev/null || { echo "skip: cage not installed"; exit 0; }
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/packages/build.sh > /dev/null 2>&1
-sh tests/build.sh -p droiduin -p wl-inject
+sh tests/build.sh -p droiduin -p system -p wl-inject
 
 pkg=app.mihon
 ext=org.droiduin.test.source
@@ -244,7 +244,7 @@ grep -q "^$ext	" "$root/prefix/data/system/packages.list" || {
     echo "FAIL: $ext not installed" >&2
     fail=1
 }
-[ "$(cat "$root/prefix/data/app/$ext/installer" 2> /dev/null)" = "$pkg" ] || {
+[ "$(awk -F'\t' -v p="$ext" '$1 == p { print $7 }' "$root/prefix/data/system/packages.list")" = "$pkg" ] || {
     echo "FAIL: $ext not installed by $pkg" >&2
     fail=1
 }

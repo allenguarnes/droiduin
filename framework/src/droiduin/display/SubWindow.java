@@ -633,8 +633,11 @@ public final class SubWindow extends Surface {
             mDrawnUnconfigured = true;
             return;
         }
-        // The display owns the picture from here, even if the submit fails.
-        if (Bridge.submit(mId, mList.recordPicture()) && !mCallbackPending) {
+        // The display owns the picture from here, even if the submit fails. Frames wait for
+        // the callback of a mapped window only: a new dialog's subsurface shows with its
+        // parent's next commit, and the parent may not draw meanwhile (a pre-draw listener
+        // holding a splash screen), which needs frames to run.
+        if (Bridge.submit(mId, mList.recordPicture()) && mapped && !mCallbackPending) {
             mCallbackPending = true;
             Window.subSubmitted();
         }
