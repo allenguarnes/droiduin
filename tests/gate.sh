@@ -122,6 +122,9 @@ export XDG_DATA_HOME="$PWD/$log/xdg"
 # Safety net: account secrets never reach the user's desktop keyring.
 export DROIDUIN_KEYRING=file
 unset DROIDUIN_KEYRING_BUS
+# Safety net: no test reaches the user's session bus (its systemd would get app scopes,
+# its portals and services requests); tests that need a bus start a private one.
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$PWD/$log/no-session-bus"
 # Test APK builds are shared between scripts: tests/apks/once.sh builds each once per run.
 DROIDUIN_GATE_RUN="$$-$(date +%s)"
 export DROIDUIN_GATE_RUN
