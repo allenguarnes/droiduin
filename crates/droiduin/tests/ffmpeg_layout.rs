@@ -9,7 +9,7 @@ mod layout;
 
 use std::{path::Path, process::Command};
 
-use layout::{avio, buffer, ctx, format, frame, hwframes, packet, par, stream};
+use layout::{avio, buffer, ctx, format, frame, hwframes, packet, par, parser, stream};
 
 const FIELDS: &[(&str, &str, usize)] = &[
     ("AVFrame", "data", frame::DATA),
@@ -51,6 +51,7 @@ const FIELDS: &[(&str, &str, usize)] = &[
     ("AVCodecParameters", "sample_rate", par::SAMPLE_RATE),
     ("AVCodecParameters", "frame_size", par::FRAME_SIZE),
     ("AVCodecContext", "hw_frames_ctx", ctx::HW_FRAMES_CTX),
+    ("AVCodecParserContext", "flags", parser::FLAGS),
     (
         "AVHWFramesContext",
         "initial_pool_size",

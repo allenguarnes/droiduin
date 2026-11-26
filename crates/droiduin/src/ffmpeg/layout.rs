@@ -79,6 +79,12 @@ pub(crate) mod ctx {
     pub(crate) const HW_FRAMES_CTX: usize = 552;
 }
 
+/// `AVCodecParserContext` (libavcodec).
+pub(crate) mod parser {
+    /// `int flags` (`PARSER_FLAG_*`).
+    pub(crate) const FLAGS: usize = 184;
+}
+
 /// `AVHWFramesContext` (libavutil), the `data` of a frames `AVBufferRef`.
 pub(crate) mod hwframes {
     pub(crate) const INITIAL_POOL_SIZE: usize = 56;
