@@ -3,8 +3,10 @@ package droiduin.app;
 /**
  * The installed packages other than the app (natives in
  * crates/droiduin/src/natives/packages.rs): those it sees under Android 11+ package
- * visibility (all of them with {@code QUERY_ALL_PACKAGES}, else those its manifest's
- * {@code <queries>} names and those it installed), who installed a package, an APK file's
+ * visibility (all of them with {@code QUERY_ALL_PACKAGES} or a target below API 30, else
+ * those its manifest's {@code <queries>} names (packages, intents, provider authorities),
+ * those it installed or that installed it, and the force-queryable system packages:
+ * microG's), who installed a package, an APK file's
  * signer certificates, and installs and uninstalls for its {@link
  * android.content.pm.PackageInstaller} and {@link Uninstaller}, which the host checks (the
  * app's "install unknown apps" access; it uninstalls only packages the app installed).
