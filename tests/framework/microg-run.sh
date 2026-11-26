@@ -20,9 +20,10 @@
 #   the view dump: signature spoofing, both packages installed with the right signature,
 #   the permissions it asks for, battery optimizations (the legacy Services Framework,
 #   GsfProxy, isn't part of the release and is reported missing, as on a phone without it);
-# - a client app (tests/apks/gmsclient) speaking Google Play services' binder protocol binds
-#   microG's Clearcut logger service (which starts microG in the background through
-#   droiduin-system), calls IGmsServiceBroker.getService and gets the API's binder back in
+# - a client app (tests/apks/gmsclient, targeting API 35 with no <queries>, as Instagram:
+#   droiduin-system sees microG's packages as force-queryable system packages) speaking
+#   Google Play services' binder protocol binds microG's Clearcut logger service (which
+#   starts microG in the background through droiduin-system), calls IGmsServiceBroker.getService and gets the API's binder back in
 #   IGmsCallbacks.onPostInitComplete, from microG's uid;
 # - the same client reads the Gservices provider (content://com.google.android.gsf.gservices):
 #   a value stored in microG's gservices database (as check-in would store it) comes back for

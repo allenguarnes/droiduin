@@ -1,7 +1,8 @@
 //! A package's component index, `data/app/<pkg>/components`: what the broker's activity
 //! manager needs from its manifest to reach it from other apps, written at install
-//! (`droiduin install`, from the binary manifest) and read by the broker. The permissions
-//! it defines and requests, and its activities, services, receivers and providers with
+//! (`droiduin install`, from the binary manifest) and read by the broker and by package
+//! visibility (`crate::visibility`). Its target API, `<queries>` and whether it is
+//! force-queryable, the permissions it defines and requests, and its activities, services, receivers and providers with
 //! their `exported`, `enabled`, `permission` and process, intent filters and, for
 //! providers, authorities and read/write permissions.
 //!
@@ -10,8 +11,9 @@
 //! filters, their elements) belong to it:
 //!
 //! ```text
-//! droiduin-components 2
+//! droiduin-components 3
 //! sdk <targetSdkVersion>
+//! force-queryable                  (<application android:forceQueryable="true">)
 //! permission <name> <protectionLevel>
 //! uses <name>
 //! query <package> / query-authority <authority> / query-intent (then its filter elements)
@@ -38,9 +40,11 @@ use crate::intent::{Filter, PathKind};
 
 /// The index's file name in the app dir.
 pub const FILE: &str = "components";
-const MAGIC: &str = "droiduin-components 2";
-/// Version 1 files lack `authenticator` lines; they are read, and rewritten by `droiduin`.
+const MAGIC: &str = "droiduin-components 3";
+/// Older versions are read, and rewritten by `droiduin`: version 1 files lack `sdk` and
+/// `authenticator` lines, version 2 files `force-queryable`.
 const MAGIC_V1: &str = "droiduin-components 1";
+const MAGIC_V2: &str = "droiduin-components 2";
 
 /// `android:exported` (with Android's default: true when the component has filters).
 pub const EXPORTED: u32 = 1;
@@ -132,6 +136,8 @@ impl Component {
 pub struct Index {
     /// `android:targetSdkVersion` (0: unknown, a version 1 file).
     pub target_sdk: u32,
+    /// `<application android:forceQueryable>` (it counts only for system packages).
+    pub force_queryable: bool,
     pub permissions: Vec<PermissionDef>,
     /// `<uses-permission>` names.
     pub uses: Vec<String>,
@@ -165,6 +171,9 @@ impl Index {
             out.push('\n');
         };
         line(&["sdk", &self.target_sdk.to_string()]);
+        if self.force_queryable {
+            line(&["force-queryable"]);
+        }
         for p in &self.permissions {
             line(&["permission", &p.name, &p.protection.to_string()]);
         }
@@ -220,7 +229,7 @@ impl Index {
     /// Reads index text; `None` when it is not one.
     pub fn parse(text: &str) -> Option<Index> {
         let mut lines = text.lines();
-        if !matches!(lines.next()?, MAGIC | MAGIC_V1) {
+        if !matches!(lines.next()?, MAGIC | MAGIC_V2 | MAGIC_V1) {
             return None;
         }
         let mut index = Index::default();
@@ -238,6 +247,7 @@ impl Index {
                     protection: f(2).and_then(|p| p.parse().ok()).unwrap_or(0),
                 }),
                 ("sdk", Some(v)) => index.target_sdk = v.parse().unwrap_or(0),
+                ("force-queryable", _) => index.force_queryable = true,
                 ("uses", Some(name)) => index.uses.push(name.to_owned()),
                 ("query", Some(name)) => index.queries.push(name.to_owned()),
                 ("query-authority", Some(name)) => index.query_authorities.push(name.to_owned()),
@@ -421,6 +431,7 @@ mod tests {
     fn round_trips() {
         let index = Index {
             target_sdk: 35,
+            force_queryable: true,
             permissions: vec![PermissionDef {
                 name: "com.example.READ".into(),
                 protection: 2,

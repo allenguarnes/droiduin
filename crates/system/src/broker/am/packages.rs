@@ -4,7 +4,7 @@
 //! and uninstall rewrites it), so the broker never watches files or polls.
 //!
 //! Also the permission model: whether a uid holds a permission, and whether one package
-//! sees another (Android 11 package visibility).
+//! sees another (Android 11 package visibility, `system::visibility`).
 
 use std::{
     collections::HashMap,
@@ -16,7 +16,8 @@ use std::{
 use prefix::{Prefix, packages};
 use system::{
     index::{Component, Index, Kind},
-    intent::{Filter, Intent},
+    intent::Intent,
+    visibility::{self, Viewer},
 };
 
 /// `PermissionInfo.PROTECTION_MASK_BASE` and its values.
@@ -26,7 +27,6 @@ const PROTECTION_SIGNATURE: u32 = 2;
 const PROTECTION_SIGNATURE_OR_SYSTEM: u32 = 3;
 /// `Process.SYSTEM_UID`: the broker's own calls.
 pub(crate) const SYSTEM_UID: u32 = 1000;
-const QUERY_ALL_PACKAGES: &str = "android.permission.QUERY_ALL_PACKAGES";
 
 pub(crate) struct Package {
     pub name: String,
@@ -222,9 +222,7 @@ impl Packages {
         }
     }
 
-    /// Whether package `from` sees package `to` (Android 11 package visibility): itself;
-    /// `QUERY_ALL_PACKAGES`; its `<queries>` packages, intents and provider authorities;
-    /// and the packages it installed or that installed it.
+    /// Whether package `from` sees package `to` (`system::visibility`).
     pub fn sees(&self, from: &str, to: &str) -> bool {
         if from == to {
             return true;
@@ -232,37 +230,13 @@ impl Packages {
         let (Some(a), Some(b)) = (self.get(from), self.get(to)) else {
             return false;
         };
-        let q = &a.index;
-        q.uses.iter().any(|u| u == QUERY_ALL_PACKAGES)
-            || q.queries.iter().any(|p| p == to)
-            || b.installer.as_deref() == Some(from)
-            || a.installer.as_deref() == Some(to)
-            || b.index.components.iter().any(|c| {
-                c.authorities
-                    .iter()
-                    .any(|auth| q.query_authorities.contains(auth))
-                    || c.filters
-                        .iter()
-                        .any(|f| q.query_intents.iter().any(|qi| meets(qi, f)))
-            })
+        let viewer = Viewer {
+            name: &a.name,
+            installer: a.installer.as_deref(),
+            index: &a.index,
+        };
+        visibility::sees(&viewer, &b.name, b.installer.as_deref(), || &b.index)
     }
-}
-
-/// Whether a `<queries><intent>` (written as a filter) names something `filter` takes: an
-/// intent built from its first action, categories and data.
-fn meets(query: &Filter, filter: &Filter) -> bool {
-    let data = query
-        .schemes
-        .first()
-        .map(|s| format!("{s}:{}", query.hosts.first().map_or("", |h| h.0.as_str())));
-    let intent = Intent {
-        action: query.actions.first().cloned(),
-        data,
-        mime: query.types.first().cloned(),
-        categories: query.categories.clone(),
-        ..Intent::default()
-    };
-    filter.matches(&intent, false)
 }
 
 /// `dir/signatures`' signer lines, sorted.
@@ -279,7 +253,8 @@ fn signers(dir: &Path) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use system::index::{ENABLED, EXPORTED, PermissionDef};
+    use prefix::microg;
+    use system::index::PermissionDef;
 
     use super::*;
 
@@ -343,47 +318,37 @@ mod tests {
         assert!(!p.holds(4242, Some("d.NORMAL"), None));
     }
 
+    /// The rule itself is `system::visibility`'s; this checks what the broker feeds it.
     #[test]
     fn visibility() {
-        let target = Index {
-            components: vec![Component {
-                kind: Kind::Service,
-                name: "t.S".into(),
-                flags: ENABLED | EXPORTED,
-                permission: None,
-                process: "t".into(),
-                filters: vec![Filter {
-                    actions: vec!["t.ACTION".into()],
-                    ..Filter::default()
-                }],
-                authorities: Vec::new(),
-                read_permission: None,
-                write_permission: None,
-                authenticator: None,
-            }],
+        let filtered = || Index {
+            target_sdk: 35,
             ..Index::default()
         };
-        let by_intent = Index {
-            query_intents: vec![Filter {
-                actions: vec!["t.ACTION".into()],
-                ..Filter::default()
-            }],
-            ..Index::default()
-        };
+        let mut gms = package(
+            "g",
+            10001,
+            Index {
+                force_queryable: true,
+                ..Index::default()
+            },
+            &[],
+        );
+        gms.installer = Some(microg::INSTALLER.into());
         let by_name = Index {
             queries: vec!["t".into()],
-            ..Index::default()
+            ..filtered()
         };
         let p = packages(vec![
-            package("t", 10001, target, &[]),
-            package("a", 10002, by_intent, &[]),
+            gms,
+            package("t", 10002, Index::default(), &[]),
             package("b", 10003, by_name, &[]),
-            package("c", 10004, Index::default(), &[]),
+            package("c", 10004, filtered(), &[]),
         ]);
-        assert!(p.sees("a", "t"));
+        assert!(p.sees("c", "g"));
         assert!(p.sees("b", "t"));
         assert!(!p.sees("c", "t"));
         assert!(p.sees("c", "c"));
-        assert!(!p.sees("t", "a"));
+        assert!(!p.sees("c", "missing"));
     }
 }
