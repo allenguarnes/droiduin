@@ -1,7 +1,8 @@
 //! The bionic compatibility shim: the system libraries an NDK library may name in
 //! `DT_NEEDED`, and what each of their symbols binds to.
 //!
-//! A lookup asks the translated functions first (libc: [`bionic`], [`exit`], [`fortify`], [`stdio`], [`signal`],
+//! A lookup asks the translated functions first (libc: [`malloc`] when counting the app's
+//! allocations, [`bionic`], [`exit`], [`fortify`], [`stdio`], [`signal`],
 //! [`netdb`], [`sem`], [`pattern`], [`dl`]; [`log`]; libandroid and friends: [`android`], [`shared_memory`], [`hardware_buffer`],
 //! [`configuration`], [`bitmap`], [`window`], [`activity`], [`looper`], [`input`],
 //! [`choreographer`], [`trace`], [`sensor`]; [`egl`] (with [`buffer_texture`]); [`vulkan`]; [`opensles`]; [`media`]), refuses the names
@@ -31,6 +32,7 @@ mod input;
 mod jvm_signals;
 mod log;
 mod looper;
+mod malloc;
 mod media;
 mod netdb;
 mod opensles;
@@ -55,6 +57,7 @@ use jni::JNIEnv;
 pub(crate) use android::set_vm;
 pub(crate) use egl::NATIVE_BUFFER_EXTENSIONS;
 pub(crate) use exit::run_all as run_exit_handlers;
+pub(crate) use malloc::{live_bytes as malloc_live_bytes, track as track_malloc};
 
 use crate::display::Subsurface;
 
@@ -175,7 +178,8 @@ const UNSUPPORTED: &[&[u8]] = &[
 
 /// What `name` binds to in system library `lib`.
 pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
-    if let Some(a) = bionic::lookup(name)
+    if let Some(a) = malloc::lookup(name)
+        .or_else(|| bionic::lookup(name))
         .or_else(|| exit::lookup(name))
         .or_else(|| fortify::lookup(name))
         .or_else(|| stdio::lookup(name))

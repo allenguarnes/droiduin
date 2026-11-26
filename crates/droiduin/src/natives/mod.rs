@@ -24,6 +24,7 @@ mod mapping;
 mod message_queue;
 mod mpris;
 mod muxer;
+pub(crate) mod native_stats;
 mod ndk;
 mod network;
 mod notifications;
@@ -57,6 +58,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     encoder::register(env)?;
     muxer::register(env)?;
     debug::register(env)?;
+    native_stats::register(env)?;
     dex_loader::register(env)?;
     display::register(env)?;
     documents::register(env)?;
