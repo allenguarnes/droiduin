@@ -74,6 +74,8 @@ public final class Launcher {
     final int mRequestCode;
     /** Started for another app's {@code startActivityForResult}: the broker's result id. */
     long mRemoteResult;
+    /** The package of the other app {@link #mRemoteResult} answers. */
+    String mRemoteCaller;
     /** Lifecycle state: one of the {@code STATE_*} below. */
     private int mState = STATE_NEW;
     /** {@code recreate()} or a configuration change while not resumed: relaunch on resume. */
@@ -422,7 +424,11 @@ public final class Launcher {
         mAccess.attachActivity(activity, activityContext, mApp, intent, mComponent,
                 finishRequest);
         mAccess.setRelaunchState(activity, recreateRequest, retained);
-        mAccess.setCallingActivity(activity, mResultTo != null ? mResultTo.mComponent : null);
+        // Started for another app's result: that app (the broker names it; Android gives the
+        // caller's activity, whose class the broker doesn't know).
+        mAccess.setCallingActivity(activity, mResultTo != null ? mResultTo.mComponent
+                : mRemoteResult != 0 && mRemoteCaller != null
+                        ? new ComponentName(mRemoteCaller, "") : null);
         if (mTheme != 0) {
             activity.setTheme(mTheme);
         }
@@ -747,7 +753,7 @@ public final class Launcher {
         Log.i(TAG, "Starting " + intent.getComponent().flattenToShortString() + " for "
                 + caller);
         if (ActivityTask.isRunning()) {
-            ActivityTask.startForOtherApp(intent, remoteResult);
+            ActivityTask.startForOtherApp(intent, caller, remoteResult);
             return;
         }
         java.util.List<android.content.pm.ResolveInfo> found = sState.pm.queryOwn(intent, 0);
@@ -759,7 +765,7 @@ public final class Launcher {
             return;
         }
         openTask(found.get(0).activityInfo, intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                remoteResult);
+                remoteResult, caller);
     }
 
     /** Main thread: a new task for a launch's {@code intent}, or the launcher activity. */
@@ -785,12 +791,12 @@ public final class Launcher {
             intent = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
                     .setComponent(new ComponentName(st.packageName, info.name));
         }
-        openTask(info, intent, 0);
+        openTask(info, intent, 0, null);
     }
 
     /** Main thread: opens a window and a task whose first activity is {@code info}. */
     private static void openTask(android.content.pm.ActivityInfo info, Intent intent,
-            long remoteResult) {
+            long remoteResult, String remoteCaller) {
         AppState st = sState;
         droiduin.display.Window window = st.headless ? null
                 : droiduin.display.Window.open(title(st.label, st.packageName, st.resources),
@@ -804,6 +810,7 @@ public final class Launcher {
                 st.loader, st.mainLooper, st.resources, st.app, window, task, info, intent,
                 null, -1);
         launcher.mRemoteResult = remoteResult;
+        launcher.mRemoteCaller = remoteCaller;
         task.start(launcher, new java.util.ArrayList<>(), new java.util.ArrayList<>());
         synchronized (Launcher.class) {
             sLaunchTask = task;
