@@ -23,7 +23,10 @@
 # activity and is never started here: ipc-a's ComponentsActivity binds ipc-c's service,
 # which starts ipc-c in the background (no window; its log shows the start, onBind, onUnbind,
 # onDestroy and its idle exit), calls it, binds it implicitly, is refused a service guarded by
-# a permission it lacks, starts and stops it; sends an ordered broadcast through ipc-c's
+# a permission it lacks, starts and stops it; binds ipc-c's service of a process of its own
+# (:own, which the supervisor starts for it, with its own Application; a provider of :own
+# answers from the same pid, and :own itself queries a provider of ipc-c's main process), and
+# :own exits idle once unbound; sends an ordered broadcast through ipc-c's
 # manifest receiver (result code and data back) whose PONG reaches A's runtime receiver;
 # queries ipc-c's provider (which sees A as its calling package; its read permission held,
 # its signature write permission not: insert refused) and reads a file from it; reaches a non-exported provider only for the URI
@@ -192,6 +195,7 @@ D/IpcA: implicit same binder true
 D/IpcA: guarded refused
 D/IpcA: started .EchoService
 D/IpcA: stopped true
+D/IpcA: own process com.example.ipc.c:own, its provider there true, the main process's provider gave it from-own
 D/IpcA: ordered result 2 a,c
 D/IpcA: pong from c
 D/IpcA: query 2 rows, first hello, provider saw me true com.example.ipc.a
@@ -214,10 +218,10 @@ check components "$(printf '%s\n' "$want" | sort)" \
     "$(grep -e '^D/IpcA: ' -e '^E/IpcA: ' "$t/components.log" | sort)"
 clog="$DROIDUIN_ROOT/log/com.example.ipc.c.log"
 for _ in $(seq 120); do
-    [ "$(cat "$clog"* 2> /dev/null | grep -c 'Nothing runs: exiting')" -ge 2 ] && break
+    [ "$(cat "$clog"* 2> /dev/null | grep -c '^I/AppThread: Nothing runs: exiting')" -ge 2 ] && break
     sleep 0.5
 done
-want="I/Launcher: Started in the background for another app
+want="I/Launcher: Started in the background for another app or process
 D/IpcC: EchoService onCreate
 D/IpcC: EchoService onBind null
 D/IpcC: EchoService onBind com.example.ipc.c.ECHO
@@ -228,13 +232,18 @@ D/IpcC: ResultActivity for x
 D/IpcC: EchoService onUnbind
 D/IpcC: EchoService onDestroy
 I/AppThread: Nothing runs: exiting
-I/Launcher: Started in the background for another app
+I/Launcher: Started in the background for another app or process
 D/IpcC: woken 2
 I/AppThread: Nothing runs: exiting"
 # Oldest log first: the first background start rotated to .log.1.
 check "ipc-c lifecycle" "$want" "$(cat "$clog.1" "$clog" 2> /dev/null \
-    | grep -e '^D/IpcC: ' -e '^E/IpcC: ' -e 'Started in the background' \
-        -e 'Starting com.example' -e 'Nothing runs')"
+    | grep -e '^D/IpcC: ' -e '^E/IpcC: ' -e '^I/Launcher: Started in the background' \
+        -e 'Starting com.example' -e '^I/AppThread: Nothing runs')"
+check "ipc-c's own process" "[com.example.ipc.c:own] I/Launcher: Started in the background for another app or process
+[com.example.ipc.c:own] D/IpcC: OwnService onCreate com.example.ipc.c:own
+[com.example.ipc.c:own] I/AppThread: Nothing runs: exiting" \
+    "$(cat "$clog.1" "$clog" 2> /dev/null | grep '^\[com.example.ipc.c:own\] ' \
+        | grep -e 'D/IpcC: ' -e 'Started in the background' -e 'Nothing runs')"
 # The process ends after its last line (the VM exits, a recording run writes the AOT cache):
 # under load that takes a while.
 clock="$DROIDUIN_ROOT/data/data/com.example.ipc.c/.droiduin_launch.lock"

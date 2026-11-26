@@ -15,6 +15,9 @@
             </intent-filter>
         </service>
         <service android:name=".LingerService" android:exported="false" />
+        <service android:name=".OwnService" android:exported="true" android:process=":own" />
+        <provider android:name=".OwnProvider" android:authorities="com.example.ipc.c.own"
+            android:exported="true" android:process=":own" />
         <service android:name=".GuardedService" android:exported="true"
             android:permission="com.example.ipc.c.BIND_GUARDED" />
         <receiver android:name=".PingReceiver" android:exported="true">

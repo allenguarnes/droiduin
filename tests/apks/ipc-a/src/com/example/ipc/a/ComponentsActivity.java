@@ -121,6 +121,18 @@ public class ComponentsActivity extends Activity {
         log("stopped " + stopService(new Intent().setComponent(
                 new ComponentName(C, C + ".EchoService"))));
 
+        // A service and a provider in a process of their own (:own), started for this bind.
+        Waiter own = new Waiter();
+        bindService(new Intent().setComponent(new ComponentName(C, C + ".OwnService")), own,
+                Context.BIND_AUTO_CREATE);
+        String[] answer = echo(own.await(), "").split(" ");
+        Cursor ownPid = getContentResolver().query(Uri.parse("content://" + C + ".own/pid"),
+                null, null, null, null);
+        log("own process " + answer[0] + ", its provider there "
+                + (ownPid != null && ownPid.moveToFirst() && ownPid.getString(0).equals(answer[1]))
+                + ", the main process's provider gave it " + answer[2]);
+        unbindService(own);
+
         // Broadcasts: an ordered one through ipc-c's manifest receiver, and its PONG back to
         // a runtime receiver here.
         final CountDownLatch pong = new CountDownLatch(1);

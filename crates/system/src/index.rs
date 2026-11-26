@@ -46,6 +46,9 @@ const MAGIC: &str = "droiduin-components 3";
 const MAGIC_V1: &str = "droiduin-components 1";
 const MAGIC_V2: &str = "droiduin-components 2";
 
+/// Most processes an app gets: the main one and [`Index::processes`].
+pub const MAX_PROCESSES: usize = 16;
+
 /// `android:exported` (with Android's default: true when the component has filters).
 pub const EXPORTED: u32 = 1;
 /// `android:enabled` (and the application's).
@@ -154,6 +157,38 @@ impl Index {
         self.components
             .iter()
             .find(|c| c.kind == kind && c.name == name)
+    }
+
+    /// The app's processes besides the main one: the `android:process` names of its
+    /// activities, services and providers, without repeats, in index order, at most
+    /// [`MAX_PROCESSES`]` - 1`. Components of any further name, and receivers of a name
+    /// nothing else has, run in the main process. The main process has the package's name;
+    /// when nothing runs under that name (`<application android:process>` renamed it), it is
+    /// the process most components name.
+    pub fn processes(&self, package: &str) -> Vec<&str> {
+        let mut names: Vec<(&str, usize)> = Vec::new();
+        for c in &self.components {
+            if c.kind == Kind::Receiver || c.process.is_empty() {
+                continue;
+            }
+            match names.iter_mut().find(|(n, _)| *n == c.process) {
+                Some(n) => n.1 += 1,
+                None => names.push((&c.process, 1)),
+            }
+        }
+        let main = match names.iter().any(|(n, _)| *n == package) {
+            true => package,
+            false => names
+                .iter()
+                .max_by_key(|(_, count)| *count)
+                .map_or(package, |(n, _)| n),
+        };
+        names
+            .iter()
+            .map(|(n, _)| *n)
+            .filter(|n| *n != main)
+            .take(MAX_PROCESSES - 1)
+            .collect()
     }
 
     /// The index as file text.
@@ -426,6 +461,49 @@ pub fn unescape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn in_process(kind: Kind, process: &str) -> Component {
+        Component {
+            kind,
+            name: "C".into(),
+            flags: ENABLED,
+            permission: None,
+            process: process.into(),
+            filters: Vec::new(),
+            authorities: Vec::new(),
+            read_permission: None,
+            write_permission: None,
+            authenticator: None,
+        }
+    }
+
+    #[test]
+    fn lists_processes() {
+        let mut index = Index {
+            components: vec![
+                in_process(Kind::Activity, "p"),
+                in_process(Kind::Service, "p:work"),
+                in_process(Kind::Activity, "p:ui"),
+                in_process(Kind::Provider, "p:work"),
+                in_process(Kind::Receiver, "p:push"),
+                in_process(Kind::Provider, "other.name"),
+            ],
+            ..Index::default()
+        };
+        assert_eq!(index.processes("p"), ["p:work", "p:ui", "other.name"]);
+        // An application-wide process name is the main process.
+        for c in &mut index.components {
+            if c.process == "p" || c.process == "p:work" {
+                c.process = "renamed".into();
+            }
+        }
+        assert_eq!(index.processes("p"), ["p:ui", "other.name"]);
+        index.components = (0..40)
+            .map(|i| in_process(Kind::Service, &format!("p:{i}")))
+            .collect();
+        index.components.push(in_process(Kind::Activity, "p"));
+        assert_eq!(index.processes("p").len(), MAX_PROCESSES - 1);
+    }
 
     #[test]
     fn round_trips() {

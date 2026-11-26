@@ -14,22 +14,30 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 
 /**
- * The app's processes. A process name ({@code android:process}) that declares an activity is a
- * real process, with its own VM, Application and main thread, started by the supervisor of
- * {@code droiduin run} (no system server); components of any other process name run in the
- * main process. The launcher names them all ({@code -Ddroiduin.processes}, main first) and
- * this process's index ({@code -Ddroiduin.process}).
+ * The app's processes. A process name ({@code android:process}) of an activity, a service or
+ * a provider is a real process, with its own VM, Application and main thread, started by the
+ * supervisor of {@code droiduin run} when something of it is first needed; components of any
+ * name past the supervisor's limit run in the main process. The launcher names them all
+ * ({@code -Ddroiduin.processes}, main first) and this process's index
+ * ({@code -Ddroiduin.process}).
  *
- * <p>Processes reach each other only through one-way envelopes: an activity start
- * ({@link ActivityTask}), which starts the target process if it does not run, and a service
- * start ({@link Services}), dropped when the target does not run. Sending returns once the
- * supervisor has the envelope, so the sender may exit right after (crash screens,
- * ProcessPhoenix). An envelope is the xdg-activation token (UTF-8, empty for none), a NUL, the
+ * <p>A service or provider of another process is reached as another app's is, through
+ * droiduin-system ({@link RemoteServices}, {@link RemoteProviders}): Binder calls, the
+ * process started in the background when it does not run and gone again when idle
+ * ({@link AppThread}). A manifest receiver runs in its own process when that process has
+ * activities (as before services had processes), else also in the main process; a broadcast
+ * stays in the process that sent it (or goes to other apps).
+ *
+ * <p>Besides that, processes send each other one-way envelopes through the supervisor, which
+ * starts the target process if it does not run: an activity start ({@link ActivityTask}), and
+ * the request to attach to droiduin-system ({@link #attach}), which has work for the target.
+ * Sending returns once the supervisor has the envelope, so the sender may exit right after
+ * (crash screens, ProcessPhoenix). An envelope is the xdg-activation token (UTF-8, empty for none), a NUL, the
  * names of the parcel's binders (one per line, empty for an entry that is none), a NUL, then
  * a {@link Parcel}: the kind, then the intents. Binders in the intents (an account
  * authenticator's response, a result receiver) are registered with droiduin-system under those
  * names ({@code <package>/xprocess.<n>}, kept for the process's life) and looked up by the
- * receiving process; file descriptors don't cross. There are no results, bindings or
+ * receiving process; file descriptors don't cross. There are no activity results or
  * broadcasts across processes.
  *
  * <p>A process started for an envelope reads it first ({@link #receive}); later ones arrive on
@@ -39,12 +47,12 @@ import java.nio.charset.StandardCharsets;
 public final class Processes {
     private static final String TAG = "Processes";
     static final int ACTIVITY = 1;
-    static final int SERVICE = 2;
-    /** Request header bit: deliver only to a running process. */
-    private static final int IF_RUNNING = 0x8000;
+    static final int ATTACH = 2;
 
     private static String[] sNames = new String[0];
     private static int sIndex;
+    /** The process names that declare activities ({@code -Ddroiduin.processes.activity}). */
+    private static java.util.List<String> sActivityProcesses = java.util.List.of();
 
     private Processes() {}
 
@@ -55,6 +63,9 @@ public final class Processes {
                 : names.split(",");
         int index = Integer.getInteger("droiduin.process", 0);
         sIndex = index >= 0 && index < sNames.length ? index : 0;
+        String activity = System.getProperty("droiduin.processes.activity", "");
+        sActivityProcesses = java.util.List.of(activity.isEmpty() ? new String[0]
+                : activity.split(","));
         if (sIndex != 0) {
             prefixOutput(sNames[sIndex]);
         }
@@ -68,6 +79,11 @@ public final class Processes {
 
     static boolean isMainProcess() {
         return sIndex == 0;
+    }
+
+    /** This process's name. */
+    static String name() {
+        return sNames[sIndex];
     }
 
     /** The process that components of process {@code name} run in: its own, else the main one. */
@@ -85,6 +101,16 @@ public final class Processes {
         return indexOf(info.processName) == sIndex;
     }
 
+    /**
+     * Whether manifest receiver {@code info} takes this process's broadcasts: one of this
+     * process, and in the main process also one of a process without activities (where its
+     * services' and providers' processes ran before they were processes of their own).
+     */
+    static boolean hostsReceiver(ComponentInfo info) {
+        return isLocal(info)
+                || (sIndex == 0 && !sActivityProcesses.contains(info.processName));
+    }
+
     /** Whether this process was started for an envelope, which waits in its inbox. */
     static boolean startedByEnvelope() {
         return "1".equals(System.getProperty("droiduin.process.envelope"));
@@ -98,12 +124,15 @@ public final class Processes {
         return send(index, token, p);
     }
 
-    /** Starts service {@code intent} in process {@code index}, if that process runs. */
-    static boolean startService(int index, Intent intent) {
+    /**
+     * Has process {@code index} attach to droiduin-system ({@link AppThread#attach}), which
+     * has work for it; the process is started for it if it does not run.
+     */
+    static boolean attach(int index) {
         Parcel p = Parcel.obtain();
-        p.writeInt(SERVICE);
-        p.writeTypedArray(new Intent[] {intent}, 0);
-        return send(index | IF_RUNNING, null, p);
+        p.writeInt(ATTACH);
+        p.writeTypedArray(new Intent[0], 0);
+        return send(index, null, p);
     }
 
     private static boolean send(int header, String token, Parcel p) {
@@ -128,7 +157,7 @@ public final class Processes {
         System.arraycopy(n, 0, envelope, t.length + 1, n.length);
         System.arraycopy(body, 0, envelope, t.length + n.length + 2, body.length);
         if (Log.DIAGNOSTICS) {
-            Log.i(TAG, "Envelope for " + sNames[header & ~IF_RUNNING] + " (" + envelope.length
+            Log.i(TAG, "Envelope for " + sNames[header] + " (" + envelope.length
                     + " bytes)");
         }
         return nSend(header, envelope);
@@ -257,8 +286,8 @@ public final class Processes {
             if (e.kind == ACTIVITY) {
                 ActivityTask.offerActivationToken(e.token);
                 ActivityTask.startActivities(null, e.intents, -1);
-            } else if (e.kind == SERVICE) {
-                Services.start(e.intents[0]);
+            } else if (e.kind == ATTACH) {
+                AppThread.attach();
             }
         } catch (RuntimeException ex) {
             Log.w(TAG, "Envelope from another process failed", ex);

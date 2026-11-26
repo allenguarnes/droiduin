@@ -1,5 +1,6 @@
 //! Services across apps: `startService`, `stopService`, `bindService` and `unbindService`
-//! of another package's service. The broker resolves the intent (explicit, or the visible
+//! of another package's service, or of the caller's own package in another of its processes
+//! (always allowed, as Android lets a uid reach its own components). The broker resolves the intent (explicit, or the visible
 //! packages' filters), checks `exported` and `android:permission`, and asks the target's
 //! application thread to start, stop, bind or unbind; the service's lifecycle runs there,
 //! in its framework's `Services` (one `onBind` per intent, `onUnbind` when its last binding
@@ -20,7 +21,7 @@ use super::{
     Caller, Outgoing, Payload, RESULT_DENIED, RESULT_NOT_FOUND, RESULT_OK, SCHEDULE_BIND_SERVICE,
     SCHEDULE_START_SERVICE, SCHEDULE_STOP_SERVICE, SCHEDULE_UNBIND_SERVICE,
     parcel::{Reader, Writer},
-    read_id, read_intent, write_id,
+    proc_key, read_id, read_intent, write_id,
 };
 use crate::broker::{Broker, Id};
 
@@ -34,7 +35,9 @@ pub(crate) struct Binding {
     pub client: Id,
     /// The client's `IServiceConnection` (held).
     connection: Id,
-    pub package: String,
+    package: String,
+    /// The key of the service's process (`super::proc_key`).
+    pub proc: String,
     component: String,
     /// What the service's `onBind` returned (held), once published.
     binder: Option<Id>,
@@ -46,18 +49,21 @@ pub(crate) struct Binding {
     restarts: u32,
 }
 
-/// A service request's intent start in the data, its intent, and its target (package and
-/// class) or the reply refusing it.
-type ServiceRequest = (usize, Intent, Result<(String, String), Vec<u8>>);
+/// A resolved service: its process's key, its package and its class.
+struct Target {
+    proc: String,
+    package: String,
+    class: String,
+}
+
+/// A service request's intent start in the data, its intent, and its target or the reply
+/// refusing it.
+type ServiceRequest = (usize, Intent, Result<Target, Vec<u8>>);
 
 impl Broker {
-    /// The service `intent` resolves to for `caller`: its package and class, or the reply
-    /// status (not found, or not allowed).
-    fn am_resolve_service(
-        &self,
-        caller: &Caller,
-        intent: &Intent,
-    ) -> Result<(String, String), i32> {
+    /// The service `intent` resolves to for `caller`, or the reply status (not found, or not
+    /// allowed).
+    fn am_resolve_service(&self, caller: &Caller, intent: &Intent) -> Result<Target, i32> {
         let packages = &self.am.packages;
         let found = packages.resolve(Kind::Service, intent, false, Some(&caller.package));
         let Some((p, c)) = found.first() else {
@@ -67,13 +73,17 @@ impl Broker {
             return Err(RESULT_NOT_FOUND);
         }
         let own = p.name == caller.package;
-        if !own && !c.exported() {
+        if !own
+            && (!c.exported()
+                || !packages.holds(caller.uid, c.permission.as_deref(), Some(&p.name)))
+        {
             return Err(RESULT_DENIED);
         }
-        if !packages.holds(caller.uid, c.permission.as_deref(), Some(&p.name)) {
-            return Err(RESULT_DENIED);
-        }
-        Ok((p.name.clone(), c.name.clone()))
+        Ok(Target {
+            proc: proc_key(p, c),
+            package: p.name.clone(),
+            class: c.name.clone(),
+        })
     }
 
     /// Reads a request's intent and resolves its service: the intent's start in the data,
@@ -96,7 +106,11 @@ impl Broker {
         fds: &mut Vec<OwnedFd>,
     ) -> Option<Vec<u8>> {
         let (at, intent, target) = self.am_service_request(caller, r)?;
-        let (package, class) = match target {
+        let Target {
+            proc,
+            package,
+            class,
+        } = match target {
             Ok(t) => t,
             Err(reply) => return Some(reply),
         };
@@ -105,7 +119,7 @@ impl Broker {
         let mut head = Writer::new();
         head.string(Some(&class));
         self.am_schedule(
-            &package,
+            &proc,
             Outgoing {
                 code: SCHEDULE_START_SERVICE,
                 data: head.data,
@@ -127,15 +141,11 @@ impl Broker {
         fds: &mut Vec<OwnedFd>,
     ) -> Option<Vec<u8>> {
         let (at, _, target) = self.am_service_request(caller, r)?;
-        let (package, class) = match target {
+        let Target { proc, class, .. } = match target {
             Ok(t) => t,
             Err(reply) => return Some(reply),
         };
-        let attached = self
-            .am
-            .procs
-            .get(&package)
-            .is_some_and(|p| p.conn.is_some());
+        let attached = self.am.procs.get(&proc).is_some_and(|p| p.conn.is_some());
         if !attached {
             return Some(Writer::new().int(0).data.clone());
         }
@@ -143,7 +153,7 @@ impl Broker {
         let mut head = Writer::new();
         head.string(Some(&class));
         self.am_schedule(
-            &package,
+            &proc,
             Outgoing {
                 code: SCHEDULE_STOP_SERVICE,
                 data: head.data,
@@ -170,7 +180,11 @@ impl Broker {
             self.am_drop_unheld(connection);
             return None;
         };
-        let (package, class) = match target {
+        let Target {
+            proc,
+            package,
+            class,
+        } = match target {
             Ok(t) => t,
             Err(reply) => {
                 self.am_drop_unheld(connection);
@@ -189,6 +203,7 @@ impl Broker {
             client: caller.conn,
             connection,
             package: package.clone(),
+            proc,
             component: class.clone(),
             binder: None,
             dead: false,
@@ -229,12 +244,12 @@ impl Broker {
             self.am_release(payload);
             return;
         };
-        let package = b.package.clone();
+        let proc = b.proc.clone();
         let mut head = Writer::new();
         write_id(&mut head, id);
         head.string(Some(&b.component));
         self.am_schedule(
-            &package,
+            &proc,
             Outgoing {
                 code: SCHEDULE_BIND_SERVICE,
                 data: head.data,
@@ -249,7 +264,7 @@ impl Broker {
         let Some(b) = self.am.bindings.remove(id) else {
             return;
         };
-        let queued = self.am.procs.get_mut(&b.package).and_then(|p| {
+        let queued = self.am.procs.get_mut(&b.proc).and_then(|p| {
             let at = p.queue.iter().position(|o| o.binding == Some(id))?;
             p.queue.remove(at)
         });
@@ -263,7 +278,7 @@ impl Broker {
                 let target = self
                     .am
                     .procs
-                    .get(&b.package)
+                    .get(&b.proc)
                     .and_then(|p| Some((p.conn?, p.thread?)));
                 if let Some((conn, thread)) = target {
                     let mut head = Writer::new();
@@ -325,23 +340,23 @@ impl Broker {
         Some(Vec::new())
     }
 
-    /// The process of `package` died: its bound clients are disconnected, and
-    /// `BIND_AUTO_CREATE` bindings bind again (restarting it).
-    pub(super) fn am_bindings_target_died(&mut self, package: &str) {
-        self.am_bindings_lost(package, true);
+    /// Process `key` died: its bound clients are disconnected, and `BIND_AUTO_CREATE`
+    /// bindings bind again (restarting it).
+    pub(super) fn am_bindings_target_died(&mut self, key: &str) {
+        self.am_bindings_lost(key, true);
     }
 
-    /// `package` never started: its waiting bindings are dead.
-    pub(super) fn am_bindings_failed(&mut self, package: &str) {
-        self.am_bindings_lost(package, false);
+    /// Process `key` never started: its waiting bindings are dead.
+    pub(super) fn am_bindings_failed(&mut self, key: &str) {
+        self.am_bindings_lost(key, false);
     }
 
-    fn am_bindings_lost(&mut self, package: &str, restart: bool) {
+    fn am_bindings_lost(&mut self, key: &str, restart: bool) {
         let ids: Vec<Id> = self
             .am
             .bindings
             .iter()
-            .filter(|(_, b)| b.package == package && !b.dead)
+            .filter(|(_, b)| b.proc == key && !b.dead)
             .map(|(id, _)| id)
             .collect();
         for id in ids {
@@ -380,7 +395,7 @@ impl Broker {
             }
             if let Some(request) = request {
                 if crate::verbose() {
-                    eprintln!("I/droiduin-system: restarting a bound service of {package}");
+                    eprintln!("I/droiduin-system: restarting a bound service of {key}");
                 }
                 self.am_schedule_bind(id, request);
             }

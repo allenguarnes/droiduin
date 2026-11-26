@@ -22,7 +22,7 @@ use super::{
     Caller, Outgoing, RESULT_DENIED, RESULT_FAILED, RESULT_NOT_FOUND, RESULT_OK,
     SCHEDULE_GET_PROVIDER,
     parcel::{Reader, Writer},
-    read_id, write_id,
+    proc_key, read_id, write_id,
 };
 use crate::broker::{Broker, Id, Refusal};
 
@@ -37,7 +37,9 @@ const GRANTS_MAX: usize = 4096;
 pub(crate) struct Wait {
     client: Id,
     txn: u64,
-    pub package: String,
+    package: String,
+    /// The key of the provider's process (`super::proc_key`).
+    pub proc: String,
     authority: String,
     class: String,
 }
@@ -73,8 +75,8 @@ impl Broker {
         let packages = &self.am.packages;
         let found = packages
             .provider(&authority)
-            .map(|(p, c)| (p.name.clone(), c.name.clone(), c.exported()));
-        let Some((package, class, exported)) = found else {
+            .map(|(p, c)| (proc_key(p, c), p.name.clone(), c.name.clone(), c.exported()));
+        let Some((proc, package, class, exported)) = found else {
             return self.am_provider_status(caller, txn, RESULT_NOT_FOUND);
         };
         let granted =
@@ -90,7 +92,7 @@ impl Broker {
                 return self.am_provider_status(caller, txn, RESULT_DENIED);
             }
         }
-        let cached = self.am.procs.get(&package).and_then(|p| {
+        let cached = self.am.procs.get(&proc).and_then(|p| {
             p.conn?;
             p.providers.get(&authority).copied()
         });
@@ -101,7 +103,8 @@ impl Broker {
         let id = self.am.provider_waits.insert(Wait {
             client: caller.conn,
             txn,
-            package: package.clone(),
+            package,
+            proc: proc.clone(),
             authority: authority.clone(),
             class,
         });
@@ -109,7 +112,7 @@ impl Broker {
         write_id(&mut head, id);
         head.string(Some(&authority));
         self.am_schedule(
-            &package,
+            &proc,
             Outgoing {
                 code: SCHEDULE_GET_PROVIDER,
                 data: head.data,
@@ -158,18 +161,19 @@ impl Broker {
         if !ours {
             return Some(Vec::new());
         }
-        let authority = self.am.provider_waits.get(id)?.authority.clone();
+        let wait = self.am.provider_waits.get(id)?;
+        let (key, authority) = (wait.proc.clone(), wait.authority.clone());
         let node = self.am_node(caller.conn, frame, index);
         let waits: Vec<Id> = self
             .am
             .provider_waits
             .iter()
-            .filter(|(_, w)| w.package == caller.package && w.authority == authority)
+            .filter(|(_, w)| w.proc == key && w.authority == authority)
             .map(|(id, _)| id)
             .collect();
         if let Some(node) = node {
             self.am_hold(node);
-            let proc = self.am.procs.entry(caller.package.clone()).or_default();
+            let proc = self.am.procs.entry(key).or_default();
             if let Some(old) = proc.providers.insert(authority, node) {
                 self.unref(old);
             }
@@ -189,13 +193,13 @@ impl Broker {
         Some(Vec::new())
     }
 
-    /// The provider process of `package` won't answer: its waiting clients get a failure.
-    pub(super) fn am_provider_waits_failed(&mut self, package: &str) {
+    /// Provider process `key` won't answer: its waiting clients get a failure.
+    pub(super) fn am_provider_waits_failed(&mut self, key: &str) {
         let ids: Vec<Id> = self
             .am
             .provider_waits
             .iter()
-            .filter(|(_, w)| w.package == package)
+            .filter(|(_, w)| w.proc == key)
             .map(|(id, _)| id)
             .collect();
         for id in ids {
