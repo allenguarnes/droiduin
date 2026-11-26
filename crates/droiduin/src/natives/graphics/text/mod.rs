@@ -9,11 +9,14 @@
 pub(crate) mod fonts;
 mod icu;
 mod shape;
+mod system;
 
 use std::cell::RefCell;
 use std::ffi::c_void;
 
-use jni::objects::{JByteArray, JCharArray, JClass, JFloatArray, JIntArray, JString, ReleaseMode};
+use jni::objects::{
+    JByteArray, JCharArray, JClass, JFloatArray, JIntArray, JObject, JString, ReleaseMode,
+};
 use jni::sys::{jboolean, jbyteArray, jfloat, jint};
 use jni::{JNIEnv, NativeMethod};
 use skia_safe::{Data, PathBuilder, Point, Rect};
@@ -72,6 +75,13 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             m!("nInfo", "(I)[I", face_info),
             m!("nFile", "(I)Ljava/lang/String;", face_file),
             m!("nData", "(I)[B", face_data),
+        ],
+    )?;
+    env.register_native_methods(
+        "android/graphics/fonts/SystemFonts",
+        &[
+            m!("nFonts", "()[I", system_fonts),
+            m!("nLocales", "()[Ljava/lang/String;", system_locales),
         ],
     )?;
     env.register_native_methods(
@@ -406,6 +416,42 @@ extern "system" fn face_data<'l>(env: JNIEnv<'l>, _: JClass<'l>, id: jint) -> jb
     fonts::face_data(id)
         .and_then(|b| env.byte_array_from_slice(&b).ok())
         .map_or(std::ptr::null_mut(), |a| a.into_raw())
+}
+
+/// `SystemFonts.nFonts()`: the face ids of the system font set.
+extern "system" fn system_fonts<'l>(env: JNIEnv<'l>, _: JClass<'l>) -> jni::sys::jintArray {
+    let ids: Vec<jint> = system::fonts().iter().map(|f| f.id).collect();
+    let Ok(array) = env.new_int_array(ids.len() as jint) else {
+        return std::ptr::null_mut();
+    };
+    if env.set_int_array_region(&array, 0, &ids).is_err() {
+        return std::ptr::null_mut();
+    }
+    array.into_raw()
+}
+
+/// `SystemFonts.nLocales()`: the language tags of the system font set, as `nFonts` orders it
+/// (null for a font of no fallback locale).
+extern "system" fn system_locales<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+) -> jni::sys::jobjectArray {
+    let fonts = system::fonts();
+    let Ok(array) = env.new_object_array(fonts.len() as jint, "java/lang/String", JObject::null())
+    else {
+        return std::ptr::null_mut();
+    };
+    for (i, font) in fonts.iter().enumerate() {
+        let Some(locale) = font.locale else { continue };
+        let Ok(s) = env.new_string(locale) else {
+            return std::ptr::null_mut();
+        };
+        if env.set_object_array_element(&array, i as jint, &s).is_err() {
+            return std::ptr::null_mut();
+        }
+        let _ = env.delete_local_ref(s);
+    }
+    array.into_raw()
 }
 
 /// `Paint.getTextPath`: the outlines of the shaped run's glyphs with its left edge at

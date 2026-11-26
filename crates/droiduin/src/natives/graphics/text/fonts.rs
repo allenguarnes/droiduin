@@ -26,7 +26,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, OnceLock};
 
 use skia_safe::font::Edging;
@@ -54,6 +54,8 @@ static DIR: OnceLock<PathBuf> = OnceLock::new();
 /// Starts seeding the table (fontconfig init and the default faces, ~20 ms) on a thread of its
 /// own, so that it overlaps the app's startup instead of delaying its first `Typeface`.
 pub(crate) fn set_dir(dir: PathBuf) {
+    // Absolute: `Font.getFile` reports it, and the app may change directory.
+    let dir = std::path::absolute(&dir).unwrap_or(dir);
     if DIR.set(dir).is_ok() {
         std::thread::spawn(|| drop(table()));
     }
@@ -175,6 +177,16 @@ enum Family<'a> {
     System(&'a str),
 }
 
+/// `fonts.xml` families of one named font (AOSP ships it, Droiduin doesn't): that font when the
+/// host has it, else the default (Roboto).
+pub(super) const NAMED: [(&str, &str); 5] = [
+    ("casual", "Coming Soon"),
+    ("cursive", "Dancing Script"),
+    ("sans-serif-smallcaps", "Carrois Gothic SC"),
+    ("serif-monospace", "Cutive Mono"),
+    ("source-sans-pro", "Source Sans Pro"),
+];
+
 /// Maps a family name per AOSP `fonts.xml` (families and aliases; weight-suffixed aliases such
 /// as `sans-serif-medium` are split off by `Typeface` before they get here).
 fn family(name: &str) -> Family<'_> {
@@ -201,6 +213,8 @@ fn family(name: &str) -> Family<'_> {
         Family::Mono
     } else if is(SERIF) {
         Family::System("serif")
+    } else if let Some((_, font)) = NAMED.iter().find(|f| f.0.eq_ignore_ascii_case(name)) {
+        Family::System(font)
     } else {
         Family::System(name)
     }
@@ -396,6 +410,35 @@ pub(crate) fn typeface_from_data(
         id,
     });
     Some((id, face_weight, face_italic))
+}
+
+/// Registers face `ttc_index` of system font file `path` (mapped, not read) as a table entry
+/// that knows its file: at the font's own weight and slant, or for a variable font at `style`
+/// (weight on its `wght` axis, italic). Returns its id; `None` if the file is not a font.
+pub(crate) fn file_face(path: &Path, ttc_index: u32, style: Option<(i32, bool)>) -> Option<i32> {
+    let data = Data::from_filename(path)?;
+    let mut typeface = from_data(data.clone(), ttc_index, &[])?;
+    let own = typeface.font_style();
+    let (weight, italic) = style.unwrap_or((*own.weight(), own.slant() != Slant::Upright));
+    let wght = u32::from_be_bytes(*b"wght");
+    if style.is_some()
+        && typeface
+            .variation_design_parameters()
+            .is_some_and(|axes| axes.iter().any(|a| *a.tag == wght))
+    {
+        typeface = from_data(data, ttc_index, &[(wght, weight as f32)])?;
+    }
+    let mut t = table();
+    let family = format!("\0{}", t.faces.len());
+    let face = Face {
+        weight,
+        italic,
+        typeface,
+        fake_bold: false,
+        fake_italic: false,
+        file: Some(path.to_owned()),
+    };
+    Some(t.push(&family, face))
 }
 
 /// A Skia face of font file `data`: face `ttc_index` of a collection, at variation `axes`.
@@ -698,6 +741,7 @@ pub(super) mod tests {
         assert_eq!(family("monospace"), Family::Mono);
         assert_eq!(family("georgia"), Family::System("serif"));
         assert_eq!(family("Cantarell"), Family::System("Cantarell"));
+        assert_eq!(family("casual"), Family::System("Coming Soon"));
     }
 
     #[test]
