@@ -32,5 +32,6 @@
         <provider android:name=".FilesProvider" android:authorities="com.example.ipc.c.files"
             android:exported="false" android:grantUriPermissions="true" />
         <activity android:name=".ResultActivity" android:exported="true" />
+        <activity android:name=".EnvActivity" android:exported="true" />
     </application>
 </manifest>

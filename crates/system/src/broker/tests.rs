@@ -12,7 +12,7 @@ use system::{
     protocol::{self, Frame, HEADER_LEN, Header, OBJECT_LEN, Object},
 };
 
-use super::{Broker, Id, Stats};
+use super::{Broker, Id, Stats, am};
 
 struct App {
     end: OwnedFd,
@@ -481,4 +481,222 @@ fn caps_nodes_per_connection() {
     assert_eq!((h.kind, h.status), (protocol::REPLIED, protocol::NO_MEMORY));
     assert_eq!(b.stats().nodes, nodes);
     assert!(try_take(&owner).is_none());
+}
+
+#[test]
+fn hello_carries_the_display_environment() {
+    let mut b = broker();
+    let a = raw(&mut b);
+    let hello = Header {
+        kind: protocol::HELLO,
+        uid: 10_001,
+        ..Header::default()
+    };
+    pump(
+        &mut b,
+        &a,
+        hello,
+        &[],
+        b"com.a\0WAYLAND_DISPLAY=wl-9\0XDG_RUNTIME_DIR=/r",
+    );
+    assert_eq!(take(&a).0.kind, protocol::WELCOME);
+    let want = [
+        ("WAYLAND_DISPLAY".to_owned(), "wl-9".to_owned()),
+        ("XDG_RUNTIME_DIR".to_owned(), "/r".to_owned()),
+    ];
+    assert_eq!(b.display, want);
+    // Only display variables: anything else is refused with the connection.
+    let r = raw(&mut b);
+    pump(&mut b, &r, hello, &[], b"com.r\0LD_PRELOAD=/x.so");
+    assert!(try_take(&r).is_none());
+    assert_eq!(b.stats().conns, 1);
+}
+
+/// Parcel data the activity manager reads: ints and strings.
+#[derive(Default)]
+struct Data(Vec<u8>);
+
+impl Data {
+    fn int(mut self, v: i32) -> Data {
+        self.0.extend_from_slice(&v.to_le_bytes());
+        self
+    }
+
+    fn string(self, s: Option<&str>) -> Data {
+        let Some(s) = s else { return self.int(-1) };
+        let units: Vec<u16> = s.encode_utf16().collect();
+        let mut d = self.int(units.len() as i32);
+        for u in units.iter().chain([&0]) {
+            d.0.extend_from_slice(&u.to_le_bytes());
+        }
+        while !d.0.len().is_multiple_of(4) {
+            d.0.push(0);
+        }
+        d
+    }
+
+    /// An intent: a length, its summary (action only), then `parcel` as its Intent parcel.
+    fn intent(self, action: &str, parcel: &[u8]) -> Data {
+        let mut summary = Data::default().string(Some(action));
+        for _ in 0..5 {
+            summary = summary.string(None);
+        }
+        let mut summary = summary.int(0).int(0).int(-1);
+        summary.0.extend_from_slice(parcel);
+        let mut d = self.int(summary.0.len() as i32);
+        d.0.extend_from_slice(&summary.0);
+        d
+    }
+}
+
+/// A call to the activity manager: the reply's status (its first int) and objects.
+fn am_call(
+    b: &mut Broker,
+    app: &App,
+    code: u32,
+    objects: &[Object],
+    data: &[u8],
+) -> (i32, Vec<Object>) {
+    let h = Header {
+        kind: protocol::TRANSACT,
+        code,
+        txn: 9,
+        ..Header::default()
+    };
+    pump(b, app, h, objects, data);
+    let (r, objects, data) = take(app);
+    assert_eq!((r.kind, r.status), (protocol::REPLIED, protocol::OK));
+    let status = i32::from_le_bytes(data[..4].try_into().unwrap());
+    (status, objects)
+}
+
+/// `creator` registers a broadcast PendingIntent for `action` with `flags`: the status and
+/// the record's handle.
+fn register(b: &mut Broker, creator: &App, action: &str, flags: u32, parcel: &[u8]) -> (i32, u32) {
+    let data = Data::default()
+        .int(2)
+        .int(0)
+        .int(flags as i32)
+        .int(1)
+        .intent(action, parcel);
+    let (status, objects) = am_call(b, creator, am::PENDING_REGISTER, &[], &data.0);
+    (status, objects.first().map_or(0, |o| o.value as u32))
+}
+
+const ONE_SHOT: u32 = 1 << 30;
+const NO_CREATE: u32 = 1 << 29;
+const CANCEL_CURRENT: u32 = 1 << 28;
+
+#[test]
+fn pending_intents_are_records_held_by_their_holders() {
+    let mut b = broker();
+    let creator = app(&mut b, 10_001, "com.c");
+    let holder = app(&mut b, 10_002, "com.h");
+    // Same key, same record; a miss under NO_CREATE; CANCEL_CURRENT makes a new one.
+    let (status, token) = register(&mut b, &creator, "A", 0, b"x");
+    assert_eq!(status, 0);
+    assert_eq!(register(&mut b, &creator, "A", 0, b"y").1, token);
+    assert_eq!(register(&mut b, &creator, "B", NO_CREATE, b"").0, -1);
+    assert_eq!(register(&mut b, &creator, "A", NO_CREATE, b"").1, token);
+    let (_, fresh) = register(&mut b, &creator, "A", CANCEL_CURRENT, b"z");
+    assert_ne!(fresh, token);
+    let info = |b: &mut Broker, app: &App, h: u32| {
+        let data = Data::default().int(0);
+        am_call(b, app, am::PENDING_INFO, &[handle(h)], &data.0)
+    };
+    // The canceled one fails to send; the new one is held by the holder after the creator
+    // gives it over and exits.
+    let send = |b: &mut Broker, app: &App, h: u32| {
+        let data = Data::default()
+            .int(0)
+            .int(0)
+            .string(None)
+            .int(-1)
+            .int(0)
+            .int(0)
+            .int(0)
+            .int(0);
+        am_call(b, app, am::PENDING_SEND, &[handle(h)], &data.0).0
+    };
+    assert_eq!(send(&mut b, &creator, token), -3);
+    let to_holder = share(&mut b, &holder, 5, "svc", &creator, "com.h");
+    pump(
+        &mut b,
+        &creator,
+        call(to_holder, 1, 1, 0),
+        &[handle(fresh)],
+        &[],
+    );
+    let (t, objects, _) = take(&holder);
+    assert_eq!(t.kind, protocol::TRANSACTION);
+    let held = objects[0].value as u32;
+    assert_eq!(objects[0].kind, protocol::HANDLE);
+    let canceled = Data::default().int(0);
+    let (status, _) = am_call(
+        &mut b,
+        &holder,
+        am::PENDING_CANCEL,
+        &[handle(held)],
+        &canceled.0,
+    );
+    assert_eq!(status, -2, "only the creator cancels");
+    b.close(creator.conn);
+    assert_eq!(info(&mut b, &holder, held).0, 1);
+    // Sending acts as the creator, whose process the broker would start (none here).
+    assert_eq!(send(&mut b, &holder, held), 0);
+    // The holder's service and the record; the canceled one went with its creator.
+    assert_eq!(b.stats().nodes, 2);
+    b.close(holder.conn);
+    assert_eq!(b.stats().nodes, 0);
+}
+
+#[test]
+fn one_shot_pending_intents_send_once() {
+    let mut b = broker();
+    let creator = app(&mut b, 10_001, "com.c");
+    let (_, token) = register(&mut b, &creator, "A", ONE_SHOT, b"");
+    let data = Data::default()
+        .int(0)
+        .int(0)
+        .string(None)
+        .int(-1)
+        .int(0)
+        .int(0)
+        .int(0)
+        .int(0);
+    let send = am::PENDING_SEND;
+    assert_eq!(
+        am_call(&mut b, &creator, send, &[handle(token)], &data.0).0,
+        0
+    );
+    assert_eq!(
+        am_call(&mut b, &creator, send, &[handle(token)], &data.0).0,
+        -3
+    );
+    assert_eq!(b.stats().nodes, 1);
+    // Releasing the creator's handle frees the canceled record.
+    pump(
+        &mut b,
+        &creator,
+        Header {
+            kind: protocol::RELEASE,
+            handle: token,
+            code: 1,
+            ..Header::default()
+        },
+        &[],
+        &[],
+    );
+    assert_eq!(b.stats().nodes, 0);
+}
+
+#[test]
+fn takes_requests_in_a_memfd() {
+    let mut b = broker();
+    let creator = app(&mut b, 10_001, "com.c");
+    // 700 KB of intent: over a socket message, under Android's 1 MB.
+    let big = vec![7u8; 700 * 1024];
+    let (status, token) = register(&mut b, &creator, "A", 0, &big);
+    assert_eq!(status, 0);
+    assert_ne!(token, 0);
 }

@@ -7,19 +7,27 @@
 //! ([`PUBLISH_SERVICE`](super::PUBLISH_SERVICE)) is passed to the client's
 //! `IServiceConnection` ([`CONNECTED`](super::CONNECTED)); the service's process dying
 //! disconnects it ([`DISCONNECTED`](super::DISCONNECTED)), as Android's `onServiceDisconnected`.
-//! Not restarted afterwards.
+//! A binding made with `BIND_AUTO_CREATE` then binds again, which restarts the service's
+//! process, and the client is connected anew, as Android restarts a service its bound
+//! clients need; after [`RESTARTS_MAX`] deaths of one binding it stays disconnected (a crash
+//! loop).
 
 use std::os::fd::OwnedFd;
 
 use system::{index::Kind, intent::Intent, protocol::Frame};
 
 use super::{
-    Caller, Outgoing, RESULT_DENIED, RESULT_NOT_FOUND, RESULT_OK, SCHEDULE_BIND_SERVICE,
+    Caller, Outgoing, Payload, RESULT_DENIED, RESULT_NOT_FOUND, RESULT_OK, SCHEDULE_BIND_SERVICE,
     SCHEDULE_START_SERVICE, SCHEDULE_STOP_SERVICE, SCHEDULE_UNBIND_SERVICE,
     parcel::{Reader, Writer},
     read_id, read_intent, write_id,
 };
 use crate::broker::{Broker, Id};
+
+/// `Context.BIND_AUTO_CREATE`.
+const BIND_AUTO_CREATE: i32 = 1;
+/// How many times one binding restarts its service's process.
+const RESTARTS_MAX: u32 = 5;
 
 /// One `bindService` connection to another package's service.
 pub(crate) struct Binding {
@@ -32,6 +40,10 @@ pub(crate) struct Binding {
     binder: Option<Id>,
     /// The service's process died after it was bound.
     pub dead: bool,
+    /// For a `BIND_AUTO_CREATE` binding: its request, kept to bind again after the service's
+    /// process dies, and how many times it did.
+    restart: Option<Payload>,
+    restarts: u32,
 }
 
 /// A service request's intent start in the data, its intent, and its target (package and
@@ -152,7 +164,7 @@ impl Broker {
         fds: &mut Vec<OwnedFd>,
     ) -> Option<Vec<u8>> {
         let connection_index = r.object()?;
-        let _flags = r.int()?;
+        let flags = r.int()?;
         let connection = self.am_node(caller.conn, frame, connection_index)?;
         let Some((at, intent, target)) = self.am_service_request(caller, r) else {
             self.am_drop_unheld(connection);
@@ -172,6 +184,7 @@ impl Broker {
         };
         self.am_hold(connection);
         self.am_grant_intent(caller, &package, &intent);
+        let restart = (flags & BIND_AUTO_CREATE != 0).then(|| self.am_copy(&payload));
         let id = self.am.bindings.insert(Binding {
             client: caller.conn,
             connection,
@@ -179,19 +192,10 @@ impl Broker {
             component: class.clone(),
             binder: None,
             dead: false,
+            restart,
+            restarts: 0,
         });
-        let mut head = Writer::new();
-        write_id(&mut head, id);
-        head.string(Some(&class));
-        self.am_schedule(
-            &package,
-            Outgoing {
-                code: SCHEDULE_BIND_SERVICE,
-                data: head.data,
-                payload: Some(payload),
-                binding: Some(id),
-            },
-        );
+        self.am_schedule_bind(id, payload);
         let mut w = Writer::new();
         w.int(RESULT_OK).string(Some(&package)).string(Some(&class));
         Some(w.data)
@@ -217,6 +221,27 @@ impl Broker {
             self.am_unbind(id);
         }
         Some(Writer::new().int(ids.len() as i32).data.clone())
+    }
+
+    /// Asks the service's process to bind `id` with request `payload`.
+    fn am_schedule_bind(&mut self, id: Id, payload: Payload) {
+        let Some(b) = self.am.bindings.get(id) else {
+            self.am_release(payload);
+            return;
+        };
+        let package = b.package.clone();
+        let mut head = Writer::new();
+        write_id(&mut head, id);
+        head.string(Some(&b.component));
+        self.am_schedule(
+            &package,
+            Outgoing {
+                code: SCHEDULE_BIND_SERVICE,
+                data: head.data,
+                payload: Some(payload),
+                binding: Some(id),
+            },
+        );
     }
 
     /// Ends binding `id`: the service's process unbinds it (or never hears of it).
@@ -251,6 +276,9 @@ impl Broker {
         self.unref(b.connection);
         if let Some(binder) = b.binder {
             self.unref(binder);
+        }
+        if let Some(p) = b.restart {
+            self.am_release(p);
         }
     }
 
@@ -297,8 +325,18 @@ impl Broker {
         Some(Vec::new())
     }
 
-    /// The process of `package` died: its bound clients are disconnected.
+    /// The process of `package` died: its bound clients are disconnected, and
+    /// `BIND_AUTO_CREATE` bindings bind again (restarting it).
     pub(super) fn am_bindings_target_died(&mut self, package: &str) {
+        self.am_bindings_lost(package, true);
+    }
+
+    /// `package` never started: its waiting bindings are dead.
+    pub(super) fn am_bindings_failed(&mut self, package: &str) {
+        self.am_bindings_lost(package, false);
+    }
+
+    fn am_bindings_lost(&mut self, package: &str, restart: bool) {
         let ids: Vec<Id> = self
             .am
             .bindings
@@ -310,11 +348,25 @@ impl Broker {
             let Some(b) = self.am.bindings.get_mut(id) else {
                 continue;
             };
-            b.dead = true;
             let binder = b.binder.take();
             let (client, connection) = (b.client, b.connection);
             let mut head = Writer::new();
             head.string(Some(&b.package)).string(Some(&b.component));
+            // Only a binding that was connected restarts: one that never connected failed
+            // to start, and starting it again would loop.
+            let again = restart && binder.is_some() && b.restarts < RESTARTS_MAX;
+            let saved = if again { b.restart.take() } else { None };
+            b.dead = saved.is_none();
+            if saved.is_some() {
+                b.restarts += 1;
+            }
+            let request = saved.map(|p| {
+                let copy = self.am_copy(&p);
+                if let Some(b) = self.am.bindings.get_mut(id) {
+                    b.restart = Some(p);
+                }
+                copy
+            });
             if let Some(n) = binder {
                 self.unref(n);
                 self.am_send(
@@ -326,12 +378,13 @@ impl Broker {
                     None,
                 );
             }
+            if let Some(request) = request {
+                if crate::verbose() {
+                    eprintln!("I/droiduin-system: restarting a bound service of {package}");
+                }
+                self.am_schedule_bind(id, request);
+            }
         }
-    }
-
-    /// `package` never started: its waiting bindings are dead.
-    pub(super) fn am_bindings_failed(&mut self, package: &str) {
-        self.am_bindings_target_died(package);
     }
 
     /// Client `conn` is gone: its bindings end.

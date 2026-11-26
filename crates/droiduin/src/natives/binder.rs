@@ -94,6 +94,10 @@ extern "system" fn send(
     if n > 0 && env.get_int_array_region(&fds, 0, &mut raw[..n]).is_err() {
         return -libc::EINVAL;
     }
+    // A closed descriptor (-1) can't be borrowed: refuse the frame, not abort the VM.
+    if raw[..n].iter().any(|&f| f < 0) || fd < 0 {
+        return -libc::EBADF;
+    }
     SEND.with_borrow_mut(|buf| {
         buf.clear();
         buf.resize(head_len + data_len, 0);

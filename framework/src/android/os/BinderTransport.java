@@ -27,6 +27,12 @@ import java.util.concurrent.atomic.AtomicLong;
  * the locks it holds stay usable, as Android does. Other calls run on a pool of up to
  * {@link #MAX_POOL} binder threads ({@link Binder#joinThreadPool} adds the caller); one-way
  * calls to the same binder run one at a time, in order.
+ *
+ * <p>When the connection ends while the process runs (droiduin-system exited or crashed),
+ * every call in flight fails and every proxy dies, as on Android when its system server
+ * dies; the connection is then opened again (soon, backing off if the broker keeps ending)
+ * and what this process had registered is registered again
+ * ({@link ServiceManager#reregister}, {@code droiduin.app.AmClient.reconnected}).
  */
 final class BinderTransport {
     // crates/system/src/protocol.rs
@@ -48,6 +54,11 @@ final class BinderTransport {
 
     private static final Object sLock = new Object();
     private static BinderTransport sInstance;
+    /** Connections opened so far (guarded by sLock): after the first, a reconnect. */
+    private static int sOpened;
+    /** When the last connection ended, and the delay before opening the next (sLock). */
+    private static long sEndedAt;
+    private static long sRetryMs;
 
     private final int mFd;
     private volatile boolean mClosed;
@@ -137,19 +148,49 @@ final class BinderTransport {
         reader.start();
     }
 
-    /** The connection, opened on first use. */
+    /** The connection, opened on first use (and again after it ended). */
     static BinderTransport get() throws RemoteException {
+        BinderTransport t;
         synchronized (sLock) {
-            if (sInstance == null || sInstance.mClosed) {
-                String pkg = android.app.ActivityThread.currentPackageName();
-                int fd = nativeOpen(pkg != null ? pkg : "");
-                if (fd < 0) {
-                    throw new RemoteException("droiduin-system is not available");
-                }
-                sInstance = new BinderTransport(fd);
+            if (sInstance != null && !sInstance.mClosed) {
+                return sInstance;
             }
-            return sInstance;
+            String pkg = android.app.ActivityThread.currentPackageName();
+            int fd = nativeOpen(pkg != null ? pkg : "");
+            if (fd < 0) {
+                throw new RemoteException("droiduin-system is not available");
+            }
+            t = sInstance = new BinderTransport(fd);
+            if (sOpened++ == 0) {
+                return t;
+            }
         }
+        // Outside the lock: registering again makes calls on the new connection.
+        ServiceManager.reregister();
+        droiduin.app.AmClient.reconnected();
+        return t;
+    }
+
+    /** Opens the connection again after it ended, after a delay that grows if it keeps ending. */
+    private static void reconnectLater() {
+        long delay;
+        synchronized (sLock) {
+            long now = SystemClock.uptimeMillis();
+            sRetryMs = now - sEndedAt < 10_000 ? Math.min(Math.max(sRetryMs * 2, 200), 30_000)
+                    : 200;
+            sEndedAt = now;
+            delay = sRetryMs;
+        }
+        Thread t = new Thread(() -> {
+            try {
+                Thread.sleep(delay);
+                get();
+            } catch (InterruptedException | RemoteException e) {
+                android.util.Log.w("Binder", "Not connected to droiduin-system again: " + e);
+            }
+        }, "Binder:reconnect");
+        t.setDaemon(true);
+        t.start();
     }
 
     /** Whether this process's connection is open (asking needs no broker start). */
@@ -362,6 +403,16 @@ final class BinderTransport {
         }
         ArrayList<Object> objects = data != null ? data.transportObjects() : null;
         int n = object != null ? 1 : objects != null ? objects.size() : 0;
+        // Binders that go out as another binder (a PendingIntent as its record's token);
+        // asking for that form may call the broker, so before the frame is built.
+        for (int i = 0; object == null && i < n; i++) {
+            if (objects.get(i) instanceof ServiceManager.RemoteForm f) {
+                if (objects == data.transportObjects()) {
+                    objects = new ArrayList<>(objects);
+                }
+                objects.set(i, f.remoteForm());
+            }
+        }
         byte[] head = new byte[HEADER_LEN + n * OBJECT_LEN];
         int[] fds = null;
         int nfds = 0;
@@ -718,6 +769,7 @@ final class BinderTransport {
             post(p::died);
         }
         android.util.Log.w("Binder", "The connection to droiduin-system ended");
+        reconnectLater();
     }
 
     // ---------------------------------------------------------------------------------------

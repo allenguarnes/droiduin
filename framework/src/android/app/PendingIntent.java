@@ -8,12 +8,19 @@ package android.app;
  * {@code FLAG_UPDATE_CURRENT}. Sending starts the activities or service, or sends the
  * broadcast, through the app's context; one from {@code Activity.createPendingResult} delivers
  * a result to its Activity. A fill-in intent goes through
- * {@link android.content.Intent#fillIn} with this PendingIntent's flags, as on Android. A
- * {@link android.os.Parcel} carries its token binder: in this process it reads back as the
- * same instance; in another app as a remote one whose {@link #send} asks the creator's
- * process to send it, so it acts with the creator's identity (as Android's activity manager
- * does). It lives as long as its creator's process. Who created a remote one comes from
- * droiduin-system, which knows which app owns the token, never from the creator's word.
+ * {@link android.content.Intent#fillIn} with this PendingIntent's flags, as on Android.
+ *
+ * <p>Across apps, as Android's activity manager keeps them, droiduin-system keeps a record
+ * of it (crates/system/src/broker/am/pending.rs): it is registered when it first leaves this
+ * process (a {@link android.os.Parcel} sent to another process carries the record's token in
+ * place of the local one, {@link Token#remoteForm}), and lives while any process holds it,
+ * after its creator exits too. Another app's {@link #send} goes to the broker, which acts as
+ * the creator: it starts the activity, or has the creator's process (started in the
+ * background if needed) send the broadcast or start the service. Kind, flags and creator of
+ * a remote one come from the broker, never from the creator's word. In this process the
+ * record's token reads back as the same instance. Without droiduin-system, the local token
+ * goes instead and its sends run in the creator's process while it lives; one from
+ * {@code createPendingResult} always stays with its Activity that way.
  */
 public final class PendingIntent implements android.os.Parcelable {
     public static final android.os.Parcelable.Creator<android.app.PendingIntent> CREATOR =
@@ -44,11 +51,23 @@ public final class PendingIntent implements android.os.Parcelable {
     }
     public void cancel() {
         if (!(mToken instanceof Token)) {
-            throw new SecurityException("Only its creator can cancel " + this);
+            if (record() == null || !droiduin.app.AmClient.cancelPending(mToken)) {
+                throw new SecurityException("Only its creator can cancel " + this);
+            }
+            return;
         }
+        android.os.IBinder record;
         synchronized (sAll) {
             sAll.remove(this);
             mCanceled = true;
+            record = mRecord;
+            mRecord = null;
+            if (record != null) {
+                sByRecord.remove(record);
+            }
+        }
+        if (record != null && record.isBinderAlive()) {
+            droiduin.app.AmClient.cancelPending(record);
         }
     }
     public int describeContents() {
@@ -71,13 +90,17 @@ public final class PendingIntent implements android.os.Parcelable {
     }
     public String getCreatorPackage() {
         if (!(mToken instanceof Token)) {
-            return (String) droiduin.app.AmClient.binderOwner(mToken)[1];
+            Object[] record = record();
+            return (String) (record != null ? record[3]
+                    : droiduin.app.AmClient.binderOwner(mToken)[1]);
         }
         return mContext.getPackageName();
     }
     public int getCreatorUid() {
         if (!(mToken instanceof Token)) {
-            return (Integer) droiduin.app.AmClient.binderOwner(mToken)[0];
+            Object[] record = record();
+            return (Integer) (record != null ? record[2]
+                    : droiduin.app.AmClient.binderOwner(mToken)[0]);
         }
         return android.os.Process.myUid();
     }
@@ -116,7 +139,13 @@ public final class PendingIntent implements android.os.Parcelable {
         if (b == null) {
             return null;
         }
-        return b instanceof Token ? ((Token) b).mIntent : new PendingIntent(b);
+        if (b instanceof Token t) {
+            return t.mIntent;
+        }
+        synchronized (sAll) {
+            PendingIntent own = sByRecord.get(b);
+            return own != null ? own : new PendingIntent(b);
+        }
     }
     public void send() throws android.app.PendingIntent.CanceledException {
         send(null, 0, null, null, null, null, null);
@@ -141,7 +170,7 @@ public final class PendingIntent implements android.os.Parcelable {
     }
     public void send(android.content.Context p0, int p1, android.content.Intent p2, android.app.PendingIntent.OnFinished p3, android.os.Handler p4, String p5, android.os.Bundle p6) throws android.app.PendingIntent.CanceledException {
         if (!(mToken instanceof Token)) {
-            sendRemote(p1, p2, p3, p4, p5);
+            sendRemote(p1, p2, p3, p4, p5, null, -1, 0, 0);
             return;
         }
         send(p1, p2, p3, p4, p5, null, -1, 0, 0);
@@ -169,6 +198,11 @@ public final class PendingIntent implements android.os.Parcelable {
     public void sendForResult(android.app.Activity resultTo, int requestCode,
             android.content.Intent fillIn, int flagsMask, int flagsValues)
             throws CanceledException {
+        if (!(mToken instanceof Token)) {
+            sendRemote(0, fillIn, null, null, null, resultTo, requestCode, flagsMask,
+                    flagsValues);
+            return;
+        }
         send(0, fillIn, null, null, null, resultTo, requestCode, flagsMask, flagsValues);
     }
 
@@ -184,10 +218,9 @@ public final class PendingIntent implements android.os.Parcelable {
             for (int i = 0; i < intents.length; i++) {
                 intents[i] = new android.content.Intent(mIntents[i]);
             }
-            if ((mFlags & FLAG_ONE_SHOT) != 0) {
-                sAll.remove(this);
-                mCanceled = true;
-            }
+        }
+        if ((mFlags & FLAG_ONE_SHOT) != 0) {
+            cancel();
         }
         final android.content.Intent intent = intents[intents.length - 1];
         if (p2 != null && !isImmutable()) {
@@ -304,21 +337,33 @@ public final class PendingIntent implements android.os.Parcelable {
                     break;
                 }
             }
+            if ((flags & FLAG_NO_CREATE) != 0 && existing == null && kind != KIND_RESULT
+                    && android.os.ServiceManager.isConnected()) {
+                // One this app made in an earlier process may live on in droiduin-system.
+                android.os.IBinder token = droiduin.app.AmClient.registerPending(kind,
+                        requestCode, flags, copies);
+                return token != null ? new PendingIntent(token) : null;
+            }
             if ((flags & FLAG_NO_CREATE) != 0) {
                 return existing;
             }
             if (existing != null && (flags & FLAG_CANCEL_CURRENT) != 0) {
-                sAll.remove(existing);
-                existing.mCanceled = true;
+                existing.cancel();
                 existing = null;
             }
             if (existing != null) {
                 if ((flags & FLAG_UPDATE_CURRENT) != 0) {
                     existing.mIntents = copies;
+                    android.os.IBinder record = existing.mRecord;
+                    if (record != null && record.isBinderAlive()) {
+                        droiduin.app.AmClient.registerPending(kind, requestCode,
+                                existing.mFlags | FLAG_UPDATE_CURRENT, copies);
+                    }
                 }
                 return existing;
             }
-            PendingIntent created = new PendingIntent(kind, requestCode, copies, flags, app, resultTo);
+            PendingIntent created = new PendingIntent(kind, requestCode, copies,
+                    flags & ~(FLAG_NO_CREATE | FLAG_CANCEL_CURRENT), app, resultTo);
             sAll.add(created);
             return created;
         }
@@ -338,6 +383,53 @@ public final class PendingIntent implements android.os.Parcelable {
      */
     private final android.os.IBinder mToken;
 
+    /** This app's PendingIntents registered with droiduin-system, by their record's token. */
+    private static final java.util.IdentityHashMap<android.os.IBinder, PendingIntent> sByRecord =
+            new java.util.IdentityHashMap<>();
+
+    /** The record's token in droiduin-system once registered (guarded by sAll). */
+    private android.os.IBinder mRecord;
+    private boolean mRegistering;
+
+    /**
+     * What a parcel to another process carries for this one: its record's token, registered
+     * on first use (again after droiduin-system restarted); the local token for one from
+     * {@code createPendingResult}, a canceled one, or without the broker.
+     */
+    private android.os.IBinder remoteToken() {
+        android.content.Intent[] intents;
+        synchronized (sAll) {
+            // Registering already: its own intents carry it.
+            if (mKind == KIND_RESULT || mCanceled || mRegistering) {
+                return mToken;
+            }
+            if (mRecord != null && mRecord.isBinderAlive()) {
+                return mRecord;
+            }
+            intents = mIntents;
+            mRegistering = true;
+        }
+        android.os.IBinder record;
+        try {
+            record = droiduin.app.AmClient.registerPending(mKind, mRequestCode, mFlags, intents);
+        } finally {
+            synchronized (sAll) {
+                mRegistering = false;
+            }
+        }
+        if (record == null) {
+            return mToken;
+        }
+        synchronized (sAll) {
+            if (mRecord != null) {
+                sByRecord.remove(mRecord);
+            }
+            mRecord = record;
+            sByRecord.put(record, this);
+        }
+        return record;
+    }
+
     /** A PendingIntent of another app, by its token. */
     private PendingIntent(android.os.IBinder remote) {
         mToken = remote;
@@ -354,6 +446,9 @@ public final class PendingIntent implements android.os.Parcelable {
 
     /** The kind and flags of a remote one, asked once. */
     private int[] mRemoteInfo;
+    /** droiduin-system's answer about a remote one's record (null: not a record). */
+    private Object[] mRecordInfo;
+    private boolean mAsked;
 
     private int kind() {
         return mToken instanceof Token ? mKind : remoteInfo()[0];
@@ -363,7 +458,23 @@ public final class PendingIntent implements android.os.Parcelable {
         return mToken instanceof Token ? mFlags : remoteInfo()[1];
     }
 
+    /**
+     * A remote one's record as droiduin-system knows it (kind, flags, creator uid, creator
+     * package, canceled), asked once; null when its token is a creator's local one.
+     */
+    private synchronized Object[] record() {
+        if (!mAsked) {
+            mRecordInfo = droiduin.app.AmClient.pendingInfo(mToken);
+            mAsked = true;
+        }
+        return mRecordInfo;
+    }
+
     private synchronized int[] remoteInfo() {
+        Object[] record = record();
+        if (record != null) {
+            return new int[] {(Integer) record[0], (Integer) record[1]};
+        }
         if (mRemoteInfo == null) {
             android.os.Parcel reply = transactRemote(REMOTE_INFO, null);
             mRemoteInfo = reply == null ? new int[2] : new int[] {reply.readInt(), reply.readInt()};
@@ -390,9 +501,23 @@ public final class PendingIntent implements android.os.Parcelable {
         }
     }
 
-    /** Asks the creator's process to send it (it acts as its creator). */
+    /**
+     * Sends another app's PendingIntent: through droiduin-system, which acts as its creator,
+     * or else by asking the creator's process.
+     */
     private void sendRemote(int code, android.content.Intent fillIn, OnFinished finished,
-            android.os.Handler handler, String requiredPermission) throws CanceledException {
+            android.os.Handler handler, String requiredPermission,
+            android.app.Activity resultTo, int requestCode, int flagsMask, int flagsValues)
+            throws CanceledException {
+        if (record() != null) {
+            int status = droiduin.app.AmClient.sendPending(mToken, code, fillIn,
+                    requiredPermission, resultTo, requestCode, flagsMask, flagsValues);
+            if (status != 0) {
+                throw new CanceledException("PendingIntent not sent: status " + status);
+            }
+            finished(finished, handler, fillIn, code);
+            return;
+        }
         android.os.Parcel p = android.os.Parcel.obtain();
         p.writeInt(code);
         p.writeInt(fillIn != null ? 1 : 0);
@@ -408,8 +533,13 @@ public final class PendingIntent implements android.os.Parcelable {
         if (!sent) {
             throw new CanceledException();
         }
+        finished(finished, handler, fillIn, code);
+    }
+
+    private void finished(OnFinished finished, android.os.Handler handler,
+            android.content.Intent intent, int code) {
         if (finished != null) {
-            Runnable r = () -> finished.onSendFinished(this, fillIn, code, null, null);
+            Runnable r = () -> finished.onSendFinished(this, intent, code, null, null);
             if (handler != null) {
                 handler.post(r);
             } else {
@@ -418,11 +548,17 @@ public final class PendingIntent implements android.os.Parcelable {
         }
     }
 
-    private static final class Token extends android.os.Binder {
+    private static final class Token extends android.os.Binder
+            implements android.os.ServiceManager.RemoteForm {
         final PendingIntent mIntent;
 
         Token(PendingIntent intent) {
             mIntent = intent;
+        }
+
+        @Override
+        public android.os.IBinder remoteForm() {
+            return mIntent.remoteToken();
         }
 
         /** Another app sends, asks about or cancels this PendingIntent. */

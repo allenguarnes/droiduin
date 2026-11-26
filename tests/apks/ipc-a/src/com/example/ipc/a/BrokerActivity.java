@@ -1,0 +1,192 @@
+package com.example.ipc.a;
+
+import android.app.Activity;
+import android.app.PendingIntent;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.ServiceConnection;
+import android.os.Bundle;
+import android.os.IBinder;
+import android.os.Parcel;
+import android.util.Log;
+
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * The broker's later checks (tests/framework/ipc.sh), one per run, chosen by the "step" extra,
+ * each logging "D/IpcA:" lines:
+ * <ul>
+ * <li>pending: hands ipc-c (started and kept running) PendingIntents for its own private
+ * receiver, service and activity, and a canceled one, checking the update and no-create
+ * rules, then exits: ipc-b sends them later, ipc-a no longer running;
+ * <li>service-restart: binds ipc-c's service, has its process killed, and is disconnected,
+ * then connected again to the restarted service;
+ * <li>display: starts ipc-c's activity, from inside the test's cage;
+ * <li>restart: after the test killed droiduin-system, finds ipc-b's service and reaches its
+ * runtime receiver, which ipc-b registered again on its new connection.
+ * </ul>
+ */
+public class BrokerActivity extends Activity {
+    private static final String TAG = "IpcA";
+    private static final String C = "com.example.ipc.c";
+
+    private static void log(String s) {
+        Log.d(TAG, s);
+    }
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        final String step = getIntent().getStringExtra("step");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if ("pending".equals(step)) {
+                        pending();
+                    } else if ("service-restart".equals(step)) {
+                        serviceRestart();
+                    } else if ("display".equals(step)) {
+                        display();
+                    } else if ("restart".equals(step)) {
+                        restart();
+                    } else {
+                        log("unknown step " + step);
+                    }
+                } catch (Throwable t) {
+                    Log.e(TAG, "failed", t);
+                }
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        finish();
+                    }
+                });
+            }
+        }, step).start();
+    }
+
+    /** A connection that counts its connects and disconnects. */
+    private static final class Conn implements ServiceConnection {
+        final CountDownLatch connected = new CountDownLatch(1);
+        final CountDownLatch disconnected = new CountDownLatch(1);
+        final CountDownLatch reconnected = new CountDownLatch(2);
+        volatile IBinder binder;
+
+        @Override
+        public void onServiceConnected(ComponentName n, IBinder b) {
+            binder = b;
+            connected.countDown();
+            reconnected.countDown();
+        }
+
+        @Override
+        public void onServiceDisconnected(ComponentName n) {
+            disconnected.countDown();
+        }
+    }
+
+    private Conn bindC() throws InterruptedException {
+        Conn c = new Conn();
+        bindService(new Intent().setComponent(new ComponentName(C, C + ".EchoService")), c,
+                Context.BIND_AUTO_CREATE);
+        c.connected.await(90, TimeUnit.SECONDS);
+        return c;
+    }
+
+    private static int transact(IBinder b, int code, String s, PendingIntent pi) throws Exception {
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            data.writeString(s);
+            PendingIntent.writePendingIntentOrNullToParcel(pi, data);
+            b.transact(code, data, reply, 0);
+            return reply.readInt();
+        } finally {
+            data.recycle();
+            reply.recycle();
+        }
+    }
+
+    private Intent toReceiver(String via, String v) {
+        return new Intent().setComponent(new ComponentName(this, PrivateReceiver.class))
+                .putExtra("via", via).putExtra("v", v);
+    }
+
+    private void pending() throws Exception {
+        // ipc-c keeps running (started), holding what it is given.
+        startService(new Intent().setComponent(new ComponentName(C, C + ".EchoService"))
+                .putExtra("n", "hold"));
+        Conn c = bindC();
+        PendingIntent broadcast = PendingIntent.getBroadcast(this, 1, toReceiver("later", "1"),
+                PendingIntent.FLAG_MUTABLE);
+        int held = transact(c.binder, 5, "broadcast", broadcast);
+        // Updated after ipc-c got it: its send carries the new extras.
+        PendingIntent updated = PendingIntent.getBroadcast(this, 1, toReceiver("later", "2"),
+                PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        log("pending update same " + (updated == broadcast));
+        held += transact(c.binder, 5, "service", PendingIntent.getService(this, 2,
+                new Intent(this, PendingService.class).putExtra("n", "s"),
+                PendingIntent.FLAG_IMMUTABLE));
+        held += transact(c.binder, 5, "activity", PendingIntent.getActivity(this, 3,
+                new Intent(this, ShownActivity.class).putExtra("via", "pending intent"),
+                PendingIntent.FLAG_IMMUTABLE));
+        PendingIntent canceled = PendingIntent.getBroadcast(this, 4,
+                toReceiver("canceled", null), PendingIntent.FLAG_IMMUTABLE);
+        held += transact(c.binder, 5, "canceled", canceled);
+        canceled.cancel();
+        PendingIntent found = PendingIntent.getBroadcast(this, 1, toReceiver("later", null),
+                PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_MUTABLE);
+        PendingIntent missing = PendingIntent.getBroadcast(this, 9, toReceiver("later", null),
+                PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_MUTABLE);
+        log("pending no create found " + (found == broadcast) + " missing " + (missing == null));
+        log("pending held " + held);
+        unbindService(c);
+    }
+
+    private void serviceRestart() throws Exception {
+        Conn c = bindC();
+        IBinder first = c.binder;
+        Parcel data = Parcel.obtain();
+        first.transact(6, data, null, IBinder.FLAG_ONEWAY);
+        data.recycle();
+        boolean gone = c.disconnected.await(60, TimeUnit.SECONDS);
+        boolean back = c.reconnected.await(90, TimeUnit.SECONDS);
+        Parcel d = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        d.writeString("again");
+        c.binder.transact(1, d, reply, 0);
+        String echo = reply.readString();
+        d.recycle();
+        reply.recycle();
+        log("service restart disconnected " + gone + " connected again " + back
+                + " new binder " + (c.binder != first) + " echo " + (echo != null
+                && echo.startsWith("echo:again:")));
+        unbindService(c);
+    }
+
+    private void display() throws Exception {
+        startActivity(new Intent().setComponent(new ComponentName(C, C + ".EnvActivity")));
+        log("display started");
+        // Stays in the cage until ipc-c's activity logged (the test ends it).
+        Thread.sleep(Long.getLong("ipc.display_wait_ms", 20000));
+    }
+
+    private void restart() throws Exception {
+        Object ipc = Class.forName("android.os.ServiceManager")
+                .getMethod("getService", String.class)
+                .invoke(null, "com.example.ipc.b/ipc");
+        IBinder b = (IBinder) ipc;
+        log("restart found " + (b != null));
+        if (b == null) {
+            return;
+        }
+        com.example.ipc.IIpc service = com.example.ipc.IIpc.Stub.asInterface(b);
+        log("restart add " + service.add(2, 3));
+        sendBroadcast(new Intent("com.example.ipc.b.HELLO").putExtra("n", "again"));
+        Thread.sleep(3000);
+        service.die();
+    }
+}

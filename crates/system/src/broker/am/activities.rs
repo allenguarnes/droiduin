@@ -1,12 +1,11 @@
 //! Activities across apps: `startActivity` and `startActivityForResult` to another
-//! package's activity, the result back to the caller, and who owns a binder (what
-//! `PendingIntent.getCreatorUid/Package` ask: a `PendingIntent` stays with its creator, whose
-//! process sends it with its own identity).
+//! package's activity, the result back to the caller, and who owns a binder.
 //!
 //! The broker resolves the intent (explicit; or implicit, `CATEGORY_DEFAULT` filters, the
 //! highest priority first: no chooser), checks `exported` and `android:permission`, and asks
 //! the target's process to start the activity ([`SCHEDULE_ACTIVITY`](super::SCHEDULE_ACTIVITY),
-//! starting the app in the background if needed, which then opens its window). For a result,
+//! starting the app in the background if needed, with the caller's display environment, which
+//! then opens its window). For a result,
 //! the caller passes a result receiver; the target's framework sends the activity's result
 //! ([`ACTIVITY_RESULT`](super::ACTIVITY_RESULT)) and the broker hands it to the receiver
 //! ([`SEND_RESULT`](super::SEND_RESULT)). If the target's process dies first, the caller gets
@@ -16,8 +15,11 @@ use std::os::fd::OwnedFd;
 
 use system::{index::Kind, protocol};
 
+use system::intent::Intent;
+
 use super::{
-    Caller, Outgoing, RESULT_DENIED, RESULT_NOT_FOUND, RESULT_OK, SCHEDULE_ACTIVITY, SEND_RESULT,
+    Caller, Outgoing, Payload, RESULT_DENIED, RESULT_NOT_FOUND, RESULT_OK, SCHEDULE_ACTIVITY,
+    SEND_RESULT,
     parcel::{Reader, Writer},
     read_id, read_intent, write_id,
 };
@@ -51,33 +53,69 @@ impl Broker {
         let request_code = r.int()?;
         let at = r.pos();
         let intent = read_intent(r)?;
-        let packages = &self.am.packages;
-        let implicit = intent.component.is_none();
-        let found = packages
-            .resolve(Kind::Activity, &intent, implicit, None)
-            .first()
-            .map(|(p, c)| {
-                let allowed = (p.name == caller.package || c.exported())
-                    && packages.holds(caller.uid, c.permission.as_deref(), Some(&p.name));
-                (p.name.clone(), c.name.clone(), allowed)
-            });
-        let (package, class) = match found {
-            None => return Some(Writer::new().int(RESULT_NOT_FOUND).data.clone()),
-            Some((_, _, false)) => return Some(Writer::new().int(RESULT_DENIED).data.clone()),
-            Some((p, c, true)) => (p, c),
+        let (package, class) = match self.am_resolve_activity(caller, &intent) {
+            Ok(target) => target,
+            Err(status) => return Some(Writer::new().int(status).data.clone()),
         };
         let consumed: Vec<usize> = result_index.into_iter().collect();
         let result_node = self.am_node(caller.conn, frame, result_index);
         let payload = self.am_payload(caller.conn, frame, at, &consumed, fds)?;
-        self.am_grant_intent(caller, &package, &intent);
-        let target_conn = self.am.procs.get(&package).and_then(|p| p.conn);
+        self.am_launch_activity(
+            caller,
+            &intent,
+            (&package, &class),
+            payload,
+            result_node,
+            request_code,
+        );
+        let mut w = Writer::new();
+        w.int(RESULT_OK).string(Some(&package)).string(Some(&class));
+        Some(w.data)
+    }
+
+    /// The activity `intent` from `caller` starts (explicit; or implicit, the first default
+    /// one): its package and class, or the status refusing it.
+    pub(super) fn am_resolve_activity(
+        &self,
+        caller: &Caller,
+        intent: &Intent,
+    ) -> Result<(String, String), i32> {
+        let packages = &self.am.packages;
+        let implicit = intent.component.is_none();
+        let (p, c) = packages
+            .resolve(Kind::Activity, intent, implicit, None)
+            .into_iter()
+            .next()
+            .ok_or(RESULT_NOT_FOUND)?;
+        let allowed = (p.name == caller.package || c.exported())
+            && packages.holds(caller.uid, c.permission.as_deref(), Some(&p.name));
+        match allowed {
+            true => Ok((p.name.clone(), c.name.clone())),
+            false => Err(RESULT_DENIED),
+        }
+    }
+
+    /// Starts activity `target` (package, class) with `payload` (summary and Intent parcel)
+    /// for `caller`, its result to `result_node` (a result receiver of `caller.conn`, not
+    /// held yet) under `request_code`.
+    pub(super) fn am_launch_activity(
+        &mut self,
+        caller: &Caller,
+        intent: &Intent,
+        (package, class): (&str, &str),
+        payload: Payload,
+        result_node: Option<Id>,
+        request_code: i32,
+    ) {
+        self.am_grant_intent(caller, package, intent);
+        let target_conn = self.am.procs.get(package).and_then(|p| p.conn);
         let result = result_node.map(|node| {
             self.am_hold(node);
             self.am.results.insert(ResultTo {
                 caller: caller.conn,
                 node,
                 request_code,
-                target_package: package.clone(),
+                target_package: package.to_owned(),
                 target_conn,
             })
         });
@@ -88,19 +126,18 @@ impl Broker {
                 head.int(0).int(0);
             }
         }
-        head.string(Some(&caller.package)).string(Some(&class));
-        self.am_schedule(
-            &package,
+        head.string(Some(&caller.package)).string(Some(class));
+        let env = self.am_display_env(caller.conn);
+        self.am_schedule_with(
+            package,
             Outgoing {
                 code: SCHEDULE_ACTIVITY,
                 data: head.data,
                 payload: Some(payload),
                 binding: None,
             },
+            Some(env),
         );
-        let mut w = Writer::new();
-        w.int(RESULT_OK).string(Some(&package)).string(Some(&class));
-        Some(w.data)
     }
 
     /// `ACTIVITY_RESULT(result, resultCode, hasData, [intent])` (one-way), from the

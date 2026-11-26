@@ -28,6 +28,7 @@ fn open(d: &std::path::Path, uid: u32, package: &str) -> (OwnedFd, u32) {
         &d.join("system.log"),
         uid,
         package,
+        &[],
     )
     .unwrap()
 }

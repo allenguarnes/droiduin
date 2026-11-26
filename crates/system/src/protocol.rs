@@ -12,8 +12,11 @@
 //! table), so the broker never parses parcel data: it rewrites the object entries only.
 //!
 //! Frames from an app (the header fields each kind uses; others are zero):
-//! - [`HELLO`] `uid`, data = package name: only from the trusted side that opened the
-//!   connection, as its first frame; answered by [`WELCOME`] (`pid` = the virtual pid).
+//! - [`HELLO`] `uid`, data = package name, then the opener's display environment as
+//!   `\0NAME=value` entries ([`DISPLAY_ENV`] names only): only from the trusted side that
+//!   opened the connection, as its first frame; answered by [`WELCOME`] (`pid` = the virtual
+//!   pid). The broker starts apps for this connection's activity starts with that
+//!   environment, so their windows open on the caller's display.
 //! - [`TRANSACT`] `handle` (0: the broker's activity manager, whose calls it reads itself),
 //!   `code`, `flags`, `thread` (the sending thread), `txn` (its own
 //!   id, echoed in the reply), `aux` (the broker id of the transaction this thread is
@@ -56,6 +59,20 @@ pub const MAX_FDS: usize = 250;
 pub const INLINE_MAX: usize = 64 * 1024;
 /// Largest message a receiver must accept.
 pub const MESSAGE_MAX: usize = HEADER_LEN + MAX_OBJECTS * OBJECT_LEN + INLINE_MAX;
+
+/// The environment a [`HELLO`] may carry: what an app started for the connection's
+/// activity starts needs to reach the caller's display and session.
+pub const DISPLAY_ENV: &[&str] = &[
+    "WAYLAND_DISPLAY",
+    "DISPLAY",
+    "XAUTHORITY",
+    "XDG_RUNTIME_DIR",
+    "XDG_SESSION_TYPE",
+    "XDG_CURRENT_DESKTOP",
+    "DBUS_SESSION_BUS_ADDRESS",
+];
+/// Longest value of a [`DISPLAY_ENV`] entry.
+pub const ENV_VALUE_MAX: usize = 4096;
 
 // Kinds, app to broker.
 pub const HELLO: u16 = 1;

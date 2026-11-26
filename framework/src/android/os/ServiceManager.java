@@ -15,7 +15,8 @@ import java.util.Map;
  * <p>Droiduin's own use: {@link #addService} registers a binder of this app with
  * droiduin-system as {@code <package>/<name>}, and a name with a {@code /} finds another
  * app's ({@link BinderTransport}): app-to-app Binder until bound services across apps
- * build on it. Not public API.
+ * build on it. Registrations are registered again when the connection to droiduin-system is
+ * opened again after it ended (the broker restarted). Not public API.
  */
 @droiduin.Internal
 public final class ServiceManager {
@@ -26,6 +27,19 @@ public final class ServiceManager {
             "window", "android.view.IWindowManager");
     private static final Map<String, IBinder> BINDERS =
             new java.util.concurrent.ConcurrentHashMap<>();
+    /** This app's registrations with droiduin-system, by name. */
+    private static final Map<String, Binder> ADDED =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * A binder of this process that goes to other processes as another binder (a
+     * PendingIntent's local token as its droiduin-system record's).
+     */
+    @droiduin.Internal
+    public interface RemoteForm {
+        /** The binder a parcel to another process carries in place of this one. */
+        IBinder remoteForm();
+    }
 
     private ServiceManager() {}
 
@@ -70,9 +84,24 @@ public final class ServiceManager {
         try {
             if (!BinderTransport.addService(name, binder)) {
                 android.util.Log.w("ServiceManager", "addService " + name + ": taken");
+                return;
             }
+            ADDED.put(name, binder);
         } catch (RemoteException e) {
             android.util.Log.w("ServiceManager", "addService " + name + ": " + e);
+        }
+    }
+
+    /** Registers this app's services again (a new connection to droiduin-system). */
+    static void reregister() {
+        for (Map.Entry<String, Binder> e : ADDED.entrySet()) {
+            try {
+                if (!BinderTransport.addService(e.getKey(), e.getValue())) {
+                    ADDED.remove(e.getKey(), e.getValue());
+                }
+            } catch (RemoteException ex) {
+                android.util.Log.w("ServiceManager", "addService " + e.getKey() + " again: " + ex);
+            }
         }
     }
 

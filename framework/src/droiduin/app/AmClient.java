@@ -22,7 +22,14 @@ import java.util.Iterator;
  * <p>An intent travels as its summary, which the broker resolves (action, data, type,
  * package, component, flags, categories), then the {@link Intent} parcel itself, always
  * last. A receiving process reads it back with {@link #readIntent}, which takes the summary's
- * fields over the parcel's, so the target acts on what the broker checked.
+ * fields over the parcel's, so the target acts on what the broker checked. A summary the
+ * broker writes for a PendingIntent may announce a fill-in intent after the parcel.
+ *
+ * <p>After droiduin-system restarts (it exited or crashed while this process ran), the
+ * connection is opened again ({@link android.os.ServiceManager}) and {@link #reconnected}
+ * registers again what the broker forgot: the application thread, runtime receivers and
+ * bindings to other apps' services. URI grants and calls in flight are lost (calls fail
+ * with {@code DeadObjectException}), as on Android when its system server dies.
  */
 public final class AmClient {
     private static final String TAG = "AmClient";
@@ -48,6 +55,10 @@ public final class AmClient {
     static final int CHECK_PERMISSION = 18;
     static final int BINDER_OWNER = 19;
     static final int REVOKE_URI = 20;
+    static final int PENDING_REGISTER = 21;
+    static final int PENDING_SEND = 22;
+    static final int PENDING_INFO = 23;
+    static final int PENDING_CANCEL = 24;
 
     // Its calls to an application thread...
     static final int SCHEDULE_START_SERVICE = 1;
@@ -57,6 +68,7 @@ public final class AmClient {
     static final int SCHEDULE_RECEIVER = 5;
     static final int SCHEDULE_GET_PROVIDER = 6;
     static final int SCHEDULE_ACTIVITY = 7;
+    static final int SCHEDULE_SEND_PENDING = 8;
     // ...to a service connection, a registered receiver, a result receiver.
     static final int CONNECTED = 1;
     static final int DISCONNECTED = 2;
@@ -69,10 +81,23 @@ public final class AmClient {
     static final int RESULT_DENIED = -2;
     static final int RESULT_FAILED = -3;
 
+    // PendingIntent kinds (android.app.PendingIntent's).
+    static final int PENDING_BROADCAST = 2;
+    static final int PENDING_SERVICE = 3;
+    static final int PENDING_FOREGROUND_SERVICE = 4;
+
     /** The uid the broker stamps its own calls with ({@code Process.SYSTEM_UID}). */
     static final int SYSTEM_UID = 1000;
 
     private AmClient() {}
+
+    /** The connection to droiduin-system was opened again after it ended (any thread). */
+    public static void reconnected() {
+        Log.i(TAG, "Connected to droiduin-system again: registering again");
+        AppThread.reattach();
+        RemoteBroadcasts.reregister();
+        RemoteServices.reconnected();
+    }
 
     /** Whether the calling binder transaction comes from the activity manager. */
     static boolean fromSystem() {
@@ -142,12 +167,16 @@ public final class AmClient {
                 p.writeString(it.next());
             }
         }
+        // No fill-in intent: only the broker announces one.
+        p.writeInt(-1);
         intent.writeToParcel(p, 0);
     }
 
     /**
-     * Reads what {@link #writeIntent} wrote; the summary's action, data, type, package,
-     * component and categories win over the parcel's. Extras load with {@code loader}.
+     * Reads what {@link #writeIntent} (or the broker, for a PendingIntent) wrote; the
+     * summary's action, data, type, package, component, flags and categories win over the
+     * parcel's. A fill-in intent after the parcel is filled in first (extras and the parts
+     * the summary doesn't carry). Extras load with {@code loader}.
      */
     static Intent readIntent(Parcel p, ClassLoader loader) {
         String action = p.readString();
@@ -156,13 +185,24 @@ public final class AmClient {
         String pkg = p.readString();
         String componentPackage = p.readString();
         String componentClass = p.readString();
-        p.readInt();
+        int flags = p.readInt();
         int n = p.readInt();
         java.util.ArrayList<String> categories = new java.util.ArrayList<>(Math.max(n, 0));
         for (int i = 0; i < n; i++) {
             categories.add(p.readString());
         }
+        int fill = p.readInt();
+        int fillObjects = fill >= 0 ? p.readInt() : 0;
         Intent intent = Intent.CREATOR.createFromParcel(p);
+        if (fill >= 0) {
+            p.setReadObjectBase(fillObjects);
+            try {
+                intent.fillIn(Intent.CREATOR.createFromParcel(p), fill);
+            } finally {
+                p.setReadObjectBase(0);
+            }
+        }
+        intent.setFlags(flags);
         intent.setAction(action);
         intent.setDataAndType(data != null ? Uri.parse(data) : null, type);
         intent.setPackage(pkg);
@@ -419,10 +459,12 @@ public final class AmClient {
         return callInt(GRANT_URI, p, RESULT_FAILED) == RESULT_OK;
     }
 
-    static void revokeUri(Uri uri, int modeFlags) {
+    /** Revokes grants on {@code uri} (and below): every package's, or only {@code pkg}'s. */
+    static void revokeUri(Uri uri, int modeFlags, String pkg) {
         Parcel p = Parcel.obtain();
         p.writeString(uri.toString());
         p.writeInt(modeFlags);
+        p.writeString(pkg);
         callInt(REVOKE_URI, p, 0);
     }
 
@@ -450,5 +492,99 @@ public final class AmClient {
         } finally {
             p.recycle();
         }
+    }
+
+    // ---- PendingIntent records (crates/system/src/broker/am/pending.rs) ----
+
+    /**
+     * Registers this app's PendingIntent with droiduin-system: the token of its record (the
+     * same record for the same kind, request code and last intent, under the flags' rules),
+     * or null ({@code FLAG_NO_CREATE} and none, or no broker).
+     */
+    public static IBinder registerPending(int kind, int requestCode, int flags,
+            Intent[] intents) {
+        Parcel p = Parcel.obtain();
+        p.writeInt(kind);
+        p.writeInt(requestCode);
+        p.writeInt(flags);
+        p.writeInt(intents.length);
+        for (Intent intent : intents) {
+            int lengthAt = p.dataPosition();
+            p.writeInt(0);
+            int start = p.dataPosition();
+            writeIntent(p, intent, typeOf(intent));
+            int end = p.dataPosition();
+            p.setDataPosition(lengthAt);
+            p.writeInt(end - start);
+            p.setDataPosition(end);
+        }
+        try {
+            Parcel reply = call(PENDING_REGISTER, p);
+            try {
+                return reply.readInt() == RESULT_OK ? reply.readStrongBinder() : null;
+            } finally {
+                reply.recycle();
+            }
+        } catch (RemoteException e) {
+            Log.w(TAG, "PendingIntent not registered with droiduin-system: " + e);
+            return null;
+        } finally {
+            p.recycle();
+        }
+    }
+
+    /**
+     * Sends the PendingIntent whose record token is {@code token} (the broker acts as its
+     * creator): the status ({@code RESULT_FAILED}: canceled). An activity's result goes to
+     * {@code resultTo} under {@code requestCode}.
+     */
+    public static int sendPending(IBinder token, int code, Intent fillIn,
+            String requiredPermission, android.app.Activity resultTo, int requestCode,
+            int flagsMask, int flagsValues) {
+        Parcel p = Parcel.obtain();
+        p.writeStrongBinder(token);
+        p.writeInt(code);
+        p.writeString(requiredPermission);
+        p.writeStrongBinder(resultTo != null ? RemoteActivities.resultReceiver(resultTo) : null);
+        p.writeInt(requestCode);
+        p.writeInt(flagsMask);
+        p.writeInt(flagsValues);
+        p.writeInt(fillIn != null ? 1 : 0);
+        if (fillIn != null) {
+            writeIntent(p, fillIn, typeOf(fillIn));
+        }
+        return callInt(PENDING_SEND, p, RESULT_FAILED);
+    }
+
+    /**
+     * What the broker knows of a PendingIntent record by its token: kind, flags, creator
+     * uid, creator package, canceled (1 or 0); null when {@code token} is not one.
+     */
+    public static Object[] pendingInfo(IBinder token) {
+        Parcel p = Parcel.obtain();
+        p.writeStrongBinder(token);
+        try {
+            Parcel reply = call(PENDING_INFO, p);
+            try {
+                if (reply.readInt() != 1) {
+                    return null;
+                }
+                return new Object[] {reply.readInt(), reply.readInt(), reply.readInt(),
+                        reply.readString(), reply.readInt()};
+            } finally {
+                reply.recycle();
+            }
+        } catch (RemoteException e) {
+            return null;
+        } finally {
+            p.recycle();
+        }
+    }
+
+    /** Cancels a record by its token: false when this app is not its creator. */
+    public static boolean cancelPending(IBinder token) {
+        Parcel p = Parcel.obtain();
+        p.writeStrongBinder(token);
+        return callInt(PENDING_CANCEL, p, RESULT_OK) != RESULT_DENIED;
     }
 }

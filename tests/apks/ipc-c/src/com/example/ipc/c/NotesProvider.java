@@ -24,6 +24,18 @@ public class NotesProvider extends ContentProvider {
     public Cursor query(Uri uri, String[] projection, String selection, String[] args,
             String sortOrder) {
         MatrixCursor c = new MatrixCursor(new String[] {"_id", "text", "caller", "package"});
+        if ("big".equals(uri.getLastPathSegment())) {
+            // 3000 rows of 400 characters: about 2.4 MB in a parcel.
+            StringBuilder pad = new StringBuilder();
+            while (pad.length() < 400) {
+                pad.append('x');
+            }
+            for (int i = 0; i < 3000; i++) {
+                String text = (i + ":" + pad).substring(0, 400);
+                c.addRow(new Object[] {(long) i, text, Binder.getCallingUid(), getCallingPackage()});
+            }
+            return c;
+        }
         c.addRow(new Object[] {1L, "hello", Binder.getCallingUid(), getCallingPackage()});
         c.addRow(new Object[] {2L, "world", Binder.getCallingUid(), getCallingPackage()});
         return c;

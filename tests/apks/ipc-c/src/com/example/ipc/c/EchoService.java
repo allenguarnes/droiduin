@@ -12,13 +12,22 @@ import android.util.Log;
 /**
  * Bound and started by ipc-a. Its binder: {@link #ECHO} answers the string and the caller's
  * uid; {@link #GRANT} grants the caller's package read access to a URI of the files
- * provider; {@link #SEND_PI} answers a PendingIntent's creator, then sends it.
+ * provider and {@link #REVOKE} revokes one package's; {@link #SEND_PI} answers a
+ * PendingIntent's creator, then sends it; {@link #HOLD} keeps a PendingIntent under a name
+ * and {@link #FIRE} sends them all (ipc-b asks, once ipc-a is gone), answering a summary
+ * line; {@link #KILL} kills this process (for a service restart).
  */
 public class EchoService extends Service {
     static final String TAG = "IpcC";
     static final int ECHO = 1;
     static final int GRANT = 2;
     static final int SEND_PI = 3;
+    static final int REVOKE = 4;
+    static final int HOLD = 5;
+    static final int KILL = 6;
+    static final int FIRE = 7;
+    private static final java.util.HashMap<String, PendingIntent> sHeld =
+            new java.util.HashMap<>();
 
     private final Binder mBinder = new Binder() {
         @Override
@@ -46,11 +55,70 @@ public class EchoService extends Service {
                     }
                     return true;
                 }
+                case REVOKE: {
+                    String pkg = data.readString();
+                    revokeUriPermission(pkg, Uri.parse(data.readString()),
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    reply.writeInt(1);
+                    return true;
+                }
+                case HOLD: {
+                    String name = data.readString();
+                    synchronized (sHeld) {
+                        sHeld.put(name, PendingIntent.readPendingIntentOrNullFromParcel(data));
+                    }
+                    reply.writeInt(1);
+                    return true;
+                }
+                case KILL:
+                    Log.d(TAG, "killed");
+                    android.os.Process.killProcess(android.os.Process.myPid());
+                    return true;
+                case FIRE:
+                    reply.writeString(fire());
+                    return true;
                 default:
                     return false;
             }
         }
     };
+
+    /** Sends the held PendingIntents: what each did. */
+    private String fire() {
+        synchronized (sHeld) {
+            PendingIntent b = sHeld.get("broadcast");
+            PendingIntent s = sHeld.get("service");
+            PendingIntent a = sHeld.get("activity");
+            PendingIntent c = sHeld.get("canceled");
+            if (b == null || s == null || a == null || c == null) {
+                return "missing " + sHeld.keySet();
+            }
+            StringBuilder out = new StringBuilder("creator " + b.getCreatorPackage()
+                    + " kinds " + (b.isBroadcast() && s.isService() && a.isActivity())
+                    + " mutable " + !b.isImmutable());
+            try {
+                b.send(this, 0, new Intent().putExtra("fill", "c"));
+                s.send();
+                a.send();
+                out.append(" sent 3");
+            } catch (PendingIntent.CanceledException e) {
+                out.append(" not sent ").append(e);
+            }
+            try {
+                c.send();
+                out.append(" canceled sent");
+            } catch (PendingIntent.CanceledException e) {
+                out.append(" canceled refused");
+            }
+            try {
+                b.cancel();
+                out.append(" cancel allowed");
+            } catch (SecurityException e) {
+                out.append(" cancel refused");
+            }
+            return out.toString();
+        }
+    }
 
     @Override
     public void onCreate() {

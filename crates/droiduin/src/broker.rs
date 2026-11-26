@@ -23,5 +23,7 @@ pub(crate) fn open(prefix: &Prefix, package: &str) -> io::Result<OwnedFd> {
     if let Some(dir) = log.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    system::client::open(&socket, &broker, &log, uid, package).map(|(conn, _pid)| conn)
+    // The opener's display, for apps the broker starts for this app's activity starts.
+    let env = system::client::display_env();
+    system::client::open(&socket, &broker, &log, uid, package, &env).map(|(conn, _pid)| conn)
 }

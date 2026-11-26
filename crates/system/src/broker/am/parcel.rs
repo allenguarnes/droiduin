@@ -20,6 +20,15 @@ impl<'a> Reader<'a> {
         self.pos
     }
 
+    /// Moves to `pos`, at or after the current position and within the data.
+    pub fn skip_to(&mut self, pos: usize) -> Option<()> {
+        if pos < self.pos || pos > self.data.len() {
+            return None;
+        }
+        self.pos = pos;
+        Some(())
+    }
+
     pub fn int(&mut self) -> Option<i32> {
         let b = self.data.get(self.pos..self.pos + 4)?;
         self.pos += 4;

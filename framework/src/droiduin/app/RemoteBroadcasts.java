@@ -68,6 +68,8 @@ final class RemoteBroadcasts {
         }
         Receiver r = new Receiver(receiver, context,
                 handler != null ? handler : new Handler(context.getMainLooper()));
+        r.mFilter = filter;
+        r.mPermission = permission;
         if (!AmClient.registerReceiver(r, filter, permission)) {
             Log.w(TAG, "Receiver for " + filter.getAction(0) + " not visible to other apps");
             return;
@@ -93,11 +95,29 @@ final class RemoteBroadcasts {
         return true;
     }
 
+    /** Registers every runtime receiver again (a new connection to droiduin-system). */
+    static void reregister() {
+        ArrayList<Receiver> all = new ArrayList<>();
+        synchronized (sRegistered) {
+            for (ArrayList<Receiver> list : sRegistered.values()) {
+                all.addAll(list);
+            }
+        }
+        for (Receiver r : all) {
+            if (!r.mGone && !AmClient.registerReceiver(r, r.mFilter, r.mPermission)) {
+                Log.w(TAG, "Receiver for " + r.mFilter.getAction(0) + " not registered again");
+            }
+        }
+    }
+
     /** A receiver's binder: the broker's deliveries, run on its handler. */
     private static final class Receiver extends Binder {
         final BroadcastReceiver mReceiver;
         final Context mContext;
         final Handler mHandler;
+        /** What it was registered with (none for a result receiver). */
+        IntentFilter mFilter;
+        String mPermission;
         volatile boolean mGone;
         /** An ordered broadcast's end: runs after its result receiver (which may be none). */
         Runnable mDone;
