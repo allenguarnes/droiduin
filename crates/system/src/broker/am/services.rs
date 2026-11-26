@@ -11,7 +11,9 @@
 //! A binding made with `BIND_AUTO_CREATE` then binds again, which restarts the service's
 //! process, and the client is connected anew, as Android restarts a service its bound
 //! clients need; after [`RESTARTS_MAX`] deaths of one binding it stays disconnected (a crash
-//! loop).
+//! loop). A binding from an idle process of the service's own package whose service's
+//! process exited idle is disconnected and binds again once its process is busy
+//! (`super::Proc::idle`).
 
 use std::os::fd::OwnedFd;
 
@@ -43,10 +45,24 @@ pub(crate) struct Binding {
     binder: Option<Id>,
     /// The service's process died after it was bound.
     pub dead: bool,
+    /// Dead because the service's process exited idle while the client was idle too: binds
+    /// again (its `restart` request) once the client is busy.
+    parked: bool,
     /// For a `BIND_AUTO_CREATE` binding: its request, kept to bind again after the service's
     /// process dies, and how many times it did.
     restart: Option<Payload>,
     restarts: u32,
+}
+
+/// Why a process's bindings were lost.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lost {
+    /// It died: they bind again (`BIND_AUTO_CREATE`).
+    Died,
+    /// It never started.
+    Failed,
+    /// It exited idle, bound only by idle processes of its package.
+    Parked,
 }
 
 /// A resolved service: its process's key, its package and its class.
@@ -207,6 +223,7 @@ impl Broker {
             component: class.clone(),
             binder: None,
             dead: false,
+            parked: false,
             restart,
             restarts: 0,
         });
@@ -343,15 +360,48 @@ impl Broker {
     /// Process `key` died: its bound clients are disconnected, and `BIND_AUTO_CREATE`
     /// bindings bind again (restarting it).
     pub(super) fn am_bindings_target_died(&mut self, key: &str) {
-        self.am_bindings_lost(key, true);
+        self.am_bindings_lost(key, Lost::Died);
     }
 
     /// Process `key` never started: its waiting bindings are dead.
     pub(super) fn am_bindings_failed(&mut self, key: &str) {
-        self.am_bindings_lost(key, false);
+        self.am_bindings_lost(key, Lost::Failed);
     }
 
-    fn am_bindings_lost(&mut self, key: &str, restart: bool) {
+    /// Process `key` exited idle while bound by idle processes of its package: they are
+    /// disconnected, and `BIND_AUTO_CREATE` bindings wait for their client to be busy
+    /// ([`Broker::am_bindings_unpark`]).
+    pub(super) fn am_bindings_parked(&mut self, key: &str) {
+        self.am_bindings_lost(key, Lost::Parked);
+    }
+
+    /// Client `conn` is busy: its parked bindings bind again.
+    pub(super) fn am_bindings_unpark(&mut self, conn: Id) {
+        let ids: Vec<Id> = self
+            .am
+            .bindings
+            .iter()
+            .filter(|(_, b)| b.client == conn && b.parked)
+            .map(|(id, _)| id)
+            .collect();
+        for id in ids {
+            let Some(b) = self.am.bindings.get_mut(id) else {
+                continue;
+            };
+            b.parked = false;
+            b.dead = false;
+            let Some(saved) = b.restart.take() else {
+                continue;
+            };
+            let request = self.am_copy(&saved);
+            if let Some(b) = self.am.bindings.get_mut(id) {
+                b.restart = Some(saved);
+            }
+            self.am_schedule_bind(id, request);
+        }
+    }
+
+    fn am_bindings_lost(&mut self, key: &str, lost: Lost) {
         let ids: Vec<Id> = self
             .am
             .bindings
@@ -367,11 +417,12 @@ impl Broker {
             let (client, connection) = (b.client, b.connection);
             let mut head = Writer::new();
             head.string(Some(&b.package)).string(Some(&b.component));
+            b.parked = lost == Lost::Parked && b.restart.is_some();
             // Only a binding that was connected restarts: one that never connected failed
             // to start, and starting it again would loop.
-            let again = restart && binder.is_some() && b.restarts < RESTARTS_MAX;
+            let again = lost == Lost::Died && binder.is_some() && b.restarts < RESTARTS_MAX;
             let saved = if again { b.restart.take() } else { None };
-            b.dead = saved.is_none();
+            b.dead |= saved.is_none();
             if saved.is_some() {
                 b.restarts += 1;
             }

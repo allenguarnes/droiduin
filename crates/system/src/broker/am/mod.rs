@@ -20,6 +20,11 @@
 //! it is idle (no started or bound service, receiver, activity or call in progress), after
 //! asking the broker ([`DETACH`]), which refuses while work for it is under way, so nothing
 //! sent to it is lost. Starts that don't attach within [`START_TIMEOUT`] fail their work.
+//! Bindings from another of the package's processes keep a process only while that one is
+//! busy, as Android ranks a process by its clients: a process refused only for such bindings
+//! is idle ([`Proc::idle`]), and bindings from idle processes don't count, so two processes
+//! of one app bound to each other don't keep each other. A process that exits so leaves its
+//! clients' bindings disconnected; they bind again once their process is busy.
 //!
 //! A package's services and providers that declare an `android:process` of their own run in
 //! that process (`Index::processes`), which attaches under its name; everything else runs in
@@ -181,6 +186,9 @@ struct Proc {
     deadline: Option<Instant>,
     /// It said it is exiting: new work waits for the next process.
     detaching: bool,
+    /// It asked to exit and only bindings from the package's busy processes kept it: its own
+    /// bindings don't keep the others (see the module docs).
+    idle: bool,
     queue: VecDeque<Outgoing>,
     /// Its published providers by authority.
     providers: HashMap<String, Id>,
@@ -230,6 +238,15 @@ impl Am {
         let receivers = self.broadcasts.iter().filter_map(|(_, b)| b.deadline);
         starts.chain(receivers).min()
     }
+}
+
+/// What keeps a process that asks to exit ([`Broker::am_busy`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Busy {
+    No,
+    /// Only bindings from the package's processes that aren't idle.
+    Package,
+    Yes,
 }
 
 /// A request's caller: its connection and identity.
@@ -296,7 +313,7 @@ impl Broker {
         let mut r = Reader::new(frame.data);
         let reply = match h.code {
             ATTACH => self.am_attach(&caller, frame, &mut r),
-            DETACH => Some(self.am_detach(caller.conn)),
+            DETACH => Some(self.am_detach(caller.conn, &mut r)),
             START_SERVICE => self.am_start_service(&caller, frame, &mut r, fds),
             STOP_SERVICE => self.am_stop_service(&caller, frame, &mut r, fds),
             BIND_SERVICE => self.am_bind_service(&caller, frame, &mut r, fds),
@@ -518,6 +535,7 @@ impl Broker {
     fn am_schedule_with(&mut self, key: &str, out: Outgoing, env: Option<Vec<(String, String)>>) {
         let proc = self.am.procs.entry(key.to_owned()).or_default();
         if let (Some(conn), Some(thread), false) = (proc.conn, proc.thread, proc.detaching) {
+            self.am_active(key);
             self.am_send(conn, thread, out.code, &out.data, &[], out.payload);
             return;
         }
@@ -620,6 +638,7 @@ impl Broker {
         proc.conn = Some(caller.conn);
         proc.deadline = None;
         proc.detaching = false;
+        proc.idle = false;
         if let Some(old) = old {
             self.unref(old);
         }
@@ -638,17 +657,44 @@ impl Broker {
         Some(Writer::new().int(RESULT_OK).data.clone())
     }
 
-    /// `DETACH()`: the caller's process wants to exit; 1 when it may (nothing is under way
-    /// for it), 0 when it must stay.
-    fn am_detach(&mut self, conn: Id) -> Vec<u8> {
+    /// `DETACH(idle)`: with `idle` 1, the caller's process wants to exit, nothing of its own
+    /// running; 1 when it may (nothing is under way for it), 0 when it must stay. With 0, it is
+    /// busy again after it asked (see [`Proc::idle`]).
+    fn am_detach(&mut self, conn: Id, r: &mut Reader) -> Vec<u8> {
+        let idle = r.int().unwrap_or(1) != 0;
         let Some(key) = self.am_attached_key(conn) else {
-            return Writer::new().int(1).data.clone();
+            return Writer::new().int(i32::from(idle)).data.clone();
         };
-        let busy = self.am_busy(&key, conn);
-        if !busy && let Some(p) = self.am.procs.get_mut(&key) {
-            p.detaching = true;
+        if !idle {
+            self.am_active(&key);
+            return Writer::new().int(0).data.clone();
         }
-        Writer::new().int(i32::from(!busy)).data.clone()
+        let busy = self.am_busy(&key, conn);
+        if let Some(p) = self.am.procs.get_mut(&key) {
+            p.idle = busy == Busy::Package;
+            p.detaching = busy == Busy::No;
+        }
+        Writer::new().int(i32::from(busy == Busy::No)).data.clone()
+    }
+
+    /// Process `key` is busy: no longer idle, nor exiting (the work queued meanwhile goes to
+    /// it), and the bindings it made bind again where their service's process exited idle.
+    fn am_active(&mut self, key: &str) {
+        let Some(p) = self.am.procs.get_mut(key) else {
+            return;
+        };
+        p.idle = false;
+        let conn = p.conn;
+        if std::mem::take(&mut p.detaching)
+            && let (Some(conn), Some(thread)) = (p.conn, p.thread)
+        {
+            for out in std::mem::take(&mut p.queue) {
+                self.am_send(conn, thread, out.code, &out.data, &[], out.payload);
+            }
+        }
+        if let Some(conn) = conn {
+            self.am_bindings_unpark(conn);
+        }
     }
 
     /// The key of the process attached as `conn`.
@@ -658,15 +704,10 @@ impl Broker {
     }
 
     /// Whether work for process `key`, attached as `conn`, is under way: calls queued for it,
-    /// bindings it hasn't answered or still serves, receivers it hasn't finished, providers
-    /// it was asked for.
-    fn am_busy(&self, key: &str, conn: Id) -> bool {
-        self.am.procs.get(key).is_some_and(|p| !p.queue.is_empty())
-            || self
-                .am
-                .bindings
-                .iter()
-                .any(|(_, b)| b.proc == key && !b.dead)
+    /// bindings it hasn't answered or still serves (but those of the package's idle
+    /// processes), receivers it hasn't finished, providers it was asked for.
+    fn am_busy(&self, key: &str, conn: Id) -> Busy {
+        let working = self.am.procs.get(key).is_some_and(|p| !p.queue.is_empty())
             || self
                 .am
                 .broadcasts
@@ -677,7 +718,27 @@ impl Broker {
                 .am
                 .results
                 .iter()
-                .any(|(_, r)| r.target_conn == Some(conn))
+                .any(|(_, r)| r.target_conn == Some(conn));
+        if working {
+            return Busy::Yes;
+        }
+        let (package, _) = key_parts(key);
+        let mut busy = Busy::No;
+        for (_, b) in self.am.bindings.iter() {
+            if b.proc != key || b.dead {
+                continue;
+            }
+            let client = self.am_attached_key(b.client);
+            match client
+                .as_deref()
+                .map(|c| (key_parts(c).0 == package, &self.am.procs[c]))
+            {
+                Some((true, c)) if c.idle => {}
+                Some((true, _)) => busy = Busy::Package,
+                _ => return Busy::Yes,
+            }
+        }
+        busy
     }
 
     /// Fails the queued work of process `key`, which won't come. (Receivers, activity
@@ -728,6 +789,7 @@ impl Broker {
             && let Some(p) = self.am.procs.get_mut(key)
         {
             p.conn = None;
+            p.idle = false;
             // After a granted detach nothing was under way for it, and what came since
             // waits in the queue for the next process; otherwise it died with work.
             let crashed = !std::mem::take(&mut p.detaching);
@@ -745,6 +807,9 @@ impl Broker {
                 self.am_broadcasts_target_died(key);
                 self.am_provider_waits_failed(key);
                 self.am_results_failed(key, Some(conn));
+            } else {
+                // Bindings of the package's idle processes (`am_busy`).
+                self.am_bindings_parked(key);
             }
         }
         self.am_bindings_client_died(conn);

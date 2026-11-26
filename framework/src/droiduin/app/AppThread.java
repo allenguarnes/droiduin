@@ -39,7 +39,12 @@ import java.io.IOException;
  * binding from another app or another of the app's processes, a receiver or account
  * request running, or a started service.
  * Bindings a process made to its own services don't count (AOSP's OomAdjuster skips a
- * process's bindings to itself): such a process is cached on Android, and exits here.
+ * process's bindings to itself): such a process is cached on Android, and exits here. Nor do
+ * bindings from the app's other processes once those are idle too, as Android ranks a
+ * process by its clients: a process kept only by bindings asks to detach all the same, and
+ * the broker decides; refused, it counts as idle for the others until something of its own
+ * runs again, which it then reports ({@code DETACH(0)}). So two processes bound to each other
+ * both exit.
  *
  * <p>Background limits (API 26+), as AOSP's ActiveServices.stopInBackgroundLocked: a
  * process with no task, no foreground service and no binding from another app is in the
@@ -78,8 +83,11 @@ public final class AppThread extends Binder {
     private static long sBackgroundSince;
     /** The in-use state last written to the state file; null: none written (sLock). */
     private static Boolean sStateWritten;
+    /** The broker counts this process as idle (see the class doc); written on the main thread. */
+    private static volatile boolean sIdleReported;
 
     private final Runnable mIdleCheck = this::idleCheck;
+    private static final Runnable sBusyCheck = AppThread::busyCheck;
 
     private AppThread() {}
 
@@ -148,6 +156,9 @@ public final class AppThread extends Binder {
             writeState(inUse);
         }
         if (t != null && sMain != null) {
+            if (sIdleReported) {
+                sMain.post(sBusyCheck);
+            }
             sMain.removeCallbacks(t.mIdleCheck);
             sMain.postDelayed(t.mIdleCheck, Processes.isMainProcess() ? IDLE_MS
                     : constant("max_empty_time_millis", EMPTY_MS));
@@ -215,10 +226,20 @@ public final class AppThread extends Binder {
         idle();
     }
 
-    /** Main thread: nothing needs the process (see the class doc). */
+    /** Main thread: nothing of its own needs the process, bindings to it aside. */
     private static boolean nothingRuns() {
-        return sReceivers == 0 && !inUse() && !RemoteServices.hosting()
-                && !AccountSessions.running() && !Services.anyStarted();
+        return sReceivers == 0 && !inUse() && !AccountSessions.running()
+                && !Services.anyStarted();
+    }
+
+    /** Main thread: tells the broker the process is busy again once it is (class doc). */
+    private static void busyCheck() {
+        if (sIdleReported && !nothingRuns()) {
+            sIdleReported = false;
+            Parcel p = Parcel.obtain();
+            p.writeInt(0);
+            AmClient.post(AmClient.DETACH, p);
+        }
     }
 
     /**
@@ -244,8 +265,17 @@ public final class AppThread extends Binder {
         if (!nothingRuns()) {
             return;
         }
-        int granted = AmClient.callInt(AmClient.DETACH, Parcel.obtain(), 0);
-        if (granted != 1 || !nothingRuns()) {
+        Parcel p = Parcel.obtain();
+        p.writeInt(1);
+        int granted = AmClient.callInt(AmClient.DETACH, p, 0);
+        if (granted != 1) {
+            sIdleReported = RemoteServices.hosting();
+            return;
+        }
+        if (!nothingRuns()) {
+            // Something started since: the broker keeps sending work.
+            sIdleReported = true;
+            busyCheck();
             return;
         }
         Log.i(TAG, "Nothing runs: exiting");
