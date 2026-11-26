@@ -504,6 +504,24 @@ public final class Launcher {
         }
     }
 
+    /**
+     * The log ({@code Log}, {@code System.err}): a copy of stderr made before app code runs.
+     * On Android the log is logd's, and apps may point descriptors 1 and 2 elsewhere; gomobile
+     * pipes them into goroutines that log each line, which would otherwise read their own
+     * output back. Native logging keeps its own copy (crates/droiduin/src/ndk/shim/log.rs).
+     */
+    private static java.io.PrintStream logStream() {
+        try {
+            java.io.FileDescriptor copy = android.system.Os.dup(java.io.FileDescriptor.err);
+            android.system.Os.fcntlInt(copy, android.system.OsConstants.F_SETFD,
+                    android.system.OsConstants.FD_CLOEXEC);
+            return new java.io.PrintStream(new java.io.BufferedOutputStream(
+                    new java.io.FileOutputStream(copy), 8192), true, System.err.charset());
+        } catch (android.system.ErrnoException e) {
+            return System.err;
+        }
+    }
+
     public static void main(String[] args)
             throws ReflectiveOperationException, java.io.IOException {
         if (args.length < 8) {
@@ -513,6 +531,7 @@ public final class Launcher {
         }
         final long start = System.nanoTime();
         final String packageName = args[0];
+        System.setErr(logStream());
         android.os.Process.setProcessName(Processes.init(packageName));
         VmProperties.install();
         Thread.setDefaultUncaughtExceptionHandler(new KillApplicationHandler());

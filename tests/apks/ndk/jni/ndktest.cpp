@@ -1063,6 +1063,40 @@ extern "C" jstring Java_com_example_ndk_MainActivity_descriptor(JNIEnv *env, jcl
     return NewStringUTF(env, out);
 }
 
+// Descriptor 2 into a pipe and back, as gomobile's runtime points stderr at a pipe it logs
+// from: the log is not stderr, so a log written meanwhile stays out of the pipe.
+extern "C" {
+int pipe2(int fds[2], int flags);
+int dup(int fd);
+int dup2(int fd, int to);
+int close(int fd);
+long read(int fd, void *buf, size_t n);
+long write(int fd, const void *buf, size_t n);
+}
+static int saved_stderr = -1, stderr_pipe = -1;
+
+extern "C" jstring Java_com_example_ndk_MainActivity_stderrPipe(JNIEnv *env, jclass, unsigned char on) {
+    if (on) {
+        int fds[2];
+        pipe2(fds, 04000); // O_NONBLOCK
+        saved_stderr = dup(2);
+        dup2(fds[1], 2);
+        close(fds[1]);
+        stderr_pipe = fds[0];
+        __android_log_print(4, "Ndk", "native log while stderr is a pipe");
+        write(2, "stderr text\n", 12);
+        return 0;
+    }
+    dup2(saved_stderr, 2);
+    close(saved_stderr);
+    char buf[256];
+    long n = read(stderr_pipe, buf, sizeof buf - 1);
+    close(stderr_pipe);
+    if (n > 0 && buf[n - 1] == '\n') n--;
+    buf[n > 0 ? n : 0] = 0;
+    return NewStringUTF(env, buf);
+}
+
 // A native exit handler, as C++ static destructors register: on System.exit it runs on a
 // thread attached to the VM (GetEnv works), as bionic's exit() runs it on the calling
 // thread; a process ended by a signal runs none.

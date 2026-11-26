@@ -22,7 +22,8 @@
 # an OpenSL ES buffer queue played on the null sink, an OpenSL ES recorder (voice
 # communication preset; "Allow privately" by default, so 200 ms of silence delivered in
 # real time, then again with the microphone denied: creation fails), FileDescriptor.descriptor
-# (ART's name for HotSpot's fd) on the main thread and an attached one, and the error for a
+# (ART's name for HotSpot's fd) on the main thread and an attached one, native and Java logs
+# while descriptor 2 is a pipe (as gomobile's runtime sets it: the log is not stderr), the error for a
 # missing library, JNI 21's IsVirtualThread, a native exit handler (run on an attached thread at System.exit, not after
 # SIGTERM), and libndkexec.so (a bionic executable shipped as a library) started with
 # ProcessBuilder (droiduin.runtime.ProcessLauncher runs it through exec-native). Then
@@ -73,6 +74,9 @@ D/Ndk: media configure 0 start 0 decoded 320 bytes eos 1 format 8000,1 changed 1
 D/Ndk: sles played 30 buffers, full queue 7, position >= 150 ms, real time
 D/Ndk: sles record recorded 20 buffers, preset 4, late config 1, state 1, silence, real time
 D/Ndk: descriptor main PK thread PK unmapped fail
+I/Ndk: native log while stderr is a pipe
+D/Ndk: java log while stderr is a pipe
+D/Ndk: stderr pipe got [stderr text]
 D/Ndk: missing true
 D/Ndk: process exec argc 3 pb args init 1 env pb status 7'
 window='D/Ndk: window 300x200 posted 3 center #c2185b'

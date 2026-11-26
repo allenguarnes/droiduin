@@ -1,5 +1,10 @@
-//! Bionic's `liblog`: `__android_log_*` write to stderr in the framework's `android.util.Log`
+//! Bionic's `liblog`: `__android_log_*` write to the log in the framework's `android.util.Log`
 //! format (`D/tag: message`, one line per message line), so native and Java logs read alike.
+//! The log is a copy of stderr made before app code runs ([`init`]), not descriptor 2: on
+//! Android the log is logd's, and apps may point stdout and stderr elsewhere. gomobile's
+//! runtime does: it pipes both into goroutines that log each line through
+//! `__android_log_write`, which would otherwise write into the pipe it drains and block once
+//! the pipe fills, with every thread that logs.
 //! The API 30 hooks work as on Android: a logger installed with `__android_log_set_logger`
 //! receives every message, `__android_log_set_minimum_priority` filters (and answers
 //! `__android_log_is_loggable`), a default tag replaces a null one, and fatal assertions go
@@ -11,6 +16,7 @@
 use std::{
     ffi::{CStr, CString, VaList, c_char, c_int},
     io::Write,
+    os::fd::FromRawFd,
     sync::atomic::{AtomicI32, AtomicPtr, AtomicUsize, Ordering},
 };
 
@@ -63,6 +69,29 @@ static LOGGER: AtomicUsize = AtomicUsize::new(0);
 static ABORTER: AtomicUsize = AtomicUsize::new(0);
 static MIN_PRIORITY: AtomicI32 = AtomicI32::new(1);
 static DEFAULT_TAG: AtomicPtr<c_char> = AtomicPtr::new(std::ptr::null_mut());
+/// The log's descriptor: stderr until [`init`] copies it.
+static LOG_FD: AtomicI32 = AtomicI32::new(libc::STDERR_FILENO);
+
+/// Points the log at a copy of the current stderr (once), so app code that later replaces
+/// descriptor 2 doesn't capture it. Runs when the natives are bound, before app code.
+pub(super) fn init() {
+    if LOG_FD.load(Ordering::Relaxed) != libc::STDERR_FILENO {
+        return;
+    }
+    // SAFETY: fcntl(2) on a descriptor number; it fails cleanly if stderr is closed.
+    let fd = unsafe { libc::fcntl(libc::STDERR_FILENO, libc::F_DUPFD_CLOEXEC, 3) };
+    if fd >= 0 {
+        LOG_FD.store(fd, Ordering::Relaxed);
+    }
+}
+
+/// Writes `bytes` to the log, whole (a short write or a signal resumes it).
+fn write_log(bytes: &[u8]) {
+    let fd = LOG_FD.load(Ordering::Relaxed);
+    // SAFETY: the log descriptor stays open for the process's life; ManuallyDrop never closes it.
+    let file = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) });
+    let _ = (&*file).write_all(bytes);
+}
 
 /// Sends a message to the installed logger, else to stderr, unless filtered out.
 fn dispatch(prio: c_int, tag: *const c_char, msg: &[u8]) -> c_int {
@@ -138,7 +167,7 @@ unsafe extern "C" fn call_aborter(msg: *const c_char) {
 unsafe extern "C" fn default_aborter(msg: *const c_char) -> ! {
     // SAFETY: per the contract.
     let msg = String::from_utf8_lossy(unsafe { bytes(msg) }).into_owned();
-    eprintln!("F/libc: abort message: {msg}");
+    write_log(format!("F/libc: abort message: {msg}\n").as_bytes());
     // SAFETY: abort never returns.
     unsafe { abort() }
 }
@@ -173,7 +202,7 @@ fn write(prio: c_int, tag: &[u8], msg: &[u8]) -> c_int {
         out.extend_from_slice(line);
         out.push(b'\n');
     }
-    let _ = std::io::stderr().write_all(&out);
+    write_log(&out);
     out.len() as c_int
 }
 
