@@ -158,6 +158,7 @@ fn build() -> Vec<SystemFont> {
     if let Some(id) = emoji_face() {
         set.push(SystemFont {
             id,
+            family: None,
             locale: Some("und-Zsye"),
         });
     }
