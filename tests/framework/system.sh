@@ -229,7 +229,7 @@ D/System: osServices fds pipe=hi parcelDup=true socket=yo
 D/System: osServices extras keys=[b, f, i, s] s=text b=true i=7 f=1.5
 D/System: osServices appInfo category=Games description=null compare=0
 D/System: osServices shm size=4096 shared=42 readOnly=EPERM copy=42
-D/System: osServices absent biometric=true,12 fingerprint=null print=null,0 pdf=595x841,[36,72][559,769],2 capture=null,null translation=null credential=null captions=false,null,1.0,ffffffff,true usb=0,null scroll=0,0,true
+D/System: osServices absent biometric=true,12 fingerprint=null print=null,0 pdf=595x841,[36,72][559,769],2 capture=null,null translation=null credential=null captions=false,null,1.0,ffffffff,true usb=0,null nfc=false,null,null sip=false,null identity=null logcat=0,0 scroll=0,0,true
 D/System: appCore sounds=3,4,2,7,6 bad=IllegalArgument
 D/System: appCore search hint=Find notes activity=.MainActivity input=1 ime=3 rewrite=true,false voice=true,true,false,3 suggest=com.example.system.suggest,null, ?,2,null parcel=true,com.example.system.suggest redirect=.MainActivity none=null
 D/System: appCore loader before=ff112233 added=ff445566 close=IllegalState emptied=ff112233 refilled=ff445566 removed=ff112233 providers=0
