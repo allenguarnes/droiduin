@@ -27,8 +27,8 @@ export DROIDUIN_HOST=none DROIDUIN_AUDIO=null DROIDUIN_VERBOSE=1
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/sandbox/build.sh > /dev/null
-cargo build -q -p droiduin
-cargo build -q -p dbus-lite --example fake_notifications
+sh tests/build.sh -p droiduin
+sh tests/build.sh -p dbus-lite --example fake_notifications
 
 t=$PWD/target/framework-tests/sandbox
 apk=$PWD/tests/apks/sandbox/build/sandbox.apk

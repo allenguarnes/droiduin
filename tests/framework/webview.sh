@@ -71,7 +71,7 @@ fetch=
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 [ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
 sh tests/apks/webview/build.sh > /dev/null
-cargo build -q -p droiduin -p wl-inject -p webview
+sh tests/build.sh -p droiduin -p wl-inject -p webview
 apk=tests/apks/webview/build/webview.apk
 
 root=target/framework-tests/webview

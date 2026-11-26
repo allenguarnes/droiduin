@@ -114,7 +114,7 @@ command -v timeout >/dev/null && timeout_cmd=(timeout 120)
 if [ -n "${DROIDUIN:-}" ]; then
     droiduin=$DROIDUIN
 else
-    (cd "$root" && cargo build -q -p droiduin) || die "cargo build -p droiduin failed"
+    sh "$root/tests/build.sh" -p droiduin || die "cargo build -p droiduin failed"
     droiduin=$root/target/debug/droiduin
 fi
 

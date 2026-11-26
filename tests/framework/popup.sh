@@ -67,7 +67,7 @@ case ${XDG_DATA_HOME:-} in "$PWD"/target/*) ;; *) export XDG_DATA_HOME="$PWD/tar
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 [ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
 sh tests/apks/popup/build.sh > /dev/null
-cargo build -q -p droiduin -p wl-inject
+sh tests/build.sh -p droiduin -p wl-inject
 apk=tests/apks/popup/build/popup.apk
 
 root=target/framework-tests/popup

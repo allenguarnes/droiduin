@@ -68,7 +68,7 @@ if ! /sbin/ldconfig -p | grep -q 'libavcodec\.so\.6[123] '; then
 fi
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
-cargo build -q -p droiduin -p wl-inject
+sh tests/build.sh -p droiduin -p wl-inject
 
 fx=target/codec-fixtures
 mkdir -p "$fx"

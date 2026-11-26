@@ -12,7 +12,7 @@ rm -rf "$out" && mkdir -p "$out/classes"
 javac --release 8 -Xlint:-options -d "$out/classes" \
     framework/src/droiduin/Native.java tests/dex/droiduin/Hello.java
 "$d8" --min-api 21 --output "$out/hello.dex.jar" $(find "$out/classes" -name '*.class')
-cargo build -q
+sh tests/build.sh
 target/debug/droiduin translate "$out/hello.dex.jar" "$out/hello.jar"
 
 got=$(target/debug/droiduin exec "-J-Djava.class.path=$out/hello.jar" droiduin.Hello a b)

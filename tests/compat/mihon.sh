@@ -36,7 +36,7 @@ command -v cage > /dev/null || { echo "skip: cage not installed"; exit 0; }
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/packages/build.sh > /dev/null 2>&1
-cargo build -q -p droiduin -p wl-inject
+sh tests/build.sh -p droiduin -p wl-inject
 
 pkg=app.mihon
 ext=org.droiduin.test.source

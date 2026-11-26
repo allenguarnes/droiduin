@@ -43,9 +43,9 @@ export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/camera/build.sh > /dev/null
-cargo build -q -p droiduin -p wl-inject
-cargo build -q -p dbus-lite --example fake_camera_portal
-[ -z "${CAMERA_PERF:-}" ] || cargo build -q -p droiduin --example mjpeg_camera
+sh tests/build.sh -p droiduin -p wl-inject
+sh tests/build.sh -p dbus-lite --example fake_camera_portal
+[ -z "${CAMERA_PERF:-}" ] || sh tests/build.sh -p droiduin --example mjpeg_camera
 
 root=$PWD/target/framework-tests/camera
 apk=$PWD/tests/apks/camera/build/camera.apk

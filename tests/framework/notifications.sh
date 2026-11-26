@@ -22,8 +22,8 @@ export DROIDUIN_HOST=none
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/notifications/build.sh > /dev/null
-cargo build -q
-cargo build -q -p dbus-lite --example fake_notifications
+sh tests/build.sh
+sh tests/build.sh -p dbus-lite --example fake_notifications
 
 root=target/framework-tests/notifications
 rm -rf "$root"

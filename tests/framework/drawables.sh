@@ -36,7 +36,7 @@ case ${XDG_DATA_HOME:-} in "$PWD"/target/*) ;; *) export XDG_DATA_HOME="$PWD/tar
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/drawables/build.sh > /dev/null
-cargo build -q
+sh tests/build.sh
 
 # A fresh prefix, so the translation is never a stale cached one.
 root=target/framework-tests/drawables

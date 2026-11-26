@@ -21,7 +21,7 @@ cd "$(dirname "$0")/../.."
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/settings/build.sh > /dev/null
-cargo build -q -p droiduin -p settings --example dump
+sh tests/build.sh -p droiduin -p settings --example dump
 
 root=target/framework-tests/settings
 rm -rf "$root" && mkdir -p "$root/prefix/data/system"

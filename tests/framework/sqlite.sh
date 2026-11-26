@@ -13,7 +13,7 @@ case ${XDG_DATA_HOME:-} in "$PWD"/target/*) ;; *) export XDG_DATA_HOME="$PWD/tar
 export DROIDUIN_HOST=none
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 sh tests/apks/sqlite/build.sh > /dev/null
-cargo build -q
+sh tests/build.sh
 
 # A fresh prefix, so the translation is never a stale cached one.
 root=target/framework-tests/sqlite

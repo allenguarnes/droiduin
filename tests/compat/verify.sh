@@ -29,7 +29,7 @@ only=" $* "
 [ -e "$fw" ] || fw=target/framework/classes
 [ -e "$fw" ] || sh framework/build.sh
 
-cargo build -q --release -p droiduin
+sh tests/build.sh --release -p droiduin
 out=target/compat/verify
 mkdir -p "$out/tool"
 javac -d "$out/tool" tests/compat/VerifyScan.java

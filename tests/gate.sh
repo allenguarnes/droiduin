@@ -6,11 +6,13 @@
 # usage: tests/gate.sh [--corpus] [-j N]
 #
 # Order: the debug-profile Rust steps (clippy, hub, cargo-test, then a prebuild of every binary
-# and example the scripts build) run one after another, since cargo locks target/debug per
-# invocation anyway. Beside them run the license check, the framework build and graphics.sh's
-# release droiduin. Then smoke, translate and tests/framework/*.sh run N at a time (-j N or
-# DROIDUIN_GATE_JOBS), longest first by the previous run's times. The default N fits both CPU
-# and memory: min(nproc/4, (MemAvailable - reserve_mb) / job_mb, 8), at least 1. Each step
+# and example the scripts use) run one after another, since cargo locks target/debug per
+# invocation anyway. Beside them run the license check, the framework build and the release
+# droiduin (graphics, res and text). The scripts' own builds (tests/build.sh) are skipped in
+# a gate run, and the `binaries` step fails if a binary changed while they ran. Then smoke,
+# translate and tests/framework/*.sh run N at a time (-j N or DROIDUIN_GATE_JOBS), longest
+# first by the previous run's times. The default N fits both CPU and memory:
+# min(nproc/4, (MemAvailable - reserve_mb) / job_mb, 8), at least 1. Each step
 # also waits to start until job_mb + reserve_mb is available, so other load on the machine
 # slows the gate down instead of pushing it into swap. Each step gets its own XDG_DATA_HOME
 # (target/gate/xdg/<step>) and XDG_RUNTIME_DIR (sandbox sockets live there), and test APKs
@@ -127,16 +129,15 @@ trap 'rm -rf "$DROIDUIN_GATE_RT"' EXIT
 start=$(date +%s)
 echo "gate: end-to-end steps $jobs at a time ($(mem_available_mb) MiB available)"
 
-# Debug-profile Rust steps, then everything the scripts build in target/debug (so their own
-# `cargo build` calls are no-ops that never relink a binary another script is running).
+# Debug-profile Rust steps, then everything the scripts use in target/debug, which they don't
+# build themselves in a gate run (tests/build.sh): any other package set unifies features
+# differently and would relink target/debug/droiduin under the apps running from it. Every
+# example of the default members first (examples turn on dev-dependency features, so their
+# droiduin differs), then the binaries last: target/debug/droiduin is the one `cargo build`
+# makes.
 # The hub is outside default-members (GPUI is large): lint and build it on its own.
 hub() { cargo clippy -q -p hub --all-targets -- -D warnings && cargo build -q -p hub && cargo test -q -p hub; }
-prebuild() {
-    cargo build -q &&
-        cargo build -q -p droiduin -p wl-inject -p webview -p settings --example dump &&
-        cargo build -q -p speech --examples &&
-        cargo build -q -p dbus-lite --examples
-}
+prebuild() { cargo build -q --examples && cargo build -q; }
 rust() {
     step clippy cargo clippy -q --all-targets -- -D warnings
     step hub hub
@@ -162,13 +163,31 @@ side_pid=$!
 wait $rust_pid || true
 wait $side_pid || true
 
+# From here on the scripts build nothing (tests/build.sh); a failed prebuild fails the gate
+# on its own. The binaries step checks that none of these changed during the scripts.
+export DROIDUIN_GATE_BUILT=1
+built="target/debug/droiduin target/debug/wl-inject target/release/droiduin"
+stamp() { stat -c '%n inode %i modified %y' $built 2>&1; }
+stamp > "$log/binaries.before"
+binaries() {
+    echo "after the prebuild:"
+    cat "$log/binaries.before"
+    echo "after the end-to-end steps:"
+    stamp | tee "$log/binaries.after"
+    cmp -s "$log/binaries.before" "$log/binaries.after" || {
+        echo "changed while the end-to-end steps ran (a script built with cargo, not tests/build.sh?)"
+        return 1
+    }
+}
+
 # The end-to-end steps, longest first (new ones first: they may be long).
 scripts=$(for t in tests/framework/*.sh; do basename "$t" .sh; done)
 for s in smoke translate $scripts; do
     t=$(echo "$times" | awk -v s="$s" '$2 == s { print $1 }')
     echo "${t:-9999} $s"
 done | sort -rn | cut -d' ' -f2 | xargs -P "$jobs" -n 1 sh tests/gate.sh --step
-steps="clippy hub cargo-test prebuild licenses framework prebuild-release smoke translate $scripts"
+step binaries binaries
+steps="clippy hub cargo-test prebuild licenses framework prebuild-release smoke translate $scripts binaries"
 if [ -n "$corpus" ]; then
     step corpus cargo test -q -p dex2class --release --test corpus -- --ignored
     steps="$steps corpus"

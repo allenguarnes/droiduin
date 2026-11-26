@@ -16,8 +16,8 @@ export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/print/build.sh > /dev/null
-cargo build -q -p droiduin
-cargo build -q -p dbus-lite --example fake_print_portal
+sh tests/build.sh -p droiduin
+sh tests/build.sh -p dbus-lite --example fake_print_portal
 
 root=$PWD/target/framework-tests/print
 apk=$PWD/tests/apks/print/build/print.apk

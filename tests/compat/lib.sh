@@ -20,7 +20,7 @@ compat_setup() {
     if [ -n "${DROIDUIN_BIN:-}" ]; then
         droiduin=$DROIDUIN_BIN
     else
-        cargo build -q --release -p droiduin
+        sh tests/build.sh --release -p droiduin
         droiduin=$PWD/target/release/droiduin
     fi
 }

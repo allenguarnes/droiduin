@@ -47,7 +47,7 @@ fw=target/framework
 [ -f "$fw/framework-res.apk" ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/calc/build.sh > /dev/null
 sh tests/apks/hello/build.sh > /dev/null
-cargo build -q
+sh tests/build.sh
 # The audio backend never touches the desktop's sound server.
 export DROIDUIN_AUDIO=null
 

@@ -55,7 +55,7 @@ export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
 [ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/views/build.sh > /dev/null
-cargo build -q
+sh tests/build.sh
 
 # A fresh prefix, so the translation is never a stale cached one.
 root=target/framework-tests/views
