@@ -17,7 +17,8 @@ import java.util.Collections;
  * the static compose shortcut. The extra {@code open} starts a VIEW intent of that URI, logging
  * what the package manager resolves it to and lists for it (as BROWSABLE) first; when no
  * activity is found, the extra {@code fallback} is opened instead (as apps fall back from
- * {@code market:} to the web).
+ * {@code market:} to the web). The extras {@code browse} and {@code choose} open that link in a
+ * browser as NewPipe does: with a bare {@code http://} selector, or with a chooser.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Intents";
@@ -64,6 +65,26 @@ public class MainActivity extends Activity {
                     Log.d(TAG, "open " + fallback + " started as the fallback");
                 }
             }
+        }
+        String browse = intent.getStringExtra("browse");
+        if (browse != null) {
+            // As NewPipe 0.29's "Open in browser": the link with a bare http:// selector, so
+            // that only a browser takes it.
+            Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(browse));
+            view.setSelector(new Intent(Intent.ACTION_VIEW, Uri.parse("http://")));
+            android.content.pm.ResolveInfo ri = getPackageManager().resolveActivity(view,
+                    android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+            Log.d(TAG, "browse " + browse + " resolves to "
+                    + (ri == null ? null : ri.activityInfo.packageName));
+            startActivity(view);
+            Log.d(TAG, "browse " + browse + " started");
+        }
+        String choose = intent.getStringExtra("choose");
+        if (choose != null) {
+            // As NewPipe's older "Open in browser" (and its fallback): a chooser for the link.
+            startActivity(Intent.createChooser(
+                    new Intent(Intent.ACTION_VIEW, Uri.parse(choose)), "Open with"));
+            Log.d(TAG, "choose " + choose + " started");
         }
         String dyn = intent.getStringExtra("dyn");
         ShortcutManager sm = getSystemService(ShortcutManager.class);

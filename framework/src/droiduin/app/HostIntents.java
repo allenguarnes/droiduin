@@ -33,7 +33,8 @@ import android.util.Log;
  * <li>{@code BluetoothAdapter.ACTION_REQUEST_ENABLE} and {@code ACTION_REQUEST_DISCOVERABLE}
  * are declined without asking, as a user saying no would: Bluetooth is always off;
  * <li>{@code ACTION_SEND} and {@code ACTION_SEND_MULTIPLE} are logged and dropped;
- * <li>{@code ACTION_CHOOSER} stands for its {@code EXTRA_INTENT}, and a PackageInstaller
+ * <li>{@code ACTION_CHOOSER} stands for its {@code EXTRA_INTENT}, which comes here before the
+ * app's own filters ({@link ActivityTask}), and a PackageInstaller
  * session's confirmation ({@code CONFIRM_INSTALL}) for the app's
  * {@code ACTION_MANAGE_UNKNOWN_APP_SOURCES};
  * <li>{@code android.settings.*} ({@code Settings.ACTION_*}) intents open the matching page of
