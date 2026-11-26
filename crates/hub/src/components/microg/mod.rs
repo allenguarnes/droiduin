@@ -4,16 +4,16 @@
 //! Download with progress and cancel (cancel works while downloading; installing, which
 //! translates the apps, runs to its end), update when this hub pins a newer release (the
 //! packages update in place, keeping their data), check the installed APKs, remove (the
-//! packages and their data); the Google accounts once installed (`accounts`); and the credits
-//! of what microG bundles.
+//! packages and their data), and the credits of what microG bundles. Once installed, the
+//! entry links to the Google Play services page (`crate::play_services`), where its accounts
+//! and settings are.
 //!
 //! Network, disk and `droiduin` work runs on a thread; its progress comes back over a
 //! channel. Log lines start with `hub: components`.
 
-mod accounts;
 mod install;
 
-pub use accounts::Accounts;
+pub use install::droiduin;
 
 use std::sync::{
     Arc,
@@ -34,7 +34,7 @@ use prefix::{Prefix, components::Component};
 
 use self::install::{Progress, State};
 use super::{
-    ComponentsPage,
+    ComponentsPage, Event,
     card::{ComponentCard, Credit, Status},
     megabytes,
 };
@@ -50,9 +50,10 @@ const NOTICE: &str = "microG is a free, open-source stand-in for Google Play ser
     some apps need for signing in with Google, maps, notifications or license checks. Apps \
     see it as Google Play services: Droiduin shows them Google's signature for this \
     download only, which it checks against microG's own signing key.\n\n\
-    Once microG runs, it registers this computer with Google (device check-in), and Google \
-    gives it a device ID tied to this computer. Apps that check Play Integrity or SafetyNet \
-    still won't work. Push notifications stay off until you turn them on.";
+    microG doesn't register this computer with Google unless you turn on the Google device \
+    check afterwards, on the Google Play services page (off by default). Apps that check \
+    Play Integrity or SafetyNet may still not work. Push notifications stay off until you \
+    turn them on.";
 
 pub struct MicroG {
     prefix: Prefix,
@@ -62,7 +63,6 @@ pub struct MicroG {
     confirming: bool,
     job: Option<Job>,
     message: Option<SharedString>,
-    accounts: Accounts,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -126,7 +126,6 @@ impl MicroG {
             confirming: false,
             job: None,
             message: None,
-            accounts: Accounts::default(),
         }
     }
 
@@ -188,19 +187,13 @@ impl MicroG {
         .detach();
     }
 
-    /// Makes the card read the accounts again (one may have been added or removed elsewhere).
-    pub fn reset_accounts(&mut self) {
-        self.accounts.reset();
-    }
-
-    /// Whether microG's packages are installed (its accounts are shown).
+    /// Whether microG's packages are installed (the Google Play services page is offered).
     pub fn installed(&self) -> bool {
         install::state(&self.component) != State::NotInstalled
     }
 
     fn finished(&mut self, result: Result<String, String>) {
         self.job = None;
-        self.accounts.reset();
         let line = match result {
             Ok(m) => m,
             Err(e) if e == install::CANCELLED => "Download cancelled".to_owned(),
@@ -293,6 +286,15 @@ impl MicroG {
                         .outline()
                         .disabled(busy)
                         .on_click(cx.listener(|p, _, _, cx| Self::run(p, JobKind::Remove, cx))),
+                )
+                .action(
+                    Button::new("microg-settings")
+                        .label("Accounts and settings")
+                        .outline()
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            eprintln!("hub: components: microG's accounts and settings");
+                            cx.emit(Event::ShowPlayServices);
+                        })),
                 );
         }
         let progress = self.job.as_ref().map(|job| {

@@ -4,15 +4,18 @@
 //! permission), Links (`links`: schemes several apps open, and the desktop's default for
 //! each), Appearance and Developer (`preferences`), Windows (`windows`: the size app windows
 //! open at), Speech (`tts`: text-to-speech engines and voices), Components (`components`:
-//! the parts downloaded separately: the WebView engine and Natural voices), About (`about`).
+//! the parts downloaded separately: the WebView engine, Natural voices and microG), Google
+//! Play services (`play_services`: microG's accounts and settings; in the sidebar only while
+//! microG is installed), About (`about`).
 //! The theme follows the effective night mode and font scale. Speech's "Get Natural voices"
 //! opens Components at Natural voices, and installing or removing them updates Speech.
 //!
 //! `droiduin-hub --install APK` opens the hub and installs `APK` as if it had been picked
 //! with "Install APK…" (for "open with" and headless tests, where the portal file chooser
-//! is unavailable). `--page apps|app:<package>|privacy|links|preferences|windows|speech|developer|components|components:<entry>|about`
+//! is unavailable). `--page apps|app:<package>|privacy|links|preferences|windows|speech|developer|components|components:<entry>|play-services|about`
 //! opens that page (`app:<package>`: the app's own page under Apps; `components:<entry>`:
-//! Components scrolled to that entry, `webview` or `natural`); apps' Android settings intents
+//! Components scrolled to that entry, `webview`, `natural` or `microg`; `play-services`:
+//! Components at microG's entry while microG isn't installed); apps' Android settings intents
 //! (`Settings.ACTION_*`, the text-to-speech settings, and `ACTION_INSTALL_TTS_DATA` at
 //! `components:natural`) arrive this way. `--install` without an APK (the desktop entry's
 //! `--install %f` launched from the menu) opens the hub.
@@ -33,6 +36,7 @@ mod language;
 mod links;
 mod packages;
 mod paths;
+mod play_services;
 mod preferences;
 mod prefs;
 mod privacy;
@@ -61,6 +65,7 @@ use crate::{
     brand::Logo,
     components::{self as component_page, ComponentsPage},
     links::LinksPage,
+    play_services::PlayServicesPage,
     preferences::{AppearancePage, DeveloperPage},
     prefs::Prefs,
     privacy::PrivacyPage,
@@ -78,11 +83,12 @@ enum Page {
     Speech,
     Developer,
     Components,
+    PlayServices,
     About,
 }
 
 impl Page {
-    const ALL: [Page; 9] = [
+    const ALL: [Page; 10] = [
         Page::Apps,
         Page::Privacy,
         Page::Links,
@@ -91,6 +97,7 @@ impl Page {
         Page::Speech,
         Page::Developer,
         Page::Components,
+        Page::PlayServices,
         Page::About,
     ];
 
@@ -104,6 +111,7 @@ impl Page {
             Page::Speech => "Speech",
             Page::Developer => "Developer",
             Page::Components => "Components",
+            Page::PlayServices => "Google Play services",
             Page::About => "About",
         }
     }
@@ -118,6 +126,7 @@ impl Page {
             Page::Speech => return gpui_kit_assets::IconName::Speech.into(),
             Page::Developer => IconName::SquareTerminal,
             Page::Components => IconName::Globe,
+            Page::PlayServices => IconName::CircleUser,
             Page::About => IconName::Info,
         }
         .into()
@@ -134,6 +143,7 @@ struct Hub {
     speech: Entity<SpeechPage>,
     developer: Entity<DeveloperPage>,
     components: Entity<ComponentsPage>,
+    play_services: Entity<PlayServicesPage>,
     about: Entity<AboutPage>,
     _subscriptions: Vec<gpui::Subscription>,
 }
@@ -159,10 +169,24 @@ impl Hub {
         self.show(page, cx);
     }
 
-    /// Switches to `page`.
-    fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+    /// Whether `page` is offered: Google Play services only while microG is installed.
+    fn offers(&self, page: Page, cx: &App) -> bool {
+        page != Page::PlayServices || self.components.read(cx).microg_installed()
+    }
+
+    /// Switches to `page`; to Components at microG's entry instead of Google Play services
+    /// while microG isn't installed.
+    fn show(&mut self, mut page: Page, cx: &mut Context<Self>) {
+        if !self.offers(page, cx) {
+            page = Page::Components;
+            self.components
+                .update(cx, |p, cx| p.focus(component_page::microg::KEY, cx));
+        }
         if page == Page::Speech {
             self.speech.update(cx, |p, cx| p.shown(cx));
+        }
+        if page == Page::PlayServices {
+            self.play_services.update(cx, |p, cx| p.shown(cx));
         }
         if self.page != page {
             eprintln!("hub: page {}", page.title());
@@ -174,22 +198,31 @@ impl Hub {
 
 impl Render for Hub {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let menu = SidebarMenu::new().children(Page::ALL.map(|page| {
-            SidebarMenuItem::new(page.title())
-                .icon(page.icon())
-                .active(self.page == page)
-                .on_click(cx.listener(move |hub, _, window, cx| {
-                    // Apps again, from an app's page: back to the list.
-                    if hub.page == page && page == Page::Apps {
-                        hub.apps.update(cx, |p, cx| p.show_list(cx));
-                        draw_now(window, cx);
-                    }
-                    if hub.page != page {
-                        hub.show(page, cx);
-                        draw_now(window, cx);
-                    }
-                }))
-        }));
+        // microG was removed (from the command line) while its page was showing.
+        if !self.offers(self.page, cx) {
+            self.page = Page::Components;
+        }
+        let pages = Page::ALL.into_iter().filter(|page| self.offers(*page, cx));
+        let menu = SidebarMenu::new().children(
+            pages
+                .map(|page| {
+                    SidebarMenuItem::new(page.title())
+                        .icon(page.icon())
+                        .active(self.page == page)
+                        .on_click(cx.listener(move |hub, _, window, cx| {
+                            // Apps again, from an app's page: back to the list.
+                            if hub.page == page && page == Page::Apps {
+                                hub.apps.update(cx, |p, cx| p.show_list(cx));
+                                draw_now(window, cx);
+                            }
+                            if hub.page != page {
+                                hub.show(page, cx);
+                                draw_now(window, cx);
+                            }
+                        }))
+                })
+                .collect::<Vec<_>>(),
+        );
         let content = match self.page {
             Page::Apps => self.apps.clone().into_any_element(),
             Page::Privacy => self.privacy.clone().into_any_element(),
@@ -199,6 +232,7 @@ impl Render for Hub {
             Page::Speech => self.speech.clone().into_any_element(),
             Page::Developer => self.developer.clone().into_any_element(),
             Page::Components => self.components.clone().into_any_element(),
+            Page::PlayServices => self.play_services.clone().into_any_element(),
             Page::About => self.about.clone().into_any_element(),
         };
         h_flex()
@@ -255,7 +289,7 @@ fn apply_theme(prefs: &Entity<Prefs>, base: BaseFontSizes, cx: &mut App) {
 }
 
 const USAGE: &str = "usage: droiduin-hub [--install APK] \
-    [--page apps|app:<package>|privacy|links|preferences|windows|speech|developer|components|components:<entry>|about]";
+    [--page apps|app:<package>|privacy|links|preferences|windows|speech|developer|components|components:<entry>|play-services|about]";
 
 /// What the command line asks for.
 #[derive(Debug, Default, PartialEq)]
@@ -277,6 +311,7 @@ fn parse_page(name: &str) -> Result<(Page, Option<String>), String> {
         "speech" => (Page::Speech, None),
         "developer" => (Page::Developer, None),
         "components" => (Page::Components, None),
+        "play-services" => (Page::PlayServices, None),
         "about" => (Page::About, None),
         _ => match (name.strip_prefix("app:"), name.strip_prefix("components:")) {
             (Some(package), _) if !package.is_empty() => (Page::Apps, Some(package.to_owned())),
@@ -327,6 +362,7 @@ fn message(args: &Args) -> Vec<String> {
             (Page::Speech, None) => "speech".into(),
             (Page::Developer, None) => "developer".into(),
             (Page::Components, None) => "components".into(),
+            (Page::PlayServices, None) => "play-services".into(),
             (Page::About, None) => "about".into(),
         };
         out.extend(["--page".to_owned(), name]);
@@ -418,7 +454,7 @@ fn main() {
             eprintln!("hub: page {}", page.title());
             let later = later.clone();
             let speech = cx.new(|cx| SpeechPage::new(&prefix, prefs.clone(), cx));
-            let components = cx.new(|cx| ComponentsPage::new(&prefix, prefs.clone(), window, cx));
+            let components = cx.new(|cx| ComponentsPage::new(&prefix, prefs.clone(), cx));
             let hub = cx.new(|cx| {
                 cx.spawn_in(window, async move |hub: gpui::WeakEntity<Hub>, cx| {
                     while let Ok(args) = later.recv().await {
@@ -441,6 +477,7 @@ fn main() {
                     speech: speech.clone(),
                     developer: cx.new(|cx| DeveloperPage::new(prefs.clone(), window, cx)),
                     components: components.clone(),
+                    play_services: cx.new(|cx| PlayServicesPage::new(window, cx)),
                     about: cx.new(|_| AboutPage::new(&prefix)),
                     _subscriptions: vec![
                         cx.subscribe_in(&apps, window, |hub, _, e: &ShowComponent, window, cx| {
@@ -458,14 +495,21 @@ fn main() {
                                 draw_now(window, cx);
                             },
                         ),
-                        cx.subscribe(
+                        cx.subscribe_in(
                             &components,
-                            |hub, _, e: &component_page::Event, cx| match e {
+                            window,
+                            |hub, _, e: &component_page::Event, window, cx| match e {
                                 component_page::Event::NaturalVoicesChanged => {
                                     hub.speech.update(cx, |p, cx| p.natural_voices_changed(cx))
                                 }
+                                component_page::Event::ShowPlayServices => {
+                                    hub.show(Page::PlayServices, cx);
+                                    draw_now(window, cx);
+                                }
                             },
                         ),
+                        // The sidebar offers Google Play services while microG is installed.
+                        cx.observe(&components, |_, _, cx| cx.notify()),
                     ],
                 }
             });
@@ -524,6 +568,10 @@ mod tests {
             page(&["--page", "components:natural"]),
             Ok(Some((Page::Components, Some("natural".into()))))
         );
+        assert_eq!(
+            page(&["--page", "play-services"]),
+            Ok(Some((Page::PlayServices, None)))
+        );
         assert!(parse(&["--page", "components:nope"]).is_err());
         assert_eq!(
             page(&["--page", "app:com.example.calc"]),
@@ -546,6 +594,7 @@ mod tests {
             &["--page", "links"],
             &["--page", "windows"],
             &["--page", "speech"],
+            &["--page", "play-services"],
             &["--page", "components:natural"],
             &[],
         ] {

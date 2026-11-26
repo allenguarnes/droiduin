@@ -78,31 +78,17 @@ use self::{
 };
 use super::{Broker, Id, Refusal, table::Table};
 
-// Calls to the activity manager (handle 0). Mirrored in framework/src/droiduin/app/AmClient.java.
-pub(crate) const ATTACH: u32 = 1;
-pub(crate) const DETACH: u32 = 2;
-pub(crate) const START_SERVICE: u32 = 3;
-pub(crate) const STOP_SERVICE: u32 = 4;
-pub(crate) const BIND_SERVICE: u32 = 5;
-pub(crate) const UNBIND_SERVICE: u32 = 6;
-pub(crate) const PUBLISH_SERVICE: u32 = 7;
-pub(crate) const REGISTER_RECEIVER: u32 = 8;
-pub(crate) const UNREGISTER_RECEIVER: u32 = 9;
-pub(crate) const BROADCAST: u32 = 10;
-pub(crate) const FINISH_RECEIVER: u32 = 11;
-pub(crate) const GET_PROVIDER: u32 = 12;
-pub(crate) const PUBLISH_PROVIDER: u32 = 13;
-pub(crate) const CHECK_PROVIDER: u32 = 14;
-pub(crate) const GRANT_URI: u32 = 15;
-pub(crate) const START_ACTIVITY: u32 = 16;
-pub(crate) const ACTIVITY_RESULT: u32 = 17;
-pub(crate) const CHECK_PERMISSION: u32 = 18;
-pub(crate) const BINDER_OWNER: u32 = 19;
-pub(crate) const REVOKE_URI: u32 = 20;
-pub(crate) const PENDING_REGISTER: u32 = 21;
-pub(crate) const PENDING_SEND: u32 = 22;
-pub(crate) const PENDING_INFO: u32 = 23;
-pub(crate) const PENDING_CANCEL: u32 = 24;
+// Calls to the activity manager (handle 0), and the reply statuses in the parcel (beside the
+// frame status, which stays OK): `system::am`, shared with the host's own client.
+pub(crate) use system::am::{
+    ACTIVITY_RESULT, ATTACH, BIND_SERVICE, BINDER_OWNER, BROADCAST, CHECK_PERMISSION,
+    CHECK_PROVIDER, DETACH, FINISH_RECEIVER, GET_PROVIDER, GRANT_URI, PENDING_CANCEL, PENDING_INFO,
+    PENDING_REGISTER, PENDING_SEND, PUBLISH_PROVIDER, PUBLISH_SERVICE, REGISTER_RECEIVER,
+    REVOKE_URI, START_ACTIVITY, START_SERVICE, STOP_SERVICE, UNBIND_SERVICE, UNREGISTER_RECEIVER,
+};
+use system::am::{
+    RESULT_DENIED, RESULT_FAILED, RESULT_NOT_FOUND, RESULT_OK, write_intent, write_intent_parcel,
+};
 // 25 to 34: the account manager's (`system::accounts`).
 
 // Calls from it: to an application thread...
@@ -120,12 +106,6 @@ const CONNECTED: u32 = 1;
 const DISCONNECTED: u32 = 2;
 const PERFORM_RECEIVE: u32 = 1;
 const SEND_RESULT: u32 = 1;
-
-// Reply statuses in the parcel (beside the frame status, which stays OK).
-const RESULT_OK: i32 = 0;
-const RESULT_NOT_FOUND: i32 = -1;
-const RESULT_DENIED: i32 = -2;
-const RESULT_FAILED: i32 = -3;
 
 /// The framework directory `droiduin run` exports to what it starts.
 const FRAMEWORK_ENV: &str = "DROIDUIN_FRAMEWORK";
@@ -838,7 +818,7 @@ impl Broker {
 
 /// Reads an intent summary (what `AmClient.writeIntent` writes before the Intent parcel). An
 /// app's summary never announces a fill-in intent: only the broker writes those
-/// ([`write_intent`]).
+/// (`system::am::write_intent`).
 fn read_intent(r: &mut Reader) -> Option<Intent> {
     let action = r.string()?;
     let data = r.string()?;
@@ -867,31 +847,6 @@ fn read_intent(r: &mut Reader) -> Option<Intent> {
         component: component_package.zip(component_class),
         flags,
     })
-}
-
-/// Writes an intent summary: what [`read_intent`] reads, except that `fill` may announce a
-/// fill-in intent after the Intent parcel: its `Intent.fillIn` flags and the index of its
-/// first object entry (its parcel's own entries count from there).
-fn write_intent(w: &mut Writer, intent: &Intent, fill: Option<(u32, usize)>) {
-    let (component_package, component_class) = match &intent.component {
-        Some((p, c)) => (Some(p.as_str()), Some(c.as_str())),
-        None => (None, None),
-    };
-    w.string(intent.action.as_deref())
-        .string(intent.data.as_deref())
-        .string(intent.mime.as_deref())
-        .string(intent.package.as_deref())
-        .string(component_package)
-        .string(component_class)
-        .int(intent.flags as i32)
-        .int(intent.categories.len() as i32);
-    for c in &intent.categories {
-        w.string(Some(c));
-    }
-    match fill {
-        Some((flags, first_object)) => w.int(flags as i32).int(first_object as i32),
-        None => w.int(-1),
-    };
 }
 
 /// A broker id as the two ints of a parcel `long`.

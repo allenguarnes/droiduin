@@ -39,6 +39,7 @@ mod launch;
 mod links;
 mod live_settings;
 mod manifest;
+mod microg;
 mod mpris;
 mod natives;
 mod ndk;
@@ -81,6 +82,7 @@ const USAGE: &str = "usage:
   droiduin exec [--vm <libjvm.so>] [-J<vm-option>]... <main-class> [args...]
   droiduin install [--framework <dir>] [--vm <libjvm.so>] [-J<vm-option>]... <app.apk> [<split.apk>...] | <bundle>
   droiduin list
+  droiduin microg device-check [on | off]
   droiduin run [--log] [--verbose] [--background [--process <name>]] [--framework <dir>] [--vm <libjvm.so>]
       [-J<vm-option>]... <package|app.apk>
       [--action <A>] [--data <uri|path>] [--type <mime>] [--component <class>]
@@ -102,6 +104,11 @@ that start is for, in place of the main one.
 
 accounts lists the accounts apps added (type, a tab, name; one per line), or removes one,
 through droiduin-system's account manager (secrets included).
+
+microg device-check turns microG's Google device check on or off, or prints which it is: on,
+microG downloads and runs Google's device-checking code (DroidGuard, SafetyNet) and registers
+this computer with Google as a device (check-in). microG makes the change itself (its setup
+service, started through droiduin-system).
 
 stop ends a running app and all its processes, even one that hangs (SIGTERM, then SIGKILL
 after 2 s); the hub then shows it as stopped, not crashed.
@@ -140,6 +147,7 @@ fn main() {
         Some("exec-native") => ndk::exec::run(&args[1..]),
         Some("install") => install::install(&args[1..]),
         Some("list") => install::list(&args[1..]),
+        Some("microg") => microg::run(&args[1..]),
         // Internal: the sandbox host runs it when an app's encoder cache is stale.
         Some("media-codecs") => ffmpeg::encoder_cache::run(&args[1..]),
         Some("run") => run::run(&args[1..]),

@@ -39,7 +39,7 @@ use super::{
     Caller, Outgoing, PERFORM_RECEIVE, Payload, RESULT_DENIED, RESULT_OK, SCHEDULE_RECEIVER,
     packages::SYSTEM_UID,
     parcel::{Reader, Writer},
-    read_id, read_intent, write_id, write_intent,
+    read_id, read_intent, write_id, write_intent, write_intent_parcel,
 };
 use crate::broker::{Broker, Id};
 
@@ -342,19 +342,7 @@ impl Broker {
         }
         let mut w = Writer::new();
         write_intent(&mut w, &intent, None);
-        // The Intent parcel (`Intent.writeToParcel`): action, no data Uri, type, identifier,
-        // flags, package, component, bounds, categories, selector, clip data, then extras.
-        w.string(Some(action))
-            .int(0)
-            .string(None)
-            .string(None)
-            .int(0)
-            .string(None)
-            .string(None)
-            .int(0)
-            .int(0)
-            .int(0)
-            .int(0);
+        write_intent_parcel(&mut w, &intent);
         match extras.is_empty() {
             true => w.int(-1),
             false => w.string_bundle(extras),
