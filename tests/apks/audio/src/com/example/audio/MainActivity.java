@@ -1,6 +1,10 @@
 package com.example.audio;
 
 import android.app.Activity;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.res.AssetFileDescriptor;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
@@ -604,8 +608,32 @@ public class MainActivity extends Activity {
         Log.d(TAG, "retriever ogg=" + ogg + " wav=" + w);
     }
 
-    private void volume() {
+    private void volume() throws InterruptedException {
+        // The ringer mode is sticky, as on a phone: registering hears it at once (Instagram's
+        // stories play muted until they do), and a change reaches the receiver.
+        IntentFilter ringerFilter = new IntentFilter(AudioManager.RINGER_MODE_CHANGED_ACTION);
+        Intent sticky = registerReceiver(null, ringerFilter);
+        int stickyMode = sticky == null ? -9
+                : sticky.getIntExtra(AudioManager.EXTRA_RINGER_MODE, -1);
+        StringBuilder heard = new StringBuilder();
+        CountDownLatch ringer = new CountDownLatch(2);
+        BroadcastReceiver receiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                heard.append(heard.length() == 0 ? "" : ",")
+                        .append(intent.getIntExtra(AudioManager.EXTRA_RINGER_MODE, -1))
+                        .append(isInitialStickyBroadcast() ? "i" : "");
+                ringer.countDown();
+            }
+        };
+        registerReceiver(receiver, ringerFilter);
         AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        am.setRingerMode(AudioManager.RINGER_MODE_VIBRATE);
+        boolean both = ringer.await(5, TimeUnit.SECONDS);
+        unregisterReceiver(receiver);
+        am.setRingerMode(AudioManager.RINGER_MODE_NORMAL);
+        Log.d(TAG, "ringer sticky=" + stickyMode + " heard=" + heard + " both=" + both
+                + " mode=" + am.getRingerMode());
         am.setStreamVolume(AudioManager.STREAM_MUSIC, 2, 0);
         int low = am.getStreamVolume(AudioManager.STREAM_MUSIC);
         am.setStreamVolume(AudioManager.STREAM_MUSIC, 5, 0);

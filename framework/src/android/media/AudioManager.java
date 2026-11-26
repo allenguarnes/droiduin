@@ -4,7 +4,8 @@ package android.media;
  * Audio service: stream volumes live in memory (AOSP defaults and maxima) and scale the
  * process's output per stream type (the desktop mixer stays the master volume: the default index
  * and above play at unity, lower indices attenuate down to mute). Focus requests are always
- * granted and isMusicActive is false.
+ * granted and isMusicActive is false. The ringer mode (normal until an app sets it) is also
+ * the sticky {@link #RINGER_MODE_CHANGED_ACTION} broadcast, as Android's audio service keeps it.
  *
  * <p>Devices are the built-in microphone and speaker (PipeWire's default source and sink); they
  * never come or go. For calls, the audio mode, the speakerphone flag and the communication
@@ -152,6 +153,17 @@ public class AudioManager {
             java.util.concurrent.Executor> mDeviceListeners = new java.util.LinkedHashMap<>();
 
     AudioManager() {
+        // Android's audio service publishes the ringer mode from boot as a sticky broadcast;
+        // apps read it on registering (Instagram's stories play muted until they know it).
+        droiduin.app.Broadcasts.stick(ringerModeIntent(mRingerMode));
+    }
+
+    /** The sticky {@link #RINGER_MODE_CHANGED_ACTION} for {@code mode}, as AudioService sends. */
+    private static android.content.Intent ringerModeIntent(int mode) {
+        android.content.Intent intent = new android.content.Intent(RINGER_MODE_CHANGED_ACTION);
+        intent.putExtra(EXTRA_RINGER_MODE, mode);
+        intent.addFlags(android.content.Intent.FLAG_RECEIVER_REPLACE_PENDING);
+        return intent;
     }
 
     /** The process's audio service. */
@@ -570,12 +582,23 @@ public class AudioManager {
     public boolean setPreferredMixerAttributes(android.media.AudioAttributes p0, android.media.AudioDeviceInfo p1, android.media.AudioMixerAttributes p2) {
         return false;
     }
+    @SuppressWarnings("deprecation")
     public void setRingerMode(int p0) {
         if (p0 < RINGER_MODE_SILENT || p0 > RINGER_MODE_NORMAL) {
             throw new IllegalArgumentException("Bad ringer mode " + p0);
         }
+        int old;
         synchronized (mLock) {
+            old = mRingerMode;
             mRingerMode = p0;
+        }
+        if (old != p0) {
+            android.app.Application app = droiduin.app.Services.application();
+            if (app != null) {
+                app.sendStickyBroadcast(ringerModeIntent(p0));
+            } else {
+                droiduin.app.Broadcasts.stick(ringerModeIntent(p0));
+            }
         }
     }
     @Deprecated public void setRouting(int p0, int p1, int p2) {
