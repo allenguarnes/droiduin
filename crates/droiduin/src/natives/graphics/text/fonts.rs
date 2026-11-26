@@ -6,7 +6,7 @@
 //! so not bundled) and unknown families to the system font manager (fontconfig). The bundled
 //! files load from the directory [`set_dir`] names (`target/framework/fonts`, the
 //! `droiduin.fonts` property); without it every family comes from fontconfig. Scripts the face
-//! lacks fall back to fontconfig at shaping time ([`fallback`]).
+//! lacks fall back to fontconfig at shaping time (`fallback`).
 //!
 //! Font files an app loads (`Typeface.createFromAsset`, `Font.Builder`, ...) become faces of
 //! their own ([`typeface_from_data`]), once per file: loading the same bytes again reuses the
@@ -681,11 +681,6 @@ impl FontKey {
 thread_local! {
     static FONTS: RefCell<(Vec<(FontKey, Font)>, usize)> =
         RefCell::new((Vec::with_capacity(FONT_CACHE), 0));
-}
-
-/// The system font manager, for scripts the requested face lacks.
-pub(super) fn fallback() -> FontMgr {
-    mgr().clone()
 }
 
 /// The font for `key`, or `None` for an unknown typeface id.
