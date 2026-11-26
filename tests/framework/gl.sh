@@ -93,9 +93,12 @@ grep -q '^D/Gl: gl center #ff9800 corner #2e7d32 error 0x0$' "$headless" ||
     fail "headless GL pixels" "$headless"
 
 # ---- 1a. headless snapshot: SurfaceView content under the window's holes ----
+# The snapshot waits for both surfaces' first frames (their threads draw whenever the machine
+# lets them); snapshot_max_ms keeps a loaded machine from cutting that wait short.
 snap=$root/snapshot.png
 DROIDUIN_ROOT="$root/prefix" timeout 60 target/debug/droiduin run --framework target/framework \
-    -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 "-J-Ddroiduin.snapshot=$PWD/$snap" "$apk" \
+    -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 -J-Ddroiduin.snapshot_max_ms=30000 \
+    "-J-Ddroiduin.snapshot=$PWD/$snap" "$apk" \
     > "$root/snapshot.log" 2>&1 || fail "snapshot run" "$root/snapshot.log"
 [ -f "$snap" ] || fail "no snapshot" "$root/snapshot.log"
 # expect-pixel for a PNG: <x> <y> <#rrggbb> triples, each within 4 per channel. With
@@ -218,6 +221,7 @@ cat "$headless" "$root/snapshot.log" "$es1" >> "$log"
 clipsnap=$root/clip-snapshot.png
 DROIDUIN_ROOT="$root/prefix" timeout 60 target/debug/droiduin run --framework target/framework \
     -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 -J-Dgl.clip=1 \
+    -J-Ddroiduin.snapshot_max_ms=30000 \
     "-J-Ddroiduin.snapshot=$PWD/$clipsnap" "$apk" > "$root/clip-snapshot.log" 2>&1 ||
     fail "clip snapshot run" "$root/clip-snapshot.log"
 java "$root/Probe.java" "$clipsnap" 70 95 '#1565c0' 170 95 '#ff9800' 300 95 '#fafafa' \
