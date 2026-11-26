@@ -31,7 +31,7 @@ export DROIDUIN_HOST=none
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/formats/build.sh > /dev/null
-cargo build -q
+sh tests/build.sh
 
 root=target/framework-tests/formats
 apk=tests/apks/formats/build/formats.apk

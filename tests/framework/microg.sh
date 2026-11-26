@@ -20,7 +20,7 @@ export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/gms/build.sh > /dev/null 2>&1
-cargo build -q -p droiduin
+sh tests/build.sh -p droiduin
 
 t=$PWD/target/framework-tests/microg
 b=tests/apks/gms/build

@@ -27,8 +27,8 @@ fi
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 [ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
 sh tests/apks/a11y/build.sh > /dev/null
-cargo build -q -p droiduin
-cargo build -q -p dbus-lite --example atspi_probe
+sh tests/build.sh -p droiduin
+sh tests/build.sh -p dbus-lite --example atspi_probe
 probe=target/debug/examples/atspi_probe
 
 root=$PWD/target/framework-tests/a11y

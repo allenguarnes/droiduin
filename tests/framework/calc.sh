@@ -23,7 +23,7 @@ fw=target/framework
 [ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
 [ -f "$fw/framework-res.apk" ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/calc/build.sh > /dev/null
-cargo build -q
+sh tests/build.sh
 
 # A fresh prefix, so the translation is never a stale cached one.
 root=target/framework-tests/calc

@@ -48,7 +48,7 @@ echo "ok: neostore (first frame drawn, $edges edge lines)"
 
 [ "${NEOSTORE_NETWORK:-}" = 1 ] || exit 0
 command -v cage > /dev/null || { echo "skip: network step needs cage"; exit 0; }
-cargo build -q -p wl-inject
+sh tests/build.sh -p wl-inject
 root=$PWD/$dir
 editor=org.billthefarmer.editor
 diary=org.billthefarmer.diary

@@ -16,7 +16,7 @@ profile=debug
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/audio/build.sh > /dev/null
-if [ $profile = release ]; then cargo build -q --release -p droiduin; else cargo build -q -p droiduin; fi
+if [ $profile = release ]; then sh tests/build.sh --release -p droiduin; else sh tests/build.sh -p droiduin; fi
 
 root=$PWD/target/framework-tests/audio-pipewire
 # Socket paths must fit in 108 bytes, so the runtime dir sits right under target/.

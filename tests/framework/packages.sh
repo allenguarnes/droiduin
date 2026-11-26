@@ -42,7 +42,7 @@ export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/packages/build.sh > /dev/null
 sh tests/apks/dexload/build.sh > /dev/null
-cargo build -q -p droiduin -p wl-inject
+sh tests/build.sh -p droiduin -p wl-inject
 
 t=$PWD/target/framework-tests/packages
 pkg=com.example.packages

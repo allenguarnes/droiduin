@@ -60,7 +60,7 @@ unset WAYLAND_DISPLAY DISPLAY
 sh tests/apks/ipc-b/build.sh > /dev/null
 sh tests/apks/ipc-a/build.sh > /dev/null
 sh tests/apks/ipc-c/build.sh > /dev/null
-cargo build -q -p droiduin -p system -p wl-inject
+sh tests/build.sh -p droiduin -p system -p wl-inject
 
 t=$PWD/target/framework-tests/ipc
 rm -rf "$t"

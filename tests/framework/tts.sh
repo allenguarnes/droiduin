@@ -30,8 +30,8 @@ export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/tts/build.sh > /dev/null
-cargo build -q -p droiduin -p speech
-cargo build -q -p speech --example fake_speechd
+sh tests/build.sh -p droiduin -p speech
+sh tests/build.sh -p speech --example fake_speechd
 
 root=$PWD/target/framework-tests/tts
 apk=$PWD/tests/apks/tts/build/tts.apk

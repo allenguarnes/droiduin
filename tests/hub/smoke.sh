@@ -78,7 +78,7 @@ if [ -z "${HUB_SMOKE_SESSION:-}" ] && [ -n "$registryd" ] && command -v dbus-run
     HUB_SMOKE_SESSION=1 exec dbus-run-session --config-file=tests/hub/bus.conf -- sh "$self"
 fi
 
-cargo build -q -p hub -p droiduin -p speech -p wl-inject
+sh tests/build.sh -p hub -p droiduin -p speech -p wl-inject
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/hello/build.sh > /dev/null

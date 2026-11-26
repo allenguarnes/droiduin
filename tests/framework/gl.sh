@@ -56,7 +56,7 @@ export DROIDUIN_HOST=none
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 [ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
 sh tests/apks/gl/build.sh > /dev/null
-cargo build -q -p droiduin -p wl-inject
+sh tests/build.sh -p droiduin -p wl-inject
 apk=tests/apks/gl/build/gl.apk
 
 root=target/framework-tests/gl

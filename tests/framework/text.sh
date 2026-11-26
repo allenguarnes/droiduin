@@ -14,6 +14,6 @@ out=target/texttest
 rm -rf "$out" && mkdir -p "$out/classes"
 javac --release 21 -XDignore.symbol.file -nowarn -cp "$fw/framework.jar" -d "$out/classes" \
     tests/framework/text/TextTest.java
-cargo build -q --release -p droiduin
+sh tests/build.sh --release -p droiduin
 target/release/droiduin exec "-J-Djava.class.path=$fw/framework.jar:$out/classes" \
     -J-Djava.awt.headless=true "-J-Ddroiduin.fonts=$fw/fonts" TextTest "$out"

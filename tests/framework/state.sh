@@ -18,7 +18,7 @@ export DROIDUIN_HOST=none
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/state/build.sh > /dev/null
-cargo build -q -p droiduin -p wl-inject
+sh tests/build.sh -p droiduin -p wl-inject
 
 root=target/framework-tests/state
 rm -rf "$root" && mkdir -p "$root"

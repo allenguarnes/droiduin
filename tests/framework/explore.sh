@@ -12,7 +12,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 sh tests/apks/popup/build.sh > /dev/null
 sh tests/apks/scroll/build.sh > /dev/null
-cargo build -q -p droiduin
+sh tests/build.sh -p droiduin
 out=target/framework-tests/explore
 rm -rf "$out" && mkdir -p "$out"
 export DROIDUIN_BIN="$PWD/target/debug/droiduin"

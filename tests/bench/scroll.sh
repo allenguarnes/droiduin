@@ -57,9 +57,9 @@ apks=target/apks/compat
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 [ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
 if [ "$profile" = release ]; then
-    cargo build -q --release -p droiduin -p wl-inject
+    sh tests/build.sh --release -p droiduin -p wl-inject
 else
-    cargo build -q -p droiduin -p wl-inject
+    sh tests/build.sh -p droiduin -p wl-inject
 fi
 bin=target/$profile
 base=target/bench/scroll

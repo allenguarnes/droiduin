@@ -21,7 +21,7 @@ fw=target/framework
 [ -f "$fw/framework-res.apk" ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/hello/build.sh > /dev/null
 sh tests/apks/views/build.sh > /dev/null
-cargo build -q
+sh tests/build.sh
 
 root=target/framework-tests/hello
 rm -rf "$root" && mkdir -p "$root"

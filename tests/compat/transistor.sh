@@ -20,7 +20,7 @@ apk=target/apks/compat/${pkg}_118.apk
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 [ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
-cargo build -q --release -p droiduin
+sh tests/build.sh --release -p droiduin
 droiduin=$PWD/target/release/droiduin
 fw=$PWD/target/framework
 

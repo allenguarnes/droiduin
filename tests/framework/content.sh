@@ -35,7 +35,7 @@ export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/content/build.sh > /dev/null
-cargo build -q
+sh tests/build.sh
 
 root=target/framework-tests/content
 apk=tests/apks/content/build/content.apk

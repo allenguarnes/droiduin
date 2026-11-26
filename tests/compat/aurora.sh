@@ -19,7 +19,7 @@ apk=${AURORA_APK:-$HOME/Downloads/com.aurora.store_76.apk}
 command -v cage > /dev/null || { echo "skip: cage not installed"; exit 0; }
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
-cargo build -q -p droiduin -p wl-inject
+sh tests/build.sh -p droiduin -p wl-inject
 
 pkg=com.aurora.store
 root=$PWD/target/compat/aurora
