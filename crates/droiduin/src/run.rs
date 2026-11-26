@@ -476,6 +476,11 @@ pub(crate) fn class_path(framework: &Path, libraries: &[PathBuf]) -> OsString {
 ///   of that heap before its first collection: -7 / -10 / -21 / -17 MB, first frame and
 ///   scroll frame times unchanged (two or three young pauses of ~1-3 ms at startup instead
 ///   of none). The maximum heap, which apps read, is unchanged.
+/// - `-XX:TrimNativeHeapInterval=5000`: every 5 s a VM thread returns the C library heap's
+///   free memory to the OS (`malloc_trim`; it pauses during safepoints). malloc otherwise keeps
+///   what the process freed after a peak, mostly C2's compiler arenas (peaking at ~70 MB):
+///   -5 / -23 / -65 / -43 MB. A trim takes 1-1.5 ms off the app's threads; first frame and
+///   scroll frame times unchanged.
 ///
 /// Measured and not adopted: `-XX:G1PeriodicGCInterval` (its concurrent cycles grow and touch
 /// a small heap: +2..6 MB), `-XX:+UseCompactObjectHeaders` (live heaps are 13-25 MB, so it
@@ -484,7 +489,7 @@ pub(crate) fn class_path(framework: &Path, libraries: &[PathBuf]) -> OsString {
 /// resident). Earlier, on calc and for startup: `-XX:+UseSerialGC` (raised RSS),
 /// `-XX:TieredStopAtLevel=1` (46% slower CPU work), `-XX:-UsePerfData`, `-Xss256k`,
 /// `-XX:MaxMetaspaceSize`.
-pub(crate) const VM_FLAGS: &[&str] = &["-Xms16m"];
+pub(crate) const VM_FLAGS: &[&str] = &["-Xms16m", "-XX:TrimNativeHeapInterval=5000"];
 
 /// Starts a VM with `class_path` (see [`class_path`]; apps load through their own class
 /// loader), with the framework resources beside it, then [`VM_FLAGS`], then `opts`.
