@@ -275,7 +275,10 @@ pub fn run(args: &[String]) -> Result<()> {
         crate::app_log::start(file, verbose());
     }
     let aot = cds::AotCache::new(&app_dir, &java_home, &class_path, &jar.path, &vm_args.opts);
-    let (mut opts, mut cds) = aot.opts(jar.current, headless)?;
+    let (mut opts, mut cds, recorded) = aot.opts(jar.current, headless)?;
+    if let Some(recorded) = recorded {
+        supervisor::recording(recorded);
+    }
     // Wall-clock launch time, for the framework's time-to-first-frame log.
     opts.push(format!("-Ddroiduin.launch_ms={}", launched.as_millis()));
     // The package's uid (Process.myUid); an APK file run without an install has the first

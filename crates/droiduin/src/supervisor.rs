@@ -19,7 +19,9 @@
 //! whole app (a force stop from the hub or `droiduin stop`, or the "not responding"
 //! prompt's Force quit, [`stop`]): every app process gets SIGTERM, and SIGKILL after
 //! [`STOP_GRACE`] (or SIGKILL at once when its one-byte body is 1), and the supervisor exits
-//! as if SIGTERM had ended the app, which the hub shows as stopped, not crashed.
+//! as if SIGTERM had ended the app, which the hub shows as stopped, not crashed. The process
+//! that records the app's AOT cache ([`recording`]) gets [`RECORDING_GRACE`] instead: its VM
+//! writes the training data as it exits, and killed during that, the app gets no cache.
 //!
 //! [`CLOSING`] keeps that Force quit within reach when the process that should answer it
 //! freezes whole (stopped, ptrace-suspended, its prompt thread blocked): while a close the
@@ -52,7 +54,8 @@
 //! `prefix::last_exit`), with the crash's reason from the app's log.
 
 use std::{
-    fs, io,
+    fs,
+    io::{self, Write as _},
     os::fd::{AsFd as _, AsRawFd as _, FromRawFd as _, OwnedFd, RawFd},
     path::PathBuf,
     sync::{
@@ -76,6 +79,13 @@ pub(crate) const STOP: u16 = u16::MAX - 1;
 pub(crate) const CLOSING: u16 = u16::MAX - 2;
 /// How long a stop waits for the app's processes to end on SIGTERM before killing them.
 const STOP_GRACE: Duration = Duration::from_secs(2);
+/// The same for the process that records the AOT cache (`cds`), whose VM writes the training
+/// data once SIGTERM has run its shutdown hooks. Measured headless on a 16-thread desktop,
+/// from the stop to the run's exit: NewPipe 1.6-1.9 s (56 MB of training data), Telegram
+/// 2.5 s (108 MB). Six times the longest, for slower machines, larger apps and longer
+/// sessions, and still a wait a user who asked for a stop sits through; past it the
+/// recording is given up (the next launch records again).
+pub(crate) const RECORDING_GRACE: Duration = Duration::from_secs(15);
 /// How often a process with a close pending says so.
 pub(crate) const CLOSING_EVERY: Duration = Duration::from_millis(500);
 /// How long a process with a close pending may stay silent before the app is stopped.
@@ -170,6 +180,17 @@ pub(crate) fn stop(now: bool) -> io::Result<()> {
     let mut msg = STOP.to_le_bytes().to_vec();
     msg.push(now as u8);
     send_on(&channel()?.control, &msg, 0)
+}
+
+/// Where the supervisor notes that the recording process's VM exited (see [`recording`]).
+static RECORDED: OnceLock<fs::File> = OnceLock::new();
+
+/// Says that the first main process of the run this process is about to supervise records
+/// the app's AOT cache (`cds`): a stop gives it [`RECORDING_GRACE`], and once it has exited
+/// by itself, its exit work done, the supervisor writes a byte to `recorded`. A file and not
+/// a path: a sandbox's supervisor does not see the host's paths.
+pub(crate) fn recording(recorded: fs::File) {
+    let _ = RECORDED.set(recorded);
 }
 
 /// Tells the supervisor whether a close the user asked for is still unanswered in this
@@ -321,6 +342,8 @@ struct Child {
     inbox: OwnedFd,
     /// A close is pending in it: the app is stopped unless it says so again before this.
     closing: Option<Instant>,
+    /// It records the AOT cache (see [`recording`]).
+    recording: bool,
 }
 
 struct Supervisor<'a> {
@@ -452,8 +475,16 @@ impl Supervisor<'_> {
         else {
             return; // an orphan
         };
-        self.children[i] = None;
+        let child = self.children[i].take();
         TARGETS[i].store(0, Ordering::Relaxed);
+        // Killed, its VM wrote no training data, or part of it.
+        if child.is_some_and(|c| c.recording)
+            && libc::WIFEXITED(status)
+            && let Some(mut recorded) = RECORDED.get()
+            && let Err(e) = recorded.write_all(b"1")
+        {
+            eprintln!("W/droiduin: AOT cache: recording not noted: {e}");
+        }
         self.status = exit_code(status);
         eprintln!(
             "I/droiduin: process {} (pid {pid}) exited with {}",
@@ -573,21 +604,15 @@ impl Supervisor<'_> {
         );
         if !now {
             self.kill_all(libc::SIGTERM);
-            let deadline = Instant::now() + STOP_GRACE;
-            while self.children.iter().any(Option::is_some) {
-                let left = deadline.saturating_duration_since(Instant::now());
-                if left.is_zero() {
-                    break;
+            let asked = Instant::now();
+            self.await_exits(asked + STOP_GRACE, false);
+            if self.children.iter().flatten().any(|c| c.recording) {
+                eprintln!("I/droiduin: waiting for the AOT cache's recording");
+                for c in self.children.iter().flatten().filter(|c| !c.recording) {
+                    // SAFETY: kill(2) of our own child, not yet reaped.
+                    unsafe { libc::kill(c.pid, libc::SIGKILL) };
                 }
-                let mut fds: Vec<libc::pollfd> = self
-                    .children
-                    .iter()
-                    .flatten()
-                    .map(|c| pollfd(c.pidfd.as_raw_fd()))
-                    .collect();
-                // SAFETY: poll(2) on a live array of its length.
-                unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, left.as_millis() as i32) };
-                self.reap();
+                self.await_exits(asked + RECORDING_GRACE, true);
             }
         }
         self.kill_all(libc::SIGKILL);
@@ -599,6 +624,27 @@ impl Supervisor<'_> {
             {}
         }
         finish(128 + libc::SIGTERM)
+    }
+
+    /// Waits until `deadline` for the app processes to end, or with `recording` for the one
+    /// that records the AOT cache.
+    fn await_exits(&mut self, deadline: Instant, recording: bool) {
+        loop {
+            let mut fds: Vec<libc::pollfd> = self
+                .children
+                .iter()
+                .flatten()
+                .filter(|c| c.recording || !recording)
+                .map(|c| pollfd(c.pidfd.as_raw_fd()))
+                .collect();
+            let left = deadline.saturating_duration_since(Instant::now());
+            if fds.is_empty() || left.is_zero() {
+                return;
+            }
+            // SAFETY: poll(2) on a live array of its length.
+            unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, left.as_millis() as i32) };
+            self.reap();
+        }
     }
 
     fn kill_all(&self, sig: i32) {
@@ -653,6 +699,8 @@ impl Supervisor<'_> {
             std::process::exit(1);
         }
         TARGETS[index].store(pid, Ordering::Relaxed);
+        // As `run` decides it for the process itself: the run's first main process.
+        let recording = index == 0 && !self.started[0] && RECORDED.get().is_some();
         self.started[index] = true;
         self.children[index] = Some(Child {
             pid,
@@ -660,6 +708,7 @@ impl Supervisor<'_> {
             pidfd: unsafe { OwnedFd::from_raw_fd(pidfd) },
             inbox: ours,
             closing: None,
+            recording,
         });
         eprintln!("I/droiduin: process {name} started (pid {pid})");
         None
