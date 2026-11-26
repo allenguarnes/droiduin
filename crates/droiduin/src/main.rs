@@ -16,6 +16,7 @@ mod a11y;
 mod accounts;
 mod apk_set;
 mod app_locales;
+mod app_scope;
 mod audio;
 mod broker;
 mod bundle;
