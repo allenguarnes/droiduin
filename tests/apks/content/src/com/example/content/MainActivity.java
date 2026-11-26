@@ -10,6 +10,7 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SearchRecentSuggestionsProvider;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.AssetFileDescriptor;
@@ -33,6 +34,7 @@ import android.provider.CallLog;
 import android.provider.ContactsContract;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
+import android.provider.SearchRecentSuggestions;
 import android.provider.Telephony;
 import android.provider.UserDictionary;
 import android.util.Log;
@@ -121,6 +123,7 @@ public class MainActivity extends Activity {
         permissions();
         fillIn();
         resolveType();
+        recentSuggestions();
         systemProviders();
         documents();
         parcels();
@@ -727,6 +730,43 @@ public class MainActivity extends Activity {
         public int update(Uri uri, ContentValues values, String selection, String[] args) {
             return 0;
         }
+    }
+
+    /** The app's recent search suggestions, as SearchView suggests them. */
+    public static final class Recent extends SearchRecentSuggestionsProvider {
+        public Recent() {
+            setupSuggestions("com.example.content.recent", DATABASE_MODE_QUERIES);
+        }
+    }
+
+    /** SearchRecentSuggestions: a query saved (in the background), suggested, cleared. */
+    private void recentSuggestions() {
+        SearchRecentSuggestions recent = new SearchRecentSuggestions(this,
+                "com.example.content.recent", SearchRecentSuggestionsProvider.DATABASE_MODE_QUERIES);
+        recent.saveRecentQuery("lofi beats", null);
+        Uri suggest = Uri.parse("content://com.example.content.recent/search_suggest_query");
+        String text = null;
+        for (int i = 0; i < 100 && text == null; i++) {
+            try (Cursor c = getContentResolver().query(suggest, null, null,
+                    new String[] {"lofi"}, null)) {
+                if (c.moveToFirst()) {
+                    text = c.getString(c.getColumnIndexOrThrow("suggest_text_1"));
+                }
+            }
+            if (text == null) {
+                try {
+                    Thread.sleep(20);
+                } catch (InterruptedException e) {
+                    break;
+                }
+            }
+        }
+        recent.clearHistory();
+        int left = -1;
+        try (Cursor c = getContentResolver().query(suggest, null, null, new String[] {""}, null)) {
+            left = c.getCount();
+        }
+        Log.d(TAG, "recentSuggestions suggested=" + text + " cleared=" + (left == 0));
     }
 
     /** Intent.resolveType through the app's provider. */
