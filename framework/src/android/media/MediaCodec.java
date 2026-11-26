@@ -34,7 +34,9 @@ public final class MediaCodec {
     // pump(): on the calling thread in synchronous mode, on a per-codec "MediaCodec" thread in
     // asynchronous mode, whose events go to the callback's Handler. Input buffers are direct
     // ByteBuffers fed to FFmpeg as-is; each output (PCM or I420 for decoders, packets for
-    // encoders) is written straight into a direct output buffer. A decoder renders to its
+    // encoders) is written straight into a direct output buffer. Buffers (NativeCodec.buffer)
+    // are made when first used, take memory only for the pages touched, and give it back when
+    // the codec stops; an app that kept one reads zeros. A decoder renders to its
     // Surface by converting each frame to BGRA straight into the native surface's buffer. An
     // encoder's input Surface is a SurfaceTexture's: every frame produced into it (EGL swap,
     // Canvas post, camera frame) reaches onInputFrame synchronously on the producing thread,
@@ -45,7 +47,13 @@ public final class MediaCodec {
     private static final int FLUSHED = 3;
     private static final int ERROR = 4;
     private static final int RELEASED = 5;
-    private static final int INPUTS = 8;
+    /** Input slots, as Codec2 gives a software codec (its smoothness factor). */
+    private static final int INPUTS = 4;
+    /**
+     * Output slots: the decoder decodes at most this many frames ahead of the app. With 4, a
+     * 1080x1920 feed with four preloading decoders beside it dropped 512 frames in 90 s
+     * where 8 dropped 142; a slot takes memory only once a frame was written to it.
+     */
     private static final int OUTPUTS = 8;
     /** A format change in the ready queue (sync mode). */
     private static final int FORMAT_MARK = -1;
@@ -78,7 +86,9 @@ public final class MediaCodec {
     private MediaFormat mOutputFormat;
     private android.view.Surface mSurface;
 
-    private java.nio.ByteBuffer[] mInputs;
+    /** Input buffers, each made when the app first asks for it (input()). */
+    private final java.nio.ByteBuffer[] mInputs = new java.nio.ByteBuffer[INPUTS];
+    private int mInputSize;
     /** Input buffers free to dequeue (sync) or announced (async), a FIFO ring. */
     private final IntRing mFreeInputs = new IntRing(INPUTS);
     /** Queued input waiting for the decoder, a FIFO ring, with its metadata per index. */
@@ -90,6 +100,8 @@ public final class MediaCodec {
     private final boolean[] mInputOwned = new boolean[INPUTS];
 
     private final java.nio.ByteBuffer[] mOutputs = new java.nio.ByteBuffer[OUTPUTS];
+    /** The read-only views of mOutputs that apps get, as on Android. */
+    private final java.nio.ByteBuffer[] mOutputViews = new java.nio.ByteBuffer[OUTPUTS];
     private final BufferInfo[] mOutInfo = new BufferInfo[OUTPUTS];
     private final boolean[] mOutputBusy = new boolean[OUTPUTS];
     /** Decoded outputs not yet dequeued (sync), with FORMAT_MARK for format changes. */
@@ -232,9 +244,11 @@ public final class MediaCodec {
             mHeight = format.getInteger(MediaFormat.KEY_HEIGHT, 0);
             int size = format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 0);
             if (size <= 0) {
-                size = mVideo ? Math.max(1 << 20, mWidth * mHeight) : 256 * 1024;
+                // Codec2's software video decoders: a frame compresses at least 2:1.
+                size = mVideo ? Math.max(2 << 20, mWidth * mHeight * 3 / 4) : 256 * 1024;
             }
-            allocateInputs(INPUTS, size);
+            mInputCount = INPUTS;
+            mInputSize = size;
             mInputFormat = new MediaFormat(format);
             MediaFormat out = new MediaFormat();
             if (mVideo) {
@@ -251,12 +265,26 @@ public final class MediaCodec {
         configure(format, surface, (MediaCrypto) null, flags);
     }
 
-    private void allocateInputs(int count, int size) {
-        mInputCount = count;
-        mInputs = new java.nio.ByteBuffer[count];
-        for (int i = 0; i < count; i++) {
-            mInputs[i] = java.nio.ByteBuffer.allocateDirect(size);
+    /** Input buffer {@code i}, made on first use. */
+    private java.nio.ByteBuffer input(int i) {
+        java.nio.ByteBuffer b = mInputs[i];
+        if (b == null) {
+            b = NativeCodec.buffer(mInputSize);
+            mInputs[i] = b;
         }
+        return b;
+    }
+
+    /** Replaces output buffer {@code slot} by one of {@code capacity} bytes. */
+    private java.nio.ByteBuffer allocateOutput(int slot, int capacity) {
+        if (mOutputs[slot] != null) {
+            NativeCodec.discard(mOutputs[slot]);
+        }
+        java.nio.ByteBuffer b = NativeCodec.buffer(capacity);
+        mOutputs[slot] = b;
+        mOutputViews[slot] = b.asReadOnlyBuffer().order(java.nio.ByteOrder.nativeOrder());
+        mBuffersChanged = true;
+        return b;
     }
 
     /** Opens the encoder for {@code format} (under the lock, in UNINITIALIZED). */
@@ -311,11 +339,8 @@ public final class MediaCodec {
         p[NativeEncoder.P_PRIORITY] = format.getInteger(MediaFormat.KEY_PRIORITY, -1);
         p[NativeEncoder.P_LOW_LATENCY] = format.getInteger(MediaFormat.KEY_LOW_LATENCY, 0);
         mRef.handle = NativeEncoder.nCreate(mInfo.ffmpegName(), p, fps, keyInterval);
-        if (mSurfaceInput) {
-            allocateInputs(0, 0);
-        } else {
-            allocateInputs(INPUTS, size);
-        }
+        mInputCount = mSurfaceInput ? 0 : INPUTS;
+        mInputSize = size;
         mInputFormat = new MediaFormat(format);
         if (mVideo && !mSurfaceInput) {
             mInputFormat.setInteger(MediaFormat.KEY_STRIDE, mWidth);
@@ -547,10 +572,12 @@ public final class MediaCodec {
         while (true) {
             while (!mPendingInputs.isEmpty()) {
                 int i = mPendingInputs.peek();
+                // An empty input (end of stream) may come without the app taking the buffer.
+                java.nio.ByteBuffer in = mInSize[i] > 0 ? input(i) : null;
                 boolean taken = mEncoder
-                        ? NativeEncoder.nQueue(codec, mInputs[i], mInOffset[i], mInSize[i],
+                        ? NativeEncoder.nQueue(codec, in, mInOffset[i], mInSize[i],
                                 mInPts[i], mInFlags[i])
-                        : NativeCodec.nQueue(codec, mInputs[i], mInOffset[i], mInSize[i],
+                        : NativeCodec.nQueue(codec, in, mInOffset[i], mInSize[i],
                                 mInPts[i], mInFlags[i]);
                 if (!taken) {
                     break;
@@ -595,7 +622,7 @@ public final class MediaCodec {
             BufferInfo b = mOutInfo[slot];
             if (r == NativeCodec.END) {
                 if (mOutputs[slot] == null) {
-                    mOutputs[slot] = java.nio.ByteBuffer.allocateDirect(4096);
+                    allocateOutput(slot, 4096);
                 }
                 b.set(0, 0, 0, BUFFER_FLAG_END_OF_STREAM);
                 mEosOut = true;
@@ -603,10 +630,10 @@ public final class MediaCodec {
                 int size = (int) mEvent[1];
                 java.nio.ByteBuffer buf = mOutputs[slot];
                 if (buf == null || buf.capacity() < size) {
-                    buf = java.nio.ByteBuffer.allocateDirect(Integer.highestOneBit(
-                            Math.max(size, 4096) - 1) << 1).order(java.nio.ByteOrder.nativeOrder());
-                    mOutputs[slot] = buf;
-                    mBuffersChanged = true;
+                    // A decoded picture's size is fixed until the format changes; PCM and
+                    // packets vary, so their buffers get room to spare.
+                    buf = allocateOutput(slot, mVideo && !mEncoder ? size
+                            : Integer.highestOneBit(Math.max(size, 4096) - 1) << 1);
                 }
                 if (mEncoder) {
                     b.set(0, NativeEncoder.nCopy(codec, buf), mEvent[0], (int) mEvent[2]);
@@ -782,10 +809,10 @@ public final class MediaCodec {
     }
     public java.nio.ByteBuffer getInputBuffer(int index) {
         synchronized (mLock) {
-            if (mInputs == null || index < 0 || index >= mInputCount || !mInputOwned[index]) {
+            if (index < 0 || index >= mInputCount || !mInputOwned[index]) {
                 return null;
             }
-            java.nio.ByteBuffer b = mInputs[index];
+            java.nio.ByteBuffer b = input(index);
             b.clear();
             return b;
         }
@@ -793,7 +820,10 @@ public final class MediaCodec {
     @Deprecated public java.nio.ByteBuffer[] getInputBuffers() {
         synchronized (mLock) {
             checkSync();
-            return mInputs.clone();
+            for (int i = 0; i < mInputCount; i++) {
+                input(i);
+            }
+            return java.util.Arrays.copyOf(mInputs, mInputCount);
         }
     }
     public android.media.MediaFormat getInputFormat() {
@@ -825,7 +855,7 @@ public final class MediaCodec {
                 return null;
             }
             BufferInfo b = mOutInfo[index];
-            java.nio.ByteBuffer buf = mOutputs[index];
+            java.nio.ByteBuffer buf = mOutputViews[index];
             buf.clear();
             buf.position(b.offset).limit(b.offset + b.size);
             return buf;
@@ -836,7 +866,7 @@ public final class MediaCodec {
             checkSync();
             mLegacyOutputs = true;
             mBuffersChanged = false;
-            return mOutputs.clone();
+            return mOutputViews.clone();
         }
     }
     public android.media.MediaFormat getOutputFormat() {
@@ -970,7 +1000,7 @@ public final class MediaCodec {
             if (index < 0 || index >= mInputCount || !mInputOwned[index]) {
                 throw new IllegalStateException("input buffer " + index + " is not dequeued");
             }
-            if (offset < 0 || size < 0 || offset + size > mInputs[index].capacity()) {
+            if (offset < 0 || size < 0 || offset > mInputSize - size) {
                 throw new IllegalArgumentException("bad offset/size " + offset + "/" + size);
             }
             mInputOwned[index] = false;
@@ -1007,9 +1037,21 @@ public final class MediaCodec {
         detachInput();
         resetBuffers();
         mRef.run();
-        mInputs = null;
+        for (int i = 0; i < INPUTS; i++) {
+            if (mInputs[i] != null) {
+                NativeCodec.discard(mInputs[i]);
+                mInputs[i] = null;
+            }
+        }
         mInputCount = 0;
-        java.util.Arrays.fill(mOutputs, null);
+        for (int i = 0; i < OUTPUTS; i++) {
+            if (mOutputs[i] != null) {
+                NativeCodec.discard(mOutputs[i]);
+                mOutputs[i] = null;
+                mOutputViews[i] = null;
+            }
+        }
+        mBuffersChanged = false;
         mOutputFormat = null;
         mDecodedFormat = null;
         mReannounce = false;

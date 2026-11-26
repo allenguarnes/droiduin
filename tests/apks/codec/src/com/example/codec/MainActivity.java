@@ -73,6 +73,7 @@ public class MainActivity extends Activity {
         seek();
         flushBeforeFormat();
         video();
+        buffers();
         async();
         player();
         retriever();
@@ -474,6 +475,67 @@ public class MainActivity extends Activity {
         surface.release();
         st.release();
         ht.quit();
+    }
+
+    private static boolean zero(ByteBuffer buffer) {
+        ByteBuffer b = buffer.duplicate();
+        b.clear();
+        for (int i = 0; i < b.capacity(); i++) {
+            if (b.get(i) != 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * A codec's buffers: outputs are read-only and exactly one frame, and the memory of an
+     * input and an output the app still holds is given back when the codec is released (they
+     * read as zeros), after which reading and writing them, from natives too, is harmless.
+     */
+    private void buffers() throws Exception {
+        MediaExtractor ex = extractor("red.mp4");
+        int t = track(ex, "video/");
+        MediaFormat f = ex.getTrackFormat(t);
+        ex.selectTrack(t);
+        MediaCodec c = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME));
+        c.configure(f, null, null, 0);
+        c.start();
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        ByteBuffer in = null;
+        ByteBuffer out = null;
+        boolean inEos = false;
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (out == null && System.currentTimeMillis() < deadline) {
+            if (!inEos) {
+                int i = c.dequeueInputBuffer(TIMEOUT_US);
+                if (i >= 0) {
+                    in = c.getInputBuffer(i);
+                    inEos = !feed(c, ex, i);
+                }
+            }
+            int o = c.dequeueOutputBuffer(info, TIMEOUT_US);
+            if (o >= 0 && info.size > 0) {
+                out = c.getOutputBuffer(o);
+            } else if (o >= 0) {
+                c.releaseOutputBuffer(o, false);
+            }
+        }
+        if (in == null || out == null) {
+            Log.d(TAG, "buffers none");
+            return;
+        }
+        String shape = "readOnly=" + out.isReadOnly() + " exact="
+                + (out.capacity() == 320 * 240 * 3 / 2) + " held=" + (!zero(in) && !zero(out));
+        c.release();
+        boolean freed = zero(in) && zero(out);
+        // What an app might still do with them: read, write, hand them to an extractor.
+        in.put(0, (byte) 1);
+        ex.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+        int n = ex.readSampleData(in, 0);
+        ex.release();
+        Log.d(TAG, "buffers " + shape + " freedOnRelease=" + freed + " staleUse="
+                + (n > 0 && !zero(in) && zero(out)));
     }
 
     /** "planes=Y,U,V" at the frame center if each is near solid red's BT.601 value. */
