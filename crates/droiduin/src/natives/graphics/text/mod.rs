@@ -13,10 +13,10 @@ mod shape;
 use std::cell::RefCell;
 use std::ffi::c_void;
 
-use jni::objects::{JByteArray, JCharArray, JClass, JFloatArray, JIntArray, JString};
+use jni::objects::{JByteArray, JCharArray, JClass, JFloatArray, JIntArray, JString, ReleaseMode};
 use jni::sys::{jboolean, jbyteArray, jfloat, jint};
 use jni::{JNIEnv, NativeMethod};
-use skia_safe::{PathBuilder, Point, Rect};
+use skia_safe::{Data, PathBuilder, Point, Rect};
 
 pub(crate) use fonts::{FontKey, font, set_dir};
 pub(crate) use shape::{Style, shape};
@@ -550,7 +550,7 @@ extern "system" fn typeface_create<'l>(
 /// `out_style`. Returns the face id, or -1 if `data` is not a font.
 #[allow(clippy::too_many_arguments)]
 extern "system" fn typeface_from_data<'l>(
-    env: JNIEnv<'l>,
+    mut env: JNIEnv<'l>,
     _: JClass<'l>,
     data: JByteArray<'l>,
     ttc_index: jint,
@@ -561,7 +561,14 @@ extern "system" fn typeface_from_data<'l>(
     out_style: JIntArray<'l>,
 ) -> jint {
     let read = (|| {
-        let bytes = env.convert_byte_array(&data).ok()?;
+        // One copy, straight from the Java array into the face's storage.
+        // SAFETY: the critical section only copies the elements; no JNI call happens in it.
+        let bytes = unsafe { env.get_array_elements_critical(&data, ReleaseMode::NoCopyBack) }
+            .ok()
+            .map(|e| {
+                // SAFETY: `jbyte` is `i8`, of `u8`'s size and alignment.
+                Data::new_copy(unsafe { std::slice::from_raw_parts(e.as_ptr().cast(), e.len()) })
+            })?;
         let n = env.get_array_length(&axis_tags).ok()? as usize;
         let (mut tags, mut values) = (vec![0; n], vec![0.0; n]);
         env.get_int_array_region(&axis_tags, 0, &mut tags).ok()?;
@@ -574,7 +581,7 @@ extern "system" fn typeface_from_data<'l>(
         return -1;
     };
     let italic = (italic >= 0).then_some(italic > 0);
-    match fonts::typeface_from_data(&bytes, ttc_index.max(0) as u32, &axes, weight, italic) {
+    match fonts::typeface_from_data(bytes, ttc_index.max(0) as u32, &axes, weight, italic) {
         Some((id, weight, italic)) => {
             let _ = env.set_int_array_region(&out_style, 0, &[weight, italic as jint]);
             id
