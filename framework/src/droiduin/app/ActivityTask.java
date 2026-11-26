@@ -21,7 +21,11 @@ import java.util.List;
  * ({@link HostIntents}) or, for Android's document picker, the desktop's file chooser
  * ({@link DocumentPicker}), or for a media store request, the media provider
  * ({@link MediaProvider#runRequest}), else throws {@link ActivityNotFoundException}, as Android does;
- * the launch itself runs from the main loop, after the caller returns.
+ * the launch itself runs from the main loop, after the caller returns. Android's chooser
+ * ({@code ACTION_CHOOSER}, which has no UI here) picks the host when it handles the chosen
+ * intent, before the app's own filters: an app asking the user to choose wants another app (an
+ * "Open in browser" chooser for a link the app's own filters take too, as NewPipe's), and can
+ * always start its own activity directly.
  *
  * <p>Lifecycle order is Android's. Starting B from A: A.onPause, B.onCreate/onStart/onResume,
  * then A.onStop (and its state save). Finishing B: B.onPause, A.onRestart/onStart, A's
@@ -451,6 +455,13 @@ public final class ActivityTask {
                 Intent target = intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class);
                 if (target != null) {
                     intent = new Intent(target);
+                    if (n == 1 && !droiduin.explore.Explorer.ENABLED
+                            && HostIntents.start(intent, mPackageName)) {
+                        if (requestCode >= 0 && caller != null) {
+                            postResult(caller, requestCode, Activity.RESULT_CANCELED, null);
+                        }
+                        return;
+                    }
                 }
             }
             List<ResolveInfo> found =

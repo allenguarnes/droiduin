@@ -17,7 +17,8 @@ import java.util.Collections;
  * the static compose shortcut. The extra {@code open} starts a VIEW intent of that URI, logging
  * what the package manager resolves it to and lists for it (as BROWSABLE) first; when no
  * activity is found, the extra {@code fallback} is opened instead (as apps fall back from
- * {@code market:} to the web).
+ * {@code market:} to the web). The extra {@code browse} opens that link in a browser as NewPipe
+ * does: a chooser for it, after looking up the default browser.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Intents";
@@ -64,6 +65,18 @@ public class MainActivity extends Activity {
                     Log.d(TAG, "open " + fallback + " started as the fallback");
                 }
             }
+        }
+        String browse = intent.getStringExtra("browse");
+        if (browse != null) {
+            // As NewPipe's "Open in browser": the default browser for a bare http:// link, and
+            // as that is Android's chooser (no default), a chooser for the link.
+            android.content.pm.ResolveInfo browser = getPackageManager().resolveActivity(
+                    new Intent(Intent.ACTION_VIEW, Uri.parse("http://")),
+                    android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+            Log.d(TAG, "browser " + (browser == null ? null : browser.activityInfo.packageName));
+            startActivity(Intent.createChooser(
+                    new Intent(Intent.ACTION_VIEW, Uri.parse(browse)), "Open with"));
+            Log.d(TAG, "browse " + browse + " started");
         }
         String dyn = intent.getStringExtra("dyn");
         ShortcutManager sm = getSystemService(ShortcutManager.class);

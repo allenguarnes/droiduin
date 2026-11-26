@@ -25,7 +25,10 @@
 #     cctscheme://cct.com.example.other (as each app's Facebook SDK redirect takes only
 #     fbconnect://cct.<its package>): the app's own cctscheme://cct.com.example.intents lists
 #     only its ViewActivity (the SDK's check for its browser login) and never reaches the
-#     opener; the other app's link resolves to the chooser and reaches the opener;
+#     opener; the other app's link resolves to the chooser and reaches the opener. Last, an
+#     "Open in browser" as NewPipe's (a bare http:// lookup gives Android's chooser, then a
+#     chooser for the link): an https link the app's own filter takes reaches the opener, never
+#     its ViewActivity;
 #  5. links from the desktop, which launches whichever entry claims a link's scheme, as its
 #     Exec does (`run --log <pkg> --view <uri>`; the user's xdg-open is never used): the
 #     other app's entry with the app's own cctscheme link hands it to the running app; the
@@ -202,9 +205,17 @@ wait_for "$log" "^D/Intents: open $theirs started\$"
 grep -qx "D/Intents: open $theirs resolves to android/com.android.internal.app.ResolverActivity" \
     "$log" || fail "$theirs did not resolve to the chooser"
 wait_for "$opened" "^$theirs\$"
+# "Open in browser" of a link the app's own filters take: its chooser goes to the desktop.
+mine=https://example.org/feed
+later --component .MainActivity --extra "browse=$mine"
+wait_for "$log" "^D/Intents: browse $mine started\$"
+grep -qx 'D/Intents: browser android' "$log" || fail "the browser lookup"
+wait_for "$opened" "^$mine\$"
+grep -q "^D/Intents: View.onCreate pid=$pid data=$mine " "$log" && fail "$mine reached ViewActivity"
 [ "$(cat "$opened")" = "$web
 examplescheme://x
-$theirs" ] || fail "the opener got: $(cat "$opened")"
+$theirs
+$mine" ] || fail "the opener got: $(cat "$opened")"
 
 # --- 5. links from the desktop --------------------------------------------------------------
 # Headless, and off the desktop's session bus: nothing of these runs reaches the desktop.
