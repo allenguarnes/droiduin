@@ -7,7 +7,8 @@
 #    disappearing (animating, removed) child, and is detached with a window removed during its
 #    first traversal, so it attaches once when added again. A ListView of 100 items (ArrayAdapter) lays out its first rows at fixed
 #    positions; setSelection and smoothScrollToPosition move it and reuse recycled views;
-#    scrolling to both ends creates no new views; a GridView lays out 3 columns; a dropdown
+#    scrolling to both ends creates no new views; a GridView lays out 3 columns and a layout with unchanged
+#    data binds none of its children again; a dropdown
 #    Spinner shows its selected item; a SimpleCursorAdapter binds an in-memory SQLite cursor;
 #    an AutoCompleteTextView filters its adapter (on Filter's HandlerThread) and completes from
 #    the dropdown by arrow keys and Enter; a MultiAutoCompleteTextView completes its second
@@ -51,7 +52,7 @@ log=$(DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/
 }
 got=$(echo "$log" | grep '^D/Lists: ' || true)
 want='D/Lists: list children=10 first=0 last=9 child3=[0,120][420,160] Item 3 getView=10 recycled=0
-D/Lists: grid columns=3 width=140 children=9 cell4=[140,40][280,80] Cell 4 cell8=[280,80][420,120]
+D/Lists: grid columns=3 width=140 children=9 cell4=[140,40][280,80] Cell 4 cell8=[280,80][420,120] relayout getView=1
 D/Lists: spinner position=1 item=Banana view=Banana children=1
 D/Lists: cursor children=3 first=row 0 third=row 2 id2=3
 D/Lists: spinner selected 1 Banana

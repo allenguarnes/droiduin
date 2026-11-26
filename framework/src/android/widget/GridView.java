@@ -281,10 +281,19 @@ public class GridView extends AbsListView {
                 invokeOnItemScrollListener();
                 return;
             }
-            recycleAllChildren();
+            // AOSP: a layout whose data has not changed puts the children back as they are,
+            // without getView. A binding that requests a layout (an image loader setting its
+            // placeholder) would otherwise be bound again by that layout, forever.
+            if (mDataChanged || mLayoutMode == LAYOUT_SPECIFIC) {
+                recycleAllChildren();
+            } else {
+                mRecycler.fillActiveViews(getChildCount(), mFirstPosition);
+                detachAllViewsFromParent();
+            }
             mFirstPosition = rowStart(Math.max(0, Math.min(mFirstPosition, mItemCount - 1)));
             fillDown(mFirstPosition, top);
             correctGaps(childrenTop, childrenBottom);
+            mRecycler.scrapActiveViews();
             mLayoutMode = LAYOUT_NORMAL;
             mDataChanged = false;
             mNeedSync = false;
@@ -408,7 +417,10 @@ public class GridView extends AbsListView {
         final int columnSpec = MeasureSpec.makeMeasureSpec(mColumnWidth, MeasureSpec.EXACTLY);
         int rowHeight = 0;
         for (int pos = startPos; pos < last; pos++) {
-            final View child = obtainView(pos, mIsScrap);
+            View child = mDataChanged ? null : mRecycler.getActiveView(pos);
+            if (child == null) {
+                child = obtainView(pos, mIsScrap);
+            }
             final LayoutParams p = (LayoutParams) child.getLayoutParams();
             final int at = index + pos - startPos;
             if (p.detached) {
