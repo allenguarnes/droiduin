@@ -2,7 +2,11 @@
 //! whole, its `.class` entries handed to `ClassLoader.defineClass` as direct `ByteBuffer`s
 //! over the mapping. The JDK's `ZipFile` path costs a Java central-directory parse, a
 //! stream, a `byte[]` and a copy into the VM per class; this one maps once and copies
-//! nothing (the VM reads the bytes only for the CDS checksum when the class is archived).
+//! nothing. The VM reads a class's bytes once (archived classes too, for the cache's
+//! checksum), so after the define they are released from the process's RSS
+//! ([`Mapping::read_once`]), as is the central directory once indexed: of a settled NewPipe's
+//! 19 MB of resident jar pages, 10 MB were defined classes, 8 MB their neighbours mapped by
+//! fault-around and 1 MB the central directory.
 //! The same name index answers the loader's resource lookups (`nativeHas`), so the jar is
 //! never opened a second time for `getResource`.
 //!
@@ -82,6 +86,8 @@ impl ClassJar {
         let file = File::open(path).map_err(|e| err(&e))?;
         let map = Mapped(Arc::new(Mapping::new(&file).map_err(|e| err(&e))?));
         let archive = ZipArchive::new(Cursor::new(map.clone())).map_err(|e| err(&e))?;
+        // The central directory is in `archive`'s index now.
+        map.0.release_except(0..0);
         Ok(ClassJar {
             map,
             zip: Mutex::new(Zip {
@@ -106,7 +112,9 @@ impl ClassJar {
                 .any(|n| n.starts_with(name.as_bytes()))
     }
 
-    /// The bytes of entry `name`, borrowed from the mapping or the inflated entries.
+    /// The bytes of entry `name`, borrowed from the mapping or the inflated entries. Its
+    /// pages may be released from the process after some later finds (their bytes are read
+    /// once: a class is defined, a resource streamed), and fault in again when read.
     fn find(&self, name: &str) -> Option<(*const u8, usize)> {
         let mut zip = self.zip.lock().unwrap_or_else(|e| e.into_inner());
         let i = zip.archive.index_for_name_raw(name.as_bytes())?;
@@ -122,6 +130,7 @@ impl ClassJar {
             }
         };
         if let Some(r) = stored {
+            self.map.0.read_once(r.len(), 0..0);
             return Some((self.map.as_ref()[r.start..].as_ptr(), r.len()));
         }
         let mut bytes = Vec::new();

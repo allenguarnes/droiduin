@@ -12,7 +12,8 @@
 #   RSS, PSS, anonymous and file-backed memory (smaps_rollup), the RSS of the Java heap's
 #   mappings, the AOT cache, libjvm, GPU driver libraries, fonts and other anonymous memory
 #   (smaps grouped by mapping), the AOT cache's anonymous part (the pages the VM wrote to; the
-#   rest is page cache, shared by the app's processes and reclaimable), the Java heap
+#   rest is page cache, shared by the app's processes and reclaimable), the app's translated
+#   jars and its APKs (file pages of data/app/<pkg>/*.jar and *.apk), the Java heap
 #   committed and used (GC.heap_info), threads, and the launch-to-first-frame time (live).
 # All sizes are MB. --nmt adds the JVM's native memory summary (VM.native_memory) and
 # --histo a class histogram, both as files beside the run's smaps breakdown
@@ -139,14 +140,17 @@ measure() {
             else if (path ~ /libjvm/) cat = "libjvm"
             else if (path ~ /nvidia|libGLX|libEGL|libvulkan|libdrm|dri\/|libgbm|radeon|amdgpu|mesa/) cat = "driver"
             else if (path ~ /\.(ttf|otf|ttc)$/) cat = "fonts"
+            else if (path ~ /\/data\/app\/.*\.jar$/) cat = "jar"
+            else if (path ~ /\/data\/app\/.*\.apk$/) cat = "apk"
             else if (path ~ /^\[/) cat = "anon"
             else cat = "files"
             next
         }
         /^Rss:/ { rss[cat] += $2 }
         /^Anonymous:/ && cat == "aot" { aotanon += $2 }
-        END { printf "%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f", rss["javaheap"] / 1024, rss["aot"] / 1024,
-                  aotanon / 1024, rss["libjvm"] / 1024, rss["driver"] / 1024, rss["fonts"] / 1024, rss["anon"] / 1024 }
+        END { printf "%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f", rss["javaheap"] / 1024, rss["aot"] / 1024,
+                  aotanon / 1024, rss["libjvm"] / 1024, rss["driver"] / 1024, rss["fonts"] / 1024, rss["anon"] / 1024,
+                  rss["jar"] / 1024, rss["apk"] / 1024 }
     ' "$2.smaps" > "$2.cats"
     roll=$(awk '/^(Rss|Pss|Anonymous):/ { v[$1] = $2 } /^Pss_File:/ { f = $2 }
         END { printf "%.0f\t%.0f\t%.0f\t%.0f", v["Rss:"] / 1024, v["Pss:"] / 1024, v["Anonymous:"] / 1024, f / 1024 }' \
@@ -156,7 +160,7 @@ measure() {
     printf '%s\t%s\t%s\t%s' "$roll" "$(cat "$2.cats")" "${hc:-	}" "$threads"
 }
 
-printf 'app\tmode\trun\tfirst_ms\trss\tpss\tanon\tpss_file\tjavaheap_rss\taot_rss\taot_anon\tlibjvm_rss\tdriver_rss\tfonts_rss\tother_anon_rss\theap_committed\theap_used\tthreads\n'
+printf 'app\tmode\trun\tfirst_ms\trss\tpss\tanon\tpss_file\tjavaheap_rss\taot_rss\taot_anon\tlibjvm_rss\tdriver_rss\tfonts_rss\tother_anon_rss\tjar_rss\tapk_rss\theap_committed\theap_used\tthreads\n'
 for target in "$@"; do
     case $target in
         calc) sh tests/apks/calc/build.sh > /dev/null; apk=tests/apks/calc/build/calc.apk ;;

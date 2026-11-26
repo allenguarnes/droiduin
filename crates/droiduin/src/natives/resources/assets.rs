@@ -20,6 +20,10 @@
 //! before the APKs so it is dropped first. Neither a mapping nor a boxed slice
 //! moves its bytes, so moving `Assets` keeps the borrow valid. This is simpler
 //! than a self-referencing crate and needs no leak.
+//!
+//! Every other read of an APK copies the bytes out (XML, images, assets), so after it the
+//! mapping's pages except `resources.arsc`'s are released from the process's RSS
+//! ([`Mapping::read_once`]), as they are once the central directory is indexed.
 
 use super::super::mapping::{Mapped, Mapping};
 use std::collections::HashMap;
@@ -224,7 +228,11 @@ impl Assets {
                 continue;
             };
             let mut entry = zip.by_index(i).map_err(|e| OpenError::Io(e.to_string()))?;
-            return Ok(f(entry.size(), &mut entry));
+            let size = entry.compressed_size();
+            let r = f(entry.size(), &mut entry);
+            drop(entry);
+            apk.read_once(size);
+            return Ok(r);
         }
         Err(OpenError::Missing)
     }
@@ -331,7 +339,7 @@ impl Apk {
             Some(i) => Apk::read_arsc(&mut zip, i, &map).map_err(|e| err(&e))?,
             None => Arsc::Empty,
         };
-        Ok(Apk {
+        let apk = Apk {
             path: path.into(),
             file: id,
             map,
@@ -339,7 +347,24 @@ impl Apk {
             zip: Mutex::new(zip),
             xml: Mutex::new(HashMap::new()),
             asset_names: OnceLock::new(),
-        })
+        };
+        // The central directory is in `zip`'s index now.
+        apk.map.0.release_except(apk.arsc_range());
+        Ok(apk)
+    }
+
+    /// The bytes of `map` read often: `resources.arsc` when mapped.
+    fn arsc_range(&self) -> std::ops::Range<usize> {
+        match &self.arsc {
+            Arsc::Mapped(r) => r.clone(),
+            _ => 0..0,
+        }
+    }
+
+    /// Notes a read of `len` bytes copied out of `map` ([`Mapping::read_once`]).
+    fn read_once(&self, len: u64) {
+        let len = usize::try_from(len).unwrap_or(usize::MAX);
+        self.map.0.read_once(len, self.arsc_range());
     }
 
     /// Entry `i` of `zip` (`resources.arsc`): its range of `map` when stored, else read out.
@@ -392,9 +417,13 @@ impl Apk {
     fn read(&self, path: &str) -> Result<Arc<[u8]>, String> {
         let mut zip = self.zip.lock().unwrap_or_else(|e| e.into_inner());
         let mut f = zip.by_name(path).map_err(|e| format!("{path}: {e}"))?;
+        let size = f.compressed_size();
         let mut bytes = Vec::with_capacity(f.size() as usize);
         f.read_to_end(&mut bytes)
             .map_err(|e| format!("{path}: {e}"))?;
+        drop(f);
+        drop(zip);
+        self.read_once(size);
         Ok(bytes.into())
     }
 }
