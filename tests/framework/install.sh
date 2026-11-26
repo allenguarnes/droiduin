@@ -11,6 +11,8 @@
 #     Touching framework.jar (a copy) makes the cache stale: the next run records again, and
 #     the new cache replaces the old one and the CDS archives of earlier versions; a run
 #     started while it is being created (the lock held) waits for it and maps it.
+#     A recording run that is killed has its training data discarded (the next run records
+#     again); one that is stopped (`droiduin stop`) gets its cache.
 #     Reinstalling keeps the data dir, the cached translation and the cache.
 #  2. two icon APKs built here from calc's resources and dex, installed concurrently (both
 #     recorded once in packages.list under its lock): an adaptive icon (color
@@ -254,6 +256,39 @@ sleep 0.2
 run_calc 'AOT cache, waited [0-9]* ms for it'
 wait "$held"
 echo "$log" | grep -e '^I/droiduin: JVM' | sed 's/^/  run (waited): /'
+# A stop during a recording run (`droiduin stop`: SIGTERM) lets its VM write the training
+# data: the cache is created from it. A recording run that is killed leaves none, or a part:
+# it is discarded, and the next run records again.
+touch "$fw/framework.jar"
+# run_calc_until <signal>: a recording run that stays, ended once its activity is up.
+run_calc_until() {
+    "$droiduin" run --framework "$fw" -J-Ddroiduin.headless=1 com.example.calc \
+        > "$work/stop.log" 2>&1 &
+    run=$!
+    i=0
+    until grep -q '^I/Launcher: Resumed' "$work/stop.log"; do
+        i=$((i + 1))
+        [ $i -lt 600 ] || fail "calc did not start: $(cat "$work/stop.log")"
+        sleep 0.1
+    done
+    grep -q 'JVM start [0-9]* ms (recording the AOT cache)' "$work/stop.log" ||
+        fail "the run does not record: $(cat "$work/stop.log")"
+    code=0
+    case $1 in
+        TERM) "$droiduin" stop com.example.calc > /dev/null || fail "stop failed" ;;
+        KILL) kill -KILL $run ;;
+    esac
+    wait $run 2> /dev/null || code=$?
+}
+run_calc_until KILL
+[ "$code" = 137 ] || fail "a killed run exited with $code"
+flock "$app/aot.lock" true
+expect_gone "$app/aot.aotconf" "$app/aot.failed"
+run_calc_until TERM
+[ "$code" = 143 ] || fail "a stopped run exited with $code"
+wait_cache
+[ "$caches" != "$cache" ] || fail "a stopped recording run made no new AOT cache"
+run_calc 'AOT cache'
 
 # --log: the output goes to log/<pkg>.log (nothing on stderr), the run before to .log.1.
 applog=$DROIDUIN_ROOT/log/com.example.calc.log

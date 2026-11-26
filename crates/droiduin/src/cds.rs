@@ -14,6 +14,10 @@
 //!   without any class sharing).
 //! - `aot.aotconf`, the training data of the run that recorded it (`-XX:AOTMode=record`),
 //!   which HotSpot writes when the VM exits and the creation deletes when done.
+//! - `aot.recorded`: not empty once the recording process has exited by itself, its training
+//!   data whole (`crate::supervisor::recording` writes it). A recording run that was killed
+//!   (a stop it outlasted, a force quit, a crash of the VM) leaves it empty, and its training
+//!   data, none or a part, is discarded: the next launch records again.
 //! - `aot.lock`: held by a recording run's processes for their lifetime and by the creation.
 //! - `aot.headless`: the cache was recorded headless (icon rendering, tests) and lacks the
 //!   display classes, so the first live run records it again.
@@ -131,18 +135,14 @@ impl AotCache {
     /// whether the app's translation is current (else this run rewrites `classes.jar`, and no
     /// cache made from the old one may be mapped). May take the lock for the lifetime of this
     /// process and those forked from it, and start the creation, or wait for one (see the
-    /// module docs).
-    pub(crate) fn opts(&self, current: bool, headless: bool) -> Result<(Vec<String>, String)> {
+    /// module docs). The file is there when the run records: `aot.recorded`, for
+    /// `crate::supervisor::recording`.
+    pub(crate) fn opts(&self, current: bool, headless: bool) -> Result<Opts> {
         self.opts_waiting(current, headless, CREATION_WAIT)
     }
 
     /// [`Self::opts`], waiting up to `wait` for a creation in progress.
-    fn opts_waiting(
-        &self,
-        current: bool,
-        headless: bool,
-        wait: Duration,
-    ) -> Result<(Vec<String>, String)> {
+    fn opts_waiting(&self, current: bool, headless: bool, wait: Duration) -> Result<Opts> {
         let path = self.path().filter(|_| current);
         // A cache recorded headless lacks the display classes a live run loads.
         let usable = || {
@@ -153,6 +153,7 @@ impl AotCache {
             Ok((
                 vec![format!("-XX:AOTCache={}", path.display())],
                 format!("AOT cache{waited}"),
+                None,
             ))
         };
         if let Some(path) = usable() {
@@ -178,18 +179,28 @@ impl AotCache {
             return Ok((
                 Vec::new(),
                 format!("no AOT cache: its creation failed{waited}"),
+                None,
             ));
         }
         if !locked {
-            return Ok((Vec::new(), format!("no AOT cache yet: creating it{waited}")));
+            return Ok((
+                Vec::new(),
+                format!("no AOT cache yet: creating it{waited}"),
+                None,
+            ));
         }
         let config = self.file("aot.aotconf");
         // An older run's training data (it was never turned into a cache).
         let _ = fs::remove_file(&config);
-        if let Err(e) = self.create_in_background(headless) {
-            eprintln!("W/droiduin: AOT cache: cannot start its creation: {e}");
-            return Ok((Vec::new(), "no AOT cache".to_owned()));
-        }
+        let started = File::create(self.file("aot.recorded"))
+            .and_then(|recorded| self.create_in_background(headless).map(|()| recorded));
+        let recorded = match started {
+            Ok(recorded) => recorded,
+            Err(e) => {
+                eprintln!("W/droiduin: AOT cache: cannot start its creation: {e}");
+                return Ok((Vec::new(), "no AOT cache".to_owned(), None));
+            }
+        };
         // Held until every process of this run has exited (forked ones inherit it).
         std::mem::forget(lock);
         Ok((
@@ -200,6 +211,7 @@ impl AotCache {
                 "-Xlog:aot=error".to_owned(),
             ],
             RECORDING.to_owned(),
+            Some(recorded),
         ))
     }
 
@@ -229,8 +241,14 @@ impl AotCache {
         let lock = File::create(self.file("aot.lock"))?;
         lock.lock()?;
         let config = self.file("aot.aotconf");
-        if !fs::metadata(&config).is_ok_and(|m| m.len() > 0) {
-            // The recording run ended without the VM's exit work (killed, crashed).
+        let written = |file: &Path| fs::metadata(file).is_ok_and(|m| m.len() > 0);
+        if !written(&config) || !written(&self.file("aot.recorded")) {
+            // The recording process ended without the VM's exit work or during it (killed,
+            // crashed), or none ran: no training data, or a part that would fail the creation
+            // and with it every later recording.
+            if fs::remove_file(&config).is_ok() {
+                eprintln!("I/droiduin: AOT cache: the recording did not finish; discarded");
+            }
             return Ok(());
         }
         let path = self
@@ -251,6 +269,7 @@ impl AotCache {
             .args(&self.flags)
             .status();
         let _ = fs::remove_file(&config);
+        let _ = fs::remove_file(self.file("aot.recorded"));
         let created = status.as_ref().is_ok_and(|s| s.success()) && tmp.is_file();
         if !created || self.path().as_ref() != Some(&path) {
             let _ = fs::remove_file(&tmp);
@@ -284,6 +303,10 @@ impl AotCache {
         Ok(())
     }
 }
+
+/// [`AotCache::opts`]' VM options, summary for the log, and `aot.recorded` when the run
+/// records.
+pub(crate) type Opts = (Vec<String>, String, Option<File>);
 
 /// How long a launch waits for the cache being created before it starts without one: a launch
 /// right after the recording run exits waits for the rest of the creation (measured at nice 10
@@ -329,6 +352,12 @@ pub(crate) fn not_recording(opts: &mut Vec<String>, summary: &mut String) {
     if summary == RECORDING {
         *summary = "no AOT cache yet: this process does not record it".to_owned();
     }
+}
+
+/// Whether a run of the app in `app_dir` that records its cache is going on, or its creation:
+/// the lock is held.
+pub(crate) fn busy(app_dir: &Path) -> bool {
+    File::open(app_dir.join("aot.lock")).is_ok_and(|lock| lock.try_lock().is_err())
 }
 
 /// Deletes the AOT caches in `app_dir` but `keep`, and the CDS archive of earlier versions
@@ -466,6 +495,36 @@ mod tests {
         )
         .unwrap();
         assert_eq!(summary(true, false), "no AOT cache: its creation failed");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Training data of a recording process that did not exit by itself (none noted in
+    /// `aot.recorded`) is discarded without a creation, which would fail on a part of it and
+    /// stop every later recording.
+    #[test]
+    fn creation_discards_an_unfinished_recording() {
+        let dir = test_dir("aot-unfinished");
+        let c = cache(&dir, &[]);
+        for (data, recorded) in [
+            ("", None),
+            ("part", None),
+            ("part", Some("")),
+            ("", Some("1")),
+        ] {
+            fs::write(dir.join("aot.aotconf"), data).unwrap();
+            match recorded {
+                Some(r) => fs::write(dir.join("aot.recorded"), r).unwrap(),
+                None => drop(fs::remove_file(dir.join("aot.recorded"))),
+            }
+            c.create(false).unwrap();
+            assert!(!dir.join("aot.aotconf").exists(), "{data:?} {recorded:?}");
+            assert!(!dir.join("aot.failed").exists(), "{data:?} {recorded:?}");
+        }
+        // A finished one is created from (here by a JDK without a `java`, which fails).
+        fs::write(dir.join("aot.aotconf"), "whole").unwrap();
+        fs::write(dir.join("aot.recorded"), "1").unwrap();
+        assert!(c.create(false).is_err());
+        assert!(dir.join("aot.failed").exists());
         fs::remove_dir_all(dir).unwrap();
     }
 
