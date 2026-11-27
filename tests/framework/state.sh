@@ -9,6 +9,7 @@
 #     its instance state (click count), the EditText's text, the retained object, and the
 #     landscape layout;
 #   - changes the output scale to 2: a density change relaunches it again at density 2.
+# The locale the app set on its own Resources at the start stays through all of them.
 set -eu
 cd "$(dirname "$0")/../.."
 # Installs never reach the user's ~/.local/share; keep the gate's own target/ dir.
@@ -98,11 +99,11 @@ target/debug/wl-inject --size 720x1280 --log "$log" --script "$root/steps" -- \
 }
 
 got=$(grep -e '^D/State: create' -e '^I/Launcher: Relaunching' "$log" || true)
-want='D/State: create saved=false layout=port density=1.0 clicks=0 edit= retained=null check=false switch=false toggle=false radio=r1
+want='D/State: create saved=false layout=port density=1.0 locale=fr-FR clicks=0 edit= retained=null check=false switch=false toggle=false radio=r1
 I/Launcher: Relaunching com.example.state/.MainActivity for config changes 0x580
-D/State: create saved=true layout=land density=1.0 clicks=2 edit=xx retained=kept2 check=true switch=true toggle=true radio=r2
+D/State: create saved=true layout=land density=1.0 locale=fr-FR clicks=2 edit=xx retained=kept2 check=true switch=true toggle=true radio=r2
 I/Launcher: Relaunching com.example.state/.MainActivity for config changes 0x1000
-D/State: create saved=true layout=land density=2.0 clicks=2 edit=xx retained=kept2 check=true switch=true toggle=true radio=r2'
+D/State: create saved=true layout=land density=2.0 locale=fr-FR clicks=2 edit=xx retained=kept2 check=true switch=true toggle=true radio=r2'
 if [ "$got" != "$want" ]; then
     echo "FAIL: state log differs; want:" >&2
     printf '%s\n' "$want" >&2

@@ -42,6 +42,8 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     private final java.util.HashMap<String, Integer> mEnabledSettings = new java.util.HashMap<>();
     /** The manifest's {@code enabled} of components whose state was set, by class name. */
     private final java.util.HashMap<String, Boolean> mManifestEnabled = new java.util.HashMap<>();
+    /** Whether the states stored by earlier runs were read ({@link #loadEnabledSettings}). */
+    private boolean mEnabledLoaded;
 
     ApplicationPackageManager(ContextImpl.SharedResources resources, String packageName,
             java.io.File dataDir) {
@@ -667,6 +669,7 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
             throw new IllegalArgumentException("Unknown component: " + p0);
         }
         synchronized (this) {
+            loadEnabledSettings();
             Integer state = mEnabledSettings.get(p0.getClassName());
             return state != null ? state : COMPONENT_ENABLED_STATE_DEFAULT;
         }
@@ -1317,33 +1320,100 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public void setComponentEnabledSetting(android.content.ComponentName p0, int p1, int p2) {
-        android.content.pm.ComponentInfo info = null;
-        ManifestInfo.ActivityEntry activity = activity(p0);
-        if (activity != null) {
-            info = activity.info;
-        } else {
-            for (java.util.List<ManifestInfo.ComponentEntry> list
-                    : java.util.List.of(services(), receivers(), providers())) {
-                ManifestInfo.ComponentEntry e = find(list, p0);
-                if (e != null) {
-                    info = e.info;
-                    break;
-                }
-            }
-        }
+        android.content.pm.ComponentInfo info = componentInfo(p0);
         if (info == null) {
             throw new IllegalArgumentException("Unknown component: " + p0);
         }
         synchronized (this) {
-            mManifestEnabled.putIfAbsent(info.name, info.enabled);
-            if (p1 == COMPONENT_ENABLED_STATE_DEFAULT) {
-                mEnabledSettings.remove(info.name);
-            } else {
-                mEnabledSettings.put(info.name, p1);
-            }
-            info.enabled = p1 == COMPONENT_ENABLED_STATE_ENABLED
-                    || p1 == COMPONENT_ENABLED_STATE_DEFAULT && mManifestEnabled.get(info.name);
+            loadEnabledSettings();
+            applyEnabledSetting(info, p1);
+            saveEnabledSettings();
         }
+    }
+
+    /** The manifest's info of the app's component {@code component}; null if it has none. */
+    private android.content.pm.ComponentInfo componentInfo(android.content.ComponentName component) {
+        ManifestInfo.ActivityEntry activity = activity(component);
+        if (activity != null) {
+            return activity.info;
+        }
+        for (java.util.List<ManifestInfo.ComponentEntry> list
+                : java.util.List.of(services(), receivers(), providers())) {
+            ManifestInfo.ComponentEntry e = find(list, component);
+            if (e != null) {
+                return e.info;
+            }
+        }
+        return null;
+    }
+
+    private void applyEnabledSetting(android.content.pm.ComponentInfo info, int state) {
+        mManifestEnabled.putIfAbsent(info.name, info.enabled);
+        if (state == COMPONENT_ENABLED_STATE_DEFAULT) {
+            mEnabledSettings.remove(info.name);
+        } else {
+            mEnabledSettings.put(info.name, state);
+        }
+        info.enabled = state == COMPONENT_ENABLED_STATE_ENABLED
+                || state == COMPONENT_ENABLED_STATE_DEFAULT && mManifestEnabled.get(info.name);
+    }
+
+    /**
+     * Reads the states set in earlier runs, once: Android keeps them (its package
+     * restrictions) until the app sets them again or is reinstalled, so markers apps store
+     * this way (AppCompat's "app languages synced") hold across restarts.
+     */
+    private void loadEnabledSettings() {
+        if (mEnabledLoaded) {
+            return;
+        }
+        mEnabledLoaded = true;
+        java.util.List<String> lines;
+        try {
+            lines = java.nio.file.Files.readAllLines(enabledSettingsFile().toPath());
+        } catch (java.nio.file.NoSuchFileException e) {
+            return;
+        } catch (java.io.IOException e) {
+            android.util.Log.w("PackageManager", "Cannot read component states: " + e);
+            return;
+        }
+        for (String line : lines) {
+            int tab = line.indexOf('\t');
+            if (tab <= 0) {
+                continue;
+            }
+            android.content.pm.ComponentInfo info = componentInfo(
+                    new android.content.ComponentName(mPackageName, line.substring(0, tab)));
+            if (info != null) {
+                try {
+                    applyEnabledSetting(info, Integer.parseInt(line.substring(tab + 1)));
+                } catch (NumberFormatException e) {
+                    // A damaged line: that component keeps its manifest state.
+                }
+            }
+        }
+    }
+
+    /** Writes the states set ({@code <class>\t<state>} lines), replacing the file whole. */
+    private void saveEnabledSettings() {
+        StringBuilder text = new StringBuilder();
+        for (java.util.Map.Entry<String, Integer> e : mEnabledSettings.entrySet()) {
+            text.append(e.getKey()).append('\t').append(e.getValue()).append('\n');
+        }
+        java.io.File file = enabledSettingsFile();
+        java.io.File tmp = new java.io.File(file.getPath() + ".tmp");
+        try {
+            java.nio.file.Files.writeString(tmp.toPath(), text);
+            java.nio.file.Files.move(tmp.toPath(), file.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        } catch (java.io.IOException e) {
+            android.util.Log.w("PackageManager", "Cannot store component states: " + e);
+        }
+    }
+
+    private java.io.File enabledSettingsFile() {
+        return new java.io.File(mDataDir, ".droiduin_components");
     }
 
     @Override

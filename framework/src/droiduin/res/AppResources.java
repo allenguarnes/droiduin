@@ -101,6 +101,28 @@ public final class AppResources {
         return c;
     }
 
+    /**
+     * {@code base} with the window's fields for {@code metrics} (density, screen size,
+     * orientation, the screen layout's size and long bits). A window's size or scale change
+     * is not a change of the system's configuration (as an Android window's resize changes
+     * only its own), so what the app set itself, a locale through
+     * {@code Resources.updateConfiguration} among it, stays.
+     */
+    public static Configuration windowConfiguration(Configuration base, DisplayMetrics metrics) {
+        Configuration window = configuration(metrics);
+        Configuration c = new Configuration(base);
+        c.densityDpi = window.densityDpi;
+        c.screenWidthDp = window.screenWidthDp;
+        c.screenHeightDp = window.screenHeightDp;
+        c.smallestScreenWidthDp = window.smallestScreenWidthDp;
+        c.orientation = window.orientation;
+        int sizeBits = Configuration.SCREENLAYOUT_SIZE_MASK | Configuration.SCREENLAYOUT_LONG_MASK;
+        c.screenLayout = base.screenLayout == Configuration.SCREENLAYOUT_UNDEFINED
+                ? window.screenLayout
+                : base.screenLayout & ~sizeBits | window.screenLayout & sizeBits;
+        return c;
+    }
+
     /** SCREENLAYOUT size and long bits, as AOSP Configuration.reduceScreenLayout. */
     private static int screenSize(int widthDp, int heightDp) {
         int longSide = Math.max(widthDp, heightDp);
