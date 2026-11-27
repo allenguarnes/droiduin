@@ -33,16 +33,14 @@ use std::io;
 use smithay_client_toolkit::{
     compositor::Region,
     reexports::protocols::xdg::shell::client::xdg_toplevel::ResizeEdge,
-    shell::{
-        WaylandSurface,
-        xdg::window::{Window, WindowConfigure, WindowDecorations},
-    },
+    shell::{WaylandSurface, xdg::window::WindowConfigure},
 };
 
 use super::{
     Display, State, WindowId,
     metrics::{dp_to_logical, px_to_logical},
     sizing::{self, Logical, Proposal, Ratio},
+    toplevel::Toplevel,
     window::Shell,
 };
 
@@ -101,8 +99,8 @@ impl Display {
         let (surface, fractional_scale, viewport) = self.state.new_surface(&qh);
         let window = self
             .state
-            .xdg
-            .create_window(surface, WindowDecorations::None, &qh);
+            .toplevels
+            .create(&self.state.xdg, surface, None)?;
         window.set_title(title);
         window.set_app_id(app_id);
         let logical = (
@@ -181,7 +179,7 @@ impl Display {
 
 impl State {
     /// Overlay `id`'s toplevel and its scale.
-    fn overlay(&self, id: WindowId) -> io::Result<(Window, u32)> {
+    fn overlay(&self, id: WindowId) -> io::Result<(Toplevel, u32)> {
         match self.win(id) {
             Some(w) if w.overlay => match &w.shell {
                 Shell::Toplevel(window) => Ok((window.clone(), w.size.scale_120)),
@@ -326,7 +324,7 @@ impl State {
 }
 
 /// Makes `logical` both the minimum and the maximum size of toplevel `window`.
-fn fix_size(window: &Window, logical: (u32, u32)) {
+fn fix_size(window: &Toplevel, logical: (u32, u32)) {
     window.set_min_size(Some(logical));
     window.set_max_size(Some(logical));
 }

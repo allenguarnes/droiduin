@@ -88,6 +88,9 @@ pub enum Step {
     /// Enables (`on`) or disables the output: with it off, no surface is on screen and cage
     /// sends no frame callbacks (a hidden window).
     Output(bool),
+    /// Asks cage to close the activated toplevel (else the newest), as Alt+F4 or a taskbar's
+    /// Close does: cage sends it `xdg_toplevel.close`.
+    CloseWindow,
 }
 
 /// A parsed step and the 1-based line it came from (for error messages).
@@ -230,6 +233,7 @@ fn parse_step(w: &[String]) -> Result<Step, String> {
             (1, 1, Step::Output(on))
         }
         "resize" => (2, 2, Step::Resize(n(0)?, n(1)?)),
+        "close-window" => (0, 0, Step::CloseWindow),
         "scale" => (
             1,
             1,
@@ -433,6 +437,7 @@ mod tests {
         ));
         assert!(matches!(one("cursor on"), Step::Cursor(true)));
         assert!(matches!(one("output off"), Step::Output(false)));
+        assert!(matches!(one("close-window"), Step::CloseWindow));
         assert!(parse("  # comment").unwrap().is_empty());
     }
 
