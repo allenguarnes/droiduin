@@ -14,13 +14,12 @@
 //! Attribute ids: AOSP `frameworks/base/core/res/res/values/public.xml`.
 
 use std::{
-    fs::{self, File},
+    fs,
     io::{self, Read},
     path::Path,
 };
 
 use apk::{Config, Event, ResourceTable, Typed, XmlParser};
-use zip::ZipArchive;
 
 use crate::{
     Result,
@@ -96,7 +95,7 @@ pub fn static_shortcuts(apk: &Path, manifest: &Manifest) -> Result<Vec<Shortcut>
     if manifest.shortcuts == 0 {
         return Ok(Vec::new());
     }
-    let mut zip = ZipArchive::new(File::open(apk)?)?;
+    let mut zip = crate::apk_set::zip(apk)?;
     let mut arsc = Vec::new();
     zip.by_name("resources.arsc")?.read_to_end(&mut arsc)?;
     let mut table = ResourceTable::new(&[&arsc])?;

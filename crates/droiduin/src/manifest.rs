@@ -8,13 +8,11 @@
 //! attribute is found by id first, then by name in the android namespace.
 
 use std::{
-    fs::File,
     io::Read,
     path::{Path, PathBuf},
 };
 
 use apk::{Event, ResourceTable, Typed, XmlParser};
-use zip::ZipArchive;
 
 use crate::{
     Result,
@@ -180,7 +178,7 @@ impl Looks {
 
 impl Manifest {
     pub fn read(apk: &Path) -> Result<Manifest> {
-        let mut zip = ZipArchive::new(File::open(apk)?)?;
+        let mut zip = crate::apk_set::zip(apk)?;
         let mut entry = zip
             .by_name("AndroidManifest.xml")
             .map_err(|e| format!("{}: AndroidManifest.xml: {e}", apk.display()))?;
@@ -500,7 +498,7 @@ pub(crate) type Resolve<'a> = dyn FnMut(u32) -> Result<Option<String>> + 'a;
 /// A [`Resolve`] over `zip`'s `resources.arsc`, which it reads on first use (most manifests
 /// name no resource where it is needed).
 pub(crate) fn string_resolver(
-    zip: &mut ZipArchive<File>,
+    zip: &mut crate::apk_set::Zip,
 ) -> impl FnMut(u32) -> Result<Option<String>> + '_ {
     let mut arsc: Option<Vec<u8>> = None;
     move |id| {

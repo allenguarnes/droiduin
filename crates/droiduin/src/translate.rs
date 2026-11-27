@@ -19,7 +19,7 @@ use dex2class::{
     dex::{ClassDef, Dex, access},
     translate::{App, ClassInfo, ClassKind, Supers, Translator},
 };
-use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
+use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 use crate::{Result, USAGE, jvm::JvmClassInfo};
 
@@ -135,7 +135,7 @@ pub(crate) fn stamp(apk: &Path) -> Result<String> {
 
 /// Appends a line per `classes*.dex` of `apk` to `stamp`: its size and CRC-32.
 fn dex_stamp(apk: &Path, stamp: &mut String) -> Result<()> {
-    let mut zip = ZipArchive::new(File::open(apk)?)?;
+    let mut zip = crate::apk_set::zip(apk)?;
     for name in dex_names(&zip) {
         // Raw: the directory's size and CRC, without decompressing.
         let i = zip.index_for_name(&name).ok_or("dex entry vanished")?;
@@ -303,7 +303,7 @@ pub(crate) fn read_dexes(path: &Path) -> Result<Vec<Dex>> {
         return Ok(vec![Dex::parse(&std::fs::read(path)?)?]);
     }
 
-    let mut zip = ZipArchive::new(File::open(path)?)?;
+    let mut zip = crate::apk_set::zip(path)?;
     dex_names(&zip)
         .iter()
         .map(|name| {
@@ -316,7 +316,7 @@ pub(crate) fn read_dexes(path: &Path) -> Result<Vec<Dex>> {
 }
 
 /// `classes.dex`, `classes2.dex`, ..., `classes10.dex` of `zip`, in numeric order.
-fn dex_names(zip: &ZipArchive<File>) -> Vec<String> {
+fn dex_names(zip: &crate::apk_set::Zip) -> Vec<String> {
     let mut names: Vec<String> = zip
         .file_names()
         .filter_map(|n| n.ok())

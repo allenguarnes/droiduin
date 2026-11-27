@@ -3,9 +3,12 @@
 //! does; [`app_apks`] finds an installed app's splits beside its `base.apk`.
 
 use std::{
-    fs,
+    fs::{self, File},
+    io::BufReader,
     path::{Path, PathBuf},
 };
+
+use zip::ZipArchive;
 
 use prefix::Prefix;
 
@@ -127,4 +130,15 @@ pub(crate) fn app_apks(apk: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// Installed splits are `split_<name>.apk` beside `base.apk`, as on Android.
+/// An APK's zip archive, read through a buffer.
+pub(crate) type Zip = ZipArchive<BufReader<File>>;
+
+/// Opens `apk`'s zip archive. Buffered: the zip crate reads each central directory entry
+/// with a few small reads, a syscall each from a bare `File`; every launch reads the APK's
+/// directory for the manifest, the code's stamp and the native libraries (NewPipe: XX -> YY
+/// ms in all, release).
+pub(crate) fn zip(apk: &Path) -> Result<Zip> {
+    Ok(ZipArchive::new(BufReader::new(File::open(apk)?))?)
+}
+
 pub(crate) const SPLIT_PREFIX: &str = "split_";
