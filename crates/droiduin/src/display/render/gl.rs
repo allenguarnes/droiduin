@@ -17,7 +17,7 @@ use skia_safe::{
 use wayland_client::{Proxy, protocol::wl_surface::WlSurface};
 use wayland_egl::WlEglSurface;
 
-use super::Backend;
+use super::{Backend, shaders::ShaderCache};
 
 type Egl = egl::DynamicInstance<egl::EGL1_5>;
 type SwapWithDamage = unsafe extern "system" fn(
@@ -46,6 +46,8 @@ pub(super) struct Gl {
     context: egl::Context,
     swap_with_damage: Option<SwapWithDamage>,
     rects: Vec<egl::Int>,
+    /// Outlives the Skia context (dropped by hand in `Drop`).
+    shaders: ShaderCache,
 }
 
 struct Window {
@@ -70,7 +72,7 @@ impl Gl {
         .map_err(|e| e.to_string())?;
         let made = Self::with_display(&egl, display);
         match made {
-            Ok((config, context, skia, swap_with_damage, name)) => {
+            Ok((config, context, skia, swap_with_damage, name, shaders)) => {
                 // Released, so the thread that draws can make it current (`adopt`).
                 egl.make_current(display, None, None, None).ok();
                 Ok((
@@ -83,6 +85,7 @@ impl Gl {
                         context,
                         swap_with_damage,
                         rects: Vec::with_capacity(32),
+                        shaders,
                     },
                     name,
                 ))
@@ -105,6 +108,7 @@ impl Gl {
             DirectContext,
             Option<SwapWithDamage>,
             String,
+            ShaderCache,
         ),
         String,
     > {
@@ -138,8 +142,26 @@ impl Gl {
             egl.get_proc_address(name)
                 .map_or(ptr::null(), |f| f as *const c_void)
         };
+        let gl_string = |which: u32| -> String {
+            let Some(f) = egl.get_proc_address("glGetString") else {
+                return "?".into();
+            };
+            // SAFETY: glGetString's signature; the context is current and returns a static string.
+            let f: extern "system" fn(u32) -> *const std::ffi::c_char =
+                unsafe { std::mem::transmute(f) };
+            let p = f(which);
+            if p.is_null() {
+                return "?".into();
+            }
+            // SAFETY: non-null NUL-terminated string owned by the driver.
+            unsafe { std::ffi::CStr::from_ptr(p) }
+                .to_string_lossy()
+                .into_owned()
+        };
+        let name = format!("{} ({})", gl_string(GL_RENDERER), gl_string(GL_VERSION));
+        let shaders = ShaderCache::open("gl", &name);
         let made = gpu::gl::Interface::new_load_with(proc)
-            .and_then(|i| direct_contexts::make_gl(i, None))
+            .and_then(|i| direct_contexts::make_gl(i, &shaders.options()))
             .ok_or_else(|| "Skia rejected the GLES context".to_string());
         let skia = match made {
             Ok(skia) => skia,
@@ -160,24 +182,7 @@ impl Gl {
             // SAFETY: the extension defines this signature.
             has.then(|| unsafe { std::mem::transmute::<extern "system" fn(), SwapWithDamage>(f) })
         });
-        let gl_string = |which: u32| -> String {
-            let Some(f) = egl.get_proc_address("glGetString") else {
-                return "?".into();
-            };
-            // SAFETY: glGetString's signature; the context is current and returns a static string.
-            let f: extern "system" fn(u32) -> *const std::ffi::c_char =
-                unsafe { std::mem::transmute(f) };
-            let p = f(which);
-            if p.is_null() {
-                return "?".into();
-            }
-            // SAFETY: non-null NUL-terminated string owned by the driver.
-            unsafe { std::ffi::CStr::from_ptr(p) }
-                .to_string_lossy()
-                .into_owned()
-        };
-        let name = format!("{} ({})", gl_string(GL_RENDERER), gl_string(GL_VERSION));
-        Ok((config, context, skia, swap_with_damage, name))
+        Ok((config, context, skia, swap_with_damage, name, shaders))
     }
 
     fn make_current(&self, surface: egl::Surface) -> io::Result<()> {
@@ -326,6 +331,10 @@ impl Backend for Gl {
 
     fn gpu(&mut self) -> Option<&mut DirectContext> {
         Some(&mut self.skia)
+    }
+
+    fn save_shaders(&mut self) {
+        self.shaders.save();
     }
 
     fn adopt(&mut self) {

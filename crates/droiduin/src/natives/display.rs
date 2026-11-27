@@ -116,7 +116,7 @@ impl Upcalls {
             close: id("onClose", "(I)V")?,
             focus: id("onFocus", "(IZ)V")?,
             visibility: id("onVisibility", "(IZ)V")?,
-            pointer: id("onPointer", "(IIFFIIJZ)V")?,
+            pointer: id("onPointer", "(IIFFIIJ)V")?,
             scroll: id("onScroll", "(IFFFFIIZZIJ)V")?,
             touch: id("onTouch", "(IIIFFJ)V")?,
             key: id("onKey", "(IZIIIIJ)V")?,
@@ -188,7 +188,6 @@ impl Upcalls {
                 kind,
                 modifiers,
                 time_ms,
-                more,
             } => {
                 let meta = meta_state(&modifiers);
                 let (kind, button) = match kind {
@@ -235,7 +234,6 @@ impl Upcalls {
                         i(button),
                         i(meta),
                         j(time_ms),
-                        z(more),
                     ],
                 )
             }

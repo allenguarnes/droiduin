@@ -1495,6 +1495,7 @@ dependencies = [
  "serde_json",
  "settings",
  "sha2 0.10.9",
+ "skia-bindings",
  "skia-safe",
  "smithay-client-toolkit",
  "speech",

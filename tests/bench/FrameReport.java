@@ -22,6 +22,8 @@ import java.util.Map;
  * allocation per frame; per segment, the main thread's whole CPU time (frames and everything
  * between them: activity starts, inflation) and the time from the segment's start to the end
  * of its last frame (a transition's settle time), median/max over the label's segments.
+ * When the render thread's lines carry its phases, a second row splits its time p50/p99/max:
+ * acquiring the buffer, drawing the frame's picture into it, and flush + submit + present.
  */
 public class FrameReport {
     public static void main(String[] args) throws Exception {
@@ -69,6 +71,8 @@ public class FrameReport {
         List<Double> cpu = new ArrayList<>();
         List<Double> intervals = new ArrayList<>();
         List<Double> r = new ArrayList<>();
+        List<List<Double>> phases = List.of(new ArrayList<>(), new ArrayList<>(),
+                new ArrayList<>());
         List<Double> segCpu = new ArrayList<>();
         List<Double> settle = new ArrayList<>();
         double rec = 0;
@@ -108,6 +112,9 @@ public class FrameReport {
             for (long[] f : render) {
                 if (f[0] >= from && f[0] <= to) {
                     r.add(f[1] / 1e6);
+                    for (int p = 0; p < 3 && f.length > 4; p++) {
+                        phases.get(p).add(f[2 + p] / 1e6);
+                    }
                 }
             }
         }
@@ -126,6 +133,15 @@ public class FrameReport {
                 pct(rr, 95), pct(rr, 99), pct(rr, 100), pct(iv, 50), pct(iv, 95), missed,
                 n == 0 ? 0 : alloc / 1024.0 / n, pct(sc, 50), pct(sc, 100), pct(st, 50),
                 pct(st, 100));
+        if (!phases.get(0).isEmpty()) {
+            double[] a = sorted(phases.get(0));
+            double[] d = sorted(phases.get(1));
+            double[] p = sorted(phases.get(2));
+            System.out.printf("  %-14s render acquire %5.2f %5.2f %5.1f | draw %5.2f %5.2f %5.1f"
+                            + " | present %5.2f %5.2f %5.1f%n", "", pct(a, 50), pct(a, 99),
+                    pct(a, 100), pct(d, 50), pct(d, 99), pct(d, 100), pct(p, 50), pct(p, 99),
+                    pct(p, 100));
+        }
     }
 
     private static double[] sorted(List<Double> v) {

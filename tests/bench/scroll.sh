@@ -14,8 +14,9 @@
 # Animation apps (layers*) measure one F12-bounded segment (anim) of an animation the app runs
 # by itself.
 # Prints per segment: main-thread ms per frame (input dispatch + animation + layout + record +
-# submit), render-thread replay+present ms, frame-to-frame intervals and missed frames, main
-# thread allocation, and the GC log's pause total.
+# submit), render-thread replay+present ms (and its phases: buffer acquire, draw, flush +
+# present), frame-to-frame intervals and missed frames, main thread allocation, and the GC
+# log's pause total.
 #
 #   tests/bench/scroll.sh [--renderer pixman|gles2] [--hidpi] [--cold] [--jfr] [--debug] [app...]
 #
@@ -26,7 +27,8 @@
 # --hidpi runs at output scale 2 (840x1800 px, density 2, the same 420x900 dp layout) instead of
 # 420x900 px at density 1.
 # Apps: lists (tests/apks/lists), views-scroll and views-list (tests/bench/scrollapp),
-# fossify-files, fossify-settings, libresudoku, readyou; transitions files-nav (open a folder),
+# fossify-files, fossify-settings, libresudoku, readyou, newpipe, gallery (Fossify Gallery),
+# telegram (sideways, its intro pager); transitions files-nav (open a folder),
 # settings-nav (the settings activity), readyou-nav (search); animations layers (four
 # hardware-layered pages of 25 rows sliding and fading, tests/bench/scrollapp), layers-sw
 # (software layers) and layers-none (no layers) (APKs from
@@ -67,19 +69,29 @@ mkdir -p "$base"
 export XDG_DATA_HOME=$PWD/$base/xdg
 
 # gestures <x> <top> <bottom> <rounds> [hz]: drags (released into flings), wheel bursts, and
-# touchpad swipes.
+# touchpad swipes. With axis=x they go sideways (a pager): <x> is then the y, <top> and <bottom>
+# the left and right ends.
 drags() {
     i=0
     while [ "$i" -lt "$4" ]; do
-        printf 'drag %s %s %s %s 250 %s\nwait 700\n' "$1" "$3" "$1" "$2" "${5:-60}"
-        printf 'drag %s %s %s %s 250 %s\nwait 700\n' "$1" "$2" "$1" "$3" "${5:-60}"
+        if [ "${axis:-}" = x ]; then
+            printf 'drag %s %s %s %s 250 %s\nwait 700\n' "$3" "$1" "$2" "$1" "${5:-60}"
+            printf 'drag %s %s %s %s 250 %s\nwait 700\n' "$2" "$1" "$3" "$1" "${5:-60}"
+        else
+            printf 'drag %s %s %s %s 250 %s\nwait 700\n' "$1" "$3" "$1" "$2" "${5:-60}"
+            printf 'drag %s %s %s %s 250 %s\nwait 700\n' "$1" "$2" "$1" "$3" "${5:-60}"
+        fi
         i=$((i + 1))
     done
 }
 swipes() {
     i=0
     while [ "$i" -lt "$3" ]; do
-        printf 'swipe %s %s 600 300\nwait 400\nswipe %s %s -600 300\nwait 400\n' "$1" "$2" "$1" "$2"
+        if [ "${axis:-}" = x ]; then
+            printf 'hswipe %s %s 600 300\nwait 400\nhswipe %s %s -600 300\nwait 400\n' "$2" "$1" "$2" "$1"
+        else
+            printf 'swipe %s %s 600 300\nwait 400\nswipe %s %s -600 300\nwait 400\n' "$1" "$2" "$1" "$2"
+        fi
         i=$((i + 1))
     done
 }
@@ -94,16 +106,20 @@ wheel() {
     done
 }
 
-# run <name> <apk> <pkg> <setup steps> <x> <top> <bottom>
+# run <name> <apk or directory of a base APK and its splits> <pkg> <setup steps> <x> <top> <bottom>
 run() {
     dir=$base/$1
-    if [ ! -f "$2" ]; then
+    apkset=$2
+    # A directory holds the base APK and its splits: install them together.
+    [ -d "$2" ] && apkset="$2/base.apk $(ls "$2"/split_*.apk 2> /dev/null | tr '\n' ' ')"
+    if [ ! -f "${apkset%% *}" ]; then
         echo "skip: $1 (no $2)"
         return 0
     fi
     rm -rf "$dir" && mkdir -p "$dir"
     export DROIDUIN_ROOT=$PWD/$dir/prefix
-    "$bin/droiduin" install --framework target/framework "$2" > "$dir/install.log" 2>&1 || {
+    # shellcheck disable=SC2086
+    "$bin/droiduin" install --framework target/framework $apkset > "$dir/install.log" 2>&1 || {
         echo "FAIL: $1 install" >&2
         tail -n 20 "$dir/install.log" >&2
         return 1
@@ -115,8 +131,19 @@ run() {
             mkdir -p "$m/Folder $i"
             echo note > "$m/note-$i.txt"
         done
+    elif [ "${populate:-}" = photos ]; then
+        # 240 distinct 1600x1200 JPEG photos in the app's Camera folder (generated once).
+        p=$base/photos
+        [ -f "$p/img240.jpg" ] || {
+            mkdir -p "$p"
+            ffmpeg -loglevel error -f lavfi -i testsrc2=size=1600x1200:rate=1 -frames:v 240 \
+                -q:v 4 "$p/img%03d.jpg"
+        }
+        mkdir -p "$dir/prefix/data/media/private/$3/DCIM"
+        cp -r "$p" "$dir/prefix/data/media/private/$3/DCIM/Camera"
     fi
     labels="first drag drag500 swipe wheel"
+    [ "${axis:-}" = x ] && labels="first drag drag500 swipe"
     if [ -n "${anim:-}" ]; then
         labels=anim
         printf '%s\nscreenshot %s\nkey F12\nwait 5000\nkey F12\nwait 300\nkey Escape\nwait-exit 20000\n' \
@@ -136,15 +163,17 @@ run() {
     else {
         printf '%s\nscreenshot %s\nkey F12\n' "$4" "$PWD/$dir/setup.png"
         drags "$5" "$6" "$7" "${warmdrags:-2}"
-        wheel "$5" "$(( ($6 + $7) / 2 ))" 1
+        [ "${axis:-}" = x ] || wheel "$5" "$(( ($6 + $7) / 2 ))" 1
         printf 'wait 500\nkey F12\n'
         drags "$5" "$6" "$7" "${measdrags:-5}"
         printf 'wait 500\nkey F12\n'
         drags "$5" "$6" "$7" "${measdrags:-5}" 500
         printf 'wait 500\nkey F12\n'
         swipes "$5" "$(( ($6 + $7) / 2 ))" 5
-        printf 'wait 500\nkey F12\n'
-        wheel "$5" "$(( ($6 + $7) / 2 ))" 4
+        if [ "${axis:-}" != x ]; then
+            printf 'wait 500\nkey F12\n'
+            wheel "$5" "$(( ($6 + $7) / 2 ))" 4
+        fi
         printf 'wait 500\nkey F12\nwait 300\nkey Escape\nwait 1000\nkey Escape\nwait 1000\nkey Escape\nwait-exit 20000\n'
     } > "$dir/steps.dp"
     fi
@@ -155,7 +184,7 @@ run() {
         awk '$1 == "click" || $1 == "move" { $2 *= 2; $3 *= 2 }
             $1 == "drag" { $2 *= 2; $3 *= 2; $4 *= 2; $5 *= 2 }
             $1 == "scroll" { $2 *= 2; $3 *= 2 }
-            $1 == "swipe" { $2 *= 2; $3 *= 2; $4 *= 2 } { print }' "$dir/steps.dp" > "$dir/steps"
+            $1 == "swipe" || $1 == "hswipe" { $2 *= 2; $3 *= 2; $4 *= 2 } { print }' "$dir/steps.dp" > "$dir/steps"
     else
         size="--size 420x900"
         density=-J-Ddroiduin.density=1
@@ -226,6 +255,21 @@ for app in $apps; do
             [ "$app" = layers-none ] && layer=none
             anim=1 extra="-J-Dscrollbench.mode=layers -J-Dscrollbench.layer=$layer" \
                 run "$app" "$apk" "$apk" "$W" 0 0 0 ;;
+        newpipe)
+            # The first tab's video list (thumbnails), fetched from YouTube signed out; the
+            # first launch shows a notice (OK).
+            run newpipe "$apks/org.schabi.newpipe_1017.apk" org.schabi.newpipe "$W
+click 359 563
+wait 4000" 210 200 820 ;;
+        gallery)
+            # The Camera folder of 240 photos: a grid of thumbnails decoded from 1600x1200 JPEGs.
+            populate=photos run gallery "$apks/org.fossify.gallery_40.apk" org.fossify.gallery "$W
+click 100 160
+wait 4000" 210 120 840 ;;
+        telegram)
+            # The signed-out intro: a pager over an animated (GLSurfaceView) logo. Not an F-Droid
+            # app: its base APK and splits go in target/apks/user/telegram/.
+            axis=x run telegram target/apks/user/telegram org.telegram.messenger "$W" 400 40 380 ;;
         fossify-files)
             # 300 entries in internal storage (a RecyclerView of folders and files).
             populate=fossify run fossify-files "$apks/org.fossify.filemanager_16.apk" \

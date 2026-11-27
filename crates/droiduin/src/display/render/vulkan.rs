@@ -30,7 +30,7 @@ use skia_safe::{
 };
 use wayland_client::{Proxy, protocol::wl_surface::WlSurface};
 
-use super::Backend;
+use super::{Backend, shaders::ShaderCache};
 
 type Created = Result<(Entry, Instance), String>;
 
@@ -78,6 +78,8 @@ pub(super) struct Vulkan {
     context: ManuallyDrop<DirectContext>,
     gpu: Gpu,
     rects: Vec<vk::RectLayerKHR>,
+    /// Outlives the context (dropped by hand in `Drop`).
+    shaders: ShaderCache,
 }
 
 struct Window {
@@ -123,7 +125,7 @@ impl Vulkan {
     ) -> Result<(Vulkan, String), Box<(Instance, String)>> {
         let wayland_fn = khr::wayland_surface::Instance::new(&entry, &instance);
         let picked = unsafe { pick_device(&instance, &wayland_fn, display) };
-        let Some((physical, family, name)) = picked else {
+        let Some((physical, family, name, driver)) = picked else {
             return Err(Box::new((instance, "no GPU can present to Wayland".into())));
         };
         // SAFETY: `physical` is a valid handle from this instance.
@@ -154,6 +156,7 @@ impl Vulkan {
         };
         // SAFETY: the family was created with one queue.
         let queue = unsafe { device.get_device_queue(family, 0) };
+        let shaders = ShaderCache::open("vulkan", &format!("{name} {driver:#x}"));
 
         let context = {
             let get_proc = |of: skvk::GetProcOf| -> *const c_void {
@@ -186,7 +189,7 @@ impl Vulkan {
                 .with_extensions(&["VK_KHR_surface", "VK_KHR_wayland_surface"], &ext_names)
                 .build()
             };
-            direct_contexts::make_vulkan(&backend, None)
+            direct_contexts::make_vulkan(&backend, &shaders.options())
         };
         let Some(context) = context else {
             // SAFETY: nothing was created on the device.
@@ -216,6 +219,7 @@ impl Vulkan {
             context: ManuallyDrop::new(context),
             gpu,
             rects: Vec::with_capacity(8),
+            shaders,
         };
         Ok((vulkan, name))
     }
@@ -223,6 +227,7 @@ impl Vulkan {
 
 /// The best GPU with a graphics queue that can present to `display`: discrete first, then
 /// integrated, then virtual. CPU implementations are skipped (GL or raster do better there).
+/// Returns it with its queue family, a description and its driver version.
 ///
 /// # Safety
 /// `display` is a live `wl_display*`.
@@ -230,7 +235,7 @@ unsafe fn pick_device(
     instance: &Instance,
     wayland: &khr::wayland_surface::Instance,
     display: *mut c_void,
-) -> Option<(vk::PhysicalDevice, u32, String)> {
+) -> Option<(vk::PhysicalDevice, u32, String, u32)> {
     // SAFETY (whole body): handles come from `instance`; `display` is live per the contract.
     let devices = unsafe { instance.enumerate_physical_devices() }.ok()?;
     let mut best: Option<(u32, vk::PhysicalDevice, u32, vk::PhysicalDeviceProperties)> = None;
@@ -274,7 +279,7 @@ unsafe fn pick_device(
         vk::api_version_minor(v),
         vk::api_version_patch(v)
     );
-    Some((pd, family, name))
+    Some((pd, family, name, props.driver_version))
 }
 
 /// MAILBOX never blocks in present or acquire, so `wl_surface.frame` stays the only throttle.
@@ -654,6 +659,13 @@ impl Backend for Vulkan {
 
     fn gpu(&mut self) -> Option<&mut DirectContext> {
         Some(&mut self.context)
+    }
+
+    fn save_shaders(&mut self) {
+        if self.context.has_new_vk_pipeline_cache_data() {
+            self.context.store_vk_pipeline_cache_data();
+        }
+        self.shaders.save();
     }
 }
 

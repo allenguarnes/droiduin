@@ -34,6 +34,8 @@
 //! largest window, resources unused for seconds freed while frames keep coming, and everything
 //! unlocked freed once rendering has been idle for [`cache::PURGE_AFTER`] (the app stopped
 //! drawing, or its windows were hidden or minimized, which stops their frame callbacks).
+//! Their compiled shaders outlive the process ([`shaders`]): a file per backend in the app's
+//! cache dir, read when the backend is made and written when rendering goes idle or quits.
 //!
 //! Backends, chosen once on the render thread (`DROIDUIN_RENDERER=vulkan|gl|raster`, else the
 //! `droiduin.renderer` setting; default auto = Vulkan, then GL, then raster): [`vulkan`]
@@ -60,6 +62,7 @@
 mod cache;
 mod gl;
 mod raster;
+mod shaders;
 mod vulkan;
 
 pub(super) use raster::reserve;
@@ -126,6 +129,10 @@ trait Backend {
 
     /// Readies a backend made on another thread for this one, which draws with it from now.
     fn adopt(&mut self) {}
+
+    /// Writes the shaders compiled since the last call to the backend's shader cache
+    /// ([`shaders`]). Rendering is idle or quitting.
+    fn save_shaders(&mut self) {}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -537,6 +544,8 @@ impl Ctx {
                             t.write();
                         }
                         drop(q.gpu.take());
+                        drop(q);
+                        backend.save_shaders();
                         return;
                     }
                     if let Some(Made(mut gpu, after)) = q.gpu.take() {
@@ -613,6 +622,7 @@ impl Ctx {
                         drop(q);
                         drew = false;
                         cache::purge(&mut *backend);
+                        backend.save_shaders();
                         q = self.shared.lock();
                     }
                 }
@@ -645,8 +655,19 @@ impl Ctx {
                 };
                 damage.clear();
             }
+            let mut phases = Phases::default();
             let drawn = loop {
-                match self.draw(&mut *backend, win, id, &picture, size, opaque, &damage) {
+                let drawn = self.draw(
+                    &mut *backend,
+                    win,
+                    id,
+                    &picture,
+                    size,
+                    opaque,
+                    &damage,
+                    &mut phases,
+                );
+                match drawn {
                     Ok(drawn) => break drawn,
                     Err(e) if next == kinds.len() => {
                         eprintln!("droiduin: raster render failed: {e}");
@@ -711,7 +732,7 @@ impl Ctx {
             let _ = self.conn.flush();
             let took = start.elapsed();
             if let Some(t) = &mut trace {
-                t.push(start_ns, took);
+                t.push(start_ns, took, &phases);
             }
             let mut q = self.shared.lock();
             let s = &mut q.stats;
@@ -806,6 +827,7 @@ impl Ctx {
         size: WindowSize,
         opaque: bool,
         damage: &[[i32; 4]],
+        phases: &mut Phases,
     ) -> io::Result<bool> {
         let clear = if opaque {
             Color::BLACK
@@ -816,7 +838,9 @@ impl Ctx {
         win.chrome.parts(size, layout);
         // Moved out for the frame (`apply` borrows the window), and back after.
         let chrome = std::mem::take(&mut win.chrome.parts);
-        let drawn = self.present_frame(backend, win, id, picture, size, clear, &chrome, damage);
+        let drawn = self.present_frame(
+            backend, win, id, picture, size, clear, &chrome, damage, phases,
+        );
         win.chrome.parts = chrome;
         drawn
     }
@@ -834,6 +858,7 @@ impl Ctx {
         clear: Color,
         chrome: &[((i32, i32), skia_safe::Image)],
         damage: &[[i32; 4]],
+        phases: &mut Phases,
     ) -> io::Result<bool> {
         let (w, h) = (size.width_px as i32, size.height_px as i32);
         let layout = win.layout;
@@ -850,7 +875,11 @@ impl Ctx {
                 }) => Color::new(color),
                 _ => clear,
             };
-            let drawn = match backend.canvas(id, &win.target.surface, w, h, first)? {
+            let t = Instant::now();
+            let canvas = backend.canvas(id, &win.target.surface, w, h, first)?;
+            phases.acquire += t.elapsed();
+            let t = Instant::now();
+            let drawn = match canvas {
                 Some(canvas) => {
                     match layout {
                         None => {
@@ -884,11 +913,15 @@ impl Ctx {
                 }
                 None => false,
             };
+            phases.draw += t.elapsed();
             if !drawn {
                 return Ok(false);
             }
             self.apply(win, size);
-            if backend.present(id, &win.target.surface, damage)? {
+            let t = Instant::now();
+            let presented = backend.present(id, &win.target.surface, damage)?;
+            phases.present += t.elapsed();
+            if presented {
                 return Ok(true);
             }
         }
@@ -911,12 +944,22 @@ impl Ctx {
     }
 }
 
+/// Where a frame's render-thread time went: getting the buffer (a swapchain acquire), drawing
+/// the frame's picture into it (Skia records GPU ops), and finishing it (flush, submit, present).
+#[derive(Default)]
+struct Phases {
+    acquire: Duration,
+    draw: Duration,
+    present: Duration,
+}
+
 /// Per-frame render-thread timings for benchmarks, on when `DROIDUIN_FRAMESTATS` names an
-/// output file: one `r <start ns> <duration ns>` line per frame (CLOCK_MONOTONIC, the clock of
-/// the framework's own frame record), written when the thread quits.
+/// output file: one `r <start ns> <duration ns> <acquire ns> <draw ns> <present ns>` line per
+/// frame (CLOCK_MONOTONIC, the clock of the framework's own frame record; [`Phases`]), written
+/// when the thread quits.
 struct Trace {
     path: std::ffi::OsString,
-    frames: Vec<(u64, u64)>,
+    frames: Vec<[u64; 5]>,
 }
 
 impl Trace {
@@ -930,17 +973,19 @@ impl Trace {
         })
     }
 
-    fn push(&mut self, start_ns: u64, took: Duration) {
+    fn push(&mut self, start_ns: u64, took: Duration, p: &Phases) {
         if self.frames.len() < Self::CAPACITY {
-            self.frames.push((start_ns, took.as_nanos() as u64));
+            let ns = |d: Duration| d.as_nanos() as u64;
+            self.frames
+                .push([start_ns, ns(took), ns(p.acquire), ns(p.draw), ns(p.present)]);
         }
     }
 
     fn write(self) {
         use std::fmt::Write as _;
         let mut out = String::with_capacity(self.frames.len() * 32);
-        for (start, took) in &self.frames {
-            let _ = writeln!(out, "r {start} {took}");
+        for [start, took, acquire, draw, present] in &self.frames {
+            let _ = writeln!(out, "r {start} {took} {acquire} {draw} {present}");
         }
         if let Err(e) = std::fs::write(&self.path, out) {
             eprintln!("droiduin: framestats: {e}");
