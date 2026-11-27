@@ -1343,6 +1343,7 @@ public class ListView extends AbsListView {
      * @hide
      */
     @ViewDebug.ExportedProperty(category = "list")
+    @droiduin.Internal
     protected boolean recycleOnMeasure() {
         return true;
     }
@@ -3762,6 +3763,7 @@ public class ListView extends AbsListView {
      * @removed For internal use only. This should have been hidden.
      */
     @Override
+    @droiduin.Internal
     protected <T extends View> T findViewTraversal(int id) {
         // First look in our children, then in any header and footer views that
         // may be scrolled off.
@@ -3805,6 +3807,7 @@ public class ListView extends AbsListView {
      * @removed For internal use only. This should have been hidden.
      */
     @Override
+    @droiduin.Internal
     protected <T extends View> T findViewWithTagTraversal(Object tag) {
         // First look in our children, then in any header and footer views that
         // may be scrolled off.
@@ -3968,6 +3971,7 @@ public class ListView extends AbsListView {
 
     /** @hide */
     @Override
+    @droiduin.Internal
     public void onInitializeAccessibilityNodeInfoInternal(AccessibilityNodeInfo info) {
         super.onInitializeAccessibilityNodeInfoInternal(info);
 
@@ -3984,6 +3988,7 @@ public class ListView extends AbsListView {
 
     /** @hide */
     @Override
+    @droiduin.Internal
     public boolean performAccessibilityActionInternal(int action, Bundle arguments) {
         if (super.performAccessibilityActionInternal(action, arguments)) {
             return true;
@@ -4020,6 +4025,7 @@ public class ListView extends AbsListView {
 
 
     /** @hide */
+    @droiduin.Internal
     protected HeaderViewListAdapter wrapHeaderListAdapterInternal(
             ArrayList<ListView.FixedViewInfo> headerViewInfos,
             ArrayList<ListView.FixedViewInfo> footerViewInfos,
@@ -4028,11 +4034,13 @@ public class ListView extends AbsListView {
     }
 
     /** @hide */
+    @droiduin.Internal
     protected void wrapHeaderListAdapterInternal() {
         mAdapter = wrapHeaderListAdapterInternal(mHeaderViewInfos, mFooterViewInfos, mAdapter);
     }
 
     /** @hide */
+    @droiduin.Internal
     protected void dispatchDataSetObserverOnChangedInternal() {
         if (mDataSetObserver != null) {
             mDataSetObserver.onChanged();

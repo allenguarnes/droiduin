@@ -62,6 +62,7 @@ import droiduin.view.PrivateRes;
 @RemoteView
 public class GridView extends AbsListView {
     /** @hide */
+    @droiduin.Internal
     public @interface StretchMode {}
 
     /**
@@ -2286,6 +2287,7 @@ public class GridView extends AbsListView {
 
     /** @hide */
     @Override
+    @droiduin.Internal
     public void onInitializeAccessibilityNodeInfoInternal(AccessibilityNodeInfo info) {
         super.onInitializeAccessibilityNodeInfoInternal(info);
 
@@ -2303,6 +2305,7 @@ public class GridView extends AbsListView {
 
     /** @hide */
     @Override
+    @droiduin.Internal
     public boolean performAccessibilityActionInternal(int action, Bundle arguments) {
         if (super.performAccessibilityActionInternal(action, arguments)) {
             return true;

@@ -59,6 +59,7 @@ public class EdgeEffect {
      *
      * @hide
      */
+    @droiduin.Internal
     public static final long USE_STRETCH_EDGE_EFFECT_BY_DEFAULT = 171228096L;
 
     /**
@@ -125,9 +126,6 @@ public class EdgeEffect {
      */
     private static final float ON_ABSORB_VELOCITY_ADJUSTMENT = 13f;
 
-    /** @hide */
-    public @interface EdgeEffectType {
-    }
 
     private static final float LINEAR_STRETCH_INTENSITY = 0.016f;
 

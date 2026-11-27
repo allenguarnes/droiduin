@@ -701,6 +701,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
      * setting it via reflection and they need to keep working until they target Q.
      * @hide
      */
+    @droiduin.Internal
     public EdgeEffect mEdgeGlowTop;
 
     /**
@@ -710,6 +711,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
      * setting it via reflection and they need to keep working until they target Q.
      * @hide
      */
+    @droiduin.Internal
     public EdgeEffect mEdgeGlowBottom;
 
     /**
@@ -1486,6 +1488,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
      * @hide
      */
     // Droiduin: overrides View's once its scroll bars are ported (no @Override until then).
+    @droiduin.Internal
     protected boolean isVerticalScrollBarHidden() {
         return isFastScrollEnabled();
     }
@@ -1560,6 +1563,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 
     /** @hide */
     @Override
+    @droiduin.Internal
     public void onInitializeAccessibilityNodeInfoInternal(AccessibilityNodeInfo info) {
         super.onInitializeAccessibilityNodeInfoInternal(info);
         if (isEnabled()) {
@@ -1596,6 +1600,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 
     /** @hide */
     @Override
+    @droiduin.Internal
     public boolean performAccessibilityActionInternal(int action, Bundle arguments) {
         if (super.performAccessibilityActionInternal(action, arguments)) {
             return true;
@@ -2828,6 +2833,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
     /**
      * @hide
      */
+    @droiduin.Internal
     public final boolean shouldDrawSelector() {
         return !mSelectorRect.isEmpty();
     }
@@ -3883,6 +3889,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
     }
 
     // Droiduin: overrides View's once its scroll bars are ported (no @Override until then).
+    @droiduin.Internal
     protected boolean handleScrollBarDragging(MotionEvent event) {
         // Doesn't support normal scroll bar dragging. Use FastScroller.
         return false;
