@@ -63,6 +63,9 @@ public abstract class ViewAccess {
 
     public abstract void dispatchOnScrollChanged(ViewTreeObserver observer);
 
+    /** Clears {@code view}'s pending layout request ({@code PFLAG_FORCE_LAYOUT}). */
+    public abstract void clearLayoutRequest(View view);
+
     /** The frame commit callbacks registered since the last frame, or null; the list is cleared. */
     public abstract java.util.ArrayList<Runnable> captureFrameCommitCallbacks(
             ViewTreeObserver observer);
