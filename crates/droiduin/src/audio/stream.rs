@@ -284,6 +284,9 @@ impl Stream {
                 Source::Pool(pool) => self.render_pool(pool, out),
             };
             self.fx.process(out, self.format, self.id, now_nanos);
+            if let Source::Ring(_) = self.source {
+                crate::playback::audible(out, now_nanos);
+            }
             let consumed = self.consumed.fetch_add(frames, Ordering::Relaxed) + frames;
             self.clock
                 .write(consumed.saturating_sub(delay_frames), now_nanos);

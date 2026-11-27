@@ -33,6 +33,7 @@ mod notifications;
 mod os;
 mod packages;
 mod permissions;
+mod playback;
 mod print;
 mod processes;
 mod renderscript;
@@ -80,6 +81,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     os::register(env)?;
     packages::register(env)?;
     permissions::register(env)?;
+    playback::register(env)?;
     print::register(env)?;
     processes::register(env)?;
     renderscript::register(env)?;

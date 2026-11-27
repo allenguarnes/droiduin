@@ -47,6 +47,7 @@ mod natives;
 mod ndk;
 mod open_uri;
 mod pipewire_loop;
+mod playback;
 mod print;
 mod redact;
 mod run;

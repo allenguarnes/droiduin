@@ -100,6 +100,8 @@ public final class ActivityTask {
     private final Runnable mCloseRequest;
     /** The window is hidden and its visible Activities were stopped ({@link #hide}). */
     private boolean mHidden;
+    /** The window is hidden but its Activities keep running: the app plays media. */
+    private boolean mKeptForMedia;
     private final Runnable mHide = new Runnable() {
         @Override
         public void run() {
@@ -871,10 +873,18 @@ public final class ActivityTask {
      * once (a window moving between outputs) changes nothing.
      */
     private static final long HIDE_DELAY_MS = 500;
+    /** How often a window kept for media checks that the app still plays. */
+    private static final long MEDIA_CHECK_MS = 1000;
+    /**
+     * How long media stays stopped, past {@link droiduin.media.Playback#PLAYING_MS}, before a
+     * window kept for it stops its Activities, so a track change or a short stall doesn't.
+     */
+    private static final long MEDIA_GRACE_MS = 3000;
 
     /** The window was hidden or shown again (see {@link droiduin.display.Window#isVisible}). */
     private void visibilityChanged() {
         mMain.removeCallbacks(mHide);
+        mKeptForMedia = false;
         if (!mWindow.isVisible()) {
             mMain.postDelayed(mHide, HIDE_DELAY_MS);
         } else if (mHidden) {
@@ -886,11 +896,28 @@ public final class ActivityTask {
      * The window is hidden: as for an app in the background on Android, the resumed Activity
      * pauses, then the visible ones stop ({@code onStop}, state saved). Their timers and
      * threads go on; frames stop with the window's frame callbacks.
+     *
+     * <p>Not while the app plays media ({@link droiduin.media.Playback}): desktop users keep
+     * music and videos playing in hidden windows, so the Activities keep running (paused when
+     * the window lost focus) and their SurfaceViews stay, while drawing still waits for frames
+     * nobody sees. Once the media has stopped for {@link #MEDIA_GRACE_MS}, they stop.
      */
     private void hide() {
         if (mHidden || mEnded || mRemoving || mWindow.isVisible() || mStack.isEmpty()) {
             return;
         }
+        long quiet = droiduin.media.Playback.quietMillis();
+        long limit = droiduin.media.Playback.PLAYING_MS + (mKeptForMedia ? MEDIA_GRACE_MS : 0);
+        if (quiet < limit) {
+            if (!mKeptForMedia) {
+                android.util.Log.i("ActivityTask",
+                        "Window hidden: media playing, the activities keep running");
+                mKeptForMedia = true;
+            }
+            mMain.postDelayed(mHide, MEDIA_CHECK_MS);
+            return;
+        }
+        mKeptForMedia = false;
         mHidden = true;
         int lowest = lowestVisible();
         android.util.Log.i("ActivityTask", "Window hidden: stopping the visible activities");

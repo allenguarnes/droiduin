@@ -51,11 +51,12 @@
 # with it shown: the decoder never waits on the display. Shown and hidden alternate for three
 # rounds and each keeps its best rate, so a load spike in one round doesn't decide it. The
 # rates are printed.
-# Stopped video (live, in a cage, -Dvideo.stop=1): a looping MediaPlayer video plays into a
-# SurfaceView while cage's output goes off. The hidden window's Activity stops and the surface
-# is destroyed under the still playing player (the app never detaches it): nothing crashes
-# and playback goes on; shown again, the surface is created anew, the app sets the display to
-# it and the picture shows again.
+# Hidden video (live, in a cage, -Dvideo.stop=1): a looping MediaPlayer video with sound
+# plays into a SurfaceView while cage's output goes off. While it plays, the hidden window's
+# Activity keeps running, its surface stays and the audio clock runs on (desktop users keep
+# media playing in hidden windows). Paused while hidden, the Activity stops and the surface
+# is destroyed after the grace (at least 3 s after the pause); shown again, the surface is
+# created anew, the app sets the display to it, plays on and the picture shows again.
 # Feed playback (live, in a cage, PlaybackActivity): a 1080x1920 video into a TextureView for
 # 5 s reaches the view while two more decoders stay alive beside it, the older one replaced
 # each second (a feed's preloaded players); frame counts, latency, CPU and memory are printed.
@@ -344,8 +345,9 @@ slog=$root/stop.log
 cat > "$root/stop.steps" <<'STEPS'
 wait-log "^D/Video: stop playing" 30000
 output off
-wait-log "^D/Video: stop surfaceDestroyed" 5000
-wait 2000
+wait-log "^D/Video: stop paused" 15000
+wait-log "^D/Video: stop surfaceDestroyed playing" 15000
+wait 1000
 output on
 wait-log "^D/Video: done" 30000
 wait-exit 30000
@@ -358,9 +360,15 @@ timeout -k 10 120 target/debug/wl-inject --size 420x900 --log "$slog" \
     cat "$slog" >&2
     exit 1
 }
-if ! grep -qx 'D/Video: stop surfaceDestroyed playing=true' "$slog" ||
-    ! grep -qx 'D/Video: stop resumed shown=true playing=true moved=true picture=true' "$slog"; then
-    echo "FAIL: a video whose surface was destroyed and created again doesn't play on:" >&2
+if ! grep -qx 'D/Video: stop hidden kept=true surface=true playing=true moved=true' "$slog" ||
+    ! grep -q '^I/ActivityTask: Window hidden: media playing' "$slog"; then
+    echo "FAIL: a hidden window playing a video stops it:" >&2
+    grep '^D/Video: \|^I/ActivityTask\|^E/\|Exception' "$slog" >&2 || cat "$slog" >&2
+    exit 1
+fi
+if ! grep -qx 'D/Video: stop surfaceDestroyed playing=false paused=true graced=true' "$slog" ||
+    ! grep -qx 'D/Video: stop resumed shown=true stopped=true playing=true moved=true picture=true' "$slog"; then
+    echo "FAIL: a video paused while hidden doesn't stop after the grace, or doesn't play on:" >&2
     grep '^D/Video: \|^E/\|Exception' "$slog" >&2 || cat "$slog" >&2
     exit 1
 fi
@@ -391,6 +399,7 @@ echo "$log" | grep '^D/CodecPerf: '
 grep '^D/Playback: summary' "$plog"
 echo "$vlog" | grep '^D/CodecPerf: \|^D/MediaPlayer: video '
 grep '^D/CodecPerf: ' "$hlog"
+grep '^D/Video: stop surfaceDestroyed after' "$slog"
 echo "first query, probed: ${probe#I/droiduin: media codecs: }"
 echo "first query, cached: ${cached#I/droiduin: media codecs: }"
-echo "ok: codec ($(echo "$got" | wc -l) checks, $(echo "$vgot" | wc -l) video checks; stopped video plays on)"
+echo "ok: codec ($(echo "$got" | wc -l) checks, $(echo "$vgot" | wc -l) video checks; hidden video plays on)"
