@@ -331,14 +331,15 @@ if [ $code -ne 10 ] || [ "$got" != "$want" ]; then
     exit 1
 fi
 
-# Process.killProcess(myPid()) ends the process at once, as SIGKILL does (status 137).
+# Process.killProcess(myPid()) ends the process at once, as SIGKILL does (status 137). Before
+# that, the run reads back the component state the first run set (kept across runs).
 set +e
 kill=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
     -J-Ddroiduin.headless=1 -J-Dsystem.kill=1 "$apk" 2>&1)
 code=$?
 set -e
 got=$(echo "$kill" | grep '^D/System: ')
-if [ $code -ne 137 ] || [ "$got" != 'D/System: killing myself' ]; then
+if [ $code -ne 137 ] || [ "$got" != 'D/System: killing myself stored=1' ]; then
     echo "FAIL: killProcess: exit $code (want 137), log:" >&2
     echo "$kill" >&2
     exit 1

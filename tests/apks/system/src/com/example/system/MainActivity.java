@@ -64,7 +64,8 @@ import java.util.concurrent.CountDownLatch;
  * window metrics) and settings intents (handed to the host, never thrown). Then
  * framework loaders (load, restart, destroy), then AsyncTasks, then finishes. With
  * {@code -Dsystem.crash=1} it crashes a thread through the default handler instead; with
- * {@code -Dsystem.kill=1} it kills its own process; with {@code -Dsystem.build=1} it logs
+ * {@code -Dsystem.kill=1} it logs the component state the first run left and kills its own
+ * process; with {@code -Dsystem.build=1} it logs
  * the device identity (Build, the hidden SystemProperties, the user agents) and finishes
  * ({@code =wait}: stays open); with {@code -Dsystem.network=1} it follows the network
  * ({@link Networks}).
@@ -95,7 +96,8 @@ public class MainActivity extends Activity {
             return;
         }
         if (System.getProperty("system.kill") != null) {
-            Log.d(TAG, "killing myself");
+            Log.d(TAG, "killing myself stored=" + getPackageManager().getComponentEnabledSetting(
+                    new android.content.ComponentName(this, Bindings.Bound.class)));
             Process.killProcess(Process.myPid());
             Log.d(TAG, "still alive");
             return;
@@ -737,8 +739,10 @@ public class MainActivity extends Activity {
                         android.content.pm.PackageManager.DONT_KILL_APP);
         getPackageManager().setComponentEnabledSettings(java.util.Collections.singletonList(setting));
         int disabled = getPackageManager().getComponentEnabledSetting(setting.getComponentName());
+        // Explicitly enabled (as its manifest has it): the state stays for the next run, which
+        // reads it back (-Dsystem.kill).
         getPackageManager().setComponentEnabledSetting(setting.getComponentName(),
-                android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, 0);
+                android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED, 0);
         String slashed;
         try {
             slashed = String.valueOf(getClassLoader().loadClass("com/example/system/Keys")
