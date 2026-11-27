@@ -942,11 +942,29 @@ public class Handler {
         message.callback.run();
     }
 
+    final IMessenger getIMessenger() {
+        synchronized (mQueue) {
+            if (mMessenger != null) {
+                return mMessenger;
+            }
+            mMessenger = new MessengerImpl();
+            return mMessenger;
+        }
+    }
+
+    private final class MessengerImpl extends IMessenger.Stub {
+        public void send(Message msg) {
+            msg.sendingUid = Binder.getCallingUid();
+            Handler.this.sendMessage(msg);
+        }
+    }
+
     final Looper mLooper;
     final MessageQueue mQueue;
 
     final Callback mCallback;
     final boolean mAsynchronous;
+    IMessenger mMessenger;
 
     /** If it's a shared handler, we disallow certain dangeraous operations. */
     private final boolean mIsShared;

@@ -12,20 +12,26 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.IBinder;
+import android.os.Message;
+import android.os.Messenger;
 import android.os.Parcel;
 import android.os.Process;
 import android.util.Log;
 
 import java.io.InputStream;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 /**
  * Reaches ipc-c's components across apps through droiduin-system (tests/framework/ipc.sh),
  * logging one "D/IpcA:" line per check: services (bind, implicit bind, a permission-guarded
  * one, start and stop), an ordered broadcast and a runtime receiver, providers (permissions,
- * a file, a URI grant), a PendingIntent ipc-c sends as ipc-a, and an activity result. Then it
+ * a file, a URI grant), a PendingIntent ipc-c sends as ipc-a, an activity result, and
+ * Messengers both ways. Then it
  * unbinds, waits for ipc-c to go idle, and wakes ipc-c's manifest receiver while it is not
  * running (implicitly: only with FLAG_INCLUDE_STOPPED_PACKAGES).
  */
@@ -255,6 +261,8 @@ public class ComponentsActivity extends Activity {
         mResult.await(60, TimeUnit.SECONDS);
         log("result " + mResultLine);
 
+        messengers(b);
+
         unbindService(echo);
         unbindService(implicit);
         log("unbound");
@@ -266,6 +274,48 @@ public class ComponentsActivity extends Activity {
         sendBroadcast(new Intent(C + ".WAKE").putExtra("n", 2)
                 .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES));
         log("woke");
+    }
+
+    /**
+     * Messengers across apps: ipc-c's (from its binder's {@code MESSENGER} call) has AOSP's
+     * descriptor, gets a Message with a Bundle and this app's replyTo Messenger, and answers
+     * there; a one-way call whose stub writes its reply parcel reaches ipc-c too, which then
+     * messages this app's Messenger.
+     */
+    private void messengers(IBinder b) throws Exception {
+        final LinkedBlockingQueue<Message> answers = new LinkedBlockingQueue<>();
+        HandlerThread thread = new HandlerThread("messenger");
+        thread.start();
+        Messenger mine = new Messenger(new Handler(thread.getLooper()) {
+            @Override
+            public void handleMessage(Message m) {
+                answers.add(Message.obtain(m));
+            }
+        });
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        b.transact(9, data, reply, 0);
+        IBinder theirs = reply.readStrongBinder();
+        data.recycle();
+        reply.recycle();
+        Message ask = Message.obtain(null, 1, 7, 0);
+        Bundle q = new Bundle();
+        q.putString("q", "hi");
+        ask.setData(q);
+        ask.replyTo = mine;
+        new Messenger(theirs).send(ask);
+        Message got = answers.poll(30, TimeUnit.SECONDS);
+        log("messenger " + theirs.getInterfaceDescriptor() + " answer " + (got == null ? null
+                : got.what + " " + got.arg1 + " " + got.getData().getString("echo")
+                + " sender mine " + (got.arg2 == Process.myUid())));
+
+        data = Parcel.obtain();
+        data.writeStrongBinder(mine.getBinder());
+        b.transact(10, data, null, IBinder.FLAG_ONEWAY);
+        data.recycle();
+        got = answers.poll(30, TimeUnit.SECONDS);
+        log("one-way call writing its reply " + (got != null && got.what == 10));
+        thread.quitSafely();
     }
 
     /** Has ipc-c revoke {@code pkg}'s read grant on its files provider's secret. */

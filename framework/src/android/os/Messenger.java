@@ -1,60 +1,150 @@
+/*
+ * Copyright (C) 2006 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// Derived from AOSP frameworks/base/core/java/android/os/Messenger.java @ android-15.0.0_r36
+
 package android.os;
 
 /**
- * A reference to a {@link Handler} that another component can send messages to. Droiduin: in
- * process only; the binder is a local one carrying the handler.
+ * Reference to a Handler, which others can use to send messages to it.
+ * This allows for the implementation of message-based communication across
+ * processes, by creating a Messenger pointing to a Handler in one process,
+ * and handing that Messenger to another process.
+ *
+ * <p>Note: the implementation underneath is just a simple wrapper around
+ * a {@link Binder} that is used to perform the communication.  This means
+ * semantically you should treat it as such: this class does not impact process
+ * lifecycle management (you must be using some higher-level component to tell
+ * the system that your process needs to continue running), the connection will
+ * break if your process goes away for any reason, etc.</p>
  */
-public final class Messenger implements android.os.Parcelable {
-    public static final android.os.Parcelable.Creator<android.os.Messenger> CREATOR = null;
-    public Messenger(android.os.Handler p0) {
-        mHandler = java.util.Objects.requireNonNull(p0, "handler");
-        mBinder = new HandlerBinder(p0);
+public final class Messenger implements Parcelable {
+    private final IMessenger mTarget;
+
+    /**
+     * Create a new Messenger pointing to the given Handler.  Any Message
+     * objects sent through this Messenger will appear in the Handler as if
+     * {@link Handler#sendMessage(Message) Handler.sendMessage(Message)} had
+     * been called directly.
+     * 
+     * @param target The Handler that will receive sent messages.
+     */
+    public Messenger(Handler target) {
+        mTarget = target.getIMessenger();
     }
-    public Messenger(android.os.IBinder p0) {
-        if (!(p0 instanceof HandlerBinder binder)) {
-            throw new IllegalArgumentException("Not a Messenger binder: " + p0);
+    
+    /**
+     * Send a Message to this Messenger's Handler.
+     * 
+     * @param message The Message to send.  Usually retrieved through
+     * {@link Message#obtain() Message.obtain()}.
+     * 
+     * @throws RemoteException Throws DeadObjectException if the target
+     * Handler no longer exists.
+     */
+    public void send(Message message) throws RemoteException {
+        mTarget.send(message);
+    }
+    
+    /**
+     * Retrieve the IBinder that this Messenger is using to communicate with
+     * its associated Handler.
+     * 
+     * @return Returns the IBinder backing this Messenger.
+     */
+    public IBinder getBinder() {
+        return mTarget.asBinder();
+    }
+    
+    /**
+     * Comparison operator on two Messenger objects, such that true
+     * is returned then they both point to the same Handler.
+     */
+    public boolean equals(Object otherObj) {
+        if (otherObj == null) {
+            return false;
         }
-        mHandler = binder.mTarget;
-        mBinder = binder;
+        try {
+            return mTarget.asBinder().equals(((Messenger)otherObj)
+                    .mTarget.asBinder());
+        } catch (ClassCastException e) {
+        }
+        return false;
     }
+
+    public int hashCode() {
+        return mTarget.asBinder().hashCode();
+    }
+    
     public int describeContents() {
         return 0;
     }
-    public android.os.IBinder getBinder() {
-        return mBinder;
-    }
-    public static android.os.Messenger readMessengerOrNullFromParcel(android.os.Parcel p0) {
-        throw new droiduin.NotImplemented("android.os.Messenger#readMessengerOrNullFromParcel(android.os.Parcel)");
-    }
-    public void send(android.os.Message p0) throws android.os.RemoteException {
-        mHandler.sendMessage(p0);
-    }
-    public static void writeMessengerOrNullToParcel(android.os.Messenger p0, android.os.Parcel p1) {
-        throw new droiduin.NotImplemented("android.os.Messenger#writeMessengerOrNullToParcel(android.os.Messenger,android.os.Parcel)");
-    }
-    public void writeToParcel(android.os.Parcel p0, int p1) {
-        throw new droiduin.NotImplemented("android.os.Messenger#writeToParcel(android.os.Parcel,int)");
+
+    public void writeToParcel(Parcel out, int flags) {
+        out.writeStrongBinder(mTarget.asBinder());
     }
 
-    private final Handler mHandler;
-    private final HandlerBinder mBinder;
-
-    /** The binder of a Messenger: the target handler. */
-    private static final class HandlerBinder extends Binder {
-        final Handler mTarget;
-
-        HandlerBinder(Handler target) {
-            mTarget = target;
+    public static final Parcelable.Creator<Messenger> CREATOR
+            = new Parcelable.Creator<Messenger>() {
+        public Messenger createFromParcel(Parcel in) {
+            IBinder target = in.readStrongBinder();
+            return target != null ? new Messenger(target) : null;
         }
-    }
 
-    @Override
-    public boolean equals(Object other) {
-        return other instanceof Messenger m && m.mBinder == mBinder;
-    }
+        public Messenger[] newArray(int size) {
+            return new Messenger[size];
+        }
+    };
 
-    @Override
-    public int hashCode() {
-        return mBinder.hashCode();
+    /**
+     * Convenience function for writing either a Messenger or null pointer to
+     * a Parcel.  You must use this with {@link #readMessengerOrNullFromParcel}
+     * for later reading it.
+     * 
+     * @param messenger The Messenger to write, or null.
+     * @param out Where to write the Messenger.
+     */
+    public static void writeMessengerOrNullToParcel(Messenger messenger,
+            Parcel out) {
+        out.writeStrongBinder(messenger != null ? messenger.mTarget.asBinder()
+                : null);
+    }
+    
+    /**
+     * Convenience function for reading either a Messenger or null pointer from
+     * a Parcel.  You must have previously written the Messenger with
+     * {@link #writeMessengerOrNullToParcel}.
+     * 
+     * @param in The Parcel containing the written Messenger.
+     * 
+     * @return Returns the Messenger read from the Parcel, or null if null had
+     * been written.
+     */
+    public static Messenger readMessengerOrNullFromParcel(Parcel in) {
+        IBinder b = in.readStrongBinder();
+        return b != null ? new Messenger(b) : null;
+    }
+    
+    /**
+     * Create a Messenger from a raw IBinder, which had previously been
+     * retrieved with {@link #getBinder}.
+     * 
+     * @param target The IBinder this Messenger should communicate with.
+     */
+    public Messenger(IBinder target) {
+        mTarget = IMessenger.Stub.asInterface(target);
     }
 }

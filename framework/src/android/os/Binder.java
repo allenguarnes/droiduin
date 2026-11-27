@@ -128,7 +128,7 @@ public class Binder implements android.os.IBinder {
         try {
             return onTransact(code, data, reply, flags);
         } catch (RemoteException | RuntimeException | Error e) {
-            if ((flags & FLAG_ONEWAY) != 0 || reply == null) {
+            if ((flags & FLAG_ONEWAY) != 0) {
                 android.util.Log.w("Binder", "Caught a RuntimeException from the binder stub "
                         + "implementation.", e);
             } else {
