@@ -4543,7 +4543,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
                 ? android.graphics.drawable.Drawable.porterDuff(mForegroundTintBlendMode) : null;
     }
     public float getFrameContentVelocity() {
-        throw new droiduin.NotImplemented("android.view.View#getFrameContentVelocity()");
+        return Math.max(mFrameContentVelocity, 0f);
     }
     /**
      * This view's bounds in window coordinates, cut by every ancestor's bounds (AOSP

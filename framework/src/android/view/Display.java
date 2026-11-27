@@ -146,7 +146,15 @@ public final class Display {
         return STATE_ON;
     }
     public float getSuggestedFrameRate(int p0) {
-        throw new droiduin.NotImplemented("android.view.Display#getSuggestedFrameRate(int)");
+        // AOSP's frame rate category rates: HIGH is the display's own rate, NORMAL at most
+        // 60 Hz (DisplayModeDirector's defaults on a display with no vendor config).
+        final float rate = getRefreshRate();
+        if (p0 == FRAME_RATE_CATEGORY_HIGH) {
+            return rate;
+        } else if (p0 == FRAME_RATE_CATEGORY_NORMAL) {
+            return Math.min(rate, 60f);
+        }
+        throw new IllegalArgumentException("Invalid FrameRateCategory provided");
     }
     public android.view.Display.Mode[] getSupportedModes() {
         int[] modes = droiduin.display.Output.modes();

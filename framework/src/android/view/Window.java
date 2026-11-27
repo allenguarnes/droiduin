@@ -240,7 +240,7 @@ public abstract class Window {
         return mTransitions[1];
     }
     public boolean getFrameRateBoostOnTouchEnabled() {
-        throw new droiduin.NotImplemented("android.view.Window#getFrameRateBoostOnTouchEnabled()");
+        return getAttributes().getFrameRateBoostOnTouchEnabled();
     }
     public android.view.WindowInsetsController getInsetsController() {
         return null;
@@ -312,7 +312,7 @@ public abstract class Window {
     }
     public abstract boolean isFloating();
     public boolean isFrameRatePowerSavingsBalanced() {
-        throw new droiduin.NotImplemented("android.view.Window#isFrameRatePowerSavingsBalanced()");
+        return getAttributes().isFrameRatePowerSavingsBalanced();
     }
     public boolean isNavigationBarContrastEnforced() {
         return false;
@@ -438,10 +438,14 @@ public abstract class Window {
         dispatchWindowAttributesChanged(mWindowAttributes);
     }
     public void setFrameRateBoostOnTouchEnabled(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setFrameRateBoostOnTouchEnabled(boolean)");
+        final android.view.WindowManager.LayoutParams attrs = getAttributes();
+        attrs.setFrameRateBoostOnTouchEnabled(p0);
+        dispatchWindowAttributesChanged(attrs);
     }
     public void setFrameRatePowerSavingsBalanced(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setFrameRatePowerSavingsBalanced(boolean)");
+        final android.view.WindowManager.LayoutParams attrs = getAttributes();
+        attrs.setFrameRatePowerSavingsBalanced(p0);
+        dispatchWindowAttributesChanged(attrs);
     }
     public void setGravity(int p0) {
         mWindowAttributes.gravity = p0;
@@ -474,7 +478,10 @@ public abstract class Window {
     @Deprecated public void setNavigationBarDividerColor(int dividerColor) {
     }
     public void setPreferMinimalPostProcessing(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setPreferMinimalPostProcessing(boolean)");
+        // The compositor does no post-processing to skip; stored as AOSP stores it.
+        final android.view.WindowManager.LayoutParams attrs = getAttributes();
+        attrs.preferMinimalPostProcessing = p0;
+        dispatchWindowAttributesChanged(attrs);
     }
     public void setReenterTransition(android.transition.Transition p0) {
         mTransitions[2] = p0;
@@ -505,7 +512,9 @@ public abstract class Window {
     @Deprecated public void setStatusBarContrastEnforced(boolean ensureContrast) {
     }
     public void setSustainedPerformanceMode(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setSustainedPerformanceMode(boolean)");
+        // AOSP asks the power HAL for a steady (lower, unthrottled) clock; the host's
+        // governor is not ours to change, so the request has no effect, as on devices
+        // without the mode.
     }
     public void setSystemGestureExclusionRects(java.util.List<android.graphics.Rect> p0) {
         throw new droiduin.NotImplemented("android.view.Window#setSystemGestureExclusionRects(java.util.List)");

@@ -275,6 +275,13 @@ public interface WindowManager extends android.view.ViewManager {
         private int mBlurBehindRadius;
         private int mColorMode;
         private float mDesiredHdrHeadroom;
+        // Requests of no effect here (no wallpaper, no HDR conversion, no refresh-rate
+        // policy, the compositor animates moves), stored as AOSP stores them.
+        private boolean mFrameRateBoostOnTouch = true;
+        private boolean mFrameRatePowerSavingsBalanced = true;
+        private boolean mHdrConversionEnabled = true;
+        private boolean mWallpaperTouchEventsEnabled = true;
+        private boolean mCanPlayMoveAnimation = true;
 
         @Override
         public String toString() {
@@ -323,10 +330,10 @@ public interface WindowManager extends android.view.ViewManager {
             throw new droiduin.NotImplemented("android.view.WindowManager.LayoutParams#<init>(android.os.Parcel)");
         }
         public boolean areWallpaperTouchEventsEnabled() {
-            throw new droiduin.NotImplemented("android.view.WindowManager.LayoutParams#areWallpaperTouchEventsEnabled()");
+            return mWallpaperTouchEventsEnabled;
         }
         public boolean canPlayMoveAnimation() {
-            throw new droiduin.NotImplemented("android.view.WindowManager.LayoutParams#canPlayMoveAnimation()");
+            return mCanPlayMoveAnimation;
         }
         public final int copyFrom(android.view.WindowManager.LayoutParams p0) {
             int changes = 0;
@@ -398,6 +405,12 @@ public interface WindowManager extends android.view.ViewManager {
             mBlurBehindRadius = p0.mBlurBehindRadius;
             mColorMode = p0.mColorMode;
             mDesiredHdrHeadroom = p0.mDesiredHdrHeadroom;
+            preferMinimalPostProcessing = p0.preferMinimalPostProcessing;
+            mFrameRateBoostOnTouch = p0.mFrameRateBoostOnTouch;
+            mFrameRatePowerSavingsBalanced = p0.mFrameRatePowerSavingsBalanced;
+            mHdrConversionEnabled = p0.mHdrConversionEnabled;
+            mWallpaperTouchEventsEnabled = p0.mWallpaperTouchEventsEnabled;
+            mCanPlayMoveAnimation = p0.mCanPlayMoveAnimation;
             surfaceInsets.set(p0.surfaceInsets);
             hasManualSurfaceInsets = p0.hasManualSurfaceInsets;
             preservePreviousSurfaceInsets = p0.preservePreviousSurfaceInsets;
@@ -445,7 +458,7 @@ public interface WindowManager extends android.view.ViewManager {
             return mFitInsetsTypes;
         }
         public boolean getFrameRateBoostOnTouchEnabled() {
-            throw new droiduin.NotImplemented("android.view.WindowManager.LayoutParams#getFrameRateBoostOnTouchEnabled()");
+            return mFrameRateBoostOnTouch;
         }
         public final CharSequence getTitle() {
             return mTitle != null ? mTitle : "";
@@ -454,10 +467,10 @@ public interface WindowManager extends android.view.ViewManager {
             return mFitInsetsIgnoringVisibility;
         }
         public boolean isFrameRatePowerSavingsBalanced() {
-            throw new droiduin.NotImplemented("android.view.WindowManager.LayoutParams#isFrameRatePowerSavingsBalanced()");
+            return mFrameRatePowerSavingsBalanced;
         }
         public boolean isHdrConversionEnabled() {
-            throw new droiduin.NotImplemented("android.view.WindowManager.LayoutParams#isHdrConversionEnabled()");
+            return mHdrConversionEnabled;
         }
         public static boolean mayUseInputMethod(int p0) {
             return (p0 & (FLAG_NOT_FOCUSABLE | FLAG_ALT_FOCUSABLE_IM)) == 0
@@ -468,7 +481,7 @@ public interface WindowManager extends android.view.ViewManager {
             mBlurBehindRadius = p0;
         }
         public void setCanPlayMoveAnimation(boolean p0) {
-            throw new droiduin.NotImplemented("android.view.WindowManager.LayoutParams#setCanPlayMoveAnimation(boolean)");
+            mCanPlayMoveAnimation = p0;
         }
         public void setColorMode(int p0) {
             mColorMode = p0;
@@ -494,19 +507,19 @@ public interface WindowManager extends android.view.ViewManager {
             mFitInsetsTypes = p0;
         }
         public void setFrameRateBoostOnTouchEnabled(boolean p0) {
-            throw new droiduin.NotImplemented("android.view.WindowManager.LayoutParams#setFrameRateBoostOnTouchEnabled(boolean)");
+            mFrameRateBoostOnTouch = p0;
         }
         public void setFrameRatePowerSavingsBalanced(boolean p0) {
-            throw new droiduin.NotImplemented("android.view.WindowManager.LayoutParams#setFrameRatePowerSavingsBalanced(boolean)");
+            mFrameRatePowerSavingsBalanced = p0;
         }
         public void setHdrConversionEnabled(boolean p0) {
-            throw new droiduin.NotImplemented("android.view.WindowManager.LayoutParams#setHdrConversionEnabled(boolean)");
+            mHdrConversionEnabled = p0;
         }
         public final void setTitle(CharSequence p0) {
             mTitle = p0 == null ? "" : p0;
         }
         public void setWallpaperTouchEventsEnabled(boolean p0) {
-            throw new droiduin.NotImplemented("android.view.WindowManager.LayoutParams#setWallpaperTouchEventsEnabled(boolean)");
+            mWallpaperTouchEventsEnabled = p0;
         }
         public void writeToParcel(android.os.Parcel p0, int p1) {
             throw new droiduin.NotImplemented("android.view.WindowManager.LayoutParams#writeToParcel(android.os.Parcel,int)");
