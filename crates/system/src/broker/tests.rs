@@ -724,3 +724,123 @@ fn virtual_pids_stay_above_kernel_pids_and_in_an_int() {
     assert_eq!(virtual_pid_after(i32::MAX as u32 - 1), i32::MAX as u32);
     assert_eq!(virtual_pid_after(i32::MAX as u32), first);
 }
+
+/// An app's application thread: attaches its binder `cookie` to the activity manager.
+fn attach(b: &mut Broker, app: &App, cookie: u64) {
+    let data = Data::default().int(0).string(None);
+    assert_eq!(am_call(b, app, am::ATTACH, &[binder(cookie)], &data.0).0, 0);
+}
+
+/// Whether `app` may exit idle (`DETACH(1)`).
+fn detach(b: &mut Broker, app: &App) -> bool {
+    am_call(b, app, am::DETACH, &[], &Data::default().int(1).0).0 == 1
+}
+
+/// A broker with com.p, whose exported provider com.p.notes runs in its attached process
+/// (`host`), and `client`, com.c, which sees com.p.
+fn provider_apps() -> (Broker, App, App) {
+    use system::index::{Component, ENABLED, EXPORTED, Index, Kind};
+    let mut b = broker();
+    let provider = Component {
+        kind: Kind::Provider,
+        name: "com.p.Notes".into(),
+        flags: ENABLED | EXPORTED,
+        permission: None,
+        process: "com.p".into(),
+        filters: Vec::new(),
+        authorities: vec!["com.p.notes".into()],
+        read_permission: None,
+        write_permission: None,
+        authenticator: None,
+    };
+    let p = Index {
+        components: vec![provider],
+        ..Index::default()
+    };
+    let c = Index {
+        queries: vec!["com.p".into()],
+        ..Index::default()
+    };
+    b.am.install(vec![("com.p", 10_001, p), ("com.c", 10_002, c)]);
+    let host = app(&mut b, 10_001, "com.p");
+    attach(&mut b, &host, 1);
+    let client = app(&mut b, 10_002, "com.c");
+    (b, host, client)
+}
+
+/// `client` asks for com.p.notes (`GET_PROVIDER`).
+fn get_provider(b: &mut Broker, client: &App) {
+    let h = Header {
+        kind: protocol::TRANSACT,
+        code: am::GET_PROVIDER,
+        txn: 9,
+        ..Header::default()
+    };
+    pump(
+        b,
+        client,
+        h,
+        &[],
+        &Data::default().string(Some("com.p.notes")).0,
+    );
+}
+
+/// `host` publishes its provider for the request in `schedule` (`SCHEDULE_GET_PROVIDER`'s
+/// data: the wait's id first).
+fn publish_provider(b: &mut Broker, host: &App, schedule: &[u8]) {
+    let publish = Header {
+        kind: protocol::TRANSACT,
+        code: am::PUBLISH_PROVIDER,
+        flags: protocol::FLAG_ONEWAY,
+        ..Header::default()
+    };
+    let mut d = schedule[..8].to_vec();
+    d.extend_from_slice(&Data::default().int(0).0);
+    pump(b, host, publish, &[binder(7)], &d);
+}
+
+#[test]
+fn provider_references_keep_the_providers_process() {
+    let (mut b, host, client) = provider_apps();
+    // The first ask goes to the provider's process, which publishes it; the client gets it.
+    get_provider(&mut b, &client);
+    let (h, _, data) = take(&host);
+    assert_eq!(h.code, 6, "SCHEDULE_GET_PROVIDER");
+    publish_provider(&mut b, &host, &data);
+    let (r, objects, data) = take(&client);
+    assert_eq!((r.kind, &data[..4]), (protocol::REPLIED, &[0u8; 4][..]));
+    assert_eq!(objects[0].kind, protocol::HANDLE);
+    // A second ask is answered from the broker: two references.
+    get_provider(&mut b, &client);
+    assert_eq!(take(&client).0.kind, protocol::REPLIED);
+    assert!(!detach(&mut b, &host), "held by the client");
+    let release = Header {
+        kind: protocol::TRANSACT,
+        code: am::RELEASE_PROVIDER,
+        flags: protocol::FLAG_ONEWAY,
+        ..Header::default()
+    };
+    let authority = Data::default().string(Some("com.p.notes"));
+    pump(&mut b, &client, release, &[], &authority.0);
+    assert!(try_take(&host).is_none());
+    assert!(!detach(&mut b, &host), "one reference left");
+    pump(&mut b, &client, release, &[], &authority.0);
+    // The last one: the process hears it and may go.
+    assert_eq!(take(&host).0.code, 10, "SCHEDULE_PROVIDERS_RELEASED");
+    assert!(detach(&mut b, &host));
+}
+
+#[test]
+fn a_closed_client_gives_back_its_provider_references() {
+    let (mut b, host, client) = provider_apps();
+    get_provider(&mut b, &client);
+    let (_, _, data) = take(&host);
+    // While the client waits for the publish, the process may not go.
+    assert!(!detach(&mut b, &host));
+    publish_provider(&mut b, &host, &data);
+    assert_eq!(take(&client).0.kind, protocol::REPLIED);
+    assert!(!detach(&mut b, &host));
+    b.close(client.conn);
+    assert_eq!(take(&host).0.code, 10, "SCHEDULE_PROVIDERS_RELEASED");
+    assert!(detach(&mut b, &host));
+}

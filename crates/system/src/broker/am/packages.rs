@@ -41,6 +41,21 @@ pub(crate) struct Package {
     signers: Vec<String>,
 }
 
+impl Package {
+    /// A package given whole (tests).
+    #[cfg(test)]
+    pub fn of(name: &str, uid: u32, index: Index, signers: &[&str]) -> Package {
+        Package {
+            name: name.into(),
+            uid,
+            installer: None,
+            install_time_ms: 0,
+            index,
+            signers: signers.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+}
+
 pub(crate) struct Packages {
     prefix: Option<Prefix>,
     list: PathBuf,
@@ -62,6 +77,17 @@ impl Packages {
             all: Vec::new(),
             by_name: HashMap::new(),
         }
+    }
+
+    /// Packages given whole, with no prefix to read (tests).
+    #[cfg(test)]
+    pub fn of(all: Vec<Package>) -> Packages {
+        let mut p = Packages::new(None);
+        for (i, pkg) in all.iter().enumerate() {
+            p.by_name.insert(pkg.name.clone(), i);
+        }
+        p.all = all;
+        p
     }
 
     pub fn prefix(&self) -> Option<&Prefix> {
@@ -310,26 +336,6 @@ mod tests {
 
     use super::*;
 
-    fn package(name: &str, uid: u32, index: Index, signers: &[&str]) -> Package {
-        Package {
-            name: name.into(),
-            uid,
-            installer: None,
-            install_time_ms: 0,
-            index,
-            signers: signers.iter().map(|s| s.to_string()).collect(),
-        }
-    }
-
-    fn packages(all: Vec<Package>) -> Packages {
-        let mut p = Packages::new(None);
-        for (i, pkg) in all.iter().enumerate() {
-            p.by_name.insert(pkg.name.clone(), i);
-        }
-        p.all = all;
-        p
-    }
-
     #[test]
     fn permissions() {
         let definer = Index {
@@ -353,11 +359,11 @@ mod tests {
             ],
             ..Index::default()
         };
-        let p = packages(vec![
-            package("d", 10001, definer, &["signer k1"]),
-            package("same", 10002, user.clone(), &["signer k1"]),
-            package("other", 10003, user, &["signer k2"]),
-            package("none", 10004, Index::default(), &["signer k1"]),
+        let p = Packages::of(vec![
+            Package::of("d", 10001, definer, &["signer k1"]),
+            Package::of("same", 10002, user.clone(), &["signer k1"]),
+            Package::of("other", 10003, user, &["signer k2"]),
+            Package::of("none", 10004, Index::default(), &["signer k1"]),
         ]);
         assert!(p.holds(10003, None, None));
         assert!(p.holds(10003, Some("d.NORMAL"), None));
@@ -378,7 +384,7 @@ mod tests {
             target_sdk: 35,
             ..Index::default()
         };
-        let mut gms = package(
+        let mut gms = Package::of(
             "g",
             10001,
             Index {
@@ -392,11 +398,11 @@ mod tests {
             queries: vec!["t".into()],
             ..filtered()
         };
-        let p = packages(vec![
+        let p = Packages::of(vec![
             gms,
-            package("t", 10002, Index::default(), &[]),
-            package("b", 10003, by_name, &[]),
-            package("c", 10004, filtered(), &[]),
+            Package::of("t", 10002, Index::default(), &[]),
+            Package::of("b", 10003, by_name, &[]),
+            Package::of("c", 10004, filtered(), &[]),
         ]);
         assert!(p.sees("c", "g"));
         assert!(p.sees("b", "t"));

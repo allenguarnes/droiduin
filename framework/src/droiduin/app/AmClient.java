@@ -70,6 +70,7 @@ public final class AmClient {
     public static final int ACCOUNT_VISIBILITIES = 32;
     public static final int AUTHENTICATORS = 33;
     public static final int ACCOUNT_SESSION = 34;
+    static final int RELEASE_PROVIDER = 35;
 
     // Its calls to an application thread...
     static final int SCHEDULE_START_SERVICE = 1;
@@ -81,6 +82,7 @@ public final class AmClient {
     static final int SCHEDULE_ACTIVITY = 7;
     static final int SCHEDULE_SEND_PENDING = 8;
     static final int SCHEDULE_ACCOUNT_SESSION = 9;
+    static final int SCHEDULE_PROVIDERS_RELEASED = 10;
     // ...to a service connection, a registered receiver, a result receiver.
     static final int CONNECTED = 1;
     static final int DISCONNECTED = 2;

@@ -38,8 +38,9 @@ import java.io.IOException;
  * ({@code Settings.Global "activity_manager_constants"} {@code max_empty_time_millis}, the
  * name of AOSP's limit for an empty process). What needs
  * it, as Android's process importance counts it: an activity task, a foreground service, a
- * binding from another app or another of the app's processes, a receiver or account
- * request running, or a started service.
+ * binding from another app or another of the app's processes, a provider of it another app
+ * or process holds (the broker counts those, and says when the last one goes), a receiver or
+ * account request running, or a started service.
  * Bindings a process made to its own services don't count (AOSP's OomAdjuster skips a
  * process's bindings to itself): such a process is cached on Android, and exits here. Nor do
  * bindings from the app's other processes once those are idle too, as Android ranks a
@@ -273,7 +274,9 @@ public final class AppThread extends Binder {
         p.writeInt(1);
         int granted = AmClient.callInt(AmClient.DETACH, p, 0);
         if (granted != 1) {
-            sIdleReported = RemoteServices.hosting();
+            // Kept by its clients (bindings, providers held): it tells the broker when
+            // something of its own runs again (see the class doc).
+            sIdleReported = true;
             return;
         }
         if (!nothingRuns()) {
@@ -354,6 +357,11 @@ public final class AppThread extends Binder {
                 android.content.Intent intent = AmClient.readIntent(data, loader);
                 work = () -> RemoteBroadcasts.hostReceive(id, ordered, resultCode, resultData,
                         cls, intent);
+            }
+            case AmClient.SCHEDULE_PROVIDERS_RELEASED -> {
+                // No other app holds its providers now: it may be idle.
+                idle();
+                return true;
             }
             case AmClient.SCHEDULE_GET_PROVIDER -> {
                 long id = data.readLong();

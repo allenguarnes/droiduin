@@ -28,6 +28,14 @@ import java.util.concurrent.ConcurrentHashMap;
  * isn't bound by the 1 MB of a binder call (Android pages such results through
  * {@code CursorWindow}s); {@code openFile} returns the descriptor the provider opened.
  *
+ * <p>Each provider the broker hands out is a reference this process holds on it, which keeps
+ * the provider's process running (AOSP's {@code ContentProviderConnection}): a
+ * {@link android.content.ContentProviderClient} holds it until closed ({@link #acquire},
+ * {@link #release}), and a single {@link android.content.ContentResolver} call for the
+ * length of the call and {@link #RETAIN_MS} after (AOSP ActivityThread's
+ * {@code CONTENT_PROVIDER_RETAIN_TIME}), so a run of calls asks the broker once. Then the
+ * reference goes back to the broker ({@code RELEASE_PROVIDER}) and the next use asks again.
+ *
  * <p>Host side: {@link #publish} gives the broker a {@link Transport} for one of this app's
  * providers. Each call is checked with the broker first, as AOSP's
  * {@code ContentProvider.Transport} enforces: the provider's read or write permission, or a
@@ -51,7 +59,23 @@ final class RemoteProviders {
     /** Most bytes of rows a reply carries itself. */
     private static final int INLINE_ROWS_MAX = 256 * 1024;
 
+    /** How long a provider nothing holds stays referenced after its last use. */
+    private static final long RETAIN_MS = 1000;
+
     private static final ConcurrentHashMap<String, Client> sClients = new ConcurrentHashMap<>();
+    /** Gives back references nothing holds any more (one daemon thread, gone when idle). */
+    private static final java.util.concurrent.ScheduledThreadPoolExecutor sReleaser;
+
+    static {
+        sReleaser = new java.util.concurrent.ScheduledThreadPoolExecutor(1, r -> {
+            Thread t = new Thread(r, "ProviderRelease");
+            t.setDaemon(true);
+            return t;
+        });
+        sReleaser.setKeepAliveTime(5, java.util.concurrent.TimeUnit.SECONDS);
+        sReleaser.allowCoreThreadTimeOut(true);
+        sReleaser.setRemoveOnCancelPolicy(true);
+    }
     private static final ConcurrentHashMap<String, Transport> sTransports =
             new ConcurrentHashMap<>();
 
@@ -59,10 +83,32 @@ final class RemoteProviders {
 
     // ---- client ----
 
-    /** Another app's provider for {@code authority}, or null when there is none. */
+    /**
+     * Another app's provider for {@code authority}, or null when there is none, for one use
+     * (see the class doc).
+     */
     static ContentProvider get(String authority) {
+        return client(authority, false);
+    }
+
+    /**
+     * Another app's provider for {@code authority}, or null when there is none, held until
+     * {@link #release}.
+     */
+    static ContentProvider acquire(String authority) {
+        return client(authority, true);
+    }
+
+    /** Ends a hold {@link #acquire} gave (any other provider: nothing to do). */
+    static void release(ContentProvider provider) {
+        if (provider instanceof Client c) {
+            c.unhold();
+        }
+    }
+
+    private static Client client(String authority, boolean hold) {
         Client c = sClients.get(authority);
-        if (c != null && c.mBinder.isBinderAlive()) {
+        if (c != null && c.mBinder.isBinderAlive() && c.use(hold)) {
             return c;
         }
         Object[] found = AmClient.getProvider(authority);
@@ -70,23 +116,80 @@ final class RemoteProviders {
             sClients.remove(authority);
             return null;
         }
+        // The broker took a reference for it: given back once nothing holds it.
         c = new Client(authority, (IBinder) found[0]);
+        c.use(hold);
         sClients.put(authority, c);
+        c.idle();
         return c;
     }
 
-    /** A provider in another process. */
+    /** A provider in another process, and this process's reference on it. */
     private static final class Client extends ContentProvider {
         final String mAuthority;
         final IBinder mBinder;
+        /** Open ContentProviderClients and calls under way, the last use (uptime ms). */
+        private int mHolds;
+        private int mCalls;
+        private long mLastUse;
+        /** The reference went back to the broker (or died with the provider). */
+        private boolean mReleased;
 
         Client(String authority, IBinder binder) {
             mAuthority = authority;
             mBinder = binder;
         }
 
+        /** A use (a hold, with {@code hold}) starts, if the reference is still held. */
+        synchronized boolean use(boolean hold) {
+            if (mReleased) {
+                return false;
+            }
+            if (hold) {
+                mHolds++;
+            }
+            mLastUse = android.os.SystemClock.uptimeMillis();
+            return true;
+        }
+
+        void unhold() {
+            synchronized (this) {
+                mHolds--;
+                mLastUse = android.os.SystemClock.uptimeMillis();
+            }
+            idle();
+        }
+
+        /**
+         * Gives the reference back once nothing has held or used it for {@link #RETAIN_MS}
+         * (checked again then).
+         */
+        void idle() {
+            long left;
+            synchronized (this) {
+                if (mReleased || mHolds > 0 || mCalls > 0) {
+                    return;
+                }
+                left = mLastUse + RETAIN_MS - android.os.SystemClock.uptimeMillis();
+                if (left <= 0) {
+                    mReleased = true;
+                }
+            }
+            if (left > 0) {
+                sReleaser.schedule(this::idle, left, java.util.concurrent.TimeUnit.MILLISECONDS);
+                return;
+            }
+            sClients.remove(mAuthority, this);
+            Parcel p = Parcel.obtain();
+            p.writeString(mAuthority);
+            AmClient.post(AmClient.RELEASE_PROVIDER, p);
+        }
+
         /** Calls the provider; the reply after its exception status (the caller recycles it). */
         private Parcel call(int code, Parcel data) {
+            synchronized (this) {
+                mCalls++;
+            }
             Parcel reply = Parcel.obtain();
             try {
                 mBinder.transact(code, data, reply, 0);
@@ -95,6 +198,10 @@ final class RemoteProviders {
                 return reply;
             } catch (RemoteException e) {
                 reply.recycle();
+                // The broker dropped the reference with the provider's process.
+                synchronized (this) {
+                    mReleased = true;
+                }
                 sClients.remove(mAuthority, this);
                 throw new DeadProviderException(mAuthority, e);
             } catch (RuntimeException e) {
@@ -102,6 +209,11 @@ final class RemoteProviders {
                 throw e;
             } finally {
                 data.recycle();
+                synchronized (this) {
+                    mCalls--;
+                    mLastUse = android.os.SystemClock.uptimeMillis();
+                }
+                idle();
             }
         }
 

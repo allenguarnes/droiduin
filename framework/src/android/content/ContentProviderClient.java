@@ -2,9 +2,9 @@ package android.content;
 
 /**
  * A handle on a provider ({@link ContentResolver#acquireContentProviderClient}): calls go
- * straight to the instance (another app's is a proxy to its process); closing it releases
- * nothing. A call to a provider whose process died throws {@code DeadObjectException}, as on
- * Android.
+ * straight to the instance (another app's is a proxy to its process, which the handle keeps
+ * running until closed, as on Android). A call to a provider whose process died throws
+ * {@code DeadObjectException}, as on Android.
  */
 public class ContentProviderClient implements java.lang.AutoCloseable {
     ContentProviderClient(ContentProvider provider, String authority) {
@@ -50,7 +50,7 @@ public class ContentProviderClient implements java.lang.AutoCloseable {
         }
     }
     public void close() {
-        mProvider = null;
+        release();
     }
     public int delete(android.net.Uri p0, String p1, String[] p2) throws android.os.RemoteException {
         try {
@@ -167,7 +167,15 @@ public class ContentProviderClient implements java.lang.AutoCloseable {
         }
     }
     @Deprecated public boolean release() {
-        mProvider = null;
+        ContentProvider provider;
+        synchronized (this) {
+            provider = mProvider;
+            mProvider = null;
+        }
+        if (provider == null) {
+            return false;
+        }
+        droiduin.app.Providers.release(provider);
         return true;
     }
     public final android.net.Uri uncanonicalize(android.net.Uri p0) throws android.os.RemoteException {
@@ -192,13 +200,14 @@ public class ContentProviderClient implements java.lang.AutoCloseable {
         }
     }
 
-    private ContentProvider mProvider;
+    private volatile ContentProvider mProvider;
     private final String mAuthority;
 
     private ContentProvider provider() {
-        if (mProvider == null) {
+        ContentProvider provider = mProvider;
+        if (provider == null) {
             throw new IllegalStateException("Client is closed");
         }
-        return mProvider;
+        return provider;
     }
 }

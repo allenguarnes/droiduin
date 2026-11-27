@@ -83,7 +83,7 @@ public abstract class ContentResolver {
         return acquireContentProviderClient(p0.getAuthority());
     }
     public final android.content.ContentProviderClient acquireContentProviderClient(String p0) {
-        ContentProvider provider = droiduin.app.Providers.get(p0);
+        ContentProvider provider = droiduin.app.Providers.acquire(p0);
         return provider != null ? new ContentProviderClient(provider, p0) : null;
     }
     public final android.content.ContentProviderClient acquireUnstableContentProviderClient(android.net.Uri p0) {

@@ -51,6 +51,8 @@
 #   and the activity (headless) as its own;
 # - service-restart: ipc-c's process is killed while ipc-a is bound with BIND_AUTO_CREATE:
 #   ipc-a is disconnected, the broker restarts ipc-c, and ipc-a is connected again;
+# - provider-cold: ipc-a queries ipc-c's provider while ipc-c doesn't run: the broker starts
+#   it, it answers promptly, stays while ipc-a holds the provider, and exits once released;
 # - a new broker: ipc-c, attached to a broker that is killed while it can't connect again,
 #   attaches to the next one when that asks it to (no start timeout); a broker whose socket
 #   is removed exits on its own, and ipc-c and ipc-a reach the next one;
@@ -322,6 +324,13 @@ stopped com.example.ipc.c
 check "service restart" "D/IpcA: dead provider client DeadObjectException
 D/IpcA: service restart disconnected true connected again true new binder true echo true" \
     "$(step service-restart)"
+stopped com.example.ipc.c
+
+# A provider of an app that doesn't run: the broker starts it for the provider, which
+# answers within 2 s; the client's ContentProviderClient keeps ipc-c running past its idle
+# time (the same process answers 8 s later), and ipc-c exits idle once it is closed.
+check "provider in a stopped app" "D/IpcA: cold provider rows 2 in time true
+D/IpcA: held provider same process true" "$(step provider-cold)"
 stopped com.example.ipc.c
 
 # Background limits, with a 2 s settle time (Android's is 60 s): a service ipc-c started
