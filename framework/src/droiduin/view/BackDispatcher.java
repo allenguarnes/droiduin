@@ -11,7 +11,9 @@ import java.util.ArrayList;
 /**
  * A window's {@link OnBackInvokedDispatcher} (AOSP {@code WindowOnBackInvokedDispatcher}).
  * The top callback is the last registered of the highest priority; observers
- * ({@link #PRIORITY_SYSTEM_NAVIGATION_OBSERVER}) never are. While a window has a top callback,
+ * ({@link #PRIORITY_SYSTEM_NAVIGATION_OBSERVER}) never are. An Activity of an app that opted in
+ * registers its default below every app callback ({@link #registerSystemOnBackInvokedCallback}),
+ * so Back in its window always goes to a callback. While a window has a top callback,
  * its {@link ViewRoot} hands Back key events here instead of to the views (AOSP
  * {@code ViewRootImpl.doOnBackKeyEvent}): an {@link OnBackAnimationCallback} sees the press as
  * {@code onBackStarted}, and the release invokes the callback (or cancels it). As on Android,
@@ -24,6 +26,8 @@ import java.util.ArrayList;
  */
 public final class BackDispatcher implements OnBackInvokedDispatcher {
     private static final String TAG = "BackDispatcher";
+    /** AOSP {@code OnBackInvokedDispatcher.PRIORITY_SYSTEM} (hidden): below every app callback. */
+    private static final int PRIORITY_SYSTEM = -1;
 
     /** The window's context: whose manifest says whether callbacks may register. */
     private final android.content.Context mContext;
@@ -56,6 +60,16 @@ public final class BackDispatcher implements OnBackInvokedDispatcher {
         unregisterOnBackInvokedCallback(callback);
         mCallbacks.add(callback);
         mPriorities.add(priority);
+    }
+
+    /**
+     * AOSP {@code registerSystemOnBackInvokedCallback}: the framework's default for the window
+     * (the Activity's), the top callback only while the app registered none.
+     */
+    public void registerSystemOnBackInvokedCallback(OnBackInvokedCallback callback) {
+        unregisterOnBackInvokedCallback(callback);
+        mCallbacks.add(callback);
+        mPriorities.add(PRIORITY_SYSTEM);
     }
 
     @Override

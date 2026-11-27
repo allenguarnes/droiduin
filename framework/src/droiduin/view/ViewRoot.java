@@ -880,8 +880,10 @@ public final class ViewRoot implements ViewParent {
      * windows whose app opted in, {@code android:enableOnBackInvokedCallback}, can), else down
      * the key path ({@code onKeyDown}/{@code onKeyUp}, {@code onBackPressed}). The views still
      * see a press that went to a callback, with its release canceled, so the key path never
-     * acts on it (AOSP {@code ViewRootImpl.doOnBackKeyEvent}). Without a callback, the key path
-     * stands in for the system's default callback (finish the Activity, cancel the Dialog).
+     * acts on it (AOSP {@code ViewRootImpl.doOnBackKeyEvent}). An opted-in Activity's window
+     * always has one (the Activity's default, below the app's). Without a callback (apps that did
+     * not opt in, and dialogs), the key path stands in for the system's compat callback, which
+     * sends Back as keys: {@code onBackPressed} finishes the Activity, cancels the Dialog.
      */
     private boolean dispatchBack(KeyEvent event) {
         if (mBackDispatcher == null || !mBackDispatcher.dispatchBackKey(event)) {

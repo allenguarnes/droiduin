@@ -180,10 +180,11 @@ if [ "$(grep -c '^D/Links: clicked here' "$llog")" != 1 ]; then
 fi
 
 # Back callbacks: Escape goes to the PRIORITY_OVERLAY callback (an animation callback: started,
-# then invoked), then to the default one, each unregistering itself; the third Escape reaches
-# onBackPressed, which finishes the Activity. The Activity opts in to back callbacks
-# (enableOnBackInvokedCallback), so the views see the release of a press a callback took as
-# canceled and onBackPressed does not run for it.
+# then invoked), then to the default one, each unregistering itself. The Activity opts in to
+# back callbacks (enableOnBackInvokedCallback), so the views see the release of a press a
+# callback took as canceled and onBackPressed never runs: the third Escape, with no callback of
+# the app's left, goes to the Activity's default, which finishes it (Back on the last screen
+# closes the window).
 blog=$root/back.log
 cat > "$root/back-steps" <<'EOF'
 wait-log "^D/Back: view dispatcher same=true group=true$" 30000
@@ -208,8 +209,8 @@ invoked high
 keyUp canceled=true
 invoked low
 keyUp canceled=true
-keyUp canceled=false
-onBackPressed'
+finish
+keyUp canceled=true'
 if [ "$got" != "$want" ]; then
     echo "FAIL: back callbacks: got" >&2
     echo "$got" >&2

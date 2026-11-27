@@ -467,9 +467,28 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     }
     public void onAttachedToWindow() {
     }
+    /**
+     * AOSP: an expanded action view collapses, else the Activity goes back
+     * ({@link #navigateBack}). The framework FragmentManager keeps no back stack to pop.
+     */
     @Deprecated public void onBackPressed() {
-        // No fragments or back-invoked callbacks yet: going back finishes the Activity.
-        finish();
+        android.app.ActionBar bar = getActionBar();
+        if (bar != null && bar.collapseActionView()) {
+            return;
+        }
+        navigateBack();
+    }
+
+    /**
+     * Back that nothing in the app took (AOSP {@code onBackInvoked}, which asks the system).
+     * On Android 12+ the system moves a task to the back instead when its root was started from
+     * the launcher, to keep it in memory; a desktop window has no launcher behind it, so Back on
+     * the last screen closes the window, as the window's Close does: the Activity finishes
+     * either way (AOSP's {@code requestFinish}). An app that calls {@link #moveTaskToBack}
+     * itself is minimized.
+     */
+    private void navigateBack() {
+        finishAfterTransition();
     }
     protected void onChildTitleChanged(android.app.Activity p0, CharSequence p1) {
     }
@@ -486,6 +505,13 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     protected void onCreate(android.os.Bundle savedInstanceState) {
         dispatch(CREATED, savedInstanceState);
         mCalled = true;
+        // AOSP: an app that opted in to OnBackInvokedCallbacks gets Back through them only;
+        // when none of its own takes it, this default goes back (not onBackPressed).
+        if (droiduin.app.ManifestInfo.backCallbackEnabled(this)
+                && getOnBackInvokedDispatcher() instanceof droiduin.view.BackDispatcher d) {
+            mDefaultBackCallback = this::navigateBack;
+            d.registerSystemOnBackInvokedCallback(mDefaultBackCallback);
+        }
     }
     public void onCreate(android.os.Bundle savedInstanceState, android.os.PersistableBundle persistentState) {
         onCreate(savedInstanceState);
@@ -550,6 +576,10 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
             }
             mManagedCursors.clear();
         }
+        if (mDefaultBackCallback != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(mDefaultBackCallback);
+            mDefaultBackCallback = null;
+        }
         dispatch(DESTROYED, null);
     }
     public void onDetachedFromWindow() {
@@ -609,8 +639,10 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public boolean onKeyShortcut(int p0, android.view.KeyEvent p1) {
         return false;
     }
+    /** Back goes to {@link #onBackPressed} unless the app opted in to back callbacks (AOSP). */
     public boolean onKeyUp(int p0, android.view.KeyEvent p1) {
-        if (p0 == android.view.KeyEvent.KEYCODE_BACK && p1.isTracking() && !p1.isCanceled()) {
+        if (p0 == android.view.KeyEvent.KEYCODE_BACK && p1.isTracking() && !p1.isCanceled()
+                && mDefaultBackCallback == null) {
             onBackPressed();
             return true;
         }
@@ -1504,6 +1536,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     /** AOSP mVisibleFromClient: the window shows ({@link #setVisible}, windowNoDisplay). */
     private boolean mVisibleFromClient = true;
     private boolean mFinished;
+    /** Back's default for an app that opted in to back callbacks ({@link #onCreate}). */
+    private android.window.OnBackInvokedCallback mDefaultBackCallback;
     private boolean mDestroyed;
     private Runnable mRecreateRequest;
     private Object mLastNonConfigurationInstance;

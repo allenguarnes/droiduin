@@ -6,9 +6,11 @@
 # (300,20), maximize at (362,20) (cage offers no minimize), close at (398,20).
 #
 # 1. Back: the bar's Back button goes to the app's top OnBackInvokedCallback, Alt+Left to
-#    the next one, and the mouse's side button reaches onBackPressed, which finishes.
-# 1b. Back on a root screen that moves the task to the back: moveTaskToBack(true) answers
-#    true and minimizes the window (apps that get false re-enter their own Back handling).
+#    the next one, and the mouse's side button the Activity's default (the app opted in to
+#    back callbacks), which finishes it.
+# 1b. Back on a root screen that moves the task to the back (an app's callback):
+#    moveTaskToBack(true) answers true and minimizes the window (apps that get false re-enter
+#    their own Back handling).
 # 2. The Hub's switches off: Escape, Alt+Left and the side button do nothing, the bar's Back
 #    still works, and close finishes the app.
 # 3. Window (night mode): the app sees its content below the bar (420x860), a click on the
@@ -115,8 +117,8 @@ invoked high
 keyUp canceled=true
 invoked low
 keyUp canceled=true
-keyUp canceled=false
-onBackPressed'
+finish
+keyUp canceled=true'
 [ "$got" = "$want" ] || {
     printf 'FAIL: back:\n--- want\n%s\n--- got\n%s\n' "$want" "$got" >&2
     exit 1
@@ -154,7 +156,7 @@ wait-exit 30000
 EOF
 prefix off '[default]\nback_escape = "false"\nback_mouse = "false"\nback_alt_left = "false"\n'
 props=-J-Dinteractive.back=1 run off always
-got=$(grep -c '^D/Back: invoked\|^D/Back: onBackPressed' "$root/off.log" || true)
+got=$(grep -c '^D/Back: invoked\|^D/Back: finish' "$root/off.log" || true)
 [ "$got" = 1 ] || {
     echo "FAIL: off: a switched-off shortcut was Back:" >&2
     grep '^D/Back: ' "$root/off.log" >&2
@@ -352,7 +354,7 @@ wait-exit 15000
 EOF
 prefix cover
 props=-J-Dinteractive.cover=1 run cover always
-want cover '^D/Back: onBackPressed$'
+want cover '^D/Back: finish$'
 cat > "$root/cover-alt.steps" << EOF
 wait-log "^D/Cover: shown" 30000
 wait 500
