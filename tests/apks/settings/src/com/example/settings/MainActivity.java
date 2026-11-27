@@ -24,6 +24,7 @@ import android.util.TypedValue;
  * Logs one line per creation with what the settings reach: night mode, font scale,
  * locales, the Material You accent, the DayNight theme's colorBackground and the clock
  * format; then checks Settings writes. Observes Secure.ui_night_mode and logs changes.
+ * Logs the input method apps see (Settings.Secure, InputMethodManager, PackageManager).
  *
  * <p>With {@code -Dsettings.locales}: logs the per-app languages (LocaleManager, the
  * configuration, a translated string, LocaleConfig) on each creation; with
@@ -61,6 +62,8 @@ public class MainActivity extends Activity {
             Log.d(TAG, "put global denied");
         }
 
+        ime(cr);
+
         mObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
             @Override
             public void onChange(boolean selfChange, Uri uri) {
@@ -73,6 +76,69 @@ public class MainActivity extends Activity {
         if (locales != null) {
             locales(c, "set".equals(locales));
         }
+    }
+
+    /** The input method: its settings, InputMethodManager's view and its package's. */
+    private void ime(ContentResolver cr) {
+        String id = Settings.Secure.getString(cr, Settings.Secure.DEFAULT_INPUT_METHOD);
+        String subtypeSetting = Settings.Secure.getString(cr,
+                Settings.Secure.SELECTED_INPUT_METHOD_SUBTYPE);
+        String write;
+        try {
+            Settings.Secure.putString(cr, Settings.Secure.DEFAULT_INPUT_METHOD, "x/.Y");
+            write = "allowed";
+        } catch (SecurityException e) {
+            write = "denied";
+        }
+        Log.d(TAG, "ime default=" + id
+                + " enabled=" + Settings.Secure.getString(cr, Settings.Secure.ENABLED_INPUT_METHODS)
+                + " history=" + Settings.Secure.getString(cr, "input_methods_subtype_history")
+                        .equals(id + ";" + subtypeSetting)
+                + " write=" + write);
+        android.view.inputmethod.InputMethodManager imm =
+                getSystemService(android.view.inputmethod.InputMethodManager.class);
+        android.view.inputmethod.InputMethodInfo info = imm.getCurrentInputMethodInfo();
+        android.view.inputmethod.InputMethodSubtype st = imm.getCurrentInputMethodSubtype();
+        android.content.pm.PackageManager pm = getPackageManager();
+        Log.d(TAG, "ime list=" + imm.getInputMethodList().size()
+                + " enabled=" + imm.getEnabledInputMethodList().get(0).getId()
+                + " current=" + info.getId() + " " + info.getPackageName() + " "
+                + info.getServiceName() + " label=" + info.loadLabel(pm)
+                + " settings=" + info.getSettingsActivity()
+                + " subtypes=" + info.getSubtypeCount()
+                + " enabledSubtypes=" + imm.getEnabledInputMethodSubtypeList(info, true).size()
+                + " subtype=" + st.getLocale() + "/" + st.getLanguageTag() + "/" + st.getMode()
+                + " ascii=" + st.isAsciiCapable()
+                + " setting=" + String.valueOf(st.hashCode()).equals(subtypeSetting));
+        java.util.List<android.content.pm.ResolveInfo> found = pm.queryIntentServices(
+                new Intent(android.view.inputmethod.InputMethod.SERVICE_INTERFACE),
+                android.content.pm.PackageManager.GET_META_DATA);
+        android.content.pm.ServiceInfo si = found.get(0).serviceInfo;
+        String app;
+        try {
+            android.content.pm.ApplicationInfo ai = pm.getApplicationInfo(si.packageName, 0);
+            app = pm.getApplicationLabel(ai) + " system="
+                    + ((ai.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0);
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            app = "missing";
+        }
+        boolean bound = bindService(new Intent().setComponent(info.getComponent()),
+                new android.content.ServiceConnection() {
+                    @Override
+                    public void onServiceConnected(android.content.ComponentName n,
+                            android.os.IBinder b) {
+                        Log.d(TAG, "ime connected");
+                    }
+
+                    @Override
+                    public void onServiceDisconnected(android.content.ComponentName n) {
+                    }
+                }, Context.BIND_AUTO_CREATE);
+        Log.d(TAG, "ime query=" + found.size() + " " + si.packageName + "/" + si.name
+                + " permission=" + si.permission
+                + " meta=" + si.metaData.containsKey("android.view.im")
+                + " app=" + app + " bind=" + bound);
+        imm.showInputMethodPicker();
     }
 
     private void locales(Configuration c, boolean set) {

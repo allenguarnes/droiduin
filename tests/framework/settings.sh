@@ -4,7 +4,11 @@
 # clock. The settings test APK (Theme.DeviceDefault.DayNight) logs what it sees:
 #   1. headless snapshot: night uiMode, fontScale 1.3, system_accent1_500 equal to
 #      settings::Palette's (from the settings dump example), Settings.System.TIME_12_24,
-#      System writes allowed and Global writes denied; the snapshot's corner is dark.
+#      System writes allowed and Global writes denied; the snapshot's corner is dark. The
+#      desktop's input method (droiduin.ime) as apps see it: Settings.Secure's default and
+#      enabled input method and subtype keys (read-only), InputMethodManager's lists, current
+#      info and en_US keyboard subtype, queryIntentServices(android.view.InputMethod) with
+#      BIND_INPUT_METHOD and android.view.im meta-data; binding it fails.
 #   2. live: while the app runs, the script switches the store to light with accent
 #      #cc3366; the Activity relaunches for uiMode + assets (0x80000200) with the light
 #      background and the new palette, and the Secure.ui_night_mode observer fires.
@@ -65,6 +69,14 @@ grep -q "^$want .* time_12_24=24 is24=true ui_night_mode=2$" "$log" \
 grep -q '^D/Settings: put system=true read=7$' "$log" || fail "System put" "$log"
 grep -q '^D/Settings: put global denied$' "$log" || fail "Global put not denied" "$log"
 grep -q 'droiduin_test = "7"' "$store" || fail "System put not in the store" "$log"
+want='D/Settings: ime default=droiduin.ime/.HostInputMethod enabled=droiduin.ime/.HostInputMethod history=true write=denied
+D/Settings: ime list=1 enabled=droiduin.ime/.HostInputMethod current=droiduin.ime/.HostInputMethod droiduin.ime droiduin.ime.HostInputMethod label=Desktop keyboard settings=null subtypes=1 enabledSubtypes=1 subtype=en_US/en-US/keyboard ascii=true setting=true
+D/Settings: ime query=1 droiduin.ime/droiduin.ime.HostInputMethod permission=android.permission.BIND_INPUT_METHOD meta=true app=Desktop keyboard system=true bind=false'
+got=$(grep '^D/Settings: ime' "$log")
+[ "$got" = "$want" ] || fail "input method: got
+$got
+want
+$want" "$log"
 cat > "$root/Corner.java" <<'EOF'
 public class Corner {
     public static void main(String[] a) throws Exception {
@@ -157,4 +169,4 @@ grep -q '^I/Launcher: Relaunching com.example.settings/.MainActivity for config 
 if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$root"/*.log; then
     fail "framework gaps or uncaught exceptions" "$log"
 fi
-echo "ok: settings (night, fontScale, Material You accent, TIME_12_24, writes; live relaunch to light + new palette, observer; per-app languages)"
+echo "ok: settings (night, fontScale, Material You accent, TIME_12_24, writes; live relaunch to light + new palette, observer; per-app languages; input method)"

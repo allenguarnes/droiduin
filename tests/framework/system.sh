@@ -13,7 +13,7 @@
 # inert telephony, subscription and telecom services (identifiers refused, no cells, SMS
 # unsupported), phone number utilities (AOSP's formatters, no libphonenumber), MediaStore's
 # helpers over a media provider with nothing to index, a PatternPathMotion path, the inert device policy service,
-# TaskDescription, a TextView editor action, the input method service (no input method), input devices (per-device fling limits) and the input service, the Activity title from its label, LruCache, AtomicFile (commit, fail, legacy backup),
+# TaskDescription, a TextView editor action, the input method service (the desktop's input method listed), input devices (per-device fling limits) and the input service, the Activity title from its label, LruCache, AtomicFile (commit, fail, legacy backup),
 # StrictMode policies (stored only), TextClock formats, a Toolbar and the decor action bar,
 # the display (Context.getDisplay, DisplayManager, window metrics), settings intents (hub
 # pages and desktop modules, logged with stand-in programs, nothing started headless),
@@ -182,7 +182,7 @@ D/System: volumeGroups abstract=true changed=void register=void unregister=void
 D/System: statsEvent atom=100 bytes=22 logStart=false
 D/System: a11yServices enabled=0 feedback=[FEEDBACK_SPOKEN, FEEDBACK_HAPTIC] timeout=100,7 packages=[com.example.system] flag=FLAG_REQUEST_TOUCH_EXPLORATION_MODE id=null
 D/System: keyboardShortcuts Edit Copy:31:-:4096 Find:0:f:4096 bad=IllegalArgument dialogDefaults=0
-D/System: ime same=true show=false hide=false active=false,false methods=0 anchor=1-3,12.0,RectF(1.0, 2.0, 3.0, 4.0),null editor=[lo |world|]
+D/System: ime same=true show=false hide=false active=false,false methods=1 anchor=1-3,12.0,RectF(1.0, 2.0, 3.0, 4.0),null editor=[lo |world|]
 D/System: input devices=[-1, 0] seat keyboard=true mouse=true virtual=false x=0.0 synthesized=true none=null
 D/System: fling x=true,true rotary=2147483647,-2147483648
 D/System: input manager same=true ids=[-1, 0] seat=true none=null
@@ -212,7 +212,7 @@ D/System: os fd wrote=5,2 seek=0 read=ho,5 pread=lo size=7 allocated=4096 mapped
 D/System: debug heap=true,true pss=true,true cpu=true gc=true unknown=null classes=true
 D/System: tts init=-1 lang=-2 set=-2 speak=-1 voices=null rate=0 engines=0 speaking=false recognition=false
 D/System: packages label=System instant=false
-D/System: packages installed=3,com.example.system apps=3 installer=null android=android,OK webview=NameNotFound installs=false
+D/System: packages installed=4,com.example.system apps=4 installer=null android=android,OK webview=NameNotFound installs=false
 D/System: pfd distinct=true detachedOpen=true
 D/System: sync master=true auto=false active=false current=0 badExtra=IllegalArgument wallpaper same=true colors=null supported=false
 D/System: widgetHost ids=1,true bound=false providers=1 provider=true min=110x40 period=1800000 resize=3 category=1 configure=.MainActivity label=Widget view=2,true,0 padding=8 forPackage=0 afterDelete=0

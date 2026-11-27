@@ -21,9 +21,11 @@ package android.view.inputmethod;
  * Key events keep working alongside (the compositor sends whatever the input method does not
  * take), and are all there is without the protocol.
  *
- * <p>The desktop's input method is not an Android one: the input method lists are empty and
- * there is no current subtype, and requests to switch or change input methods or subtypes are
- * ignored as AOSP ignores them from an app that is not the input method. There is no stylus
+ * <p>The desktop's input method is the one Android input method apps see
+ * ({@link droiduin.app.HostInputMethod}): the lists hold it, it is current with its one
+ * subtype (a keyboard for the system locale), the picker shows nothing (there is nothing to
+ * pick), and requests to switch or change input methods or subtypes are ignored as AOSP
+ * ignores them from an app that is not the input method. There is no stylus
  * handwriting either, so AOSP's answers for a device without it apply: handwriting is not
  * available, delegations report {@code false}, and connectionless handwriting reports
  * {@code CONNECTIONLESS_HANDWRITING_ERROR_UNSUPPORTED}.
@@ -108,23 +110,35 @@ public final class InputMethodManager {
     public void displayCompletions(android.view.View p0, android.view.inputmethod.CompletionInfo[] p1) {
     }
     public android.view.inputmethod.InputMethodInfo getCurrentInputMethodInfo() {
-        return null;
+        return droiduin.app.HostInputMethod.info();
     }
     public android.view.inputmethod.InputMethodSubtype getCurrentInputMethodSubtype() {
-        return null;
+        return droiduin.app.HostInputMethod.subtype();
     }
     public java.util.List<android.view.inputmethod.InputMethodInfo> getEnabledInputMethodList() {
-        return java.util.Collections.emptyList();
+        return getInputMethodList();
     }
+    /**
+     * The enabled subtypes of {@code p0} (null: the current input method): the desktop input
+     * method's one; none of another input method. It has no auxiliary subtypes.
+     */
     public java.util.List<android.view.inputmethod.InputMethodSubtype> getEnabledInputMethodSubtypeList(android.view.inputmethod.InputMethodInfo p0, boolean p1) {
-        return java.util.Collections.emptyList();
+        java.util.List<InputMethodSubtype> out = new java.util.ArrayList<>(1);
+        if (p0 == null || droiduin.app.HostInputMethod.ID.equals(p0.getId())) {
+            out.add(droiduin.app.HostInputMethod.subtype());
+        }
+        return out;
     }
     public java.util.List<android.view.inputmethod.InputMethodInfo> getInputMethodList() {
-        return java.util.Collections.emptyList();
+        java.util.List<InputMethodInfo> out = new java.util.ArrayList<>(1);
+        out.add(droiduin.app.HostInputMethod.info());
+        return out;
     }
+    /** The subtype in use before the current one: none, there was never another. */
     public android.view.inputmethod.InputMethodSubtype getLastInputMethodSubtype() {
         return null;
     }
+    /** None: the desktop input method has no auxiliary (shortcut) subtypes. */
     public java.util.Map<android.view.inputmethod.InputMethodInfo, java.util.List<android.view.inputmethod.InputMethodSubtype>> getShortcutInputMethodsAndSubtypes() {
         return java.util.Collections.emptyMap();
     }

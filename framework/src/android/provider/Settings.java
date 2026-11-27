@@ -567,6 +567,13 @@ public final class Settings {
                 && Secure.ANDROID_ID.equals(name)) {
             v = droiduin.settings.SystemSettings.androidId();
         }
+        if (ns == droiduin.settings.SystemSettings.SECURE) {
+            // The desktop's input method is the only one, whatever the store says.
+            String ime = droiduin.app.HostInputMethod.secureSetting(name);
+            if (ime != null) {
+                v = ime;
+            }
+        }
         return v;
     }
 

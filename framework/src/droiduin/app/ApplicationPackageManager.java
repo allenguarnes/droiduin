@@ -9,8 +9,9 @@ package droiduin.app;
  * known as Android 11+ package visibility allows ({@link InstalledPackages}): their package
  * and application info, signers and resources; so are the platform package {@code android}
  * (always visible on Android), of the system uid ({@link PackageRecord#platform}), and the
- * desktop's browser ({@link HostBrowser}), the default activity for web links; lookups of
- * anything else by name answer
+ * desktop's browser ({@link HostBrowser}), the default activity for web links, and the
+ * desktop's input method ({@link HostInputMethod}), whose service input method queries find;
+ * lookups of anything else by name answer
  * {@link NameNotFoundException}, which apps (AppCompat's manifest checks, for one) treat as
  * "not declared". APK files are read with {@link #getPackageArchiveInfo}, and the app
  * installs packages through its {@link android.content.pm.PackageInstaller}. The app holds the
@@ -36,6 +37,7 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     private final PackageRecord mSelf;
     private PackageRecord mPlatform;
     private PackageRecord mBrowser;
+    private PackageRecord mInputMethod;
     /** Records of other installed packages the app saw, by name. */
     private final java.util.HashMap<String, PackageRecord> mOthers = new java.util.HashMap<>();
     /** Records of APK files whose resources were asked for, by path. */
@@ -89,6 +91,9 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         if (HostBrowser.PACKAGE.equals(packageName)) {
             return browser();
         }
+        if (HostInputMethod.PACKAGE.equals(packageName)) {
+            return inputMethod();
+        }
         return record(packageName, InstalledPackages.visible(app().sourceDir).get(packageName));
     }
 
@@ -104,6 +109,13 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
             mBrowser = PackageRecord.browser(mResources);
         }
         return mBrowser;
+    }
+
+    private synchronized PackageRecord inputMethod() {
+        if (mInputMethod == null) {
+            mInputMethod = PackageRecord.inputMethod(mResources);
+        }
+        return mInputMethod;
     }
 
     /** {@link #record(String)} of a package the app sees at {@code apk}, or of none (null). */
@@ -206,14 +218,15 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     }
 
     /**
-     * The app, the platform package, the desktop's browser and each installed package it
-     * sees.
+     * The app, the platform package, the desktop's browser and input method, and each
+     * installed package it sees.
      */
     private java.util.List<PackageRecord> visibleRecords() {
         java.util.ArrayList<PackageRecord> out = new java.util.ArrayList<>();
         out.add(mSelf);
         out.add(platform());
         out.add(browser());
+        out.add(inputMethod());
         for (java.util.Map.Entry<String, String> e
                 : InstalledPackages.visible(app().sourceDir).entrySet()) {
             PackageRecord r = record(e.getKey(), e.getValue());
@@ -265,10 +278,11 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         return null;
     }
 
-    /** The app's service {@code component} names, or null. */
+    /** The app's service {@code component} names, or the input method's, or null. */
     android.content.pm.ServiceInfo service(android.content.ComponentName component) {
         ManifestInfo.ComponentEntry e = find(services(), component);
-        return e != null ? (android.content.pm.ServiceInfo) e.info : null;
+        return e != null ? (android.content.pm.ServiceInfo) e.info
+                : HostInputMethod.isService(component) ? HostInputMethod.serviceInfo() : null;
     }
 
     /**
@@ -872,8 +886,7 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         }
         PackageRecord r = record(p0);
         int uid = r == null ? android.os.Process.INVALID_UID
-                : r.kind == PackageRecord.Kind.PLATFORM || r.kind == PackageRecord.Kind.BROWSER
-                        ? r.app().uid : InstalledPackages.uid(p0);
+                : r.kind.system() ? r.app().uid : InstalledPackages.uid(p0);
         if (uid == android.os.Process.INVALID_UID) {
             throw new NameNotFoundException(String.valueOf(p0));
         }
@@ -883,12 +896,13 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     @Override
     public String[] getPackagesForUid(int p0) {
         // One package per app uid (no shared uids); of other packages, only those the app
-        // sees. The system uid's are the platform's and the browser's.
+        // sees. The system uid's are the platform's, the browser's and the input method's.
         if (p0 == android.os.Process.myUid()) {
             return new String[] {mPackageName};
         }
         if (p0 == android.os.Process.SYSTEM_UID) {
-            return new String[] {PackageRecord.PLATFORM_PACKAGE, HostBrowser.PACKAGE};
+            return new String[] {PackageRecord.PLATFORM_PACKAGE, HostBrowser.PACKAGE,
+                    HostInputMethod.PACKAGE};
         }
         for (String name : InstalledPackages.visible(app().sourceDir).keySet()) {
             if (InstalledPackages.uid(name) == p0) {
@@ -1288,6 +1302,10 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         java.util.List<android.content.pm.ResolveInfo> out = queryComponents(services(), p0);
         // The text-to-speech engines, as their services on Android.
         out.addAll(TtsIntents.engineServices(p0));
+        for (android.content.pm.ResolveInfo ri : HostInputMethod.services(p0)) {
+            PackageRecord.stripped(ri.serviceInfo, p1);
+            out.add(ri);
+        }
         return out;
     }
 
