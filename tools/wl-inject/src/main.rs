@@ -271,6 +271,7 @@ fn run_step(s: &mut Session, step: &Step, log: Option<&Path>) -> Result<(), Stri
         }
         Step::Resize(w, h) => s.resize(*w, *h)?,
         Step::Output(on) => s.set_output(*on)?,
+        Step::CloseWindow => s.close_window()?,
         Step::Scale(scale) => s.set_scale(*scale)?,
         Step::Cursor(on) => s.overlay_cursor = *on,
         Step::Screenshot(path) => {

@@ -112,6 +112,8 @@ struct State {
     /// Current output mode in pixels.
     output_size: (i32, i32),
     mapped: bool,
+    /// cage's toplevels, oldest first, and whether each is activated.
+    toplevels: Vec<(ZwlrForeignToplevelHandleV1, bool)>,
     heads: Vec<ZwlrOutputHeadV1>,
     output_serial: Option<u32>,
     config_ok: Option<bool>,
@@ -358,6 +360,21 @@ impl Session {
             Ok(_) => Ok(()),
             Err(e) => Err(self.lost(e)),
         }
+    }
+
+    /// Asks cage to close the activated toplevel, else the newest
+    /// (`zwlr_foreign_toplevel_handle_v1.close`: cage sends it `xdg_toplevel.close`).
+    pub fn close_window(&mut self) -> Result<(), String> {
+        self.sync()?;
+        let toplevels = &self.state.toplevels;
+        let handle = toplevels
+            .iter()
+            .find(|(_, activated)| *activated)
+            .or(toplevels.last())
+            .map(|(h, _)| h.clone())
+            .ok_or("no toplevel to close")?;
+        handle.close();
+        self.sync()
     }
 
     pub fn cage(&mut self) -> &mut Cage {
@@ -644,14 +661,38 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for State {
 impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for State {
     fn event(
         st: &mut Self,
-        _: &ZwlrForeignToplevelHandleV1,
+        handle: &ZwlrForeignToplevelHandleV1,
         e: toplevel::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let toplevel::Event::Done = e {
-            st.mapped = true;
+        let i = st.toplevels.iter().position(|(h, _)| h == handle);
+        match e {
+            toplevel::Event::Done => {
+                st.mapped = true;
+                if i.is_none() {
+                    st.toplevels.push((handle.clone(), false));
+                }
+            }
+            toplevel::Event::State { state } => {
+                let activated = state
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|v| u32::from_ne_bytes(*v) == toplevel::State::Activated as u32);
+                match i {
+                    Some(i) => st.toplevels[i].1 = activated,
+                    None => st.toplevels.push((handle.clone(), activated)),
+                }
+            }
+            toplevel::Event::Closed => {
+                if let Some(i) = i {
+                    st.toplevels.remove(i);
+                }
+                handle.destroy();
+            }
+            _ => {}
         }
     }
 }
