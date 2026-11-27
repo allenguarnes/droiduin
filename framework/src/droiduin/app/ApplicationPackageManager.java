@@ -563,6 +563,73 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         return getApplicationIcon(getApplicationInfo(p0, 0));
     }
 
+    /** The whole-file digests {@link #requestChecksums} computes, by {@code Checksum} type. */
+    private static final String[][] WHOLE_FILE_DIGESTS = {
+            {"2", "MD5"}, {"4", "SHA-1"}, {"8", "SHA-256"}, {"16", "SHA-512"}};
+
+    /**
+     * The checksums of a visible package's base APK, and its splits when asked. As AOSP
+     * computes on request, the whole-file digests among {@code required} (MD5, SHA-1,
+     * SHA-256, SHA-512) are read from the files, on a thread of their own, and handed to
+     * the listener there in one call. Nothing else is available: no installer gave
+     * checksums at install (so the trusted installers only get checked), there is no
+     * fs-verity, and the APK signature's chunked digests (the Merkle-root types) are not
+     * read, so those types are left out, as Android leaves out what an APK lacks.
+     */
+    @Override
+    public void requestChecksums(String packageName, boolean includeSplits, int required,
+            java.util.List<java.security.cert.Certificate> trustedInstallers,
+            OnChecksumsReadyListener listener)
+            throws java.security.cert.CertificateEncodingException, NameNotFoundException {
+        java.util.Objects.requireNonNull(packageName);
+        java.util.Objects.requireNonNull(listener);
+        java.util.Objects.requireNonNull(trustedInstallers);
+        if (trustedInstallers != TRUST_ALL && trustedInstallers != TRUST_NONE) {
+            if (trustedInstallers.isEmpty()) {
+                throw new IllegalArgumentException("trustedInstallers has to be one of "
+                        + "TRUST_ALL/TRUST_NONE or a non-empty list of certificates.");
+            }
+            for (java.security.cert.Certificate c : trustedInstallers) {
+                c.getEncoded();
+            }
+        }
+        android.content.pm.ApplicationInfo info = getApplicationInfo(packageName, 0);
+        java.util.ArrayList<String> names = new java.util.ArrayList<>();
+        java.util.ArrayList<String> paths = new java.util.ArrayList<>();
+        names.add(null);
+        paths.add(info.sourceDir);
+        if (includeSplits && info.splitSourceDirs != null) {
+            names.addAll(java.util.Arrays.asList(info.splitNames));
+            paths.addAll(java.util.Arrays.asList(info.splitSourceDirs));
+        }
+        Thread thread = new Thread(() -> {
+            java.util.ArrayList<android.content.pm.ApkChecksum> out = new java.util.ArrayList<>();
+            for (int i = 0; i < paths.size(); i++) {
+                for (String[] digest : WHOLE_FILE_DIGESTS) {
+                    int type = Integer.parseInt(digest[0]);
+                    if ((required & type) == 0) {
+                        continue;
+                    }
+                    try (java.io.InputStream in = new java.security.DigestInputStream(
+                            new java.io.FileInputStream(paths.get(i)),
+                            java.security.MessageDigest.getInstance(digest[1]))) {
+                        in.transferTo(java.io.OutputStream.nullOutputStream());
+                        out.add(new android.content.pm.ApkChecksum(names.get(i), type,
+                                ((java.security.DigestInputStream) in).getMessageDigest()
+                                        .digest()));
+                    } catch (java.io.IOException
+                            | java.security.NoSuchAlgorithmException e) {
+                        android.util.Log.w("PackageManager", "requestChecksums: "
+                                + paths.get(i) + ": " + e);
+                    }
+                }
+            }
+            listener.onChecksumsReady(out);
+        }, "apk-checksums");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
     /** The app's shared ApplicationInfo (a copy with meta-data when asked); others a copy. */
     @Override
     public android.content.pm.ApplicationInfo getApplicationInfo(String p0, int p1) throws android.content.pm.PackageManager.NameNotFoundException {

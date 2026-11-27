@@ -134,9 +134,51 @@ public class MainActivity extends Activity {
                         android.os.Process.SYSTEM_UID)));
     }
 
+    /**
+     * The app's own APK checksums: the SHA-256 and MD5 asked for (the Merkle root asked for
+     * with them is not available), handed over off the main thread, and an unknown
+     * package refused.
+     */
+    private void checksums() throws Exception {
+        PackageManager pm = getPackageManager();
+        java.util.concurrent.SynchronousQueue<String> done =
+                new java.util.concurrent.SynchronousQueue<>();
+        pm.requestChecksums(getPackageName(), true,
+                android.content.pm.Checksum.TYPE_WHOLE_SHA256
+                        | android.content.pm.Checksum.TYPE_WHOLE_MD5
+                        | android.content.pm.Checksum.TYPE_WHOLE_MERKLE_ROOT_4K_SHA256,
+                PackageManager.TRUST_NONE, list -> {
+                    StringBuilder out = new StringBuilder();
+                    for (android.content.pm.ApkChecksum c : list) {
+                        out.append(' ').append(c.getSplitName()).append(':')
+                                .append(c.getType()).append(':');
+                        for (byte b : c.getValue()) {
+                            out.append(String.format("%02x", b));
+                        }
+                    }
+                    try {
+                        done.put(out + " installer=" + list.get(0).getInstallerPackageName()
+                                + " main=" + (android.os.Looper.myLooper()
+                                        == android.os.Looper.getMainLooper()));
+                    } catch (InterruptedException e) {
+                        throw new IllegalStateException(e);
+                    }
+                });
+        String unknown;
+        try {
+            pm.requestChecksums("com.example.nope", false, 8, PackageManager.TRUST_ALL,
+                    list -> { });
+            unknown = "found";
+        } catch (PackageManager.NameNotFoundException e) {
+            unknown = "NameNotFound";
+        }
+        log("checksums" + done.take() + " unknown=" + unknown);
+    }
+
     /** The plugin as an APK file, then a commit without the access, abandoned. */
     private void refused() throws Exception {
         platform();
+        checksums();
         PackageManager pm = getPackageManager();
         File apk = extFile();
         int flags = PackageManager.GET_META_DATA | PackageManager.GET_SIGNING_CERTIFICATES

@@ -227,8 +227,9 @@ public abstract class PackageManager {
     public static final int SIGNATURE_SECOND_NOT_SIGNED = -2;
     public static final int SIGNATURE_UNKNOWN_PACKAGE = -4;
     public static final int SYNCHRONOUS = 2;
-    public static final java.util.List<java.security.cert.Certificate> TRUST_ALL = null;
-    public static final java.util.List<java.security.cert.Certificate> TRUST_NONE = null;
+    // Two distinct marker lists, compared by identity, as AOSP's.
+    public static final java.util.List<java.security.cert.Certificate> TRUST_ALL = java.util.Collections.singletonList(null);
+    public static final java.util.List<java.security.cert.Certificate> TRUST_NONE = java.util.Collections.singletonList(null);
     public static final int VERIFICATION_ALLOW = 1;
     public static final int VERIFICATION_REJECT = -1;
     public static final int VERSION_CODE_HIGHEST = -1;
