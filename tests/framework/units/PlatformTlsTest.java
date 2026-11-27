@@ -1,3 +1,4 @@
+import android.net.ssl.SSLEngines;
 import android.net.ssl.SSLSockets;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -6,6 +7,8 @@ import java.util.Arrays;
 import java.util.List;
 import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLEngine;
+import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
@@ -21,8 +24,8 @@ import javax.net.ssl.X509TrustManager;
  * also take ALPN through SSLParameters and answer getApplicationProtocol() before the
  * handshake (grpc-okhttp, OkHttp 4/5's Android10Platform). Conscrypt's SSLParametersImpl
  * loads (OkHttp 3.12.12+/3.14.8+ fail on a Dalvik VM without it), and the context's trust
- * manager is where OkHttp reads it (factory.sslParameters.x509TrustManager). SSLSockets
- * accepts platform sockets only.
+ * manager is where OkHttp reads it (factory.sslParameters.x509TrustManager). SSLSockets and
+ * SSLEngines accept platform sockets and engines only.
  */
 public class PlatformTlsTest {
     static void check(boolean ok, String what) {
@@ -51,6 +54,12 @@ public class PlatformTlsTest {
             check(SSLSockets.isSupportedSocket(socket), "SSLSockets takes platform sockets");
             SSLSockets.setUseSessionTickets(socket, true);
             check(socket.getApplicationProtocol() == null, "no protocol before the handshake");
+            try {
+                SSLSockets.exportKeyingMaterial(socket, "EXPORTER-test", null, 16);
+                check(false, "keying material before the handshake");
+            } catch (SSLException expected) {
+                // As Conscrypt.
+            }
 
             String[] protocols = {"grpc-exp", "h2"};
             SSLParameters params = socket.getSSLParameters();
@@ -81,6 +90,15 @@ public class PlatformTlsTest {
             check(!SSLSockets.isSupportedSocket(jdk), "SSLSockets refuses other sockets");
         }
 
+        SSLEngine engine = tls.createSSLEngine();
+        check(SSLEngines.isSupportedEngine(engine), "SSLEngines takes platform engines");
+        SSLEngines.setUseSessionTickets(engine, true);
+        try {
+            SSLEngines.exportKeyingMaterial(engine, "EXPORTER-test", null, 16);
+            check(false, "engine keying material before the handshake");
+        } catch (SSLException expected) {
+            // As Conscrypt.
+        }
         System.out.println("ok platform tls");
     }
 
