@@ -88,6 +88,12 @@ public final class Window extends Surface implements FrameSink {
     /** Minimum spacing of frames run without a frame callback (after frames that drew nothing). */
     private static final long MIN_UNPACED_FRAME_MS = 16;
     /**
+     * The same spacing while the window is hidden: a frame callback an app posts every frame
+     * (a frame-rate monitor) no longer ticks at the display rate in the background. Frames
+     * that draw wait for the compositor's frame callback, which a hidden window doesn't get.
+     */
+    private static final long HIDDEN_UNPACED_FRAME_MS = 1000;
+    /**
      * A frame callback sooner than this share of the output's refresh period after the last
      * frame came without the compositor waiting for a refresh (KWin can answer at once for a
      * window it doesn't show): that frame waits for the period, as Android's vsync never
@@ -774,8 +780,9 @@ public final class Window extends Surface implements FrameSink {
         }
         mUnpacedPosted = true;
         // ponytail: frames that draw nothing get no callback, so they are paced by this floor.
+        long floor = mVisible ? MIN_UNPACED_FRAME_MS : HIDDEN_UNPACED_FRAME_MS;
         mHandler.postAtTime(mUnpacedFrame,
-                Math.max(SystemClock.uptimeMillis(), mLastFrameMs + MIN_UNPACED_FRAME_MS));
+                Math.max(SystemClock.uptimeMillis(), mLastFrameMs + floor));
     }
 
     private void runFrame() {
@@ -890,6 +897,12 @@ public final class Window extends Surface implements FrameSink {
             return;
         }
         mVisible = visible;
+        if (visible && mUnpacedPosted) {
+            // Shown again: the next frame comes at the display rate, not the hidden one's.
+            mHandler.removeCallbacks(mUnpacedFrame);
+            mUnpacedPosted = false;
+            maybeRunUnpaced();
+        }
         if (mVisibilityCallback != null) {
             mVisibilityCallback.run();
         }
