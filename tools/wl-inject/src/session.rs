@@ -460,6 +460,23 @@ impl Session {
             .modifiers(mods.depressed, mods.latched, mods.locked, mods.group);
     }
 
+    /// Uploads a keymap of `layouts` (see [`Keymap::new`]) in place of the current one.
+    pub fn set_keymap(&mut self, layouts: &str) -> Result<(), String> {
+        let keymap = Keymap::new(layouts)?;
+        upload_keymap(&self.keyboard, &keymap)?;
+        self.keymap = keymap;
+        self.keyboard.modifiers(0, 0, 0, 0);
+        Ok(())
+    }
+
+    /// Makes layout `group` of the keymap the active one.
+    pub fn set_layout(&mut self, group: u32) -> Result<(), String> {
+        let m = self.keymap.lock_layout(group)?;
+        self.keyboard
+            .modifiers(m.depressed, m.latched, m.locked, m.group);
+        Ok(())
+    }
+
     /// Taps `key`, holding Shift around it when its level needs it.
     pub fn tap(&mut self, key: Key) {
         let shift = self.keymap.shift().code;

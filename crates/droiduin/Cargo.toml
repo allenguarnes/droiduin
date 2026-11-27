@@ -37,4 +37,5 @@ wayland-client = { version = "0.31.15", default-features = false, features = ["s
 wayland-egl = { version = "0.32", default-features = false }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-provider", "_ring", "platform-verifier"] }
 webview = { version = "0.1.0", path = "../webview" }
+xkbcommon = { version = "0.8", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate"] }

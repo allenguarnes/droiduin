@@ -12,7 +12,8 @@
 # keep-screen-on put a Wayland idle inhibitor on the window (and partial wake locks don't), a
 # seventh sets the cursor from views' pointer icons, an eighth scrolls a row of chips by mouse
 # drag and Shift+wheel, a ninth releases a (stand-in) Compose pull-to-refresh after a wheel,
-# and a tenth (headless) feeds an EditText input method edits.
+# a tenth (headless) feeds an EditText input method edits, and an eleventh switches the
+# keyboard's layouts and checks the input method's subtypes follow.
 set -eu
 cd "$(dirname "$0")/../.."
 # Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
@@ -453,6 +454,36 @@ if [ "$got" != "$want" ]; then
     echo "$got" >&2
     exit 1
 fi
+# Keyboard layouts: the input method's subtypes are the keyboard's layouts (xkb groups), the
+# current one the active group. wl-inject starts with a us keymap, then uploads us,de and
+# locks group 1 (de), as a layout switch shortcut does; each change the app had seen is
+# broadcast (ACTION_INPUT_METHOD_CHANGED) and notifies selected_input_method_subtype's
+# observers. The language tags come from xkeyboard-config's registry (or the fallback table).
+klog=$root/layouts.log
+cat > "$root/layout-steps" <<'EOF'
+wait-log "^I/Window: First frame on screen" 30000
+wait-log "^D/Layouts: .* subtypes=\\[us/en-US\\] current=us/en-US " 10000
+keymap us,de
+wait-log "^D/Layouts: broadcast .* subtypes=\\[us/en-US de/de-DE\\] current=us/en-US "
+layout 1
+wait-log "^D/Layouts: broadcast .* current=de/de-DE "
+wait-log "^D/Layouts: observer .* current=de/de-DE "
+layout 0
+wait-log "^D/Layouts: observer .* current=us/en-US "
+key Escape
+wait-exit 30000
+EOF
+target/debug/wl-inject --log "$klog" --script "$root/layout-steps" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dinteractive.layouts=1 \
+    tests/apks/interactive/build/interactive.apk || {
+    echo "FAIL: keyboard layouts phase failed; app log:" >&2
+    grep -v '\[INFO\]' "$klog" >&2 || true
+    exit 1
+}
+log=$klog
+check "German subtype" '^D/Layouts: broadcast droiduin.ime/.HostInputMethod subtypes=\[us/en-US de/de-DE\] current=de/de-DE name=German ascii=true info=2 setting=true$'
+check "US subtype again" '^D/Layouts: observer subtypes=\[us/en-US de/de-DE\] current=us/en-US name=English (US) ascii=true info=2 setting=true$'
 # Input methods: cage offers no zwp_text_input_v3, so the app (headless) feeds its focused
 # EditText the edits the display layer hands over after converting the protocol's events
 # (byte offsets to UTF-16 is unit-tested in display/text_input.rs): preedit as underlined
@@ -486,4 +517,4 @@ if [ "$got" != "$want" ]; then
 fi
 log=$ilog
 check "EditText served" '^D/InputMethodManager: serving android.widget.EditText inputType 0x20001$'
-echo "ok: input (6 clicks, the first as the first input, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links; back callbacks; selectable text; idle inhibit; drag and Shift+wheel scrolling; pull release after a wheel; input method edits)"
+echo "ok: input (6 clicks, the first as the first input, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links; back callbacks; selectable text; idle inhibit; drag and Shift+wheel scrolling; pull release after a wheel; input method edits; keyboard layouts as subtypes)"

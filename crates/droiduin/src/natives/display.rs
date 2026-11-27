@@ -20,6 +20,8 @@
 //! Droiduin's title bar sends its Back button as `onBack` and its size menu's App info as
 //! `onAppInfo`; `nSetCaptionColor` paints the bar in the app's status bar color (and re-reads
 //! the night mode), and `nBackKeys` says which shortcuts work as Back (the Hub's switches).
+//! `nKeyboardLayouts` reads the keyboard's layouts and the active one (any thread);
+//! `onKeyboardLayout` says they changed.
 
 use std::{cell::RefCell, ffi::c_void, os::fd::AsRawFd};
 
@@ -27,7 +29,7 @@ use jni::{
     JNIEnv, NativeMethod,
     objects::{GlobalRef, JClass, JIntArray, JObject, JStaticMethodID, JString, JValue},
     signature::{Primitive, ReturnType},
-    sys::{jboolean, jint, jintArray, jlong, jvalue},
+    sys::{jboolean, jint, jintArray, jlong, jobjectArray, jsize, jvalue},
 };
 use skia_safe::Picture;
 use smithay_client_toolkit::seat::keyboard::Modifiers;
@@ -80,6 +82,7 @@ struct Upcalls {
     touch: JStaticMethodID,
     key: JStaticMethodID,
     repeat: JStaticMethodID,
+    keyboard_layout: JStaticMethodID,
     selection: JStaticMethodID,
     outputs: JStaticMethodID,
     text_input: JStaticMethodID,
@@ -118,6 +121,7 @@ impl Upcalls {
             touch: id("onTouch", "(IIIFFJ)V")?,
             key: id("onKey", "(IZIIIIJ)V")?,
             repeat: id("onRepeatInfo", "(II)V")?,
+            keyboard_layout: id("onKeyboardLayout", "()V")?,
             selection: id("onSelection", "()V")?,
             outputs: id("onOutputs", "()V")?,
             back: id("onBack", "(I)V")?,
@@ -318,6 +322,7 @@ impl Upcalls {
                     ],
                 );
             }
+            Event::KeyboardLayout => self.call(env, self.keyboard_layout, &[]),
             Event::Selection => self.call(env, self.selection, &[]),
             Event::Back { window } => self.call(env, self.back, &[i(window)]),
             Event::AppInfo { window } => self.call(env, self.app_info, &[i(window)]),
@@ -548,6 +553,11 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 set_caption_color as *mut c_void,
             ),
             native("nBackKeys", "()I", back_keys as *mut c_void),
+            native(
+                "nKeyboardLayouts",
+                "()[Ljava/lang/String;",
+                keyboard_layouts as *mut c_void,
+            ),
             native(
                 "nTextInputAvailable",
                 "()Z",
@@ -988,6 +998,36 @@ extern "system" fn back_keys(_: JNIEnv, _: JClass) -> jint {
         .iter()
         .enumerate()
         .fold(0, |bits, (i, on)| if *on { bits | 1 << i } else { bits })
+}
+
+/// The keyboard's layouts (`display::keyboard_layouts`): the active one's index, then five
+/// strings per layout (name, description, ISO 639 language, ISO 3166 country, `ascii` when
+/// it types ASCII letters, else empty); null on a JNI failure. Any thread.
+extern "system" fn keyboard_layouts(mut env: JNIEnv, _: JClass) -> jobjectArray {
+    let (layouts, active) = crate::display::keyboard_layouts();
+    let result = (|| {
+        let array = env.new_object_array(
+            (1 + 5 * layouts.len()) as jsize,
+            "java/lang/String",
+            JObject::null(),
+        )?;
+        let mut at = 0;
+        let mut put = |env: &mut JNIEnv, v: &str| {
+            let s = env.new_string(v)?;
+            env.set_object_array_element(&array, at, s)?;
+            at += 1;
+            Ok::<_, jni::errors::Error>(())
+        };
+        put(&mut env, &active.to_string())?;
+        for l in &layouts {
+            let ascii = if l.ascii { "ascii" } else { "" };
+            for v in [&l.name, &l.description, &l.language, &l.country, ascii] {
+                put(&mut env, v)?;
+            }
+        }
+        Ok::<_, jni::errors::Error>(array.into_raw())
+    })();
+    result.unwrap_or(std::ptr::null_mut())
 }
 
 /// Whether the compositor offers input methods (`zwp_text_input_v3`).

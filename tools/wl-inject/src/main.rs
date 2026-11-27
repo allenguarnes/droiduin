@@ -240,6 +240,8 @@ fn run_step(s: &mut Session, step: &Step, log: Option<&Path>) -> Result<(), Stri
             s.key(key.code, false);
         }
         Step::Type(text) => s.type_text(text)?,
+        Step::Keymap(layouts) => s.set_keymap(layouts)?,
+        Step::Layout(group) => s.set_layout(*group)?,
         Step::Wait(ms) => s.sleep(Duration::from_millis(*ms))?,
         Step::WaitLog(re, ms) => {
             let log = log.ok_or("wait-log needs --log")?;
