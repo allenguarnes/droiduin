@@ -22,6 +22,11 @@
 //!   Android's private `parent` to splice a loader of their own into the chain (Meta's
 //!   dextricks). The stand-ins give `dalvik.system.BaseDexClassLoader`'s own `parent`
 //!   field, which that loader delegates to, and read it.
+//! - **`Class.getPackage`** calls `ClassLoaders`: a class in the unnamed package has no
+//!   package on Android, where HotSpot gives one named `""`. R8 moves classes there, and
+//!   OkHttp's Android logging then takes `""` for its package's logger name, which is the root
+//!   `java.util.logging` logger: its handler gets every logger's records, JDK-internal debug
+//!   lines included.
 //! - **`ThreadPoolExecutor.setCorePoolSize`** calls `ThreadPools`: Android's libcore accepts a
 //!   core size above the maximum (Picasso sets the core size first), where the JDK throws.
 //!   A call matches on its owner's superclass chain ([`inherited`]): R8 and javac name the
@@ -61,7 +66,7 @@ pub(super) fn call(kind: InvokeKind, owner: &str, name: &str, desc: &str) -> Opt
                 table(URL_CONNECTIONS, HTTP_URL_CONNECTION, name, desc)
             }
             "java/net/URLConnection" => table(URL_CONNECTIONS, SET_DO_OUTPUT, name, desc),
-            "java/lang/Class" => table(CLASS_LOADERS, GET_DECLARED_FIELD, name, desc),
+            "java/lang/Class" => table(CLASS_LOADERS, CLASS_METHODS, name, desc),
             "java/lang/ClassLoader" => table(CLASS_LOADERS, GET_PARENT, name, desc),
             _ if owner.starts_with("dalvik/system/") && owner.ends_with("ClassLoader") => {
                 table(CLASS_LOADERS, GET_PARENT, name, desc)
@@ -152,11 +157,18 @@ const PROCESS_BUILDER: Table = &[(
     "(Ljava/lang/ProcessBuilder;)Ljava/lang/Process;",
 )];
 
-const GET_DECLARED_FIELD: Table = &[(
-    "getDeclaredField",
-    "(Ljava/lang/String;)Ljava/lang/reflect/Field;",
-    "(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;",
-)];
+const CLASS_METHODS: Table = &[
+    (
+        "getDeclaredField",
+        "(Ljava/lang/String;)Ljava/lang/reflect/Field;",
+        "(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;",
+    ),
+    (
+        "getPackage",
+        "()Ljava/lang/Package;",
+        "(Ljava/lang/Class;)Ljava/lang/Package;",
+    ),
+];
 
 const GET_PARENT: Table = &[(
     "getParent",
@@ -405,6 +417,10 @@ mod tests {
             )
         );
         assert_eq!(call(v, "java/lang/Class", "getField", field), None);
+        assert_eq!(
+            call(v, "java/lang/Class", "getPackage", "()Ljava/lang/Package;"),
+            to(CLASS_LOADERS, "(Ljava/lang/Class;)Ljava/lang/Package;")
+        );
         let parent = "()Ljava/lang/ClassLoader;";
         let stand_in = to(
             CLASS_LOADERS,

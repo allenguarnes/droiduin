@@ -3,7 +3,8 @@
 # service directories, so nothing can be activated on it) and the fake GeoClue
 # (crates/dbus-lite/examples/fake_geoclue.rs), points DROIDUIN_GEOCLUE_BUS at it, and runs
 # the location test APKs: the fine one (gps, exact level) and the coarse-only one (network,
-# city level) each get a fix through their listener, remove it (GeoClue client stopped), and
+# city level) each get a fix through their listener (a gps one with the GNSS provider's
+# satellites extra), remove it (GeoClue client stopped), and
 # get their last and current location. A run without the override checks that there are
 # then no enabled providers and no last location. Those runs have location set to Allow (real
 # data); with the default (Allow privately without asking) the apps get the stand-in place
@@ -129,9 +130,9 @@ Stop" "D/Location: providers all=[passive, network, fused, gps] enabled=[passive
 D/Location: best=fused last=null
 D/Location: distance=340895 bearing=-29.53 convert=48:51:30.24
 D/Location: requested gps
-D/Location: fix gps $fix
-D/Location: last gps $fix
-D/Location: current gps $fix
+D/Location: fix gps $fix satellites=0
+D/Location: last gps $fix satellites=0
+D/Location: current gps $fix satellites=0
 D/Location: done"
 
 check location-coarse "AvailableAccuracyLevel
@@ -144,9 +145,9 @@ Stop" "D/Location: providers all=[passive, network, fused, gps] enabled=[passive
 D/Location: best=fused last=null
 D/Location: distance=340895 bearing=-29.53 convert=48:51:30.24
 D/Location: requested network
-D/Location: fix network $fix
-D/Location: last network $fix
-D/Location: current network $fix
+D/Location: fix network $fix satellites=none
+D/Location: last network $fix satellites=none
+D/Location: current network $fix satellites=none
 D/Location: done"
 kill "$(echo $pids | awk '{print $1}')"
 
@@ -169,12 +170,12 @@ pids="$pids $app"
 wait_for "$root/private.log" '^D/Location: done'
 standin='35.6812,139.7671 acc=10 alt=none speed=false bearing=false time=T'
 same private "D/Location: providers all=[passive, network, fused, gps] enabled=[passive, network, fused, gps] location=true
-D/Location: best=fused last=Location[gps 35.681200,139.767100 hAcc=10.0 et=T]
+D/Location: best=fused last=Location[gps 35.681200,139.767100 hAcc=10.0 et=T {Bundle[{satellites=0, meanCn0=0, maxCn0=0}]}]
 D/Location: distance=340895 bearing=-29.53 convert=48:51:30.24
 D/Location: requested gps
-D/Location: fix gps $standin
-D/Location: last gps $standin
-D/Location: current gps $standin
+D/Location: fix gps $standin satellites=0
+D/Location: last gps $standin satellites=0
+D/Location: current gps $standin satellites=0
 D/Location: done" "$(masked private)"
 toml=$root/prefix-location/data/system/permissions.toml
 grep -q '^declared = "location notifications"$' "$toml" || fail "declared groups not stored"
@@ -196,8 +197,8 @@ same private-coarse "D/Location: providers all=[passive, network, fused, gps] en
 D/Location: best=fused last=Location[network 48.860000,2.360000 hAcc=2000.0 et=T]
 D/Location: distance=340895 bearing=-29.53 convert=48:51:30.24
 D/Location: requested network
-D/Location: fix network $standin
-D/Location: last network $standin
-D/Location: current network $standin
+D/Location: fix network $standin satellites=none
+D/Location: last network $standin satellites=none
+D/Location: current network $standin satellites=none
 D/Location: done" "$(masked private-coarse)"
 echo "ok: location (no GeoClue, fine at exact level, coarse at city level, stand-in place, revoke)"

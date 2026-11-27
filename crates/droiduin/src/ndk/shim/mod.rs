@@ -7,7 +7,7 @@
 //! [`android`], [`shared_memory`], [`hardware_buffer`], [`configuration`], [`bitmap`],
 //! [`image_decoder`], [`window`], [`activity`], [`looper`], [`input`], [`choreographer`],
 //! [`trace`], [`sensor`], [`font`], [`surface_control`]; [`egl`] (with [`buffer_texture`]);
-//! [`vulkan`]; [`opensles`]; [`aaudio`]; [`media`]), refuses the names
+//! [`vulkan`]; [`opensles`]; [`aaudio`]; [`media`]; the unwinder, [`unwind`]), refuses the names
 //! whose bionic ABI differs from glibc's and that have no translation yet
 //! ([`UNSUPPORTED`]), then forwards to the host library with the same ABI (`dlsym` on its
 //! own handle, never `RTLD_DEFAULT`, so nothing else in the process, such as libjvm or
@@ -53,6 +53,7 @@ mod stdio;
 mod surface_control;
 mod thread;
 mod trace;
+mod unwind;
 mod vulkan;
 mod window;
 
@@ -69,6 +70,7 @@ pub(crate) use egl::NATIVE_BUFFER_EXTENSIONS;
 pub(crate) use exit::run_all as run_exit_handlers;
 pub(crate) use font::FontFile;
 pub(crate) use malloc::{live_bytes as malloc_live_bytes, track as track_malloc};
+pub(crate) use unwind::register_frames;
 
 use crate::display::Subsurface;
 
@@ -215,6 +217,7 @@ pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
         .or_else(|| thread::lookup(name))
         .or_else(|| pattern::lookup(name))
         .or_else(|| dl::lookup(name))
+        .or_else(|| unwind::lookup(name))
         .or_else(|| log::lookup(name))
         .or_else(|| android::lookup(name))
         .or_else(|| shared_memory::lookup(name))
@@ -247,9 +250,13 @@ pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
 
 /// `name` in `lib`'s host library.
 fn host_symbol(lib: &SystemLib, name: &[u8]) -> Option<usize> {
-    let handle = *lib.handle.get_or_init(|| {
-        let Some(host) = lib.host else { return 0 };
-        let host = CString::new(host).unwrap_or_default();
+    host_library_symbol(&lib.handle, lib.host?, name)
+}
+
+/// `name` in the host library `soname`, opened once into `handle`.
+fn host_library_symbol(handle: &OnceLock<usize>, soname: &str, name: &[u8]) -> Option<usize> {
+    let handle = *handle.get_or_init(|| {
+        let host = CString::new(soname).unwrap_or_default();
         // SAFETY: dlopen of a host system library by soname; it stays loaded.
         unsafe { ::libc::dlopen(host.as_ptr(), ::libc::RTLD_NOW | ::libc::RTLD_LOCAL) as usize }
     });

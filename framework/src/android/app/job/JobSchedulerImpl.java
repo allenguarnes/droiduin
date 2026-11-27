@@ -25,6 +25,11 @@ import java.util.Objects;
  * out its back-off. Each execution creates the {@link JobService}, calls {@code onCreate} and
  * {@link JobService#onStartJob}, and destroys it after {@link JobService#jobFinished} or
  * {@link JobService#onStopJob} (cancel, or scheduling the same id again).
+ *
+ * <p>A job's notification ({@link JobService#setNotification}) is posted through the app's
+ * {@link android.app.NotificationManager}; when the job ends and no other running job uses
+ * that id, its end policy keeps or cancels it (a user stop always cancels), as AOSP's
+ * {@code JobNotificationCoordinator} does.
  */
 @droiduin.Internal
 public final class JobSchedulerImpl extends JobScheduler {
@@ -326,6 +331,10 @@ public final class JobSchedulerImpl extends JobScheduler {
         private boolean mDone;
         /** dequeueWork returned null: finish once the dispatched work is complete. */
         private boolean mFinishWhenDrained;
+        /** {@link JobService#setNotification}: the id posted, if any, and its end policy. */
+        private boolean mHasNotification;
+        private int mNotificationId;
+        private int mNotificationPolicy;
 
         Execution(Job job) {
             mJob = job;
@@ -377,6 +386,7 @@ public final class JobSchedulerImpl extends JobScheduler {
                 }
                 mDone = true;
             }
+            releaseNotification(JobParameters.STOP_REASON_UNDEFINED);
             mService.onDestroy();
             synchronized (sLock) {
                 Job job = mJob;
@@ -419,7 +429,78 @@ public final class JobSchedulerImpl extends JobScheduler {
             }
             mParams.mStopReason = reason;
             mEngine.onStopJob(mParams); // a cancelled job is not rescheduled
+            releaseNotification(reason);
             mService.onDestroy();
+        }
+
+        /** {@link JobServiceEngine#setNotification}: validated and posted on the main thread. */
+        void setNotification(int id, android.app.Notification notification, int policy) {
+            sHandler.post(() -> {
+                if (notification.getSmallIcon() == null) {
+                    throw new IllegalArgumentException("small icon required");
+                }
+                android.app.NotificationManager nm = android.app.NotificationManager.get(sContext);
+                if (nm.getNotificationChannel(notification.getChannelId()) == null) {
+                    throw new IllegalArgumentException("invalid notification channel");
+                }
+                if (policy != JobService.JOB_END_NOTIFICATION_POLICY_DETACH
+                        && policy != JobService.JOB_END_NOTIFICATION_POLICY_REMOVE) {
+                    throw new IllegalArgumentException("invalid job end notification policy");
+                }
+                synchronized (sLock) {
+                    if (mDone) {
+                        android.util.Log.e("JobServiceEngine",
+                                "setNotification() called for a nonexistent job.");
+                        return;
+                    }
+                }
+                if (mHasNotification && mNotificationId != id) {
+                    // Switching ids: the old one ends by its own policy.
+                    releaseNotification(JobParameters.STOP_REASON_UNDEFINED);
+                }
+                synchronized (sLock) {
+                    mHasNotification = true;
+                    mNotificationId = id;
+                    mNotificationPolicy = policy;
+                }
+                nm.notify(id, notification);
+            });
+        }
+
+        /**
+         * Ends this execution's notification: cancelled for the remove policy or a user or
+         * background-restriction stop, unless another running job still uses the id.
+         */
+        private void releaseNotification(int stopReason) {
+            int id;
+            synchronized (sLock) {
+                if (!mHasNotification) {
+                    return;
+                }
+                mHasNotification = false;
+                id = mNotificationId;
+                boolean remove = mNotificationPolicy == JobService.JOB_END_NOTIFICATION_POLICY_REMOVE
+                        || stopReason == JobParameters.STOP_REASON_USER
+                        || stopReason == JobParameters.STOP_REASON_BACKGROUND_RESTRICTION;
+                if (!remove || notificationInUse(id)) {
+                    return;
+                }
+            }
+            android.app.NotificationManager.get(sContext).cancel(id);
+        }
+
+        /** Whether a running job other than this one has posted notification {@code id}. */
+        private boolean notificationInUse(int id) {
+            for (HashMap<Integer, Job> jobs : sJobs.values()) {
+                for (Job job : jobs.values()) {
+                    Execution other = job.running;
+                    if (other != null && other != this && other.mHasNotification
+                            && other.mNotificationId == id) {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         JobWorkItem dequeueWork() {

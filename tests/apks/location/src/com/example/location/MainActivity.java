@@ -68,9 +68,11 @@ public class MainActivity extends Activity {
     }
 
     static String describe(Location l) {
-        return String.format(Locale.ROOT, "%s %.4f,%.4f acc=%.0f alt=%s speed=%b bearing=%b time=%d",
+        return String.format(Locale.ROOT,
+                "%s %.4f,%.4f acc=%.0f alt=%s speed=%b bearing=%b time=%d satellites=%s",
                 l.getProvider(), l.getLatitude(), l.getLongitude(), l.getAccuracy(),
                 l.hasAltitude() ? String.valueOf(l.getAltitude()) : "none", l.hasSpeed(),
-                l.hasBearing(), l.getTime());
+                l.hasBearing(), l.getTime(),
+                l.getExtras() == null ? "none" : String.valueOf(l.getExtras().getInt("satellites")));
     }
 }

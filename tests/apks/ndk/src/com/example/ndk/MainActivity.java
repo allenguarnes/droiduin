@@ -137,6 +137,12 @@ public class MainActivity extends Activity {
      */
     static native String goTls();
 
+    /**
+     * libunwindtest.so, which imports libc's unwinder: a backtrace through three of its
+     * frames, and an exception raised with no handler, then deleted.
+     */
+    static native String unwind();
+
     int pending = 2;
 
     /**
@@ -254,6 +260,8 @@ public class MainActivity extends Activity {
         Log.d(TAG, "stderr pipe got [" + stderrPipe(false) + "]");
         System.loadLibrary("gotls");
         Log.d(TAG, "go tls " + goTls());
+        System.loadLibrary("unwindtest");
+        Log.d(TAG, "unwind " + unwind());
         try {
             System.loadLibrary("doesnotexist");
         } catch (UnsatisfiedLinkError e) {

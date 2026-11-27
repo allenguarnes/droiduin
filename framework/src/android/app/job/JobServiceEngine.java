@@ -28,8 +28,15 @@ public abstract class JobServiceEngine {
     }
     public abstract boolean onStartJob(android.app.job.JobParameters p0);
     public abstract boolean onStopJob(android.app.job.JobParameters p0);
+    /** Posted to the main thread as on Android, where the scheduler validates and posts it. */
     public void setNotification(android.app.job.JobParameters p0, int p1, android.app.Notification p2, int p3) {
-        throw new droiduin.NotImplemented("android.app.job.JobServiceEngine#setNotification(android.app.job.JobParameters,int,android.app.Notification,int)");
+        if (p0 == null) {
+            throw new NullPointerException("params");
+        }
+        if (p2 == null) {
+            throw new NullPointerException("notification");
+        }
+        p0.mExecution.setNotification(p1, p2, p3);
     }
     /** Ignored: estimates only steer the system's network scheduling. */
     public void updateEstimatedNetworkBytes(android.app.job.JobParameters p0, android.app.job.JobWorkItem p1, long p2, long p3) {

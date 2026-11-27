@@ -98,18 +98,52 @@ final class Services {
         }
     }
 
-    /** A JobService that finishes its job from another thread. */
+    /**
+     * A JobService that posts its notification (removed when the job ends) and finishes its
+     * job from another thread.
+     */
     public static final class Job extends JobService {
         @Override
         public boolean onStartJob(final JobParameters params) {
             Log.d(App.TAG, "job onStartJob id=" + params.getJobId());
-            new Thread(new Runnable() {
+            android.app.NotificationManager nm = getSystemService(
+                    android.app.NotificationManager.class);
+            nm.createNotificationChannel(new android.app.NotificationChannel("jobs", "Jobs",
+                    android.app.NotificationManager.IMPORTANCE_LOW));
+            String npe;
+            try {
+                setNotification(params, 77, null, JOB_END_NOTIFICATION_POLICY_REMOVE);
+                npe = "none";
+            } catch (NullPointerException e) {
+                npe = e.getMessage();
+            }
+            setNotification(params, 77, new android.app.Notification.Builder(this, "jobs")
+                    .setSmallIcon(android.R.drawable.stat_sys_download)
+                    .setContentTitle("Syncing").build(), JOB_END_NOTIFICATION_POLICY_REMOVE);
+            final String thrown = npe;
+            // Posted as on Android: it is up once the main thread gets to it.
+            new android.os.Handler(Looper.getMainLooper()).post(new Runnable() {
                 @Override
                 public void run() {
-                    jobFinished(params, false);
+                    Log.d(App.TAG, "job notification npe=" + thrown + " active=" + active());
+                    new Thread(new Runnable() {
+                        @Override
+                        public void run() {
+                            jobFinished(params, false);
+                        }
+                    }).start();
                 }
-            }).start();
+            });
             return true;
+        }
+
+        private String active() {
+            StringBuilder ids = new StringBuilder();
+            for (android.service.notification.StatusBarNotification n : getSystemService(
+                    android.app.NotificationManager.class).getActiveNotifications()) {
+                ids.append(n.getId()).append(' ');
+            }
+            return "[" + ids.toString().trim() + "]";
         }
 
         @Override
@@ -119,7 +153,7 @@ final class Services {
 
         @Override
         public void onDestroy() {
-            Log.d(App.TAG, "job onDestroy");
+            Log.d(App.TAG, "job onDestroy active=" + active());
             MainActivity.next();
         }
     }
