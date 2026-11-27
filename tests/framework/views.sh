@@ -18,7 +18,8 @@
 # locales, size unit and text metrics params, IME private options and extras (in the EditorInfo), stored
 # callbacks, select handles, highlights and search results, input filters on set text (plain and editable), setTextKeepState and the onTextChanged and
 # onSelectionChanged hooks,
-# TextView bringPointIntoView
+# TextView as Android styles and lays it out (TextViewCheck: a framework Button's text appearance,
+# maxLines without ellipsizing, a hint taller than the text, the themed cursor drawable), TextView bringPointIntoView
 # (sideways and down), SearchView (expand, query change and submit, close), dialog dim (theme
 # flag and amount, the scrim over the Activity window as pixel probes; the decor inset gone
 # with a transparent window background), a layer-list window background on a non-floating
@@ -167,7 +168,7 @@ D/Views: textMembers exclusion=[Rect(1, 2 - 3, 4)] keepClear=true,[] webviewLoad
 D/Views: textLayout ems max=true min=true both=true modes=4,4,-1,-1 pixels=4,-1,30 minWins=true
 D/Views: textLayout scaleX=2.0 width x2.0
 D/Views: textLayout baselines first=50,53 last=30,31 negative=IllegalArgument
-D/Views: textLayout justify=1,1 elegant=true locale=ja-JP,2,ja-JP unit=0,2
+D/Views: textLayout justify=1,0 elegant=true locale=ja-JP,2,ja-JP unit=0,2
 D/Views: textLayout params size=20.0 scaleX=1.5 break=0 hyphenation=2 lineBreak=0 copy=true applied=20.0,1.5,0,2 equal=true
 D/Views: textState hooks=sel:0-0 text: sel:0-0 text:hello sel:2-4 text:hello! sel:0-0 text:hey sel:2-3 kept=2-3 ime=com.example.views.noMic,com.example.views.noMic extras=true,7 suggestions=true,false imeTarget=false filtered=abc,0
 D/Views: textState callbacks=true,true,true handles=true,true classifier=true highlights=2,[5, 8, 9, 13] search=-1,[5, 8, 15, 18],1,ff112233,ffff9632 badIndex=IllegalArgument touchFocus=false
@@ -206,6 +207,9 @@ D/Views: windowSurface dirty=true covered=true sensitive=false,true,1 thumb=true
 D/Views: descendantInvalidated heard=true,true innerDirty=true
 D/Views: rootViews windows=true heard= +DecorView -DecorView
 D/Views: overlayMove attached=2 detached=0 now=true moved=true
+D/Views: textAppearance button weight=500 bold=false caps=true shown=OK boldCaps weight=700 bold=true caps=true direct weight=400 bold=false caps=false
+D/Views: textMaxLines lines=4,4 height=true,true maxLines=2 maxHeight=-1
+D/Views: textHint taller=true height=true lines=1
 D/Views: hover enter=true moved=false back=true leave=false
 D/Views: tap w1 at 135,70 handled=false,false pressed=false
 D/Views: tap button at 420,574 handled=true,true pressed=true
@@ -213,6 +217,7 @@ D/Views: onWindowFocusChanged true
 D/Views: clicked button
 D/Views: after tab: focused=button inTouchMode=false
 D/Views: clicked button
+D/Views: textCursor width=true line=true,true at=true accent=true
 D/Views: onBackPressed
 D/Views: onDestroy'
 check "app log" "$want" "$got"

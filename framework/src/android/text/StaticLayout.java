@@ -15,6 +15,7 @@
  */
 
 // Derived from AOSP frameworks/base/core/java/android/text/StaticLayout.java @ android-15.0.0_r36
+// Derived from AOSP frameworks/minikin/libs/minikin/OptimalLineBreaker.cpp and LineBreakerUtil.h @ android-15.0.0_r36 (breakOptimal: candidates and scoring)
 
 package android.text;
 
@@ -29,11 +30,12 @@ import android.text.style.TabStopSpan;
  * Text laid out once into lines. Per paragraph: advances come from one shaped measurement
  * (cached natively, so drawing the lines later reuses the shaping), break opportunities from
  * ICU's line break iterator (UAX #14), and bidi levels from ICU (only for paragraphs that can
- * contain right-to-left text). Lines break greedily ({@link #BREAK_STRATEGY_SIMPLE}) or by
- * minimizing the squared slack of every line but the last (high quality and balanced, which
- * also counts the last line), as minikin does without hyphenation; a word wider than the line
- * breaks between clusters. Line metrics, padding, spacing, maxLines and ellipsizing follow
- * AOSP's {@code out()} and {@code calculateEllipsis()}.
+ * contain right-to-left text). Lines break greedily ({@link #BREAK_STRATEGY_SIMPLE}, or a
+ * paragraph with tabs) or with minikin's optimal line breaker scoring (high quality and
+ * balanced), without hyphenation; a word wider than the line breaks between clusters. Line
+ * metrics, padding, spacing, maxLines (lines past it are still generated unless the last
+ * visible one is ellipsized) and ellipsizing follow AOSP's {@code generate()}, {@code out()}
+ * and {@code calculateEllipsis()}.
  *
  * <p>Spanned text is measured per {@link MetricAffectingSpan} run as AOSP's
  * {@code MeasuredParagraph} does (a {@link ReplacementSpan} is one object of its
@@ -49,13 +51,24 @@ public class StaticLayout extends Layout {
     private static final int DIR = 3; // DIR_* in the low bits, TAB_FLAG
     private static final int ELLIPSIS_START = 4;
     private static final int ELLIPSIS_COUNT = 5;
-    private static final int COLUMNS = 6;
+    private static final int EXTRA = 6;
+    private static final int COLUMNS = 7;
     private static final int TAB_FLAG = 1 << 4;
     private static final double EXTRA_ROUNDING = 0.5;
 
     private int mLineCount;
     private int mTopPadding;
     private int mBottomPadding;
+    /** The builder's maxLines (AOSP {@code mMaximumVisibleLineCount}). */
+    private int mMaximumVisibleLineCount = Integer.MAX_VALUE;
+    /** A line was ellipsized; generation stops at the last visible line. */
+    private boolean mEllipsized;
+    /**
+     * Height of the first maxLines lines as if the last of them ended the text (its bottom
+     * padding, no line spacing), when more lines follow; else -1.
+     */
+    private int mMaxLineHeight = DEFAULT_MAX_LINE_HEIGHT;
+    private static final int DEFAULT_MAX_LINE_HEIGHT = -1;
     private int[] mLines = new int[COLUMNS * 4];
     private Directions[] mLineDirections = new Directions[2];
     private float[] mLineWidths = new float[2];
@@ -91,6 +104,7 @@ public class StaticLayout extends Layout {
         mEllipsize = b.mEllipsize;
         mEllipsizedWidth = b.mEllipsizedWidth;
         mMaxLines = b.mMaxLines;
+        mMaximumVisibleLineCount = b.mMaxLines;
         mBreakStrategy = b.mBreakStrategy;
         mHyphenationFrequency = b.mHyphenationFrequency;
         mJustificationMode = b.mJustificationMode;
@@ -116,6 +130,8 @@ public class StaticLayout extends Layout {
     private int[] mRunEnds = new int[4];
     private int[] mRunFm = new int[16];
     private TextPaint mWorkPaint;
+    /** Largest text size times scale x of a breakable run of the spanned paragraph. */
+    private float mPenaltySize;
     private final Paint.FontMetricsInt mLineFm = new Paint.FontMetricsInt();
     private final Paint.FontMetricsInt mFallbackFm = new Paint.FontMetricsInt();
     private final Paint.FontMetricsInt mExtentFm = new Paint.FontMetricsInt();
@@ -131,8 +147,14 @@ public class StaticLayout extends Layout {
         boolean needMultiply = b.mSpacingMult != 1 || b.mSpacingAdd != 0;
         Spanned spanned = text instanceof Spanned sp ? sp : null;
         int[] chooseHtv = null;
+        mLineCount = 0;
+        mEllipsized = false;
+        mMaxLineHeight = mMaximumVisibleLineCount < 1 ? 0 : DEFAULT_MAX_LINE_HEIGHT;
 
-        for (int paraStart = bufStart; paraStart < bufEnd && mLineCount < b.mMaxLines; ) {
+        // As AOSP: without ellipsizing, every line is generated (getLineCount() counts lines
+        // past maxLines); an ellipsized last visible line ends the layout.
+        paragraphs:
+        for (int paraStart = bufStart; paraStart < bufEnd; ) {
             int nl = indexOf(text, '\n', paraStart, bufEnd);
             int paraEnd = nl < bufEnd ? nl + 1 : bufEnd;
             int len = paraEnd - paraStart;
@@ -222,12 +244,17 @@ public class StaticLayout extends Layout {
             for (int i = 0; i < len; i++) {
                 prefix[i + 1] = prefix[i] + widths[i];
             }
-            // Optimal breaking assumes one width; indented first lines break greedily.
-            int[] lineEnds = b.mBreakStrategy == BREAK_STRATEGY_SIMPLE || firstWidth != restWidth
+            // As minikin: greedy for the simple strategy or a paragraph with tabs.
+            int[] lineEnds = b.mBreakStrategy == BREAK_STRATEGY_SIMPLE || paraHasTab
                     ? breakGreedy(chars, prefix, len, mBreaks, nb, firstWidth,
                             firstWidthLineCount, restWidth)
-                    : breakOptimal(chars, widths, prefix, len, mBreaks, nb, restWidth,
-                            b.mBreakStrategy == BREAK_STRATEGY_BALANCED);
+                    : breakOptimal(chars, widths, prefix, len, mBreaks, nb, firstWidth,
+                            firstWidthLineCount, restWidth,
+                            b.mBreakStrategy == BREAK_STRATEGY_BALANCED,
+                            b.mJustificationMode == JUSTIFICATION_MODE_INTER_WORD,
+                            spanned != null ? mPenaltySize
+                                    : paint.getTextSize() * paint.getTextScaleX(),
+                            b.mHyphenationFrequency);
             int breakCount = lineEnds[0];
 
             // With END ellipsizing (or any on a single line), the rest of the paragraph goes
@@ -246,7 +273,7 @@ public class StaticLayout extends Layout {
             boolean paraFallback = b.mFallbackLineSpacing
                     && usesTallerFont(chars, len, spanned, paraStart, paint, fm, runCount);
             int here = 0;
-            for (int k = 1; k <= breakCount && mLineCount < b.mMaxLines; k++) {
+            for (int k = 1; k <= breakCount; k++) {
                 int end = lineEnds[k];
                 int visEnd = end;
                 while (visEnd > here && (isLineEndSpace(chars[visEnd - 1])
@@ -270,8 +297,11 @@ public class StaticLayout extends Layout {
                 v = out(paraStart + here, paraStart + end, lfm, v, b, needMultiply, bufEnd,
                         paraLevel == 1 ? DIR_RIGHT_TO_LEFT : DIR_LEFT_TO_RIGHT, hasTab, dirs,
                         lineWidth, widths, here, ellipsisWidth, chooseHt,
-                        chooseHtv, text, paint);
+                        chooseHtv, text, paint, paraStart, paraStart + end < bufEnd);
                 here = end;
+                if (mLineCount >= mMaximumVisibleLineCount && mEllipsized) {
+                    break paragraphs;
+                }
             }
             paraStart = paraEnd;
         }
@@ -282,7 +312,7 @@ public class StaticLayout extends Layout {
                     ? DIR_RIGHT_TO_LEFT : DIR_LEFT_TO_RIGHT;
             out(bufEnd, bufEnd, fm, v, b, needMultiply, bufEnd, dir, false,
                     dir == DIR_LEFT_TO_RIGHT ? DIRS_ALL_LEFT_TO_RIGHT : DIRS_ALL_RIGHT_TO_LEFT,
-                    0, null, 0, ellipsisWidth, null, null, text, paint);
+                    0, null, 0, ellipsisWidth, null, null, text, paint, bufStart, false);
         }
         mChars = null;
         mWidths = null;
@@ -308,6 +338,7 @@ public class StaticLayout extends Layout {
         Paint.FontMetricsInt rfm = mLineFm;
         float[] tmp = null;
         int runs = 0;
+        mPenaltySize = 0;
         for (int i = paraStart, next; i < paraEnd; i = next) {
             next = sp.nextSpanTransition(i, paraEnd, MetricAffectingSpan.class);
             ReplacementSpan replacement = runPaint(sp, i, next, paint, wp);
@@ -322,6 +353,7 @@ public class StaticLayout extends Layout {
                     chars[k] = '\ufeff';
                 }
             } else {
+                mPenaltySize = Math.max(mPenaltySize, wp.getTextSize() * wp.getTextScaleX());
                 if (tmp == null || tmp.length < n) {
                     tmp = new float[Math.max(n, 16)];
                 }
@@ -480,69 +512,201 @@ public class StaticLayout extends Layout {
         return ends;
     }
 
+    // Scores of minikin's OptimalLineBreaker. Large scores in a hierarchy; we prefer desperate
+    // breaks to an overfull line. All these constants are larger than any reasonable actual
+    // width score.
+    private static final float SCORE_INFTY = Float.MAX_VALUE;
+    private static final float SCORE_OVERFULL = 1e12f;
+    private static final float SCORE_DESPERATE = 1e10f;
+    // Multiplier for hyphen penalty on last line.
+    private static final float LAST_LINE_PENALTY_MULTIPLIER = 4.0f;
+    // Penalty assigned to each line break (to try to minimize number of lines)
+    private static final float LINE_PENALTY_MULTIPLIER = 2.0f;
+    // Penalty assigned to shrinking the whitepsace.
+    private static final float SHRINK_PENALTY_MULTIPLIER = 4.0f;
+    // Maximum amount that spaces can shrink, in justified text.
+    private static final float SHRINKABILITY = (float) (1.0 / 3.0);
+
     /**
-     * Breaks minimizing the sum of squared slack over all lines (except the last unless
-     * {@code balanced}); returns {count, end1, end2, ...}.
+     * Minikin's {@code breakLineOptimal} (OptimalLineBreaker.cpp): candidates are the word
+     * breaks plus, inside a word wider than the narrowest line, every cluster boundary as a
+     * desperate break; dynamic programming minimizes the squared slack of each line (the last
+     * one is free unless {@code balanced}), with a per-line penalty of
+     * {@code textSize * scaleX * width} (times 4 for normal hyphenation; none when justified).
+     * The first {@code firstCount} lines are {@code firstWidth} wide, the rest
+     * {@code restWidth}. {@code penaltySize} is the largest text size times scale x of the
+     * paragraph's breakable runs. Returns {count, end1, end2, ...} (paragraph-relative).
+     *
+     * <p>Not ported: hyphenation (and its penalties), the word breaker's e-mail/URL handling
+     * (word-break penalty and fallback break points), phrase-based breaking for
+     * {@code lineBreakWordStyle} auto, letter-spacing edge adjustment and bounds-based widths.
      */
     private static int[] breakOptimal(char[] chars, float[] widths, float[] prefix, int len,
-            int[] breaks, int nb, float width, boolean balanced) {
-        // Candidates: 0, the break opportunities, and cluster boundaries inside words that do
-        // not fit a line on their own.
-        int[] cand = new int[nb + 1];
-        int n = 0;
-        cand[n++] = 0;
-        int prev = 0;
-        for (int k = 0; k < nb; k++) {
-            int b = breaks[k];
-            if (b <= prev) {
-                continue;
+            int[] breaks, int nb, float firstWidth, int firstCount, float restWidth,
+            boolean balanced, boolean justified, float penaltySize, int hyphenationFrequency) {
+        // ---- populateCandidates ----
+        final float minLineWidth = Math.min(firstWidth, restWidth);
+        int cap = nb + 2;
+        int[] offset = new int[cap];
+        float[] preBreak = new float[cap];
+        float[] postBreak = new float[cap];
+        float[] penalty = new float[cap];
+        int[] preSpaces = new int[cap];
+        int[] postSpaces = new int[cap];
+        int n = 1; // candidate 0: the paragraph start
+        // a heuristic that seems to perform well
+        float hyphenPenalty = (float) (0.5 * penaltySize * firstWidth);
+        if (hyphenationFrequency == HYPHENATION_FREQUENCY_NORMAL
+                || hyphenationFrequency == HYPHENATION_FREQUENCY_NORMAL_FAST) {
+            hyphenPenalty *= 4.0f;
+        }
+        float linePenalty;
+        if (justified) {
+            // Line penalty is zero for justified text.
+            linePenalty = 0;
+        } else {
+            linePenalty = hyphenPenalty * LINE_PENALTY_MULTIPLIER;
+        }
+        int rawSpaceCount = 0;
+        int effectiveSpaceCount = 0;
+        float sumOfCharWidths = 0;
+        float effectiveWidth = 0;
+        float spaceWidth = 0;
+        int prevWordBreak = 0;
+        int k = 0;
+        while (k < nb && breaks[k] <= 0) {
+            k++;
+        }
+        for (int i = 0; i < len; i++) {
+            char c = chars[i];
+            if (c == ' ' || c == '\u00a0') {
+                rawSpaceCount++;
+                spaceWidth = widths[i];
             }
-            if (lineWidth(chars, prefix, prev, b) > width) {
-                for (int i = prev + 1; i < b; i++) {
-                    if (widths[i] != 0) {
-                        if (n == cand.length) {
-                            cand = java.util.Arrays.copyOf(cand, n * 2);
+            sumOfCharWidths += widths[i];
+            if (!(isLineEndSpace(c) || c == '\n')) {
+                effectiveSpaceCount = rawSpaceCount;
+                effectiveWidth = sumOfCharWidths;
+            }
+            int next = k < nb ? Math.min(breaks[k], len) : len;
+            if (i + 1 != next) {
+                continue; // Wait until word break point.
+            }
+            float sumAtPrevWordBreak = prefix[prevWordBreak];
+            if (effectiveWidth - sumAtPrevWordBreak > minLineWidth) {
+                // Desperate break points: every grapheme boundary inside the word.
+                float width = widths[prevWordBreak];
+                for (int j = prevWordBreak + 1; j < next; j++) {
+                    float w = widths[j];
+                    if (w == 0) {
+                        continue; // not a grapheme boundary
+                    }
+                    if (n == offset.length) {
+                        int c2 = n * 2;
+                        offset = java.util.Arrays.copyOf(offset, c2);
+                        preBreak = java.util.Arrays.copyOf(preBreak, c2);
+                        postBreak = java.util.Arrays.copyOf(postBreak, c2);
+                        penalty = java.util.Arrays.copyOf(penalty, c2);
+                        preSpaces = java.util.Arrays.copyOf(preSpaces, c2);
+                        postSpaces = java.util.Arrays.copyOf(postSpaces, c2);
+                    }
+                    offset[n] = j;
+                    preBreak[n] = postBreak[n] = sumAtPrevWordBreak + width;
+                    penalty[n] = SCORE_DESPERATE;
+                    preSpaces[n] = postSpaces[n] = effectiveSpaceCount;
+                    n++;
+                    width += w;
+                }
+            }
+            if (n == offset.length) {
+                int c2 = n * 2;
+                offset = java.util.Arrays.copyOf(offset, c2);
+                preBreak = java.util.Arrays.copyOf(preBreak, c2);
+                postBreak = java.util.Arrays.copyOf(postBreak, c2);
+                penalty = java.util.Arrays.copyOf(penalty, c2);
+                preSpaces = java.util.Arrays.copyOf(preSpaces, c2);
+                postSpaces = java.util.Arrays.copyOf(postSpaces, c2);
+            }
+            offset[n] = next;
+            preBreak[n] = sumOfCharWidths;
+            postBreak[n] = effectiveWidth;
+            penalty[n] = 0; // hyphenPenalty * wordBreakPenalty (e-mail/URL only)
+            preSpaces[n] = rawSpaceCount;
+            postSpaces[n] = effectiveSpaceCount;
+            n++;
+            prevWordBreak = next;
+            k++;
+        }
+
+        // ---- LineBreakOptimizer::computeBreaks ----
+        int active = 0;
+        final float maxShrink = justified ? SHRINKABILITY * spaceWidth : 0.0f;
+        float[] score = new float[n];
+        int[] prev = new int[n];
+        int[] lineNumber = new int[n];
+        for (int i = 1; i < n; i++) {
+            final boolean atEnd = i == n - 1;
+            float best = SCORE_INFTY;
+            int bestPrev = 0;
+            int lineNumberLast = lineNumber[active];
+            float width = lineNumberLast < firstCount ? firstWidth : restWidth;
+            float leftEdge = postBreak[i] - width;
+            float bestHope = 0;
+            for (int j = active; j < i; j++) {
+                final int ln = lineNumber[j];
+                if (ln != lineNumberLast) {
+                    final float widthNew = ln < firstCount ? firstWidth : restWidth;
+                    if (widthNew != width) {
+                        leftEdge = postBreak[i] - width;
+                        bestHope = 0;
+                        width = widthNew;
+                    }
+                    lineNumberLast = ln;
+                }
+                final float jScore = score[j];
+                if (jScore + bestHope >= best) continue;
+                float delta = preBreak[j] - leftEdge;
+                float widthScore = 0.0f;
+                float additionalPenalty = 0.0f;
+                if ((atEnd || !justified) && delta < 0) {
+                    widthScore = SCORE_OVERFULL;
+                } else if (atEnd && !balanced) {
+                    // increase penalty for hyphen on last line
+                    additionalPenalty = LAST_LINE_PENALTY_MULTIPLIER * penalty[j];
+                } else {
+                    widthScore = delta * delta;
+                    if (delta < 0) {
+                        if (-delta < maxShrink * (postSpaces[i] - preSpaces[j])) {
+                            widthScore *= SHRINK_PENALTY_MULTIPLIER;
+                        } else {
+                            widthScore = SCORE_OVERFULL;
                         }
-                        cand[n++] = i;
                     }
                 }
-            }
-            if (n == cand.length) {
-                cand = java.util.Arrays.copyOf(cand, n * 2);
-            }
-            cand[n++] = b;
-            prev = b;
-        }
-        double[] cost = new double[n];
-        int[] from = new int[n];
-        java.util.Arrays.fill(cost, Double.POSITIVE_INFINITY);
-        cost[0] = 0;
-        for (int j = 1; j < n; j++) {
-            boolean last = cand[j] == len;
-            for (int i = j - 1; i >= 0; i--) {
-                float w = lineWidth(chars, prefix, cand[i], cand[j]);
-                if (w > width && i < j - 1) {
-                    break; // longer lines only get wider
+                if (delta < 0) {
+                    active = j + 1;
+                } else {
+                    bestHope = widthScore;
                 }
-                double slack = width - w;
-                // An overfull single segment is allowed only as a last resort.
-                double c = w > width ? 1e12 : last && !balanced ? 0 : slack * slack;
-                double total = cost[i] + c + (balanced ? 0 : 1); // + 1 favors fewer lines
-                if (total < cost[j]) {
-                    cost[j] = total;
-                    from[j] = i;
+                final float sc = jScore + widthScore + additionalPenalty;
+                if (sc <= best) {
+                    best = sc;
+                    bestPrev = j;
                 }
             }
+            score[i] = best + penalty[i] + linePenalty;
+            prev[i] = bestPrev;
+            lineNumber[i] = lineNumber[bestPrev] + 1;
         }
         int count = 0;
-        for (int j = n - 1; j > 0; j = from[j]) {
+        for (int j = n - 1; j > 0; j = prev[j]) {
             count++;
         }
         int[] ends = new int[count + 1];
         ends[0] = count;
-        int k = count;
-        for (int j = n - 1; j > 0; j = from[j]) {
-            ends[k--] = cand[j];
+        int e = count;
+        for (int j = n - 1; j > 0; j = prev[j]) {
+            ends[e--] = offset[j];
         }
         return ends;
     }
@@ -568,11 +732,15 @@ public class StaticLayout extends Layout {
         return e;
     }
 
-    /** Appends a line (AOSP {@code out()}); returns the next line top. */
+    /**
+     * Appends a line (AOSP {@code out()}); returns the next line top. {@code widthStart} is the
+     * paragraph start, {@code moreChars} whether text follows the line.
+     */
     private int out(int start, int end, Paint.FontMetricsInt fm, int v, Builder b,
             boolean needMultiply, int bufEnd, int dir, boolean hasTab, Directions dirs,
-            float lineWidth, float[] widths, int widthStart, float ellipsisWidth,
-            LineHeightSpan[] chooseHt, int[] chooseHtv, CharSequence text, TextPaint paint) {
+            float lineWidth, float[] widths, int widthsStart, float ellipsisWidth,
+            LineHeightSpan[] chooseHt, int[] chooseHtv, CharSequence text, TextPaint paint,
+            int widthStart, boolean moreChars) {
         int j = mLineCount;
         int off = j * COLUMNS;
         if (off + 2 * COLUMNS >= mLines.length) {
@@ -601,10 +769,45 @@ public class StaticLayout extends Layout {
             top = cfm.top;
             bottom = cfm.bottom;
         }
+        mLineDirections[j] = dirs;
+        mLineWidths[j] = hasTab ? -1 : lineWidth; // tab lines: measured with stops
+        mLines[off + ELLIPSIS_START] = 0;
+        mLines[off + ELLIPSIS_COUNT] = 0;
+
         boolean firstLine = j == 0;
-        boolean lastVisible = j + 1 == b.mMaxLines;
-        boolean moreChars = end != bufEnd;
-        boolean lastLine = lastVisible || end == bufEnd;
+        boolean currentLineIsTheLastVisibleOne = j + 1 == mMaximumVisibleLineCount;
+        TextUtils.TruncateAt ellipsize = b.mEllipsize;
+        if (ellipsize != null && widths != null) {
+            // If there is only one line, then do any type of ellipsis except when it is MARQUEE
+            // if there are multiple lines, just allow END ellipsis on the last line
+            boolean forceEllipsis = moreChars && (mLineCount + 1 == mMaximumVisibleLineCount);
+            boolean doEllipsis =
+                    (((mMaximumVisibleLineCount == 1 && moreChars) || (firstLine && !moreChars))
+                            && ellipsize != TextUtils.TruncateAt.MARQUEE)
+                    || (!firstLine && (currentLineIsTheLastVisibleOne || !moreChars)
+                            && ellipsize == TextUtils.TruncateAt.END);
+            if (doEllipsis) {
+                calculateEllipsis(j, end - start, widths, widthsStart, lineWidth,
+                        b.mEllipsizedWidth - getTotalInsets(j), ellipsisWidth, ellipsize, dirs,
+                        forceEllipsis);
+            }
+        }
+
+        final boolean lastLine;
+        if (mEllipsized) {
+            lastLine = true;
+        } else {
+            final boolean lastCharIsNewLine = widthStart != bufEnd && bufEnd > 0
+                    && text.charAt(bufEnd - 1) == '\n';
+            if (end == bufEnd && !lastCharIsNewLine) {
+                lastLine = true;
+            } else if (start == bufEnd && lastCharIsNewLine) {
+                lastLine = true;
+            } else {
+                lastLine = false;
+            }
+        }
+
         if (firstLine) {
             if (b.mIncludePad) {
                 mTopPadding = top - above;
@@ -627,39 +830,16 @@ public class StaticLayout extends Layout {
         mLines[off + START] = start;
         mLines[off + TOP] = v;
         mLines[off + DESCENT] = below + extra;
+        mLines[off + EXTRA] = extra;
         mLines[off + DIR] = dir & 0x3 | (hasTab ? TAB_FLAG : 0);
-        mLines[off + ELLIPSIS_START] = 0;
-        mLines[off + ELLIPSIS_COUNT] = 0;
-        mLineDirections[j] = dirs;
-        mLineWidths[j] = hasTab ? -1 : lineWidth; // tab lines: measured with stops
 
-        TextUtils.TruncateAt where = b.mEllipsize;
-        if (where != null && widths != null) {
-            boolean forceEllipsis = moreChars && lastVisible;
-            boolean doEllipsis = ((b.mMaxLines == 1 && moreChars) || (firstLine && !moreChars))
-                    && where != TextUtils.TruncateAt.MARQUEE
-                    || !firstLine && (lastVisible || !moreChars)
-                    && where == TextUtils.TruncateAt.END;
-            if (doEllipsis) {
-                int len = end - start;
-                int[] e = ellipsis(widths, widthStart, len, lineWidth, b.mEllipsizedWidth,
-                        ellipsisWidth, where, b.mMaxLines == 1, forceEllipsis);
-                if (e[1] > 0) {
-                    mLines[off + ELLIPSIS_START] = e[0];
-                    mLines[off + ELLIPSIS_COUNT] = e[1];
-                    // The visible width is now the kept text plus the ellipsis.
-                    float kept = 0;
-                    for (int i = 0; i < len; i++) {
-                        if (i < e[0] || i >= e[0] + e[1]) {
-                            kept += widths[widthStart + i];
-                        }
-                    }
-                    mLineWidths[j] = kept + ellipsisWidth;
-                    if (!(dirs == DIRS_ALL_LEFT_TO_RIGHT || dirs == DIRS_ALL_RIGHT_TO_LEFT)) {
-                        mLineWidths[j] = -1; // mixed runs: measure the replaced text
-                    }
-                }
-            }
+        // special case for non-ellipsized last visible line when maxLines is set
+        // store the height as if it was ellipsized
+        if (!mEllipsized && currentLineIsTheLastVisibleOne) {
+            // below calculation as if it was the last line
+            int maxLineBelow = b.mIncludePad ? bottom : below;
+            // similar to the calculation of v below, without the extra.
+            mMaxLineHeight = v + (maxLineBelow - above);
         }
 
         v += (below - above) + extra;
@@ -667,6 +847,49 @@ public class StaticLayout extends Layout {
         mLines[off + COLUMNS + TOP] = v;
         mLineCount++;
         return v;
+    }
+
+    /**
+     * AOSP {@code calculateEllipsis} for line {@code line} of {@code len} chars whose advances
+     * start at {@code widths[widthsStart]}; marks the layout ellipsized unless the line fits.
+     */
+    private void calculateEllipsis(int line, int len, float[] widths, int widthsStart,
+            float textWidth, float avail, float ellipsisWidth, TextUtils.TruncateAt where,
+            Directions dirs, boolean forceEllipsis) {
+        if (textWidth <= avail && !forceEllipsis) {
+            // Everything fits!
+            return;
+        }
+        int[] e = ellipsis(widths, widthsStart, len, textWidth, avail, ellipsisWidth, where,
+                mMaximumVisibleLineCount == 1, forceEllipsis);
+        mEllipsized = true;
+        int off = line * COLUMNS;
+        mLines[off + ELLIPSIS_START] = e[0];
+        mLines[off + ELLIPSIS_COUNT] = e[1];
+        if (e[1] > 0) {
+            // The visible width is now the kept text plus the ellipsis.
+            float kept = 0;
+            for (int i = 0; i < len; i++) {
+                if (i < e[0] || i >= e[0] + e[1]) {
+                    kept += widths[widthsStart + i];
+                }
+            }
+            mLineWidths[line] = kept + ellipsisWidth;
+            if (!(dirs == DIRS_ALL_LEFT_TO_RIGHT || dirs == DIRS_ALL_RIGHT_TO_LEFT)) {
+                mLineWidths[line] = -1; // mixed runs: measure the replaced text
+            }
+        }
+    }
+
+    private float getTotalInsets(int line) {
+        int totalIndent = 0;
+        if (mLeftIndents != null) {
+            totalIndent = mLeftIndents[Math.min(line, mLeftIndents.length - 1)];
+        }
+        if (mRightIndents != null) {
+            totalIndent += mRightIndents[Math.min(line, mRightIndents.length - 1)];
+        }
+        return totalIndent;
     }
 
     private char[] chars(CharSequence text, int start, int end) {
@@ -765,6 +988,22 @@ public class StaticLayout extends Layout {
             throw new ArrayIndexOutOfBoundsException();
         }
         return mLineDirections[line];
+    }
+
+    @Override
+    int getLineExtra(int line) {
+        return mLines[COLUMNS * line + EXTRA];
+    }
+
+    /**
+     * The height, or with {@code cap} and more lines than maxLines, the height of the first
+     * maxLines lines as if the text ended there (AOSP).
+     */
+    @Override
+    @droiduin.Internal
+    public int getHeight(boolean cap) {
+        return cap && mLineCount > mMaximumVisibleLineCount && mMaxLineHeight != -1
+                ? mMaxLineHeight : super.getHeight();
     }
 
     @Override

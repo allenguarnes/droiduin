@@ -1,14 +1,35 @@
+/*
+ * Copyright (C) 2012 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// Derived from AOSP frameworks/base/core/java/android/widget/Editor.java @ android-15.0.0_r36 (cursor drawable: loadCursorDrawable, updateCursorPosition, clampHorizontalPosition, drawCursor)
+
 package android.widget;
 
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.Rect;
+import android.graphics.drawable.Drawable;
 import android.os.SystemClock;
 import android.text.Editable;
 import android.text.Layout;
 import android.text.Selection;
 import android.text.Spannable;
+import android.text.TextUtils;
 import android.text.TextPaint;
 import android.view.InputDevice;
 import android.view.MotionEvent;
@@ -18,7 +39,7 @@ import java.text.BreakIterator;
 
 /**
  * The editing side of an editable or selectable {@link TextView} (AOSP's {@code Editor}, much
- * reduced): the blinking insertion cursor (editable text only), the selection highlight,
+ * reduced): the blinking insertion cursor drawable (editable text only), the selection highlight,
  * tap-to-place the cursor, mouse selection (press and drag, Shift+click, double-click selects a
  * word) and the clipboard commands (select all, cut, copy, paste). There are no handles,
  * action modes or floating toolbar, spell checking or input method connections.
@@ -90,8 +111,12 @@ final class Editor {
         return (SystemClock.uptimeMillis() - mShowCursor) % (2 * BLINK) < BLINK;
     }
 
-    /** Draws the selection highlight under the text, translated to the layout. */
-    void drawHighlight(Canvas canvas, Layout layout, TextPaint paint, int highlightColor) {
+    /**
+     * Draws the selection highlight under the text, translated to the layout; the text layout's
+     * position is {@code cursorOffsetVertical} below the drawn layout's (a shown hint's).
+     */
+    void drawHighlight(Canvas canvas, Layout layout, TextPaint paint, int highlightColor,
+            int cursorOffsetVertical) {
         CharSequence text = mTextView.getText();
         int start = Selection.getSelectionStart(text);
         int end = Selection.getSelectionEnd(text);
@@ -111,25 +136,108 @@ final class Editor {
                     : layout.getLineLeft(line);
             float right = line == last ? layout.getPrimaryHorizontal(end)
                     : layout.getLineRight(line);
-            canvas.drawRect(Math.min(left, right), layout.getLineTop(line),
-                    Math.max(left, right), layout.getLineBottom(line), paint);
+            canvas.drawRect(Math.min(left, right), layout.getLineTop(line) + cursorOffsetVertical,
+                    Math.max(left, right), layout.getLineBottom(line) + cursorOffsetVertical,
+                    paint);
         }
     }
 
-    /** Draws the insertion cursor while it is in its on half of the blink. */
-    void drawCursor(Canvas canvas, Layout layout, TextPaint paint, int color) {
+    // Derived from AOSP Editor: the cursor drawable's loading, position (updateCursorPosition,
+    // clampHorizontalPosition) and drawing (drawCursor), under the text.
+
+    /** The theme's or app's {@code textCursorDrawable} (accent-tinted in the Material themes). */
+    private Drawable mDrawableForCursor;
+    private Rect mTempRect;
+
+    void loadCursorDrawable() {
+        if (mDrawableForCursor == null) {
+            mDrawableForCursor = mTextView.getTextCursorDrawable();
+        }
+    }
+
+    /**
+     * Draws the insertion cursor drawable while it is in its on half of the blink, before the
+     * text (AOSP Editor.onDraw); the canvas is at the drawn layout, {@code cursorOffsetVertical}
+     * above the text layout.
+     */
+    void drawCursor(Canvas canvas, int cursorOffsetVertical) {
         if (!shouldBlink() || !cursorOn()) {
             return;
         }
-        final int offset = Selection.getSelectionEnd(mTextView.getText());
+        updateCursorPosition();
+        final boolean translate = cursorOffsetVertical != 0;
+        if (translate) canvas.translate(0, cursorOffsetVertical);
+        if (mDrawableForCursor != null) {
+            mDrawableForCursor.draw(canvas);
+        }
+        if (translate) canvas.translate(0, -cursorOffsetVertical);
+    }
+
+    void updateCursorPosition() {
+        loadCursorDrawable();
+        if (mDrawableForCursor == null) {
+            return;
+        }
+
+        final Layout layout = mTextView.getLayout();
+        final int offset = mTextView.getSelectionStart();
         final int line = layout.getLineForOffset(offset);
-        float x = layout.getPrimaryHorizontal(offset);
-        final float width =
-                Math.max(1f, 2f * mTextView.getResources().getDisplayMetrics().density);
-        // AOSP Editor.clampHorizontalPosition: keep the cursor inside the text box.
-        x = Math.max(0, Math.min(x, layout.getWidth() - width));
-        paint.setColor(color);
-        canvas.drawRect(x, layout.getLineTop(line), x + width, layout.getLineBottom(line), paint);
+        final int top = layout.getLineTop(line);
+        final int bottom = layout.getLineBottom(line, /* includeLineSpacing= */ false);
+
+        updateCursorPosition(top, bottom, layout.getPrimaryHorizontal(offset));
+    }
+
+    private void updateCursorPosition(int top, int bottom, float horizontal) {
+        loadCursorDrawable();
+        final int left = clampHorizontalPosition(mDrawableForCursor, horizontal);
+        final int width = mDrawableForCursor.getIntrinsicWidth();
+        mDrawableForCursor.setBounds(left, top - mTempRect.top, left + width,
+                bottom + mTempRect.bottom);
+    }
+
+    /**
+     * Return clamped position for the drawable. If the drawable is within the boundaries of the
+     * view, then it is offset with the left padding of the cursor drawable. If the drawable is at
+     * the beginning or the end of the text then its drawable edge is aligned with left or right of
+     * the view boundary. If the drawable is null, horizontal parameter is aligned to left or right
+     * of the view.
+     *
+     * @param drawable Drawable. Can be null.
+     * @param horizontal Horizontal position for the drawable.
+     * @return The clamped horizontal position for the drawable.
+     */
+    private int clampHorizontalPosition(final Drawable drawable, float horizontal) {
+        horizontal = Math.max(0.5f, horizontal - 0.5f);
+        if (mTempRect == null) mTempRect = new Rect();
+
+        int drawableWidth = 0;
+        if (drawable != null) {
+            drawable.getPadding(mTempRect);
+            drawableWidth = drawable.getIntrinsicWidth();
+        } else {
+            mTempRect.setEmpty();
+        }
+
+        int scrollX = mTextView.getScrollX();
+        float horizontalDiff = horizontal - scrollX;
+        int viewClippedWidth = mTextView.getWidth() - mTextView.getCompoundPaddingLeft()
+                - mTextView.getCompoundPaddingRight();
+
+        final int left;
+        if (horizontalDiff >= (viewClippedWidth - 1f)) {
+            // at the rightmost position
+            left = viewClippedWidth + scrollX - (drawableWidth - mTempRect.right);
+        } else if (Math.abs(horizontalDiff) <= 1f
+                || (TextUtils.isEmpty(mTextView.getText())
+                        && (TextView.VERY_WIDE - scrollX) <= (viewClippedWidth + 1f)
+                        && horizontal <= 1f)) {
+            // at the leftmost position
+            left = scrollX - mTempRect.left;
+        } else {
+            left = (int) horizontal - mTempRect.left;
+        }
+        return left;
     }
 
     /** A tap in focused editable text places the cursor there. */
