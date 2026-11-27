@@ -622,6 +622,41 @@ public final class Launcher {
         t.start();
     }
 
+    /**
+     * Installs Droiduin's security providers on a thread of its own, which the caller joins
+     * before any app code runs. Their first use initializes the JDK's security framework
+     * (its configuration and the default providers' services), 13-16 ms interpreted on every
+     * launch, which runs beside the main thread's own startup (class loader, resources,
+     * window) instead of before it: the main thread waits ~7 ms for it (calc, release).
+     */
+    private static Thread installSecurityProviders(File dataDir) {
+        Thread t = new Thread(() -> {
+            droiduin.security.KeystoreProvider.install(dataDir);
+            droiduin.security.CaStoreProvider.install();
+            droiduin.security.TrustProvider.install();
+            droiduin.security.GcmProvider.install();
+        }, "SecurityInit");
+        t.setDaemon(true);
+        t.start();
+        return t;
+    }
+
+    /** Waits for {@code t} to end, keeping an interrupt for later. */
+    private static void joinUninterruptibly(Thread t) {
+        boolean interrupted = false;
+        while (true) {
+            try {
+                t.join();
+                break;
+            } catch (InterruptedException e) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     private static void start(String[] args, long start)
             throws ReflectiveOperationException, java.io.IOException {
         final String packageName = args[0];
@@ -631,10 +666,7 @@ public final class Launcher {
         // dataDir is <prefix>/data/data/<package>.
         android.os.Environment.setDataDirectory(dataDir.getAbsoluteFile().getParentFile()
                 .getParentFile(), packageName);
-        droiduin.security.KeystoreProvider.install(dataDir);
-        droiduin.security.CaStoreProvider.install();
-        droiduin.security.TrustProvider.install();
-        droiduin.security.GcmProvider.install();
+        final Thread security = installSecurityProviders(dataDir);
         final String applicationClass = args[4].isEmpty() ? null : args[4];
         final int theme = Integer.decode(args[5]);
         final String label = args[6];
@@ -680,6 +712,7 @@ public final class Launcher {
         }
         ContextImpl appContext =
                 new ContextImpl(packageName, apkPath, dataDir, loader, mainLooper, resources);
+        joinUninterruptibly(security);
         Application app = applicationClass == null ? new Application()
                 : (Application) loader.loadClass(applicationClass).getDeclaredConstructor()
                         .newInstance();
