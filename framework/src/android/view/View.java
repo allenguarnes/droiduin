@@ -1486,8 +1486,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
 
     public boolean isLaidOut() {
-        return (mPrivateFlags & PFLAG_HAS_BOUNDS) != 0;
+        return mLaidOut;
     }
+    private boolean mLaidOut;
 
     public void layout(int l, int t, int r, int b) {
         int oldL = mLeft;
@@ -1508,6 +1509,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             }
         }
         mPrivateFlags &= ~PFLAG_FORCE_LAYOUT;
+        mLaidOut = true;
     }
 
     protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
