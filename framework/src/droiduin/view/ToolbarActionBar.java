@@ -28,6 +28,7 @@ public final class ToolbarActionBar extends ActionBar {
     private static final String[] ATTRS = {
         "title", "subtitle", "logo", "icon", "homeAsUpIndicator", "displayOptions",
         "titleTextStyle", "subtitleTextStyle", "customNavigationLayout", "navigationMode",
+        "contentInsetStart", "contentInsetEnd", "popupTheme",
     };
 
     private final Toolbar mToolbar;
@@ -102,6 +103,19 @@ public final class ToolbarActionBar extends ActionBar {
                             false);
                 }
                 mNavigationMode = a.getInt(s.index("navigationMode"), NAVIGATION_MODE_STANDARD);
+                // AOSP ToolbarWidgetWrapper: the bar style's insets and popup theme win over
+                // the toolbar's own.
+                final int insetStart = a.getDimensionPixelOffset(s.index("contentInsetStart"),
+                        -1);
+                final int insetEnd = a.getDimensionPixelOffset(s.index("contentInsetEnd"), -1);
+                if (insetStart >= 0 || insetEnd >= 0) {
+                    toolbar.setContentInsetsRelative(Math.max(insetStart, 0),
+                            Math.max(insetEnd, 0));
+                }
+                final int popupTheme = a.getResourceId(s.index("popupTheme"), 0);
+                if (popupTheme != 0) {
+                    toolbar.setPopupTheme(popupTheme);
+                }
             } finally {
                 a.recycle();
             }
