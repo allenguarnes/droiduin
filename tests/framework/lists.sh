@@ -16,12 +16,16 @@
 #    comma-separated token; an ExpandableListView draws collapsed group indicators, a tap
 #    expands a group (indicator in the expanded state; the group at the top stays, as AOSP's
 #    bounded smooth scroll will not push it off),
-#    packed/flat positions map both ways, and a tap on a child fires OnChildClick; a held press long-clicks an item and a tap clicks one. Prints the scroll step
+#    packed/flat positions map both ways, and a tap on a child fires OnChildClick; a held press long-clicks an item and a tap clicks one;
+#    ListViews draw a divider below every row, the last included, but not next to a disabled
+#    row, stack from the bottom, activate the checked row in single choice mode, and a drag
+#    past the top pulls the stretch edge effect without moving rows. Prints the scroll step
 #    timing.
 # 2. Live, inside a headless cage through tools/wl-inject (420x900 output), with real
 #    pointer input: a click on the third row fires OnItemClick for position 2, the
 #    Spinner dropdown opens and picking Cherry selects it, a click expands an
-#    ExpandableListView group, and the mouse wheel scrolls the
+#    ExpandableListView group, a drag past the list's top stretches it (Android 12+ edge
+#    effect, a pixel check while held and after it receded), and the mouse wheel scrolls the
 #    list down and back up by notches (ACTION_SCROLL, no touch events). A touchpad two-finger
 #    swipe (finger-source axis events, then axis stop) reaches the app as Android 14+'s fake
 #    finger (SOURCE_MOUSE, TOOL_TYPE_FINGER, CLASSIFICATION_TWO_FINGER_SWIPE, a positive
@@ -73,6 +77,11 @@ D/Lists: scrolled top and bottom: first=90 last=99 new views=0
 D/Lists: long click 2
 D/Lists: click 3 Item 3
 D/Lists: attach window=1 added=1 disappearing=true,false,2 dying=false,2
+D/Lists: dividers rows 0..40 42..82 84..124 drawn [0,40][100,42] [0,82][100,84] [0,124][100,126]
+D/Lists: dividers disabled middle rows 0..40 42..82 84..124 drawn [0,124][100,126]
+D/Lists: stack from bottom rows 76..116 118..158 160..200
+D/Lists: choice activated 010, after click 001 checked=2
+D/Lists: stretch pulled=true first=0 top=0, dragged back pull=0.0 first=0 scrollY=0
 D/Lists: onDestroy'
 if [ "$got" != "$want" ]; then
     echo "FAIL: app log differs" >&2
@@ -105,6 +114,28 @@ click 200 754
 wait-log "^D/Lists: group expand 0$"
 wait 300
 screenshot target/framework-tests/lists/expanded.png
+# The Android 12+ overscroll stretch: a mouse drag down from the list's top pulls its top edge
+# effect to the full stretch, which scales the content away from the top: row 9 (y 360..400,
+# green: rows are red and green in turn) shows row 8's red at y 363 while held, and is green
+# again once the stretch receded.
+expect-pixel 400 363 #40a040 12
+down 400 30
+move 400 60
+wait 16
+move 400 120
+wait 16
+move 400 200
+wait 16
+move 400 300
+wait 16
+move 400 400
+wait 16
+move 400 530
+wait 200
+expect-pixel 400 363 #e04040 12
+up
+wait 1500
+expect-pixel 400 363 #40a040 12
 scroll 200 200 0 3
 wait-log "^D/Lists: first [1-9]"
 EOF
@@ -155,4 +186,4 @@ flung=$(sed -n 's/^D.Lists: fling at \([0-9]*\)$/\1/p' "$live" | head -1)
 rest=$(sed -n 's/^D.Lists: rest at \([0-9]*\)$/\1/p' "$live" | head -1)
 [ -n "$flung" ] && [ "$rest" -gt "$flung" ] || fail_live "no fling (fling at '$flung', rest at '$rest')"
 echo "  touchpad swipe: fling from row $flung, rest at row $rest"
-echo "ok: lists (headless 19 steps, live click, dropdown, expand, wheel and touchpad fling)"
+echo "ok: lists (headless 24 steps, live click, dropdown, expand, stretch, wheel and touchpad fling)"
