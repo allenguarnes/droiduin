@@ -159,10 +159,21 @@ public class AdaptiveIconDrawable extends Drawable implements Drawable.Callback 
         mTransparentRegion = new Region();
     }
 
-    /** framework-res's {@code config_icon_mask} path data. */
+    /** framework-res's {@code config_icon_mask} in android-15.0.0_r36. */
+    private static final String STOCK_ICON_MASK = "M50,0L92,0C96.42,0 100,4.58 100 8L100,92C100,"
+            + " 96.42 96.42 100 92 100L8 100C4.58, 100 0 96.42 0 92L0 8 C 0 4.42 4.42 0 8 0L50 0Z";
+
+    /**
+     * framework-res's {@code config_icon_mask} path data; its stock value where there are no
+     * system resources (an install drawing the desktop icon with no app running).
+     */
     private static String iconMask() {
-        Resources r = Resources.getSystem();
-        return r.getString(r.getIdentifier("config_icon_mask", "string", "android"));
+        try {
+            Resources r = Resources.getSystem();
+            return r.getString(r.getIdentifier("config_icon_mask", "string", "android"));
+        } catch (IllegalStateException e) {
+            return STOCK_ICON_MASK;
+        }
     }
 
     private ChildDrawable createChildDrawable(Drawable drawable) {
