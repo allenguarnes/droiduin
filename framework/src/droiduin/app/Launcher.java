@@ -69,6 +69,8 @@ public final class Launcher {
      */
     private final android.content.res.Configuration mConfig =
             new android.content.res.Configuration();
+    /** The size thresholds of the app's resources; null until the first change. */
+    private SizeConfigurationBuckets mSizeBuckets;
     private Activity mActivity;
 
     private final ActivityTask mTask;
@@ -457,12 +459,15 @@ public final class Launcher {
 
     /**
      * The configuration changed (its Resources already updated), plus {@code extra} changes
-     * it does not show ({@code CONFIG_ASSETS_PATHS}). As on Android, a change the manifest's
+     * it does not show ({@code CONFIG_ASSETS_PATHS}). As on Android, size changes (screen size,
+     * smallest screen size, screen layout) count only when they cross a threshold of the app's
+     * resource qualifiers ({@link SizeConfigurationBuckets}); a change the manifest's
      * {@code configChanges} handles goes to {@code onConfigurationChanged}; an unhandled
-     * density, night mode, font scale, locale or assets change relaunches the Activity, and
-     * so does an orientation change once the app has used resources with orientation
-     * alternatives (a {@code layout-land}). Other unhandled changes (size: every resize) only
-     * relayout, unlike Android, which would relaunch for them too.
+     * density, night mode, font scale, locale, assets or counted size change relaunches the
+     * Activity, and so does an orientation change once the app has used resources with
+     * orientation alternatives (a {@code layout-land}). Other unhandled changes (orientation
+     * alone, sizes within a bucket) only relayout, unlike Android, which would relaunch for an
+     * orientation change too.
      */
     void onConfigurationChanged(int extra) {
         Activity activity = mActivity;
@@ -474,22 +479,32 @@ public final class Launcher {
         if (diff == 0) {
             return;
         }
+        android.content.res.AssetManager assets = mResources.get().getAssets();
+        if (mSizeBuckets == null) {
+            mSizeBuckets = new SizeConfigurationBuckets(assets.getSizeConfigurations());
+        }
+        int changes = SizeConfigurationBuckets.filterDiff(diff, mConfig, system, mSizeBuckets);
         int relaunchFor = android.content.pm.ActivityInfo.CONFIG_DENSITY
                 | android.content.pm.ActivityInfo.CONFIG_UI_MODE
                 | android.content.pm.ActivityInfo.CONFIG_FONT_SCALE
                 | android.content.pm.ActivityInfo.CONFIG_LOCALE
                 | android.content.pm.ActivityInfo.CONFIG_LAYOUT_DIRECTION
-                | android.content.pm.ActivityInfo.CONFIG_ASSETS_PATHS;
-        if ((mResources.get().getAssets().getUsedChangingConfigurations()
+                | android.content.pm.ActivityInfo.CONFIG_ASSETS_PATHS
+                | android.content.pm.ActivityInfo.CONFIG_SCREEN_SIZE
+                | android.content.pm.ActivityInfo.CONFIG_SMALLEST_SCREEN_SIZE
+                | android.content.pm.ActivityInfo.CONFIG_SCREEN_LAYOUT;
+        if ((assets.getUsedChangingConfigurations()
                 & android.content.pm.ActivityInfo.CONFIG_ORIENTATION) != 0) {
             relaunchFor |= android.content.pm.ActivityInfo.CONFIG_ORIENTATION;
         }
-        if ((diff & relaunchFor & ~mConfigChanges) != 0) {
-            relaunch(diff);
+        if ((changes & relaunchFor & ~mConfigChanges) != 0) {
+            relaunch(changes);
             return;
         }
         mConfig.setTo(system);
-        if ((diff & ~mConfigChanges) == 0) {
+        // AOSP ActivityThread.shouldReportChange: the counted changes, or all of them when
+        // none counts.
+        if (((changes != 0 ? changes : diff) & ~mConfigChanges) == 0) {
             mAccess.performConfigurationChanged(activity, new android.content.res.Configuration(
                     mResources.get().getConfiguration()));
         }

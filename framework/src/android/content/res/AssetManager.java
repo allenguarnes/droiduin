@@ -244,6 +244,26 @@ public final class AssetManager implements java.lang.AutoCloseable {
         return output;
     }
 
+    /**
+     * The app's size qualifiers (AOSP {@code getSizeConfigurations}): one Configuration per
+     * distinct app resource configuration that sets a screen width, height or smallest width
+     * in dp, or a screen layout size or long qualifier, with only those fields set.
+     */
+    @droiduin.Internal
+    public Configuration[] getSizeConfigurations() {
+        int[] rows = nativeGetSizeConfigurations(handle());
+        Configuration[] configs = new Configuration[rows.length / 4];
+        for (int i = 0; i < configs.length; i++) {
+            Configuration c = new Configuration();
+            c.screenWidthDp = rows[i * 4];
+            c.screenHeightDp = rows[i * 4 + 1];
+            c.smallestScreenWidthDp = rows[i * 4 + 2];
+            c.screenLayout = rows[i * 4 + 3];
+            configs[i] = c;
+        }
+        return configs;
+    }
+
     /** The BCP-47 tags of every locale the loaded APKs have resources for, sorted. */
     public String[] getLocales() {
         return nativeGetLocales(handle());
@@ -385,6 +405,7 @@ public final class AssetManager implements java.lang.AutoCloseable {
             throws IOException;
     private static native String[] nativeList(long ptr, String dir);
     private static native String[] nativeGetLocales(long ptr);
+    private static native int[] nativeGetSizeConfigurations(long ptr);
     private static native long nativeCreate(String[] apkPaths) throws IOException;
     private static native void nativeDestroy(long ptr);
     private static native void nativeSetConfiguration(long ptr, int mcc, int mnc, String locale,

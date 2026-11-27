@@ -43,7 +43,7 @@ public final class PhoneWindow extends Window {
     private DecorView mDecor;
     private ViewGroup mContentParent;
     private int mVolumeControlStream = -1;
-    private final BackDispatcher mBackDispatcher = new BackDispatcher();
+    private final BackDispatcher mBackDispatcher;
     private boolean mIsFloating;
     /** The theme's {@code colorBackground} as an opaque color, else black ({@link #backing}). */
     private int mBacking = 0xff000000;
@@ -69,6 +69,7 @@ public final class PhoneWindow extends Window {
 
     public PhoneWindow(Context context) {
         super(context);
+        mBackDispatcher = new BackDispatcher(context);
         mLayoutInflater = LayoutInflater.from(context);
         if (context instanceof LayoutInflater.Factory2 activity) {
             mLayoutInflater.setPrivateFactory(activity);

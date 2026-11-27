@@ -14,20 +14,37 @@ import java.util.ArrayList;
  * ({@link #PRIORITY_SYSTEM_NAVIGATION_OBSERVER}) never are. While a window has a top callback,
  * its {@link ViewRoot} hands Back key events here instead of to the views (AOSP
  * {@code ViewRootImpl.doOnBackKeyEvent}): an {@link OnBackAnimationCallback} sees the press as
- * {@code onBackStarted}, and the release invokes the callback (or cancels it). Without one,
- * Back takes the key path to {@code Activity.onBackPressed} or the dialog, as for apps that do
- * not opt in to predictive back; AndroidX's {@code OnBackPressedDispatcher} registers here on
- * API 33+ while it has enabled callbacks, so both paths reach them.
+ * {@code onBackStarted}, and the release invokes the callback (or cancels it). As on Android,
+ * only an app that opted in ({@code android:enableOnBackInvokedCallback}, of the activity or
+ * else the application) can register callbacks; for others registration is ignored (AOSP
+ * {@code WindowOnBackInvokedDispatcher.Checker}), so Back takes the key path to
+ * {@code Activity.onBackPressed} or the dialog. AndroidX's {@code OnBackPressedDispatcher}
+ * registers here on API 33+ either way: an app that overrides {@code onBackPressed} without
+ * opting in keeps its override.
  */
 public final class BackDispatcher implements OnBackInvokedDispatcher {
+    private static final String TAG = "BackDispatcher";
+
+    /** The window's context: whose manifest says whether callbacks may register. */
+    private final android.content.Context mContext;
     private final ArrayList<OnBackInvokedCallback> mCallbacks = new ArrayList<>();
     private final ArrayList<Integer> mPriorities = new ArrayList<>();
     /** The callback that got the current press; null when the press took the key path. */
     private OnBackInvokedCallback mPressed;
     private boolean mInPress;
 
+    public BackDispatcher(android.content.Context context) {
+        mContext = context;
+    }
+
     @Override
     public void registerOnBackInvokedCallback(int priority, OnBackInvokedCallback callback) {
+        if (!droiduin.app.ManifestInfo.backCallbackEnabled(mContext)) {
+            android.util.Log.w(TAG, "OnBackInvokedCallback is not enabled for the application."
+                    + "\nSet 'android:enableOnBackInvokedCallback=\"true\"' in the"
+                    + " application manifest.");
+            return;
+        }
         if (priority < 0 && priority != PRIORITY_SYSTEM_NAVIGATION_OBSERVER) {
             throw new IllegalArgumentException("Application registered OnBackInvokedCallback "
                     + "cannot have negative priority. Priority: " + priority);

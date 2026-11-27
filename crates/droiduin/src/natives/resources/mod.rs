@@ -118,6 +118,11 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             ),
             m!("nativeGetLocales", "(J)[Ljava/lang/String;", get_locales),
             m!(
+                "nativeGetSizeConfigurations",
+                "(J)[I",
+                get_size_configurations
+            ),
+            m!(
                 "nativeDecodeImage",
                 "(JILjava/lang/String;II[I)J",
                 decode_image
@@ -593,8 +598,22 @@ extern "system" fn get_locales(mut env: JNIEnv, _: JClass, h: jlong) -> jobjectA
 /// The BCP-47 tags of every locale some resource of `table` has a value for.
 pub(crate) fn resource_locales(table: &ResourceTable) -> std::collections::BTreeSet<String> {
     let mut locales = std::collections::BTreeSet::new();
+    for_each_config(table, false, |config| {
+        if let Some(tag) = bcp47(config) {
+            locales.insert(tag);
+        }
+    });
+    locales
+}
+
+/// Calls `f` once per distinct configuration some resource of `table` has a value for, per
+/// type; `app_only` skips the framework package (`android`, id 0x01).
+fn for_each_config(table: &ResourceTable, app_only: bool, mut f: impl FnMut(&Config)) {
     let mut seen: Vec<*const Config> = Vec::new();
     for package in table.packages() {
+        if app_only && package.id == 0x01 {
+            continue;
+        }
         for t in table.types(package.id).flatten() {
             seen.clear();
             let base = (package.id as u32) << 24 | (t.id as u32) << 16;
@@ -603,9 +622,7 @@ pub(crate) fn resource_locales(table: &ResourceTable) -> std::collections::BTree
                     let config: *const Config = entry.config();
                     if !seen.contains(&config) {
                         seen.push(config);
-                        if let Some(tag) = bcp47(entry.config()) {
-                            locales.insert(tag);
-                        }
+                        f(entry.config());
                     }
                 }
                 if seen.len() >= t.config_count {
@@ -614,7 +631,43 @@ pub(crate) fn resource_locales(table: &ResourceTable) -> std::collections::BTree
             }
         }
     }
-    locales
+}
+
+/// The app's size qualifiers (AOSP `AssetManager.getSizeConfigurations`, which the system's
+/// `SizeConfigurationBuckets` are made of): `screenWidthDp`, `screenHeightDp`,
+/// `smallestScreenWidthDp` and `screenLayout` (size and long bits) of each distinct app
+/// configuration that sets one of them, four ints each.
+extern "system" fn get_size_configurations(env: JNIEnv, _: JClass, h: jlong) -> jintArray {
+    // SAFETY: Java passes its live AssetManager handle.
+    let tables = unsafe { assets(h) }.tables();
+    let rows = size_configurations(tables.table());
+    drop(tables);
+    let rows = rows.as_flattened();
+    let Ok(arr) = env.new_int_array(rows.len() as jsize) else {
+        return ptr::null_mut();
+    };
+    if env.set_int_array_region(&arr, 0, rows).is_err() {
+        return ptr::null_mut();
+    }
+    arr.into_raw()
+}
+
+fn size_configurations(table: &ResourceTable) -> Vec<[jint; 4]> {
+    // SCREENLAYOUT_SIZE_MASK | SCREENLAYOUT_LONG_MASK
+    const LAYOUT_SIZE_LONG: u8 = 0x0f | 0x30;
+    let mut rows = Vec::new();
+    for_each_config(table, true, |c| {
+        let row = [
+            c.screen_width_dp as jint,
+            c.screen_height_dp as jint,
+            c.smallest_screen_width_dp as jint,
+            (c.screen_layout & LAYOUT_SIZE_LONG) as jint,
+        ];
+        if row != [0; 4] && !rows.contains(&row) {
+            rows.push(row);
+        }
+    });
+    rows
 }
 
 /// The BCP-47 tag of `config`'s locale (`en-US`, `sr-Latn`, `es-419`), `None` for none: its
