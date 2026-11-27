@@ -298,8 +298,15 @@ public final class Processes {
         System.setErr(new PrintStream(new LinePrefix(System.err, prefix), true));
     }
 
+    /**
+     * Writes each line as one write of the prefix and the line: the app's processes share
+     * one pipe to the log writer, and a pipe write of up to {@code PIPE_BUF} is never split
+     * by another process's, so a prefix can't end up on another process's line. A partial
+     * line waits for its end or a flush.
+     */
     private static final class LinePrefix extends FilterOutputStream {
         private final byte[] mPrefix;
+        private final java.io.ByteArrayOutputStream mLine = new java.io.ByteArrayOutputStream();
         private boolean mLineStart = true;
 
         LinePrefix(OutputStream out, byte[] prefix) {
@@ -309,32 +316,46 @@ public final class Processes {
 
         @Override
         public synchronized void write(int b) throws IOException {
-            if (mLineStart) {
-                out.write(mPrefix);
-            }
-            out.write(b);
-            mLineStart = b == '\n';
+            write(new byte[] {(byte) b}, 0, 1);
         }
 
         @Override
         public synchronized void write(byte[] b, int off, int len) throws IOException {
             int end = off + len;
             while (off < end) {
-                if (mLineStart) {
-                    out.write(mPrefix);
-                    mLineStart = false;
+                if (mLineStart && mLine.size() == 0) {
+                    mLine.write(mPrefix);
                 }
                 int nl = off;
                 while (nl < end && b[nl] != '\n') {
                     nl++;
                 }
-                if (nl < end) {
+                boolean complete = nl < end;
+                if (complete) {
                     nl++;
+                }
+                mLine.write(b, off, nl - off);
+                off = nl;
+                if (complete) {
+                    emit();
                     mLineStart = true;
                 }
-                out.write(b, off, nl - off);
-                off = nl;
             }
+        }
+
+        @Override
+        public synchronized void flush() throws IOException {
+            if (mLine.size() > 0) {
+                emit();
+                mLineStart = false;
+            }
+            out.flush();
+        }
+
+        private void emit() throws IOException {
+            out.write(mLine.toByteArray());
+            out.flush();
+            mLine.reset();
         }
     }
 
