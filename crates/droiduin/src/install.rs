@@ -623,7 +623,7 @@ pub fn list(args: &[String]) -> Result<()> {
 /// native libraries, none of them for this device's ABI ([`crate::device::ABI`]), as Android
 /// refuses them with `INSTALL_FAILED_NO_MATCHING_ABIS` (`NativeLibraryHelper.findSupportedAbi`
 /// over the base and its splits): the app would fail loading them.
-fn check_abis(set: &ApkSet) -> Result<()> {
+pub(crate) fn check_abis(set: &ApkSet) -> Result<()> {
     let mut apks: Vec<PathBuf> = vec![set.base.clone()];
     apks.extend(set.splits.iter().map(|(_, apk)| apk.clone()));
     if set.keep_other_splits {
@@ -826,7 +826,7 @@ fn export_icons(
 
 /// The highest-density bitmap (PNG, WebP or JPEG) variant of the first of `ids` that has one:
 /// the pre-adaptive launcher icon, used when the current one cannot be drawn.
-fn legacy_icon(apk: &Path, ids: &[u32]) -> Result<Option<Vec<u8>>> {
+pub(crate) fn legacy_icon(apk: &Path, ids: &[u32]) -> Result<Option<Vec<u8>>> {
     let mut zip = crate::apk_set::zip(apk)?;
     let mut arsc = Vec::new();
     match zip.by_name("resources.arsc") {

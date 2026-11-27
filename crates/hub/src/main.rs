@@ -21,6 +21,11 @@
 //! `components:natural`) arrive this way. `--install` without an APK (the desktop entry's
 //! `--install %f` launched from the menu) opens the hub.
 //!
+//! A page opened from another (an app's page under Apps, with its "← Apps" button) goes back
+//! on Esc (unless what has the focus uses Esc itself: an open menu or dialog closes, a text
+//! field clears) and on the mouse's back button. There is no forward history, so the forward
+//! button does nothing.
+//!
 //! `droiduin-hub --version` prints the version `droiduin --version` does.
 //!
 //! One hub per prefix (`prefix::instance`, `hub.sock` in the prefix): a later `droiduin-hub`
@@ -36,6 +41,7 @@ mod components;
 mod device;
 mod documents;
 mod http;
+mod install_prompt;
 mod language;
 mod links;
 mod monitor;
@@ -58,8 +64,9 @@ mod windows;
 use std::{ffi::OsString, path::PathBuf};
 
 use gpui::{
-    App, AppContext as _, Application, Context, Entity, IntoElement, ParentElement as _, Pixels,
-    Render, Styled as _, Window, WindowOptions, div, px, size,
+    App, AppContext as _, Application, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, KeyBinding, MouseButton, NavigationDirection, ParentElement as _, Pixels, Render,
+    Styled as _, Window, WindowOptions, div, px, size,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, Root, Theme, ThemeMode, h_flex,
@@ -82,6 +89,14 @@ use crate::{
 };
 
 include!(concat!(env!("OUT_DIR"), "/version.rs"));
+
+gpui::actions!(
+    hub,
+    [
+        /// Back to the page the current one was opened from (Esc).
+        GoBack
+    ]
+);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Page {
@@ -150,6 +165,8 @@ impl Page {
 
 struct Hub {
     page: Page,
+    /// Held by the window's content when nothing in it takes the keys, so Esc reaches the hub.
+    focus: FocusHandle,
     apps: Entity<AppsPage>,
     monitor: Entity<MonitorPage>,
     privacy: Entity<PrivacyPage>,
@@ -170,7 +187,11 @@ impl Hub {
         if let Some(apk) = &args.install {
             self.apps.update(cx, |p, cx| p.install_apk(apk, cx));
         }
-        let Some((page, detail)) = args.page else {
+        // An APK's install prompt shows under Apps.
+        let Some((page, detail)) = args
+            .page
+            .or_else(|| args.install.is_some().then_some((Page::Apps, None)))
+        else {
             return;
         };
         match (page, detail) {
@@ -183,6 +204,16 @@ impl Hub {
             _ => {}
         }
         self.show(page, cx);
+    }
+
+    /// Back from a page opened from another (an app's page: to the list); whether there was
+    /// one to go back from. `how` (the key or button) is logged.
+    fn go_back(&mut self, how: &str, cx: &mut Context<Self>) -> bool {
+        let back = self.page == Page::Apps && self.apps.update(cx, |p, cx| p.show_list(cx));
+        if back {
+            eprintln!("hub: back ({how})");
+        }
+        back
     }
 
     /// `page`'s sections, listed under it in the sidebar, for a page that has them.
@@ -244,7 +275,7 @@ impl Render for Hub {
                                 // Apps again, from an app's page: back to the list; a page
                                 // with sections: back to its top.
                                 if page == Page::Apps {
-                                    hub.apps.update(cx, |p, cx| p.show_list(cx));
+                                    hub.apps.update(cx, |p, cx| _ = p.show_list(cx));
                                 }
                                 if let Some(toc) = hub.toc(page, cx) {
                                     toc.jump(0, window);
@@ -290,6 +321,24 @@ impl Render for Hub {
             Page::About => self.about.clone().into_any_element(),
         };
         h_flex()
+            .id("hub")
+            .track_focus(&self.focus)
+            .key_context("Hub")
+            .on_action(cx.listener(
+                |hub, _: &GoBack, window, cx| match hub.go_back("escape", cx) {
+                    true => draw_now(window, cx),
+                    false => cx.propagate(),
+                },
+            ))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|hub, _, window, cx| {
+                    if hub.go_back("mouse", cx) {
+                        cx.stop_propagation();
+                        draw_now(window, cx);
+                    }
+                }),
+            )
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
@@ -476,6 +525,7 @@ fn main() {
     let pending = std::cell::RefCell::new(args);
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);
+        cx.bind_keys([KeyBinding::new("escape", GoBack, Some("Hub"))]);
         let prefs = Prefs::new(cx, &prefix.root);
         Theme::change(ThemeMode::Light, None, cx);
         let base = theme::BaseFontSizes::of(cx);
@@ -499,7 +549,7 @@ fn main() {
             let later = later.clone();
             let speech = cx.new(|cx| SpeechPage::new(&prefix, prefs.clone(), cx));
             let components = cx.new(|cx| ComponentsPage::new(&prefix, prefs.clone(), cx));
-            let monitor = cx.new(|cx| MonitorPage::new(prefix.clone(), window, cx));
+            let monitor = cx.new(|cx| MonitorPage::new(prefix.clone(), prefs.clone(), window, cx));
             let hub = cx.new(|cx| {
                 cx.spawn_in(window, async move |hub: gpui::WeakEntity<Hub>, cx| {
                     while let Ok(args) = later.recv().await {
@@ -512,6 +562,7 @@ fn main() {
                 .detach();
                 Hub {
                     page,
+                    focus: cx.focus_handle(),
                     apps: apps.clone(),
                     monitor: monitor.clone(),
                     privacy: cx
@@ -564,6 +615,8 @@ fn main() {
                     ],
                 }
             });
+            let focus = hub.read(cx).focus.clone();
+            window.focus(&focus, cx);
             let first = std::mem::take(&mut *pending.borrow_mut());
             hub.update(cx, |hub, cx| {
                 hub.apply(first, cx);

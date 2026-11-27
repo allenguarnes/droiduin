@@ -257,8 +257,8 @@ impl Render for AppearancePage {
                     Card::new().child(
                         Row::new("Use accent color")
                             .description(
-                                "Buttons, switches, sliders and selections here take the \
-                                 accent color above. Off: black and gray.",
+                                "This window takes the accent color above: its controls, \
+                                 and a tint of it everywhere else. Off: black and gray.",
                             )
                             .control(
                                 Switch::new("hub-accent")

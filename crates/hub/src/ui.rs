@@ -216,12 +216,21 @@ pub fn section(
     description: impl Into<SharedString>,
     cx: &App,
 ) -> gpui::Div {
-    v_flex().gap_3().child(
-        v_flex()
-            .gap_1()
-            .child(div().text_base().font_semibold().child(title.into()))
-            .child(muted(description, cx)),
-    )
+    v_flex()
+        .gap_3()
+        .child(section_heading(title, description, cx))
+}
+
+/// A [`section`]'s heading and description alone, for a section with a control beside them.
+pub fn section_heading(
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    cx: &App,
+) -> gpui::Div {
+    v_flex()
+        .gap_1()
+        .child(div().text_base().font_semibold().child(title.into()))
+        .child(muted(description, cx))
 }
 
 /// A [`section`] that starts collapsed, for settings rarely needed: its heading, with a

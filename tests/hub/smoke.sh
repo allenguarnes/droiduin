@@ -8,12 +8,15 @@
 # same, and the hub reloads the list), clicks a control right after a page
 # switch (a click that arrives before the next frame must hit the new page),
 # turns off "follow host" for the accent color and switches night mode, checking
-# the log, the window background and settings.toml, turns Full logs for all apps on and
+# the log, the window background (neutral white, then the accent's tint of the dark one)
+# and settings.toml, turns Full logs for all apps on and
 # off again on the Developer page, then visits every page.
-# Run 2: `droiduin-hub --install` installs tests/apks/hello (the path the file
-# chooser takes once a file is picked; the portal chooser itself can't run here).
+# Run 2: `droiduin-hub --install` installs tests/apks/hello once its install prompt's
+# Install is clicked (the path the file chooser takes once a file is picked; the portal
+# chooser itself can't run here).
 # Run 3: `--install` without a file (the menu) opens the hub, and a second hub
-# started with an APK hands it to the running one (single instance) and exits.
+# started with an APK hands it to the running one (single instance) and exits; the
+# running one asks, and installs it.
 # Run 4: `--page app:com.example.hello` opens hello's page; its "Install other
 # apps" switch on, the Samsung Galaxy S24 as its device identity, Don't allow
 # for its notifications, Remove for a folder it keeps from the file chooser and 1 GB
@@ -184,7 +187,7 @@ wait-log "^hub: settings saved: .*accent: Some[(]4359668[)]"
 click 982 158
 wait-log "^hub: settings saved: .*night_mode: Dark"
 wait 500
-expect-pixel 700 600 #0a0a0a 8
+expect-pixel 700 600 #060a13 4
 click 75 326
 wait-log "^hub: page Developer"
 scroll 700 500 0 10
@@ -216,8 +219,12 @@ grep -q 'org\.example\.\(one\|gone\)' "$perms" && {
 }
 grep -q 'org\.example\.two' "$perms" || { echo "FAIL: an installed package's permissions dropped" >&2; exit 1; }
 
+# The install prompt's Install is at (995,57).
 cat > "$root/install.steps" << EOF
 wait-log "^hub: first frame" 20000
+wait-log "^hub: install prompt: com.example.hello " 30000
+wait 300
+click 995 57
 wait-log "^hub: droiduin install: " 180000
 wait-log "^hub: packages.list reloaded [(]2 apps[)]" 20000
 wait 300
@@ -655,6 +662,9 @@ sh tests/apks/intents/build.sh > /dev/null
 cat > "$root/again.steps" << EOF
 wait-log "^hub: first frame" 20000
 wait-log "^hub: started again: " 30000
+wait-log "^hub: install prompt: com.example.intents " 30000
+wait 300
+click 995 57
 wait-log "^hub: droiduin install: " 180000
 wait-log "^hub: packages.list reloaded [(]3 apps[)]" 20000
 EOF
