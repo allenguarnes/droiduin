@@ -153,7 +153,7 @@ run_hub() {
 # Coordinates: the sidebar items (Apps, Privacy, Links, Appearance, Windows, Speech,
 # Developer, Components, About) sit at y=74/110/146/182/218/254/290/326/362. Page content is a
 # column 696 px wide from x=329, controls at its right edge (x≈1008). The first
-# app row is centered at y=204; One (an add-on: no desktop entry in this prefix)
+# app row is centered at y=240; One (an add-on: no desktop entry in this prefix)
 # has its Uninstall… at (963,433) on its page; the dialog's "Keep app data" is
 # at (351,151), its Uninstall at (718,192). The wait lets the closed dialog
 # finish fading out (it still takes clicks inside its box meanwhile); the
@@ -164,7 +164,7 @@ run_hub() {
 cat > "$root/ui.steps" << EOF
 wait-log "^hub: first frame" 20000
 wait 300
-click 600 204
+click 600 240
 wait-log "^hub: app page org.example.one"
 wait 500
 click 963 433
@@ -324,7 +324,7 @@ done
 # (440,248), (585,248) and (686,248). Back at the top, the default size mode's Locked ratio
 # is at (958,400), and once chosen its ratio menu at (377,528), Cinema at (350,673). At the
 # end again (five ratios), "Restore defaults…" is at (940,244) and the dialog's Restore
-# defaults at (692,212). hello is the only app in the list, at y=204. Its page scrolled to
+# defaults at (692,212). hello is the only app in the list, at y=240. Its page scrolled to
 # the end shows the Window section's Locked ratio at (958,306), and once it is chosen, the
 # ratio menu under it at (377,306), 16:9 at (350,423).
 cat > "$root/windows.steps" << EOF
@@ -376,7 +376,7 @@ wait-log "^hub: window ratios = 9:16 9:21 3:4 16:9$"
 click 75 74
 wait-log "^hub: page Apps"
 wait 300
-click 600 204
+click 600 240
 wait-log "^hub: app page com.example.hello"
 wait 500
 scroll 600 400 0 30

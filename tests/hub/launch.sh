@@ -57,14 +57,14 @@ fail() {
     exit 1
 }
 
-# Coordinates: exits' row is centered at y=204, its Launch button at (929,204);
-# on its page the Launch/Show button is at (978,92) and, after a crash, View log
+# Coordinates: exits' row is centered at y=240 (under the list's filter bar), its Launch
+# button at (929,240); on its page the Launch/Show button is at (978,92) and, after a crash, View log
 # at (937,195).
 echo 3000 > "$data/files/mode"
 cat > "$root/clean.steps" << EOF
 wait-log "^hub: first frame" 20000
 wait 300
-click 929 204
+click 929 240
 wait-log "^hub: com.example.exits launching"
 wait 150
 screenshot $root/launching.png
@@ -85,12 +85,12 @@ echo crash > "$data/files/mode"
 cat > "$root/crash.steps" << EOF
 wait-log "^hub: first frame" 20000
 wait 300
-click 929 204
+click 929 240
 wait-log "^hub: com.example.exits launching"
 wait-log "^hub: com.example.exits crashed: java.lang.IllegalStateException: exits: crashing on start as asked" 60000
 wait 300
 screenshot $root/crashed-list.png
-click 600 204
+click 600 240
 wait-log "^hub: app page com.example.exits"
 wait 300
 click 937 195
@@ -109,7 +109,7 @@ pids="$pids $app"
 cat > "$root/outside.steps" << EOF
 wait-log "^hub: first frame" 20000
 wait-log "^hub: com.example.exits running" 60000
-click 600 204
+click 600 240
 wait-log "^hub: app page com.example.exits"
 wait 300
 screenshot $root/running.png

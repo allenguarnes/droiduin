@@ -76,13 +76,13 @@ stopped() {
     grep -qx 'status 143' "$data/.droiduin_exit" || fail "$1: no stop recorded (status 143)"
 }
 
-# hub_stop NAME: the hub's Force stop on the app's page. Coordinates: exits' row at y=204;
+# hub_stop NAME: the hub's Force stop on the app's page. Coordinates: exits' row at y=240;
 # on its page Force stop at (880,92), the confirmation's Force stop at (711,189).
 hub_stop() {
     cat > "$root/$1.steps" << EOF
 wait-log "^hub: first frame" 20000
 wait-log "^hub: com.example.exits running" 60000
-click 600 204
+click 600 240
 wait-log "^hub: app page com.example.exits"
 wait 300
 click 880 92
