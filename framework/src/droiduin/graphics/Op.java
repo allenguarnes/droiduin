@@ -13,6 +13,7 @@ package droiduin.graphics;
  * TRANSLATE / SCALE / SKEW   f x y
  * ROTATE              f degrees
  * CONCAT / SET_MATRIX f[9] (Android order)
+ * CONCAT_44           f[16] (Matrix44: row-major, as SkM44::RowMajor)
  * CLIP_RECT           f l t r b, i clipOp (0 difference, 1 intersect)
  * CLIP_PATH           i clipOp, path
  * DRAW_COLOR          i argb, i blendMode
@@ -79,7 +80,9 @@ package droiduin.graphics;
  * shader: i kind (0 none, SHADER_*), then for gradients i tile, i n, f[4] geometry (linear
  *         x0 y0 x1 y1, radial cx cy r -, sweep cx cy - -), i hasMatrix [f[9]], i[n] colors,
  *         i hasPos [f[n]]; for SHADER_IMAGE (and SHADER_IMAGE_RAW, sampled without color
- *         conversion) i object, i tileX, i tileY, i filter, i hasMatrix [f[9]]; for
+ *         conversion) i object, i tileX, i tileY, i filterMode (BitmapShader's; DEFAULT
+ *         takes the paint's FILTER_BITMAP_FLAG at the top level, else nearest), i maxAniso
+ *         (0: none), i hasMatrix [f[9]]; for
  *         SHADER_COMPOSE i blendMode (SkBlendMode), i hasMatrix [f[9]], shader A (dst),
  *         shader B (src); for SHADER_RUNTIME i effect (native table id), i hasMatrix [f[9]],
  *         i n, i[n] uniform block, then per child of the effect a shader record (shader
@@ -140,6 +143,7 @@ public final class Op {
     public static final int DRAW_GLYPHS = 35;
     public static final int LAYER = 36;
     public static final int MODULATE_ALPHA = 37;
+    public static final int CONCAT_44 = 38;
 
     public static final int VERB_MOVE = 0;
     public static final int VERB_LINE = 1;

@@ -116,6 +116,7 @@ mod op {
     pub const DRAW_GLYPHS: u8 = 35;
     pub const LAYER: u8 = 36;
     pub const MODULATE_ALPHA: u8 = 37;
+    pub const CONCAT_44: u8 = 38;
 }
 
 /// What a frame is replayed for.
@@ -459,6 +460,13 @@ impl Replayer {
             op::CONCAT => {
                 canvas.concat(&rd.matrix()?);
             }
+            op::CONCAT_44 => {
+                let mut v = [0.0; 16];
+                for x in &mut v {
+                    *x = rd.f()?;
+                }
+                canvas.concat_44(&M44::row_major(&v));
+            }
             op::SET_MATRIX => {
                 let m = M44::from(rd.matrix()?);
                 canvas.set_matrix(&M44::concat(initial, &m));
@@ -475,7 +483,7 @@ impl Replayer {
             op::CLIP_SHADER => {
                 let op = clip_op(rd)?;
                 // A shader Droiduin can't draw (a recycled bitmap's) leaves the clip as is.
-                if let Some(shader) = self.read_shader(rd, images, 0)? {
+                if let Some(shader) = self.read_shader(rd, images, 0, false)? {
                     canvas.clip_shader(shader, op);
                 }
             }

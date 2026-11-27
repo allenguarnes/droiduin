@@ -5,7 +5,9 @@ import android.graphics.Canvas;
 import android.graphics.ColorMatrix;
 import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Matrix;
+import android.graphics.Matrix44;
 import android.graphics.Paint;
+import android.graphics.PaintFlagsDrawFilter;
 import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
@@ -16,7 +18,8 @@ import android.util.Log;
 
 /**
  * Graphics primitives without resources, one log line per area: regions and xfermodes, Matrix
- * math (SkMatrix results), a Canvas drawing into a bitmap, batched bitmap canvases (one timing
+ * math (SkMatrix results), a Canvas drawing into a bitmap, Canvas gaps (draw filters,
+ * Matrix44, drawDoubleRoundRect), batched bitmap canvases (one timing
  * I/ line), long colors and color spaces, Path.op, ColorMatrix math and its color filter.
  */
 final class Canvases {
@@ -33,6 +36,7 @@ final class Canvases {
                 + " xfermode=" + (paint.getXfermode() != null));
         matrix();
         canvas();
+        canvasGaps();
         canvasBatch();
         longColors();
         pathOp();
@@ -148,6 +152,66 @@ final class Canvases {
                 + sharedCopy.isMutable() + "," + Integer.toHexString(sharedCopy.getPixel(2, 0));
         Log.d(TAG, "canvas empty=" + empty + " size=" + c.getWidth() + "x" + c.getHeight()
                 + " pixels" + px + " immutable=" + immutable + " shared=" + shared);
+    }
+
+    /**
+     * A bitmap canvas is not hardware accelerated; drawDoubleRoundRect with one radius per
+     * rect draws the ring between them; a PaintFlagsDrawFilter clearing ANTI_ALIAS_FLAG leaves
+     * a circle's edge hard (only empty or full pixels); concat(Matrix44) of a 90 degree turn
+     * about the center moves a top band to the right.
+     */
+    private static void canvasGaps() {
+        Bitmap bm = Bitmap.createBitmap(20, 20, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bm);
+        boolean accelerated = c.isHardwareAccelerated();
+        Paint p = new Paint();
+        p.setColor(0xffff0000);
+        c.drawDoubleRoundRect(new RectF(0, 0, 20, 20), 4, 4, new RectF(5, 5, 15, 15), 2, 2, p);
+        String ring = Integer.toHexString(bm.getPixel(2, 10)) + ","
+                + Integer.toHexString(bm.getPixel(10, 10)) + ","
+                + Integer.toHexString(bm.getPixel(0, 0));
+
+        Paint aa = new Paint(Paint.ANTI_ALIAS_FLAG);
+        aa.setColor(0xff0000ff);
+        bm.eraseColor(0);
+        c.drawCircle(10, 10, 7.5f, aa);
+        boolean softEdge = hasPartialAlpha(bm);
+        PaintFlagsDrawFilter noAa = new PaintFlagsDrawFilter(Paint.ANTI_ALIAS_FLAG, 0);
+        c.setDrawFilter(noAa);
+        bm.eraseColor(0);
+        c.drawCircle(10, 10, 7.5f, aa);
+        boolean filteredSoft = hasPartialAlpha(bm);
+        boolean kept = c.getDrawFilter() == noAa && aa.isAntiAlias();
+        c.setDrawFilter(null);
+
+        bm.eraseColor(0);
+        Matrix44 m = new Matrix44();
+        m.translate(10, 10, 0).rotate(90, 0, 0, 1).translate(-10, -10, 0);
+        c.save();
+        c.concat(m);
+        c.drawRect(0, 0, 20, 5, p);
+        Matrix mirrored = c.getMatrix();
+        c.restore();
+        String turned = Integer.toHexString(bm.getPixel(18, 10)) + ","
+                + Integer.toHexString(bm.getPixel(10, 2));
+        float[] v = new float[9];
+        mirrored.getValues(v);
+        Log.d(TAG, "canvas gaps accelerated=" + accelerated + " doubleRoundRect=" + ring
+                + " drawFilter aa=" + softEdge + " filtered=" + filteredSoft + " kept=" + kept
+                + " matrix44=" + turned + " mirrored=" + Math.round(v[0]) + "," + Math.round(v[1])
+                + "," + Math.round(v[2]));
+    }
+
+    private static boolean hasPartialAlpha(Bitmap bm) {
+        for (int y = 0; y < bm.getHeight(); y++) {
+            for (int x = 0; x < bm.getWidth(); x++) {
+                int a = bm.getPixel(x, y) >>> 24;
+                if (a != 0 && a != 255) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**

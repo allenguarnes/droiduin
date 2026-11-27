@@ -29,6 +29,10 @@ pub(super) const STRIKE_THRU_TEXT_FLAG: i32 = 16;
 
 /// Shader record kind of `BitmapShader`.
 const SHADER_IMAGE: i32 = 4;
+/// `BitmapShader` filter modes: the paint's `FILTER_BITMAP_FLAG`, nearest, bilinear.
+const FILTER_MODE_DEFAULT: i32 = 0;
+const FILTER_MODE_NEAREST: i32 = 1;
+const FILTER_MODE_LINEAR: i32 = 2;
 /// Shader record kind of `ComposeShader`.
 const SHADER_COMPOSE: i32 = 5;
 /// Shader record kind of a `BitmapShader` given to `RuntimeShader.setInputBuffer`: sampled
@@ -187,7 +191,7 @@ impl Replayer {
             0 => BlendMode::SrcOver,
             b => pick(&BLEND_MODES, b - 1)?,
         };
-        let shader = self.read_shader(rd, images, 0)?;
+        let shader = self.read_shader(rd, images, 0, flags & FILTER_BITMAP_FLAG != 0)?;
         let filter = read_color_filter(rd)?;
         let shadow = read_shadow(rd)?;
         let path_effect = read_path_effect(rd, 0)?;
@@ -229,12 +233,16 @@ impl Replayer {
     }
 
     /// Decodes a shader record (`Shader.writeGradient`, `BitmapShader.write`,
-    /// `ComposeShader.write`, `RuntimeShader.write`, or kind 0 for none).
+    /// `ComposeShader.write`, `RuntimeShader.write`, or kind 0 for none). `paint_filter` is the
+    /// drawing paint's `FILTER_BITMAP_FLAG`, which a bitmap shader of `FILTER_MODE_DEFAULT`
+    /// samples by; as in AOSP it reaches only the paint's own shader, never a compose or
+    /// runtime shader's children (they take `getNativeInstance()`: nearest).
     pub(super) fn read_shader(
         &mut self,
         rd: &mut Reader,
         images: &[Option<Image>],
         depth: u32,
+        paint_filter: bool,
     ) -> R<Option<Shader>> {
         let kind = rd.i()?;
         if kind == 0 {
@@ -247,8 +255,8 @@ impl Replayer {
             let mode = pick(&BLEND_MODES, rd.i()?)?;
             let matrix = if rd.bool()? { Some(rd.matrix()?) } else { None };
             // A child Droiduin can't draw (a recycled bitmap's) composes as transparent.
-            let dst = self.read_shader(rd, images, depth + 1)?;
-            let src = self.read_shader(rd, images, depth + 1)?;
+            let dst = self.read_shader(rd, images, depth + 1, false)?;
+            let src = self.read_shader(rd, images, depth + 1, false)?;
             let blend = skia_safe::shaders::blend(
                 mode,
                 dst.unwrap_or_else(skia_safe::shaders::empty),
@@ -262,9 +270,21 @@ impl Replayer {
         if kind == SHADER_IMAGE || kind == SHADER_IMAGE_RAW {
             let image = object(images, rd.i()?)?;
             let tiles = (pick(&TILE_MODES, rd.i()?)?, pick(&TILE_MODES, rd.i()?)?);
-            let filter = rd.bool()?;
+            let filter = match rd.i()? {
+                FILTER_MODE_DEFAULT => paint_filter,
+                FILTER_MODE_NEAREST => false,
+                FILTER_MODE_LINEAR => true,
+                _ => return Err(Bad),
+            };
+            let aniso = rd.i()?;
             let matrix = if rd.bool()? { Some(rd.matrix()?) } else { None };
-            let (s, m) = (sampling(filter), matrix.as_ref());
+            // A max anisotropy replaces the filter mode (hwui's BitmapShader).
+            let s = match aniso {
+                0 => sampling(filter),
+                1.. => SamplingOptions::from_aniso(aniso),
+                _ => return Err(Bad),
+            };
+            let m = matrix.as_ref();
             return Ok(image.and_then(|i| match kind {
                 SHADER_IMAGE => i.to_shader(tiles, s, m),
                 _ => i.to_raw_shader(tiles, s, m),
@@ -278,13 +298,14 @@ impl Replayer {
             let matrix = if rd.bool()? { Some(rd.matrix()?) } else { None };
             let uniforms = Data::new_copy(read_uniforms(rd, &effect)?);
             // Unset children sample as Skia's null children do: transparent, the input color,
-            // source-over.
+            // source-over. (A transparent color shader, not an empty one: a program with an
+            // empty shader child fails to build, dropping the whole draw.)
             let mut children = Vec::with_capacity(effect.children().len());
             for child in effect.children() {
                 children.push(match child.ty() {
                     ChildType::Shader => ChildPtr::Shader(
-                        self.read_shader(rd, images, depth + 1)?
-                            .unwrap_or_else(skia_safe::shaders::empty),
+                        self.read_shader(rd, images, depth + 1, false)?
+                            .unwrap_or_else(|| skia_safe::shaders::color(Color::TRANSPARENT)),
                     ),
                     ChildType::ColorFilter => ChildPtr::ColorFilter(
                         read_color_filter(rd)?.unwrap_or_else(identity_filter),
