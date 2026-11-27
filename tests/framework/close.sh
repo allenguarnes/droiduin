@@ -86,7 +86,9 @@ status() {
     }
 }
 
-# 1. Close finishes both Activities and the service hears the task go.
+# 1. Close finishes both Activities and the service hears the task go. This is the app's
+#    first run, which records the AOT cache at exit (1-3 s, more on a loaded machine), so the
+#    exit gets room; the stray thread and shutdown hook checks still show nothing waits on them.
 cat > "$root/close.steps" << EOF
 wait-log "^D/Close: service started" 30000
 wait-log "^I/Window: First frame on screen" 30000
@@ -95,7 +97,7 @@ click 210 495
 wait-log "^D/Close: second created"
 wait 500
 click 398 20
-wait-exit 3000
+wait-exit 20000
 EOF
 run close 1
 got=$(grep '^D/Close: \|^I/ActivityTask: Removing' "$root/close.log" | sed 's/^[A-Z]\/[A-Za-z]*: //')
