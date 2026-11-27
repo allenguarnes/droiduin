@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-// Derived from AOSP frameworks/base/core/java/android/widget/TextView.java @ android-15.0.0_r36 (text appearance attributes and their reading and applying, typeface from attributes, the layout core: makeNewLayout, makeSingleLayout, onMeasure, getDesiredHeight, checkForRelayout, hint layout, layout alignment, text direction, vertical offsets, baseline, onDraw's clip and offsets; bringPointIntoView, extended paddings, ems widths, baseline heights, search results, moveCursorToVisibleOffset, setExtractedText, isSuggestionsEnabled)
+// Derived from AOSP frameworks/base/core/java/android/widget/TextView.java @ android-15.0.0_r36 (text appearance attributes and their reading and applying, typeface from attributes, the layout core: makeNewLayout, makeSingleLayout, onMeasure, getDesiredHeight, checkForRelayout, hint layout, layout alignment, text direction, vertical offsets, baseline, onDraw's clip and offsets; bringPointIntoView, extended paddings, ems widths, baseline heights, search results, moveCursorToVisibleOffset, setExtractedText, isSuggestionsEnabled; the editor hooks: onTouchEvent, performLongClick, the context menu, isFromPrimePointer, showUIForTouchScreen, the selection and clipboard capability checks, isPositionVisible and the coordinate helpers)
 
 package android.widget;
 
@@ -1159,6 +1159,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
             notifyAccessibilityStateChanged(
                     android.view.accessibility.AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT);
         }
+        if (mEditor != null) mEditor.prepareCursorControllers();
     }
 
     private void sendBeforeTextChanged(CharSequence text, int start, int before, int after) {
@@ -1175,6 +1176,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 mListeners.get(i).onTextChanged(text, start, before, after);
             }
         }
+        if (mEditor != null) mEditor.sendOnTextChanged(start, before, after);
     }
 
     private void sendAfterTextChanged(CharSequence text) {
@@ -1241,11 +1243,20 @@ public class TextView extends android.view.View implements android.view.ViewTree
                     || what == android.text.Selection.SELECTION_START) {
                 if (mEditor != null) {
                     mEditor.makeBlink();
+                    if (!isFocused()) mEditor.mSelectionMoved = true;
                 }
                 invalidate();
                 imeChanged();
                 // AOSP: once both ends are set (Selection sets the start as intermediate).
                 if ((text.getSpanFlags(what) & android.text.Spanned.SPAN_INTERMEDIATE) == 0) {
+                    if (mEditor != null) {
+                        mEditor.refreshTextActionMode();
+                        if (!hasSelection()
+                                && mEditor.getTextActionMode() == null && hasTransientState()) {
+                            // User generated selection has been removed.
+                            setHasTransientState(false);
+                        }
+                    }
                     onSelectionChanged(getSelectionStart(), getSelectionEnd());
                 }
             } else if (what instanceof android.text.style.UpdateLayout
@@ -1255,6 +1266,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
             } else if (what instanceof android.text.style.UpdateAppearance
                     || what instanceof android.text.style.CharacterStyle) {
                 invalidate();
+                if (mEditor != null) mEditor.invalidateHandlesAndActionMode();
             }
         }
     }
@@ -1995,6 +2007,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         mLayout = mHintLayout = null;
         mLayoutWidth = -1;
         mBoring = mHintBoring = null;
+        if (mEditor != null) mEditor.prepareCursorControllers();
     }
 
     /** Makes a new layout for the current size (AOSP): before the first measure or after a
@@ -2110,6 +2123,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 mHintLayout = builder.build();
             }
         }
+
+        if (mEditor != null) mEditor.prepareCursorControllers();
     }
 
     /** AOSP: editable, selectable or spannable text gets a {@link android.text.DynamicLayout}. */
@@ -2748,6 +2763,13 @@ public class TextView extends android.view.View implements android.view.ViewTree
             return super.onKeyDown(keyCode, event);
         }
         switch (keyCode) {
+            // Has to be done on key down (and not on key up) to correctly be intercepted.
+            case android.view.KeyEvent.KEYCODE_BACK:
+                if (mEditor != null && mEditor.getTextActionMode() != null) {
+                    stopTextActionMode();
+                    return true;
+                }
+                break;
             case android.view.KeyEvent.KEYCODE_ENTER:
             case android.view.KeyEvent.KEYCODE_NUMPAD_ENTER:
                 // One line: Enter does not insert a newline. AOSP: a hardware Enter goes to
@@ -2824,75 +2846,466 @@ public class TextView extends android.view.View implements android.view.ViewTree
     @Override
     protected void onFocusChanged(boolean focused, int direction,
             android.graphics.Rect previouslyFocusedRect) {
-        super.onFocusChanged(focused, direction, previouslyFocusedRect);
-        if (focused && mMovement != null && mText instanceof android.text.Spannable sp) {
+        // AOSP: the editor first (cursor at the tap, onTakeFocus, select all on focus; or the
+        // controllers and action mode go), then the View.
+        if (mEditor != null) {
+            mEditor.onFocusChanged(focused, direction);
+        } else if (focused && mMovement != null && mText instanceof android.text.Spannable sp) {
             mMovement.onTakeFocus(this, sp, direction);
         }
-        // AOSP Editor.onFocusChanged.
-        if (focused) {
-            if (mSelectAllOnFocus && mText instanceof android.text.Spannable sp) {
-                android.text.Selection.setSelection(sp, 0, sp.length());
-            }
-            mTouchFocusSelected = true;
-        }
-        if (mEditor != null) {
-            if (focused) {
-                mEditor.makeBlink();
-            } else {
-                mEditor.stopBlink();
-            }
+        super.onFocusChanged(focused, direction, previouslyFocusedRect);
+        if (mEditor != null && !focused) {
+            mEditor.stopBlink();
         }
     }
 
     @Override
     public void onWindowFocusChanged(boolean hasWindowFocus) {
         super.onWindowFocusChanged(hasWindowFocus);
-        if (mEditor != null) {
-            if (hasWindowFocus) {
-                mEditor.makeBlink();
-            } else {
-                mEditor.stopBlink();
-            }
-        }
+        if (mEditor != null) mEditor.onWindowFocusChanged(hasWindowFocus);
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (mEditor != null) mEditor.onAttachedToWindow();
     }
 
     @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
-        if (mEditor != null) {
-            mEditor.stopBlink();
+        if (mEditor != null) mEditor.onDetachedFromWindow();
+    }
+
+    @Override
+    protected void onVisibilityChanged(android.view.View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        if (mEditor != null && visibility != VISIBLE) {
+            mEditor.hideCursorAndSpanControllers();
+            stopTextActionMode();
         }
     }
 
     @Override
+    protected void onScrollChanged(int horiz, int vert, int oldHoriz, int oldVert) {
+        super.onScrollChanged(horiz, vert, oldHoriz, oldVert);
+        if (mEditor != null) {
+            mEditor.onScrollChanged();
+        }
+    }
+
+    @Override
+    public void setEnabled(boolean enabled) {
+        if (enabled == isEnabled()) {
+            return;
+        }
+        super.setEnabled(enabled);
+        // Will change text color
+        if (mEditor != null) {
+            mEditor.prepareCursorControllers();
+
+            // start or stop the cursor blinking as appropriate
+            mEditor.makeBlink();
+        }
+    }
+
+    /** AOSP {@code isFromPrimePointer}: whether the event is from the first pointer down. */
+    boolean isFromPrimePointer(android.view.MotionEvent event, boolean fromHandleView) {
+        boolean res = true;
+        if (mPrimePointerId == NO_POINTER_ID)  {
+            mPrimePointerId = event.getPointerId(0);
+            mIsPrimePointerFromHandleView = fromHandleView;
+        } else if (mPrimePointerId != event.getPointerId(0)) {
+            res = mIsPrimePointerFromHandleView && fromHandleView;
+        }
+        if (event.getActionMasked() == android.view.MotionEvent.ACTION_UP
+            || event.getActionMasked() == android.view.MotionEvent.ACTION_CANCEL) {
+            mPrimePointerId = -1;
+        }
+        return res;
+    }
+
+    /** AOSP: the editor's cursor and selection gestures, then the View's, then the movement. */
+    @Override
     public boolean onTouchEvent(android.view.MotionEvent event) {
-        if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
-            // AOSP Editor: set again if this touch gives the view focus.
-            mTouchFocusSelected = false;
+        mLastInputSource = event.getSource();
+        final int action = event.getActionMasked();
+        if (mEditor != null) {
+            if (!isFromPrimePointer(event, false)) {
+                return true;
+            }
+
+            mEditor.onTouchEvent(event);
+
+            if (mEditor.mInsertionPointCursorController != null
+                    && mEditor.mInsertionPointCursorController.isCursorBeingModified()) {
+                return true;
+            }
+            if (mEditor.mSelectionModifierCursorController != null
+                    && mEditor.mSelectionModifierCursorController.isDragAcceleratorActive()) {
+                return true;
+            }
         }
+
         final boolean superResult = super.onTouchEvent(event);
-        // AOSP: links in selectable (non-editable) text are tapped through the movement
-        // method, before the editor's text selection sees the touch.
-        if (mEditor != null && !onCheckIsTextEditor()
-                && mMovement instanceof android.text.method.LinkMovementMethod && isEnabled()
-                && mText instanceof android.text.Spannable sp && getLayout() != null
-                && mMovement.onTouchEvent(this, sp, event)) {
-            return true;
+
+        /*
+         * Don't handle the release after a long press, because it will move the selection away from
+         * whatever the menu action was trying to affect. If the long press should have triggered an
+         * insertion action mode, we can now actually show it.
+         */
+        if (mEditor != null && mEditor.mDiscardNextActionUp
+                && action == android.view.MotionEvent.ACTION_UP) {
+            mEditor.mDiscardNextActionUp = false;
+            if (mEditor.mIsInsertionActionModeStartPending) {
+                mEditor.startInsertionActionMode();
+                mEditor.mIsInsertionActionModeStartPending = false;
+            }
+            return superResult;
         }
-        if (mEditor != null && mEditor.onTouchEvent(event)) {
-            return true;
+
+        final boolean touchIsFinished = (action == android.view.MotionEvent.ACTION_UP)
+                && (mEditor == null || !mEditor.mIgnoreActionUpEvent) && isFocused();
+
+        if ((mMovement != null || onCheckIsTextEditor()) && isEnabled()
+                && mText instanceof android.text.Spannable spannable && getLayout() != null) {
+            boolean handled = false;
+
+            if (mMovement != null) {
+                handled |= mMovement.onTouchEvent(this, spannable, event);
+            }
+
+            final boolean textIsSelectable = isTextSelectable();
+            if (touchIsFinished && mLinksClickable && mAutoLinkMask != 0 && textIsSelectable) {
+                // The LinkMovementMethod which should handle taps on links has not been installed
+                // on non editable text that support text selection.
+                // We reproduce its behavior here to open links for these.
+                android.text.style.ClickableSpan[] links = spannable.getSpans(getSelectionStart(),
+                    getSelectionEnd(), android.text.style.ClickableSpan.class);
+
+                if (links.length > 0) {
+                    links[0].onClick(this);
+                    handled = true;
+                }
+            }
+
+            if (touchIsFinished && (isTextEditable() || textIsSelectable)) {
+                // Droiduin: the input method shows from the focus change (showSoftInputOnFocus),
+                // not here (AOSP viewClicked and showSoftInput).
+
+                // The above condition ensures that the mEditor is not null
+                mEditor.onTouchUpEvent(event);
+
+                handled = true;
+            }
+
+            if (handled) {
+                return true;
+            }
         }
-        if (mEditor != null && event.getActionMasked() == android.view.MotionEvent.ACTION_UP
-                && isFocused() && isEnabled()) {
-            mEditor.onTap(event.getX(), event.getY());
-        }
-        // AOSP: the movement method (links, scrolling) sees the touch of non-editable text.
-        if (mMovement != null && mEditor == null && isEnabled()
-                && mText instanceof android.text.Spannable sp && getLayout() != null
-                && mMovement.onTouchEvent(this, sp, event)) {
-            return true;
-        }
+
         return superResult;
+    }
+
+    @Override
+    public boolean performLongClick() {
+        boolean handled = false;
+        boolean performedHapticFeedback = false;
+
+        if (mEditor != null) {
+            mEditor.mIsBeingLongClicked = true;
+        }
+
+        if (super.performLongClick()) {
+            handled = true;
+            performedHapticFeedback = true;
+        }
+
+        if (mEditor != null) {
+            handled |= mEditor.performLongClick(handled);
+            mEditor.mIsBeingLongClicked = false;
+        }
+
+        if (handled) {
+            if (!performedHapticFeedback) {
+              performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+            }
+            if (mEditor != null) mEditor.mDiscardNextActionUp = true;
+        }
+
+        return handled;
+    }
+
+    @Override
+    protected void onCreateContextMenu(android.view.ContextMenu menu) {
+        if (mEditor != null) {
+            mEditor.onCreateContextMenu(menu);
+        }
+    }
+
+    @Override
+    public boolean showContextMenu() {
+        if (mEditor != null) {
+            mEditor.setContextMenuAnchor(Float.NaN, Float.NaN);
+        }
+        return super.showContextMenu();
+    }
+
+    @Override
+    public boolean showContextMenu(float x, float y) {
+        if (mEditor != null) {
+            mEditor.setContextMenuAnchor(x, y);
+        }
+        return super.showContextMenu(x, y);
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Text selection and action modes (AOSP TextView's hidden helpers for the Editor)
+
+    static final int ID_SELECT_ALL = android.R.id.selectAll;
+    static final int ID_UNDO = android.R.id.undo;
+    static final int ID_REDO = android.R.id.redo;
+    static final int ID_CUT = android.R.id.cut;
+    static final int ID_COPY = android.R.id.copy;
+    static final int ID_PASTE = android.R.id.paste;
+    static final int ID_SHARE = android.R.id.shareText;
+    static final int ID_PASTE_AS_PLAIN_TEXT = android.R.id.pasteAsPlainText;
+    static final int ID_AUTOFILL = android.R.id.autofill;
+
+    /** When the last cut or copy was, or 0 after a paste (AOSP). */
+    static long sLastCutCopyOrTextChangedTime;
+
+    private static final int NO_POINTER_ID = -1;
+    /** The prime pointer id, used to disallow multi-touch interaction (AOSP). */
+    private int mPrimePointerId = NO_POINTER_ID;
+    /** Whether the prime pointer is from the event delivered to selection handle or insertion handle. */
+    private boolean mIsPrimePointerFromHandleView;
+    /** The source of the last touch (AOSP {@code mLastInputSource}). */
+    private int mLastInputSource = android.view.InputDevice.SOURCE_UNKNOWN;
+
+    /**
+     * Returns true when need to show UIs, e.g. floating toolbar, etc, for finger based
+     * interaction (AOSP: a mouse selects without handles or the floating toolbar).
+     */
+    final boolean showUIForTouchScreen() {
+        return (mLastInputSource & android.view.InputDevice.SOURCE_TOUCHSCREEN)
+                == android.view.InputDevice.SOURCE_TOUCHSCREEN;
+    }
+
+    boolean isTextEditable() {
+        return mText instanceof android.text.Editable && onCheckIsTextEditor() && isEnabled();
+    }
+
+    /**
+     * Test based on the <i>intrinsic</i> charateristics of the TextView.
+     * The text must be spannable and the movement method must allow for arbitary selection.
+     *
+     * See also {@link #canSelectText()}.
+     */
+    boolean textCanBeSelected() {
+        // prepareCursorController() relies on this method.
+        // If you change this condition, make sure prepareCursorController is called anywhere
+        // the value of this condition might be changed.
+        if (mMovement == null || !mMovement.canSelectArbitrarily()) return false;
+        return isTextEditable()
+                || (isTextSelectable() && mText instanceof android.text.Spannable && isEnabled());
+    }
+
+    /**
+     * Test based on the <i>intrinsic</i> charateristics of the TextView.
+     * The text must be spannable and the movement method must allow for arbitary selection.
+     */
+    boolean canSelectText() {
+        return mText.length() != 0 && mEditor != null && mEditor.hasSelectionController();
+    }
+
+    boolean hasPasswordTransformationMethod() {
+        return mTransformation instanceof android.text.method.PasswordTransformationMethod;
+    }
+
+    boolean canCut() {
+        if (hasPasswordTransformationMethod()) {
+            return false;
+        }
+        return mText.length() > 0 && hasSelection() && mText instanceof android.text.Editable
+                && mEditor != null && mKeyListener != null;
+    }
+
+    boolean canCopy() {
+        if (hasPasswordTransformationMethod()) {
+            return false;
+        }
+        return mText.length() > 0 && hasSelection() && mEditor != null;
+    }
+
+    /** AOSP: from an Activity (one can start the chooser), as {@code config_textShareSupported}. */
+    boolean canShare() {
+        android.content.Context context = getContext();
+        while (context instanceof android.content.ContextWrapper wrapper
+                && !(context instanceof android.app.Activity)) {
+            context = wrapper.getBaseContext();
+        }
+        if (!(context instanceof android.app.Activity)) {
+            return false;
+        }
+        return canCopy();
+    }
+
+    boolean canPaste() {
+        final android.content.ClipboardManager clipboard =
+                getContext().getSystemService(android.content.ClipboardManager.class);
+        return mText instanceof android.text.Editable
+                && mEditor != null && mKeyListener != null
+                && getSelectionStart() >= 0
+                && getSelectionEnd() >= 0
+                && clipboard != null && clipboard.hasPrimaryClip();
+    }
+
+    boolean canPasteAsPlainText() {
+        if (!canPaste()) {
+            return false;
+        }
+
+        final android.content.ClipDescription description = getContext()
+                .getSystemService(android.content.ClipboardManager.class)
+                .getPrimaryClipDescription();
+        if (description == null) {
+            return false;
+        }
+        final boolean isPlainType = description.hasMimeType(
+                android.content.ClipDescription.MIMETYPE_TEXT_PLAIN);
+        return (isPlainType && description.isStyledText())
+                || description.hasMimeType(android.content.ClipDescription.MIMETYPE_TEXT_HTML);
+    }
+
+    boolean canSelectAllText() {
+        return canSelectText() && !hasPasswordTransformationMethod()
+                && !(getSelectionStart() == 0 && getSelectionEnd() == mText.length());
+    }
+
+    boolean selectAllText() {
+        if (mEditor != null) {
+            // Hide the toolbar before changing the selection to avoid flickering.
+            hideFloatingToolbar(FLOATING_TOOLBAR_SELECT_ALL_REFRESH_DELAY);
+        }
+        final int length = mText.length();
+        android.text.Selection.setSelection((android.text.Spannable) mText, 0, length);
+        return length > 0;
+    }
+
+    private static final int FLOATING_TOOLBAR_SELECT_ALL_REFRESH_DELAY = 500;
+
+    String getSelectedText() {
+        if (!hasSelection()) {
+            return null;
+        }
+
+        final int start = getSelectionStart();
+        final int end = getSelectionEnd();
+        return String.valueOf(
+                start > end ? mText.subSequence(end, start) : mText.subSequence(start, end));
+    }
+
+    boolean isSelectAllOnFocus() {
+        return mSelectAllOnFocus;
+    }
+
+    boolean isInBatchEditMode() {
+        return mBatchEditNesting > 0;
+    }
+
+    java.util.Locale getTextServicesLocale() {
+        return getTextLocale();
+    }
+
+    void stopTextActionMode() {
+        if (mEditor != null) {
+            mEditor.stopTextActionMode();
+        }
+    }
+
+    void hideFloatingToolbar(int durationMs) {
+        if (mEditor != null) {
+            mEditor.hideFloatingToolbar(durationMs);
+        }
+    }
+
+    int viewportToContentHorizontalOffset() {
+        return getCompoundPaddingLeft() - getScrollX();
+    }
+
+    int viewportToContentVerticalOffset() {
+        int offset = getExtendedPaddingTop() - getScrollY();
+        if ((mGravity & Gravity.VERTICAL_GRAVITY_MASK) != Gravity.TOP) {
+            offset += getVerticalOffset(false);
+        }
+        return offset;
+    }
+
+    private static final float[] TEMP_POSITION = new float[2];
+
+    /** AOSP: whether the position, in this view, is visible through all its parents. */
+    boolean isPositionVisible(final float positionX, final float positionY) {
+        synchronized (TEMP_POSITION) {
+            final float[] position = TEMP_POSITION;
+            position[0] = positionX;
+            position[1] = positionY;
+            android.view.View view = this;
+
+            while (view != null) {
+                if (view != this) {
+                    // Local scroll is already taken into account in positionX/Y
+                    position[0] -= view.getScrollX();
+                    position[1] -= view.getScrollY();
+                }
+
+                if (position[0] < 0 || position[1] < 0 || position[0] > view.getWidth()
+                        || position[1] > view.getHeight()) {
+                    return false;
+                }
+
+                if (!view.getMatrix().isIdentity()) {
+                    view.getMatrix().mapPoints(position);
+                }
+
+                position[0] += view.getLeft();
+                position[1] += view.getTop();
+
+                final android.view.ViewParent parent = view.getParent();
+                if (parent instanceof android.view.View) {
+                    view = (android.view.View) parent;
+                } else {
+                    // We've reached the ViewRoot, stop iterating
+                    view = null;
+                }
+            }
+        }
+
+        // We've been able to walk up the view hierarchy and the position was never clipped
+        return true;
+    }
+
+    float convertToLocalHorizontalCoordinate(float x) {
+        x -= getTotalPaddingLeft();
+        // Clamp the position to inside of the view.
+        x = Math.max(0.0f, x);
+        x = Math.min(getWidth() - getTotalPaddingRight() - 1, x);
+        x += getScrollX();
+        return x;
+    }
+
+    int getLineAtCoordinate(float y) {
+        y -= getTotalPaddingTop();
+        // Clamp the position to inside of the view.
+        y = Math.max(0.0f, y);
+        y = Math.min(getHeight() - getTotalPaddingBottom() - 1, y);
+        y += getScrollY();
+        return getLayout().getLineForVertical((int) y);
+    }
+
+    int getOffsetAtCoordinate(int line, float x) {
+        x = convertToLocalHorizontalCoordinate(x);
+        return getLayout().getOffsetForHorizontal(line, x);
     }
 
     public enum BufferType {
@@ -3051,7 +3464,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         android.util.Log.d("View", output);
     }
     public boolean didTouchFocusSelect() {
-        return mTouchFocusSelected;
+        return mEditor != null && mEditor.mTouchFocusSelected;
     }
     public void endBatchEdit() {
         if (mBatchEditNesting > 0 && --mBatchEditNesting == 0) {
@@ -3383,19 +3796,12 @@ public class TextView extends android.view.View implements android.view.ViewTree
     public final android.text.method.MovementMethod getMovementMethod() {
         return mMovement;
     }
+    /** AOSP: the offset at the line and horizontal position, clamped inside the view. */
     public int getOffsetForPosition(float p0, float p1) {
-        Layout layout = getLayout();
-        if (layout == null) {
-            return -1;
-        }
-        // Empty text (a hint may show): offset 0, as AOSP.
-        if (mText.length() == 0) {
-            return 0;
-        }
-        float y = Math.max(0, p1 - getTotalPaddingTop()) + getScrollY();
-        float x = Math.max(0, p0 - getTotalPaddingLeft()) + getScrollX();
-        int line = layout.getLineForVertical((int) y);
-        return layout.getOffsetForHorizontal(line, x);
+        if (getLayout() == null) return -1;
+        final int line = getLineAtCoordinate(p1);
+        final int offset = getOffsetAtCoordinate(line, p0);
+        return offset;
     }
     public int getPaintFlags() {
         return paint().getFlags();
@@ -3459,7 +3865,6 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private Paint mSearchResultPaint;
     /** {@link #setSelectAllOnFocus}; whether focus last came with a touch (AOSP Editor). */
     private boolean mSelectAllOnFocus;
-    private boolean mTouchFocusSelected;
     private android.widget.Scroller mScroller;
     /** The insertion cursor drawable (AOSP), loaded from {@link #mCursorDrawableRes}. */
     private android.graphics.drawable.Drawable mCursorDrawable;
@@ -3952,13 +4357,16 @@ public class TextView extends android.view.View implements android.view.ViewTree
         if (mCursorVisible != p0) {
             mCursorVisible = p0;
             invalidate();
+            if (mEditor != null) {
+                mEditor.makeBlink();
+                // InsertionPointCursorController depends on mCursorVisible
+                mEditor.prepareCursorControllers();
+            }
         }
     }
-    /** Stored only: there is no text action mode (floating toolbar) to customize. */
     public void setCustomInsertionActionModeCallback(android.view.ActionMode.Callback p0) {
         mCustomInsertionActionModeCallback = p0;
     }
-    /** Stored only: there is no text action mode (floating toolbar) to customize. */
     public void setCustomSelectionActionModeCallback(android.view.ActionMode.Callback p0) {
         mCustomSelectionActionModeCallback = p0;
     }
@@ -4366,6 +4774,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 setClickable(true);
                 setLongClickable(true);
             }
+            if (mEditor != null) mEditor.prepareCursorControllers();
         }
     }
     public void setOnEditorActionListener(android.widget.TextView.OnEditorActionListener p0) {
@@ -4487,6 +4896,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
         setMovementMethod(selectable ? android.text.method.ArrowKeyMovementMethod.getInstance()
                 : null);
         setText(mText, selectable ? BufferType.SPANNABLE : BufferType.NORMAL);
+
+        // Called by setText above, but safer in case of future code changes
+        mEditor.prepareCursorControllers();
     }
     public final void setTextKeepState(CharSequence p0) {
         setTextKeepState(p0, BufferType.NORMAL);
@@ -4544,11 +4956,13 @@ public class TextView extends android.view.View implements android.view.ViewTree
             textChanged();
         }
     }
-    /** Stored only: selection handles are not drawn. */
     public void setTextSelectHandle(android.graphics.drawable.Drawable p0) {
         mTextSelectHandle = java.util.Objects.requireNonNull(p0,
                 "The text select handle should not be null.");
         mTextSelectHandleRes = 0;
+        if (mEditor != null) {
+            mEditor.loadHandleDrawables(true /* overwrite */);
+        }
     }
     public void setTextSelectHandle(int p0) {
         if (p0 == 0) {
@@ -4557,11 +4971,13 @@ public class TextView extends android.view.View implements android.view.ViewTree
         }
         setTextSelectHandle(getContext().getDrawable(p0));
     }
-    /** Stored only: selection handles are not drawn. */
     public void setTextSelectHandleLeft(android.graphics.drawable.Drawable p0) {
         mTextSelectHandleLeft = java.util.Objects.requireNonNull(p0,
                 "The text select handle should not be null.");
         mTextSelectHandleLeftRes = 0;
+        if (mEditor != null) {
+            mEditor.loadHandleDrawables(true /* overwrite */);
+        }
     }
     public void setTextSelectHandleLeft(int p0) {
         if (p0 == 0) {
@@ -4570,11 +4986,13 @@ public class TextView extends android.view.View implements android.view.ViewTree
         }
         setTextSelectHandleLeft(getContext().getDrawable(p0));
     }
-    /** Stored only: selection handles are not drawn. */
     public void setTextSelectHandleRight(android.graphics.drawable.Drawable p0) {
         mTextSelectHandleRight = java.util.Objects.requireNonNull(p0,
                 "The text select handle should not be null.");
         mTextSelectHandleRightRes = 0;
+        if (mEditor != null) {
+            mEditor.loadHandleDrawables(true /* overwrite */);
+        }
     }
     public void setTextSelectHandleRight(int p0) {
         if (p0 == 0) {

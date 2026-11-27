@@ -229,6 +229,9 @@ key c
 keyup Control_L
 wait-log "^D/Select: changed alpha$"
 expect-clipboard "alpha"
+# Past the double-tap timeout since the drag (a quick press too: AOSP's EditorTouchState would
+# count the double-click as a triple click, which selects the paragraph).
+wait 400
 click 10 100
 click 10 100
 keydown Shift_L

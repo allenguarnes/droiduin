@@ -913,14 +913,25 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public void onWindowFocusChanged(boolean p0) {
     }
     /**
-     * Null: AOSP starts primary modes in the window decor's action bar, which has no action
-     * modes here, so the caller falls back to its own (AppCompat's, or a floating one).
+     * AOSP: only primary modes are represented in the action bar (the window decor's, which
+     * starts them in its context bar; a {@link #setActionBar} toolbar's starts none).
      */
     public android.view.ActionMode onWindowStartingActionMode(android.view.ActionMode.Callback callback) {
+        if (mActionModeTypeStarting == android.view.ActionMode.TYPE_PRIMARY) {
+            final android.app.ActionBar actionBar = getActionBar();
+            if (actionBar != null) {
+                return actionBar.startActionMode(callback);
+            }
+        }
         return null;
     }
     public android.view.ActionMode onWindowStartingActionMode(android.view.ActionMode.Callback callback, int type) {
-        return onWindowStartingActionMode(callback);
+        try {
+            mActionModeTypeStarting = type;
+            return onWindowStartingActionMode(callback);
+        } finally {
+            mActionModeTypeStarting = android.view.ActionMode.TYPE_PRIMARY;
+        }
     }
     public void openContextMenu(android.view.View p0) {
         p0.showContextMenu();
@@ -1507,6 +1518,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     private droiduin.view.PhoneWindow mWindow;
     /** The bar of the toolbar given to {@link #setActionBar}. */
     private com.android.internal.app.ToolbarActionBar mActionBar;
+    /** The type of the action mode {@link #onWindowStartingActionMode} is starting (AOSP). */
+    private int mActionModeTypeStarting = android.view.ActionMode.TYPE_PRIMARY;
     private droiduin.view.ViewRoot mViewRoot;
     private final FragmentManagerImpl mFragments = new FragmentManagerImpl(this);
     /** Fragments' pending requests by the code they travel under ({@link #fragmentRequest}). */
