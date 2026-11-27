@@ -34,6 +34,7 @@ mod documents;
 mod http;
 mod language;
 mod links;
+mod open_by_default;
 mod packages;
 mod paths;
 mod play_services;

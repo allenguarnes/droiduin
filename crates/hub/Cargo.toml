@@ -22,6 +22,8 @@ prefix = { version = "0.1.0", path = "../prefix" }
 gpu-driver = { version = "0.1.0", path = "../gpu-driver" }
 gpui-kit-assets = { version = "0.10.0", default-features = false }
 settings = { version = "0.1.0", path = "../settings" }
+# App Links: the apps' domain states (`domains`), for their Open by default section.
+system = { version = "0.1.0", path = "../system" }
 # The Speech page: the helper's protocol and engines (Kokoro's component), and the preview's
 # audio output.
 speech = { version = "0.1.0", path = "../speech" }
