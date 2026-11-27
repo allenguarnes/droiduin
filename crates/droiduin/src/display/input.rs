@@ -20,12 +20,15 @@
 //! pointer until released), and on the size menu
 //! to `caption::menu`, as do keys while the menu has the keyboard.
 //!
+//! The keymap and its active group (layout) go to `keyboard_layout`, and a change of either
+//! to the framework as [`Event::KeyboardLayout`].
+//!
 //! Key repeat is not synthesized here (sctk only does it with calloop); the framework
 //! generates repeats from `wl_keyboard.repeat_info` ([`Event::RepeatInfo`]).
 
 use smithay_client_toolkit::seat::{
     Capability, SeatHandler, SeatState,
-    keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers, RepeatInfo},
+    keyboard::{KeyEvent, KeyboardHandler, Keymap, Keysym, Modifiers, RawModifiers, RepeatInfo},
     pointer::{AxisScroll, PointerEvent, PointerEventKind, PointerHandler, ThemeSpec},
     touch::TouchHandler,
 };
@@ -40,7 +43,7 @@ use wayland_client::{
     },
 };
 
-use super::{Event, PointerKind, State, TouchKind, WindowId, caption::Hit};
+use super::{Event, PointerKind, State, TouchKind, WindowId, caption::Hit, keyboard_layout};
 
 /// A Wayland input time further back than this (or ahead of the clock) is not on
 /// `CLOCK_MONOTONIC`: the compositor's clock has another base.
@@ -407,9 +410,24 @@ impl KeyboardHandler for State {
         _: u32,
         modifiers: Modifiers,
         _: RawModifiers,
-        _: u32,
+        layout: u32,
     ) {
         self.modifiers = modifiers;
+        if keyboard_layout::set_active(layout) {
+            self.events.push_back(Event::KeyboardLayout);
+        }
+    }
+
+    fn update_keymap(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        keymap: Keymap<'_>,
+    ) {
+        if keyboard_layout::set_keymap(keymap.as_string()) {
+            self.events.push_back(Event::KeyboardLayout);
+        }
     }
 
     fn update_repeat_info(

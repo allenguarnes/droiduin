@@ -42,7 +42,8 @@
 //! scale (`metrics::initial_scale_120`). See `metrics` for the density formula.
 //!
 //! A window that keeps the screen on carries an idle inhibitor (`idle`). Input methods reach
-//! the focused editor through `zwp_text_input_v3` (`text_input`).
+//! the focused editor through `zwp_text_input_v3` (`text_input`). The keyboard's layouts and
+//! the active one are in `keyboard_layout`, readable from any thread.
 //!
 //! Desktop identity: a toplevel's `app_id` is the app's desktop file id (`desktop::app_id`),
 //! so the compositor groups its windows under the launcher entry and icon.
@@ -68,6 +69,7 @@ mod event;
 mod hang;
 mod idle;
 mod input;
+mod keyboard_layout;
 mod letterbox;
 mod metrics;
 mod output;
@@ -135,6 +137,7 @@ use wayland_client::{
 
 pub use clipboard::{Selection, SelectionState};
 pub use event::{Event, PointerKind, TouchKind, WindowId};
+pub use keyboard_layout::layouts as keyboard_layouts;
 pub use metrics::WindowSize;
 use metrics::{SCALE_DENOM, dp_to_logical, initial_scale_120, user_factor};
 use render::{Renderer, Target};

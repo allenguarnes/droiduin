@@ -22,10 +22,10 @@ package android.view.inputmethod;
  * take), and are all there is without the protocol.
  *
  * <p>The desktop's input method is the one Android input method apps see
- * ({@link droiduin.app.HostInputMethod}): the lists hold it, it is current with its one
- * subtype (a keyboard for the system locale), the picker shows nothing (there is nothing to
- * pick), and requests to switch or change input methods or subtypes are ignored as AOSP
- * ignores them from an app that is not the input method. There is no stylus
+ * ({@link droiduin.app.HostInputMethod}): the lists hold it, its subtypes are the desktop
+ * keyboard's layouts and the current one is the active layout, the picker shows nothing
+ * (there is nothing to pick), and requests to switch or change input methods or subtypes are
+ * ignored as AOSP ignores them from an app that is not the input method. There is no stylus
  * handwriting either, so AOSP's answers for a device without it apply: handwriting is not
  * available, delegations report {@code false}, and connectionless handwriting reports
  * {@code CONNECTIONLESS_HANDWRITING_ERROR_UNSUPPORTED}.
@@ -120,12 +120,13 @@ public final class InputMethodManager {
     }
     /**
      * The enabled subtypes of {@code p0} (null: the current input method): the desktop input
-     * method's one; none of another input method. It has no auxiliary subtypes.
+     * method's, one per keyboard layout; none of another input method. It has no auxiliary
+     * subtypes.
      */
     public java.util.List<android.view.inputmethod.InputMethodSubtype> getEnabledInputMethodSubtypeList(android.view.inputmethod.InputMethodInfo p0, boolean p1) {
-        java.util.List<InputMethodSubtype> out = new java.util.ArrayList<>(1);
+        java.util.List<InputMethodSubtype> out = new java.util.ArrayList<>();
         if (p0 == null || droiduin.app.HostInputMethod.ID.equals(p0.getId())) {
-            out.add(droiduin.app.HostInputMethod.subtype());
+            out.addAll(droiduin.app.HostInputMethod.subtypes());
         }
         return out;
     }

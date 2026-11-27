@@ -10,6 +10,8 @@ import android.provider.Settings;
 import android.view.inputmethod.InputMethodInfo;
 import android.view.inputmethod.InputMethodSubtype;
 
+import droiduin.display.KeyboardLayouts;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -26,9 +28,16 @@ import java.util.Locale;
  * the subtype keys, formatted as AOSP's {@code InputMethodSettings} writes them). Apps that
  * {@code checkNotNull} the default input method (uHabits' number dialog) need it.
  *
- * <p>Its one subtype is a keyboard for the system's first locale: the desktop's keyboard
- * layout is not known here. The service is not real: binding it fails ({@link Services}), as
- * for an app lacking {@code BIND_INPUT_METHOD}.
+ * <p>Its subtypes are the desktop keyboard's layouts ({@link KeyboardLayouts}), one keyboard
+ * subtype each, as Android keyboards make one per language and layout: the layout's language
+ * tag, its description as the name, and {@code KeyboardLayoutSet=<xkb layout>} (plus
+ * {@code AsciiCapable} for Latin layouts) as the extra value, as AOSP's LatinIME writes them.
+ * The current subtype is the active layout. Without a display or keymap, the one subtype is a
+ * keyboard for the system's first locale. When the layouts or the active one change after an
+ * app has read them ({@link #layoutChanged}), {@code selected_input_method_subtype}'s observers
+ * are notified and {@code ACTION_INPUT_METHOD_CHANGED} is broadcast in the app. The service is
+ * not real: binding it fails ({@link Services}), as for an app lacking
+ * {@code BIND_INPUT_METHOD}.
  */
 public final class HostInputMethod {
     /** The input method's package. */
@@ -43,24 +52,99 @@ public final class HostInputMethod {
     /** AOSP {@code Settings.Secure.INPUT_METHODS_SUBTYPE_HISTORY} (hidden). */
     private static final String SUBTYPE_HISTORY = "input_methods_subtype_history";
 
+    /** The subtypes and the current one's index, as last read; null: read again. */
+    private record Subtypes(List<InputMethodSubtype> all, int current) {}
+
+    private static volatile Subtypes sSubtypes;
+
     private HostInputMethod() {}
 
-    /** The input method's info, with its current subtype. */
+    /** The input method's info, with its subtypes. */
     public static InputMethodInfo info() {
         ResolveInfo ri = new ResolveInfo();
         ri.serviceInfo = serviceInfo();
         ri.nonLocalizedLabel = LABEL;
-        return new InputMethodInfo(ri, null, List.of(subtype()));
+        return new InputMethodInfo(ri, null, subtypes());
     }
 
-    /** Its subtype: a keyboard for the system's first locale. */
+    /** Its subtypes, one per keyboard layout, all enabled. */
+    public static List<InputMethodSubtype> subtypes() {
+        return read().all();
+    }
+
+    /** Its current subtype: the active keyboard layout's. */
     public static InputMethodSubtype subtype() {
-        Locale locale = droiduin.settings.SystemSettings.systemLocales().get(0);
+        Subtypes s = read();
+        return s.all().get(s.current());
+    }
+
+    /**
+     * The keyboard's layouts or active layout changed (the display's upcall, main thread):
+     * when an app had read them and they differ now, notifies the observers of
+     * {@code selected_input_method_subtype} and broadcasts {@code ACTION_INPUT_METHOD_CHANGED}.
+     */
+    public static void layoutChanged() {
+        Subtypes old = sSubtypes;
+        if (old == null) {
+            return; // never read: nothing an app saw changed
+        }
+        sSubtypes = null;
+        if (read().equals(old)) {
+            return;
+        }
+        android.app.Application app = android.app.ActivityThread.currentApplication();
+        if (app == null) {
+            return;
+        }
+        app.getContentResolver().notifyChange(android.net.Uri.withAppendedPath(
+                Settings.Secure.CONTENT_URI, Settings.Secure.SELECTED_INPUT_METHOD_SUBTYPE),
+                null);
+        Broadcasts.send(new Intent(Intent.ACTION_INPUT_METHOD_CHANGED)
+                .putExtra("input_method_id", ID)
+                .addFlags(Intent.FLAG_RECEIVER_REPLACE_PENDING));
+    }
+
+    private static Subtypes read() {
+        Subtypes s = sSubtypes;
+        if (s != null) {
+            return s;
+        }
+        KeyboardLayouts.Snapshot layouts = KeyboardLayouts.read();
+        List<InputMethodSubtype> all = new ArrayList<>(Math.max(1, layouts.layouts().size()));
+        for (KeyboardLayouts.Layout l : layouts.layouts()) {
+            all.add(subtype(l));
+        }
+        if (all.isEmpty()) {
+            Locale locale = droiduin.settings.SystemSettings.systemLocales().get(0);
+            all.add(new InputMethodSubtype.InputMethodSubtypeBuilder()
+                    .setSubtypeLocale(locale.toString())
+                    .setLanguageTag(locale.toLanguageTag())
+                    .setSubtypeMode("keyboard")
+                    .setIsAsciiCapable(true)
+                    .build());
+        }
+        s = new Subtypes(List.copyOf(all),
+                Math.clamp(layouts.active(), 0, all.size() - 1));
+        sSubtypes = s;
+        return s;
+    }
+
+    /** The keyboard subtype of layout {@code l}. */
+    private static InputMethodSubtype subtype(KeyboardLayouts.Layout l) {
+        List<String> extras = new ArrayList<>(2);
+        if (!l.name().isEmpty()) {
+            extras.add("KeyboardLayoutSet=" + l.name());
+        }
+        if (l.ascii()) {
+            extras.add("AsciiCapable");
+        }
         return new InputMethodSubtype.InputMethodSubtypeBuilder()
-                .setSubtypeLocale(locale.toString())
-                .setLanguageTag(locale.toLanguageTag())
+                .setSubtypeLocale(Locale.forLanguageTag(l.languageTag()).toString())
+                .setLanguageTag(l.languageTag())
                 .setSubtypeMode("keyboard")
-                .setIsAsciiCapable(true)
+                .setSubtypeNameOverride(l.description())
+                .setSubtypeExtraValue(String.join(",", extras))
+                .setIsAsciiCapable(l.ascii())
                 .build();
     }
 

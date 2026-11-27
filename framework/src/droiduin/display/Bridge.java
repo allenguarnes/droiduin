@@ -214,6 +214,11 @@ final class Bridge {
         return nPlaceDialog(id, frame.left, frame.top, frame.width(), frame.height());
     }
 
+    /** See {@link KeyboardLayouts#read}: the active index, then five strings per layout. */
+    static String[] keyboardLayouts() {
+        return nKeyboardLayouts();
+    }
+
     static boolean textInputAvailable() {
         return nTextInputAvailable();
     }
@@ -533,6 +538,11 @@ final class Bridge {
                 cursorEnd, commit, deleteBefore, deleteAfter);
     }
 
+    /** The keyboard's keymap or active layout changed. */
+    private static void onKeyboardLayout() {
+        droiduin.app.HostInputMethod.layoutChanged();
+    }
+
     /** Another client set the selection (clipboard). */
     private static void onSelection() {
         Clipboard.hostChanged();
@@ -599,6 +609,8 @@ final class Bridge {
     private static native void nSetOpaque(int id, boolean opaque, boolean holes);
 
     private static native boolean nTextInputAvailable();
+
+    private static native String[] nKeyboardLayouts();
 
     private static native void nSetCaptionColor(int id, int argb);
 

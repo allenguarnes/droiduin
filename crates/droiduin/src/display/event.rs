@@ -89,6 +89,8 @@ pub enum Event {
     /// Key repeat settings of the seat (`wl_keyboard.repeat_info`); the framework synthesizes
     /// repeats. `rate` 0 disables repeat.
     RepeatInfo { rate: u32, delay_ms: u32 },
+    /// The keyboard's keymap or its active layout changed (`keyboard_layouts`).
+    KeyboardLayout,
     /// The title bar's Back button was clicked: Android's Back, as the Back key.
     Back { window: WindowId },
     /// The size menu's App info: open the app's page in the Hub.
@@ -112,7 +114,10 @@ impl Event {
             | Event::TextInput { window, .. }
             | Event::Back { window }
             | Event::AppInfo { window } => Some(window),
-            Event::Outputs | Event::Selection | Event::RepeatInfo { .. } => None,
+            Event::Outputs
+            | Event::Selection
+            | Event::RepeatInfo { .. }
+            | Event::KeyboardLayout => None,
         }
     }
 }

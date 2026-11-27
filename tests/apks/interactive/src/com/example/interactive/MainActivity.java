@@ -61,7 +61,10 @@ import android.widget.TextView;
  * {@code interactive.overlay}, the Activity starts {@link OverlayService}, which shows an
  * overlay window and finishes the Activity (tag {@code Overlay}). With
  * {@code interactive.cover}, a full-size window covers the Activity once it is shown
- * ({@link CoverWindow}). Stops and restarts are logged (tag {@code Life}).
+ * ({@link CoverWindow}). With {@code interactive.layouts}, the input method's subtypes are
+ * logged at start and on each {@code ACTION_INPUT_METHOD_CHANGED} and
+ * {@code selected_input_method_subtype} change (tag {@code Layouts}, see {@link #logLayouts}).
+ * Stops and restarts are logged (tag {@code Life}).
  */
 public class MainActivity extends Activity {
     private TextView status;
@@ -144,6 +147,9 @@ public class MainActivity extends Activity {
         }
         if (System.getProperty("interactive.pull") != null) {
             showPull();
+        }
+        if (System.getProperty("interactive.layouts") != null) {
+            watchLayouts();
         }
         final String cover = System.getProperty("interactive.cover");
         if (cover != null) {
@@ -381,6 +387,54 @@ public class MainActivity extends Activity {
     }
 
     /** A focused EditText that, once the input method manager serves it, gets {@link #driveIme}. */
+    /** Logs the subtypes now, on ACTION_INPUT_METHOD_CHANGED and on subtype setting changes. */
+    private void watchLayouts() {
+        logLayouts("start");
+        registerReceiver(new android.content.BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, android.content.Intent intent) {
+                logLayouts("broadcast " + intent.getStringExtra("input_method_id"));
+            }
+        }, new android.content.IntentFilter(android.content.Intent.ACTION_INPUT_METHOD_CHANGED));
+        getContentResolver().registerContentObserver(
+                android.provider.Settings.Secure.getUriFor(
+                        android.provider.Settings.Secure.SELECTED_INPUT_METHOD_SUBTYPE),
+                false, new android.database.ContentObserver(new android.os.Handler(getMainLooper())) {
+                    @Override
+                    public void onChange(boolean selfChange) {
+                        logLayouts("observer");
+                    }
+                });
+    }
+
+    /**
+     * Logs {@code why}, then each enabled subtype as {@code KeyboardLayoutSet/languageTag},
+     * the current one with its name and ASCII capability, and whether
+     * {@code selected_input_method_subtype} names it.
+     */
+    private void logLayouts(String why) {
+        android.view.inputmethod.InputMethodManager imm =
+                getSystemService(android.view.inputmethod.InputMethodManager.class);
+        StringBuilder all = new StringBuilder();
+        for (android.view.inputmethod.InputMethodSubtype st
+                : imm.getEnabledInputMethodSubtypeList(null, true)) {
+            all.append(all.length() == 0 ? "" : " ").append(layoutOf(st));
+        }
+        android.view.inputmethod.InputMethodSubtype current = imm.getCurrentInputMethodSubtype();
+        String setting = android.provider.Settings.Secure.getString(getContentResolver(),
+                android.provider.Settings.Secure.SELECTED_INPUT_METHOD_SUBTYPE);
+        Log.d("Layouts", why + " subtypes=[" + all + "] current=" + layoutOf(current)
+                + " name=" + current.getDisplayName(this, getPackageName(),
+                        getApplicationInfo())
+                + " ascii=" + current.isAsciiCapable()
+                + " info=" + imm.getCurrentInputMethodInfo().getSubtypeCount()
+                + " setting=" + String.valueOf(current.hashCode()).equals(setting));
+    }
+
+    private static String layoutOf(android.view.inputmethod.InputMethodSubtype st) {
+        return st.getExtraValueOf("KeyboardLayoutSet") + "/" + st.getLanguageTag();
+    }
+
     private void addImeCheck() {
         final EditText edit = new EditText(this);
         ((LinearLayout) status.getParent()).addView(edit, new LinearLayout.LayoutParams(
