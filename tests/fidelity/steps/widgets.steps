@@ -1,0 +1,6 @@
+# The Controls page, then the Spinner's dropdown open.
+wait 3000
+capture main
+tap-id spinner
+wait 1500
+capture spinner

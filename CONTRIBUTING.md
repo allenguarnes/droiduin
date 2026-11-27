@@ -163,8 +163,30 @@ sh tests/gate.sh [--corpus] [-j N]           # everything: lints, all tests, fra
 - **End-to-end tests** build small test APKs from `tests/apks/<app>/` and run them headless. Tests that need real pointer and keyboard input, or pixels, run the app inside a headless `cage` driven by `tools/wl-inject` (see `tests/framework/input.sh`); `--script -` reads steps from stdin as they arrive, for walking an app by hand through a FIFO.
 - **Compatibility survey** (`tests/compat/survey.sh`): runs a list of real F-Droid apps and classifies each one. It measures and never fails, so it isn't part of the gate.
 - **UI explorer** (`tests/compat/explore.sh`): taps through the same apps and ranks the crashes it finds. Like the survey, it isn't part of the gate; `tests/framework/explore.sh` checks the explorer itself.
+- **Visual fidelity** (`tests/fidelity/run.sh`): runs apps on a reference Android 15 emulator and on Droiduin at the same size and density, and compares what they show. Opt-in, not part of the gate; see [Visual fidelity](#visual-fidelity).
 - **Fixtures** are small (under 100 KB) and checked in with a script that regenerates them. Large generated inputs are built under `target/`.
 - **Update tests with behavior.** When behavior changes, update or delete its tests in the same commit. Delete duplicate tests and tests that only pin implementation details.
+
+### Visual fidelity
+
+Apps should look exactly as on an Android phone of the same size and density. `tests/fidelity/run.sh` measures that against a reference emulator:
+
+```sh
+sh tests/fidelity/emulator.sh start                  # once: SDK, AVD and a configured snapshot under target/fidelity/
+sh tests/fidelity/run.sh widgets                     # one app (a tests/apks name, compat/<name>, user/<package> or an .apk)
+sh tests/fidelity/run.sh --case 540x960@192 calc     # one size case
+sh tests/fidelity/run.sh --side droiduin widgets     # after a framework change: Droiduin's side only, reusing the reference
+sh tests/fidelity/run.sh all                         # the corpus (about 50 minutes)
+sh tests/fidelity/emulator.sh stop
+```
+
+**The reference.** `emulator.sh` installs its own Android SDK (emulator, platform-tools, the Android 15 `google_apis` x86_64 image, about 2 GB, with `sdkmanager` from `~/Android/Sdk/cmdline-tools` or `PATH`) and AVD under `target/fidelity/`, and never touches `~/Android/Sdk` or other AVDs. It needs KVM. The emulator runs headless (`-no-window`, SwiftShader), in airplane mode, with no Google account. The first boot sets it up (no animations, font scale 1, light mode, no lock screen, the same Material You seed as Droiduin's test prefix) and saves a snapshot that later boots load read-only. Apps run on **overlay displays**, one per size case (540x960 at 192 dpi and 720x1280 at 320 dpi), which have no status or navigation bar: the app's window is the whole display, as a Droiduin window is. Screenshots come from `screencap -d` with the overlay display's SurfaceFlinger id, the view tree from `dumpsys activity top` and the accessibility nodes (Compose included) from `uiautomator dump`. Test APKs are signed with a key under `target/fidelity/` for the emulator.
+
+**Droiduin's side** runs the app in `tools/wl-inject`'s headless cage at the same size with `DROIDUIN_DENSITY_FACTOR` set to dpi/160, in a test prefix under `target/fidelity/` (a private D-Bus and runtime dir, microG when the input has it). The app gets `-Ddroiduin.ui_dump=<dir>`: it writes the same two dumps on request (`droiduin.explore.UiDump`), and wl-inject's `run` step asks for them.
+
+**Steps.** By default each app is captured once, 3 s after launch. `tests/fidelity/steps/<app>.steps` can launch another activity and tap, swipe, type and capture more (`tap-id`/`tap-text` find the view in a fresh dump on each side, so they work at every size); `run.sh --help` lists the steps. `widgets` (`tests/apks/widgets`) is a kitchen sink of the standard widgets, one page per step file.
+
+**Reports** go to `target/fidelity/report/`: per app and case, the screenshots side by side with a difference image, every view whose bounds differ by more than 1 px (matched by class, id and position in the tree), views and accessibility nodes only one side has, SSIM and the share of differing pixels (after a small blur, so text anti-aliasing doesn't count). `index.html` lists every snapshot with its score; `gaps.tsv` aggregates, by view class, the differences no child, earlier sibling or parent explains (the views that measured differently), most widespread first. The real apps come from `target/fidelity-input/` (`compat/<package>_<version>.apk`, `user/<package>/base.apk` and splits; `DROIDUIN_FIDELITY_INPUT` names another directory); copies of your own apps there stay in the test prefixes, and you should never sign in to them.
 
 ### Keep tests off your desktop
 
@@ -212,6 +234,7 @@ Pass these to `droiduin run` as `-J-D<property>=1` (or the value shown).
 
 | Property | Effect |
 |---|---|
+| `droiduin.ui_dump` | `<dir>`: when `<dir>/request` appears (holding a name), write the windows' view trees (`<name>.views.txt`, `dumpsys activity top` format) and accessibility nodes (`<name>.a11y.xml`, `uiautomator dump` format), then delete the request; for `tests/fidelity` |
 | `droiduin.dump_views` | `1`: log each window's view tree (classes, ids, bounds) after its first layout; `2`: also TextView text and checked states |
 | `droiduin.no_layer_cache` | turn off layer caching: views with a layer record their drawing every frame and every layer is drawn again, to tell whether a drawing bug (stale or missing content) comes from the cache |
 | `droiduin.dump_frame` | `<dir>` (an absolute path): dump frames to that directory, to see what an app draws. The next frame each window draws 10 s after the app's first frame (`droiduin.dump_frame_delay=<seconds>` changes that), and the next after each time you create a file named `dump-now` there, goes to `<dir>/frame-<n>/`: per window, `list-<id>.skp` (the frame as a Skia picture, with every layer drawn in place and the bitmaps embedded as PNG; open it in [Skia's debugger](https://debugger.skia.org)), `list-<id>.png` (that picture rendered) and `list-<id>.txt` (the frame's render nodes with their bounds, alpha, overlapping rendering, clips, elevation, layer and render effect). A window draws only when something changes, so hover or scroll it after a trigger. Off by default; the dump holds only what the window draws |

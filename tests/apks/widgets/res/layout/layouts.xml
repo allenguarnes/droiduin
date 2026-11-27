@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:padding="8dp">
+    <!-- Weights with a wrap_content sibling. -->
+    <LinearLayout android:id="@+id/weights" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:orientation="horizontal">
+        <TextView android:id="@+id/w1" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="wrap_content" android:background="#ffcdd2" android:text="weight 1" />
+        <TextView android:id="@+id/w2" android:layout_width="0dp" android:layout_weight="2"
+            android:layout_height="wrap_content" android:background="#c8e6c9" android:text="weight 2" />
+        <TextView android:id="@+id/wrap" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:background="#bbdefb" android:text="wrap" />
+    </LinearLayout>
+    <!-- Baseline alignment of mixed sizes. -->
+    <LinearLayout android:id="@+id/baseline" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:orientation="horizontal"
+        android:layout_marginTop="8dp">
+        <TextView android:id="@+id/b_small" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:textSize="12sp" android:text="small" />
+        <TextView android:id="@+id/b_large" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:textSize="28sp" android:text="Large" />
+        <Button android:id="@+id/b_button" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:text="Btn" />
+    </LinearLayout>
+    <!-- RelativeLayout rules. -->
+    <RelativeLayout android:id="@+id/relative" android:layout_width="match_parent"
+        android:layout_height="140dp" android:layout_marginTop="8dp" android:background="#eeeeee">
+        <TextView android:id="@+id/r_center" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:layout_centerInParent="true" android:text="center" />
+        <TextView android:id="@+id/r_right" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:layout_toEndOf="@id/r_center"
+            android:layout_alignBaseline="@id/r_center" android:layout_marginStart="8dp"
+            android:textSize="22sp" android:text="toEndOf" />
+        <TextView android:id="@+id/r_below" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:layout_below="@id/r_center"
+            android:layout_alignStart="@id/r_center" android:text="below" />
+        <TextView android:id="@+id/r_bottom_end" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:layout_alignParentBottom="true"
+            android:layout_alignParentEnd="true" android:padding="4dp" android:text="bottom end" />
+        <TextView android:id="@+id/r_top" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_alignParentTop="true"
+            android:layout_toStartOf="@id/r_bottom_end" android:singleLine="true"
+            android:text="top, toStartOf bottom end, single line that is long enough to be cut" />
+    </RelativeLayout>
+    <!-- FrameLayout gravities with margins. -->
+    <FrameLayout android:id="@+id/frame" android:layout_width="match_parent"
+        android:layout_height="100dp" android:layout_marginTop="8dp" android:background="#fff9c4">
+        <TextView android:id="@+id/f_tl" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:layout_margin="6dp" android:text="top left" />
+        <TextView android:id="@+id/f_center" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:layout_gravity="center" android:text="center" />
+        <TextView android:id="@+id/f_br" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:layout_gravity="bottom|end"
+            android:layout_margin="6dp" android:text="bottom end" />
+    </FrameLayout>
+    <!-- wrap_content parent around match_parent and padded children. -->
+    <LinearLayout android:id="@+id/wrapper" android:layout_width="wrap_content"
+        android:layout_height="wrap_content" android:layout_marginTop="8dp"
+        android:orientation="vertical" android:padding="10dp" android:background="#d1c4e9">
+        <TextView android:id="@+id/wr_a" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:background="#ffffff" android:text="match in wrap" />
+        <TextView android:id="@+id/wr_b" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:paddingStart="20dp" android:text="padded start, longer text" />
+    </LinearLayout>
+    <!-- GridLayout and TableLayout-like row. -->
+    <GridLayout android:id="@+id/grid" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:layout_marginTop="8dp" android:columnCount="3"
+        android:useDefaultMargins="true">
+        <TextView android:text="one" android:background="#ffe0b2" />
+        <TextView android:text="two two" android:background="#ffe0b2" />
+        <TextView android:text="three three three" android:background="#ffe0b2" />
+        <TextView android:layout_columnSpan="2" android:layout_gravity="fill_horizontal"
+            android:text="span two" android:background="#b2dfdb" />
+        <TextView android:text="end" android:background="#b2dfdb" />
+    </GridLayout>
+</LinearLayout>

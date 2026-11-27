@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Kitchen sink of the standard widget set, for tests/fidelity: each Activity is one page
+     (its own theme), compared against the reference emulator. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.widgets">
+    <application android:label="Widgets" android:theme="@android:style/Theme.Material.Light.DarkActionBar">
+        <activity android:name=".ControlsActivity" android:exported="true" android:label="Controls">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".ControlsActivity$DeviceDefaultLight" android:exported="true"
+            android:label="Controls DDL" android:theme="@android:style/Theme.DeviceDefault.Light" />
+        <activity android:name=".ControlsActivity$DeviceDefaultDark" android:exported="true"
+            android:label="Controls DD" android:theme="@android:style/Theme.DeviceDefault" />
+        <activity android:name=".ControlsActivity$MaterialDark" android:exported="true"
+            android:label="Controls dark" android:theme="@android:style/Theme.Material" />
+        <activity android:name=".TextActivity" android:exported="true" android:label="Text"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <activity android:name=".BarsActivity" android:exported="true" android:label="Bars" />
+        <activity android:name=".BarsActivity$WithToolbar" android:exported="true"
+            android:label="Toolbar" android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <activity android:name=".DialogActivity" android:exported="true" android:label="Dialog" />
+        <activity android:name=".DialogActivity$DeviceDefault" android:exported="true"
+            android:label="Dialog DD" android:theme="@android:style/Theme.DeviceDefault.Light" />
+        <activity android:name=".ListActivity" android:exported="true" android:label="List" />
+        <activity android:name=".LayoutsActivity" android:exported="true" android:label="Layouts"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <activity android:name=".DrawingActivity" android:exported="true" android:label="Drawing"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+    </application>
+</manifest>

@@ -1,0 +1,3 @@
+activity com.example.widgets.ControlsActivity$DeviceDefaultDark
+wait 3000
+capture main

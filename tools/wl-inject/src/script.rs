@@ -72,6 +72,9 @@ pub enum Step {
     WaitLog(Regex, u64),
     WaitExit(u64),
     Screenshot(PathBuf),
+    /// Runs a host command (no shell) and waits for it; fails unless it exits 0. For test
+    /// drivers that act outside the session between steps (e.g. asking the app for a dump).
+    Run(Vec<String>),
     Resize(i32, i32),
     /// Output scale (wl_output.scale / fractional scale), as `--scale` sets at start.
     Scale(f64),
@@ -268,6 +271,7 @@ fn parse_step(w: &[String]) -> Result<Step, String> {
             (1, 2, Step::WaitLog(re, ms(1, Some(10_000))?))
         }
         "wait-exit" => (0, 1, Step::WaitExit(ms(0, Some(10_000))?)),
+        "run" => (1, usize::MAX, Step::Run(args.to_vec())),
         "screenshot" => (
             1,
             1,
@@ -440,6 +444,8 @@ mod tests {
     fn defaults() {
         assert!(matches!(one("click 1 2"), Step::Click(1, 2, Button::Left)));
         assert!(matches!(one("wait-log x"), Step::WaitLog(_, 10_000)));
+        assert!(matches!(one("run touch \"a b\""), Step::Run(a) if a == ["touch", "a b"]));
+        assert!(parse("run").is_err());
         assert!(matches!(
             one("expect-clipboard x"),
             Step::ExpectClipboard(_, 5_000)

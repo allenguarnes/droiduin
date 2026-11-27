@@ -1,0 +1,21 @@
+# Test APKs (tests/apks/<name>) in `run.sh all`: the ones with UI worth comparing that stay
+# open (the others check themselves headless and exit). widgets+PAGE are the kitchen sink's
+# pages (tests/fidelity/steps/widgets+PAGE.steps).
+widgets
+widgets+text
+widgets+controls-ddl
+widgets+controls-dd
+widgets+controls-dark
+widgets+bars
+widgets+toolbar
+widgets+dialog
+widgets+dialog-dd
+widgets+list
+widgets+layouts
+widgets+drawing
+hello
+calc
+scroll
+popup
+a11y
+interactive

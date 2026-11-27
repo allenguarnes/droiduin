@@ -1,0 +1,155 @@
+#!/bin/sh
+# The reference Android for tests/fidelity: an Android 15 (API 35) google_apis x86_64 emulator,
+# headless, entirely under target/fidelity/ (its own SDK root, AVD home and Android user home;
+# ~/Android/Sdk and existing AVDs are never touched).
+#
+#   tests/fidelity/emulator.sh start    set up if needed, boot (from the configured snapshot)
+#   tests/fidelity/emulator.sh stop     stop the emulator this script started
+#   tests/fidelity/emulator.sh status   print the adb serial if it runs
+#
+# Apps run on overlay displays, one per size case (see CASES), which have no status or
+# navigation bar: their whole area is the app's window, as a Droiduin window is. The first
+# boot configures the device (no animations, font scale 1, light mode, airplane mode, no lock
+# screen, the Material You seed Droiduin's test prefix uses) and saves the snapshot
+# "fidelity"; later boots load it read-only, so every run starts from the same state.
+#
+# Needs KVM and the Android command-line tools (sdkmanager) in ~/Android/Sdk/cmdline-tools or
+# on PATH. The first setup downloads about 2 GB.
+set -eu
+cd "$(dirname "$0")/../.."
+. tests/fidelity/env.sh
+
+sdkmanager() {
+    for s in "$HOME/Android/Sdk/cmdline-tools/latest/bin/sdkmanager" "$(command -v sdkmanager || true)"; do
+        [ -x "$s" ] && { "$s" --sdk_root="$SDK" "$@"; return; }
+    done
+    echo "emulator.sh: no sdkmanager (Android command-line tools)" >&2
+    exit 1
+}
+
+setup() {
+    if [ ! -x "$SDK/emulator/emulator" ] || [ ! -d "$SDK/$IMAGE_DIR" ] || [ ! -x "$ADB_BIN" ]; then
+        mkdir -p "$SDK"
+        yes | sdkmanager --licenses > /dev/null 2>&1 || true
+        sdkmanager "platform-tools" "emulator" "$IMAGE" > "$FID/sdk-install.log"
+    fi
+    mkdir -p "$AVD_HOME/$AVD.avd" "$ANDROID_USER_HOME"
+    cat > "$AVD_HOME/$AVD.ini" <<EOF
+avd.ini.encoding=UTF-8
+path=$AVD_HOME/$AVD.avd
+target=android-35
+EOF
+    cat > "$AVD_HOME/$AVD.avd/config.ini" <<EOF
+AvdId=$AVD
+avd.ini.displayname=$AVD
+abi.type=x86_64
+hw.cpu.arch=x86_64
+hw.cpu.ncore=4
+hw.ramSize=4096
+disk.dataPartition.size=16G
+image.sysdir.1=$IMAGE_DIR/
+tag.id=google_apis
+PlayStore.enabled=false
+hw.lcd.width=720
+hw.lcd.height=1280
+hw.lcd.density=320
+hw.keyboard=yes
+hw.gpu.enabled=yes
+hw.gpu.mode=swiftshader_indirect
+hw.audioInput=no
+hw.audioOutput=no
+hw.camera.back=none
+hw.camera.front=none
+hw.gps=no
+showDeviceFrame=no
+EOF
+}
+
+running() {
+    [ "$(adb get-state 2> /dev/null)" = device ]
+}
+
+boot() { # boot [emulator args...]
+    env -u WAYLAND_DISPLAY -u DISPLAY -u DBUS_SESSION_BUS_ADDRESS QT_QPA_PLATFORM=offscreen \
+        ANDROID_SDK_ROOT="$SDK" ANDROID_HOME="$SDK" \
+        "$SDK/emulator/emulator" -avd "$AVD" -port "$PORT" -no-window -no-audio -no-boot-anim \
+        -gpu swiftshader_indirect -no-metrics "$@" > "$FID/emulator.log" 2>&1 &
+    echo $! > "$FID/emulator.pid"
+    adb wait-for-device
+    i=0
+    until [ "$(adb shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = 1 ]; do
+        i=$((i + 1))
+        [ $i -lt 300 ] || { echo "emulator.sh: no boot; see $FID/emulator.log" >&2; exit 1; }
+        sleep 1
+    done
+}
+
+configure() {
+    adb root > /dev/null
+    sleep 2
+    adb wait-for-device
+    displays=
+    for c in $CASES; do
+        displays="${displays:+$displays;}$(case_w "$c")x$(case_h "$c")/$(case_dpi "$c"),own_content_only"
+    done
+    # The seed Droiduin's test prefix gets (env.sh ACCENT), tonal spot like Droiduin.
+    adb shell "settings put global window_animation_scale 0
+        settings put global transition_animation_scale 0
+        settings put global animator_duration_scale 0
+        settings put system font_scale 1.0
+        settings put system time_12_24 24
+        settings put secure show_ime_with_hard_keyboard 0
+        settings put system screen_off_timeout 2147483647
+        settings put global stay_on_while_plugged_in 7
+        settings put global hidden_api_policy 1
+        settings put secure theme_customization_overlay_packages '{\"android.theme.customization.system_palette\":\"$ACCENT\",\"android.theme.customization.theme_style\":\"TONAL_SPOT\",\"android.theme.customization.color_source\":\"preset\"}'
+        cmd uimode night no
+        locksettings set-disabled true
+        svc wifi disable
+        svc data disable
+        cmd connectivity airplane-mode enable
+        settings put global overlay_display_devices '$displays'
+        input keyevent KEYCODE_WAKEUP
+        wm dismiss-keyguard" > /dev/null
+    sleep 10
+}
+
+case "${1:-}" in
+    start)
+        if running; then
+            exit 0
+        fi
+        setup
+        if [ -f "$FID/snapshot-ready" ]; then
+            boot -snapshot fidelity -no-snapshot-save
+            adb root > /dev/null 2>&1 || true
+            sleep 2
+            adb wait-for-device
+        else
+            boot -no-snapshot-load
+            configure
+            adb emu avd snapshot save fidelity > /dev/null
+            touch "$FID/snapshot-ready"
+        fi
+        echo "$SERIAL"
+        ;;
+    stop)
+        if running; then
+            adb emu kill > /dev/null 2>&1 || true
+        fi
+        if [ -f "$FID/emulator.pid" ]; then
+            pid=$(cat "$FID/emulator.pid")
+            i=0
+            while kill -0 "$pid" 2> /dev/null && [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done
+            kill "$pid" 2> /dev/null || true
+            rm -f "$FID/emulator.pid"
+        fi
+        ;;
+    status)
+        running && echo "$SERIAL"
+        ;;
+    *)
+        echo "usage: tests/fidelity/emulator.sh start | stop | status" >&2
+        exit 2
+        ;;
+esac

@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent">
+<LinearLayout android:id="@+id/controls" android:layout_width="match_parent"
+    android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal">
+        <Button android:id="@+id/button" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:text="Button" />
+        <Button android:id="@+id/borderless" style="?android:attr/borderlessButtonStyle"
+            android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="Borderless" />
+        <Button android:id="@+id/disabled" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:enabled="false" android:text="Off" />
+    </LinearLayout>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:gravity="center_vertical">
+        <Button android:id="@+id/colored" style="@android:style/Widget.Material.Button.Colored"
+            android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="Colored" />
+        <ImageButton android:id="@+id/image_button" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:src="@android:drawable/ic_menu_add"
+            android:contentDescription="Add" />
+        <ToggleButton android:id="@+id/toggle" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:checked="true" />
+    </LinearLayout>
+    <EditText android:id="@+id/edit_hint" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:hint="Hint text" android:inputType="text" />
+    <EditText android:id="@+id/edit_text" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:text="Typed text" android:inputType="text" />
+    <CheckBox android:id="@+id/check_on" android:layout_width="wrap_content"
+        android:layout_height="wrap_content" android:checked="true" android:text="Checked" />
+    <CheckBox android:id="@+id/check_off" android:layout_width="wrap_content"
+        android:layout_height="wrap_content" android:text="Unchecked" />
+    <RadioGroup android:id="@+id/radios" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:orientation="horizontal">
+        <RadioButton android:id="@+id/radio_a" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:checked="true" android:text="First" />
+        <RadioButton android:id="@+id/radio_b" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:text="Second" />
+    </RadioGroup>
+    <Switch android:id="@+id/switch_on" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:checked="true" android:text="Switch on" />
+    <Switch android:id="@+id/switch_off" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:text="Switch off" />
+    <ProgressBar android:id="@+id/progress" style="@android:style/Widget.Material.ProgressBar.Horizontal"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:max="100" android:progress="40" android:secondaryProgress="70" />
+    <SeekBar android:id="@+id/seek" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:max="100" android:progress="60" />
+    <RatingBar android:id="@+id/rating" android:layout_width="wrap_content"
+        android:layout_height="wrap_content" android:numStars="5" android:rating="3.5" />
+    <Spinner android:id="@+id/spinner" android:layout_width="match_parent"
+        android:layout_height="wrap_content" />
+    <TextView android:id="@+id/footer" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:layout_marginTop="8dp"
+        android:text="Footer text below the controls" />
+</LinearLayout>
+</ScrollView>
