@@ -14,7 +14,7 @@ pub(super) enum Access {
 /// The app's microphone answer; without the framework (no VM), silence, as `AudioRecord`
 /// without an app context.
 pub(super) fn access() -> Access {
-    match call_static_int("android/media/NativeAudioRecord", "access") {
+    match super::android::call_static_int("android/media/NativeAudioRecord", "access") {
         Some(0) => Access::Denied,
         Some(2) => Access::Allowed,
         _ => Access::Private,
@@ -35,18 +35,4 @@ pub(super) fn record_access() {
     {
         let _ = env.exception_clear();
     }
-}
-
-/// `<class>.<method>()I` in the framework, from any thread; `None` without a VM or when it
-/// throws.
-fn call_static_int(class: &str, method: &str) -> Option<i32> {
-    let vm = super::android::VM.get()?;
-    let mut env = vm.attach_current_thread_permanently().ok()?;
-    let r = env
-        .call_static_method(class, method, "()I", &[])
-        .and_then(|v| v.i());
-    if r.is_err() {
-        let _ = env.exception_clear();
-    }
-    r.ok()
 }
