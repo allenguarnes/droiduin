@@ -8,7 +8,8 @@
 # resources) and a batch of provider operations, the app's own PackageInfo and component
 # lookups (meta-data, <property>s), the activity service, started/bound/intent services, a manifest receiver, sticky
 # broadcasts (battery, the app's own, the connectivity state) and runtime-only ones, an
-# alarm's PendingIntent, a JobService run, the connectivity service, every system service by
+# alarm's PendingIntent, a JobService run (its notification posted, then removed as the job
+# ends), the connectivity service, every system service by
 # name and class, a CountDownTimer, an AppWidgetProvider's APPWIDGET_* broadcasts,
 # the inert launcher-apps service and media routers (an app's own user route added, selected,
 # its volume asked, removed), and a MediaBrowser on the app's own MediaBrowserService (root
@@ -76,7 +77,8 @@ D/Components: receiver com.example.components.PING context=App:true n=3
 D/Components: alarm same=true
 D/Components: receiver com.example.components.ALARM context=App:true n=4
 D/Components: job onStartJob id=9
-D/Components: job onDestroy
+D/Components: job notification npe=notification active=[77]
+D/Components: job onDestroy active=[]
 D/Components: sticky battery level=true scale=100 none=null app n=2
 D/Components: sticky first=android.net.conn.CONNECTIVITY_CHANGE
 D/Components: sticky receiver android.net.conn.CONNECTIVITY_CHANGE initial=true

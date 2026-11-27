@@ -48,8 +48,13 @@ public abstract class JobService extends android.app.Service {
     }
     public abstract boolean onStartJob(android.app.job.JobParameters params);
     public abstract boolean onStopJob(android.app.job.JobParameters params);
-    public final void setNotification(android.app.job.JobParameters p0, int p1, android.app.Notification p2, int p3) {
-        throw new droiduin.NotImplemented("android.app.job.JobService#setNotification(android.app.job.JobParameters,int,android.app.Notification,int)");
+    /**
+     * Posts {@code notification} for the running job, as on Android 14: it replaces the job's
+     * earlier one (a different id ends that one by its own end policy), and when the job ends
+     * {@code jobEndNotificationPolicy} keeps or removes it.
+     */
+    public final void setNotification(android.app.job.JobParameters params, int notificationId, android.app.Notification notification, int jobEndNotificationPolicy) {
+        mEngine.setNotification(params, notificationId, notification, jobEndNotificationPolicy);
     }
     /** Ignored: estimates only steer the system's network scheduling. */
     public final void updateEstimatedNetworkBytes(android.app.job.JobParameters params, long downloadBytes, long uploadBytes) {
