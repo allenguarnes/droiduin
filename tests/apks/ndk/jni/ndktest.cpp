@@ -1280,13 +1280,18 @@ extern "C" jstring Java_com_example_ndk_MainActivity_descriptor(JNIEnv *env, jcl
     // Names nobody maps still fail with NoSuchFieldError pending.
     jfieldID none = GetFieldID(env, FindClass(env, "java/io/FileDescriptor"), "nosuch", "I");
     bool thrown = ExceptionCheck(env);
+    // A lookup with that error still pending finds its class and leaves the error pending, as
+    // ART's and HotSpot's do (comScore's JUCE helpers never clear a failed GetMethodID).
+    jclass version = FindClass(env, "android/os/Build$VERSION");
+    bool kept = ExceptionCheck(env);
     ExceptionClear(env);
     jfieldID other = GetFieldID(env, FindClass(env, "java/lang/String"), "descriptor", "I");
     thrown = thrown && ExceptionCheck(env);
     ExceptionClear(env);
     char out[96];
-    snprintf(out, sizeof out, "main %s thread %s unmapped %s", here, t.got,
-             !none && !other && thrown ? "fail" : "found");
+    snprintf(out, sizeof out, "main %s thread %s unmapped %s, pending %s", here, t.got,
+             !none && !other && thrown ? "fail" : "found",
+             !version ? "hides the class" : kept ? "kept" : "lost");
     return NewStringUTF(env, out);
 }
 
@@ -1341,6 +1346,10 @@ extern "C" void Java_com_example_ndk_MainActivity_atExit(JNIEnv *env, jclass c, 
     __android_log_print(3, "Ndk", "virtual thread %d", IsVirtualThread(env, c));
     __cxa_atexit(exit_handler, (void *)7, &exit_dso);
     if (term) raise(15);
+}
+
+extern "C" void Java_com_example_ndk_MainActivity_crash(JNIEnv *env, jclass) {
+    fn<jmethodID (*)(JNIEnv *, jclass, const char *, const char *)>(env, 33)(env, 0, "run", "()V");
 }
 
 extern "C" jint JNI_OnLoad(JavaVM *vm, void *) {

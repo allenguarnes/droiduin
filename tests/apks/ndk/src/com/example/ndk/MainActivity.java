@@ -25,7 +25,8 @@ import java.io.IOException;
  * android.app.NativeActivity of libnativeactivity.so (EGL), under -Dndk.vulkan=1 the
  * VulkanActivity of libnativevulkan.so, and finishes. Under -Dndk.exit=1 it registers a
  * native exit handler and calls System.exit(3); under -Dndk.exit=term it registers one and
- * sends itself SIGTERM.
+ * sends itself SIGTERM; under -Dndk.exit=crash a native faults inside the JVM (GetMethodID on
+ * a null class).
  */
 public class MainActivity extends Activity {
     static final String TAG = "Ndk";
@@ -42,6 +43,9 @@ public class MainActivity extends Activity {
 
     /** Registers a native exit handler (__cxa_atexit); then raises SIGTERM if term. */
     static native void atExit(boolean term);
+
+    /** Calls GetMethodID with a null class: a fault in the JVM's code, which it reports. */
+    static native void crash();
 
     /** Overloads: bound by their long-form Java_ symbols. */
     static native int twice(int x);
@@ -146,6 +150,9 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         String exit = System.getProperty("ndk.exit");
+        if ("crash".equals(exit)) {
+            crash();
+        }
         if (exit != null) {
             boolean term = exit.equals("term");
             atExit(term);
