@@ -2,7 +2,7 @@
 //! `DT_NEEDED`, and what each of their symbols binds to.
 //!
 //! A lookup asks the translated functions first (libc: [`malloc`] when counting the app's
-//! allocations, [`bionic`], [`exit`], [`fortify`], [`stdio`], [`signal`],
+//! allocations, [`bionic`], [`exit`], [`fortify`], [`stdio`], [`procfs`], [`signal`],
 //! [`netdb`], [`sem`], [`thread`], [`pattern`], [`dl`]; [`log`]; libandroid and friends: [`android`], [`shared_memory`], [`hardware_buffer`],
 //! [`configuration`], [`bitmap`], [`image_decoder`], [`window`], [`activity`], [`looper`], [`input`],
 //! [`choreographer`], [`trace`], [`sensor`], [`font`], [`surface_control`]; [`egl`] (with [`buffer_texture`]); [`vulkan`]; [`opensles`]; [`media`]), refuses the names
@@ -40,6 +40,7 @@ mod media;
 mod netdb;
 mod opensles;
 mod pattern;
+mod procfs;
 mod sem;
 mod sensor;
 mod shared_memory;
@@ -202,6 +203,7 @@ pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
         .or_else(|| exit::lookup(name))
         .or_else(|| fortify::lookup(name))
         .or_else(|| stdio::lookup(name))
+        .or_else(|| procfs::lookup(name))
         .or_else(|| signal::lookup(name))
         .or_else(|| netdb::lookup(name))
         .or_else(|| sem::lookup(name))

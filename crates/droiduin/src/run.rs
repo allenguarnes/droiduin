@@ -240,7 +240,12 @@ pub fn run(args: &[String]) -> Result<()> {
     // Installs the app makes (its PackageInstaller, through the sandbox host) use the same
     // framework (see `install::install_for`).
     // SAFETY: the process is single-threaded here (no other thread reads the environment).
-    unsafe { env::set_var(install::FRAMEWORK_ENV, &framework) };
+    unsafe {
+        env::set_var(install::FRAMEWORK_ENV, &framework);
+        for (name, value) in ANDROID_ENVIRONMENT {
+            env::set_var(name, value);
+        }
+    }
     let app_dir = prefix.app_dir(&manifest.package);
     let libraries = manifest.library_jars(&framework)?;
     let class_path = class_path(&framework, &libraries);
@@ -493,6 +498,26 @@ fn process_setup(
     }
     Ok((role.index == 0).then_some(primary))
 }
+
+/// The environment Android's init gives every process (`init.environ.rc`), which apps and
+/// their native code read with `getenv` (NetEase's app protection builds a `std::string`
+/// from `getenv("ANDROID_ROOT")` unchecked). The paths are those the sandbox provides or,
+/// for the APEX roots, Android's fixed ones. Not set: the class path variables
+/// (`BOOTCLASSPATH`, ...), which would name jars that do not exist here.
+///
+/// Spec reference: AOSP `system/core/rootdir/init.environ.rc.in` @ android-15.0.0_r36.
+const ANDROID_ENVIRONMENT: [(&str, &str); 10] = [
+    ("ANDROID_BOOTLOGO", "1"),
+    ("ANDROID_ROOT", "/system"),
+    ("ANDROID_ASSETS", "/system/app"),
+    ("ANDROID_DATA", "/data"),
+    ("ANDROID_STORAGE", "/storage"),
+    ("ANDROID_ART_ROOT", "/apex/com.android.art"),
+    ("ANDROID_I18N_ROOT", "/apex/com.android.i18n"),
+    ("ANDROID_TZDATA_ROOT", "/apex/com.android.tzdata"),
+    ("EXTERNAL_STORAGE", "/sdcard"),
+    ("ASEC_MOUNTPOINT", "/mnt/asec"),
+];
 
 /// Set (to `1`) while detailed logs are on, for the app's processes and helpers.
 const VERBOSE_ENV: &str = "DROIDUIN_VERBOSE";

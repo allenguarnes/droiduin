@@ -678,12 +678,12 @@ fn map_segment(file: &File, p: &Phdr, bias: usize) -> Result<(), String> {
         }
     }
     if p.memsz > p.filesz {
-        if !writable {
-            return Err("read-only segment with zero-fill".into());
-        }
-        // Zero the rest of the last file page; the pages after it are fresh anonymous ones.
+        // As bionic (`ElfReader::LoadSegments`): the rest of the last file page is zeroed
+        // only in a writable segment (a read-only one keeps what the file has there), and the
+        // pages after it are fresh anonymous ones with the segment's protection. Packers
+        // ship a read-only segment larger than its file part and unpack into it later.
         let file_page_end = page_up(file_end);
-        if p.filesz > 0 && file_page_end > file_end {
+        if writable && p.filesz > 0 && file_page_end > file_end {
             // SAFETY: the tail of a writable page we just mapped.
             unsafe { ptr::write_bytes(file_end as *mut u8, 0, file_page_end - file_end) };
         }
