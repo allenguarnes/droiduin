@@ -74,7 +74,11 @@ impl Gen<'_, '_> {
         }
         .unwrap_or(owner);
         let owner = d.type_desc(owner);
-        let (owner, name) = (internal(&owner), d.str(m.name));
+        let (mut owner, name) = (internal(&owner), d.str(m.name));
+        if init && matches!(Self::ref_type(pre, args[0]), RefType::Uninit(_)) {
+            // The class `NewInstance` created instead, if any.
+            owner = redirect::new_class(owner).unwrap_or(owner);
+        }
         let mut desc = meta::method_descriptor(d, m.proto)?;
         if markers > 0 {
             for _ in 0..markers {
