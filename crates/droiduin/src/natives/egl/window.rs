@@ -283,6 +283,12 @@ pub(in crate::natives) fn swap(env: &mut JNIEnv, dpy: usize, surface: usize) -> 
         // SAFETY: the driver validates the handles.
         return unsafe { (f.eglSwapBuffers)(p(dpy), p(surface)) };
     };
+    if plan.sub.is_destroyed() {
+        // Android's abandoned surface (the SurfaceView's surface was destroyed): the swap
+        // fails, and is paced so a loop that ignores it doesn't spin.
+        std::thread::sleep(plan.sub.frame_interval(HEADLESS_FRAME));
+        return fail(BAD_SURFACE);
+    }
     let app_surface = surface;
     let surface = plan.real as jlong;
     if plan.zero_driver {

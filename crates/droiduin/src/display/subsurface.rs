@@ -22,8 +22,10 @@
 //! surface (no frame callbacks) still ticks at about the display rate instead of stalling. In
 //! a hidden window (`visibility`) the wait is [`HIDDEN_FRAME_TIMEOUT`] instead: nothing is
 //! shown, so a drawing loop slows to about one frame a second rather than drawing at the
-//! display rate in the background (Android stops it by destroying the surface), and the frame
-//! callback that comes once the window shows again ends the wait at once.
+//! display rate in the background, until the window's Activity stops and the framework
+//! destroys the surface, as Android does; the frame callback that comes once the window shows
+//! again ends the wait at once. A destroyed surface is Android's abandoned one: frames posted
+//! to it are dropped, its software buffers go at once, and EGL swaps on it fail.
 //! Buffers are never written while the compositor holds them (`wl_buffer.release`); a stream
 //! frame with no free buffer is dropped.
 //!
@@ -477,6 +479,23 @@ impl Subsurface {
     pub fn unmap_headless(&self) {
         self.dead.store(true, Ordering::Release);
         *self.placed.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.free_buffers();
+    }
+
+    /// Whether the surface was destroyed (unmapped for good, Android's abandoned surface):
+    /// producers draw nothing more, and EGL swaps on it fail.
+    pub fn is_destroyed(&self) -> bool {
+        self.dead.load(Ordering::Acquire)
+    }
+
+    /// Drops a destroyed surface's software buffers now, rather than when its last producer
+    /// lets go (a decoder or camera still outputting to it). Skipped while a producer holds
+    /// the lock (a frame wait of up to [`HIDDEN_FRAME_TIMEOUT`]); they go with the surface
+    /// then. An EGL window stays: the app's EGL surface may still use it.
+    fn free_buffers(&self) {
+        if let Ok(mut io) = self.io.try_lock() {
+            io.pixels = None;
+        }
     }
 
     /// Where a headless surface is placed; `None` before placing and after unmapping.
@@ -982,8 +1001,8 @@ impl Display {
         }
     }
 
-    /// Unmaps a subsurface for good. Its protocol objects go when the last handle drops (after
-    /// any EGL surface on it).
+    /// Unmaps a subsurface for good, dropping its software buffers. Its protocol objects go
+    /// when the last handle drops (after any EGL surface on it).
     pub fn destroy_subsurface(&mut self, sub: &Subsurface) {
         sub.dead.store(true, Ordering::Release);
         if let Some(wl) = &sub.wl
@@ -991,6 +1010,7 @@ impl Display {
         {
             role.destroy();
         }
+        sub.free_buffers();
     }
 }
 
