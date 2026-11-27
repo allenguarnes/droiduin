@@ -1,6 +1,7 @@
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.text.BoringLayout;
 import android.text.Layout;
@@ -41,6 +42,7 @@ public class TextTest {
 
     public static void main(String[] args) throws Exception {
         roboto();
+        android();
         shaping();
         layouts();
         dynamicLayout();
@@ -100,6 +102,55 @@ public class TextTest {
         Paint mono = new Paint(p);
         mono.setTypeface(Typeface.MONOSPACE);
         check("monospace widths equal", mono.measureText("iiii") == mono.measureText("WWWW"));
+    }
+
+    /**
+     * Values an Android 15 (API 35) emulator measures for the same paints: 12 sp at 420 dpi
+     * (31.5 px), 16 sp at 192 dpi (19.2 px), 12 and 14 sp at 192 dpi with letter spacing.
+     */
+    static void android() {
+        String s = "Settings and privacy";
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setTextSize(31.5f);
+        Rect r = new Rect();
+        p.getTextBounds(s, 0, s.length(), r);
+        check("android: measureText " + p.measureText(s) + ", bounds " + r.toShortString(),
+                p.measureText(s) == 278 && r.equals(new Rect(1, -24, 278, 7)));
+        float[] w = new float[12];
+        p.getTextWidths("Hello, World", w);
+        check("android: widths, kerned W " + w[7], w[0] == 22 && w[1] == 16 && w[6] == 8
+                && Math.abs(w[7] - 27.531f) < 0.002f && w[11] == 17);
+        Paint.FontMetricsInt fm = p.getFontMetricsInt();
+        check("android: font metrics int", fm.top == -34 && fm.ascent == -29
+                && fm.descent == 8 && fm.bottom == 9);
+        Paint bold = new Paint(p);
+        bold.setTypeface(Typeface.DEFAULT_BOLD);
+        check("android: bold " + bold.measureText(s), bold.measureText(s) == 283);
+        Paint serif = new Paint(p);
+        serif.setTypeface(Typeface.SERIF);
+        check("android: serif " + serif.measureText(s), serif.measureText(s) == 301);
+        Paint fake = new Paint(p);
+        fake.setFakeBoldText(true);
+        fake.getTextBounds(s, 0, s.length(), r);
+        check("android: fake bold " + fake.measureText(s) + ", bounds " + r.toShortString(),
+                fake.measureText(s) == 278 && r.equals(new Rect(1, -25, 279, 7)));
+        Paint spaced = new Paint(p);
+        spaced.setLetterSpacing(0.05f);
+        check("android: letter spaced " + spaced.measureText(s), spaced.measureText(s) == 308);
+        Paint ja = new Paint(p);
+        ja.setTextLocale(java.util.Locale.JAPAN);
+        String han = "\u4e2d\u6587\u6f22\u5b57\u65e5\u672c\u8a9e";
+        check("android: Han " + ja.measureText(han), ja.measureText(han) == 217);
+        Paint small = new Paint(Paint.ANTI_ALIAS_FLAG);
+        small.setTextSize(19.2f);
+        check("android: 19.2 px " + small.measureText(s), small.measureText(s) == 172);
+        // minikin's summing order decides where the ceiling lands.
+        small.setLetterSpacing(0.05f);
+        small.setTextSize(14.4f);
+        float a = small.measureText("iiiii lllll");
+        small.setTextSize(16.8f);
+        float b = small.measureText("iiiii lllll");
+        check("android: spaced ceilings " + a + ", " + b, a == 41 && b == 52);
     }
 
     static void shaping() {
