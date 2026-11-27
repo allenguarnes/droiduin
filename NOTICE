@@ -59,8 +59,12 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/util/DisplayMetrics.java            frameworks/base core/java/android/util/DisplayMetrics.java
   framework/src/android/content/res/TypedArray.java         frameworks/base core/java/android/content/res/TypedArray.java (+ XmlUtils helpers)
   framework/src/android/content/res/XmlBlock.java           frameworks/base core/java/android/content/res/XmlBlock.java
-  framework/src/android/content/res/ColorStateList.java     frameworks/base core/java/android/content/res/ColorStateList.java (+ StateSet)
+  framework/src/android/content/res/ColorStateList.java     frameworks/base core/java/android/content/res/ColorStateList.java (+ StateSet, lStar, theme application)
   framework/src/android/graphics/Color.java                 frameworks/base graphics/java/android/graphics/Color.java (int helpers, parseColor)
+  framework/src/android/content/res/FontScaleConverter{,Impl,Factory}.java  frameworks/base core/java/android/content/res/
+  framework/src/com/android/internal/graphics/ColorUtils.java  frameworks/base core/java/com/android/internal/graphics/ColorUtils.java
+  framework/src/com/android/internal/graphics/cam/{Cam,CamUtils,Frame,HctSolver}.java  frameworks/base core/java/com/android/internal/graphics/cam/
+  framework/src/android/os/LocaleList.java                  frameworks/base core/java/android/os/LocaleList.java (locale matching)
   framework/src/android/graphics/Insets.java                frameworks/base graphics/java/android/graphics/Insets.java
   framework/src/android/graphics/ImageDecoder.java          frameworks/base graphics/java/android/graphics/ImageDecoder.java
   framework/src/android/view/View.java                      frameworks/base core/java/android/view/View.java (selected logic)
