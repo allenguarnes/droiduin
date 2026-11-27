@@ -17,7 +17,11 @@ import java.util.function.Function;
  * <p>At hand-off the properties become a short op prologue (translation to the node's position,
  * its transform, clips, an alpha layer) replayed before the node's ops; see
  * {@link droiduin.graphics.Frame}. Elevation shadows are drawn when a reorder section
- * ({@link Canvas#enableZ}) draws the node; render effects draw the node through a layer. A
+ * ({@link Canvas#enableZ}) draws the node, as hwui's: under the node's transform, on its Z
+ * plane (tilted by X and Y rotations), its outline cut to the clip rect. A node projecting
+ * backwards ({@link #setProjectBackwards}) draws onto the nearest ancestor list that draws a
+ * projection receiver, right after that receiver, clipped to that list's node's outline
+ * ({@code replay/nodes.rs}). Render effects draw the node through a layer. A
  * compositing layer ({@link #setUseCompositingLayer}, and a view's layer) is kept between
  * frames as hwui's: replay re-renders it only when the node's content changes, and property
  * changes (transform, alpha, the layer paint) composite the kept image again.
@@ -26,6 +30,15 @@ public final class RenderNode {
     private static final AtomicLong sIds = new AtomicLong();
     /** Builds outline clip paths at hand-off, which runs under {@link DisplayList#HANDLE_LOCK}. */
     private static final Path sOutlinePath = new Path();
+    /** The clip rect as a path, and the shadow outline cut to it; same lock. */
+    private static final Path sClipPath = new Path();
+    private static final Path sShadowPath = new Path();
+    private static final RectF sBounds = new RectF();
+
+    /** {@code PROJECTION} flags ({@link Op}). */
+    private static final int PROJECT_BACKWARDS = 1;
+    private static final int PROJECTION_RECEIVER = 2;
+    private static final int PROJECTION_OUTLINE = 4;
 
     private final long mId = sIds.incrementAndGet();
     private final Function<DisplayList, Canvas> mCanvasFactory;
@@ -58,6 +71,9 @@ public final class RenderNode {
     private boolean mForceDarkAllowed = true;
     private boolean mProjectBackwards;
     private boolean mProjectionReceiver;
+    /** hwui's static and animation matrices (a parent's static transformation, a view animation), or null. */
+    private float[] mStaticMatrix;
+    private float[] mAnimationMatrix;
 
     /** Transform about the node's origin (pivot applied), Android order; see {@link #matrix}. */
     private final float[] mMatrix = {1, 0, 0, 0, 1, 0, 0, 0, 1};
@@ -279,6 +295,38 @@ public final class RenderNode {
 
     public boolean isPivotExplicitlySet() {
         return mPivotSet;
+    }
+
+    /**
+     * The matrix of a parent's static transformation (hidden AOSP {@code setStaticMatrix}),
+     * applied after the move to the node's position, before the animation matrix; null for none.
+     */
+    @Internal
+    public boolean setStaticMatrix(Matrix matrix) {
+        boolean c = matrix != null || mStaticMatrix != null;
+        mStaticMatrix = values(matrix, mStaticMatrix);
+        return c;
+    }
+
+    /**
+     * A view animation's matrix (hidden AOSP {@code setAnimationMatrix}), applied before the
+     * node's own transform; null for none.
+     */
+    @Internal
+    public boolean setAnimationMatrix(Matrix matrix) {
+        boolean c = matrix != null || mAnimationMatrix != null;
+        mAnimationMatrix = values(matrix, mAnimationMatrix);
+        return c;
+    }
+
+    /** {@code matrix}'s values, in {@code reuse} if not null; null for null or identity. */
+    private static float[] values(Matrix matrix, float[] reuse) {
+        if (matrix == null || matrix.isIdentity()) {
+            return null;
+        }
+        float[] m = reuse != null ? reuse : new float[9];
+        matrix.getValues(m);
+        return m;
     }
 
     public boolean setCameraDistance(float distance) {
@@ -630,10 +678,19 @@ public final class RenderNode {
     @Internal
     public void writeProperties(DisplayList p) {
         final float w = mRight - mLeft, h = mBottom - mTop;
+        writeProjection(p);
         if (mLeft != 0 || mTop != 0) {
             p.op(Op.TRANSLATE, 0, 8);
             p.f(mLeft);
             p.f(mTop);
+        }
+        if (mStaticMatrix != null) {
+            p.op(Op.CONCAT, 0, 36);
+            p.floats(mStaticMatrix, 0, 9);
+        }
+        if (mAnimationMatrix != null) {
+            p.op(Op.CONCAT, 0, 36);
+            p.floats(mAnimationMatrix, 0, 9);
         }
         float[] m = matrix();
         if (!mIdentity) {
@@ -715,6 +772,9 @@ public final class RenderNode {
             sb.append(" clipRect=").append(mClipRect.toShortString());
         }
         Outline o = mOutline;
+        if (mAnimationMatrix != null) {
+            sb.append(" animationMatrix");
+        }
         if (o != null && !o.isEmpty()) {
             sb.append(" outline=").append(o.mMode == Outline.MODE_PATH ? "path" : "rect "
                     + o.mRect.toShortString() + " radius " + o.mRadius)
@@ -754,9 +814,63 @@ public final class RenderNode {
     }
 
     /**
+     * The {@code PROJECTION} op (first in the prologue, when any flag is set): whether the
+     * node projects backwards or is a projection receiver, and, when its own list draws a
+     * receiver, its outline, which clips the nodes projected there (hwui
+     * {@code mProjectedOutline}).
+     */
+    private void writeProjection(DisplayList p) {
+        int flags = (mProjectBackwards ? PROJECT_BACKWARDS : 0)
+                | (mProjectionReceiver ? PROJECTION_RECEIVER : 0);
+        final Outline o = mOutline;
+        if (o != null && !o.isEmpty() && drawsReceiver()) {
+            flags |= PROJECTION_OUTLINE;
+        }
+        if (flags == 0) {
+            return;
+        }
+        p.op(Op.PROJECTION, 0, 4);
+        p.i(flags);
+        if ((flags & PROJECTION_OUTLINE) != 0) {
+            writeOutline(p, o.mMode == Outline.MODE_PATH ? o.mPath : null, o.mRect,
+                    Math.max(o.mRadius, 0));
+        }
+    }
+
+    /** Whether this node's recording draws a projection receiver. */
+    private boolean drawsReceiver() {
+        final DisplayList list = frameList();
+        if (list != null) {
+            for (int i = 0, n = list.nodeCount(); i < n; i++) {
+                if (list.nodeAt(i).mProjectionReceiver) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** An outline record: i kind, 0 round rect (f l t r b radius), 1 path. */
+    private static void writeOutline(DisplayList p, Path path, Rect r, float radius) {
+        if (path != null) {
+            p.i(1);
+            path.write(p);
+        } else {
+            p.i(0);
+            p.f(r.left);
+            p.f(r.top);
+            p.f(r.right);
+            p.f(r.bottom);
+            p.f(radius);
+        }
+    }
+
+    /**
      * The elevation shadow, drawn only when a reorder section draws the node (hwui
-     * {@code EndReorderBarrierDrawable}): in the node's transformed space, under the frame's
-     * light ({@link ShadowLight#beginFrame}), its alpha scaled by the node's and the outline's.
+     * {@code EndReorderBarrierDrawable::drawShadow}): in the node's transformed space, under the
+     * frame's light ({@link ShadowLight#beginFrame}), its alpha scaled by the node's and the
+     * outline's. The outline is cut to the clip rect when it reaches past it; under an X or Y
+     * rotation it lies on the node's tilted Z plane.
      */
     private void writeShadow(DisplayList p) {
         ShadowLight light = ShadowLight.frameLight();
@@ -765,27 +879,67 @@ public final class RenderNode {
             return;
         }
         Outline o = mOutline;
-        boolean path = o.mMode == Outline.MODE_PATH;
-        p.op(Op.DRAW_SHADOW, 1, path ? 36 : 56);
+        Path path = o.mMode == Outline.MODE_PATH ? o.mPath : null;
+        if (mHasClipRect) {
+            if (mClipRect.isEmpty()) {
+                return;
+            }
+            if (path == null) {
+                sOutlinePath.rewind();
+                sOutlinePath.addRoundRect(o.mRect.left, o.mRect.top, o.mRect.right,
+                        o.mRect.bottom, Math.max(o.mRadius, 0), Math.max(o.mRadius, 0),
+                        Path.Direction.CW);
+                path = sOutlinePath;
+            }
+            path.computeBounds(sBounds);
+            if (!(mClipRect.left <= sBounds.left && mClipRect.top <= sBounds.top
+                    && mClipRect.right >= sBounds.right && mClipRect.bottom >= sBounds.bottom)) {
+                sClipPath.rewind();
+                sClipPath.addRect(mClipRect.left, mClipRect.top, mClipRect.right,
+                        mClipRect.bottom, Path.Direction.CW);
+                sShadowPath.op(path, sClipPath, Path.Op.INTERSECT);
+                path = sShadowPath;
+            } else if (o.mMode != Outline.MODE_PATH) {
+                path = null;
+            }
+        }
+        p.op(Op.DRAW_SHADOW, 1, path != null ? 44 : 64);
         p.f(ShadowLight.frameX());
         p.f(ShadowLight.frameY());
-        p.f(light.z);
+        p.f(ShadowLight.frameZ());
         p.f(light.radius);
-        p.f(mElevation + mTranslationZ);
+        writeZPlane(p, mElevation + mTranslationZ);
         p.i(ShadowLight.scaleAlpha(mAmbientShadowColor, light.ambientAlpha * casterAlpha));
         p.i(ShadowLight.scaleAlpha(mSpotShadowColor, light.spotAlpha * casterAlpha));
         p.i(casterAlpha < 1 ? 1 : 0);
-        p.i(path ? 1 : 0);
-        if (path) {
-            o.mPath.write(p);
-        } else {
-            Rect r = o.mRect;
-            p.f(r.left);
-            p.f(r.top);
-            p.f(r.right);
-            p.f(r.bottom);
-            p.f(Math.max(o.mRadius, 0));
+        writeOutline(p, path, o.mRect, Math.max(o.mRadius, 0));
+    }
+
+    /**
+     * The shadow's Z plane {@code z = a·x + b·y + c} over the node's own coordinates: flat at
+     * {@code z} unless rotated about X or Y, then row 2 of hwui's 3D transform
+     * ({@code applyViewPropertyTransforms(.., true)}: translate(pivot + translation, z) ·
+     * rotateX · rotateY · rotateZ · scale · translate(-pivot)).
+     */
+    private void writeZPlane(DisplayList p, float z) {
+        if (mRotationX == 0 && mRotationY == 0) {
+            p.f(0);
+            p.f(0);
+            p.f(z);
+            return;
         }
+        matrix(); // resolves the pivot
+        double ax = Math.toRadians(mRotationX), ay = Math.toRadians(mRotationY);
+        double az = Math.toRadians(mRotationZ);
+        double cx = Math.cos(ax), sx = Math.sin(ax), sy = Math.sin(ay);
+        double cz = Math.cos(az), sz = Math.sin(az);
+        // Row 2 of Rx · Ry is (-cx·sy, sx, cx·cy); times Rz, its first two columns.
+        double r20 = -cx * sy * cz + sx * sz;
+        double r21 = cx * sy * sz + sx * cz;
+        double a = r20 * mScaleX, b = r21 * mScaleY;
+        p.f((float) a);
+        p.f((float) b);
+        p.f((float) (z - a * mPivotX - b * mPivotY));
     }
 
     private static void clipRect(DisplayList p, float l, float t, float r, float b) {

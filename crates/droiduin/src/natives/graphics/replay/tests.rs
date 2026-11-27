@@ -272,12 +272,15 @@ fn draws_node_shadows_only_in_reorder_sections() {
     let node = Ops::default();
     let mut prologue = Ops::default();
     prologue.op(op::TRANSLATE, 0).f(8.0).f(16.0);
+    // Slot 1: the Z plane's parameters, z = 0x + 0y + 8.
     prologue
         .op(op::DRAW_SHADOW, 1)
         .f(32.0)
         .f(-64.0)
         .f(200.0)
         .f(100.0)
+        .f(0.0)
+        .f(0.0)
         .f(8.0);
     prologue.i(0x40000000).i(0x80000000u32 as i32).i(1).i(0);
     prologue.f(0.0).f(0.0).f(16.0).f(16.0).f(0.0);
@@ -975,4 +978,130 @@ fn blurs_alpha_bitmaps_on_software_canvases() {
     assert!(red(&soft, 32) < 0x08, "{:x}", red(&soft, 32));
     // hwui (Ganesh): the destination rect blurs; the square inside it stays sharp.
     assert_eq!((red(&hard, 22), red(&hard, 25)), (0xFF, 0));
+}
+
+/// A section of two red 16x16 casters at x 8 and x 20 (overlapping), Z `za` and `zb`, light
+/// above the canvas; the red channel of the pixel inside the first, just left of the second.
+fn caster_pair(za: f32, zb: f32) -> u32 {
+    let mut root = Ops::default();
+    root.op(op::DRAW_COLOR, 0).i(0xFFFFFFFFu32 as i32).i(3);
+    root.op(op::REORDER_BEGIN, 0);
+    let patch = root.0.len();
+    root.i(-1);
+    root.op(op::DRAW_RENDER_NODE, 1).i(0);
+    root.op(op::DRAW_RENDER_NODE, 1).i(1);
+    let end = root.0.len() as i32;
+    root.op(op::REORDER_END, 0).i(2);
+    for node in 0..2 {
+        root.i(node);
+        for v in [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] {
+            root.f(v);
+        }
+    }
+    root.0[patch..patch + 4].copy_from_slice(&end.to_le_bytes());
+    let mut node = Ops::default();
+    node.paint(0, 0xFFFF0000, None);
+    node.op(op::DRAW_RECT, 0).f(0.0).f(0.0).f(16.0).f(16.0);
+    let prologue = |x: f32, z: f32| {
+        let mut p = Ops::default();
+        p.op(op::TRANSLATE, 0).f(x).f(16.0);
+        p.op(op::DRAW_SHADOW, 1).f(32.0).f(-64.0).f(200.0).f(100.0);
+        p.f(0.0).f(0.0).f(z);
+        p.i(0x40000000).i(0x80000000u32 as i32).i(0).i(0);
+        p.f(0.0).f(0.0).f(16.0).f(16.0).f(0.0);
+        p
+    };
+    let (pa, pb) = (prologue(8.0, za), prologue(20.0, zb));
+    let none = Ops::default();
+    let (refs, leaf) = ([1, 2], []);
+    let mut frame = [
+        list(&root, &refs, &none),
+        list(&node, &leaf, &pa),
+        list(&node, &leaf, &pb),
+    ];
+    frame[1].z = za;
+    frame[2].z = zb;
+    let (r, px) = render_frame(&frame);
+    assert_eq!(r, Ok(()));
+    px[24 * 64 + 19]
+}
+
+#[test]
+fn casters_at_one_height_shadow_together() {
+    // hwui SHADOW_DELTA: both shadows first, then both casters; the first stays clean red.
+    assert_eq!(caster_pair(8.0, 8.0), 0xFFFF0000);
+    // Further apart, the higher caster's shadow falls on the lower one.
+    let shaded = caster_pair(8.0, 16.0);
+    assert!(shaded >> 16 & 0xff < 0xff, "{shaded:08x}");
+}
+
+/// A `PROJECTION` op with `flags` and, for the outline flag, a `w` x `h` rect outline.
+fn projection(flags: i32, w: f32, h: f32) -> Ops {
+    let mut p = Ops::default();
+    p.op(op::PROJECTION, 0).i(flags);
+    if flags & 4 != 0 {
+        p.i(0).f(0.0).f(0.0).f(w).f(h).f(0.0);
+    }
+    p
+}
+
+#[test]
+fn projects_backwards_onto_the_ancestor_background() {
+    // Root (black) draws view P: its background node R (receiver, white over 64x32), then
+    // child C at (40, 8), clipped to 8x8, whose background node B projects backwards (a green
+    // circle of radius 20 around C's center) and whose content is a blue 8x8 square.
+    let mut root = Ops::default();
+    root.op(op::DRAW_COLOR, 0).i(0xFF000000u32 as i32).i(3);
+    root.op(op::DRAW_RENDER_NODE, 0).i(0);
+    let p_prologue = projection(4, 64.0, 32.0);
+    let mut p = Ops::default();
+    p.op(op::DRAW_RENDER_NODE, 0).i(0);
+    p.op(op::DRAW_RENDER_NODE, 0).i(1);
+    let r_prologue = projection(2, 0.0, 0.0);
+    let mut r = Ops::default();
+    r.paint(0, 0xFFFFFFFF, None);
+    r.op(op::DRAW_RECT, 0).f(0.0).f(0.0).f(64.0).f(32.0);
+    let mut c_prologue = Ops::default();
+    c_prologue.op(op::TRANSLATE, 0).f(40.0).f(8.0);
+    c_prologue
+        .op(op::CLIP_RECT, 0)
+        .f(0.0)
+        .f(0.0)
+        .f(8.0)
+        .f(8.0)
+        .i(1);
+    let mut c = Ops::default();
+    c.op(op::DRAW_RENDER_NODE, 0).i(0);
+    c.paint(0, 0xFF0000FF, None);
+    c.op(op::DRAW_RECT, 0).f(0.0).f(0.0).f(8.0).f(8.0);
+    let b_prologue = projection(3, 0.0, 0.0);
+    let mut b = Ops::default();
+    b.paint(0, 0xFF00FF00, None);
+    b.op(op::DRAW_CIRCLE, 0).f(4.0).f(4.0).f(20.0);
+    let (root_refs, p_refs, c_refs, leaf) = ([1], [2, 3], [4], []);
+    let none = Ops::default();
+    let mut frame = [
+        list(&root, &root_refs, &none),
+        list(&p, &p_refs, &p_prologue),
+        list(&r, &leaf, &r_prologue),
+        list(&c, &c_refs, &c_prologue),
+        list(&b, &leaf, &b_prologue),
+    ];
+    let (res, px) = render_frame(&frame);
+    assert_eq!(res, Ok(()));
+    let at = |x: usize, y: usize| px[y * 64 + x];
+    assert_eq!(at(30, 12), 0xFF00FF00, "projected past the child's clip");
+    assert_eq!(at(42, 10), 0xFF0000FF, "under the child's content");
+    assert_eq!(
+        at(44, 34),
+        0xFF000000,
+        "clipped to the receiver list's outline"
+    );
+    assert_eq!(at(4, 4), 0xFFFFFFFF, "outside the ripple");
+
+    // Not projecting, B draws in place, inside C's clip.
+    frame[4].prologue = &r_prologue.0;
+    let (res, px) = render_frame(&frame);
+    assert_eq!(res, Ok(()));
+    assert_eq!(px[12 * 64 + 30], 0xFFFFFFFF);
 }

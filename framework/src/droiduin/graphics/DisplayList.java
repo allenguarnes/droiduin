@@ -255,12 +255,12 @@ public final class DisplayList {
     }
 
     /** Recorded node table entries. */
-    int nodeCount() {
+    public int nodeCount() {
         return mNodeCount;
     }
 
     /** Node table entry {@code i}. */
-    RenderNode nodeAt(int i) {
+    public RenderNode nodeAt(int i) {
         return mNodes[i];
     }
 

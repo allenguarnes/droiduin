@@ -559,6 +559,13 @@ final class ViewMembersCheck {
         outer.addView(inner);
         ViewGroup content = a.findViewById(android.R.id.content);
         content.addView(outer);
+        // As on Android, a view invalidates its ancestors once laid out and drawn (one not yet
+        // drawn, with an invalidation pending since it was added, does nothing).
+        outer.measure(View.MeasureSpec.makeMeasureSpec(20, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(20, View.MeasureSpec.EXACTLY));
+        outer.layout(0, 0, 20, 20);
+        outer.draw(new android.graphics.Canvas(
+                android.graphics.Bitmap.createBitmap(20, 20, android.graphics.Bitmap.Config.ARGB_8888)));
         heard.setLength(0);
         leaf.invalidate();
         Log.d(TAG, "descendantInvalidated heard=" + heard.toString().trim()

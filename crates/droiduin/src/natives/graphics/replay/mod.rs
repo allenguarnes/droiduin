@@ -22,7 +22,9 @@
 //! `REORDER_BEGIN` / `REORDER_END` bound a reorder section (`Canvas.enableZ`), drawn as hwui's
 //! reorder barriers: the end op lists the section's nodes with their recorded matrices; nodes
 //! of negative Z draw at the begin op sorted by Z, those of non-zero Z are skipped in order,
-//! and those of positive Z draw at the end op sorted by Z (ties in recording order).
+//! and those of positive Z draw at the end op sorted by Z (ties in recording order), shadows of
+//! casters at about the same Z first. `PROJECTION` (first in a node's prologue) marks nodes
+//! drawn backwards onto an ancestor's background ([`nodes`]).
 //!
 //! Paint draws follow hwui's `SkiaCanvas::applyLooper`: a paint with a shadow layer draws the
 //! same thing first, offset, with the shadow paint (`BlurDrawLooper`: the shadow color replaces
@@ -64,7 +66,7 @@ use skia_safe::{
 
 use super::text::{self, Style};
 pub(crate) use layers::stats as layer_stats;
-use nodes::{Reordered, Z_EPSILON, draw_shadow, node_z};
+use nodes::{Projection, Reordered, Z_EPSILON, draw_shadow, node_z, skip_projection};
 use paint::{
     BLEND_MODES, STRIKE_THRU_TEXT_FLAG, Slot, UNDERLINE_TEXT_FLAG, read_color_filter, read_effect,
     sampling,
@@ -117,6 +119,7 @@ mod op {
     pub const LAYER: u8 = 36;
     pub const MODULATE_ALPHA: u8 = 37;
     pub const CONCAT_44: u8 = 38;
+    pub const PROJECTION: u8 = 39;
 }
 
 /// What a frame is replayed for.
@@ -208,6 +211,8 @@ struct Replayer {
     software: bool,
     /// Layers drawn in place, not kept (`Target::Dump`).
     dumping: bool,
+    /// The frame's backward projections.
+    projection: Projection,
 }
 
 impl Default for Replayer {
@@ -230,6 +235,7 @@ impl Default for Replayer {
             alphas: Vec::new(),
             software: false,
             dumping: false,
+            projection: Projection::default(),
         }
     }
 }
@@ -280,6 +286,7 @@ pub(crate) fn replay_frame(
         r.alphas.clear();
         r.software = target == Target::Bitmap;
         r.dumping = target == Target::Dump;
+        r.projection.prepare(frame);
         if !r.dumping {
             r.layers.begin(root.id);
         }
@@ -709,23 +716,17 @@ impl Replayer {
                 let scope = &mut self.scopes[self.depth];
                 if scope.in_section {
                     scope.in_section = false;
-                    let section = std::mem::take(&mut scope.section);
-                    let result = self.draw_reordered(
-                        &section,
-                        |z| z > Z_EPSILON,
-                        true,
-                        frame,
-                        list,
-                        canvas,
-                        initial,
-                    );
-                    self.scopes[self.depth].section = section;
-                    result?;
+                    self.reorder_end(frame, list, canvas, initial)?;
                 }
             }
-            op::DRAW_SHADOW => {
-                draw_shadow(rd, canvas, arg == 0 || self.z_section, self.light.as_ref())?
-            }
+            op::DRAW_SHADOW => draw_shadow(
+                rd,
+                canvas,
+                arg,
+                arg == 0 || self.z_section,
+                self.light.as_ref(),
+            )?,
+            op::PROJECTION => skip_projection(rd)?,
             op::SAVE_LAYER_EFFECT => {
                 let bounds = rd.rect()?;
                 let paint = read_layer_paint(rd)?;

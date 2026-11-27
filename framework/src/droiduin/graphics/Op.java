@@ -40,7 +40,9 @@ package droiduin.graphics;
  * DRAW_SHADOW         f lightX lightY lightZ lightRadius (device px) z, i ambientArgb, i spotArgb,
  *                     i transparentOccluder, i kind: 0 round rect (f l t r b radius), 1 path
  *                     (path); Skia's ambient + spot shadow of that outline. Slot 1 (a render
- *                     node's prologue): drawn only when the node is drawn in a reorder section
+ *                     node's prologue): drawn only when the node is drawn in a reorder section,
+ *                     and z is three floats a b c, the plane z = a*x + b*y + c (hwui's Z
+ *                     parameters)
  * SAVE_LAYER_EFFECT   f l t r b, i alpha, i blendMode + 1 (0 src-over), colorFilter, effect;
  *                     a layer composited with that alpha, mode and filter through the
  *                     effect's image filter
@@ -70,7 +72,14 @@ package droiduin.graphics;
  * REORDER_END         i n, then n x (i node, f[9] matrix at its draw); the section's render
  *                     nodes. Nodes of non-zero Z are skipped at their DRAW_RENDER_NODE; those
  *                     of positive Z draw here sorted by Z (ties in order), with shadows, each
- *                     under the list's initial matrix times its recorded one
+ *                     under the list's initial matrix times its recorded one; the shadows of
+ *                     casters within 0.1 of the previous one's Z draw before those casters
+ * PROJECTION          i flags (1 project backwards, 2 projection receiver, 4 outline), then
+ *                     with flag 4 an outline: i kind, 0 round rect (f l t r b radius), 1 path
+ *                     (path). Only first in a render node's prologue: a node projecting
+ *                     backwards draws right after the receiver drawn by its nearest ancestor
+ *                     list that draws one (not its parent's), clipped to that list's node's
+ *                     outline (flag 4), as hwui's projection
  * PAINT               paint record, defines slot:
  *                     i argb, i flags (Paint flags), i style | cap << 2 | join << 4 | align << 6
  *                     | (blendMode + 1) << 8, f strokeWidth miter textSize textScaleX textSkewX
@@ -144,6 +153,7 @@ public final class Op {
     public static final int LAYER = 36;
     public static final int MODULATE_ALPHA = 37;
     public static final int CONCAT_44 = 38;
+    public static final int PROJECTION = 39;
 
     public static final int VERB_MOVE = 0;
     public static final int VERB_LINE = 1;
