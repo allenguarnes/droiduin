@@ -264,7 +264,9 @@ case $seq in
 esac
 gone=$(sed -n 's/^D\/Gl: gl surfaceDestroyed #1, gl frames \([0-9]*\)$/\1/p' "$hidden")
 back=$(sed -n 's/^D\/Gl: gl surfaceCreated #2, gl frames \([0-9]*\)$/\1/p' "$hidden")
-[ -n "$gone" ] && [ "$gone" = "$back" ] ||
+# GLSurfaceView's own surfaceCreated restarts its GL thread before the app's callback logs,
+# so one new frame may land in between; drawing while hidden (seconds at 60 Hz) adds dozens.
+[ -n "$gone" ] && [ -n "$back" ] && [ $((back - gone)) -ge 0 ] && [ $((back - gone)) -le 1 ] ||
     fail "hidden window: the GL view drew without a surface (frames $gone, then $back)" "$hidden"
 grep -q '^D/Gl: gl center again #ff9800' "$hidden" ||
     fail "hidden window: the GL view doesn't draw its triangle again" "$hidden"
