@@ -1,0 +1,96 @@
+#!/bin/sh
+# Opt-in test of droiduin-hub's pages inside a headless cage (tools/wl-inject), in a prefix
+# under target/ with host settings off (DROIDUIN_HOST=none) and a private D-Bus session with
+# no service activation (tests/hub/bus.conf). The prefix lists four packages (no APKs):
+# two apps (desktop entries under its XDG_DATA_HOME), an add-on one of them installed, and
+# microG's package as installed by its component; the apps' exit records date their last
+# runs.
+#
+# Screenshots of every page, light and dark, at 1100x700, and of two pages in a narrow
+# window (720x600), go to target/hub-tests/pages/<theme>-<page>.png (PAGES_SHOTS=DIR puts
+# them elsewhere, for before/after comparisons).
+#
+# Also checks the version: `droiduin-hub --version` says what `droiduin --version` does,
+# the workspace version with the short commit after it in a git checkout.
+#
+# Skips when cage is missing. Not part of tests/gate.sh.
+set -eu
+self=$(realpath "$0")
+cd "$(dirname "$self")/../.."
+command -v cage > /dev/null || { echo "skip: cage not installed"; exit 0; }
+if [ -z "${HUB_PAGES_SESSION:-}" ]; then
+    HUB_PAGES_SESSION=1 exec dbus-run-session --config-file=tests/hub/bus.conf -- sh "$self"
+fi
+
+sh tests/build.sh -p hub -p droiduin -p speech -p wl-inject
+
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+commit=$(git rev-parse --short HEAD 2> /dev/null) && version=$version-$commit
+[ "$(target/debug/droiduin --version)" = "droiduin $version" ] ||
+    { echo "FAIL: droiduin --version: $(target/debug/droiduin --version), want $version" >&2; exit 1; }
+[ "$(target/debug/droiduin-hub --version)" = "droiduin-hub $version" ] ||
+    { echo "FAIL: droiduin-hub --version: $(target/debug/droiduin-hub --version)" >&2; exit 1; }
+
+root=$PWD/target/hub-tests/pages
+shots=${PAGES_SHOTS:-$root}
+rm -rf "$root/prefix" "$root/xdg" "$root/config" "$root/config-dirs" "$root"/*.log "$root"/*.steps
+mkdir -p "$root/prefix/data/system" "$root/xdg/applications" "$root/config" "$root/config-dirs" "$shots"
+now=$(date +%s)000
+{
+    printf 'org.example.notes\t3\t2.4.1\tNotes\t/nonexistent.apk\t%s\n' "$now"
+    printf 'com.example.atlas\t7\t1.0\tAtlas Maps\t/nonexistent.apk\t%s\n' "$now"
+    printf 'com.example.atlas.offline\t1\t1.0\tAtlas offline regions\t/nonexistent.apk\t%s\tcom.example.atlas\n' "$now"
+    printf 'com.google.android.gms\t1\t0.3.6\tmicroG Services\t/nonexistent.apk\t%s\tdroiduin-component\n' "$now"
+} > "$root/prefix/data/system/packages.list"
+for p in org.example.notes com.example.atlas; do
+    printf '[Desktop Entry]\nType=Application\nName=%s\nExec=true\n' "$p" \
+        > "$root/xdg/applications/droiduin-$p.desktop"
+    mkdir -p "$root/prefix/data/data/$p"
+done
+mkdir -p "$root/xdg/icons/hicolor/48x48/apps"
+cp tests/compat/mihon/icon.png "$root/xdg/icons/hicolor/48x48/apps/droiduin-com.example.atlas.png"
+# Atlas ran an hour ago, Notes a day ago.
+echo 'status 0' > "$root/prefix/data/data/com.example.atlas/.droiduin_exit"
+touch -d '1 hour ago' "$root/prefix/data/data/com.example.atlas/.droiduin_exit"
+echo 'status 0' > "$root/prefix/data/data/org.example.notes/.droiduin_exit"
+touch -d '1 day ago' "$root/prefix/data/data/org.example.notes/.droiduin_exit"
+printf '\n[app."org.example.notes"]\nlocation = "allow"\ndeclared = "location camera"\n' \
+    > "$root/prefix/data/system/permissions.toml"
+
+hub_env="DROIDUIN_HOST=none DROIDUIN_ROOT=$root/prefix XDG_DATA_HOME=$root/xdg \
+    XDG_CONFIG_HOME=$root/config XDG_CONFIG_DIRS=$root/config-dirs \
+    DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS DROIDUIN_AUDIO=null \
+    DROIDUIN_SPEECH_FAKE_ENGINE=1 DROIDUIN_SPEECHD_SOCKET=$root/no-speechd.sock"
+# The speech helper the Speech page starts (detached; found by its prefix).
+trap 'for p in $(pgrep -f "droiduin-speech --listen-fd [0-9]* --prefix $root/" || true); do
+        kill "$p" 2> /dev/null || true
+    done' EXIT
+
+# shot NAME SIZE PAGE: opens the hub at PAGE in a SIZE window and saves NAME.png.
+shot() {
+    cat > "$root/$1.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait 800
+screenshot $shots/$1.png
+EOF
+    # shellcheck disable=SC2086 # hub_env is a list of assignments
+    target/debug/wl-inject --size "$2" --log "$root/$1.log" --script "$root/$1.steps" -- \
+        env $hub_env target/debug/droiduin-hub --page "$3" || {
+        echo "FAIL: wl-inject failed ($1); hub log:" >&2
+        grep -A20 '^hub:\|panicked' "$root/$1.log" >&2 || true
+        exit 1
+    }
+}
+
+settings=$root/prefix/data/system/settings.toml
+for theme in light dark; do
+    printf '[droiduin]\nnight_mode = "%s"\n' "$theme" > "$settings"
+    for page in apps app:org.example.notes app:com.example.atlas.offline privacy links \
+        appearance windows speech developer components about; do
+        shot "$theme-$(echo "$page" | tr : -)" 1100x700 "$page"
+    done
+done
+printf '[droiduin]\nnight_mode = "light"\n' > "$settings"
+shot narrow-apps 720x600 apps
+shot narrow-privacy 720x600 privacy
+echo "ok: hub pages ($shots)"

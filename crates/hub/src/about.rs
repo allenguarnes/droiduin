@@ -1,7 +1,6 @@
-//! The About page: the logo, the version, where Droiduin keeps its data, and whether the
-//! prefix has the framework apps need.
-
-use std::process::Command;
+//! The About page: the logo, the version (`crate::VERSION`, the one `droiduin --version`
+//! shows: `0.1.0`, or `0.1.0-<commit>` for a build from a git checkout), where Droiduin keeps
+//! its data, and whether the prefix has the framework apps need.
 
 use gpui::{
     Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div, px,
@@ -28,15 +27,6 @@ impl AboutPage {
     pub fn new(prefix: &Prefix) -> AboutPage {
         let root = &prefix.root;
         let droiduin = paths::droiduin();
-        // Falls back to the hub's own version when the CLI is missing.
-        let version = Command::new(&droiduin)
-            .arg("--version")
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .map(|v| v.trim().trim_start_matches("droiduin ").to_owned())
-            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
         let framework = [
             "system/framework/framework.jar",
             "system/framework/framework-res.apk",
@@ -45,7 +35,7 @@ impl AboutPage {
         .map(|rel| (rel, root.join(rel).exists()))
         .to_vec();
         AboutPage {
-            version: format!("Version {version}").into(),
+            version: format!("Version {}", crate::VERSION).into(),
             rows: vec![
                 ("Data folder", paths::tilde(root)),
                 ("Command-line tool", paths::tilde(&droiduin)),

@@ -133,11 +133,13 @@ framework-res.apk, fonts/) to <prefix>/system/framework, which run and install u
 binary (target/framework for a cargo build). A droiduin-hub beside this binary is installed
 too, with a desktop entry.";
 
+include!(concat!(env!("OUT_DIR"), "/version.rs"));
+
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("--version" | "-V") => {
-            println!("droiduin {}", env!("CARGO_PKG_VERSION"));
+            println!("droiduin {VERSION}");
             Ok(())
         }
         Some("accounts") => accounts::run(&args[1..]),

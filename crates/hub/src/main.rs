@@ -20,6 +20,8 @@
 //! `components:natural`) arrive this way. `--install` without an APK (the desktop entry's
 //! `--install %f` launched from the menu) opens the hub.
 //!
+//! `droiduin-hub --version` prints the version `droiduin --version` does.
+//!
 //! One hub per prefix (`prefix::instance`, `hub.sock` in the prefix): a later `droiduin-hub`
 //! hands its arguments to the running one, which installs and switches page as if it had been
 //! started with them, raises its window, and exits.
@@ -73,6 +75,8 @@ use crate::{
     tts::{GetNaturalVoices, SpeechPage},
     windows::WindowsPage,
 };
+
+include!(concat!(env!("OUT_DIR"), "/version.rs"));
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Page {
@@ -290,7 +294,7 @@ fn apply_theme(prefs: &Entity<Prefs>, base: BaseFontSizes, cx: &mut App) {
     }
 }
 
-const USAGE: &str = "usage: droiduin-hub [--install APK] \
+const USAGE: &str = "usage: droiduin-hub --version | [--install APK] \
     [--page apps|app:<package>|privacy|links|preferences|windows|speech|developer|components|components:<entry>|play-services|about]";
 
 /// What the command line asks for.
@@ -403,12 +407,20 @@ fn serve(primary: prefix::instance::Primary) -> async_channel::Receiver<Args> {
 
 fn main() {
     let started = std::time::Instant::now();
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == "--version" || a == "-V")
+    {
+        println!("droiduin-hub {VERSION}");
+        return;
+    }
     // Before GPUI's renderer (wgpu: Vulkan, and GL over EGL) loads any driver; the apps the
     // hub starts inherit it.
     // SAFETY: no other thread runs yet.
     if let Some(gpu) = unsafe { gpu_driver::select() } {
         eprintln!("hub: GPU drivers for {gpu}");
     }
+    eprintln!("hub: version {VERSION}");
     let args = parse_args(std::env::args_os().skip(1)).unwrap_or_else(|e| {
         eprintln!("droiduin-hub: {e}\n{USAGE}");
         std::process::exit(2);
