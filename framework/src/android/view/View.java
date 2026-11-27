@@ -4696,7 +4696,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             scrollCache.scrollBar.setState(getDrawableState());
             scrollCache.scrollBar.setCallback(this);
         }
-        if (isHorizontalScrollBarEnabled() || isVerticalScrollBarEnabled()) {
+        if (scrollBarsWouldDraw(scrollCache.scrollBar)) {
             if (invalidate) {
                 postInvalidateOnAnimation();
             }
@@ -4716,6 +4716,17 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             return true;
         }
         return false;
+    }
+    /**
+     * Whether an enabled scroll bar would draw anything: a thumb (the content is longer than the
+     * view) or an always-drawn track. AOSP shows and fades bars that draw nothing too; skipping
+     * them changes no pixel and spares the frames of the fade (an idle WebView, a short list).
+     */
+    private boolean scrollBarsWouldDraw(android.widget.ScrollBarDrawable bar) {
+        return isVerticalScrollBarEnabled() && (bar.getAlwaysDrawVerticalTrack()
+                        || computeVerticalScrollRange() > computeVerticalScrollExtent())
+                || isHorizontalScrollBarEnabled() && (bar.getAlwaysDrawHorizontalTrack()
+                        || computeHorizontalScrollRange() > computeHorizontalScrollExtent());
     }
     public void bringToFront() {
         if (mParent != null) {

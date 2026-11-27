@@ -233,6 +233,10 @@ final class ViewDrawing {
         }
 
         // Elevated cards (outline from a ColorDrawable background), low in the canvas so the
+        // spot shadow would fall below them. Not attached to a window, views draw without render
+        // nodes (AOSP's software path), which casts no shadows: the probes find none. Attached
+        // views' shadows are checked by the views test (DrawPathCheck).
+        //
         // spot shadow falls visibly below them.
         View card = new View(context);
         card.setBackgroundColor(Color.WHITE);
@@ -249,6 +253,8 @@ final class ViewDrawing {
         probe(png, "order reversed", 20, 20);
         probe(png, "order z", 80, 20);
         Log.d(TAG, "order tap reversed=" + tap(reversed, 20, 20) + " z=" + tap(z, 20, 20));
+        // Not attached to a window, the views draw without render nodes (AOSP's software
+        // path), which never clips to the outline: the corner stays blue.
         probe(png, "outline clip corner", 121, 1);
         probe(png, "outline clip center", 140, 20);
         probe(png, "pill path corner", 2, 182);
@@ -301,7 +307,10 @@ final class ViewDrawing {
         RecordingCanvas rc = node.beginRecording();
         rc.drawColor(Color.WHITE);
         node.endRecording();
-        ShadowLight.beginFrame(context, 200, 0);
+        // The light over the middle of this 200 px wide canvas: half the display width minus the
+        // window's left edge.
+        ShadowLight.beginWindowFrame(context,
+                context.getResources().getDisplayMetrics().widthPixels / 2 - 100, 0);
         c.translate(20, 40);
         c.drawRenderNode(node); // outside a reorder section: no shadow
         c.translate(100, 0);
