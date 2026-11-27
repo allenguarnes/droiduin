@@ -603,7 +603,16 @@ public class AlertController {
             ((RecycleListView) mListView).setHasDecor(hasTopPanel, hasButtonPanel);
         }
 
-        // No scroll indicators (View.setScrollIndicators is not implemented).
+        // Update scroll indicators as needed.
+        if (!hasCustomPanel) {
+            final View content = mListView != null ? mListView : mScrollView;
+            if (content != null) {
+                final int indicators = (hasTopPanel ? View.SCROLL_INDICATOR_TOP : 0)
+                        | (hasButtonPanel ? View.SCROLL_INDICATOR_BOTTOM : 0);
+                content.setScrollIndicators(indicators,
+                        View.SCROLL_INDICATOR_TOP | View.SCROLL_INDICATOR_BOTTOM);
+            }
+        }
 
         final TypedArray a = mContext.obtainStyledAttributes(
                 null, styleable(mContext).ids, android.R.attr.alertDialogStyle, 0);
