@@ -71,15 +71,15 @@ play() {
 
 # Warm: launch until the AOT cache exists (the detached creation removes the training data
 # once done and holds the lock meanwhile).
-for _ in 1 2 3; do
-    play "$dir/warm.log" 8
+for warm in 1 2 3; do
+    play "$dir/warm-$warm.log" 8
     i=0
     while [ -e "$dir/prefix/data/app/$pkg/aot.aotconf" ] && [ $i -lt 600 ]; do
         sleep 0.2
         i=$((i + 1))
     done
     timeout 120 flock "$dir/prefix/data/app/$pkg/aot.lock" true 2> /dev/null || true
-    grep -q "recording the AOT cache\|no AOT cache yet" "$dir/warm.log" || break
+    grep -q "recording the AOT cache\|no AOT cache yet" "$dir/warm-$warm.log" || break
 done
 
 printf 'run\trss\tanon\tarenas\tarenas_res\tmmapped\tin_use\tfree_kept\tfree_res\tbitmaps\tjvm_malloc\trest\toutside\trss_max\tshown\tdropped\tcpu_pct\tlatency_us\n'
