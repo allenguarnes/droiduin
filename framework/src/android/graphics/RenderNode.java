@@ -679,7 +679,7 @@ public final class RenderNode {
             // (RenderNodeDrawable::setViewProperties; a render effect makes a layer anyway).
             p.op(Op.MODULATE_ALPHA, 0, 4);
             p.f(mAlpha);
-        } else if (mAlpha < 1) {
+        } else if (mAlpha < 1 && mRenderEffect == null) {
             // hwui's layer (promoted to one, RenderProperties::promotedToLayer) is the node's
             // size: what it draws outside its bounds is cut.
             p.op(Op.SAVE_LAYER_ALPHA, 0, 24);
@@ -691,7 +691,10 @@ public final class RenderNode {
             p.i(Math.round(255 * mAlpha));
         }
         if (mRenderEffect != null) {
-            Canvas.writeEffectLayer(p, 0, 0, w, h, null, mRenderEffect);
+            // One layer with the alpha in its paint, as hwui composites a node's layer: an
+            // alpha layer of the node's size around it would cut what the effect draws past
+            // the node (Compose's blurred shadows).
+            Canvas.writeEffectLayer(p, 0, 0, w, h, Math.round(255 * mAlpha), mRenderEffect);
         }
     }
 
