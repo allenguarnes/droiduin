@@ -199,10 +199,25 @@ mod tests {
 
     #[test]
     fn arenas_resident_follows_a_thread_arena() {
+        // The figure is the whole process's, and which arena a new thread gets depends on
+        // every other thread: the check runs alone, in a child process of this test binary.
+        const ALONE: &str = "DROIDUIN_TEST_ARENAS_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "natives::native_stats::tests::arenas_resident_follows_a_thread_arena",
+                ])
+                .args(["--test-threads=1", "--nocapture"])
+                .env(ALONE, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
         // A thread other than the first allocates from an arena of its own; 32 MiB of small
         // blocks (below any mmap threshold) written to are resident there until freed and
-        // trimmed. The figure is the process's: tests running alongside move it by a few MiB,
-        // so only half is required back.
+        // trimmed.
         std::thread::spawn(|| {
             let blocks: Vec<Vec<u8>> = (0..32768).map(|_| vec![1u8; 1024]).collect();
             let held = arenas_resident().unwrap();
