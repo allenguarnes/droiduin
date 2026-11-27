@@ -458,6 +458,18 @@ public class MainActivity extends Activity {
      * suggestions, setTextKeepState, select-all on focus and the onTextChanged and
      * onSelectionChanged hooks.
      */
+    /** Input filters (android:maxLength's among them) cut any new text, editable or not. */
+    private String filtered() {
+        android.text.InputFilter[] three = {new android.text.InputFilter.LengthFilter(3)};
+        TextView plain = new TextView(this);
+        plain.setFilters(three);
+        plain.setText("abcdef");
+        android.widget.EditText edit = new android.widget.EditText(this);
+        edit.setFilters(new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(0)});
+        edit.setText("abcdef");
+        return plain.getText() + "," + edit.getText().length();
+    }
+
     private void textStateMembers() {
         final StringBuilder hooks = new StringBuilder();
         android.widget.EditText edit = new android.widget.EditText(this) {
@@ -485,7 +497,7 @@ public class MainActivity extends Activity {
                 + edit.getPrivateImeOptions() + "," + info.privateImeOptions + " extras="
                 + noExtras + "," + info.extras.getInt("limit") + " suggestions="
                 + edit.isSuggestionsEnabled() + "," + new TextView(this).isSuggestionsEnabled()
-                + " imeTarget=" + edit.isInputMethodTarget());
+                + " imeTarget=" + edit.isInputMethodTarget() + " filtered=" + filtered());
 
         android.view.ActionMode.Callback callback = new android.view.ActionMode.Callback() {
             public boolean onCreateActionMode(android.view.ActionMode m, android.view.Menu menu) {

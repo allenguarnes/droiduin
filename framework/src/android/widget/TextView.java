@@ -186,6 +186,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
     /** Content width of a horizontally scrolling line when auto-sizing (AOSP). */
     private static final int VERY_WIDE = 1024 * 1024;
     private static final android.text.InputFilter[] NO_FILTERS = new android.text.InputFilter[0];
+    private static final android.text.Spanned EMPTY_SPANNED = new android.text.SpannedString("");
     private static final int DEFAULT_HIGHLIGHT_COLOR = 0x6633B5E5;
     /** {@code android:ellipsize="end"}. */
     private static final int ELLIPSIZE_END = 3;
@@ -617,6 +618,14 @@ public class TextView extends android.view.View implements android.view.ViewTree
     public void setText(CharSequence text, android.widget.TextView.BufferType type) {
         if (text == null) {
             text = "";
+        }
+        // AOSP: the filters (android:maxLength's LengthFilter among them) apply to any new
+        // text, editable or not.
+        for (android.text.InputFilter filter : mFilters) {
+            CharSequence out = filter.filter(text, 0, text.length(), EMPTY_SPANNED, 0, 0);
+            if (out != null) {
+                text = out;
+            }
         }
         if (type == BufferType.EDITABLE || getDefaultEditable() || mKeyListener != null) {
             android.text.Editable editable = mEditableFactory.newEditable(text);
