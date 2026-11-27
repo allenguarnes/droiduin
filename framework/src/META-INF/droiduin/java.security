@@ -5,23 +5,25 @@
 # SunJSSE and SunJCE, to take AES/GCM/NoPadding and PKIX; after SUN, SunRsaSign and SunEC
 # (which offer neither), so the lookups those three answer (SecureRandom, digests,
 # signatures) never wait for ours: the JDK makes a provider it doesn't know by name through a
-# ServiceLoader that makes every module's provider first. The JDK's own keep JDK 25's order;
-# AndroidKeyStore and AndroidCAStore come last, then AndroidOpenSSL (the platform TLS provider
-# Android registers, over SunJSSE: found by its class name, never first by algorithm).
+# ServiceLoader that makes every module's provider first. AndroidOpenSSL (the platform TLS
+# provider Android registers, over SunJSSE; it offers only SSLContext) comes before SunJSSE
+# too, so SSLContext.getInstance("TLS") and the default context are the platform's, with
+# Conscrypt's socket classes, as on Android. The JDK's own keep JDK 25's order;
+# AndroidKeyStore and AndroidCAStore come last.
 security.provider.1=SUN
 security.provider.2=SunRsaSign
 security.provider.3=SunEC
 security.provider.4=droiduin.security.GcmProvider
 security.provider.5=droiduin.security.TrustProvider
-security.provider.6=SunJSSE
-security.provider.7=SunJCE
-security.provider.8=SunJGSS
-security.provider.9=SunSASL
-security.provider.10=XMLDSig
-security.provider.11=SunPCSC
-security.provider.12=JdkLDAP
-security.provider.13=JdkSASL
-security.provider.14=SunPKCS11
-security.provider.15=droiduin.security.KeystoreProvider
-security.provider.16=droiduin.security.CaStoreProvider
-security.provider.17=com.android.org.conscrypt.OpenSSLProvider
+security.provider.6=com.android.org.conscrypt.OpenSSLProvider
+security.provider.7=SunJSSE
+security.provider.8=SunJCE
+security.provider.9=SunJGSS
+security.provider.10=SunSASL
+security.provider.11=XMLDSig
+security.provider.12=SunPCSC
+security.provider.13=JdkLDAP
+security.provider.14=JdkSASL
+security.provider.15=SunPKCS11
+security.provider.16=droiduin.security.KeystoreProvider
+security.provider.17=droiduin.security.CaStoreProvider

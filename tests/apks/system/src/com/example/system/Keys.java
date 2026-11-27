@@ -132,7 +132,7 @@ final class Keys {
 
     /**
      * The platform TLS provider, as libraries find it (grpc-okhttp: by class name among the
-     * providers): its contexts make sockets and engines; the default context stays SunJSSE's.
+     * providers): its contexts make sockets and engines; the default context is its own.
      */
     private static void platformTls() throws Exception {
         java.security.Provider p = java.security.Security.getProvider("AndroidOpenSSL");
