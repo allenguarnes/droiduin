@@ -622,6 +622,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private float mCameraDistance = 1280f * 8; // AOSP default: 1280 dp at density 1, times 8
     private float mRequestedFrameRate = Float.NaN;
     private float mFrameContentVelocity;
+    /** {@link #requestUnbufferedDispatch(int)}: input source classes to deliver unbatched. */
+    private int mUnbufferedInputSource;
     private long mUniqueDrawingId;
     private static final java.util.concurrent.atomic.AtomicLong sNextDrawingId =
             new java.util.concurrent.atomic.AtomicLong();
@@ -2787,6 +2789,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             mFloatingTreeObserver = null;
         }
         mWindowAttachCount++;
+        if (mUnbufferedInputSource != 0) {
+            info.setUnbufferedSource(this, mUnbufferedInputSource);
+        }
         if (mRunQueue != null) {
             mRunQueue.executeActions(info.handler);
             mRunQueue = null;
@@ -2842,6 +2847,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
         if (mOverlay != null) {
             mOverlay.getOverlayView().dispatchDetachedFromWindow();
+        }
+        if (mUnbufferedInputSource != 0) {
+            mAttachInfo.setUnbufferedSource(this, 0);
         }
         mAttachInfo = null;
     }
@@ -5345,11 +5353,33 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
         return scrolled;
     }
-    public final void requestUnbufferedDispatch(android.view.MotionEvent p0) {
-        throw new droiduin.NotImplemented("android.view.View#requestUnbufferedDispatch(android.view.MotionEvent)");
+    /**
+     * Asks for the rest of {@code event}'s gesture to be delivered unbatched: each pointer
+     * motion as it arrives instead of one batch per frame (AOSP sets
+     * {@code AttachInfo.mUnbufferedDispatchRequested}, which ViewRootImpl reads after the
+     * dispatch). Only a DOWN or MOVE from a pointer source, while attached, asks.
+     */
+    public final void requestUnbufferedDispatch(android.view.MotionEvent event) {
+        final int action = event.getAction();
+        if (mAttachInfo == null
+                || action != MotionEvent.ACTION_DOWN && action != MotionEvent.ACTION_MOVE
+                || !event.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) {
+            return;
+        }
+        mAttachInfo.unbufferedDispatchRequested = true;
     }
-    public final void requestUnbufferedDispatch(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#requestUnbufferedDispatch(int)");
+    /**
+     * Asks for events from {@code source} (input source classes) to reach the window
+     * unbatched while this view is attached; {@code SOURCE_CLASS_NONE} withdraws it.
+     */
+    public final void requestUnbufferedDispatch(int source) {
+        if (mUnbufferedInputSource == source) {
+            return;
+        }
+        mUnbufferedInputSource = source;
+        if (mAttachInfo != null) {
+            mAttachInfo.setUnbufferedSource(this, source);
+        }
     }
     public void resetPivot() {
         if (mPivotExplicit) {

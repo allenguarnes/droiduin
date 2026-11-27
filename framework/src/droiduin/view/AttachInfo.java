@@ -9,7 +9,7 @@ import android.view.ViewTreeObserver;
  * Window state shared by every view attached to one {@link ViewRoot} (AOSP
  * {@code View.AttachInfo}): the main-thread Handler that {@code View.post} uses, the root
  * view, the window's {@link ViewTreeObserver} and display, window focus, visibility and touch
- * mode, and the key dispatcher state.
+ * mode, the key dispatcher state, and the views' requests for unbatched input.
  */
 public final class AttachInfo {
     public final ViewRoot root;
@@ -39,6 +39,59 @@ public final class AttachInfo {
      * ({@link ViewRoot#setWindowStopped}).
      */
     public int windowVisibility = View.VISIBLE;
+    /**
+     * Set by {@code View.requestUnbufferedDispatch(MotionEvent)} during a pointer dispatch:
+     * the rest of that gesture goes unbatched ({@link ViewRoot#dispatchTouch}).
+     */
+    public boolean unbufferedDispatchRequested;
+    /** Attached views that asked for unbatched sources, and the sources each asked for. */
+    private final java.util.ArrayList<View> mUnbufferedViews = new java.util.ArrayList<>(1);
+    private int[] mUnbufferedSources = new int[1];
+
+    /**
+     * Records {@code View.requestUnbufferedDispatch(int)} for an attached view; 0 forgets
+     * it (also on detach).
+     */
+    public void setUnbufferedSource(View view, int source) {
+        int i = mUnbufferedViews.indexOf(view);
+        if (source == 0) {
+            if (i >= 0) {
+                final int last = mUnbufferedViews.size() - 1;
+                mUnbufferedSources[i] = mUnbufferedSources[last];
+                mUnbufferedViews.set(i, mUnbufferedViews.get(last));
+                mUnbufferedViews.remove(last);
+            }
+            return;
+        }
+        if (i < 0) {
+            i = mUnbufferedViews.size();
+            mUnbufferedViews.add(view);
+            if (i == mUnbufferedSources.length) {
+                mUnbufferedSources = java.util.Arrays.copyOf(mUnbufferedSources, i * 2);
+            }
+        }
+        mUnbufferedSources[i] = source;
+    }
+
+    /**
+     * The input sources the window delivers unbatched, as AOSP's ViewGroup
+     * {@code onDescendantUnbufferedRequested} folds them up to the root: pointer sources any
+     * attached view asked for (pointer events need not go to the focused view), other sources
+     * only those the views on the focus path asked for.
+     */
+    public int unbufferedSource() {
+        int source = 0;
+        for (int i = 0, n = mUnbufferedViews.size(); i < n; i++) {
+            final int s = mUnbufferedSources[i];
+            if ((s & android.view.InputDevice.SOURCE_CLASS_POINTER) != 0) {
+                source |= android.view.InputDevice.SOURCE_CLASS_POINTER;
+            }
+            if (mUnbufferedViews.get(i).hasFocus()) {
+                source |= s & ~android.view.InputDevice.SOURCE_CLASS_POINTER;
+            }
+        }
+        return source;
+    }
 
     AttachInfo(ViewRoot root, Handler handler, View rootView) {
         this.root = root;

@@ -65,6 +65,8 @@ public final class ViewRoot implements ViewParent {
 
     private final View mView;
     private final AttachInfo mAttachInfo;
+    /** A view asked for the current gesture's motions unbatched ({@link #dispatchTouch}). */
+    private boolean mUnbufferedGesture;
     private final Frames mFrames;
     private final Runnable mTraversalRunnable = new Runnable() {
         @Override
@@ -756,20 +758,44 @@ public final class ViewRoot implements ViewParent {
     // ---------------------------------------------------------------------------------------
     // Input
 
-    /** Delivers a touch or pointer event to the window (Activity, then the tree). */
+    /**
+     * Delivers a touch or pointer event to the window (Activity, then the tree). A view that
+     * calls {@code requestUnbufferedDispatch(MotionEvent)} during it makes the rest of the
+     * gesture unbatched, until its UP or CANCEL (AOSP ViewRootImpl
+     * {@code mUnbufferedInputDispatch}).
+     */
     public boolean dispatchTouch(MotionEvent event) {
         if (!mAdded || mFirst) {
             return false;
         }
         final long start = FrameStats.ENABLED ? System.nanoTime() : 0;
-        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+        final int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
             ensureTouchMode(true);
+            mUnbufferedGesture = false;
         }
+        mAttachInfo.unbufferedDispatchRequested = false;
         final boolean handled = mView.dispatchTouchEvent(event);
+        if (mAttachInfo.unbufferedDispatchRequested) {
+            mAttachInfo.unbufferedDispatchRequested = false;
+            mUnbufferedGesture = true;
+        }
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            mUnbufferedGesture = false;
+        }
         if (FrameStats.ENABLED) {
             FrameStats.input(System.nanoTime() - start);
         }
         return handled;
+    }
+
+    /**
+     * Whether motions from {@code source} go to the window as they arrive instead of in one
+     * batch per frame: a view asked for it for the current gesture or for the source
+     * ({@code View.requestUnbufferedDispatch}).
+     */
+    public boolean unbufferedDispatch(int source) {
+        return mUnbufferedGesture || (mAttachInfo.unbufferedSource() & source) != 0;
     }
 
     /**
