@@ -117,7 +117,11 @@ public abstract class ContentResolver {
         return provider.applyBatch(p0, p1);
     }
     public final int bulkInsert(android.net.Uri p0, android.content.ContentValues[] p1) {
-        return provider(p0).bulkInsert(p0, p1);
+        try {
+            return provider(p0).bulkInsert(p0, p1);
+        } catch (droiduin.app.DeadProviderException e) {
+            return 0; // AOSP: the provider's process died
+        }
     }
     public final android.os.Bundle call(android.net.Uri p0, String p1, String p2, android.os.Bundle p3) {
         return call(p0.getAuthority(), p1, p2, p3);
@@ -129,7 +133,11 @@ public abstract class ContentResolver {
         if (provider == null) {
             throw new IllegalArgumentException("Unknown authority " + p0);
         }
-        return provider.call(p0, p1, p2, p3);
+        try {
+            return provider.call(p0, p1, p2, p3);
+        } catch (droiduin.app.DeadProviderException e) {
+            return null; // AOSP: the provider's process died
+        }
     }
     @Deprecated public void cancelSync(android.net.Uri p0) {
         // Nothing ever syncs.
@@ -142,13 +150,25 @@ public abstract class ContentResolver {
     }
     public final android.net.Uri canonicalize(android.net.Uri p0) {
         ContentProvider provider = droiduin.app.Providers.get(p0.getAuthority());
-        return provider != null ? provider.canonicalize(p0) : null;
+        try {
+            return provider != null ? provider.canonicalize(p0) : null;
+        } catch (droiduin.app.DeadProviderException e) {
+            return null; // AOSP: the provider's process died
+        }
     }
     public final int delete(android.net.Uri p0, String p1, String[] p2) {
-        return provider(p0).delete(p0, p1, p2);
+        try {
+            return provider(p0).delete(p0, p1, p2);
+        } catch (droiduin.app.DeadProviderException e) {
+            return -1; // AOSP: the provider's process died
+        }
     }
     public final int delete(android.net.Uri p0, android.os.Bundle p1) {
-        return provider(p0).delete(p0, p1);
+        try {
+            return provider(p0).delete(p0, p1);
+        } catch (droiduin.app.DeadProviderException e) {
+            return -1; // AOSP: the provider's process died
+        }
     }
     @Deprecated public static android.content.SyncInfo getCurrentSync() {
         return null;
@@ -177,7 +197,11 @@ public abstract class ContentResolver {
     }
     public String[] getStreamTypes(android.net.Uri p0, String p1) {
         ContentProvider provider = droiduin.app.Providers.get(p0.getAuthority());
-        return provider != null ? provider.getStreamTypes(p0, p1) : null;
+        try {
+            return provider != null ? provider.getStreamTypes(p0, p1) : null;
+        } catch (droiduin.app.DeadProviderException e) {
+            return null; // AOSP: the provider's process died
+        }
     }
     public static android.content.SyncAdapterType[] getSyncAdapterTypes() {
         return new android.content.SyncAdapterType[0];
@@ -191,16 +215,28 @@ public abstract class ContentResolver {
             return null;
         }
         ContentProvider provider = droiduin.app.Providers.get(p0.getAuthority());
-        return provider != null ? provider.getType(p0) : null;
+        try {
+            return provider != null ? provider.getType(p0) : null;
+        } catch (droiduin.app.DeadProviderException e) {
+            return null; // AOSP: the provider's process died
+        }
     }
     public final android.content.ContentResolver.MimeTypeInfo getTypeInfo(String p0) {
         throw new droiduin.NotImplemented("android.content.ContentResolver#getTypeInfo(java.lang.String)");
     }
     public final android.net.Uri insert(android.net.Uri p0, android.content.ContentValues p1) {
-        return provider(p0).insert(p0, p1);
+        try {
+            return provider(p0).insert(p0, p1);
+        } catch (droiduin.app.DeadProviderException e) {
+            return null; // AOSP: the provider's process died
+        }
     }
     public final android.net.Uri insert(android.net.Uri p0, android.content.ContentValues p1, android.os.Bundle p2) {
-        return provider(p0).insert(p0, p1, p2);
+        try {
+            return provider(p0).insert(p0, p1, p2);
+        } catch (droiduin.app.DeadProviderException e) {
+            return null; // AOSP: the provider's process died
+        }
     }
     public static boolean isSyncActive(android.accounts.Account p0, String p1) {
         return false;
@@ -367,11 +403,19 @@ public abstract class ContentResolver {
     public final android.database.Cursor query(android.net.Uri p0, String[] p1, android.os.Bundle p2, android.os.CancellationSignal p3) {
         java.util.Objects.requireNonNull(p0, "uri");
         ContentProvider provider = droiduin.app.Providers.get(p0.getAuthority());
-        return provider != null ? provider.query(p0, p1, p2, p3) : null;
+        try {
+            return provider != null ? provider.query(p0, p1, p2, p3) : null;
+        } catch (droiduin.app.DeadProviderException e) {
+            return null; // AOSP: the provider's process died
+        }
     }
     public final boolean refresh(android.net.Uri p0, android.os.Bundle p1, android.os.CancellationSignal p2) {
         ContentProvider provider = droiduin.app.Providers.get(p0.getAuthority());
-        return provider != null && provider.refresh(p0, p1, p2);
+        try {
+            return provider != null && provider.refresh(p0, p1, p2);
+        } catch (droiduin.app.DeadProviderException e) {
+            return false; // AOSP: the provider's process died
+        }
     }
     public final void registerContentObserver(android.net.Uri p0, boolean p1, android.database.ContentObserver p2) {
         synchronized (sObservers) {
@@ -432,10 +476,18 @@ public abstract class ContentResolver {
         }
     }
     public final int update(android.net.Uri p0, android.content.ContentValues p1, String p2, String[] p3) {
-        return provider(p0).update(p0, p1, p2, p3);
+        try {
+            return provider(p0).update(p0, p1, p2, p3);
+        } catch (droiduin.app.DeadProviderException e) {
+            return -1; // AOSP: the provider's process died
+        }
     }
     public final int update(android.net.Uri p0, android.content.ContentValues p1, android.os.Bundle p2) {
-        return provider(p0).update(p0, p1, p2);
+        try {
+            return provider(p0).update(p0, p1, p2);
+        } catch (droiduin.app.DeadProviderException e) {
+            return -1; // AOSP: the provider's process died
+        }
     }
     public static void validateSyncExtrasBundle(android.os.Bundle p0) {
         for (String key : p0.keySet()) {

@@ -3,10 +3,12 @@ package com.example.ipc.a;
 import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.ComponentName;
+import android.content.ContentProviderClient;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.os.Bundle;
+import android.os.DeadObjectException;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.util.Log;
@@ -21,8 +23,9 @@ import java.util.concurrent.TimeUnit;
  * <li>pending: hands ipc-c (started and kept running) PendingIntents for its own private
  * receiver, service and activity, and a canceled one, checking the update and no-create
  * rules, then exits: ipc-b sends them later, ipc-a no longer running;
- * <li>service-restart: binds ipc-c's service, has its process killed, and is disconnected,
- * then connected again to the restarted service;
+ * <li>service-restart: binds ipc-c's service, has its process killed, and is disconnected
+ * (a client of its provider then throws DeadObjectException), then connected again to the
+ * restarted service;
  * <li>linger-plain, linger-foreground: binds ipc-c's service, which starts a service of its
  * own (as a foreground service, or not), and exits;
  * <li>player: starts its own foreground service (a music player's), and its task ends;
@@ -158,10 +161,25 @@ public class BrokerActivity extends Activity {
     private void serviceRestart() throws Exception {
         Conn c = bindC();
         IBinder first = c.binder;
+        ContentProviderClient notes = getContentResolver().acquireContentProviderClient(
+                C + ".notes");
         Parcel data = Parcel.obtain();
         first.transact(6, data, null, IBinder.FLAG_ONEWAY);
         data.recycle();
         boolean gone = c.disconnected.await(60, TimeUnit.SECONDS);
+        // A client of the dead process's provider throws DeadObjectException, as on Android
+        // (GMS's chimera provider dying under Spotify's client).
+        String dead;
+        try {
+            notes.call("ping", null, null);
+            dead = "answered";
+        } catch (DeadObjectException e) {
+            dead = "DeadObjectException";
+        } catch (RuntimeException e) {
+            dead = e.getClass().getSimpleName();
+        }
+        notes.close();
+        log("dead provider client " + dead);
         boolean back = c.reconnected.await(90, TimeUnit.SECONDS);
         Parcel d = Parcel.obtain();
         Parcel reply = Parcel.obtain();

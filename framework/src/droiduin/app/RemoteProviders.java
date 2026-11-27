@@ -96,7 +96,7 @@ final class RemoteProviders {
             } catch (RemoteException e) {
                 reply.recycle();
                 sClients.remove(mAuthority, this);
-                throw new IllegalStateException("Provider " + mAuthority + " died", e);
+                throw new DeadProviderException(mAuthority, e);
             } catch (RuntimeException e) {
                 reply.recycle();
                 throw e;
