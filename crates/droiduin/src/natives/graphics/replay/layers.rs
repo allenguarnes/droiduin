@@ -40,7 +40,7 @@ use skia_safe::canvas::SaveLayerRec;
 use skia_safe::image::BitDepth;
 use skia_safe::{
     Canvas, ColorSpace, FilterMode, IRect, Image, Matrix, MipmapMode, Paint, PictureRecorder, Rect,
-    SamplingOptions, images, surfaces,
+    SamplingOptions, TileMode, image_filters, images, surfaces,
 };
 
 use super::reader::R;
@@ -196,7 +196,7 @@ impl Replayer {
             Plan::InPlace => {
                 RENDERED.fetch_add(1, Ordering::Relaxed);
                 let bounds = Rect::from_wh(layer.width, layer.height);
-                canvas.save_layer(&SaveLayerRec::default().bounds(&bounds).paint(&layer.paint));
+                save_effect_layer(canvas, &bounds, &layer.paint);
                 return self.run_nested(frame, node, canvas);
             }
             Plan::Render => {
@@ -327,14 +327,33 @@ fn composite(canvas: &Canvas, image: &Image, paint: &Paint, (w, h): (i32, i32)) 
     };
     let sampling = SamplingOptions::new(filter, MipmapMode::None);
     if paint.image_filter().is_some() {
-        let bounds = Rect::from_iwh(w, h);
-        canvas.save_layer(&SaveLayerRec::default().bounds(&bounds).paint(paint));
+        save_effect_layer(canvas, &Rect::from_iwh(w, h), paint);
         canvas.draw_image_with_sampling_options(image, (0, 0), sampling, None);
         canvas.restore();
     } else {
         canvas.draw_image_with_sampling_options(image, (0, 0), sampling, Some(paint));
     }
     canvas.restore_to_count(save);
+}
+
+/// Opens the layer a node of `bounds` draws into, restored with `paint`. The content is
+/// limited to `bounds`, but what the paint's image filter (a `RenderEffect`) draws from it
+/// is not: hwui filters the node-sized layer image and draws the result wherever it lands,
+/// so a blur spreads past the node (Compose's unbounded `Modifier.blur`). Bounds given to
+/// Skia's `saveLayer` would also cut the filter's output off there. The filter's source is
+/// cropped to `bounds`, as that image is: its tile modes apply at the node's edges (a clamped
+/// blur repeats them, Compose's default `Modifier.blur`, rather than fading out).
+pub(super) fn save_effect_layer(canvas: &Canvas, bounds: &Rect, paint: &Paint) {
+    if let Some(filter) = paint.image_filter() {
+        let mut paint = paint.clone();
+        if let Some(source) = image_filters::crop(bounds, TileMode::Decal, None) {
+            paint.set_image_filter(image_filters::compose(filter, source));
+        }
+        canvas.save_layer(&SaveLayerRec::default().paint(&paint));
+        canvas.clip_rect(bounds, None, false);
+    } else {
+        canvas.save_layer(&SaveLayerRec::default().bounds(bounds).paint(paint));
+    }
 }
 
 /// Raises Skia's resource cache, where the raster backend keeps the pixels of drawn hardware

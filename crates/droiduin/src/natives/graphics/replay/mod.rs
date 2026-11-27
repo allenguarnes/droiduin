@@ -721,7 +721,7 @@ impl Replayer {
             op::SAVE_LAYER_EFFECT => {
                 let bounds = rd.rect()?;
                 let paint = read_layer_paint(rd)?;
-                canvas.save_layer(&SaveLayerRec::default().bounds(&bounds).paint(&paint));
+                layers::save_effect_layer(canvas, &bounds, &paint);
             }
             op::LAYER => {
                 let bounds = rd.rect()?;

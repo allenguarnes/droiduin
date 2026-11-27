@@ -1381,24 +1381,24 @@ public class Canvas {
     public int saveLayerForEffect(float l, float t, float r, float b, RenderEffect effect) {
         synchronized (mLock) {
             push();
-            writeEffectLayer(mList, l, t, r, b, null, effect);
+            writeEffectLayer(mList, l, t, r, b, 255, effect);
             return mSaveCount - 1;
         }
     }
 
     /**
-     * Appends a {@link Op#SAVE_LAYER_EFFECT}: a layer over {@code [l, t, r, b]} composited
-     * with {@code paint}'s alpha, blend mode and color filter (null: plain) through
-     * {@code effect}'s image filter (null: none).
+     * Appends a {@link Op#SAVE_LAYER_EFFECT}: a layer whose content is clipped to
+     * {@code [l, t, r, b]}, composited with {@code alpha} through {@code effect}'s image filter
+     * (null: none), which may draw past those bounds.
      */
     static void writeEffectLayer(DisplayList dl, float l, float t, float r, float b,
-            Paint paint, RenderEffect effect) {
+            int alpha, RenderEffect effect) {
         dl.op(Op.SAVE_LAYER_EFFECT, 0, 40);
         dl.f(l);
         dl.f(t);
         dl.f(r);
         dl.f(b);
-        writeLayerPaint(dl, paint != null ? paint.getAlpha() : 255, paint, effect);
+        writeLayerPaint(dl, alpha, null, effect);
     }
 
     /**

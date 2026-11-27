@@ -272,6 +272,43 @@ fn replays_effect_layers() {
     );
     assert!(at(28, 25) >> 24 > 0, "blur spreads past the square");
 
+    // A view's render effect (Compose's blurred shadow): the content is clipped to the layer's
+    // bounds, what the blur draws from it is not.
+    let mut v = Ops::default();
+    v.op(op::SAVE_LAYER_EFFECT, 0)
+        .f(16.0)
+        .f(16.0)
+        .f(48.0)
+        .f(48.0);
+    v.i(255).i(0).i(0);
+    v.i(1).f(4.0).f(4.0).i(3).i(0);
+    v.paint(0, 0xFFFF0000, None);
+    v.op(op::DRAW_RECT, 0).f(0.0).f(0.0).f(64.0).f(64.0);
+    v.op(op::RESTORE, 0);
+    let (r, px) = render(&v.0);
+    assert_eq!(r, Ok(()));
+    let at = |x: usize, y: usize| px[y * 64 + x] >> 24;
+    assert!(at(32, 32) > 0xF0, "solid inside");
+    assert!((1..0x80).contains(&at(13, 32)), "blurred past the bounds");
+    assert_eq!(at(2, 32), 0, "content outside the bounds clipped");
+
+    // A clamped blur (Compose's default `Modifier.blur`) repeats the edges of the layer's
+    // bounds, not of the canvas: the edge stays solid instead of fading out.
+    let mut c = Ops::default();
+    c.op(op::SAVE_LAYER_EFFECT, 0)
+        .f(16.0)
+        .f(16.0)
+        .f(48.0)
+        .f(48.0);
+    c.i(255).i(0).i(0);
+    c.i(1).f(4.0).f(4.0).i(0).i(0);
+    c.paint(0, 0xFFFF0000, None);
+    c.op(op::DRAW_RECT, 0).f(16.0).f(16.0).f(48.0).f(48.0);
+    c.op(op::RESTORE, 0);
+    let (r, px) = render(&c.0);
+    assert_eq!(r, Ok(()));
+    assert!(px[17 * 64 + 32] >> 24 > 0xF0, "clamped edge stays solid");
+
     // Effect chains nest at most MAX_EFFECT_DEPTH deep.
     let mut deep = Ops::default();
     deep.op(op::SAVE_LAYER_EFFECT, 0)
@@ -587,6 +624,9 @@ fn truncation_and_noise_never_panic() {
     }
 }
 
+/// Held by tests that draw layers: they compare the process-wide counts of `layers::stats`.
+static LAYER_COUNTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// A node list for the layer tests: `id`, `version`, fills its 32x32 bounds with `color`.
 fn filled(color: u32) -> Ops {
     let mut o = Ops::default();
@@ -606,6 +646,7 @@ fn layer_prologue(dx: f32, alpha: i32) -> Ops {
 
 #[test]
 fn keeps_layers_between_frames() {
+    let _counts = LAYER_COUNTS.lock().unwrap_or_else(|e| e.into_inner());
     // A node drawn through a kept layer: moved, faded, re-recorded, then a frame without it.
     let mut root = Ops::default();
     root.op(op::DRAW_RENDER_NODE, 0).i(0);
@@ -736,6 +777,39 @@ fn unkept_layers_draw_in_place() {
     }
     let end = layers::stats();
     assert_eq!((end[0] - start[0], end[1] - start[1]), (3, 0));
+}
+
+#[test]
+fn effect_layers_draw_past_the_node() {
+    let _counts = LAYER_COUNTS.lock().unwrap_or_else(|e| e.into_inner());
+    // A 32x32 node at (16, 0) blurred by a render effect (decal edges), drawn in place and
+    // then from its kept image: the blur spreads past the node's bounds both times.
+    let mut root = Ops::default();
+    root.op(op::DRAW_RENDER_NODE, 0).i(0);
+    let mut prologue = Ops::default();
+    prologue.op(op::TRANSLATE, 0).f(16.0).f(0.0);
+    prologue.op(op::LAYER, 1).f(0.0).f(0.0).f(32.0).f(32.0);
+    prologue.i(255).i(0).i(0);
+    prologue.i(1).f(8.0).f(8.0).i(3).i(0);
+    let red = filled(0xFFFF0000);
+    for pass in ["in place", "kept"] {
+        let (r, px) = render_frame(&[
+            List {
+                id: 30,
+                ..list(&root, &[1], &Ops::default())
+            },
+            List {
+                id: 31,
+                version: 1,
+                ..list(&red, &[], &prologue)
+            },
+        ]);
+        assert_eq!(r, Ok(()));
+        let at = |x: usize, y: usize| px[y * 64 + x] >> 24;
+        assert!(at(32, 16) > 0xF0, "{pass}: solid inside");
+        assert!((1..0x80).contains(&at(12, 16)), "{pass}: left of the node");
+        assert!((1..0x80).contains(&at(32, 35)), "{pass}: below the node");
+    }
 }
 
 /// Replays `ops` onto a 64x64 white surface as `target`; returns the ARGB pixels.
