@@ -14,8 +14,17 @@
 //! window. [`STOP`] instead (`droiduin stop`, the hub's Force stop) ends the app through its
 //! supervisor (`supervisor::stop`), without the VM, so it works while the app's main thread
 //! hangs.
+//!
+//! A process that is ending ([`stop_serving`]: the one that records the AOT cache, whose VM
+//! writes the training data for a second or more after the app is gone) closes later
+//! launches unanswered, which the launching `run` retries (`prefix::instance::claim`) until
+//! the process is gone and the supervisor, or a new run, takes them.
 
-use std::{path::Path, thread};
+use std::{
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+};
 
 use jni::{JavaVM, objects::JObject};
 use prefix::instance::Primary;
@@ -185,6 +194,14 @@ fn uri_path(uri: &str) -> Option<std::path::PathBuf> {
     Some(std::ffi::OsString::from_vec(out).into())
 }
 
+/// This process is ending: launches are left to what runs next (module docs).
+static ENDING: AtomicBool = AtomicBool::new(false);
+
+/// Stops handing launches to this process, which is ending (module docs).
+pub(crate) fn stop_serving() {
+    ENDING.store(true, Ordering::Relaxed);
+}
+
 /// Serves later `run`s of this package: each message (activation token, then intent args)
 /// goes to `Launcher.onLaunch(String[])`, which queues it until the app runs.
 pub fn serve(primary: Primary, vm: JavaVM) {
@@ -201,6 +218,10 @@ pub fn serve(primary: Primary, vm: JavaVM) {
                 };
                 if is_stop(&request.message) {
                     stop(request);
+                    continue;
+                }
+                if ENDING.load(Ordering::Relaxed) {
+                    // Closed unanswered: the launcher tries again.
                     continue;
                 }
                 let reply = match deliver(&vm, &request.message) {

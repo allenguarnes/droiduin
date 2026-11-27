@@ -27,6 +27,8 @@
 #    though the app is still tearing down; 5 s later the prompt comes up in a window of its
 #    own (the card on nothing: the closed window stays hidden; screenshot), Wait takes it away
 #    until the next 5 s, Force quit ends the app.
+# 6. Relaunch right after Close, while the first run's VM writes the AOT cache's training data:
+#    the launch is not lost to the ending process; the app's window shows again.
 # The prompt's layout is unit-tested in crates/droiduin/src/display/caption/prompt.rs.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -236,4 +238,44 @@ status stuck 143
     exit 1
 }
 
-echo "ok: close (Close removes the task: 2 activities, onTaskRemoved, exit 0; a hung app gets the not-responding prompt 5 s after Close, Wait hides it until the next 5 s, Force quit ends the sandboxed process tree as stopped; an app frozen whole after Close is stopped by the supervisor; a click on an ANR'd window brings it up; a closed window is hidden at once, and an app stuck tearing down gets the prompt in a window of its own)"
+# 6. A relaunch while the first run's VM still writes the AOT cache's training data (each
+#    run here is its prefix's first, so it records): the ending process leaves the launch to
+#    what runs next, so it starts once that process is gone, and its window shows (its output
+#    is prefixed "2: ").
+cat > "$root/relaunch.sh" << EOF
+run() {
+    env DROIDUIN_CAPTION=always DROIDUIN_ROOT='$root/relaunch/prefix' target/debug/droiduin \
+        run --framework target/framework -J-Ddroiduin.density=1 '$apk'
+}
+run & first=\$!
+until grep -q 'closed: hidden' '$root/relaunch.log'; do sleep 0.01; done
+echo relaunching
+run 2>&1 | while IFS= read -r line; do printf '2: %s\\n' "\$line"; done
+wait \$first
+echo "app exit \$?"
+EOF
+cat > "$root/relaunch.steps" << EOF
+wait-log "^I/Window: First frame on screen" 30000
+wait 300
+click 398 20
+wait-log "^relaunching$" 5000
+wait-log "^2: I/Window: First frame on screen" 30000
+wait 300
+click 398 20
+wait-exit 15000
+EOF
+target/debug/wl-inject --size 420x900 --log "$root/relaunch.log" --script "$root/relaunch.steps" \
+    -- sh "$root/relaunch.sh" || {
+    echo "FAIL: relaunch: wl-inject failed; app log:" >&2
+    grep -v '\[INFO\]' "$root/relaunch.log" >&2 || true
+    exit 1
+}
+want relaunch 'JVM start .*(recording the AOT cache)'
+want relaunch '^app exit 0$'
+# The relaunch came while the first process was still there.
+sed -n '/^relaunching$/,$p' "$root/relaunch.log" | grep -q '^I/droiduin: process .* exited with 0$' || {
+    echo "FAIL: relaunch: the first process was gone before the relaunch" >&2
+    exit 1
+}
+
+echo "ok: close (Close removes the task: 2 activities, onTaskRemoved, exit 0; a hung app gets the not-responding prompt 5 s after Close, Wait hides it until the next 5 s, Force quit ends the sandboxed process tree as stopped; an app frozen whole after Close is stopped by the supervisor; a click on an ANR'd window brings it up; a closed window is hidden at once, an app stuck tearing down gets the prompt in a window of its own, and a relaunch while the recording run ends shows the app)"
