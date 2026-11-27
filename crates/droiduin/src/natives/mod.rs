@@ -26,7 +26,7 @@ mod mpris;
 mod muxer;
 pub(crate) mod native_stats;
 mod ndk;
-mod network;
+pub(crate) mod network;
 mod notifications;
 mod os;
 mod packages;

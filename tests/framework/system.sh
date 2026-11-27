@@ -347,7 +347,8 @@ fi
 # the offline state arrives at registration as the initial sticky broadcast), a
 # Wi-Fi-only request left unsatisfied); a second address (link properties); the link down
 # (lost). sysfs is mounted again so it shows only the namespace's links (so no Wi-Fi), IPv6
-# is off (no link-local address appearing late) and resolv.conf is a fixture.
+# is off (no link-local address appearing late) and resolv.conf is a fixture. The app sees
+# the link as wlan0 (its sandbox mirrors the default link under that name).
 printf 'nameserver 10.9.0.53\nsearch test.example\n' > "$root/resolv.conf"
 net=$root/network.log
 set +e
@@ -375,7 +376,7 @@ DROIDUIN_ROOT=$root NET_LOG=$net NET_RESOLV=$root/resolv.conf NET_APK=$apk \
     ip route add default via 10.9.0.1 dev d0
     wait_for "^D/System: net broadcast connected=true"
     ip addr add 10.9.0.3/24 dev d0
-    wait_for "^D/System: net link 100 d0 addrs=\[10.9.0.3/24, 10.9.0.2/24\]"
+    wait_for "^D/System: net link 100 wlan0 addrs=\[10.9.0.3/24, 10.9.0.2/24\]"
     ip link set d0 down
     wait $app
 '
@@ -386,10 +387,10 @@ D/System: net ready sticky=android.net.conn.CONNECTIVITY_CHANGE
 D/System: net broadcast connected=false type=9 none=true initial=true
 D/System: net available 100 active=true type=ETHERNET metered=false
 D/System: net caps 100 ethernet=true wifi=false vpn=false internet=true notVpn=true notMetered=true
-D/System: net link 100 d0 addrs=[10.9.0.2/24] dns=[/10.9.0.53] domains=test.example mtu=1500 same=true
+D/System: net link 100 wlan0 addrs=[10.9.0.2/24] dns=[/10.9.0.53] domains=test.example mtu=1500 same=true
 D/System: net blocked 100 false
 D/System: net broadcast connected=true type=9 none=false initial=false
-D/System: net link 100 d0 addrs=[10.9.0.3/24, 10.9.0.2/24] dns=[/10.9.0.53] domains=test.example mtu=1500 same=true
+D/System: net link 100 wlan0 addrs=[10.9.0.3/24, 10.9.0.2/24] dns=[/10.9.0.53] domains=test.example mtu=1500 same=true
 D/System: net lost 100 active=null caps=null ethernet=false
 D/System: net broadcast connected=false type=9 none=true initial=false'
 got=$(grep '^D/System: net' "$net" || true)

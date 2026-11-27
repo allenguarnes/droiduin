@@ -223,3 +223,141 @@ jstring Java_com_example_sandbox_MainActivity_nativeDbus(JNIEnv *env, jclass c, 
     Release(env, member, m);
     return r;
 }
+
+// Network interface probes: each returns the interface names (and MAC addresses, as
+// "mac=xx:..") it finds, comma-separated, or "E<errno>".
+struct sockaddr { unsigned short family; char data[14]; };
+struct ifaddrs {
+    struct ifaddrs *next; char *name; unsigned flags;
+    struct sockaddr *addr, *netmask, *broadaddr; void *data;
+};
+int getifaddrs(struct ifaddrs **list);
+void freeifaddrs(struct ifaddrs *list);
+struct if_nameindex { unsigned index; char *name; };
+struct if_nameindex *if_nameindex(void);
+void if_freenameindex(struct if_nameindex *list);
+int ioctl(int fd, unsigned long request, ...);
+ssize_t send(int fd, const void *buf, size_t n, int flags);
+ssize_t recv(int fd, void *buf, size_t n, int flags);
+
+static char names[4096];
+static int names_n;
+
+static void add(const char *s, int n) {
+    if (names_n && names_n < (int)sizeof names - 1) names[names_n++] = ',';
+    for (int i = 0; i < n && s[i] && names_n < (int)sizeof names - 1; i++) names[names_n++] = s[i];
+    names[names_n] = 0;
+}
+
+static void add_mac(const unsigned char *m, int n) {
+    char s[40] = "mac=";
+    int j = 4, zero = 1;
+    const char *hex = "0123456789abcdef";
+    for (int i = 0; i < n && i < 8; i++) {
+        if (m[i]) zero = 0;
+        if (i) s[j++] = ':';
+        s[j++] = hex[m[i] >> 4];
+        s[j++] = hex[m[i] & 15];
+    }
+    if (!zero) add(s, j);
+}
+
+static const char *ifaddrs_probe(void) {
+    struct ifaddrs *list;
+    names_n = 0; names[0] = 0;
+    if (getifaddrs(&list) < 0) return err();
+    for (struct ifaddrs *a = list; a; a = a->next) {
+        add(a->name, 16);
+        if (a->addr && a->addr->family == 17) // AF_PACKET: sockaddr_ll, address at 12
+            add_mac((const unsigned char *)a->addr + 12, ((const unsigned char *)a->addr)[11]);
+    }
+    freeifaddrs(list);
+    return names;
+}
+
+static const char *nameindex_probe(void) {
+    struct if_nameindex *list = if_nameindex();
+    names_n = 0; names[0] = 0;
+    if (!list) return err();
+    for (struct if_nameindex *i = list; i->index; i++) add(i->name, 16);
+    if_freenameindex(list);
+    return names;
+}
+
+static const char *ifconf_probe(void) {
+    static char buf[40 * 64];
+    struct { int len; int pad; char *buf; } conf = {sizeof buf, 0, buf};
+    names_n = 0; names[0] = 0;
+    int fd = socket(2, 2, 0); // AF_INET, SOCK_DGRAM
+    if (fd < 0) return err();
+    if (ioctl(fd, 0x8912, &conf) < 0) { close(fd); return err(); } // SIOCGIFCONF
+    for (int off = 0; off + 40 <= conf.len; off += 40) {
+        char req[40];
+        for (int i = 0; i < 40; i++) req[i] = buf[off + i];
+        add(req, 16);
+        if (ioctl(fd, 0x8927, req) == 0) add_mac((unsigned char *)req + 18, 6); // SIOCGIFHWADDR
+    }
+    // A host interface asked for by name.
+    char req[40] = "docker0";
+    if (ioctl(fd, 0x8933, req) == 0) add("byname=docker0", 14); // SIOCGIFINDEX
+    close(fd);
+    return names;
+}
+
+static const char *netlink_probe(void) {
+    static unsigned char b[65536];
+    names_n = 0; names[0] = 0;
+    int fd = socket(16, 3, 0); // AF_NETLINK, SOCK_RAW, NETLINK_ROUTE
+    if (fd < 0) return err();
+    unsigned char req[32] = {0};
+    req[0] = 32;               // nlmsg_len
+    req[4] = 18;               // RTM_GETLINK
+    req[6] = 0x01; req[7] = 0x03; // NLM_F_REQUEST | NLM_F_DUMP
+    req[8] = 1;                // seq
+    if (send(fd, req, 32, 0) < 0) { close(fd); return err(); }
+    for (int done = 0; !done;) {
+        ssize_t n = recv(fd, b, sizeof b, 0);
+        if (n <= 0) { close(fd); return err(); }
+        for (int off = 0; off + 16 <= n;) {
+            unsigned len = get32(b + off);
+            unsigned short type = b[off + 4] | b[off + 5] << 8;
+            if (len < 16 || type == 3 || type == 2) { done = 1; break; } // DONE / ERROR
+            for (unsigned a = 32; a + 4 <= len;) {
+                unsigned short al = b[off + a] | b[off + a + 1] << 8;
+                unsigned short at = b[off + a + 2] | b[off + a + 3] << 8;
+                if (al < 4) break;
+                if (at == 3) add((char *)b + off + a + 4, al - 4); // IFLA_IFNAME
+                if (at == 1) add_mac(b + off + a + 4, al - 4);     // IFLA_ADDRESS
+                a += (al + 3) & ~3u;
+            }
+            off += (len + 3) & ~3u;
+        }
+    }
+    close(fd);
+    return names;
+}
+
+static const char *dir_probe(const char *path) {
+    names_n = 0; names[0] = 0;
+    void *d = opendir(path);
+    if (!d) return err();
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        const char *s = e->d_name;
+        if (!(s[0] == '.' && (!s[1] || (s[1] == '.' && !s[2])))) add(s, 256);
+    }
+    closedir(d);
+    return names;
+}
+
+jstring Java_com_example_sandbox_MainActivity_nativeNet(JNIEnv *env, jclass c, jstring what) {
+    const char *w = Chars(env, what);
+    const char *r = w[0] == 'i' && w[2] == 'a' ? ifaddrs_probe()
+                  : w[0] == 'n' && w[1] == 'a' ? nameindex_probe()
+                  : w[0] == 'i' ? ifconf_probe()
+                  : w[0] == 'n' ? netlink_probe()
+                  : dir_probe(w);
+    jstring s = NewStringUTF(env, r);
+    Release(env, what, w);
+    return s;
+}

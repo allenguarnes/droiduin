@@ -13,18 +13,23 @@
 //!   thread blocks in, so changes arrive without polling.
 //!
 //! The framework finds the default route's link itself (a connected UDP socket's local
-//! address). The sandbox shares the host's network namespace and binds the host's `/sys`, so
-//! all of this is the host's. Specs: Documentation/ABI/testing/sysfs-class-net,
+//! address). A sandboxed app sees only its own network namespace (`lo` and a `wlan0` that
+//! mirrors the host's default link, `crate::sandbox::net`), so there the sysfs and netlink
+//! questions go to the sandbox's broker, which answers them on the host with [`answer`];
+//! elsewhere they are asked here. Specs: Documentation/ABI/testing/sysfs-class-net,
 //! sysfs-class-rfkill, resolv.conf(5).
 
-mod netlink;
+pub(crate) mod netlink;
 
 use std::{
     ffi::{CString, c_void},
     fs,
+    os::fd::OwnedFd,
     path::Path,
     sync::OnceLock,
 };
+
+use crate::sandbox::net::{self, APP_LINK};
 
 use jni::{
     JNIEnv, NativeMethod,
@@ -41,8 +46,18 @@ const WIFI: jint = 1;
 const ETHERNET: jint = 3;
 const VPN: jint = 4;
 
-/// The rtnetlink subscription, opened by `nSubscribe` (`None` if that failed).
-static SUBSCRIPTION: OnceLock<Option<netlink::Subscription>> = OnceLock::new();
+/// How changes are watched: an rtnetlink subscription, or in the sandbox the broker's
+/// watch (readable once per burst of host changes).
+enum Watch {
+    Netlink(netlink::Subscription),
+    Broker(OwnedFd),
+}
+
+/// The watch, opened by `nSubscribe` (`None` if that failed).
+static SUBSCRIPTION: OnceLock<Option<Watch>> = OnceLock::new();
+
+/// How a sandboxed app's view names a host Wi-Fi link other than the one `wlan0` mirrors.
+const WIFI_STAND_IN: &str = "wifi";
 
 /// Binds the natives, if `android.net.HostNetwork` is on the classpath.
 pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
@@ -167,17 +182,17 @@ fn link_name(env: &mut JNIEnv, s: &JString) -> Option<String> {
     (!name.is_empty() && !name.contains('/') && name != "..").then_some(name)
 }
 
-/// `nTransport(link)`: the link's `TRANSPORT_*`, or -1 when it is down.
-extern "system" fn transport_of(mut env: JNIEnv, _: JClass, name: JString) -> jint {
-    match link_name(&mut env, &name).map(|n| link(&n)) {
-        Some(l) if l.up => l.transport,
+/// Link `name`'s `TRANSPORT_*`, or -1 when it is down.
+fn transport_value(name: &str) -> jint {
+    match link(name) {
+        l if l.up => l.transport,
         _ => -1,
     }
 }
 
-/// `nUnderlying()`: the transport a VPN most likely runs over: Ethernet if a wired device
-/// link is up, else Wi-Fi if a wireless one is, else -1.
-extern "system" fn underlying(_: JNIEnv, _: JClass) -> jint {
+/// The transport a VPN most likely runs over: Ethernet if a wired device link is up, else
+/// Wi-Fi if a wireless one is, else -1.
+fn underlying_value() -> jint {
     let up: Vec<jint> = links()
         .filter(|l| l.up && l.physical && l.transport != VPN)
         .map(|l| l.transport)
@@ -188,8 +203,8 @@ extern "system" fn underlying(_: JNIEnv, _: JClass) -> jint {
         .unwrap_or(-1)
 }
 
-/// `nWifiEnabled()`: a wireless link exists and no rfkill switch blocks Wi-Fi.
-extern "system" fn wifi_enabled(_: JNIEnv, _: JClass) -> jboolean {
+/// A wireless link exists and no rfkill switch blocks Wi-Fi.
+fn wifi_enabled_value() -> bool {
     let blocked = fs::read_dir(SYS_RFKILL)
         .into_iter()
         .flatten()
@@ -198,37 +213,27 @@ extern "system" fn wifi_enabled(_: JNIEnv, _: JClass) -> jboolean {
             let read = |f: &str| fs::read_to_string(e.path().join(f)).unwrap_or_default();
             blocks_wifi(&read("type"), &read("soft"), &read("hard"))
         });
-    (!blocked && links().any(|l| l.transport == WIFI)).into()
+    !blocked && links().any(|l| l.transport == WIFI)
 }
 
-/// `nWifiInterface()`: a wireless link that is up (connected), or null.
-extern "system" fn wifi_interface(env: JNIEnv, _: JClass) -> jstring {
+/// A wireless link that is up (connected).
+fn wifi_interface_value() -> Option<String> {
     links()
         .find(|l| l.transport == WIFI && l.up && l.physical)
-        .and_then(|l| env.new_string(l.name).ok())
-        .map_or(std::ptr::null_mut(), |s| s.into_raw())
+        .map(|l| l.name)
 }
 
-/// `nWifiLink(link)`: `[ssid, bssid, frequency MHz, signal dBm, tx Mbps, rx Mbps]` of the
-/// network the wireless link is connected to (null entries unknown; the SSID as Android
-/// formats it), or null when nl80211 doesn't answer.
-extern "system" fn wifi_link(mut env: JNIEnv, _: JClass, name: JString) -> jobjectArray {
-    let Some(name) = link_name(&mut env, &name) else {
-        return std::ptr::null_mut();
-    };
-    let Ok(c_name) = CString::new(name) else {
-        return std::ptr::null_mut();
-    };
+/// `[ssid, bssid, frequency MHz, signal dBm, tx Mbps, rx Mbps]` of the network wireless
+/// link `name` is connected to (`None` entries unknown; the SSID as Android formats it), or
+/// `None` when nl80211 doesn't answer.
+fn wifi_link_value(name: &str) -> Option<Vec<Option<String>>> {
+    let c_name = CString::new(name).ok()?;
     // SAFETY: `c_name` is a valid NUL-terminated string.
     let index = unsafe { libc::if_nametoindex(c_name.as_ptr()) };
-    let info = match netlink::wifi_link(index) {
-        Ok(info) => info,
-        Err(e) => {
-            eprintln!("W/droiduin: no Wi-Fi link info from nl80211: {e}");
-            return std::ptr::null_mut();
-        }
-    };
-    let fields = [
+    let info = netlink::wifi_link(index)
+        .inspect_err(|e| eprintln!("W/droiduin: no Wi-Fi link info from nl80211: {e}"))
+        .ok()?;
+    Some(vec![
         info.ssid.as_deref().map(ssid),
         info.bssid.map(|b| {
             b.iter()
@@ -240,8 +245,103 @@ extern "system" fn wifi_link(mut env: JNIEnv, _: JClass, name: JString) -> jobje
         info.signal.map(|s| s.to_string()),
         info.tx_mbps.map(|r| r.to_string()),
         info.rx_mbps.map(|r| r.to_string()),
-    ];
-    strings(&mut env, &fields)
+    ])
+}
+
+/// Answers a sandboxed app's question (`crate::sandbox::net::query`) on the host, in the
+/// sandbox's broker. The app knows only its own links: `wlan0` stands for `mirrored`, the
+/// host link it mirrors, and the host's Wi-Fi link reaches the app as `wlan0` when it is
+/// that one, else as [`WIFI_STAND_IN`]; other names are no link.
+pub(crate) fn answer(question: &[String], mirrored: Option<&str>) -> Vec<Option<String>> {
+    let host = |name: &str| match name {
+        APP_LINK => mirrored.map(str::to_owned),
+        WIFI_STAND_IN => wifi_interface_value(),
+        _ => None,
+    };
+    let question: Vec<&str> = question.iter().map(String::as_str).collect();
+    match question[..] {
+        ["transport", name] => {
+            let transport = match name {
+                APP_LINK => mirrored.map_or(-1, transport_value),
+                _ => -1,
+            };
+            vec![Some(transport.to_string())]
+        }
+        ["underlying"] => vec![Some(underlying_value().to_string())],
+        ["wifi_enabled"] => vec![Some(u8::from(wifi_enabled_value()).to_string())],
+        ["wifi_interface"] => vec![wifi_interface_value().map(|wifi| {
+            match Some(wifi.as_str()) == mirrored {
+                true => APP_LINK,
+                false => WIFI_STAND_IN,
+            }
+            .to_owned()
+        })],
+        ["wifi_link", name] => host(name)
+            .and_then(|wifi| wifi_link_value(&wifi))
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+/// The broker's answer to `question` when sandboxed (see [`answer`]), else `None`.
+fn ask(question: &[&str]) -> Option<Vec<Option<String>>> {
+    net::query(question)
+        .map(|r| r.inspect_err(|e| eprintln!("W/droiduin: network question failed: {e}")))
+        .map(Result::unwrap_or_default)
+}
+
+/// The first answer of [`ask`] as a number, or `local()` when not sandboxed.
+fn ask_int(question: &[&str], local: impl FnOnce() -> jint) -> jint {
+    match ask(question) {
+        Some(reply) => reply
+            .first()
+            .and_then(|v| v.as_deref()?.parse().ok())
+            .unwrap_or(-1),
+        None => local(),
+    }
+}
+
+/// `nTransport(link)`: the link's `TRANSPORT_*`, or -1 when it is down.
+extern "system" fn transport_of(mut env: JNIEnv, _: JClass, name: JString) -> jint {
+    let Some(name) = link_name(&mut env, &name) else {
+        return -1;
+    };
+    ask_int(&["transport", &name], || transport_value(&name))
+}
+
+/// `nUnderlying()`: see [`underlying_value`].
+extern "system" fn underlying(_: JNIEnv, _: JClass) -> jint {
+    ask_int(&["underlying"], underlying_value)
+}
+
+/// `nWifiEnabled()`: see [`wifi_enabled_value`].
+extern "system" fn wifi_enabled(_: JNIEnv, _: JClass) -> jboolean {
+    (ask_int(&["wifi_enabled"], || wifi_enabled_value().into()) == 1).into()
+}
+
+/// `nWifiInterface()`: a wireless link that is up (connected), or null.
+extern "system" fn wifi_interface(env: JNIEnv, _: JClass) -> jstring {
+    let name = match ask(&["wifi_interface"]) {
+        Some(reply) => reply.into_iter().next().flatten(),
+        None => wifi_interface_value(),
+    };
+    name.and_then(|n| env.new_string(n).ok())
+        .map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
+/// `nWifiLink(link)`: see [`wifi_link_value`]; null when unknown.
+extern "system" fn wifi_link(mut env: JNIEnv, _: JClass, name: JString) -> jobjectArray {
+    let Some(name) = link_name(&mut env, &name) else {
+        return std::ptr::null_mut();
+    };
+    let fields = match ask(&["wifi_link", &name]) {
+        Some(reply) => Some(reply).filter(|r| !r.is_empty()),
+        None => wifi_link_value(&name),
+    };
+    match fields {
+        Some(fields) => strings(&mut env, &fields),
+        None => std::ptr::null_mut(),
+    }
 }
 
 /// An SSID as `WifiInfo.getSSID` gives it: quoted UTF-8, else hex digits.
@@ -274,11 +374,15 @@ fn strings(env: &mut JNIEnv, fields: &[Option<String>]) -> jobjectArray {
     make(env).unwrap_or(std::ptr::null_mut())
 }
 
-/// `nSubscribe()`: opens the rtnetlink subscription (once); whether it is open.
+/// `nSubscribe()`: opens the watch (once); whether it is open.
 extern "system" fn subscribe(_: JNIEnv, _: JClass) -> jboolean {
     SUBSCRIPTION
         .get_or_init(|| {
-            netlink::Subscription::open()
+            let watch = match net::watch() {
+                Some(watch) => watch.map(Watch::Broker),
+                None => netlink::Subscription::open().map(Watch::Netlink),
+            };
+            watch
                 .inspect_err(|e| eprintln!("W/droiduin: network changes not watched: {e}"))
                 .ok()
         })
@@ -287,16 +391,17 @@ extern "system" fn subscribe(_: JNIEnv, _: JClass) -> jboolean {
 }
 
 /// `nWait()`: blocks until links, addresses or routes changed (a burst of changes is one
-/// wake-up); false when the subscription is gone or failed.
+/// wake-up); false when the watch is gone or failed.
 extern "system" fn wait(_: JNIEnv, _: JClass) -> jboolean {
-    match SUBSCRIPTION.get() {
-        Some(Some(s)) => s
-            .wait()
-            .inspect_err(|e| eprintln!("W/droiduin: network changes no longer watched: {e}"))
-            .is_ok()
-            .into(),
-        _ => false.into(),
-    }
+    let waited = match SUBSCRIPTION.get() {
+        Some(Some(Watch::Netlink(s))) => s.wait(),
+        Some(Some(Watch::Broker(fd))) => net::wait(fd),
+        _ => return false.into(),
+    };
+    waited
+        .inspect_err(|e| eprintln!("W/droiduin: network changes no longer watched: {e}"))
+        .is_ok()
+        .into()
 }
 
 #[cfg(test)]
@@ -359,6 +464,16 @@ mod tests {
             ["home.arpa corp", "127.0.0.53", "fe80::1%enp5s0"]
         );
         assert_eq!(resolver(""), [""]);
+    }
+
+    #[test]
+    fn sandboxed_answers_know_only_the_app_links() {
+        let ask = |q: &[&str]| answer(&q.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(), None);
+        // Offline (nothing mirrored), and host names the app can't know.
+        assert_eq!(ask(&["transport", APP_LINK]), [Some("-1".to_owned())]);
+        assert_eq!(ask(&["transport", "lo"]), [Some("-1".to_owned())]);
+        assert!(ask(&["wifi_link", "enp5s0"]).is_empty());
+        assert!(ask(&["no such question"]).is_empty());
     }
 
     #[test]

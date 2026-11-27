@@ -1,6 +1,7 @@
 //! Netlink for [`super`]: an rtnetlink subscription to link, address and route changes
 //! (rtnetlink(7)), and nl80211 queries for the network a wireless link is connected to
-//! (generic netlink; include/uapi/linux/nl80211.h, genetlink.h).
+//! (generic netlink; include/uapi/linux/nl80211.h, genetlink.h). The socket and attribute
+//! helpers also serve the sandbox's rtnetlink requests (`crate::sandbox::net`).
 
 use std::{
     io,
@@ -13,7 +14,7 @@ use rustix::{
     io::Errno,
 };
 
-const NLMSG_HDRLEN: usize = 16;
+pub(crate) const NLMSG_HDRLEN: usize = 16;
 const GENL_HDRLEN: usize = 4;
 
 // genetlink control family.
@@ -40,11 +41,17 @@ const NL80211_RATE_INFO_BITRATE32: u16 = 5;
 const SETTLE: Duration = Duration::from_millis(100);
 
 /// A netlink socket.
-struct Socket(OwnedFd);
+pub(crate) struct Socket(OwnedFd);
+
+impl From<OwnedFd> for Socket {
+    fn from(fd: OwnedFd) -> Self {
+        Socket(fd)
+    }
+}
 
 impl Socket {
     /// A socket of `protocol` that joins multicast `groups`.
-    fn open(protocol: libc::c_int, groups: u32) -> io::Result<Self> {
+    pub(crate) fn open(protocol: libc::c_int, groups: u32) -> io::Result<Self> {
         // SAFETY: plain syscall; the result is checked.
         let fd = unsafe {
             libc::socket(
@@ -87,7 +94,7 @@ impl Socket {
 
     /// Sends request `msg` to the kernel and calls `each` with the payload of every reply
     /// message, until the single reply, the end of a dump, or an error.
-    fn transact(&self, msg: &[u8], mut each: impl FnMut(&[u8])) -> io::Result<()> {
+    pub(crate) fn transact(&self, msg: &[u8], mut each: impl FnMut(&[u8])) -> io::Result<()> {
         rustix::io::write(&self.0, msg)?;
         let mut buf = vec![0u8; 32 * 1024];
         loop {
@@ -124,16 +131,33 @@ impl Socket {
 }
 
 /// A subscription to rtnetlink's link, address and route groups.
-pub(super) struct Subscription(Socket);
+pub(crate) struct Subscription(Socket);
 
 impl Subscription {
-    pub(super) fn open() -> io::Result<Self> {
+    pub(crate) fn open() -> io::Result<Self> {
         let groups = libc::RTMGRP_LINK
             | libc::RTMGRP_IPV4_IFADDR
             | libc::RTMGRP_IPV4_ROUTE
             | libc::RTMGRP_IPV6_IFADDR
             | libc::RTMGRP_IPV6_ROUTE;
         Socket::open(libc::NETLINK_ROUTE, groups as u32).map(Subscription)
+    }
+
+    /// The socket, to poll.
+    pub(crate) fn fd(&self) -> &OwnedFd {
+        &self.0.0
+    }
+
+    /// Reads the notifications queued now, without blocking.
+    pub(crate) fn drain(&self) -> io::Result<()> {
+        let mut buf = vec![0u8; 16 * 1024];
+        loop {
+            match rustix::net::recv(&self.0.0, &mut buf[..], rustix::net::RecvFlags::DONTWAIT) {
+                Ok(_) | Err(Errno::NOBUFS) | Err(Errno::INTR) => {}
+                Err(Errno::AGAIN) => return Ok(()),
+                Err(e) => return Err(e.into()),
+            }
+        }
     }
 
     /// Blocks until a notification arrives, then drains notifications until none came for
@@ -294,7 +318,7 @@ fn genl_attrs(payload: &[u8]) -> &[u8] {
 }
 
 /// The `(type, value)` netlink attributes in `b`, nesting and byte-order flags cleared.
-fn attrs(mut b: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
+pub(crate) fn attrs(mut b: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
     std::iter::from_fn(move || {
         if b.len() < 4 {
             return None;
@@ -310,7 +334,7 @@ fn attrs(mut b: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
     })
 }
 
-fn align(len: usize) -> usize {
+pub(crate) fn align(len: usize) -> usize {
     (len + 3) & !3
 }
 

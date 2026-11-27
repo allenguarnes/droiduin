@@ -18,7 +18,9 @@ import java.nio.charset.StandardCharsets;
  * socket outside the sandbox). The intent's data, if any, is an "open with" file. With
  * the {@code stay} extra it waits for a second "open with" (onNewIntent), logs that file
  * and finishes then; when that intent has a {@code mark} extra, it first writes it to the
- * system setting {@code sandbox_mark} (a request to the sandbox's host process).
+ * system setting {@code sandbox_mark} (a request to the sandbox's host process). With the
+ * {@code net} extra (a port on the host's loopback where a test server answers) it only
+ * probes the network interfaces it can see, by every path an app has, and the network.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Sandbox";
@@ -33,12 +35,20 @@ public class MainActivity extends Activity {
 
     static native String nativeList(String dir);
 
+    static native String nativeNet(String what);
+
     static native String nativeDbus(String socket, String dest, String path, String iface,
             String member);
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        String net = getIntent().getStringExtra("net");
+        if (net != null) {
+            netProbes(Integer.parseInt(net));
+            finish();
+            return;
+        }
         String secret = getIntent().getStringExtra("secret");
         String home = getIntent().getStringExtra("home");
         String bus = getIntent().getStringExtra("bus");
@@ -100,6 +110,126 @@ public class MainActivity extends Activity {
         String path = data != null ? data.getPath() : "";
         Log.d(TAG, "reopened java=" + javaRead(path) + " native=" + nativeRead(path));
         finish();
+    }
+
+    /**
+     * Logs, per path, the network interface names (and MAC addresses as {@code mac=..})
+     * the app sees, sorted and deduplicated, then whether the host's loopback answers on
+     * {@code port}.
+     */
+    private void netProbes(int port) {
+        Log.d(TAG, "net NetworkInterface=" + interfaces());
+        // Another thread than the process's first (the kernel tells each thread apart).
+        String[] other = new String[1];
+        Thread thread = new Thread(() -> other[0] = interfaces());
+        thread.start();
+        try {
+            thread.join();
+        } catch (InterruptedException e) {
+            other[0] = "interrupted";
+        }
+        Log.d(TAG, "net NetworkInterface thread=" + other[0]);
+        for (String what : new String[] {"ifaddrs", "nameindex", "ifconf", "netlink",
+                "/sys/class/net", "/sys/devices/virtual/net", "/sys/class/ieee80211",
+                "/proc/sys/net/ipv4/conf"}) {
+            Log.d(TAG, "net " + what + "=" + sorted(nativeNet(what)));
+        }
+        String[] list = new File("/sys/class/net").list();
+        Log.d(TAG, "net java /sys/class/net=" + (list == null ? "null"
+                : sorted(String.join(",", list))));
+        for (String file : new String[] {"/proc/net/dev", "/proc/self/net/dev", "/proc/1/net/dev",
+                "/proc/thread-self/net/dev", "/proc/net/route", "/proc/net/if_inet6",
+                "/proc/net/arp", "/proc/net/ipv6_route", "/proc/net/igmp"}) {
+            Log.d(TAG, "net " + file + "=" + sorted(procNames(file)));
+        }
+        String lp;
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
+                    getSystemService(CONNECTIVITY_SERVICE);
+            android.net.Network n = cm.getActiveNetwork();
+            android.net.LinkProperties p = n == null ? null : cm.getLinkProperties(n);
+            lp = p == null ? "none" : String.valueOf(p.getInterfaceName());
+        } catch (Exception e) {
+            lp = e.getClass().getSimpleName();
+        }
+        Log.d(TAG, "net LinkProperties=" + lp);
+        String reply;
+        try (java.net.Socket s = new java.net.Socket("127.0.0.1", port)) {
+            byte[] b = new byte[64];
+            int n = s.getInputStream().read(b);
+            reply = n < 0 ? "" : new String(b, 0, n, StandardCharsets.UTF_8).trim();
+        } catch (Exception e) {
+            reply = e.getClass().getSimpleName();
+        }
+        Log.d(TAG, "net loopback=" + reply);
+    }
+
+    /** The names (and MAC addresses) java.net.NetworkInterface lists. */
+    private static String interfaces() {
+        StringBuilder found = new StringBuilder();
+        try {
+            for (java.net.NetworkInterface i : java.util.Collections.list(
+                    java.net.NetworkInterface.getNetworkInterfaces())) {
+                found.append(i.getName()).append(',');
+                byte[] mac = i.getHardwareAddress();
+                if (mac != null && mac.length > 0) {
+                    StringBuilder m = new StringBuilder("mac=");
+                    boolean zero = true;
+                    for (int b = 0; b < mac.length; b++) {
+                        zero &= mac[b] == 0;
+                        m.append(b == 0 ? "" : ":").append(String.format("%02x", mac[b]));
+                    }
+                    if (!zero) {
+                        found.append(m).append(',');
+                    }
+                }
+            }
+        } catch (Exception e) {
+            found.append(e.getClass().getSimpleName());
+        }
+        return sorted(found.toString());
+    }
+
+    /** The interface names in /proc/net file {@code path} (dev, route, if_inet6, arp, ipv6_route, igmp). */
+    private static String procNames(String path) {
+        String file = path.substring(path.lastIndexOf('/') + 1);
+        StringBuilder names = new StringBuilder();
+        try (java.io.BufferedReader in = new java.io.BufferedReader(new java.io.FileReader(path))) {
+            boolean header = !file.equals("if_inet6") && !file.equals("ipv6_route");
+            for (String line; (line = in.readLine()) != null; header = false) {
+                String[] f = line.trim().split("\\s+");
+                String name = null;
+                if (header) {
+                    name = null;
+                } else if (file.equals("dev")) {
+                    name = line.contains(":") ? line.substring(0, line.indexOf(':')).trim() : null;
+                } else if (file.equals("route")) {
+                    name = f[0];
+                } else if (file.equals("if_inet6") || file.equals("arp")) {
+                    name = f.length > 5 ? f[5] : null;
+                } else if (file.equals("ipv6_route")) {
+                    name = f.length > 9 ? f[9] : null;
+                } else if (file.equals("igmp")) {
+                    name = Character.isDigit(line.charAt(0)) && f.length > 1 ? f[1] : null;
+                }
+                if (name != null) {
+                    names.append(name).append(',');
+                }
+            }
+        } catch (Exception e) {
+            return e.getClass().getSimpleName();
+        }
+        return names.toString();
+    }
+
+    private static String sorted(String list) {
+        java.util.TreeSet<String> set = new java.util.TreeSet<>();
+        for (String s : list.split(",")) {
+            if (!s.isEmpty()) {
+                set.add(s);
+            }
+        }
+        return String.join(",", set);
     }
 
     private static String javaRead(String path) {
