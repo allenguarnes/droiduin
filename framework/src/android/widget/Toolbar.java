@@ -194,6 +194,7 @@ public class Toolbar extends ViewGroup {
     private MenuBuilder.Callback mMenuBuilderCallback;
 
     private boolean mCollapsible;
+    private com.android.internal.widget.ToolbarWidgetWrapper mWrapper;
 
     private final Runnable mShowOverflowMenuRunnable = new Runnable() {
         @Override public void run() {
@@ -2190,6 +2191,15 @@ public class Toolbar extends ViewGroup {
 
     private static boolean isCustomView(View child) {
         return ((LayoutParams) child.getLayoutParams()).mViewType == LayoutParams.CUSTOM;
+    }
+
+    /** @hide */
+    @droiduin.Internal
+    public com.android.internal.widget.DecorToolbar getWrapper() {
+        if (mWrapper == null) {
+            mWrapper = new com.android.internal.widget.ToolbarWidgetWrapper(this, true);
+        }
+        return mWrapper;
     }
 
     void removeChildrenForExpandedActionView() {

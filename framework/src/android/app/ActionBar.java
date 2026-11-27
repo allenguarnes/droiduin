@@ -1,9 +1,10 @@
 package android.app;
 
 /**
- * The window's action bar API (AOSP {@code ActionBar}). The framework's implementation is
- * {@code droiduin.view.ToolbarActionBar}, over a {@link android.widget.Toolbar}, for both the
- * window decor's bar and {@link Activity#setActionBar}.
+ * The window's action bar API (AOSP {@code ActionBar}). The framework's implementations are
+ * AOSP's: {@code com.android.internal.app.WindowDecorActionBar} for the window decor's bar
+ * ({@code screen_toolbar}) and {@code com.android.internal.app.ToolbarActionBar} for
+ * {@link Activity#setActionBar}.
  */
 public abstract class ActionBar {
     public static final int DISPLAY_HOME_AS_UP = 4;
@@ -114,34 +115,84 @@ public abstract class ActionBar {
 
     // ---- AOSP @hide hooks the Activity and window call ----
 
-    /** Sets the window title shown by the bar (AOSP {@code setWindowTitle}). */
+    /** @hide */
     @droiduin.Internal
-    public void setWindowTitle(CharSequence title) {
+    public boolean isTitleTruncated() {
+        return false;
     }
 
-    /** Opens the bar's overflow menu; false if the bar has none (AOSP). */
+    /** @hide */
+    @droiduin.Internal
+    public void setDefaultDisplayHomeAsUpEnabled(boolean enabled) {
+    }
+
+    /** @hide */
+    @droiduin.Internal
+    public void setShowHideAnimationEnabled(boolean enabled) {
+    }
+
+    /** @hide */
+    @droiduin.Internal
+    public void onConfigurationChanged(android.content.res.Configuration config) {
+    }
+
+    /** @hide */
+    @droiduin.Internal
+    public void dispatchMenuVisibilityChanged(boolean visible) {
+    }
+
+    /** @hide */
+    @droiduin.Internal
+    public android.view.ActionMode startActionMode(android.view.ActionMode.Callback callback) {
+        return null;
+    }
+
+    /** @hide */
     @droiduin.Internal
     public boolean openOptionsMenu() {
         return false;
     }
 
-    /** Closes the bar's overflow menu; false if it was not open (AOSP). */
+    /** @hide */
     @droiduin.Internal
     public boolean closeOptionsMenu() {
         return false;
     }
 
-    /** Rebuilds the bar's menu from the window callback; false if the bar shows none (AOSP). */
+    /** @hide */
     @droiduin.Internal
     public boolean invalidateOptionsMenu() {
         return false;
     }
 
-    /** Collapses an expanded action view; false if none (AOSP). */
+    /** @hide */
+    @droiduin.Internal
+    public boolean onMenuKeyEvent(android.view.KeyEvent event) {
+        return false;
+    }
+
+    /** @hide */
+    @droiduin.Internal
+    public boolean onKeyShortcut(int keyCode, android.view.KeyEvent event) {
+        return false;
+    }
+
+    /** @hide */
     @droiduin.Internal
     public boolean collapseActionView() {
         return false;
     }
+
+    /** @hide */
+    @droiduin.Internal
+    public void setWindowTitle(CharSequence title) {
+    }
+
+    /** @hide */
+    @droiduin.Internal
+    public void onDestroy() {
+    }
+
     /** AOSP: a custom view's layout params; {@code gravity} defaults to start|center_vertical. */
     public static class LayoutParams extends android.view.ViewGroup.MarginLayoutParams {
         public int gravity = android.view.Gravity.NO_GRAVITY;
