@@ -19,7 +19,8 @@
 # 4. Overlay windows: the interactive APK's service (-Dinteractive.overlay) sees "display
 #    over other apps" granted and adds a TYPE_APPLICATION_OVERLAY window from its own context;
 #    it opens as a toplevel of its own (cage maximizes every parentless toplevel, so it fills
-#    the output), the Activity finishes and the window stays, with the app running. Dragging
+#    the output, and the app's attributes report that size, as after a user's resize from
+#    its edges), the Activity finishes and the window stays, with the app running. Dragging
 #    it hands the drag to the compositor's move (the app's gesture is cancelled); a click
 #    removes it, and with it gone the app exits.
 # 5. When weston is installed, on its headless desktop shell (floating windows, 1600x1000,
@@ -206,6 +207,7 @@ window 1: overlay app_id=droiduin-com.example.interactive size 200x120 px
 shown 200x120
 activity destroyed
 Overlay windows still shown; the app ends when they close
+resized 420x900 params 420x900
 after activity attached=true
 drag cancelled
 window 1: overlay move started

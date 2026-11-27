@@ -477,6 +477,9 @@ impl State {
 
     /// What is at `pos` (surface-local, logical) on window `id`.
     pub(super) fn hit(&self, id: WindowId, pos: (f64, f64)) -> Hit {
+        if let Some(edge) = self.overlay_edge(id, pos) {
+            return Hit::Edge(edge);
+        }
         if let (Some(d), Some(g)) = (self.decor(id), self.geometry(id)) {
             let hit = d.hit(pos, g);
             if hit != Hit::Content {
@@ -564,12 +567,7 @@ impl State {
             } => {
                 self.input_serial = serial;
                 match (button, hit) {
-                    (BTN_LEFT, Hit::Edge(edge)) => {
-                        if let (Some(w), Some(seat)) = (self.toplevel(id), self.seat.seats().next())
-                        {
-                            w.resize(&seat, serial, edge);
-                        }
-                    }
+                    (BTN_LEFT, Hit::Edge(edge)) => self.start_resize(id, serial, edge),
                     (BTN_LEFT, Hit::Part(Part::Size)) => {
                         self.pending.push((id, super::Pending::Menu));
                     }
@@ -635,12 +633,16 @@ impl State {
             }
             Hit::Part(Part::Size) => self.pending.push((id, super::Pending::Menu)),
             Hit::Part(p) => self.activate_part(id, p),
-            Hit::Edge(edge) => {
-                if let (Some(w), Some(seat)) = (self.toplevel(id), self.seat.seats().next()) {
-                    w.resize(&seat, serial, edge);
-                }
-            }
+            Hit::Edge(edge) => self.start_resize(id, serial, edge),
             _ => {}
+        }
+    }
+
+    /// Starts the compositor's interactive resize of window `id` from `edge`.
+    fn start_resize(&mut self, id: WindowId, serial: u32, edge: ResizeEdge) {
+        self.begin_overlay_resize(id);
+        if let (Some(w), Some(seat)) = (self.toplevel(id), self.seat.seats().next()) {
+            w.resize(&seat, serial, edge);
         }
     }
 
