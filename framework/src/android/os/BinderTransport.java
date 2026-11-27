@@ -652,7 +652,9 @@ final class BinderTransport {
     private void execute(Incoming in, ThreadState ts) {
         boolean oneway = (in.flags & FLAG_ONEWAY) != 0;
         Binder b = in.binder;
-        Parcel reply = oneway ? null : Parcel.obtain();
+        // AOSP's execTransact hands every call a reply, one-way ones too: stubs write to it
+        // whatever the caller's flags (Play Store's IAppEngageService does).
+        Parcel reply = Parcel.obtain();
         int status = OK;
         long handling = ts.handling;
         ts.handling = in.txn;
@@ -675,6 +677,7 @@ final class BinderTransport {
             in.data.recycle();
         }
         if (oneway) {
+            reply.recycle();
             return;
         }
         try {

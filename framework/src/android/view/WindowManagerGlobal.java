@@ -48,6 +48,13 @@ public final class WindowManagerGlobal {
 
     /** Bottom to top. */
     private final ArrayList<Record> mWindows = new ArrayList<>();
+    /**
+     * AOSP's {@code mViews}: the windows' root views, kept for libraries that read it by
+     * reflection or swap in a list of their own to hear windows come and go (Square's
+     * Curtains, under LeakCanary and others), so it is updated with {@code add} and
+     * {@code remove(int)} as AOSP does. Not final: they set it.
+     */
+    private ArrayList<View> mViews = new ArrayList<>();
     /** The window with window focus, as last decided (logged when it changes). */
     private Record mFocused;
 
@@ -139,6 +146,7 @@ public final class WindowManagerGlobal {
             Record r = new Record(view, new ViewRoot(view, metrics.widthPixels,
                     metrics.heightPixels), wparams);
             mWindows.add(r);
+            mViews.add(view);
             r.root.attach();
             adoptPending(r);
             updateWindowFocus();
@@ -177,6 +185,7 @@ public final class WindowManagerGlobal {
                     }
                 });
         mWindows.add(r);
+        mViews.add(view);
         r.surface.attach();
         root.attach();
         updateWindowFocus();
@@ -263,6 +272,10 @@ public final class WindowManagerGlobal {
         }
         r.root.die();
         mWindows.remove(r);
+        final int index = mViews.indexOf(r.view);
+        if (index >= 0) {
+            mViews.remove(index);
+        }
         updateWindowFocus();
         updateDim();
     }

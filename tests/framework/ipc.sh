@@ -34,7 +34,9 @@
 # its signature write permission not: insert refused) and reads a file from it; reaches a non-exported provider only for the URI
 # ipc-c granted; has ipc-c send A's PendingIntent (to a receiver only A can reach; the creator
 # ipc-c sees is A); gets an activity result from ipc-c (a no-UI activity, whose
-# getCallingPackage is A); then, ipc-c idle and
+# getCallingPackage is A); sends a Message to ipc-c's Messenger (AOSP's IMessenger descriptor;
+# a Bundle and its own replyTo Messenger; the answer comes back), and makes a one-way call
+# whose stub writes to its reply parcel, as Play Store's do; then, ipc-c idle and
 # gone, an implicit broadcast wakes ipc-c's manifest receiver only with
 # FLAG_INCLUDE_STOPPED_PACKAGES (goAsync), and ipc-c exits idle again. Along the way: a
 # query over 1 MB (rows in a memfd), and revoking one package's URI grant leaves another's.
@@ -217,6 +219,8 @@ D/IpcA: ungranted refused
 D/IpcA: private receiver got pending intent
 D/IpcA: pending creator com.example.ipc.a mine true sent 1 delivered true
 D/IpcA: result 7 42 x! from com.example.ipc.a
+D/IpcA: messenger android.os.IMessenger answer 2 7 echo:hi sender mine true
+D/IpcA: one-way call writing its reply true
 D/IpcA: unbound
 D/IpcA: woke"
 # The PONG may arrive before or after the ordered result.
@@ -312,9 +316,10 @@ D/IpcA: shown for pending intent" \
 stopped com.example.ipc.a
 stopped com.example.ipc.c
 
-# A bound service restarted after its process died.
-check "service restart" \
-    "D/IpcA: service restart disconnected true connected again true new binder true echo true" \
+# A bound service restarted after its process died; meanwhile a client of the dead process's
+# provider throws DeadObjectException.
+check "service restart" "D/IpcA: dead provider client DeadObjectException
+D/IpcA: service restart disconnected true connected again true new binder true echo true" \
     "$(step service-restart)"
 stopped com.example.ipc.c
 

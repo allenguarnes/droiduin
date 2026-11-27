@@ -5,8 +5,14 @@ import android.app.Service;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Binder;
+import android.os.Bundle;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
+import android.os.Message;
+import android.os.Messenger;
 import android.os.Parcel;
+import android.os.RemoteException;
 import android.util.Log;
 
 /**
@@ -16,7 +22,8 @@ import android.util.Log;
  * PendingIntent's creator, then sends it; {@link #HOLD} keeps a PendingIntent under a name
  * and {@link #FIRE} sends them all (ipc-b asks, once ipc-a is gone), answering a summary
  * line; {@link #KILL} kills this process (for a service restart); {@link #LINGER} starts
- * {@link LingerService} in the given mode.
+ * {@link LingerService} in the given mode; {@link #MESSENGER} answers a Messenger;
+ * {@link #ONEWAY_REPLY}, a one-way call, writes its reply, then messages the Messenger sent.
  */
 public class EchoService extends Service {
     static final String TAG = "IpcC";
@@ -28,8 +35,26 @@ public class EchoService extends Service {
     static final int KILL = 6;
     static final int FIRE = 7;
     static final int LINGER = 8;
+    static final int MESSENGER = 9;
+    static final int ONEWAY_REPLY = 10;
     private static final java.util.HashMap<String, PendingIntent> sHeld =
             new java.util.HashMap<>();
+
+    /** Answers a Message on its replyTo: what 2, arg1 kept, arg2 the sender's uid, an echo. */
+    private final Messenger mMessenger = new Messenger(new Handler(Looper.getMainLooper()) {
+        @Override
+        public void handleMessage(Message msg) {
+            Message answer = Message.obtain(null, 2, msg.arg1, msg.sendingUid);
+            Bundle echo = new Bundle();
+            echo.putString("echo", "echo:" + msg.getData().getString("q"));
+            answer.setData(echo);
+            try {
+                msg.replyTo.send(answer);
+            } catch (RemoteException e) {
+                Log.w(TAG, "answer not sent", e);
+            }
+        }
+    });
 
     private final Binder mBinder = new Binder() {
         @Override
@@ -78,6 +103,18 @@ public class EchoService extends Service {
                     return true;
                 case FIRE:
                     reply.writeString(fire());
+                    return true;
+                case MESSENGER:
+                    reply.writeStrongBinder(mMessenger.getBinder());
+                    return true;
+                case ONEWAY_REPLY:
+                    // A stub writing its reply on a one-way call (Play Store's do).
+                    reply.writeNoException();
+                    try {
+                        new Messenger(data.readStrongBinder()).send(Message.obtain(null, 10));
+                    } catch (RemoteException e) {
+                        Log.w(TAG, "one-way answer not sent", e);
+                    }
                     return true;
                 case LINGER:
                     startService(new Intent(EchoService.this, LingerService.class)

@@ -20,7 +20,8 @@
 #     the sandbox's host process). Then examplescheme://x, which its filters don't take (they
 #     take only examplescheme://own) but another desktop entry claims: it resolves to
 #     Android's chooser and reaches the opener. Then examplescheme://own, which reaches its
-#     own ViewActivity, never the opener. Then cctscheme links, which another installed app
+#     own ViewActivity, never the opener. A VIEW of audio/ogg resolves to ViewActivity, whose
+#     filter has the type as a string resource. Then cctscheme links, which another installed app
 #     (com.example.other, build/other.apk) claims too, but whose filter takes only
 #     cctscheme://cct.com.example.other (as each app's Facebook SDK redirect takes only
 #     fbconnect://cct.<its package>): the app's own cctscheme://cct.com.example.intents lists
@@ -190,6 +191,11 @@ later --component .MainActivity --extra open=examplescheme://own
 wait_for "$log" "^D/Intents: View.onCreate pid=$pid data=examplescheme://own "
 grep -qx 'D/Intents: open examplescheme://own resolves to com.example.intents/com.example.intents.ViewActivity' \
     "$log" || fail "examplescheme://own did not resolve to ViewActivity"
+# A filter whose mimeType is a string resource (audio/*) takes that type.
+later --component .MainActivity --extra type=audio/ogg
+wait_for "$log" '^D/Intents: type audio/ogg resolves to '
+grep -qx 'D/Intents: type audio/ogg resolves to com.example.intents/com.example.intents.ViewActivity' \
+    "$log" || fail "a mimeType from a string resource: $(grep '^D/Intents: type ' "$log")"
 # The other installed app claims cctscheme: links too, for its own host only.
 grep -qx 'MimeType=x-scheme-handler/cctscheme;x-scheme-handler/myscheme;' \
     "$XDG_DATA_HOME/applications/droiduin-com.example.other.desktop" || fail "other's entry"

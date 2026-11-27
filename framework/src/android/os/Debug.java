@@ -27,6 +27,15 @@ public final class Debug {
         java.lang.management.ManagementFactory.getPlatformMXBean(
                 com.sun.management.HotSpotDiagnosticMXBean.class).dumpHeap(file.getPath(), true);
     }
+    /**
+     * AOSP's hidden {@code dumpReferenceTables} (ART logs its JNI local and global reference
+     * tables). HotSpot keeps JNI references in handle blocks with no table to list, so this
+     * logs nothing. Native code resolves it by name (JUCE's JNI helpers, in Spotify's
+     * libcomScore), so it must exist.
+     */
+    @droiduin.Internal
+    public static final void dumpReferenceTables() {
+    }
     public static boolean dumpService(String p0, java.io.FileDescriptor p1, String[] p2) {
         throw new droiduin.NotImplemented("android.os.Debug#dumpService(java.lang.String,java.io.FileDescriptor,java.lang.String[])");
     }

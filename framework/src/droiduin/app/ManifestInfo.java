@@ -409,7 +409,7 @@ public final class ManifestInfo {
                     }
                     filters.add(filter);
                 } else if (info != null && depth == 5 && filter != null) {
-                    filterElement(p, name, filter);
+                    filterElement(p, res, name, filter);
                 }
             }
         } catch (Exception e) {
@@ -739,8 +739,12 @@ public final class ManifestInfo {
         }
     }
 
-    /** An {@code <action>}, {@code <category>} or {@code <data>} of an intent filter. */
-    private static void filterElement(XmlResourceParser p, String tag,
+    /**
+     * An {@code <action>}, {@code <category>} or {@code <data>} of an intent filter. A
+     * {@code <data>} attribute may be a string resource ({@code mimeType="@string/..."}),
+     * which Android's parser resolves ({@code getNonConfigurationString}).
+     */
+    private static void filterElement(XmlResourceParser p, Resources res, String tag,
             android.content.IntentFilter filter) {
         String host = null;
         String port = null;
@@ -760,6 +764,15 @@ public final class ManifestInfo {
             }
             if (!tag.equals("data")) {
                 continue;
+            }
+            int ref = p.getAttributeResourceValue(i, 0);
+            if (ref != 0) {
+                try {
+                    value = res.getString(ref);
+                } catch (Resources.NotFoundException e) {
+                    Log.w(TAG, "Cannot resolve " + value + " in an intent filter");
+                    continue;
+                }
             }
             switch (attr) {
                 case android.R.attr.scheme -> filter.addDataScheme(value);
