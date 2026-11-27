@@ -45,6 +45,7 @@ mod netdb;
 mod opensles;
 mod passwd;
 mod pattern;
+mod performance_hint;
 mod procfs;
 mod sem;
 mod sensor;
@@ -52,6 +53,7 @@ mod shared_memory;
 mod signal;
 mod stdio;
 mod surface_control;
+mod surface_texture;
 mod thread;
 mod trace;
 mod unwind;
@@ -90,6 +92,9 @@ pub(crate) struct Platform {
     pub egl_window_surface: fn(usize, usize, Arc<Subsurface>, &[i32]) -> usize,
     pub egl_destroy_surface: fn(usize, usize) -> u32,
     pub egl_swap: fn(&mut JNIEnv, usize, usize) -> u32,
+    /// Tells the SurfaceTexture consuming a subsurface (if one does) that a frame was
+    /// posted to it, as Java posts and EGL swaps do.
+    pub frame_posted: fn(&mut JNIEnv, &Arc<Subsurface>),
     pub egl_swap_interval: fn(usize, i32) -> u32,
     pub egl_terminate: fn(usize) -> u32,
     pub egl_error: fn() -> i32,
@@ -233,9 +238,11 @@ pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
         .or_else(|| input::lookup(name))
         .or_else(|| choreographer::lookup(name))
         .or_else(|| trace::lookup(name))
+        .or_else(|| performance_hint::lookup(name))
         .or_else(|| sensor::lookup(name))
         .or_else(|| font::lookup(name))
         .or_else(|| surface_control::lookup(name))
+        .or_else(|| surface_texture::lookup(name))
         .or_else(|| egl::lookup(name))
         .or_else(|| vulkan::lookup(name))
         .or_else(|| opensles::lookup(name))

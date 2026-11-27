@@ -97,6 +97,7 @@ final class Keys {
                 + !again.containsAlias("rsa"));
         again.deleteEntry("aes");
         caStore();
+        platformTls();
         legacy(context);
     }
 
@@ -127,6 +128,22 @@ final class Keys {
                 + " subject=" + cert.getSubjectX500Principal().getName() + " serial="
                 + cert.getSerialNumber() + " verify=" + s.verify(sig));
         ks.deleteEntry("legacy");
+    }
+
+    /**
+     * The platform TLS provider, as libraries find it (grpc-okhttp: by class name among the
+     * providers): its contexts make sockets and engines; the default context stays SunJSSE's.
+     */
+    private static void platformTls() throws Exception {
+        java.security.Provider p = java.security.Security.getProvider("AndroidOpenSSL");
+        javax.net.ssl.SSLContext tls = javax.net.ssl.SSLContext.getInstance("TLS", p);
+        tls.init(null, null, null);
+        Object socket = javax.net.ssl.SSLContext.getInstance("Default", p).getSocketFactory()
+                .createSocket();
+        Log.d(MainActivity.TAG, "platformTls " + p.getClass().getName() + " engine="
+                + (tls.createSSLEngine() != null) + " socket="
+                + (socket instanceof javax.net.ssl.SSLSocket) + " default="
+                + javax.net.ssl.SSLContext.getDefault().getProvider().getName());
     }
 
     /**

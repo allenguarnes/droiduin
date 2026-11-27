@@ -6,7 +6,8 @@
 # (which offer neither), so the lookups those three answer (SecureRandom, digests,
 # signatures) never wait for ours: the JDK makes a provider it doesn't know by name through a
 # ServiceLoader that makes every module's provider first. The JDK's own keep JDK 25's order;
-# AndroidKeyStore and AndroidCAStore come last.
+# AndroidKeyStore and AndroidCAStore come last, then AndroidOpenSSL (the platform TLS provider
+# Android registers, over SunJSSE: found by its class name, never first by algorithm).
 security.provider.1=SUN
 security.provider.2=SunRsaSign
 security.provider.3=SunEC
@@ -23,3 +24,4 @@ security.provider.13=JdkSASL
 security.provider.14=SunPKCS11
 security.provider.15=droiduin.security.KeystoreProvider
 security.provider.16=droiduin.security.CaStoreProvider
+security.provider.17=com.android.org.conscrypt.OpenSSLProvider

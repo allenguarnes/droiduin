@@ -41,7 +41,8 @@
 # the window root views and password dots, component settings in bulk, a class loaded by its
 # JNI-style name, a screen capture callback (never called), the Android Keystore (RSA/OAEP and AES-GCM keys
 # read back, user authentication refused, deletion), AndroidCAStore (the host's CA bundle,
-# read-only, Android's system:<hash>.<n> aliases), the WebView feature (absent without the
+# read-only, Android's system:<hash>.<n> aliases), the platform TLS provider (AndroidOpenSSL,
+# found by its class name, over SunJSSE), the WebView feature (absent without the
 # component),
 # the media scanner (files that are not there scan to null), hard-coded Android paths (/sdcard,
 # /storage/emulated/0, /data/data) opened with java.io reaching the prefix, a device without
@@ -224,6 +225,7 @@ D/System: contexts tag=probe,probe,probe own=null pkg=com.example.system device=
 D/System: intentUris plain=https://x.org/p?q=1#Intent;action=com.example.GO;category=com.example.CAT;launchFlags=0x10000001;component=com.example.system/.X;S.s=a%20b%3Bc;i.n=7;B.t=true;end scheme=intent://x.org/p?q=1#Intent;scheme=https;action=com.example.GO;category=com.example.CAT;launchFlags=0x10000001;component=com.example.system/.X;S.s=a%20b%3Bc;i.n=7;B.t=true;end back=com.example.GO,https://x.org/p?q=1,[com.example.CAT],10000000,com.example.system.X,a b;c,7,true,true unsafe=10000001 app=com.example.app,https://x.org/path,android.intent.action.VIEW,v,android-app://com.example.app/https/x.org/path#Intent;S.k=v;end old=com.example.OLD,content://c/1,2,v,3 web=android.intent.action.VIEW,https://x.org/ bad=uri end not found selector=[android.intent.category.APP_MUSIC] mime=text/html,http://x.org chooser=content://c/2,1 filter=true icon=com.example.system,android:drawable/ic_menu_add fds=false
 D/System: keystore init=IllegalArgument subject=CN=fake serial=1 rsa=pin aes=AES,note,iv12,note auth=InvalidAlgorithmParameter store=Unsupported aliases=[aes] deleted=true
 D/System: caStore some=true named=true back=true set=Unsupported
+D/System: platformTls com.android.org.conscrypt.OpenSSLProvider engine=true socket=true default=SunJSSE
 D/System: keystore legacy type=EC subject=CN=legacy serial=7 verify=true
 D/System: mediaScanner notConnected=IllegalState finished=true connected=true,false connected main=false scanned /sdcard/a.png,null static /sdcard/b.mp3,null
 D/System: androidPaths external=true storage=sdcard primary=true data=true

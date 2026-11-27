@@ -16,7 +16,10 @@
 # HardwareBuffer written natively through AHardwareBuffer_lock and read back through
 # Bitmap.wrapHardwareBuffer, a native YUV AHardwareBuffer's planes and its Java object,
 # AHardwareBuffers as EGLImages on a surfaceless GLES 3 context (cleared through a texture FBO
-# and a renderbuffer FBO and read under a CPU lock; written under a lock and sampled), ELF TLS
+# and a renderbuffer FBO and read under a CPU lock; written under a lock and sampled), an
+# ASurfaceTexture over a Java SurfaceTexture (a CPU frame posted through its producer window,
+# latched into an external texture and sampled through the transform matrix: its bottom row
+# comes out at the bottom; attaching or detaching twice refused), ELF TLS
 # (__thread through __tls_get_addr and TLS descriptors) on two threads, getaddrinfo, regex,
 # semaphores, an A-law decode through libmediandk's AMediaCodec (an unknown type refused) and
 # again in async mode (callbacks on the codec's thread; its name, the latency key), the font
@@ -85,6 +88,7 @@ D/Ndk: asset hello from an asset (20 bytes) missing=null
 D/Ndk: bitmap 1080x1920 stride 4320 format 1 first 336699ff java ff112233 80ff0000
 D/Ndk: hardwareBuffer 4x2 format 1 stride 4 unlock 0 fence -1 wrap ff112233 mutable=false closed=true yuv=6x4/35 depth=false
 D/Ndk: hardwareBufferGl ext=1 fbo=8cd5 gpu 336699ff 336699ff rb ff0000ff cpu 00ff00ff 0000ffff destroyed=1 err=0
+D/Ndk: surfaceTexture window 64x32 posted 0 attach 0 again -38 update 0 timestamp ok matrix -1 1 bottom 0000ffff top ff0000ff detach 0 again -38 err 0
 D/Ndk: tls main 6 60 thread 5 9 then 77
 D/Ndk: net 127.0.0.1:80 family 2 canon ok
 D/Ndk: regex comp 0 nsub 2 exec 0 [4,10) [4,7) [8,10) miss 1

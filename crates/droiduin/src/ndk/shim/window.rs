@@ -4,8 +4,9 @@
 //! [`Subsurface`]. Its software path is CPU-only: `ANativeWindow_lock` hands out a buffer
 //! of the requested geometry (default: the surface's size, `RGBA_8888`) that persists
 //! between frames, and `unlockAndPost` wraps a copy of it in a Skia image, scaled to the
-//! surface as Android scales buffers, and posts that as the surface's next frame. EGL window
-//! surfaces take the subsurface from the window instead ([`super::egl`]).
+//! surface as Android scales buffers, and posts that as the surface's next frame (telling a
+//! SurfaceTexture consuming the surface, as Java posts do). EGL window surfaces take the
+//! subsurface from the window instead ([`super::egl`]).
 //!
 //! Spec reference: NDK `android/native_window.h`, `android/native_window_jni.h` @
 //! android-15.0.0_r36.
@@ -22,7 +23,7 @@ use jni::{objects::JObject, sys};
 use skia_safe::{AlphaType, ColorType, Data, ImageInfo, Paint, PictureRecorder, Rect, images};
 
 use super::{
-    android::{clear, env},
+    android::{VM, clear, env},
     platform,
 };
 use crate::display::Subsurface;
@@ -110,6 +111,12 @@ pub(super) unsafe extern "C" fn from_surface(
             return std::ptr::null_mut();
         }
     };
+    from_handle(handle)
+}
+
+/// A new window (one reference) on the subsurface behind a Java `nativeHandle()` (a
+/// Surface's or a SurfaceTexture's); null for 0 or without the platform.
+pub(super) fn from_handle(handle: i64) -> *mut c_void {
     let Some(sub) = platform().and_then(|p| (p.subsurface)(handle)) else {
         return std::ptr::null_mut();
     };
@@ -286,7 +293,14 @@ unsafe extern "C" fn unlock_and_post(w: *mut c_void) -> c_int {
         return -::libc::ENOMEM;
     };
     match w.sub.post(&picture, None) {
-        Ok(_) => 0,
+        Ok(shown) => {
+            if let (true, Some(p), Some(vm)) = (shown, platform(), VM.get())
+                && let Ok(mut env) = vm.attach_current_thread_permanently()
+            {
+                (p.frame_posted)(&mut env, &w.sub);
+            }
+            0
+        }
         Err(e) => {
             eprintln!("E/droiduin: ANativeWindow_unlockAndPost: {e}");
             -::libc::EIO

@@ -64,6 +64,7 @@ pub(super) use self::{
         config_attribs, default_display, proc_address, set_connection, terminate_display,
         wayland_display,
     },
+    readback::notify_frame,
     window::{destroy_window, set_swap_interval, swap, take_error, window_surface},
 };
 use super::surface::subsurface;
