@@ -9,7 +9,9 @@
 //! to 4 bytes).
 
 use std::{
-    env, io,
+    env,
+    ffi::OsString,
+    io,
     io::{Read, Write},
     os::unix::net::UnixStream,
     path::PathBuf,
@@ -23,21 +25,19 @@ const DISPLAY: u32 = 1;
 const REGISTRY: u32 = 2;
 const CALLBACK: u32 = 3;
 
-/// See the module docs. Errors when there is no compositor to ask (or it is only reachable
-/// through an inherited `WAYLAND_SOCKET`, which belongs to the process's real connection).
+/// See the module docs. Errors when there is no compositor to ask (no `WAYLAND_DISPLAY`, or
+/// it is only reachable through an inherited `WAYLAND_SOCKET`, which belongs to the process's
+/// real connection).
 pub fn takes_gpu_buffers() -> io::Result<bool> {
     if env::var_os("WAYLAND_SOCKET").is_some() {
         return Err(io::Error::other(
             "WAYLAND_SOCKET is the app's own connection",
         ));
     }
-    let name = env::var_os("WAYLAND_DISPLAY").unwrap_or_else(|| "wayland-0".into());
-    let mut path = PathBuf::from(&name);
-    if !path.is_absolute() {
-        let dir =
-            env::var_os("XDG_RUNTIME_DIR").ok_or_else(|| io::Error::other("no XDG_RUNTIME_DIR"))?;
-        path = PathBuf::from(dir).join(name);
-    }
+    let path = socket_path(
+        env::var_os("WAYLAND_DISPLAY"),
+        env::var_os("XDG_RUNTIME_DIR"),
+    )?;
     let mut socket = UnixStream::connect(path)?;
     socket.set_read_timeout(Some(TIMEOUT))?;
     // wl_display.get_registry(new_id 2), then wl_display.sync(new_id 3).
@@ -66,6 +66,23 @@ pub fn takes_gpu_buffers() -> io::Result<bool> {
             _ => {}
         }
     }
+}
+
+/// The socket of display `name` (`WAYLAND_DISPLAY`), in runtime dir `dir` unless absolute.
+/// No name is no display: libwayland's default `wayland-0` would be the desktop's socket in
+/// a headless run that shares the user's runtime dir.
+fn socket_path(name: Option<OsString>, dir: Option<OsString>) -> io::Result<PathBuf> {
+    let name = name
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| io::Error::other("no WAYLAND_DISPLAY"))?;
+    let path = PathBuf::from(&name);
+    if path.is_absolute() {
+        return Ok(path);
+    }
+    let dir = dir
+        .filter(|d| !d.is_empty())
+        .ok_or_else(|| io::Error::other("no XDG_RUNTIME_DIR"))?;
+    Ok(PathBuf::from(dir).join(name))
 }
 
 /// A `wl_registry.global(name, interface, version)` body names a GPU buffer interface.
@@ -103,5 +120,21 @@ mod tests {
         assert!(!is_gpu_buffer_global(&global("wl_shm")));
         assert!(!is_gpu_buffer_global(&global("wl_drm_extra")));
         assert!(!is_gpu_buffer_global(&[0; 6]));
+    }
+
+    #[test]
+    fn no_display_name_is_no_display() {
+        let some = |s: &str| Some(OsString::from(s));
+        assert!(socket_path(None, some("/run/user/1000")).is_err());
+        assert!(socket_path(some(""), some("/run/user/1000")).is_err());
+        assert_eq!(
+            socket_path(some("wayland-1"), some("/r")).unwrap(),
+            PathBuf::from("/r/wayland-1")
+        );
+        assert_eq!(
+            socket_path(some("/t/cage"), None).unwrap(),
+            PathBuf::from("/t/cage")
+        );
+        assert!(socket_path(some("wayland-1"), None).is_err());
     }
 }

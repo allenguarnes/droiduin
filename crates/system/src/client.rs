@@ -91,6 +91,22 @@ pub fn display_env() -> Vec<(String, String)> {
         .collect()
 }
 
+/// The socket of the Wayland display that display environment `env` names
+/// (`WAYLAND_DISPLAY`, under `XDG_RUNTIME_DIR` unless absolute). No `WAYLAND_DISPLAY` is no
+/// display: never libwayland's default `wayland-0`, which in a headless run sharing the
+/// user's runtime dir is the desktop's.
+pub fn wayland_socket(env: &[(String, String)]) -> Option<PathBuf> {
+    let get = |name: &str| {
+        let found = env.iter().find(|(k, _)| k == name);
+        found.map(|(_, v)| v.as_str()).filter(|v| !v.is_empty())
+    };
+    let display = Path::new(get("WAYLAND_DISPLAY")?);
+    match display.is_absolute() {
+        true => Some(display.to_owned()),
+        false => Some(Path::new(get("XDG_RUNTIME_DIR")?).join(display)),
+    }
+}
+
 fn connect(socket: &Path, broker: &Path, log: &Path) -> io::Result<OwnedFd> {
     match try_connect(socket) {
         Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ECONNREFUSED)) => {}
@@ -330,4 +346,32 @@ pub fn read_data_fd(fd: &OwnedFd, len: usize, out: &mut Vec<u8>) -> io::Result<(
 /// The `droiduin-system` executable beside `exe` (the running `droiduin`).
 pub fn broker_beside(exe: &Path) -> PathBuf {
     exe.with_file_name("droiduin-system")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wayland_socket_needs_a_display_name() {
+        let pair = |k: &str, v: &str| (k.to_owned(), v.to_owned());
+        let runtime = pair("XDG_RUNTIME_DIR", "/r");
+        assert_eq!(wayland_socket(std::slice::from_ref(&runtime)), None);
+        assert_eq!(
+            wayland_socket(&[runtime.clone(), pair("WAYLAND_DISPLAY", "")]),
+            None
+        );
+        assert_eq!(
+            wayland_socket(&[runtime.clone(), pair("WAYLAND_DISPLAY", "wayland-1")]),
+            Some(PathBuf::from("/r/wayland-1"))
+        );
+        assert_eq!(
+            wayland_socket(&[pair("WAYLAND_DISPLAY", "/t/cage-1")]),
+            Some(PathBuf::from("/t/cage-1"))
+        );
+        assert_eq!(
+            wayland_socket(&[pair("WAYLAND_DISPLAY", "wayland-1")]),
+            None
+        );
+    }
 }

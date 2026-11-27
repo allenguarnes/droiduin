@@ -327,6 +327,12 @@ fn io_err(e: impl std::error::Error + Send + Sync + 'static) -> io::Error {
 
 impl Display {
     pub fn connect() -> io::Result<Display> {
+        // libwayland would fall back to `wayland-0` (the desktop's socket in a headless run
+        // that shares the user's runtime dir): no display named is no display.
+        let named = |var| std::env::var_os(var).is_some_and(|v| !v.is_empty());
+        if !named("WAYLAND_DISPLAY") && !named("WAYLAND_SOCKET") {
+            return Err(io::Error::other("no WAYLAND_DISPLAY"));
+        }
         let conn = Connection::connect_to_env().map_err(io_err)?;
         let (globals, queue) = registry_queue_init::<State>(&conn).map_err(io_err)?;
         let qh = queue.handle();
