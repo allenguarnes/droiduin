@@ -272,7 +272,9 @@ public final class AppThread extends Binder {
         }
         Parcel p = Parcel.obtain();
         p.writeInt(1);
-        int granted = AmClient.callInt(AmClient.DETACH, p, 0);
+        // With no broker to ask (it ended and none can be reached), nothing can send work
+        // here: the process goes, and the next broker starts it again when needed.
+        int granted = AmClient.callInt(AmClient.DETACH, p, 1);
         if (granted != 1) {
             // Kept by its clients (bindings, providers held): it tells the broker when
             // something of its own runs again (see the class doc).
