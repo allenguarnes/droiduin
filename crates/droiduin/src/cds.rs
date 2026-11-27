@@ -36,6 +36,14 @@
 //! creation it starts without one too: the cache never fails a launch. No window shows during
 //! the wait: the starting window is the framework's, drawn once the VM runs.
 //!
+//! The training data is written as the recording process exits, after its window is gone
+//! (a close hides it at once): JDK 25's `AOT.end_recording` diagnostic command could write it
+//! mid-run, but the dump is a stop-the-world pause of 0.6-1.2 s for Markor or AntennaPod
+//! (seconds for larger apps), which a running app would show as a freeze, and a headless
+//! training run lacks the display classes (`aot.headless`). Meanwhile the ending process
+//! takes no launches (`launch::stop_serving`), so a relaunch waits for it instead of being
+//! lost.
+//!
 //! The cache has no dynamic top layer (`-XX:ArchiveClassesAtExit` over it, for the classes a
 //! later run loads outside it): JDK 25's dynamic dump crashes the VM at exit (SIGSEGV in
 //! `FileMapInfo::remove_bitmap_zeros`) over an AOT cache, which would change the app's exit

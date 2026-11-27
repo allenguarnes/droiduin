@@ -269,9 +269,10 @@ pub(crate) fn set_recording(recording: bool) {
 
 /// Ends this app process with `status` at once, as Android kills an app's process: no exit
 /// handlers, no wait for its threads or for the VM's exit (`droiduin.app.Processes.end`
-/// flushed what had to be written). Returns, doing nothing, in the process that records
-/// the AOT cache, which must end through the VM.
+/// flushed what had to be written). Returns in the process that records the AOT cache,
+/// which must end through the VM, having stopped taking launches (`launch::stop_serving`).
 pub(crate) fn end(status: i32) {
+    crate::launch::stop_serving();
     if !RECORDING.load(Ordering::Relaxed) {
         let _ = io::stdout().flush();
         // SAFETY: _exit(2) ends the process without running anything of it.

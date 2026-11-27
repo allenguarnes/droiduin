@@ -5,6 +5,8 @@
 //!
 //! Everything is in logical units of the window (the prompt covers the window geometry);
 //! [`rasterize`] draws it into premultiplied BGRA pixels (`wl_shm` `ARGB8888`) at a scale.
+//! Over a window that is hidden (closed, its app still tearing down), the prompt is a window
+//! of its own instead: the card alone, in a window of [`ALONE_SIZE`], undimmed.
 
 use skia_safe::{
     BlurStyle, Color, ImageInfo, MaskFilter, Paint, PaintStyle, RRect, Rect, font_style::Weight,
@@ -52,11 +54,20 @@ const BUTTON_RADIUS: f32 = 8.0;
 const WAIT_W: f32 = 84.0;
 const QUIT_W: f32 = 108.0;
 
+const CARD_H: f32 = PAD + TITLE_H + GAP + BODY_H + PAD + BUTTON_H + PAD;
+
+/// The size of a prompt window of its own (logical): the widest card and its margins, so its
+/// [`layout`] centers the card where a window's would be.
+pub(in crate::display) const ALONE_SIZE: (i32, i32) = (
+    (CARD_MAX_W + 2.0 * MARGIN) as i32,
+    (CARD_H + 2.0 * MARGIN) as i32,
+);
+
 /// The prompt's layout in a window `w` x `h` logical: a card at most [`CARD_MAX_W`] wide (the
 /// window less margins when narrower), centered, the buttons at its bottom right.
 pub(in crate::display) fn layout(w: f32, h: f32) -> Layout {
     let card_w = (w - 2.0 * MARGIN).clamp(1.0, CARD_MAX_W);
-    let card_h = PAD + TITLE_H + GAP + BODY_H + PAD + BUTTON_H + PAD;
+    let card_h = CARD_H;
     let x = ((w - card_w) / 2.0).round();
     let y = ((h - card_h) / 2.0).max(0.0).round();
     let card = Rect::from_xywh(x, y, card_w, card_h);
@@ -90,7 +101,8 @@ pub(in crate::display) fn text(label: &str, reason: Reason) -> (String, &'static
     (title, body)
 }
 
-/// The prompt for app `label` over a window `w` x `h` logical, at `scale` (buffer px per
+/// The prompt for app `label` over a window `w` x `h` logical (dimmed when `dim`, else
+/// transparent around the card: a prompt window of its own), at `scale` (buffer px per
 /// logical unit): `(pixels, width px, height px)`, premultiplied BGRA rows.
 pub(in crate::display) fn rasterize(
     label: &str,
@@ -98,6 +110,7 @@ pub(in crate::display) fn rasterize(
     dark: bool,
     (w, h): (f32, f32),
     scale: f32,
+    dim: bool,
 ) -> Option<(Vec<u8>, i32, i32)> {
     let (pw, ph) = ((w * scale).round() as i32, (h * scale).round() as i32);
     if pw <= 0 || ph <= 0 {
@@ -116,11 +129,13 @@ pub(in crate::display) fn rasterize(
     canvas.clear(Color::TRANSPARENT);
     canvas.scale((scale, scale));
     let t = Theme::new(dark, None);
-    // The window behind, dimmed.
-    canvas.draw_rect(
-        Rect::from_wh(w, h),
-        &paint::fill(if dark { 0x99_00_00_00 } else { 0x66_00_00_00 }),
-    );
+    if dim {
+        // The window behind, dimmed.
+        canvas.draw_rect(
+            Rect::from_wh(w, h),
+            &paint::fill(if dark { 0x99_00_00_00 } else { 0x66_00_00_00 }),
+        );
+    }
     let l = layout(w, h);
     let card = RRect::new_rect_xy(l.card, RADIUS, RADIUS);
     let mut shade = paint::fill(if dark { 0x99_00_00_00 } else { 0x40_00_00_00 });
@@ -200,10 +215,38 @@ mod tests {
 
     #[test]
     fn rasterizes_at_the_scale() {
-        let (px, w, h) = rasterize("App", Reason::Close, false, (200.0, 300.0), 2.0).unwrap();
+        let (px, w, h) = rasterize("App", Reason::Close, false, (200.0, 300.0), 2.0, true).unwrap();
         assert_eq!((w, h), (400, 600));
         assert_eq!(px.len(), 400 * 600 * 4);
         // The dim corner: translucent black (premultiplied: zero color, alpha 0x66).
         assert_eq!(&px[..4], &[0, 0, 0, 0x66]);
+    }
+
+    #[test]
+    fn a_window_of_its_own_holds_the_card_undimmed() {
+        let (w, h) = ALONE_SIZE;
+        let l = layout(w as f32, h as f32);
+        assert_eq!(l.card.width(), CARD_MAX_W);
+        assert_eq!((l.card.left, l.card.top), (MARGIN, MARGIN));
+        // Centered on a 420x900 screen, the card is where it is over a 420x900 window.
+        let over = layout(420.0, 900.0);
+        let x = ((420 - w) / 2) as f32;
+        let y = ((900 - h) / 2) as f32;
+        assert_eq!(
+            (l.card.left + x, l.card.top + y),
+            (over.card.left, over.card.top)
+        );
+        let (px, pw, _) = rasterize(
+            "App",
+            Reason::Close,
+            false,
+            (w as f32, h as f32),
+            1.0,
+            false,
+        )
+        .unwrap();
+        assert_eq!(pw, w);
+        // The corner: nothing.
+        assert_eq!(&px[..4], &[0, 0, 0, 0]);
     }
 }
