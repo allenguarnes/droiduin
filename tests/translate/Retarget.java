@@ -15,7 +15,12 @@ import java.nio.file.Path;
  * and member owners), for a FROM used nowhere else: R8's calls of an inherited protected
  * member on a receiver typed as its declaring class, from another package.
  *
- * <p>usage: java Retarget.java CLASSFILE FROM TO [all] (internal names, e.g.
+ * <p>With {@code receiver}, TO is a method name instead: every {@code super.TO()} call of
+ * class FROM's argument-less method ({@code aload_0} right before {@code invokespecial
+ * FROM.TO}) takes its receiver from local 1 instead of {@code this}: R8's {@code
+ * invoke-super} on another object than {@code this}.
+ *
+ * <p>usage: java Retarget.java CLASSFILE FROM TO [all|receiver] (internal names, e.g.
  * java/lang/Object)
  */
 public class Retarget {
@@ -42,6 +47,10 @@ public class Retarget {
         int end = pos;
         if (all) {
             renameClass(path, b, offset, count, end, from, to);
+            return;
+        }
+        if (args.length > 3 && args[3].equals("receiver")) {
+            superReceiver(path, b, offset, end, from, to);
             return;
         }
         int target = 0;
@@ -107,6 +116,29 @@ public class Retarget {
         extra.writeTo(out);
         out.write(b, end, b.length - end);
         Files.write(path, out.toByteArray());
+    }
+
+    /** Points the receiver of each {@code super.name()} call on FROM at local 1. */
+    static void superReceiver(Path path, byte[] b, int[] offset, int end, String from, String name)
+            throws IOException {
+        int patched = 0;
+        for (int i = 1; i < offset.length; i++) {
+            int o = offset[i];
+            if (o == 0 || b[o] != 10) continue;
+            int cls = offset[u2(b, o + 1)];
+            int nat = offset[u2(b, o + 3)];
+            if (!utf8(b, offset, u2(b, cls + 1)).equals(from) || !utf8(b, offset, u2(b, nat + 1)).equals(name)) {
+                continue;
+            }
+            for (int at = end; at + 3 < b.length; at++) {
+                if (b[at] == 0x2a && (b[at + 1] & 0xff) == 0xb7 && u2(b, at + 2) == i) {
+                    b[at] = 0x2b;
+                    patched++;
+                }
+            }
+        }
+        if (patched == 0) throw new IOException(path + ": no super." + name + "() call on " + from);
+        Files.write(path, b);
     }
 
     static int u2(byte[] b, int at) {

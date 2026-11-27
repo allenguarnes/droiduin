@@ -32,10 +32,12 @@
 #   3. compare stdout and exit code (stderr is not compared: stack traces
 #      legitimately differ). PASS, FAIL or SKIP per case, then a summary.
 # Directives in a case's source, one per line:
-#   //@retarget <Class> <From> <To> [all]   after javac, constructor calls on From in
+#   //@retarget <Class> <From> <To> [all|receiver]   after javac, constructor calls on From in
 #       <Class>.class name To instead (Retarget.java): R8's calls of an ancestor's
 #       constructor, which javac never emits. With `all`, every use of From there (casts,
 #       member owners) names To: R8's protected accesses on a receiver of another class.
+#       With `receiver`, <To> is a method name: `super.<To>()` calls on <From> take
+#       their receiver from local 1 instead of `this` (R8's invoke-super on another object).
 #       The expected half then runs unverified, which runs them as ART does.
 #   //@classes2 <Class>...            these classes go to classes2.dex, the rest
 #       to classes.dex (calls across dex files).
