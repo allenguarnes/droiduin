@@ -17,7 +17,10 @@ import java.util.ArrayList;
  * input, overlay types ("display over other apps": {@code TYPE_APPLICATION_OVERLAY} and the
  * deprecated system alert types, AOSP {@code isSystemAlertWindowType}) desktop windows of
  * their own without a parent, other system types popups without a grab, and application
- * types (dialogs) subsurfaces inside their parent window.
+ * types (dialogs) subsurfaces inside their parent window. Activity windows
+ * ({@code TYPE_BASE_APPLICATION}) are the task window's: one whose attributes wrap it (a
+ * dialog-themed Activity) is measured and placed inside it by its root
+ * ({@link ViewRoot}), over the Activity below.
  *
  * <p>A window's parent is the window whose token its attributes carry, else the window of
  * the {@link Window} its window manager belongs to (a dialog shown before its Activity is
@@ -236,6 +239,10 @@ public final class WindowManagerGlobal {
             r.root.setWindowParams(wparams, r.parent != null ? r.parent.root : null);
             r.surface.setParams(wparams);
             r.surface.setTouchable(r.touchable());
+        } else {
+            // An Activity window's root reads its window's attributes: a new size or gravity
+            // places it again (a wrapped, dialog-themed Activity).
+            r.root.windowAttributesChanged();
         }
         updateWindowFocus();
         updateDim();

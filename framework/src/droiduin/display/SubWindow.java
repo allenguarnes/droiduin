@@ -43,15 +43,17 @@ import java.util.ArrayList;
  * touch-modal dialog reach the dialog as {@code ACTION_OUTSIDE}, and keys and the input
  * method, which the compositor sends to the toplevel, go to the topmost focusable window.
  *
- * <p>Popups and toasts get AOSP's surface insets
+ * <p>Popups, toasts and dialogs get AOSP's surface insets
  * ({@code WindowManager.LayoutParams.surfaceInsets}): the root's Z, twice, on every side
  * (ViewRootImpl.setView), or what the window set itself (PopupWindow: its background's
- * elevation). The surface is that much larger than the content, which is drawn offset by the
- * insets so an elevation shadow around it is not cut off. The content is the popup's window
- * geometry, so it is placed (and kept on screen) as without insets, and its input region, so
- * the pointer goes through the shadow to the window below; input is surface-local minus the
+ * elevation; {@code Window.setElevation}). The surface is that much larger than the content,
+ * which is drawn offset by the insets so an elevation shadow around it is not cut off: a
+ * dialog's decor has the theme's {@code windowElevation} (16 dp for Material dialogs), and its
+ * root draws that shadow into the insets ({@code ViewRoot}). The content is placed as without
+ * insets (a popup's window geometry, a dialog's frame), and it is the input region, so the
+ * pointer goes through the shadow to the window below; input is surface-local minus the
  * insets. No opaque region is set (the content may have rounded or translucent edges).
- * Dialogs draw their own background and get no insets.
+ * Overlays get no insets.
  *
  * <p>The compositor closing a popup (popup_done) runs the close action the window manager
  * supplies (an outside touch); losing the connection closes every window (Back for a dialog).
@@ -122,7 +124,7 @@ public final class SubWindow extends Surface {
     /** Placement in the parent, px: computed, then as the compositor reports it. */
     private final Rect mFrame = new Rect();
     private final int[] mPlace = new int[8];
-    /** Surface insets around the content, px; empty for dialogs and overlays. */
+    /** Surface insets around the content, px; empty for overlays. */
     private final Rect mInsets = new Rect();
     /** An overlay's position from its attributes, to see an app drag it. */
     private int mX;
@@ -154,7 +156,7 @@ public final class SubWindow extends Surface {
 
     /** Makes this the root's frame sink; the surface opens after its first measure. */
     public void attach() {
-        if (mKind == POPUP || mKind == TOAST) {
+        if (mKind != OVERLAY) {
             // AOSP ViewRootImpl.setView: insets for the root's Z unless set by the window.
             if (!mParams.hasManualSurfaceInsets) {
                 mParams.setSurfaceInsets(mRoot.getView(), false, true);
@@ -177,8 +179,7 @@ public final class SubWindow extends Surface {
         mParams = params;
         // ponytail: new insets apply only before the surface opens (they would need a new
         // input region); AOSP changes them only for manual insets (PhoneWindow.setElevation).
-        if ((mKind == POPUP || mKind == TOAST) && mId < 0
-                && !params.preservePreviousSurfaceInsets) {
+        if (mKind != OVERLAY && mId < 0 && !params.preservePreviousSurfaceInsets) {
             mInsets.set(params.surfaceInsets);
         }
         if (mKind == OVERLAY) {
@@ -423,16 +424,29 @@ public final class SubWindow extends Surface {
     private void computeFrame() {
         final android.util.DisplayMetrics screen = mKind == OVERLAY
                 ? mRoot.getView().getResources().getDisplayMetrics() : null;
-        final int pw = screen != null ? screen.widthPixels
+        int pw = screen != null ? screen.widthPixels
                 : mParent != null ? mParent.getWidth() : mWidth;
-        final int ph = screen != null ? screen.heightPixels
+        int ph = screen != null ? screen.heightPixels
                 : mParent != null ? mParent.getHeight() : mHeight;
+        // A sub-window type (a popup, a panel) goes in its parent window's frame, which for a
+        // wrapped Activity window (a dialog-themed one) is a part of its surface; other types
+        // go in the task's bounds.
+        int ox = 0;
+        int oy = 0;
+        if (mParent != null && mParams.type >= WindowManager.LayoutParams.FIRST_SUB_WINDOW
+                && mParams.type <= WindowManager.LayoutParams.LAST_SUB_WINDOW
+                && (mParent.getFrameLeft() | mParent.getFrameTop()) != 0) {
+            ox = mParent.getFrameLeft();
+            oy = mParent.getFrameTop();
+            pw = mParent.getView().getWidth();
+            ph = mParent.getView().getHeight();
+        }
         int gravity = mParams.gravity;
         if (gravity == 0) {
             gravity = mKind == DIALOG ? Gravity.CENTER : Gravity.TOP | Gravity.LEFT;
         }
         gravity = Gravity.getAbsoluteGravity(gravity, android.view.View.LAYOUT_DIRECTION_LTR);
-        final Rect parent = new Rect(0, 0, pw, ph);
+        final Rect parent = new Rect(ox, oy, ox + pw, oy + ph);
         final boolean dialog = mKind == DIALOG;
         Gravity.apply(gravity, dialog ? Math.min(mWidth, pw) : mWidth,
                 dialog ? Math.min(mHeight, ph) : mHeight, parent, mParams.x, mParams.y, mFrame);
@@ -440,6 +454,8 @@ public final class SubWindow extends Surface {
             Gravity.applyDisplay(gravity, parent, mFrame);
         }
         placement(gravity, mParams.x, mParams.y, pw, ph, mPlace);
+        mPlace[0] = ox;
+        mPlace[1] = oy;
         updateWindowPosition();
     }
 
@@ -476,7 +492,7 @@ public final class SubWindow extends Surface {
         }
         final int flags = mParams.flags;
         if (mKind == DIALOG) {
-            mId = Bridge.createDialog(this, parentId, mFrame);
+            mId = Bridge.createDialog(this, parentId, mFrame, mInsets);
             mInputOn = true;
             if (mId >= 0 && !mTouchable) {
                 mInputOn = false;

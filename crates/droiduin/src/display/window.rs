@@ -2,7 +2,10 @@
 //!
 //! - **Dialog:** a desynchronized `wl_subsurface` of its parent window's surface, placed and
 //!   sized by the framework the way Android's window manager places a dialog in its parent
-//!   (gravity, x/y, measured content clamped to the parent). It has no shell role: no
+//!   (gravity, x/y, measured content clamped to the parent). A dialog with an elevation
+//!   shadow has surface insets as a popup does: the subsurface is that much larger and sits
+//!   that much up and left of the content's place, and its input region is the content. It
+//!   has no shell role: no
 //!   decorations, no taskbar entry, it moves with the parent, and the compositor never
 //!   configures it, so its size is the one the client asks for. Position and stacking are
 //!   parent state: they apply with the parent's next commit (the framework redraws the parent
@@ -113,13 +116,16 @@ impl Drop for Retired {
 }
 
 impl Display {
-    /// Opens a dialog of `parent`: a subsurface of its surface at `x`, `y` px in it, `width` x
-    /// `height` px at the parent's scale. It is configured at once: the size is the client's.
+    /// Opens a dialog of `parent`: a subsurface of its surface whose content is at `x`, `y` px
+    /// in it, `width` x `height` px at the parent's scale, with `insets` (px, left, top, right,
+    /// bottom) of surface around it for a shadow. It is configured at once: the size is the
+    /// client's (the content's plus the insets).
     pub fn create_dialog(
         &mut self,
         parent: WindowId,
         (x, y): (i32, i32),
         (width, height): (u32, u32),
+        insets: [u32; 4],
     ) -> io::Result<WindowId> {
         let scale_120 = self.parent_scale(parent)?;
         let qh = self.queue.handle();
@@ -138,11 +144,14 @@ impl Display {
         if let Some(h) = &s.hang {
             h.raise(parent, &surface);
         }
-        set_dialog_position(&role, s.content_offset_logical(parent), (x, y), scale_120);
-        let logical = (
-            px_to_logical(width, scale_120),
-            px_to_logical(height, scale_120),
+        set_dialog_position(
+            &role,
+            s.content_offset_logical(parent),
+            (x, y),
+            insets,
+            scale_120,
         );
+        let logical = dialog_logical((width, height), insets, scale_120);
         let shell = Shell::Dialog { surface, role };
         let id = self.add(
             shell,
@@ -154,7 +163,12 @@ impl Display {
         );
         let w = self.state.win_mut(id).expect("window just added");
         w.pos = (x, y);
+        w.content = (width, height);
+        w.insets = insets;
         w.configured = true;
+        if insets != [0; 4] {
+            self.set_dialog_input(id, true)?;
+        }
         self.state.resize(id, logical, scale_120);
         if crate::run::verbose() {
             eprintln!(
@@ -241,9 +255,9 @@ impl Display {
         Ok(())
     }
 
-    /// Moves a dialog to `x`, `y` px in its parent and resizes it to `width` x `height` px. The
-    /// framework sees the size as a configure right away; the position applies with the
-    /// parent's next commit.
+    /// Moves a dialog's content to `x`, `y` px in its parent and resizes it to `width` x
+    /// `height` px (plus its insets). The framework sees the size as a configure right away;
+    /// the position applies with the parent's next commit.
     pub fn place_dialog(
         &mut self,
         id: WindowId,
@@ -262,23 +276,47 @@ impl Display {
             return Err(io::Error::other("not a dialog"));
         };
         let scale_120 = w.size.scale_120;
+        let insets = w.insets;
+        let resized = w.content != (width, height);
         w.pos = (x, y);
-        set_dialog_position(role, (ox, oy), w.pos, scale_120);
-        let logical = (
-            px_to_logical(width, scale_120),
-            px_to_logical(height, scale_120),
-        );
+        w.content = (width, height);
+        set_dialog_position(role, (ox, oy), w.pos, insets, scale_120);
+        let logical = dialog_logical((width, height), insets, scale_120);
+        if resized && insets != [0; 4] && w.input {
+            self.set_dialog_input(id, true)?;
+        }
         self.state.resize(id, logical, scale_120);
         Ok(())
     }
 
-    /// Gives dialog `id` input over its whole surface, or none: the pointer goes through it to
-    /// the windows below (a window that takes no touches, or is hidden).
+    /// Gives dialog `id` input over its content (its whole surface but the insets), or none:
+    /// the pointer goes through it to the windows below (a window that takes no touches, or
+    /// is hidden).
     pub fn set_dialog_input(&mut self, id: WindowId, input: bool) -> io::Result<()> {
-        let Some(Shell::Dialog { surface, .. }) = self.state.win(id).map(|w| &w.shell) else {
+        let Some(w) = self.state.win_mut(id) else {
             return Err(io::Error::other("not a dialog"));
         };
-        self.state.set_input(surface, input)?;
+        w.input = input;
+        let Some(w) = self.state.win(id) else {
+            return Err(io::Error::other("not a dialog"));
+        };
+        let Shell::Dialog { surface, .. } = &w.shell else {
+            return Err(io::Error::other("not a dialog"));
+        };
+        if input && w.insets != [0; 4] {
+            let scale_120 = w.size.scale_120;
+            let [l, t, ..] = insets_logical(w.insets, scale_120);
+            let region = Region::new(&self.state.compositor).map_err(io::Error::other)?;
+            region.add(
+                l as i32,
+                t as i32,
+                px_to_logical(w.content.0, scale_120) as i32,
+                px_to_logical(w.content.1, scale_120) as i32,
+            );
+            surface.set_input_region(Some(region.wl_region()));
+        } else {
+            self.state.set_input(surface, input)?;
+        }
         surface.commit();
         Ok(())
     }
@@ -331,18 +369,29 @@ impl Display {
     }
 }
 
-/// Puts a dialog at `pos` px in its parent's content, which starts at `offset` (logical) in
-/// the parent's surface.
+/// Puts a dialog's content at `pos` px in its parent's content, which starts at `offset`
+/// (logical) in the parent's surface: its surface goes `insets` (px) up and left of that.
 fn set_dialog_position(
     role: &WlSubsurface,
     (ox, oy): (i32, i32),
     (x, y): (i32, i32),
+    insets: [u32; 4],
     scale_120: u32,
 ) {
+    let [l, t, ..] = insets_logical(insets, scale_120);
     role.set_position(
-        ox + px_to_logical_signed(x, scale_120),
-        oy + px_to_logical_signed(y, scale_120),
+        ox + px_to_logical_signed(x, scale_120) - l as i32,
+        oy + px_to_logical_signed(y, scale_120) - t as i32,
     );
+}
+
+/// A dialog's surface size, logical: its content of `size` px and its `insets` px around.
+fn dialog_logical(size: (u32, u32), insets: [u32; 4], scale_120: u32) -> (u32, u32) {
+    let [l, t, r, b] = insets_logical(insets, scale_120);
+    (
+        px_to_logical(size.0, scale_120) + l + r,
+        px_to_logical(size.1, scale_120) + t + b,
+    )
 }
 
 impl State {
@@ -355,7 +404,7 @@ impl State {
             if w.parent == Some(id)
                 && let Shell::Dialog { role, .. } = &w.shell
             {
-                set_dialog_position(role, offset, w.pos, w.size.scale_120);
+                set_dialog_position(role, offset, w.pos, w.insets, w.size.scale_120);
             }
         }
     }

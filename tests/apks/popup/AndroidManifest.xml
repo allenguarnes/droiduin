@@ -12,5 +12,7 @@
         </activity>
         <activity android:name=".PrefsActivity" android:label="Settings"
             android:theme="@android:style/Theme.Material.Light" />
+        <activity android:name=".DialogActivity" android:label="Dialog"
+            android:theme="@android:style/Theme.Material.Light.Dialog" />
     </application>
 </manifest>

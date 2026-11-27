@@ -264,8 +264,12 @@ struct Win {
     subsurfaces: visibility::Subsurfaces,
     /// Keeps the screen awake while the surface is visible (`idle`).
     idle_inhibitor: Option<ZwpIdleInhibitorV1>,
-    /// A popup's surface insets around its content, px: left, top, right, bottom.
+    /// A popup's or dialog's surface insets around its content, px: left, top, right, bottom.
     insets: [u32; 4],
+    /// A dialog's content size, px (its input region with insets), and whether it takes
+    /// input.
+    content: (u32, u32),
+    input: bool,
     /// A dialog's position in its parent, px. A popup's: its parent's position in the surface
     /// it attaches to (non-zero for a popup of a dialog).
     pos: (i32, i32),
@@ -706,6 +710,8 @@ impl Display {
             subsurfaces: Vec::new(),
             idle_inhibitor: None,
             insets: [0; 4],
+            content: (0, 0),
+            input: true,
             pos: (0, 0),
             opaque: false,
             holes: false,

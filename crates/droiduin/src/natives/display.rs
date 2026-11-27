@@ -525,7 +525,11 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             native("nOutput", "(I)[I", output as *mut c_void),
             native("nPoll", "(I)V", poll as *mut c_void),
             native("nSubmit", "(IJ)Z", submit as *mut c_void),
-            native("nCreateDialog", "(IIIII)I", create_dialog as *mut c_void),
+            native(
+                "nCreateDialog",
+                "(IIIIIIIII)I",
+                create_dialog as *mut c_void,
+            ),
             native(
                 "nCreatePopup",
                 "(IIIIIIIIIIIIIIII)I",
@@ -813,7 +817,8 @@ extern "system" fn output(env: JNIEnv, _: JClass, id: jint) -> jintArray {
     array.into_raw()
 }
 
-/// A dialog of window `parent` at `x`, `y` px in it, `width` x `height` px.
+/// A dialog of window `parent` whose content is at `x`, `y` px in it, `width` x `height` px,
+/// with surface insets `il`, `it`, `ir`, `ib` px around it.
 extern "system" fn create_dialog(
     _: JNIEnv,
     _: JClass,
@@ -822,10 +827,15 @@ extern "system" fn create_dialog(
     y: jint,
     width: jint,
     height: jint,
+    il: jint,
+    it: jint,
+    ir: jint,
+    ib: jint,
 ) -> jint {
     let size = (width.max(1) as u32, height.max(1) as u32);
+    let insets = [il, it, ir, ib].map(|v| v.max(0) as u32);
     with_display(|d| {
-        d.create_dialog(parent as u32, (x, y), size)
+        d.create_dialog(parent as u32, (x, y), size, insets)
             .map(|id| id as jint)
     })
     .unwrap_or(-1)

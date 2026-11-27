@@ -949,10 +949,15 @@ impl Display {
             }
             r
         });
+        // The parent's content starts after its surface insets (a popup's or dialog's shadow).
         let (ox, oy) = self.state.content_offset_logical(parent);
+        let (ix, iy) = (
+            px_to_logical_signed(win.insets[0] as i32, scale),
+            px_to_logical_signed(win.insets[1] as i32, scale),
+        );
         role.set_position(
-            ox + px_to_logical_signed(cx, scale),
-            oy + px_to_logical_signed(cy, scale),
+            ox + ix + px_to_logical_signed(cx, scale),
+            oy + iy + px_to_logical_signed(cy, scale),
         );
         let z = if place.above { 1 } else { 2 };
         if sub.z.swap(z, Ordering::AcqRel) != z {

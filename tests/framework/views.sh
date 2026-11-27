@@ -84,37 +84,39 @@ check() {
     fi
 }
 
-# Window 420x900 dp at density 2 = 840x1800 px; every size below is dp x 2.
+# Window 420x900 dp at density 2 = 840x1800 px; every size below is dp x 2. The decor holds
+# AOSP's screen_simple (a LinearLayout with the content; its action mode stub is gone).
 got=$(echo "$log" | grep '^D/ViewRoot: .*\]$' || true)
 want='D/ViewRoot: droiduin.view.DecorView [0,0][840,1800]
-D/ViewRoot:   android.widget.FrameLayout android:id/content [0,0][840,1800]
-D/ViewRoot:     android.widget.LinearLayout app:id/root [0,0][840,1800]
-D/ViewRoot:       android.widget.LinearLayout app:id/row [20,20][820,120]
-D/ViewRoot:         android.view.View app:id/w1 [20,20][250,120]
-D/ViewRoot:         android.view.View app:id/w2 [270,20][730,120]
-D/ViewRoot:         android.view.View app:id/fixed [740,80][820,120]
-D/ViewRoot:       android.widget.FrameLayout app:id/frame [20,136][820,336]
-D/ViewRoot:         android.view.View app:id/tl [28,148][88,208]
-D/ViewRoot:         android.view.View app:id/center [404,222][444,262]
-D/ViewRoot:         android.view.View app:id/br [796,312][816,332]
-D/ViewRoot:       android.widget.FrameLayout app:id/inc [20,336][820,416]
-D/ViewRoot:         android.view.View app:id/inc_child [720,351][820,401]
-D/ViewRoot:       android.widget.LinearLayout app:id/merge_row [20,416][820,446]
-D/ViewRoot:         android.view.View app:id/m1 [20,416][60,446]
-D/ViewRoot:         android.view.View app:id/m2 [60,416][120,436]
-D/ViewRoot:       android.widget.LinearLayout app:id/col [354,446][486,506]
-D/ViewRoot:         android.view.View app:id/c1 [360,452][480,472]
-D/ViewRoot:         android.view.View app:id/c2 [420,480][480,500]
-D/ViewRoot:       android.widget.Button app:id/button [300,526][540,622]
-D/ViewRoot:       android.widget.RelativeLayout app:id/relative [20,622][820,1740]
-D/ViewRoot:         android.view.View app:id/r_tl [30,632][110,672]
-D/ViewRoot:         android.view.View app:id/r_next [128,632][188,672]
-D/ViewRoot:         android.view.View app:id/r_below [720,682][820,702]
-D/ViewRoot:         android.view.View app:id/r_span [30,702][820,722]
-D/ViewRoot:         android.view.View app:id/r_center [400,1161][440,1201]
-D/ViewRoot:         android.widget.ViewSwitcher app:id/switcher [320,1680][520,1740]
-D/ViewRoot:           android.view.View app:id/s0 [320,1680][520,1740]
-D/ViewRoot:       android.view.View app:id/bottom [20,1740][820,1780]'
+D/ViewRoot:   android.widget.LinearLayout [0,0][840,1800]
+D/ViewRoot:     android.widget.FrameLayout android:id/content [0,0][840,1800]
+D/ViewRoot:       android.widget.LinearLayout app:id/root [0,0][840,1800]
+D/ViewRoot:         android.widget.LinearLayout app:id/row [20,20][820,120]
+D/ViewRoot:           android.view.View app:id/w1 [20,20][250,120]
+D/ViewRoot:           android.view.View app:id/w2 [270,20][730,120]
+D/ViewRoot:           android.view.View app:id/fixed [740,80][820,120]
+D/ViewRoot:         android.widget.FrameLayout app:id/frame [20,136][820,336]
+D/ViewRoot:           android.view.View app:id/tl [28,148][88,208]
+D/ViewRoot:           android.view.View app:id/center [404,222][444,262]
+D/ViewRoot:           android.view.View app:id/br [796,312][816,332]
+D/ViewRoot:         android.widget.FrameLayout app:id/inc [20,336][820,416]
+D/ViewRoot:           android.view.View app:id/inc_child [720,351][820,401]
+D/ViewRoot:         android.widget.LinearLayout app:id/merge_row [20,416][820,446]
+D/ViewRoot:           android.view.View app:id/m1 [20,416][60,446]
+D/ViewRoot:           android.view.View app:id/m2 [60,416][120,436]
+D/ViewRoot:         android.widget.LinearLayout app:id/col [354,446][486,506]
+D/ViewRoot:           android.view.View app:id/c1 [360,452][480,472]
+D/ViewRoot:           android.view.View app:id/c2 [420,480][480,500]
+D/ViewRoot:         android.widget.Button app:id/button [300,526][540,622]
+D/ViewRoot:         android.widget.RelativeLayout app:id/relative [20,622][820,1740]
+D/ViewRoot:           android.view.View app:id/r_tl [30,632][110,672]
+D/ViewRoot:           android.view.View app:id/r_next [128,632][188,672]
+D/ViewRoot:           android.view.View app:id/r_below [720,682][820,702]
+D/ViewRoot:           android.view.View app:id/r_span [30,702][820,722]
+D/ViewRoot:           android.view.View app:id/r_center [400,1161][440,1201]
+D/ViewRoot:           android.widget.ViewSwitcher app:id/switcher [320,1680][520,1740]
+D/ViewRoot:             android.view.View app:id/s0 [320,1680][520,1740]
+D/ViewRoot:         android.view.View app:id/bottom [20,1740][820,1780]'
 check "view dump" "$want" "$got"
 
 # The RemoteViews click's broadcast arrives at no fixed point in the sequence.

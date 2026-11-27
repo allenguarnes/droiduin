@@ -90,7 +90,7 @@ check() {
         exit 1
     }
 }
-check "button bounds" '^D/ViewRoot:       android.widget.Button app:id/button \[540,358\]\[740,414\]$'
+check "button bounds" '^D/ViewRoot:         android.widget.Button app:id/button \[540,358\]\[740,414\]$'
 check "first input click" '^D/Input: click 1$'
 check "click 3" '^D/Input: click 3$'
 check "0 ms taps" '^D/Input: click 6$'

@@ -30,6 +30,9 @@
 # 2c. Screen locations in popups, headless and live: drop-down, nested drop-down and fixed
 #    PopupWindows report their anchor's location plus offsets (pixels probed live there), and
 #    the visible display frame is in screen coordinates in every window.
+# 2d. Window sizes, headless and live: a FixedSize-themed dialog takes the theme's fixed
+#    width and height; a dialog-themed Activity floats centered over the one below (dimmed),
+#    wrapping its content, with its window shadow, and takes clicks in its own coordinates.
 # 3. Live again with the dialog opened from onCreate: it must wait for the Activity window
 #    to be mapped (else the compositor sees no parent and maximizes it), then OK closes it.
 #    Again while a pre-draw listener holds the Activity's draws for 1.5 s (a splash screen's
@@ -120,9 +123,12 @@ public class Probe {
 }
 EOF
 # The dialog card (white) is centered: x 26..393, y 368..532; its title at (51,393). The
-# Activity around it is dimmed by the theme's 0.6 (#fafafa to #646464).
+# Activity around it is dimmed by the theme's 0.6 (#fafafa to #646464). The card casts its
+# window's 16 dp elevation shadow (darker below it), inside the window's 16 dp inset (y to
+# 548) and past it, in the surface insets (y 552).
 java "$root/Probe.java" "$root/dialog-headless.png" 60 380 "#ffffff" 4 51 393 "#212121" 40 \
-    300 600 "#646464" 4 || fail "headless dialog snapshot" "$root/headless.log"
+    300 600 "#646464" 4 210 540 "#585858" 3 210 552 "#5f5f5f" 2 ||
+    fail "headless dialog snapshot" "$root/headless.log"
 
 # ---- 2. live sub-windows with real input ----
 # Buttons (200x56 dp at density 1, inset 4 dp): Dialog (124,52), Menu (124,132),
@@ -145,11 +151,15 @@ wait 1000
 screenshot $root/dialog.png
 expect-pixel 60 380 #ffffff 4
 expect-pixel 51 393 #212121 40
-# Centered in the window (card x 26..393), and the dim covers the window's corners.
+# Centered in the window (card x 26..393) with its elevation shadow at its sides and below
+# it, also in the dialog surface's insets (below y 548), and the dim covers the window's
+# corners.
 expect-pixel 27 450 #ffffff 4
-expect-pixel 24 450 #646464 4
+expect-pixel 24 450 #585858 3
 expect-pixel 392 450 #ffffff 4
-expect-pixel 395 450 #646464 4
+expect-pixel 395 450 #5a5a5a 3
+expect-pixel 210 540 #585858 3
+expect-pixel 210 552 #5f5f5f 2
 expect-pixel 1 1 #646464 4
 expect-pixel 418 898 #646464 4
 click 347 500
@@ -380,6 +390,57 @@ got=$(grep '^D/Popup: location [a-z]* ' "$location" | sed 's/^D\/Popup: //')
     fail "live popup locations" "$location"
 }
 cat "$location" >> "$log"
+
+# ---- 2d. window sizes: FixedSize dialogs, dialog-themed Activities ----
+# Headless: a dialog on Theme.Material.Light.Dialog.FixedSize takes its fixed width (100 % in
+# portrait, capped at the 320 dp it is first measured at) and height (80 % of 900, as a
+# complex fraction: 719). A Theme.Material.Light.Dialog Activity started over the main one
+# wraps its content (320 dp wide, its label as title) and is centered in the window
+# (50,377), over the main Activity, dimmed by 0.6, with its shadow around and below its card
+# (y 506..) past its window (y 377..522); its button is laid out in its own coordinates.
+DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 -J-Dpopup.fixed=1 \
+    -J-Ddroiduin.snapshot="$PWD/$root/fixed.png" "$apk" > "$root/fixed.log" 2>&1 ||
+    fail "headless fixed size dialog" "$root/fixed.log"
+grep -q '^D/Popup: fixed dialog 320x719$' "$root/fixed.log" ||
+    fail "fixed size dialog size" "$root/fixed.log"
+want='dialog activity 320x145 at 50,377 button 66,458 288x48'
+DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 -J-Dpopup.dialogactivity=1 \
+    -J-Ddroiduin.snapshot="$PWD/$root/dialog-activity.png" "$apk" \
+    > "$root/dialog-activity.log" 2>&1 || fail "headless dialog activity" "$root/dialog-activity.log"
+got=$(grep '^D/Popup: dialog activity [0-9]' "$root/dialog-activity.log" | sed 's/^D\/Popup: //')
+[ "$got" = "$want" ] || {
+    printf 'want:\n%s\ngot:\n%s\n' "$want" "$got" >&2
+    fail "dialog activity window" "$root/dialog-activity.log"
+}
+java "$root/Probe.java" "$root/dialog-activity.png" 1 1 "#646464" 4 300 400 "#ffffff" 4 \
+    92 425 "#212121" 40 210 510 "#515151" 3 210 530 "#5b5b5b" 3 ||
+    fail "dialog activity snapshot" "$root/dialog-activity.log"
+# Live: the same window; a click on its button reaches it (input in its own coordinates),
+# Escape (Back) finishes it and the main Activity shows undimmed.
+dialogact=$root/dialog-activity-live.log
+cat > "$root/steps-dialog-activity" <<STEPS
+wait-log "^D/Popup: dialog activity [0-9]" 30000
+wait 1000
+screenshot $root/dialog-activity-live.png
+expect-pixel 1 1 #646464 4
+expect-pixel 300 400 #ffffff 4
+expect-pixel 210 510 #515151 3
+click 210 482
+wait-log "^D/Popup: dialog activity click"
+key Escape
+wait-log "^D/Popup: dialog activity destroyed"
+wait 500
+expect-pixel 1 1 #fafafa 4
+key Escape
+wait-exit 30000
+STEPS
+target/debug/wl-inject --size 420x900 --log "$dialogact" --script "$root/steps-dialog-activity" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dpopup.dialogactivity=1 "$apk" ||
+    fail "live dialog activity" "$dialogact"
+cat "$dialogact" >> "$log"
 
 # ---- 3. a dialog shown before the Activity window is mapped ----
 early=$root/early.log
@@ -801,7 +862,7 @@ fi
 shown=$(sed -n 's/^D\/Popup: toast hidden after \([0-9]*\) ms$/\1/p' "$log")
 [ "$shown" -ge 1900 ] && [ "$shown" -le 2600 ] || fail "toast shown for $shown ms" "$log"
 echo "ok: popup (headless dialog snapshot; dialog centered/dim/OK/Escape/outside click, dialog typing and Spinner popup, menu item/Escape, popup outside" \
-    "click, context menu item/Escape, right-click context menu, toast ${shown} ms; media controller headless/live; popup screen locations headless/live; dialog from onCreate; action bar" \
+    "click, context menu item/Escape, right-click context menu, toast ${shown} ms; media controller headless/live; popup screen locations headless/live; FixedSize dialog size, dialog-themed activity window headless/live; dialog from onCreate; action bar" \
     "snapshot, up/action/overflow item; date picker day/month/year, time picker clock and text input; wrapped dialog 320 dp;" \
     "preferences: defaults, inflation, listeners, dependency, headers, list dialog, nested screen, ringtone, Back, two panes;" \
     "permission dialog answers)"
