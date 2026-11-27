@@ -31,7 +31,8 @@
 # :own exits idle once unbound; sends an ordered broadcast through ipc-c's
 # manifest receiver (result code and data back) whose PONG reaches A's runtime receiver;
 # queries ipc-c's provider (which sees A as its calling package; its read permission held,
-# its signature write permission not: insert refused) and reads a file from it; reaches a non-exported provider only for the URI
+# its signature write permission not: insert refused), resolves it by authority through the
+# PackageManager, and reads a file from it; reaches a non-exported provider only for the URI
 # ipc-c granted; has ipc-c send A's PendingIntent (to a receiver only A can reach; the creator
 # ipc-c sees is A); gets an activity result from ipc-c (a no-UI activity, whose
 # getCallingPackage is A); sends a Message to ipc-c's Messenger (AOSP's IMessenger descriptor;
@@ -209,6 +210,7 @@ D/IpcA: pong from c
 D/IpcA: query 2 rows, first hello, provider saw me true com.example.ipc.a
 D/IpcA: big query 3000 rows whole true
 D/IpcA: type vnd.android.cursor.dir/vnd.example.note
+D/IpcA: resolved com.example.ipc.c/com.example.ipc.c.NotesProvider app com.example.ipc.c
 D/IpcA: insert refused
 D/IpcA: file file from c
 D/IpcA: files before grant refused

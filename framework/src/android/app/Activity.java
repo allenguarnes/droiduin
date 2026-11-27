@@ -53,7 +53,10 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         md.mDialog.dismiss();
     }
     public final void dismissKeyboardShortcutsHelper() {
-        throw new droiduin.NotImplemented("android.app.Activity#dismissKeyboardShortcutsHelper()");
+        if (mShortcutsHelper != null) {
+            mShortcutsHelper.dismiss();
+            mShortcutsHelper = null;
+        }
     }
     public boolean dispatchGenericMotionEvent(android.view.MotionEvent p0) {
         if (getWindow().superDispatchGenericMotionEvent(p0)) {
@@ -1015,7 +1018,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         });
     }
     public final void requestShowKeyboardShortcuts() {
-        throw new droiduin.NotImplemented("android.app.Activity#requestShowKeyboardShortcuts()");
+        dismissKeyboardShortcutsHelper();
+        mShortcutsHelper = droiduin.app.KeyboardShortcuts.show(this);
     }
     @Deprecated public boolean requestVisibleBehind(boolean p0) {
         return false;
@@ -1555,6 +1559,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         android.os.Bundle mArgs;
     }
     private android.util.SparseArray<ManagedDialog> mManagedDialogs;
+    /** The open keyboard shortcuts helper ({@link #requestShowKeyboardShortcuts}). */
+    private Dialog mShortcutsHelper;
 
     private Dialog createDialog(int id, android.os.Bundle state, android.os.Bundle args) {
         final Dialog dialog = onCreateDialog(id, args);

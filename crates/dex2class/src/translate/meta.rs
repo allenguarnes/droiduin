@@ -30,9 +30,16 @@ const VISIBILITY_RUNTIME: u8 = 1;
 const VISIBILITY_SYSTEM: u8 = 2;
 
 /// The class file for `def` with header, interfaces, fields, and class attributes. No methods.
+///
+/// Every class is public: where paths disagree on a value's type, the translation casts it
+/// to the type a use needs (see `codegen`), which the JVM resolves with an access check. R8
+/// output passes values of another package's package-private class on (as an argument of
+/// its public constructor), which dex does without a cast and ART without a check. A nested
+/// class keeps its modifiers for reflection in `InnerClasses`; a top-level one reports
+/// `public`.
 pub(crate) fn class_file(t: &Translator, def: &ClassDef) -> Result<ClassFile> {
     let dex = t.dex;
-    let mut acc = def.access as u16;
+    let mut acc = def.access as u16 | access::PUBLIC;
     if acc & access::INTERFACE == 0 {
         acc |= access::SUPER;
     }

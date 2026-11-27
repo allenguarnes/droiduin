@@ -184,6 +184,10 @@ public class ComponentsActivity extends Activity {
             big.close();
         }
         log("type " + getContentResolver().getType(Uri.parse("content://" + C + ".notes/notes")));
+        android.content.pm.ProviderInfo resolved =
+                getPackageManager().resolveContentProvider(C + ".notes", 0);
+        log("resolved " + (resolved != null ? resolved.packageName + "/" + resolved.name
+                + " app " + resolved.applicationInfo.packageName : null));
         try {
             getContentResolver().insert(Uri.parse("content://" + C + ".notes/notes"), null);
             log("insert allowed");

@@ -126,7 +126,7 @@ D/Packages: session names=[ext.apk] info=true
 D/Packages: reinstall status 0 INSTALL_SUCCEEDED
 D/Packages: reinstall installed 1.4.3 label=Packages Test: Hello res=Packages Test: Hello class=.Hello" \
     "$(step reinstall)"
-check "reinstall: bound in" "" "$(grep -e 'not bound in' -e 'not shown to the app' -e FATAL \
+check "reinstall: bound in" "" "$(grep -e 'not bound in' -e 'not shown to' -e FATAL \
     "$t/reinstall.log" || true)"
 no_abi="native code for arm64-v8a only, not x86_64 (this device's ABI): look for an x86_64 or universal download"
 check abis "D/Packages: abis status 7 INSTALL_FAILED_NO_MATCHING_ABIS: $no_abi installed=false" \

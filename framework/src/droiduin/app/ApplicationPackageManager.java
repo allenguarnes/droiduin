@@ -355,9 +355,13 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         return best;
     }
 
-    /** The provider of {@code authority} (one of its {@code ;}-separated authorities), or null. */
-    private android.content.pm.ProviderInfo provider(String authority) {
-        for (ManifestInfo.ComponentEntry e : providers()) {
+    /**
+     * The provider among {@code providers} of {@code authority} (one of its {@code ;}-separated
+     * authorities), or null.
+     */
+    private static android.content.pm.ProviderInfo authority(
+            java.util.List<ManifestInfo.ComponentEntry> providers, String authority) {
+        for (ManifestInfo.ComponentEntry e : providers) {
             android.content.pm.ProviderInfo info = (android.content.pm.ProviderInfo) e.info;
             if (info.authority != null
                     && java.util.Arrays.asList(info.authority.split(";")).contains(authority)) {
@@ -1330,9 +1334,21 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         return !found.isEmpty() ? found.get(0) : HostIntents.resolve(p0, mPackageName);
     }
 
+    /**
+     * The app's own provider for {@code p0}, else one of a package it sees (Google Play
+     * services' Dynamite client checks microG's {@code com.google.android.gms.chimera}
+     * provider before it loads a module from it).
+     */
     @Override
     public android.content.pm.ProviderInfo resolveContentProvider(String p0, int p1) {
-        android.content.pm.ProviderInfo info = provider(p0);
+        android.content.pm.ProviderInfo info = authority(providers(), p0);
+        for (java.util.Iterator<PackageRecord> it = visibleRecords().iterator();
+                info == null && it.hasNext(); ) {
+            PackageRecord r = it.next();
+            if (r != mSelf) {
+                info = authority(r.providers(), p0);
+            }
+        }
         return info != null && PackageRecord.enabled(info, p1)
                 ? (android.content.pm.ProviderInfo) PackageRecord.stripped(
                         new android.content.pm.ProviderInfo(info), p1)
