@@ -487,6 +487,35 @@ public class TextTest {
                 && two.getEllipsisCount(0) == 0 && two.getEllipsisCount(1) > 0
                 && two.getLineEnd(1) == longText.length());
 
+        // maxLines without ellipsizing: every line is generated (AOSP generate(); "Read more"
+        // checks getLineCount() > maxLines), and only the last line goes without line spacing
+        // and gets the bottom padding.
+        String four = "1\n2\n3\n4";
+        StaticLayout capped = StaticLayout.Builder.obtain(four, 0, four.length(), p, 400)
+                .setMaxLines(2).setLineSpacing(10, 1).build();
+        StaticLayout uncapped = StaticLayout.Builder.obtain(four, 0, four.length(), p, 400)
+                .setLineSpacing(10, 1).build();
+        check("maxLines without ellipsis: " + capped.getLineCount() + " lines, height "
+                + capped.getHeight() + " vs " + uncapped.getHeight(),
+                capped.getLineCount() == 4 && capped.getHeight() == uncapped.getHeight()
+                && capped.getLineBottom(1) - capped.getLineBottom(1, false) == 10
+                && capped.getLineBottom(3) == capped.getLineBottom(3, false));
+
+        // Minikin's desperate-break score: high quality breaks inside a word as few times as it
+        // can, so a short word stays alone before a word almost two lines long rather than
+        // starting it (which would need a second break inside the word).
+        float mw = p.measureText("m");
+        int dw = 200;
+        StringBuilder twoLineWord = new StringBuilder("ab ");
+        for (int i = 0; i < (int) (1.9f * dw / mw); i++) {
+            twoLineWord.append('m');
+        }
+        StaticLayout desperate = StaticLayout.Builder.obtain(twoLineWord, 0, twoLineWord.length(), p,
+                dw).setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY).build();
+        check("fewest desperate breaks: " + desperate.getLineCount() + " lines, first ends at "
+                + desperate.getLineEnd(0), desperate.getLineEnd(0) == 3
+                && desperate.getLineCount() == 3);
+
         // Alignment.
         StaticLayout center = StaticLayout.Builder.obtain("ab", 0, 2, p, 400)
                 .setAlignment(Layout.Alignment.ALIGN_CENTER).build();

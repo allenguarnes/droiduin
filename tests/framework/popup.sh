@@ -427,9 +427,10 @@ DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framew
     -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 -J-Dpopup.actionbar=1 \
     -J-Ddroiduin.snapshot="$PWD/$root/actionbar-headless.png" "$apk" > "$root/actionbar.log" 2>&1 ||
     fail "headless action bar run" "$root/actionbar.log"
-# Bar (#f5f5f5, 56 dp) over the content (#fafafa); up arrow, title, subtitle, Add, overflow dots.
+# Bar (#f5f5f5, 56 dp) over the content (#fafafa); up arrow, title, subtitle, ADD (the action
+# item's text appearance is all caps, as on Android; the first D's stem), overflow dots.
 java "$root/Probe.java" "$root/actionbar-headless.png" 300 40 "#f5f5f5" 1 300 70 "#fafafa" 1 \
-    11 21 "#202020" 40 74 10 "#202020" 40 74 37 "#626262" 40 347 22 "#202020" 40 \
+    11 21 "#202020" 40 74 10 "#202020" 40 74 37 "#626262" 40 351 27 "#202020" 40 \
     397 21 "#202020" 40 || fail "headless action bar snapshot" "$root/actionbar.log"
 bar=$root/actionbar-live.log
 cat > "$root/steps-actionbar" <<STEPS

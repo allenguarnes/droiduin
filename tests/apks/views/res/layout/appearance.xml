@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Framework Buttons styled by a text appearance; a direct attribute wins over it. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:orientation="vertical">
+    <Button
+        android:id="@+id/appearance_bold_caps"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:textAppearance="@style/BoldCaps"
+        android:text="Bold" />
+    <Button
+        android:id="@+id/appearance_direct"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:textAppearance="@style/BoldCaps"
+        android:textAllCaps="false"
+        android:textStyle="normal"
+        android:text="Plain" />
+</LinearLayout>

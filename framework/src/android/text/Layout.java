@@ -245,6 +245,15 @@ public abstract class Layout {
         return getLineTop(getLineCount());
     }
 
+    /**
+     * AOSP's hidden {@code getHeight(boolean cap)}: with {@code cap}, a layout with more lines
+     * than maxLines may report the height of the visible ones (StaticLayout does).
+     */
+    @droiduin.Internal
+    public int getHeight(boolean cap) {
+        return getHeight();
+    }
+
     public final Alignment getAlignment() {
         return mAlignment;
     }
@@ -341,9 +350,16 @@ public abstract class Layout {
     }
 
     public int getLineBottom(int line, boolean includeLineSpacing) {
-        // Line spacing is part of the descent; without it the bottom is the baseline plus the
-        // font descent, which plain text does not track separately.
-        return getLineTop(line + 1);
+        if (includeLineSpacing) {
+            return getLineTop(line + 1);
+        } else {
+            return getLineTop(line + 1) - getLineExtra(line);
+        }
+    }
+
+    /** The line spacing added below {@code line} (AOSP's hidden {@code getLineExtra}). */
+    int getLineExtra(int line) {
+        return 0;
     }
 
     public final int getLineBaseline(int line) {
@@ -411,6 +427,10 @@ public abstract class Layout {
                 return left + (float) Math.floor((right - left - extent) / 2);
             case ALIGN_OPPOSITE:
                 return rtl ? left : right - extent;
+            case ALIGN_LEFT:
+                return left;
+            case ALIGN_RIGHT:
+                return right - extent;
             default:
                 return rtl ? right - extent : left;
         }
@@ -661,6 +681,32 @@ public abstract class Layout {
         return need;
     }
 
+    /**
+     * AOSP's hidden {@code getDesiredWidthWithLimit}: the widest paragraph, or
+     * {@code upperLimit} once one is wider. ponytail: {@code useBoundsForWidth} needs glyph
+     * drawing bounds from the paint (TextLine.metrics with bounds); widths are advances.
+     */
+    @droiduin.Internal
+    public static float getDesiredWidthWithLimit(CharSequence source, int start, int end,
+            TextPaint paint, TextDirectionHeuristic textDir, float upperLimit,
+            boolean useBoundsForWidth) {
+        float need = 0;
+        boolean styled = source instanceof Spanned;
+        for (int i = start, next; i <= end; i = next + 1) {
+            next = indexOf(source, '\n', i, end);
+            // note, omits trailing paragraph char
+            float w = styled || indexOf(source, '\t', i, next) < next
+                    ? measurePara(paint, source, i, next) : paint.measureText(source, i, next);
+            if (w > upperLimit) {
+                return upperLimit;
+            }
+            if (w > need) {
+                need = w;
+            }
+        }
+        return need;
+    }
+
     /** Width of one styled paragraph with its first-line leading margin (AOSP measurePara). */
     private static float measurePara(TextPaint paint, CharSequence text, int start, int end) {
         int margin = 0;
@@ -887,6 +933,10 @@ public abstract class Layout {
             float x; // the leading edge
             if (paraAlign == Alignment.ALIGN_NORMAL) {
                 x = rtl ? right : left;
+            } else if (paraAlign == Alignment.ALIGN_LEFT) {
+                x = rtl ? left + lineExtent(lineNum) : left;
+            } else if (paraAlign == Alignment.ALIGN_RIGHT) {
+                x = rtl ? right : right - lineExtent(lineNum);
             } else {
                 float max = lineExtent(lineNum);
                 if (paraAlign == Alignment.ALIGN_OPPOSITE) {
@@ -1380,7 +1430,10 @@ public abstract class Layout {
     static native int nBidi(char[] text, int start, int end, int dir, byte[] levels);
 
     public enum Alignment {
-        ALIGN_NORMAL, ALIGN_OPPOSITE, ALIGN_CENTER;
+        ALIGN_NORMAL, ALIGN_OPPOSITE, ALIGN_CENTER,
+        /** AOSP's hidden absolute alignments (TextView's view-start/end and gravity left/right). */
+        @droiduin.Internal ALIGN_LEFT,
+        @droiduin.Internal ALIGN_RIGHT;
     }
 
     static final int TAB_INCREMENT = 20;

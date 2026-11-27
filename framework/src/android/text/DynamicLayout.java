@@ -132,6 +132,11 @@ public class DynamicLayout extends Layout {
     }
 
     @Override
+    int getLineExtra(int line) {
+        return layout().getLineExtra(line);
+    }
+
+    @Override
     public int getLineStart(int line) {
         return layout().getLineStart(line);
     }

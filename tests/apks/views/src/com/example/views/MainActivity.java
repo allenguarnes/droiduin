@@ -57,6 +57,7 @@ public class MainActivity extends Activity {
                 if (++mClicks == 1) {
                     useKeyboard();
                 } else {
+                    TextViewCheck.cursor(MainActivity.this);
                     pressBack();
                 }
             }
@@ -87,6 +88,7 @@ public class MainActivity extends Activity {
                 PickersCheck.run(MainActivity.this);
                 RemoteViewsCheck.run(MainActivity.this);
                 ViewMembersCheck.run(MainActivity.this);
+                TextViewCheck.run(MainActivity.this);
                 hoverExit(button);
                 tap(findViewById(R.id.w1)); // not clickable: no click
                 tap(button);
@@ -428,9 +430,11 @@ public class MainActivity extends Activity {
         misc.setTextLocales(android.os.LocaleList.forLanguageTags("ja-JP,en-US"));
         measuredWidth(misc);
         int unitPx = misc.getTextSizeUnit();
+        // As on Android, a new size drops the layout until the next measure.
+        int layoutJustify = misc.getLayout().getJustificationMode();
         misc.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12);
         Log.d(TAG, "textLayout justify=" + misc.getJustificationMode() + ","
-                + misc.getLayout().getJustificationMode() + " elegant="
+                + layoutJustify + " elegant="
                 + misc.isElegantTextHeight() + " locale=" + misc.getTextLocale().toLanguageTag()
                 + "," + misc.getTextLocales().size() + "," + misc.getPaint().getTextLocale()
                 .toLanguageTag() + " unit=" + unitPx + "," + misc.getTextSizeUnit());
