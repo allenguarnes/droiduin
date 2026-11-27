@@ -21,7 +21,7 @@ use std::{
 };
 
 use super::{
-    monotonic_nanos,
+    Disconnect, monotonic_nanos,
     ring::ByteRing,
     stream::{Clock, Format},
 };
@@ -71,6 +71,8 @@ pub(crate) struct Capture {
     clock: Clock,
     /// Live: this recording already logged that it has no input.
     no_input_logged: AtomicBool,
+    /// Set when the PipeWire stream failed or the daemon went away.
+    pub(crate) disconnect: Disconnect,
 }
 
 impl Capture {
@@ -96,6 +98,7 @@ impl Capture {
             started: AtomicI64::new(0),
             clock: Clock::new(),
             no_input_logged: AtomicBool::new(false),
+            disconnect: Disconnect::new(),
         }
     }
 

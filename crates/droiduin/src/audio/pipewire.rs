@@ -8,7 +8,8 @@
 //! (S16/F32, rate, channels; PipeWire converts to the device) with `RT_PROCESS`, so
 //! [`Stream::render`] runs on PipeWire's real-time data thread. A stream with nothing left to
 //! play drains (`pw_stream_flush(drain)`) and is deactivated from the main loop, so idle
-//! players cost no wakeups.
+//! players cost no wakeups. A stream that fails, or loses the daemon (unconnected), marks its
+//! player's or capture's [`Disconnect`](super::Disconnect).
 
 use std::{cell::RefCell, collections::HashMap, sync::Arc, sync::atomic::Ordering};
 
@@ -166,6 +167,14 @@ fn create(core: &pw::core::CoreRc, shared: Arc<Stream>) -> Result<Entry<Stream>,
                 let _ = stream.set_active(false);
             }
         })
+        .state_changed(|_, shared, _, state| {
+            if matches!(
+                state,
+                pw::stream::StreamState::Error(_) | pw::stream::StreamState::Unconnected
+            ) {
+                shared.lose();
+            }
+        })
         .register()?;
 
     let bytes = format_param(format)?;
@@ -262,7 +271,9 @@ fn create_capture(
                         "I/droiduin: audio: capture failed to start ({}): {e}",
                         shared.describe()
                     );
+                    shared.disconnect.fire();
                 }
+                pw::stream::StreamState::Unconnected => shared.disconnect.fire(),
                 _ => {}
             }
         })
