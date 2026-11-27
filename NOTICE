@@ -67,7 +67,7 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/os/LocaleList.java                  frameworks/base core/java/android/os/LocaleList.java (locale matching)
   framework/src/android/graphics/Insets.java                frameworks/base graphics/java/android/graphics/Insets.java
   framework/src/android/graphics/ImageDecoder.java          frameworks/base graphics/java/android/graphics/ImageDecoder.java
-  framework/src/android/view/View.java                      frameworks/base core/java/android/view/View.java (selected logic)
+  framework/src/android/view/View.java                      frameworks/base core/java/android/view/View.java (selected logic; draw path, fading edges, scroll bars, nested scrolling)
   framework/src/android/view/ViewGroup.java                 frameworks/base core/java/android/view/ViewGroup.java (selected logic)
   framework/src/android/view/LayoutInflater.java            frameworks/base core/java/android/view/LayoutInflater.java
   framework/src/android/view/KeyEvent.java                  frameworks/base core/java/android/view/KeyEvent.java
@@ -344,6 +344,10 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/com/android/internal/app/{WindowDecorActionBar,ToolbarActionBar,NavItemSelectedListener}.java  frameworks/base core/java/com/android/internal/app/
   framework/src/com/android/internal/view/menu/ActionMenuItem.java  frameworks/base core/java/com/android/internal/view/menu/ActionMenuItem.java
   framework/src/android/view/WindowCallbackWrapper.java     frameworks/base core/java/android/view/WindowCallbackWrapper.java
+  framework/src/android/view/ScrollabilityCache.java        frameworks/base core/java/android/view/View.java (ScrollabilityCache)
+  framework/src/android/widget/ScrollBarDrawable.java       frameworks/base core/java/android/widget/ScrollBarDrawable.java (+ ScrollBarUtils)
+  framework/src/droiduin/graphics/ShadowLight.java          frameworks/base core/java/android/view/ThreadedRenderer.java (setLightCenter)
+  crates/droiduin/src/natives/graphics/replay/nodes.rs      frameworks/base libs/hwui/pipeline/skia/ReorderBarrierDrawables.cpp, RenderNodeDrawable.cpp (shadow grouping, projection)
   framework/src/android/widget/Editor.java                  frameworks/base core/java/android/widget/Editor.java (cursor)
   framework/src/android/text/StaticLayout.java              frameworks/base core/java/android/text/StaticLayout.java (generate, out); frameworks/minikin libs/minikin/OptimalLineBreaker.cpp, LineBreakerUtil.h (scoring)
   framework/src/android/text/AndroidCharacter.java          frameworks/base core/java/android/text/AndroidCharacter.java
