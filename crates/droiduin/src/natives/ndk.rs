@@ -56,6 +56,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         egl_window_surface: egl::window_surface,
         egl_destroy_surface: egl::destroy_window,
         egl_swap: egl::swap,
+        frame_posted: egl::notify_frame,
         egl_swap_interval: egl::set_swap_interval,
         egl_terminate: egl::terminate_display,
         egl_error: egl::take_error,

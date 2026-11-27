@@ -136,6 +136,17 @@ int ANativeWindow_setBuffersGeometry(ANativeWindow *w, int width, int height, in
 int ANativeWindow_lock(ANativeWindow *w, ANativeWindow_Buffer *out, int *dirty);
 int ANativeWindow_unlockAndPost(ANativeWindow *w);
 
+// <android/surface_texture.h>, <android/surface_texture_jni.h>
+struct ASurfaceTexture;
+ASurfaceTexture *ASurfaceTexture_fromSurfaceTexture(JNIEnv *env, jobject surfacetexture);
+void ASurfaceTexture_release(ASurfaceTexture *st);
+ANativeWindow *ASurfaceTexture_acquireANativeWindow(ASurfaceTexture *st);
+int ASurfaceTexture_attachToGLContext(ASurfaceTexture *st, unsigned tex);
+int ASurfaceTexture_detachFromGLContext(ASurfaceTexture *st);
+int ASurfaceTexture_updateTexImage(ASurfaceTexture *st);
+void ASurfaceTexture_getTransformMatrix(ASurfaceTexture *st, float mtx[16]);
+long ASurfaceTexture_getTimestamp(ASurfaceTexture *st);
+
 // <EGL/egl.h>, <GLES2/gl2.h>
 void *eglGetDisplay(void *native);
 unsigned eglInitialize(void *dpy, int *major, int *minor);
@@ -184,6 +195,9 @@ void glUseProgram(unsigned program);
 void glVertexAttribPointer(unsigned index, int size, unsigned type, unsigned char norm, int stride, const void *p);
 void glEnableVertexAttribArray(unsigned index);
 void glDrawArrays(unsigned mode, int first, int count);
+int glGetUniformLocation(unsigned program, const char *name);
+void glUniformMatrix4fv(int location, int count, unsigned char transpose, const float *value);
+void glDeleteProgram(unsigned program);
 
 // <SLES/OpenSLES.h>, <SLES/OpenSLES_Android.h>: interfaces are pointers to function tables.
 typedef unsigned SLresult;
@@ -725,6 +739,98 @@ extern "C" jstring Java_com_example_ndk_MainActivity_hardwareBufferGl(JNIEnv *en
     snprintf(s, sizeof s, "ext=%d fbo=%x gpu %08x %08x rb %08x cpu %02x%02x%02x%02x %02x%02x%02x%02x destroyed=%u err=%x",
              has_ext, status, gpu[0], gpu[1], from_rb, lo[0], lo[1], lo[2], lo[3], hi[0], hi[1], hi[2], hi[3],
              destroyed, err);
+    return NewStringUTF(env, s);
+}
+
+// ASurfaceTexture over a Java SurfaceTexture (64x32): a CPU frame (top half red, bottom
+// blue) posted through its producer window, latched into an external texture of a
+// surfaceless GLES 3 context and sampled through the transform matrix into a plain texture,
+// whose bottom row must be the frame's bottom (blue) as on Android. Attaching twice and
+// detaching twice fail (INVALID_OPERATION).
+extern "C" jstring Java_com_example_ndk_MainActivity_surfaceTexture(JNIEnv *env, jclass, jobject jst) {
+    ASurfaceTexture *st = ASurfaceTexture_fromSurfaceTexture(env, jst);
+    if (!st) return NewStringUTF(env, "no ASurfaceTexture");
+    ANativeWindow *w = ASurfaceTexture_acquireANativeWindow(st);
+    if (!w) return NewStringUTF(env, "no window");
+    int ww = ANativeWindow_getWidth(w), wh = ANativeWindow_getHeight(w);
+    ANativeWindow_Buffer b;
+    if (ANativeWindow_lock(w, &b, 0) != 0) return NewStringUTF(env, "lock failed");
+    for (int y = 0; y < b.height; y++) {
+        unsigned char *row = (unsigned char *)b.bits + y * b.stride * 4;
+        for (int x = 0; x < b.width; x++) {
+            row[4 * x] = y < b.height / 2 ? 0xff : 0, row[4 * x + 1] = 0;
+            row[4 * x + 2] = y < b.height / 2 ? 0 : 0xff, row[4 * x + 3] = 0xff;
+        }
+    }
+    int posted = ANativeWindow_unlockAndPost(w);
+
+    void *dpy = eglGetDisplay(0);
+    int major = 0, minor = 0, n = 0;
+    void *config;
+    const int cfg[] = {0x3040, 0x40, 0x3033, 0, 0x3038};  // ES 3, any surface type
+    const int ca[] = {0x3098, 3, 0x3038};
+    if (!eglInitialize(dpy, &major, &minor) || !eglChooseConfig(dpy, cfg, &config, 1, &n) || n < 1)
+        return NewStringUTF(env, "no config");
+    void *ctx = eglCreateContext(dpy, config, 0, ca);
+    if (!ctx || !eglMakeCurrent(dpy, 0, 0, ctx)) return NewStringUTF(env, "no context");
+    unsigned tex[2], fbo;
+    glGenTextures(2, tex);
+    int attach = ASurfaceTexture_attachToGLContext(st, tex[0]);
+    int attach2 = ASurfaceTexture_attachToGLContext(st, tex[0]);
+    int update = ASurfaceTexture_updateTexImage(st);
+    float m[16];
+    ASurfaceTexture_getTransformMatrix(st, m);
+    long ts = ASurfaceTexture_getTimestamp(st);
+
+    glBindTexture(TEX_2D, tex[1]);
+    glTexImage2D(TEX_2D, 0, RGBA, 64, 32, 0, RGBA, UBYTE, 0);
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(FB, fbo);
+    glFramebufferTexture2D(FB, COLOR0, TEX_2D, tex[1], 0);
+    const char *vs = "attribute vec2 p; uniform mat4 m; varying vec2 uv;"
+                     "void main() { uv = (m * vec4(p * 0.5 + 0.5, 0.0, 1.0)).xy;"
+                     " gl_Position = vec4(p, 0.0, 1.0); }";
+    const char *fs = "#extension GL_OES_EGL_image_external : require\n"
+                     "precision mediump float; varying vec2 uv; uniform samplerExternalOES t;"
+                     "void main() { gl_FragColor = texture2D(t, uv); }";
+    unsigned prog = glCreateProgram();
+    for (int i = 0; i < 2; i++) {
+        unsigned sh = glCreateShader(i ? 0x8B30 : 0x8B31);  // fragment, vertex
+        glShaderSource(sh, 1, i ? &fs : &vs, 0);
+        glCompileShader(sh);
+        glAttachShader(prog, sh);
+    }
+    glBindAttribLocation(prog, 0, "p");
+    glLinkProgram(prog);
+    glUseProgram(prog);
+    glUniformMatrix4fv(glGetUniformLocation(prog, "m"), 1, 0, m);
+    static const float quad[] = {-1, -1, 1, -1, -1, 1, 1, 1};
+    glVertexAttribPointer(0, 2, 0x1406, 0, 0, quad);
+    glEnableVertexAttribArray(0);
+    glViewport(0, 0, 64, 32);
+    glBindTexture(0x8D65, tex[0]);  // GL_TEXTURE_EXTERNAL_OES
+    glDrawArrays(5, 0, 4);          // GL_TRIANGLE_STRIP
+    unsigned char lo[4], hi[4];
+    glReadPixels(5, 5, 1, 1, RGBA, UBYTE, lo);
+    glReadPixels(5, 26, 1, 1, RGBA, UBYTE, hi);
+    unsigned err = glGetError();
+
+    int detach = ASurfaceTexture_detachFromGLContext(st);
+    int detach2 = ASurfaceTexture_detachFromGLContext(st);
+    glBindFramebuffer(FB, 0);
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteTextures(2, tex);
+    glDeleteProgram(prog);
+    ANativeWindow_release(w);
+    ASurfaceTexture_release(st);
+    eglMakeCurrent(dpy, 0, 0, 0);
+    eglDestroyContext(dpy, ctx);
+    char s[200];
+    snprintf(s, sizeof s,
+             "window %dx%d posted %d attach %d again %d update %d timestamp %s matrix %g %g "
+             "bottom %02x%02x%02x%02x top %02x%02x%02x%02x detach %d again %d err %x",
+             ww, wh, posted, attach, attach2, update, ts > 0 ? "ok" : "zero", m[5], m[13], lo[0], lo[1],
+             lo[2], lo[3], hi[0], hi[1], hi[2], hi[3], detach, detach2, err);
     return NewStringUTF(env, s);
 }
 

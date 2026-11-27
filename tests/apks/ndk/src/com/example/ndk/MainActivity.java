@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.res.AssetManager;
 import android.graphics.Bitmap;
+import android.graphics.SurfaceTexture;
 import android.hardware.HardwareBuffer;
 import android.os.Bundle;
 import android.util.Log;
@@ -71,6 +72,9 @@ public class MainActivity extends Activity {
 
     /** AHardwareBuffers as EGLImages: GPU writes read under lock, CPU writes sampled. */
     static native String hardwareBufferGl();
+
+    /** ASurfaceTexture: a native CPU frame latched into an external texture and sampled. */
+    static native String surfaceTexture(SurfaceTexture st);
 
     /** AHardwareBuffer_allocate/lockPlanes/toHardwareBuffer: a native YUV buffer. */
     static native HardwareBuffer yuvBuffer();
@@ -225,6 +229,10 @@ public class MainActivity extends Activity {
                 + " depth=" + HardwareBuffer.isSupported(4, 4, HardwareBuffer.D_16, 1,
                         HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE));
         Log.d(TAG, "hardwareBufferGl " + hardwareBufferGl());
+        SurfaceTexture st = new SurfaceTexture(false);
+        st.setDefaultBufferSize(64, 32);
+        Log.d(TAG, "surfaceTexture " + surfaceTexture(st));
+        st.release();
         Log.d(TAG, "tls " + tls());
         Log.d(TAG, "net " + net());
         Log.d(TAG, "regex " + regex());

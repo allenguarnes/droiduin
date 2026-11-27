@@ -147,7 +147,7 @@ static ON_FRAME: OnceLock<Option<(jni::objects::GlobalRef, jni::objects::JStatic
     OnceLock::new();
 
 /// Tells the SurfaceTexture of `sub` that a frame is ready (from the producing thread).
-pub(super) fn notify_frame(env: &mut JNIEnv, sub: &Arc<Subsurface>) {
+pub(in crate::natives) fn notify_frame(env: &mut JNIEnv, sub: &Arc<Subsurface>) {
     let target = ON_FRAME.get_or_init(|| {
         let class = env.find_class("android/graphics/SurfaceTexture").ok()?;
         let method = env
