@@ -822,7 +822,8 @@ expect-pixel 1354 202 #008577 4
 expect-pixel 700 500 #fafafa 4
 click 700 208
 wait-log "^D/Prefs: stored sync=false"
-wait 800
+# The Android 12+ ripple (450 ms enter, 375 ms exit) fades before the switch is checked.
+wait 1600
 expect-pixel 1354 202 #fafafa 4
 key Escape
 wait-log "^D/Prefs: back headers=true"
