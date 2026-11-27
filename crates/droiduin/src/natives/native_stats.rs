@@ -7,11 +7,15 @@
 //! The figures come from glibc (`mallinfo2(3)`: what all arenas obtained from the kernel, what
 //! is in use, what is free but kept), Skia (its CPU resource and glyph caches, the GPU context's
 //! resource cache), the WebView frame buffers, and the kernel (`/proc/self/status` resident
-//! anonymous, file and shared memory). Java adds bitmap pixels and the JVM's own native memory
-//! tracking.
+//! anonymous, file and shared memory; `/proc/self/smaps` for how much of the arenas is
+//! resident, since glibc still counts free memory it has returned to the kernel, with
+//! `malloc_trim(3)` or by itself, as free and kept). Java adds bitmap pixels and the JVM's own
+//! native memory tracking.
 
 use std::{
     ffi::c_void,
+    fs::File,
+    os::unix::fs::FileExt,
     sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed},
     time::Instant,
 };
@@ -98,6 +102,7 @@ extern "system" fn snapshot<'l>(env: JNIEnv<'l>, _: JClass<'l>, out: JLongArray<
         anon,
         file,
         shmem,
+        arenas_resident().unwrap_or(-1),
     ];
     // A null or short array leaves its exception pending.
     let _ = env.set_long_array_region(&out, 0, &figures);
@@ -125,4 +130,97 @@ fn resident() -> (i64, i64, i64) {
             .map_or(-1, |kb| kb * 1024)
     };
     (field("RssAnon:"), field("RssFile:"), field("RssShmem:"))
+}
+
+/// The size and alignment of a heap of glibc's non-main arenas (`HEAP_MAX_SIZE`, 64-bit).
+const HEAP_MAX: usize = 64 << 20;
+
+/// Resident bytes of glibc's malloc arenas: the main arena's `[heap]` and the other arenas'
+/// heaps, which are anonymous mappings at multiples of [`HEAP_MAX`] that start with glibc's
+/// `heap_info` (checked, read through `/proc/self/mem` since another thread may unmap a heap
+/// meanwhile). Blocks with their own mappings are not arenas and not counted. `None` when
+/// the kernel's files are unreadable.
+fn arenas_resident() -> Option<i64> {
+    let smaps = std::fs::read_to_string("/proc/self/smaps").ok()?;
+    let mem = File::open("/proc/self/mem").ok()?;
+    let mut total = 0;
+    let mut counted = false;
+    for line in smaps.lines() {
+        if let Some(kb) = line.strip_prefix("Rss:") {
+            if std::mem::take(&mut counted) {
+                let kb = kb.trim().strip_suffix("kB")?.trim();
+                total += kb.parse::<i64>().ok()? * 1024;
+            }
+        } else if let Some((start, end, rest)) = mapping(line) {
+            counted = rest.ends_with("[heap]")
+                || (rest.starts_with("rw-p 00000000 00:00 0")
+                    && rest.len() == "rw-p 00000000 00:00 0".len()
+                    && is_arena_heap(&mem, start, end));
+        }
+    }
+    Some(total)
+}
+
+/// The address range and the rest of an smaps mapping line (`start-end perms offset ...`).
+fn mapping(line: &str) -> Option<(usize, usize, &str)> {
+    let (range, rest) = line.split_once(' ')?;
+    let (start, end) = range.split_once('-')?;
+    let start = usize::from_str_radix(start, 16).ok()?;
+    Some((start, usize::from_str_radix(end, 16).ok()?, rest.trim_end()))
+}
+
+/// Whether the writable anonymous mapping `start..end` is a heap of a non-main arena: its
+/// `heap_info` (`ar_ptr`, `prev`, `size`, `mprotect_size`) says the heap is writable for
+/// at least the mapping's length (glibc 2.44 leaves a page between the two, and the heap may
+/// have grown since the kernel listed the mapping), or whole, when the next heap's mapping
+/// follows and merged with it.
+fn is_arena_heap(mem: &File, start: usize, end: usize) -> bool {
+    if !start.is_multiple_of(HEAP_MAX) {
+        return false;
+    }
+    let mut header = [0u8; 32];
+    if mem.read_exact_at(&mut header, start as u64).is_err() {
+        return false;
+    }
+    let word = |i: usize| usize::from_ne_bytes(header[i * 8..i * 8 + 8].try_into().unwrap());
+    let (arena, prev, size, writable) = (word(0), word(1), word(2), word(3));
+    let len = end - start;
+    arena != 0
+        && prev.is_multiple_of(HEAP_MAX)
+        && size != 0
+        && size <= writable
+        && writable <= HEAP_MAX
+        && (writable + (64 << 10) >= len || writable == HEAP_MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arenas_resident_follows_a_thread_arena() {
+        // A thread other than the first allocates from an arena of its own; 8 MiB of small
+        // blocks (below any mmap threshold) written to are resident there until freed and
+        // trimmed.
+        std::thread::spawn(|| {
+            let blocks: Vec<Vec<u8>> = (0..8192).map(|_| vec![1u8; 1024]).collect();
+            let held = arenas_resident().unwrap();
+            drop(blocks);
+            // SAFETY: malloc_trim(3) only returns free memory to the kernel.
+            unsafe { libc::malloc_trim(0) };
+            let trimmed = arenas_resident().unwrap();
+            assert!(held - trimmed >= 6 << 20, "{held} -> {trimmed}");
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn mapping_lines() {
+        let line = "7f1c00000000-7f1c00021000 rw-p 00000000 00:00 0 ";
+        let (start, end, rest) = mapping(line).unwrap();
+        assert_eq!((start, end), (0x7f1c_0000_0000, 0x7f1c_0002_1000));
+        assert_eq!(rest, "rw-p 00000000 00:00 0");
+        assert!(mapping("Rss:                 132 kB").is_none());
+    }
 }
