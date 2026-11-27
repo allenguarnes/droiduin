@@ -575,7 +575,9 @@ for i in 1 2; do
         done
     fi
     echo "$out" | grep -q "^Add $DROIDUIN_ROOT/bin to PATH" || fail "setup $i: no PATH hint: $out"
-    [ -z "$(find "$DROIDUIN_ROOT" "$XDG_DATA_HOME/applications" -name '*.tmp')" ] ||
+    # setup starts the shared AOT base archive's build in the background (cds/base.rs), which
+    # may still be writing its aot-base-*.jsa.tmp: only setup's own files must be done.
+    [ -z "$(find "$DROIDUIN_ROOT" "$XDG_DATA_HOME/applications" -name '*.tmp' ! -name 'aot-base-*.jsa.tmp')" ] ||
         fail "setup $i left temporary files"
 done
 if command -v desktop-file-validate > /dev/null; then
