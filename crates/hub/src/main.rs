@@ -28,6 +28,7 @@
 
 mod about;
 mod ago;
+mod app_list;
 mod apps;
 mod brand;
 mod components;

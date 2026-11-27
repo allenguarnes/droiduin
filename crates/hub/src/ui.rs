@@ -34,11 +34,11 @@ use settings::TimeFormat;
 
 use crate::paths;
 
-gpui_kit_assets::icon_assets!(ExtraIcons, [Speech, CircleStop]);
+gpui_kit_assets::icon_assets!(ExtraIcons, [Speech, CircleStop, LayoutList, LayoutGrid]);
 
 /// The hub's assets: gpui-component's default icons, plus the few others the hub uses
-/// (`gpui_kit_assets::IconName::{Speech, CircleStop}`), so the full catalog stays out of the
-/// binary.
+/// (`gpui_kit_assets::IconName::{Speech, CircleStop, LayoutList, LayoutGrid}`), so the full
+/// catalog stays out of the binary.
 pub struct Assets;
 
 impl gpui::AssetSource for Assets {
@@ -357,6 +357,21 @@ impl RenderOnce for Card {
                     .child(child)
             }))
     }
+}
+
+/// What a card shows when it has nothing to list: an icon over a short message, centered.
+pub fn empty(icon: impl Into<Icon>, message: impl Into<SharedString>, cx: &App) -> gpui::Div {
+    v_flex()
+        .items_center()
+        .gap_2()
+        .px_4()
+        .py_8()
+        .child(
+            Icon::new(icon)
+                .size_6()
+                .text_color(cx.theme().muted_foreground),
+        )
+        .child(muted(message, cx).text_center())
 }
 
 /// Content padded like a row, for a card's part that is not a setting (a group of radio

@@ -10,6 +10,10 @@
 # window (720x600), go to target/hub-tests/pages/<theme>-<page>.png (PAGES_SHOTS=DIR puts
 # them elsewhere, for before/after comparisons).
 #
+# Then the Apps page's filter, order and view: each filter lists its packages, "Recently used"
+# lists the apps by their last run (never-run packages last, by name), and the grid view and
+# the order are kept in settings.toml.
+#
 # Also checks the version: `droiduin-hub --version` says what `droiduin --version` does,
 # the workspace version with the short commit after it in a git checkout.
 #
@@ -93,4 +97,39 @@ done
 printf '[droiduin]\nnight_mode = "light"\n' > "$settings"
 shot narrow-apps 720x600 apps
 shot narrow-privacy 720x600 privacy
+# Coordinates: the filter's All, Apps, Add-ons and Components at (346,178), (388,178),
+# (452,178), (540,178); the Sort by menu at (927,178), opening with Recently used at
+# (901,267); the list and grid views at (989,178) and (1013,178).
+cat > "$root/list.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait-log "^hub: apps: listed com.example.atlas com.example.atlas.offline com.google.android.gms org.example.notes$"
+wait 500
+click 388 178
+wait-log "^hub: apps: listed com.example.atlas org.example.notes$"
+click 452 178
+wait-log "^hub: apps: listed com.example.atlas.offline$"
+click 540 178
+wait-log "^hub: apps: listed com.google.android.gms$"
+click 346 178
+wait 300
+click 927 178
+wait 500
+click 901 267
+wait-log "^hub: apps: listed com.example.atlas org.example.notes com.example.atlas.offline com.google.android.gms$"
+click 1013 178
+wait-log "^hub: apps: view = grid$"
+wait 500
+screenshot $shots/apps-grid.png
+EOF
+# shellcheck disable=SC2086 # hub_env is a list of assignments
+target/debug/wl-inject --size 1100x700 --log "$root/list.log" --script "$root/list.steps" -- \
+    env $hub_env target/debug/droiduin-hub || {
+    echo "FAIL: wl-inject failed (list); hub log:" >&2
+    grep '^hub:\|panicked' "$root/list.log" >&2 || true
+    exit 1
+}
+for line in 'hub_apps_sort = "recent"' 'hub_apps_view = "grid"'; do
+    grep -qF "$line" "$settings" || { echo "FAIL: settings.toml lacks $line" >&2; cat "$settings" >&2; exit 1; }
+done
+! grep -q hub_apps_filter "$settings" || { echo "FAIL: the default filter is stored" >&2; exit 1; }
 echo "ok: hub pages ($shots)"
