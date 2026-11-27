@@ -10,6 +10,7 @@
 //!   bound back at their own paths; the prefix's `data/app` is a shared tmpfs holding the
 //!   app's own app dir and, read-only, those of the packages it sees ([`View::packages`],
 //!   [`bind_package`]), so packages it installs later can be bound in from outside;
+//! - the host's `su` programs covered ([`hide_su`]), sandboxed or not;
 //! - the app's shared storage ([`Storage`]) at `<prefix>/data/media/0`, which `/sdcard`,
 //!   `/storage/emulated/0` and `/storage/self/primary` show, and `/data` and `/system` from
 //!   the prefix (as the view sees it, so other apps' data stays hidden).
@@ -178,6 +179,32 @@ pub(super) fn unshare_user(extra: libc::c_int) -> io::Result<()> {
     fs::write("/proc/self/gid_map", format!("{gid} {gid} 1"))
 }
 
+/// Where hosts keep `su`, relative to the root.
+const SU: [&str; 4] = ["usr/bin/su", "usr/sbin/su", "bin/su", "sbin/su"];
+
+/// Covers the host's `su` programs under `root` with `/dev/null`. Android without root has
+/// no `su`, and root libraries (libsu) probe for root by running it, from Java or a shell,
+/// expecting it to fail at once; the host's would wait for a password, hanging the probe.
+/// Shells and `which` skip a PATH entry that is not an executable regular file, and running
+/// it by path is refused (`EACCES`). (`droiduin.runtime.ProcessLauncher` also refuses `su`
+/// from Java, with Android's error, where no view is built.)
+fn hide_su(root: &Path) -> io::Result<()> {
+    let root = fs::canonicalize(root)?;
+    let mut covered: Vec<PathBuf> = Vec::new();
+    for rel in SU {
+        // `bin` and `sbin` are often symlinks into `usr`: cover each program once.
+        let Ok(path) = fs::canonicalize(root.join(rel)) else {
+            continue;
+        };
+        if !path.starts_with(&root) || !path.is_file() || covered.contains(&path) {
+            continue;
+        }
+        bind(Path::new("/dev/null"), &path)?;
+        covered.push(path);
+    }
+    Ok(())
+}
+
 /// Host top-level directories the sandboxed view builds itself.
 const BUILT: [&str; 3] = ["proc", "dev", "tmp"];
 /// Host top-level entries hidden behind the Android roots.
@@ -253,6 +280,7 @@ pub(super) fn build(view: &View) -> io::Result<()> {
         bind(shared, &dst)?;
         mount(None, &dst, None, libc::MS_SHARED, None)?;
     }
+    hide_su(root)?;
     storage(root, &view.storage)?;
 
     let media = at(root, &view.storage.media0);

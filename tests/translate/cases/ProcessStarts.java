@@ -4,6 +4,8 @@
 // `droiduin exec-native`. Programs that are not ELF files there, here PATH lookups and a
 // shell script inside the library directory (absolute and relative to the working
 // directory), run unchanged, as do the errors; tests/framework/ndk.sh runs an executable.
+// `su` fails to start as on Android without root (the host's would wait for a password):
+// the expected half runs on the JDK, so it prints Android's outcome without starting it.
 //@runtime ProcessLauncher Logcat
 import java.io.BufferedReader;
 import java.io.File;
@@ -11,6 +13,41 @@ import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 
 public class ProcessStarts {
+    static final boolean TRANSLATED = translated();
+
+    static boolean translated() {
+        try {
+            Class.forName("droiduin.runtime.ProcessLauncher");
+            return true;
+        } catch (ClassNotFoundException e) {
+            return false;
+        }
+    }
+
+    interface Start {
+        Process run() throws Exception;
+    }
+
+    /** Starts {@code su}; on the JDK half, prints Android's failure without starting it. */
+    static void su(String what, String program, File dir, Start start) throws Exception {
+        String message;
+        if (TRANSLATED) {
+            try {
+                message = "started " + out(start.run());
+            } catch (java.io.IOException e) {
+                message = "IOException " + e.getMessage();
+            }
+        } else {
+            message = "IOException Cannot run program \"" + program + "\""
+                    + (dir == null ? "" : " (in directory \"" + dir + "\")")
+                    + ": error=2, No such file or directory";
+        }
+        if (dir != null) {
+            message = message.replace(dir.getPath(), "<lib>");
+        }
+        System.out.println(what + ": " + message);
+    }
+
     static String out(Process p) throws Exception {
         BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), "UTF-8"));
         StringBuilder sb = new StringBuilder();
@@ -58,6 +95,12 @@ public class ProcessStarts {
             } catch (java.io.IOException e) {
                 System.out.println("missing: IOException");
             }
+            su("su string", "su", null, () -> rt.exec("su"));
+            su("su array", "su", null, () -> rt.exec(new String[] {"su", "-c", "id"}));
+            su("su dir", "su", lib, () -> rt.exec("su -c id", null, lib));
+            su("su pb", "/usr/bin/su", null, () -> new ProcessBuilder("/usr/bin/su").start());
+            su("su system", "/system/xbin/su", null,
+                    () -> new ProcessBuilder("/system/xbin/su").start());
         } finally {
             script.delete();
             lib.delete();

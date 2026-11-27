@@ -25,6 +25,12 @@ import java.util.StringTokenizer;
  * the app's VM that prints the app process's own log, as Android shows an app only its own
  * lines (crash reporters attach {@code logcat -d} to their reports).
  *
+ * <p>Android without root has no {@code su}: starting it fails at once with
+ * {@code IOException} (error=2), which is how root libraries such as libsu detect a phone
+ * without root. The host's {@code su} would instead start and wait for a password that never
+ * comes, hanging the app's root probe, so a command running {@code su} (by name, or by a
+ * path ending in {@code /su}) fails as on Android.
+ *
  * <p>The launcher names the library directory in the {@code droiduin.native_lib_dir} system
  * property; the droiduin binary is the process's own executable, since the app's VM runs in
  * it. Pure JDK: the translator tests run it without the framework.
@@ -36,6 +42,7 @@ public final class ProcessLauncher {
 
     public static Process start(ProcessBuilder pb) throws IOException {
         List<String> command = pb.command();
+        refuseSu(command, pb.directory());
         if (isLogcat(command)) {
             return Logcat.start(command.subList(1, command.size()));
         }
@@ -70,6 +77,7 @@ public final class ProcessLauncher {
             while (st.hasMoreTokens()) {
                 words.add(st.nextToken());
             }
+            refuseSu(words, dir);
             if (isLogcat(words)) {
                 return Logcat.start(words.subList(1, words.size()));
             }
@@ -92,6 +100,9 @@ public final class ProcessLauncher {
 
     public static Process exec(Runtime runtime, String[] cmdarray, String[] envp, File dir)
             throws IOException {
+        if (cmdarray != null) {
+            refuseSu(Arrays.asList(cmdarray), dir);
+        }
         if (cmdarray != null && isLogcat(Arrays.asList(cmdarray))) {
             return Logcat.start(Arrays.asList(cmdarray).subList(1, cmdarray.length));
         }
@@ -132,6 +143,24 @@ public final class ProcessLauncher {
         } catch (IOException e) {
             return null; // missing or unreadable: the start reports it
         }
+    }
+
+    /**
+     * Throws what starting a missing program throws (libcore's and the JDK's
+     * {@code ProcessBuilder.start} message) when {@code command} runs {@code su}.
+     */
+    private static void refuseSu(List<String> command, File dir) throws IOException {
+        if (command.isEmpty()) {
+            return;
+        }
+        String program = command.get(0);
+        if (program == null || !(program.equals("su") || program.endsWith("/su"))) {
+            return;
+        }
+        throw new IOException("Cannot run program \"" + program + "\""
+                + (dir == null ? "" : " (in directory \"" + dir + "\")")
+                + ": error=2, No such file or directory",
+                new IOException("error=2, No such file or directory"));
     }
 
     /** Whether {@code command} runs Android's {@code logcat}, by name or system path. */

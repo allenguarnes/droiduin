@@ -7,7 +7,8 @@
 # - Allow: Java and native code can't read the secret or list the home; /sdcard/Download is
 #   the mapped host folder (files land there); getExternalFilesDir works; getObbDir reads an
 #   expansion file in data/media/0 and other apps' OBB dirs are hidden; the opened file
-#   reaches the app, also when the app already runs; D-Bus through the proxy allows
+#   reaches the app, also when the app already runs; su fails at once, run from Java
+#   (missing) or a shell (the host's su is covered); D-Bus through the proxy allows
 #   notifications, refuses another name, and the real bus socket is out of reach;
 # - Allow privately: app-only storage, the host folder untouched, the same external files
 #   and OBB dirs;
@@ -22,7 +23,7 @@
 #   ConnectivityManager) the app sees lo and, when the host is online, wlan0 with MAC
 #   02:00:00:00:00:00, and no host link name or MAC address; its sockets are the host's (a
 #   server on the host's loopback answers);
-# - Full access: nothing hidden, no proxy;
+# - Full access: nothing hidden but su, no proxy;
 # - two prefixes running the app at once: each run keeps its own per-run dir and host
 #   process, so "open with" and host requests (a setting) of each reach its own prefix;
 # - DROIDUIN_NO_USERNS=1: unsandboxed, with the warning and the hub's status file; getObbDir
@@ -100,6 +101,7 @@ D/Sandbox: extfiles write=ok native=x
 D/Sandbox: obb java=o os=o native=o others=1
 D/Sandbox: permission storage=$1
 D/Sandbox: raise camera=false
+D/Sandbox: su exec=missing sh=failed
 D/Sandbox: opened file java=opened-doc native=opened-doc
 D/Sandbox: dbus allowed=reply refused=error:org.freedesktop.DBus.Error.AccessDenied direct=E2"
 }
@@ -246,6 +248,7 @@ D/Sandbox: extfiles write=ok native=x
 D/Sandbox: obb java=o os=o native=o others=1
 D/Sandbox: permission storage=granted
 D/Sandbox: raise camera=true
+D/Sandbox: su exec=missing sh=failed
 D/Sandbox: opened file java=opened-doc native=opened-doc
 D/Sandbox: dbus allowed=reply refused=error:org.freedesktop.DBus.Error.ServiceUnknown direct=reply" \
     "$got"
