@@ -11,6 +11,10 @@
 #   from the install-time component index (its type a string resource); then adds carol from
 #   its own activity through its authenticator, whose activity runs in another of its
 #   processes (the authenticator response crossing between the app's processes);
+# - the owner lists ada for the client although the client doesn't see it (AOSP
+#   getAccountsByTypeForPackage includes user-managed hidden accounts; microG's account
+#   provider answers Google's apps this way), and the client gets none of the owner's type
+#   asking for another package;
 # - the client sees no account of the type (not visible to it), may not read ada's password
 #   or remove it; adds one through the authenticator, whose KEY_INTENT activity the client
 #   starts across apps and which adds bob visible to the client: the result carries the
@@ -78,7 +82,7 @@ check setup "D/AccountsAuth: reflection keyStoreSpi true sCache true
 D/AccountsAuth: added true again false foreign type false
 D/AccountsAuth: password secret data v token cached-ada
 D/AccountsAuth: authenticator com.example.accounts.auth custom false label true
-D/AccountsAuth: accounts 1 visibility client 4
+D/AccountsAuth: accounts 1 visibility client 4 listed for client 1
 D/AccountsAuth: addAccount com.example.accounts from com.example.accounts.auth
 D/AccountsAuth: in-app added carol accounts 2" \
     "$(grep -e '^D/AccountsAuth: ' -e '^E/' "$t/setup.log")"
@@ -88,7 +92,7 @@ check client "D/AccountsClient: visible before 0 all 0
 D/AccountsClient: password denied
 D/AccountsClient: remove denied
 D/AccountsClient: added bob com.example.accounts caller uid mine true
-D/AccountsClient: visible after [Account {name=bob, type=com.example.accounts}]
+D/AccountsClient: visible after [Account {name=bob, type=com.example.accounts}] listed for auth 0
 D/AccountsClient: token tok1 uid mine true package com.example.accounts.client pid set true
 D/AccountsClient: token cached true
 D/AccountsClient: token after invalidate tok2

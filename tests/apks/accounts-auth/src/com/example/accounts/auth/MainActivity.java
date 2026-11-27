@@ -41,7 +41,9 @@ public class MainActivity extends Activity {
         }
         log("authenticator " + types);
         log("accounts " + am.getAccountsByType(Authenticator.TYPE).length + " visibility client "
-                + am.getAccountVisibility(ada, "com.example.accounts.client"));
+                + am.getAccountVisibility(ada, "com.example.accounts.client") + " listed for client "
+                + am.getAccountsByTypeForPackage(Authenticator.TYPE,
+                        "com.example.accounts.client").length);
         Bundle options = new Bundle();
         options.putString("name", "carol");
         am.addAccount(Authenticator.TYPE, null, null, options, this, future -> {
