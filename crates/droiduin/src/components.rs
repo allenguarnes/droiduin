@@ -14,14 +14,13 @@
 //! `permission`; the process to the application's, else the package. Spec: AOSP
 //! `ParsingPackageUtils` and `ComponentParseUtils`.
 
-use std::{fs::File, io::Read as _, path::Path};
+use std::{io::Read as _, path::Path};
 
 use apk::{Event, ResourceTable, Typed, XmlParser};
 use system::{
     index::{self, Component, Index, Kind, PermissionDef},
     intent::{Filter, PathKind},
 };
-use zip::ZipArchive;
 
 use crate::{
     Result,
@@ -74,7 +73,7 @@ pub(crate) fn ensure(apk: &Path, app_dir: &Path) {
 
 /// `apk`'s component index.
 pub(crate) fn read(apk: &Path) -> Result<Index> {
-    let mut zip = ZipArchive::new(File::open(apk)?)?;
+    let mut zip = crate::apk_set::zip(apk)?;
     let mut entry = zip.by_name("AndroidManifest.xml")?;
     let mut axml = Vec::with_capacity(entry.size() as usize);
     entry.read_to_end(&mut axml)?;
@@ -103,7 +102,7 @@ pub(crate) fn read(apk: &Path) -> Result<Index> {
 
 /// The `<account-authenticator>` of XML resource `id`; `None` without an account type.
 fn authenticator(
-    zip: &mut ZipArchive<File>,
+    zip: &mut crate::apk_set::Zip,
     table: &ResourceTable,
     id: u32,
 ) -> Result<Option<index::Authenticator>> {

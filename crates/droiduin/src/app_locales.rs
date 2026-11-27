@@ -12,13 +12,12 @@
 //! permissions file instead (`settings::Permissions::locale_config`).
 
 use std::{
-    fs::{self, File},
+    fs,
     io::Read,
     path::{Path, PathBuf},
 };
 
 use apk::{Config, Event, ResourceTable, XmlParser};
-use zip::ZipArchive;
 
 use crate::{
     Result,
@@ -69,7 +68,7 @@ fn supported(base: &Path, manifest: &Manifest) -> Result<Vec<String>> {
     let mut arscs = Vec::new();
     let mut zips = Vec::new();
     for apk in app_apks(base)? {
-        let mut zip = ZipArchive::new(File::open(&apk)?)?;
+        let mut zip = crate::apk_set::zip(&apk)?;
         let mut arsc = Vec::new();
         if let Ok(mut e) = zip.by_name("resources.arsc") {
             e.read_to_end(&mut arsc)?;

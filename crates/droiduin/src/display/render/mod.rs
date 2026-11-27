@@ -44,6 +44,18 @@
 //! hundreds of ms only to fail at present or land on a software rasterizer. A backend that
 //! fails to draw, including when it cannot present to a window's surface, hands over to the
 //! next one in the order; raster is always last.
+//!
+//! A GPU backend is made only once the app's first frame is on screen, on a thread of its own
+//! (`droiduin-gpu-init`), and raster presents until then: the starting window and the first
+//! frames. Loading the driver takes 100-200 ms (NVIDIA), longer than most apps take to their
+//! first frame, and slows the VM's startup when the two overlap: the driver's libraries load
+//! under the dynamic loader's lock, which the VM takes for every JDK native it links. Once
+//! made, the render thread takes the GPU backend over and draws what the windows show again
+//! with it. First frame on screen (headless GPU cage, release, NVIDIA, min of interleaved
+//! launches): raster first, calc 231 -> 99 ms (the app's frame was ready at ~110 ms, Vulkan at
+//! ~210); the driver loaded after the first frame instead of beside the VM's startup, calc
+//! 100 -> 83 ms and Markor 173 -> 154 (the VM's creation 45 -> 27 ms). The GPU backend takes
+//! over 120-170 ms after the first frame.
 
 mod cache;
 mod gl;
@@ -53,6 +65,7 @@ mod vulkan;
 pub(super) use raster::reserve;
 
 use std::{
+    ffi::c_void,
     io,
     sync::{Arc, Condvar, Mutex, MutexGuard},
     thread::JoinHandle,
@@ -110,6 +123,9 @@ trait Backend {
     fn gpu(&mut self) -> Option<&mut DirectContext> {
         None
     }
+
+    /// Readies a backend made on another thread for this one, which draws with it from now.
+    fn adopt(&mut self) {}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -117,32 +133,6 @@ enum Kind {
     Vulkan,
     Gl,
     Raster,
-}
-
-/// Starts the Vulkan backend's slow setup (see `vulkan`) on a thread, unless
-/// `DROIDUIN_RENDERER` rules Vulkan out. The thread first asks the compositor whether it takes
-/// GPU buffers (a short-lived connection of its own) and reads the `droiduin.renderer`
-/// setting, and stops there when Vulkan would not come first, so a compositor without dmabuf
-/// costs no Vulkan work. The render thread makes the final choice; another backend discards
-/// what was made.
-pub(super) fn prewarm() {
-    let env = std::env::var("DROIDUIN_RENDERER").ok();
-    if !vulkan_first(env.as_deref(), true) {
-        return;
-    }
-    vulkan::prewarm(move || {
-        let Ok(gpu_buffers) = gpu_driver::compositor_takes_gpu_buffers() else {
-            return false;
-        };
-        // The settings thread, started just before this one, takes about 0.2 ms, less than
-        // the probe; if it has not finished, this reads as auto, the default.
-        let choice = env.or_else(|| crate::live_settings::renderer().map(str::to_owned));
-        vulkan_first(choice.as_deref(), gpu_buffers)
-    });
-}
-
-fn vulkan_first(choice: Option<&str>, gpu_buffers: bool) -> bool {
-    order(choice, gpu_buffers).is_ok_and(|kinds| kinds[0] == Kind::Vulkan)
 }
 
 /// Backends to try, in order, for a `DROIDUIN_RENDERER` value, given whether the compositor
@@ -215,7 +205,19 @@ struct Queue {
     retired: Vec<(WindowId, Retired)>,
     quit: bool,
     stats: Stats,
+    /// The GPU backend the init thread made, for the render thread to take over.
+    gpu: Option<Made>,
 }
+
+/// A GPU backend made on the init thread (see [`Ctx::init_gpu`]), and the index in the
+/// backend order of the one to try after it.
+struct Made(Box<dyn Backend>, usize);
+
+// SAFETY: the init thread never touches the backend once it is in the queue; from then on
+// only the render thread uses it. Vulkan handles may be used from any thread when externally
+// synchronized, Skia's context is used by one thread at a time, and the GL backend's context
+// is current on no thread until `Backend::adopt` makes it current on the render thread.
+unsafe impl Send for Made {}
 
 #[derive(Default)]
 struct Shared {
@@ -479,7 +481,19 @@ impl Ctx {
         let kinds = self.kinds();
         // Index in `kinds` of the backend to try after the current one.
         let mut next = 0;
-        let mut backend = self.select(kinds, &mut next);
+        // The GPU backend comes after the app's first frame.
+        let mut gpu_pending = false;
+        let mut backend = match kinds[0] {
+            Kind::Raster => self.select(kinds, &mut next),
+            _ => {
+                // Raster until the GPU backend is made, after the first frame (`init_gpu`).
+                gpu_pending = true;
+                next = kinds.len();
+                Box::new(raster::Raster::new(Shm::from(self.shm.clone())))
+            }
+        };
+        // The raster backend the GPU one took over from, until the GPU one has drawn.
+        let mut bridge: Option<Box<dyn Backend>> = None;
         let mut wins: Vec<Win> = Vec::new();
         let mut damage: Vec<[i32; 4]> = Vec::with_capacity(8);
         let mut retired = Vec::new();
@@ -522,7 +536,25 @@ impl Ctx {
                         if let Some(t) = trace.take() {
                             t.write();
                         }
+                        drop(q.gpu.take());
                         return;
+                    }
+                    if let Some(Made(mut gpu, after)) = q.gpu.take() {
+                        drop(q);
+                        gpu.adopt();
+                        bridge = Some(std::mem::replace(&mut backend, gpu));
+                        next = after;
+                        q = self.shared.lock();
+                        // What the windows show is drawn again with the GPU backend.
+                        for (slot, win) in q.windows.iter_mut().zip(&wins) {
+                            if !slot.hidden
+                                && slot.frame.is_none()
+                                && (win.last.is_some() || win.starting.is_some())
+                            {
+                                slot.redraw = true;
+                            }
+                        }
+                        continue;
                     }
                     if !q.retired.is_empty() {
                         std::mem::swap(&mut retired, &mut q.retired);
@@ -659,7 +691,13 @@ impl Ctx {
                 let _ = self.shared.wake.wait_timeout(q, RETRY);
                 continue;
             }
+            if gpu_pending && !starting {
+                gpu_pending = false;
+                self.init_gpu(kinds);
+            }
             drew = true;
+            // The windows' raster buffers go once the GPU backend has shown a frame.
+            drop(bridge.take());
             cache.frame(&mut *backend, id, size.width_px, size.height_px);
             if starting {
                 // Not a frame of the app: no stats, and redraws record it again.
@@ -707,29 +745,53 @@ impl Ctx {
         while let Some(&kind) = kinds.get(*next) {
             *next += 1;
             let start = Instant::now();
-            let made: Result<(Box<dyn Backend>, String), String> = match kind {
-                Kind::Vulkan => vulkan::Vulkan::new(display).map(|(b, d)| (Box::new(b) as _, d)),
-                Kind::Gl => gl::Gl::new(display).map(|(b, d)| (Box::new(b) as _, d)),
-                Kind::Raster => Ok((
-                    Box::new(raster::Raster::new(Shm::from(self.shm.clone()))),
-                    "wl_shm".into(),
-                )),
-            };
-            match made {
-                Ok((backend, device)) => {
-                    if kind != Kind::Vulkan {
-                        vulkan::discard();
-                    }
-                    eprintln!(
-                        "droiduin: renderer {kind:?} on {device} (init {:.1} ms)",
-                        start.elapsed().as_secs_f64() * 1e3
-                    );
-                    return backend;
+            let made = match kind {
+                Kind::Raster => {
+                    let raster = raster::Raster::new(Shm::from(self.shm.clone()));
+                    Ok((Box::new(raster) as Box<dyn Backend>, "wl_shm".into()))
                 }
-                Err(e) => eprintln!("droiduin: renderer {kind:?} unavailable: {e}"),
+                gpu => make_gpu(gpu, display),
+            };
+            if let Some(mut backend) = made_or_log(kind, start, made) {
+                backend.adopt();
+                return backend;
             }
         }
         unreachable!("raster always initializes")
+    }
+
+    /// Makes the first GPU backend of `kinds` that initializes on a thread of its own (the
+    /// driver takes 100-200 ms to load) and hands it to the render thread through the queue.
+    /// Started once the first frame is drawn (see the module docs).
+    fn init_gpu(&self, kinds: &'static [Kind]) {
+        let conn = self.conn.clone();
+        let shared = self.shared.clone();
+        let spawned = std::thread::Builder::new()
+            .name("droiduin-gpu-init".into())
+            .spawn(move || {
+                let display = conn.backend().display_ptr().cast();
+                for (i, &kind) in kinds.iter().enumerate() {
+                    if kind == Kind::Raster {
+                        break;
+                    }
+                    let start = Instant::now();
+                    let Some(backend) = made_or_log(kind, start, make_gpu(kind, display)) else {
+                        continue;
+                    };
+                    let mut q = shared.lock();
+                    if !q.quit {
+                        q.gpu = Some(Made(backend, i + 1));
+                        drop(q);
+                        shared.wake.notify_one();
+                    }
+                    // Else dropped here, while the connection is still open.
+                    return;
+                }
+                eprintln!("droiduin: renderer Raster on wl_shm (no GPU renderer)");
+            });
+        if let Err(e) = spawned {
+            eprintln!("droiduin: no GPU renderer: {e}");
+        }
     }
 
     /// Draws and presents `picture` over an opaque black or transparent clear. `false`: no
@@ -886,6 +948,37 @@ impl Trace {
     }
 }
 
+/// Makes GPU backend `kind` for `display` (`wl_display*`).
+fn make_gpu(kind: Kind, display: *mut c_void) -> Result<(Box<dyn Backend>, String), String> {
+    match kind {
+        Kind::Vulkan => vulkan::Vulkan::new(display).map(|(b, d)| (Box::new(b) as _, d)),
+        Kind::Gl => gl::Gl::new(display).map(|(b, d)| (Box::new(b) as _, d)),
+        Kind::Raster => unreachable!("raster is no GPU backend"),
+    }
+}
+
+/// The backend, logged with how long it took to make (since `start`), or `None` with the
+/// error logged.
+fn made_or_log(
+    kind: Kind,
+    start: Instant,
+    made: Result<(Box<dyn Backend>, String), String>,
+) -> Option<Box<dyn Backend>> {
+    match made {
+        Ok((backend, device)) => {
+            eprintln!(
+                "droiduin: renderer {kind:?} on {device} (init {:.1} ms)",
+                start.elapsed().as_secs_f64() * 1e3
+            );
+            Some(backend)
+        }
+        Err(e) => {
+            eprintln!("droiduin: renderer {kind:?} unavailable: {e}");
+            None
+        }
+    }
+}
+
 /// An empty frame, for windows that only show chrome.
 /// A starting window of `w`×`h` px: `argb` with `icon` (its cull rect) centered on it.
 fn starting_picture(argb: u32, icon: Option<&Picture>, (w, h): (i32, i32)) -> Picture {
@@ -939,15 +1032,6 @@ mod tests {
         assert_eq!(order(Some("auto"), false), Ok(&[Kind::Raster][..]));
         // An explicit choice is still honored.
         assert_eq!(order(Some("gl"), false), Ok(&[Kind::Gl, Kind::Raster][..]));
-    }
-
-    #[test]
-    fn prewarm_only_where_vulkan_comes_first() {
-        assert!(vulkan_first(None, true));
-        assert!(!vulkan_first(None, false));
-        assert!(vulkan_first(Some("vulkan"), false));
-        assert!(!vulkan_first(Some("gl"), true));
-        assert!(!vulkan_first(Some("metal"), true));
     }
 
     #[test]

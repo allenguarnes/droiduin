@@ -32,8 +32,7 @@
 //! shortcuts change) rewrites an installed app's desktop entry, if it has one.
 
 use std::{
-    env,
-    fs::{self, File},
+    env, fs,
     io::Read,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
@@ -50,7 +49,6 @@ use prefix::{
     Prefix,
     packages::{self, Package},
 };
-use zip::ZipArchive;
 
 use crate::{
     Result, USAGE,
@@ -608,7 +606,7 @@ fn check_abis(set: &ApkSet) -> Result<()> {
     }
     let mut abis = Vec::new();
     for apk in &apks {
-        let zip = ZipArchive::new(File::open(apk)?)?;
+        let zip = crate::apk_set::zip(apk)?;
         abis.extend(native_abis(zip.file_names().flatten()));
     }
     abis.sort_unstable();
@@ -659,21 +657,27 @@ pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
     let mut other_abis = false;
     let lib_dir = format!("lib/{}/", crate::device::ABI);
     for (a, path) in apks.iter().enumerate() {
-        let mut zip = ZipArchive::new(File::open(path)?)?;
+        let mut zip = crate::apk_set::zip(path)?;
         if a > 0 {
             stamp += &format!("[{}]\n", path.file_name().unwrap_or_default().display());
         }
-        for i in 0..zip.len() {
-            let entry = zip.by_index_raw(i)?;
-            let name = entry.name()?.into_owned();
+        // From the central directory's names first: an entry's size and CRC come with a
+        // read of its local header, which only the libraries need.
+        let mut libs = Vec::new();
+        for (i, name) in zip.file_names().enumerate() {
+            let name = name?;
             if let Some(file) = name.strip_prefix(&lib_dir) {
                 if file.ends_with(".so") && !file.contains('/') {
-                    stamp += &format!("{file} size={} crc32={:08x}\n", entry.size(), entry.crc32());
-                    names.push((a, i, file.to_owned()));
+                    libs.push((i, file.to_owned()));
                 }
             } else if name.starts_with("lib/") && name.ends_with(".so") {
                 other_abis = true;
             }
+        }
+        for (i, file) in libs {
+            let entry = zip.by_index_raw(i)?;
+            stamp += &format!("{file} size={} crc32={:08x}\n", entry.size(), entry.crc32());
+            names.push((a, i, file));
         }
         zips.push(zip);
     }
@@ -790,7 +794,7 @@ fn export_icons(
 /// The highest-density bitmap (PNG, WebP or JPEG) variant of the first of `ids` that has one:
 /// the pre-adaptive launcher icon, used when the current one cannot be drawn.
 fn legacy_icon(apk: &Path, ids: &[u32]) -> Result<Option<Vec<u8>>> {
-    let mut zip = ZipArchive::new(File::open(apk)?)?;
+    let mut zip = crate::apk_set::zip(apk)?;
     let mut arsc = Vec::new();
     match zip.by_name("resources.arsc") {
         Ok(mut e) => e.read_to_end(&mut arsc)?,

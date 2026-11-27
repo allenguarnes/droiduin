@@ -9,17 +9,14 @@
 //! index. Re-acquiring an image proves its previous present (and so the GPU work that waited
 //! on its old `acquired` semaphore) finished, which makes the swap safe without fences.
 //!
-//! `vkCreateInstance` (loader, layer and driver discovery) takes 150-200 ms and needs no
-//! display, so [`prewarm`] starts it while the VM boots (unless Vulkan will not be used) and
-//! [`Vulkan::new`] takes it over.
+//! `vkCreateInstance` (loader, layer and driver discovery) takes 100-200 ms: the backend is
+//! made off the render thread, after the app's first frame (see the parent module).
 
 use std::{
     ffi::{CStr, c_void},
     io,
     mem::ManuallyDrop,
     ptr,
-    sync::Mutex,
-    thread::JoinHandle,
 };
 
 use ash::{Device, Entry, Instance, khr, vk, vk::Handle};
@@ -36,35 +33,6 @@ use wayland_client::{Proxy, protocol::wl_surface::WlSurface};
 use super::Backend;
 
 type Created = Result<(Entry, Instance), String>;
-
-/// The instance [`prewarm`] is creating (`None` once it decided against Vulkan), until
-/// [`Vulkan::new`] or [`discard`] takes it.
-static EARLY: Mutex<Option<JoinHandle<Option<Created>>>> = Mutex::new(None);
-
-/// Creates the instance on a thread of its own if `decide`, run first on that thread, says
-/// Vulkan will be used.
-pub(super) fn prewarm(decide: impl FnOnce() -> bool + Send + 'static) {
-    let thread = std::thread::Builder::new()
-        .name("droiduin-vk-init".into())
-        .spawn(move || decide().then(create_instance));
-    if let Ok(t) = thread {
-        *EARLY.lock().unwrap_or_else(|e| e.into_inner()) = Some(t);
-    }
-}
-
-/// Destroys a prewarmed instance that no backend took (another renderer was chosen), on its
-/// own thread: the caller doesn't wait for a creation still running.
-pub(super) fn discard() {
-    let early = EARLY.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(early) = early {
-        std::thread::spawn(move || {
-            if let Ok(Some(Ok((_entry, instance)))) = early.join() {
-                // SAFETY: nothing was created from this instance.
-                unsafe { instance.destroy_instance(None) };
-            }
-        });
-    }
-}
 
 fn create_instance() -> Created {
     // SAFETY: loads the system Vulkan loader; its entry points follow the Vulkan ABI.
@@ -134,11 +102,7 @@ impl Vulkan {
     /// Instance, device and Skia context for `display` (`wl_display*`). Returns the backend
     /// and a device description for the log.
     pub(super) fn new(display: *mut c_void) -> Result<(Vulkan, String), String> {
-        let early = EARLY.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let (entry, instance) = match early.map(JoinHandle::join) {
-            Some(Ok(Some(created))) => created?,
-            _ => create_instance()?,
-        };
+        let (entry, instance) = create_instance()?;
         // The instance is destroyed on every error path below.
         // SAFETY: `instance` was created above and nothing else uses it yet.
         unsafe { Self::with_instance(entry, instance, display) }.map_err(|err| {
