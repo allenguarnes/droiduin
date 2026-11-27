@@ -20,6 +20,10 @@
 //! ([`Renderer::set_starting`]): a fill color with a picture centered on the content, recorded
 //! again at each size, so the window is never empty or see-through while the app starts.
 //!
+//! A closed toplevel is hidden at once ([`Renderer::hide`]): the render thread, which makes
+//! all of the surface's commits, attaches no buffer, which unmaps it (and every subsurface on
+//! it), and presents nothing to it again. The window object stays until the app destroys it.
+//!
 //! Destroyed windows come back as `Retired` protocol objects: the render thread frees the
 //! window's backend state (swapchain, EGL surface, shm buffers) first, then drops them, so a
 //! surface never goes away under its swapchain.
@@ -198,6 +202,8 @@ struct Slot {
     opaque: bool,
     /// A new starting window, for the render thread to take: color (ARGB) and picture.
     starting: Option<(u32, Option<Sendable<Picture>>)>,
+    /// Hidden for good ([`Renderer::hide`]): no frames.
+    hidden: bool,
 }
 
 #[derive(Default)]
@@ -266,6 +272,7 @@ impl Renderer {
             damage: Vec::with_capacity(8),
             opaque: false,
             starting: None,
+            hidden: false,
         });
     }
 
@@ -291,6 +298,17 @@ impl Renderer {
         self.shared.wake.notify_one();
     }
 
+    /// Unmaps the window now (a closed toplevel) and draws nothing to it again.
+    pub(super) fn hide(&self, window: WindowId) {
+        let mut q = self.shared.lock();
+        let slot = &mut q.windows[window as usize];
+        slot.hidden = true;
+        slot.frame = None;
+        slot.redraw = false;
+        drop(q);
+        self.shared.wake.notify_one();
+    }
+
     /// Sets the window's chrome; it shows with the next frame or [`Self::redraw`].
     pub(super) fn set_look(&self, window: WindowId, look: Option<Look>) {
         let mut q = self.shared.lock();
@@ -306,6 +324,9 @@ impl Renderer {
     pub(super) fn redraw(&self, window: WindowId, size: WindowSize, layout: Option<Layout>) {
         let mut q = self.shared.lock();
         let slot = &mut q.windows[window as usize];
+        if slot.hidden {
+            return;
+        }
         slot.size = Some(size);
         slot.layout = layout;
         slot.damage.clear();
@@ -332,6 +353,9 @@ impl Renderer {
             .map_err(|_| io::Error::other("frame picture is shared"))?;
         let mut q = self.shared.lock();
         let slot = &mut q.windows[window as usize];
+        if slot.hidden {
+            return Ok(());
+        }
         slot.frame = Some(picture);
         slot.redraw = false;
         slot.size = Some(size);
@@ -394,6 +418,8 @@ struct Win {
     chrome: Chrome,
     /// The starting window (color, centered picture) until the first frame.
     starting: Option<(u32, Option<Picture>)>,
+    /// Unmapped ([`Renderer::hide`]).
+    hidden: bool,
 }
 
 /// A window's chrome on the render thread.
@@ -446,12 +472,6 @@ impl Ctx {
             let (id, frame, size, layout, opaque, look) = {
                 let mut q = self.shared.lock();
                 loop {
-                    if q.quit {
-                        if let Some(t) = trace.take() {
-                            t.write();
-                        }
-                        return;
-                    }
                     for slot in &q.windows[wins.len()..] {
                         wins.push(Win {
                             target: slot.target.clone(),
@@ -460,7 +480,30 @@ impl Ctx {
                             layout: None,
                             chrome: Chrome::default(),
                             starting: None,
+                            hidden: false,
                         });
+                    }
+                    // Before quitting: the display goes with the last window, often right after
+                    // a close hid it, and its windows stay on screen until it is gone.
+                    if let Some(i) =
+                        (0..wins.len()).find(|&i| q.windows[i].hidden && !wins[i].hidden)
+                    {
+                        drop(q);
+                        let win = &mut wins[i];
+                        win.hidden = true;
+                        win.last = None;
+                        win.target.surface.attach(None, 0, 0);
+                        win.target.surface.commit();
+                        let _ = self.conn.flush();
+                        eprintln!("I/droiduin: window {i}: closed: hidden");
+                        q = self.shared.lock();
+                        continue;
+                    }
+                    if q.quit {
+                        if let Some(t) = trace.take() {
+                            t.write();
+                        }
+                        return;
                     }
                     if !q.retired.is_empty() {
                         std::mem::swap(&mut retired, &mut q.retired);
@@ -474,7 +517,11 @@ impl Ctx {
                         q = self.shared.lock();
                         continue;
                     }
-                    if let Some(i) = q.windows.iter().position(|s| s.frame.is_some() || s.redraw) {
+                    if let Some(i) = q
+                        .windows
+                        .iter()
+                        .position(|s| !s.hidden && (s.frame.is_some() || s.redraw))
+                    {
                         let slot = &mut q.windows[i];
                         std::mem::swap(&mut damage, &mut slot.damage);
                         slot.redraw = false;
@@ -568,7 +615,9 @@ impl Ctx {
                 // in the main thread's shm pool dispatch.
                 let mut q = self.shared.lock();
                 let slot = &mut q.windows[id];
-                if starting {
+                if slot.hidden {
+                    // Hidden meanwhile: nothing to retry.
+                } else if starting {
                     // Recorded again for the size of the retry.
                     if slot.frame.is_none() {
                         slot.redraw = true;

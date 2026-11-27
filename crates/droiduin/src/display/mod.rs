@@ -221,9 +221,12 @@ struct State {
     hang: Option<hang::Hang>,
 }
 
-/// Title bar work that needs the `Display` (the render thread, new windows).
+/// Work that needs the `Display` (the render thread, new windows): title bar actions, and
+/// hiding a toplevel the user closed.
 #[derive(Debug, Clone, Copy)]
 enum Pending {
+    /// Unmap the toplevel at once: the user closed it ([`Display::hide`]).
+    Hide,
     /// Open (or close) the size menu of the toplevel.
     Menu,
     /// Close the size menu, this popup.
@@ -453,7 +456,7 @@ impl Display {
             }
         }
         if let (Some(h), Some(w)) = (&self.state.hang, self.state.win(id)) {
-            h.add(id, w.shell.wl_surface(), title);
+            h.add(id, w.shell.wl_surface(), title, app_id);
         }
         if crate::run::verbose() {
             eprintln!(
@@ -847,6 +850,27 @@ impl Display {
         }
     }
 
+    /// Unmaps toplevel `id`, which the user closed, while its app tears down: the render
+    /// thread attaches no buffer (and draws nothing to it again). The window object stays
+    /// until the app destroys it; should the app not answer the close, the "not responding"
+    /// prompt comes up in a window of its own (`hang`).
+    fn hide(&mut self, id: WindowId) {
+        // Its size menu, a popup of it, goes with it.
+        if let Some(popup) = self
+            .state
+            .menu
+            .as_ref()
+            .filter(|m| m.parent == id)
+            .map(|m| m.popup)
+        {
+            self.close_menu(popup);
+        }
+        if let Some(h) = &self.state.hang {
+            h.hide(id);
+        }
+        self.renderer.hide(id);
+    }
+
     /// Hands the frame from [`Self::begin_frame`] to the render thread with `damage` (px rects
     /// `[x, y, w, h]`, empty = everything). The render thread presents it and requests the next
     /// [`Event::Frame`]. Never blocks: an unstarted earlier frame is replaced.
@@ -1030,12 +1054,14 @@ impl State {
         }
     }
 
-    /// The user asked to close toplevel `id` (its title bar, the compositor).
+    /// The user asked to close toplevel `id` (its title bar, the compositor): it disappears
+    /// now, while the app tears down ([`Display::hide`]).
     fn close_requested(&mut self, id: WindowId) {
         self.events.push_back(Event::Close { window: id });
         if let Some(h) = &self.hang {
             h.close_requested(id);
         }
+        self.pending.push((id, Pending::Hide));
     }
 
     /// Whether the size menu's Rotate can turn toplevel `id`: the shown activity doesn't fix

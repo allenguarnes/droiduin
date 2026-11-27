@@ -703,6 +703,7 @@ impl Display {
     pub(super) fn flush_chrome(&mut self) {
         for (id, pending) in std::mem::take(&mut self.state.pending) {
             match pending {
+                super::Pending::Hide => self.hide(id),
                 super::Pending::Menu => self.toggle_menu(id),
                 super::Pending::CloseMenu => self.close_menu(id),
                 super::Pending::Action(action) => self.menu_action(id, action),

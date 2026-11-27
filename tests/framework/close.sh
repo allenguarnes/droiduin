@@ -4,8 +4,9 @@
 # (398,20)). The interactive test APK with interactive.close: a click on its Button (at
 # (210,495)) starts a second, orange Activity; a started stopWithTask service runs.
 #
-# 1. Close: both Activities are destroyed (top first), the service gets onTaskRemoved and is
-#    destroyed, and the process exits 0 at once, as Android kills it: the SharedPreferences
+# 1. Close: the window is hidden at once (logged), both Activities are destroyed (top first),
+#    the service gets onTaskRemoved and is destroyed, and the process exits 0 at once, as
+#    Android kills it: the SharedPreferences
 #    write the main Activity's onDestroy applied is on disk, the app's shutdown hook never
 #    ran, and the non-daemon thread it left in a native poll kept nothing waiting (the run
 #    ends within 3 s of the click; the VM's own exit waits 300 ms for such a thread).
@@ -21,6 +22,11 @@
 #    the app (status 143) without a prompt.
 # 4. Busy: hung past the ANR threshold (the "not responding" log line, once input waits), a
 #    click on the window brings up the prompt (screenshot); Force quit ends the app.
+# 5. Stuck (interactive.close=stuck: the second Activity's onDestroy blocks for 30 s), then
+#    Close: the window is gone 100 ms after the click (cage's black where the orange was),
+#    though the app is still tearing down; 5 s later the prompt comes up in a window of its
+#    own (the card on nothing: the closed window stays hidden; screenshot), Wait takes it away
+#    until the next 5 s, Force quit ends the app.
 # The prompt's layout is unit-tested in crates/droiduin/src/display/caption/prompt.rs.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -99,6 +105,7 @@ service destroyed'
     printf 'FAIL: close:\n--- want\n%s\n--- got\n%s\n' "$want" "$got" >&2
     exit 1
 }
+want close '^I/droiduin: window 0: closed: hidden$'
 want close '^app exit 0$'
 status close 0
 grep -q '<string name="destroyed">main</string>' \
@@ -193,4 +200,40 @@ want busy '^I/droiduin: window 0: not-responding prompt: Force quit$'
 want busy '^app exit 143$'
 status busy 143
 
-echo "ok: close (Close removes the task: 2 activities, onTaskRemoved, exit 0; a hung app gets the not-responding prompt 5 s after Close, Wait hides it until the next 5 s, Force quit ends the sandboxed process tree as stopped; an app frozen whole after Close is stopped by the supervisor; a click on an ANR'd window brings it up)"
+# 5. Close while the app's teardown hangs: hidden at once, the prompt in a window of its own.
+cat > "$root/stuck.steps" << EOF
+wait-log "^I/Window: First frame on screen" 30000
+wait 300
+click 210 495
+wait-log "^D/Close: second created"
+wait 800
+expect-pixel 20 300 #ff8800 6
+click 398 20
+wait 100
+expect-pixel 20 300 #000000 6
+expect-pixel 210 600 #000000 6
+wait-log "^D/Close: stuck in onDestroy$"
+wait-log "not-responding prompt shown .still running after close.$" 15000
+wait 300
+screenshot $root/alone.png
+expect-pixel 20 300 #000000 6
+expect-pixel 200 420 #ffffff 4
+click 212 495
+wait-log "not-responding prompt: Wait$"
+wait 300
+expect-pixel 200 420 #000000 6
+wait 5800
+expect-pixel 200 420 #ffffff 4
+click 316 495
+wait-exit 15000
+EOF
+run stuck stuck
+want stuck '^I/droiduin: window 0: closed: hidden$'
+want stuck '^app exit 143$'
+status stuck 143
+[ "$(grep -c 'not-responding prompt shown' "$root/stuck.log")" = 2 ] || {
+    echo "FAIL: stuck: the prompt did not come back after Wait" >&2
+    exit 1
+}
+
+echo "ok: close (Close removes the task: 2 activities, onTaskRemoved, exit 0; a hung app gets the not-responding prompt 5 s after Close, Wait hides it until the next 5 s, Force quit ends the sandboxed process tree as stopped; an app frozen whole after Close is stopped by the supervisor; a click on an ANR'd window brings it up; a closed window is hidden at once, and an app stuck tearing down gets the prompt in a window of its own)"

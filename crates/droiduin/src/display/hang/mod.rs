@@ -17,6 +17,13 @@
 //! prompt shows, so it takes no input before; while shown it takes all the window's pointer
 //! input (the main thread's pointer sees the prompt's surface as no window of its own).
 //!
+//! A toplevel the user closed is hidden at once (`Display::hide`), its prompt subsurface with
+//! it. Should its app not answer that close, the prompt comes up in a toplevel of its own
+//! (`alone`: the card, titled and grouped as the app), which the watchdog makes, configures
+//! and draws on its own queue: showing the closed window again would need the main thread,
+//! which may be the one that hangs, to answer its configure. A new window is raised and
+//! focused as any new window is; closing it is Wait.
+//!
 //! The watchdog reads the socket like the subsurface producers do: it polls before reading,
 //! and wakes the main thread after a read, which may have queued events for it.
 //!
@@ -36,8 +43,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::{
-    wp_viewport::WpViewport, wp_viewporter::WpViewporter,
+use smithay_client_toolkit::reexports::protocols::{
+    wp::viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
+    xdg::shell::client::xdg_wm_base::XdgWmBase,
 };
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
@@ -55,6 +63,10 @@ use wayland_client::{
         wl_surface::WlSurface,
     },
 };
+
+mod alone;
+
+use alone::Alone;
 
 use super::{
     WindowId,
@@ -95,8 +107,9 @@ impl Shared {
 
 #[derive(Default)]
 struct Prompts {
-    /// The app's name, from its first toplevel's title.
+    /// The app's name, from its first toplevel's title, and its `app_id`.
     label: String,
+    app_id: String,
     windows: Vec<Entry>,
     /// The last close the user asked for, and when.
     close: Option<(WindowId, Instant)>,
@@ -117,6 +130,8 @@ struct Entry {
     geometry: [i32; 4],
     /// The title bar's Close button (x, y, width, height), when the window has one.
     close: Option<[f32; 4]>,
+    /// The user closed it: it is unmapped, and so is the prompt surface.
+    hidden: bool,
 }
 
 struct Shown {
@@ -125,6 +140,26 @@ struct Shown {
     /// What it was drawn for (scale, geometry), and the buffer on screen.
     drawn: (u32, [i32; 4]),
     buffer: Option<WlBuffer>,
+    /// The prompt's own toplevel, when its window is hidden.
+    alone: Option<Alone>,
+}
+
+impl Shown {
+    /// Takes the prompt off the screen and frees what showed it.
+    fn destroy(self, windows: &[Entry]) {
+        match self.alone {
+            Some(a) => a.destroy(),
+            None => {
+                if let Some(e) = windows.iter().find(|e| e.id == self.window) {
+                    e.surface.attach(None, 0, 0);
+                    e.surface.commit();
+                }
+            }
+        }
+        if let Some(b) = self.buffer {
+            b.destroy();
+        }
+    }
 }
 
 impl Hang {
@@ -148,8 +183,13 @@ impl Hang {
             stall,
         });
         let stop = reader::eventfd().ok()?;
+        // Without xdg_wm_base (there are toplevels, so never), a hidden window gets no prompt.
+        let wm_base: Option<XdgWmBase> = globals.bind(&qh, 1..=6, ()).ok();
         let watch = Watch {
             shared: shared.clone(),
+            compositor: compositor.clone(),
+            viewporter: viewporter.clone(),
+            wm_base,
             shm,
             qh: qh.clone(),
             _seat: seat,
@@ -177,9 +217,9 @@ impl Hang {
         })
     }
 
-    /// A new toplevel `id` with surface `parent`, titled `title`: its prompt surface, above
-    /// everything the window has so far.
-    pub(super) fn add(&self, id: WindowId, parent: &WlSurface, title: &str) {
+    /// A new toplevel `id` with surface `parent`, titled `title`, of app `app_id`: its prompt
+    /// surface, above everything the window has so far.
+    pub(super) fn add(&self, id: WindowId, parent: &WlSurface, title: &str, app_id: &str) {
         let surface = self.compositor.create_surface(&self.qh, ());
         let role = self
             .subcompositor
@@ -192,6 +232,7 @@ impl Hang {
         let mut p = self.shared.lock();
         if p.label.is_empty() {
             p.label = title.to_owned();
+            p.app_id = app_id.to_owned();
         }
         p.windows.push(Entry {
             id,
@@ -202,6 +243,7 @@ impl Hang {
             scale_120: SCALE_DENOM,
             geometry: [0, 0, 0, 0],
             close: None,
+            hidden: false,
         });
     }
 
@@ -240,9 +282,9 @@ impl Hang {
     pub(super) fn remove(&self, id: WindowId) {
         let mut p = self.shared.lock();
         if p.shown.as_ref().is_some_and(|s| s.window == id)
-            && let Some(b) = p.shown.take().and_then(|s| s.buffer)
+            && let Some(s) = p.shown.take()
         {
-            b.destroy();
+            s.destroy(&p.windows);
         }
         if let Some(i) = p.windows.iter().position(|e| e.id == id) {
             let e = p.windows.swap_remove(i);
@@ -265,6 +307,30 @@ impl Hang {
             p.close = Some((id, Instant::now()));
         }
     }
+
+    /// Toplevel `id` was closed and is being unmapped (`Display::hide`): a prompt for it
+    /// shows in a window of its own from now on. One shown over it now (the app hung before
+    /// the close reached the main thread) moves there.
+    pub(super) fn hide(&self, id: WindowId) {
+        let mut p = self.shared.lock();
+        let Some(e) = p.windows.iter_mut().find(|e| e.id == id) else {
+            return;
+        };
+        e.hidden = true;
+        if p.shown
+            .as_ref()
+            .is_some_and(|s| s.window == id && s.alone.is_none())
+            && let Some(s) = p.shown.take()
+        {
+            let reason = s.reason;
+            s.destroy(&p.windows);
+            if reason == Reason::Close {
+                // Due now: the watchdog's next look shows it.
+                let now = Instant::now();
+                p.close = Some((id, now.checked_sub(CLOSE_GRACE).unwrap_or(now)));
+            }
+        }
+    }
 }
 
 impl Drop for Hang {
@@ -279,6 +345,9 @@ impl Drop for Hang {
 /// The watchdog thread's state, the dispatch target of its queue.
 struct Watch {
     shared: Arc<Shared>,
+    compositor: WlCompositor,
+    viewporter: Option<WpViewporter>,
+    wm_base: Option<XdgWmBase>,
     shm: WlShm,
     qh: QueueHandle<Watch>,
     _seat: WlSeat,
@@ -349,6 +418,7 @@ impl Watch {
             hide(&mut p);
         }
         if let Some(s) = &p.shown
+            && s.alone.is_none()
             && let Some(e) = p.windows.iter().find(|e| e.id == s.window)
             && s.drawn != (e.scale_120, e.geometry)
         {
@@ -373,11 +443,16 @@ impl Watch {
         self.closing = closing.then(Instant::now);
     }
 
-    /// Draws the prompt on `window`'s surface (again, when shown).
+    /// Draws the prompt on `window`'s surface (again, when shown), or opens it in a window
+    /// of its own when that one is hidden.
     fn show(&self, p: &mut Prompts, window: WindowId, reason: Reason) {
         let Some(e) = p.windows.iter().find(|e| e.id == window) else {
             return;
         };
+        if e.hidden {
+            self.open_alone(p, window, reason);
+            return;
+        }
         let [_, _, gw, gh] = e.geometry;
         let scale = e.scale_120 as f32 / SCALE_DENOM as f32;
         let int_scale = (e.scale_120 / SCALE_DENOM).max(1);
@@ -389,9 +464,14 @@ impl Watch {
         let dark =
             crate::live_settings::with(|s| s.effective.night_mode == settings::NightMode::Dark)
                 .unwrap_or(false);
-        let Some((pixels, w, h)) =
-            prompt::rasterize(&p.label, reason, dark, (gw as f32, gh as f32), raster_scale)
-        else {
+        let Some((pixels, w, h)) = prompt::rasterize(
+            &p.label,
+            reason,
+            dark,
+            (gw as f32, gh as f32),
+            raster_scale,
+            true,
+        ) else {
             return;
         };
         let buffer = match self.buffer(&pixels, w, h) {
@@ -415,17 +495,14 @@ impl Watch {
         let drawn = (e.scale_120, e.geometry);
         let again = p.shown.as_ref().is_some_and(|s| s.window == window);
         if !again {
-            let why = match reason {
-                Reason::Busy => "main thread busy",
-                Reason::Close => "still running after close",
-            };
-            eprintln!("W/droiduin: window {window}: not-responding prompt shown ({why})");
+            log_shown(window, reason);
         }
         let old = p.shown.replace(Shown {
             window,
             reason,
             drawn,
             buffer: Some(buffer),
+            alone: None,
         });
         if let Some(b) = old.and_then(|s| s.buffer) {
             b.destroy();
@@ -454,20 +531,16 @@ impl Watch {
     fn click(&mut self, surface: &WlSurface, (x, y): (f64, f64)) {
         let mut p = self.shared.lock();
         let on_prompt = p.shown.as_ref().and_then(|s| {
+            if let Some(a) = &s.alone {
+                let (w, h) = a.size;
+                return (a.surface == *surface).then_some((s.window, s.reason, [0, 0, w, h]));
+            }
             let e = p.windows.iter().find(|e| e.id == s.window)?;
             (e.surface == *surface).then_some((s.window, s.reason, e.geometry))
         });
         if let Some((window, reason, [_, _, gw, gh])) = on_prompt {
             match prompt::layout(gw as f32, gh as f32).hit((x as f32, y as f32)) {
-                Hit::Wait => {
-                    eprintln!("I/droiduin: window {window}: not-responding prompt: Wait");
-                    hide(&mut p);
-                    match reason {
-                        // Still not closed after another grace: ask again.
-                        Reason::Close => p.close = Some((window, Instant::now())),
-                        Reason::Busy => p.waited = Some(Instant::now()),
-                    }
-                }
+                Hit::Wait => wait(&mut p, window, reason),
                 Hit::Quit => {
                     eprintln!("I/droiduin: window {window}: not-responding prompt: Force quit");
                     drop(p);
@@ -512,18 +585,30 @@ impl Drop for Watch {
     }
 }
 
-/// Unmaps the shown prompt.
+/// Takes the shown prompt off the screen.
 fn hide(p: &mut Prompts) {
-    let Some(s) = p.shown.take() else {
-        return;
+    if let Some(s) = p.shown.take() {
+        s.destroy(&p.windows);
+    }
+}
+
+/// Wait on the prompt for `window`: hidden, and a close still unanswered after another grace
+/// brings it back.
+fn wait(p: &mut Prompts, window: WindowId, reason: Reason) {
+    eprintln!("I/droiduin: window {window}: not-responding prompt: Wait");
+    hide(p);
+    match reason {
+        Reason::Close => p.close = Some((window, Instant::now())),
+        Reason::Busy => p.waited = Some(Instant::now()),
+    }
+}
+
+fn log_shown(window: WindowId, reason: Reason) {
+    let why = match reason {
+        Reason::Busy => "main thread busy",
+        Reason::Close => "still running after close",
     };
-    if let Some(e) = p.windows.iter().find(|e| e.id == s.window) {
-        e.surface.attach(None, 0, 0);
-        e.surface.commit();
-    }
-    if let Some(b) = s.buffer {
-        b.destroy();
-    }
+    eprintln!("W/droiduin: window {window}: not-responding prompt shown ({why})");
 }
 
 /// Ends the app now: every process of it, through the supervisor, else this one.
