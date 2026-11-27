@@ -270,8 +270,18 @@ public final class PhoneWindow extends Window {
                 && tv.resourceId != 0) {
             barContext = new android.view.ContextThemeWrapper(context, tv.resourceId);
         }
+        // AOSP screen_toolbar.xml: the Toolbar has toolbarStyle; the ActionBarContainer around
+        // it takes actionBarStyle's background and elevation (it wraps the toolbar exactly).
         final android.widget.Toolbar bar = new android.widget.Toolbar(barContext, null,
-                android.R.attr.actionBarStyle);
+                android.R.attr.toolbarStyle);
+        final android.content.res.TypedArray container = barContext.obtainStyledAttributes(
+                null, new int[] {android.R.attr.background, android.R.attr.elevation},
+                android.R.attr.actionBarStyle, 0);
+        bar.setBackground(container.getDrawable(0));
+        bar.setElevation(container.getDimension(1, 0));
+        container.recycle();
+        bar.setNavigationContentDescription(PrivateRes.id(context.getResources(), "string",
+                "action_bar_up_description"));
         final int id = PrivateRes.id(context.getResources(), "id", "action_bar");
         if (id != 0) {
             bar.setId(id);
