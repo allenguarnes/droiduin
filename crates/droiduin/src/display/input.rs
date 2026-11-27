@@ -15,8 +15,9 @@
 //! Positions are in the window's content px: a letterboxed or decorated window's content is
 //! offset in its surface (`letterbox`). Input on letterbox bars reaches no app: the pointer
 //! leaves the window there (unless a button is held, which keeps the drag going), and touches
-//! that start there are dropped. Input on Droiduin's title bar and resize band goes to
-//! `caption` instead (a press there keeps the pointer until released), and on the size menu
+//! that start there are dropped. Input on Droiduin's title bar and resize band, and on an
+//! overlay's resize edges (`overlay`), goes to `caption` instead (a press there keeps the
+//! pointer until released), and on the size menu
 //! to `caption::menu`, as do keys while the menu has the keyboard.
 //!
 //! Key repeat is not synthesized here (sctk only does it with calloop); the framework
@@ -191,6 +192,9 @@ impl PointerHandler for State {
                 | PointerEventKind::Axis { time, .. } => uptime_ms(time),
                 PointerEventKind::Enter { .. } | PointerEventKind::Leave { .. } => monotonic_ms(),
             };
+            if let PointerEventKind::Release { .. } = e.kind {
+                self.overlay_released(window);
+            }
             if let PointerEventKind::Leave { .. } = e.kind {
                 self.chrome_leave(conn, window);
                 if !std::mem::take(&mut self.pointer_out) {

@@ -15,7 +15,8 @@
 //! focusable window, a dialog included.
 //!
 //! Overlay windows (Android's "display over other apps" types) are toplevels of their own,
-//! without decorations and sized by the framework (`overlay`).
+//! without decorations and sized by the framework, or by the user from their edges
+//! (`overlay`).
 //!
 //! SurfaceViews get `wl_subsurface`s of their window (`subsurface`), which app threads fill
 //! directly.
@@ -276,6 +277,8 @@ struct Win {
     backdrop: Option<backdrop::Backdrop>,
     /// An overlay window (`overlay`): a toplevel sized by the framework.
     overlay: bool,
+    /// An overlay the user is resizing from its edge (`overlay`).
+    overlay_resize: Option<overlay::Resize>,
 }
 
 /// Smallest window side in dp.
@@ -676,6 +679,7 @@ impl Display {
             applied_geometry: None,
             backdrop: None,
             overlay: false,
+            overlay_resize: None,
         }));
         id
     }

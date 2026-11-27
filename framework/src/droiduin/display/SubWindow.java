@@ -64,13 +64,14 @@ import java.util.ArrayList;
  * ({@link Window#afterOverlays}). The compositor places it ({@code x}/{@code y} only place it
  * in the headless snapshot and for the app's own idea of its screen position); when the app
  * changes {@code x}/{@code y} during a press on it, the app is dragging it, and the drag is
- * handed to the compositor's interactive move (the app's gesture is cancelled). Without
- * {@code FLAG_NOT_TOUCHABLE} it takes input over its whole surface, with it none. A window
- * that takes no touches and fills the screen both ways is a screen-wide decoration (a dim,
- * a drop target shown during a drag) that a desktop window can't be: it is laid out and drawn
- * headless only. The compositor closing an overlay hides it, as Android's window manager
- * hides the overlays of an app whose permission was taken back: the app's views stay
- * attached, and it removes them itself.
+ * handed to the compositor's interactive move (the app's gesture is cancelled). A size the
+ * compositor gives it (the user resized it from its edges) becomes the size in its
+ * attributes. Without {@code FLAG_NOT_TOUCHABLE} it takes input over its whole surface,
+ * with it none. A window that takes no touches and fills the screen both ways is a
+ * screen-wide decoration (a dim, a drop target shown during a drag) that a desktop window
+ * can't be: it is laid out and drawn headless only. The compositor closing an overlay hides
+ * it, as Android's window manager hides the overlays of an app whose permission was taken
+ * back: the app's views stay attached, and it removes them itself.
  */
 public final class SubWindow extends Surface {
     public static final int POPUP = 0;
@@ -132,6 +133,9 @@ public final class SubWindow extends Surface {
     private boolean mTouchable = true;
     /** An overlay that can't be shown said so. */
     private boolean mLoggedHeadless;
+    /** An overlay's size from the compositor's last configure, px; 0 until the first. */
+    private int mConfiguredWidth;
+    private int mConfiguredHeight;
 
     /**
      * A surface for {@code root}, on top of {@code parent}; {@code onClose} runs when the
@@ -303,6 +307,32 @@ public final class SubWindow extends Surface {
         }
     }
 
+    /**
+     * The compositor sized an overlay: when that is not the size the app asked for (the user
+     * resized it, or the desktop holds it at another size), the window's attributes take it,
+     * as the window manager reports a window's size, so the app keeps it when it next
+     * updates them (an app that resizes its window itself starts from there, and one that
+     * saves its size saves this one). Only exact sizes are replaced: a wrapping or matching
+     * side lays out at the configured size anyway. A px of difference is rounding through
+     * the logical size.
+     */
+    private void overlayConfigured(int width, int height) {
+        mConfiguredWidth = width;
+        mConfiguredHeight = height;
+        if (mWidth == 0 || (Math.abs(width - mWidth) <= 1 && Math.abs(height - mHeight) <= 1)) {
+            return;
+        }
+        mWidth = width;
+        mHeight = height;
+        if (mParams.width >= 0) {
+            mParams.width = width;
+        }
+        if (mParams.height >= 0) {
+            mParams.height = height;
+        }
+        computeFrame();
+    }
+
     /** The overlay's title: its attributes', else the app's label. */
     private String overlayTitle() {
         final CharSequence title = mParams.getTitle();
@@ -375,7 +405,8 @@ public final class SubWindow extends Surface {
         if (mId < 0) {
             open();
         } else if (mKind == OVERLAY) {
-            if (old.width() != mFrame.width() || old.height() != mFrame.height()) {
+            if ((old.width() != mFrame.width() || old.height() != mFrame.height())
+                    && (mWidth != mConfiguredWidth || mHeight != mConfiguredHeight)) {
                 Bridge.resizeOverlay(mId, mWidth, mHeight);
             }
         } else if (old.equals(mFrame)) {
@@ -535,6 +566,9 @@ public final class SubWindow extends Surface {
     @Override
     void onConfigure(int width, int height, float density) {
         mConfigured = true;
+        if (mKind == OVERLAY) {
+            overlayConfigured(width, height);
+        }
         mRoot.setWindowSize(Math.max(1, width - mInsets.left - mInsets.right),
                 Math.max(1, height - mInsets.top - mInsets.bottom));
         if (mDrawnUnconfigured) {

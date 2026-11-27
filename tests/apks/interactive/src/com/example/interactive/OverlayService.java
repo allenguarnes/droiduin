@@ -20,7 +20,8 @@ import android.view.WindowManager;
  * and finishes {@link MainActivity} once it is drawn. A second later it logs that the window
  * is still attached. A drag on the window moves it the way apps move floating windows (new
  * {@code x}/{@code y} through {@code updateViewLayout}); a click removes it and stops the
- * service.
+ * service. Each size the window is laid out at after the first is logged with the size in its
+ * attributes, which the window manager reports there.
  */
 public class OverlayService extends Service {
     private static final String TAG = "Overlay";
@@ -110,6 +111,13 @@ public class OverlayService extends Service {
                     }
                 });
             }
+        });
+        view.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (ol == or || (r - l == or - ol && b - t == ob - ot)) {
+                return;
+            }
+            Log.d(TAG, "resized " + (r - l) + "x" + (b - t) + " params " + params.width + "x"
+                    + params.height);
         });
         wm.addView(view, params);
     }
