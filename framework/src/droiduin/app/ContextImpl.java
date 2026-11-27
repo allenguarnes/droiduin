@@ -921,6 +921,8 @@ public final class ContextImpl extends Context {
                 android.app.DownloadManager::create);
         service(KEYGUARD_SERVICE, android.app.KeyguardManager.class, false,
                 c -> android.app.KeyguardManager.get());
+        service(STATUS_BAR_SERVICE, android.app.StatusBarManager.class, true,
+                android.app.StatusBarManager::create);
         service(ACCOUNT_SERVICE, android.accounts.AccountManager.class, false,
                 c -> android.accounts.AccountManager.get(c));
         service(ROLE_SERVICE, android.app.role.RoleManager.class, false,
