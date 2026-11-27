@@ -8,9 +8,11 @@ package android.content;
  * throws FileNotFoundException). {@code file://} and {@code android.resource://} open
  * directly. Observers registered on a URI hear {@link #notifyChange} for that URI, its
  * ancestors' changes, and (with {@code notifyForDescendants}) its descendants';
- * {@code android.provider.Settings} notifies {@code content://settings/<ns>/<key>}. There
- * are no accounts or sync adapters: sync requests are checked and dropped, nothing is ever
- * syncing, and status listeners never hear a change. Persisted URI permissions are kept for
+ * {@code android.provider.Settings} notifies {@code content://settings/<ns>/<key>}. Syncs
+ * and sync settings are the app's own sync manager's ({@code droiduin.app.SyncManager}),
+ * which runs the app's sync adapters; a change notified with {@code syncToNetwork} (the
+ * default of {@code notifyChange(Uri, ContentObserver)}) schedules an upload sync of its
+ * authority, as on Android. Persisted URI permissions are kept for
  * the files and folders picked from the desktop ({@code droiduin.app.HostDocuments}); for
  * other providers, all in this app, they are accepted and not recorded.
  */
@@ -94,18 +96,14 @@ public abstract class ContentResolver {
     }
     public static void addPeriodicSync(android.accounts.Account p0, String p1, android.os.Bundle p2, long p3) {
         validateSyncExtrasBundle(p2);
-        if (p2.getBoolean(SYNC_EXTRAS_MANUAL, false) || p2.getBoolean(SYNC_EXTRAS_DO_NOT_RETRY, false)
-                || p2.getBoolean(SYNC_EXTRAS_IGNORE_BACKOFF, false)
-                || p2.getBoolean(SYNC_EXTRAS_IGNORE_SETTINGS, false)
-                || p2.getBoolean(SYNC_EXTRAS_INITIALIZE, false)
-                || p2.getBoolean(SYNC_EXTRAS_FORCE, false)
-                || p2.getBoolean(SYNC_EXTRAS_EXPEDITED, false)) {
+        if (invalidPeriodicExtras(p2)) {
             throw new IllegalArgumentException("illegal extras were set");
         }
-        // No sync adapters run here: the schedule is dropped.
+        requireTarget(p0, p1);
+        droiduin.app.SyncManager.addPeriodicSync(p0, p1, p2, p3);
     }
     public static Object addStatusChangeListener(int p0, android.content.SyncStatusObserver p1) {
-        return new Object(); // a handle; sync status never changes
+        return droiduin.app.SyncManager.addStatusChangeListener(p0, p1);
     }
     public android.content.ContentProviderResult[] applyBatch(String p0, java.util.ArrayList<android.content.ContentProviderOperation> p1) throws android.content.OperationApplicationException, android.os.RemoteException {
         java.util.Objects.requireNonNull(p0, "authority");
@@ -140,13 +138,17 @@ public abstract class ContentResolver {
         }
     }
     @Deprecated public void cancelSync(android.net.Uri p0) {
-        // Nothing ever syncs.
+        cancelSync(null, p0 != null ? p0.getAuthority() : null);
     }
     public static void cancelSync(android.accounts.Account p0, String p1) {
-        // Nothing ever syncs.
+        if (p1 != null && p1.isEmpty()) {
+            throw new IllegalArgumentException("Authority must be non-empty");
+        }
+        droiduin.app.SyncManager.cancel(p0, p1);
     }
     public static void cancelSync(android.content.SyncRequest p0) {
         if (p0 == null) throw new IllegalArgumentException("request cannot be null");
+        droiduin.app.SyncManager.cancel(p0);
     }
     public final android.net.Uri canonicalize(android.net.Uri p0) {
         ContentProvider provider = droiduin.app.Providers.get(p0.getAuthority());
@@ -171,25 +173,25 @@ public abstract class ContentResolver {
         }
     }
     @Deprecated public static android.content.SyncInfo getCurrentSync() {
-        return null;
+        java.util.List<android.content.SyncInfo> syncs = getCurrentSyncs();
+        return syncs.isEmpty() ? null : syncs.get(0);
     }
     public static java.util.List<android.content.SyncInfo> getCurrentSyncs() {
-        return new java.util.ArrayList<>();
+        return droiduin.app.SyncManager.getCurrentSyncs();
     }
     public static int getIsSyncable(android.accounts.Account p0, String p1) {
-        return 0;
+        return droiduin.app.SyncManager.getIsSyncable(p0, p1);
     }
     public static boolean getMasterSyncAutomatically() {
-        return sMasterSync;
+        return droiduin.app.SyncManager.getMasterSyncAutomatically();
     }
     /** Empty: URI grants are not tracked (see {@link #takePersistableUriPermission}). */
     public java.util.List<android.content.UriPermission> getOutgoingPersistedUriPermissions() {
         return java.util.Collections.emptyList();
     }
     public static java.util.List<android.content.PeriodicSync> getPeriodicSyncs(android.accounts.Account p0, String p1) {
-        if (p0 == null) throw new IllegalArgumentException("account must not be null");
-        if (p1 == null) throw new IllegalArgumentException("authority must not be null");
-        return new java.util.ArrayList<>();
+        requireTarget(p0, p1);
+        return droiduin.app.SyncManager.getPeriodicSyncs(p0, p1);
     }
     /** The files and folders picked from the desktop that the app kept. */
     public java.util.List<android.content.UriPermission> getPersistedUriPermissions() {
@@ -204,10 +206,10 @@ public abstract class ContentResolver {
         }
     }
     public static android.content.SyncAdapterType[] getSyncAdapterTypes() {
-        return new android.content.SyncAdapterType[0];
+        return droiduin.app.SyncManager.getSyncAdapterTypes();
     }
     public static boolean getSyncAutomatically(android.accounts.Account p0, String p1) {
-        return false;
+        return droiduin.app.SyncManager.getSyncAutomatically(p0, p1);
     }
     public final String getType(android.net.Uri p0) {
         java.util.Objects.requireNonNull(p0, "url");
@@ -239,10 +241,11 @@ public abstract class ContentResolver {
         }
     }
     public static boolean isSyncActive(android.accounts.Account p0, String p1) {
-        return false;
+        if (p1 == null) throw new IllegalArgumentException("authority must not be null");
+        return droiduin.app.SyncManager.isSyncActive(p0, p1);
     }
     public static boolean isSyncPending(android.accounts.Account p0, String p1) {
-        return false;
+        return droiduin.app.SyncManager.isSyncPending(p0, p1);
     }
     public android.graphics.Bitmap loadThumbnail(android.net.Uri p0, android.util.Size p1, android.os.CancellationSignal p2) throws java.io.IOException {
         java.util.Objects.requireNonNull(p0);
@@ -275,10 +278,10 @@ public abstract class ContentResolver {
         return bitmap;
     }
     public void notifyChange(android.net.Uri p0, android.database.ContentObserver p1) {
-        notifyChange(p0, p1, 0);
+        notifyChange(p0, p1, true /* sync to network */);
     }
     @Deprecated public void notifyChange(android.net.Uri p0, android.database.ContentObserver p1, boolean p2) {
-        notifyChange(p0, p1, 0);
+        notifyChange(p0, p1, p2 ? NOTIFY_SYNC_TO_NETWORK : 0);
     }
     public void notifyChange(android.net.Uri p0, android.database.ContentObserver p1, int p2) {
         String changed = p0.toString();
@@ -296,6 +299,9 @@ public abstract class ContentResolver {
             if (observer != p1 || observer.deliverSelfNotifications()) {
                 observer.dispatchChange(observer == p1, p0);
             }
+        }
+        if ((p2 & NOTIFY_SYNC_TO_NETWORK) != 0) {
+            droiduin.app.SyncManager.contentChanged(p0.getAuthority());
         }
     }
     public void notifyChange(java.util.Collection<android.net.Uri> p0, android.database.ContentObserver p1, int p2) {
@@ -428,30 +434,44 @@ public abstract class ContentResolver {
         droiduin.app.HostDocuments.release(uri);
     }
     public static void removePeriodicSync(android.accounts.Account p0, String p1, android.os.Bundle p2) {
+        requireTarget(p0, p1);
+        if (p2 == null) throw new IllegalArgumentException("extras must not be null");
         validateSyncExtrasBundle(p2);
-        // No periodic syncs are kept.
+        droiduin.app.SyncManager.removePeriodicSync(p0, p1, p2);
     }
     public static void removeStatusChangeListener(Object p0) {
-        java.util.Objects.requireNonNull(p0);
+        droiduin.app.SyncManager.removeStatusChangeListener(p0);
     }
     public static void requestSync(android.accounts.Account p0, String p1, android.os.Bundle p2) {
+        if (p2 == null) throw new IllegalArgumentException("Must specify extras.");
         validateSyncExtrasBundle(p2);
+        if (hasInvalidScheduleAsEjExtras(p2)) {
+            throw new IllegalArgumentException("Cannot run an expedited job as a sync");
+        }
+        droiduin.app.SyncManager.request(p0, p1, p2, 0);
     }
     public static void requestSync(android.content.SyncRequest p0) {
         if (p0 == null) throw new IllegalArgumentException("request cannot be null");
-        // No sync adapters run here: the request is dropped.
+        if (p0.isPeriodic()) {
+            // AOSP ContentService.sync: a periodic request is a periodic sync.
+            droiduin.app.SyncManager.addPeriodicSync(p0.getAccount(), p0.getProvider(),
+                    p0.getBundle(), p0.getSyncRunTime());
+        } else {
+            droiduin.app.SyncManager.request(p0.getAccount(), p0.getProvider(), p0.getBundle(),
+                    0);
+        }
     }
     public static void setIsSyncable(android.accounts.Account p0, String p1, int p2) {
-        // No sync adapters: every authority stays not syncable (getIsSyncable is 0).
+        droiduin.app.SyncManager.setIsSyncable(p0, p1, p2);
     }
     public static void setMasterSyncAutomatically(boolean p0) {
-        sMasterSync = p0;
+        droiduin.app.SyncManager.setMasterSyncAutomatically(p0);
     }
     public static void setSyncAutomatically(android.accounts.Account p0, String p1, boolean p2) {
-        // No accounts to sync: getSyncAutomatically stays false.
+        droiduin.app.SyncManager.setSyncAutomatically(p0, p1, p2);
     }
     @Deprecated public void startSync(android.net.Uri p0, android.os.Bundle p1) {
-        requestSync(null, null, p1);
+        requestSync(null, p0 != null ? p0.getAuthority() : null, p1);
     }
     /**
      * Keeps a file or folder picked from the desktop for the next launches (a
@@ -524,8 +544,32 @@ public abstract class ContentResolver {
     private final android.content.Context mContext;
     /** AOSP's hidden extra: the degrees a thumbnail's provider asks to turn it. */
     private static final String EXTRA_ORIENTATION = "android.content.extra.ORIENTATION";
-    /** The master auto-sync switch; kept for the process, as nothing syncs. */
-    private static volatile boolean sMasterSync = true;
+
+    /** AOSP's hidden {@code SYNC_EXTRAS_DISALLOW_METERED}. */
+    static final String SYNC_EXTRAS_DISALLOW_METERED = "allow_metered";
+
+    /** AOSP: extras a periodic sync may not have. */
+    static boolean invalidPeriodicExtras(android.os.Bundle extras) {
+        return extras.getBoolean(SYNC_EXTRAS_MANUAL, false)
+                || extras.getBoolean(SYNC_EXTRAS_DO_NOT_RETRY, false)
+                || extras.getBoolean(SYNC_EXTRAS_IGNORE_BACKOFF, false)
+                || extras.getBoolean(SYNC_EXTRAS_IGNORE_SETTINGS, false)
+                || extras.getBoolean(SYNC_EXTRAS_INITIALIZE, false)
+                || extras.getBoolean(SYNC_EXTRAS_FORCE, false)
+                || extras.getBoolean(SYNC_EXTRAS_EXPEDITED, false);
+    }
+
+    /** AOSP: an expedited sync can't also be scheduled as an expedited job. */
+    static boolean hasInvalidScheduleAsEjExtras(android.os.Bundle extras) {
+        return extras.getBoolean(SYNC_EXTRAS_SCHEDULE_AS_EXPEDITED_JOB)
+                && extras.getBoolean(SYNC_EXTRAS_EXPEDITED);
+    }
+
+    /** AOSP's checks of a periodic sync's account and authority. */
+    private static void requireTarget(android.accounts.Account account, String authority) {
+        if (account == null) throw new IllegalArgumentException("account must not be null");
+        if (authority == null) throw new IllegalArgumentException("authority must not be null");
+    }
 
     /** The app's provider for a file open: FileNotFoundException for a missing one. */
     private static ContentProvider fileProvider(android.net.Uri uri)

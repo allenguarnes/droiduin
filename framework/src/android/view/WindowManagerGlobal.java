@@ -186,6 +186,9 @@ public final class WindowManagerGlobal {
                 });
         mWindows.add(r);
         mViews.add(view);
+        // A window added without touches (FLAG_NOT_TOUCHABLE, as androidx's STYLE_NO_INPUT
+        // dialogs) lets the pointer through from its first frame on.
+        r.surface.setTouchable(r.touchable());
         r.surface.attach();
         root.attach();
         updateWindowFocus();

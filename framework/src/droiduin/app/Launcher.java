@@ -733,6 +733,7 @@ public final class Launcher {
         AppThread.init(mainLooper);
         Providers.install(app, pm);
         app.onCreate();
+        SyncManager.appStarted(mainLooper);
         sState = new AppState(access, packageName, apkPath, dataDir, loader, mainLooper,
                 resources, app, pm, activityClass, theme, label, headless);
         if (background) {

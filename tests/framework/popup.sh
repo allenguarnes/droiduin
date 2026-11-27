@@ -20,7 +20,9 @@
 #    Toast (shown through the application context) appears near the bottom and goes away after LENGTH_SHORT (2 s); a long-press on
 #    Popup opens an elevated (16 dp), non-focusable PopupWindow at the top: its shadow is
 #    drawn around it (surface insets), and a click on the shadow reaches the Menu button
-#    below. Each step is checked in the app's log and in screenshots by pixel probes.
+#    below; a click dismisses it and opens a full-window dialog that takes no input
+#    (FLAG_NOT_TOUCHABLE set before it shows, androidx's STYLE_NO_INPUT), and a click on the
+#    Menu button goes through it. Each step is checked in the app's log and in screenshots by pixel probes.
 # 2b. A MediaController over a fake player: headless, Back and its timeout hide it, its
 #    buttons and a media key reach the player and next listener, and the snapshot shows its bar
 #    over the bottom of the window, and its screen location (from its attach on) puts it on
@@ -261,6 +263,16 @@ key Escape
 wait-log "^D/Popup: menu dismissed 3"
 click 124 60
 wait-log "^D/Popup: shadow popup dismissed"
+# A full-window dialog that takes no input (NOT_TOUCHABLE from the start): a click goes
+# through it to the Menu button below.
+wait-log "^D/Popup: input-less dialog shown"
+wait 500
+click 124 132
+wait-log "^D/Popup: input-less dialog dismissed"
+wait-log "^D/Popup: menu shown"
+wait 300
+key Escape
+wait-log "^D/Popup: menu dismissed 4"
 key Escape
 wait-exit 30000
 STEPS
