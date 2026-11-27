@@ -177,6 +177,7 @@ public class MainActivity extends Activity {
         sensors();
         battery();
         appOps();
+        nsd();
         usageStats();
         vmRuntime();
         serviceManager();
@@ -287,6 +288,96 @@ public class MainActivity extends Activity {
                 + " op=" + AppOpsManager.permissionToOp("android.permission.CAMERA") + ","
                 + AppOpsManager.permissionToOp("android.permission.INTERNET")
                 + " unknown=" + unknown + " hidden=" + hiddenOps());
+    }
+
+    /**
+     * Network service discovery with no mDNS network (KDE Connect's start): discovery starts
+     * and stops, a registration stays pending until unregistered, a busy listener and a bad
+     * protocol are refused, a listener never registered can't be stopped.
+     */
+    private void nsd() {
+        android.net.nsd.NsdManager nsd = getSystemService(android.net.nsd.NsdManager.class);
+        StringBuilder events = new StringBuilder();
+        CountDownLatch done = new CountDownLatch(3);
+        android.net.nsd.NsdManager.DiscoveryListener discovery =
+                new android.net.nsd.NsdManager.DiscoveryListener() {
+            @Override public void onDiscoveryStarted(String type) {
+                events.append(" started=").append(type);
+                done.countDown();
+            }
+            @Override public void onDiscoveryStopped(String type) {
+                events.append(" stopped");
+                done.countDown();
+            }
+            @Override public void onServiceFound(android.net.nsd.NsdServiceInfo info) {
+                events.append(" found");
+            }
+            @Override public void onServiceLost(android.net.nsd.NsdServiceInfo info) {
+                events.append(" lost");
+            }
+            @Override public void onStartDiscoveryFailed(String type, int error) {
+                events.append(" startFailed=").append(error);
+            }
+            @Override public void onStopDiscoveryFailed(String type, int error) {
+                events.append(" stopFailed=").append(error);
+            }
+        };
+        android.net.nsd.NsdManager.RegistrationListener registration =
+                new android.net.nsd.NsdManager.RegistrationListener() {
+            @Override public void onRegistrationFailed(android.net.nsd.NsdServiceInfo i, int e) {
+                events.append(" registerFailed=").append(e);
+            }
+            @Override public void onServiceRegistered(android.net.nsd.NsdServiceInfo info) {
+                events.append(" registered");
+            }
+            @Override public void onServiceUnregistered(android.net.nsd.NsdServiceInfo info) {
+                events.append(" unregistered=").append(info.getServiceName());
+                done.countDown();
+            }
+            @Override public void onUnregistrationFailed(android.net.nsd.NsdServiceInfo i, int e) {
+                events.append(" unregisterFailed=").append(e);
+            }
+        };
+        String busy = "none", protocol = "none", unknown = "none";
+        android.net.nsd.NsdServiceInfo info = new android.net.nsd.NsdServiceInfo();
+        info.setServiceName("probe");
+        info.setServiceType("_probe._udp");
+        info.setPort(1716);
+        try {
+            nsd.discoverServices("_probe._udp", android.net.nsd.NsdManager.PROTOCOL_DNS_SD,
+                    discovery);
+            nsd.registerService(info, android.net.nsd.NsdManager.PROTOCOL_DNS_SD, registration);
+            try {
+                nsd.discoverServices("_other._tcp", android.net.nsd.NsdManager.PROTOCOL_DNS_SD,
+                        discovery);
+            } catch (IllegalArgumentException e) {
+                busy = e.getMessage();
+            }
+            try {
+                nsd.discoverServices("_other._tcp", 2, discovery);
+            } catch (IllegalArgumentException e) {
+                protocol = e.getMessage();
+            }
+            try {
+                nsd.unregisterService(new android.net.nsd.NsdManager.RegistrationListener() {
+                    @Override public void onRegistrationFailed(android.net.nsd.NsdServiceInfo i,
+                            int e) { }
+                    @Override public void onServiceRegistered(android.net.nsd.NsdServiceInfo i) { }
+                    @Override public void onServiceUnregistered(android.net.nsd.NsdServiceInfo i) { }
+                    @Override public void onUnregistrationFailed(android.net.nsd.NsdServiceInfo i,
+                            int e) { }
+                });
+            } catch (IllegalArgumentException e) {
+                unknown = e.getMessage();
+            }
+            nsd.stopServiceDiscovery(discovery);
+            nsd.unregisterService(registration);
+            done.await(5, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            events.append(" interrupted");
+        }
+        Log.d(TAG, "nsd same=" + (nsd == getSystemService(Context.NSD_SERVICE)) + events
+                + " busy=" + busy + " protocol=" + protocol + " unknown=" + unknown);
     }
 
     /**
