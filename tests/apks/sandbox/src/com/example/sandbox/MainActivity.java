@@ -83,6 +83,10 @@ public class MainActivity extends Activity {
         // its natives): the sandbox host refuses.
         Log.d(TAG, "raise camera=" + raise("camera", "allow"));
 
+        // Android without root has no su: running it fails at once, from Java and from a
+        // shell (the host's would wait for a password).
+        Log.d(TAG, "su exec=" + suExec() + " sh=" + suShell());
+
         Uri data = getIntent().getData();
         if (data != null) {
             Log.d(TAG, "opened " + data.getScheme() + " java=" + javaRead(data.getPath())
@@ -233,6 +237,32 @@ public class MainActivity extends Activity {
             }
         }
         return String.join(",", set);
+    }
+
+    private static String suExec() {
+        try {
+            Runtime.getRuntime().exec(new String[] {"su", "-c", "id"}).destroy();
+            return "started";
+        } catch (java.io.IOException e) {
+            return e.getMessage().contains("error=2") ? "missing" : e.toString();
+        }
+    }
+
+    /**
+     * {@code su} run by a shell, its input an open pipe as libsu's: failed (nonzero, at once),
+     * ok, or hung (still running after 5 s: the host's su waiting for a password).
+     */
+    private static String suShell() {
+        try {
+            Process p = new ProcessBuilder("/bin/sh", "-c", "su -c id").start();
+            if (!p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                return "hung";
+            }
+            return p.exitValue() != 0 ? "failed" : "ok";
+        } catch (java.io.IOException | InterruptedException e) {
+            return e.toString();
+        }
     }
 
     private static String javaRead(String path) {

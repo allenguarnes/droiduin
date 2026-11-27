@@ -5,7 +5,9 @@
 #
 # Runs each app on the reference emulator (tests/fidelity/emulator.sh, started if needed) and
 # on Droiduin (under tools/wl-inject's headless cage, a test prefix under target/, in a network
-# namespace of its own: offline like the emulator), at the same size and density, takes the snapshots its step script names on both sides and compares them
+# namespace of its own: offline like the emulator; the WebView's CEF component from
+# target/cef-cache when cached, or DROIDUIN_FIDELITY_CEF), at the same size and density, takes the snapshots
+# its step script names on both sides and compares them
 # (Compare.java). Reports go to target/fidelity/report/<case>/<app>/, the corpus index to
 # target/fidelity/report/index.html and the gaps by class to target/fidelity/report/gaps.tsv.
 #
@@ -66,11 +68,17 @@ BT=${ANDROID_BUILD_TOOLS:-$HOME/Android/Sdk/build-tools/36.0.0}
 
 # ---- shared setup -------------------------------------------------------------------------
 
+# The WebView's CEF component when one is cached (tests/framework/webview.sh --fetch puts one
+# in target/cef-cache; DROIDUIN_FIDELITY_CEF names another component directory): the
+# emulator has Android's WebView, and without CEF a WebView is an empty placeholder.
+cef=
 if [ "$side" = both ] || [ "$side" = droiduin ]; then
+    cef=${DROIDUIN_FIDELITY_CEF:-$(ls -d target/cef-cache/component/*/ 2> /dev/null | head -1)}
+    [ -n "$cef" ] && [ -f "$cef/libcef.so" ] || cef=
     [ -f target/framework/framework.jar ] || sh framework/build.sh
     [ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
     [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
-    sh tests/build.sh -p droiduin -p wl-inject
+    sh tests/build.sh -p droiduin -p wl-inject ${cef:+-p webview}
 fi
 if [ "$side" = both ] || [ "$side" = android ]; then
     sh tests/fidelity/emulator.sh start > /dev/null
@@ -133,6 +141,14 @@ if [ "$side" = both ] || [ "$side" = droiduin ]; then
                 touch "$prefix.installed-$g"
         fi
     done
+fi
+
+if [ -n "$cef" ]; then
+    cef=$(cd "$cef" && pwd)
+    target/debug/droiduin-webview --check "$cef" > /dev/null
+    mkdir -p "$prefix/components/cef"
+    ln -sfn "$cef" "$prefix/components/cef/${cef##*/}"
+    echo "${cef##*/}" > "$prefix/components/cef/current"
 fi
 
 # ---- per app ----------------------------------------------------------------------------

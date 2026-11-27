@@ -669,7 +669,9 @@ impl Gen<'_, '_> {
                 let l = self.c.new_label();
                 self.c.bind(l);
                 self.news.push((self.insns[i].0, l));
-                self.c.new_(internal(&d.type_desc(*ty)));
+                let desc = d.type_desc(*ty);
+                let class = internal(&desc);
+                self.c.new_(redirect::new_class(class).unwrap_or(class));
                 self.def(i, *dst, REF);
             }
             NewArray { dst, size, ty } => {

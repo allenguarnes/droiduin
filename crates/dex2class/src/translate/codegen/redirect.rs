@@ -37,6 +37,17 @@
 //!   first) throws an unchecked exception for binary curves the JDK does not expect, which
 //!   leaves every later JDK TLS connection of the process failing.
 //!
+//! Some JDK classes are also swapped where an app creates one ([`new_class`]): `new` and the
+//! constructor call name a subclass of it in `droiduin.runtime` with libcore's behavior.
+//! Every other use of the type keeps the JDK's class, so instances the JDK creates
+//! (`DateFormat.getDateInstance`) still cast to it.
+//!
+//! - **`java.text.SimpleDateFormat`** takes Android libcore's extra pattern letters (`c`,
+//!   `b`, `B`, and 5-letter narrow names), where the JDK's constructor throws.
+//! - **`java.util.zip.ZipInputStream`** and **`ZipFile`** check entry names with
+//!   `dalvik.system.ZipPathValidator`'s callback, as libcore's `getNextEntry` and
+//!   constructors do.
+//!
 //! The `Runtime`, connection, `Class` and `ClassLoader` methods get the receiver as first argument. A bypass call matches on its
 //! parameter types; its result may be unused, which R8 marks by making the library method
 //! `void`, and the stand-in's result is then popped.
@@ -79,6 +90,17 @@ pub(super) fn call(kind: InvokeKind, owner: &str, name: &str, desc: &str) -> Opt
             }
             _ => None,
         },
+        _ => None,
+    }
+}
+
+/// The class a `new-instance` of the class named `internal_name`, and the constructor call
+/// that initializes it, name instead (see the module docs).
+pub(super) fn new_class(internal_name: &str) -> Option<&'static str> {
+    match internal_name {
+        "java/text/SimpleDateFormat" => Some("droiduin/runtime/SimpleDateFormat"),
+        "java/util/zip/ZipInputStream" => Some("droiduin/runtime/ZipInputStream"),
+        "java/util/zip/ZipFile" => Some("droiduin/runtime/ZipFile"),
         _ => None,
     }
 }

@@ -588,14 +588,57 @@ public class MainActivity extends Activity {
         mp.prepareAsync();
         Log.d(TAG, "aac async error=" + (done.await(5, TimeUnit.SECONDS) ? error[0] + "," + error[1]
                 : "none"));
-        try {
-            mp.start();
-            Log.d(TAG, "aac start allowed");
-        } catch (IllegalStateException e) {
-            Log.d(TAG, "aac start IllegalStateException");
-        }
+        // Starting in the error state (AAC unsupported) is refused by an error event, -38
+        // (INVALID_OPERATION), not an exception.
+        CountDownLatch again = new CountDownLatch(1);
+        mp.setOnErrorListener((p, what, extra) -> {
+            error[0] = what;
+            error[1] = extra;
+            again.countDown();
+            return true;
+        });
+        mp.start();
+        Log.d(TAG, "aac start error=" + (again.await(1, TimeUnit.SECONDS)
+                ? error[0] + "," + error[1] : "none"));
         mp.release();
         Log.d(TAG, "create missing=" + MediaPlayer.create(this, 0x7f7f0000));
+        idleStop();
+    }
+
+    /**
+     * stop() on a new player (Idle) returns, then reports error -38 and, unhandled, completion
+     * (Fossify Voice Recorder stops a player it never started); after release() it throws.
+     */
+    private void idleStop() throws InterruptedException {
+        MediaPlayer mp = new MediaPlayer();
+        CountDownLatch done = new CountDownLatch(2);
+        StringBuilder events = new StringBuilder();
+        mp.setOnErrorListener((p, what, extra) -> {
+            events.append(" error=").append(what).append(',').append(extra);
+            done.countDown();
+            return false;
+        });
+        mp.setOnCompletionListener(p -> {
+            events.append(" completed");
+            done.countDown();
+        });
+        String stop;
+        try {
+            mp.stop();
+            stop = "returned";
+        } catch (IllegalStateException e) {
+            stop = "IllegalStateException";
+        }
+        done.await(5, TimeUnit.SECONDS);
+        mp.release();
+        String released;
+        try {
+            mp.stop();
+            released = "returned";
+        } catch (IllegalStateException e) {
+            released = "IllegalStateException";
+        }
+        Log.d(TAG, "idle stop " + stop + events + " released " + released);
     }
 
     private void retriever(File wav) throws Exception {

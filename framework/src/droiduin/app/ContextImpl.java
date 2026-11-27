@@ -876,6 +876,8 @@ public final class ContextImpl extends Context {
                 android.app.job.JobSchedulerImpl::create);
         service(WIFI_SERVICE, android.net.wifi.WifiManager.class, true,
                 android.net.wifi.WifiManager::create);
+        service(NSD_SERVICE, android.net.nsd.NsdManager.class, false,
+                c -> android.net.nsd.NsdManager.getInstance());
         service(BLUETOOTH_SERVICE, android.bluetooth.BluetoothManager.class, false,
                 c -> android.bluetooth.BluetoothManager.get());
         service(SHORTCUT_SERVICE, android.content.pm.ShortcutManager.class, false,
