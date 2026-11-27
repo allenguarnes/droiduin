@@ -150,12 +150,22 @@ public final class ViewRoot implements ViewParent {
     private final android.graphics.Outline mRootOutline = new android.graphics.Outline();
     private android.graphics.Path mRootClipPath;
 
+    /**
+     * The touch mode, as Android's is the display's (all windows here are on one): a window
+     * starts in it, and entering or leaving it in one window does so in all
+     * ({@link #ensureTouchMode}).
+     */
+    private static boolean sInTouchMode = true;
+    /** The attached roots, which {@link #ensureTouchMode} changes together. */
+    private static final java.util.ArrayList<ViewRoot> sAttached = new java.util.ArrayList<>();
+
     /** A root for {@code view}, sized {@code width} x {@code height} px until told otherwise. */
     public ViewRoot(View view, int width, int height) {
         mView = view;
         mWidth = width;
         mHeight = height;
         mAttachInfo = new AttachInfo(this, new Handler(Looper.myLooper()), view);
+        mAttachInfo.inTouchMode = sInTouchMode;
         mFrames = Frames.current();
     }
 
@@ -163,6 +173,9 @@ public final class ViewRoot implements ViewParent {
     public void attach() {
         ViewAccess.get().assignParent(mView, this);
         mAdded = true;
+        synchronized (sAttached) {
+            sAttached.add(this);
+        }
         requestLayout();
         droiduin.a11y.AtSpi.windowAdded(mView);
     }
@@ -213,6 +226,9 @@ public final class ViewRoot implements ViewParent {
         }
         ViewAccess.get().assignParent(mView, null);
         mAdded = false;
+        synchronized (sAttached) {
+            sAttached.remove(this);
+        }
         mHeldKeys.clear();
         setKeepScreenOn(false);
         setUnderlay(null);
@@ -1293,8 +1309,31 @@ public final class ViewRoot implements ViewParent {
         }
     }
 
-    /** Enters or leaves touch mode; returns true if leaving it moved focus. */
+    /**
+     * Enters or leaves touch mode in every window, this one last (on Android the other
+     * windows hear of it before the event that changed it reaches this one's views); returns
+     * true if leaving it moved focus in this window.
+     */
     private boolean ensureTouchMode(boolean inTouchMode) {
+        if (mAttachInfo.inTouchMode == inTouchMode) {
+            return false;
+        }
+        sInTouchMode = inTouchMode;
+        final ViewRoot[] roots;
+        synchronized (sAttached) {
+            roots = sAttached.toArray(new ViewRoot[0]);
+        }
+        for (ViewRoot root : roots) {
+            // Windows of other threads (their own Looper) are left alone.
+            if (root != this && root.mAttachInfo.handler.getLooper() == Looper.myLooper()) {
+                root.ensureTouchModeLocally(inTouchMode);
+            }
+        }
+        return ensureTouchModeLocally(inTouchMode);
+    }
+
+    /** Enters or leaves touch mode in this window; returns true if leaving it moved focus. */
+    private boolean ensureTouchModeLocally(boolean inTouchMode) {
         if (mAttachInfo.inTouchMode == inTouchMode) {
             return false;
         }

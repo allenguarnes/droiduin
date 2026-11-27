@@ -42,7 +42,8 @@ import java.util.Map;
  *
  * <p>By default, after the first layout it checks the layout, scrolls the list
  * programmatically, completes a word in the AutoCompleteTextView, times scrolling, long-presses and taps an item with synthetic touch
- * events, checks attach bookkeeping ({@link AttachCheck}), then finishes. With {@code -Dlists.live=1} it only logs item clicks and the first
+ * events, checks attach bookkeeping ({@link AttachCheck}) and what lists show
+ * ({@link ListLookCheck}), then finishes. With {@code -Dlists.live=1} it only logs item clicks and the first
  * visible position while real input (tests/framework/lists.sh, wl-inject) drives it, plus
  * touchpad scrolls: the window's two-finger-swipe MotionEvents (action, source, tool type,
  * classification, gesture scroll distance), the list's fling and where it came to rest, and
@@ -167,7 +168,12 @@ public class MainActivity extends Activity {
                 if (convertView != null) {
                     mRecycled++;
                 }
-                return super.getView(position, convertView, parent);
+                View row = super.getView(position, convertView, parent);
+                if (LIVE) {
+                    // Rows the stretch check can tell apart: even red, odd green.
+                    row.setBackgroundColor(position % 2 == 0 ? 0xffe04040 : 0xff40a040);
+                }
+                return row;
             }
         });
         mList.setOnItemClickListener(new AdapterView.OnItemClickListener() {
@@ -647,6 +653,7 @@ public class MainActivity extends Activity {
                                     (ViewGroup) findViewById(R.id.root), new Runnable() {
                                         @Override
                                         public void run() {
+                                            ListLookCheck.run(MainActivity.this, mList);
                                             finish();
                                         }
                                     });
