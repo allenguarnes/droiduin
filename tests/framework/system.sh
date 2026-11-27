@@ -52,6 +52,8 @@
 # memory (memfd mappings, narrowed protection, parceled), features a desktop lacks (no biometric
 # hardware, no fingerprint, print, content capture, translation or credential service,
 # captioning off, no USB device; PrintedPdfDocument pages; a scroll capture target),
+# logcat (the process's own lines in its formats, filtered by tag, level, buffer and pid; a
+# bad option on stderr; following new lines up to -m; destroyed),
 # <extra> tags into a Bundle, the default
 # uncaught exception handler, app core members (navigation sound constants, searchable meta-data
 # and default_searchable, a ResourcesLoader table from a memfd overriding a color, the
@@ -232,7 +234,8 @@ D/System: osServices fds pipe=hi parcelDup=true socket=yo
 D/System: osServices extras keys=[b, f, i, s] s=text b=true i=7 f=1.5
 D/System: osServices appInfo category=Games description=null compare=0
 D/System: osServices shm size=4096 shared=42 readOnly=EPERM copy=42
-D/System: osServices absent biometric=true,12 fingerprint=null print=null,0 pdf=595x841,[36,72][559,769],2 capture=null,null translation=null credential=null captions=false,null,1.0,ffffffff,true usb=0,null nfc=false,null,null sip=false,null identity=null logcat=0,0 scroll=0,0,true
+D/System: osServices absent biometric=true,12 fingerprint=null print=null,0 pdf=595x841,[36,72][559,769],2 capture=null,null translation=null credential=null captions=false,null,1.0,ffffffff,true usb=0,null nfc=false,null,null sip=false,null identity=null scroll=0,0,true
+D/System: osServices logcat brief=--------- beginning of main|I/SysLogcat(pid): first|I/SysLogcat(pid): second|0 time=--------- beginning of main|<time> W/SysOther(pid): other|0 otherPid=0 crash=0 bad=1,logcat: Unknown option '\''-x'\''. follow=--------- beginning of main|I/SysFollow: a|E/SysFollow: b|0 destroyed=143,-1
 D/System: appCore sounds=3,4,2,7,6 bad=IllegalArgument
 D/System: appCore search hint=Find notes activity=.MainActivity input=1 ime=3 rewrite=true,false voice=true,true,false,3 suggest=com.example.system.suggest,null, ?,2,null parcel=true,com.example.system.suggest redirect=.MainActivity none=null
 D/System: appCore loader before=ff112233 added=ff445566 close=IllegalState emptied=ff112233 refilled=ff445566 removed=ff112233 providers=0

@@ -33,7 +33,8 @@ import android.widget.TextView;
  * subclass, a KeyEvent through a Parcel, and dirty state, the transparent region, content
  * sensitivity, scroll bar drawables (kept, not drawn) and the root surface control (none),
  * invalidation reaching each ancestor's onDescendantInvalidated (Compose's AndroidView
- * holders re-record their layer there), and WindowManagerGlobal's mViews swapped for a spy.
+ * holders re-record their layer there), WindowManagerGlobal's mViews swapped for a spy, and
+ * a disappearing view moved into an overlay.
  * One log line each.
  */
 final class ViewMembersCheck {
@@ -64,6 +65,7 @@ final class ViewMembersCheck {
         windowSurface(a);
         descendantInvalidated(a);
         rootViewsSpy(a);
+        overlayMove(a);
     }
 
     private static void windowId(MainActivity a) {
@@ -588,6 +590,38 @@ final class ViewMembersCheck {
         } catch (ReflectiveOperationException e) {
             Log.d(TAG, "rootViews " + e);
         }
+    }
+
+    /**
+     * A view moved into a ViewGroupOverlay while its old parent still animates it out (it stays
+     * attached as a disappearing child), as Spotify moves its loading view: AOSP's
+     * OverlayViewGroup.add attaches it again (onAttachedToWindow twice, no detach between).
+     */
+    private static void overlayMove(MainActivity a) {
+        ViewGroup content = a.findViewById(android.R.id.content);
+        FrameLayout parent = new FrameLayout(a);
+        content.addView(parent);
+        final int[] calls = new int[2];
+        View child = new View(a) {
+            @Override
+            protected void onAttachedToWindow() {
+                super.onAttachedToWindow();
+                calls[0]++;
+            }
+
+            @Override
+            protected void onDetachedFromWindow() {
+                super.onDetachedFromWindow();
+                calls[1]++;
+            }
+        };
+        parent.addView(child);
+        child.startAnimation(new android.view.animation.AlphaAnimation(1, 0));
+        content.getOverlay().add(child);
+        Log.d(TAG, "overlayMove attached=" + calls[0] + " detached=" + calls[1] + " now="
+                + child.isAttachedToWindow() + " moved=" + (child.getParent() != parent));
+        content.getOverlay().remove(child);
+        content.removeView(parent);
     }
 
     private static final class OverScroller extends View {

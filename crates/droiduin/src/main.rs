@@ -38,6 +38,7 @@ mod jvm;
 mod launch;
 mod links;
 mod live_settings;
+mod logcat;
 mod manifest;
 mod microg;
 mod mpris;

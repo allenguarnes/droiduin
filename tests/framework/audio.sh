@@ -22,7 +22,8 @@
 # the only source; skipped without pipewire/pw-link), never the desktop's. On that PipeWire, a
 # recorder made as Instagram's camera makes it (CAMCORDER, 44.1 kHz, blocking 4096-byte reads on
 # a HandlerThread) that nothing links gets paced silence instead of blocking forever, and the
-# capture's start and lack of input are logged.
+# capture's start and lack of input are logged. Then that PipeWire restarts under a playing
+# AudioTrack, which goes on and is restored on the new daemon, beside a track opened after.
 # Timings (D/AudioPerf) are printed, not compared.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -237,6 +238,56 @@ D/Audio: record live sound=true frames>0=true read=9600 paced=true" "$(cat "$liv
         "$(cat "$cam_log")"
     logged 'I/droiduin: audio: capture has no input after 500 ms (44100 Hz, 1 ch, source 5); recording silence' "$cam_log"
     grep '^D/AudioPerf: record camcorder' "$cam_log"
+
+    # The daemon restarts under a playing AudioTrack: the track goes on (consumed by a null
+    # sink meanwhile, no write fails) and is made again on the new daemon, as is a track
+    # opened after the restart.
+    # droiduin_nodes: how many droiduin stream nodes the daemon has.
+    droiduin_nodes() {
+        $pwenv pw-cli ls Node 2> /dev/null | grep -c 'node.name = "droiduin"' || true
+    }
+    rc_log=$root-reconnect.log
+    rm -rf "$root-reconnect"
+    env -u DROIDUIN_AUDIO -u PIPEWIRE_REMOTE PIPEWIRE_RUNTIME_DIR="$pw" \
+        DROIDUIN_ROOT="$root-reconnect" timeout 120 target/debug/droiduin run \
+        --framework target/framework -J-Ddroiduin.headless=1 -J-Daudio.reconnect=1 \
+        tests/apks/audio/build/audio.apk > "$rc_log" 2>&1 &
+    app=$!
+    i=0
+    until grep -q '^D/Audio: reconnect playing' "$rc_log" && [ "$(droiduin_nodes)" -ge 1 ]; do
+        i=$((i + 1))
+        [ $i -le 600 ] && kill -0 "$app" 2> /dev/null || {
+            echo "FAIL: the reconnect track never played on PipeWire:" >&2
+            cat "$rc_log" >&2
+            exit 1
+        }
+        sleep 0.05
+    done
+    kill "$pw_pid"
+    wait "$pw_pid" 2> /dev/null || true
+    env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$pw" PIPEWIRE_RUNTIME_DIR="$pw" \
+        pipewire -c "$pw/test.conf" > "$pw/daemon2.log" 2>&1 &
+    pw_pid=$!
+    nodes=0
+    while kill -0 "$app" 2> /dev/null; do
+        n=$(droiduin_nodes)
+        [ "$n" -gt "$nodes" ] && nodes=$n
+        sleep 0.1
+    done
+    wait "$app" || true
+    [ "$nodes" -eq 2 ] || {
+        echo "FAIL: $nodes droiduin streams on the restarted daemon, want 2 (restored, new):" >&2
+        cat "$rc_log" >&2
+        exit 1
+    }
+    checks=$((checks + 1))
+    logged 'I/droiduin: audio: PipeWire reconnected' "$rc_log"
+    grep -q '^I/droiduin: audio: PipeWire connection lost' "$rc_log" || {
+        echo "FAIL: the lost connection was not noticed:" >&2
+        cat "$rc_log" >&2
+        exit 1
+    }
+    logged 'D/Audio: reconnect done errors=0 playing=3,3 second=3840' "$rc_log"
 else
     echo "skip: AudioRecord on PipeWire (no pipewire or pw-link)"
 fi

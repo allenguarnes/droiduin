@@ -50,6 +50,9 @@
 //!   - `speech`: answers `ok` with a connection to the prefix's `droiduin-speech` helper,
 //!     started here (outside the sandbox, so it can reach the desktop's speech service and
 //!     serve every app) when none runs (`speech::connect`);
+//!   - `pipewire`: answers `ok` with a new connection to the PipeWire daemon's socket, for
+//!     the app's audio to reconnect after the daemon restarted (the socket bound into the
+//!     sandbox at launch is the old daemon's);
 //!   - `binder [<uid>]`: answers `ok` with a connection to the `droiduin-system` broker opened
 //!     for the app's package and uid (`crate::broker`): Binder calls to other apps; with an
 //!     isolated uid, for the app's isolated process the supervisor starts with it (the
@@ -291,6 +294,14 @@ fn serve(listener: UnixListener, host: Host) {
                 if let Err(e) = &answer {
                     eprintln!("W/droiduin: no speech helper: {e}");
                 }
+                let _ = super::answer_fd(&stream, answer);
+                return;
+            }
+            if request == ["pipewire"] {
+                let answer = super::pipewire_socket()
+                    .ok_or_else(|| io::Error::other("no PipeWire runtime dir"))
+                    .and_then(std::os::unix::net::UnixStream::connect)
+                    .map(OwnedFd::from);
                 let _ = super::answer_fd(&stream, answer);
                 return;
             }

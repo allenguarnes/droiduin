@@ -429,8 +429,7 @@ impl Sandbox {
         if let Some(rt) = &runtime {
             let wayland = env::var_os("WAYLAND_DISPLAY").unwrap_or_else(|| "wayland-0".into());
             ro.push(rt.join(wayland));
-            let pw = env::var_os("PIPEWIRE_RUNTIME_DIR").map_or_else(|| rt.clone(), PathBuf::from);
-            ro.push(pw.join(env::var_os("PIPEWIRE_REMOTE").unwrap_or_else(|| "pipewire-0".into())));
+            ro.extend(pipewire_socket());
         }
         ro.extend(
             ["systemd/resolve", "udev", "opengl-driver", "current-system"]
@@ -895,6 +894,15 @@ fn cwd() -> PathBuf {
 
 fn no_userns() -> bool {
     env::var_os("DROIDUIN_NO_USERNS").is_some_and(|v| v == "1")
+}
+
+/// The PipeWire daemon's socket, as libpipewire finds it (`PIPEWIRE_RUNTIME_DIR`, else
+/// `XDG_RUNTIME_DIR`, and `PIPEWIRE_REMOTE`, else `pipewire-0`). The sandbox binds it in as
+/// it is at launch; a daemon that restarted later is reached through the host (`pipewire`).
+pub(crate) fn pipewire_socket() -> Option<PathBuf> {
+    let dir = env::var_os("PIPEWIRE_RUNTIME_DIR").or_else(|| env::var_os("XDG_RUNTIME_DIR"))?;
+    let remote = env::var_os("PIPEWIRE_REMOTE").unwrap_or_else(|| "pipewire-0".into());
+    Some(Path::new(&dir).join(remote))
 }
 
 /// The host socket, when this process runs sandboxed.

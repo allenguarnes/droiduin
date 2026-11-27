@@ -22,7 +22,8 @@ import android.widget.TextView;
  * The accessibility test app of tests/framework/a11y.sh: a title, a button, a check box, a
  * text field, an image with a description, a seek bar and a 200-row list. Logs clicks,
  * checked changes and text under the tag A11yTest; on a click, also the enabled accessibility
- * services (the AT-SPI listener's stand-in).
+ * services (the AT-SPI listener's stand-in), and sends a content change for a virtual node
+ * nothing has seen ({@link VirtualView}).
  */
 public class MainActivity extends Activity {
     private static final String TAG = "A11yTest";
@@ -55,6 +56,7 @@ public class MainActivity extends Activity {
         title.setAccessibilityHeading(true);
         root.addView(title);
 
+        final VirtualView virtual = new VirtualView(this);
         Button button = new Button(this);
         button.setText("Press me");
         button.setOnClickListener(new View.OnClickListener() {
@@ -62,9 +64,11 @@ public class MainActivity extends Activity {
             public void onClick(View v) {
                 Log.d(TAG, "clicked");
                 logServices();
+                virtual.changeUnseen();
             }
         });
         root.addView(button);
+        root.addView(virtual, new LinearLayout.LayoutParams(48, 48));
 
         CheckBox box = new CheckBox(this);
         box.setText("Wi-Fi");

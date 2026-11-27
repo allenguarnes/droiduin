@@ -151,6 +151,22 @@ impl Tree {
         Some((before, now))
     }
 
+    /// For an event: what was reported of node `id` before and its snapshot now, the new
+    /// report remembered; `None` for a node no assistive technology was told about, without
+    /// fetching it. Such a node has nothing to compare, and fetching it alone would build an
+    /// app's node info for a child before its parent's, which apps may rely on (Compose
+    /// records its children's drawing order while it builds a parent's info, as
+    /// `AccessibilityNodeInfo.setDrawingOrder` takes it from the parent's traversal).
+    pub(crate) fn changes(&mut self, id: u64) -> Option<(Reported, Reported)> {
+        if !self.reported.contains_key(&id) {
+            return None;
+        }
+        match self.report(id)? {
+            (Some(before), now) => Some((before, now)),
+            (None, _) => None,
+        }
+    }
+
     /// Remembers what an assistive technology was told about node `id`.
     pub(crate) fn remember(&mut self, id: u64) {
         if self.reported.len() >= MAX_REPORTED {
@@ -216,6 +232,29 @@ mod tests {
         assert!(t.cached(1).is_none());
         assert!(t.get(1).is_some() && !t.busy());
         assert!(t.get(9).is_none() && !t.busy());
+    }
+
+    #[test]
+    fn events_fetch_only_nodes_an_assistive_technology_saw() {
+        use std::sync::{Arc, atomic::AtomicUsize};
+        let fetched = Arc::new(AtomicUsize::new(0));
+        let counter = fetched.clone();
+        let mut t = Tree::new(Host {
+            snapshot: Box::new(move |ids, _| {
+                counter.fetch_add(1, Ordering::Relaxed);
+                let nodes: Vec<(u64, u64, &[u64])> =
+                    ids.iter().map(|&id| (id, APP, &[][..])).collect();
+                Some(node::tests::encode(&nodes))
+            }),
+            perform: Box::new(|_| false),
+            state: Box::new(|_, _, _| {}),
+        });
+        assert!(t.changes(7).is_none());
+        assert_eq!(fetched.load(Ordering::Relaxed), 0);
+        assert!(t.get(7).is_some());
+        t.remember(7);
+        assert!(t.changes(7).is_some());
+        assert_eq!(fetched.load(Ordering::Relaxed), 2);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Bionic's `liblog`: `__android_log_*` write to the log in the framework's `android.util.Log`
-//! format (`D/tag: message`, one line per message line), so native and Java logs read alike.
+//! format (`D/tag: message`, one line per message line), so native and Java logs read alike,
+//! and keep each line for the app's `logcat` (`crate::logcat`).
 //! The log is a copy of stderr made before app code runs ([`init`]), not descriptor 2: on
 //! Android the log is logd's, and apps may point stdout and stderr elsewhere. gomobile's
 //! runtime does: it pipes both into goroutines that log each line through
@@ -189,8 +190,14 @@ unsafe extern "C" fn set_default_tag(tag: *const c_char) {
     DEFAULT_TAG.store(owned.into_raw(), Ordering::Relaxed);
 }
 
-/// Writes `msg` with `prio` and `tag` as `Log.println` does.
+/// Writes `msg` with `prio` and `tag` as `Log.println` does, and records it for `logcat`.
 fn write(prio: c_int, tag: &[u8], msg: &[u8]) -> c_int {
+    crate::logcat::record(
+        crate::logcat::LOG_ID_MAIN,
+        prio.clamp(0, 255) as u8,
+        &String::from_utf8_lossy(tag),
+        &String::from_utf8_lossy(msg),
+    );
     const LETTERS: &[u8; 8] = b"??VDIWEF";
     let letter = LETTERS.get(prio as usize).copied().unwrap_or(b'?');
     let mut out = Vec::with_capacity(msg.len() + tag.len() + 8);

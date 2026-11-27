@@ -423,9 +423,10 @@ impl Bridged {
     }
 
     /// Takes a new snapshot of node `id` and signals what changed since it was last
-    /// reported to an assistive technology (nothing for a node none has seen).
+    /// reported to an assistive technology (nothing, and no snapshot, for a node none has
+    /// seen: [`tree::Tree::changes`]).
     fn report(&mut self, id: u64) -> io::Result<()> {
-        let Some((Some(before), now)) = self.tree.report(id) else {
+        let Some((before, now)) = self.tree.changes(id) else {
             return Ok(());
         };
         let object = events::OBJECT;
