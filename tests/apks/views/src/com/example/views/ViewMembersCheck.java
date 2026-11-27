@@ -84,10 +84,20 @@ final class ViewMembersCheck {
                 + " detached=" + new View(a).getWindowId());
     }
 
-    /** A red 10x10 child at the top left of a 20x20 parent, drawn into the parent's cache. */
+    /**
+     * A red 10x10 child at the top left of a 20x20 parent, drawn into the parent's cache. At
+     * alpha 0 the child shows nothing, but its onDraw still runs, as in AOSP (apps ready state
+     * there before fading a view in: uHabits' time picker).
+     */
     private static void transitions(MainActivity a) {
         FrameLayout parent = new FrameLayout(a);
-        View child = new View(a);
+        final int[] draws = new int[1];
+        View child = new View(a) {
+            @Override
+            protected void onDraw(android.graphics.Canvas canvas) {
+                draws[0]++;
+            }
+        };
         child.setBackgroundColor(Color.RED);
         parent.addView(child, new ViewGroup.LayoutParams(10, 10));
         int exactly = View.MeasureSpec.makeMeasureSpec(20, View.MeasureSpec.EXACTLY);
@@ -97,7 +107,9 @@ final class ViewMembersCheck {
         Bitmap cache = parent.getDrawingCache();
         String plain = hex(cache.getPixel(5, 5));
         child.setTransitionAlpha(0f);
+        int before = draws[0];
         String hidden = hex(parent.getDrawingCache().getPixel(5, 5));
+        boolean drawnHidden = draws[0] > before;
         child.setTransitionAlpha(1f);
         Matrix m = new Matrix();
         m.setTranslate(10, 10);
@@ -107,7 +119,8 @@ final class ViewMembersCheck {
         child.setTransitionVisibility(View.INVISIBLE);
         boolean reused = moved == cache;
         parent.setDrawingCacheEnabled(false);
-        Log.d(TAG, "transitions cache=" + plain + " alpha0=" + hidden + " alpha="
+        Log.d(TAG, "transitions cache=" + plain + " alpha0=" + hidden + "," + drawnHidden
+                + " alpha="
                 + child.getTransitionAlpha() + " matrix=" + matrix + " visibility="
                 + child.getVisibility() + "," + parent.isLayoutRequested() + " reused=" + reused
                 + " disabled=" + parent.getDrawingCache());

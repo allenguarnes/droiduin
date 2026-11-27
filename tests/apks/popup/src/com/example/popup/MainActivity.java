@@ -39,7 +39,8 @@ import android.widget.Toast;
  * -Dpopup.dialog=1 the dialog opens from onCreate (for headless
  * snapshots); with -Dpopup.hold=<ms> too, a pre-draw listener cancels the Activity's draws for
  * that long, as a splash screen's keep-on-screen condition does. With -Dpopup.crash=1 the PopupMenu's Gamma item throws (for the explorer
- * check). With -Dpopup.actionbar=1 the Activity runs on Theme.Material.Light, whose window
+ * check), and the four buttons throw when clicked before onCreate's background work is done:
+ * a thread computing for 500 ms, then posting its result, as an app loads its database. With -Dpopup.actionbar=1 the Activity runs on Theme.Material.Light, whose window
  * decor has the framework action bar: the label as title, a subtitle, the up button and an
  * options menu with one action item and two overflow items. With -Dpopup.picker=date or =time
  * a DatePickerDialog (on 2025-03-14) or a 12-hour TimePickerDialog (at 9:30) opens from
@@ -55,6 +56,8 @@ public class MainActivity extends Activity {
     private int mDialogs;
     private int mMenus;
     private long mToastShownAt;
+    /** False while the -Dpopup.crash=1 background work runs. */
+    private boolean mLoaded = true;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -69,6 +72,9 @@ public class MainActivity extends Activity {
             return;
         }
         setContentView(R.layout.activity_main);
+        if (System.getProperty("popup.crash") != null) {
+            loadInBackground();
+        }
         if (actionBar) {
             getActionBar().setSubtitle("Sub");
             getActionBar().setDisplayHomeAsUpEnabled(true);
@@ -78,6 +84,7 @@ public class MainActivity extends Activity {
         findViewById(R.id.dialog).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                requireLoaded();
                 showDialog();
             }
         });
@@ -91,12 +98,14 @@ public class MainActivity extends Activity {
         findViewById(R.id.menu).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                requireLoaded();
                 showMenu(v);
             }
         });
         findViewById(R.id.popup).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                requireLoaded();
                 showPopup(v);
             }
         });
@@ -110,6 +119,7 @@ public class MainActivity extends Activity {
         findViewById(R.id.toast).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                requireLoaded();
                 showToast();
             }
         });
@@ -200,6 +210,33 @@ public class MainActivity extends Activity {
             }
         });
         dialog.show();
+    }
+
+    private void loadInBackground() {
+        mLoaded = false;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                long end = System.nanoTime() + 500_000_000L;
+                long n = 0;
+                while (System.nanoTime() < end) {
+                    n++;
+                }
+                final long result = n;
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        mLoaded = result > 0;
+                    }
+                });
+            }
+        }, "loader").start();
+    }
+
+    private void requireLoaded() {
+        if (!mLoaded) {
+            throw new IllegalStateException("clicked before the background work");
+        }
     }
 
     @Override

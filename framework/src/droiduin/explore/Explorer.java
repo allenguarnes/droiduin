@@ -247,7 +247,7 @@ public final class Explorer {
     }
 
     private void explore() {
-        waitIdle();
+        Actions.waitIdle(Actions.LAUNCH_QUIET_MS);
         Screen s = scan();
         if (s == null) {
             done();
