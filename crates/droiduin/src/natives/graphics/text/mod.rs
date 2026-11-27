@@ -256,6 +256,7 @@ extern "system" fn break_text<'l>(
     n as jint
 }
 
+/// `out[0..4]`: the ink bounds of the shaped run; `out[4]`: its cluster count.
 #[allow(clippy::too_many_arguments)]
 extern "system" fn bounds<'l>(
     mut env: JNIEnv<'l>,
@@ -281,7 +282,8 @@ extern "system" fn bounds<'l>(
     };
     let r = s.ink_bounds();
     let r = if r.is_empty() { Rect::default() } else { r };
-    let _ = env.set_float_array_region(&out, 0, &[r.left, r.top, r.right, r.bottom]);
+    let clusters = s.cluster_start.iter().filter(|&&c| c).count() as f32;
+    let _ = env.set_float_array_region(&out, 0, &[r.left, r.top, r.right, r.bottom, clusters]);
 }
 
 /// `out[0..2]`: the lowest ascent and the highest descent over every font the shaped run

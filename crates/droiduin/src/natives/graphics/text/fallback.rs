@@ -73,7 +73,8 @@ pub(super) fn itemize(
 ) {
     // The emoji fonts at `key`'s size, looked up on the first emoji.
     let mut emoji: Option<Vec<Font>> = None;
-    let style = fonts::style(key.typeface).unwrap_or((400, false));
+    // The requested style, looked up on the first character the font lacks.
+    let mut style = None;
     // The last fallback font, kept while it covers the text.
     let mut current: Option<(u32, Font)> = None;
     // The run being built: its source and font.
@@ -85,7 +86,11 @@ pub(super) fn itemize(
         let c = rest.chars().next().unwrap_or_default();
         let (len, seq) = cluster(rest);
 
-        let pick = |current: &mut _| pick(c, font, style, locales, current);
+        let mut pick = |current: &mut _| {
+            let style =
+                || *style.get_or_insert_with(|| fonts::style(key.typeface).unwrap_or((400, false)));
+            pick(c, font, style, locales, current)
+        };
         let chosen = if needs_no_glyph(c) {
             None
         } else if !may_be_emoji(c) {
@@ -153,7 +158,7 @@ fn emoji_fonts(slot: &mut Option<Vec<Font>>, key: FontKey) -> &[Font] {
 fn pick(
     c: char,
     font: &Font,
-    style: (i32, bool),
+    style: impl FnOnce() -> (i32, bool),
     locales: &[Box<str>],
     current: &mut Option<(u32, Font)>,
 ) -> Source {
@@ -166,7 +171,7 @@ fn pick(
     {
         return Source::Fallback(*id);
     }
-    let Some((tf, fake_bold, fake_italic)) = fallback_face(c, style, locales) else {
+    let Some((tf, fake_bold, fake_italic)) = fallback_face(c, style(), locales) else {
         return Source::Requested;
     };
     let id = tf.unique_id();

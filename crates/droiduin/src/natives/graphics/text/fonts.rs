@@ -805,6 +805,69 @@ pub(crate) fn layout_size(key: &FontKey) -> f32 {
     }
 }
 
+/// Unhinted glyph widths per font state, per thread: a Skia width lookup costs a strike lookup
+/// per call, and shaping asks for every run. Entries hold the widths found so far by glyph id
+/// (NaN for not yet).
+struct Widths {
+    /// Typeface id and the bits of size, scale X and embolden.
+    key: (u32, u32, u32, bool),
+    widths: Vec<f32>,
+}
+
+/// Fonts whose widths are kept per thread.
+const WIDTHS_CACHE: usize = 8;
+
+thread_local! {
+    static WIDTHS: RefCell<(Vec<Widths>, usize)> = const { RefCell::new((Vec::new(), 0)) };
+}
+
+/// `font`'s widths of `glyphs` into `out`, as `Font::get_widths` gives them, from the
+/// per-thread cache where known.
+pub(crate) fn widths(font: &Font, glyphs: &[skia_safe::GlyphId], out: &mut [f32]) {
+    let key = (
+        font.typeface().unique_id(),
+        font.size().to_bits(),
+        font.scale_x().to_bits(),
+        font.is_embolden(),
+    );
+    WIDTHS.with_borrow_mut(|(cache, next)| {
+        let i = match cache.iter().position(|w| w.key == key) {
+            Some(i) => i,
+            None => {
+                let entry = Widths {
+                    key,
+                    widths: Vec::new(),
+                };
+                if cache.len() < WIDTHS_CACHE {
+                    cache.push(entry);
+                    cache.len() - 1
+                } else {
+                    let i = *next;
+                    cache[i] = entry;
+                    *next = (i + 1) % WIDTHS_CACHE;
+                    i
+                }
+            }
+        };
+        let table = &mut cache[i].widths;
+        let mut missing = false;
+        for (o, &g) in out.iter_mut().zip(glyphs) {
+            *o = table.get(g as usize).copied().unwrap_or(f32::NAN);
+            missing |= o.is_nan();
+        }
+        if missing {
+            font.get_widths(glyphs, out);
+            let max = glyphs.iter().copied().max().unwrap_or(0) as usize;
+            if table.len() <= max {
+                table.resize(max + 1, f32::NAN);
+            }
+            for (&g, &w) in glyphs.iter().zip(out.iter()) {
+                table[g as usize] = w;
+            }
+        }
+    });
+}
+
 /// Whether `font`'s advances are hinted on Android (normal hinting, as a paint has unless it
 /// sets linear text or `HINTING_OFF`): whole pixels, [`hinted_advance`] of the unhinted ones.
 /// Color bitmap fonts (emoji) keep HarfBuzz's own advances, as minikin takes them.
@@ -819,11 +882,25 @@ pub(crate) fn hinted_advance(width: f32) -> f32 {
     ((width * 64.0).round() + 32.0).div_euclid(64.0).max(0.0)
 }
 
-/// Whether `typeface` has color bitmap glyphs (a `CBDT` table, as minikin checks).
+/// Whether `typeface` has color bitmap glyphs (a `CBDT` table, as minikin checks), remembered
+/// per thread: shaping asks for every run, and a table lookup goes through FreeType.
 fn is_color_bitmap(typeface: &Typeface) -> bool {
-    typeface
-        .get_table_size(u32::from_be_bytes(*b"CBDT"))
-        .is_some_and(|n| n > 0)
+    thread_local! {
+        static SEEN: RefCell<Vec<(u32, bool)>> = const { RefCell::new(Vec::new()) };
+    }
+    let id = typeface.unique_id();
+    SEEN.with_borrow_mut(|seen| {
+        if let Some(&(_, c)) = seen.iter().find(|s| s.0 == id) {
+            return c;
+        }
+        let tag = u32::from_be_bytes(*b"CBDT");
+        let c = typeface.get_table_size(tag).is_some_and(|n| n > 0);
+        if seen.len() >= 64 {
+            seen.clear();
+        }
+        seen.push((id, c));
+        c
+    })
 }
 
 #[cfg(test)]

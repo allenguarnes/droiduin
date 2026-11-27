@@ -64,12 +64,19 @@ public class TextTest {
     }
 
     static void roboto() {
+        // As on Android: text lays out at the size truncated to whole pixels (20) with each
+        // advance rounded; linear text keeps the exact size (1 px per 100 units).
         Paint p = new Paint();
-        p.setTextSize(20.48f); // 1 px per 100 units
+        p.setTextSize(20.48f);
         check("Roboto H advance " + p.measureText("H"),
-                Math.abs(p.measureText("H") - ROBOTO_H / 100) < 0.02f);
+                p.measureText("H") == Math.round(ROBOTO_H * 20 / 2048));
         check("Roboto o advance " + p.measureText("o"),
-                Math.abs(p.measureText("o") - ROBOTO_O / 100) < 0.02f);
+                p.measureText("o") == Math.round(ROBOTO_O * 20 / 2048));
+        Paint linear = new Paint(p);
+        linear.setLinearText(true);
+        float[] lw = new float[1];
+        linear.getTextWidths("H", lw);
+        check("Roboto linear H advance " + lw[0], Math.abs(lw[0] - ROBOTO_H / 100) < 0.02f);
         p.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
         check("sans-serif is the default", p.measureText("Ho") == new Paint() {{
             setTextSize(20.48f);
@@ -81,6 +88,10 @@ public class TextTest {
         Paint medium = new Paint(p);
         medium.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         String s = "Hamburgefonstiv";
+        // Large enough that whole-pixel advances keep the weights apart.
+        for (Paint q : new Paint[] {p, bold, condensed, medium}) {
+            q.setTextSize(48);
+        }
         float regular = p.measureText(s);
         check("bold wider", bold.measureText(s) > regular);
         check("medium between", medium.measureText(s) > regular
@@ -98,7 +109,10 @@ public class TextTest {
         check("kerning: AV " + av + " < A+V " + (a + v), av < a + v - 0.5f);
         float[] w = new float[2];
         p.getTextWidths("AV", w);
-        check("widths sum to the kerned advance", Math.abs(w[0] + w[1] - av) < 0.01f);
+        // measureText rounds the advance up to whole pixels (AOSP).
+        float avRun = p.getRunAdvance("AV", 0, 2, 0, 2, false, 2);
+        check("widths sum to the kerned advance",
+                Math.abs(w[0] + w[1] - avRun) < 0.01f && av == (float) Math.ceil(avRun));
 
         // Font feature settings: turning kerning off restores A+V.
         Paint nokern = new Paint(p);
@@ -108,10 +122,14 @@ public class TextTest {
         check("feature settings round-trip",
                 "\"kern\" 0".equals(nokern.getFontFeatureSettings()));
 
-        // Letter spacing: 0.1 em per cluster.
+        // Letter spacing: 0.1 em per cluster; measureText measures a whole line, without the
+        // half spacing outside the first and last letter (minikin's line edges).
         Paint spaced = new Paint(p);
         spaced.setLetterSpacing(0.1f);
-        check("letter spacing", Math.abs(spaced.measureText("AV") - (av + 2 * 4)) < 0.6f);
+        check("letter spacing " + spaced.measureText("AV"),
+                spaced.measureText("AV") == (float) Math.ceil(avRun + 4)
+                        && Math.abs(spaced.getRunAdvance("AV", 0, 2, 0, 2, false, 2)
+                                - (avRun + 2 * 4)) < 0.01f);
 
         // Bidi: a Hebrew run's first logical char is on the right.
         String he = "\u05E9\u05D5\u05D5\u05D5"; // shin, vav x3

@@ -105,6 +105,9 @@ pub(crate) struct Shaped {
     pub cluster_start: Vec<bool>,
     /// The size the run laid out at ([`fonts::layout_size`]); the run fonts are at the paint's.
     layout_size: f32,
+    /// What a right line edge takes off the ink bounds' right side (minikin's
+    /// `adjustBoundsLetterSpacingEdge`: half the letter spacing).
+    right_trim: f32,
     blob: OnceCell<Option<TextBlob>>,
 }
 
@@ -165,6 +168,9 @@ impl Shaped {
                     out.join(b.with_offset(*p));
                 }
             }
+        }
+        if !out.is_empty() {
+            out.right -= self.right_trim;
         }
         out
     }
@@ -352,7 +358,8 @@ impl Shaping {
                 self.features.push(feature(&tag, value));
             }
         }
-        if chws {
+        // It only changes CJK punctuation: left out for other text (no font change).
+        if chws && units.iter().any(|&u| u >= 0x2E80) {
             self.features.push(feature(b"chws", 1));
         }
 
@@ -450,25 +457,42 @@ impl Shaping {
             r.font.set_subpixel(subpixel).set_size(style.font.size);
         }
         let word_spacing = extras.as_ref().map_or(0.0, |e| e.word_spacing);
-        let (clusters, spaced) = space(&mut out, text, spacing64, word_spacing, advance);
-        advance = spaced;
-
-        // Cluster advances, each on its cluster's first logical unit.
         let mut unit_adv = vec![0.0; units.len()];
         let mut cluster_start = vec![false; units.len()];
-        for (k, c) in clusters.iter().enumerate() {
-            let end = clusters.get(k + 1).map_or(advance, |n| n.x);
-            if let Some(&u) = self.to_utf16.get(c.cluster as usize) {
-                unit_adv[u as usize] += end - c.x;
-                cluster_start[u as usize] = true;
+        if spacing == 0.0 && word_spacing == 0.0 {
+            // Cluster advances, each on its cluster's first logical unit.
+            let n = out.glyphs.len();
+            let mut i = 0;
+            while i < n {
+                let c = out.clusters[i];
+                let mut j = i + 1;
+                while j < n && out.clusters[j] == c {
+                    j += 1;
+                }
+                let end = if j < n { out.pos[j].x } else { advance };
+                if let Some(&u) = self.to_utf16.get(c as usize) {
+                    unit_adv[u as usize] += end - out.pos[i].x;
+                    cluster_start[u as usize] = true;
+                }
+                i = j;
             }
-        }
-        if spacing != 0.0 {
-            let edges = style.font.flags & (LEFT_EDGE | RIGHT_EDGE);
-            // In f32, as minikin's edge adjustment computes it.
-            let spacing = style.spacing * size * scale_x;
-            let edged = (&clusters[..], &mut unit_adv[..], &mut advance);
-            edge(&mut out, text, &self.to_utf16, edged, edges, spacing);
+        } else {
+            let (clusters, spaced) = space(&mut out, text, spacing64, word_spacing, advance);
+            advance = spaced;
+            for (k, c) in clusters.iter().enumerate() {
+                let end = clusters.get(k + 1).map_or(advance, |n| n.x);
+                if let Some(&u) = self.to_utf16.get(c.cluster as usize) {
+                    unit_adv[u as usize] += end - c.x;
+                    cluster_start[u as usize] = true;
+                }
+            }
+            if spacing != 0.0 {
+                let edges = style.font.flags & (LEFT_EDGE | RIGHT_EDGE);
+                // In f32, as minikin's edge adjustment computes it.
+                let spacing = style.spacing * size * scale_x;
+                let edged = (&clusters[..], &mut unit_adv[..], &mut advance);
+                edge(&mut out, text, &self.to_utf16, edged, edges, spacing);
+            }
         }
         if let Some(first) = cluster_start.first_mut() {
             *first = true;
@@ -481,6 +505,11 @@ impl Shaping {
             unit_adv,
             cluster_start,
             layout_size: size,
+            right_trim: if style.edges() & RIGHT_EDGE != 0 {
+                style.spacing * size * scale_x / 2.0
+            } else {
+                0.0
+            },
             blob: OnceCell::new(),
         })
     }
@@ -492,15 +521,18 @@ impl Shaping {
 /// glyph across a word boundary is dropped: minikin shapes each word on its own
 /// (`LayoutSplitter`); HarfBuzz puts a pair's kerning on the logically first glyph, the left
 /// one in a left-to-right run and the right one in a right-to-left run. Returns the run
-/// advance.
+/// advance, summed as minikin sums it: per word piece, then the pieces (so that
+/// `measureText`'s ceiling lands where Android's does).
 fn hint(c: &mut Collect, widths: &mut Vec<f32>, text: &str) -> f32 {
     let mut pen = 0.0f32;
     let mut run_start = 0.0f32;
+    let (mut total, mut piece) = (0f32, 0f32);
+    let mut prev: Option<(u32, u8)> = None;
     for (k, r) in c.runs.iter().enumerate() {
         let glyphs = &c.glyphs[r.start..r.end];
         widths.clear();
         widths.resize(glyphs.len(), 0.0);
-        r.font.get_widths(glyphs, widths);
+        fonts::widths(&r.font, glyphs, widths);
         let hints = fonts::hints(&r.font);
         let rtl = c.levels.get(k).is_some_and(|l| l & 1 == 1);
         let run_end = run_start + c.advances[k];
@@ -525,13 +557,25 @@ fn hint(c: &mut Collect, widths: &mut Vec<f32>, text: &str) -> f32 {
                 _ => advance - w,
             };
             c.pos[g] = Point::new(pen, c.pos[g].y) + c.offsets[g];
+            let level = c.levels.get(k).copied().unwrap_or(0);
+            let cluster = c.clusters[g];
+            if let Some((q, l)) = prev
+                && q != cluster
+                && (l != level || word_boundary(text, q, cluster))
+            {
+                total += piece;
+                piece = 0.0;
+            }
+            prev = Some((cluster, level));
             if advance != 0.0 {
-                pen += if hints { fonts::hinted_advance(w) } else { w } + kern;
+                let a = if hints { fonts::hinted_advance(w) } else { w } + kern;
+                pen += a;
+                piece += a;
             }
         }
         run_start = run_end;
     }
-    pen
+    total + piece
 }
 
 /// Gives combining marks, joiners, variation selectors, emoji modifiers and tags the cluster of
@@ -572,10 +616,19 @@ fn continues(ch: char) -> bool {
 /// either order) in separate pieces: a space breaks after itself and before the next character,
 /// an ideograph before itself (`LayoutUtils.cpp` `isWordBreakAfter`/`Before`).
 fn word_boundary(text: &str, a: u32, b: u32) -> bool {
-    let ch = |at: u32| text[at as usize..].chars().next().unwrap_or_default();
-    let ideograph = |c: char| matches!(c, '\u{3400}'..='\u{9FFF}');
-    let (a, b) = (ch(a), ch(b));
-    is_word_space(a) || is_word_space(b) || ideograph(a) || ideograph(b)
+    let breaks = |at: u32| {
+        let c = char_at(text, at);
+        is_word_space(c) || matches!(c, '\u{3400}'..='\u{9FFF}')
+    };
+    breaks(a) || breaks(b)
+}
+
+/// The character at UTF-8 offset `at` of `text` (a char boundary), ASCII without decoding.
+fn char_at(text: &str, at: u32) -> char {
+    match text.as_bytes().get(at as usize) {
+        Some(&b) if b < 0x80 => b as char,
+        _ => text[at as usize..].chars().next().unwrap_or_default(),
+    }
 }
 
 /// The spaces minikin breaks words after (`isWordBreakAfter`).
@@ -606,7 +659,7 @@ fn space(
     advance: f32,
 ) -> (Vec<Cluster>, f32) {
     let sp = spacing as f32;
-    let ch = |cluster: u32| text[cluster as usize..].chars().next().unwrap_or_default();
+    let ch = |cluster: u32| char_at(text, cluster);
     let mut out: Vec<Cluster> = Vec::new();
     // The script of the last cluster, for characters of common script (minikin spaces by the
     // script run, which they join).
@@ -721,7 +774,7 @@ fn edge(
     spacing: f32,
 ) {
     let half = spacing / 2.0;
-    let ch = |cluster: u32| text[cluster as usize..].chars().next().unwrap_or_default();
+    let ch = |cluster: u32| char_at(text, cluster);
     let capable = |ch: char| spacing_capable(&icu::script(ch));
     if edges & LEFT_EDGE != 0 {
         let first = (0..c.glyphs.len()).find(|&i| !icu::is_control(ch(c.clusters[i])));
@@ -1005,6 +1058,9 @@ impl Extras {
     /// the first locale, else English.
     fn language(&self, text: &str) -> &str {
         let first = self.locales.first().map_or("en", |l| &**l);
+        if text.is_ascii() {
+            return first;
+        }
         let script = text
             .chars()
             .map(icu::script)
@@ -1064,13 +1120,26 @@ pub(crate) fn extras_id(features: &str, locales: &str, word_spacing: f32) -> i32
     table.len() as i32
 }
 
-/// The extras of id `id`; `None` for 0 or an unknown id.
+/// The extras of id `id`; `None` for 0 or an unknown id. The last one is kept per thread:
+/// a paint's id repeats, and the table is behind a lock.
 pub(crate) fn extras(id: i32) -> Option<Arc<Extras>> {
+    thread_local! {
+        static LAST: RefCell<Option<(i32, Arc<Extras>)>> = const { RefCell::new(None) };
+    }
     if id <= 0 {
         return None;
     }
-    let table = EXTRAS.lock().unwrap_or_else(|e| e.into_inner());
-    table.get(id as usize - 1).map(|(_, e)| e.clone())
+    LAST.with_borrow_mut(|last| {
+        if let Some((i, e)) = last
+            && *i == id
+        {
+            return Some(e.clone());
+        }
+        let table = EXTRAS.lock().unwrap_or_else(|e| e.into_inner());
+        let e = table.get(id as usize - 1).map(|(_, e)| e.clone())?;
+        *last = Some((id, e.clone()));
+        Some(e)
+    })
 }
 
 fn parse_features(settings: &str) -> Vec<Setting> {

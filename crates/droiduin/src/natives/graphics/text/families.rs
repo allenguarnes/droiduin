@@ -849,8 +849,8 @@ pub(crate) fn closest(fonts: &'static [FontDef], weight: i32, italic: bool) -> &
         .unwrap_or(&fonts[0])
 }
 
-/// A fallback face for character `c` (no emoji presentation: the requested font and emoji
-/// fonts were asked first) in style `weight`/`italic` with the text's `locales`, and the style
+/// A fallback face for character `c` from the chain's non-emoji fonts (the requested font, and
+/// the emoji fonts for emoji presentation, were asked first) in style `weight`/`italic` with the text's `locales`, and the style
 /// of the font it is (to synthesize the rest); `None` when no bundled font covers it.
 pub(crate) fn fallback(
     c: char,
@@ -868,10 +868,11 @@ pub(crate) fn fallback(
     };
     // Families whose scripts can't hold `c` are skipped unopened; when none of the rest covers
     // it, every family is asked.
+    // Emoji fonts are asked by the caller, for emoji presentation only.
     let candidates = |all: bool| {
-        FALLBACK
-            .iter()
-            .filter(move |(langs, _)| all || !specific || writes(langs, &script))
+        FALLBACK.iter().filter(move |(langs, _)| {
+            *langs != "und-Zsye" && (all || !specific || writes(langs, &script))
+        })
     };
     for all in [false, true] {
         if all && !specific {

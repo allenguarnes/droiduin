@@ -938,7 +938,8 @@ public class Paint {
             float maxWidth, int bidi, int typeface, float size, float scaleX, float skewX,
             int flags, float letterSpacing, int features, float[] out);
 
-    /** {@code out[0..4]} gets the ink bounds left, top, right, bottom. */
+    /** {@code out[0..4]} gets the ink bounds left, top, right, bottom; {@code out[4]} the
+     * cluster count. */
     private static native void nBounds(char[] text, int start, int count, int bidi,
             int typeface, float size, float scaleX, float skewX, int flags, float letterSpacing,
             int features, float[] out);
@@ -1151,12 +1152,66 @@ public class Paint {
         return sum;
     }
     public float getRunCharacterAdvance(CharSequence p0, int p1, int p2, int p3, int p4, boolean p5, int p6, float[] p7, int p8) {
-        if (p0 == null) {
+        return getRunCharacterAdvance(p0, p1, p2, p3, p4, p5, p6, p7, p8, null, null);
+    }
+
+    /**
+     * AOSP's hidden overload: also the ink bounds of {@code [start, end)} shaped as one run
+     * (relative to its origin, glyph bounds at the layout size, line-edge letter spacing per
+     * this paint's run flags), and its cluster count, for {@code useBoundsForWidth} layouts.
+     */
+    @droiduin.Internal
+    public float getRunCharacterAdvance(char[] text, int start, int end, int contextStart,
+            int contextEnd, boolean isRtl, int offset, float[] advances, int advancesIndex,
+            RectF drawBounds, RunInfo runInfo) {
+        float advance = getRunCharacterAdvance(text, start, end, contextStart, contextEnd, isRtl,
+                offset, advances, advancesIndex);
+        if (drawBounds == null && runInfo == null) {
+            return advance;
+        }
+        float[] m = metricsScratch();
+        if (end > start) {
+            nBounds(text, start, end - start, isRtl ? BIDI_FORCE_RTL : BIDI_FORCE_LTR, tf(),
+                    mTextSize, mScaleX, mSkewX, textFlags(), mLetterSpacing, textStyle(), m);
+        } else {
+            java.util.Arrays.fill(m, 0, 5, 0);
+        }
+        if (drawBounds != null) {
+            drawBounds.set(m[0], m[1], m[2], m[3]);
+        }
+        if (runInfo != null) {
+            runInfo.setClusterCount((int) m[4]);
+        }
+        return advance;
+    }
+
+    /** As the {@code char[]} overload. */
+    @droiduin.Internal
+    public float getRunCharacterAdvance(CharSequence text, int start, int end, int contextStart,
+            int contextEnd, boolean isRtl, int offset, float[] advances, int advancesIndex,
+            RectF drawBounds, RunInfo runInfo) {
+        if (text == null) {
             throw new IllegalArgumentException("text cannot be null");
         }
-        checkRunCharacter(p0.length(), p1, p2, p3, p4, p6, p7, p8);
-        return getRunCharacterAdvance(chars(p0, p3, p4), p1 - p3, p2 - p3, 0, p4 - p3, p5,
-                p6 - p3, p7, p8);
+        checkRunCharacter(text.length(), start, end, contextStart, contextEnd, offset, advances,
+                advancesIndex);
+        return getRunCharacterAdvance(chars(text, contextStart, contextEnd), start - contextStart,
+                end - contextStart, 0, contextEnd - contextStart, isRtl, offset - contextStart,
+                advances, advancesIndex, drawBounds, runInfo);
+    }
+
+    /** A shaped run's information {@link #getRunCharacterAdvance} reports (AOSP, hidden). */
+    @droiduin.Internal
+    public static final class RunInfo {
+        private int mClusterCount = 0;
+
+        public int getClusterCount() {
+            return mClusterCount;
+        }
+
+        public void setClusterCount(int clusterCount) {
+            mClusterCount = clusterCount;
+        }
     }
     private static void checkRunCharacter(int length, int start, int end, int contextStart,
             int contextEnd, int offset, float[] advances, int advancesIndex) {

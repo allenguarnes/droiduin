@@ -33,8 +33,10 @@ import android.text.style.ReplacementSpan;
  * underlines and strike-throughs are drawn as rectangles so they join across pieces.
  *
  * <p>Instances come from a small pool ({@link #obtain}, {@link #recycle}); their paints and span
- * sets are reused, so a line without decorations allocates nothing once warm. Justification,
- * hyphen edits and run edge flags are not supported.
+ * sets are reused, so a line without decorations allocates nothing once warm. Pieces at the
+ * line's left or right edge carry {@link Paint#TEXT_RUN_FLAG_LEFT_EDGE} /
+ * {@link Paint#TEXT_RUN_FLAG_RIGHT_EDGE}, so letter spacing leaves out the half spacing outside
+ * the line, as in AOSP. Justification and hyphen edits are not supported.
  */
 final class TextLine {
     private static final char TAB_CHAR = '\t';
@@ -198,11 +200,12 @@ final class TextLine {
             }
             final int runLimit = Math.min(runStart + runLength(runIndex), mLen);
             final boolean runIsRtl = isRunRtl(runIndex);
+            final int runFlag = calculateRunFlag(runIndex, runCount, mDir);
             int segStart = runStart;
             for (int j = mHasTabs ? runStart : runLimit; j <= runLimit; j++) {
                 if (j == runLimit || charAt(j) == TAB_CHAR) {
                     h += drawRun(c, segStart, j, runIsRtl, x + h, top, y, bottom,
-                            runIndex != (runCount - 1) || j != mLen);
+                            runIndex != (runCount - 1) || j != mLen, runFlag);
                     if (j != runLimit) { // a tab
                         h = mDir * nextTab(h * mDir);
                     }
@@ -240,18 +243,20 @@ final class TextLine {
             }
             final int runLimit = Math.min(runStart + runLength(runIndex), mLen);
             final boolean runIsRtl = isRunRtl(runIndex);
+            final int runFlag = calculateRunFlag(runIndex, runCount, mDir);
             int segStart = runStart;
             for (int j = mHasTabs ? runStart : runLimit; j <= runLimit; j++) {
                 if (j == runLimit || charAt(j) == TAB_CHAR) {
                     final boolean targetIsInThisSegment = target >= segStart && target < j;
                     final boolean sameDirection = (mDir == Layout.DIR_RIGHT_TO_LEFT) == runIsRtl;
                     if (targetIsInThisSegment && sameDirection) {
-                        return h + measureRun(segStart, offset, j, runIsRtl, fmi);
+                        return h + measureRun(segStart, offset, j, runIsRtl, fmi, runFlag);
                     }
-                    final float segmentWidth = measureRun(segStart, j, j, runIsRtl, fmi);
+                    final float segmentWidth = measureRun(segStart, j, j, runIsRtl, fmi,
+                            runFlag);
                     h += sameDirection ? segmentWidth : -segmentWidth;
                     if (targetIsInThisSegment) {
-                        return h + measureRun(segStart, offset, j, runIsRtl, null);
+                        return h + measureRun(segStart, offset, j, runIsRtl, null, runFlag);
                     }
                     if (j != runLimit) { // a tab
                         if (offset == j) {
@@ -271,19 +276,66 @@ final class TextLine {
 
     /** Draws one directional run; returns its signed width per the paragraph direction. */
     private float drawRun(Canvas c, int start, int limit, boolean runIsRtl, float x, int top,
-            int y, int bottom, boolean needWidth) {
+            int y, int bottom, boolean needWidth, int runFlag) {
         if ((mDir == Layout.DIR_LEFT_TO_RIGHT) == runIsRtl) {
-            float w = -measureRun(start, limit, limit, runIsRtl, null);
-            handleRun(start, limit, limit, runIsRtl, c, x + w, top, y, bottom, null, false);
+            float w = -measureRun(start, limit, limit, runIsRtl, null, runFlag);
+            handleRun(start, limit, limit, runIsRtl, c, x + w, top, y, bottom, null, false,
+                    runFlag);
             return w;
         }
-        return handleRun(start, limit, limit, runIsRtl, c, x, top, y, bottom, null, needWidth);
+        return handleRun(start, limit, limit, runIsRtl, c, x, top, y, bottom, null, needWidth,
+                runFlag);
     }
 
     /** The signed width of {@code [start, offset)} of the run {@code [start, limit)}. */
     private float measureRun(int start, int offset, int limit, boolean runIsRtl,
-            FontMetricsInt fmi) {
-        return handleRun(start, offset, limit, runIsRtl, null, 0, 0, 0, 0, fmi, true);
+            FontMetricsInt fmi, int runFlag) {
+        return handleRun(start, offset, limit, runIsRtl, null, 0, 0, 0, 0, fmi, true, runFlag);
+    }
+
+    /**
+     * The edge flags of bidi run {@code bidiRunIndex} of {@code bidiRunCount}: the runs are in
+     * visual order, reversed for a right-to-left line.
+     */
+    static int calculateRunFlag(int bidiRunIndex, int bidiRunCount, int lineDirection) {
+        if (bidiRunCount == 1) {
+            return Paint.TEXT_RUN_FLAG_LEFT_EDGE | Paint.TEXT_RUN_FLAG_RIGHT_EDGE;
+        }
+        if (bidiRunIndex != 0 && bidiRunIndex != (bidiRunCount - 1)) {
+            return 0;
+        }
+        int runFlag = 0;
+        if (bidiRunIndex == 0) {
+            runFlag |= lineDirection == Layout.DIR_LEFT_TO_RIGHT
+                    ? Paint.TEXT_RUN_FLAG_LEFT_EDGE : Paint.TEXT_RUN_FLAG_RIGHT_EDGE;
+        }
+        if (bidiRunIndex == (bidiRunCount - 1)) {
+            runFlag |= lineDirection == Layout.DIR_LEFT_TO_RIGHT
+                    ? Paint.TEXT_RUN_FLAG_RIGHT_EDGE : Paint.TEXT_RUN_FLAG_LEFT_EDGE;
+        }
+        return runFlag;
+    }
+
+    /**
+     * The edge flags of the piece {@code [spanStart, spanEnd)} of a run {@code [runStart,
+     * runEnd)} with flags {@code runFlag}: only a piece at the run's visual left or right end
+     * keeps that edge.
+     */
+    static int resolveRunFlagForSubSequence(int runFlag, boolean isRtlRun, int runStart,
+            int runEnd, int spanStart, int spanEnd) {
+        if (runFlag == 0) {
+            return 0;
+        }
+        int localRunFlag = runFlag;
+        if ((runFlag & Paint.TEXT_RUN_FLAG_LEFT_EDGE) != 0
+                && (isRtlRun ? spanEnd != runEnd : spanStart != runStart)) {
+            localRunFlag &= ~Paint.TEXT_RUN_FLAG_LEFT_EDGE;
+        }
+        if ((runFlag & Paint.TEXT_RUN_FLAG_RIGHT_EDGE) != 0
+                && (isRtlRun ? spanStart != runStart : spanEnd != runEnd)) {
+            localRunFlag &= ~Paint.TEXT_RUN_FLAG_RIGHT_EDGE;
+        }
+        return localRunFlag;
     }
 
     private static void expandMetricsFromPaint(FontMetricsInt fmi, TextPaint wp) {
@@ -338,13 +390,15 @@ final class TextLine {
      */
     private float handleText(TextPaint wp, int start, int end, boolean runIsRtl, Canvas c,
             float x, int top, int y, int bottom, FontMetricsInt fmi, boolean needWidth,
-            int offset, int numDecorations) {
+            int offset, int numDecorations, int runFlag) {
         if (fmi != null) {
             expandMetricsFromPaint(fmi, wp);
         }
         if (end == start) {
             return 0f;
         }
+        final int edges = Paint.TEXT_RUN_FLAG_LEFT_EDGE | Paint.TEXT_RUN_FLAG_RIGHT_EDGE;
+        wp.setFlags(wp.getFlags() & ~edges | runFlag & edges);
         float totalWidth = 0;
         if (needWidth || (c != null && (wp.bgColor != 0 || numDecorations != 0 || runIsRtl))) {
             totalWidth = getRunAdvance(wp, start, end, runIsRtl, offset);
@@ -494,7 +548,8 @@ final class TextLine {
      * {@code needWidth}.
      */
     private float handleRun(int start, int measureLimit, int limit, boolean runIsRtl, Canvas c,
-            float x, int top, int y, int bottom, FontMetricsInt fmi, boolean needWidth) {
+            float x, int top, int y, int bottom, FontMetricsInt fmi, boolean needWidth,
+            int runFlag) {
         if (measureLimit < start || measureLimit > limit) {
             throw new IndexOutOfBoundsException("measureLimit (" + measureLimit + ") is out of "
                     + "start (" + start + ") and limit (" + limit + ") bounds");
@@ -522,7 +577,7 @@ final class TextLine {
             final TextPaint wp = mWorkPaint;
             wp.set(mPaint);
             return handleText(wp, start, limit, runIsRtl, c, x, top, y, bottom, fmi, needWidth,
-                    measureLimit, 0);
+                    measureLimit, 0, runFlag);
         }
 
         // Shaping takes context up to metric boundaries, while drawing changes paint at
@@ -584,7 +639,9 @@ final class TextLine {
                     // A different style: flush the active piece and start a new one.
                     x += handleText(activePaint, activeStart, activeEnd, runIsRtl, c, x, top, y,
                             bottom, fmi, needWidth || activeEnd < measureLimit,
-                            Math.min(activeEnd, mlimit), mDecorationCount);
+                            Math.min(activeEnd, mlimit), mDecorationCount,
+                            resolveRunFlagForSubSequence(runFlag, runIsRtl, start, measureLimit,
+                                    activeStart, activeEnd));
                     activeStart = j;
                     activePaint.set(wp);
                     mDecorationCount = 0;
@@ -596,7 +653,8 @@ final class TextLine {
             }
             x += handleText(activePaint, activeStart, activeEnd, runIsRtl, c, x, top, y, bottom,
                     fmi, needWidth || activeEnd < measureLimit, Math.min(activeEnd, mlimit),
-                    mDecorationCount);
+                    mDecorationCount, resolveRunFlagForSubSequence(runFlag, runIsRtl, start,
+                            measureLimit, activeStart, activeEnd));
         }
         return x - originalX;
     }
