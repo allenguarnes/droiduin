@@ -23,9 +23,9 @@
 #
 # Cross-app components (the broker's activity manager), with ipc-c, which has no launcher
 # activity and is never started here: ipc-a's ComponentsActivity binds ipc-c's service,
-# which starts ipc-c in the background (no window; its log shows the start, onBind, onUnbind,
-# onDestroy and its idle exit), calls it, binds it implicitly, is refused a service guarded by
-# a permission it lacks, starts and stops it; binds ipc-c's service of a process of its own
+# which starts ipc-c in the background (no window; its log shows the start, onBind and
+# onUnbind per intent bound, onDestroy and its idle exit), calls it, binds it implicitly, is
+# refused a service guarded by a permission it lacks, starts and stops it; binds ipc-c's service of a process of its own
 # (:own, which the supervisor starts for it, with its own Application; a provider of :own
 # answers from the same pid, and :own itself queries a provider of ipc-c's main process), and
 # :own exits idle once unbound; sends an ordered broadcast through ipc-c's
@@ -250,6 +250,7 @@ D/IpcC: EchoService onStartCommand s1
 D/IpcC: ping ordered true
 I/Launcher: Starting com.example.ipc.c/.ResultActivity for com.example.ipc.a
 D/IpcC: ResultActivity for x
+D/IpcC: EchoService onUnbind
 D/IpcC: EchoService onUnbind
 D/IpcC: EchoService onDestroy
 I/AppThread: Nothing runs: exiting
