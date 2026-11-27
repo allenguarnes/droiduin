@@ -275,11 +275,16 @@ public final class AmClient {
         return status == 1;
     }
 
-    /** {@code bindService} of another app's service, for {@code connection}'s binder. */
-    static boolean bindService(Intent intent, IBinder connection, int flags) {
+    /**
+     * {@code bindService} of another app's service, for {@code connection}'s binder; an
+     * isolated service's instance {@code instanceName} (null: the plain one).
+     */
+    static boolean bindService(Intent intent, IBinder connection, int flags,
+            String instanceName) {
         Parcel p = Parcel.obtain();
         p.writeStrongBinder(connection);
         p.writeInt(flags);
+        p.writeString(instanceName);
         return componentReply(BIND_SERVICE, p, intent, "bind to service") != null;
     }
 

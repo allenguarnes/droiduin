@@ -42,6 +42,12 @@ import java.nio.charset.StandardCharsets;
  * receiving process; file descriptors don't cross. There are no activity results across
  * processes.
  *
+ * <p>An {@code android:isolatedProcess} service runs in an isolated process per binding
+ * instance, which droiduin-system starts with an isolated uid through the supervisor (the main
+ * process passes the request on: {@link #startIsolated}); such a process
+ * ({@code -Ddroiduin.process.isolated} names it) hosts that service alone, has no envelopes,
+ * and reaches the app only through droiduin-system.
+ *
  * <p>A process started for an envelope reads it first ({@link #receive}); later ones arrive on
  * the inbox thread ({@link #startInbox}) and run on the main thread. A process other than the
  * main one prefixes its output lines with its name: all of an app's processes share its log.
@@ -53,6 +59,8 @@ public final class Processes {
 
     private static String[] sNames = new String[0];
     private static int sIndex;
+    /** This process's name when it is an isolated one, else null. */
+    private static String sIsolated;
     /** The app's package: envelope binders are registered under it. */
     private static String sPackage;
 
@@ -65,11 +73,23 @@ public final class Processes {
         sNames = names == null || names.isEmpty() ? new String[] {packageName}
                 : names.split(",");
         int index = Integer.getInteger("droiduin.process", 0);
+        sIsolated = System.getProperty("droiduin.process.isolated");
+        if (sIsolated != null) {
+            // A slot past the app's processes.
+            sIndex = index;
+            prefixOutput(sIsolated);
+            return sIsolated;
+        }
         sIndex = index >= 0 && index < sNames.length ? index : 0;
         if (sIndex != 0) {
             prefixOutput(sNames[sIndex]);
         }
         return sNames[sIndex];
+    }
+
+    /** Whether this is an isolated service's process. */
+    static boolean isIsolated() {
+        return sIsolated != null;
     }
 
     /** How many processes the app has. */
@@ -83,12 +103,12 @@ public final class Processes {
     }
 
     static boolean isMainProcess() {
-        return sIndex == 0;
+        return sIndex == 0 && sIsolated == null;
     }
 
     /** This process's name. */
     static String name() {
-        return sNames[sIndex];
+        return sIsolated != null ? sIsolated : sNames[sIndex];
     }
 
     /** The process that components of process {@code name} run in: its own, else the main one. */
@@ -101,9 +121,25 @@ public final class Processes {
         return 0;
     }
 
-    /** Whether component {@code info} runs in this process. */
+    /**
+     * Whether component {@code info} runs in this process: an isolated service only in an
+     * isolated process, which runs nothing else.
+     */
     static boolean isLocal(ComponentInfo info) {
+        boolean isolatedService = info instanceof android.content.pm.ServiceInfo s
+                && (s.flags & android.content.pm.ServiceInfo.FLAG_ISOLATED_PROCESS) != 0;
+        if (isolatedService || sIsolated != null) {
+            return isolatedService && sIsolated != null;
+        }
         return indexOf(info.processName) == sIndex;
+    }
+
+    /**
+     * Main process: droiduin-system asks for isolated process {@code name} with isolated uid
+     * {@code uid} (a launch message): the supervisor starts it.
+     */
+    static boolean startIsolated(int uid, String name) {
+        return nStartIsolated(uid, name);
     }
 
     /**
@@ -257,8 +293,14 @@ public final class Processes {
         }
     }
 
-    /** Runs the envelopes that arrive later on the main thread, from a daemon thread. */
+    /**
+     * Runs the envelopes that arrive later on the main thread, from a daemon thread; an
+     * isolated process gets none.
+     */
     static void startInbox(final Handler main, final ClassLoader loader) {
+        if (sIsolated != null) {
+            return;
+        }
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -364,4 +406,6 @@ public final class Processes {
     private static native byte[] nReceive();
 
     private static native boolean nSignal(int pid, int signal);
+
+    private static native boolean nStartIsolated(int uid, String name);
 }

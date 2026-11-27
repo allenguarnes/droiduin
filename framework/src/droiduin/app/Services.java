@@ -32,8 +32,12 @@ import java.util.concurrent.Executor;
  * stopped by background limits, see {@link AppThread}); nothing restarts them. A service of
  * another of the app's processes ({@link Processes}) is started, stopped and bound there
  * through droiduin-system, as another app's is ({@link RemoteServices}): its binder is a
- * proxy, and its process starts in the background if it does not run. Services declared {@code android:isolatedProcess} are
- * refused (start returns null, bind false): see {@link #refuseIsolated}. An intent none of the
+ * proxy, and its process starts in the background if it does not run. A service declared
+ * {@code android:isolatedProcess} is bound the same way, in an isolated process of its own per
+ * instance name ({@code bindIsolatedService}; one for plain {@code bindService}), which hosts it
+ * alone and ends once it is unbound ({@link Processes}); it is never started (start returns
+ * null), and an isolated process binds nothing itself, as on Android. Services an app binds
+ * into another app's process ({@code BIND_EXTERNAL_SERVICE}) are refused. An intent none of the
  * app's services takes goes to another app's service through droiduin-system
  * ({@link RemoteServices}).
  */
@@ -125,19 +129,8 @@ public final class Services {
         return found.isEmpty() ? null : found.get(0).serviceInfo;
     }
 
-    /**
-     * Whether {@code info} is an {@code android:isolatedProcess} service, which can't run: its
-     * code expects a disposable, sandboxed process of its own (it may install a seccomp filter
-     * or end its process), and no such process exists here, so starting it in the app's
-     * process could take the app down. Logs the refusal.
-     */
-    private static boolean refuseIsolated(ServiceInfo info, String what, Intent intent) {
-        if ((info.flags & ServiceInfo.FLAG_ISOLATED_PROCESS) == 0) {
-            return false;
-        }
-        Log.w(TAG, "Unable to " + what + " service " + intent
-                + ": isolated processes are not supported");
-        return true;
+    private static boolean isolated(ServiceInfo info) {
+        return (info.flags & ServiceInfo.FLAG_ISOLATED_PROCESS) != 0;
     }
 
     private static Record record(ServiceInfo info) {
@@ -161,7 +154,9 @@ public final class Services {
             Log.w(TAG, "Unable to start service " + intent + ": not found");
             return null;
         }
-        if (refuseIsolated(info, "start", intent)) {
+        if (isolated(info)) {
+            Log.w(TAG, "Unable to start service " + intent
+                    + ": an isolated service is only bound here");
             return null;
         }
         final Intent copy = new Intent(intent).setComponent(
@@ -236,24 +231,49 @@ public final class Services {
     /** {@code bindService}: whether the intent names one of the app's services. */
     public static boolean bind(Intent intent, ServiceConnection connection, int flags,
             Executor executor) {
+        return bind(intent, connection, flags, executor, null);
+    }
+
+    /**
+     * {@code bindService}, or {@code bindIsolatedService} with {@code instanceName}: whether
+     * the intent names a service.
+     */
+    public static boolean bind(Intent intent, ServiceConnection connection, int flags,
+            Executor executor, String instanceName) {
+        if (Processes.isIsolated()) {
+            throw new SecurityException("Isolated process not allowed to call bindService");
+        }
+        return bindAny(intent, connection, flags, executor, instanceName);
+    }
+
+    private static boolean bindAny(Intent intent, ServiceConnection connection, int flags,
+            Executor executor, String instanceName) {
         if (connection == null) {
             throw new IllegalArgumentException("connection is null");
         }
+        if ((flags & Context.BIND_EXTERNAL_SERVICE) != 0) {
+            Log.w(TAG, "Unable to bind service " + intent
+                    + ": external services are not supported");
+            return false;
+        }
         ServiceInfo info = resolve(intent);
         if (info == null && RemoteServices.mayBeRemote(intent, sApp.getPackageName())) {
-            return RemoteServices.bind(intent, connection, flags, executor, sMain);
+            return RemoteServices.bind(intent, connection, flags, executor, sMain,
+                    instanceName);
         }
         if (info == null) {
             Log.w(TAG, "Unable to bind service " + intent + ": not found");
             return false;
         }
-        if (refuseIsolated(info, "bind", intent)) {
-            return false;
+        if (instanceName != null && !isolated(info)) {
+            // AOSP ActiveServices.retrieveServiceLocked.
+            throw new IllegalArgumentException("Can't use instance name '" + instanceName
+                    + "' with non-isolated service '" + info.name + "'");
         }
         if (!Processes.isLocal(info)) {
             return RemoteServices.bind(new Intent(intent).setComponent(
                     new ComponentName(info.packageName, info.name)), connection, flags,
-                    executor, sMain);
+                    executor, sMain, instanceName);
         }
         final Record r;
         final Binding b;
@@ -280,6 +300,11 @@ public final class Services {
             }
         });
         return true;
+    }
+
+    /** The broker binds a service of this process for another process ({@link RemoteServices}). */
+    static boolean hostBind(Intent intent, ServiceConnection connection) {
+        return bindAny(intent, connection, Context.BIND_AUTO_CREATE, null, null);
     }
 
     /** {@code unbindService}: drops every binding of {@code connection}. */

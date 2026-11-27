@@ -81,7 +81,7 @@ public class Process {
         return appId >= FIRST_APPLICATION_UID && appId <= LAST_APPLICATION_UID;
     }
     public static final boolean isIsolated() {
-        return false; // apps never run as isolated processes here
+        return isIsolatedUid(myUid()); // an isolated service's process (droiduin.app.Processes)
     }
     public static final boolean isIsolatedUid(int p0) {
         int appId = p0 % 100000; // isolated and app-zygote isolated uids, as in AOSP

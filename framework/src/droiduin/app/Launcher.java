@@ -921,6 +921,16 @@ public final class Launcher {
             @Override
             public void run() {
                 String token = message[0].isEmpty() ? null : message[0];
+                if (message.length >= 5 && BACKGROUND.equals(message[1])
+                        && "--isolated".equals(message[2])) {
+                    // droiduin-system starts an isolated service's process (see Processes).
+                    try {
+                        Processes.startIsolated(Integer.parseInt(message[3]), message[4]);
+                    } catch (NumberFormatException e) {
+                        Log.w(TAG, "Bad isolated process start: " + message[3]);
+                    }
+                    return;
+                }
                 if (message.length >= 2 && BACKGROUND.equals(message[1])) {
                     // droiduin-system has work for this app (see AppThread).
                     attachFor(message.length > 3 ? message[3] : null);
