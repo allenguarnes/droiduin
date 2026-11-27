@@ -12,11 +12,19 @@ import java.util.List;
  * One package as the app's {@link ApplicationPackageManager} reports it: the app itself,
  * another installed package it sees ({@link InstalledPackages}), or an APK file
  * ({@code getPackageArchiveInfo}), the platform package {@code android}
- * ({@link #platform}), or the desktop's browser ({@link #browser}). Its manifest is read through its resources, its parts on first use;
+ * ({@link #platform}), the desktop's browser ({@link #browser}) or its input method
+ * ({@link #inputMethod}). Its manifest is read through its resources, its parts on first use;
  * its signer certificates come from the install, or from the file for an APK file.
  */
 final class PackageRecord {
-    enum Kind { SELF, INSTALLED, ARCHIVE, PLATFORM, BROWSER }
+    enum Kind {
+        SELF, INSTALLED, ARCHIVE, PLATFORM, BROWSER, IME;
+
+        /** Whether it is part of the system: framework-res, system uid, platform-signed. */
+        boolean system() {
+            return this == PLATFORM || this == BROWSER || this == IME;
+        }
+    }
 
     /** The platform package's name (AOSP {@code PLATFORM_PACKAGE_NAME}). */
     static final String PLATFORM_PACKAGE = "android";
@@ -95,6 +103,17 @@ final class PackageRecord {
     }
 
     /**
+     * The desktop's input method ({@link HostInputMethod}): a system package like the
+     * browser, whose one service its {@link #services} lists.
+     */
+    static PackageRecord inputMethod(ContextImpl.SharedResources base) {
+        return new PackageRecord(HostInputMethod.PACKAGE, Kind.IME,
+                base.forApk(base.frameworkResPath()),
+                new File(android.os.Environment.getDataDirectory(),
+                        "data/" + HostInputMethod.PACKAGE));
+    }
+
+    /**
      * The ApplicationInfo, shared (the app's is its context's), without meta-data: callers
      * copy it before changing it. Another package's native library dir is its app dir's
      * {@code lib}; an APK file has none.
@@ -102,7 +121,8 @@ final class PackageRecord {
     synchronized ApplicationInfo app() {
         if (mApp == null) {
             mApp = kind == Kind.PLATFORM ? platformApp()
-                    : kind == Kind.BROWSER ? browserApp()
+                    : kind == Kind.BROWSER ? systemApp(HostBrowser.applicationInfo())
+                    : kind == Kind.IME ? systemApp(HostInputMethod.applicationInfo())
                     : manifest() != null ? resources.applicationInfo(packageName, mDataDir)
                     : unreadableApp();
             if (kind == Kind.ARCHIVE) {
@@ -131,7 +151,7 @@ final class PackageRecord {
         if (kind == Kind.SELF) {
             return resources.get();
         }
-        if (kind == Kind.PLATFORM || kind == Kind.BROWSER) {
+        if (kind.system()) {
             return null; // framework-res is no app: its own manifest is no package's
         }
         try {
@@ -166,9 +186,8 @@ final class PackageRecord {
         return info;
     }
 
-    /** The browser's ApplicationInfo ({@link HostBrowser#applicationInfo}). */
-    private ApplicationInfo browserApp() {
-        ApplicationInfo info = HostBrowser.applicationInfo();
+    /** A system package's {@code info} with framework-res as its code and its data dir. */
+    private ApplicationInfo systemApp(ApplicationInfo info) {
         info.sourceDir = info.publicSourceDir = resources.apkPath();
         info.dataDir = info.deviceProtectedDataDir = mDataDir.getPath();
         return info;
@@ -236,6 +255,10 @@ final class PackageRecord {
     }
 
     synchronized List<ManifestInfo.ComponentEntry> services() {
+        if (mServices == null && kind == Kind.IME) {
+            mServices = List.of(new ManifestInfo.ComponentEntry(HostInputMethod.serviceInfo(),
+                    new android.content.IntentFilter[0]));
+        }
         if (mServices == null) {
             android.content.res.Resources res = manifest();
             if (res == null) {
@@ -272,7 +295,7 @@ final class PackageRecord {
     synchronized PackageSigners signers() {
         if (mSigners == null) {
             mSigners = kind == Kind.ARCHIVE ? PackageSigners.ofArchive(resources.apkPath())
-                    : kind == Kind.PLATFORM || kind == Kind.BROWSER ? PackageSigners.platform()
+                    : kind.system() ? PackageSigners.platform()
                     : PackageSigners.read(packageName, resources.apkPath())
                             .microg(packageName, manifest());
         }
@@ -288,7 +311,7 @@ final class PackageRecord {
         } else {
             info = new PackageInfo();
             info.packageName = packageName;
-            if (kind == Kind.PLATFORM || kind == Kind.BROWSER) {
+            if (kind.system()) {
                 info.setLongVersionCode(android.os.Build.VERSION.SDK_INT);
                 info.versionName = android.os.Build.VERSION.RELEASE;
                 info.sharedUserId = "android.uid.system";

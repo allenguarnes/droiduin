@@ -257,6 +257,13 @@ public final class Services {
             return false;
         }
         ServiceInfo info = resolve(intent);
+        if (info == null && HostInputMethod.PACKAGE.equals(intent.getComponent() != null
+                ? intent.getComponent().getPackageName() : intent.getPackage())) {
+            // The desktop's input method has no real service: only the system binds one.
+            Log.w(TAG, "Unable to bind service " + intent + ": requires "
+                    + android.Manifest.permission.BIND_INPUT_METHOD);
+            return false;
+        }
         if (info == null && RemoteServices.mayBeRemote(intent, sApp.getPackageName())) {
             return RemoteServices.bind(intent, connection, flags, executor, sMain,
                     instanceName);

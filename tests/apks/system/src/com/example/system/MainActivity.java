@@ -1037,8 +1037,9 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * The input method service without an input method: soft input never shows, the focused
-     * editor is not served; cursor anchor and editor info values round-trip.
+     * The input method service, whose one input method is the desktop's: soft input never
+     * shows, the focused editor is not served; cursor anchor and editor info values
+     * round-trip.
      */
     private void inputMethod() {
         android.view.inputmethod.InputMethodManager imm =
