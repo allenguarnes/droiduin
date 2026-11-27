@@ -12,7 +12,8 @@
 //! `libgen.h`, `bionic/libgen.cpp`, `bits/termios_inlines.h`,
 //! `ctype.h`, `upstream-openbsd/lib/libc/gen/ctype_.c`, `malloc.h`, `sys/system_properties.h`, `android/set_abort_message.h`,
 //! `pthread.h`, `bionic/pthread_exit.cpp`,
-//! `android/api-level.h` @ android-15.0.0_r36; IEEE 754-2008 binary128.
+//! `android/api-level.h`, `bionic/__libc_init_main_thread.cpp` (`__stack_chk_guard`)
+//! @ android-15.0.0_r36; IEEE 754-2008 binary128.
 
 use std::{
     cell::{Cell, UnsafeCell},
@@ -55,6 +56,7 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"strerror_r" => glibc("__xpg_strerror_r"),
         b"__gnu_strerror_r" => glibc("strerror_r"),
         b"_ctype_" => &raw const CTYPE as usize,
+        b"__stack_chk_guard" => stack_chk_guard(),
         // Bionic's `struct mallinfo` has size_t fields: glibc's `struct mallinfo2`.
         b"mallinfo" => glibc("mallinfo2"),
         b"getprogname" => getprogname as *const () as usize,
@@ -70,6 +72,20 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"pthread_exit" => pthread_exit as *const () as usize,
         _ => return None,
     })
+}
+
+/// The address of bionic's global `__stack_chk_guard`: code built with a global stack
+/// protector guard reads it where other code reads `%fs:0x28`. Bionic gives both the same
+/// value at startup (`__libc_safe_init_stack_guard`, `__init_tcb_stack_guard`), so it holds
+/// the process's TLS guard, which glibc gives every thread too.
+fn stack_chk_guard() -> usize {
+    static GUARD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let guard: usize;
+    // SAFETY: reads the thread control block's stack guard word, at `%fs:0x28` on glibc
+    // and bionic x86_64 alike.
+    unsafe { std::arch::asm!("mov {}, fs:[0x28]", out(reg) guard, options(nostack, readonly)) };
+    GUARD.store(guard, std::sync::atomic::Ordering::Relaxed);
+    GUARD.as_ptr() as usize
 }
 
 /// Logs a fortify or assertion failure as bionic does, then aborts.
@@ -618,6 +634,16 @@ unsafe extern "C" fn system_property_read_callback(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stack_chk_guard_holds_the_thread_guard() {
+        let tls: usize;
+        // SAFETY: as in stack_chk_guard.
+        unsafe { std::arch::asm!("mov {}, fs:[0x28]", out(reg) tls, options(nostack, readonly)) };
+        let addr = lookup(b"__stack_chk_guard").unwrap();
+        // SAFETY: the address of a static word.
+        assert_eq!(unsafe { *(addr as *const usize) }, tls);
+    }
 
     #[test]
     fn fmaxl_orders_binary128() {
