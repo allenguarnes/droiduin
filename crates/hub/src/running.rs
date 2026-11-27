@@ -203,7 +203,7 @@ fn launch(prefix: &Prefix, package: &str) -> async_channel::Receiver<Launch> {
         Ok(child) => child,
         Err(e) => {
             eprintln!("hub: launching {package} failed: {e}");
-            let error = Some(format!("Couldn't start droiduin: {e}"));
+            let error = Some(format!("Couldn't start the app: {e}"));
             _ = tx.try_send(Launch::Ended(ExitStatus::from_raw(1 << 8), error));
             return rx;
         }

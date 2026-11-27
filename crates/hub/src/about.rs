@@ -59,8 +59,8 @@ impl Render for AboutPage {
             }
             false => Row::new("Android framework")
                 .description(format!(
-                    "Apps can't start without Droiduin's Android framework. Run install.sh \
-                     from the Droiduin source again to reinstall it. Not found: {}",
+                    "Apps can't start without Droiduin's Android framework. Install Droiduin \
+                     again to restore it. Missing: {}",
                     missing.join(", ")
                 ))
                 .control(Tag::danger().outline().child("Missing")),

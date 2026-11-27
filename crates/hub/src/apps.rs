@@ -821,12 +821,16 @@ impl AppsPage {
             Card::new()
                 .child(ui::empty(
                     Lucide::LayoutGrid,
-                    if self.packages.is_empty() {
-                        "No apps installed yet. Install an APK to get started."
-                    } else if query.is_empty() {
-                        "Nothing installed of this kind."
-                    } else {
-                        "No apps match your search."
+                    match (self.packages.is_empty(), query.is_empty(), filter) {
+                        (true, ..) => "No apps installed yet. Install an APK to get started.",
+                        (_, false, _) => "No apps match your search.",
+                        (_, _, Filter::AddOns) => {
+                            "No add-ons. Apps you allow to install other apps add them here."
+                        }
+                        (_, _, Filter::Components) => {
+                            "No components installed. The Components page downloads them."
+                        }
+                        _ => "No apps installed.",
                     },
                     cx,
                 ))
