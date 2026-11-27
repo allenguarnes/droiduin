@@ -23,6 +23,8 @@
 //! A closed toplevel is hidden at once ([`Renderer::hide`]): the render thread, which makes
 //! all of the surface's commits, attaches no buffer, which unmaps it (and every subsurface on
 //! it), and presents nothing to it again. The window object stays until the app destroys it.
+//! The not-responding watchdog hides a window this way too ([`Hider`]), when the main thread
+//! does not take the close.
 //!
 //! Destroyed windows come back as `Retired` protocol objects: the render thread frees the
 //! window's backend state (swapchain, EGL surface, shm buffers) first, then drops them, so a
@@ -228,6 +230,24 @@ impl Shared {
     }
 }
 
+/// Hides windows for the render thread ([`Renderer::hide`]), from any thread.
+pub(super) struct Hider(Arc<Shared>);
+
+impl Hider {
+    /// [`Renderer::hide`]; a window that is hidden already stays so.
+    pub(super) fn hide(&self, window: WindowId) {
+        let mut q = self.0.lock();
+        let Some(slot) = q.windows.get_mut(window as usize) else {
+            return;
+        };
+        slot.hidden = true;
+        slot.frame = None;
+        slot.redraw = false;
+        drop(q);
+        self.0.wake.notify_one();
+    }
+}
+
 /// Main-thread handle to the render thread. Dropping it stops and joins the thread.
 pub(super) struct Renderer {
     shared: Arc<Shared>,
@@ -300,13 +320,12 @@ impl Renderer {
 
     /// Unmaps the window now (a closed toplevel) and draws nothing to it again.
     pub(super) fn hide(&self, window: WindowId) {
-        let mut q = self.shared.lock();
-        let slot = &mut q.windows[window as usize];
-        slot.hidden = true;
-        slot.frame = None;
-        slot.redraw = false;
-        drop(q);
-        self.shared.wake.notify_one();
+        self.hider().hide(window);
+    }
+
+    /// A handle that hides windows from another thread (`hang`'s watchdog).
+    pub(super) fn hider(&self) -> Hider {
+        Hider(self.shared.clone())
     }
 
     /// Sets the window's chrome; it shows with the next frame or [`Self::redraw`].

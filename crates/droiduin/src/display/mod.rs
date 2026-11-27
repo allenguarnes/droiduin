@@ -385,6 +385,7 @@ impl Display {
             state.subcompositor.clone(),
             state.viewporter.clone(),
             reader.stall(),
+            renderer.hider(),
         );
         Ok(Display {
             renderer,
