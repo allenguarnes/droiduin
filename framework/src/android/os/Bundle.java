@@ -236,4 +236,9 @@ public final class Bundle extends android.os.BaseBundle implements java.lang.Clo
     public void writeToParcel(android.os.Parcel p0, int p1) {
         writeToParcelInner(p0);
     }
+    /** As AOSP's (a Bundle here is never left parcelled): {@code Bundle[{key=value, ...}]}. */
+    @Override
+    public synchronized String toString() {
+        return "Bundle[" + mMap.toString() + "]";
+    }
 }

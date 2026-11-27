@@ -31,7 +31,9 @@ import java.util.function.Consumer;
  * GeoClue can be exact and the app holds {@code ACCESS_FINE_LOCATION}. Fine apps ask GeoClue
  * for its exact level, coarse-only apps for city level. Without GeoClue no provider is
  * enabled and there is no last known location. No GNSS: status, measurement and navigation
- * message callbacks register and never fire.
+ * message callbacks register and never fire. A {@code gps} fix carries the extras AOSP's
+ * GNSS provider adds ({@code satellites}, {@code meanCn0}, {@code maxCn0}), at 0 as there
+ * before any satellite status.
  */
 public class LocationManager {
     public static final String ACTION_GNSS_CAPABILITIES_CHANGED = "android.location.action.GNSS_CAPABILITIES_CHANGED";
@@ -140,6 +142,21 @@ public class LocationManager {
         return last;
     }
 
+    /**
+     * Marks {@code fix} as coming from {@code provider}; a gps fix gets the GNSS provider's
+     * extras, as AOSP's {@code GnssLocationProvider} sets them (apps read "satellites").
+     */
+    private static void fromProvider(Location fix, String provider) {
+        fix.setProvider(provider);
+        if (GPS_PROVIDER.equals(provider) && fix.getExtras() == null) {
+            Bundle extras = new Bundle();
+            extras.putInt("satellites", 0);
+            extras.putInt("meanCn0", 0);
+            extras.putInt("maxCn0", 0);
+            fix.setExtras(extras);
+        }
+    }
+
     private static void checkProvider(String provider) {
         if (provider == null) throw new IllegalArgumentException("invalid null provider");
     }
@@ -209,7 +226,7 @@ public class LocationManager {
         checkPermission();
         if (!enabled(provider)) return null;
         Location last = last();
-        if (last != null) last.setProvider(provider);
+        if (last != null) fromProvider(last, provider);
         return last;
     }
 
@@ -234,7 +251,7 @@ public class LocationManager {
         if (!enabled(provider) || (last != null
                 && SystemClock.elapsedRealtime() - last.getElapsedRealtimeMillis()
                         < MAX_CURRENT_LOCATION_AGE_MS)) {
-            if (last != null) last.setProvider(provider);
+            if (last != null) fromProvider(last, provider);
             executor.execute(() -> consumer.accept(last));
             return;
         }
@@ -486,7 +503,7 @@ public class LocationManager {
         /** A fix from the GeoClue thread (or the stand-in place). */
         @Override
         public void accept(Location fix) {
-            fix.setProvider(provider);
+            fromProvider(fix, provider);
             if (!manager.standIn()) {
                 droiduin.app.Permissions.recordAccess(droiduin.app.Permissions.LOCATION);
             }
