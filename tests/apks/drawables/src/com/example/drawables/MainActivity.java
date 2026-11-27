@@ -50,6 +50,7 @@ public class MainActivity extends Activity {
                 try {
                     check();
                     checkRenderNode();
+                    checkAdaptiveIcon();
                     Canvases.run();
                     Levels.check(getResources());
                     ViewDrawing.check(MainActivity.this,
@@ -301,6 +302,27 @@ public class MainActivity extends Activity {
      * clipped to a circular outline) drawn twice into a list at different offsets; then only
      * the node is re-recorded, then its recording discarded. The list is recorded once.
      */
+    /**
+     * An adaptive icon is cut to framework-res's config_icon_mask (stock AOSP: a rounded square
+     * with corners of 8% of the side, not a circle): its layers are 108/72 of the bounds,
+     * centered, drawn over black, then filled through the mask.
+     */
+    private void checkAdaptiveIcon() {
+        android.graphics.drawable.AdaptiveIconDrawable icon =
+                new android.graphics.drawable.AdaptiveIconDrawable(
+                        new android.graphics.drawable.ColorDrawable(0xffff0000),
+                        new android.graphics.drawable.ColorDrawable(0x800000ff));
+        icon.setBounds(0, 0, 100, 100);
+        Bitmap bm = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888);
+        icon.draw(new Canvas(bm));
+        android.graphics.RectF mask = new android.graphics.RectF();
+        icon.getIconMask().computeBounds(mask, true);
+        Rect layer = icon.getBackground().getBounds();
+        Log.d(TAG, "adaptive icon mask=" + mask.toShortString() + " layer=" + layer.toShortString()
+                + " corner=" + hex(bm.getPixel(1, 1)) + " near corner=" + hex(bm.getPixel(10, 10))
+                + " edge=" + hex(bm.getPixel(50, 1)));
+    }
+
     private void checkRenderNode() {
         RenderNode node = new RenderNode("tile");
         node.setPosition(0, 0, 40, 40);

@@ -8,7 +8,8 @@
 # and padding, and pixel probes of everything drawn into a recording canvas, replayed to a PNG
 # in the app (Debug.renderPng) and decoded back, including the Button unpressed (its pressed
 # ripple is in the animation test); and a RenderNode (transform, alpha, outline clip) drawn
-# twice at two offsets, then re-recorded alone, then discarded. Then resource-free graphics checks
+# twice at two offsets, then re-recorded alone, then discarded; an adaptive icon cut to
+# framework-res's config_icon_mask (a rounded square, not a circle). Then resource-free graphics checks
 # (Canvases.java): regions, xfermodes, Matrix math (SkMatrix results), a Canvas drawing into a
 # bitmap (matrix and clip across flushes, immutable bitmap rejected, asShared; not hardware
 # accelerated, drawDoubleRoundRect, a draw filter clearing anti-aliasing, concat(Matrix44); batched draws, exact clips
@@ -108,6 +109,7 @@ D/Drawables: probe node re-recorded a center = ff7f7fff
 D/Drawables: probe node re-recorded b center = ff7f7fff
 D/Drawables: rendernode discarded valid=false
 D/Drawables: probe node discarded b center = ffffffff
+D/Drawables: adaptive icon mask=[0.0,0.0][100.0,100.0] layer=[-25,-25][125,125] corner=00000000 near corner=ff7f0080 edge=ff7f0080
 D/Drawables: graphics region=[5,5][10,10] xfermode=true
 D/Drawables: matrix FILL=[2,0,0,0,4,0,0,0,1] START=[2,0,0,0,2,0,0,0,1] CENTER=[2,0,0,0,2,50,0,0,1] END=[2,0,0,0,2,100,0,0,1] empty=falsetrue poly2=[0,-2,0,2,0,0,0,0,1] poly3=[2,1,1,0,3,1,0,0,1] poly4=truetruefalse poly5=IllegalArgument inv=true[0.5,0,-5,0,0.25,-5,0,0,1] mapRect=true[-20.0,0.0][0.0,10.0] skew=false[0.0,0.0][20.0,10.0] sincos=[0,-1,10,1,0,0,0,0,1] vec=1.0,0.0 eq=truetrue stays=false
 D/Drawables: canvas empty=0x0 size=4x4 pixels ff0000ff ffff0000 ffff0000 ff0000ff ffffff00 ff0000ff ffffff00 small=ff0000ff immutable=IllegalState shared=true,true,false,ffff0000
