@@ -55,6 +55,8 @@ public class MainActivity extends Activity {
     private static final String TAG = "Popup";
     private int mDialogs;
     private int mMenus;
+    /** The full-window dialog that takes no input, while shown. */
+    private android.app.Dialog mNoInput;
     private long mToastShownAt;
     /** False while the -Dpopup.crash=1 background work runs. */
     private boolean mLoaded = true;
@@ -352,7 +354,35 @@ public class MainActivity extends Activity {
         Log.d(TAG, "edit dialog shown");
     }
 
+    /**
+     * A full-window dialog that takes no input (FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE set
+     * before it shows, as androidx DialogFragment's STYLE_NO_INPUT does): presses go through
+     * it to the Activity below. The Menu button dismisses it.
+     */
+    private void showNoInputDialog() {
+        android.app.Dialog dialog = new android.app.Dialog(this);
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        TextView content = new TextView(this);
+        content.setText("No input");
+        dialog.setContentView(content);
+        android.view.Window window = dialog.getWindow();
+        window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0));
+        window.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT);
+        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                | android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+        dialog.show();
+        mNoInput = dialog;
+        Log.d(TAG, "input-less dialog shown");
+    }
+
     private void showMenu(View anchor) {
+        if (mNoInput != null) {
+            mNoInput.dismiss();
+            mNoInput = null;
+            Log.d(TAG, "input-less dialog dismissed");
+        }
         PopupMenu menu = new PopupMenu(this, anchor);
         menu.inflate(R.menu.popup);
         menu.setOnMenuItemClickListener(new PopupMenu.OnMenuItemClickListener() {
@@ -435,6 +465,7 @@ public class MainActivity extends Activity {
             public void onClick(View v) {
                 popup.dismiss();
                 Log.d(TAG, "shadow popup dismissed");
+                showNoInputDialog();
             }
         });
         popup.showAtLocation(anchor, Gravity.TOP | Gravity.LEFT, Math.round(24 * density),
