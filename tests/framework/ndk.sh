@@ -32,7 +32,9 @@
 # exception pending (finds the class, the exception stays), a native thread with a 32 KiB
 # stack attaching to the VM (ART attaches on any stack; HotSpot needs about 100 KiB, so
 # small stacks are raised), native and Java logs
-# while descriptor 2 is a pipe (as gomobile's runtime sets it: the log is not stderr), the error for a
+# while descriptor 2 is a pipe (as gomobile's runtime sets it: the log is not stderr), Go's
+# inittls in a library exporting x_cgo_init (a pthread key's value found within 384 words of
+# the thread pointer on two threads, with 40 other keys taken first), the error for a
 # missing library, JNI 21's IsVirtualThread, a native exit handler (run on an attached thread at System.exit, not after
 # SIGTERM), a native fault in the JVM's code reported by the JVM (summary in the log, error file), and libndkexec.so (a bionic executable shipped as a library) started with
 # ProcessBuilder (droiduin.runtime.ProcessLauncher runs it through exec-native). Then
@@ -94,6 +96,7 @@ D/Ndk: small stack attach 0
 I/Ndk: native log while stderr is a pipe
 D/Ndk: java log while stderr is a pipe
 D/Ndk: stderr pipe got [stderr text]
+D/Ndk: go tls found 1 thread 1
 D/Ndk: missing true
 D/Ndk: process exec argc 3 pb args init 1 env pb status 7'
 window='D/Ndk: window 300x200 posted 3 center #c2185b'

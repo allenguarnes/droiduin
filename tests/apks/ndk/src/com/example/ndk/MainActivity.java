@@ -125,6 +125,12 @@ public class MainActivity extends Activity {
      */
     static native String stderrPipe(boolean on);
 
+    /**
+     * libgotls.so, a stand-in for a Go runtime: a pthread key's value found from the thread
+     * pointer, as Go's inittls does, with 40 other keys taken first.
+     */
+    static native String goTls();
+
     int pending = 2;
 
     /**
@@ -237,6 +243,8 @@ public class MainActivity extends Activity {
         stderrPipe(true);
         Log.d(TAG, "java log while stderr is a pipe");
         Log.d(TAG, "stderr pipe got [" + stderrPipe(false) + "]");
+        System.loadLibrary("gotls");
+        Log.d(TAG, "go tls " + goTls());
         try {
             System.loadLibrary("doesnotexist");
         } catch (UnsatisfiedLinkError e) {

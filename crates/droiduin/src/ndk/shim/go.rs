@@ -7,17 +7,26 @@
 //! is bionic's `TLS_SLOT_APP`, `%fs:0x10`, a word bionic leaves free. Here the thread pointer
 //! is glibc's, whose `%fs:0x10` is `header.self` (glibc's `THREAD_SELF`): Go would read it as
 //! the `g` of a thread it did not start (a crash in `cgocallback` at the first call from
-//! Java) and overwrite it on its own. Before Android 10, `inittls` takes a pthread key and
-//! finds its value by scanning the words from the thread pointer; glibc keeps a thread's first
-//! 32 key values in its `struct pthread`, at the thread pointer, so that slot works here, and
-//! it is zero on threads Go has not run on. So a Go library's `dlsym` does not see
+//! Java) and overwrite it on its own. Before Android 10, `inittls` takes a pthread key, sets
+//! a magic value and finds it by scanning the first 384 words from the thread pointer, then
+//! keeps `g` in that word on every thread. So a Go library's `dlsym` does not see
 //! `android_get_device_api_level`, and only its: other code's lookups are unchanged.
+//!
+//! glibc keeps the values of keys 0 to 31 in its `struct pthread`, at the thread pointer
+//! (`specific_1stblock`, within the scan, zero on threads Go has not run on), and the values
+//! of higher keys in blocks it allocates. By the time an app loads its Go library, other
+//! libraries may hold more than 32 keys: with a GPU renderer, Feeder's got key 66 and aborted
+//! (`inittls: could not find pthread key`). So [`reserve_key`] takes a key while the numbers
+//! are still low (when the natives are bound, before app code runs), and the first key a Go
+//! runtime creates without a destructor (`inittls`'s) is that one.
 //!
 //! Spec references: Go `src/runtime/cgo/gcc_android.c`, `src/runtime/asm_amd64.s` (`tls_g`,
 //! `rt0_go`) @ go1.26.4; bionic `libc/platform/bionic/tls_defines.h` @ android-15.0.0_r36;
-//! glibc `sysdeps/x86_64/nptl/tls.h`, `nptl/descr.h` (`specific_1stblock`).
+//! glibc `sysdeps/x86_64/nptl/tls.h`, `nptl/descr.h` (`specific_1stblock`,
+//! `PTHREAD_KEY_2NDLEVEL_SIZE`), `nptl/pthread_key_create.c`.
 
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::ndk::{Library, elf};
 
@@ -30,7 +39,57 @@ pub(crate) fn is_runtime(lib: &Library) -> bool {
 
 /// What an import of a Go library binds to instead of the usual, if anything.
 pub(crate) fn bind(name: &[u8]) -> Option<usize> {
-    (name == b"dlsym").then_some(go_dlsym as *const () as usize)
+    Some(match name {
+        b"dlsym" => go_dlsym as *const () as usize,
+        b"pthread_key_create" => go_key_create as *const () as usize,
+        _ => return None,
+    })
+}
+
+/// How many keys glibc keeps in its `struct pthread` (`PTHREAD_KEY_2NDLEVEL_SIZE`).
+const KEYS_IN_THREAD: c_uint = 32;
+
+/// No reserved key (none taken yet, or already handed out).
+const NO_KEY: u32 = u32::MAX;
+
+/// The key [`reserve_key`] took for a Go runtime's `inittls`.
+static RESERVED: AtomicU32 = AtomicU32::new(NO_KEY);
+
+/// Takes a key whose values glibc keeps at the thread pointer, for [`go_key_create`]. Called
+/// once, before app code runs; keeps nothing if glibc gives a higher key.
+pub(crate) fn reserve_key() {
+    let mut key: c_uint = 0;
+    // SAFETY: `key` is a valid out pointer; no destructor.
+    if unsafe { libc::pthread_key_create(&mut key, None) } != 0 {
+        return;
+    }
+    if key < KEYS_IN_THREAD {
+        RESERVED.store(key, Ordering::Release);
+    } else {
+        // SAFETY: the key just created, unused.
+        unsafe { libc::pthread_key_delete(key) };
+    }
+}
+
+/// `pthread_key_create`: the reserved key for the first call without a destructor (bionic's
+/// and glibc's keys are both 32-bit and both start with no value on every thread).
+///
+/// # Safety
+/// `key` is a valid out pointer.
+unsafe extern "C" fn go_key_create(
+    key: *mut c_uint,
+    destructor: Option<unsafe extern "C" fn(*mut c_void)>,
+) -> c_int {
+    if destructor.is_none() {
+        let reserved = RESERVED.swap(NO_KEY, Ordering::AcqRel);
+        if reserved != NO_KEY {
+            // SAFETY: per the contract.
+            unsafe { *key = reserved };
+            return 0;
+        }
+    }
+    // SAFETY: per the contract.
+    unsafe { libc::pthread_key_create(key, destructor) }
 }
 
 /// `dlsym`, without `android_get_device_api_level`.
