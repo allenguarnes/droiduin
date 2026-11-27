@@ -43,7 +43,10 @@
 #    action item and an overflow item (popup over the overflow button) reach
 #    onOptionsItemSelected. Headless, standalone Toolbars (-Dpopup.toolbar=1) log their
 #    children's bounds, the height of an empty (and an empty collapsible) toolbar, and how many
-#    ifRoom items get action buttons at 360 and 600 dp.
+#    ifRoom items get action buttons at 360 and 600 dp. Headless, the window decor
+#    (-Dpopup.decor=<mode>, DecorCheck): screen_toolbar's hierarchy and bounds with the
+#    action bar, hidden and in overlay mode; screen_title for a title without an action bar;
+#    FrameLayout foreground padding.
 # 5. Picker dialogs, live: the DatePickerDialog (calendar) takes a tapped day, the next month,
 #    another day and a year from its year list, and OK delivers that date; the TimePickerDialog
 #    takes an hour and a minute tapped on its clock and PM, then (again) an hour and minute
@@ -515,6 +518,47 @@ for want in "toolbar full 420x56" "toolbar full ImageButton 0 0 56 56" \
     "toolbar empty height 56" "toolbar collapsible height 0" "toolbar actions 360dp 2 600dp 3"; do
     grep -q "^D/Popup: $want\$" "$root/toolbar.log" || fail "toolbar: $want" "$root/toolbar.log"
 done
+# The window decor as AOSP's PhoneWindow builds it (DecorCheck, headless, 420x900 at density
+# 1). Theme.DeviceDefault.Light's action bar gets screen_toolbar: an ActionBarOverlayLayout
+# with the content under the ActionBarContainer (56 dp, actionBarSize) holding the Toolbar and
+# the gone ActionBarContextView; ActionBar.hide() animates the container away, then it is
+# gone and the content fills the window. FEATURE_ACTION_BAR_OVERLAY lays the content under
+# the bar, which keeps its elevation shadow. Theme.Light (a title, no action bar) gets
+# screen_title: the action mode stub, the 25 dp title bar (windowTitleSize, gray title_bar
+# background whose padding insets the title) and the content. A FrameLayout takes its
+# fill-gravity foreground's padding (10, 20, 30, 40) as AOSP's does: its single match_parent
+# child is measured inside the view's own padding and placed at the foreground's.
+for mode in toolbar overlay title foreground; do
+    DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+        -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 -J-Dpopup.decor=$mode \
+        $(case $mode in overlay|title) echo "-J-Ddroiduin.snapshot=$PWD/$root/decor-$mode.png" ;; esac) \
+        "$apk" > "$root/decor-$mode.log" 2>&1 || fail "headless decor $mode run" "$root/decor-$mode.log"
+done
+check_decor() {
+    mode=$1
+    shift
+    for want in "$@"; do
+        grep -q "^D/Popup: decor $want\$" "$root/decor-$mode.log" ||
+            fail "decor $mode: $want" "$root/decor-$mode.log"
+    done
+}
+check_decor toolbar "0 DecorView 0 0 420 900" \
+    "1 ActionBarOverlayLayout#decor_content_parent 0 0 420 900" \
+    "2 FrameLayout#content 0 56 420 900" "2 ActionBarContainer#action_bar_container 0 0 420 56" \
+    "3 Toolbar#action_bar 0 0 420 56" "4 TextView 16 14 69 42" \
+    "3 ActionBarContextView#action_context_bar 0 0 0 0 gone" \
+    "hidden showing=false container=8 content 0"
+check_decor overlay "2 FrameLayout#content 0 0 420 900" \
+    "2 ActionBarContainer#action_bar_container 0 0 420 56" "3 Toolbar#action_bar 0 0 420 56"
+check_decor title "1 LinearLayout 0 0 420 900" "2 ViewStub#action_mode_bar_stub 0 0 0 0 gone" \
+    "2 FrameLayout 0 0 420 25" "3 TextView#title 6 1 414 23" "2 FrameLayout#content 0 25 420 900"
+check_decor foreground "foreground child 10 20 430 864"
+# Overlay: the bar's surface, its shadow over the content, the title's D; screen_title: the
+# gray title bar, its white title text, the white content.
+java "$root/Probe.java" "$root/decor-overlay.png" 300 30 "#f1f0f7" 2 300 58 "#e7e6ec" 3 \
+    300 200 "#eeedf4" 2 22 22 "#1a1b20" 40 || fail "decor overlay snapshot" "$root/decor-overlay.log"
+java "$root/Probe.java" "$root/decor-title.png" 300 12 "#8a8a8a" 4 8 12 "#fafafa" 40 \
+    300 100 "#ffffff" 2 || fail "decor title snapshot" "$root/decor-title.log"
 bar=$root/actionbar-live.log
 cat > "$root/steps-actionbar" <<STEPS
 wait-log "^I/Window: First frame on screen" 30000
@@ -884,7 +928,7 @@ fi
 shown=$(sed -n 's/^D\/Popup: toast hidden after \([0-9]*\) ms$/\1/p' "$log")
 [ "$shown" -ge 1900 ] && [ "$shown" -le 2600 ] || fail "toast shown for $shown ms" "$log"
 echo "ok: popup (headless dialog snapshot; dialog centered/dim/OK/Escape/outside click, dialog typing and Spinner popup, menu item/Escape, popup outside" \
-    "click, context menu item/Escape, right-click context menu, toast ${shown} ms; media controller headless/live; popup screen locations headless/live; FixedSize dialog size, dialog-themed activity window headless/live; dialog from onCreate; action bar" \
+    "click, context menu item/Escape, right-click context menu, toast ${shown} ms; media controller headless/live; popup screen locations headless/live; FixedSize dialog size, dialog-themed activity window headless/live; dialog from onCreate; action bar; window decor layouts" \
     "snapshot, up/action/overflow item; date picker day/month/year, time picker clock and text input; wrapped dialog 320 dp;" \
     "preferences: defaults, inflation, listeners, dependency, headers, list dialog, nested screen, ringtone, Back, two panes;" \
     "permission dialog answers)"

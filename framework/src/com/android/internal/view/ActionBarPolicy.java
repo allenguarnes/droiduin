@@ -13,21 +13,28 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+
 // Derived from AOSP frameworks/base/core/java/com/android/internal/view/ActionBarPolicy.java @ android-15.0.0_r36
 
 package com.android.internal.view;
 
 import android.content.Context;
 import android.content.res.Configuration;
+import android.content.res.Resources;
+import android.content.res.TypedArray;
+import android.os.Build;
 
 
 /**
  * Allows components to query for various configuration policy decisions
  * about how the action bar should lay out and behave on the current device.
- * (Only the queries {@link android.widget.ActionMenuPresenter} makes; AOSP's tab and home
- * button queries serve the legacy action bar, which this framework does not have.)
  */
 public class ActionBarPolicy {
+    /** {@code com.android.internal.R.styleable.ActionBar}, resolved from framework-res by name. */
+    private static final droiduin.view.PrivateRes.Styleable STYLEABLE_ACTIONBAR =
+            droiduin.view.PrivateRes.styleable(android.content.res.Resources.getSystem(),
+                    "height");
+
     private Context mContext;
 
     public static ActionBarPolicy get(Context context) {
@@ -67,5 +74,46 @@ public class ActionBarPolicy {
 
     public int getEmbeddedMenuWidthLimit() {
         return mContext.getResources().getDisplayMetrics().widthPixels / 2;
+    }
+
+    public boolean hasEmbeddedTabs() {
+        final int targetSdk = mContext.getApplicationInfo().targetSdkVersion;
+        if (targetSdk >= Build.VERSION_CODES.JELLY_BEAN) {
+            return mContext.getResources().getBoolean(droiduin.view.PrivateRes.id("bool", "action_bar_embed_tabs"));
+        }
+
+        // The embedded tabs policy changed in Jellybean; give older apps the old policy
+        // so they get what they expect.
+        final Configuration configuration = mContext.getResources().getConfiguration();
+        final int width = configuration.screenWidthDp;
+        final int height = configuration.screenHeightDp;
+        return configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+                width >= 480 || (width >= 640 && height >= 480);
+    }
+
+    public int getTabContainerHeight() {
+        TypedArray a = mContext.obtainStyledAttributes(null, STYLEABLE_ACTIONBAR.ids,
+                android.R.attr.actionBarStyle, 0);
+        int height = a.getLayoutDimension(STYLEABLE_ACTIONBAR.index("height"), 0);
+        Resources r = mContext.getResources();
+        if (!hasEmbeddedTabs()) {
+            // Stacked tabs; limit the height
+            height = Math.min(height,
+                    r.getDimensionPixelSize(droiduin.view.PrivateRes.id("dimen", "action_bar_stacked_max_height")));
+        }
+        a.recycle();
+        return height;
+    }
+
+    public boolean enableHomeButtonByDefault() {
+        // Older apps get the home button interaction enabled by default.
+        // Newer apps need to enable it explicitly.
+        return mContext.getApplicationInfo().targetSdkVersion <
+                Build.VERSION_CODES.ICE_CREAM_SANDWICH;
+    }
+
+    public int getStackedTabMaxWidth() {
+        return mContext.getResources().getDimensionPixelSize(
+                droiduin.view.PrivateRes.id("dimen", "action_bar_stacked_tab_max_width"));
     }
 }

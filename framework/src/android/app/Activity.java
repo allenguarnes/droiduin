@@ -1053,8 +1053,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
                     + "by the window decor. Do not request Window.FEATURE_ACTION_BAR and set "
                     + "android:windowActionBar to false in your theme to use a Toolbar instead.");
         }
-        mActionBar = p0 == null ? null : new droiduin.view.ToolbarActionBar(p0,
-                mWindow.titleOrLabel(), this, false);
+        mActionBar = p0 == null ? null : new com.android.internal.app.ToolbarActionBar(p0,
+                mWindow.titleOrLabel(), this);
     }
     public void setAllowCrossUidActivitySwitchFromBelow(boolean p0) {
         throw new droiduin.NotImplemented("android.app.Activity#setAllowCrossUidActivitySwitchFromBelow(boolean)");
@@ -1506,7 +1506,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     /** The window; its decor view is added to a ViewRoot when the Activity first resumes. */
     private droiduin.view.PhoneWindow mWindow;
     /** The bar of the toolbar given to {@link #setActionBar}. */
-    private droiduin.view.ToolbarActionBar mActionBar;
+    private com.android.internal.app.ToolbarActionBar mActionBar;
     private droiduin.view.ViewRoot mViewRoot;
     private final FragmentManagerImpl mFragments = new FragmentManagerImpl(this);
     /** Fragments' pending requests by the code they travel under ({@link #fragmentRequest}). */

@@ -1,0 +1,119 @@
+package com.example.popup;
+
+import android.app.ActionBar;
+import android.app.Activity;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.InsetDrawable;
+import android.util.Log;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
+import android.view.Window;
+import android.widget.FrameLayout;
+
+/**
+ * The window decor as AOSP's PhoneWindow builds it (-Dpopup.decor=<mode>, headless). Logs
+ * "decor <depth> <class>[#<id>] <left> <top> <right> <bottom>" for every view from the decor
+ * down to the content, after the first layout:
+ * <ul>
+ * <li>{@code toolbar}: Theme.DeviceDefault.Light, whose action bar gets screen_toolbar
+ *     (ActionBarOverlayLayout, the content under the ActionBarContainer and its Toolbar);
+ *     then {@code ActionBar.hide()}, and after its animation "decor hidden showing=<b>
+ *     container=<visibility> content <top>";</li>
+ * <li>{@code overlay}: the same with FEATURE_ACTION_BAR_OVERLAY (the content under the bar);
+ *     </li>
+ * <li>{@code title}: Theme.Light, a title and no action bar: screen_title's title bar;</li>
+ * <li>{@code foreground}: a FrameLayout whose fill-gravity foreground has padding (10, 20,
+ *     30, 40) lays its child out inside it: "decor foreground child <l> <t> <r> <b>".</li>
+ * </ul>
+ * Then finishes.
+ */
+final class DecorCheck {
+    private static final String TAG = "Popup";
+
+    private DecorCheck() {}
+
+    /** Before {@code super.onCreate}: the mode's theme. */
+    static void theme(Activity activity, String mode) {
+        if (mode.equals("title")) {
+            activity.setTheme(android.R.style.Theme_Light);
+        } else {
+            activity.setTheme(android.R.style.Theme_DeviceDefault_Light);
+        }
+    }
+
+    static void run(final Activity activity, final String mode) {
+        if (mode.equals("overlay")) {
+            activity.requestWindowFeature(Window.FEATURE_ACTION_BAR_OVERLAY);
+        }
+        final FrameLayout content = new FrameLayout(activity);
+        final View child = new View(activity);
+        content.addView(child, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (mode.equals("foreground")) {
+            content.setForeground(new InsetDrawable(new ColorDrawable(0x40000000),
+                    10, 20, 30, 40));
+            // AOSP's FrameLayout takes the foreground's padding when its gravity becomes FILL.
+            content.setForegroundGravity(Gravity.TOP);
+            content.setForegroundGravity(Gravity.FILL);
+        }
+        activity.setTitle("Decor");
+        activity.setContentView(content);
+        final View decor = activity.getWindow().getDecorView();
+        content.getViewTreeObserver().addOnGlobalLayoutListener(
+                new ViewTreeObserver.OnGlobalLayoutListener() {
+                    @Override
+                    public void onGlobalLayout() {
+                        content.getViewTreeObserver().removeOnGlobalLayoutListener(this);
+                        if (mode.equals("foreground")) {
+                            Log.d(TAG, "decor foreground child " + child.getLeft() + " "
+                                    + child.getTop() + " " + child.getRight() + " "
+                                    + child.getBottom());
+                            activity.finish();
+                            return;
+                        }
+                        log(decor, 0);
+                        if (!mode.equals("toolbar")) {
+                            activity.finish();
+                            return;
+                        }
+                        final ActionBar bar = activity.getActionBar();
+                        bar.hide();
+                        decor.postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                final View container = decor.findViewById(
+                                        activity.getResources().getIdentifier(
+                                                "action_bar_container", "id", "android"));
+                                final View frame = decor.findViewById(android.R.id.content);
+                                Log.d(TAG, "decor hidden showing=" + bar.isShowing()
+                                        + " container=" + container.getVisibility()
+                                        + " content " + frame.getTop());
+                                activity.finish();
+                            }
+                        }, 1000);
+                    }
+                });
+    }
+
+    private static void log(View view, int depth) {
+        String id = "";
+        if (view.getId() != View.NO_ID) {
+            try {
+                id = "#" + view.getResources().getResourceEntryName(view.getId());
+            } catch (android.content.res.Resources.NotFoundException e) {
+                id = "#" + view.getId();
+            }
+        }
+        Log.d(TAG, "decor " + depth + " " + view.getClass().getSimpleName() + id + " "
+                + view.getLeft() + " " + view.getTop() + " " + view.getRight() + " "
+                + view.getBottom() + (view.getVisibility() == View.GONE ? " gone" : ""));
+        if (view instanceof ViewGroup && view.getId() != android.R.id.content) {
+            final ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                log(group.getChildAt(i), depth + 1);
+            }
+        }
+    }
+}

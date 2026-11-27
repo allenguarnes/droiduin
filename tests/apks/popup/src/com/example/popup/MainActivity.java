@@ -46,7 +46,7 @@ import android.widget.Toast;
  * a DatePickerDialog (on 2025-03-14) or a 12-hour TimePickerDialog (at 9:30) opens from
  * onCreate; the date or time OK delivers is logged. With -Dpopup.prefs=probe or =live it
  * starts {@link PrefsActivity} instead and finishes. With -Dpopup.toolbar=1 it runs
- * {@link ToolbarCheck} instead. With -Dpopup.media=1 a MediaController
+ * {@link ToolbarCheck} instead, with -Dpopup.decor=<mode> {@link DecorCheck}. With -Dpopup.media=1 a MediaController
  * anchored to the content runs through {@link #showMediaController} and stays up; with
  * -Dpopup.media=live it is only shown, for real input. With -Dpopup.location=1 a drop-down
  * PopupWindow, a popup nested in it and one at a fixed place log their content views' screen
@@ -70,7 +70,15 @@ public class MainActivity extends Activity {
         if (actionBar) {
             setTheme(android.R.style.Theme_Material_Light);
         }
+        final String decor = System.getProperty("popup.decor");
+        if (decor != null) {
+            DecorCheck.theme(this, decor);
+        }
         super.onCreate(savedInstanceState);
+        if (decor != null) {
+            DecorCheck.run(this, decor);
+            return;
+        }
         if (System.getProperty("popup.toolbar") != null) {
             ToolbarCheck.run(this);
             return;
