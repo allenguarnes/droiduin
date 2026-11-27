@@ -148,7 +148,7 @@ wait 1500
 type Abc
 wait 1000
 screenshot $d/typed.png
-expect-pixel 88 462 #333339 40
+expect-pixel 101 462 #1a1b20 40
 expect-pixel 130 462 #e8e7ef 8
 click 248 538
 wait 1500
