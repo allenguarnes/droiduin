@@ -10,7 +10,8 @@
 #   reads its password, user data and a token it cached; the authenticator is found by type
 #   from the install-time component index (its type a string resource); then adds carol from
 #   its own activity through its authenticator, whose activity runs in another of its
-#   processes (the authenticator response crossing between the app's processes);
+#   processes (the authenticator response crossing between the app's processes); and gets
+#   the result of an activity of another of its processes it started for one;
 # - the owner lists ada for the client although the client doesn't see it (AOSP
 #   getAccountsByTypeForPackage includes user-managed hidden accounts; microG's account
 #   provider answers Google's apps this way), and the client gets none of the owner's type
@@ -106,7 +107,8 @@ D/AccountsAuth: password secret data v token cached-ada
 D/AccountsAuth: authenticator com.example.accounts.auth custom false label true
 D/AccountsAuth: accounts 1 visibility client 4 listed for client 1
 D/AccountsAuth: addAccount com.example.accounts from com.example.accounts.auth
-D/AccountsAuth: in-app added carol accounts 2" \
+D/AccountsAuth: in-app added carol accounts 2
+D/AccountsAuth: in-app consent 3 result -1 retry true" \
     "$(grep -e '^D/AccountsAuth: ' -e '^E/' "$t/setup.log")"
 
 run client com.example.accounts.client

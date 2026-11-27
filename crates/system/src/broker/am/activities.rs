@@ -6,14 +6,16 @@
 //! Android 12+'s App Links, else to nothing, which leaves it to the browser), checks `exported` and `android:permission`, and asks
 //! the target's process to start the activity ([`SCHEDULE_ACTIVITY`](super::SCHEDULE_ACTIVITY),
 //! starting the app in the background if needed, with the caller's display environment, which
-//! then opens its window). A process that runs without a display (started for a headless
+//! then opens its window), in the process its `android:process` names, as the app's own
+//! starts do. A process that runs without a display (started for a headless
 //! caller, or in the background) gets a connection to the caller's Wayland display with the
 //! start (`Broker::am_call_thread`), so its window opens there as an Android process shows an
 //! activity whenever one starts in it. For a result,
 //! the caller passes a result receiver; the target's framework sends the activity's result
 //! ([`ACTIVITY_RESULT`](super::ACTIVITY_RESULT)) and the broker hands it to the receiver
 //! ([`SEND_RESULT`](super::SEND_RESULT)). If the target's process dies first, the caller gets
-//! `RESULT_CANCELED`, as on Android. A start from an app in the background is blocked
+//! `RESULT_CANCELED`, as on Android. An app's start for a result of its own activity in
+//! another of its processes comes here too: results don't cross its processes otherwise. A start from an app in the background is blocked
 //! unless an exemption applies (`background`).
 
 use std::os::fd::OwnedFd;
@@ -40,6 +42,8 @@ pub(crate) struct ResultTo {
     node: Id,
     request_code: i32,
     target_package: String,
+    /// The process key ([`proc_key`](super::proc_key)) of the activity's process.
+    target_proc: String,
     /// The process the start went to (`None` while it starts).
     pub target_conn: Option<Id>,
 }
@@ -126,7 +130,13 @@ impl Broker {
         request_code: i32,
     ) {
         self.am_grant_intent(caller, package, intent);
-        let target_conn = self.am.procs.get(package).and_then(|p| p.conn);
+        // The activity's process, as the app's own starts choose it.
+        let packages = &self.am.packages;
+        let key = packages
+            .get(package)
+            .and_then(|p| Some((p, p.index.component(Kind::Activity, class)?)))
+            .map_or_else(|| package.to_owned(), |(p, c)| super::proc_key(p, c));
+        let target_conn = self.am.procs.get(&key).and_then(|p| p.conn);
         let result = result_node.map(|node| {
             self.am_hold(node);
             self.am.results.insert(ResultTo {
@@ -134,6 +144,7 @@ impl Broker {
                 node,
                 request_code,
                 target_package: package.to_owned(),
+                target_proc: key.clone(),
                 target_conn,
             })
         });
@@ -147,7 +158,7 @@ impl Broker {
         head.string(Some(&caller.package)).string(Some(class));
         let display = self.am_display_env(caller.conn);
         self.am_schedule_for(
-            package,
+            &key,
             Outgoing {
                 code: SCHEDULE_ACTIVITY,
                 data: head.data,
@@ -211,24 +222,24 @@ impl Broker {
         Some(Vec::new())
     }
 
-    /// The process of `package` attached as `conn`: results of starts made before it came
+    /// The process of key `key` attached as `conn`: results of starts made before it came
     /// are now its.
-    pub(super) fn am_results_attached(&mut self, package: &str, conn: Id) {
+    pub(super) fn am_results_attached(&mut self, key: &str, conn: Id) {
         for (_, x) in self.am.results.iter_mut() {
-            if x.target_package == package && x.target_conn.is_none() {
+            if x.target_proc == key && x.target_conn.is_none() {
                 x.target_conn = Some(conn);
             }
         }
     }
 
-    /// The target process `conn` of `package` died (or, `None`, never started): its
+    /// The target process `conn` of key `key` died (or, `None`, never started): its
     /// callers get `RESULT_CANCELED`.
-    pub(super) fn am_results_failed(&mut self, package: &str, conn: Option<Id>) {
+    pub(super) fn am_results_failed(&mut self, key: &str, conn: Option<Id>) {
         let ids: Vec<Id> = self
             .am
             .results
             .iter()
-            .filter(|(_, x)| x.target_package == package && x.target_conn == conn)
+            .filter(|(_, x)| x.target_proc == key && x.target_conn == conn)
             .map(|(id, _)| id)
             .collect();
         for id in ids {

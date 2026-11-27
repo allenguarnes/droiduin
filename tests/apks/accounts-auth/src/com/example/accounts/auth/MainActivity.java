@@ -11,7 +11,8 @@ import java.util.Map;
 
 /**
  * Setup: the owner adds ada explicitly, with a password, user data and a cached token, then
- * carol through its own authenticator from this activity (AuthActivity, in another process).
+ * carol through its own authenticator from this activity (AuthActivity, in another process),
+ * then starts ConsentActivity (in another process too) for its result.
  * First, the reflection microG's DroidGuard does (Android has no module encapsulation): a
  * private field of a core class (the AndroidKeyStore {@code KeyStore}'s {@code keyStoreSpi}),
  * and an entry put in the hidden {@code ServiceManager.sCache}, which getService then answers.
@@ -53,8 +54,17 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 log("in-app add failed " + e);
             }
-            finish();
+            startActivityForResult(new android.content.Intent(this, ConsentActivity.class)
+                    .putExtra(AccountManager.KEY_ACCOUNT_NAME, "ada")
+                    .putExtra(AccountManager.KEY_AUTHTOKEN, "consent-in-app"), 3);
         }, null);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, android.content.Intent data) {
+        log("in-app consent " + requestCode + " result " + resultCode + " retry "
+                + (data != null && data.getBooleanExtra("retry", false)));
+        finish();
     }
 
     private static String keyStoreSpi() {

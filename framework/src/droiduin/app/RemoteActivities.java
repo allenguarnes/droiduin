@@ -7,7 +7,8 @@ import android.os.Parcel;
 
 /**
  * Starting another app's activity through droiduin-system's activity manager
- * ({@link AmClient}), for an intent no activity of this app takes. For
+ * ({@link AmClient}), for an intent no activity of this app takes, and this app's own activity
+ * of another of its processes started for a result ({@link ActivityTask}). For
  * {@code startActivityForResult} the caller passes a {@link ResultTo} binder; the broker
  * calls it with the activity's result (or {@code RESULT_CANCELED} if the other app's process
  * died first), which the caller gets in {@code onActivityResult}. The other side runs in
