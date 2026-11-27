@@ -2,6 +2,8 @@ package com.example.codec;
 
 import android.app.Activity;
 import android.content.res.AssetFileDescriptor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.SurfaceTexture;
 import android.media.MediaCodec;
 import android.media.MediaExtractor;
@@ -36,6 +38,10 @@ import java.util.concurrent.atomic.AtomicLong;
  * preloaded players do: every {@code -Dplayback.swipe} ms (default 1000) the oldest is released
  * and a new one decodes the first half second of the next of the {@code surf-*} assets. The
  * summary then counts the decoders made ({@code preloaded=}).
+ *
+ * <p>With {@code -Dplayback.churn=N}, N more threads allocate and free native memory as a
+ * feed app's image code does ({@link #churn}); the summary counts their bitmaps
+ * ({@code churned=}).
  */
 public class PlaybackActivity extends Activity {
     private static final String TAG = "Playback";
@@ -51,6 +57,7 @@ public class PlaybackActivity extends Activity {
     private volatile Surface mSurface;
     private volatile boolean mPlaying = true;
     private final AtomicInteger mPreloaded = new AtomicInteger();
+    private final AtomicLong mChurned = new AtomicLong();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -111,6 +118,20 @@ public class PlaybackActivity extends Activity {
                     Log.e(TAG, "preload failed", t);
                 }
             }, "PreloadTest").start();
+        }
+        int churn = Integer.getInteger("playback.churn", 0);
+        if (churn > 0) {
+            byte[] photo = photo();
+            for (int i = 0; i < churn; i++) {
+                int id = i;
+                new Thread(() -> {
+                    try {
+                        churn(id, churn, photo);
+                    } catch (Throwable t) {
+                        Log.e(TAG, "churn failed", t);
+                    }
+                }, "ChurnTest-" + i).start();
+            }
         }
         new Thread(() -> {
             try {
@@ -237,7 +258,8 @@ public class PlaybackActivity extends Activity {
         mPlaying = false;
         Log.d(TAG, "summary view=" + (surfaceView ? "surface" : "texture") + " seconds="
                 + seconds + " released=" + released + " shown=" + mShown.get() + " dropped="
-                + dropped + " preloaded=" + mPreloaded.get() + " heapMaxKb=" + maxHeap + " heapMeanKb="
+                + dropped + " preloaded=" + mPreloaded.get() + " churned=" + mChurned.get()
+                + " heapMaxKb=" + maxHeap + " heapMeanKb="
                 + sumHeap / Math.max(1, samples) + " rssMaxKb=" + maxRss + " rssMeanKb="
                 + sumRss / Math.max(1, samples) + " cpuPct="
                 + (cpuTicks() - cpu0) / Math.max(1, seconds) + " latencyMeanUs="
@@ -301,6 +323,90 @@ public class PlaybackActivity extends Activity {
         }
         ex.release();
         return c;
+    }
+
+    /** A 1080x1920 JPEG with detail in it (a feed's photo). */
+    private static byte[] photo() {
+        int w = 1080, h = 1920;
+        int[] px = new int[w * h];
+        java.util.Random r = new java.util.Random(1);
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                px[y * w + x] = 0xff000000 | (x * 255 / w) << 16 | (y * 255 / h) << 8
+                        | r.nextInt(64);
+            }
+        }
+        Bitmap b = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888);
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        b.compress(Bitmap.CompressFormat.JPEG, 80, out);
+        b.recycle();
+        return out.toByteArray();
+    }
+
+    /**
+     * One of {@code threads} threads that allocate and free native memory as a feed app's
+     * image code does while the video plays: bitmaps of thumbnail size (4 KB to 250 KB, most
+     * recycled soon, one in 16 kept much longer, as avatars and cached thumbnails are), of
+     * screen-part size (0.4 to 2 MB) and decoded photos ({@code photo} at sample size 1, 2 or
+     * 4: 8 MB, 2 MB, 0.5 MB), plus, now and then, direct buffers of 1 to 64 KB that the collector frees. The
+     * threads' live bitmaps together swing between 15 and 75 MB every 8 s.
+     */
+    private void churn(int id, int threads, byte[] photo) {
+        java.util.Random r = new java.util.Random(id);
+        java.util.ArrayList<Bitmap> live = new java.util.ArrayList<>();
+        java.util.ArrayDeque<Bitmap> kept = new java.util.ArrayDeque<>();
+        ByteBuffer[] buffers = new ByteBuffer[64];
+        long liveBytes = 0;
+        while (mPlaying) {
+            long phase = (SystemClock.uptimeMillis() / 1000 + id) % 8;
+            long cap = (phase < 4 ? 75L << 20 : 15L << 20) / threads;
+            int kind = r.nextInt(100);
+            Bitmap b;
+            if (kind < 60) {
+                b = Bitmap.createBitmap(32 + r.nextInt(220), 32 + r.nextInt(220),
+                        Bitmap.Config.ARGB_8888);
+                b.eraseColor(0xff000000 | r.nextInt());
+                if (r.nextInt(16) == 0) {
+                    kept.addLast(b);
+                    if (kept.size() > 40) {
+                        kept.removeFirst().recycle();
+                    }
+                    b = null;
+                }
+            } else if (kind < 85) {
+                b = Bitmap.createBitmap(320 + r.nextInt(400), 320 + r.nextInt(400),
+                        Bitmap.Config.ARGB_8888);
+                b.eraseColor(0xff000000 | r.nextInt());
+            } else {
+                BitmapFactory.Options o = new BitmapFactory.Options();
+                o.inSampleSize = 1 << r.nextInt(3);
+                b = BitmapFactory.decodeByteArray(photo, 0, photo.length, o);
+            }
+            if (b != null) {
+                live.add(b);
+                liveBytes += b.getAllocationByteCount();
+            }
+            while (liveBytes > cap && !live.isEmpty()) {
+                int i = r.nextInt(live.size());
+                Bitmap old = live.set(i, live.get(live.size() - 1));
+                live.remove(live.size() - 1);
+                liveBytes -= old.getAllocationByteCount();
+                old.recycle();
+            }
+            if (r.nextInt(8) == 0) {
+                ByteBuffer direct = ByteBuffer.allocateDirect(1024 + r.nextInt(63 << 10));
+                direct.put(0, (byte) 1);
+                buffers[r.nextInt(buffers.length)] = direct;
+            }
+            mChurned.incrementAndGet();
+            SystemClock.sleep(1 + r.nextInt(3));
+        }
+        for (Bitmap b : live) {
+            b.recycle();
+        }
+        for (Bitmap b : kept) {
+            b.recycle();
+        }
     }
 
     /** Resident kB of the {@code [heap]} mapping (glibc's main arena). */

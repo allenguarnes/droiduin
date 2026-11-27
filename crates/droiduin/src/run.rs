@@ -432,6 +432,15 @@ pub fn run(args: &[String]) -> Result<()> {
 /// playing one (the codec test's PlaybackActivity, 30 s): free memory kept 194-271 -> 12-17
 /// MB; NewPipe playing: 85 -> 45 MB, RSS 370 -> 355. Decode and render times per frame, CPU
 /// and scroll frame times (`tests/bench/scroll.sh`) unchanged.
+///
+/// Measured and not adopted, on video playing beside decoders replaced each second and twelve
+/// threads churning bitmaps and direct buffers (`tests/bench/churn.sh`, 120 s, resident
+/// 531-546 MB as is): 2, 4 or glibc's own number of arenas (541, 534, 518 MB, the last with
+/// trims of up to 95 ms), own mappings from 128, 64 or 32 KiB (531, 521, 522 MB),
+/// `M_TRIM_THRESHOLD` 128 KiB with no `M_TOP_PAD` (549 MB): all within the spread between
+/// runs. The VM's trim every 5 s (`VM_FLAGS`) is what keeps freed arena memory from staying
+/// resident (575 MB without it; every second: 553 MB). jemalloc and tcmalloc preloaded, as
+/// packaged: 998 and 816 MB.
 fn tune_malloc() {
     // SAFETY: plain libc calls with valid parameters; no other thread runs yet.
     unsafe {
