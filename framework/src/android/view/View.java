@@ -4482,6 +4482,19 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
 
         @Override
+        public void drawRoot(View root, Canvas canvas) {
+            // AOSP ThreadedRenderer.updateViewTreeDisplayList.
+            root.mPrivateFlags |= PFLAG_DRAWN;
+            root.mRecreateDisplayList = (root.mPrivateFlags & PFLAG_INVALIDATED) != 0;
+            root.mPrivateFlags &= ~PFLAG_INVALIDATED;
+            final android.graphics.RenderNode node = root.updateDisplayListIfDirty();
+            root.mRecreateDisplayList = false;
+            canvas.enableZ();
+            canvas.drawRenderNode(node);
+            canvas.disableZ();
+        }
+
+        @Override
         public void dispatchAttachedToWindow(View root, AttachInfo info) {
             root.dispatchAttachedToWindow(info, VISIBLE);
         }

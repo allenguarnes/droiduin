@@ -49,11 +49,11 @@ import java.util.HashSet;
  * {@code FLAG_DIM_BEHIND}), and input reaches it in its own coordinates, so a press outside it
  * is out of its bounds, as on Android, where a touch-modal window gets those too.
  *
- * <p>The root view's own render properties that hwui applies when the window's root node
- * draws it are applied here too: its outline clip ({@code windowClipToOutline}) and its
- * elevation shadow ({@code windowElevation}: 16 dp for Material dialogs), drawn around it into
- * the window's surface insets (see {@code droiduin.display.SubWindow}), lit by the frame's
- * light ({@link #beginLight}).
+ * <p>The root view draws through its render node in a reorder section, as hwui's root node
+ * draws it, so its render properties apply: its outline clip ({@code windowClipToOutline})
+ * and its elevation shadow ({@code windowElevation}: 16 dp for Material dialogs), drawn around
+ * it into the window's surface insets (see {@code droiduin.display.SubWindow}), lit by the
+ * frame's light ({@link #beginLight}).
  *
  * <p>An Activity window under a translucent one stays drawn: the translucent window's root
  * draws it first ({@link #setUnderlay}), in its own frames, sized as itself; the covered root
@@ -146,9 +146,6 @@ public final class ViewRoot implements ViewParent {
     private int mPlacedGravity;
     private int mPlacedX;
     private int mPlacedY;
-    /** The root view's outline, reused each frame ({@link #drawRootOutline}). */
-    private final android.graphics.Outline mRootOutline = new android.graphics.Outline();
-    private android.graphics.Path mRootClipPath;
 
     /**
      * The touch mode, as Android's is the display's (all windows here are on one): a window
@@ -254,8 +251,7 @@ public final class ViewRoot implements ViewParent {
         if (mParams == null || mView.getVisibility() == View.VISIBLE) {
             final int save = canvas.save();
             canvas.translate(mFrameLeft, mFrameTop);
-            drawRootOutline(canvas);
-            mView.draw(canvas);
+            ViewAccess.get().drawRoot(mView, canvas);
             canvas.restoreToCount(save);
         }
         if (mDimAmount > 0) {
@@ -899,70 +895,11 @@ public final class ViewRoot implements ViewParent {
      * window's top. A Wayland client can't know where its toplevel is on the screen, so the
      * task's window stands for the display (its size is the display size the app sees) and
      * the window's place is its place in it ({@code windowLeft}/{@code windowTop}: a dialog's,
-     * a popup's, a wrapped Activity window's). {@code ShadowLight.beginFrame} centers the light
-     * on a window of the width given, which puts it at that x.
+     * a popup's, a wrapped Activity window's). Its z is scaled with the display's smaller side.
      */
     private void beginLight() {
-        final android.content.Context context = mView.getContext();
-        final int displayWidth = context.getResources().getDisplayMetrics().widthPixels;
-        droiduin.graphics.ShadowLight.beginFrame(context,
-                displayWidth - 2 * mAttachInfo.windowLeft, mAttachInfo.windowTop);
-    }
-
-    /**
-     * The root view's outline properties as the window's root render node applies them when
-     * it draws the root (hwui, {@code ThreadedRenderer.updateRootDisplayList} with Z enabled):
-     * the elevation shadow, then the outline clip, which stays on {@code canvas} for the root's
-     * drawing. This is the shadow of a dialog's decor, drawn into its surface insets.
-     */
-    private void drawRootOutline(Canvas canvas) {
-        final float z = mView.getZ();
-        final boolean clip = mView.getClipToOutline();
-        final android.view.ViewOutlineProvider provider = mView.getOutlineProvider();
-        if ((z <= 0 && !clip) || provider == null || mView.getWidth() == 0) {
-            return;
-        }
-        final android.graphics.drawable.Drawable background = mView.getBackground();
-        if (background != null && provider == android.view.ViewOutlineProvider.BACKGROUND) {
-            // The bounds View.drawBackground gives it; hwui reads the outline after the root
-            // has drawn, with them set, and so must its first frame here.
-            background.setBounds(0, 0, mView.getWidth(), mView.getHeight());
-        }
-        final android.graphics.Outline outline = mRootOutline;
-        outline.setEmpty();
-        outline.setAlpha(1f);
-        provider.getOutline(mView, outline);
-        if (outline.isEmpty()) {
-            return;
-        }
-        final float casterAlpha = mView.getAlpha() * outline.getAlpha();
-        if (z > 0 && casterAlpha > 0) {
-            final droiduin.graphics.ShadowLight light =
-                    droiduin.graphics.ShadowLight.of(mView.getContext());
-            canvas.drawShadow(outline, z, droiduin.graphics.ShadowLight.frameX(),
-                    droiduin.graphics.ShadowLight.frameY(), light.z, light.radius,
-                    droiduin.graphics.ShadowLight.scaleAlpha(mView.getOutlineAmbientShadowColor(),
-                            light.ambientAlpha * casterAlpha),
-                    droiduin.graphics.ShadowLight.scaleAlpha(mView.getOutlineSpotShadowColor(),
-                            light.spotAlpha * casterAlpha),
-                    casterAlpha < 1f);
-        }
-        if (clip && outline.canClip()) {
-            if (outline.mMode == android.graphics.Outline.MODE_PATH) {
-                canvas.clipPath(outline.mPath);
-            } else if (outline.mRadius <= 0) {
-                canvas.clipRect(outline.mRect);
-            } else {
-                if (mRootClipPath == null) {
-                    mRootClipPath = new android.graphics.Path();
-                }
-                final android.graphics.Rect r = outline.mRect;
-                mRootClipPath.rewind();
-                mRootClipPath.addRoundRect(r.left, r.top, r.right, r.bottom, outline.mRadius,
-                        outline.mRadius, android.graphics.Path.Direction.CW);
-                canvas.clipPath(mRootClipPath);
-            }
-        }
+        droiduin.graphics.ShadowLight.beginWindowFrame(mView.getContext(),
+                mAttachInfo.windowLeft, mAttachInfo.windowTop);
     }
 
     /**

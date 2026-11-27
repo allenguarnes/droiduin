@@ -73,15 +73,6 @@ public final class ShadowLight {
         }
     }
 
-    /**
-     * {@link #beginWindowFrame} for a window {@code width} px wide centered horizontally on
-     * the display (an Activity window, a dialog).
-     */
-    public static void beginFrame(Context context, int width, int windowTop) {
-        int displayWidth = context.getResources().getDisplayMetrics().widthPixels;
-        beginWindowFrame(context, (displayWidth - width) / 2, windowTop);
-    }
-
     /** The frame light ({@link #beginWindowFrame}), or null before any window drew. */
     public static synchronized ShadowLight frameLight() {
         return sFrameLight;
