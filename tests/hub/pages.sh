@@ -14,7 +14,8 @@
 # lists the apps by their last run (never-run packages last, by name), and the grid view and
 # the order are kept in settings.toml.
 #
-# The Privacy page jumps to a section from the sidebar.
+# The Privacy page jumps to a section from the sidebar. The accent color colors the hub in
+# both modes, until "Use accent color" is turned off.
 #
 # Also checks the version: `droiduin-hub --version` says what `droiduin --version` does,
 # the workspace version with the short commit after it in a git checkout.
@@ -151,4 +152,29 @@ target/debug/wl-inject --size 1100x700 --log "$root/toc.log" --script "$root/toc
     grep '^hub:\|panicked' "$root/toc.log" >&2 || true
     exit 1
 }
+# The accent color: Google blue's Material 3 primary (light #445e91, dark #adc6ff) colors the
+# hub, in both modes, until "Use accent color" (on Appearance, at (990,604)) is turned off.
+printf '[droiduin]\nnight_mode = "dark"\naccent = "#4285F4"\n' > "$settings"
+shot accent-dark-developer 1100x700 developer
+grep -q '^hub: theme dark, primary #adc6ff$' "$root/accent-dark-developer.log" ||
+    { echo "FAIL: no accent in dark mode" >&2; exit 1; }
+printf '[droiduin]\nnight_mode = "light"\naccent = "#4285F4"\n' > "$settings"
+cat > "$root/accent.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait-log "^hub: theme light, primary #445e91$"
+wait 500
+screenshot $shots/accent-light-appearance.png
+click 990 604
+wait-log "^hub: theme light, primary neutral$"
+wait 500
+screenshot $shots/accent-off-appearance.png
+EOF
+# shellcheck disable=SC2086 # hub_env is a list of assignments
+target/debug/wl-inject --size 1100x700 --log "$root/accent.log" --script "$root/accent.steps" -- \
+    env $hub_env target/debug/droiduin-hub --page appearance || {
+    echo "FAIL: wl-inject failed (accent); hub log:" >&2
+    grep '^hub:\|panicked' "$root/accent.log" >&2 || true
+    exit 1
+}
+grep -qF 'hub_accent = "off"' "$settings" || { echo "FAIL: settings.toml lacks hub_accent" >&2; exit 1; }
 echo "ok: hub pages ($shots)"

@@ -252,6 +252,27 @@ impl Render for AppearancePage {
                             ),
                     ),
             )
+            .child(
+                ui::section("Droiduin Hub", "How this window looks.", cx).child(
+                    Card::new().child(
+                        Row::new("Use accent color")
+                            .description(
+                                "Buttons, switches, sliders and selections here take the \
+                                 accent color above. Off: black and gray.",
+                            )
+                            .control(
+                                Switch::new("hub-accent")
+                                    .accessibility_label("Use accent color")
+                                    .checked(crate::theme::uses_accent(store))
+                                    .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                        let on = *on;
+                                        eprintln!("hub: use accent color = {on}");
+                                        this.edit(cx, |s| crate::theme::set_uses_accent(s, on));
+                                    })),
+                            ),
+                    ),
+                ),
+            )
     }
 }
 

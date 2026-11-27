@@ -447,7 +447,7 @@ for pkg in com.example.hello org.example.two; do
 done
 # Run 9: speech and Natural voices. On Speech, the test voices' "Make default" is at
 # (956,381) once Natural voices are listed (before, the "Get Natural voices" offer's button
-# covers (856..1003,383)), the rate slider's track from x=752 to 952 at y=601 (802: 1.2), the
+# covers (856..1003,383), in the accent's dark primary #adc6ff: the run 1 settings), the rate slider's track from x=752 to 952 at y=601 (802: 1.2), the
 # voice menu at (955,540) with fake-tone at (930,601), Natural voices' "Manage in Components"
 # at (800,320) (beside their "Make default"); scrolled to the end, Listen is at (970,623). On Components opened at Natural
 # voices (scrolled to their entry's top), Download is at (408,278), Update (below the update
@@ -470,7 +470,7 @@ if command -v python3 > /dev/null; then
 wait-log "^hub: first frame" 20000
 wait-log "^hub: speech: engines .fake. default fake" 20000
 wait 300
-expect-pixel 856 383 #fafafa 8
+expect-pixel 856 383 #adc6ff 8
 screenshot $root/speech.png
 click 930 383
 wait-log "^hub: components: showing natural"
@@ -513,7 +513,7 @@ wait 500
 screenshot $root/components-removed.png
 click 67 254
 wait 1000
-expect-pixel 856 383 #fafafa 8
+expect-pixel 856 383 #adc6ff 8
 screenshot $root/speech-removed.png
 EOF
     saved_env=$hub_env

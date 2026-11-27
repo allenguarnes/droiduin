@@ -7,7 +7,7 @@
 //! (`play_services`: microG's accounts and settings; in the sidebar only while microG is
 //! installed), Developer, Components (`components`: the parts downloaded separately: the
 //! WebView engine, Natural voices and microG), About (`about`).
-//! The theme follows the effective night mode and font scale. Speech's "Get Natural voices"
+//! The theme follows the effective night mode, font scale and accent color (`theme`). Speech's "Get Natural voices"
 //! opens Components at Natural voices, and installing or removing them updates Speech.
 //!
 //! `droiduin-hub --install APK` opens the hub and installs `APK` as if it had been picked
@@ -46,6 +46,7 @@ mod prefs;
 mod privacy;
 mod running;
 mod sandbox;
+mod theme;
 mod toc;
 mod tts;
 mod ui;
@@ -55,14 +56,13 @@ mod windows;
 use std::{ffi::OsString, path::PathBuf};
 
 use gpui::{
-    App, AppContext as _, Application, Context, Entity, IntoElement, ParentElement as _, Pixels,
-    Render, Styled as _, Window, WindowOptions, div, px, size,
+    App, AppContext as _, Application, Context, Entity, IntoElement, ParentElement as _, Render,
+    Styled as _, Window, WindowOptions, div, px, size,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, Root, Theme, ThemeMode, h_flex,
     sidebar::{Sidebar, SidebarMenu, SidebarMenuItem},
 };
-use settings::NightMode;
 
 use crate::{
     about::AboutPage,
@@ -304,29 +304,6 @@ fn draw_now(window: &Window, cx: &mut App) {
     window.defer(cx, |window, cx| window.draw(cx).clear(cx));
 }
 
-/// The theme's unscaled text sizes (body, monospace), taken before the first scaling.
-#[derive(Clone, Copy)]
-struct BaseFontSizes(Pixels, Pixels);
-
-/// Follows the effective night mode and font scale. gpui-component sizes the window's rem
-/// from the theme's font size, so the scale applies to all text and the rem-based spacing
-/// around it.
-fn apply_theme(prefs: &Entity<Prefs>, base: BaseFontSizes, cx: &mut App) {
-    let effective = prefs.read(cx).effective();
-    let mode = match effective.night_mode {
-        NightMode::Light => ThemeMode::Light,
-        NightMode::Dark => ThemeMode::Dark,
-    };
-    let scale = effective.font_scale;
-    if cx.theme().mode != mode {
-        Theme::change(mode, None, cx);
-    }
-    let sizes = (base.0 * scale, base.1 * scale);
-    if (cx.theme().font_size, cx.theme().mono_font_size) != sizes {
-        Theme::update(cx, |theme| (theme.font_size, theme.mono_font_size) = sizes);
-    }
-}
-
 const USAGE: &str = "usage: droiduin-hub --version | [--install APK] \
     [--page apps|app:<package>|privacy|links|preferences|windows|speech|developer|components|components:<entry>|play-services|about]";
 
@@ -482,9 +459,9 @@ fn main() {
         gpui_component::init(cx);
         let prefs = Prefs::new(cx, &prefix.root);
         Theme::change(ThemeMode::Light, None, cx);
-        let base = BaseFontSizes(cx.theme().font_size, cx.theme().mono_font_size);
-        apply_theme(&prefs, base, cx);
-        cx.observe(&prefs, move |prefs, cx| apply_theme(&prefs, base, cx))
+        let base = theme::BaseFontSizes::of(cx);
+        theme::apply(&prefs, base, cx);
+        cx.observe(&prefs, move |prefs, cx| theme::apply(&prefs, base, cx))
             .detach();
         let options = WindowOptions {
             app_id: Some("droiduin-hub".into()),
