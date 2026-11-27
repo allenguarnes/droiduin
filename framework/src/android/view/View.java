@@ -2789,14 +2789,22 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
 
     /**
-     * Whether attaching to {@code info} may go ahead. AOSP never attaches an attached view
-     * (callers only attach detached ones, and a view such as RecyclerView throws on a second
-     * attach), so a repeated attach is a framework bug: it is logged and dropped, and a view
-     * still attached to another window is detached from it first.
+     * Set while {@code ViewOverlay.OverlayViewGroup.add} adds a view its old parent still
+     * keeps attached (a disappearing child): AOSP attaches it (and its subtree) again there.
+     */
+    static boolean sReattaching;
+
+    /**
+     * Whether attaching to {@code info} may go ahead. AOSP attaches an attached view only
+     * where an overlay takes a view its old parent still animates out ({@link #sReattaching}),
+     * which goes ahead; elsewhere callers attach detached views only (a view such as
+     * RecyclerView throws on a second attach), so a repeated attach is a framework bug: it is
+     * logged and dropped, and a view still attached to another window is detached from it
+     * first.
      */
     final boolean readyToAttach(AttachInfo info) {
         final AttachInfo old = mAttachInfo;
-        if (old == null) {
+        if (old == null || (old == info && sReattaching)) {
             return true;
         }
         android.util.Log.w(VIEW_LOG_TAG, "Attaching " + this + ", already attached"

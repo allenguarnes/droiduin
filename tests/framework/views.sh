@@ -40,7 +40,8 @@
 # visible rect walk, views by content description, ViewConfiguration handwriting sizes,
 # WindowManagerGlobal.mViews swapped for a list that hears a dialog come and go (Curtains),
 # ImageView.setFrame from a subclass, a KeyEvent through a Parcel, invalidation passed up
-# through onDescendantInvalidated), mouse hover exit (moving
+# through onDescendantInvalidated, a view still animating out of its parent moved into an
+# overlay: attached again as AOSP does, with no "already attached" warning), mouse hover exit (moving
 # off a view, leaving the window), SeekBar (arrow keys,
 # a synthetic drag, listener order), RatingBar (star tints), a synthetic
 # tap on a plain view (not handled) and on the Button (click), window focus, Tab and Enter
@@ -204,6 +205,7 @@ D/Views: keyParcel 5,9,0,96,2,1,3,40,8,1025 gamepad=true,false media=true,false
 D/Views: windowSurface dirty=true covered=true sensitive=false,true,1 thumb=true root=null
 D/Views: descendantInvalidated heard=true,true innerDirty=true
 D/Views: rootViews windows=true heard= +DecorView -DecorView
+D/Views: overlayMove attached=2 detached=0 now=true moved=true
 D/Views: hover enter=true moved=false back=true leave=false
 D/Views: tap w1 at 135,70 handled=false,false pressed=false
 D/Views: tap button at 420,574 handled=true,true pressed=true
@@ -214,6 +216,11 @@ D/Views: clicked button
 D/Views: onBackPressed
 D/Views: onDestroy'
 check "app log" "$want" "$got"
+if echo "$log" | grep -q '^W/View: Attaching .*, already attached'; then
+    echo "FAIL: a view was attached twice:" >&2
+    echo "$log" | grep -A6 '^W/View: Attaching ' >&2
+    exit 1
+fi
 
 echo "$log" | grep -e '^D/Views: setContentView ' -e '^D/ViewRoot: first measure' \
     -e '^I/Views: ' | sed 's/^/  /'

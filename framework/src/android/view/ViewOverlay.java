@@ -202,7 +202,14 @@ public class ViewOverlay {
                     child.mParent = null;
                 }
             }
-            super.addView(child);
+            // A view its old parent still animates out stays attached; AOSP attaches it again.
+            final boolean reattach = child.mAttachInfo != null && child.mAttachInfo == mAttachInfo;
+            View.sReattaching = reattach;
+            try {
+                super.addView(child);
+            } finally {
+                View.sReattaching = false;
+            }
         }
 
         public void remove(View view) {
