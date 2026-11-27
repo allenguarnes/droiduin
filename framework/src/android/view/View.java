@@ -4834,7 +4834,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mAttachInfo != null ? mAttachInfo.windowToken : null;
     }
     public int getWindowVisibility() {
-        return mAttachInfo != null ? VISIBLE : GONE;
+        return mAttachInfo != null ? mAttachInfo.windowVisibility : GONE;
     }
     public void getWindowVisibleDisplayFrame(android.graphics.Rect p0) {
         // The Activity window is the display: its bounds, in screen coordinates (those of

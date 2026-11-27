@@ -20,7 +20,9 @@ import java.util.ArrayList;
  * <p>The surface follows the view on every traversal (a pre-draw listener, as AOSP's): it is
  * created once the view is attached, shown and laid out, moved and resized with it (the
  * buffer is the view's size, or {@link SurfaceHolder#setFixedSize}, scaled to the view), and
- * destroyed when the view is hidden or detached. Callbacks run on the main thread: created,
+ * destroyed when the view is hidden or detached, or its window's Activity stops (its window
+ * covered or hidden: {@code surfaceDestroyed} before {@code onStop}; created again after it
+ * restarts). Callbacks run on the main thread: created,
  * changed, then redraw-needed (which GLSurfaceView answers by rendering a frame) on creation
  * and resize; destroyed before the native surface goes away.
  *
@@ -192,7 +194,7 @@ public class SurfaceView extends View {
         }
         final int width = getWidth();
         final int height = getHeight();
-        if (!isShown() || width <= 0 || height <= 0) {
+        if (!isShown() || getWindowVisibility() != VISIBLE || width <= 0 || height <= 0) {
             if (mSurfaceLifecycle != SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT) {
                 destroySurface();
             }
