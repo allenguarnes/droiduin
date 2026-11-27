@@ -7,8 +7,9 @@
 //! Dispatching only records: whichever thread dispatches, each event is kept, in order, for
 //! the main thread ([`Toplevels::take`]), which acks a configure and applies it back to back,
 //! as smithay-client-toolkit's windows did on the main queue (no commit can come between
-//! them). The watchdog leaves what it dispatched for the main thread, wakes it, and acts on
-//! the closes among them ([`Toplevels::closes`]). Popups, and `xdg_wm_base` (whose pings
+//! them); of a toplevel's configures read together, only the newest. The watchdog leaves
+//! what it dispatched for the main thread, wakes it, and acts on the closes among them
+//! ([`Toplevels::closes`]). Popups, and `xdg_wm_base` (whose pings
 //! must go unanswered while the main thread hangs, for the compositor's own check) stay on
 //! the main queue.
 //!
@@ -51,7 +52,7 @@ use smithay_client_toolkit::{
     },
 };
 use wayland_client::{
-    Connection, Dispatch, DispatchError, EventQueue, QueueHandle, WEnum,
+    Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle, WEnum,
     protocol::{wl_seat::WlSeat, wl_surface::WlSurface},
 };
 
@@ -242,12 +243,18 @@ impl Toplevels {
         })))
     }
 
-    /// The main thread: everything the toplevels reported since the last call, in order.
+    /// The main thread: everything the toplevels reported since the last call, in order,
+    /// less each configure a later one of the same toplevel supersedes ([`keep_latest`]).
     pub(super) fn take(&self) -> Result<Vec<ToplevelEvent>, DispatchError> {
         let mut q = self.lock();
         let Queue { events, inbox } = &mut *q;
         events.dispatch_pending(inbox)?;
-        Ok(std::mem::take(&mut inbox.0))
+        let mut taken = std::mem::take(&mut inbox.0);
+        keep_latest(&mut taken, |e| match e {
+            ToplevelEvent::Configure { surface, .. } => Some(surface.id()),
+            ToplevelEvent::Close(_) => None,
+        });
+        Ok(taken)
     }
 
     /// Another thread (the watchdog), after a read: dispatches what was read and leaves it
@@ -379,6 +386,28 @@ fn window_state(states: &[u8]) -> WindowState {
         })
 }
 
+/// Keeps, of the items sharing a key, only the last; items without a key all stay. Order is
+/// kept.
+///
+/// Configures read together are acked and applied as one, the newest: each carries the
+/// toplevel's whole state so far, and xdg-shell lets a client skip acking older ones. Acking
+/// each in turn trips Hyprland (0.56): an ack of an older serial, once newer sizes are
+/// queued under one later serial, drops all but the first of them (`CWindow::onAck` erases
+/// with a predicate that reads an iterator into the vector being compacted), so the ack of
+/// the later serial records a stale size and the compositor crops the window to it.
+fn keep_latest<T, K: PartialEq>(items: &mut Vec<T>, key: impl Fn(&T) -> Option<K>) {
+    let keys: Vec<Option<K>> = items.iter().map(key).collect();
+    let mut i = 0;
+    items.retain(|_| {
+        let later = &keys[i + 1..];
+        let keep = keys[i]
+            .as_ref()
+            .is_none_or(|k| !later.iter().any(|l| l.as_ref() == Some(k)));
+        i += 1;
+        keep
+    });
+}
+
 /// `xdg_toplevel.wm_capabilities`; unknown ones are left out.
 fn wm_capabilities(caps: &[u8]) -> WindowManagerCapabilities {
     use xdg_toplevel::WmCapabilities as C;
@@ -399,6 +428,21 @@ fn wm_capabilities(caps: &[u8]) -> WindowManagerCapabilities {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_latest_configure_of_each_toplevel_is_kept() {
+        // (toplevel, serial); `None`: a close, which always stays.
+        let mut events = vec![
+            (Some(1), 14),
+            (Some(2), 15),
+            (None, 0),
+            (Some(1), 16),
+            (Some(2), 17),
+            (Some(1), 18),
+        ];
+        keep_latest(&mut events, |e| e.0);
+        assert_eq!(events, [(None, 0), (Some(2), 17), (Some(1), 18)]);
+    }
 
     fn array(values: &[u32]) -> Vec<u8> {
         values.iter().flat_map(|v| v.to_ne_bytes()).collect()
