@@ -1,7 +1,8 @@
 #!/bin/sh
 # End-to-end saved-state test over real Wayland: runs the state test APK in a headless cage
-# (720x1280 portrait, density 1); the logged config changes are orientation + screen size +
-# screen layout (0x580), then density (0x1000). It clicks its Button twice, checks a CheckBox,
+# (720x1280 portrait, density 1); the logged config changes are orientation (0x80; the size
+# changes cross none of the app's size qualifiers), density (0x1000), then screen size +
+# screen layout (0x500). It clicks its Button twice, checks a CheckBox,
 # Switch, RadioButton and ToggleButton by pointer (probing their drawables), toggles the
 # CheckBox with Tab focus and Space (Right finds no view to its right), edits the EditText with keys and the clipboard, then
 #   - resizes within portrait: relayout only, no relaunch;
@@ -9,6 +10,10 @@
 #     its instance state (click count), the EditText's text, the retained object, and the
 #     landscape layout;
 #   - changes the output scale to 2: a density change relaunches it again at density 2;
+#   - resizes across the app's values-h700dp bucket (720 -> 690dp high, which also makes the
+#     screen layout large instead of xlarge): relaunched again, as Android relaunches a resized
+#     window whose size change crosses a resource qualifier; then within it (680dp): relayout
+#     only;
 #   - presses Back: the app did not opt in to OnBackInvokedCallbacks, so the one it registered
 #     is ignored (as on Android) and Back reaches onBackPressed, which finishes it.
 # The locale the app set on its own Resources at the start stays through all of them.
@@ -88,6 +93,11 @@ resize 1280 720
 wait-log "^D/State: create saved=true layout=land"
 scale 2
 wait-log "^D/State: create saved=true layout=land density=2.0"
+resize 1280 690
+wait-log "^I/Launcher: Relaunching .* 0x500$"
+wait 1500
+resize 1280 680
+wait 500
 key Escape
 wait-log "^D/State: onBackPressed$"
 wait-exit 30000
@@ -103,9 +113,11 @@ target/debug/wl-inject --size 720x1280 --log "$log" --script "$root/steps" -- \
 
 got=$(grep -e '^D/State: create' -e '^I/Launcher: Relaunching' "$log" || true)
 want='D/State: create saved=false layout=port density=1.0 locale=fr-FR clicks=0 edit= retained=null check=false switch=false toggle=false radio=r1
-I/Launcher: Relaunching com.example.state/.MainActivity for config changes 0x580
+I/Launcher: Relaunching com.example.state/.MainActivity for config changes 0x80
 D/State: create saved=true layout=land density=1.0 locale=fr-FR clicks=2 edit=xx retained=kept2 check=true switch=true toggle=true radio=r2
 I/Launcher: Relaunching com.example.state/.MainActivity for config changes 0x1000
+D/State: create saved=true layout=land density=2.0 locale=fr-FR clicks=2 edit=xx retained=kept2 check=true switch=true toggle=true radio=r2
+I/Launcher: Relaunching com.example.state/.MainActivity for config changes 0x500
 D/State: create saved=true layout=land density=2.0 locale=fr-FR clicks=2 edit=xx retained=kept2 check=true switch=true toggle=true radio=r2'
 if [ "$got" != "$want" ]; then
     echo "FAIL: state log differs; want:" >&2
@@ -124,4 +136,4 @@ if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log"; then
     grep -B2 -A6 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log" >&2
     exit 1
 fi
-echo "ok: state (compound buttons by pointer and Space; EditText keys and clipboard; 2 relaunches: layout-land, density; instance + view state restored; Back skips callbacks of apps not opted in)"
+echo "ok: state (compound buttons by pointer and Space; EditText keys and clipboard; 3 relaunches: layout-land, density, size bucket; instance + view state restored; Back skips callbacks of apps not opted in)"
