@@ -663,7 +663,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 android.text.Selection.setSelection(sp, 0);
             }
         }
-        textChanged();
+        textChangedCheckingSize();
         sendOnTextChanged(text, 0, oldLength, text.length());
         onTextChanged(text, 0, oldLength, text.length());
         sendAfterTextChanged(text);
@@ -765,7 +765,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
             } else if (what instanceof android.text.style.UpdateLayout
                     || what instanceof android.text.style.ParagraphStyle
                     || what instanceof android.text.style.MetricAffectingSpan) {
-                textChanged();
+                textChangedCheckingSize();
             } else if (what instanceof android.text.style.UpdateAppearance
                     || what instanceof android.text.style.CharacterStyle) {
                 invalidate();
@@ -806,7 +806,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
     public final void setHint(CharSequence hint) {
         mHint = hint;
         if (mText.length() == 0) {
-            textChanged();
+            textChangedCheckingSize();
         }
     }
 
@@ -887,6 +887,38 @@ public class TextView extends android.view.View implements android.view.ViewTree
         mLayoutWidth = -1;
         requestLayout();
         invalidate();
+    }
+
+    /**
+     * AOSP {@code checkForRelayout}, after the text (or the hint shown for it) changed: a laid
+     * out view whose width can't change (not wrap_content, or equal minimum and maximum widths)
+     * and whose height is fixed or stays the same gets its new layout without a layout pass.
+     * Otherwise, as {@link #textChanged}, it requests one. A player's ticking time text then
+     * doesn't lay out the whole window on every update.
+     */
+    private void textChangedCheckingSize() {
+        final android.view.ViewGroup.LayoutParams lp = getLayoutParams();
+        final int width = getWidth() - getCompoundPaddingLeft() - getCompoundPaddingRight();
+        if (lp == null || width <= 0 || !isLaidOut() || isLayoutRequested()
+                || mEllipsize == TextUtils.TruncateAt.MARQUEE
+                || (lp.width == android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+                        && (mMaxWidthEms != mMinWidthEms || mMaxWidth != mMinWidth))) {
+            textChanged();
+            return;
+        }
+        // The current layout still has the old text.
+        final int oldHeight = mLayoutWidth == width && mLayout != null ? desiredHeight() : -1;
+        mTransformed = null;
+        makeLayout(width);
+        final boolean fixedHeight = lp.height != android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+                && lp.height != android.view.ViewGroup.LayoutParams.MATCH_PARENT;
+        if (fixedHeight || (oldHeight >= 0 && desiredHeight() == oldHeight)) {
+            autoSizeText();
+            invalidate();
+        } else {
+            requestLayout();
+            invalidate();
+        }
     }
 
     public float getTextSize() {

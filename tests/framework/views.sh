@@ -31,13 +31,14 @@
 # fixed items, an empty view, a fill-in item click, a RemoteViewsService bound in-process), view
 # members (window ids, transition alpha/visibility and the animation matrix as drawing cache
 # pixels, a Gallery around its selection with unselected items at the style's alpha (static
-# transformations), ViewGroup's drawing-cache flags, ListView headers found before layout, getLayout of a measured TextView not laid out,
+# transformations), ViewGroup's drawing-cache flags, ListView headers found before layout, getLayout of a measured TextView not laid out, setText laying out again only when the size can change,
 # TextView errors, key events for characters, the circular reveal's outline clip, the
 # magnifier never shown, a floating window's title layout and pixel format, drag and drop
 # refused with DragEvent and the shadow builder as values, no display cutout or rounded corners
 # on a window with app-made ones as values, ContentInfo through a Parcel, an ActionProvider on
 # a menu item, temporary detach through a group, overscroll clamping, fading edge flags, the
 # visible rect walk, views by content description, ViewConfiguration handwriting sizes,
+# WindowManagerGlobal.mViews swapped for a list that hears a dialog come and go (Curtains),
 # ImageView.setFrame from a subclass, a KeyEvent through a Parcel, invalidation passed up
 # through onDescendantInvalidated), mouse hover exit (moving
 # off a view, leaving the window), SeekBar (arrow keys,
@@ -187,6 +188,7 @@ D/Views: transitions cache=ffff0000 alpha0=0 alpha=1.0 matrix=0,ffff0000 visibil
 D/Views: gallery children=3 selected=1 pixels=ffff0000,d8ff0000,d8ff0000 caches=true,false,false,3
 D/Views: listHeaders byId=true,true byTag=true
 D/Views: measuredLayout before=null laidOut=false text=two words lines=3
+D/Views: textRelayout sameHeight=false,0:02 taller=true fixedHeight=false,2 wrapWidth=true
 D/Views: error set=Bad,true,Bad cleared=null,null,null
 D/Views: keyEvents aB=29d 29u 59ds 30ds 30us 59u none=null
 D/Views: reveal clip=true,false start=Rect(0, 0 - 0, 0) provider=true
@@ -201,6 +203,7 @@ D/Views: imageFrame changed=true,false size=40x30 drawable=Rect(0, 0 - 40, 30)
 D/Views: keyParcel 5,9,0,96,2,1,3,40,8,1025 gamepad=true,false media=true,false
 D/Views: windowSurface dirty=true covered=true sensitive=false,true,1 thumb=true root=null
 D/Views: descendantInvalidated heard=true,true innerDirty=true
+D/Views: rootViews windows=true heard= +DecorView -DecorView
 D/Views: hover enter=true moved=false back=true leave=false
 D/Views: tap w1 at 135,70 handled=false,false pressed=false
 D/Views: tap button at 420,574 handled=true,true pressed=true

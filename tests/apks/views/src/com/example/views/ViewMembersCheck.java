@@ -22,7 +22,8 @@ import android.widget.TextView;
 /**
  * View members apps reach through transitions and older APIs: window ids, transition alpha
  * and visibility and the animation matrix (pixels of a drawing cache), ListView header lookup
- * before layout, TextView.getLayout of a view measured but not laid out, TextView errors, key
+ * before layout, TextView.getLayout of a view measured but not laid out, when setText lays
+ * out again (AOSP's checkForRelayout), TextView errors, key
  * events for characters, a Gallery (laid out around its selection, unselected items drawn at
  * their static-transformation alpha) and ViewGroup's deprecated drawing-cache flags, the circular reveal, the magnifier (never shown), a floating
  * window's title layout with its pixel format, drag and drop (refused; DragEvent and the
@@ -31,8 +32,8 @@ import android.widget.TextView;
  * fading edges, visible rects, views by content description, ImageView.setFrame from a
  * subclass, a KeyEvent through a Parcel, and dirty state, the transparent region, content
  * sensitivity, scroll bar drawables (kept, not drawn) and the root surface control (none),
- * and invalidation reaching each ancestor's onDescendantInvalidated (Compose's AndroidView
- * holders re-record their layer there).
+ * invalidation reaching each ancestor's onDescendantInvalidated (Compose's AndroidView
+ * holders re-record their layer there), and WindowManagerGlobal's mViews swapped for a spy.
  * One log line each.
  */
 final class ViewMembersCheck {
@@ -47,6 +48,7 @@ final class ViewMembersCheck {
         gallery(a);
         listHeaders(a);
         measuredLayout(a);
+        textRelayout(a);
         errors(a);
         keyEvents();
         reveal(a);
@@ -61,6 +63,7 @@ final class ViewMembersCheck {
         keyParcel();
         windowSurface(a);
         descendantInvalidated(a);
+        rootViewsSpy(a);
     }
 
     private static void windowId(MainActivity a) {
@@ -185,6 +188,42 @@ final class ViewMembersCheck {
         android.text.Layout layout = t.getLayout();
         Log.d(TAG, "measuredLayout before=" + before + " laidOut=" + t.isLaidOut() + " text="
                 + layout.getText() + " lines=" + layout.getLineCount());
+    }
+
+    /**
+     * AOSP's checkForRelayout: a laid-out TextView of fixed width gets new text without a layout
+     * pass while its height stays (or is fixed), and requests one when its height or a
+     * wrap_content width can change. Whether each setText left a layout requested.
+     */
+    private static void textRelayout(MainActivity a) {
+        FrameLayout parent = new FrameLayout(a);
+        TextView wide = new TextView(a);
+        TextView fixed = new TextView(a);
+        TextView wrap = new TextView(a);
+        parent.addView(wide, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        parent.addView(fixed, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                60));
+        parent.addView(wrap, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        for (TextView t : new TextView[] {wide, fixed, wrap}) {
+            t.setText("0:01");
+        }
+        parent.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY));
+        parent.layout(0, 0, 400, 400);
+        StringBuilder out = new StringBuilder("textRelayout");
+        wide.setText("0:02");
+        out.append(" sameHeight=").append(wide.isLayoutRequested()).append(',')
+                .append(wide.getLayout().getText());
+        wide.setText("0:03\nmore");
+        out.append(" taller=").append(wide.isLayoutRequested());
+        fixed.setText("0:02\nmore");
+        out.append(" fixedHeight=").append(fixed.isLayoutRequested()).append(',')
+                .append(fixed.getLayout().getLineCount());
+        wrap.setText("0:02");
+        out.append(" wrapWidth=").append(wrap.isLayoutRequested());
+        Log.d(TAG, out.toString());
     }
 
     private static void errors(MainActivity a) {
@@ -513,6 +552,44 @@ final class ViewMembersCheck {
     }
 
     /** Overscrolls by {@code dy} from 90 of a 0..100 range with 20 px of overscroll. */
+    /**
+     * Square's Curtains (under LeakCanary) swaps WindowManagerGlobal's hidden mViews for a list
+     * of its own to hear root views come and go: a dialog shown and dismissed is heard.
+     */
+    @SuppressWarnings("unchecked")
+    private static void rootViewsSpy(MainActivity a) {
+        try {
+            Class<?> global = Class.forName("android.view.WindowManagerGlobal");
+            Object instance = global.getMethod("getInstance").invoke(null);
+            java.lang.reflect.Field field = global.getDeclaredField("mViews");
+            field.setAccessible(true);
+            java.util.ArrayList<View> views = (java.util.ArrayList<View>) field.get(instance);
+            final StringBuilder heard = new StringBuilder();
+            field.set(instance, new java.util.ArrayList<View>(views) {
+                @Override
+                public boolean add(View v) {
+                    heard.append(" +").append(v.getClass().getSimpleName());
+                    return super.add(v);
+                }
+
+                @Override
+                public View remove(int index) {
+                    View v = super.remove(index);
+                    heard.append(" -").append(v.getClass().getSimpleName());
+                    return v;
+                }
+            });
+            Dialog dialog = new Dialog(a);
+            dialog.setContentView(new View(a));
+            dialog.show();
+            dialog.dismiss();
+            field.set(instance, views);
+            Log.d(TAG, "rootViews windows=" + !views.isEmpty() + " heard=" + heard);
+        } catch (ReflectiveOperationException e) {
+            Log.d(TAG, "rootViews " + e);
+        }
+    }
+
     private static final class OverScroller extends View {
         final int[] scrolled = new int[4];
 
