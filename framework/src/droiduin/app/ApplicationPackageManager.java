@@ -7,8 +7,10 @@ package droiduin.app;
  * {@link HostIntents}), services and receivers, and providers by authority. Component
  * enabled states set at runtime last until the process exits. Other installed packages are
  * known as Android 11+ package visibility allows ({@link InstalledPackages}): their package
- * and application info, signers and resources; so is the platform package {@code android}
- * (always visible on Android), of the system uid ({@link PackageRecord#platform}); lookups of anything else by name answer
+ * and application info, signers and resources; so are the platform package {@code android}
+ * (always visible on Android), of the system uid ({@link PackageRecord#platform}), and the
+ * desktop's browser ({@link HostBrowser}), the default activity for web links; lookups of
+ * anything else by name answer
  * {@link NameNotFoundException}, which apps (AppCompat's manifest checks, for one) treat as
  * "not declared". APK files are read with {@link #getPackageArchiveInfo}, and the app
  * installs packages through its {@link android.content.pm.PackageInstaller}. The app holds the
@@ -33,6 +35,7 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     private final PackageRecord mSelf;
     private PackageRecord mPlatform;
+    private PackageRecord mBrowser;
     /** Records of other installed packages the app saw, by name. */
     private final java.util.HashMap<String, PackageRecord> mOthers = new java.util.HashMap<>();
     /** Records of APK files whose resources were asked for, by path. */
@@ -83,6 +86,9 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         if (PackageRecord.PLATFORM_PACKAGE.equals(packageName)) {
             return platform();
         }
+        if (HostBrowser.PACKAGE.equals(packageName)) {
+            return browser();
+        }
         return record(packageName, InstalledPackages.visible(app().sourceDir).get(packageName));
     }
 
@@ -91,6 +97,13 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
             mPlatform = PackageRecord.platform(mResources);
         }
         return mPlatform;
+    }
+
+    private synchronized PackageRecord browser() {
+        if (mBrowser == null) {
+            mBrowser = PackageRecord.browser(mResources);
+        }
+        return mBrowser;
     }
 
     /** {@link #record(String)} of a package the app sees at {@code apk}, or of none (null). */
@@ -192,11 +205,15 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         return queryProperty(p0, "service");
     }
 
-    /** The app, the platform package and each installed package it sees. */
+    /**
+     * The app, the platform package, the desktop's browser and each installed package it
+     * sees.
+     */
     private java.util.List<PackageRecord> visibleRecords() {
         java.util.ArrayList<PackageRecord> out = new java.util.ArrayList<>();
         out.add(mSelf);
         out.add(platform());
+        out.add(browser());
         for (java.util.Map.Entry<String, String> e
                 : InstalledPackages.visible(app().sourceDir).entrySet()) {
             PackageRecord r = record(e.getKey(), e.getValue());
@@ -855,7 +872,8 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         }
         PackageRecord r = record(p0);
         int uid = r == null ? android.os.Process.INVALID_UID
-                : r.kind == PackageRecord.Kind.PLATFORM ? r.app().uid : InstalledPackages.uid(p0);
+                : r.kind == PackageRecord.Kind.PLATFORM || r.kind == PackageRecord.Kind.BROWSER
+                        ? r.app().uid : InstalledPackages.uid(p0);
         if (uid == android.os.Process.INVALID_UID) {
             throw new NameNotFoundException(String.valueOf(p0));
         }
@@ -864,12 +882,13 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public String[] getPackagesForUid(int p0) {
-        // One package per uid (no shared uids); of other packages, only those the app sees.
+        // One package per app uid (no shared uids); of other packages, only those the app
+        // sees. The system uid's are the platform's and the browser's.
         if (p0 == android.os.Process.myUid()) {
             return new String[] {mPackageName};
         }
         if (p0 == android.os.Process.SYSTEM_UID) {
-            return new String[] {PackageRecord.PLATFORM_PACKAGE};
+            return new String[] {PackageRecord.PLATFORM_PACKAGE, HostBrowser.PACKAGE};
         }
         for (String name : InstalledPackages.visible(app().sourceDir).keySet()) {
             if (InstalledPackages.uid(name) == p0) {

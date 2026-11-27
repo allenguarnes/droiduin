@@ -91,7 +91,7 @@ Second.onStop
 Second.onDestroy
 Third.onDestroy
 Main.resolve https://example.org/third/1 -> com.example.activities/.ThirdActivity
-Main.resolve https://example.org/other -> android/com.android.internal.app.ResolverActivity
+Main.resolve https://example.org/other -> droiduin.browser/.BrowserActivity
 Main.resolve content://nothing/here -> null
 Main.not found: No Activity found to handle Intent { act=com.example.activities.NOPE }
 Main.onPause

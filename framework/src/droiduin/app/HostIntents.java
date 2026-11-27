@@ -13,10 +13,11 @@ import android.util.Log;
  * <ul>
  * <li>{@code ACTION_VIEW} of a URI the app's own filters don't take (they win first) opens it
  * with {@code xdg-open} (the {@code droiduin.xdg_open} property names another opener, for
- * tests), and so does {@code ACTION_SENDTO mailto:} and {@code ACTION_DIAL tel:}. The desktop
- * routes it to whatever handles the scheme: the browser for {@code http}, the mail program,
- * or another installed Droiduin app (whose desktop entry claims {@code x-scheme-handler/}
- * its schemes). {@code http}, {@code https}, {@code mailto} and {@code tel} always go; another
+ * tests). Web links resolve to the desktop's browser ({@link HostBrowser}), and
+ * so do intents addressed to it. So do {@code ACTION_SENDTO mailto:} and
+ * {@code ACTION_DIAL tel:}. The desktop routes it to whatever handles the scheme: the browser
+ * for {@code http}, the mail program, or another installed Droiduin app (whose desktop entry
+ * claims {@code x-scheme-handler/} its schemes). {@code http}, {@code https}, {@code mailto} and {@code tel} always go; another
  * scheme only when a desktop program other than this app's own entry handles the link (asked
  * once per link without its query and fragment, of the sandbox's host process when
  * sandboxed), so that an app trying {@code market://} gets {@code ActivityNotFoundException}
@@ -56,7 +57,7 @@ import android.util.Log;
  * {@code droiduin.hub} (the hub binary; default {@code <prefix>/bin/droiduin-hub}, else
  * {@code droiduin-hub} on {@code PATH}) and {@code droiduin.desktop_settings} (the desktop's
  * settings program, for the desktop {@code XDG_CURRENT_DESKTOP} names).
- * The package manager reports such intents, and the document picker's
+ * The package manager reports such intents but web links, and the document picker's
  * ({@link DocumentPicker}), as resolving to Android's chooser activity, so apps that check
  * {@code resolveActivity} before starting one keep the feature.
  */
@@ -71,6 +72,11 @@ public final class HostIntents {
      */
     static ResolveInfo resolve(Intent intent, String packageName) {
         Intent target = unwrap(intent);
+        // A web link resolves to the browser, as to the default browser on Android.
+        ResolveInfo browser = target == intent ? HostBrowser.resolve(intent) : null;
+        if (browser != null) {
+            return browser;
+        }
         if (!handles(intent, packageName) && (target == null
                 || !DocumentPicker.handles(target) && !TtsIntents.handles(target))) {
             return null;
@@ -351,8 +357,11 @@ public final class HostIntents {
 
     private static boolean handles(Intent intent, String packageName) {
         Intent target = unwrap(intent);
-        if (target == null || target.getComponent() != null) {
+        if (target == null) {
             return false;
+        }
+        if (target.getComponent() != null) {
+            return HostBrowser.resolve(target) != null;
         }
         String action = target.getAction();
         if (Intent.ACTION_SEND.equals(action) || Intent.ACTION_SEND_MULTIPLE.equals(action)

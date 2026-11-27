@@ -2,8 +2,8 @@
 # End-to-end package test: installs the packages test app (tests/apks/packages) and an
 # unrelated one (dexload) into a fresh prefix, then runs the app headless once per step:
 # - platform (in the refused step): the platform package "android", a system package of the
-#   system uid with one platform certificate that matches only itself (this app is unsigned:
-#   SIGNATURE_SECOND_NOT_SIGNED);
+#   system uid (which the desktop's browser, droiduin.browser, shares) with one platform
+#   certificate that matches only itself (this app is unsigned: SIGNATURE_SECOND_NOT_SIGNED);
 # - checksums (in the refused step): requestChecksums of the app's own APK gives the SHA-256
 #   and MD5 of the installed file, off the main thread, and refuses an unknown package;
 # - refused (sandboxed, no "install unknown apps" access): getPackageArchiveInfo of its
@@ -79,7 +79,7 @@ check() { # check <name> <want> <got>
 }
 
 check refused "D/Packages: platform android sdk=true release=true system=true uid=1000 packageUid=1000 label=Android System
-D/Packages: platform signatures=1 same=true self=0 app=-2 byUid=-2 forUid=[android]
+D/Packages: platform signatures=1 same=true self=0 app=-2 byUid=-2 forUid=[android, droiduin.browser]
 D/Packages: checksums null:2:$(md5sum "$t/prefix/data/app/$pkg/base.apk" | cut -d' ' -f1) null:8:$(sha256sum "$t/prefix/data/app/$pkg/base.apk" | cut -d' ' -f1) installer=null main=false unknown=NameNotFound
 D/Packages: archive $ext 1.4.3 code=3 class=.Hello nsfw=0 features=[$pkg.extension]
 D/Packages: archive paths source=true public=true lib=null label=Packages Test: Hello icon=true

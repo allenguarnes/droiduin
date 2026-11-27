@@ -515,11 +515,13 @@ public final class ActivityTask {
                 AccountChooser.start(intent, caller, requestCode);
                 return;
             }
-            if (component != null && !blocked && n == 1
+            // The desktop's browser is no app: its activity is the host's (HostIntents).
+            boolean browser = HostBrowser.isActivity(component);
+            if (component != null && !browser && !blocked && n == 1
                     && RemoteActivities.start(caller, intent, requestCode)) {
                 return;
             }
-            if (component != null && !blocked) {
+            if (component != null && !browser && !blocked) {
                 throw new ActivityNotFoundException("Unable to find explicit activity class {"
                         + component.flattenToShortString()
                         + "}; have you declared this activity in your AndroidManifest.xml?");
