@@ -34,7 +34,7 @@
 # wallpaper service, the default trust manager's key exchange names, device facts a Play client reports (resource locales, shared libraries,
 # ConfigurationInfo, web-link domains, archived packages, packages holding permissions), a widget host without bound widgets (the app's own provider listed;
 # generated widget previews stored per category), a service bound through one Context wrapper
-# and unbound through another, one bound with an executor, an isolated-process service refused,
+# and unbound through another, one bound with an executor,
 # the app's attribution source, a work source, the notification delegate, overlays (denied),
 # attribution and device contexts (another device or user refused), intents to and from URIs
 # (intent:, android-app: and legacy forms) and the small Intent helpers,
@@ -215,7 +215,7 @@ D/System: pfd distinct=true detachedOpen=true
 D/System: sync master=true auto=false active=false current=0 badExtra=IllegalArgument wallpaper same=true colors=null supported=false
 D/System: widgetHost ids=1,true bound=false providers=1 provider=true min=110x40 period=1800000 resize=3 category=1 configure=.MainActivity label=Widget view=2,true,0 padding=8 forPackage=0 afterDelete=0
 D/System: widgetPreview set=true both=true listed=3 afterRemove=true empty=0
-D/System: bindWrappers bound=true again=IllegalArgument executor=true isolated=false,false webview=false,false
+D/System: bindWrappers bound=true again=IllegalArgument executor=true webview=false,false
 D/System: components setting=2,2 slashedClass=true screenCapture=ok
 D/System: attribution pkg=com.example.system uid=true tag=null parcel=true trusted=true work=true,false delegate=com.example.delegate,null overlays=true windows=0 password=•••,true
 D/System: contexts tag=probe,probe,probe own=null pkg=com.example.system device=0,IllegalArgument otherUser=Security

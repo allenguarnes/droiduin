@@ -46,7 +46,5 @@
             <meta-data android:name="android.accounts.AccountAuthenticator"
                 android:resource="@xml/authenticator" />
         </service>
-        <service android:name=".Bindings$Isolated" android:exported="false"
-            android:process=":isolated" android:isolatedProcess="true" />
     </application>
 </manifest>

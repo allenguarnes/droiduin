@@ -15,6 +15,9 @@
         <service android:name=".CrashService" android:process=":crash" />
         <service android:name=".PingService" android:process=":ping" />
         <service android:name=".PongService" android:process=":pong" />
+        <activity android:name=".IsolatedActivity" />
+        <service android:name=".IsolatedService" android:process=":sandboxed"
+            android:isolatedProcess="true" />
         <receiver android:name=".HelloReceiver" android:process=":pong"
             android:exported="false">
             <intent-filter>
