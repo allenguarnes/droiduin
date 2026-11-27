@@ -10,6 +10,8 @@
 //!   sleeps while nothing plays, so position and timestamp APIs still advance. Used when
 //!   PipeWire is unreachable (logged once) or `DROIDUIN_AUDIO=null` (tests).
 //!
+//! Streams run their session's audio effects ([`fx`]) as they render.
+//!
 //! A [`Capture`](capture::Capture) is a PipeWire input stream from the default source, or
 //! paced silence when the app may only record privately or the backend is the null sink.
 //!
@@ -19,6 +21,7 @@
 
 pub(crate) mod capture;
 pub(crate) mod decode;
+pub(crate) mod fx;
 pub(crate) mod mixer;
 mod null;
 mod pipewire;

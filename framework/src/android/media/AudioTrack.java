@@ -141,7 +141,8 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
                 : Math.max(rate / 200, Math.min(frames / 2, rate / 50));
         long handle = NativeAudio.nCreateTrack(
                 encoding == AudioFormat.ENCODING_PCM_FLOAT ? NativeAudio.F32 : NativeAudio.S16,
-                channels, rate, mStreamType, mode == MODE_STATIC, frames * nativeFrame, latency);
+                channels, rate, mStreamType, mode == MODE_STATIC, frames * nativeFrame, latency,
+                mSessionId);
         mRef = new NativeAudio.StreamRef(handle);
         NativeAudio.CLEANER.register(this, mRef);
         mState = mode == MODE_STATIC ? STATE_NO_STATIC_DATA : STATE_INITIALIZED;

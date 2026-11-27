@@ -6,9 +6,9 @@
 # request declined, nearby-devices permissions granted), dynamic shortcuts (ShortcutManager), the user
 # (UserHandle, UserManager, calling/creator handles), the inert audio and widget services, the
 # communication audio for VoIP calls (mode, speakerphone, SCO off, the speaker as the
-# communication device, output properties, no platform effects, device callbacks, microphone
-# mute, no proximity wake lock, a CallStyle notification's extras, ringtone vibration
-# attributes), PixelCopy of a window
+# communication device, output properties, no platform pre-processing effects, device
+# callbacks, microphone mute, no proximity wake lock, a CallStyle notification's extras,
+# ringtone vibration attributes), PixelCopy of a window
 # not laid out yet, the
 # inert telephony, subscription and telecom services (identifiers refused, no cells, SMS
 # unsupported), phone number utilities (AOSP's formatters, no libphonenumber), MediaStore's
@@ -160,7 +160,7 @@ D/System: deviceInfo locales=true,true,true,true,false,true libs=2 config=3,2,1,
 D/System: shortcuts [a:3d, b:1d, c:2d] pkg=true label=Label a action=android.intent.action.VIEW noAction=IllegalArgument afterRemove=2 cleared=0 max=15 pin=false same=true
 D/System: users me=UserHandle{0} hidden=0,0 parcel=true forUid=true binder=true creator=true service=true unlocked=true profiles=[UserHandle{0}] managed=false name=Owner
 D/System: audio music=5/15 set=9 clamped=15 focus=1,1,true,1 music=false ringer=2 devices=2 same=true stream=-2147483648,3 widgets ids=0 pin=false providers=1 same=true
-D/System: call mode=0,3 heard=3 speaker=false,true sco=false,false comm=2,[2],true props=48000,240 effects=false,false,false,0,true,7b491460-8d4d-11e0-bd61-0002a5d5c51b focus=1 mute=true,false devices=2,2 proximity=false,null callState=0 telecom=false style=1,true,Ada,true vibration=33,1,true
+D/System: call mode=0,3 heard=3 speaker=false,true sco=false,false comm=2,[2],true props=48000,240 effects=false,false,false,9,true,7b491460-8d4d-11e0-bd61-0002a5d5c51b focus=1 mute=true,false devices=2,2 proximity=false,null callState=0 telecom=false style=1,true,Ada,true vibration=33,1,true
 D/System: pixelcopy immutable=IllegalArgumentException unlaid=3,true
 D/System: telephony type=0 sim=1 operator=[] line1=null voice=false sms=false country=true sub=true same=true subs=0,0 defaults=-1,-1,-1,-1 from=true dialer=null inCall=false
 D/System: telephony2 deviceId=SecurityException imei=SecurityException subscriber=SecurityException carrier=-1,null signal=null service=null cells=0 activity=0 emergency=false privileges=false sms=Sms is not supported smsSub=-1 number=SecurityException

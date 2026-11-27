@@ -34,8 +34,9 @@ final class NativeAudio {
     /** The rate the SoundPool mixer and getNativeOutputSampleRate report. */
     static final int OUTPUT_RATE = 48000;
 
+    /** A track of audio session {@code session}, whose effects it then runs. */
     static native long nCreateTrack(int encoding, int channels, int rate, int streamType,
-            boolean isStatic, int bufferBytes, int latencyFrames);
+            boolean isStatic, int bufferBytes, int latencyFrames, int session);
     static native long nCreatePool(int maxStreams, int streamType);
     static native void nInterrupt(long stream);
     static native void nRelease(long stream);
