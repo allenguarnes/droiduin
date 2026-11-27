@@ -161,7 +161,8 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/view/ViewPropertyAnimator.java      frameworks/base core/java/android/view/ViewPropertyAnimator.java
   framework/src/android/graphics/PathMeasure.java           frameworks/base graphics/java/android/graphics/PathMeasure.java
   framework/src/android/graphics/drawable/{AnimatedStateListDrawable,AnimationDrawable,TransitionDrawable}.java  frameworks/base graphics/java/android/graphics/drawable/
-  framework/src/android/graphics/drawable/RippleDrawable.java  also RippleForeground, RippleBackground, RippleComponent (same directory)
+  framework/src/android/graphics/drawable/{RippleDrawable,RippleShader,RippleAnimationSession,AdaptiveIconDrawable}.java  frameworks/base graphics/java/android/graphics/drawable/
+  framework/src/android/graphics/{Matrix44,DrawFilter,PaintFlagsDrawFilter}.java  frameworks/base graphics/java/android/graphics/ (PaintFlagsDrawFilter also libs/hwui/jni/PaintFilter.cpp)
   framework/src/android/text/{Editable,Selection,Spannable,SpannableString,SpannableStringBuilder,SpannableStringInternal,SpannedString,TextUtils,Highlights,PrecomputedText}.java  frameworks/base core/java/android/text/
   framework/src/android/util/{ArrayMap,ArraySet,ContainerHelpers,LongArray,LongSparseArray,MapCollections,SparseArray,SparseBooleanArray,SparseIntArray,SparseLongArray}.java  frameworks/base core/java/android/util/
   framework/src/android/view/{GestureDetector,VelocityTracker}.java  frameworks/base core/java/android/view/ (VelocityTracker from libs/input VelocityTracker.cpp)
