@@ -103,15 +103,17 @@ impl SpeechPage {
         let pitch = slider(PITCH_RANGE, pitch, cx);
         let subscriptions = vec![
             cx.observe(&prefs, |_, _, cx| cx.notify()),
-            cx.subscribe(&rate, |this, _, e: &SliderEvent, cx| {
-                if let SliderEvent::Release(v) = e {
+            cx.subscribe(&rate, |this, _, e: &SliderEvent, cx| match e {
+                SliderEvent::Change(_) => cx.notify(),
+                SliderEvent::Release(v) => {
                     let v = factor(v.start());
                     eprintln!("hub: speech: rate = {}", v.unwrap_or(1.0));
                     this.edit(cx, |s| s.set_tts_rate(v));
                 }
             }),
-            cx.subscribe(&pitch, |this, _, e: &SliderEvent, cx| {
-                if let SliderEvent::Release(v) = e {
+            cx.subscribe(&pitch, |this, _, e: &SliderEvent, cx| match e {
+                SliderEvent::Change(_) => cx.notify(),
+                SliderEvent::Release(v) => {
                     let v = factor(v.start());
                     eprintln!("hub: speech: pitch = {}", v.unwrap_or(1.0));
                     this.edit(cx, |s| s.set_tts_pitch(v));

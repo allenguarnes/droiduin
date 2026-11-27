@@ -1,14 +1,13 @@
 //! The Speech page's view: its two sections (Engine, Voice) over the page's state (`super`).
 
 use gpui::{
-    Context, Entity, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window,
-    div, prelude::FluentBuilder as _, px,
+    Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window,
+    prelude::FluentBuilder as _,
 };
 use gpui_component::{
     Disableable as _, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    slider::{Slider, SliderState},
     spinner::Spinner,
     tag::Tag,
 };
@@ -121,12 +120,6 @@ impl SpeechPage {
                 .description("Choose a default engine first.")
                 .into_any_element(),
         };
-        let slider = |state: &Entity<SliderState>, label: &'static str, value: f32| {
-            h_flex()
-                .gap_3()
-                .child(Slider::new(state).accessibility_label(label).w(px(200.)))
-                .child(div().w(px(44.)).text_sm().child(format!("{value:.2}×")))
-        };
         let busy = self.preview.is_some();
         let listen = match busy {
             false => Button::new("tts-listen")
@@ -152,15 +145,17 @@ impl SpeechPage {
         .child(
             Card::new()
                 .child(voice_row)
-                .child(Row::new("Speech rate").control(slider(
+                .child(Row::new("Speech rate").control(ui::slider(
                     &self.rate,
                     "Speech rate",
-                    store.tts_rate().unwrap_or(1.0),
+                    |v| format!("{v:.2}×"),
+                    cx,
                 )))
-                .child(Row::new("Pitch").control(slider(
+                .child(Row::new("Pitch").control(ui::slider(
                     &self.pitch,
                     "Pitch",
-                    store.tts_pitch().unwrap_or(1.0),
+                    |v| format!("{v:.2}×"),
+                    cx,
                 )))
                 .child(
                     Row::new("Normal rate and pitch").control(
