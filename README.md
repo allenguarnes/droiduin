@@ -196,6 +196,7 @@ Droiduin stands on the work of these projects:
 - **[hayro](https://github.com/LaurenzV/hayro)** (Apache-2.0/MIT): PDF page rendering (Android's PdfRenderer).
 - **[GPUI](https://www.gpui.rs)** and [gpui-component](https://github.com/longbridge/gpui-component): Droiduin Hub's interface.
 - **[Smithay Client Toolkit](https://github.com/Smithay/client-toolkit)** and [wayland-rs](https://github.com/Smithay/wayland-rs): windows and input on Wayland.
+- **[xkbcommon](https://xkbcommon.org/)** (through [xkbcommon-rs](https://github.com/rust-x-bindings/xkbcommon-rs)) and [xkeyboard-config](https://gitlab.freedesktop.org/xkeyboard-config/xkeyboard-config)'s layout list: the desktop keyboard's layouts as the input method's languages.
 - **[PipeWire](https://pipewire.org):** audio output.
 - **[Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M)** by hexgrad (Apache-2.0, in the [ONNX export](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) by onnx-community), run through **[ONNX Runtime](https://onnxruntime.ai)** (MIT) and [ort](https://github.com/pykeio/ort): the natural text-to-speech voices. The model and runtime are downloaded separately, not bundled.
 - **[microG](https://microg.org)** by the microG Project Team (Apache-2.0): Google Play services for apps that need them, downloaded separately, not bundled; its APKs bundle Cronet (BSD-3-Clause), MapLibre Native (BSD-2-Clause), Conscrypt and OpenCV (Apache-2.0).
