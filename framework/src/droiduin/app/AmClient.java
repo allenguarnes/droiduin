@@ -74,6 +74,9 @@ public final class AmClient {
     // Background activity starts (crates/system/src/broker/am/background.rs).
     static final int VISIBILITY = 36;
     static final int MAY_START_ACTIVITY = 37;
+    // The account chooser's (crates/system/src/broker/am/accounts).
+    static final int ACCOUNTS_CHOOSABLE = 38;
+    static final int ACCOUNT_CHOSEN = 39;
 
     // Its calls to an application thread...
     static final int SCHEDULE_START_SERVICE = 1;

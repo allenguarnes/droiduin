@@ -40,7 +40,7 @@ pub const PENDING_REGISTER: u32 = 21;
 pub const PENDING_SEND: u32 = 22;
 pub const PENDING_INFO: u32 = 23;
 pub const PENDING_CANCEL: u32 = 24;
-// 25 to 34: the account manager's (`crate::accounts`).
+// 25 to 34, 38 and 39: the account manager's (`crate::accounts`).
 pub const RELEASE_PROVIDER: u32 = 35;
 pub const VISIBILITY: u32 = 36;
 pub const MAY_START_ACTIVITY: u32 = 37;

@@ -17,14 +17,17 @@ import java.util.List;
 /**
  * Android's account chooser (AOSP {@code ChooseTypeAndAccountActivity}) for
  * {@link AccountManager#newChooseAccountIntent}: shown in the caller's window as a
- * DeviceDefault alert dialog in the system's night mode, listing the accounts the caller sees
- * that the intent allows ({@code allowableAccounts}, {@code allowableAccountTypes}), plus
- * "Add account" when exactly one allowed type has an authenticator. Picking one returns
+ * DeviceDefault alert dialog in the system's night mode, listing the accounts the intent
+ * allows ({@code allowableAccounts}, {@code allowableAccountTypes}) that the caller sees or
+ * that the user may make visible to it (Android 8 visibility: another app's accounts are
+ * hidden from it until the user picks one here), plus "Add account" when exactly one allowed
+ * type has an authenticator. Picking one makes it visible to the caller, as AOSP, and returns
  * {@code RESULT_OK} with {@link AccountManager#KEY_ACCOUNT_NAME} and
- * {@link AccountManager#KEY_ACCOUNT_TYPE}; cancelling, {@code RESULT_CANCELED}. As AOSP, a
- * single account is returned without asking (unless {@code alwaysPromptForAccount}), and no
- * account with one addable type goes straight to adding one ({@link AccountManager#addAccount}
- * from the caller's activity, so the authenticator's own screens show).
+ * {@link AccountManager#KEY_ACCOUNT_TYPE}; cancelling, {@code RESULT_CANCELED}. As Android 15,
+ * the user is always asked, even for one account; with no account and one addable type it
+ * goes straight to adding one ({@link AccountManager#addAccount} from the caller's activity,
+ * so the authenticator's own screens show). droiduin-system lists the accounts and records
+ * the pick for the caller's uid; unlike AOSP's system activity, this one runs in the app.
  */
 final class AccountChooser {
     private static final String TAG = "AccountChooser";
@@ -50,19 +53,14 @@ final class AccountChooser {
         AccountManager am = AccountManager.get(caller);
         ArrayList<Account> allowable = intent.getParcelableArrayListExtra("allowableAccounts");
         String[] types = intent.getStringArrayExtra("allowableAccountTypes");
-        boolean always = intent.getBooleanExtra("alwaysPromptForAccount", false);
         List<Account> accounts = new ArrayList<>();
-        for (Account a : am.getAccounts()) {
+        for (Account a : choosable()) {
             if ((allowable == null || allowable.contains(a))
                     && (types == null || Arrays.asList(types).contains(a.type))) {
                 accounts.add(a);
             }
         }
         String addType = addableType(am, types);
-        if (!always && accounts.size() == 1) {
-            chosen(caller, requestCode, accounts.get(0));
-            return;
-        }
         if (accounts.isEmpty() && addType != null) {
             add(intent, caller, requestCode, addType);
             return;
@@ -140,7 +138,40 @@ final class AccountChooser {
                 }, null);
     }
 
+    /** The accounts the caller sees or the user may make visible to it. */
+    private static List<Account> choosable() {
+        List<Account> out = new ArrayList<>();
+        android.os.Parcel p = android.os.Parcel.obtain();
+        try {
+            android.os.Parcel reply = AmClient.call(AmClient.ACCOUNTS_CHOOSABLE, p);
+            try {
+                for (int n = reply.readInt(); n > 0; n--) {
+                    String name = reply.readString();
+                    out.add(new Account(name, reply.readString()));
+                }
+            } finally {
+                reply.recycle();
+            }
+        } catch (android.os.RemoteException e) {
+            Log.w(TAG, "Accounts not read: " + e);
+        } finally {
+            p.recycle();
+        }
+        return out;
+    }
+
+    /** The user picked {@code a}: visible to the caller from now on. */
     private static void chosen(Activity caller, int requestCode, Account a) {
+        android.os.Parcel p = android.os.Parcel.obtain();
+        p.writeString(a.name);
+        p.writeString(a.type);
+        try {
+            AmClient.call(AmClient.ACCOUNT_CHOSEN, p).recycle();
+        } catch (android.os.RemoteException e) {
+            Log.w(TAG, "Pick not recorded: " + e);
+        } finally {
+            p.recycle();
+        }
         Intent data = new Intent()
                 .putExtra(AccountManager.KEY_ACCOUNT_NAME, a.name)
                 .putExtra(AccountManager.KEY_ACCOUNT_TYPE, a.type);

@@ -13,18 +13,16 @@ import android.os.Process;
 import android.util.Log;
 
 import java.util.Arrays;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
  * Uses com.example.accounts.auth's accounts: what it may not see or touch, adding one through
  * the authenticator's activity, tokens with the caller identity the system gave the
- * authenticator, the token cache, features, the account chooser, and change notices.
+ * authenticator, the token cache, features, and change notices ({@link ChooseActivity}: the
+ * account chooser).
  */
 public class MainActivity extends Activity {
     static final String TYPE = "com.example.accounts";
-    private final CountDownLatch mPicked = new CountDownLatch(1);
-    private volatile String mPick;
     private volatile int mBroadcasts;
     private volatile boolean mHeardBob;
 
@@ -102,10 +100,6 @@ public class MainActivity extends Activity {
             log("features f1 " + am.hasFeatures(bob, new String[] {"f1"}, null, null).getResult()
                     + " by f2 " + am.getAccountsByTypeAndFeatures(TYPE, new String[] {"f2"}, null,
                             null).getResult().length);
-            runOnUiThread(() -> startActivityForResult(AccountManager.newChooseAccountIntent(null,
-                    null, new String[] {TYPE}, null, null, null, null), 7));
-            mPicked.await(30, TimeUnit.SECONDS);
-            log("picked " + mPick);
             try {
                 am.removeAccount(bob, null, null, null);
                 log("removeAccount allowed");
@@ -119,15 +113,6 @@ public class MainActivity extends Activity {
             log("failed " + e);
         }
         runOnUiThread(this::finish);
-    }
-
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        if (requestCode == 7) {
-            mPick = resultCode + " " + (data != null
-                    ? data.getStringExtra(AccountManager.KEY_ACCOUNT_NAME) : null);
-            mPicked.countDown();
-        }
     }
 
     private static void log(String s) {

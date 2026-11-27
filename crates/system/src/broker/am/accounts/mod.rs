@@ -8,7 +8,10 @@
 //! tokens and visibility. Other apps see an account when it is visible to them (Android 8
 //! visibility: explicit per package, else legacy rules: same signer as the authenticator,
 //! `GET_ACCOUNTS` before API 26, or `GET_ACCOUNTS_PRIVILEGED`), and anyone may invalidate a
-//! token.
+//! token. The account chooser (`droiduin.app.AccountChooser`) offers an app the accounts it
+//! sees and those the user may make visible to it, and the user's pick makes one visible, as
+//! AOSP's system chooser; ours is drawn in the app's own window, so an app could make these
+//! two calls without the user (as it could answer the in-app permission dialog).
 //!
 //! Requests an authenticator serves (adding an account, a new auth token, credentials,
 //! features, whether removal is allowed) are sessions: the broker checks the caller, answers
@@ -155,6 +158,16 @@ fn read_pairs(r: &mut Reader) -> Option<Vec<(String, Option<String>)>> {
     Some(out)
 }
 
+/// A count, then name and type of each account.
+fn accounts_reply(accounts: &[&Account]) -> Option<Vec<u8>> {
+    let mut w = Writer::new();
+    w.int(accounts.len() as i32);
+    for a in accounts {
+        w.string(Some(&a.name)).string(Some(&a.kind));
+    }
+    Some(w.data)
+}
+
 fn int_reply(v: i32) -> Option<Vec<u8>> {
     Some(Writer::new().int(v).data.clone())
 }
@@ -214,12 +227,7 @@ impl Broker {
                 false => visible(&self.am.packages, a, &package, uid),
             })
             .collect();
-        let mut w = Writer::new();
-        w.int(found.len() as i32);
-        for a in found {
-            w.string(Some(&a.name)).string(Some(&a.kind));
-        }
-        Some(w.data)
+        accounts_reply(&found)
     }
 
     /// `ACCOUNT_ADD(name, type, password, user data, visibility)`: 1 when added (the caller
@@ -424,6 +432,45 @@ impl Broker {
             w.string(Some(p)).int(*v);
         }
         Some(w.data)
+    }
+
+    /// `ACCOUNTS_CHOOSABLE()`: what the account chooser offers the caller (AOSP
+    /// `ChooseTypeAndAccountActivity`, which asks as the system for the caller's accounts and
+    /// visibility): the accounts it sees and those the user may make visible to it. A count,
+    /// then name and type of each, as `ACCOUNTS_GET`.
+    pub(super) fn am_accounts_choosable(&mut self, caller: &Caller) -> Option<Vec<u8>> {
+        let all = self.accounts_store().all().to_vec();
+        let found: Vec<&Account> = all
+            .iter()
+            .filter(|a| listed_for(&self.am.packages, a, &caller.package, caller.uid))
+            .collect();
+        accounts_reply(&found)
+    }
+
+    /// `ACCOUNT_CHOSEN(name, type)`: the user picked this account for the caller in the
+    /// chooser, which makes it visible to the caller when the user managed it hidden (AOSP
+    /// `ChooseTypeAndAccountActivity.setResultAndFinish`). 1 when the caller may have it.
+    pub(super) fn am_account_chosen(&mut self, caller: &Caller, r: &mut Reader) -> Option<Vec<u8>> {
+        let name = r.string()??;
+        let kind = r.string()??;
+        let Some(a) = self.accounts_store().find(&kind, &name).cloned() else {
+            return int_reply(0);
+        };
+        match visibility(&self.am.packages, &a, &caller.package, caller.uid) {
+            VISIBILITY_VISIBLE | VISIBILITY_USER_MANAGED_VISIBLE => {}
+            VISIBILITY_USER_MANAGED_NOT_VISIBLE => {
+                let package = caller.package.clone();
+                self.accounts_store().update(&kind, &name, |a| {
+                    a.visibility.retain(|(p, _)| *p != package);
+                    a.visibility
+                        .push((package, VISIBILITY_USER_MANAGED_VISIBLE));
+                    (true, false)
+                });
+                self.am_accounts_changed(None);
+            }
+            _ => return int_reply(0),
+        }
+        int_reply(1)
     }
 
     /// `AUTHENTICATORS()`: a count, then each authenticator's type, package, label, icon,

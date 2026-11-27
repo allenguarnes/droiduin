@@ -80,8 +80,9 @@ use std::{
 
 use prefix::Prefix;
 use system::accounts::{
-    ACCOUNT_ADD, ACCOUNT_READ, ACCOUNT_REMOVE, ACCOUNT_RENAME, ACCOUNT_SESSION,
-    ACCOUNT_VISIBILITIES, ACCOUNT_WRITE, ACCOUNTS_GET, AUTHENTICATORS, TOKEN_INVALIDATE,
+    ACCOUNT_ADD, ACCOUNT_CHOSEN, ACCOUNT_READ, ACCOUNT_REMOVE, ACCOUNT_RENAME, ACCOUNT_SESSION,
+    ACCOUNT_VISIBILITIES, ACCOUNT_WRITE, ACCOUNTS_CHOOSABLE, ACCOUNTS_GET, AUTHENTICATORS,
+    TOKEN_INVALIDATE,
 };
 use system::am::{FIRST_ISOLATED_UID, LAST_ISOLATED_UID, is_isolated};
 use system::parcel;
@@ -398,6 +399,8 @@ impl Broker {
             ACCOUNT_VISIBILITIES => self.am_account_visibilities(&caller, &mut r),
             AUTHENTICATORS => self.am_authenticators(),
             ACCOUNT_SESSION => self.am_account_session(&caller, frame, &mut r, fds),
+            ACCOUNTS_CHOOSABLE => self.am_accounts_choosable(&caller),
+            ACCOUNT_CHOSEN => self.am_account_chosen(&caller, &mut r),
             background::VISIBILITY => self.am_visibility(&caller, &mut r),
             background::MAY_START_ACTIVITY => self.am_may_start_activity(&caller, &mut r),
             _ => None,
