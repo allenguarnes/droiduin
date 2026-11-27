@@ -89,6 +89,16 @@ public class MainActivity extends Activity {
             am.invalidateAuthToken(TYPE, t1);
             String t3 = am.blockingGetAuthToken(bob, "scope", true);
             log("token after invalidate " + t3.split(":")[0]);
+            // The user must sign in: without an activity the intent comes back and nothing
+            // opens; with notifyAuthFailure the user gets a notification too.
+            Bundle quiet = am.getAuthToken(bob, "interactive", null, (android.app.Activity) null,
+                    null, null).getResult(30, TimeUnit.SECONDS);
+            Bundle notify = am.getAuthToken(bob, "interactive", null, true, null, null)
+                    .getResult(30, TimeUnit.SECONDS);
+            log("interactive intent " + (quiet.getParcelable(AccountManager.KEY_INTENT) != null)
+                    + " token " + quiet.getString(AccountManager.KEY_AUTHTOKEN)
+                    + " notifying intent "
+                    + (notify.getParcelable(AccountManager.KEY_INTENT) != null));
             log("features f1 " + am.hasFeatures(bob, new String[] {"f1"}, null, null).getResult()
                     + " by f2 " + am.getAccountsByTypeAndFeatures(TYPE, new String[] {"f2"}, null,
                             null).getResult().length);

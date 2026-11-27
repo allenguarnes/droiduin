@@ -21,7 +21,9 @@
 #   caller uid the authenticator was given (the client's, from the broker);
 # - getAuthToken: the authenticator gets the client's real uid, package and pid even though
 #   the client put forged KEY_CALLER_UID/KEY_ANDROID_PACKAGE_NAME into its options; the token
-#   is cached (no second call) until invalidated;
+#   is cached (no second call) until invalidated; a token the user must sign in for comes
+#   back as the authenticator's intent, which nothing opens (no activity passed), and with
+#   notifyAuthFailure the authenticator's process posts the "Sign-in error" notification;
 # - features (hasFeatures, getAccountsByTypeAndFeatures), the account chooser (one account:
 #   returned without asking), removeAccount refused to a non-owner, the accounts listener and
 #   LOGIN_ACCOUNTS_CHANGED broadcast reach the client;
@@ -54,6 +56,9 @@ fi
 d="target/debug/droiduin"
 $d install --framework target/framework tests/apks/accounts-auth/build/accounts-auth.apk > /dev/null 2>&1
 $d install --framework target/framework tests/apks/accounts-client/build/accounts-client.apk > /dev/null 2>&1
+# Full logs from the processes the broker starts (the authenticator's info lines).
+printf '[droiduin]\nfull_logs_until = "%s"\n' $(($(date +%s) + 3600)) \
+    > "$DROIDUIN_ROOT/data/system/settings.toml"
 
 fail=0
 check() { # check <name> <want> <got>
@@ -96,11 +101,19 @@ D/AccountsClient: visible after [Account {name=bob, type=com.example.accounts}] 
 D/AccountsClient: token tok1 uid mine true package com.example.accounts.client pid set true
 D/AccountsClient: token cached true
 D/AccountsClient: token after invalidate tok2
+D/AccountsClient: interactive intent true token null notifying intent true
 D/AccountsClient: features f1 true by f2 0
 D/AccountsClient: picked -1 bob
 D/AccountsClient: removeAccount denied
 D/AccountsClient: heard bob true broadcasts true" \
     "$(grep -e '^D/AccountsClient: ' -e '^E/AccountsClient' "$t/client.log")"
+
+# getAuthToken answered with an intent: nothing opened it (no activity was passed); with
+# notifyAuthFailure the authenticator's process posted the sign-in notification.
+authlog() { cat "$DROIDUIN_ROOT/log/com.example.accounts.auth.log"* 2> /dev/null; }
+check "authenticator activity starts (bob's add only)" 1 "$(authlog | grep -c 'AuthActivity added')"
+check "sign-in notification" "I/AccountSessions: Sign-in notification for an account of com.example.accounts (asked by com.example.accounts.client)" \
+    "$(authlog | grep -o 'I/AccountSessions: Sign-in notification.*')"
 
 sys="$DROIDUIN_ROOT/data/system"
 check "store modes" "600 600" "$(stat -c %a "$sys/accounts" "$sys/accounts.secrets" | tr '\n' ' ' | sed 's/ $//')"

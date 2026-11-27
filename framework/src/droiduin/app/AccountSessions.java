@@ -30,8 +30,17 @@ import android.util.Log;
  * removal is allowed (this app owns the type, so both are its own calls), turns a result
  * carrying {@code KEY_ERROR_CODE} into an error, and forwards everything to the caller's
  * response binder. A result with {@code KEY_INTENT} keeps the session open for the activity's
- * answer. Only this app's own processes may answer: the hook travels inside that intent
- * through the caller, which must not be able to forge a result.
+ * answer when the caller passed an activity to start it from ({@link #EXPECT_ACTIVITY});
+ * otherwise the caller only gets the intent and the session ends, as AOSP's
+ * {@code Session.onResult}. Only this app's own processes may answer: the hook travels inside
+ * that intent through the caller, which must not be able to forge a result.
+ *
+ * <p>{@code getAuthToken(..., notifyAuthFailure=true, ...)} ({@link #NOTIFY_AUTH_FAILURE}):
+ * when the authenticator answers with an intent instead of a token, and keeps no tokens of its
+ * own, the user gets AOSP's "Sign-in error for <account>" notification, whose click opens that
+ * intent; it goes once a token for the account comes (AOSP {@code doNotification} and
+ * {@code cancelNotification}). Android's system posts it; here the authenticator's process
+ * does, on a channel of its own ({@link #CHANNEL}).
  *
  * <p>Methods mirror crates/system/src/broker/am/accounts/mod.rs.
  */
@@ -45,6 +54,13 @@ final class AccountSessions {
     static final int HAS_FEATURES = 5;
     static final int REMOVAL_ALLOWED = 6;
     static final int IS_CREDENTIALS_UPDATE_SUGGESTED = 7;
+    // Request flags (android.accounts.AccountManager's).
+    /** The caller passed an activity: it starts a returned intent. */
+    static final int EXPECT_ACTIVITY = 1;
+    /** {@code getAuthToken}'s {@code notifyAuthFailure}. */
+    static final int NOTIFY_AUTH_FAILURE = 2;
+    /** The sign-in notifications' channel. */
+    private static final String CHANNEL = "droiduin.accounts";
 
     /** Sessions open (main thread). */
     private static int sRunning;
@@ -182,6 +198,40 @@ final class AccountSessions {
         }
     }
 
+    /**
+     * Posts the sign-in notification for {@code r}'s account opening {@code intent}, or with
+     * null cancels it.
+     */
+    private static void signInNotification(Request r, Intent intent) {
+        android.app.Application app = Services.application();
+        android.app.NotificationManager nm = app != null
+                ? app.getSystemService(android.app.NotificationManager.class) : null;
+        if (nm == null || r.name == null) {
+            return;
+        }
+        String tag = "signin:" + r.type + ":" + r.name;
+        if (intent == null) {
+            nm.cancel(tag, 0);
+            return;
+        }
+        android.content.res.Resources res = android.content.res.Resources.getSystem();
+        int title = res.getIdentifier("notification_title", "string", "android");
+        nm.createNotificationChannel(new android.app.NotificationChannel(CHANNEL,
+                "Accounts", android.app.NotificationManager.IMPORTANCE_DEFAULT));
+        android.app.PendingIntent click = android.app.PendingIntent.getActivity(app, 0, intent,
+                android.app.PendingIntent.FLAG_CANCEL_CURRENT
+                        | android.app.PendingIntent.FLAG_IMMUTABLE);
+        nm.notify(tag, 0, new android.app.Notification.Builder(app, CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_sys_warning)
+                .setWhen(0)
+                .setContentTitle(title != 0 ? res.getString(title, r.name)
+                        : "Sign-in error for " + r.name)
+                .setContentIntent(click)
+                .build());
+        Log.i(TAG, "Sign-in notification for an account of " + r.type + " (asked by "
+                + r.callerPackage + ")");
+    }
+
     /** The authenticator's response binder for one request. */
     private static final class Hook extends Binder {
         private final Request mRequest;
@@ -225,7 +275,8 @@ final class AccountSessions {
                         b.getString(AccountManager.KEY_ERROR_MESSAGE));
                 return;
             }
-            boolean continues = b.getParcelable(AccountManager.KEY_INTENT) != null;
+            Intent intent = b.getParcelable(AccountManager.KEY_INTENT);
+            boolean continues = intent != null && (r.flags & EXPECT_ACTIVITY) != 0;
             AccountManager am = AccountManager.get(Services.application());
             if (r.method == GET_AUTH_TOKEN && !r.customTokens) {
                 String token = b.getString(AccountManager.KEY_AUTHTOKEN);
@@ -233,6 +284,9 @@ final class AccountSessions {
                 String type = b.getString(AccountManager.KEY_ACCOUNT_TYPE, r.type);
                 if (token != null && name != null && r.type.equals(type)) {
                     am.setAuthToken(new Account(name, type), r.tokenType, token);
+                    signInNotification(r, null);
+                } else if (intent != null && (r.flags & NOTIFY_AUTH_FAILURE) != 0) {
+                    signInNotification(r, intent);
                 }
             }
             if (r.method == REMOVAL_ALLOWED && !continues
