@@ -44,7 +44,6 @@ use smithay_client_toolkit::{
         xdg::{
             XdgPositioner, XdgSurface,
             popup::{Popup, PopupConfigure, PopupHandler},
-            window::Window,
         },
     },
 };
@@ -56,11 +55,12 @@ use wayland_client::{
 use super::{
     Display, Event, NoEvents, State, WindowId,
     metrics::{SCALE_DENOM, px_to_logical},
+    toplevel::Toplevel,
 };
 
 /// The role of a window's surface.
 pub(super) enum Shell {
-    Toplevel(Window),
+    Toplevel(Toplevel),
     /// A dialog: a subsurface of its parent window's surface.
     Dialog {
         surface: WlSurface,

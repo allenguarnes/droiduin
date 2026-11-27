@@ -48,7 +48,7 @@
 //! so the compositor groups its windows under the launcher entry and icon.
 //! Toplevels draw Droiduin's own title bar (`caption`: Back, title, size menu, window
 //! buttons) where the compositor lets clients decorate, or, with the Hub's "the desktop's
-//! title bar", request server-side decorations (`zxdg_decoration_manager_v1`, through sctk)
+//! title bar", request server-side decorations (`zxdg_decoration_manager_v1`, `toplevel`)
 //! and draw none. Focus requests go through xdg-activation (`activation`); output modes for
 //! Android's `Display` come from `output`. The pointer's cursor (shapes, theme, bitmap icons)
 //! is in `cursor`.
@@ -77,6 +77,7 @@ mod render;
 mod sizing;
 mod subsurface;
 mod text_input;
+mod toplevel;
 mod visibility;
 mod window;
 
@@ -117,7 +118,7 @@ use smithay_client_toolkit::{
         WaylandSurface,
         xdg::{
             XdgShell,
-            window::{DecorationMode, Window, WindowConfigure, WindowDecorations, WindowHandler},
+            window::{DecorationMode, Window, WindowConfigure, WindowHandler},
         },
     },
     shm::{Shm, ShmHandler},
@@ -220,6 +221,8 @@ struct State {
     /// The "not responding" prompt over toplevels (`hang`), when the compositor has
     /// subsurfaces.
     hang: Option<hang::Hang>,
+    /// Toplevels' shell objects and their event queue (`toplevel`).
+    toplevels: Arc<toplevel::Toplevels>,
 }
 
 /// Work that needs the `Display` (the render thread, new windows): title bar actions, and
@@ -331,6 +334,7 @@ impl Display {
         });
         let gpu_buffers = takes_gpu_buffers(&globals);
         let data_devices = DataDeviceManagerState::bind(&globals, &qh).ok();
+        let wake = Arc::new(reader::eventfd()?);
         let mut state = State {
             registry: RegistryState::new(&globals),
             seat: SeatState::new(&globals, &qh),
@@ -373,8 +377,8 @@ impl Display {
             menu_closed: None,
             black: backdrop::black_pixel(&globals, &qh),
             hang: None,
+            toplevels: Arc::new(toplevel::Toplevels::new(&conn, wake.clone())),
         };
-        let wake = Arc::new(reader::eventfd()?);
         let renderer = Renderer::spawn(&conn, state.shm.wl_shm(), &qh, gpu_buffers);
         let reader = reader::Reader::spawn(conn.clone(), wake.clone())?;
         state.hang = hang::Hang::new(
@@ -385,6 +389,7 @@ impl Display {
             state.viewporter.clone(),
             reader.stall(),
             renderer.hider(),
+            state.toplevels.clone(),
         );
         Ok(Display {
             renderer,
@@ -429,12 +434,15 @@ impl Display {
         let min = hints.0;
         let qh = self.queue.handle();
         let (surface, fractional_scale, viewport) = self.state.new_surface(&qh);
-        let decorations = if own_bar {
-            WindowDecorations::RequestClient
+        let decoration = if own_bar {
+            DecorationMode::Client
         } else {
-            WindowDecorations::RequestServer
+            DecorationMode::Server
         };
-        let window = self.state.xdg.create_window(surface, decorations, &qh);
+        let window = self
+            .state
+            .toplevels
+            .create(&self.state.xdg, surface, Some(decoration))?;
         window.set_title(title);
         window.set_app_id(app_id);
         set_hints(&window, hints, bar);
@@ -780,6 +788,9 @@ impl Display {
         self.queue
             .dispatch_pending(&mut self.state)
             .map_err(io_err)?;
+        for event in self.state.toplevels.take().map_err(io_err)? {
+            self.state.toplevel_event(event);
+        }
         self.flush_chrome();
         lost.map_or(Ok(()), |e| Err(io_err(e)))
     }
@@ -1158,24 +1169,53 @@ impl CompositorHandler for State {
     }
 }
 
+/// `XdgShell::bind` needs it (for the decoration manager's dispatch); toplevels are our own
+/// (`toplevel`), so no smithay-client-toolkit window reports here.
 impl WindowHandler for State {
-    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, window: &Window) {
-        if let Some(window) = self.window_of(window.wl_surface()) {
-            self.close_requested(window);
-        }
-    }
+    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {}
 
     fn configure(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        window: &Window,
-        configure: WindowConfigure,
+        _: &Window,
+        _: WindowConfigure,
         _: u32,
     ) {
-        let Some(id) = self.window_of(window.wl_surface()) else {
-            return;
-        };
+    }
+}
+
+impl State {
+    /// What a toplevel reported (`toplevel`): a close, or a configure, acked here as it is
+    /// applied.
+    fn toplevel_event(&mut self, event: toplevel::ToplevelEvent) {
+        match event {
+            toplevel::ToplevelEvent::Close(surface) => {
+                if let Some(id) = self.window_of(&surface) {
+                    self.close_requested(id);
+                }
+            }
+            toplevel::ToplevelEvent::Configure {
+                surface,
+                serial,
+                configure,
+            } => {
+                let Some(id) = self.window_of(&surface) else {
+                    return;
+                };
+                if let Some(Win {
+                    shell: window::Shell::Toplevel(t),
+                    ..
+                }) = self.win(id)
+                {
+                    t.ack(serial);
+                }
+                self.configure(id, configure);
+            }
+        }
+    }
+
+    fn configure(&mut self, id: WindowId, configure: WindowConfigure) {
         let Some(w) = self.win_mut(id) else {
             return;
         };
@@ -1303,7 +1343,7 @@ delegate_dispatch2!(State);
 
 /// Sets a toplevel's min and max size (content sizes, logical; a max of 0 is none), with
 /// `bar` (its title bar's height) added to the heights.
-fn set_hints(window: &Window, (min, max): ((u32, u32), (u32, u32)), bar: u32) {
+fn set_hints(window: &toplevel::Toplevel, (min, max): ((u32, u32), (u32, u32)), bar: u32) {
     window.set_min_size(Some((min.0, min.1 + bar)));
     window.set_max_size((max != (0, 0)).then_some((max.0, max.1 + bar)));
 }

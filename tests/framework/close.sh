@@ -17,6 +17,9 @@
 #    prompt comes up in a window of its own (screenshot). Wait hides it and it
 #    comes back after 5 s; Force quit ends every process of the app at once (supervisor, app
 #    process, sandbox), and the run records status 143: stopped, not crashed.
+#    The same with a close the compositor asks for (cage's xdg_toplevel.close, as Alt+F4 or
+#    a taskbar's Close send; wl-inject close-window): the watchdog dispatches the toplevels'
+#    queue, so the window is hidden at once and the prompt comes up 500 ms later.
 # 3. Frozen (interactive.close=freeze: hung, then the whole process SIGSTOPped 1.5 s after the
 #    click), then Close: the prompt comes up (the app hung first) but no one answers it before
 #    the process freezes; its watchdog had told the supervisor a close is pending, and once
@@ -31,7 +34,7 @@
 # 6. Relaunch right after Close, while the first run's VM writes the AOT cache's training data:
 #    the ending process has marked its instance lock as ending (the hub then shows the app
 #    stopped) while it still holds it; the launch is not lost to it; the app's window shows
-#    again.
+#    again; the second run is closed by the compositor (close-window) and exits 0.
 # The prompt's layout is unit-tested in crates/droiduin/src/display/caption/prompt.rs.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -164,6 +167,31 @@ status hung 143
     exit 1
 }
 
+# 2b. The compositor's close on a hung app: hidden at once, the prompt, Force quit.
+cat > "$root/hung-wm.steps" << EOF
+wait-log "^I/Window: First frame on screen" 30000
+wait 300
+click 210 495
+wait-log "^D/Close: second created"
+wait 800
+click 210 300
+wait-log "^D/Close: hanging$"
+wait 600
+close-window
+wait 150
+expect-pixel 20 300 #000000 6
+wait-log "Close not taken by the main thread in [0-9]* ms$" 1000
+wait-log "not-responding prompt shown .still running after close.$" 1000
+wait 300
+expect-pixel 200 420 #ffffff 4
+click 316 495
+wait-exit 15000
+EOF
+run hung-wm hang
+want hung-wm '^I/droiduin: stopping the app now$'
+want hung-wm '^app exit 143$'
+status hung-wm 143
+
 # 3. Close, then the whole process freezes: the supervisor stops it.
 cat > "$root/frozen.steps" << EOF
 wait-log "^I/Window: First frame on screen" 30000
@@ -273,7 +301,7 @@ click 398 20
 wait-log "^relaunching$" 5000
 wait-log "^2: I/Window: First frame on screen" 30000
 wait 300
-click 398 20
+close-window
 wait-exit 15000
 EOF
 target/debug/wl-inject --size 420x900 --log "$root/relaunch.log" --script "$root/relaunch.steps" \
@@ -291,4 +319,4 @@ sed -n '/^relaunching$/,$p' "$root/relaunch.log" | grep -q '^I/droiduin: process
     exit 1
 }
 
-echo "ok: close (Close removes the task: 2 activities, onTaskRemoved, exit 0; an app hung before Close is hidden at once and gets the not-responding prompt in a window of its own, Wait hides it until the next 5 s, Force quit ends the sandboxed process tree as stopped; an app frozen whole after Close is stopped by the supervisor; a click on an ANR'd window brings it up; a closed window is hidden at once, an app stuck tearing down gets the prompt in a window of its own, and a relaunch while the recording run ends, marked as ending, shows the app)"
+echo "ok: close (Close removes the task: 2 activities, onTaskRemoved, exit 0; an app hung before Close is hidden at once and gets the not-responding prompt in a window of its own, Wait hides it until the next 5 s, Force quit ends the sandboxed process tree as stopped; the same for the compositor's close; an app frozen whole after Close is stopped by the supervisor; a click on an ANR'd window brings it up; a closed window is hidden at once, an app stuck tearing down gets the prompt in a window of its own, and a relaunch while the recording run ends, marked as ending, shows the app and the compositor's close ends it)"

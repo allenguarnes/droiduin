@@ -34,14 +34,13 @@ use smithay_client_toolkit::{
         protocols::xdg::shell::client::xdg_toplevel::ResizeEdge,
     },
     seat::pointer::{CursorIcon, PointerEvent, PointerEventKind},
-    shell::{
-        WaylandSurface,
-        xdg::{XdgSurface, window::Window},
-    },
+    shell::{WaylandSurface, xdg::XdgSurface},
 };
 use wayland_client::Connection;
 
-use super::{Display, Event, State, WindowId, metrics::logical_to_px, window::Shell};
+use super::{
+    Display, Event, State, WindowId, metrics::logical_to_px, toplevel::Toplevel, window::Shell,
+};
 use paint::{CaptionLook, Look, Theme};
 
 /// The bar's height, logical px.
@@ -493,7 +492,7 @@ impl State {
         }
     }
 
-    fn toplevel(&self, id: WindowId) -> Option<&Window> {
+    fn toplevel(&self, id: WindowId) -> Option<&Toplevel> {
         match &self.win(id)?.shell {
             Shell::Toplevel(w) => Some(w),
             _ => None,

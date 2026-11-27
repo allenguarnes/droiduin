@@ -31,10 +31,10 @@
 //! thread that hung before the click never would. Should the main thread leave that click
 //! (and what came before it) undispatched for [`UNANSWERED`], the prompt comes up at once,
 //! without waiting for [`CLOSE_GRACE`]. A close the compositor asks for
-//! (`xdg_toplevel.close`: Alt+F4, a taskbar's Close) reaches only the main thread's queue,
-//! where smithay-client-toolkit's toplevel dispatches it, so a hung app gets it once the main
-//! thread runs again; the compositor's own ping check (unanswered pongs, also the main
-//! thread's) is what offers to end it meanwhile.
+//! (`xdg_toplevel.close`: Alt+F4, a taskbar's Close) takes the same path: toplevels' events
+//! have a queue of their own (`toplevel`) that the watchdog dispatches too after each read,
+//! leaving the events for the main thread; it hides the window and starts the same clocks
+//! for each close among them.
 //!
 //! The watchdog reads the socket like the subsurface producers do: it polls before reading,
 //! and wakes the main thread after a read, which may have queued events for it. It looks at
@@ -91,12 +91,13 @@ use super::{
     metrics::SCALE_DENOM,
     reader::{self, ANR_AFTER, Stall},
     render::Hider,
+    toplevel::Toplevels,
 };
 
 /// How long after a close an app that is still there gets the prompt.
 pub(super) const CLOSE_GRACE: Duration = Duration::from_secs(5);
-/// How long the main thread may leave a title bar Close click undispatched (with what came
-/// before it) before the prompt comes up.
+/// How long the main thread may leave a close (title bar, compositor) undispatched (with what
+/// came before it) before the prompt comes up.
 const UNANSWERED: Duration = Duration::from_millis(500);
 /// Clock rounding allowed when telling whether a stall began before a click.
 const SLACK: Duration = Duration::from_millis(5);
@@ -138,7 +139,7 @@ struct Prompts {
     windows: Vec<Entry>,
     /// The last close the user asked for, and when.
     close: Option<(WindowId, Instant)>,
-    /// A title bar Close click on a window, and since when the main thread has left events
+    /// A close of a window (title bar, compositor), and since when the main thread has left events
     /// undispatched (that click among them), until it takes it.
     unanswered: Option<(WindowId, Instant)>,
     shown: Option<Shown>,
@@ -192,7 +193,8 @@ impl Shown {
 
 impl Hang {
     /// Binds the watchdog's seat and shm on a queue of its own and starts it; `None` without
-    /// a subcompositor (no prompt then). `wake` is the main thread's wake fd.
+    /// a subcompositor (no prompt then).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         conn: &Connection,
         globals: &GlobalList,
@@ -201,6 +203,7 @@ impl Hang {
         viewporter: Option<WpViewporter>,
         stall: Stall,
         hider: Hider,
+        toplevels: Arc<Toplevels>,
     ) -> Option<Hang> {
         let subcompositor = subcompositor?;
         let queue = conn.new_event_queue::<Watch>();
@@ -225,6 +228,7 @@ impl Hang {
             shm,
             qh: qh.clone(),
             hider,
+            toplevels,
             seat,
             pointer: None,
             focus: None,
@@ -395,6 +399,8 @@ struct Watch {
     qh: QueueHandle<Watch>,
     activation: Option<XdgActivationV1>,
     hider: Hider,
+    /// Toplevels' events, for the closes the compositor asks for.
+    toplevels: Arc<Toplevels>,
     seat: WlSeat,
     pointer: Option<WlPointer>,
     /// The surface the pointer is on, and where (surface-local, logical).
@@ -413,6 +419,9 @@ fn run(conn: &Connection, mut queue: EventQueue<Watch>, mut watch: Watch, stop: 
         if let Err(e) = queue.dispatch_pending(&mut watch) {
             eprintln!("W/droiduin: not-responding prompt stopped: {e}");
             return;
+        }
+        for surface in watch.toplevels.closes() {
+            watch.compositor_close(&surface);
         }
         let timeout = watch.tick();
         let _ = conn.flush();
@@ -460,7 +469,7 @@ fn run(conn: &Connection, mut queue: EventQueue<Watch>, mut watch: Watch, stop: 
 impl Watch {
     /// Looks at the clocks: a close past its grace brings up the prompt, a stall that ended
     /// hides a busy one, and a shown prompt follows its window's size. Returns the `poll`
-    /// timeout until the next look: [`TICK_MS`] (less when an unanswered Close click comes
+    /// timeout until the next look: [`TICK_MS`] (less when an unanswered close comes
     /// due sooner) while a close is pending or a prompt shown, none (-1) otherwise.
     fn tick(&mut self) -> i32 {
         let mut p = self.shared.lock();
@@ -488,7 +497,7 @@ impl Watch {
         let closing =
             p.close.is_some() || p.shown.as_ref().is_some_and(|s| s.reason == Reason::Close);
         let shown = p.shown.is_some();
-        // An unanswered Close click comes due sooner than the next tick, maybe.
+        // An unanswered close comes due sooner than the next tick, maybe.
         let due = p
             .unanswered
             .map(|(_, since)| UNANSWERED.saturating_sub(since.elapsed()).as_millis() as i32 + 1);
@@ -501,7 +510,7 @@ impl Watch {
         }
     }
 
-    /// A Close click the main thread has not taken for [`UNANSWERED`] brings up the prompt
+    /// A close the main thread has not taken for [`UNANSWERED`] brings up the prompt
     /// (in a window of its own: the window is hidden). One it took is forgotten.
     fn check_unanswered(&self, p: &mut Prompts) {
         let Some((window, since)) = p.unanswered else {
@@ -666,10 +675,7 @@ impl Watch {
     }
 
     /// A left button release at `pos` on `surface`: a title bar Close click when it went down
-    /// there too. The main thread may be the one that hangs and never sees it: the window is
-    /// hidden here, the grace starts here too, and a main thread that leaves the click
-    /// undispatched gets the prompt ([`Self::check_unanswered`]; at once when it was stalled
-    /// already).
+    /// there too ([`Self::closed`]).
     fn release(&mut self, surface: &WlSurface, pos: (f64, f64)) {
         let Some(pressed) = self.pressed_close.take() else {
             return;
@@ -678,21 +684,46 @@ impl Watch {
         if window_at(&p, surface, pos) != Some((pressed, true)) || p.shown.is_some() {
             return;
         }
-        let now = Instant::now();
-        if p.close.is_none_or(|(w, _)| w != pressed) {
-            p.close = Some((pressed, now));
+        self.closed(&mut p, pressed);
+    }
+
+    /// The compositor asked to close the toplevel whose surface `surface` is
+    /// ([`Self::closed`]), unless a prompt is up.
+    fn compositor_close(&mut self, surface: &WlSurface) {
+        let mut p = self.shared.lock();
+        let Some(window) = p
+            .windows
+            .iter()
+            .find(|e| e.parent == *surface)
+            .map(|e| e.id)
+        else {
+            return;
+        };
+        if p.shown.is_none() {
+            self.closed(&mut p, window);
         }
-        if let Some(e) = p.windows.iter_mut().find(|e| e.id == pressed)
+    }
+
+    /// The user closed `window` (title bar, compositor). The main thread may be the one that
+    /// hangs and never sees it: the window is hidden here, the grace starts here too, and a
+    /// main thread that leaves the close (and what came before it) undispatched gets the
+    /// prompt ([`Self::check_unanswered`]; at once when it was stalled already).
+    fn closed(&self, p: &mut Prompts, window: WindowId) {
+        let now = Instant::now();
+        if p.close.is_none_or(|(w, _)| w != window) {
+            p.close = Some((window, now));
+        }
+        if let Some(e) = p.windows.iter_mut().find(|e| e.id == window)
             && !e.hidden
         {
             // As `Display::hide` does, but for the size menu, a popup the main thread owns:
             // it goes once the main thread hides the window too.
             e.hidden = true;
-            self.hider.hide(pressed);
+            self.hider.hide(window);
         }
         let behind = self.shared.stall.busy_for().unwrap_or_default();
-        p.unanswered = Some((pressed, now.checked_sub(behind).unwrap_or(now)));
-        self.check_unanswered(&mut p);
+        p.unanswered = Some((window, now.checked_sub(behind).unwrap_or(now)));
+        self.check_unanswered(p);
     }
 }
 
