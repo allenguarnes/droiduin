@@ -338,6 +338,8 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/widget/{Toolbar,ActionMenuView,ActionMenuPresenter,RtlSpacingHelper}.java  frameworks/base core/java/android/widget/
   framework/src/com/android/internal/view/menu/{ActionMenuItemView,BaseMenuPresenter}.java  frameworks/base core/java/com/android/internal/view/menu/
   framework/src/com/android/internal/view/ActionBarPolicy.java  frameworks/base core/java/com/android/internal/view/ActionBarPolicy.java (subset)
+  framework/src/android/widget/{AbsListView,ListView,GridView,FastScroller,EdgeEffect,DifferentialMotionFlingHelper,TwoLineListItem}.java  frameworks/base core/java/android/widget/
+  framework/src/android/widget/StretchEffect.java           frameworks/base libs/hwui/effects/StretchEffect.cpp, StretchEffect.h
   framework/src/android/widget/Editor.java                  frameworks/base core/java/android/widget/Editor.java (cursor)
   framework/src/android/text/StaticLayout.java              frameworks/base core/java/android/text/StaticLayout.java (generate, out); frameworks/minikin libs/minikin/OptimalLineBreaker.cpp, LineBreakerUtil.h (scoring)
   framework/src/android/text/AndroidCharacter.java          frameworks/base core/java/android/text/AndroidCharacter.java
