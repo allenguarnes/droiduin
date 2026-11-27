@@ -65,6 +65,9 @@
 #   terminal does), starts ipc-c's activity, and ipc-c runs headless too (no WAYLAND_DISPLAY);
 #   then from inside the test's own cage (wl-inject), ipc-a starts ipc-c's activity, and the
 #   broker, started without a display, starts ipc-c on ipc-a's (the cage's WAYLAND_DISPLAY);
+#   and ipc-c, started headless for a headless ipc-a's binding, shows the activity ipc-b then
+#   starts from inside the cage in the cage (the same process: a connection to the caller's
+#   display comes with the start);
 # - restart: ipc-b registered its service and a runtime receiver; the test kills the broker
 #   (the one of this test's prefix): ipc-b connects again and registers both again, and a new
 #   ipc-a finds the service and reaches the receiver. (URI grants are not restored: the
@@ -518,6 +521,43 @@ export XDG_RUNTIME_DIR="$rt"
 socket=$(sed -n 's/^socket //p' "$t/display.log")
 check "display of a started app" "D/IpcC: display $socket" \
     "$(logged com.example.ipc.c 2 '^D/IpcC: display ' | grep -v 'display null$')"
+stopped com.example.ipc.c
+# A process started headless shows an activity a caller with a display starts in it later
+# (one process, as on Android): ipc-a, headless, binds ipc-c's service (ipc-c starts with no
+# display), then from inside the cage ipc-b starts ipc-c's ColorActivity, which the same
+# process shows in the cage (the broker passes a connection to ipc-b's display with the start).
+timeout 300 $d run --framework target/framework -J-Ddroiduin.headless=1 -J-Dipc.hold_ms=120000 \
+    com.example.ipc.a --component com.example.ipc.a.BrokerActivity --extra step=hold \
+    > "$t/step-hold.log" 2>&1 &
+hpid=$!
+for _ in $(seq 120); do
+    grep -q '^D/IpcA: hold bound' "$t/step-hold.log" && break
+    sleep 0.5
+done
+check "hold" "D/IpcA: hold bound true" "$(grep '^D/IpcA: hold' "$t/step-hold.log")"
+# The cage's app runs ipc-b and follows ipc-c's log, for wait-log.
+target/debug/wl-inject --log "$t/late.log" --step "wait-log ^D/IpcB:.show.started 120000" \
+    --step "wait-log ^D/IpcC:.color.created 60000" --step "wait 3000" \
+    --step "screenshot $t/late.png" --step "expect-pixel 200 200 #c03060 8" \
+    -- sh -c 'tail -n 0 -F "$DROIDUIN_ROOT/log/com.example.ipc.c.log" 2> /dev/null &
+        tp=$!
+        WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" XDG_RUNTIME_DIR="$1" \
+            "$2" run --framework target/framework -J-Dipc.display_wait_ms=6000 \
+            com.example.ipc.b --component com.example.ipc.b.ShowActivity
+        kill $tp' \
+    sh "$rt" "$PWD/$d" > /dev/null 2>&1 || {
+    echo "FAIL: ipc-c, started headless, did not show its activity on a later caller's display:" >&2
+    cat "$t/late.log" >&2
+    fail=1
+}
+export XDG_RUNTIME_DIR="$rt"
+# One process: the start for the binding, then the activity (each start begins a new log).
+check "late display in the same process" "I/Launcher: Started in the background for another app or process
+D/IpcC: color created" "$(grep -e '^I/Launcher: Started in the background' -e '^D/IpcC: color' \
+    "$DROIDUIN_ROOT/log/com.example.ipc.c.log")"
+kill "$hpid" 2> /dev/null || true
+wait "$hpid" 2> /dev/null || true
+$d stop com.example.ipc.c > /dev/null
 stopped com.example.ipc.c
 
 # The broker killed while ipc-b runs: ipc-b registers again.

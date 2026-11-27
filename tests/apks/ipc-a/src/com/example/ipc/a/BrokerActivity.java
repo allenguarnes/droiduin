@@ -33,6 +33,8 @@ import java.util.concurrent.TimeUnit;
  * own (as a foreground service, or not), and exits;
  * <li>player: starts its own foreground service (a music player's), and its task ends;
  * <li>display: starts ipc-c's activity, from inside the test's cage;
+ * <li>hold: binds ipc-c's service (headless: ipc-c starts headless) and holds it for
+ * {@code ipc.hold_ms};
  * <li>restart: after the test killed droiduin-system, finds ipc-b's service and reaches its
  * runtime receiver, which ipc-b registered again on its new connection.
  * </ul>
@@ -67,6 +69,11 @@ public class BrokerActivity extends Activity {
                         startService(new Intent(BrokerActivity.this, PlayerService.class));
                     } else if ("display".equals(step)) {
                         display();
+                    } else if ("hold".equals(step)) {
+                        Conn c = bindC();
+                        log("hold bound " + (c.binder != null));
+                        Thread.sleep(Long.getLong("ipc.hold_ms", 60000));
+                        unbindService(c);
                     } else if ("restart".equals(step)) {
                         restart();
                     } else if ("background-start".equals(step)) {

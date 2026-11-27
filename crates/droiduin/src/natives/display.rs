@@ -23,7 +23,11 @@
 //! `nKeyboardLayouts` reads the keyboard's layouts and the active one (any thread);
 //! `onKeyboardLayout` says they changed.
 
-use std::{cell::RefCell, ffi::c_void, os::fd::AsRawFd};
+use std::{
+    cell::RefCell,
+    ffi::c_void,
+    os::fd::{AsRawFd, FromRawFd as _, OwnedFd},
+};
 
 use jni::{
     JNIEnv, NativeMethod,
@@ -489,7 +493,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         &[
             native(
                 "nConnect",
-                "(Landroid/os/MessageQueue;)Z",
+                "(Landroid/os/MessageQueue;I)Z",
                 connect as *mut c_void,
             ),
             native("nDisconnect", "()V", disconnect as *mut c_void),
@@ -570,7 +574,16 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     )
 }
 
-extern "system" fn connect(mut env: JNIEnv, class: JClass, queue: JObject) -> jboolean {
+/// `nConnect(queue, socket)`: `socket` is a display connection droiduin-system passed with an
+/// activity start (owned from here), or -1 for the display the environment names.
+extern "system" fn connect(
+    mut env: JNIEnv,
+    class: JClass,
+    queue: JObject,
+    socket: jint,
+) -> jboolean {
+    // SAFETY: the framework hands over a descriptor it owns and no longer uses.
+    let socket = (socket >= 0).then(|| unsafe { OwnedFd::from_raw_fd(socket) });
     if CONN.with_borrow(Option::is_some) {
         return 1;
     }
@@ -586,7 +599,7 @@ extern "system" fn connect(mut env: JNIEnv, class: JClass, queue: JObject) -> jb
         Ok(up) => up,
         Err(_) => return 0, // NoSuchMethodError pending
     };
-    let display = match Display::connect() {
+    let display = match Display::connect(socket) {
         Ok(d) => d,
         Err(e) => {
             eprintln!("W/droiduin: no Wayland display ({e}); running headless");

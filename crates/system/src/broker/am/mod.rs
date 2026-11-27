@@ -160,6 +160,9 @@ struct Outgoing {
     payload: Option<Payload>,
     /// The binding a [`SCHEDULE_BIND_SERVICE`] is for (dropped if it is unbound first).
     binding: Option<Id>,
+    /// For a [`SCHEDULE_ACTIVITY`]: the caller's Wayland socket, which a process with no
+    /// display of its own gets a connection to ([`Broker::am_call_thread`]).
+    display: Option<PathBuf>,
 }
 
 /// The key in [`Am::procs`] of the process component `c` of package `p` runs in: the package
@@ -592,13 +595,50 @@ impl Broker {
         let proc = self.am.procs.entry(key.to_owned()).or_default();
         if let (Some(conn), Some(thread), false) = (proc.conn, proc.thread, proc.detaching) {
             self.am_active(key);
-            self.am_send(conn, thread, out.code, &out.data, &[], out.payload);
+            self.am_call_thread(conn, thread, out);
             return;
         }
         proc.queue.push_back(out);
         if proc.conn.is_none() && proc.deadline.is_none() {
             self.am_start_process(key, env.as_deref());
         }
+    }
+
+    /// Sends queued call `out` to application thread `thread` of process connection `conn`.
+    /// A [`SCHEDULE_ACTIVITY`] ends with a descriptor entry (null for none): a new connection
+    /// to the caller's Wayland display when `conn` has no display of its own (it was started
+    /// headless, before any caller with a display), for its framework to connect with when it
+    /// opens the window (Android shows an activity whatever started its process).
+    fn am_call_thread(&mut self, conn: Id, thread: Id, mut out: Outgoing) {
+        if out.code == SCHEDULE_ACTIVITY
+            && let Some(p) = &mut out.payload
+        {
+            let has_display = self
+                .conns
+                .get(conn)
+                .is_some_and(|c| system::client::wayland_socket(&c.env).is_some());
+            let socket = out.display.as_deref().filter(|_| !has_display);
+            let fd = socket.and_then(|s| {
+                display_connection(s)
+                    .inspect_err(|e| {
+                        eprintln!("W/droiduin-system: no display for an activity start: {e}")
+                    })
+                    .ok()
+            });
+            let mut w = Writer::new();
+            match fd {
+                Some(fd) => {
+                    w.object(Some(p.objects.len()));
+                    p.objects.push(Held::Fd(p.fds.len() as u64));
+                    p.fds.push(fd);
+                }
+                None => {
+                    w.object(None);
+                }
+            }
+            p.data.extend_from_slice(&w.data);
+        }
+        self.am_send(conn, thread, out.code, &out.data, &[], out.payload);
     }
 
     /// The display environment for a start connection `conn` asked for: its own, display or
@@ -795,7 +835,7 @@ impl Broker {
             .map(|p| std::mem::take(&mut p.queue))
             .unwrap_or_default();
         for out in queue {
-            self.am_send(caller.conn, node, out.code, &out.data, &[], out.payload);
+            self.am_call_thread(caller.conn, node, out);
         }
         Some(Writer::new().int(RESULT_OK).data.clone())
     }
@@ -832,7 +872,7 @@ impl Broker {
             && let (Some(conn), Some(thread)) = (p.conn, p.thread)
         {
             for out in std::mem::take(&mut p.queue) {
-                self.am_send(conn, thread, out.code, &out.data, &[], out.payload);
+                self.am_call_thread(conn, thread, out);
             }
         }
         if let Some(conn) = conn {
@@ -1049,6 +1089,21 @@ fn read_id(r: &mut Reader) -> Option<Id> {
 }
 
 use std::os::unix::process::CommandExt as _;
+
+/// A new connection to the Wayland compositor listening at `socket`, made without waiting (a
+/// compositor that doesn't accept gets no wait from the broker), then blocking as a client's.
+fn display_connection(socket: &std::path::Path) -> std::io::Result<OwnedFd> {
+    use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
+    let fd = rustix::net::socket_with(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+        None,
+    )?;
+    rustix::net::connect(&fd, &SocketAddrUnix::new(socket)?)?;
+    rustix::fs::fcntl_setfl(&fd, rustix::fs::OFlags::empty())?;
+    Ok(fd)
+}
 
 /// How a started process's environment differs from the broker's: the variables removed,
 /// then those set. `env` is the display environment it gets, else `default` (the broker's

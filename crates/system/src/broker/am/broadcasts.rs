@@ -506,6 +506,7 @@ impl Broker {
                         data: head,
                         payload: Some(payload),
                         binding: None,
+                        display: None,
                     },
                 );
             }

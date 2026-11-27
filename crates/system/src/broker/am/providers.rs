@@ -134,6 +134,7 @@ impl Broker {
                 data: head.data,
                 payload: None,
                 binding: None,
+                display: None,
             },
             caller.conn,
         );

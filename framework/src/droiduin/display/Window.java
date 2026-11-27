@@ -310,6 +310,24 @@ public final class Window extends Surface implements FrameSink {
     }
 
     /**
+     * Main thread: a connection droiduin-system passed with an activity start to the caller's
+     * display (null for none), for this process's next window when it has no display.
+     */
+    public static void offerDisplay(android.os.ParcelFileDescriptor socket) {
+        if (socket != null) {
+            Bridge.offer(socket);
+        }
+    }
+
+    /**
+     * Whether {@link #open} can open a window: not a {@code droiduin.headless} run, and a
+     * display named or offered ({@link #offerDisplay}).
+     */
+    public static boolean hasDisplay() {
+        return Bridge.hasDisplay();
+    }
+
+    /**
      * A window with no display, for {@code droiduin.snapshot} or the explorer
      * ({@code droiduin.explore}), which needs frames drawn; null when neither is set.
      */
