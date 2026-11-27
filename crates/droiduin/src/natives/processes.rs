@@ -1,11 +1,12 @@
 //! `droiduin.app.Processes` natives: the app process's side of the supervisor's channel
-//! (`crate::supervisor`): sending envelopes and signal requests, and reading the inbox.
+//! (`crate::supervisor`): sending envelopes, signal requests and isolated process starts, and
+//! reading the inbox.
 
 use std::{ffi::c_void, ptr};
 
 use jni::{
     JNIEnv, NativeMethod,
-    objects::{JByteArray, JClass},
+    objects::{JByteArray, JClass, JString},
     sys::{jboolean, jbyteArray, jint},
 };
 
@@ -29,6 +30,11 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             native("nSend", "(I[B)Z", send as *mut c_void),
             native("nReceive", "()[B", receive as *mut c_void),
             native("nSignal", "(II)Z", signal as *mut c_void),
+            native(
+                "nStartIsolated",
+                "(ILjava/lang/String;)Z",
+                start_isolated as *mut c_void,
+            ),
         ],
     )
 }
@@ -64,4 +70,31 @@ extern "system" fn receive(env: JNIEnv, _: JClass) -> jbyteArray {
 /// Asks the supervisor to send `sig` to app process `pid`; false when it could not ask.
 extern "system" fn signal(_: JNIEnv, _: JClass, pid: jint, sig: jint) -> jboolean {
     supervisor::signal(pid, sig).is_ok() as jboolean
+}
+
+/// Asks the supervisor to start an isolated process of isolated uid `uid` named `name`;
+/// false (logged) when it could not ask.
+extern "system" fn start_isolated(
+    mut env: JNIEnv,
+    _: JClass,
+    uid: jint,
+    name: JString,
+) -> jboolean {
+    let Ok(name) = env.get_string(&name).map(String::from) else {
+        return 0;
+    };
+    let isolated = supervisor::Isolated {
+        uid: uid as u32,
+        name,
+    };
+    match supervisor::start_isolated(&isolated) {
+        Ok(()) => 1,
+        Err(e) => {
+            eprintln!(
+                "W/droiduin: isolated process {} not asked for: {e}",
+                isolated.name
+            );
+            0
+        }
+    }
 }

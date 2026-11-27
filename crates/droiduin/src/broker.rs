@@ -24,7 +24,9 @@ pub(crate) fn open_system(prefix: &Prefix) -> io::Result<OwnedFd> {
     open_as(prefix, SYSTEM_UID, SYSTEM_PACKAGE)
 }
 
-fn open_as(prefix: &Prefix, uid: u32, package: &str) -> io::Result<OwnedFd> {
+/// A connection of `package` as `uid` (an isolated process of it: the broker accepts only a
+/// uid it gave that package).
+pub(crate) fn open_as(prefix: &Prefix, uid: u32, package: &str) -> io::Result<OwnedFd> {
     let runtime = env::var_os("XDG_RUNTIME_DIR")
         .filter(|d| !d.is_empty())
         .ok_or_else(|| io::Error::other("XDG_RUNTIME_DIR is not set"))?;

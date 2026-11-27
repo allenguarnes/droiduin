@@ -37,7 +37,7 @@ use std::{
     ffi::CStr,
     fs, io,
     mem::MaybeUninit,
-    os::fd::{AsFd, BorrowedFd, OwnedFd},
+    os::fd::{AsFd, AsRawFd as _, BorrowedFd, OwnedFd},
     path::Path,
     sync::{Mutex, OnceLock},
 };
@@ -146,6 +146,14 @@ fn sysfs(root: &Path) -> io::Result<()> {
 
 /// This app process's question socket (see [`query`]).
 static QUESTIONS: OnceLock<Mutex<OwnedFd>> = OnceLock::new();
+
+/// An isolated process (it has no network): lets go of the channel to the broker, which
+/// would make sockets on the host for it.
+pub(super) fn leave() {
+    if let Some(channel) = CHANNEL.get() {
+        crate::supervisor::close_in_place(channel.as_raw_fd());
+    }
+}
 
 /// An app process (after no-new-privileges): installs the filter and hands its listener and
 /// a question socket to the broker. Nothing when PID 1 made no namespace.

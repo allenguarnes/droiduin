@@ -49,6 +49,17 @@
 //! `exec-native` children) without counting them, and exits with the status of the last app
 //! process once none is left.
 //!
+//! An `android:isolatedProcess` service's process is not in the list: droiduin-system asks
+//! for one per instance (`run --background --isolated <uid> <name>`, a launch the main
+//! process passes on as an [`ISOLATED`] request with the uid and name, or the supervisor
+//! takes itself while no main process runs), and the supervisor starts it in a free slot
+//! past the app's processes, within [`MAX_PROCESSES`]. When the app is sandboxed it starts in
+//! PID, network and IPC namespaces of its own ([`Isolation::Namespaces`]), so it can see,
+//! trace or signal none of the app's processes, nor reach their sockets; the sandbox then
+//! takes the app's files from its view (`sandbox`). It gets no control socket and no inbox:
+//! it can't start, signal or stop the app's processes, and its only channel is the broker
+//! connection of its isolated uid.
+//!
 //! The process that outlives them all (the supervisor, or for a sandboxed app the `run`
 //! process waiting for its PID 1) records that status for the hub as it exits ([`finish`];
 //! `prefix::last_exit`), with the crash's reason from the app's log.
@@ -77,6 +88,10 @@ pub(crate) const SIGNAL: u16 = u16::MAX;
 pub(crate) const STOP: u16 = u16::MAX - 1;
 /// Header of a close-pending notice.
 pub(crate) const CLOSING: u16 = u16::MAX - 2;
+/// Header of a request for an isolated process.
+pub(crate) const ISOLATED: u16 = u16::MAX - 3;
+/// Longest isolated process name.
+const ISOLATED_NAME_MAX: usize = 512;
 /// How long a stop waits for the app's processes to end on SIGTERM before killing them.
 const STOP_GRACE: Duration = Duration::from_secs(2);
 /// The same for the process that records the AOT cache (`cds`), whose VM writes the training
@@ -110,6 +125,32 @@ pub(crate) enum Start {
     Launch,
     /// Started for the envelope that waits in its inbox.
     Envelope,
+    /// An isolated service's process ([`isolated`] says which).
+    Isolated,
+}
+
+/// An isolated process: the uid droiduin-system gave it and its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Isolated {
+    pub uid: u32,
+    pub name: String,
+}
+
+/// How an isolated process is kept from the app's processes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Isolation {
+    /// PID, network and IPC namespaces of its own (a sandboxed app).
+    Namespaces,
+    /// None: the app runs with the user's access (no sandbox, or Full access).
+    None,
+}
+
+/// This isolated process's uid and name (set in it as it starts).
+static ISOLATED_SELF: OnceLock<Isolated> = OnceLock::new();
+
+/// The uid and name of this process when it is an isolated one.
+pub(crate) fn isolated() -> Option<&'static Isolated> {
+    ISOLATED_SELF.get()
 }
 
 /// What an app process is: its index in the process list and how it started.
@@ -135,6 +176,22 @@ static LAUNCH: Mutex<Option<LaunchRequest>> = Mutex::new(None);
 /// The launch request this [`Start::Launch`] process was started for, once.
 pub(crate) fn take_launch() -> Option<LaunchRequest> {
     LAUNCH.lock().ok()?.take()
+}
+
+/// The isolated process a launch `message` asks for with `--background --isolated <uid>
+/// <name>`.
+pub(crate) fn isolated_launch(message: &[String]) -> Option<Isolated> {
+    let [_, background, isolated, uid, name, ..] = message else {
+        return None;
+    };
+    if background != "--background" || isolated != "--isolated" {
+        return None;
+    }
+    let uid = uid.parse().ok()?;
+    (!name.is_empty() && name.len() <= ISOLATED_NAME_MAX).then(|| Isolated {
+        uid,
+        name: name.clone(),
+    })
 }
 
 /// The process index a launch `message` (the activation token, then the intent options)
@@ -163,6 +220,14 @@ pub(crate) fn send(header: u16, envelope: &[u8]) -> io::Result<()> {
     let mut msg = Vec::with_capacity(2 + envelope.len());
     msg.extend_from_slice(&header.to_le_bytes());
     msg.extend_from_slice(envelope);
+    send_on(&channel()?.control, &msg, 0)
+}
+
+/// Asks the supervisor to start isolated process `isolated`.
+pub(crate) fn start_isolated(isolated: &Isolated) -> io::Result<()> {
+    let mut msg = ISOLATED.to_le_bytes().to_vec();
+    msg.extend_from_slice(&isolated.uid.to_le_bytes());
+    msg.extend_from_slice(isolated.name.as_bytes());
     send_on(&channel()?.control, &msg, 0)
 }
 
@@ -284,6 +349,7 @@ enum Request<'a> {
     Signal { pid: i32, sig: i32 },
     Stop { now: bool },
     Closing { pid: i32, pending: bool },
+    Isolated(Isolated),
 }
 
 /// Checks request `msg` for a list of `count` processes.
@@ -307,6 +373,18 @@ fn parse(msg: &[u8], count: usize) -> Result<Request<'_>, &'static str> {
             }),
             _ => Err("bad closing request"),
         };
+    }
+    if header == ISOLATED {
+        let bad = "bad isolated process request";
+        let (uid, name) = body.split_first_chunk::<4>().ok_or(bad)?;
+        let name = std::str::from_utf8(name).map_err(|_| bad)?;
+        if name.is_empty() || name.len() > ISOLATED_NAME_MAX || name.contains('\0') {
+            return Err(bad);
+        }
+        return Ok(Request::Isolated(Isolated {
+            uid: u32::from_le_bytes(*uid),
+            name: name.to_owned(),
+        }));
     }
     if header == SIGNAL {
         let [a, b, c, d, e, f, g, h] = *body else {
@@ -347,7 +425,11 @@ struct Child {
 }
 
 struct Supervisor<'a> {
-    names: &'a [String],
+    /// The app's process names, then those of the isolated processes in the slots past them.
+    names: Vec<String>,
+    /// How many of `names` are the app's processes.
+    count: usize,
+    isolation: Isolation,
     /// The launch socket, served while no main process runs.
     listener: Option<&'a Primary>,
     /// The supervisor's end of the control socket, and the end app processes share.
@@ -360,21 +442,26 @@ struct Supervisor<'a> {
     status: i32,
 }
 
-/// Becomes the supervisor of `names` (main process first) and starts process `first`.
-/// Returns only in app processes, after `enter` (the sandbox's per-process setup); the
-/// supervisor exits once no app process is left. Single-threaded callers only.
+/// Becomes the supervisor of `names` (main process first) and starts process `first`, or
+/// isolated process `isolated` when given. Returns only in app processes, after `enter`
+/// (the sandbox's per-process setup, given the isolated process's uid in one); the supervisor
+/// exits once no app process is left. Single-threaded callers only.
 pub(crate) fn supervise(
     names: &[String],
     first: usize,
+    isolated: Option<Isolated>,
+    isolation: Isolation,
     listener: Option<&Primary>,
-    enter: impl FnOnce() -> io::Result<()>,
+    enter: impl FnOnce(Option<u32>) -> io::Result<()>,
 ) -> Role {
     let (control, shared) = seqpacket().unwrap_or_else(|e| {
         eprintln!("E/droiduin: no control socket for the app's processes: {e}");
         std::process::exit(1)
     });
     let mut s = Supervisor {
-        names,
+        names: names.to_vec(),
+        count: names.len(),
+        isolation,
         listener,
         control,
         shared,
@@ -383,7 +470,11 @@ pub(crate) fn supervise(
         status: 0,
     };
     forward_signals(false);
-    let role = match s.start(first, Start::First, None) {
+    let started = match isolated {
+        Some(isolated) => s.start_isolated(isolated),
+        None => s.start(first, Start::First, None),
+    };
+    let role = match started {
         Some(role) => role,
         None => loop {
             if let Some(role) = s.step() {
@@ -393,7 +484,7 @@ pub(crate) fn supervise(
     };
     // In the new app process: the supervisor's descriptors go with `s`.
     drop(s);
-    if let Err(e) = enter() {
+    if let Err(e) = enter(self::isolated().map(|i| i.uid)) {
         eprintln!("E/droiduin: entering the sandbox failed: {e}");
         std::process::exit(1);
     }
@@ -514,7 +605,7 @@ impl Supervisor<'_> {
                 eprintln!("W/droiduin: request of {n} bytes dropped: envelope too large");
                 continue;
             }
-            match parse(&buf[..n], self.names.len()) {
+            match parse(&buf[..n], self.count) {
                 Ok(Request::Signal { pid, sig }) => self.signal(pid, sig),
                 Ok(Request::Stop { now }) => self.stop(now),
                 Ok(Request::Closing { pid, pending }) => {
@@ -524,6 +615,11 @@ impl Supervisor<'_> {
                 }
                 Ok(Request::Deliver { index, envelope }) => {
                     if let Some(role) = self.deliver(index, envelope) {
+                        return Some(role);
+                    }
+                }
+                Ok(Request::Isolated(isolated)) => {
+                    if let Some(role) = self.start_isolated(isolated) {
                         return Some(role);
                     }
                 }
@@ -562,7 +658,11 @@ impl Supervisor<'_> {
             let _ = request.reply("stopping");
             self.stop(false);
         }
-        if let Some(index) = background_process(&request.message, self.names) {
+        if let Some(isolated) = isolated_launch(&request.message) {
+            let _ = request.reply("delivered");
+            return self.start_isolated(isolated);
+        }
+        if let Some(index) = background_process(&request.message, &self.names[..self.count]) {
             let _ = request.reply("delivered");
             return self.deliver(index, ATTACH_ENVELOPE);
         }
@@ -654,6 +754,31 @@ impl Supervisor<'_> {
         }
     }
 
+    /// Starts isolated process `isolated` in a free slot past the app's processes (see the
+    /// module docs); `Some` in the new process.
+    fn start_isolated(&mut self, isolated: Isolated) -> Option<Role> {
+        let free =
+            (self.count..MAX_PROCESSES).find(|&i| self.children.get(i).is_none_or(Option::is_none));
+        let Some(index) = free else {
+            eprintln!(
+                "W/droiduin: isolated process {} not started: the app has {MAX_PROCESSES} processes",
+                isolated.name
+            );
+            return None;
+        };
+        if index >= self.names.len() {
+            self.names.resize(index + 1, String::new());
+            self.children.resize_with(index + 1, || None);
+            self.started.resize(index + 1, false);
+        }
+        self.names[index].clone_from(&isolated.name);
+        let role = self.start(index, Start::Isolated, None);
+        if role.is_some() {
+            let _ = ISOLATED_SELF.set(isolated);
+        }
+        role
+    }
+
     /// Forks app process `index` with `envelope` in its inbox; `Some` in the new process.
     fn start(&mut self, index: usize, start: Start, envelope: Option<&[u8]>) -> Option<Role> {
         let name = &self.names[index];
@@ -670,15 +795,37 @@ impl Supervisor<'_> {
                 return None;
             }
         };
-        // SAFETY: fork(2) in a single-threaded process.
-        let pid = unsafe { libc::fork() };
+        let isolated = start == Start::Isolated;
+        let pid = match (isolated, self.isolation) {
+            // SAFETY: clone(2) with fork's semantics (no new stack: the child runs on a copy
+            // of this one) in a single-threaded process, into new namespaces.
+            (true, Isolation::Namespaces) => unsafe {
+                libc::syscall(
+                    libc::SYS_clone,
+                    libc::CLONE_NEWPID | libc::CLONE_NEWNET | libc::CLONE_NEWIPC | libc::SIGCHLD,
+                    0,
+                    0,
+                    0,
+                    0,
+                ) as libc::pid_t
+            },
+            // SAFETY: fork(2) in a single-threaded process.
+            _ => unsafe { libc::fork() },
+        };
         if pid == 0 {
             drop(ours);
             child_setup();
-            let _ = CHANNEL.set(Channel {
-                control,
-                inbox: theirs,
-            });
+            if isolated && let Some(l) = self.listener {
+                // Launches are the app's: an isolated process neither takes nor sees them.
+                close_in_place(l.as_fd().as_raw_fd());
+            }
+            // An isolated process has no channel to the others (see the module docs).
+            if !isolated {
+                let _ = CHANNEL.set(Channel {
+                    control,
+                    inbox: theirs,
+                });
+            }
             return Some(Role {
                 index,
                 start,
@@ -712,6 +859,15 @@ impl Supervisor<'_> {
         });
         eprintln!("I/droiduin: process {name} started (pid {pid})");
         None
+    }
+}
+
+/// Points descriptor `fd`, which something of the process still owns, at `/dev/null`: what
+/// it led to is out of reach, and its owner closes a valid descriptor.
+pub(crate) fn close_in_place(fd: RawFd) {
+    if let Ok(null) = fs::File::open("/dev/null") {
+        // SAFETY: dup2(2) onto a descriptor this process has open.
+        unsafe { libc::dup2(null.as_raw_fd(), fd) };
     }
 }
 
@@ -913,6 +1069,43 @@ mod tests {
         assert_eq!(index(&[]), None);
         assert_eq!(background_process(&[], &names), None);
         assert_eq!(token_and_kind(ATTACH_ENVELOPE), (String::new(), 2));
+    }
+
+    #[test]
+    fn checks_isolated_requests() {
+        let body = [&99_001u32.to_le_bytes()[..], b"app:svc"].concat();
+        let isolated = Isolated {
+            uid: 99_001,
+            name: "app:svc".into(),
+        };
+        assert_eq!(
+            parse(&request(ISOLATED, &body), 1),
+            Ok(Request::Isolated(isolated.clone()))
+        );
+        let bad = Err("bad isolated process request");
+        assert_eq!(parse(&request(ISOLATED, &body[..4]), 1), bad);
+        assert_eq!(parse(&request(ISOLATED, &body[..3]), 1), bad);
+        assert_eq!(
+            parse(&request(ISOLATED, &[&body[..], b"\0"].concat()), 1),
+            bad
+        );
+        let message = |opts: &[&str]| -> Vec<String> {
+            std::iter::once("token")
+                .chain(opts.iter().copied())
+                .map(str::to_owned)
+                .collect()
+        };
+        let launch = message(&["--background", "--isolated", "99001", "app:svc"]);
+        assert_eq!(isolated_launch(&launch), Some(isolated));
+        assert_eq!(
+            isolated_launch(&message(&["--background", "--isolated", "x", "app"])),
+            None
+        );
+        assert_eq!(
+            isolated_launch(&message(&["--background", "--process", "1", "app"])),
+            None
+        );
+        assert_eq!(background_process(&launch, &["app".to_owned()]), None);
     }
 
     #[test]

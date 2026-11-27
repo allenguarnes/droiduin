@@ -22,7 +22,8 @@
 //! With `--process <name>` the work is for that process of the app (a service or provider
 //! with an `android:process` of its own): this run starts that process alone; of a running
 //! app, the main process, which takes the launch message, has the supervisor start it, and
-//! the supervisor itself does while no main process runs.
+//! the supervisor itself does while no main process runs. `--isolated <uid> <name>` starts an
+//! isolated service's process the same way, with the isolated uid the broker gave it.
 //!
 //! `--log` (desktop entries and the hub launch apps with it) sends the process's stdout and
 //! stderr, Java, Rust and native code alike, to `log/<pkg>.log` in the prefix, keeping two
@@ -123,8 +124,18 @@ pub fn run(args: &[String]) -> Result<()> {
     tune_malloc();
     let (mut log, mut detailed, mut background, mut args) = (false, false, false, args);
     let mut process = None;
+    let mut isolated = None;
     while let [flag, rest @ ..] = args {
         match (flag.as_str(), rest) {
+            ("--isolated", [uid, name, rest @ ..]) => {
+                let uid = uid.parse().map_err(|_| USAGE)?;
+                isolated = Some(supervisor::Isolated {
+                    uid,
+                    name: name.clone(),
+                });
+                args = rest;
+                continue;
+            }
             ("--log", _) => log = true,
             ("--verbose", _) => detailed = true,
             ("--background", _) => background = true,
@@ -150,6 +161,10 @@ pub fn run(args: &[String]) -> Result<()> {
             intent
                 .args
                 .extend(["--process".to_owned(), process.clone()]);
+        }
+        if let Some(i) = &isolated {
+            let opts = ["--isolated".to_owned(), i.uid.to_string(), i.name.clone()];
+            intent.args.extend(opts);
         }
     }
     let mut prefix = Prefix::from_env()?;
@@ -337,12 +352,21 @@ pub fn run(args: &[String]) -> Result<()> {
         headless,
         processes: &processes,
         first: first.unwrap_or(0),
+        isolated: isolated.filter(|_| background),
         listener: Some(&primary),
     });
     if role.index != 0 || !role.fresh {
         cds::not_recording(&mut opts, &mut cds);
     }
     let primary = process_setup(role, primary, &processes, &mut opts, &mut intent)?;
+    // An isolated process has no window, and a sandboxed one got its connection already.
+    let headless = headless || role.start == Start::Isolated;
+    if let Some(i) = supervisor::isolated()
+        && entered != sandbox::Entered::Sandboxed
+    {
+        let conn = crate::broker::open_as(&prefix, i.uid, &manifest.package)?;
+        crate::natives::binder::set_isolated(conn);
+    }
     if role.start != Start::First {
         // Translated by the first process, unless that failed.
         jar = AppJar::check(&apk, &app_dir, &libraries)?;
@@ -466,6 +490,17 @@ fn process_setup(
 ) -> Result<Option<Primary>> {
     opts.push(format!("-Ddroiduin.processes={}", processes.join(",")));
     opts.push(format!("-Ddroiduin.process={}", role.index));
+    if let Some(isolated) = supervisor::isolated() {
+        // Later options win: the isolated uid over the app's.
+        opts.push(format!("-Ddroiduin.uid={}", isolated.uid));
+        opts.push(format!("-Ddroiduin.process.isolated={}", isolated.name));
+        opts.push("-Ddroiduin.headless=1".to_owned());
+        // It attaches to droiduin-system, which binds its service.
+        intent.args = vec!["--background".to_owned()];
+        // SAFETY: the process is single-threaded here (no other thread reads the environment).
+        unsafe { env::remove_var("XDG_ACTIVATION_TOKEN") };
+        return Ok(None);
+    }
     if role.start == Start::First {
         // The supervisor keeps the launch socket while no main process runs.
         return Ok((role.index == 0).then_some(primary));

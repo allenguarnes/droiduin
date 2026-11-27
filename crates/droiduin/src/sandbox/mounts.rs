@@ -14,6 +14,9 @@
 //!   `/storage/emulated/0` and `/storage/self/primary` show, and `/data` and `/system` from
 //!   the prefix (as the view sees it, so other apps' data stays hidden).
 //!
+//! An isolated process's view ([`isolate`]) is the app's without its data, storage and
+//! sockets.
+//!
 //! Locking: mounts copied into a mount namespace owned by a less privileged user namespace
 //! are locked together and can't be unmounted one by one, so [`lock`] (a nested user and
 //! mount namespace) keeps the app's native code from peeling a tmpfs off to reveal what is
@@ -368,6 +371,53 @@ fn storage(root: &Path, s: &Storage) -> io::Result<()> {
         let dst = media.join(name);
         fs::create_dir_all(&dst)?;
         bind(host, &dst)?;
+    }
+    Ok(())
+}
+
+/// What an isolated process's view loses ([`isolate`]); paths as the view shows them.
+pub(super) struct IsolatedView {
+    /// The app's data dir, at each of its paths: emptied, but for its `lib` link.
+    pub data: Vec<PathBuf>,
+    /// Covered with an empty tmpfs: shared storage, the runtime and per-run dirs (the host
+    /// socket, the bus proxies, the display's sockets), `/tmp`, `/dev/shm`.
+    pub hide: Vec<PathBuf>,
+    /// Made read-only: the app dir (its code stays readable).
+    pub ro: Vec<PathBuf>,
+}
+
+/// Takes from the view at `root` what an isolated process must not reach (`view`), in a
+/// mount namespace of its own whose mounts no longer propagate to the app's.
+pub(super) fn isolate(root: &Path, view: &IsolatedView) -> io::Result<()> {
+    mount(
+        None,
+        Path::new("/"),
+        None,
+        libc::MS_REC | libc::MS_PRIVATE,
+        None,
+    )?;
+    for dir in &view.data {
+        let dst = at(root, dir);
+        if !dst.is_dir() {
+            continue;
+        }
+        let lib = fs::read_link(dst.join("lib")).ok();
+        tmpfs(&dst, c"mode=0700")?;
+        if let Some(target) = lib {
+            std::os::unix::fs::symlink(target, dst.join("lib"))?;
+        }
+    }
+    for dir in &view.hide {
+        let dst = at(root, dir);
+        if dst.is_dir() {
+            tmpfs(&dst, c"mode=1777")?;
+        }
+    }
+    for dir in &view.ro {
+        let dst = at(root, dir);
+        if dst.is_dir() {
+            bind_ro(&dst, &dst)?;
+        }
     }
     Ok(())
 }
