@@ -175,7 +175,8 @@ public class MainActivity extends Activity {
 
     /**
      * A HorizontalScrollView 100 px tall across the window's top with 30 Buttons ("Chip 0"
-     * to "Chip 29") 150 px wide. Logs each gesture's DOWN (tool type, source) and UP (scroll
+     * to "Chip 29") 150 px wide. Logs each gesture's DOWN (tool type, source, buttons, the
+     * pointer type Compose would see) and UP (scroll
      * position), chip clicks and long clicks, and each ACTION_SCROLL (axes, Shift) with
      * whether it moved the row.
      */
@@ -186,7 +187,8 @@ public class MainActivity extends Activity {
                     public boolean dispatchTouchEvent(android.view.MotionEvent e) {
                         if (e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
                             Log.d("Drag", "down tool=" + e.getToolType(0) + " source=0x"
-                                    + Integer.toHexString(e.getSource()));
+                                    + Integer.toHexString(e.getSource()) + " buttons="
+                                    + e.getButtonState() + " compose=" + composeType(e));
                         }
                         boolean handled = super.dispatchTouchEvent(e);
                         if (e.getActionMasked() == android.view.MotionEvent.ACTION_UP) {
@@ -235,6 +237,24 @@ public class MainActivity extends Activity {
         root.addView(row, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
                 100));
         setContentView(root);
+    }
+
+    /**
+     * The pointer type newer Compose ({@code MotionEventAdapter}) gives a DOWN's pointer: a
+     * finger from a mouse or touchpad source is a touch only in a fake finger gesture (no
+     * buttons held), else a mouse, which Compose's scrollables and pagers never drag for.
+     */
+    private static String composeType(android.view.MotionEvent e) {
+        switch (e.getToolType(0)) {
+            case android.view.MotionEvent.TOOL_TYPE_FINGER:
+                boolean pointerSource = e.isFromSource(android.view.InputDevice.SOURCE_MOUSE)
+                        || e.isFromSource(android.view.InputDevice.SOURCE_TOUCHPAD);
+                return pointerSource && e.getButtonState() != 0 ? "mouse" : "touch";
+            case android.view.MotionEvent.TOOL_TYPE_MOUSE:
+                return "mouse";
+            default:
+                return "other";
+        }
     }
 
     /** Logs the display size the app sees whenever its content is laid out at a new size. */

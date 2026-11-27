@@ -28,9 +28,13 @@ import droiduin.view.ViewRoot;
  *       by the primary button has {@code TOOL_TYPE_FINGER}, as ChromeOS gives phone apps touch
  *       semantics for a mouse: Compose's scrollables ({@code LazyRow}, {@code
  *       horizontalScroll}) ignore drags by a mouse tool type, and with no touchscreen a drag
- *       is the only way to move a horizontal list. The source stays {@code SOURCE_MOUSE}, so
- *       View text still selects by drag (Editor keys on the source) and scrollbar thumbs
- *       drag; other buttons start {@code TOOL_TYPE_MOUSE} gestures. ponytail: no
+ *       is the only way to move a horizontal list. Such a gesture also reports no buttons
+ *       held: newer Compose ({@code MotionEventAdapter}) takes a finger from a mouse source
+ *       with a button state for a touchpad click-drag, a mouse pointer type, and its
+ *       scrollables and pagers never drag for one; with no buttons it is the fake finger
+ *       Android's touchpad gestures send, a touch pointer. The source stays
+ *       {@code SOURCE_MOUSE}, so View text still selects by drag (Editor keys on the source);
+ *       other buttons start {@code TOOL_TYPE_MOUSE} gestures with their button state. ponytail: no
  *       ACTION_BUTTON_PRESS/RELEASE yet (MotionEvent has no action-button setter), so
  *       {@code OnContextClickListener} fires only from that path.
  *       Without it the pointer hovers: HOVER_ENTER, HOVER_MOVE and HOVER_EXIT go through the
@@ -278,7 +282,8 @@ final class Input {
             flushMotion();
             mBatch = MotionEvent.obtain(hover ? mEventTime : mPointerDownTime, mEventTime,
                     hover ? MotionEvent.ACTION_HOVER_MOVE : MotionEvent.ACTION_MOVE, 1, mProps,
-                    mCoords, mMetaState, mButtons, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0);
+                    mCoords, mMetaState, hover ? 0 : gestureButtons(), 1f, 1f, 0, 0,
+                    InputDevice.SOURCE_MOUSE, 0);
             mBatchRoot = root;
         }
         if (!more) {
@@ -576,7 +581,12 @@ final class Input {
         mPointerY = y;
         fillMouse(x, y, action == MotionEvent.ACTION_UP ? 0f : 1f);
         mProps[0].toolType = mPointerTool;
-        dispatch(root, mPointerDownTime, action, 1, mButtons, InputDevice.SOURCE_MOUSE);
+        dispatch(root, mPointerDownTime, action, 1, gestureButtons(), InputDevice.SOURCE_MOUSE);
+    }
+
+    /** The button state of a pressed gesture's events: none for a finger (class comment). */
+    private int gestureButtons() {
+        return mPointerTool == MotionEvent.TOOL_TYPE_FINGER ? 0 : mButtons;
     }
 
     private void fillMouse(float x, float y, float pressure) {
