@@ -3,7 +3,7 @@
 //!
 //! A lookup asks the translated functions first (libc: [`malloc`] when counting the app's
 //! allocations, [`bionic`], [`exit`], [`fortify`], [`stdio`], [`signal`],
-//! [`netdb`], [`sem`], [`pattern`], [`dl`]; [`log`]; libandroid and friends: [`android`], [`shared_memory`], [`hardware_buffer`],
+//! [`netdb`], [`sem`], [`thread`], [`pattern`], [`dl`]; [`log`]; libandroid and friends: [`android`], [`shared_memory`], [`hardware_buffer`],
 //! [`configuration`], [`bitmap`], [`image_decoder`], [`window`], [`activity`], [`looper`], [`input`],
 //! [`choreographer`], [`trace`], [`sensor`], [`font`], [`surface_control`]; [`egl`] (with [`buffer_texture`]); [`vulkan`]; [`opensles`]; [`media`]), refuses the names
 //! whose bionic ABI differs from glibc's and that have no translation yet
@@ -46,6 +46,7 @@ mod shared_memory;
 mod signal;
 mod stdio;
 mod surface_control;
+mod thread;
 mod trace;
 mod vulkan;
 mod window;
@@ -202,6 +203,7 @@ pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
         .or_else(|| signal::lookup(name))
         .or_else(|| netdb::lookup(name))
         .or_else(|| sem::lookup(name))
+        .or_else(|| thread::lookup(name))
         .or_else(|| pattern::lookup(name))
         .or_else(|| dl::lookup(name))
         .or_else(|| log::lookup(name))

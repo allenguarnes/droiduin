@@ -1295,6 +1295,46 @@ extern "C" jstring Java_com_example_ndk_MainActivity_descriptor(JNIEnv *env, jcl
     return NewStringUTF(env, out);
 }
 
+// A worker with a 32 KiB stack, as Android libraries create them, attaching as they do
+// (GetEnv, then AttachCurrentThreadAsDaemon): ART attaches a thread on any stack; the stack
+// must be big enough here too, and for a JNI call.
+extern "C" {
+struct BionicAttr { char bytes[56]; };
+int pthread_attr_init(BionicAttr *);
+int pthread_attr_setstacksize(BionicAttr *, size_t);
+int pthread_attr_destroy(BionicAttr *);
+}
+
+static void *small_stack_thread(void *arg) {
+    JNIEnv *env = 0;
+    jint rc = GetEnv(the_vm, (void **)&env, 0x10006);
+    if (rc == -2) { // JNI_EDETACHED
+        rc = ((jint (*)(JavaVM *, JNIEnv **, void *))(*the_vm)->slot[7])(the_vm, &env, 0);
+    }
+    if (rc == 0) {
+        rc = FindClass(env, "java/lang/String") ? 0 : 1;
+        DetachCurrentThread(the_vm);
+    }
+    *(jint *)arg = rc;
+    return 0;
+}
+
+extern "C" jint Java_com_example_ndk_MainActivity_smallStackAttach(JNIEnv *, jclass) {
+    BionicAttr attr;
+    pthread_attr_init(&attr);
+    if (pthread_attr_setstacksize(&attr, 32 << 10) != 0) {
+        return 100;
+    }
+    jint rc = 101;
+    pthread_t th;
+    if (pthread_create(&th, &attr, small_stack_thread, &rc) != 0) {
+        return 102;
+    }
+    pthread_join(th, 0);
+    pthread_attr_destroy(&attr);
+    return rc;
+}
+
 // Descriptor 2 into a pipe and back, as gomobile's runtime points stderr at a pipe it logs
 // from: the log is not stderr, so a log written meanwhile stays out of the pipe.
 extern "C" {

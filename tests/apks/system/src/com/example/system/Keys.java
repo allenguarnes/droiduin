@@ -17,7 +17,8 @@ import javax.crypto.spec.GCMParameterSpec;
 /**
  * The Android Keystore as apps use it (Telegram's passcode key, EncryptedSharedPreferences):
  * an RSA pair generated under an alias with its self-signed certificate, OAEP through the JDK
- * cipher, an AES-GCM key, entries read back from a fresh KeyStore, a key needing user
+ * cipher, an AES-GCM key (its nonce also given as a plain IvParameterSpec, as Android's
+ * cipher takes it), entries read back from a fresh KeyStore, a key needing user
  * authentication refused (no secure lock screen), and a deletion.
  */
 final class Keys {
@@ -64,6 +65,9 @@ final class Keys {
         byte[] box = gcm.doFinal("note".getBytes("UTF-8"));
         gcm.init(Cipher.DECRYPT_MODE, aes, new GCMParameterSpec(128, iv));
         String note = new String(gcm.doFinal(box), "UTF-8");
+        // The nonce as a plain IvParameterSpec, as Conscrypt takes it (a 128-bit tag).
+        gcm.init(Cipher.DECRYPT_MODE, aes, new javax.crypto.spec.IvParameterSpec(iv));
+        String plainIv = new String(gcm.doFinal(box), "UTF-8");
 
         String auth;
         try {
@@ -88,7 +92,7 @@ final class Keys {
         Log.d(MainActivity.TAG, "keystore init=" + init + " subject="
                 + cert.getSubjectX500Principal().getName() + " serial=" + cert.getSerialNumber()
                 + " rsa=" + opened + " aes=" + aes.getAlgorithm() + "," + note + ",iv"
-                + iv.length + " auth=" + auth + " store=" + stream + " aliases="
+                + iv.length + "," + plainIv + " auth=" + auth + " store=" + stream + " aliases="
                 + java.util.Collections.list(again.aliases()) + " deleted="
                 + !again.containsAlias("rsa"));
         again.deleteEntry("aes");

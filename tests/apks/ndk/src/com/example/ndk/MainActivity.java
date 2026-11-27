@@ -116,6 +116,8 @@ public class MainActivity extends Activity {
 
     /** FileDescriptor.descriptor (ART's name) on this thread and an attached one. */
     static native String descriptor(FileDescriptor fd);
+    /** A native thread with a 32 KiB stack attaches to the VM: 0, or the JNI error. */
+    static native int smallStackAttach();
 
     /**
      * With {@code on}, points descriptor 2 at a pipe (as gomobile's runtime does) and logs
@@ -231,6 +233,7 @@ public class MainActivity extends Activity {
         } catch (IOException e) {
             Log.d(TAG, "descriptor " + e);
         }
+        Log.d(TAG, "small stack attach " + smallStackAttach());
         stderrPipe(true);
         Log.d(TAG, "java log while stderr is a pipe");
         Log.d(TAG, "stderr pipe got [" + stderrPipe(false) + "]");

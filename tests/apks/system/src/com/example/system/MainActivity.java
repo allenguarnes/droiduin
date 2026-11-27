@@ -400,7 +400,8 @@ public class MainActivity extends Activity {
         reportFullyDrawn();
         Log.d(TAG, "reports op=" + getOpPackageName() + ","
                 + getApplicationContext().getOpPackageName().equals(getPackageName())
-                + " referrer=" + getReferrer());
+                + " referrer=" + getReferrer() + " launchedFrom=" + getLaunchedFromPackage()
+                + "," + getLaunchedFromUid());
         getIntent().putExtra(android.content.Intent.EXTRA_REFERRER_NAME, "android-app://x.y");
         Log.d(TAG, "referrer named=" + getReferrer());
         getIntent().removeExtra(android.content.Intent.EXTRA_REFERRER_NAME);

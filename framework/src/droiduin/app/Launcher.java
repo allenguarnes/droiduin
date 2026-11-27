@@ -622,6 +622,7 @@ public final class Launcher {
         droiduin.security.KeystoreProvider.install(dataDir);
         droiduin.security.CaStoreProvider.install();
         droiduin.security.TrustProvider.install();
+        droiduin.security.GcmProvider.install();
         final String applicationClass = args[4].isEmpty() ? null : args[4];
         final int theme = Integer.decode(args[5]);
         final String label = args[6];

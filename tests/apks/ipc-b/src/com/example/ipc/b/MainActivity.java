@@ -72,6 +72,16 @@ public class MainActivity extends Activity {
 
         @Override
         public String callerPackage() {
+            // As microG's PackageUtils: the caller's pid among this app's own processes
+            // first (a caller's pid must never be this process's own), then its uid.
+            int pid = Binder.getCallingPid();
+            android.app.ActivityManager am =
+                    (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
+            for (android.app.ActivityManager.RunningAppProcessInfo p : am.getRunningAppProcesses()) {
+                if (p.pid == pid && p.pkgList.length == 1) {
+                    return p.pkgList[0];
+                }
+            }
             String[] names = getPackageManager().getPackagesForUid(Binder.getCallingUid());
             return names != null ? names[0] : null;
         }

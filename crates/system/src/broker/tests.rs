@@ -12,7 +12,7 @@ use system::{
     protocol::{self, Frame, HEADER_LEN, Header, OBJECT_LEN, Object},
 };
 
-use super::{Broker, Id, Stats, am};
+use super::{Broker, Id, Stats, am, virtual_pid_after};
 
 struct App {
     end: OwnedFd,
@@ -162,7 +162,10 @@ fn stamps_the_callers_identity_and_answers() {
     let (t, _, data) = take(&s);
     assert_eq!(t.kind, protocol::TRANSACTION);
     assert_eq!((t.uid, t.aux, t.thread), (10_001, 77, 0));
-    assert_ne!(t.pid, 999);
+    // The first connection's virtual pid: never a pid the kernel gives a process, which
+    // the receiver's own `Process.myPid()` is.
+    assert_eq!(t.pid, protocol::FIRST_VIRTUAL_PID);
+    assert!(t.pid > 1 << 22);
     assert_eq!(data, b"ping");
     let reply = Header {
         kind: protocol::REPLY,
@@ -699,4 +702,12 @@ fn takes_requests_in_a_memfd() {
     let (status, token) = register(&mut b, &creator, "A", 0, &big);
     assert_eq!(status, 0);
     assert_ne!(token, 0);
+}
+
+#[test]
+fn virtual_pids_stay_above_kernel_pids_and_in_an_int() {
+    let first = protocol::FIRST_VIRTUAL_PID;
+    assert_eq!(virtual_pid_after(first), first + 1);
+    assert_eq!(virtual_pid_after(i32::MAX as u32 - 1), i32::MAX as u32);
+    assert_eq!(virtual_pid_after(i32::MAX as u32), first);
 }

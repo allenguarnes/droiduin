@@ -136,6 +136,7 @@ pub(crate) struct Broker {
     /// The display environment of the latest connection that had one: for apps started
     /// for a caller without a display of its own (an app the broker started headless).
     display: Vec<(String, String)>,
+    /// The next connection's virtual pid ([`protocol::FIRST_VIRTUAL_PID`] and up).
     next_pid: u32,
     /// Connections to close after the current frame.
     closing: Vec<Id>,
@@ -164,7 +165,7 @@ impl Broker {
             txns: Table::new(),
             services: HashMap::new(),
             display: Vec::new(),
-            next_pid: 1,
+            next_pid: protocol::FIRST_VIRTUAL_PID,
             closing: Vec::new(),
             out: Vec::with_capacity(HEADER_LEN + protocol::MAX_OBJECTS * OBJECT_LEN),
             objects: Vec::with_capacity(protocol::MAX_OBJECTS),
@@ -307,7 +308,7 @@ impl Broker {
             self.display.clone_from(&env);
         }
         let pid = self.next_pid;
-        self.next_pid = self.next_pid.wrapping_add(1).max(1);
+        self.next_pid = virtual_pid_after(pid);
         let Some(c) = self.conns.get_mut(from) else {
             return Ok(());
         };
@@ -916,6 +917,16 @@ impl Broker {
     #[cfg(test)]
     fn conn_ids(&self) -> Vec<Id> {
         self.conns.iter().map(|(id, _)| id).collect()
+    }
+}
+
+/// The virtual pid after `pid`: the next one, starting over at the first after the last an
+/// `int` holds (pids are Java `int`s).
+fn virtual_pid_after(pid: u32) -> u32 {
+    if pid >= i32::MAX as u32 {
+        protocol::FIRST_VIRTUAL_PID
+    } else {
+        pid + 1
     }
 }
 

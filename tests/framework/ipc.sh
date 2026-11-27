@@ -6,8 +6,10 @@
 # - the service is found by name, as a proxy (not a local binder), answers its descriptor,
 #   a ping and a sync call;
 # - identity: B's Binder.getCallingUid() is A's own uid (from packages.list, stamped by the
-#   broker), distinct from B's, and B's getPackagesForUid names A; A can't register a service
-#   under B's name (forged HELLOs are crates/system's tests);
+#   broker), distinct from B's, and B names A as its caller the way microG does (the calling
+#   pid looked up among B's own processes, where it must not be found, sandboxed too, where
+#   every app's main process has the same pid; then getPackagesForUid); A can't register a
+#   service under B's name (forged HELLOs are crates/system's tests);
 # - 50 one-way calls arrive in order;
 # - nested calls: B calls A's callback while A waits, three deep, and every callback runs on
 #   A's waiting thread (holding its lock);

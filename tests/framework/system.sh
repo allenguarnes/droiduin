@@ -191,7 +191,7 @@ D/System: appOps same=true usage=0 camera=0 contacts=1 alert=0 pip=0 other=1 sta
 D/System: usageStats same=true events=false,false type=0 stats=0 bucket=10 inactive=false
 D/System: vmRuntime is64Bit=true vmInstructionSet=x86_64 vmVersion=2.1.0 getTargetSdkVersion=35 isJavaDebuggable=false exempt=ok same=true nonMovable=UnsupportedOperationException addressOf=UnsupportedOperationException
 D/System: serviceManager get=android.view.IWindowManager check=null list=3 themeResId=true,0
-D/System: reports op=com.example.system,true referrer=null
+D/System: reports op=com.example.system,true referrer=null launchedFrom=null,-1
 D/System: referrer named=android-app://x.y
 D/System: sysUi heard=4
 D/System: resolve label=System icon=true sorted=Alpha,System
@@ -220,7 +220,7 @@ D/System: components setting=2,2 slashedClass=true screenCapture=ok
 D/System: attribution pkg=com.example.system uid=true tag=null parcel=true trusted=true work=true,false delegate=com.example.delegate,null overlays=true windows=0 password=•••,true
 D/System: contexts tag=probe,probe,probe own=null pkg=com.example.system device=0,IllegalArgument otherUser=Security
 D/System: intentUris plain=https://x.org/p?q=1#Intent;action=com.example.GO;category=com.example.CAT;launchFlags=0x10000001;component=com.example.system/.X;S.s=a%20b%3Bc;i.n=7;B.t=true;end scheme=intent://x.org/p?q=1#Intent;scheme=https;action=com.example.GO;category=com.example.CAT;launchFlags=0x10000001;component=com.example.system/.X;S.s=a%20b%3Bc;i.n=7;B.t=true;end back=com.example.GO,https://x.org/p?q=1,[com.example.CAT],10000000,com.example.system.X,a b;c,7,true,true unsafe=10000001 app=com.example.app,https://x.org/path,android.intent.action.VIEW,v,android-app://com.example.app/https/x.org/path#Intent;S.k=v;end old=com.example.OLD,content://c/1,2,v,3 web=android.intent.action.VIEW,https://x.org/ bad=uri end not found selector=[android.intent.category.APP_MUSIC] mime=text/html,http://x.org chooser=content://c/2,1 filter=true icon=com.example.system,android:drawable/ic_menu_add fds=false
-D/System: keystore init=IllegalArgument subject=CN=fake serial=1 rsa=pin aes=AES,note,iv12 auth=InvalidAlgorithmParameter store=Unsupported aliases=[aes] deleted=true
+D/System: keystore init=IllegalArgument subject=CN=fake serial=1 rsa=pin aes=AES,note,iv12,note auth=InvalidAlgorithmParameter store=Unsupported aliases=[aes] deleted=true
 D/System: caStore some=true named=true back=true set=Unsupported
 D/System: keystore legacy type=EC subject=CN=legacy serial=7 verify=true
 D/System: mediaScanner notConnected=IllegalState finished=true connected=true,false connected main=false scanned /sdcard/a.png,null static /sdcard/b.mp3,null
