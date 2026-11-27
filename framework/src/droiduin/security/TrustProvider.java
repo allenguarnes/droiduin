@@ -7,7 +7,6 @@ import java.security.KeyStoreException;
 import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
 import java.security.Provider;
-import java.security.Security;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.List;
@@ -26,11 +25,13 @@ import javax.net.ssl.X509ExtendedTrustManager;
  * an app's own conscrypt (BoringSSL) reports TLS 1.3 as {@code "GENERIC"}, OkHttp's
  * certificate pinner passes {@code "RSA"} for any leaf. Android only requires the name to be
  * non-empty. Server checks pass the JDK its TLS 1.3 name {@code "UNKNOWN"}, which checks only
- * {@code digitalSignature}, a usage any key that signs a handshake has. Registered first, so
+ * {@code digitalSignature}, a usage any key that signs a handshake has. Listed before SunJSSE, so
  * {@code TrustManagerFactory.getInstance("PKIX")} and the default algorithm resolve to it.
  */
 public final class TrustProvider extends Provider {
-    private TrustProvider() {
+    /** Made by the JDK's provider list ({@code META-INF/droiduin/java.security}). */
+    @droiduin.Internal
+    public TrustProvider() {
         super("DroiduinTrust", "1.0", "PKIX trust managers with Android's authType rules");
         putService(new Service(this, "TrustManagerFactory", "PKIX", Spi.class.getName(),
                 List.of("X509", "X.509"), null) {
@@ -39,12 +40,6 @@ public final class TrustProvider extends Provider {
                 return new Spi();
             }
         });
-    }
-
-    /** Registers the provider ahead of the JDK's. */
-    @droiduin.Internal
-    public static void install() {
-        Security.insertProviderAt(new TrustProvider(), 1);
     }
 
     private static final class Spi extends TrustManagerFactorySpi {

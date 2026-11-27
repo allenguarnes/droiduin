@@ -1,0 +1,25 @@
+# Droiduin's security providers in the JDK's provider list, appended to the JDK's
+# conf/security/java.security (droiduin.app.Launcher names this file in the
+# java.security.properties system property; a thread of its own then makes every provider,
+# and a lookup before that makes those it reaches). GcmProvider and TrustProvider come before
+# SunJSSE and SunJCE, to take AES/GCM/NoPadding and PKIX; after SUN, SunRsaSign and SunEC
+# (which offer neither), so the lookups those three answer (SecureRandom, digests,
+# signatures) never wait for ours: the JDK makes a provider it doesn't know by name through a
+# ServiceLoader that makes every module's provider first. The JDK's own keep JDK 25's order;
+# AndroidKeyStore and AndroidCAStore come last.
+security.provider.1=SUN
+security.provider.2=SunRsaSign
+security.provider.3=SunEC
+security.provider.4=droiduin.security.GcmProvider
+security.provider.5=droiduin.security.TrustProvider
+security.provider.6=SunJSSE
+security.provider.7=SunJCE
+security.provider.8=SunJGSS
+security.provider.9=SunSASL
+security.provider.10=XMLDSig
+security.provider.11=SunPCSC
+security.provider.12=JdkLDAP
+security.provider.13=JdkSASL
+security.provider.14=SunPKCS11
+security.provider.15=droiduin.security.KeystoreProvider
+security.provider.16=droiduin.security.CaStoreProvider
