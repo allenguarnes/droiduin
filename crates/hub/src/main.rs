@@ -206,6 +206,8 @@ impl Hub {
         if page == Page::PlayServices {
             self.play_services.update(cx, |p, cx| p.shown(cx));
         }
+        self.apps
+            .update(cx, |p, cx| p.set_shown(page == Page::Apps, cx));
         if self.page != page {
             eprintln!("hub: page {}", page.title());
             self.page = page;
@@ -543,7 +545,10 @@ fn main() {
                 }
             });
             let first = std::mem::take(&mut *pending.borrow_mut());
-            hub.update(cx, |hub, cx| hub.apply(first, cx));
+            hub.update(cx, |hub, cx| {
+                hub.apply(first, cx);
+                hub.show(hub.page, cx);
+            });
             window.on_next_frame(move |_, _| {
                 eprintln!("hub: first frame after {:?}", started.elapsed());
             });

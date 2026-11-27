@@ -4,8 +4,8 @@
 //! work still running, as for the run that records the AOT cache), or crashed the last time
 //! it ran, with why (`prefix::last_exit`, recorded by the run that started it).
 //!
-//! The states refresh every [`REFRESH`]: per app, one lock tried and one `stat` of its exit
-//! record. A launch from the hub is watched closer, by a thread that reaps its `droiduin run`
+//! The states refresh every [`REFRESH`] while the Apps page shows (`apps`): per app, one
+//! lock tried and one `stat` of its exit record. A launch from the hub is watched closer, by a thread that reaps its `droiduin run`
 //! process and, until the first frame is on screen, looks for that in the app's new log
 //! every [`POLL`] (at most [`SHOWN_WITHIN`]; an app that shows nothing by then counts as
 //! running).

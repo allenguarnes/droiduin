@@ -127,6 +127,10 @@ pub struct AppsPage {
     ram_mb: Option<u64>,
     /// The packages the list last showed, in order, for its log line.
     listed: RefCell<String>,
+    /// The page shows, and the run states are followed.
+    shown: bool,
+    /// The run states' refresh loop runs (it ends at its next turn once the page is hidden).
+    polling: bool,
 }
 
 /// How wide an app's card is in the grid view.
@@ -166,15 +170,6 @@ impl AppsPage {
         })
         .detach();
         cx.observe(&prefs, |_, _, cx| cx.notify()).detach();
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(running::REFRESH).await;
-                if this.update(cx, |p, cx| p.refresh_runs(cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
         let window_size = cx.new(|cx| crate::windows::AppWindow::new(prefs.clone(), window, cx));
         let mut runs = Runs::new(prefix.clone());
         runs.refresh(packages.iter().map(|p| p.name.as_str()));
@@ -192,7 +187,43 @@ impl AppsPage {
             window_size,
             ram_mb: settings::heap::ram_mb(),
             listed: RefCell::default(),
+            shown: false,
+            polling: false,
         }
+    }
+
+    /// Follows the apps' run states while the page shows: at once, then every
+    /// `running::REFRESH`. Hidden, nothing wakes the hub for them; a launch from the hub is
+    /// still followed (`launch`).
+    pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.shown == shown {
+            return;
+        }
+        self.shown = shown;
+        if !shown {
+            return;
+        }
+        self.refresh_runs(cx);
+        if self.polling {
+            return;
+        }
+        self.polling = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(running::REFRESH).await;
+                let go_on = this.update(cx, |p, cx| {
+                    p.polling = p.shown;
+                    if p.shown {
+                        p.refresh_runs(cx);
+                    }
+                    p.shown
+                });
+                if !matches!(go_on, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Opens `package`'s page (`--page app:<package>`: an app's settings intent).
