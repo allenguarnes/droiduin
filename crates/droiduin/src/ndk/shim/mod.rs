@@ -100,9 +100,9 @@ pub(crate) struct Platform {
     pub egl_error: fn() -> i32,
     /// Droiduin's `wl_display*`, 0 when headless (Vulkan surfaces).
     pub wl_display: fn() -> usize,
-    /// Has the calling (main) thread's `MessageQueue` run `f` whenever `fd` is readable;
-    /// false if it cannot.
-    pub watch_main_fd: fn(&mut JNIEnv, RawFd, fn()) -> bool,
+    /// Has the calling thread's `MessageQueue` run `f` whenever `fd` is readable; false if
+    /// it cannot.
+    pub watch_looper_fd: fn(&mut JNIEnv, RawFd, fn()) -> bool,
     /// `natives/graphics/text`: the system font set, and the font of it for the first run of
     /// a UTF-16 text in a family at a weight, italic or not, with comma-separated locales
     /// (with the run's length).

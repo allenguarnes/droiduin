@@ -61,7 +61,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         egl_terminate: egl::terminate_display,
         egl_error: egl::take_error,
         wl_display: egl::wayland_display,
-        watch_main_fd,
+        watch_looper_fd,
         system_fonts,
         match_font,
         image_codec: super::graphics::bitmap::codec,
@@ -105,7 +105,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
 }
 
 /// Runs `f` on the calling thread's `MessageQueue` loop whenever `fd` is readable.
-fn watch_main_fd(env: &mut JNIEnv, fd: RawFd, f: fn()) -> bool {
+fn watch_looper_fd(env: &mut JNIEnv, fd: RawFd, f: fn()) -> bool {
     let queue = env
         .call_static_method(
             "android/os/Looper",

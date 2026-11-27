@@ -20,7 +20,6 @@
 use std::{
     ffi::{CString, c_char, c_int, c_void},
     ptr,
-    sync::OnceLock,
 };
 
 use jni::{
@@ -32,7 +31,7 @@ use jni::{
 use super::{
     android::{VM, asset_manager, clear},
     input::InputQueue,
-    looper, platform,
+    looper,
     window::{self, release as release_window},
 };
 
@@ -204,9 +203,6 @@ impl Activity {
     }
 }
 
-/// The main thread's looper is watched by the main `MessageQueue` once per process.
-static MAIN_LOOPER: OnceLock<bool> = OnceLock::new();
-
 fn string_or_empty(env: &mut JNIEnv, s: &JString) -> CString {
     if s.is_null() {
         return CString::default();
@@ -245,11 +241,9 @@ extern "system" fn create<'l>(
         );
         return 0;
     };
-    if MAIN_LOOPER.get().is_none()
-        && let (Some(fd), Some(p)) = (looper::prepare_main(), platform())
-    {
-        let _ = MAIN_LOOPER.set((p.watch_main_fd)(&mut env, fd, looper::dispatch_current));
-    }
+    // The main thread's looper, watched by the main MessageQueue, for the activity's
+    // input queue and the app's own fds.
+    looper::java_thread_looper();
     let Ok(java) = env.new_global_ref(&this) else {
         return 0;
     };
