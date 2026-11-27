@@ -120,7 +120,8 @@ fn run() -> Result<(), String> {
         eprintln!("wl-inject: {}", line.text);
         run_step(&mut s, &line.step, args.log.as_deref())
             .and_then(|()| match line.step {
-                Step::WaitExit(_) => Ok(()),
+                // They send nothing, and the app may be gone after them.
+                Step::WaitExit(_) | Step::WaitLog(..) => Ok(()),
                 _ => s.sync(),
             })
             .map_err(|e| format!("line {}: {}: {e}", line.number, line.text))?;
@@ -197,18 +198,23 @@ fn run_step(s: &mut Session, step: &Step, log: Option<&Path>) -> Result<(), Stri
         Step::WaitLog(re, ms) => {
             let log = log.ok_or("wait-log needs --log")?;
             let deadline = Instant::now() + Duration::from_millis(*ms);
-            loop {
+            let matched = || -> Result<bool, String> {
                 let text = std::fs::read(log).map_err(|e| format!("{}: {e}", log.display()))?;
-                if String::from_utf8_lossy(&text)
+                Ok(String::from_utf8_lossy(&text)
                     .lines()
-                    .any(|l| re.is_match(l))
-                {
-                    break;
-                }
+                    .any(|l| re.is_match(l)))
+            };
+            while !matched()? {
                 if Instant::now() >= deadline {
                     return Err(format!("no log line matched within {ms} ms"));
                 }
-                s.sleep(Duration::from_millis(20))?;
+                if let Err(e) = s.sleep(Duration::from_millis(20)) {
+                    // The app may print the line and exit (cage with it) between two looks.
+                    if matched()? {
+                        break;
+                    }
+                    return Err(e);
+                }
             }
         }
         Step::WaitExit(ms) => {

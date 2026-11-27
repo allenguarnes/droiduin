@@ -540,6 +540,7 @@ public final class Launcher {
             start(args, start);
             // The task ended: the process goes as Android ends an idle app's process.
             droiduin.runtime.NativeLoader.ending();
+            Processes.end(0);
         } catch (Throwable t) {
             // As on Android, the main thread's uncaught exceptions go through its handler
             // (the app's, or ours by default); it returns only when an app handler swallowed it.
@@ -585,6 +586,7 @@ public final class Launcher {
             } finally {
                 // Android kills the process here (Process.killProcess, then System.exit):
                 // no shutdown hooks or native exit handlers run after a crash.
+                Processes.end(10);
                 Runtime.getRuntime().halt(10);
             }
         }

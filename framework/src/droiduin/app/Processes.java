@@ -205,6 +205,28 @@ public final class Processes {
         return nSignal(pid, signal);
     }
 
+    /**
+     * Ends this process with {@code status} as Android ends an app's process, which it kills:
+     * the writes the app queued ({@code SharedPreferences.apply}) are done and its output is
+     * flushed, then the process is gone at once. No shutdown hooks or native exit handlers
+     * run, and nothing waits for the app's threads or the VM's own exit (HotSpot's waits up to
+     * 300 ms for any thread in native code: a Looper's poll, the display's reader). The
+     * process that records the app's AOT cache halts the VM instead, which writes the
+     * training data (still no shutdown hooks). Returns only where frame stats are written
+     * ({@link droiduin.graphics.FrameStats}, from a shutdown hook): the caller then exits
+     * through the VM.
+     */
+    @droiduin.Internal
+    public static void end(int status) {
+        SharedPreferencesImpl.waitToFinish();
+        System.out.flush();
+        System.err.flush();
+        if (!droiduin.graphics.FrameStats.ENABLED) {
+            nEnd(status);
+            Runtime.getRuntime().halt(status);
+        }
+    }
+
     private static int sRegistered;
 
     /** The name a binder in an envelope goes under ({@link #send}); "" for anything else. */
@@ -408,4 +430,6 @@ public final class Processes {
     private static native boolean nSignal(int pid, int signal);
 
     private static native boolean nStartIsolated(int uid, String name);
+
+    private static native void nEnd(int status);
 }

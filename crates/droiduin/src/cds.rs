@@ -205,7 +205,7 @@ impl AotCache {
         std::mem::forget(lock);
         Ok((
             vec![
-                "-XX:AOTMode=record".to_owned(),
+                RECORD.to_owned(),
                 format!("-XX:AOTConfiguration={}", config.display()),
                 // Recording warns about every class it skips, into the app's log.
                 "-Xlog:aot=error".to_owned(),
@@ -342,13 +342,21 @@ fn shapes_cache(opt: &str) -> bool {
         || opt.starts_with("-Xm")
 }
 
+/// The VM option of a process that records the cache.
+const RECORD: &str = "-XX:AOTMode=record";
+
+/// Whether `opts` (of [`AotCache::opts`], then [`not_recording`]) record the cache.
+pub(crate) fn records(opts: &[String]) -> bool {
+    opts.iter().any(|o| o == RECORD)
+}
+
 /// What [`AotCache::opts`] says of a run that records.
 const RECORDING: &str = "recording the AOT cache";
 
 /// Makes [`AotCache::opts`]' options and `summary` those of an app process that does not
 /// record (any but the run's first main process): without the recording.
 pub(crate) fn not_recording(opts: &mut Vec<String>, summary: &mut String) {
-    opts.retain(|o| o != "-XX:AOTMode=record" && !o.starts_with("-XX:AOTConfiguration="));
+    opts.retain(|o| o != RECORD && !o.starts_with("-XX:AOTConfiguration="));
     if summary == RECORDING {
         *summary = "no AOT cache yet: this process does not record it".to_owned();
     }

@@ -125,14 +125,15 @@ public class Process {
         return UserHandle.of(UserHandle.getUserId(myUid()));
     }
     /**
-     * SIGKILL to this process halts it at once (no shutdown hooks, status 137, as the kernel
-     * ends it); SIGUSR1 to it is ignored (ART's GC request; it would end HotSpot); any other
+     * SIGKILL to this process ends it at once ({@link droiduin.app.Processes#end}: no shutdown
+     * hooks, status 137, as the kernel ends it); SIGUSR1 to it is ignored (ART's GC request; it would end HotSpot); any other
      * signal goes to the app's own processes only, through their supervisor
      * ({@link droiduin.app.Processes}).
      */
     public static final void sendSignal(int p0, int p1) {
         if (p0 == myPid()) {
             if (p1 == SIGNAL_KILL) {
+                droiduin.app.Processes.end(128 + SIGNAL_KILL);
                 Runtime.getRuntime().halt(128 + SIGNAL_KILL);
             } else if (p1 == SIGNAL_USR1) {
                 return;

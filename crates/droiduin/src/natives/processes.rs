@@ -1,6 +1,6 @@
 //! `droiduin.app.Processes` natives: the app process's side of the supervisor's channel
 //! (`crate::supervisor`): sending envelopes, signal requests and isolated process starts, and
-//! reading the inbox.
+//! reading the inbox; and ending the process (`supervisor::end`).
 
 use std::{ffi::c_void, ptr};
 
@@ -35,6 +35,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 "(ILjava/lang/String;)Z",
                 start_isolated as *mut c_void,
             ),
+            native("nEnd", "(I)V", end as *mut c_void),
         ],
     )
 }
@@ -97,4 +98,9 @@ extern "system" fn start_isolated(
             0
         }
     }
+}
+
+/// Ends the process with `status` at once, unless its VM must do its exit work.
+extern "system" fn end(_: JNIEnv, _: JClass, status: jint) {
+    supervisor::end(status);
 }

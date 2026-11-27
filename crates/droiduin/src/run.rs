@@ -358,6 +358,7 @@ pub fn run(args: &[String]) -> Result<()> {
     if role.index != 0 || !role.fresh {
         cds::not_recording(&mut opts, &mut cds);
     }
+    supervisor::set_recording(cds::records(&opts));
     let primary = process_setup(role, primary, &processes, &mut opts, &mut intent)?;
     // An isolated process has no window, and a sandboxed one got its connection already.
     let headless = headless || role.start == Start::Isolated;
@@ -768,8 +769,9 @@ fn open_java_base(env: &mut JNIEnv) -> Result<()> {
     Ok(())
 }
 
-/// Ends the process through `System.exit(0)`, so the VM runs its exit work: shutdown hooks,
-/// and writing the AOT cache's training data on a recording run (`cds`).
+/// Ends the process through `System.exit(0)`, so the VM runs its exit work, where the
+/// framework left that to it: the app process ends itself as Android kills one
+/// (`droiduin.app.Processes.end`) but where frame stats are written at exit (a shutdown hook).
 fn exit_vm(env: &mut JNIEnv) -> Result<()> {
     env.call_static_method("java/lang/System", "exit", "(I)V", &[JValue::Int(0)])?;
     Ok(())
