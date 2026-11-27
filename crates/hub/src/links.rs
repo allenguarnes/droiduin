@@ -191,10 +191,11 @@ impl Render for LinksPage {
                  do, the default opens it. Each app's own links are on its page in Apps.",
             )
             .child(v_flex().gap_4().children(cards).when(empty, |d| {
-                d.child(Card::new().child(ui::block(ui::muted(
+                d.child(Card::new().child(ui::empty(
+                    IconName::ExternalLink,
                     "No two apps open the same kind of link.",
                     cx,
-                ))))
+                )))
             }))
     }
 }

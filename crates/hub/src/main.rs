@@ -56,12 +56,12 @@ mod windows;
 use std::{ffi::OsString, path::PathBuf};
 
 use gpui::{
-    App, AppContext as _, Application, Context, Entity, IntoElement, ParentElement as _, Render,
-    Styled as _, Window, WindowOptions, div, px, size,
+    App, AppContext as _, Application, Context, Entity, IntoElement, ParentElement as _, Pixels,
+    Render, Styled as _, Window, WindowOptions, div, px, size,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, Root, Theme, ThemeMode, h_flex,
-    sidebar::{Sidebar, SidebarMenu, SidebarMenuItem},
+    sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem},
 };
 
 use crate::{
@@ -262,6 +262,8 @@ impl Render for Hub {
                 })
                 .collect::<Vec<_>>(),
         );
+        // A narrow window keeps the sidebar to its icons, leaving the page room.
+        let narrow = window.viewport_size().width < NARROW;
         let content = match self.page {
             Page::Apps => self.apps.clone().into_any_element(),
             Page::Privacy => self.privacy.clone().into_any_element(),
@@ -280,18 +282,20 @@ impl Render for Hub {
             .text_color(cx.theme().foreground)
             .child(
                 Sidebar::new("nav")
-                    .collapsible(false)
-                    .header(div().p_2().child(brand::logo(
-                        Logo::Horizontal,
-                        size(px(139.), px(20.)),
-                        window,
-                        cx,
-                    )))
+                    .collapsible(SidebarCollapsible::Icon)
+                    .collapsed(narrow)
+                    .header(div().p_2().child(match narrow {
+                        true => brand::logo(Logo::Mascot, size(px(16.), px(16.)), window, cx),
+                        false => brand::logo(Logo::Horizontal, size(px(139.), px(20.)), window, cx),
+                    }))
                     .child(menu),
             )
             .child(div().flex_1().h_full().overflow_hidden().child(content))
     }
 }
+
+/// Below this window width, the sidebar shows only its icons.
+const NARROW: Pixels = px(800.);
 
 /// Lays out the window again as soon as the current event is handled, instead of at the
 /// next frame callback.
@@ -469,6 +473,7 @@ fn main() {
                 gpui::size(gpui::px(960.), gpui::px(640.)),
                 cx,
             )),
+            window_min_size: Some(gpui::size(gpui::px(480.), gpui::px(360.))),
             ..Default::default()
         };
         cx.open_window(options, |window, cx| {

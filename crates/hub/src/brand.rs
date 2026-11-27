@@ -20,6 +20,8 @@ pub enum Logo {
     Horizontal,
     /// Mascot above the wordmark: the About page.
     Vertical,
+    /// The mascot alone: the sidebar header of a narrow window.
+    Mascot,
 }
 
 fn svg(logo: Logo, dark: bool) -> &'static [u8] {
@@ -28,6 +30,8 @@ fn svg(logo: Logo, dark: bool) -> &'static [u8] {
         (Logo::Horizontal, true) => include_bytes!("../../../assets/full-logo-horizontal-dark.svg"),
         (Logo::Vertical, false) => include_bytes!("../../../assets/full-logo-vertical.svg"),
         (Logo::Vertical, true) => include_bytes!("../../../assets/full-logo-vertical-dark.svg"),
+        (Logo::Mascot, false) => include_bytes!("../../../assets/logo-mascot.svg"),
+        (Logo::Mascot, true) => include_bytes!("../../../assets/logo-mascot-dark.svg"),
     }
 }
 
