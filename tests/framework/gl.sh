@@ -35,9 +35,10 @@
 # 2c. Stale layers (-Dgl.stale=1), live in cage: kept layers draw again when anything inside
 #    them changed. A RecyclerView-like list in a hardware-layer panel scrolls with recycling,
 #    fades out, is rebound in place while invisible (scrap cells detached, rebound, attached
-#    again at the same bounds) and fades back in; the same list rebound while its layer is
-#    kept; a child changed below a group that swallows onDescendantInvalidated; a child changed
-#    before the app draws its layered parent into a Bitmap. Then with -Ddroiduin.no_layer_cache=1
+#    again at the same bounds, in a requested layout) and fades back in; the same list rebound
+#    while its layer is kept; a child changed below a group that redraws itself instead of
+#    passing onDescendantInvalidated up; a child changed before the app draws its layered
+#    parent into a Bitmap. Then with -Ddroiduin.no_layer_cache=1
 #    no layer is kept.
 # 2d. Hidden window, live in cage with the GL view rendering continuously (-Dgl.continuous=1):
 #    cage's output turned off hides the window, so the Activity stops and, as on Android, both

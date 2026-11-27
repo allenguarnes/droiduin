@@ -765,9 +765,22 @@ public class ViewPropertyAnimator {
      * @return This object, allowing calls to methods in this class to be chained.
      */
     public ViewPropertyAnimator withLayer() {
-        // Droiduin: views have no hardware layers; the animation runs without one.
-        mPendingSetupAction = null;
-        mPendingCleanupAction = null;
+        mPendingSetupAction = new Runnable() {
+            @Override
+            public void run() {
+                mView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+                if (mView.isAttachedToWindow()) {
+                    mView.buildLayer();
+                }
+            }
+        };
+        final int currentLayerType = mView.getLayerType();
+        mPendingCleanupAction = new Runnable() {
+            @Override
+            public void run() {
+                mView.setLayerType(currentLayerType, null);
+            }
+        };
         if (mAnimatorSetupMap == null) {
             mAnimatorSetupMap = new HashMap<Animator, Runnable>();
         }

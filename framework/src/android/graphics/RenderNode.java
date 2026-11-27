@@ -829,7 +829,7 @@ public final class RenderNode {
         if (flags == 0) {
             return;
         }
-        p.op(Op.PROJECTION, 0, 4);
+        p.op(Op.PROJECTION, 0, (flags & PROJECTION_OUTLINE) != 0 ? 28 : 4);
         p.i(flags);
         if ((flags & PROJECTION_OUTLINE) != 0) {
             writeOutline(p, o.mMode == Outline.MODE_PATH ? o.mPath : null, o.mRect,

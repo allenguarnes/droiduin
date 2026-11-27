@@ -4655,8 +4655,21 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         draw(canvas);
         canvas.setBitmap(null);
     }
+    /**
+     * Records the layer's content now (AOSP): a hardware layer's render node, brought up to
+     * date; replay renders it into its kept image when the next frame draws it.
+     */
     public void buildLayer() {
-        throw new droiduin.NotImplemented("android.view.View#buildLayer()");
+        if (mLayerType == LAYER_TYPE_NONE) {
+            return;
+        }
+        if (mAttachInfo == null) {
+            throw new IllegalStateException("This view must be attached to a window first");
+        }
+        if (getWidth() == 0 || getHeight() == 0) {
+            return;
+        }
+        updateDisplayListIfDirty();
     }
     public boolean canResolveLayoutDirection() {
         throw new droiduin.NotImplemented("android.view.View#canResolveLayoutDirection()");

@@ -42,7 +42,12 @@
 # WindowManagerGlobal.mViews swapped for a list that hears a dialog come and go (Curtains),
 # ImageView.setFrame from a subclass, a KeyEvent through a Parcel, invalidation passed up
 # through onDescendantInvalidated, a view still animating out of its parent moved into an
-# overlay: attached again as AOSP does, with no "already attached" warning), mouse hover exit (moving
+# overlay: attached again as AOSP does, with no "already attached" warning), the draw path
+# (a Button's state list animator: 2 dp resting elevation, 4 dp more while pressed; a
+# ScrollView's scroll bar shown after a scroll, and the theme's fade timing; through the
+# window's render nodes, a background projecting past its view's and parent's clip onto the
+# nearest ancestor background, a view rotated about X and the default camera distance, two
+# cards at one elevation drawn after both their shadows), mouse hover exit (moving
 # off a view, leaving the window), SeekBar (arrow keys,
 # a synthetic drag, listener order), RatingBar (star tints), a synthetic
 # tap on a plain view (not handled) and on the Button (click), window focus, Tab and Enter
@@ -212,6 +217,11 @@ D/Views: overlayMove attached=2 detached=0 now=true moved=true
 D/Views: textAppearance button weight=500 bold=false caps=true shown=OK boldCaps weight=700 bold=true caps=true direct weight=400 bold=false caps=false
 D/Views: textMaxLines lines=4,4 height=true,true maxLines=2 maxHeight=-1
 D/Views: textHint taller=true height=true lines=1
+D/Views: stateListAnimator animator=true restingZ=4.0 pressedZ=12.0 releasedZ=4.0
+D/Views: scrollBars vertical=true width=8 before=ffffffff after=true beside=ffffffff fade=400+250
+D/Views: projected inside=ff00ff00 pastClip=ff00ff00 outside=ffffffff
+D/Views: rotationX camera=2560.0 top=ffffffff middle=ffff0000
+D/Views: shadows cardA=ff0000ff under=true
 D/Views: hover enter=true moved=false back=true leave=false
 D/Views: tap w1 at 135,70 handled=false,false pressed=false
 D/Views: tap button at 420,574 handled=true,true pressed=true

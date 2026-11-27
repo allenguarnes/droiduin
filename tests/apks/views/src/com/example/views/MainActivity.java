@@ -89,6 +89,7 @@ public class MainActivity extends Activity {
                 RemoteViewsCheck.run(MainActivity.this);
                 ViewMembersCheck.run(MainActivity.this);
                 TextViewCheck.run(MainActivity.this);
+                DrawPathCheck.run(MainActivity.this);
                 hoverExit(button);
                 tap(findViewById(R.id.w1)); // not clickable: no click
                 tap(button);
