@@ -200,14 +200,19 @@ wait-log "^D/Overlay: removed"
 wait-exit 10000
 EOF
 prop=interactive.overlay=1 run overlay none
+# The compositor's resize (cage maximizes the overlay) races the activity's end, so its
+# line is checked on its own, wherever it lands.
 got=$(grep '^D/Overlay: \|^I/droiduin: window [0-9]*: overlay\|^I/Window: Overlay' \
-    "$root/overlay.log" | sed 's/^[DI]\/[a-zA-Z]*: //')
+    "$root/overlay.log" | sed 's/^[DI]\/[a-zA-Z]*: //' | grep -v '^resized ')
+grep -qx 'D/Overlay: resized 420x900 params 420x900' "$root/overlay.log" || {
+    echo "FAIL: overlay: the compositor's size never reached the app's LayoutParams" >&2
+    exit 1
+}
 want='canDrawOverlays=true op=0 permission=0
 window 1: overlay app_id=droiduin-com.example.interactive size 200x120 px
 shown 200x120
 activity destroyed
 Overlay windows still shown; the app ends when they close
-resized 420x900 params 420x900
 after activity attached=true
 drag cancelled
 window 1: overlay move started
