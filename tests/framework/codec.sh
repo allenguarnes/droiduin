@@ -51,6 +51,11 @@
 # with it shown: the decoder never waits on the display. Shown and hidden alternate for three
 # rounds and each keeps its best rate, so a load spike in one round doesn't decide it. The
 # rates are printed.
+# Stopped video (live, in a cage, -Dvideo.stop=1): a looping MediaPlayer video plays into a
+# SurfaceView while cage's output goes off. The hidden window's Activity stops and the surface
+# is destroyed under the still playing player (the app never detaches it): nothing crashes
+# and playback goes on; shown again, the surface is created anew, the app sets the display to
+# it and the picture shows again.
 # Feed playback (live, in a cage, PlaybackActivity): a 1080x1920 video into a TextureView for
 # 5 s reaches the view while two more decoders stay alive beside it, the older one replaced
 # each second (a feed's preloaded players); frame counts, latency, CPU and memory are printed.
@@ -335,6 +340,30 @@ if ! grep -qx 'D/Video: hidden valid=true fullRate=true' "$hlog"; then
     grep '^D/Video: \|^D/CodecPerf: \|^E/' "$hlog" >&2 || cat "$hlog" >&2
     exit 1
 fi
+slog=$root/stop.log
+cat > "$root/stop.steps" <<'STEPS'
+wait-log "^D/Video: stop playing" 30000
+output off
+wait-log "^D/Video: stop surfaceDestroyed" 5000
+wait 2000
+output on
+wait-log "^D/Video: done" 30000
+wait-exit 30000
+STEPS
+timeout -k 10 120 target/debug/wl-inject --size 420x900 --log "$slog" \
+    --script "$root/stop.steps" -- env DROIDUIN_ROOT="$root" target/debug/droiduin run \
+    --framework target/framework -J-Ddroiduin.density=1 -J-Dvideo.stop=1 \
+    tests/apks/codec/build/codec.apk --component .VideoActivity || {
+    echo "FAIL: the stopped video run failed:" >&2
+    cat "$slog" >&2
+    exit 1
+}
+if ! grep -qx 'D/Video: stop surfaceDestroyed playing=true' "$slog" ||
+    ! grep -qx 'D/Video: stop resumed shown=true playing=true moved=true picture=true' "$slog"; then
+    echo "FAIL: a video whose surface was destroyed and created again doesn't play on:" >&2
+    grep '^D/Video: \|^E/\|Exception' "$slog" >&2 || cat "$slog" >&2
+    exit 1
+fi
 # Feed-style playback (live, in a headless cage): 1080x1920 at 30 fps through MediaCodec into
 # a TextureView for 5 s, beside two preloaded decoders of which one is replaced each second;
 # frames must reach the view and decoders must have been replaced. Its frame counts, release-to-view latency,
@@ -364,4 +393,4 @@ echo "$vlog" | grep '^D/CodecPerf: \|^D/MediaPlayer: video '
 grep '^D/CodecPerf: ' "$hlog"
 echo "first query, probed: ${probe#I/droiduin: media codecs: }"
 echo "first query, cached: ${cached#I/droiduin: media codecs: }"
-echo "ok: codec ($(echo "$got" | wc -l) checks, $(echo "$vgot" | wc -l) video checks)"
+echo "ok: codec ($(echo "$got" | wc -l) checks, $(echo "$vgot" | wc -l) video checks; stopped video plays on)"
