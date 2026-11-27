@@ -43,7 +43,8 @@
 //! - Bionic-only fortify checks (`__strlen_chk`, `__strncpy_chk2`, ...), `__assert2`,
 //!   `__system_property_get`, `android_set_abort_message`, `android_get_device_api_level`.
 //! - `dl*` and `dl_iterate_phdr` answer for our libraries (`dl_iterate_phdr` then chains to
-//!   glibc's, so libc++'s unwinder finds every `PT_GNU_EH_FRAME`).
+//!   glibc's, so libc++'s unwinder finds every `PT_GNU_EH_FRAME`). Bionic's `_Unwind_*`
+//!   exports are the host's libgcc_s, with our libraries' `.eh_frame`s registered with it.
 //! - `sigset_t` is 8 bytes on bionic (128 on glibc): `sigaction` and every function taking
 //!   a set are translated; `struct addrinfo` swaps two fields and `AI_*`/`NI_*`/`EAI_*`
 //!   differ (`getaddrinfo`); `sem_t` is 16 bytes (32 on glibc), so semaphores are our own
@@ -124,7 +125,12 @@ pub(crate) fn load(path: &Path) -> Result<Loaded, String> {
         return Err(e);
     }
     let root = new[0];
-    LIBS.write().unwrap_or_else(|e| e.into_inner()).extend(&new);
+    {
+        let mut libs = LIBS.write().unwrap_or_else(|e| e.into_inner());
+        libs.extend(&new);
+        // Before any initializer can throw.
+        shim::register_frames(&libs);
+    }
     if let Some(dir) = canon.parent() {
         let mut search = SEARCH.write().unwrap_or_else(|e| e.into_inner());
         if !search.iter().any(|d| d == dir) {
