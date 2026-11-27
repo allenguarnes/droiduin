@@ -8,7 +8,8 @@
 //! Clients start it through `speech::connect` (the app process, or the sandbox's host process
 //! for a sandboxed app, which passes the app its connection) and talk `speech::protocol`. It
 //! finds the engines this machine has as clients ask (`speech::engine::Finder`), runs one
-//! queue per engine ([`queue`]), and leaves a few minutes after its last client ([`server`]).
+//! queue per engine ([`queue`]), and leaves a few minutes after its last client, or once the
+//! processes that connected are all gone ([`server`]).
 //! Diagnostic lines follow `DROIDUIN_VERBOSE=1`, inherited from the process that started it
 //! (`speech::verbose`), as does `DROIDUIN_SPEECH_FAKE_ENGINE=1`, which offers the tests'
 //! engine.
