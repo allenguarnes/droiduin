@@ -37,7 +37,7 @@ use super::{
 
 const NATIVE_FRAMES: &str = "droiduin/ndk/NativeFrames";
 /// The frame interval reported to vsync callbacks.
-const FRAME_NANOS: i64 = 16_666_667;
+pub(super) const FRAME_NANOS: i64 = 16_666_667;
 
 type FrameCallback = unsafe extern "C" fn(c_long, *mut c_void);
 type FrameCallback64 = unsafe extern "C" fn(i64, *mut c_void);
