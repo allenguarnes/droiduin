@@ -15,6 +15,7 @@ macro_rules! eprintln {
 mod a11y;
 mod accounts;
 mod apk_set;
+mod app_links;
 mod app_locales;
 mod app_log;
 mod app_scope;
@@ -159,6 +160,8 @@ fn main() {
         Some("stop") => stop::run(&args[1..]),
         Some("translate") => translate::run(&args[1..]),
         Some("uninstall") => install::uninstall(&args[1..]),
+        // Internal: droiduin-system runs it when an app's App Link checks are due.
+        Some("verify-links") => app_links::verify_due(&args[1..]),
         _ => Err(USAGE.into()),
     };
     if let Err(e) = result {

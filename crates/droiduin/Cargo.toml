@@ -24,6 +24,8 @@ pipewire = { version = "0.10.1", default-features = false, features = ["v0_3_50"
 gpu-driver = { version = "0.1.0", path = "../gpu-driver" }
 prefix = { version = "0.1.0", path = "../prefix" }
 rustix = { version = "1.1.6", default-features = false, features = ["event", "fs", "mm", "net", "std"] }
+# App Link verification (app_links): the sites' Digital Asset Links statements, over HTTPS.
+serde_json = { version = "1", default-features = false, features = ["std"] }
 settings = { version = "0.1.0", path = "../settings" }
 # The SHA-256 of a signer certificate, checked against microG's pinned one at install.
 sha2 = { version = "0.10.9", default-features = false, features = ["std"] }
@@ -33,5 +35,6 @@ smithay-client-toolkit = { version = "0.21.1", default-features = false, feature
 system = { version = "0.1.0", path = "../system" }
 wayland-client = { version = "0.31.15", default-features = false, features = ["system"] }
 wayland-egl = { version = "0.32", default-features = false }
+ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-provider", "_ring", "platform-verifier"] }
 webview = { version = "0.1.0", path = "../webview" }
 zip = { version = "9", default-features = false, features = ["deflate"] }

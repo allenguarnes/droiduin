@@ -91,7 +91,7 @@ pub(crate) fn check_reserved(package: &str, installer: Option<&str>, apk: &Path)
 }
 
 /// SHA-256 (lowercase hex) of a certificate given as hex DER; empty for bad hex.
-fn certificate_sha256(hex: &str) -> String {
+pub(crate) fn certificate_sha256(hex: &str) -> String {
     let der: Option<Vec<u8>> = (0..hex.len())
         .step_by(2)
         .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
