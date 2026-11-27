@@ -121,12 +121,36 @@ pub fn create_vm(lib: &Path, opts: &[String]) -> Result<JavaVM> {
         ignoreUnrecognized: sys::JNI_FALSE,
     };
 
+    drop_preinstalled_fault_handlers();
     let (mut vm, mut env) = (ptr::null_mut(), ptr::null_mut());
     let rc = unsafe { create(&mut vm, &mut env, (&raw mut init).cast()) };
     if rc != JNI_OK {
         return Err(format!("JNI_CreateJavaVM failed with code {rc}").into());
     }
     Ok(unsafe { JavaVM::from_raw(vm)? })
+}
+
+/// Puts `SIGSEGV` and `SIGBUS` back to their default action before the VM installs its
+/// handlers. HotSpot keeps a handler it finds there and, for a fault it does not expect (a
+/// crash), calls it before reporting; Rust's runtime installs one for its stack-overflow
+/// guard, which resets the signal to the default action and returns for any other fault. The
+/// fault then repeated and killed the process with no crash report (no `hs_err` file, no
+/// "Problematic frame" in the app's log).
+fn drop_preinstalled_fault_handlers() {
+    for sig in [libc::SIGSEGV, libc::SIGBUS] {
+        // SAFETY: zeroed is a valid sigaction (SIG_DFL, empty mask); sigaction(2) only reads
+        // and writes the structs passed.
+        unsafe {
+            let mut cur: libc::sigaction = std::mem::zeroed();
+            if libc::sigaction(sig, ptr::null(), &mut cur) == 0
+                && cur.sa_sigaction != libc::SIG_DFL
+                && cur.sa_sigaction != libc::SIG_IGN
+            {
+                let dfl: libc::sigaction = std::mem::zeroed();
+                libc::sigaction(sig, &dfl, ptr::null_mut());
+            }
+        }
+    }
 }
 
 /// How long the C library's exit handlers may run once the VM has shut down.

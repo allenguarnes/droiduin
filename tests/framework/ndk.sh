@@ -32,7 +32,7 @@
 # exception pending (finds the class, the exception stays), native and Java logs
 # while descriptor 2 is a pipe (as gomobile's runtime sets it: the log is not stderr), the error for a
 # missing library, JNI 21's IsVirtualThread, a native exit handler (run on an attached thread at System.exit, not after
-# SIGTERM), and libndkexec.so (a bionic executable shipped as a library) started with
+# SIGTERM), a native fault in the JVM's code reported by the JVM (summary in the log, error file), and libndkexec.so (a bionic executable shipped as a library) started with
 # ProcessBuilder (droiduin.runtime.ProcessLauncher runs it through exec-native). Then
 # droiduin exec-native runs it directly from the app's library directory. Then two
 # SurfaceViews: one filled through ANativeWindow_lock (its center probed), one cleared through the shim's libEGL + GLES 2 (read back). Finally the same app
@@ -147,6 +147,21 @@ if [ "$status" != 143 ] || echo "$out" | grep -q 'exit handler'; then
     echo "$out" >&2
     exit 1
 fi
+# ---- a native fault in the JVM's code: the JVM reports it (no core file; the error file in
+# the app's own data dir, the one part of the prefix its sandbox shows) ----
+hs_err=$PWD/$root/data/data/com.example.ndk/hs_err.log
+rm -f "$hs_err"
+status=0
+out=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Dndk.exit=crash -J-XX:-CreateCoredumpOnCrash \
+    -J-XX:ErrorFile="$hs_err" tests/apks/ndk/build/ndk.apk 2>&1) || status=$?
+if [ "$status" = 0 ] || [ "$status" = 139 ] ||
+    ! echo "$out" | grep -q '^# Problematic frame:' || ! grep -q 'jni_GetMethodID' "$hs_err"; then
+    echo "FAIL: crash report for a native fault: status $status, output:" >&2
+    echo "$out" >&2
+    exit 1
+fi
+
 # ---- a bionic executable from the app's native library directory ----
 exe=$root/data/data/com.example.ndk/lib/libndkexec.so
 status=0

@@ -1348,6 +1348,10 @@ extern "C" void Java_com_example_ndk_MainActivity_atExit(JNIEnv *env, jclass c, 
     if (term) raise(15);
 }
 
+extern "C" void Java_com_example_ndk_MainActivity_crash(JNIEnv *env, jclass) {
+    fn<jmethodID (*)(JNIEnv *, jclass, const char *, const char *)>(env, 33)(env, 0, "run", "()V");
+}
+
 extern "C" jint JNI_OnLoad(JavaVM *vm, void *) {
     the_vm = vm;
     JNIEnv *env;
