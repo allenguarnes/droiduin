@@ -632,6 +632,41 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
         }
     }
 
+    /** Tags the error events {@link #invalidOperation} posts, which reset and release drop. */
+    private final Object mInvalidToken = new Object();
+
+    /**
+     * Whether {@code op} is refused in the current state, for the calls whose native refusal
+     * AOSP reports as an event, not an exception ({@code start}, {@code stop}, {@code pause},
+     * {@code seekTo}, {@code setAudioSessionId}): the native player answers
+     * {@code INVALID_OPERATION} (-38), enters the error state and posts {@code MEDIA_ERROR}:
+     * {@code onError(mp, -38, 0)}, then {@code onCompletion} unless that handled it. After
+     * {@link #release} there is no native player: {@code IllegalStateException}. Called with
+     * {@code mLock} held.
+     */
+    private boolean invalidOperation(String op, int... allowed) {
+        for (int a : allowed) {
+            if (mState == a) {
+                return false;
+            }
+        }
+        if (mState == END) {
+            throw new IllegalStateException();
+        }
+        android.util.Log.e(TAG, op + " called in state " + mState);
+        mState = ERROR;
+        mHandler.postAtTime(() -> {
+            android.util.Log.e(TAG, "Error (-38,0)");
+            OnErrorListener l = mOnError;
+            boolean handled = l != null && l.onError(this, -38, 0);
+            OnCompletionListener c = mOnCompletion;
+            if (!handled && c != null) {
+                c.onCompletion(this);
+            }
+        }, mInvalidToken, android.os.SystemClock.uptimeMillis());
+        return true;
+    }
+
     private void requireState(String op, int... allowed) {
         for (int a : allowed) {
             if (mState == a) {
@@ -875,7 +910,9 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
     }
     public void pause() throws java.lang.IllegalStateException {
         synchronized (mLock) {
-            requireState("pause", STARTED, PAUSED, COMPLETED);
+            if (invalidOperation("pause", STARTED, PAUSED, COMPLETED)) {
+                return;
+            }
             if (mState == STARTED) {
                 mState = PAUSED;
                 mSession.pauseClock();
@@ -944,6 +981,7 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
         mOnInfo = null;
         mOnSeekComplete = null;
         mOnBufferingUpdate = null;
+        mHandler.removeCallbacksAndMessages(mInvalidToken);
         endSession(END);
     }
     public void releaseDrm() throws android.media.MediaPlayer.NoDrmSchemeException {
@@ -953,6 +991,7 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
         // The output never changes route.
     }
     public void reset() {
+        mHandler.removeCallbacksAndMessages(mInvalidToken);
         endSession(IDLE);
     }
     public void restoreKeys(byte[] p0) throws android.media.MediaPlayer.NoDrmSchemeException {
@@ -963,7 +1002,9 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
     }
     public void seekTo(int p0) throws java.lang.IllegalStateException {
         synchronized (mLock) {
-            requireState("seekTo", PREPARED, STARTED, PAUSED, COMPLETED);
+            if (invalidOperation("seekTo", PREPARED, STARTED, PAUSED, COMPLETED)) {
+                return;
+            }
             Session s = mSession;
             long target = Math.max(0, p0);
             if (s.durationMs > 0) {
@@ -991,7 +1032,9 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
     }
     public void setAudioSessionId(int p0) throws java.lang.IllegalArgumentException, java.lang.IllegalStateException {
         synchronized (mLock) {
-            requireState("setAudioSessionId", IDLE);
+            if (invalidOperation("setAudioSessionId", IDLE)) {
+                return;
+            }
             mAudioSessionId = p0;
         }
     }
@@ -1208,7 +1251,9 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
     }
     public void start() throws java.lang.IllegalStateException {
         synchronized (mLock) {
-            requireState("start", PREPARED, STARTED, PAUSED, COMPLETED);
+            if (invalidOperation("start", PREPARED, STARTED, PAUSED, COMPLETED)) {
+                return;
+            }
             Session s = mSession;
             if (mState == COMPLETED) {
                 // Play again from the start.
@@ -1227,7 +1272,9 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
     }
     public void stop() throws java.lang.IllegalStateException {
         synchronized (mLock) {
-            requireState("stop", PREPARED, STARTED, PAUSED, COMPLETED, STOPPED);
+            if (invalidOperation("stop", PREPARED, STARTED, PAUSED, COMPLETED, STOPPED)) {
+                return;
+            }
             Session s = mSession;
             s.haltOutput();
             s.eof = false;

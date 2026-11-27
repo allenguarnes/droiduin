@@ -52,11 +52,11 @@ got=$(echo "$log" | grep '^D/Audio: ' || true)
 # AAC goes through the system FFmpeg when it is installed.
 if /sbin/ldconfig -p | grep -q 'libavcodec\.so\.6[123] '; then
     pool_aac='4:0m' pool_play='aac=4' aac_prepare='aac prepared' aac_async='none'
-    aac_start='allowed' recorder='recorded,1,audio/mp4a-latm,44100,~1s=true,amp=0'
+    aac_start='error=none' recorder='recorded,1,audio/mp4a-latm,44100,~1s=true,amp=0'
     muxer='created'
 else
     pool_aac='4:1m' pool_play='aac=0' aac_prepare='aac prepare AAC not supported'
-    aac_async='1,-1010' aac_start='IllegalStateException' recorder='IOException'
+    aac_async='1,-1010' aac_start='error=-38,0' recorder='IOException'
     muxer='IllegalArgumentException'
 fi
 want=$(cat <<WANT
@@ -91,6 +91,7 @@ D/Audio: $aac_prepare
 D/Audio: aac async error=$aac_async
 D/Audio: aac start $aac_start
 D/Audio: create missing=null
+D/Audio: idle stop returned error=-38,0 completed released IllegalStateException
 D/Audio: retriever ogg=500/Droiduin Sine wav=500/null
 D/Audio: ringer sticky=2 heard=2i,1 both=true mode=2
 D/Audio: volume low=2 back=5 focus=1
