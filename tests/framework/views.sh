@@ -222,6 +222,7 @@ D/Views: scrollBars vertical=true width=8 before=ffffffff after=true beside=ffff
 D/Views: projected inside=ff00ff00 pastClip=ff00ff00 outside=ffffffff
 D/Views: rotationX camera=2560.0 top=ffffffff middle=ffff0000
 D/Views: shadows cardA=ff0000ff under=true
+D/Views: nestedScroll horizontal=false vertical=true axes=0 pre=true,5 parent=false heard=start start stop
 D/Views: hover enter=true moved=false back=true leave=false
 D/Views: tap w1 at 135,70 handled=false,false pressed=false
 D/Views: tap button at 420,574 handled=true,true pressed=true

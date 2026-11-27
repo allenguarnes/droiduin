@@ -66,6 +66,8 @@ public final class RenderNode {
     private Paint mLayerPaint;
     private boolean mSoftwareLayer;
     private RenderEffect mRenderEffect;
+    /** The overscroll stretch the node's edge effects asked for while it recorded, or null. */
+    private StretchEffect mStretch;
     private int mAmbientShadowColor = 0xFF000000;
     private int mSpotShadowColor = 0xFF000000;
     private boolean mForceDarkAllowed = true;
@@ -136,6 +138,9 @@ public final class RenderNode {
             mList = new DisplayList(mCanvasFactory);
         }
         mRecordingCanvas = mList.beginRecording(width, height);
+        if (mRecordingCanvas instanceof RecordingCanvas) {
+            ((RecordingCanvas) mRecordingCanvas).mNode = this;
+        }
         return mRecordingCanvas;
     }
 
@@ -641,6 +646,35 @@ public final class RenderNode {
         return dirty(c);
     }
 
+    /**
+     * Hidden AOSP: stretches the node's drawing by an overscroll of {@code vecX, vecY} (-1..1
+     * of its size), at most {@code maxStretchAmountX, Y} px; an edge effect calls it on the node
+     * recording ({@link RecordingCanvas#mNode}). Stretches merge until {@link #clearStretch}.
+     */
+    @Internal
+    public boolean stretch(float vecX, float vecY, float maxStretchAmountX,
+            float maxStretchAmountY) {
+        if (Float.isInfinite(vecX) || Float.isNaN(vecX) || Float.isInfinite(vecY)
+                || Float.isNaN(vecY)) {
+            throw new IllegalArgumentException("vec must be finite");
+        }
+        if (mStretch == null) {
+            mStretch = new StretchEffect();
+        }
+        mStretch.stretch(vecX, vecY, maxStretchAmountX, maxStretchAmountY);
+        return dirty(true);
+    }
+
+    /** Hidden AOSP: drops the stretch (a view does before it records again). */
+    @Internal
+    public boolean clearStretch() {
+        if (mStretch == null || mStretch.isEmpty()) {
+            return false;
+        }
+        mStretch.setEmpty();
+        return dirty(true);
+    }
+
     public boolean setForceDarkAllowed(boolean allow) {
         boolean c = mForceDarkAllowed != allow;
         mForceDarkAllowed = allow;
@@ -740,6 +774,10 @@ public final class RenderNode {
     /** {@link #writeProperties}, encoded anew. */
     private void writeFreshProperties(DisplayList p) {
         final float w = mRight - mLeft, h = mBottom - mTop;
+        // hwui applies an overscroll stretch to the node's drawing, inside its render effect.
+        final RenderEffect effect = mStretch == null || mStretch.isEmpty() ? mRenderEffect
+                : mRenderEffect == null ? mStretch.renderEffect(w, h)
+                : RenderEffect.createChainEffect(mRenderEffect, mStretch.renderEffect(w, h));
         writeProjection(p);
         if (mLeft != 0 || mTop != 0) {
             p.op(Op.TRANSLATE, 0, 8);
@@ -790,15 +828,15 @@ public final class RenderNode {
             // its blend modes (a DST_IN fade) never reach what is beneath.
             int alpha = mLayerPaint != null ? mLayerPaint.getAlpha() : 255;
             Canvas.writeLayer(p, mSoftwareLayer, w, h, Math.round(alpha * mAlpha), mLayerPaint,
-                    mRenderEffect);
+                    effect);
             return;
         }
-        if (mAlpha < 1 && !mOverlapping && mRenderEffect == null) {
+        if (mAlpha < 1 && !mOverlapping && effect == null) {
             // hwui multiplies the alpha into each draw, with no layer and nothing clipped
             // (RenderNodeDrawable::setViewProperties; a render effect makes a layer anyway).
             p.op(Op.MODULATE_ALPHA, 0, 4);
             p.f(mAlpha);
-        } else if (mAlpha < 1 && mRenderEffect == null) {
+        } else if (mAlpha < 1 && effect == null) {
             // hwui's layer (promoted to one, RenderProperties::promotedToLayer) is the node's
             // size: what it draws outside its bounds is cut.
             p.op(Op.SAVE_LAYER_ALPHA, 0, 24);
@@ -809,11 +847,11 @@ public final class RenderNode {
             p.i(1);
             p.i(Math.round(255 * mAlpha));
         }
-        if (mRenderEffect != null) {
+        if (effect != null) {
             // One layer with the alpha in its paint, as hwui composites a node's layer: an
             // alpha layer of the node's size around it would cut what the effect draws past
             // the node (Compose's blurred shadows).
-            Canvas.writeEffectLayer(p, 0, 0, w, h, Math.round(255 * mAlpha), mRenderEffect);
+            Canvas.writeEffectLayer(p, 0, 0, w, h, Math.round(255 * mAlpha), effect);
         }
     }
 

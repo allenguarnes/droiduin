@@ -486,6 +486,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         android.R.attr.scrollbars,
         android.R.attr.scrollbarStyle,
         android.R.attr.stateListAnimator,
+        android.R.attr.overScrollMode,
+        android.R.attr.scrollIndicators,
+        android.R.attr.nestedScrollingEnabled,
     };
     /**
      * The scroll bar and fading edge attributes, read only when a view has scroll bars or
@@ -564,6 +567,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private static final int A_SCROLLBARS = 56;
     private static final int A_SCROLLBAR_STYLE = 57;
     private static final int A_STATE_LIST_ANIMATOR = 58;
+    private static final int A_OVER_SCROLL_MODE = 59;
+    private static final int A_SCROLL_INDICATORS = 60;
+    private static final int A_NESTED_SCROLLING_ENABLED = 61;
     /** {@code android:scrollbars} and {@code requiresFadingEdge} flag values (AOSP). */
     private static final int SCROLLBARS_HORIZONTAL = 0x00000100;
     private static final int SCROLLBARS_VERTICAL = 0x00000200;
@@ -601,6 +607,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private boolean mApplyingInsets;
     private boolean mFittingSystemWindows;
     private int mSystemUiVisibility;
+    private int mDisabledSystemUiVisibility;
     private OnSystemUiVisibilityChangeListener mOnSystemUiVisibilityChangeListener;
     private int mOverScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS;
     private int mTransientStateCount;
@@ -608,6 +615,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private int mTextAlignment = TEXT_ALIGNMENT_INHERIT;
     private int mImportantForAutofill = IMPORTANT_FOR_AUTOFILL_AUTO;
     private boolean mNestedScrollingEnabled = false;
+    /** The ancestor that accepted the nested scroll in progress (AOSP), or null. */
+    private ViewParent mNestedScrollingParent;
+    private int[] mTempNestedScrollConsumed;
     private boolean mKeyboardNavigationCluster = false;
     private boolean mFocusedByDefault = false;
     private boolean mDefaultFocusHighlight = true;
@@ -667,6 +677,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
      * reflection): set from {@link #PFLAG_INVALIDATED} while the view is drawn.
      */
     boolean mRecreateDisplayList;
+    /** AOSP {@code PFLAG3_IS_LAID_OUT}. */
+    private boolean mLaidOut;
+    /** {@link #onResolveDrawables} ran since attached (AOSP resolves drawables on measure). */
+    private boolean mDrawablesResolved;
     /** The parent left this view out of its recording, outside its clip (AOSP). */
     private boolean mQuickRejected;
     /** A view animation set the node's matrix, or alpha (AOSP {@code PFLAG3_VIEW_IS_*}). */
@@ -677,6 +691,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     /** {@link #setVerticalScrollbarPosition}. */
     private int mVerticalScrollbarPosition = SCROLLBAR_POSITION_DEFAULT;
     private int mScrollIndicators;
+    private android.graphics.drawable.Drawable mScrollIndicatorDrawable;
+    private static final int SCROLL_INDICATORS_MASK = 0x3f;
     private ViewOutlineProvider mOutlineProvider = ViewOutlineProvider.BACKGROUND;
     private String[] mReceiveContentMimeTypes;
     private android.view.OnReceiveContentListener mOnReceiveContentListener;
@@ -1000,6 +1016,20 @@ public class View implements android.view.accessibility.AccessibilityEventSource
                 case A_SCROLLBAR_STYLE:
                     mScrollBarStyle = a.getInt(attr, SCROLLBARS_INSIDE_OVERLAY);
                     break;
+                case A_OVER_SCROLL_MODE:
+                    setOverScrollMode(a.getInt(attr, OVER_SCROLL_IF_CONTENT_SCROLLS));
+                    break;
+                case A_SCROLL_INDICATORS: {
+                    final int indicators = a.getInt(attr, 0) & SCROLL_INDICATORS_MASK;
+                    if (indicators != 0) {
+                        mScrollIndicators = indicators;
+                        initializeScrollIndicators();
+                    }
+                    break;
+                }
+                case A_NESTED_SCROLLING_ENABLED:
+                    mNestedScrollingEnabled = a.getBoolean(attr, false);
+                    break;
                 case A_STATE_LIST_ANIMATOR: {
                     final int animator = a.getResourceId(attr, 0);
                     setStateListAnimator(animator == 0 ? null
@@ -1072,6 +1102,16 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             scrollTo(scrollX, scrollY);
         }
         syncRenderNodeProperties();
+    }
+
+    /**
+     * Hidden AOSP: the theme's scroll bar style for a view made in code (AbsListView's
+     * one-argument constructor). AOSP reads it from {@code a}, the theme's View attributes;
+     * they are read here from the theme directly, so {@code a} may be anything.
+     */
+    @droiduin.Internal
+    protected void initializeScrollbarsInternal(TypedArray a) {
+        initializeScrolling(mContext, null, 0, 0, true, false);
     }
 
     /**
@@ -1378,7 +1418,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         internalSetPadding(start, top, end, bottom); // LTR
     }
 
-    void internalSetPadding(int left, int top, int right, int bottom) {
+    /** Hidden AOSP: sets the padding as is, without the start/end resolution. */
+    @droiduin.Internal
+    protected void internalSetPadding(int left, int top, int right, int bottom) {
         boolean changed = false;
         if (mPaddingLeft != left) {
             changed = true;
@@ -1500,6 +1542,15 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             return (size & ~MODE_MASK) | (mode & MODE_MASK);
         }
 
+        /**
+         * Hidden AOSP: {@link #makeMeasureSpec}, except an UNSPECIFIED size of 0 for apps
+         * targeting below API 23 (none here: their sizes were kept since).
+         */
+        @droiduin.Internal
+        public static int makeSafeMeasureSpec(int size, int mode) {
+            return makeMeasureSpec(size, mode);
+        }
+
         public static String toString(int measureSpec) {
             int mode = getMode(measureSpec);
             int size = getSize(measureSpec);
@@ -1518,6 +1569,14 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
 
     public final void measure(int widthMeasureSpec, int heightMeasureSpec) {
+        if (!mDrawablesResolved && mAttachInfo != null) {
+            // AOSP resolves the layout direction (always LTR here) and then the drawables'.
+            mDrawablesResolved = true;
+            if (mBackground != null) {
+                mBackground.setLayoutDirection(LAYOUT_DIRECTION_LTR);
+            }
+            onResolveDrawables(LAYOUT_DIRECTION_LTR);
+        }
         final boolean forceLayout = (mPrivateFlags & PFLAG_FORCE_LAYOUT) == PFLAG_FORCE_LAYOUT;
         final boolean specChanged = widthMeasureSpec != mOldWidthMeasureSpec
                 || heightMeasureSpec != mOldHeightMeasureSpec;
@@ -1667,6 +1726,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mAttachInfo != null && mAttachInfo.root.isInLayout();
     }
 
+    /** AOSP {@code PFLAG3_IS_LAID_OUT}: laid out (onLayout ran) since last attached. */
     public boolean isLaidOut() {
         return mLaidOut;
     }
@@ -2250,6 +2310,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             mRecreateDisplayList = true;
             final int width = mRight - mLeft;
             final int height = mBottom - mTop;
+            // AOSP: a stretch applies during the draw pass, so edge effects set it again.
+            renderNode.clearStretch();
             final Canvas canvas = renderNode.beginRecording(width, height);
             try {
                 computeScroll();
@@ -2634,6 +2696,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
      * (appcompat's {@code windowContentOverlay} foreground, {@code fill_horizontal|top}).
      */
     public void onDrawForeground(android.graphics.Canvas canvas) {
+        onDrawScrollIndicators(canvas);
         onDrawScrollBars(canvas);
         final android.graphics.drawable.Drawable foreground = mForeground;
         if (foreground != null) {
@@ -3386,6 +3449,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
 
     void dispatchDetachedFromWindow() {
         resetDisplayList();
+        mDrawablesResolved = false;
         onDetachedFromWindow();
         ListenerInfo li = mListenerInfo;
         if (li != null && li.mOnAttachStateChangeListeners != null) {
@@ -3404,6 +3468,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
 
     protected void onAttachedToWindow() {
         mPrivateFlags &= ~PFLAG_DRAWN;
+        mLaidOut = false;
         // AOSP: state set before attaching shows as is, without its transition.
         jumpDrawablesToCurrentState();
     }
@@ -4833,19 +4898,79 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public boolean dispatchKeyShortcutEvent(android.view.KeyEvent p0) {
         return onKeyShortcut(p0.getKeyCode(), p0);
     }
-    public boolean dispatchNestedFling(float p0, float p1, boolean p2) {
+    public boolean dispatchNestedFling(float velocityX, float velocityY, boolean consumed) {
+        if (isNestedScrollingEnabled() && mNestedScrollingParent != null) {
+            return mNestedScrollingParent.onNestedFling(this, velocityX, velocityY, consumed);
+        }
         return false;
     }
-    public boolean dispatchNestedPreFling(float p0, float p1) {
+    public boolean dispatchNestedPreFling(float velocityX, float velocityY) {
+        if (isNestedScrollingEnabled() && mNestedScrollingParent != null) {
+            return mNestedScrollingParent.onNestedPreFling(this, velocityX, velocityY);
+        }
         return false;
     }
     public boolean dispatchNestedPrePerformAccessibilityAction(int p0, android.os.Bundle p1) {
         return false;
     }
-    public boolean dispatchNestedPreScroll(int p0, int p1, int[] p2, int[] p3) {
+    /** AOSP: offers the parent that accepted the nested scroll a part of the scroll first. */
+    public boolean dispatchNestedPreScroll(int dx, int dy, int[] consumed, int[] offsetInWindow) {
+        if (isNestedScrollingEnabled() && mNestedScrollingParent != null) {
+            if (dx != 0 || dy != 0) {
+                int startX = 0;
+                int startY = 0;
+                if (offsetInWindow != null) {
+                    getLocationInWindow(offsetInWindow);
+                    startX = offsetInWindow[0];
+                    startY = offsetInWindow[1];
+                }
+                if (consumed == null) {
+                    if (mTempNestedScrollConsumed == null) {
+                        mTempNestedScrollConsumed = new int[2];
+                    }
+                    consumed = mTempNestedScrollConsumed;
+                }
+                consumed[0] = 0;
+                consumed[1] = 0;
+                mNestedScrollingParent.onNestedPreScroll(this, dx, dy, consumed);
+                if (offsetInWindow != null) {
+                    getLocationInWindow(offsetInWindow);
+                    offsetInWindow[0] -= startX;
+                    offsetInWindow[1] -= startY;
+                }
+                return consumed[0] != 0 || consumed[1] != 0;
+            } else if (offsetInWindow != null) {
+                offsetInWindow[0] = 0;
+                offsetInWindow[1] = 0;
+            }
+        }
         return false;
     }
-    public boolean dispatchNestedScroll(int p0, int p1, int p2, int p3, int[] p4) {
+    /** AOSP: reports a scroll step to the parent that accepted the nested scroll. */
+    public boolean dispatchNestedScroll(int dxConsumed, int dyConsumed, int dxUnconsumed,
+            int dyUnconsumed, int[] offsetInWindow) {
+        if (isNestedScrollingEnabled() && mNestedScrollingParent != null) {
+            if (dxConsumed != 0 || dyConsumed != 0 || dxUnconsumed != 0 || dyUnconsumed != 0) {
+                int startX = 0;
+                int startY = 0;
+                if (offsetInWindow != null) {
+                    getLocationInWindow(offsetInWindow);
+                    startX = offsetInWindow[0];
+                    startY = offsetInWindow[1];
+                }
+                mNestedScrollingParent.onNestedScroll(this, dxConsumed, dyConsumed,
+                        dxUnconsumed, dyUnconsumed);
+                if (offsetInWindow != null) {
+                    getLocationInWindow(offsetInWindow);
+                    offsetInWindow[0] -= startX;
+                    offsetInWindow[1] -= startY;
+                }
+                return true;
+            } else if (offsetInWindow != null) {
+                offsetInWindow[0] = 0;
+                offsetInWindow[1] = 0;
+            }
+        }
         return false;
     }
     public void dispatchPointerCaptureChanged(boolean p0) {
@@ -5555,7 +5680,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return hasFocusable();
     }
     public boolean hasNestedScrollingParent() {
-        return false;
+        return mNestedScrollingParent != null;
     }
     public boolean hasOverlappingRendering() {
         return true;
@@ -5595,6 +5720,43 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     /** AOSP: invalidated (or a descendant was) and not drawn since. */
     public boolean isDirty() {
         return (mPrivateFlags & PFLAG_DIRTY_MASK) != 0;
+    }
+
+    /** Hidden AOSP: whether the resolved layout direction is RTL (never, here). */
+    @droiduin.Internal
+    public boolean isLayoutRtl() {
+        return getLayoutDirection() == LAYOUT_DIRECTION_RTL;
+    }
+
+    /**
+     * Hidden AOSP hook: the view's drawables take {@code layoutDirection}; called once the
+     * direction is resolved, at the first measure after attach.
+     */
+    @droiduin.Internal
+    public void onResolveDrawables(int layoutDirection) {
+    }
+
+    /** Hidden AOSP: the parent records again (a property it applies changed). */
+    @droiduin.Internal
+    protected void invalidateParentIfNeeded() {
+        if (isHardwareAccelerated() && mParent instanceof View) {
+            ((View) mParent).invalidateInternal(true);
+        }
+    }
+
+    /**
+     * Hidden AOSP: whether the window has a listener fitting the content to its insets (no
+     * window here has one).
+     */
+    @droiduin.Internal
+    public boolean hasContentOnApplyWindowInsetsListener() {
+        return false;
+    }
+
+    /** Hidden AOSP: system UI flags the window disables; stored only (no system bars). */
+    @droiduin.Internal
+    public void setDisabledSystemUiVisibility(int flags) {
+        mDisabledSystemUiVisibility = flags;
     }
     @Deprecated public boolean isDrawingCacheEnabled() {
         return mDrawingCacheEnabled;
@@ -6513,8 +6675,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public final void setLeftTopRightBottom(int p0, int p1, int p2, int p3) {
         setFrame(p0, p1, p2, p3);
     }
-    public void setNestedScrollingEnabled(boolean p0) {
-        mNestedScrollingEnabled = p0;
+    public void setNestedScrollingEnabled(boolean enabled) {
+        if (!enabled) {
+            stopNestedScroll();
+        }
+        mNestedScrollingEnabled = enabled;
     }
     public void setNextClusterForwardId(int nextClusterForwardId) {
         mNextClusterForwardId = nextClusterForwardId;
@@ -6741,11 +6906,67 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         // Only matters for resizing around a soft keyboard, which a desktop does not show.
         mScrollContainer = p0;
     }
-    public void setScrollIndicators(int p0) {
-        mScrollIndicators = p0;
+    public void setScrollIndicators(int indicators) {
+        setScrollIndicators(indicators, SCROLL_INDICATORS_MASK);
     }
-    public void setScrollIndicators(int p0, int p1) {
-        mScrollIndicators = (mScrollIndicators & ~p1) | (p0 & p1);
+    /** AOSP: the indicators in {@code mask} set to {@code indicators}'s. */
+    public void setScrollIndicators(int indicators, int mask) {
+        mask &= SCROLL_INDICATORS_MASK;
+        final int updated = (indicators & mask) | (mScrollIndicators & ~mask);
+        if (mScrollIndicators != updated) {
+            mScrollIndicators = updated;
+            if ((indicators & mask) != 0) {
+                initializeScrollIndicators();
+            }
+            invalidate();
+        }
+    }
+
+    /** AOSP: a 1 dp foreground-colored rectangle, the framework's scroll indicator. */
+    private void initializeScrollIndicators() {
+        if (mScrollIndicatorDrawable == null) {
+            final int id = droiduin.view.PrivateRes.id(mResources, "drawable",
+                    "scroll_indicator_material");
+            if (id != 0) {
+                mScrollIndicatorDrawable = mContext.getDrawable(id);
+            }
+        }
+    }
+
+    /**
+     * AOSP {@code onDrawScrollIndicators}: each enabled indicator along its edge while the view
+     * can scroll that way.
+     */
+    private void onDrawScrollIndicators(Canvas c) {
+        final android.graphics.drawable.Drawable dr = mScrollIndicatorDrawable;
+        if (mScrollIndicators == 0 || dr == null || mAttachInfo == null) {
+            return;
+        }
+        final int h = dr.getIntrinsicHeight();
+        final int w = dr.getIntrinsicWidth();
+        final int left = mScrollX;
+        final int right = mScrollX + mRight - mLeft;
+        final int top = mScrollY;
+        final int bottom = mScrollY + mBottom - mTop;
+        if ((mScrollIndicators & SCROLL_INDICATOR_TOP) != 0 && canScrollVertically(-1)) {
+            dr.setBounds(left, top, right, top + h);
+            dr.draw(c);
+        }
+        if ((mScrollIndicators & SCROLL_INDICATOR_BOTTOM) != 0 && canScrollVertically(1)) {
+            dr.setBounds(left, bottom - h, right, bottom);
+            dr.draw(c);
+        }
+        // LTR: start is left, end is right.
+        if ((mScrollIndicators & (SCROLL_INDICATOR_LEFT | SCROLL_INDICATOR_START)) != 0
+                && canScrollHorizontally(-1)) {
+            dr.setBounds(left, top, left + w, bottom);
+            dr.draw(c);
+        }
+        if ((mScrollIndicators & (SCROLL_INDICATOR_RIGHT | SCROLL_INDICATOR_END)) != 0
+                && canScrollHorizontally(1)) {
+            dr.setBounds(right - w, top, right, bottom);
+            dr.draw(c);
+        }
     }
     public void setScrollbarFadingEnabled(boolean fadeScrollbars) {
         final ScrollabilityCache cache = getScrollCache();
@@ -6920,11 +7141,41 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         android.util.Log.w(VIEW_LOG_TAG, "Unable to initiate drag: drag and drop is not supported");
         return false;
     }
-    public boolean startNestedScroll(int p0) {
-        // No nested scrolling parents: ViewParent nested scrolling is not dispatched.
+    /**
+     * AOSP: finds the nearest ancestor that takes a nested scroll along {@code axes}
+     * ({@link ViewParent#onStartNestedScroll}); true when one did (or one already has).
+     */
+    public boolean startNestedScroll(int axes) {
+        if (hasNestedScrollingParent()) {
+            return true;
+        }
+        if (isNestedScrollingEnabled()) {
+            ViewParent p = getParent();
+            View child = this;
+            while (p != null) {
+                try {
+                    if (p.onStartNestedScroll(child, this, axes)) {
+                        mNestedScrollingParent = p;
+                        p.onNestedScrollAccepted(child, this, axes);
+                        return true;
+                    }
+                } catch (AbstractMethodError e) {
+                    android.util.Log.e(VIEW_LOG_TAG, "ViewParent " + p + " does not implement "
+                            + "interface method onStartNestedScroll", e);
+                }
+                if (p instanceof View) {
+                    child = (View) p;
+                }
+                p = p.getParent();
+            }
+        }
         return false;
     }
     public void stopNestedScroll() {
+        if (mNestedScrollingParent != null) {
+            mNestedScrollingParent.onStopNestedScroll(this);
+            mNestedScrollingParent = null;
+        }
     }
     /** AOSP: this view's local space to window space, ancestors' scroll and transforms included. */
     public void transformMatrixToGlobal(android.graphics.Matrix p0) {

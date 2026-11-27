@@ -24,10 +24,7 @@ import android.content.Intent;
 import android.content.res.Configuration;
 import android.content.res.TypedArray;
 import android.graphics.Canvas;
-import android.graphics.Matrix;
-import android.graphics.RecordingCanvas;
 import android.graphics.Rect;
-import android.graphics.RenderNode;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.TransitionDrawable;
 import android.os.Build;
@@ -718,8 +715,6 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
      * Droiduin: the stretch the edge effects ask for (hwui's on the view's render node), and
      * the node that draws the view with it (see {@link #draw}).
      */
-    private final StretchEffect mStretch = new StretchEffect();
-    private RenderNode mStretchNode;
 
     /**
      * An estimate of how many pixels are between the top of the list and
@@ -850,16 +845,14 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
         super(context);
         mEdgeGlowBottom = new EdgeEffect(context);
         mEdgeGlowTop = new EdgeEffect(context);
-        // Droiduin: see draw.
-        mEdgeGlowBottom.setStretchTarget(mStretch);
-        mEdgeGlowTop.setStretchTarget(mStretch);
         initAbsListView();
 
         mOwnerThread = Thread.currentThread();
 
         setVerticalScrollBarEnabled(true);
-        // Droiduin: View's hidden initializeScrollbarsInternal (the theme's scroll bar style
-        // for a list made in code) is not reachable from here.
+        TypedArray a = context.obtainStyledAttributes(new int[0]);
+        initializeScrollbarsInternal(a);
+        a.recycle();
     }
 
     public AbsListView(Context context, AttributeSet attrs) {
@@ -874,9 +867,6 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
         super(context, attrs, defStyleAttr, defStyleRes);
         mEdgeGlowBottom = new EdgeEffect(context, attrs);
         mEdgeGlowTop = new EdgeEffect(context, attrs);
-        // Droiduin: see draw.
-        mEdgeGlowBottom.setStretchTarget(mStretch);
-        mEdgeGlowTop.setStretchTarget(mStretch);
         initAbsListView();
 
         mOwnerThread = Thread.currentThread();
@@ -4568,46 +4558,6 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 
     @Override
     public void draw(Canvas canvas) {
-        // Droiduin: hwui applies the stretch the edge effects ask for (RenderNode#stretch) to
-        // this view's render node, whose whole drawing then goes through the stretch shader.
-        // Views here draw without a node of their own, so while an edge effect shows, the
-        // view records into a node of its own (mStretchNode) that draws with the stretch.
-        if (canvas instanceof RecordingCanvas && shouldDisplayEdgeEffects()
-                && (!mEdgeGlowTop.isFinished() || !mEdgeGlowBottom.isFinished())) {
-            drawStretched(canvas);
-        } else {
-            drawWithEdgeEffects(canvas);
-        }
-    }
-
-    /** {@link #draw} through {@link #mStretchNode}, with the edge effects' stretch. */
-    private void drawStretched(Canvas canvas) {
-        final int width = getWidth();
-        final int height = getHeight();
-        final int scrollX = getScrollX();
-        final int scrollY = getScrollY();
-        RenderNode node = mStretchNode;
-        if (node == null) {
-            node = mStretchNode = new RenderNode("AbsListView stretch");
-        }
-        node.setPosition(0, 0, width, height);
-        mStretch.setEmpty();
-        final RecordingCanvas recording = node.beginRecording(width, height);
-        try {
-            recording.translate(-scrollX, -scrollY);
-            drawWithEdgeEffects(recording);
-        } finally {
-            node.endRecording();
-        }
-        node.setRenderEffect(mStretch.isEmpty() ? null : mStretch.renderEffect(width, height));
-        final int restoreCount = canvas.save();
-        canvas.translate(scrollX, scrollY);
-        canvas.drawRenderNode(node);
-        canvas.restoreToCount(restoreCount);
-    }
-
-    /** AOSP's {@code draw}: the view, then the edge effects over it. */
-    private void drawWithEdgeEffects(Canvas canvas) {
         super.draw(canvas);
         if (shouldDisplayEdgeEffects()) {
             final int scrollY = getScrollY();
@@ -4681,18 +4631,6 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
         final int count = getChildCount();
         for (int i = 0; i < count; i++) {
             getChildAt(i).offsetTopAndBottom(offset);
-        }
-    }
-
-    /** ViewGroup's hidden {@code transformPointToViewLocal}. */
-    private void transformPointToViewLocal(float[] point, View child) {
-        point[0] += getScrollX() - child.getLeft();
-        point[1] += getScrollY() - child.getTop();
-        final Matrix matrix = child.getMatrix();
-        if (!matrix.isIdentity()) {
-            final Matrix inverse = new Matrix();
-            matrix.invert(inverse);
-            inverse.mapPoints(point);
         }
     }
 

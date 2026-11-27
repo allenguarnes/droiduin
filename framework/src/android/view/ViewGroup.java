@@ -59,6 +59,8 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     private static final int FLAG_CHILDREN_DRAWN_WITH_CACHE = 0x8000;
     /** Children are drawn with {@link #getChildStaticTransformation} (AOSP, hidden). */
     static final int FLAG_SUPPORT_STATIC_TRANSFORMATIONS = 0x800;
+    /** The axes of the nested scroll this group accepted (AOSP). */
+    private int mNestedScrollAxes;
     // Reused by buildOrderedChildList.
     private java.util.ArrayList<View> mPreSortedChildren;
     private static final int FLAG_PADDING_NOT_NULL = 0x20;
@@ -1106,7 +1108,8 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     }
 
     @Override
-    void internalSetPadding(int left, int top, int right, int bottom) {
+    @droiduin.Internal
+    protected void internalSetPadding(int left, int top, int right, int bottom) {
         super.internalSetPadding(left, top, right, bottom);
         setGroupFlag(FLAG_PADDING_NOT_NULL,
                 (mPaddingLeft | mPaddingTop | mPaddingRight | mPaddingBottom) != 0);
@@ -2404,27 +2407,67 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     }
 
     public void onNestedScrollAccepted(android.view.View child, android.view.View target, int axes) {
+        mNestedScrollAxes = axes;
     }
 
+    /** AOSP: also ends a nested scroll this group passed up. */
     public void onStopNestedScroll(android.view.View child) {
+        stopNestedScroll();
+        mNestedScrollAxes = 0;
     }
 
+    /** AOSP: passed up the tree by default, as each of these. */
     public void onNestedScroll(android.view.View target, int dxConsumed, int dyConsumed, int dxUnconsumed, int dyUnconsumed) {
+        dispatchNestedScroll(dxConsumed, dyConsumed, dxUnconsumed, dyUnconsumed, null);
     }
 
     public void onNestedPreScroll(android.view.View target, int dx, int dy, int[] consumed) {
+        dispatchNestedPreScroll(dx, dy, consumed, null);
     }
 
     public boolean onNestedFling(android.view.View target, float velocityX, float velocityY, boolean consumed) {
-        return false;
+        return dispatchNestedFling(velocityX, velocityY, consumed);
     }
 
     public boolean onNestedPreFling(android.view.View target, float velocityX, float velocityY) {
-        return false;
+        return dispatchNestedPreFling(velocityX, velocityY);
     }
 
     public int getNestedScrollAxes() {
-        return 0;
+        return mNestedScrollAxes;
+    }
+
+    /**
+     * Hidden AOSP: moves every child by {@code offset} vertically, their render nodes along,
+     * without laying out (a list scrolling its rows).
+     */
+    @droiduin.Internal
+    public void offsetChildrenTopAndBottom(int offset) {
+        final int count = mChildrenCount;
+        final View[] children = mChildren;
+        for (int i = 0; i < count; i++) {
+            final View v = children[i];
+            v.mTop += offset;
+            v.mBottom += offset;
+            v.mRenderNode.offsetTopAndBottom(offset);
+        }
+        if (count > 0) {
+            invalidateViewProperty();
+        }
+    }
+
+    /** Hidden AOSP: {@code point} from this group's coordinates to {@code child}'s. */
+    @droiduin.Internal
+    public void transformPointToViewLocal(float[] point, View child) {
+        point[0] += mScrollX - child.mLeft;
+        point[1] += mScrollY - child.mTop;
+        final android.graphics.Matrix m = child.getMatrix();
+        if (!m.isIdentity()) {
+            final android.graphics.Matrix inverse = new android.graphics.Matrix();
+            if (m.invert(inverse)) {
+                inverse.mapPoints(point);
+            }
+        }
     }
 
     // ---------------------------------------------------------------------------------------

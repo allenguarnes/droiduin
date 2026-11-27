@@ -209,7 +209,6 @@ public class EdgeEffect {
      */
     private int mEdgeEffectType = TYPE_GLOW;
     private Matrix mTmpMatrix = null;
-    private StretchEffect mStretchTarget;
     private float[] mTmpPoints = null;
 
     /**
@@ -229,25 +228,15 @@ public class EdgeEffect {
         final TypedArray a = context.obtainStyledAttributes(
                 attrs, new int[] {android.R.attr.colorEdgeEffect});
         final int themeColor = a.getColor(0, 0xff666666);
-        // Droiduin: USE_STRETCH_EDGE_EFFECT_BY_DEFAULT is on for every app, but hwui stretches
-        // the render node being recorded, and views here draw without one. A stretch shows only
-        // where its view takes it (setStretchTarget, AbsListView); elsewhere the glow stays.
-        mEdgeEffectType = TYPE_GLOW;
+        // USE_STRETCH_EDGE_EFFECT_BY_DEFAULT is enabled since Android 12 (API 31).
+        mEdgeEffectType = context.getApplicationInfo().targetSdkVersion >= 31
+                ? TYPE_STRETCH : TYPE_GLOW;
         a.recycle();
 
         mPaint.setAntiAlias(true);
         mPaint.setColor((themeColor & 0xffffff) | 0x33000000);
         mPaint.setStyle(Paint.Style.FILL);
         mPaint.setBlendMode(DEFAULT_BLEND_MODE);
-    }
-
-    /**
-     * Droiduin: makes this a stretch effect drawn into {@code target}, the stretch of the view
-     * that draws it (hwui: the render node of the view recording, {@code RecordingCanvas.mNode}).
-     */
-    void setStretchTarget(StretchEffect target) {
-        mStretchTarget = target;
-        mEdgeEffectType = TYPE_STRETCH;
     }
 
     private int getCurrentEdgeEffectBehavior() {
@@ -595,7 +584,8 @@ public class EdgeEffect {
             mPaint.setAlpha((int) (0xff * mGlowAlpha));
             canvas.drawCircle(centerX, centerY, mRadius, mPaint);
             canvas.restoreToCount(count);
-        } else if (edgeEffectBehavior == TYPE_STRETCH && canvas instanceof RecordingCanvas) {
+        } else if (edgeEffectBehavior == TYPE_STRETCH && canvas instanceof RecordingCanvas
+                && ((RecordingCanvas) canvas).mNode != null) {
             if (mState == STATE_RECEDE) {
                 updateSpring();
             }
@@ -622,9 +612,7 @@ public class EdgeEffect {
                 mTmpPoints[11] = mHeight * mDistance; // drag point
                 mTmpMatrix.mapPoints(mTmpPoints);
 
-                // Droiduin: the target stands for recordingCanvas.mNode; the node's position
-                // only offsets these bounds, which are used for their size.
-                StretchEffect renderNode = mStretchTarget;
+                RenderNode renderNode = recordingCanvas.mNode;
 
                 float left =
                     min(mTmpPoints[0], mTmpPoints[2], mTmpPoints[4], mTmpPoints[6]);

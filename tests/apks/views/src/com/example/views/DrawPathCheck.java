@@ -37,6 +37,47 @@ final class DrawPathCheck {
         stateListAnimator(a);
         scrollBars(a);
         renderNodes(a);
+        nestedScroll(a);
+    }
+
+    /**
+     * Nested scrolling (AOSP): a child's scroll start finds the ancestor that takes its axis
+     * (through a group that only passes it up), which consumes part of the pre-scroll and hears
+     * the stop.
+     */
+    private static void nestedScroll(MainActivity a) {
+        final StringBuilder heard = new StringBuilder();
+        FrameLayout outer = new FrameLayout(a) {
+            @Override
+            public boolean onStartNestedScroll(View child, View target, int axes) {
+                heard.append("start ");
+                return (axes & View.SCROLL_AXIS_VERTICAL) != 0;
+            }
+
+            @Override
+            public void onNestedPreScroll(View target, int dx, int dy, int[] consumed) {
+                consumed[1] = dy / 2;
+            }
+
+            @Override
+            public void onStopNestedScroll(View child) {
+                heard.append("stop");
+                super.onStopNestedScroll(child);
+            }
+        };
+        FrameLayout middle = new FrameLayout(a);
+        View child = new View(a);
+        child.setNestedScrollingEnabled(true);
+        middle.addView(child);
+        outer.addView(middle);
+        boolean horizontal = child.startNestedScroll(View.SCROLL_AXIS_HORIZONTAL);
+        boolean vertical = child.startNestedScroll(View.SCROLL_AXIS_VERTICAL);
+        int[] consumed = new int[2];
+        boolean pre = child.dispatchNestedPreScroll(0, 10, consumed, null);
+        child.stopNestedScroll();
+        Log.d(TAG, "nestedScroll horizontal=" + horizontal + " vertical=" + vertical
+                + " axes=" + outer.getNestedScrollAxes() + " pre=" + pre + "," + consumed[1]
+                + " parent=" + child.hasNestedScrollingParent() + " heard=" + heard);
     }
 
     private static void stateListAnimator(MainActivity a) {
