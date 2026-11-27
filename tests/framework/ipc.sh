@@ -52,8 +52,11 @@
 #   and the activity (headless) as its own;
 # - service-restart: ipc-c's process is killed while ipc-a is bound with BIND_AUTO_CREATE:
 #   ipc-a is disconnected, the broker restarts ipc-c, and ipc-a is connected again;
+# - provider-cold: ipc-a queries ipc-c's provider while ipc-c doesn't run: the broker starts
+#   it, it answers promptly, stays while ipc-a holds the provider, and exits once released;
 # - a new broker: ipc-c, attached to a broker that is killed while it can't connect again,
-#   attaches to the next one when that asks it to (no start timeout);
+#   attaches to the next one when that asks it to (no start timeout); a broker whose socket
+#   is removed exits on its own, and ipc-c and ipc-a reach the next one;
 # - display: from inside the test's own cage (wl-inject), ipc-a starts ipc-c's activity;
 #   the broker, started without a display, starts ipc-c on ipc-a's (its WAYLAND_DISPLAY);
 # - restart: ipc-b registered its service and a runtime receiver; the test kills the broker
@@ -325,6 +328,13 @@ D/IpcA: service restart disconnected true connected again true new binder true e
     "$(step service-restart)"
 stopped com.example.ipc.c
 
+# A provider of an app that doesn't run: the broker starts it for the provider, which
+# answers within 2 s; the client's ContentProviderClient keeps ipc-c running past its idle
+# time (the same process answers 8 s later), and ipc-c exits idle once it is closed.
+check "provider in a stopped app" "D/IpcA: cold provider rows 2 in time true
+D/IpcA: held provider same process true" "$(step provider-cold)"
+stopped com.example.ipc.c
+
 # Background limits, with a 2 s settle time (Android's is 60 s): a service ipc-c started
 # itself is stopped once ipc-c is in the background (its client gone), and ipc-c exits.
 printf '[droiduin]\nfull_logs_until = "%s"\n[global]\nactivity_manager_constants = "%s"\n' \
@@ -369,6 +379,26 @@ check "attach to a new broker" "D/IpcA: linger plain true" "$(step linger-plain)
 took=$(($(date +%s) - started))
 if [ "$took" -ge 30 ]; then
     echo "FAIL: ipc-c took $took s to attach to the new broker" >&2
+    fail=1
+fi
+# A broker whose socket is removed (its runtime dir cleaned up, as a test run's) exits on
+# its own, so it can't keep ipc-c from the next one, which new apps reach.
+stale=$(broker_of_prefix)
+rm "$XDG_RUNTIME_DIR"/droiduin/sys-*.sock
+for _ in $(seq 20); do
+    [ -d "/proc/$stale" ] || break
+    sleep 0.5
+done
+if [ -d "/proc/$stale" ]; then
+    echo "FAIL: droiduin-system ($stale) still runs with its socket removed" >&2
+    fail=1
+    kill "$stale"
+fi
+started=$(date +%s)
+check "after a removed socket" "D/IpcA: linger plain true" "$(step linger-plain)"
+took=$(($(date +%s) - started))
+if [ "$took" -ge 30 ]; then
+    echo "FAIL: ipc-c took $took s to reach the broker after its socket was removed" >&2
     fail=1
 fi
 # A music player: its foreground service outlives its window.

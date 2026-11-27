@@ -26,6 +26,9 @@ import java.util.concurrent.TimeUnit;
  * <li>service-restart: binds ipc-c's service, has its process killed, and is disconnected
  * (a client of its provider then throws DeadObjectException), then connected again to the
  * restarted service;
+ * <li>provider-cold: queries ipc-c's provider while ipc-c doesn't run (the broker starts it
+ * for the provider) and times the answer; holding the provider client past ipc-c's idle
+ * time, the same process still answers; then releases it (ipc-c then exits idle);
  * <li>linger-plain, linger-foreground: binds ipc-c's service, which starts a service of its
  * own (as a foreground service, or not), and exits;
  * <li>player: starts its own foreground service (a music player's), and its task ends;
@@ -54,6 +57,8 @@ public class BrokerActivity extends Activity {
                         pending();
                     } else if ("service-restart".equals(step)) {
                         serviceRestart();
+                    } else if ("provider-cold".equals(step)) {
+                        providerCold();
                     } else if ("linger-plain".equals(step)) {
                         linger("plain");
                     } else if ("linger-foreground".equals(step)) {
@@ -192,6 +197,35 @@ public class BrokerActivity extends Activity {
                 + " new binder " + (c.binder != first) + " echo " + (echo != null
                 && echo.startsWith("echo:again:")));
         unbindService(c);
+    }
+
+    private void providerCold() throws Exception {
+        long start = android.os.SystemClock.uptimeMillis();
+        ContentProviderClient notes = getContentResolver().acquireContentProviderClient(
+                C + ".notes");
+        android.database.Cursor rows = notes == null ? null : notes.query(
+                android.net.Uri.parse("content://" + C + ".notes/all"), null, null, null, null);
+        long took = android.os.SystemClock.uptimeMillis() - start;
+        int count = rows == null ? -1 : rows.getCount();
+        if (rows != null) {
+            rows.close();
+        }
+        log("cold provider rows " + count + " in time " + (took < 2000)
+                + (took < 2000 ? "" : " (" + took + " ms)"));
+        if (notes == null) {
+            return;
+        }
+        long first = notes.call("process", null, null).getLong("token");
+        // Past ipc-c's idle time (3 s): the client holds it.
+        Thread.sleep(8000);
+        String same;
+        try {
+            same = String.valueOf(notes.call("process", null, null).getLong("token") == first);
+        } catch (DeadObjectException e) {
+            same = "dead";
+        }
+        log("held provider same process " + same);
+        notes.close();
     }
 
     private void linger(String mode) throws Exception {

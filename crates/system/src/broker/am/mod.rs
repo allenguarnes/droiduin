@@ -17,11 +17,12 @@
 //! (`droiduin run --background [--process <name>] <pkg>`: no window, no launcher activity,
 //! sandboxed as any run; a running app gets it as a launch message, and the process attaches,
 //! again if it was attached to a broker that is gone). A background process exits when
-//! it is idle (no started or bound service, receiver, activity or call in progress), after
-//! asking the broker ([`DETACH`]), which refuses while work for it is under way, so nothing
-//! sent to it is lost. Starts that don't attach within [`START_TIMEOUT`] fail their work.
-//! Bindings from another of the package's processes keep a process only while that one is
-//! busy, as Android ranks a process by its clients: a process refused only for such bindings
+//! it is idle (no started or bound service, provider another process holds, receiver,
+//! activity or call in progress), after asking the broker ([`DETACH`]), which refuses while
+//! work for it is under way, so nothing sent to it is lost. Starts that don't attach within
+//! [`START_TIMEOUT`] fail their work. Bindings and provider references from another of the
+//! package's processes keep a process only while that one is busy, as Android ranks a
+//! process by its clients: a process refused only for such bindings
 //! is idle ([`Proc::idle`]), and bindings from idle processes don't count, so two processes
 //! of one app bound to each other don't keep each other. A process that exits so leaves its
 //! clients' bindings disconnected; they bind again once their process is busy.
@@ -96,7 +97,8 @@ pub(crate) use system::am::{
     ACTIVITY_RESULT, ATTACH, BIND_SERVICE, BINDER_OWNER, BROADCAST, CHECK_PERMISSION,
     CHECK_PROVIDER, DETACH, FINISH_RECEIVER, GET_PROVIDER, GRANT_URI, PENDING_CANCEL, PENDING_INFO,
     PENDING_REGISTER, PENDING_SEND, PUBLISH_PROVIDER, PUBLISH_SERVICE, REGISTER_RECEIVER,
-    REVOKE_URI, START_ACTIVITY, START_SERVICE, STOP_SERVICE, UNBIND_SERVICE, UNREGISTER_RECEIVER,
+    RELEASE_PROVIDER, REVOKE_URI, START_ACTIVITY, START_SERVICE, STOP_SERVICE, UNBIND_SERVICE,
+    UNREGISTER_RECEIVER,
 };
 use system::am::{
     RESULT_DENIED, RESULT_FAILED, RESULT_NOT_FOUND, RESULT_OK, write_intent, write_intent_parcel,
@@ -113,6 +115,7 @@ const SCHEDULE_GET_PROVIDER: u32 = 6;
 const SCHEDULE_ACTIVITY: u32 = 7;
 const SCHEDULE_SEND_PENDING: u32 = 8;
 const SCHEDULE_ACCOUNT_SESSION: u32 = 9;
+const SCHEDULE_PROVIDERS_RELEASED: u32 = 10;
 // ...to a service connection, a registered receiver, a result receiver.
 const CONNECTED: u32 = 1;
 const DISCONNECTED: u32 = 2;
@@ -215,6 +218,7 @@ pub(crate) struct Am {
     receivers: Table<broadcasts::Registered>,
     broadcasts: Table<broadcasts::Broadcast>,
     provider_waits: Table<providers::Wait>,
+    provider_refs: Vec<providers::Ref>,
     grants: Vec<providers::Grant>,
     results: Table<activities::ResultTo>,
     pending: Table<pending::Record>,
@@ -233,12 +237,22 @@ impl Am {
             receivers: Table::new(),
             broadcasts: Table::new(),
             provider_waits: Table::new(),
+            provider_refs: Vec::new(),
             grants: Vec::new(),
             results: Table::new(),
             pending: Table::new(),
             accounts: accounts::Accounts::new(),
             link_checks: HashMap::new(),
         }
+    }
+
+    /// Installs `packages` (name, uid, index), in place of a prefix's (tests).
+    #[cfg(test)]
+    pub fn install(&mut self, packages: Vec<(&str, u32, system::index::Index)>) {
+        let all = packages
+            .into_iter()
+            .map(|(n, uid, i)| Package::of(n, uid, i, &[]));
+        self.packages = Packages::of(all.collect());
     }
 
     /// Whether it waits for something with no app connected (a process it started).
@@ -346,6 +360,7 @@ impl Broker {
             FINISH_RECEIVER => self.am_finish_receiver(&caller, &mut r),
             GET_PROVIDER => return self.am_get_provider(&caller, h.txn, &mut r),
             PUBLISH_PROVIDER => self.am_publish_provider(&caller, frame, &mut r),
+            RELEASE_PROVIDER => self.am_release_provider(&caller, &mut r),
             CHECK_PROVIDER => self.am_check_provider(&caller, &mut r),
             GRANT_URI => self.am_grant_uri(&caller, &mut r),
             REVOKE_URI => self.am_revoke_uri(&caller, &mut r),
@@ -816,8 +831,9 @@ impl Broker {
     }
 
     /// Whether work for process `key`, attached as `conn`, is under way: calls queued for it,
-    /// bindings it hasn't answered or still serves (but those of the package's idle
-    /// processes), receivers it hasn't finished, providers it was asked for.
+    /// bindings it hasn't answered or still serves and references to its providers (but
+    /// those of the package's idle processes), receivers it hasn't finished, providers it
+    /// was asked for.
     fn am_busy(&self, key: &str, conn: Id) -> Busy {
         let working = self.am.procs.get(key).is_some_and(|p| !p.queue.is_empty())
             || self
@@ -836,11 +852,23 @@ impl Broker {
         }
         let (package, _) = key_parts(key);
         let mut busy = Busy::No;
-        for (_, b) in self.am.bindings.iter() {
-            if b.proc != key || b.dead {
+        // Its clients: bindings to its services, and references to its providers (AOSP's
+        // ContentProviderConnection), which rank it as these do.
+        let bound = self
+            .am
+            .bindings
+            .iter()
+            .map(|(_, b)| (b.proc.as_str(), b.client, b.dead));
+        let refs = self
+            .am
+            .provider_refs
+            .iter()
+            .map(|r| (r.proc.as_str(), r.client, false));
+        for (proc, client, dead) in bound.chain(refs) {
+            if proc != key || dead {
                 continue;
             }
-            let client = self.am_attached_key(b.client);
+            let client = self.am_attached_key(client);
             match client
                 .as_deref()
                 .map(|c| (key_parts(c).0 == package, &self.am.procs[c]))
@@ -936,6 +964,7 @@ impl Broker {
         self.am_bindings_client_died(conn);
         self.am_receivers_died(conn);
         self.am_provider_waits_client_died(conn);
+        self.am_provider_refs_closed(conn, key.as_deref());
         self.am_results_caller_died(conn);
         if let Some(key) = key.as_deref()
             && restart

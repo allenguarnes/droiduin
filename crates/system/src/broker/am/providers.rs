@@ -10,6 +10,12 @@
 //! permission, or a grant, for the calling uid, as Android's `ContentProvider.Transport`
 //! does.
 //!
+//! Each provider the broker returns is a reference the client holds until it gives it back
+//! ([`RELEASE_PROVIDER`](super::RELEASE_PROVIDER)) or its connection closes: AOSP's
+//! `ContentProviderConnection`. References keep the provider's process from exiting idle as
+//! bindings do (`Broker::am_busy`); when its last one goes, the process is told to check
+//! whether it is idle ([`SCHEDULE_PROVIDERS_RELEASED`](super::SCHEDULE_PROVIDERS_RELEASED)).
+//!
 //! Grants: `grantUriPermission`, and `FLAG_GRANT_READ/WRITE_URI_PERMISSION` on an intent's
 //! data delivered to another package, by the provider's own package (if the provider allows
 //! grants, `android:grantUriPermissions`) or by a holder of the same grant. They last until
@@ -20,7 +26,7 @@ use system::{index::GRANT_URIS, intent::Intent, intent::Uri, protocol};
 
 use super::{
     Caller, Outgoing, RESULT_DENIED, RESULT_FAILED, RESULT_NOT_FOUND, RESULT_OK,
-    SCHEDULE_GET_PROVIDER,
+    SCHEDULE_GET_PROVIDER, SCHEDULE_PROVIDERS_RELEASED,
     parcel::{Reader, Writer},
     proc_key, read_id, write_id,
 };
@@ -42,6 +48,15 @@ pub(crate) struct Wait {
     pub proc: String,
     authority: String,
     class: String,
+}
+
+/// The references a client connection holds on one provider (see the module docs).
+pub(crate) struct Ref {
+    pub client: Id,
+    /// The key of the provider's process.
+    pub proc: String,
+    authority: String,
+    count: u32,
 }
 
 /// A URI permission one uid has.
@@ -97,6 +112,7 @@ impl Broker {
             p.providers.get(&authority).copied()
         });
         if let Some(node) = cached {
+            self.am_provider_ref(caller.conn, &proc, &authority);
             self.am_provider_reply(caller.conn, txn, &package, &class, node);
             return Ok(());
         }
@@ -183,7 +199,10 @@ impl Broker {
                 continue;
             };
             match node {
-                Some(node) => self.am_provider_reply(w.client, w.txn, &w.package, &w.class, node),
+                Some(node) => {
+                    self.am_provider_ref(w.client, &w.proc, &w.authority);
+                    self.am_provider_reply(w.client, w.txn, &w.package, &w.class, node);
+                }
                 None => {
                     let data = Writer::new().int(RESULT_NOT_FOUND).data.clone();
                     self.result(w.client, w.txn, protocol::OK, None, &data);
@@ -221,6 +240,76 @@ impl Broker {
         for id in ids {
             self.am.provider_waits.remove(id);
         }
+    }
+
+    /// `client` holds one more reference on the provider of `authority` in process `proc`.
+    fn am_provider_ref(&mut self, client: Id, proc: &str, authority: &str) {
+        let refs = &mut self.am.provider_refs;
+        match refs
+            .iter_mut()
+            .find(|r| r.client == client && r.authority == authority)
+        {
+            Some(r) => r.count += 1,
+            None => refs.push(Ref {
+                client,
+                proc: proc.to_owned(),
+                authority: authority.to_owned(),
+                count: 1,
+            }),
+        }
+    }
+
+    /// `RELEASE_PROVIDER(authority)` (one-way): the caller gives back one reference.
+    pub(super) fn am_release_provider(
+        &mut self,
+        caller: &Caller,
+        r: &mut Reader,
+    ) -> Option<Vec<u8>> {
+        let authority = r.string()??;
+        let refs = &mut self.am.provider_refs;
+        let i = refs
+            .iter()
+            .position(|r| r.client == caller.conn && r.authority == authority)?;
+        refs[i].count -= 1;
+        if refs[i].count == 0 {
+            let gone = refs.swap_remove(i);
+            self.am_providers_released(&gone.proc);
+        }
+        Some(Vec::new())
+    }
+
+    /// `conn` closed: its references go, and so do those on the providers of its process
+    /// (`key`, when it was attached), whose binders died with it.
+    pub(super) fn am_provider_refs_closed(&mut self, conn: Id, key: Option<&str>) {
+        let mut released = Vec::new();
+        self.am.provider_refs.retain(|r| {
+            let held = r.client != conn && key.is_none_or(|k| r.proc != k);
+            if !held && r.client == conn {
+                released.push(r.proc.clone());
+            }
+            held
+        });
+        for proc in released {
+            self.am_providers_released(&proc);
+        }
+    }
+
+    /// A reference on a provider of process `proc` went: with none left, the process is told
+    /// to check whether it is idle.
+    fn am_providers_released(&mut self, proc: &str) {
+        if self.am.provider_refs.iter().any(|r| r.proc == proc) {
+            return;
+        }
+        let Some((conn, thread)) = self
+            .am
+            .procs
+            .get(proc)
+            .filter(|p| !p.detaching)
+            .and_then(|p| Some((p.conn?, p.thread?)))
+        else {
+            return;
+        };
+        self.am_send(conn, thread, SCHEDULE_PROVIDERS_RELEASED, &[], &[], None);
     }
 
     /// `CHECK_PROVIDER(uid, uri, write)`, from a provider's process about a call it got: 0

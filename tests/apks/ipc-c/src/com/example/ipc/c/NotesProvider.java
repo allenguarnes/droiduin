@@ -61,6 +61,19 @@ public class NotesProvider extends ContentProvider {
         return "vnd.android.cursor.dir/vnd.example.note";
     }
 
+    /** "process": this process's token (its start time), to tell one run from the next. */
+    @Override
+    public android.os.Bundle call(String method, String arg, android.os.Bundle extras) {
+        if (!"process".equals(method)) {
+            return null;
+        }
+        android.os.Bundle b = new android.os.Bundle();
+        b.putLong("token", STARTED);
+        return b;
+    }
+
+    private static final long STARTED = System.nanoTime();
+
     @Override
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         File f = new File(getContext().getFilesDir(), "note.txt");

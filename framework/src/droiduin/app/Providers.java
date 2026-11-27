@@ -121,6 +121,26 @@ public final class Providers {
     }
 
     /**
+     * {@link #get}, holding another app's provider until {@link #release} (a
+     * {@link android.content.ContentProviderClient}'s: see {@link RemoteProviders}).
+     */
+    public static ContentProvider acquire(String authority) {
+        if (authority == null) {
+            return null;
+        }
+        ContentProvider provider = local(authority);
+        if (provider == null) {
+            provider = SystemProviders.get(authority);
+        }
+        return provider != null ? provider : RemoteProviders.acquire(authority);
+    }
+
+    /** Ends the hold {@link #acquire} gave on {@code provider}. */
+    public static void release(ContentProvider provider) {
+        RemoteProviders.release(provider);
+    }
+
+    /**
      * The calling package of the provider call this thread serves: the other app's for a call
      * from another app ({@link RemoteProviders}), else the app's own (its own resolver calls
      * reach its providers directly), as {@code ContentProvider.getCallingPackage}.

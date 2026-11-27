@@ -13,20 +13,34 @@
 //! data, larger parcels as a descriptor. With no app connected for [`IDLE`], it exits;
 //! systemd (or the next app) starts it again on the next connection.
 //!
+//! It also exits once its socket's path no longer leads to it ([`SocketWatch`]): the runtime
+//! directory was removed (a test's, or the session's at logout), or another broker listens
+//! there now. Apps find the broker by that path, so a broker no one can reach would keep
+//! its apps from the one new apps reach: the processes it starts would attach to the other
+//! one, and its own clients would wait for them in vain. Its apps connect again to the
+//! broker at the path, as after any broker exit.
+//!
 //! The prefix is the one `DROIDUIN_ROOT` names (the user's own without it), as for every
 //! `droiduin` command; apps it starts run with the `droiduin` executable beside it.
 
 mod broker;
 
 use std::{
-    env, io,
-    os::fd::{FromRawFd as _, OwnedFd},
+    env,
+    ffi::OsString,
+    fs, io,
+    os::{
+        fd::{AsRawFd as _, FromRawFd as _, OwnedFd},
+        unix::{ffi::OsStringExt as _, fs::MetadataExt as _},
+    },
+    path::{Path, PathBuf},
     process::ExitCode,
     time::{Duration, Instant},
 };
 
 use rustix::{
     event::epoll,
+    fs::inotify,
     net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType},
 };
 use system::client;
@@ -35,8 +49,10 @@ use crate::broker::{Broker, Id};
 
 /// How long the broker lingers with no app connected.
 const IDLE: Duration = Duration::from_secs(10);
-/// The epoll data of the listening socket (connections use their id, never this).
+/// The epoll data of the listening socket and of the watch on its path (connections use
+/// their id, never these).
 const LISTENER: u64 = u64::MAX;
+const SOCKET_WATCH: u64 = u64::MAX - 1;
 /// Messages read from one connection per wakeup, so one busy app can't starve the others.
 const BATCH: usize = 64;
 
@@ -64,6 +80,19 @@ fn run() -> io::Result<()> {
         epoll::EventData::new_u64(LISTENER),
         epoll::EventFlags::IN,
     )?;
+    let watch = SocketWatch::new(&listener);
+    if let Some(w) = &watch {
+        if !w.leads_here() {
+            eprintln!("I/droiduin-system: its socket is gone already: exiting");
+            return Ok(());
+        }
+        epoll::add(
+            &epoll,
+            &w.inotify,
+            epoll::EventData::new_u64(SOCKET_WATCH),
+            epoll::EventFlags::IN,
+        )?;
+    }
     // Apps it starts reap themselves: no zombies, no SIGCHLD handling.
     // SAFETY: setting a signal disposition; no handler runs.
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
@@ -115,6 +144,16 @@ fn run() -> io::Result<()> {
             let data = event.data.u64();
             if data == LISTENER {
                 accept(&listener, &mut broker, me);
+                continue;
+            }
+            if data == SOCKET_WATCH {
+                if watch.as_ref().is_some_and(|w| !w.leads_here()) {
+                    eprintln!(
+                        "I/droiduin-system: its socket was removed or replaced: exiting, so \
+                         its apps reach the broker there"
+                    );
+                    return Ok(());
+                }
                 continue;
             }
             let conn = Id::from_u64(data);
@@ -184,6 +223,81 @@ fn accept(listener: &OwnedFd, broker: &mut Broker, me: u32) {
             eprintln!("W/droiduin-system: connection not added: {e}");
         }
     }
+}
+
+/// The path the broker listens at, and the file there when it started, watched through
+/// inotify on its directory (an event, never a poll), so the broker knows when the path
+/// leads elsewhere (see the module docs).
+struct SocketWatch {
+    inotify: OwnedFd,
+    path: PathBuf,
+    /// The socket file's device and inode.
+    file: (u64, u64),
+}
+
+impl SocketWatch {
+    /// The watch of `listener`'s path; none for a socket with no path, or with no inotify.
+    fn new(listener: &OwnedFd) -> Option<SocketWatch> {
+        let path = socket_path(listener)?;
+        let inotify =
+            inotify::init(inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK).ok()?;
+        // Before reading the file's identity, so no change after it is missed.
+        let events = inotify::WatchFlags::CREATE
+            | inotify::WatchFlags::DELETE
+            | inotify::WatchFlags::MOVED_FROM
+            | inotify::WatchFlags::MOVED_TO
+            | inotify::WatchFlags::DELETE_SELF
+            | inotify::WatchFlags::MOVE_SELF
+            | inotify::WatchFlags::ONLYDIR;
+        inotify::add_watch(&inotify, path.parent()?, events).ok()?;
+        let file = file_id(&path).unwrap_or_default();
+        Some(SocketWatch {
+            inotify,
+            path,
+            file,
+        })
+    }
+
+    /// Takes the pending events; whether the path still leads to this broker's socket.
+    fn leads_here(&self) -> bool {
+        let mut buf = [0u8; 1024];
+        while rustix::io::read(&self.inotify, &mut buf).is_ok_and(|n| n > 0) {}
+        self.file != (0, 0) && file_id(&self.path) == Some(self.file)
+    }
+}
+
+/// The path `listener` is bound to; none for an abstract or unnamed socket. (By hand:
+/// rustix's `getsockname` panics on a path that fills `sun_path`.)
+fn socket_path(listener: &OwnedFd) -> Option<PathBuf> {
+    // SAFETY: an all-zero sockaddr_un is valid.
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+    // SAFETY: `addr` and `len` describe a writable sockaddr_un.
+    let got = unsafe {
+        libc::getsockname(
+            listener.as_raw_fd(),
+            (&raw mut addr).cast::<libc::sockaddr>(),
+            &mut len,
+        )
+    };
+    if got != 0 {
+        return None;
+    }
+    let n = (len as usize)
+        .checked_sub(std::mem::offset_of!(libc::sockaddr_un, sun_path))?
+        .min(addr.sun_path.len());
+    // Up to the terminating NUL, if the length counts one; empty for an abstract name.
+    let bytes: Vec<u8> = addr.sun_path[..n]
+        .iter()
+        .map(|&c| c as u8)
+        .take_while(|&b| b != 0)
+        .collect();
+    (!bytes.is_empty()).then(|| PathBuf::from(OsString::from_vec(bytes)))
+}
+
+fn file_id(path: &Path) -> Option<(u64, u64)> {
+    let m = fs::symlink_metadata(path).ok()?;
+    Some((m.dev(), m.ino()))
 }
 
 /// The listening socket: systemd's, `--fd`'s, or one bound at `--socket`.
