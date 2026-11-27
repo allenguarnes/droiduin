@@ -131,6 +131,16 @@ fn visible(packages: &Packages, a: &Account, package: &str, uid: u32) -> bool {
     )
 }
 
+/// AOSP `filterAccounts` with `includeManagedNotVisible`: what the type's manager (or the
+/// system) gets asking for `package`'s accounts, which includes the ones the user may still
+/// make visible to it (microG's account provider lists those for Google's apps).
+fn listed_for(packages: &Packages, a: &Account, package: &str, uid: u32) -> bool {
+    matches!(
+        visibility(packages, a, package, uid),
+        VISIBILITY_VISIBLE | VISIBILITY_USER_MANAGED_VISIBLE | VISIBILITY_USER_MANAGED_NOT_VISIBLE
+    )
+}
+
 /// Reads a list of `n` (string, string) pairs.
 fn read_pairs(r: &mut Reader) -> Option<Vec<(String, Option<String>)>> {
     let n = r.int()?;
@@ -169,23 +179,40 @@ impl Broker {
     }
 
     /// `ACCOUNTS_GET(type, package)`: the accounts of `type` (every type for null) visible to
-    /// the caller, or to `package` when the caller manages `type` (or is the system): a count,
-    /// then name and type of each.
+    /// the caller; with a package (AOSP `getAccountsByTypeForPackage`), those listed for
+    /// `package` when the caller manages `type` or is the system (user-managed hidden ones
+    /// included), none for a type the caller doesn't manage. A count, then name and type of
+    /// each.
     pub(super) fn am_accounts_get(&mut self, caller: &Caller, r: &mut Reader) -> Option<Vec<u8>> {
         let kind = r.string()?;
         let for_package = r.string()?;
-        let (package, uid) = match (&for_package, &kind) {
-            (Some(p), Some(k)) if manages(&self.am.packages, k, caller.uid) => {
-                let uid = self.am.packages.get(p).map_or(u32::MAX, |x| x.uid);
-                (p.clone(), uid)
+        let (package, uid, listed) = match &for_package {
+            None => (caller.package.clone(), caller.uid, false),
+            Some(p) => {
+                let Some(uid) = self.am.packages.get(p).map(|x| x.uid) else {
+                    return int_reply(0);
+                };
+                let system = caller.uid == SYSTEM_UID;
+                match &kind {
+                    Some(k) if system || manages(&self.am.packages, k, caller.uid) => {
+                        (p.clone(), uid, true)
+                    }
+                    None if system => (p.clone(), uid, true),
+                    // Another app's view of a type the caller doesn't manage is not its to read.
+                    Some(_) => return int_reply(0),
+                    // AOSP: every type, as the caller itself sees them.
+                    None => (caller.package.clone(), caller.uid, false),
+                }
             }
-            _ => (caller.package.clone(), caller.uid),
         };
         let all = self.accounts_store().all().to_vec();
         let found: Vec<&Account> = all
             .iter()
             .filter(|a| kind.as_deref().is_none_or(|k| a.kind == k))
-            .filter(|a| visible(&self.am.packages, a, &package, uid))
+            .filter(|a| match listed {
+                true => listed_for(&self.am.packages, a, &package, uid),
+                false => visible(&self.am.packages, a, &package, uid),
+            })
             .collect();
         let mut w = Writer::new();
         w.int(found.len() as i32);

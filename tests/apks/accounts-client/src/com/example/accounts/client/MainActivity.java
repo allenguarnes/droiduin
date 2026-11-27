@@ -74,7 +74,8 @@ public class MainActivity extends Activity {
             log("added " + added.getString(AccountManager.KEY_ACCOUNT_NAME) + " "
                     + added.getString(AccountManager.KEY_ACCOUNT_TYPE) + " caller uid mine "
                     + (added.getInt("callerUid") == Process.myUid()));
-            log("visible after " + Arrays.toString(am.getAccountsByType(TYPE)));
+            log("visible after " + Arrays.toString(am.getAccountsByType(TYPE)) + " listed for auth "
+                    + am.getAccountsByTypeForPackage(TYPE, "com.example.accounts.auth").length);
             Bundle forged = new Bundle();
             forged.putInt(AccountManager.KEY_CALLER_UID, 4242);
             forged.putString(AccountManager.KEY_ANDROID_PACKAGE_NAME, "com.example.forged");
