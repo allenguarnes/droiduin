@@ -199,17 +199,18 @@ mod tests {
 
     #[test]
     fn arenas_resident_follows_a_thread_arena() {
-        // A thread other than the first allocates from an arena of its own; 8 MiB of small
+        // A thread other than the first allocates from an arena of its own; 32 MiB of small
         // blocks (below any mmap threshold) written to are resident there until freed and
-        // trimmed.
+        // trimmed. The figure is the process's: tests running alongside move it by a few MiB,
+        // so only half is required back.
         std::thread::spawn(|| {
-            let blocks: Vec<Vec<u8>> = (0..8192).map(|_| vec![1u8; 1024]).collect();
+            let blocks: Vec<Vec<u8>> = (0..32768).map(|_| vec![1u8; 1024]).collect();
             let held = arenas_resident().unwrap();
             drop(blocks);
             // SAFETY: malloc_trim(3) only returns free memory to the kernel.
             unsafe { libc::malloc_trim(0) };
             let trimmed = arenas_resident().unwrap();
-            assert!(held - trimmed >= 6 << 20, "{held} -> {trimmed}");
+            assert!(held - trimmed >= 16 << 20, "{held} -> {trimmed}");
         })
         .join()
         .unwrap();
