@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use apk::{Event, Typed, XmlParser};
+use apk::{Event, ResourceTable, Typed, XmlParser};
 use zip::ZipArchive;
 
 use crate::{
@@ -186,11 +186,13 @@ impl Manifest {
             .map_err(|e| format!("{}: AndroidManifest.xml: {e}", apk.display()))?;
         let mut axml = Vec::with_capacity(entry.size() as usize);
         entry.read_to_end(&mut axml)?;
-        Manifest::parse(&axml)
+        drop(entry);
+        Manifest::parse(&axml, &mut string_resolver(&mut zip))
             .map_err(|e| format!("{}: AndroidManifest.xml: {e}", apk.display()).into())
     }
 
-    fn parse(axml: &[u8]) -> Result<Manifest> {
+    /// `resolve` gives the string resource an intent filter's `<data>` attribute names.
+    fn parse(axml: &[u8], resolve: &mut Resolve) -> Result<Manifest> {
         let mut p = XmlParser::new(axml)?;
         let mut package = None;
         let mut split = None;
@@ -304,13 +306,13 @@ impl Manifest {
                             filter.default |= category.as_deref() == Some(CATEGORY_DEFAULT);
                         }
                         (5, "data") => {
-                            if let Some(scheme) = string_attr(&p, ATTR_SCHEME, "scheme")? {
+                            if let Some(scheme) = data_attr(&p, resolve, ATTR_SCHEME, "scheme")? {
                                 filter.schemes.push(scheme.to_ascii_lowercase());
                             }
-                            if let Some(t) = string_attr(&p, ATTR_MIME_TYPE, "mimeType")? {
+                            if let Some(t) = data_attr(&p, resolve, ATTR_MIME_TYPE, "mimeType")? {
                                 filter.types.push(t.to_ascii_lowercase());
                             }
-                            read_link_data(&p, &mut filter.data)?;
+                            read_link_data(&p, resolve, &mut filter.data)?;
                         }
                         _ => {}
                     }
@@ -442,8 +444,8 @@ fn filter_handlers(filter: &Filter, out: &mut Vec<String>, skipped: &mut Vec<Str
 
 /// A `<data>` element's authority, paths and scheme-specific parts, into `link`. A port
 /// without a host is ignored, as `IntentFilter` does.
-fn read_link_data(p: &XmlParser, link: &mut LinkFilter) -> Result<()> {
-    if let Some(host) = string_attr(p, ATTR_HOST, "host")? {
+fn read_link_data(p: &XmlParser, resolve: &mut Resolve, link: &mut LinkFilter) -> Result<()> {
+    if let Some(host) = data_attr(p, resolve, ATTR_HOST, "host")? {
         let port = int_attr(p, ATTR_PORT, "port")?.map(|n| n as i32);
         link.authorities.push((host, port));
     }
@@ -454,7 +456,7 @@ fn read_link_data(p: &XmlParser, link: &mut LinkFilter) -> Result<()> {
         (ATTR_PATH_PATTERN, "pathPattern"),
         (ATTR_PATH_ADVANCED_PATTERN, "pathAdvancedPattern"),
     ] {
-        if let Some(path) = string_attr(p, id, name)? {
+        if let Some(path) = data_attr(p, resolve, id, name)? {
             link.paths.push(match id {
                 ATTR_PATH => PathMatcher::Literal(path),
                 ATTR_PATH_PREFIX => PathMatcher::Prefix(path),
@@ -490,6 +492,48 @@ pub(crate) fn string_attr(p: &XmlParser, res_id: u32, name: &str) -> Result<Opti
         .map(|i| attr_string(p, i))
         .transpose()?
         .flatten())
+}
+
+/// Gives the string a resource id names, if it is a string resource.
+pub(crate) type Resolve<'a> = dyn FnMut(u32) -> Result<Option<String>> + 'a;
+
+/// A [`Resolve`] over `zip`'s `resources.arsc`, which it reads on first use (most manifests
+/// name no resource where it is needed).
+pub(crate) fn string_resolver(
+    zip: &mut ZipArchive<File>,
+) -> impl FnMut(u32) -> Result<Option<String>> + '_ {
+    let mut arsc: Option<Vec<u8>> = None;
+    move |id| {
+        let arsc = match &mut arsc {
+            Some(bytes) => bytes,
+            None => {
+                let mut bytes = Vec::new();
+                if let Ok(mut e) = zip.by_name("resources.arsc") {
+                    e.read_to_end(&mut bytes)?;
+                }
+                arsc.insert(bytes)
+            }
+        };
+        if arsc.is_empty() {
+            return Ok(None);
+        }
+        crate::shortcuts::resource_string(&ResourceTable::new(&[arsc])?, id)
+    }
+}
+
+/// The string value of an intent filter's `<data android:<name>>`: literal, or a string
+/// resource (`mimeType="@string/..."`), which Android's parser resolves
+/// (`getNonConfigurationString`). An unresolvable reference counts as unset.
+pub(crate) fn data_attr(
+    p: &XmlParser,
+    resolve: &mut Resolve,
+    res_id: u32,
+    name: &str,
+) -> Result<Option<String>> {
+    match reference_attr(p, res_id, name)? {
+        Some(id) => resolve(id),
+        None => string_attr(p, res_id, name),
+    }
 }
 
 /// `android:<name>` as a nonzero resource reference.

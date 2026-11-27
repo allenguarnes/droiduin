@@ -27,8 +27,8 @@ use crate::{
     manifest::{
         ATTR_EXPORTED, ATTR_HOST, ATTR_MIME_TYPE, ATTR_NAME, ATTR_PATH, ATTR_PATH_PATTERN,
         ATTR_PATH_PREFIX, ATTR_PATH_SUFFIX, ATTR_PORT, ATTR_PROCESS, ATTR_SCHEME,
-        ATTR_TARGET_ACTIVITY, attr_index, attr_string, bool_attr, enabled, int_attr, qualify,
-        reference_attr, string_attr,
+        ATTR_TARGET_ACTIVITY, Resolve, attr_index, attr_string, bool_attr, data_attr, enabled,
+        int_attr, qualify, reference_attr, string_attr,
     },
 };
 
@@ -77,8 +77,8 @@ pub(crate) fn read(apk: &Path) -> Result<Index> {
     let mut axml = Vec::with_capacity(entry.size() as usize);
     entry.read_to_end(&mut axml)?;
     drop(entry);
-    let (mut index, authenticators) =
-        parse(&axml).map_err(|e| format!("{}: AndroidManifest.xml: {e}", apk.display()))?;
+    let (mut index, authenticators) = parse(&axml, &mut crate::manifest::string_resolver(&mut zip))
+        .map_err(|e| format!("{}: AndroidManifest.xml: {e}", apk.display()))?;
     if !authenticators.is_empty() {
         let mut arsc = Vec::new();
         if let Ok(mut e) = zip.by_name("resources.arsc") {
@@ -159,7 +159,8 @@ struct App {
 
 /// The manifest's index, and the authenticator meta-data resources of its services (index in
 /// `components`, XML resource id).
-fn parse(axml: &[u8]) -> Result<(Index, Vec<(usize, u32)>)> {
+/// `resolve` gives the string resource a filter's `<data>` attribute names.
+fn parse(axml: &[u8], resolve: &mut Resolve) -> Result<(Index, Vec<(usize, u32)>)> {
     let mut p = XmlParser::new(axml)?;
     let mut index = Index::default();
     let mut authenticators = Vec::new();
@@ -219,7 +220,7 @@ fn parse(axml: &[u8]) -> Result<(Index, Vec<(usize, u32)>)> {
                     (3, "intent") if in_queries => index.query_intents.push(Filter::default()),
                     (4, element @ ("action" | "category" | "data")) if in_queries => {
                         if let Some(f) = index.query_intents.last_mut() {
-                            filter_element(&p, element, f)?;
+                            filter_element(&p, resolve, element, f)?;
                         }
                     }
                     (2, "application") => {
@@ -258,7 +259,7 @@ fn parse(axml: &[u8]) -> Result<(Index, Vec<(usize, u32)>)> {
                         else {
                             continue;
                         };
-                        filter_element(&p, element, f)?;
+                        filter_element(&p, resolve, element, f)?;
                     }
                     _ => {}
                 }
@@ -361,21 +362,27 @@ fn component(
 }
 
 /// An `<action>`, `<category>` or `<data>` element of a filter.
-fn filter_element(p: &XmlParser, element: &str, f: &mut Filter) -> Result<()> {
+fn filter_element(
+    p: &XmlParser,
+    resolve: &mut Resolve,
+    element: &str,
+    f: &mut Filter,
+) -> Result<()> {
     match element {
         "action" => f.actions.extend(string_attr(p, ATTR_NAME, "name")?),
         "category" => f.categories.extend(string_attr(p, ATTR_NAME, "name")?),
-        _ => read_data(p, f)?,
+        _ => read_data(p, resolve, f)?,
     }
     Ok(())
 }
 
-/// A `<data>` element's scheme, authority, paths and MIME type.
-fn read_data(p: &XmlParser, f: &mut Filter) -> Result<()> {
-    if let Some(scheme) = string_attr(p, ATTR_SCHEME, "scheme")? {
+/// A `<data>` element's scheme, authority, paths and MIME type (each literal or a string
+/// resource).
+fn read_data(p: &XmlParser, resolve: &mut Resolve, f: &mut Filter) -> Result<()> {
+    if let Some(scheme) = data_attr(p, resolve, ATTR_SCHEME, "scheme")? {
         f.schemes.push(scheme.to_ascii_lowercase());
     }
-    if let Some(host) = string_attr(p, ATTR_HOST, "host")? {
+    if let Some(host) = data_attr(p, resolve, ATTR_HOST, "host")? {
         let port = int_attr(p, ATTR_PORT, "port")?.map_or(-1, |n| n as i32);
         f.hosts.push((host, port));
     }
@@ -385,11 +392,11 @@ fn read_data(p: &XmlParser, f: &mut Filter) -> Result<()> {
         (ATTR_PATH_SUFFIX, "pathSuffix", PathKind::Suffix),
         (ATTR_PATH_PATTERN, "pathPattern", PathKind::Glob),
     ] {
-        if let Some(path) = string_attr(p, id, name)? {
+        if let Some(path) = data_attr(p, resolve, id, name)? {
             f.paths.push((kind, path));
         }
     }
-    if let Some(t) = string_attr(p, ATTR_MIME_TYPE, "mimeType")? {
+    if let Some(t) = data_attr(p, resolve, ATTR_MIME_TYPE, "mimeType")? {
         f.types.push(t.to_ascii_lowercase());
     }
     Ok(())
