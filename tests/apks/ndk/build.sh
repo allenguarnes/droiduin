@@ -52,6 +52,7 @@ $cc -nostdlib++ -O1 -fexceptions -fno-emulated-tls -o "$out/apk/lib/x86_64/libnd
 # The NativeActivities' libraries (android.app.lib_name): the glue with the EGL renderer,
 # and with the Vulkan one when the host has Vulkan headers ($VULKAN_INCLUDE, default
 # /usr/include; they are platform-independent), against freestanding C headers.
+$cc -O1 -o "$out/apk/lib/x86_64/libgotls.so" jni/gotls.c -L"$out/stubs" -lc
 $cc -O1 -o "$out/apk/lib/x86_64/libnativeactivity.so" jni/native_app.c jni/gles_app.c \
     -L"$out/stubs" -lc -llog -landroid -lEGL -lGLESv2
 vkinc=${VULKAN_INCLUDE:-/usr/include}

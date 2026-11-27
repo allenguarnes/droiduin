@@ -110,10 +110,12 @@ fn platform() -> Option<&'static Platform> {
     PLATFORM.get()
 }
 
-/// Binds the natives of the framework classes the native glue calls into, and points native
-/// logging at its own copy of stderr ([`log::init`]).
+/// Binds the natives of the framework classes the native glue calls into, points native
+/// logging at its own copy of stderr ([`log::init`]) and keeps a pthread key for Go runtimes
+/// ([`go::reserve_key`]).
 pub(crate) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     log::init();
+    go::reserve_key();
     activity::register(env)?;
     hardware_buffer::register(env)?;
     input::register(env)?;
