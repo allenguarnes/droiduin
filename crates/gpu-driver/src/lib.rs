@@ -23,8 +23,6 @@
 
 mod compositor;
 
-pub use compositor::takes_gpu_buffers as compositor_takes_gpu_buffers;
-
 use std::{
     env,
     ffi::OsString,

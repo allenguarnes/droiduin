@@ -58,7 +58,8 @@ struct Window {
 
 impl Gl {
     /// EGL display, GLES 3 context and Skia context for `wl_display` (`wl_display*`). Returns
-    /// the backend and a renderer description for the log.
+    /// the backend and a renderer description for the log. The context is current on no
+    /// thread: the thread that draws adopts it (`Backend::adopt`).
     pub(super) fn new(wl_display: *mut c_void) -> Result<(Gl, String), String> {
         // SAFETY: loads the system libEGL, which follows the EGL 1.5 ABI.
         let egl = unsafe { Egl::load_required() }.map_err(|e| e.to_string())?;
@@ -69,19 +70,23 @@ impl Gl {
         .map_err(|e| e.to_string())?;
         let made = Self::with_display(&egl, display);
         match made {
-            Ok((config, context, skia, swap_with_damage, name)) => Ok((
-                Gl {
-                    windows: Vec::new(),
-                    skia: ManuallyDrop::new(skia),
-                    egl,
-                    display,
-                    config,
-                    context,
-                    swap_with_damage,
-                    rects: Vec::with_capacity(32),
-                },
-                name,
-            )),
+            Ok((config, context, skia, swap_with_damage, name)) => {
+                // Released, so the thread that draws can make it current (`adopt`).
+                egl.make_current(display, None, None, None).ok();
+                Ok((
+                    Gl {
+                        windows: Vec::new(),
+                        skia: ManuallyDrop::new(skia),
+                        egl,
+                        display,
+                        config,
+                        context,
+                        swap_with_damage,
+                        rects: Vec::with_capacity(32),
+                    },
+                    name,
+                ))
+            }
             Err(e) => {
                 egl.terminate(display).ok();
                 Err(e)
@@ -322,11 +327,20 @@ impl Backend for Gl {
     fn gpu(&mut self) -> Option<&mut DirectContext> {
         Some(&mut self.skia)
     }
+
+    fn adopt(&mut self) {
+        // Surfaceless until the first window, as when made.
+        self.egl
+            .make_current(self.display, None, None, Some(self.context))
+            .ok();
+    }
 }
 
 impl Drop for Gl {
     fn drop(&mut self) {
-        // Skia objects go first, while the context is current; then EGL objects.
+        // Skia objects go first, while the context is current (on this thread, also when it
+        // was never adopted); then EGL objects.
+        self.adopt();
         for win in self.windows.iter_mut().flatten() {
             win.skia = None;
         }

@@ -10,6 +10,9 @@
 # 3. layers.apk, title bar on: a launch screen layer-list window background, its color
 #    (#6633cc, which the bar takes) with the icon centered in the content area; then the
 #    content.
+# 4. splash.apk again on a GPU cage (--renderer gles2; skipped without a render node or when
+#    cage can't start): raster shows the starting window while the GPU renderer loads, then
+#    the GPU renderer takes over and draws the app's frames.
 set -eu
 cd "$(dirname "$0")/../.."
 case ${XDG_DATA_HOME:-} in "$PWD"/target/*) ;; *) export XDG_DATA_HOME="$PWD/target/framework-tests/xdg" ;; esac
@@ -94,5 +97,31 @@ key Escape
 wait-exit 30000
 STEPS
 run layers always
+
+# 4. The splash screen on a GPU cage, then the app's frames from the GPU renderer.
+if ! ls /dev/dri/renderD* > /dev/null 2>&1; then
+    echo "skip: starting window on a GPU cage (no render node)"
+else
+    sed "s/splash-/gpu-/" "$root/splash.steps" > "$root/gpu.steps"
+    log=$root/gpu.log
+    if target/debug/wl-inject --renderer gles2 --size 420x900 --log "$log" \
+        --script "$root/gpu.steps" -- env DROIDUIN_CAPTION=off DROIDUIN_ROOT="$root/gpu/prefix" \
+        target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
+        tests/apks/starting/build/splash.apk; then
+        grep -q '^droiduin: renderer \(Vulkan\|Gl\) ' "$log" || {
+            echo "FAIL: GPU cage: no GPU renderer took over:" >&2
+            grep '^droiduin: renderer' "$log" >&2
+            exit 1
+        }
+        echo "ok: starting window on a GPU cage, then $(grep -o '^droiduin: renderer [A-Za-z]*' "$log" | tail -n 1 | cut -d' ' -f3)"
+    elif ! grep -q '^D/Starting' "$log"; then
+        # The app never started: cage (or its GPU renderer) did not come up.
+        echo "skip: starting window on a GPU cage (cage did not start; see $log)"
+    else
+        echo "FAIL: GPU cage: wl-inject failed; app log:" >&2
+        grep -v '\[INFO\]' "$log" >&2 || true
+        exit 1
+    fi
+fi
 
 echo "ok: starting (window background under the title bar, splash screen background and icon, launch screen drawable, then the app's first frame)"

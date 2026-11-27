@@ -300,10 +300,9 @@ struct NoEvents;
 /// User data for a window's `wp_fractional_scale_v1`.
 struct ScaleOf(WindowId);
 
-/// Starts GPU renderer setup, and the title bar's text setup unless it is turned off, ahead
-/// of the first window, so they overlap VM startup.
+/// Starts the title bar's text setup, unless it is turned off, ahead of the first window, so
+/// it overlaps VM startup. The GPU renderer is made after the first frame (`render`).
 pub(crate) fn prewarm() {
-    render::prewarm();
     caption::prewarm();
 }
 
