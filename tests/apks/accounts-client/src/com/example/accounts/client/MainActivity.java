@@ -18,13 +18,16 @@ import java.util.concurrent.TimeUnit;
 /**
  * Uses com.example.accounts.auth's accounts: what it may not see or touch, adding one through
  * the authenticator's activity, tokens with the caller identity the system gave the
- * authenticator, the token cache, features, and change notices ({@link ChooseActivity}: the
- * account chooser).
+ * authenticator, the token cache, a token the user must grant first (as microG asks for
+ * Aurora Store's), features, and change notices ({@link ChooseActivity}: the account chooser).
  */
 public class MainActivity extends Activity {
     static final String TYPE = "com.example.accounts";
     private volatile int mBroadcasts;
     private volatile boolean mHeardBob;
+    /** The consent activity's result code, once it came. */
+    private final java.util.concurrent.ArrayBlockingQueue<Integer> mConsent =
+            new java.util.concurrent.ArrayBlockingQueue<>(1);
 
     @Override
     protected void onCreate(Bundle state) {
@@ -100,6 +103,7 @@ public class MainActivity extends Activity {
             log("features f1 " + am.hasFeatures(bob, new String[] {"f1"}, null, null).getResult()
                     + " by f2 " + am.getAccountsByTypeAndFeatures(TYPE, new String[] {"f2"}, null,
                             null).getResult().length);
+            consent(am, bob);
             try {
                 am.removeAccount(bob, null, null, null);
                 log("removeAccount allowed");
@@ -113,6 +117,35 @@ public class MainActivity extends Activity {
             log("failed " + e);
         }
         runOnUiThread(this::finish);
+    }
+
+    /**
+     * A token the user must grant first. As Aurora Store asks microG: without an activity, the
+     * intent comes back; this app starts it for its result and asks again once the user
+     * answered. Then with an activity: the authenticator's consent activity answers the
+     * request itself, the first time.
+     */
+    private void consent(AccountManager am, Account bob) throws Exception {
+        Bundle first = am.getAuthToken(bob, "consent-retry", null, false, null, null)
+                .getResult(30, TimeUnit.SECONDS);
+        Intent ask = first.getParcelable(AccountManager.KEY_INTENT);
+        runOnUiThread(() -> startActivityForResult(ask, 9));
+        Integer code = mConsent.poll(30, TimeUnit.SECONDS);
+        Bundle retry = am.getAuthToken(bob, "consent-retry", null, false, null, null)
+                .getResult(30, TimeUnit.SECONDS);
+        log("consent intent " + (ask != null) + " result " + code + " retry token "
+                + retry.getString(AccountManager.KEY_AUTHTOKEN));
+        Bundle direct = am.getAuthToken(bob, "consent-activity", null, this, null, null)
+                .getResult(30, TimeUnit.SECONDS);
+        log("consent with activity token " + direct.getString(AccountManager.KEY_AUTHTOKEN)
+                + " intent " + (direct.getParcelable(AccountManager.KEY_INTENT) != null));
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == 9) {
+            mConsent.offer(resultCode);
+        }
     }
 
     private static void log(String s) {

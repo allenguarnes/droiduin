@@ -15,6 +15,12 @@
              app's processes, the authenticator response with them. -->
         <activity android:name=".AuthActivity" android:exported="true"
             android:process=":auth" />
+        <!-- microG's consent dialog for a token: an exported redirect starting an activity that
+             isn't exported, both in another process. -->
+        <activity android:name=".RedirectActivity" android:exported="true"
+            android:process=":ui" />
+        <activity android:name=".ConsentActivity" android:exported="false"
+            android:process=":ui" />
         <service android:name=".AuthService" android:exported="true">
             <intent-filter>
                 <action android:name="android.accounts.AccountAuthenticator" />

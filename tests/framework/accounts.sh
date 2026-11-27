@@ -24,6 +24,11 @@
 #   is cached (no second call) until invalidated; a token the user must sign in for comes
 #   back as the authenticator's intent, which nothing opens (no activity passed), and with
 #   notifyAuthFailure the authenticator's process posts the "Sign-in error" notification;
+# - a token the user must grant first, asked as microG asks for Aurora Store's (an exported
+#   redirect activity starting a PendingIntent of an unexported consent activity for its
+#   result, both in another process of the authenticator's): without an activity the client
+#   starts the intent for its result and asks again once the user allowed, and gets the
+#   token; with an activity the consent activity's answer completes the first request;
 # - features (hasFeatures, getAccountsByTypeAndFeatures), removeAccount refused to a
 #   non-owner, the accounts listener and LOGIN_ACCOUNTS_CHANGED broadcast reach the client;
 # - the account chooser (newChooseAccountIntent), in a headless cage (tools/wl-inject):
@@ -115,6 +120,8 @@ D/AccountsClient: token cached true
 D/AccountsClient: token after invalidate tok2
 D/AccountsClient: interactive intent true token null notifying intent true
 D/AccountsClient: features f1 true by f2 0
+D/AccountsClient: consent intent true result -1 retry token granted-consent-retry
+D/AccountsClient: consent with activity token granted-consent-activity intent false
 D/AccountsClient: removeAccount denied
 D/AccountsClient: heard bob true broadcasts true" \
     "$(grep -e '^D/AccountsClient: ' -e '^E/AccountsClient' "$t/client.log")"

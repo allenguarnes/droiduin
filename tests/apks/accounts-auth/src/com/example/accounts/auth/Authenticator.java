@@ -13,7 +13,10 @@ import android.util.Log;
  * Answers with what the system told it: tokens name the call count and the caller's uid,
  * package and pid (KEY_CALLER_UID, KEY_ANDROID_PACKAGE_NAME, KEY_CALLER_PID); adding an
  * account goes through AuthActivity (KEY_INTENT), as real authenticators do, and so does a
- * token of type "interactive" (the user must sign in again).
+ * token of type "interactive" (the user must sign in again). A token of a type starting with
+ * "consent" needs the user's grant first, asked as microG asks it (AskPackageOverrideActivity):
+ * the intent is RedirectActivity carrying a PendingIntent for ConsentActivity, which stores
+ * the grant in the account's user data and answers.
  */
 final class Authenticator extends AbstractAccountAuthenticator {
     static final String TYPE = "com.example.accounts";
@@ -49,6 +52,9 @@ final class Authenticator extends AbstractAccountAuthenticator {
                     .putExtra(AccountManager.KEY_ACCOUNT_AUTHENTICATOR_RESPONSE, response));
             return b;
         }
+        if (authTokenType.startsWith("consent")) {
+            return consent(response, account, authTokenType);
+        }
         int n;
         synchronized (Authenticator.class) {
             n = ++sTokens;
@@ -60,6 +66,39 @@ final class Authenticator extends AbstractAccountAuthenticator {
                 + options.getInt(AccountManager.KEY_CALLER_UID) + ":"
                 + options.getString(AccountManager.KEY_ANDROID_PACKAGE_NAME) + ":"
                 + options.getInt(AccountManager.KEY_CALLER_PID));
+        return b;
+    }
+
+    /** The user data key of the user's grant for {@code tokenType}. */
+    static String grantKey(String tokenType) {
+        return "grant." + tokenType;
+    }
+
+    /** The token of {@code tokenType} once granted. */
+    static String consentToken(String tokenType) {
+        return "granted-" + tokenType;
+    }
+
+    private Bundle consent(AccountAuthenticatorResponse response, Account account,
+            String tokenType) {
+        Bundle b = new Bundle();
+        if (AccountManager.get(mContext).getUserData(account, grantKey(tokenType)) != null) {
+            b.putString(AccountManager.KEY_ACCOUNT_NAME, account.name);
+            b.putString(AccountManager.KEY_ACCOUNT_TYPE, account.type);
+            b.putString(AccountManager.KEY_AUTHTOKEN, consentToken(tokenType));
+            return b;
+        }
+        Intent ask = new Intent(mContext, ConsentActivity.class)
+                .putExtra(AccountManager.KEY_ACCOUNT_AUTHENTICATOR_RESPONSE, response)
+                .putExtra(AccountManager.KEY_ACCOUNT_NAME, account.name)
+                .putExtra(AccountManager.KEY_AUTHTOKEN, tokenType)
+                .setData(android.net.Uri.fromParts("identifier", tokenType, null));
+        android.app.PendingIntent target = android.app.PendingIntent.getActivity(mContext, 0,
+                ask, android.app.PendingIntent.FLAG_ONE_SHOT
+                        | android.app.PendingIntent.FLAG_CANCEL_CURRENT
+                        | android.app.PendingIntent.FLAG_IMMUTABLE);
+        b.putParcelable(AccountManager.KEY_INTENT, new Intent(mContext, RedirectActivity.class)
+                .putExtra("target", target));
         return b;
     }
 
