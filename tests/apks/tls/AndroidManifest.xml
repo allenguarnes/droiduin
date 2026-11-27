@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The TLS probe of tests/framework/tls.sh: MainActivity asks a local server for h2 through
+     each network stack Android apps use and logs what each negotiated. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.tls">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application android:label="TLS">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="com.example.tls.PROBE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
