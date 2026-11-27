@@ -38,7 +38,9 @@
 #    snapshot shows the bar (colorPrimary) with the up arrow, label title, subtitle, the "Add"
 #    action item and the overflow button; live, the up button reports android.R.id.home, the
 #    action item and an overflow item (popup over the overflow button) reach
-#    onOptionsItemSelected.
+#    onOptionsItemSelected. Headless, standalone Toolbars (-Dpopup.toolbar=1) log their
+#    children's bounds, the height of an empty (and an empty collapsible) toolbar, and how many
+#    ifRoom items get action buttons at 360 and 600 dp.
 # 5. Picker dialogs, live: the DatePickerDialog (calendar) takes a tapped day, the next month,
 #    another day and a year from its year list, and OK delivers that date; the TimePickerDialog
 #    takes an hour and a minute tapped on its clock and PM, then (again) an hour and minute
@@ -427,11 +429,31 @@ DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framew
     -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 -J-Dpopup.actionbar=1 \
     -J-Ddroiduin.snapshot="$PWD/$root/actionbar-headless.png" "$apk" > "$root/actionbar.log" 2>&1 ||
     fail "headless action bar run" "$root/actionbar.log"
-# Bar (#f5f5f5, 56 dp) over the content (#fafafa); up arrow, title, subtitle, ADD (the action
-# item's text appearance is all caps, as on Android; the first D's stem), overflow dots.
+# Bar (#f5f5f5, 56 dp) over the content (#fafafa), laid out as AOSP's Toolbar: the up arrow
+# centered in the 56 dp navigation button (its bar at y 27), the title's P stem at the 72 dp
+# inset, the subtitle under it, ADD (the action item's text appearance is all caps, as on
+# Android; the first D's stem), overflow dots.
 java "$root/Probe.java" "$root/actionbar-headless.png" 300 40 "#f5f5f5" 1 300 70 "#fafafa" 1 \
-    11 21 "#202020" 40 74 10 "#202020" 40 74 37 "#626262" 40 351 27 "#202020" 40 \
+    28 27 "#202020" 40 74 18 "#202020" 40 83 42 "#626262" 40 353 27 "#202020" 40 \
     397 21 "#202020" 40 || fail "headless action bar snapshot" "$root/actionbar.log"
+# Standalone Toolbars (ToolbarCheck), bounds as AOSP's Toolbar and ActionMenuView lay them out
+# at 420 dp: the 56 dp navigation button, the title and subtitle block at the 72 dp inset and
+# centered, two 48 dp action items and the 40 dp overflow button (24 dp icon, 6 + 10 dp
+# padding) at the end; an empty toolbar keeps its minHeight unless collapsible; five ifRoom
+# items get ActionBarPolicy's max action buttons less the overflow's slot (3 - 1 at 360 dp,
+# 4 - 1 at 600 dp).
+DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 -J-Dpopup.toolbar=1 "$apk" \
+    > "$root/toolbar.log" 2>&1 || fail "headless toolbar run" "$root/toolbar.log"
+for want in "toolbar full 420x56" "toolbar full ImageButton 0 0 56 56" \
+    "toolbar full TextView\[Title\] 72 4 112 32" "toolbar full TextView\[Subtitle\] 72 32 127 54" \
+    "toolbar full ActionMenuView 284 0 420 56" \
+    "toolbar full menu/ActionMenuItemView\[One\] 284 4 332 52" \
+    "toolbar full menu/ActionMenuItemView\[Two\] 332 4 380 52" \
+    "toolbar full menu/OverflowMenuButton\[More options\] 380 4 420 52" \
+    "toolbar empty height 56" "toolbar collapsible height 0" "toolbar actions 360dp 2 600dp 3"; do
+    grep -q "^D/Popup: $want\$" "$root/toolbar.log" || fail "toolbar: $want" "$root/toolbar.log"
+done
 bar=$root/actionbar-live.log
 cat > "$root/steps-actionbar" <<STEPS
 wait-log "^I/Window: First frame on screen" 30000

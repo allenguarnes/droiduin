@@ -27,6 +27,7 @@ import android.util.Log;
  */
 public abstract class ActionProvider {
     private static final String TAG = "ActionProvider";
+    private SubUiVisibilityListener mSubUiVisibilityListener;
     private VisibilityListener mVisibilityListener;
 
     public ActionProvider(Context context) {
@@ -64,6 +65,23 @@ public abstract class ActionProvider {
     public void onPrepareSubMenu(SubMenu subMenu) {
     }
 
+    /**
+     * Notify the system that the visibility of an action view's sub-UI such as
+     * an anchored popup has changed. This will affect how other system
+     * visibility notifications occur.
+     */
+    @droiduin.Internal
+    public void subUiVisibilityChanged(boolean isVisible) {
+        if (mSubUiVisibilityListener != null) {
+            mSubUiVisibilityListener.onSubUiVisibilityChanged(isVisible);
+        }
+    }
+
+    @droiduin.Internal
+    public void setSubUiVisibilityListener(SubUiVisibilityListener listener) {
+        mSubUiVisibilityListener = listener;
+    }
+
     public void setVisibilityListener(VisibilityListener listener) {
         if (mVisibilityListener != null) {
             Log.w(TAG, "setVisibilityListener: Setting a new ActionProvider.VisibilityListener " +
@@ -75,5 +93,10 @@ public abstract class ActionProvider {
 
     public interface VisibilityListener {
         public void onActionProviderVisibilityChanged(boolean isVisible);
+    }
+
+    @droiduin.Internal
+    public interface SubUiVisibilityListener {
+        public void onSubUiVisibilityChanged(boolean isVisible);
     }
 }
