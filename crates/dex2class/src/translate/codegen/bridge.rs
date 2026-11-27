@@ -271,7 +271,7 @@ impl Translator<'_> {
     }
 
     /// Whether dex type `ty` is class `of` or an app class extending it.
-    fn app_subclass(&self, ty: u32, of: u32) -> bool {
+    pub(super) fn app_subclass(&self, ty: u32, of: u32) -> bool {
         if ty == of {
             return true;
         }
@@ -282,6 +282,39 @@ impl Translator<'_> {
             (Some(c), Some(of)) => self.app_chain_reaches(c, of),
             _ => false,
         }
+    }
+
+    /// Whether instance method `method` resolves, walking app classes up from the class it
+    /// names, to one no subclass overrides (final, or of a final class) that class `def` may
+    /// call with `invokevirtual` on a receiver of any class: public, or in `def`'s package
+    /// (the JVM checks a protected receiver only across packages, JVMS §4.10.1.8). Virtual
+    /// dispatch then runs that method whatever the receiver, as `invoke-super` does.
+    pub(super) fn final_app_method(&self, def: &ClassDef, method: u32) -> bool {
+        let d = self.dex;
+        let r = MemberRef::Method(method);
+        let Some(mut c) = self
+            .app
+            .class_of(self.dex_index, d.methods[method as usize].class)
+        else {
+            return false;
+        };
+        for _ in 0..64 {
+            let (i, decl) = self.app.def(c);
+            let dx = &self.app.dexes[i];
+            if let Some(flags) = declares(d, r, dx, decl) {
+                let (flags, class) = (flags as u16, decl.access as u16);
+                let sealed = (flags | class) & access::FINAL != 0;
+                let instance = flags & (access::STATIC | access::PRIVATE) == 0;
+                let callable = flags & access::PUBLIC != 0
+                    || package(type_bytes(dx, decl.ty)) == package(type_bytes(d, def.ty));
+                return sealed && instance && callable;
+            }
+            match self.app.superclass(c) {
+                Some(s) => c = s,
+                None => return false,
+            }
+        }
+        false
     }
 
     /// Whether app class `c`'s superclass chain reaches app class `of`.

@@ -27,10 +27,15 @@ use std::{
     cell::RefCell,
     ffi::c_void,
     os::fd::{AsRawFd, FromRawFd as _, OwnedFd},
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
 };
 
 use jni::{
-    JNIEnv, NativeMethod,
+    JNIEnv, JavaVM, NativeMethod,
     objects::{GlobalRef, JClass, JIntArray, JObject, JStaticMethodID, JString, JValue},
     signature::{Primitive, ReturnType},
     sys::{jboolean, jint, jintArray, jlong, jobjectArray, jsize, jvalue},
@@ -92,6 +97,7 @@ struct Upcalls {
     text_input: JStaticMethodID,
     back: JStaticMethodID,
     app_info: JStaticMethodID,
+    main_stack: JStaticMethodID,
 }
 
 fn i(v: impl TryInto<i32>) -> jvalue {
@@ -130,6 +136,7 @@ impl Upcalls {
             outputs: id("onOutputs", "()V")?,
             back: id("onBack", "(I)V")?,
             app_info: id("onAppInfo", "(I)V")?,
+            main_stack: id("logMainStack", "()V")?,
             text_input: id(
                 "onTextInput",
                 "(ILjava/lang/String;IILjava/lang/String;II)V",
@@ -627,6 +634,9 @@ extern "system" fn connect(
     lp.set_before_wait(Some(Box::new(|env, _| pump(env))));
     super::egl::set_connection(display.connection().clone());
     clipboard::attach(Some(display.selection()));
+    if let Ok(vm) = env.get_java_vm() {
+        let _ = MAIN_STACK.set((vm, up.class.clone(), up.main_stack));
+    }
     CONN.set(Some(Conn {
         display,
         up,
@@ -634,6 +644,48 @@ extern "system" fn connect(
         watch,
     }));
     1
+}
+
+/// `Bridge.logMainStack` and the VM to call it in, from the first `nConnect`.
+static MAIN_STACK: OnceLock<(JavaVM, GlobalRef, JStaticMethodID)> = OnceLock::new();
+/// A [`log_main_stack`] thread runs.
+static LOGGING_STACK: AtomicBool = AtomicBool::new(false);
+
+/// Logs the main thread's stack (`Bridge.logMainStack`) while it does not respond, as
+/// Android's ANR traces keep it. The call runs on a thread of its own, so the caller (the
+/// Wayland reader, the not-responding prompt's watchdog) never waits on the VM; one at a time,
+/// and nothing before the display connected.
+pub(crate) fn log_main_stack() {
+    let Some((vm, class, method)) = MAIN_STACK.get() else {
+        return;
+    };
+    if LOGGING_STACK.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let spawned = thread::Builder::new()
+        .name("main-stack".into())
+        .spawn(move || {
+            if let Ok(mut env) = vm.attach_current_thread() {
+                let class: &JClass = class.as_obj().into();
+                // SAFETY: `method` is `static void logMainStack()` of `class`.
+                let r = unsafe {
+                    env.call_static_method_unchecked(
+                        class,
+                        *method,
+                        ReturnType::Primitive(Primitive::Void),
+                        &[],
+                    )
+                };
+                if r.is_err() {
+                    let _ = env.exception_describe();
+                    let _ = env.exception_clear();
+                }
+            }
+            LOGGING_STACK.store(false, Ordering::Release);
+        });
+    if spawned.is_err() {
+        LOGGING_STACK.store(false, Ordering::Release);
+    }
 }
 
 extern "system" fn disconnect(_: JNIEnv, _: JClass) {

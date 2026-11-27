@@ -11,7 +11,7 @@ pub mod translate;
 
 /// Version of the translator's output: bump it when translated classes change, so cached
 /// translations are redone.
-pub const TRANSLATOR_VERSION: u32 = 25;
+pub const TRANSLATOR_VERSION: u32 = 26;
 
 use std::fmt;
 

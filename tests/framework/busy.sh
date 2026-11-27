@@ -3,8 +3,8 @@
 # 10 s (first click) while wl-inject floods pointer motion and clicks in a headless cage. The
 # display's reader thread keeps draining the socket, so cage never disconnects the app; once
 # unblocked, the app gets the clicks in order, the motion coalesced (a few hover moves for
-# the 6000 sent), logs the stall once as "not responding", and still renders (the
-# fourth click turns the window green).
+# the 6000 sent), logs the stall once as "not responding" with the main thread's stack (in
+# the click handler's sleep), and still renders (the fourth click turns the window green).
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none
@@ -85,4 +85,6 @@ hovers=$(grep '^D/Busy: click [2-4] ' "$log" | sed 's/.* hovers //' | awk '{ n +
 [ "$hovers" -ge 1 ] && [ "$hovers" -le 30 ] || fail "$hovers hover moves for 6000 (want 1 to 30)"
 anr=$(grep -c '^W/droiduin: com.example.interactive not responding (main thread busy [5-9] s)$' "$log" || true)
 [ "$anr" = 1 ] || fail "$anr 'not responding' lines (want 1)"
-echo "ok: busy (10 s stall survived; 4 clicks in order; 6000 moves coalesced to $hovers; ANR logged once; at most $queued bytes queued)"
+sed -n '/^W\/droiduin: main thread stack (TIMED_WAITING):$/,/MainActivity/p' "$log" |
+    grep -q 'at android\.os\.SystemClock\.sleep' || fail "no main thread stack in the sleep"
+echo "ok: busy (10 s stall survived; 4 clicks in order; 6000 moves coalesced to $hovers; ANR logged once, with the main thread's stack; at most $queued bytes queued)"

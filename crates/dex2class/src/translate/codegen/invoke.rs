@@ -30,8 +30,16 @@ impl Gen<'_, '_> {
         let m = d.methods[method as usize];
         let p = &d.protos[m.proto as usize];
         let init = kind == InvokeKind::Direct && d.strings[m.name as usize] == b"<init>";
+        let as_virtual = kind == InvokeKind::Super && self.super_as_virtual(pre, args[0], method);
+        let kind = if as_virtual {
+            InvokeKind::Virtual
+        } else {
+            kind
+        };
         if kind != InvokeKind::Static {
-            if init {
+            if as_virtual {
+                self.load_super_receiver(pre, args[0], m.class);
+            } else if init {
                 // Uninitialized: never cast.
                 self.load(REF, args[0]);
             } else if matches!(kind, InvokeKind::Direct | InvokeKind::Super) {
@@ -129,7 +137,8 @@ impl Gen<'_, '_> {
     /// stays); a private method's receiver may also be typed as a supertype after a join.
     /// At run time that receiver is the former `this`, so the cast holds. A receiver of
     /// another class would throw `ClassCastException` here, where ART runs the super
-    /// implementation on it: no JVM instruction or method handle makes that call.
+    /// implementation on it: no JVM instruction or method handle makes that call, unless
+    /// the method is final ([`Self::super_as_virtual`]).
     fn load_special_receiver(&mut self, pre: &[RegType], r: Reg) {
         let ty = self.def.ty;
         match Self::ref_type(pre, r) {
@@ -138,6 +147,34 @@ impl Gen<'_, '_> {
                 self.c.checkcast(internal(&self.dex.type_desc(ty)));
             }
             _ => self.load_ref(pre, r, ty),
+        }
+    }
+
+    /// Whether an `invoke-super` of `method` on receiver `r` becomes an `invokevirtual`: its
+    /// receiver is not known to be of the current class, and the app method it resolves to
+    /// is final ([`Translator::final_app_method`]), so virtual dispatch runs the same method.
+    /// R8 makes such calls on another object of the superclass when it inlines a final
+    /// method's call into a subclass (Google Maps' `ajhb.r` runs `invoke-super` of
+    /// `ajhc.c` on an argument it checked to be an `ajhc`), where `invokespecial` would need
+    /// a cast to the current class that fails.
+    fn super_as_virtual(&self, pre: &[RegType], r: Reg, method: u32) -> bool {
+        let foreign = match Self::ref_type(pre, r) {
+            RefType::Known(ty) => !self.t.app_subclass(ty.0, self.def.ty),
+            RefType::Null | RefType::UninitThis => false,
+            _ => true,
+        };
+        foreign && self.t.final_app_method(self.def, method)
+    }
+
+    /// Loads the receiver of an `invoke-super` that [`Self::super_as_virtual`] turns into an
+    /// `invokevirtual` of class `ty`'s method, cast to `ty` unless its type is `ty` or an app
+    /// class extending it: ART's verifier lets `invoke-super` take a receiver of a supertype.
+    fn load_super_receiver(&mut self, pre: &[RegType], r: Reg, ty: u32) {
+        self.load(REF, r);
+        match Self::ref_type(pre, r) {
+            RefType::Known(from) if self.t.app_subclass(from.0, ty) => {}
+            RefType::Null => {}
+            _ => self.c.checkcast(internal(&self.dex.type_desc(ty))),
         }
     }
 

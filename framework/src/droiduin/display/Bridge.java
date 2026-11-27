@@ -13,7 +13,7 @@ import droiduin.view.ViewRoot;
  * in the main Looper's epoll; when it is readable, the Looper's {@code nativePollOnce} reads
  * the events and calls the static {@code on*} methods below, which route them to their
  * {@link Surface}: an Activity {@link Window} or a {@link SubWindow}. All calls happen on the
- * main thread.
+ * main thread, but {@link #logMainStack}.
  *
  * <p>Input goes through the app's window stack ({@link WindowManagerGlobal}) first, as
  * Android's input dispatcher does: keys go to the topmost focusable window, whichever surface
@@ -468,6 +468,49 @@ final class Bridge {
             final long now = SystemClock.uptimeMillis();
             key(w, true, KeyEvent.KEYCODE_BACK, 0, now);
             key(w, false, KeyEvent.KEYCODE_BACK, 0, now);
+        }
+    }
+
+    /** Frames per thread in {@link #logMainStack}'s other threads. */
+    private static final int OTHER_FRAMES = 16;
+
+    /**
+     * Logs the main thread's stack while it does not respond, as Android's ANR traces keep
+     * it; called by the natives on a thread of their own when the main thread stalls past the
+     * threshold, and when the not-responding prompt shows. When the main thread waits (for a
+     * lock, a future, or in native code), the other threads' stacks follow: one of them holds
+     * what it waits for.
+     */
+    private static void logMainStack() {
+        Thread main = Looper.getMainLooper().getThread();
+        StackTraceElement[] stack = main.getStackTrace();
+        Thread.State state = main.getState();
+        StringBuilder sb = new StringBuilder("main thread stack (").append(state).append("):");
+        append(sb, stack, stack.length);
+        boolean waits = state != Thread.State.RUNNABLE
+                || stack.length > 0 && stack[0].isNativeMethod();
+        if (waits) {
+            for (java.util.Map.Entry<Thread, StackTraceElement[]> e
+                    : Thread.getAllStackTraces().entrySet()) {
+                Thread t = e.getKey();
+                if (t == main || t == Thread.currentThread() || e.getValue().length == 0) {
+                    continue;
+                }
+                sb.append("\n\"").append(t.getName()).append("\" (").append(t.getState())
+                        .append("):");
+                append(sb, e.getValue(), OTHER_FRAMES);
+            }
+        }
+        Log.w("droiduin", sb.toString());
+    }
+
+    private static void append(StringBuilder sb, StackTraceElement[] stack, int max) {
+        int n = Math.min(stack.length, max);
+        for (int i = 0; i < n; i++) {
+            sb.append("\n\tat ").append(stack[i]);
+        }
+        if (n < stack.length) {
+            sb.append("\n\t... ").append(stack.length - n).append(" more");
         }
     }
 

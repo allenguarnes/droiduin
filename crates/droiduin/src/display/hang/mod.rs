@@ -769,6 +769,7 @@ fn log_shown(window: WindowId, reason: Reason) {
         Reason::Close => "still running after close",
     };
     eprintln!("W/droiduin: window {window}: not-responding prompt shown ({why})");
+    crate::natives::display::log_main_stack();
 }
 
 /// Ends the app now: every process of it, through the supervisor, else this one.
