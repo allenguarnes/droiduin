@@ -25,6 +25,9 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/media/audiofx/EqualizerEngine.java  frameworks/av media/libeffects/lvm/wrapper/Bundle/EffectBundle.cpp, EffectBundle.h
   framework/src/android/media/audiofx/StrengthEngine.java   frameworks/av media/libeffects/lvm/wrapper/Bundle/EffectBundle.cpp, EffectBundle.h
   framework/src/android/media/audiofx/ReverbEngine.java     frameworks/av media/libeffects/lvm/wrapper/Reverb/EffectReverb.cpp
+  framework/src/android/provider/CloudMediaProvider.java    frameworks/base core/java/android/provider/CloudMediaProvider.java
+  framework/src/android/provider/CloudMediaProviderContract.java  frameworks/base core/java/android/provider/CloudMediaProviderContract.java
+  framework/src/dalvik/system/VMStack.java                  libcore dalvik/src/main/java/dalvik/system/VMStack.java
   framework/src/android/os/Looper.java                      frameworks/base core/java/android/os/Looper.java
   framework/src/android/os/Handler.java                     frameworks/base core/java/android/os/Handler.java
   framework/src/android/os/Message.java                     frameworks/base core/java/android/os/Message.java
