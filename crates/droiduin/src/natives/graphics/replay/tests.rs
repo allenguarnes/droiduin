@@ -191,6 +191,74 @@ fn draws_images_from_the_object_table() {
     assert_eq!(render_with(&bad.0, &[None]).0, Err(Malformed { offset: 0 }));
 }
 
+/// A fill paint in `slot` with `flags` whose shader is image 0 (`halves`) scaled 8x, of
+/// BitmapShader filter mode `mode`.
+fn image_shader_paint(o: &mut Ops, slot: u32, flags: i32, mode: i32) {
+    let typeface = text::typeface_id("sans-serif", 400, false).unwrap();
+    o.op(op::PAINT, slot)
+        .i(0xFF000000u32 as i32)
+        .i(flags)
+        .i(0)
+        .f(0.0)
+        .f(4.0);
+    o.f(20.0).f(1.0).f(0.0).f(0.0).i(typeface).i(0);
+    // Image shader: object 0, clamp, clamp, mode, no anisotropy, an 8x scale.
+    o.i(4).i(0).i(0).i(0).i(mode).i(0).i(1);
+    for v in [8.0, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0, 1.0] {
+        o.f(v);
+    }
+    o.i(0).f(0.0).i(0).i(0);
+}
+
+#[test]
+fn bitmap_shaders_sample_by_filter_mode_or_the_paint() {
+    // Rows of 16 px: default mode without FILTER_BITMAP_FLAG, default with it, nearest with
+    // it, linear without it. The image's seam is at x 16 (red | blue).
+    let mut o = Ops::default();
+    for (i, (flags, mode)) in [(0, 0), (2, 0), (2, 1), (0, 2)].into_iter().enumerate() {
+        image_shader_paint(&mut o, i as u32, flags, mode);
+        let y = 16.0 * i as f32;
+        o.op(op::DRAW_RECT, i as u32)
+            .f(0.0)
+            .f(y)
+            .f(32.0)
+            .f(y + 16.0);
+    }
+    let (r, px) = render_with(&o.0, &[Some(halves())]);
+    assert_eq!(r, Ok(()));
+    let mixed = |c: u32| c >> 16 & 0xFF > 0x20 && c & 0xFF > 0x20;
+    // Just left of the seam: nearest is pure red, bilinear mixes in blue.
+    let at = |row: usize| px[(16 * row + 8) * 64 + 15];
+    assert_eq!(
+        at(0),
+        0xFFFF0000,
+        "default mode, paint not filtering: nearest"
+    );
+    assert!(mixed(at(1)), "default mode, filtering paint: {:08x}", at(1));
+    assert_eq!(at(2), 0xFFFF0000, "nearest mode ignores the paint");
+    assert!(mixed(at(3)), "linear mode ignores the paint: {:08x}", at(3));
+}
+
+#[test]
+fn runtime_shaders_draw_with_unset_children() {
+    // RippleShader's pattern: an unset mask child, sampled only in a branch not taken.
+    let src = "uniform float in_hasMask; uniform shader in_shader;\n\
+               vec4 main(vec2 p) {\n\
+                 float mask = in_hasMask == 1. ? in_shader.eval(p).a : 1.;\n\
+                 return vec4(0, 0, 1, 1) * mask;\n\
+               }";
+    let id = crate::natives::graphics::runtime_effect::compile(src).unwrap();
+    let mut o = Ops::default();
+    o.paint_head(0, 0xFF000000);
+    // Runtime shader: the effect, no matrix, one uniform word (0.0), the child unset.
+    o.i(7).i(id as i32).i(0).i(1).f(0.0).i(0);
+    o.i(0).f(0.0).i(0).i(0);
+    o.op(op::DRAW_RECT, 0).f(0.0).f(0.0).f(64.0).f(64.0);
+    let (r, px) = render(&o.0);
+    assert_eq!(r, Ok(()));
+    assert_eq!(px[32 * 64 + 32], 0xFF0000FF);
+}
+
 /// Replays `frame` onto a 64x64 surface; returns the result and ARGB pixels.
 #[test]
 fn draws_node_shadows_only_in_reorder_sections() {

@@ -47,7 +47,11 @@ public class Canvas {
     private int mZCount;
     private int[] mZNodes = new int[4];
     private float[] mZMatrices = new float[36];
+    /** The draw filter applied to paints (null when none or a no-op), and the one set. */
     private DrawFilter mDrawFilter;
+    private DrawFilter mFilterSet;
+    /** A paint with the draw filter applied; made on first use. */
+    private Paint mFilterPaint;
     private final float[] mTmp = new float[9];
 
     /** Draws go to {@link #mBitmap} (or nowhere), not into a frame's list. */
@@ -243,10 +247,12 @@ public class Canvas {
         }
     }
 
+    /** Null bounds are the local clip bounds, as AOSP. */
     public int saveLayer(RectF bounds, Paint paint) {
-        return bounds == null
-                ? layer(false, 0, 0, 0, 0, paint)
-                : layer(true, bounds.left, bounds.top, bounds.right, bounds.bottom, paint);
+        if (bounds == null) {
+            bounds = new RectF(getClipBounds());
+        }
+        return layer(bounds.left, bounds.top, bounds.right, bounds.bottom, paint);
     }
 
     @Deprecated
@@ -255,19 +261,21 @@ public class Canvas {
     }
 
     public int saveLayer(float left, float top, float right, float bottom, Paint paint) {
-        return layer(true, left, top, right, bottom, paint);
+        return layer(left, top, right, bottom, paint);
     }
 
     @Deprecated
     public int saveLayer(float left, float top, float right, float bottom, Paint paint,
             int saveFlags) {
-        return layer(true, left, top, right, bottom, paint);
+        return layer(left, top, right, bottom, paint);
     }
 
+    /** Null bounds are the local clip bounds, as AOSP. */
     public int saveLayerAlpha(RectF bounds, int alpha) {
-        return bounds == null
-                ? layerAlpha(false, 0, 0, 0, 0, alpha)
-                : layerAlpha(true, bounds.left, bounds.top, bounds.right, bounds.bottom, alpha);
+        if (bounds == null) {
+            bounds = new RectF(getClipBounds());
+        }
+        return layerAlpha(bounds.left, bounds.top, bounds.right, bounds.bottom, alpha);
     }
 
     @Deprecated
@@ -276,46 +284,42 @@ public class Canvas {
     }
 
     public int saveLayerAlpha(float left, float top, float right, float bottom, int alpha) {
-        return layerAlpha(true, left, top, right, bottom, alpha);
+        return layerAlpha(left, top, right, bottom, alpha);
     }
 
     @Deprecated
     public int saveLayerAlpha(float left, float top, float right, float bottom, int alpha,
             int saveFlags) {
-        return layerAlpha(true, left, top, right, bottom, alpha);
+        return layerAlpha(left, top, right, bottom, alpha);
     }
 
-    private int layer(boolean hasBounds, float l, float t, float r, float b, Paint paint) {
+    private int layer(float l, float t, float r, float b, Paint paint) {
         synchronized (mLock) {
             int slot = paint == null ? 0 : slot(paint) + 1;
             push();
-            if (hasBounds) {
-                clipDevice(l, t, r, b, true);
-            }
+            clipDevice(l, t, r, b, true);
             DisplayList dl = mList;
             dl.op(Op.SAVE_LAYER, slot, 20);
             dl.f(l);
             dl.f(t);
             dl.f(r);
             dl.f(b);
-            dl.i(hasBounds ? 1 : 0);
+            dl.i(1);
             return mSaveCount - 1;
         }
     }
 
-    private int layerAlpha(boolean hasBounds, float l, float t, float r, float b, int alpha) {
+    private int layerAlpha(float l, float t, float r, float b, int alpha) {
         synchronized (mLock) {
             push();
-            if (hasBounds) {
-                clipDevice(l, t, r, b, true);
-            }
+            clipDevice(l, t, r, b, true);
             DisplayList dl = mList;
             dl.op(Op.SAVE_LAYER_ALPHA, 0, 24);
             dl.f(l);
             dl.f(t);
             dl.f(r);
             dl.f(b);
-            dl.i(hasBounds ? 1 : 0);
+            dl.i(1);
             dl.i(Math.min(Math.max(alpha, 0), 255));
             return mSaveCount - 1;
         }
@@ -1027,7 +1031,7 @@ public class Canvas {
         synchronized (mLock) {
             bitmap.checkDrawable();
             DisplayList list = mList;
-            int s = paint == null ? 0 : slot(paint) + 1;
+            int s = imageSlot(paint);
             int obj = list.object(bitmap);
             list.op(Op.DRAW_IMAGE_RECT, s, 36);
             list.i(obj);
@@ -1062,7 +1066,7 @@ public class Canvas {
         synchronized (mLock) {
             bitmap.checkDrawable();
             DisplayList dl = mList;
-            int s = paint == null ? 0 : slot(paint) + 1;
+            int s = imageSlot(paint);
             int obj = dl.object(bitmap);
             dl.op(Op.DRAW_IMAGE_LATTICE, s, 28 + 4 * (nx + ny));
             dl.i(obj);
@@ -1079,8 +1083,45 @@ public class Canvas {
 
     // ---- paints ----
 
-    /** The list's slot for {@code paint}, writing a PAINT op first when it is new or changed. */
+    /**
+     * The slot + 1 of an image draw's paint, or 0 for none; under a draw filter a missing
+     * paint is a default one ({@code Paint()} in hwui, no flags) with the filter applied.
+     */
+    private int imageSlot(Paint paint) {
+        if (paint == null) {
+            if (mDrawFilter == null) {
+                return 0;
+            }
+            if (mFilterPaint == null) {
+                mFilterPaint = new Paint();
+            }
+            mFilterPaint.reset();
+            mFilterPaint.setFlags(0);
+            paint = mFilterPaint;
+        }
+        return slot(paint) + 1;
+    }
+
+    /**
+     * The list's slot for {@code paint} (with the draw filter applied), writing a PAINT op first
+     * when it is new or changed.
+     */
     private int slot(Paint paint) {
+        DrawFilter filter = mDrawFilter;
+        if (filter != null) {
+            int flags = paint.getFlags();
+            int filtered = filter.filterFlags(flags);
+            if (filtered != flags) {
+                if (mFilterPaint == null) {
+                    mFilterPaint = new Paint();
+                }
+                if (mFilterPaint != paint) {
+                    mFilterPaint.set(paint);
+                }
+                mFilterPaint.setFlags(filtered);
+                paint = mFilterPaint;
+            }
+        }
         DisplayList dl = mList;
         int s = dl.paintSlot(paint, paint.version());
         if (s < 0) {
@@ -1114,9 +1155,27 @@ public class Canvas {
         }
     }
 
-    // Not implemented yet.
-    public void concat(android.graphics.Matrix44 p0) {
-        throw new droiduin.NotImplemented("android.graphics.Canvas#concat(android.graphics.Matrix44)");
+    /**
+     * Pre-concatenates a 4x4 matrix ({@link Op#CONCAT_44}, as hwui's {@code SkM44::RowMajor});
+     * the mirrored 3x3 matrix takes its x, y and w rows and columns, as Skia's
+     * {@code SkM44::asM33}. ponytail: a bitmap canvas's state log keeps only that 3x3, so a
+     * 3D transform loses its z terms after the canvas flushes (a pixel read mid-drawing).
+     */
+    public void concat(android.graphics.Matrix44 m) {
+        if (m == null) {
+            return;
+        }
+        synchronized (mLock) {
+            float[] a = m.mBackingArray;
+            float[] t = mTmp;
+            t[0] = a[0]; t[1] = a[1]; t[2] = a[3];
+            t[3] = a[4]; t[4] = a[5]; t[5] = a[7];
+            t[6] = a[12]; t[7] = a[13]; t[8] = a[15];
+            Matrix.multiply(mMatrix, t, mMatrix);
+            DisplayList dl = mList;
+            dl.op(Op.CONCAT_44, 0, 64);
+            dl.floats(a, 0, 16);
+        }
     }
     /** Ends a reorder section ({@link #enableZ}): its REORDER_END op, patched into its begin. */
     public void disableZ() {
@@ -1209,7 +1268,7 @@ public class Canvas {
                 image.checkDrawable();
             }
             DisplayList dl = mList;
-            int s = paint == null ? 0 : slot(paint) + 1;
+            int s = imageSlot(paint);
             int obj = image == null ? -1 : dl.object(image);
             int flags = (texs != null ? 1 : 0) | (colors != null ? 2 : 0);
             int bytes = 20 + 8 * n + (texs != null ? 8 * n : 0) + (colors != null ? 4 * n : 0)
@@ -1578,7 +1637,7 @@ public class Canvas {
         dl.i(-1);
     }
     public android.graphics.DrawFilter getDrawFilter() {
-        return mDrawFilter;
+        return mFilterSet;
     }
     /** AOSP's software canvas limit (Skia's), for every canvas here. */
     public int getMaximumBitmapHeight() {
@@ -1588,9 +1647,13 @@ public class Canvas {
         return MAXIMUM_BITMAP_SIZE;
     }
     private static final int MAXIMUM_BITMAP_SIZE = 32766;
-    /** Stored only: paint flag overrides of a draw filter are not applied. */
+    /**
+     * Applied to every paint recorded from now on (bitmaps drawn without a paint draw with a
+     * default one under a filter), as hwui's {@code SkiaCanvas::filterPaint}.
+     */
     public void setDrawFilter(android.graphics.DrawFilter p0) {
-        mDrawFilter = p0;
+        mDrawFilter = p0 == null || p0.isNoOp() ? null : p0;
+        mFilterSet = p0;
     }
     /** AOSP order (Skia's): ordinals are the replay's vertex modes. */
     public enum VertexMode {

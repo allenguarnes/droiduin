@@ -10,7 +10,8 @@
 # survey's bound is 98%, but LibreSudoku's first frame is a sparse home screen, 98.7% its
 # background, drawn before its settings load and it switches to the welcome screen.) Then
 # LibreSudoku runs live in a headless cage through tools/wl-inject (420x900, density 1): the
-# welcome screen (Start button, sudoku grid lines), Start (a click) to the home screen with
+# welcome screen (Start button, sudoku grid lines), Start held (its press ripple tints it), then
+# released (a click) to the home screen with
 # its navigation bar, Play to the game's quick tour dialog, "Got it" to the game (its number
 # pad; the game may resume or stay paused, the board then blurred by a RenderEffect under a
 # resume button casting a render node shadow, depending on timing), Back home, the Statistics tab, whose
@@ -105,7 +106,13 @@ wait 2500
 screenshot $d/welcome.png
 expect-pixel 190 639 #475d92 12
 expect-pixel 16 400 #b9b7c0 24
-click 209 639
+# Held: the press ripple (a RippleDrawable through RippleHostView) has spread over the
+# button, onPrimary at 10% over primary.
+down 209 639
+wait 400
+screenshot $d/pressed.png
+expect-pixel 190 639 #596c9c 6
+up
 wait 2500
 screenshot $d/home.png
 expect-pixel 120 880 #eeedf4 6
@@ -167,4 +174,4 @@ fi
 if [ -f "$rank" ]; then
     headless rankmyfavs "$rank" com.dessalines.rankmyfavs
 fi
-echo "ok: compose (LibreSudoku snapshot, welcome, Start click, game, tab, wheel and drag scroll, popup, dialog typing)"
+echo "ok: compose (LibreSudoku snapshot, welcome, Start press ripple and click, game, tab, wheel and drag scroll, popup, dialog typing)"

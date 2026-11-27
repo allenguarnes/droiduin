@@ -9,8 +9,9 @@
 # vectors (rotation, trim, path morph, color) rendered at 0/50/100% and with animator
 # duration scale 0 (one frame lands on the end); every animatable vector attribute at 50%
 # (read back through the nodes' Property objects), no invalidation during a start delay, and
-# a clip path morph, fill alpha and stroke width in pixels; a ripple mid-enter, after
-# its exit and focused; the framework checkbox <animated-selector> from unchecked to checked;
+# a clip path morph, fill alpha and stroke width in pixels; Android 12+'s patterned ripple
+# on a hardware canvas mid-enter (a soft-edged wave), mid-exit, after its exit and focused,
+# and the Material Button background's pressed (kept inside its shape by the content mask); the framework checkbox <animated-selector> from unchecked to checked;
 # framework CheckBox, RadioButton and Switch widgets clicked: mid-animation pixels differ from
 # the start and the end, and the end equals a twin checked before attaching and a CheckBox
 # checked in XML, both already at their end on the first frame (attaching jumps drawables);
@@ -22,8 +23,9 @@
 # animations drawn through a parent (translate with fillAfter, alpha on a hidden view with a
 # listener, duration scale 0, an inflated <set>) and their per-frame allocation; the
 # frame requests of the idle app; and no allocation in steady animation frames. Pixels are
-# probed in PNGs replayed in the app (Debug.renderPng). Then a live phase clicks a framework
-# CheckBox in a headless cage through tools/wl-inject and compares screenshots (see below).
+# probed in PNGs replayed in the app (Debug.renderPng). Then a live phase checks that View.onDraw
+# gets a hardware-accelerated canvas, clicks a framework CheckBox in a headless cage through
+# tools/wl-inject and compares screenshots (see below).
 # Prints the app's timings.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -131,13 +133,17 @@ D/Animation: probe fill alpha 0% blue=ff0000ff 50% half blue=true
 D/Animation: probe stroke 0% at 16 = ffffffff
 D/Animation: probe stroke 50% at 16 = ff000000
 D/Animation: probe stroke 50% at 17 = ffffffff
+D/Animation: ripple canvas accelerated=true
 D/Animation: ripple invalidations pressed=true after exit=0
-D/Animation: probe ripple mid hotspot = ff0000ff
-D/Animation: probe ripple mid center = ff0000ff
-D/Animation: probe ripple mid far corner = ffffffff
-D/Animation: probe ripple exit 50% blue=true red=127
+D/Animation: ripple mid core blue=true opaque=true
+D/Animation: ripple mid soft edge=true corner fainter=true
+D/Animation: ripple mid gradient shades>20=true
+D/Animation: ripple exit fading blue=true red~149=true
 D/Animation: probe ripple exited center = ffffffff
-D/Animation: probe ripple focus center blue=true red=102 (60%: ~102)
+D/Animation: ripple focus center blue=true red=204 (20%: ~204)
+D/Animation: button ripple RippleDrawable normal=ffd6d7d7 pressed red~171=true
+D/Animation: probe button ripple inset normal = ffffffff
+D/Animation: probe button ripple inset pressed = ffffffff
 D/Animation: checkbox AnimatedStateListDrawable 64x64
 D/Animation: checkbox unchecked shows VectorDrawable; checked changed=true shows AnimatedVectorDrawable running=true
 D/Animation: checkbox after transition running=false
@@ -203,8 +209,9 @@ move 10 10
 wait 1200
 screenshot $live/mid.png
 wait-log "^D/Animation: live animated frames=" 20000
-# The press ripple and hover highlight behind the box fade out (also 10 times slower).
-wait 3000
+# The press ripple (Android 12+'s: a 450 ms enter, then a 375 ms exit) and hover highlight
+# behind the box fade out, also 10 times slower: gone 8.25 s after the click.
+wait 8000
 screenshot $live/end.png
 key Escape
 wait-exit 30000
@@ -245,6 +252,10 @@ JAVA
 region() {
     java "$live/Region.java" "$live/$1.png" "$2" 200 "$live/$3.png" "$4" 200 32 32
 }
+if ! grep -q '^D/Animation: live onDraw accelerated=true$' "$live/app.log"; then
+    echo "FAIL: live: View.onDraw's canvas is not hardware accelerated" >&2
+    exit 1
+fi
 frames=$(sed -n 's/^D\/Animation: live animated frames=//p' "$live/app.log")
 got="mid vs start $(region mid 200 start 200), mid vs end $(region mid 200 end 200)"
 got="$got, end vs twin $(region end 200 end 400)"
