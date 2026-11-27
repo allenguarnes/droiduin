@@ -111,7 +111,21 @@ public final class Bundle extends android.os.BaseBundle implements java.lang.Clo
         return typed(p0, android.os.Parcelable[].class);
     }
     public <T> T[] getParcelableArray(String p0, Class<T> p1) {
-        return (T[]) typed(p0, Object[].class);
+        java.util.Objects.requireNonNull(p1);
+        Object[] a = typed(p0, Object[].class);
+        if (a == null || p1.isAssignableFrom(a.getClass().getComponentType())) {
+            return (T[]) a;
+        }
+        // AOSP reads it as an array of the item class (a Parcelable[] from another process
+        // as an Account[]); an item of another class is a type mismatch (null).
+        T[] typedArray = (T[]) java.lang.reflect.Array.newInstance(p1, a.length);
+        for (int i = 0; i < a.length; i++) {
+            if (a[i] != null && !p1.isInstance(a[i])) {
+                return null;
+            }
+            typedArray[i] = (T) a[i];
+        }
+        return typedArray;
     }
     @Deprecated public <T extends android.os.Parcelable> java.util.ArrayList<T> getParcelableArrayList(String p0) {
         return (java.util.ArrayList<T>) typed(p0, java.util.ArrayList.class);

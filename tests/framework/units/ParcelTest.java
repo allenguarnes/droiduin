@@ -130,6 +130,13 @@ public class ParcelTest {
         check(r.keySet().equals(b.keySet()), "bundle keys");
         p.recycle();
 
+        // A Parcelable[] read back is an array of the asked class (GmsCore's Account[]).
+        b = new Bundle();
+        b.putParcelableArray("a", new Parcelable[] {new Point(5, "five"), null});
+        Point[] points = b.getParcelableArray("a", Point.class);
+        check(points.length == 2 && points[0].x == 5 && points[1] == null, "typed array");
+        check(b.getParcelableArray("a", Bundle.class) == null, "mistyped array");
+
         PersistableBundle pb = new PersistableBundle();
         pb.putLong("l", 5L);
         java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
