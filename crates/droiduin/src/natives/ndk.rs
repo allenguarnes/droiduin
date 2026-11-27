@@ -7,7 +7,14 @@
 //! surfaces, the app's EGL and Wayland display, the main message loop),
 //! [`ndk::shim::Platform`].
 
-use std::{ffi::c_void, os::fd::RawFd, path::Path, ptr, sync::Mutex, time::Instant};
+use std::{
+    ffi::c_void,
+    os::fd::RawFd,
+    path::Path,
+    ptr,
+    sync::{Mutex, Once},
+    time::Instant,
+};
 
 use jni::{
     JNIEnv, NativeMethod,
@@ -40,9 +47,6 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         Err(e) => return Err(e),
     }
     let vm = env.get_java_vm()?;
-    if let Err(e) = ndk::jni_env::install(vm.get_java_vm_pointer()) {
-        eprintln!("W/droiduin: ART JNI names unavailable: {e}");
-    }
     ndk::shim::set_vm(vm);
     ndk::shim::set_platform(ndk::shim::Platform {
         subsurface: super::surface::subsurface,
@@ -159,6 +163,22 @@ fn throw_link_error(env: &mut JNIEnv, msg: &str) {
     let _ = env.throw_new("java/lang/UnsatisfiedLinkError", msg);
 }
 
+/// Makes HotSpot's JNI behave as ART's (`ndk::jni_env`) before the first app library loads:
+/// only app native code depends on it. Not at startup, where its JVMTI env and safepoint
+/// took 6-7 ms of every launch (calc, release), apps without NDK libraries included.
+fn art_jni(env: &JNIEnv) {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let installed = env
+            .get_java_vm()
+            .map_err(|e| e.to_string())
+            .and_then(|vm| ndk::jni_env::install(vm.get_java_vm_pointer()));
+        if let Err(e) = installed {
+            eprintln!("W/droiduin: ART JNI names unavailable: {e}");
+        }
+    });
+}
+
 /// `NativeLoader.nLoad`: loads `path`, binds the `Java_` functions of every library it
 /// mapped, and returns the root's `JNI_OnLoad` if it has not run yet (else 0).
 extern "system" fn load<'l>(
@@ -171,6 +191,7 @@ extern "system" fn load<'l>(
         Ok(p) => p.into(),
         Err(_) => return 0,
     };
+    art_jni(&env);
     let t0 = Instant::now();
     let loaded = match ndk::load(Path::new(&path)) {
         Ok(l) => l,
@@ -222,6 +243,7 @@ extern "system" fn activity_load<'l>(
         Ok(p) => p.into(),
         Err(_) => return 0,
     };
+    art_jni(&env);
     let loaded = match ndk::load(Path::new(&path)) {
         Ok(l) => l,
         Err(e) => {
