@@ -132,6 +132,27 @@ public final class ContextImpl extends Context {
             return r;
         }
 
+        /**
+         * New Resources for one Activity: the same APKs, the application's configuration,
+         * metrics and loaders now. As on Android (an Activity's ResourcesKey carries its
+         * override configuration), what the app changes in them ({@code updateConfiguration},
+         * a configuration edited in place) stays in that Activity: YouTube sets its
+         * Activity's night mode to "no" and reads the system's from the application.
+         */
+        android.content.res.Resources forActivity() {
+            android.content.res.Resources base = get();
+            android.content.res.Resources r;
+            try {
+                r = droiduin.res.AppResources.load(mApkPath, mFrameworkResPath,
+                        base.getDisplayMetrics(),
+                        new android.content.res.Configuration(base.getConfiguration()));
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException("loading resources of " + mApkPath, e);
+            }
+            r.addLoadersOf(base);
+            return r;
+        }
+
         private android.content.pm.ApplicationInfo mApplicationInfo;
 
         /** The app's ApplicationInfo, read from its manifest on first use. */
@@ -190,9 +211,10 @@ public final class ContextImpl extends Context {
         return c;
     }
 
-    /** Makes this an Activity's base context: a UI context. */
-    void setActivityContext() {
+    /** Makes this an Activity's base context: a UI context with the Activity's Resources. */
+    void setActivityContext(android.content.res.Resources resources) {
         mUiContext = true;
+        mResourcesOverride = resources;
     }
 
     /** Sets the component wrapping this context, once it is attached (AOSP). */

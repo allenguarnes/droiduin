@@ -61,8 +61,19 @@ public class MainActivity extends Activity {
         appRes.updateConfiguration(partial, appRes.getDisplayMetrics());
         Configuration after = appRes.getConfiguration();
         android.app.UiModeManager ui = getSystemService(android.app.UiModeManager.class);
+        // The Activity's own Resources (YouTube sets its Activity's night mode to "no", edited
+        // in place, and reads the system's from the application): the application's stay.
+        // Set back after the log line, for the snapshot.
+        Configuration own = getResources().getConfiguration();
+        int uiMode = own.uiMode;
+        own.uiMode = (uiMode & ~Configuration.UI_MODE_NIGHT_MASK) | Configuration.UI_MODE_NIGHT_NO;
+        getResources().updateConfiguration(own, getResources().getDisplayMetrics());
         Log.d(TAG, "partial update night=" + after.isNightModeActive()
-                + " fontScale=" + after.fontScale + " manager=" + ui.getNightMode());
+                + " fontScale=" + after.fontScale + " manager=" + ui.getNightMode()
+                + " activity=" + getResources().getConfiguration().isNightModeActive()
+                + " app=" + appRes.getConfiguration().isNightModeActive());
+        own.uiMode = uiMode;
+        getResources().updateConfiguration(own, getResources().getDisplayMetrics());
 
         boolean put = Settings.System.putString(cr, "droiduin_test", "7");
         Log.d(TAG, "put system=" + put + " read=" + Settings.System.getInt(cr, "droiduin_test", -1));

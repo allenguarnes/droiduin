@@ -393,8 +393,8 @@ public class Resources {
     }
     /**
      * As AOSP: appends the loaders not added yet; their values take precedence over the APKs'.
-     * The loaders belong to this Resources' AssetManager, so other Resources sharing it (an
-     * app's activities share the application's) see them too.
+     * The loaders belong to this Resources' AssetManager; an Activity's Resources start with
+     * the application's ({@link #addLoadersOf}).
      */
     public void addLoaders(android.content.res.loader.ResourcesLoader... p0) {
         synchronized (mLoaderLock) {
@@ -413,6 +413,19 @@ public class Resources {
             for (int i = old.size(); i < next.size(); i++) {
                 next.get(i).registerOnProvidersChangedCallback(this, mLoaderCallbacks);
             }
+        }
+    }
+
+    /**
+     * Adds {@code source}'s loaders: as AOSP's {@code ContextImpl.createActivityContext}, an
+     * Activity's Resources start with the application's loaders.
+     */
+    @droiduin.Internal
+    public void addLoadersOf(Resources source) {
+        java.util.List<android.content.res.loader.ResourcesLoader> loaders =
+                source.mAssets.getLoaders();
+        if (!loaders.isEmpty()) {
+            addLoaders(loaders.toArray(new android.content.res.loader.ResourcesLoader[0]));
         }
     }
 

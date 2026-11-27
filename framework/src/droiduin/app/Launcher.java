@@ -72,6 +72,8 @@ public final class Launcher {
     /** The size thresholds of the app's resources; null until the first change. */
     private SizeConfigurationBuckets mSizeBuckets;
     private Activity mActivity;
+    /** The current Activity's own Resources ({@code SharedResources.forActivity}). */
+    private android.content.res.Resources mActivityResources;
 
     private final ActivityTask mTask;
     final android.content.pm.ActivityInfo mInfo;
@@ -385,7 +387,8 @@ public final class Launcher {
         }
         ContextImpl activityContext = new ContextImpl(mPackageName, mApkPath, mDataDir, mLoader,
                 mMainLooper, mResources);
-        activityContext.setActivityContext();
+        mActivityResources = mResources.forActivity();
+        activityContext.setActivityContext(mActivityResources);
         activityContext.setApplication(mApp);
         Intent intent = mIntent;
         final Activity activity = (Activity) mLoader.loadClass(mActivityClass)
@@ -476,10 +479,12 @@ public final class Launcher {
         }
         android.content.res.Configuration system = systemConfiguration();
         int diff = mConfig.diff(system) | extra;
+        android.content.res.Resources app = mResources.get();
         if (diff == 0) {
+            mActivityResources.updateConfiguration(null, app.getDisplayMetrics());
             return;
         }
-        android.content.res.AssetManager assets = mResources.get().getAssets();
+        android.content.res.AssetManager assets = mActivityResources.getAssets();
         if (mSizeBuckets == null) {
             mSizeBuckets = new SizeConfigurationBuckets(assets.getSizeConfigurations());
         }
@@ -502,11 +507,14 @@ public final class Launcher {
             return;
         }
         mConfig.setTo(system);
+        // As AOSP's ResourcesManager.updateResourcesForActivity: the Activity's Resources take
+        // the new configuration; what the app had changed in them goes.
+        mActivityResources.updateConfiguration(app.getConfiguration(), app.getDisplayMetrics());
         // AOSP ActivityThread.shouldReportChange: the counted changes, or all of them when
         // none counts.
         if (((changes != 0 ? changes : diff) & ~mConfigChanges) == 0) {
             mAccess.performConfigurationChanged(activity, new android.content.res.Configuration(
-                    mResources.get().getConfiguration()));
+                    mActivityResources.getConfiguration()));
         }
     }
 
