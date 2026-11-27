@@ -27,7 +27,12 @@
 # after a FindClass that, as on ART, leaves the class uninitialized,
 # an OpenSL ES buffer queue played on the null sink, an OpenSL ES recorder (voice
 # communication preset; "Allow privately" by default, so 200 ms of silence delivered in
-# real time, then again with the microphone denied: creation fails), FileDescriptor.descriptor
+# real time, then again with the microphone denied: creation fails), AAudio (libaaudio: a
+# low-latency output fed by a data callback that stops by its result, with its state
+# transitions, fixed blocks, positions and timestamps; an output fed by blocking writes,
+# primed before start, paused and flushed; an input read with blocking reads, silence in
+# real time, its open failing with the microphone denied; the callback timings are logged),
+# FileDescriptor.descriptor
 # (ART's name for HotSpot's fd) on the main thread and an attached one, FindClass with an
 # exception pending (finds the class, the exception stays), a native thread with a 32 KiB
 # stack attaching to the VM (ART attaches on any stack; HotSpot needs about 100 KiB, so
@@ -91,6 +96,8 @@ D/Ndk: Critical initialized
 D/Ndk: critical 7654321
 D/Ndk: sles played 30 buffers, full queue 7, position >= 150 ms, real time
 D/Ndk: sles record recorded 20 buffers, preset 4, late config 1, state 1, silence, real time
+D/Ndk: aaudio callback start 0 states 2 4 9 10, shared 1, frames 24000 read 24000, fixed blocks 1, timestamps advance, stop in callback AAUDIO_ERROR_INVALID_STATE, real time; write primed 3528 of buffer 3528, wrote 13230, states 6 8 10, written 16758 all read, real time
+D/Ndk: aaudio record read 3200 frames 3200, silence, session 1, pause AAUDIO_ERROR_UNIMPLEMENTED, timestamp 0 >= read, state 10, real time
 D/Ndk: descriptor main PK thread PK unmapped fail, pending kept
 D/Ndk: small stack attach 0
 I/Ndk: native log while stderr is a pipe
@@ -109,7 +116,7 @@ log=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework
     exit 1
 }
 # Timings vary; the surface lines come from two callbacks in either order.
-got=$(echo "$log" | grep '^[DI]/Ndk' | grep -v 'lock+unlock\|hardware buffer 1920x1080\|sles 30 buffers in\|sles record 20 buffers in\|Ndk: window\|Ndk: gl' || true)
+got=$(echo "$log" | grep '^[DI]/Ndk' | grep -v 'lock+unlock\|hardware buffer 1920x1080\|sles 30 buffers in\|sles record 20 buffers in\|aaudio timing\|Ndk: window\|Ndk: gl' || true)
 if [ "$got" != "$want" ] || ! echo "$log" | grep -qxF "$window" || ! echo "$log" | grep -qxF "$gl"
 then
     echo "FAIL: unexpected output:" >&2
@@ -130,8 +137,9 @@ fi
 printf '[app."com.example.ndk"]\nmicrophone = "deny"\n' > "$root/data/system/permissions.toml"
 denied=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
     -J-Ddroiduin.headless=1 -J-Dndk.record=1 tests/apks/ndk/build/ndk.apk 2>&1) || true
-if ! echo "$denied" | grep -qxF 'D/Ndk: sles record create 11'; then
-    echo "FAIL: OpenSL ES recorder without the microphone permission:" >&2
+if ! echo "$denied" | grep -qxF 'D/Ndk: sles record create 11' ||
+    ! echo "$denied" | grep -qxF 'D/Ndk: aaudio open -896'; then
+    echo "FAIL: OpenSL ES recorder or AAudio input without the microphone permission:" >&2
     echo "$denied" >&2
     exit 1
 fi
