@@ -12,7 +12,7 @@
 # orientation (from the manifest, then stored), window modes (never multi-window), app start
 # records (none), a notification's bubble metadata (stored), fragment lifecycle callbacks,
 # fragments in a container (add, replace, remove), a fragment options menu, a DialogFragment (its dialog shown while started, dismissed with the fragment) and a target fragment, activity options, an action mode asked of
-# the window callback, the desktop no-ops (lock screen, backup, legacy media buttons) and
+# the window callback (started in the decor action bar), the desktop no-ops (lock screen, backup, legacy media buttons) and
 # answers (no picture-in-picture, bubbles or voice interaction; immersive mode, per-Activity
 # preferences, splash screen, state dump, trackball), and Second started through an
 # IntentSender for a result (delivered before onResume), then by a fragment for a result
@@ -220,7 +220,7 @@ fragments attached created resumed:headless
 modes multi=false pip=false starts=0 bubble=chat,300,true,false noTarget=NullPointer ifNeeded=false
 fragments container view:a+parent destroyView:a view:b+parent destroyView:b added=true,true,true,true replaced=false,true,1,b,true removed=0,true,null
 fragments menu shown=true item=true selected=true picked=true hidden=true
-members options=1,1,2 display=0 actionMode=null,1 restore=-1
+members options=1,1,2 display=0 actionMode=0,1 restore=-1
 desktop pip=false,3 bubble=false voice=null,false,false,false immersive=false,true prefs=1 splash=true dump=true,true trackball=false
 fragments dialog shown=true,true,true dismissed=false,null,false user=false target=true,7
 onPause

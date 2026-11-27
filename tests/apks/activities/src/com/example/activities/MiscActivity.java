@@ -15,6 +15,29 @@ import android.os.Bundle;
  * Base64 classes (renamed by the translator), then Back.
  */
 public class MiscActivity extends LoggingActivity {
+    /** A primary action mode that declines to start: the window starts none (AOSP). */
+    private static final android.view.ActionMode.Callback DECLINED_MODE =
+            new android.view.ActionMode.Callback() {
+                @Override
+                public boolean onCreateActionMode(android.view.ActionMode m, android.view.Menu menu) {
+                    return false;
+                }
+
+                @Override
+                public boolean onPrepareActionMode(android.view.ActionMode m, android.view.Menu menu) {
+                    return false;
+                }
+
+                @Override
+                public boolean onActionItemClicked(android.view.ActionMode m, android.view.MenuItem item) {
+                    return false;
+                }
+
+                @Override
+                public void onDestroyActionMode(android.view.ActionMode m) {
+                }
+            };
+
     /** The phase's progress, across the recreated instances. */
     static int sStep;
     /** The createPendingResult intent, sent once. */
@@ -329,7 +352,7 @@ public class MiscActivity extends LoggingActivity {
 
     /**
      * Activity options (recorded into their bundle), an action mode asked of the window
-     * callback, and the members a desktop has no use for (lock screen, touch outside, backup,
+     * callback (started in the decor action bar), and the members a desktop has no use for (lock screen, touch outside, backup,
      * legacy media buttons): accepted without effect.
      */
     private void members() {
@@ -372,8 +395,13 @@ public class MiscActivity extends LoggingActivity {
                 + custom.getInt("android:activity.animExitRes") + " display="
                 + android.app.ActivityOptions.makeBasic().setLaunchDisplayId(0)
                         .getLaunchDisplayId()
-                + " actionMode=" + mode + "," + mModeRequests + " restore="
-                + backup.requestRestore(null));
+                + " actionMode=" + (mode != null ? mode.getType() : null) + "," + mModeRequests
+                + " restore=" + backup.requestRestore(null));
+        // The primary mode shows in the decor action bar's context bar; finished here, or
+        // Back would finish it before the Activity (AOSP DecorView).
+        if (mode != null) {
+            mode.finish();
+        }
         desktop();
         android.app.PendingIntent pending = android.app.PendingIntent.getActivity(this, 0,
                 new android.content.Intent(this, SecondActivity.class).putExtra("q", "result"),
@@ -473,7 +501,7 @@ public class MiscActivity extends LoggingActivity {
                 + " prepare=" + onPreparePanel(options, null, menu) + "/"
                 + onPreparePanel(context, null, menu)
                 + " opened=" + onMenuOpened(options, menu)
-                + " mode=" + onWindowStartingActionMode(null)
+                + " mode=" + onWindowStartingActionMode(DECLINED_MODE)
                 + " search=" + onSearchRequested());
         onActionModeStarted(null);
         onActionModeFinished(null);
