@@ -125,8 +125,25 @@ int sem_wait(sem_t *s);
 int sem_timedwait(sem_t *s, const timespec *abs);
 int sem_destroy(sem_t *s);
 
-// <android/native_window_jni.h>
-struct ANativeWindow;
+// <android/native_window_jni.h>, with the platform's struct (<system/window.h>,
+// <nativebase/nativebase.h>) whose slots vendor libraries call directly.
+struct android_native_base_t {
+    int magic, version;
+    void *reserved[4];
+    void (*incRef)(android_native_base_t *base);
+    void (*decRef)(android_native_base_t *base);
+};
+struct ANativeWindow {
+    android_native_base_t common;
+    unsigned flags;
+    int minSwapInterval, maxSwapInterval;
+    float xdpi, ydpi;
+    long oem[4];
+    int (*setSwapInterval)(ANativeWindow *w, int interval);
+    void *dequeueBuffer_DEPRECATED, *lockBuffer_DEPRECATED, *queueBuffer_DEPRECATED;
+    int (*query)(const ANativeWindow *w, int what, int *value);
+    int (*perform)(ANativeWindow *w, int operation, ...);
+};
 struct ANativeWindow_Buffer { int width, height, stride, format; void *bits; unsigned reserved[6]; };
 ANativeWindow *ANativeWindow_fromSurface(JNIEnv *env, jobject surface);
 void ANativeWindow_release(ANativeWindow *w);
@@ -1160,7 +1177,22 @@ extern "C" jstring Java_com_example_ndk_MainActivity_window(JNIEnv *env, jclass,
     ANativeWindow *w = ANativeWindow_fromSurface(env, surface);
     if (!w) return NewStringUTF(env, "no window");
     int sw = ANativeWindow_getWidth(w), sh = ANativeWindow_getHeight(w);
-    ANativeWindow_setBuffersGeometry(w, sw / 2, sh / 2, 1);  // WINDOW_FORMAT_RGBA_8888
+    // The struct's slots, as Google Maps calls them: query(NATIVE_WINDOW_WIDTH),
+    // perform(NATIVE_WINDOW_GET_NEXT_FRAME_ID), an unknown op (NAME_NOT_FOUND), and the
+    // geometry through perform(NATIVE_WINDOW_SET_BUFFERS_GEOMETRY).
+    w->common.incRef(&w->common);
+    w->common.decRef(&w->common);
+    unsigned long long frame = 0;
+    int qw = -1, unknown = w->perform(w, 9999);
+    if (w->common.magic != 0x5f776e64 || w->query(w, 0, &qw) != 0 || qw != sw
+        || w->perform(w, 24, &frame) != 0 || frame == 0 || unknown != -2) {
+        char out[96];
+        snprintf(out, sizeof out, "slots magic %x width %d frame %llu unknown %d",
+                 w->common.magic, qw, frame, unknown);
+        ANativeWindow_release(w);
+        return NewStringUTF(env, out);
+    }
+    w->perform(w, 5, sw / 2, sh / 2, 1);  // WINDOW_FORMAT_RGBA_8888
     int posted = 0;
     for (int frame = 0; frame < 3; frame++) {
         ANativeWindow_Buffer b;
