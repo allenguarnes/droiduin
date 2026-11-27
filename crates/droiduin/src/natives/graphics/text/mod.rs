@@ -7,6 +7,7 @@
 //! into a reused per-thread buffer.
 
 mod fallback;
+mod families;
 pub(crate) mod fonts;
 mod icu;
 mod shape;

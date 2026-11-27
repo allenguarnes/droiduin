@@ -2,11 +2,12 @@
 //!
 //! Family names map as in AOSP `frameworks/base/data/fonts/fonts.xml`: `sans-serif` and its
 //! aliases go to the variable Roboto at the exact requested weight and slant (`wdth` 100, or 75
-//! for `sans-serif-condensed`), `monospace` to Droid Sans Mono, and `serif` (Noto Serif is OFL,
-//! so not bundled) and unknown families to the system font manager (fontconfig). The bundled
-//! files load from the directory [`set_dir`] names (`target/framework/fonts`, the
-//! `droiduin.fonts` property); without it every family comes from fontconfig. Scripts the face
-//! lacks fall back to fontconfig at shaping time (`fallback`).
+//! for `sans-serif-condensed`), `monospace` to Droid Sans Mono, `serif` and the other named
+//! families (`serif-monospace`, `casual`, `cursive`, ... and their aliases) to their bundled
+//! `fonts.xml` fonts ([`families`]), and unknown families to the system font manager
+//! (fontconfig). The bundled files load from the directory [`set_dir`] names
+//! (`target/framework/fonts`, the `droiduin.fonts` property); without them every family comes
+//! from fontconfig. Characters the face lacks fall back at shaping time (`fallback`).
 //!
 //! Font files an app loads (`Typeface.createFromAsset`, `Font.Builder`, ...) become faces of
 //! their own ([`typeface_from_data`]), once per file: loading the same bytes again reuses the
@@ -36,6 +37,8 @@ use skia_safe::{
     Data, Font, FontArguments, FontHinting, FontMgr, FontStyle, FourByteTag, Typeface,
 };
 
+use super::families::{self, FontDef};
+
 // android.graphics.Paint flags that change glyphs or metrics.
 pub(super) const ANTI_ALIAS: i32 = 1;
 pub(super) const FAKE_BOLD: i32 = 32;
@@ -52,7 +55,7 @@ const FONT_CACHE: usize = 8;
 pub(crate) const EMBOLDEN_DIVISOR: f32 = 34.0;
 
 /// Skew of a synthesized italic (Skia's and minikin's fake italic).
-const FAKE_ITALIC_SKEW: f32 = -0.25;
+pub(super) const FAKE_ITALIC_SKEW: f32 = -0.25;
 
 static DIR: OnceLock<PathBuf> = OnceLock::new();
 
@@ -65,6 +68,11 @@ pub(crate) fn set_dir(dir: PathBuf) {
     if DIR.set(dir).is_ok() {
         std::thread::spawn(|| drop(table()));
     }
+}
+
+/// The path of bundled font file `file`, if it is there.
+pub(crate) fn bundled_path(file: &str) -> Option<PathBuf> {
+    Some(dir()?.join(file)).filter(|p| p.is_file())
 }
 
 fn dir() -> Option<&'static PathBuf> {
@@ -179,12 +187,14 @@ enum Family<'a> {
         width: f32,
     },
     Mono,
+    /// A bundled `fonts.xml` family.
+    Bundled(&'static [FontDef]),
     /// A fontconfig family name.
     System(&'a str),
 }
 
-/// `fonts.xml` families of one named font (AOSP ships it, Droiduin doesn't): that font when the
-/// host has it, else the default (Roboto).
+/// `fonts.xml` families of one named font, as fontconfig names them, for when the bundled fonts
+/// are missing: that font when the host has it, else the default (Roboto).
 pub(super) const NAMED: [(&str, &str); 5] = [
     ("casual", "Coming Soon"),
     ("cursive", "Dancing Script"),
@@ -198,6 +208,7 @@ pub(super) const NAMED: [(&str, &str); 5] = [
 fn family(name: &str) -> Family<'_> {
     const SANS: &[&str] = &["sans-serif", "arial", "helvetica", "tahoma", "verdana"];
     const MONO: &[&str] = &["monospace", "sans-serif-monospace", "monaco"];
+    const SERIF_MONO: &[&str] = &["serif-monospace", "courier", "courier new"];
     const SERIF: &[&str] = &[
         "serif",
         "serif-bold",
@@ -217,12 +228,22 @@ fn family(name: &str) -> Family<'_> {
         Family::Sans { width: 75.0 }
     } else if is(MONO) {
         Family::Mono
-    } else if is(SERIF) {
-        Family::System("serif")
-    } else if let Some((_, font)) = NAMED.iter().find(|f| f.0.eq_ignore_ascii_case(name)) {
-        Family::System(font)
     } else {
-        Family::System(name)
+        let name = if is(SERIF) {
+            "serif"
+        } else if is(SERIF_MONO) {
+            "serif-monospace"
+        } else {
+            name
+        };
+        match families::named(name) {
+            Some(fonts) if families::bundled() => Family::Bundled(fonts),
+            _ if name == "serif" => Family::System("serif"),
+            _ => match NAMED.iter().find(|f| f.0.eq_ignore_ascii_case(name)) {
+                Some((_, font)) => Family::System(font),
+                None => Family::System(name),
+            },
+        }
     }
 }
 
@@ -310,6 +331,18 @@ impl Table {
         let (typeface, file) = match family(name) {
             Family::Sans { width } => (roboto(width), bundled("Roboto-Regular.ttf")),
             Family::Mono => (self.mono.clone(), bundled("DroidSansMono.ttf")),
+            Family::Bundled(fonts) => {
+                // The family's closest font, synthesized as minikin does for the rest.
+                let def = families::closest(fonts, weight, italic);
+                return Some(Face {
+                    weight,
+                    italic,
+                    typeface: families::open(def)?,
+                    fake_bold: weight >= 600 && weight - def.weight >= 200,
+                    fake_italic: italic && !def.italic,
+                    file: bundled_path(def.file),
+                });
+            }
             Family::System(query) => {
                 let slant = if italic {
                     Slant::Italic
@@ -642,6 +675,13 @@ pub(crate) fn face_info(id: i32) -> Option<FaceInfo> {
     })
 }
 
+/// The style table entry `id` stands for (weight, italic), synthesis included.
+pub(crate) fn style(id: i32) -> Option<(i32, bool)> {
+    let t = table();
+    let f = t.faces.get(usize::try_from(id).ok()?)?;
+    Some((f.weight, f.italic))
+}
+
 /// The Skia face of table entry `id`.
 pub(crate) fn typeface(id: i32) -> Option<Typeface> {
     Some(
@@ -713,22 +753,18 @@ pub(crate) fn font(key: FontKey) -> Option<Font> {
         };
         let mut f = Font::from_typeface(typeface, key.size);
         let skew = key.skew_x + if fake_italic { FAKE_ITALIC_SKEW } else { 0.0 };
-        // Android's Skia hints with FreeType's autohinter off (`FT_LOAD_NO_AUTOHINT`), and its
-        // fonts carry no hinting bytecode: outlines are unhinted, as here. Hinted advances
-        // (whole pixels at the integer ppem) are applied after shaping ([`hinted_scale`]);
-        // shaping sees unrounded ones.
         f.set_scale_x(key.scale_x)
             .set_skew_x(skew)
             .set_embolden(key.flags & FAKE_BOLD != 0 || fake_bold)
             .set_linear_metrics(key.flags & LINEAR_TEXT != 0)
             .set_subpixel(key.flags & SUBPIXEL_TEXT != 0)
-            .set_hinting(FontHinting::None)
             .set_embedded_bitmaps(key.flags & EMBEDDED_BITMAP_TEXT != 0)
             .set_edging(if key.flags & ANTI_ALIAS != 0 {
                 Edging::AntiAlias
             } else {
                 Edging::Alias
             });
+        set_hinting(&mut f);
         if fonts.len() < FONT_CACHE {
             fonts.push((key, f.clone()));
         } else {
@@ -737,6 +773,25 @@ pub(crate) fn font(key: FontKey) -> Option<Font> {
         }
         Some(f)
     })
+}
+
+/// Sets `font`'s hinting as Android's Skia hints its face: normal hinting with FreeType's
+/// autohinter off (`FT_LOAD_NO_AUTOHINT`), so TrueType fonts without hinting bytecode (Roboto
+/// and most of `fonts.xml`) draw unhinted, as `None` draws them here (the host's Skia would
+/// autohint them), while bytecode-hinted and CFF fonts hint natively, as `Normal` does. Hinted
+/// advances are rounded after shaping ([`hinted_advance`]).
+pub(crate) fn set_hinting(font: &mut Font) {
+    let tf = font.typeface();
+    let has = |tag: &[u8; 4]| {
+        tf.get_table_size(u32::from_be_bytes(*tag))
+            .is_some_and(|n| n > 0)
+    };
+    let native = has(b"fpgm") || has(b"prep") || has(b"CFF ") || has(b"CFF2");
+    font.set_hinting(if native {
+        FontHinting::Normal
+    } else {
+        FontHinting::None
+    });
 }
 
 /// The size text lays out at (hwui's `MinikinUtils::prepareMinikinPaint`): the paint's size for
@@ -786,9 +841,16 @@ pub(super) mod tests {
         assert_eq!(family("Arial"), Family::Sans { width: 100.0 });
         assert_eq!(family("sans-serif-condensed"), Family::Sans { width: 75.0 });
         assert_eq!(family("monospace"), Family::Mono);
-        assert_eq!(family("georgia"), Family::System("serif"));
         assert_eq!(family("Cantarell"), Family::System("Cantarell"));
-        assert_eq!(family("casual"), Family::System("Coming Soon"));
+        if families::bundled() {
+            let named = |n| Family::Bundled(families::named(n).unwrap());
+            assert_eq!(family("georgia"), named("serif"));
+            assert_eq!(family("casual"), named("casual"));
+            assert_eq!(family("Courier New"), named("serif-monospace"));
+        } else {
+            assert_eq!(family("georgia"), Family::System("serif"));
+            assert_eq!(family("casual"), Family::System("Coming Soon"));
+        }
     }
 
     #[test]

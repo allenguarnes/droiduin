@@ -28,7 +28,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use skia_safe::shaper::run_handler::{Buffer, RunInfo};
-use skia_safe::shaper::{Feature, RunHandler, RunIterator};
+use skia_safe::shaper::{Feature, RunHandler};
 use skia_safe::shapers::hb;
 use skia_safe::shapers::primitive::{primitive_text, trivial_bidi_run_iterator};
 use skia_safe::{Font, GlyphId, Point, Rect, Shaper, TextBlob, TextBlobBuilder};
@@ -239,7 +239,10 @@ impl Shaped {
 #[derive(Default)]
 struct Collect {
     glyphs: Vec<GlyphId>,
+    /// Pen positions; [`hint`] adds the offsets, making them glyph origins.
     pos: Vec<Point>,
+    /// HarfBuzz's glyph offsets from the pen (marks, cursive attachment).
+    offsets: Vec<Point>,
     clusters: Vec<u32>,
     runs: Vec<FontRun>,
     /// Per run: advance and bidi level.
@@ -256,6 +259,7 @@ impl RunHandler for Collect {
         let end = start + info.glyph_count;
         self.glyphs.resize(end, 0);
         self.pos.resize(end, Point::default());
+        self.offsets.resize(end, Point::default());
         self.clusters.resize(end, 0);
         self.runs.push(FontRun {
             font: info.font.clone(),
@@ -267,7 +271,7 @@ impl RunHandler for Collect {
         Buffer {
             glyphs: &mut self.glyphs[start..],
             positions: &mut self.pos[start..],
-            offsets: None,
+            offsets: Some(&mut self.offsets[start..]),
             clusters: Some(&mut self.clusters[start..]),
             point: Point::default(),
         }
@@ -287,6 +291,7 @@ struct Shaping {
     /// Font runs (end byte offset, font) and bidi runs (end byte offset, level).
     items: Vec<(usize, Font)>,
     levels: Vec<(usize, u8)>,
+    unit_levels: Vec<u8>,
 }
 
 impl Shaping {
@@ -302,6 +307,7 @@ impl Shaping {
             widths: Vec::new(),
             items: Vec::new(),
             levels: Vec::new(),
+            unit_levels: Vec::new(),
         }
     }
 
@@ -353,7 +359,8 @@ impl Shaping {
         let text = self.utf8.as_str();
         let len = text.len();
         self.items.clear();
-        fallback::itemize(text, key, &font, &mut self.items);
+        let locales = extras.as_ref().map_or(&[][..], |e| e.locales());
+        fallback::itemize(text, key, &font, locales, &mut self.items);
         // SkShaper rounds a non-subpixel font's advances at the real size; [`hint`] rounds
         // them as Android does, so shaping sees them unrounded.
         let subpixel = font.is_subpixel();
@@ -371,17 +378,21 @@ impl Shaping {
         self.levels.clear();
         // Below U+0590 nothing is right-to-left: an LTR paragraph is all level 0, no ICU needed.
         let ltr = level == 0 || level == 0xFE;
-        let icu_bidi = match style.bidi {
+        // (Skia's ICU run iterator keeps only the parity of a first-strong level.)
+        let resolved = match style.bidi {
             BIDI_FORCE_LTR | BIDI_FORCE_RTL => None,
             _ if ltr && units.iter().all(|&u| u < 0x590) => None,
-            _ => Shaper::new_icu_bidi_run_iterator(text, level),
+            _ => icu::bidi_levels(units, level, &mut self.unit_levels),
         };
-        match icu_bidi {
-            Some(mut it) => {
-                while !it.at_end() {
-                    it.consume();
-                    self.levels
-                        .push((it.end_of_current_run(), it.current_level()));
+        match resolved {
+            Some(_) => {
+                // Unit levels to runs over UTF-8 offsets.
+                for (at, ch) in text.char_indices() {
+                    let l = self.unit_levels[self.to_utf16[at] as usize];
+                    match self.levels.last_mut() {
+                        Some(last) if last.1 == l => last.0 = at + ch.len_utf8(),
+                        _ => self.levels.push((at + ch.len_utf8(), l)),
+                    }
                 }
             }
             None => self.levels.push((len, level & 1)),
@@ -420,9 +431,10 @@ impl Shaping {
             b += usize::from(level_end == end);
         }
 
+        merge_marks(&mut out.clusters, text);
         let mut out = visual(out);
         if scale_x != 1.0 {
-            for p in &mut out.pos {
+            for p in out.pos.iter_mut().chain(&mut out.offsets) {
                 p.x *= scale_x;
             }
             for a in &mut out.advances {
@@ -432,8 +444,7 @@ impl Shaping {
                 r.font.set_scale_x(scale_x);
             }
         }
-        let advance = out.advances.iter().sum::<f32>();
-        let mut advance = hint(&mut out, &mut self.widths, text, advance);
+        let mut advance = hint(&mut out, &mut self.widths, text);
         // Glyphs draw at the paint's size (hwui draws with the paint's font).
         for r in &mut out.runs {
             r.font.set_subpixel(subpixel).set_size(style.font.size);
@@ -475,36 +486,86 @@ impl Shaping {
     }
 }
 
-/// Rebuilds glyph positions with hinted advances, as minikin gets them from hwui's Skia: each
-/// glyph moves by the hinted widths of the glyphs before it, kerning and offsets staying as
-/// HarfBuzz placed them. Kerning across a word boundary is dropped: minikin shapes each word
-/// on its own (`LayoutSplitter`). `advance` is HarfBuzz's run advance; returns the new one.
-fn hint(c: &mut Collect, widths: &mut Vec<f32>, text: &str, advance: f32) -> f32 {
-    // Pen with HarfBuzz's widths and with hinted ones, and the kerning/offset sum before and
-    // after dropping word-boundary kerning.
-    let (mut linear, mut hinted, mut off, mut kept) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-    let mut prev: Option<u32> = None;
-    for r in &c.runs {
+/// Rebuilds glyph positions with hinted advances, as minikin gets them from hwui's Skia, and
+/// adds HarfBuzz's offsets. Each glyph advances by its hinted width plus HarfBuzz's adjustment
+/// to its unhinted one (kerning), or by nothing when HarfBuzz zeroed it (marks). Kerning with a
+/// glyph across a word boundary is dropped: minikin shapes each word on its own
+/// (`LayoutSplitter`); HarfBuzz puts a pair's kerning on the logically first glyph, the left
+/// one in a left-to-right run and the right one in a right-to-left run. Returns the run
+/// advance.
+fn hint(c: &mut Collect, widths: &mut Vec<f32>, text: &str) -> f32 {
+    let mut pen = 0.0f32;
+    let mut run_start = 0.0f32;
+    for (k, r) in c.runs.iter().enumerate() {
         let glyphs = &c.glyphs[r.start..r.end];
         widths.clear();
         widths.resize(glyphs.len(), 0.0);
         r.font.get_widths(glyphs, widths);
         let hints = fonts::hints(&r.font);
-        for (g, &w) in (r.start..r.end).zip(widths.iter()) {
-            let p = &mut c.pos[g];
-            let delta = p.x - linear - off;
-            off += delta;
-            let cluster = c.clusters[g];
-            if prev.is_none_or(|q| q == cluster || !word_boundary(text, q, cluster)) {
-                kept += delta;
+        let rtl = c.levels.get(k).is_some_and(|l| l & 1 == 1);
+        let run_end = run_start + c.advances[k];
+        // The pen positions are read ahead of being rewritten.
+        let mut next_old = c.pos.get(r.start).map_or(run_end, |p| p.x);
+        for (i, g) in (r.start..r.end).enumerate() {
+            let old = next_old;
+            next_old = if g + 1 < r.end {
+                c.pos[g + 1].x
+            } else {
+                run_end
+            };
+            let advance = next_old - old;
+            let w = widths[i];
+            let partner = if rtl {
+                g.checked_sub(1).filter(|&p| p >= r.start)
+            } else {
+                Some(g + 1).filter(|&p| p < r.end)
+            };
+            let kern = match partner {
+                Some(p) if word_boundary(text, c.clusters[g], c.clusters[p]) => 0.0,
+                _ => advance - w,
+            };
+            c.pos[g] = Point::new(pen, c.pos[g].y) + c.offsets[g];
+            if advance != 0.0 {
+                pen += if hints { fonts::hinted_advance(w) } else { w } + kern;
             }
-            prev = Some(cluster);
-            p.x = hinted + kept;
-            linear += w;
-            hinted += if hints { fonts::hinted_advance(w) } else { w };
+        }
+        run_start = run_end;
+    }
+    pen
+}
+
+/// Gives combining marks, joiners, variation selectors, emoji modifiers and tags the cluster of
+/// the character before them, as HarfBuzz's default (grapheme) cluster level does for minikin
+/// (SkShaper asks for character clusters).
+fn merge_marks(clusters: &mut [u32], text: &str) {
+    if text.is_ascii() {
+        return;
+    }
+    let mut base = 0u32;
+    let mut merged = Vec::new();
+    for (at, ch) in text.char_indices() {
+        let at = at as u32;
+        if at > 0 && continues(ch) {
+            merged.push((at, base));
+        } else {
+            base = at;
         }
     }
-    hinted + kept + (advance - linear - off)
+    if merged.is_empty() {
+        return;
+    }
+    for c in clusters {
+        if let Ok(i) = merged.binary_search_by_key(c, |m| m.0) {
+            *c = merged[i].1;
+        }
+    }
+}
+
+/// Whether `ch` continues the grapheme before it for HarfBuzz's clusters.
+fn continues(ch: char) -> bool {
+    matches!(ch, '\u{200C}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}' | '\u{1F3FB}'..='\u{1F3FF}'
+        | '\u{E0020}'..='\u{E007F}' | '\u{E0100}'..='\u{E01EF}')
+        || icu::is_mark(ch)
 }
 
 /// Whether minikin shapes the characters at UTF-8 offsets `a` and `b` (adjacent clusters, in
@@ -512,10 +573,14 @@ fn hint(c: &mut Collect, widths: &mut Vec<f32>, text: &str, advance: f32) -> f32
 /// an ideograph before itself (`LayoutUtils.cpp` `isWordBreakAfter`/`Before`).
 fn word_boundary(text: &str, a: u32, b: u32) -> bool {
     let ch = |at: u32| text[at as usize..].chars().next().unwrap_or_default();
-    let space = |c: char| matches!(c, ' ' | '\u{2000}'..='\u{200A}' | '\u{3000}');
     let ideograph = |c: char| matches!(c, '\u{3400}'..='\u{9FFF}');
     let (a, b) = (ch(a), ch(b));
-    space(a) || space(b) || ideograph(a) || ideograph(b)
+    is_word_space(a) || is_word_space(b) || ideograph(a) || ideograph(b)
+}
+
+/// The spaces minikin breaks words after (`isWordBreakAfter`).
+fn is_word_space(c: char) -> bool {
+    matches!(c, ' ' | '\u{2000}'..='\u{200A}' | '\u{3000}')
 }
 
 /// A cluster in visual order: its UTF-8 offset, first glyph, left edge, and the advance spacing
@@ -554,11 +619,16 @@ fn space(
         let ch = ch(cluster);
         let mut letter = 0.0;
         if sp != 0.0 && !icu::is_control(ch) {
-            match &icu::script(ch) {
-                b"Zyyy" | b"Zinh" | b"Zzzz" => {}
-                script => capable = spacing_capable(script),
-            }
-            if capable {
+            // A space is a word piece of its own for minikin, of common script: spaced.
+            let spaced = match &icu::script(ch) {
+                _ if is_word_space(ch) => true,
+                b"Zyyy" | b"Zinh" | b"Zzzz" => capable,
+                script => {
+                    capable = spacing_capable(script);
+                    capable
+                }
+            };
+            if spaced {
                 letter = sp;
             }
         }
@@ -757,10 +827,11 @@ fn visual(mut c: Collect) -> Collect {
     let mut v = Collect {
         glyphs: Vec::with_capacity(c.glyphs.len()),
         pos: Vec::with_capacity(c.glyphs.len()),
+        offsets: Vec::with_capacity(c.glyphs.len()),
         clusters: Vec::with_capacity(c.glyphs.len()),
         runs: Vec::with_capacity(n),
         advances: Vec::with_capacity(n),
-        levels: Vec::new(),
+        levels: Vec::with_capacity(n),
     };
     let mut pen = 0.0;
     for &r in &order {
@@ -769,6 +840,7 @@ fn visual(mut c: Collect) -> Collect {
         v.glyphs.extend_from_slice(&c.glyphs[run.start..run.end]);
         v.clusters
             .extend_from_slice(&c.clusters[run.start..run.end]);
+        v.offsets.extend_from_slice(&c.offsets[run.start..run.end]);
         v.pos.extend(
             c.pos[run.start..run.end]
                 .iter()
@@ -780,6 +852,7 @@ fn visual(mut c: Collect) -> Collect {
             end: v.glyphs.len(),
         });
         v.advances.push(c.advances[r]);
+        v.levels.push(c.levels[r]);
         pen += c.advances[r];
     }
     v
@@ -1109,6 +1182,44 @@ mod tests {
     }
 
     #[test]
+    fn minikin_spacing_rules() {
+        let text = units("fit it");
+        let at = |spacing: f32, flags: i32| {
+            let mut st = style(BIDI_DEFAULT_LTR, spacing);
+            st.font.flags |= flags;
+            shape(&text, &st).unwrap()
+        };
+        // Whole pixels at 20 px (Roboto has no hinting bytecode: rounded advances).
+        let plain = at(0.0, 0);
+        assert_eq!(plain.advance, plain.advance.round());
+        // Up to 0.03 em the "fi" ligature stays; above it each letter is spaced.
+        if bundled() {
+            assert!(at(0.02, 0).glyphs.len() < at(0.05, 0).glyphs.len());
+        }
+        // A line's edges drop the outer half spacing: one em of 0.1 em spacing at 20 px.
+        let spaced = at(0.1, 0);
+        let edged = at(0.1, LEFT_EDGE | RIGHT_EDGE);
+        assert!((spaced.advance - edged.advance - 2.0).abs() < 1e-3);
+        assert!((spaced.pos[0].x - edged.pos[0].x - 1.0).abs() < 1e-3);
+        assert!((edged.unit_adv.iter().sum::<f32>() - edged.advance).abs() < 1e-3);
+        // Word spacing widens the space.
+        let mut wide = style(BIDI_DEFAULT_LTR, 0.0);
+        wide.features = extras_id("", "", 5.0);
+        let w = shape(&text, &wide).unwrap();
+        assert!((w.advance - plain.advance - 5.0).abs() < 1e-3);
+        assert!((w.unit_adv[3] - plain.unit_adv[3] - 5.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn marks_join_their_base_cluster() {
+        // Thai SARA AM-less "sawat": the mark U+0E31 has no advance of its own.
+        let thai = units("\u{0E2A}\u{0E27}\u{0E31}\u{0E2A}");
+        let s = shape(&thai, &style(BIDI_DEFAULT_LTR, 0.0)).unwrap();
+        assert_eq!(s.unit_adv[2], 0.0);
+        assert!(!s.cluster_start[2]);
+    }
+
+    #[test]
     fn bidi_runs_are_visual() {
         // Hebrew alef, bet: the logically first letter ends up on the right.
         let he = units("\u{05D0}\u{05D1}");
@@ -1126,6 +1237,9 @@ mod tests {
         // Forced LTR keeps logical order: alef on the left.
         let forced = shape(&he, &style(BIDI_FORCE_LTR, 0.0)).unwrap();
         assert_eq!(forced.glyphs[0], alef);
+        // First strong: a Hebrew start makes the paragraph right-to-left, Latin on the left.
+        let rtl = shape(&units("\u{05D0} ab"), &style(BIDI_DEFAULT_LTR, 0.0)).unwrap();
+        assert_eq!(rtl.glyphs[3], alef);
     }
 
     #[test]

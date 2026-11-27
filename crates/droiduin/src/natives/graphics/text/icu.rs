@@ -47,6 +47,7 @@ unsafe extern "C" {
     fn ubidi_close(bidi: *mut UBiDi);
     fn u_hasBinaryProperty(c: i32, which: i32) -> i8;
     fn u_iscntrl(c: i32) -> i8;
+    fn u_charType(c: i32) -> i8;
     fn uscript_getScript(c: i32, status: *mut i32) -> i32;
     fn uscript_getShortName(script: i32) -> *const c_char;
 }
@@ -81,6 +82,13 @@ pub(crate) fn is_pictographic(c: char) -> bool {
 pub(crate) fn is_control(c: char) -> bool {
     // SAFETY: a pure lookup in ICU's compiled-in property tables.
     unsafe { u_iscntrl(c as i32) != 0 }
+}
+
+/// Whether `c` is a combining mark (general category Mn, Mc or Me).
+pub(crate) fn is_mark(c: char) -> bool {
+    // U_NON_SPACING_MARK, U_ENCLOSING_MARK, U_COMBINING_SPACING_MARK.
+    // SAFETY: a pure lookup in ICU's compiled-in property tables.
+    matches!(unsafe { u_charType(c as i32) }, 6..=8)
 }
 
 /// The ISO 15924 code of `c`'s script (`Zyyy` common, `Zinh` inherited, `Zzzz` unknown).
@@ -216,6 +224,7 @@ mod tests {
         assert_eq!(&script(' '), b"Zyyy");
         assert_eq!(&script('\u{4E00}'), b"Hani");
         assert!(is_control('\n') && is_control('\u{200D}') && !is_control('a'));
+        assert!(is_mark('\u{0E31}') && is_mark('\u{0301}') && !is_mark('a'));
     }
 
     #[test]
