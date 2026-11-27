@@ -97,6 +97,8 @@ public final class ViewRoot implements ViewParent {
     private int mContentHeight = -1;
     /** An unhandled Escape press went on as Back; its release does too. */
     private boolean mBackFallback;
+    /** The keys this window saw go down and not up. */
+    private final HeldKeys mHeldKeys = new HeldKeys();
     /** The window's back callbacks (Activity and Dialog windows); null for other windows. */
     private BackDispatcher mBackDispatcher;
     private ArrayList<View> mLayoutRequesters;
@@ -178,6 +180,7 @@ public final class ViewRoot implements ViewParent {
         }
         ViewAccess.get().assignParent(mView, null);
         mAdded = false;
+        mHeldKeys.clear();
         setKeepScreenOn(false);
         setUnderlay(null);
         if (mCoveredBy != null) {
@@ -344,6 +347,8 @@ public final class ViewRoot implements ViewParent {
         mAttachInfo.hasWindowFocus = hasFocus;
         if (hasFocus) {
             mAttachInfo.keyDispatchState.reset();
+        } else {
+            cancelHeldKeys();
         }
         mView.dispatchWindowFocusChanged(hasFocus);
         ViewAccess.get().dispatchOnWindowFocusChange(mAttachInfo.treeObserver, hasFocus);
@@ -816,10 +821,15 @@ public final class ViewRoot implements ViewParent {
                 && mView.dispatchKeyShortcutEvent(event);
     }
 
+    /**
+     * A key event for the window. Its keys held when it loses focus get canceled releases
+     * ({@link HeldKeys}).
+     */
     public boolean dispatchKey(KeyEvent event) {
         if (!mAdded || mFirst) {
             return false;
         }
+        mHeldKeys.track(event);
         if (FrameStats.ENABLED && event.getKeyCode() == KeyEvent.KEYCODE_F12) {
             // Benchmark window boundary; the app never sees the key.
             if (event.getAction() == KeyEvent.ACTION_DOWN) {
@@ -844,6 +854,22 @@ public final class ViewRoot implements ViewParent {
             return fallbackToBack(event, handled);
         }
         return handled;
+    }
+
+    /**
+     * Focus left the window: its held keys get their canceled releases, posted, as AOSP's come
+     * through the window's input channel after the event being handled (a press that opens a
+     * dialog finishes before its cancel).
+     */
+    private void cancelHeldKeys() {
+        final KeyEvent[] ups = mHeldKeys.cancel(android.os.SystemClock.uptimeMillis());
+        if (ups != null) {
+            mAttachInfo.handler.post(() -> {
+                for (KeyEvent up : ups) {
+                    dispatchKey(up);
+                }
+            });
+        }
     }
 
     /** Whether an unhandled press of {@code event} stands for Back: Escape, or Alt+Left. */

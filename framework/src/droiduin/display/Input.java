@@ -11,11 +11,11 @@ import android.view.ViewConfiguration;
 import droiduin.view.ViewRoot;
 
 /**
- * Turns one window's Wayland input into {@link MotionEvent}s and {@link KeyEvent}s for its
+ * Turns one window's Wayland pointer and touch input into {@link MotionEvent}s for its
  * {@link ViewRoot}, stamped with the compositor's event times (on the
  * {@link SystemClock#uptimeMillis} clock), as Android stamps them with the input device's: a
  * late main thread doesn't stretch the gaps between moves, which velocity (flings) reads.
- * Events Droiduin makes itself (key repeats, the end of a wheel burst, a cancel) take the time
+ * Events Droiduin makes itself (the end of a wheel burst, a cancel) take the time
  * they are made. Pointer motions queued behind a busy main thread arrive marked {@code more}
  * and become one MOVE (or HOVER_MOVE) with the earlier ones as its history, as Android's input
  * consumer batches them.
@@ -65,10 +65,9 @@ import droiduin.view.ViewRoot;
  *       is Back instead ({@link BackSwipe}): {@link #scroll} returns true when it ends.
  *   <li>Touch: multi-pointer DOWN, POINTER_DOWN, MOVE, POINTER_UP, UP and CANCEL from
  *       {@code SOURCE_TOUCHSCREEN}; Android pointer ids are the lowest free ones.
- *   <li>Keys: the Rust side maps evdev codes to key codes; repeats are generated here from
- *       the seat's repeat rate and delay, with {@code getRepeatCount} counting up (not for
- *       keys made from mouse buttons or the title bar).
  * </ul>
+ *
+ * <p>Keys are the seat's, not a window's: {@link Keyboard}.
  */
 final class Input {
     private static final int MAX_POINTERS = 10;
@@ -79,7 +78,6 @@ final class Input {
     private final MotionEvent.PointerCoords[] mCoords =
             new MotionEvent.PointerCoords[MAX_POINTERS];
     private final Handler mHandler = new Handler(Looper.myLooper());
-    private ViewRoot mRoot;
     private int mMetaState;
     /** The time of the event being handled, {@link SystemClock#uptimeMillis} clock. */
     private long mEventTime;
@@ -129,27 +127,6 @@ final class Input {
     private int mTouchCount;
     private long mTouchDownTime;
 
-    // Key repeat of the last pressed key.
-    private int mRepeatKeyCode;
-    private int mRepeatScanCode = -1;
-    private int mRepeatUnicode;
-    private int mRepeatCount;
-    private long mKeyDownTime;
-
-    private final Runnable mRepeat = new Runnable() {
-        @Override
-        public void run() {
-            if (mRoot == null || Bridge.sRepeatRate <= 0) {
-                return;
-            }
-            mRepeatCount++;
-            mEventTime = SystemClock.uptimeMillis();
-            sendKey(mRoot, KeyEvent.ACTION_DOWN, mRepeatKeyCode, mRepeatScanCode, mRepeatUnicode,
-                    mRepeatCount);
-            mHandler.postDelayed(this, Math.max(1, 1000 / Bridge.sRepeatRate));
-        }
-    };
-
     Input() {
         for (int i = 0; i < MAX_POINTERS; i++) {
             mProps[i] = new MotionEvent.PointerProperties();
@@ -157,15 +134,17 @@ final class Input {
         }
     }
 
-    /** Ends key repeat and forgets pressed buttons and touches (focus loss, close). */
+    /**
+     * Forgets pressed buttons and touches and ends the window's key repeat
+     * ({@link Keyboard#reset}): focus loss, close.
+     */
     void reset() {
         if (mBatch != null) {
             mBatch.recycle();
             mBatch = null;
             mBatchRoot = null;
         }
-        mHandler.removeCallbacks(mRepeat);
-        mRepeatScanCode = -1;
+        Keyboard.reset(this);
         mButtons = 0;
         mHovering = false;
         mSwipe = SWIPE_NONE;
@@ -292,7 +271,7 @@ final class Input {
     }
 
     /** Dispatches the motion batch, if one is waiting. */
-    private void flushMotion() {
+    void flushMotion() {
         final MotionEvent ev = mBatch;
         if (ev == null) {
             return;
@@ -702,51 +681,5 @@ final class Input {
         } finally {
             ev.recycle();
         }
-    }
-
-    // ---- keys ----
-
-    /** A key press or release; {@code repeats}: holding it repeats it, as keyboard keys do. */
-    void key(ViewRoot root, boolean pressed, int keyCode, int scanCode, int metaState,
-            int unicode, boolean repeats, long time) {
-        flushMotion();
-        mMetaState = metaState;
-        if (root == null) {
-            return;
-        }
-        mRoot = root;
-        mEventTime = time;
-        if (pressed) {
-            mHandler.removeCallbacks(mRepeat);
-            mKeyDownTime = mEventTime;
-            sendKey(root, KeyEvent.ACTION_DOWN, keyCode, scanCode, unicode, 0);
-            if (repeats && Bridge.sRepeatRate > 0 && !KeyEvent.isModifierKey(keyCode)) {
-                mRepeatKeyCode = keyCode;
-                mRepeatScanCode = scanCode;
-                mRepeatUnicode = unicode;
-                mRepeatCount = 0;
-                mHandler.postDelayed(mRepeat, Bridge.sRepeatDelayMs);
-            } else {
-                mRepeatScanCode = -1;
-            }
-        } else {
-            if (scanCode == mRepeatScanCode) {
-                mHandler.removeCallbacks(mRepeat);
-                mRepeatScanCode = -1;
-            }
-            sendKey(root, KeyEvent.ACTION_UP, keyCode, scanCode, unicode, 0);
-        }
-    }
-
-    private void sendKey(ViewRoot root, int action, int keyCode, int scanCode, int unicode,
-            int repeat) {
-        // ponytail: one downTime for all held keys (the last pressed); track per key if apps
-        // compare it across chords.
-        KeyEvent ev = new KeyEvent(mKeyDownTime, mEventTime, action, keyCode,
-                repeat, mMetaState, 0, scanCode, 0, InputDevice.SOURCE_KEYBOARD);
-        if (unicode >= 0) {
-            ev.setUnicodeChar(unicode);
-        }
-        root.dispatchKey(ev);
     }
 }

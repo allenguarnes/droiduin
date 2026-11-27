@@ -23,7 +23,8 @@
 # broadcasts (normal, ordered with priorities one after the other in send order, abort, result
 # receivers, unregister), and the
 # app's own signatures as stored at install (GET_SIGNATURES, signingInfo, checkSignatures,
-# hasSigningCertificate; the certificate's SHA-256 is the test key's).
+# hasSigningCertificate; the certificate's SHA-256 is the test key's), and the same signatures
+# when the APK runs in place (never installed: read from the APK itself).
 # Add checks here for: providers, resolvers, intents, permissions, resources, assets, files
 # and storage, broadcasts. Synchronous lines log from onCreate in order; the permission result
 # is posted and starts the broadcasts, so keep new synchronous checks in onCreate.
@@ -40,7 +41,7 @@ sh tests/build.sh
 
 root=target/framework-tests/content
 apk=tests/apks/content/build/content.apk
-rm -rf "$root"
+rm -rf "$root" "$root-inplace"
 DROIDUIN_ROOT=$root XDG_DATA_HOME=$root/xdg target/debug/droiduin install \
     --framework target/framework "$apk" > /dev/null 2>&1 || {
     echo "FAIL: droiduin install failed" >&2
@@ -133,4 +134,14 @@ got_perms=$(sed -n '/^\[app\./,$p' "$perms")
     diff -u "$root/want-permissions.txt" "$root/got-permissions.txt" >&2 || true
     exit 1
 }
-echo "ok: content ($(echo "$got" | wc -l) lines)"
+# Run in place, the package has the APK's own signers, as an installed one has.
+inplace=$(DROIDUIN_ROOT=$root-inplace XDG_DATA_HOME=$root-inplace/xdg target/debug/droiduin \
+    run --framework target/framework -J-Ddroiduin.headless=1 "$apk" 2>&1) || true
+want_sig=$(echo "$got" | grep '^D/Content: signatures ')
+echo "$inplace" | grep -qxF "$want_sig" || {
+    echo "FAIL: signatures of the APK run in place differ: want" >&2
+    echo "$want_sig" >&2
+    echo "$inplace" | grep -E '^D/Content: signatures|signer' >&2 || true
+    exit 1
+}
+echo "ok: content ($(echo "$got" | wc -l) lines; signatures in place)"
