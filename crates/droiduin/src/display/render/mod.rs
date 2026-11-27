@@ -24,11 +24,10 @@
 //! window's backend state (swapchain, EGL surface, shm buffers) first, then drops them, so a
 //! surface never goes away under its swapchain.
 //!
-//! Once rendering has been idle for [`PURGE_AFTER`] (the app stopped drawing, or its windows
-//! were hidden or minimized, which stops their frame callbacks), the GPU backends release what
-//! Skia's resource cache keeps without a frame using it ([`purge`]), as Android's HWUI does when
-//! an app's UI is hidden (AOSP `libs/hwui/renderthread/CacheManager.cpp`, `trimMemory`). On an
-//! integrated GPU that is system memory: 4–27 MB per app on a Radeon 890M.
+//! The GPU backends' Skia resource cache follows HWUI's policy ([`cache`]): a budget from the
+//! largest window, resources unused for seconds freed while frames keep coming, and everything
+//! unlocked freed once rendering has been idle for [`cache::PURGE_AFTER`] (the app stopped
+//! drawing, or its windows were hidden or minimized, which stops their frame callbacks).
 //!
 //! Backends, chosen once on the render thread (`DROIDUIN_RENDERER=vulkan|gl|raster`, else the
 //! `droiduin.renderer` setting; default auto = Vulkan, then GL, then raster): [`vulkan`]
@@ -40,6 +39,7 @@
 //! fails to draw, including when it cannot present to a window's surface, hands over to the
 //! next one in the order; raster is always last.
 
+mod cache;
 mod gl;
 mod raster;
 mod vulkan;
@@ -53,10 +53,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use skia_safe::{
-    Canvas, Color, ConditionallySend, Picture, Sendable,
-    gpu::{DirectContext, PurgeResourceOptions},
-};
+use skia_safe::{Canvas, Color, ConditionallySend, Picture, Sendable, gpu::DirectContext};
 use smithay_client_toolkit::{
     compositor::FrameCallbackData, reexports::protocols::wp::viewporter::client::wp_viewport,
     shm::Shm,
@@ -75,9 +72,6 @@ use super::{
 
 /// How long the render thread waits before retrying a frame that found no free buffer.
 const RETRY: Duration = Duration::from_millis(4);
-
-/// How long rendering stays idle before the GPU cache is purged ([`purge`]).
-const PURGE_AFTER: Duration = Duration::from_secs(5);
 
 /// One way to put pixels on a window. Three implementations, picked at runtime.
 trait Backend {
@@ -109,30 +103,6 @@ trait Backend {
     /// The Skia GPU context, for the backends that have one.
     fn gpu(&mut self) -> Option<&mut DirectContext> {
         None
-    }
-}
-
-/// Frees the GPU resources Skia keeps cached for reuse but no frame holds: textures, buffers
-/// and scratch render targets. Atlases and pipelines stay, so the next frame costs about the
-/// same (measured within run-to-run noise). The context is current: the GL backend leaves it
-/// so after every frame and window removal.
-fn purge(backend: &mut dyn Backend) {
-    if let Some(context) = backend.gpu() {
-        context.purge_unlocked_resources(PurgeResourceOptions::AllResources);
-        // Completes the frees the GPU still had to sign off.
-        context.flush_submit_and_sync_cpu().ok();
-    }
-    publish_gpu_cache(backend);
-}
-
-/// Hands the GPU cache's size to the native memory statistics, when they are on.
-fn publish_gpu_cache(backend: &mut dyn Backend) {
-    if crate::natives::native_stats::on()
-        && let Some(context) = backend.gpu()
-    {
-        crate::natives::native_stats::publish_gpu_cache(
-            context.resource_cache_usage().resource_bytes,
-        );
     }
 }
 
@@ -471,6 +441,7 @@ impl Ctx {
         let mut trace = Trace::from_env();
         // A frame was drawn since the last purge.
         let mut drew = false;
+        let mut cache = cache::GpuCache::new();
         loop {
             let (id, frame, size, layout, opaque, look) = {
                 let mut q = self.shared.lock();
@@ -496,6 +467,7 @@ impl Ctx {
                         drop(q);
                         for (id, objects) in retired.drain(..) {
                             backend.remove(id as usize);
+                            cache.remove(id as usize);
                             drop(objects);
                         }
                         let _ = self.conn.flush();
@@ -536,13 +508,13 @@ impl Ctx {
                     let (guard, waited) = self
                         .shared
                         .wake
-                        .wait_timeout(q, PURGE_AFTER)
+                        .wait_timeout(q, cache::PURGE_AFTER)
                         .unwrap_or_else(|e| e.into_inner());
                     q = guard;
                     if waited.timed_out() {
                         drop(q);
                         drew = false;
-                        purge(&mut *backend);
+                        cache::purge(&mut *backend);
                         q = self.shared.lock();
                     }
                 }
@@ -620,7 +592,7 @@ impl Ctx {
                 continue;
             }
             drew = true;
-            publish_gpu_cache(&mut *backend);
+            cache.frame(&mut *backend, id, size.width_px, size.height_px);
             if starting {
                 // Not a frame of the app: no stats, and redraws record it again.
                 let _ = self.conn.flush();
