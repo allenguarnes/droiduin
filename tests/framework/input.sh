@@ -346,10 +346,12 @@ target/debug/wl-inject --log "$plog" --script "$root/cursor-steps" -- \
 }
 # Mouse drags scroll like touch: a row of 150 px chips in a HorizontalScrollView (100 px tall)
 # dragged left with the left button scrolls it without clicking a chip, and the gesture arrives
-# from the mouse with a finger tool type (what Compose's scrollables need; the selectable text
-# phase above checks that drag selection still works). A click still clicks, a held press
-# still long-clicks, a right-button gesture keeps the mouse tool type, and Shift+wheel scrolls
-# the row sideways (ACTION_SCROLL on AXIS_HSCROLL, without Shift in its meta state).
+# from the mouse with a finger tool type and no buttons held, which newer Compose takes for a
+# touch (with a button state it takes a mouse, and its scrollables and pagers, such as an image
+# gallery's, don't drag; the selectable text phase above checks that drag selection still
+# works). A click still clicks, a held press still long-clicks, a right-button gesture keeps
+# the mouse tool type and its button, and Shift+wheel scrolls the row sideways (ACTION_SCROLL
+# on AXIS_HSCROLL, without Shift in its meta state).
 dlog=$root/drag.log
 cat > "$root/drag-steps" <<'EOF'
 wait-log "^I/Window: First frame on screen" 30000
@@ -364,7 +366,7 @@ wait 1000
 up
 wait-log "^D/Drag: long Chip [0-9]*$"
 click 75 50 right
-wait-log "^D/Drag: down tool=3 source=0x2002$"
+wait-log "^D/Drag: down tool=3 source=0x2002 buttons=2 compose=mouse$"
 keydown Shift_L
 scroll 640 50 0 2
 keyup Shift_L
@@ -381,15 +383,15 @@ target/debug/wl-inject --log "$dlog" --script "$root/drag-steps" -- \
     exit 1
 }
 got=$(grep '^D/Drag: ' "$dlog" | sed 's/^D\/Drag: //; s/scrollX=[1-9][0-9]*/scrollX=N/; s/Chip [0-9]*/Chip/')
-want='down tool=1 source=0x2002
+want='down tool=1 source=0x2002 buttons=0 compose=touch
 up scrollX=N
-down tool=1 source=0x2002
+down tool=1 source=0x2002 buttons=0 compose=touch
 up scrollX=N
 click Chip
-down tool=1 source=0x2002
+down tool=1 source=0x2002 buttons=0 compose=touch
 long Chip
 up scrollX=N
-down tool=3 source=0x2002
+down tool=3 source=0x2002 buttons=2 compose=mouse
 up scrollX=N
 wheel h=2.0 v=0.0 shift=false moved=true'
 if [ "$got" != "$want" ]; then
