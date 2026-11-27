@@ -168,7 +168,7 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
                 int streamType = AudioAttributes.toLegacyStreamType(mAttributes);
                 // Half a second of float PCM: few decoder wakeups, quick enough seeks.
                 s = NativeAudio.nCreateTrack(NativeAudio.F32, ch, r, streamType, false,
-                        r / 2 * ch * 4, Math.max(256, r / 25));
+                        r / 2 * ch * 4, Math.max(256, r / 25), mAudioSessionId);
             }
             synchronized (mLock) {
                 decoder = d;
@@ -732,7 +732,7 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
         throw new droiduin.NotImplemented("android.media.MediaPlayer#addTimedTextSource(java.io.FileDescriptor,long,long,java.lang.String)");
     }
     public void attachAuxEffect(int p0) {
-        throw new droiduin.NotImplemented("android.media.MediaPlayer#attachAuxEffect(int)");
+        // Auxiliary effects (session-0 reverbs) act on the whole output already.
     }
     public void clearOnMediaTimeDiscontinuityListener() {
         throw new droiduin.NotImplemented("android.media.MediaPlayer#clearOnMediaTimeDiscontinuityListener()");
@@ -999,7 +999,7 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
         mAttributes = new AudioAttributes.Builder().setLegacyStreamType(p0).build();
     }
     public void setAuxEffectSendLevel(float p0) {
-        throw new droiduin.NotImplemented("android.media.MediaPlayer#setAuxEffectSendLevel(float)");
+        // See attachAuxEffect: there is no separate send to scale.
     }
     public void setDataSource(android.content.Context p0, android.net.Uri p1) throws java.io.IOException, java.lang.IllegalArgumentException, java.lang.IllegalStateException, java.lang.SecurityException {
         setDataSource(p0, p1, (java.util.Map<String, String>) null);

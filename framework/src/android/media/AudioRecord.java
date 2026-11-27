@@ -155,7 +155,8 @@ public class AudioRecord implements android.media.AudioRecordingMonitor, android
      * The app's RECORD_AUDIO answer: {@code allow} (real microphone), {@code private}
      * (silence), or null when not granted. Without an app context, silence.
      */
-    static String recordAnswer(android.content.Context context) {
+    @droiduin.Internal
+    public static String recordAnswer(android.content.Context context) {
         if (context == null) {
             context = droiduin.app.Services.application();
         }

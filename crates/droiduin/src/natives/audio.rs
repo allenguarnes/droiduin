@@ -49,7 +49,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     env.register_native_methods(
         class,
         &[
-            native("nCreateTrack", "(IIIIZII)J", create_track as *mut c_void),
+            native("nCreateTrack", "(IIIIZIII)J", create_track as *mut c_void),
             native("nCreatePool", "(II)J", create_pool as *mut c_void),
             native("nInterrupt", "(J)V", interrupt as *mut c_void),
             native("nRelease", "(J)V", release as *mut c_void),
@@ -100,8 +100,11 @@ fn stream_ref<'a>(handle: jlong) -> &'a Arc<Stream> {
     unsafe { &*(handle as *const Arc<Stream>) }
 }
 
-fn into_handle(stream: Stream) -> jlong {
-    Box::into_raw(Box::new(Arc::new(stream))) as jlong
+/// Boxes a new stream that joins audio session `session` (0: none, global effects only).
+fn into_handle(stream: Stream, session: jint) -> jlong {
+    let stream = Arc::new(stream);
+    audio::fx::attach(&stream, session);
+    Box::into_raw(Box::new(stream)) as jlong
 }
 
 fn throw(env: &mut JNIEnv, class: &str, msg: &str) {
@@ -112,7 +115,8 @@ fn throw(env: &mut JNIEnv, class: &str, msg: &str) {
 
 // ---- streams ----
 
-/// A streaming (ring) or static track. `encoding` 0 = S16, 1 = F32.
+/// A streaming (ring) or static track of audio session `session`. `encoding` 0 = S16,
+/// 1 = F32.
 #[allow(clippy::too_many_arguments)]
 extern "system" fn create_track(
     _: JNIEnv,
@@ -124,6 +128,7 @@ extern "system" fn create_track(
     is_static: jboolean,
     buffer_bytes: jint,
     latency_frames: jint,
+    session: jint,
 ) -> jlong {
     let format = Format {
         encoding: if encoding == 1 {
@@ -141,13 +146,16 @@ extern "system" fn create_track(
     } else {
         Source::Ring(ByteRing::new(bytes))
     };
-    into_handle(Stream::new(
-        audio::next_id(),
-        format,
-        stream_type.max(0) as usize,
-        source,
-        latency_frames.max(0) as u32,
-    ))
+    into_handle(
+        Stream::new(
+            audio::next_id(),
+            format,
+            stream_type.max(0) as usize,
+            source,
+            latency_frames.max(0) as u32,
+        ),
+        session,
+    )
 }
 
 /// A SoundPool: a stereo F32 mixer stream with `max_streams` voices.
@@ -169,7 +177,8 @@ extern "system" fn create_pool(
         Source::Pool(Pool::new(max_streams.max(1) as usize)),
         512,
     );
-    into_handle(stream)
+    // Android's SoundPool has no audio session: only global effects reach it.
+    into_handle(stream, 0)
 }
 
 /// Marks the stream released and wakes a blocked writer; the handle stays valid.

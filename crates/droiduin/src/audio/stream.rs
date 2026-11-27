@@ -28,6 +28,7 @@ use std::{
 
 use super::{
     Disconnect,
+    fx::StreamFx,
     mixer::Pool,
     ring::{AlignedBuf, ByteRing},
 };
@@ -189,6 +190,8 @@ pub(crate) struct Stream {
     carry: Mutex<Carry>,
     /// Mixing scratch for pool streams (consumer only).
     scratch: UnsafeCell<Box<[f32]>>,
+    /// Audio effects of the stream's session and the global output mix.
+    pub(crate) fx: StreamFx,
 }
 
 // SAFETY: the UnsafeCells are partitioned between producer and consumer by the handshakes
@@ -243,6 +246,7 @@ impl Stream {
                 len: 0,
             }),
             scratch: UnsafeCell::new(scratch),
+            fx: StreamFx::new(),
         }
     }
 
@@ -279,6 +283,7 @@ impl Stream {
                 Source::Static(buffer) => self.render_static(buffer, out),
                 Source::Pool(pool) => self.render_pool(pool, out),
             };
+            self.fx.process(out, self.format, self.id, now_nanos);
             let consumed = self.consumed.fetch_add(frames, Ordering::Relaxed) + frames;
             self.clock
                 .write(consumed.saturating_sub(delay_frames), now_nanos);

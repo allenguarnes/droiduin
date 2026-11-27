@@ -3,6 +3,7 @@
 
 mod a11y;
 mod audio;
+mod audio_fx;
 mod audio_record;
 pub(crate) mod binder;
 mod camera;
@@ -51,6 +52,7 @@ use jni::{JNIEnv, NativeMethod, objects::JClass, sys};
 pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     a11y::register(env)?;
     audio::register(env)?;
+    audio_fx::register(env)?;
     audio_record::register(env)?;
     binder::register(env)?;
     camera::register(env)?;

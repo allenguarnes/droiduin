@@ -646,7 +646,7 @@ public class MainActivity extends Activity {
                         AudioManager.AUDIOFOCUS_GAIN));
     }
 
-    /** The answers of a device without DRM, effects or offload; MediaRecorder and MediaMuxer. */
+    /** A device without DRM or offload, with effects; MediaRecorder and MediaMuxer. */
     private void platform() throws Exception {
         java.util.UUID widevine = new java.util.UUID(0xEDEF8BA979D64ACEL, 0xA3C827DCD51D21EDL);
         String drm;
@@ -656,9 +656,10 @@ public class MainActivity extends Activity {
         } catch (android.media.UnsupportedSchemeException e) {
             drm = "unsupported";
         }
+        // Effects themselves are tested by the audiofx app; here only that one exists.
         String effect;
         try {
-            new android.media.audiofx.Equalizer(0, 0);
+            new android.media.audiofx.Equalizer(0, 0).release();
             effect = "created";
         } catch (IllegalArgumentException e) {
             effect = "IAE";

@@ -253,7 +253,10 @@ impl AStream {
         let weak = Arc::downgrade(&stream);
         let hook = Box::new(move || lost(&weak));
         match &stream.io {
-            Io::Output(s) => s.disconnect.on_lost(hook),
+            Io::Output(s) => {
+                audio::fx::attach(s, session);
+                s.disconnect.on_lost(hook)
+            }
             Io::Input { capture, .. } => capture.disconnect.on_lost(hook),
         }
         Ok(Arc::into_raw(stream))

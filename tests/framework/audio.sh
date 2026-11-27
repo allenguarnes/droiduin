@@ -10,8 +10,8 @@
 # plus seekTo, replay and stop/prepare, VideoView playing the WAV (audio only), AAC (plays
 # through FFmpeg; without FFmpeg, the error
 # paths), MediaMetadataRetriever, the sticky ringer mode (and its change broadcast) and stream
-# volumes, the answers of a device without DRM,
-# effects or offload (MediaDrm, Equalizer, AudioTrack offload and speed), MediaRecorder
+# volumes, the answers of a device without DRM
+# or offload (MediaDrm, AudioTrack offload and speed) but with an Equalizer, MediaRecorder
 # recording 1 s of the microphone as AAC in MP4 (through the system FFmpeg's encoder and
 # muxer; without FFmpeg, prepare fails) and a MediaMuxer made, media metrics, the MediaRouter2
 # system controller, stream mute, and AudioRecord (with its recording configurations): with
@@ -94,7 +94,7 @@ D/Audio: create missing=null
 D/Audio: retriever ogg=500/Droiduin Sine wav=500/null
 D/Audio: ringer sticky=2 heard=2i,1 both=true mode=2
 D/Audio: volume low=2 back=5 focus=1
-D/Audio: platform drm=unsupported,false effect=IAE dpBands=4 metricsId=16 recorder=$recorder muxer=$muxer camcorder=false route=2,1 offload=ISE fast=IAE speed=1.0 mute=true,false vibrate=false profiles=2
+D/Audio: platform drm=unsupported,false effect=created dpBands=4 metricsId=16 recorder=$recorder muxer=$muxer camcorder=false route=2,1 offload=ISE fast=IAE speed=1.0 mute=true,false vibrate=false profiles=2
 D/Audio: record minBuffer ok=true bad=-2 state=1 recState=1 routed=15 inputs=1:15 session>0=true feature=true
 D/Audio: record read=8000 paced=true zeros=true nonblocking<buffer=true recState=3 timestamp=0 tsFrames=true floatRead=-3 badMode=-2
 D/Audio: record configs active=1 source=1 silenced=true own=true rate=16000 callback=0 afterStop=0,null
