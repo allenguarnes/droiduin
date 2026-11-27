@@ -9,6 +9,7 @@
 //! die with their supervisor). A stopped app counts as stopped in the hub, not crashed.
 
 use std::{
+    os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd},
     thread,
     time::{Duration, Instant},
 };
@@ -24,6 +25,8 @@ const WAIT: Duration = Duration::from_secs(5);
 const ANSWER: Duration = Duration::from_secs(2);
 /// How long a killed tree may take to go.
 const KILLED_WAIT: Duration = Duration::from_secs(3);
+/// How often [`gone`] looks at the instance lock.
+const RECHECK: Duration = Duration::from_millis(50);
 
 pub fn run(args: &[String]) -> Result<()> {
     let [package] = args else {
@@ -47,7 +50,7 @@ pub fn run(args: &[String]) -> Result<()> {
     };
     match instance::send(&dir, APP_INSTANCE, &message, ANSWER) {
         Ok(reply) if reply == "stopping" => {
-            if gone(&dir, wait) {
+            if gone(&dir, wait, holder) {
                 println!("{package} stopped");
                 return Ok(());
             }
@@ -57,7 +60,7 @@ pub fn run(args: &[String]) -> Result<()> {
         Err(e) => eprintln!("droiduin: {package} does not answer ({e}); killing it"),
     }
     let Some(pid) = holder.or_else(|| instance::holder(&dir, APP_INSTANCE)) else {
-        if gone(&dir, Duration::ZERO) {
+        if gone(&dir, Duration::ZERO, None) {
             println!("{package} stopped");
             return Ok(());
         }
@@ -66,7 +69,7 @@ pub fn run(args: &[String]) -> Result<()> {
     // SAFETY: kill(2) of the process that holds the app's instance lock (checked to have it
     // open, so not a reused pid).
     unsafe { libc::kill(pid, libc::SIGKILL) };
-    if gone(&dir, KILLED_WAIT) {
+    if gone(&dir, KILLED_WAIT, Some(pid)) {
         println!("{package} stopped (killed)");
         Ok(())
     } else {
@@ -74,16 +77,40 @@ pub fn run(args: &[String]) -> Result<()> {
     }
 }
 
-/// Whether the app's instance lock is free within `wait`.
-fn gone(dir: &std::path::Path, wait: Duration) -> bool {
+/// Whether the app's instance lock is free within `wait`. Looks again every [`RECHECK`], and
+/// at once when `holder`, the process that holds it, exits.
+fn gone(dir: &std::path::Path, wait: Duration, holder: Option<i32>) -> bool {
     let deadline = Instant::now() + wait;
+    // SAFETY: pidfd_open(2) of a pid; the descriptor it returns is ours alone.
+    let mut pidfd = holder
+        .map(|pid| unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as RawFd)
+        .filter(|&fd| fd >= 0)
+        // SAFETY: a descriptor just opened, owned by nothing else.
+        .map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
     loop {
         if !instance::running(dir, APP_INSTANCE) {
             return true;
         }
-        if Instant::now() >= deadline {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
             return false;
         }
-        thread::sleep(Duration::from_millis(50));
+        let nap = left.min(RECHECK);
+        match &pidfd {
+            Some(fd) => {
+                let mut p = libc::pollfd {
+                    fd: fd.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: poll(2) on one live pollfd.
+                unsafe { libc::poll(&mut p, 1, nap.as_millis() as i32) };
+                if p.revents != 0 {
+                    // Exited (it stays readable): the lock is looked at as without it.
+                    pidfd = None;
+                }
+            }
+            None => thread::sleep(nap),
+        }
     }
 }
