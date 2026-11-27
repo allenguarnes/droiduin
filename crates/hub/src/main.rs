@@ -1,6 +1,7 @@
 //! droiduin-hub: a native window (GPUI + gpui-component) to manage installed Droiduin apps
 //! and the prefix's Android global settings. Pages: Apps (`apps`, with each app's
-//! permissions), Privacy (`privacy`: runtime permission defaults, the custom location, apps per
+//! permissions), Monitor (`monitor`: what the apps use now, sampled while it shows),
+//! Privacy (`privacy`: runtime permission defaults, the custom location, apps per
 //! permission), Links (`links`: schemes several apps open, and the desktop's default for
 //! each), Appearance and Developer (`preferences`), Windows (`windows`: the size app windows
 //! open at), Speech (`tts`: text-to-speech engines and voices), Components (`components`:
@@ -12,7 +13,7 @@
 //!
 //! `droiduin-hub --install APK` opens the hub and installs `APK` as if it had been picked
 //! with "Install APK…" (for "open with" and headless tests, where the portal file chooser
-//! is unavailable). `--page apps|app:<package>|privacy|links|preferences|windows|speech|developer|components|components:<entry>|play-services|about`
+//! is unavailable). `--page apps|app:<package>|monitor|privacy|links|preferences|windows|speech|developer|components|components:<entry>|play-services|about`
 //! opens that page (`app:<package>`: the app's own page under Apps; `components:<entry>`:
 //! Components scrolled to that entry, `webview`, `natural` or `microg`; `play-services`:
 //! Components at microG's entry while microG isn't installed); apps' Android settings intents
@@ -34,6 +35,7 @@ mod documents;
 mod http;
 mod language;
 mod links;
+mod monitor;
 mod open_by_default;
 mod packages;
 mod paths;
@@ -66,6 +68,7 @@ use crate::{
     brand::Logo,
     components::{self as component_page, ComponentsPage},
     links::LinksPage,
+    monitor::{MonitorPage, OpenApp},
     play_services::PlayServicesPage,
     preferences::{AppearancePage, DeveloperPage},
     prefs::Prefs,
@@ -77,6 +80,7 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Page {
     Apps,
+    Monitor,
     Privacy,
     Links,
     Appearance,
@@ -89,8 +93,9 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 10] = [
+    const ALL: [Page; 11] = [
         Page::Apps,
+        Page::Monitor,
         Page::Privacy,
         Page::Links,
         Page::Appearance,
@@ -105,6 +110,7 @@ impl Page {
     fn title(self) -> &'static str {
         match self {
             Page::Apps => "Apps",
+            Page::Monitor => "Monitor",
             Page::Privacy => "Privacy",
             Page::Links => "Links",
             Page::Appearance => "Appearance",
@@ -120,6 +126,7 @@ impl Page {
     fn icon(self) -> Icon {
         match self {
             Page::Apps => IconName::LayoutDashboard,
+            Page::Monitor => IconName::Cpu,
             Page::Privacy => IconName::EyeOff,
             Page::Links => IconName::ExternalLink,
             Page::Appearance => IconName::Palette,
@@ -137,6 +144,7 @@ impl Page {
 struct Hub {
     page: Page,
     apps: Entity<AppsPage>,
+    monitor: Entity<MonitorPage>,
     privacy: Entity<PrivacyPage>,
     links: Entity<LinksPage>,
     appearance: Entity<AppearancePage>,
@@ -189,6 +197,8 @@ impl Hub {
         if page == Page::PlayServices {
             self.play_services.update(cx, |p, cx| p.shown(cx));
         }
+        self.monitor
+            .update(cx, |p, cx| p.set_shown(page == Page::Monitor, cx));
         if self.page != page {
             eprintln!("hub: page {}", page.title());
             self.page = page;
@@ -226,6 +236,7 @@ impl Render for Hub {
         );
         let content = match self.page {
             Page::Apps => self.apps.clone().into_any_element(),
+            Page::Monitor => self.monitor.clone().into_any_element(),
             Page::Privacy => self.privacy.clone().into_any_element(),
             Page::Links => self.links.clone().into_any_element(),
             Page::Appearance => self.appearance.clone().into_any_element(),
@@ -290,7 +301,7 @@ fn apply_theme(prefs: &Entity<Prefs>, base: BaseFontSizes, cx: &mut App) {
 }
 
 const USAGE: &str = "usage: droiduin-hub [--install APK] \
-    [--page apps|app:<package>|privacy|links|preferences|windows|speech|developer|components|components:<entry>|play-services|about]";
+    [--page apps|app:<package>|monitor|privacy|links|preferences|windows|speech|developer|components|components:<entry>|play-services|about]";
 
 /// What the command line asks for.
 #[derive(Debug, Default, PartialEq)]
@@ -305,6 +316,7 @@ struct Args {
 fn parse_page(name: &str) -> Result<(Page, Option<String>), String> {
     Ok(match name {
         "apps" => (Page::Apps, None),
+        "monitor" => (Page::Monitor, None),
         "privacy" => (Page::Privacy, None),
         "links" => (Page::Links, None),
         "preferences" | "appearance" => (Page::Appearance, None),
@@ -356,6 +368,7 @@ fn message(args: &Args) -> Vec<String> {
             (Page::Components, Some(entry)) => format!("components:{entry}"),
             (_, Some(package)) => format!("app:{package}"),
             (Page::Apps, None) => "apps".into(),
+            (Page::Monitor, None) => "monitor".into(),
             (Page::Privacy, None) => "privacy".into(),
             (Page::Links, None) => "links".into(),
             (Page::Appearance, None) => "preferences".into(),
@@ -456,6 +469,7 @@ fn main() {
             let later = later.clone();
             let speech = cx.new(|cx| SpeechPage::new(&prefix, prefs.clone(), cx));
             let components = cx.new(|cx| ComponentsPage::new(&prefix, prefs.clone(), cx));
+            let monitor = cx.new(|cx| MonitorPage::new(prefix.clone(), window, cx));
             let hub = cx.new(|cx| {
                 cx.spawn_in(window, async move |hub: gpui::WeakEntity<Hub>, cx| {
                     while let Ok(args) = later.recv().await {
@@ -469,6 +483,7 @@ fn main() {
                 Hub {
                     page,
                     apps: apps.clone(),
+                    monitor: monitor.clone(),
                     privacy: cx
                         .new(|cx| PrivacyPage::new(prefix.clone(), prefs.clone(), window, cx)),
                     links: cx.new(|_| LinksPage::new(prefix.clone())),
@@ -481,6 +496,11 @@ fn main() {
                     play_services: cx.new(|cx| PlayServicesPage::new(window, cx)),
                     about: cx.new(|_| AboutPage::new(&prefix)),
                     _subscriptions: vec![
+                        cx.subscribe_in(&monitor, window, |hub, _, e: &OpenApp, window, cx| {
+                            hub.apps.update(cx, |p, cx| p.show_package(&e.0, cx));
+                            hub.show(Page::Apps, cx);
+                            draw_now(window, cx);
+                        }),
                         cx.subscribe_in(&apps, window, |hub, _, e: &ShowComponent, window, cx| {
                             hub.components.update(cx, |p, cx| p.focus(e.0, cx));
                             hub.show(Page::Components, cx);
@@ -591,6 +611,7 @@ mod tests {
         for args in [
             &["--install", "/a b.apk", "--page", "app:com.x"][..],
             &["--page", "developer"],
+            &["--page", "monitor"],
             &["--page", "privacy"],
             &["--page", "links"],
             &["--page", "windows"],
