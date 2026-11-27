@@ -177,11 +177,6 @@ public class HorizontalScrollView extends FrameLayout {
         android.R.attr.fillViewport, android.R.attr.overScrollMode,
     };
 
-    /** AOSP View's hidden {@code isLayoutRtl}, which View does not have yet. */
-    private boolean isLayoutRtl() {
-        return getLayoutDirection() == LAYOUT_DIRECTION_RTL;
-    }
-
     public HorizontalScrollView(Context context) {
         this(context, null);
     }

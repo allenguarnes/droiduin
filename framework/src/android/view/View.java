@@ -677,6 +677,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
      * reflection): set from {@link #PFLAG_INVALIDATED} while the view is drawn.
      */
     boolean mRecreateDisplayList;
+    /** The size changed since the outline was built (AOSP). */
+    private boolean mBackgroundSizeChanged;
     /** AOSP {@code PFLAG3_IS_LAID_OUT}. */
     private boolean mLaidOut;
     /** {@link #onResolveDrawables} ran since attached (AOSP resolves drawables on measure). */
@@ -1730,7 +1732,6 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public boolean isLaidOut() {
         return mLaidOut;
     }
-    private boolean mLaidOut;
 
     public void layout(int l, int t, int r, int b) {
         int oldL = mLeft;
@@ -1776,8 +1777,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             mRenderNode.setLeftTopRightBottom(left, top, right, bottom);
             mPrivateFlags |= PFLAG_HAS_BOUNDS;
             if (sizeChanged) {
+                // AOSP sizeChange rebuilds the outline, and (mBackgroundSizeChanged) again when
+                // the view draws, after its layout has sized what the outline comes from.
                 mOutlineDirty = true;
                 syncRenderNodeProperties();
+                mBackgroundSizeChanged = true;
                 if (mOverlay != null) {
                     // The overlay covers the view (AOSP sizeChange).
                     mOverlay.getOverlayView().setRight(newWidth);
@@ -2722,6 +2726,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
      * ColorDrawable would.
      */
     private void drawBackground(Canvas canvas) {
+        if (mBackgroundSizeChanged) {
+            // AOSP setBackgroundBounds: rebuilt as the view records (setDisplayListProperties).
+            mBackgroundSizeChanged = false;
+            mOutlineDirty = true;
+        }
         final android.graphics.drawable.Drawable background = mBackground;
         if (background == null && (mBackgroundColor >>> 24) == 0) {
             return;
@@ -3448,7 +3457,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
 
     void dispatchDetachedFromWindow() {
-        resetDisplayList();
+        // AOSP frees the recording here; hwui keeps the window's last frame shown meanwhile.
+        // Here that frame is replayed again from these lists (a snapshot of a finished app),
+        // so the recording stays, marked to record again if the view is attached again.
+        mPrivateFlags = (mPrivateFlags & ~PFLAG_DRAWING_CACHE_VALID) | PFLAG_INVALIDATED;
         mDrawablesResolved = false;
         onDetachedFromWindow();
         ListenerInfo li = mListenerInfo;

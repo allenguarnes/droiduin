@@ -244,7 +244,8 @@ touches=$(grep -c '^D/Size: touch' "$root/window.log")
 # own) opens locked to it. Its menu lists the shown entries only: the one size
 # "Small" (500x700), Keep this size, then Cinema (21:9) and 9:21 (9:16 is hidden):
 # Use default at y=122, Cinema at y=255. Choosing Cinema stores it as the app's own mode;
-# Use default then goes back to 9:21 and removes it.
+# Use default then goes back to 9:21 and removes it. Escape waits for the Activity that
+# change relaunches: sent during the relaunch, it would reach the one going away.
 cat > "$root/presets.steps" << EOF
 wait-log "^D/Size: " 30000
 wait 300
@@ -260,6 +261,7 @@ wait-log "size menu open"
 wait 300
 click 200 122
 wait-log "^I/droiduin: window 0: size mode ratio:9:21 .default.$"
+wait 1000
 key Escape
 wait-exit 30000
 EOF
