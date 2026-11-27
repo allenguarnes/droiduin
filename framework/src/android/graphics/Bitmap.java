@@ -168,6 +168,9 @@ public final class Bitmap implements android.os.Parcelable {
 
     /** The canvas with draws not yet replayed into these pixels; guarded by {@code this}. */
     private Canvas mWriter;
+    /** Bitmaps with a {@link #mWriter}: while none has, frames skip {@link #syncPending}. */
+    private static final java.util.concurrent.atomic.AtomicInteger sPendingWriters =
+            new java.util.concurrent.atomic.AtomicInteger();
     /**
      * Bitmap canvases whose pending draws read these pixels (drawn, or as a shader); guarded by
      * {@code this}. They replay before the pixels change or are freed, as Android draws at once.
@@ -312,13 +315,29 @@ public final class Bitmap implements android.os.Parcelable {
         if (mWriter != null && mWriter != canvas) {
             mWriter.flush();
         }
+        setWriter(canvas);
+    }
+
+    private void setWriter(Canvas canvas) {
+        if ((mWriter == null) != (canvas == null)) {
+            sPendingWriters.addAndGet(canvas == null ? -1 : 1);
+        }
         mWriter = canvas;
+    }
+
+    /**
+     * Whether any bitmap has a canvas's draws not yet replayed into its pixels: when none has,
+     * there is nothing for {@link #syncPending} to do.
+     */
+    @Internal
+    public static boolean hasPendingWriters() {
+        return sPendingWriters.get() > 0;
     }
 
     /** Called with {@code this} locked by a canvas about to replay its pending draws. */
     void dropWriter(Canvas canvas) {
         if (mWriter == canvas) {
-            mWriter = null;
+            setWriter(null);
         }
     }
 
@@ -682,7 +701,7 @@ public final class Bitmap implements android.os.Parcelable {
         synchronized (this) {
             if (mWriter != null) {
                 mWriter.discard();
-                mWriter = null;
+                setWriter(null);
             }
         }
         mReleaser.run();

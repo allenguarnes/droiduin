@@ -42,12 +42,16 @@ import droiduin.view.AttachInfo;
  * {@link ViewTreeObserver}. Layout direction is always LTR. Backgrounds are plain colors
  * (drawn without a Drawable) or Drawables that follow the drawable state and pad the view; a
  * foreground Drawable fills the view.
- * Transforms are translation, rotation, scale, alpha and a view animation
- * ({@link #startAnimation}). Views have no RenderNode: every frame records the whole tree again,
- * except the drawing of a view with a layer ({@link #setLayerType}), kept in a render node and
- * recorded again only when the view or a descendant was invalidated. Property changes
- * (transform, alpha, clips, elevation) invalidate only the parent ({@link
- * #invalidateViewProperty}). Members without a body here throw {@link droiduin.NotImplemented}.
+ * Transforms are translation, rotations about Z, X and Y, scale, alpha and a view animation
+ * ({@link #startAnimation}). Drawing follows AOSP's hardware path: each view records into its
+ * own render node ({@link #updateDisplayListIfDirty}), again only when invalidated; its parent's
+ * recording draws the node by reference, and property changes (transform, alpha, clips,
+ * elevation, layer) reach the node without recording anything again
+ * ({@link #invalidateViewProperty}). Groups draw their children in reorder sections, where
+ * replay sorts nodes by Z and casts their shadows; backgrounds draw through their own node,
+ * onto which a borderless ripple projects. Drawing into a bitmap's canvas is AOSP's software
+ * path (no shadows, no outline clips). Fading edges and fading scroll bars are drawn as AOSP.
+ * Members without a body here throw {@link droiduin.NotImplemented}.
  */
 public class View implements android.view.accessibility.AccessibilityEventSource, android.graphics.drawable.Drawable.Callback, android.view.KeyEvent.Callback {
     public static final int ACCESSIBILITY_DATA_SENSITIVE_AUTO = 0;
@@ -5575,8 +5579,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#isCredential()");
     }
     /** Invalidated (or laid out again) since it last drew. */
+    /** AOSP: invalidated (or a descendant was) and not drawn since. */
     public boolean isDirty() {
-        return (mPrivateFlags & PFLAG_INVALIDATED) != 0;
+        return (mPrivateFlags & PFLAG_DIRTY_MASK) != 0;
     }
     @Deprecated public boolean isDrawingCacheEnabled() {
         return mDrawingCacheEnabled;

@@ -31,7 +31,7 @@ import android.widget.TextView;
  * values), ContentInfo, an ActionProvider's defaults, temporary detach, overscroll clamping,
  * fading edges, visible rects, views by content description, ImageView.setFrame from a
  * subclass, a KeyEvent through a Parcel, and dirty state, the transparent region, content
- * sensitivity, scroll bar drawables (kept, not drawn) and the root surface control (none),
+ * sensitivity, scroll bar drawables and the root surface control (none),
  * invalidation reaching each ancestor's onDescendantInvalidated (Compose's AndroidView
  * holders re-record their layer there), WindowManagerGlobal's mViews swapped for a spy, and
  * a disappearing view moved into an overlay.

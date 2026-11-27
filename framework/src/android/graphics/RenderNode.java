@@ -71,6 +71,22 @@ public final class RenderNode {
     private boolean mForceDarkAllowed = true;
     private boolean mProjectBackwards;
     private boolean mProjectionReceiver;
+    /**
+     * The recording draws a projection receiver (as of its end; nodes are receivers from when
+     * they are made, a view's background node).
+     */
+    private boolean mDrawsReceiver;
+
+    /**
+     * The prologue last written ({@link #writeProperties}), reused while no property changed
+     * ({@link #dirty}) and, for a shadow, the frame's light is the same. Not kept with a layer
+     * paint, which the app may change in place.
+     */
+    private byte[] mPrologue;
+    private int mPrologueSize;
+    private boolean mPrologueDirty = true;
+    private ShadowLight mPrologueLight;
+    private float mPrologueLightX, mPrologueLightY, mPrologueLightZ;
     /** hwui's static and animation matrices (a parent's static transformation, a view animation), or null. */
     private float[] mStaticMatrix;
     private float[] mAnimationMatrix;
@@ -131,6 +147,15 @@ public final class RenderNode {
         mList.endRecording();
         mRecordingCanvas = null;
         mValid = true;
+        boolean drawsReceiver = false;
+        for (int i = 0, n = mList.nodeCount(); i < n; i++) {
+            if (mList.nodeAt(i).mProjectionReceiver) {
+                drawsReceiver = true;
+                break;
+            }
+        }
+        dirty(drawsReceiver != mDrawsReceiver);
+        mDrawsReceiver = drawsReceiver;
     }
 
     public boolean hasDisplayList() {
@@ -153,6 +178,12 @@ public final class RenderNode {
         return mId;
     }
 
+    /** Notes a property change ({@code changed}) for the cached prologue; returns it. */
+    private boolean dirty(boolean changed) {
+        mPrologueDirty |= changed;
+        return changed;
+    }
+
     // ---- position ----
 
     public boolean setPosition(int left, int top, int right, int bottom) {
@@ -167,7 +198,7 @@ public final class RenderNode {
         if (resized && !mPivotSet) {
             mMatrixDirty = true;
         }
-        return true;
+        return dirty(true);
     }
 
     public boolean setPosition(Rect position) {
@@ -225,49 +256,49 @@ public final class RenderNode {
     public boolean setTranslationX(float translationX) {
         boolean c = transform(mTranslationX, translationX);
         mTranslationX = translationX;
-        return c;
+        return dirty(c);
     }
 
     public boolean setTranslationY(float translationY) {
         boolean c = transform(mTranslationY, translationY);
         mTranslationY = translationY;
-        return c;
+        return dirty(c);
     }
 
     public boolean setTranslationZ(float translationZ) {
         boolean c = mTranslationZ != translationZ;
         mTranslationZ = translationZ;
-        return c;
+        return dirty(c);
     }
 
     public boolean setScaleX(float scaleX) {
         boolean c = transform(mScaleX, scaleX);
         mScaleX = scaleX;
-        return c;
+        return dirty(c);
     }
 
     public boolean setScaleY(float scaleY) {
         boolean c = transform(mScaleY, scaleY);
         mScaleY = scaleY;
-        return c;
+        return dirty(c);
     }
 
     public boolean setRotationX(float rotationX) {
         boolean c = transform(mRotationX, rotationX);
         mRotationX = rotationX;
-        return c;
+        return dirty(c);
     }
 
     public boolean setRotationY(float rotationY) {
         boolean c = transform(mRotationY, rotationY);
         mRotationY = rotationY;
-        return c;
+        return dirty(c);
     }
 
     public boolean setRotationZ(float rotation) {
         boolean c = transform(mRotationZ, rotation);
         mRotationZ = rotation;
-        return c;
+        return dirty(c);
     }
 
     public boolean setPivotX(float pivotX) {
@@ -275,7 +306,7 @@ public final class RenderNode {
         mPivotX = pivotX;
         mPivotSet = true;
         mMatrixDirty |= c;
-        return c;
+        return dirty(c);
     }
 
     public boolean setPivotY(float pivotY) {
@@ -283,14 +314,14 @@ public final class RenderNode {
         mPivotY = pivotY;
         mPivotSet = true;
         mMatrixDirty |= c;
-        return c;
+        return dirty(c);
     }
 
     public boolean resetPivot() {
         boolean c = mPivotSet;
         mPivotSet = false;
         mMatrixDirty |= c;
-        return c;
+        return dirty(c);
     }
 
     public boolean isPivotExplicitlySet() {
@@ -305,7 +336,7 @@ public final class RenderNode {
     public boolean setStaticMatrix(Matrix matrix) {
         boolean c = matrix != null || mStaticMatrix != null;
         mStaticMatrix = values(matrix, mStaticMatrix);
-        return c;
+        return dirty(c);
     }
 
     /**
@@ -316,7 +347,7 @@ public final class RenderNode {
     public boolean setAnimationMatrix(Matrix matrix) {
         boolean c = matrix != null || mAnimationMatrix != null;
         mAnimationMatrix = values(matrix, mAnimationMatrix);
-        return c;
+        return dirty(c);
     }
 
     /** {@code matrix}'s values, in {@code reuse} if not null; null for null or identity. */
@@ -336,7 +367,7 @@ public final class RenderNode {
         }
         boolean c = transform(mCameraDistance, distance);
         mCameraDistance = distance;
-        return c;
+        return dirty(c);
     }
 
     public float getTranslationX() {
@@ -482,7 +513,7 @@ public final class RenderNode {
     public boolean setAlpha(float alpha) {
         boolean c = mAlpha != alpha;
         mAlpha = alpha;
-        return c;
+        return dirty(c);
     }
 
     public float getAlpha() {
@@ -492,7 +523,7 @@ public final class RenderNode {
     public boolean setHasOverlappingRendering(boolean hasOverlappingRendering) {
         boolean c = mOverlapping != hasOverlappingRendering;
         mOverlapping = hasOverlappingRendering;
-        return c;
+        return dirty(c);
     }
 
     public boolean hasOverlappingRendering() {
@@ -502,7 +533,7 @@ public final class RenderNode {
     public boolean setClipToBounds(boolean clipToBounds) {
         boolean c = mClipToBounds != clipToBounds;
         mClipToBounds = clipToBounds;
-        return c;
+        return dirty(c);
     }
 
     public boolean getClipToBounds() {
@@ -514,32 +545,32 @@ public final class RenderNode {
         if (rect == null) {
             boolean c = mHasClipRect;
             mHasClipRect = false;
-            return c;
+            return dirty(c);
         }
         boolean c = !mHasClipRect || !mClipRect.equals(rect);
         mHasClipRect = true;
         mClipRect.set(rect);
-        return c;
+        return dirty(c);
     }
 
     public boolean setOutline(Outline outline) {
         if (outline == null) {
             boolean c = mOutline != null;
             mOutline = null;
-            return c;
+            return dirty(c);
         }
         if (mOutline == null) {
             mOutline = new Outline(outline);
         } else {
             mOutline.set(outline);
         }
-        return true;
+        return dirty(true);
     }
 
     public boolean setClipToOutline(boolean clipToOutline) {
         boolean c = mClipToOutline != clipToOutline;
         mClipToOutline = clipToOutline;
-        return c;
+        return dirty(c);
     }
 
     public boolean getClipToOutline() {
@@ -549,7 +580,7 @@ public final class RenderNode {
     public boolean setElevation(float lift) {
         boolean c = mElevation != lift;
         mElevation = lift;
-        return c;
+        return dirty(c);
     }
 
     public float getElevation() {
@@ -564,7 +595,7 @@ public final class RenderNode {
     public boolean setAmbientShadowColor(int color) {
         boolean c = mAmbientShadowColor != color;
         mAmbientShadowColor = color;
-        return c;
+        return dirty(c);
     }
 
     public int getAmbientShadowColor() {
@@ -574,7 +605,7 @@ public final class RenderNode {
     public boolean setSpotShadowColor(int color) {
         boolean c = mSpotShadowColor != color;
         mSpotShadowColor = color;
-        return c;
+        return dirty(c);
     }
 
     public int getSpotShadowColor() {
@@ -587,7 +618,7 @@ public final class RenderNode {
         boolean c = mCompositingLayer != forceToLayer || mLayerPaint != paint;
         mCompositingLayer = forceToLayer;
         mLayerPaint = paint;
-        return c;
+        return dirty(c);
     }
 
     public boolean getUseCompositingLayer() {
@@ -600,19 +631,20 @@ public final class RenderNode {
      */
     @Internal
     public void setSoftwareLayer(boolean software) {
+        dirty(mSoftwareLayer != software);
         mSoftwareLayer = software;
     }
 
     public boolean setRenderEffect(RenderEffect renderEffect) {
         boolean c = mRenderEffect != renderEffect;
         mRenderEffect = renderEffect;
-        return c;
+        return dirty(c);
     }
 
     public boolean setForceDarkAllowed(boolean allow) {
         boolean c = mForceDarkAllowed != allow;
         mForceDarkAllowed = allow;
-        return c;
+        return dirty(c);
     }
 
     public boolean isForceDarkAllowed() {
@@ -622,13 +654,13 @@ public final class RenderNode {
     public boolean setProjectBackwards(boolean shouldProject) {
         boolean c = mProjectBackwards != shouldProject;
         mProjectBackwards = shouldProject;
-        return c;
+        return dirty(c);
     }
 
     public boolean setProjectionReceiver(boolean shouldReceive) {
         boolean c = mProjectionReceiver != shouldReceive;
         mProjectionReceiver = shouldReceive;
-        return c;
+        return dirty(c);
     }
 
     // ---- hand-off (droiduin.graphics.Frame) ----
@@ -677,6 +709,36 @@ public final class RenderNode {
      */
     @Internal
     public void writeProperties(DisplayList p) {
+        final boolean shadow = hasShadow();
+        final ShadowLight light = shadow ? ShadowLight.frameLight() : null;
+        if (!mPrologueDirty && mPrologue != null && (!mCompositingLayer || mLayerPaint == null)
+                && (!shadow || (light == mPrologueLight
+                        && ShadowLight.frameX() == mPrologueLightX
+                        && ShadowLight.frameY() == mPrologueLightY
+                        && ShadowLight.frameZ() == mPrologueLightZ))) {
+            p.ensure(mPrologueSize);
+            p.bytes(mPrologue, mPrologueSize);
+            return;
+        }
+        final int start = p.size();
+        writeFreshProperties(p);
+        final int size = p.size() - start;
+        if (mPrologue == null || mPrologue.length < size) {
+            mPrologue = new byte[Math.max(size, 64)];
+        }
+        p.buffer().get(start, mPrologue, 0, size);
+        mPrologueSize = size;
+        mPrologueDirty = false;
+        if (shadow) {
+            mPrologueLight = light;
+            mPrologueLightX = ShadowLight.frameX();
+            mPrologueLightY = ShadowLight.frameY();
+            mPrologueLightZ = ShadowLight.frameZ();
+        }
+    }
+
+    /** {@link #writeProperties}, encoded anew. */
+    private void writeFreshProperties(DisplayList p) {
         final float w = mRight - mLeft, h = mBottom - mTop;
         writeProjection(p);
         if (mLeft != 0 || mTop != 0) {
@@ -823,7 +885,7 @@ public final class RenderNode {
         int flags = (mProjectBackwards ? PROJECT_BACKWARDS : 0)
                 | (mProjectionReceiver ? PROJECTION_RECEIVER : 0);
         final Outline o = mOutline;
-        if (o != null && !o.isEmpty() && drawsReceiver()) {
+        if (o != null && !o.isEmpty() && mDrawsReceiver) {
             flags |= PROJECTION_OUTLINE;
         }
         if (flags == 0) {
@@ -835,19 +897,6 @@ public final class RenderNode {
             writeOutline(p, o.mMode == Outline.MODE_PATH ? o.mPath : null, o.mRect,
                     Math.max(o.mRadius, 0));
         }
-    }
-
-    /** Whether this node's recording draws a projection receiver. */
-    private boolean drawsReceiver() {
-        final DisplayList list = frameList();
-        if (list != null) {
-            for (int i = 0, n = list.nodeCount(); i < n; i++) {
-                if (list.nodeAt(i).mProjectionReceiver) {
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 
     /** An outline record: i kind, 0 round rect (f l t r b radius), 1 path. */

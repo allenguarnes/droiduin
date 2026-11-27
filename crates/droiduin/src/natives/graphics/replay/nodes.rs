@@ -20,7 +20,7 @@
 use std::mem;
 
 use skia_safe::utils::shadow_utils::{self, ShadowFlags};
-use skia_safe::{Canvas, ClipOp, Color, M44, Matrix, Path, Point, Point3, RRect};
+use skia_safe::{Canvas, ClipOp, Color, M44, Matrix, Path, Point, Point3, RRect, Rect};
 
 use super::reader::{Bad, R, Reader, pick, read_path};
 use super::{List, MAX_DEPTH, Replayer, Scope, op};
@@ -303,6 +303,17 @@ impl Replayer {
         if self.depth + 1 >= MAX_DEPTH || (bits & BACKWARDS != 0 && !projecting) {
             return Ok(());
         }
+        if !z_section && outside_clip(node.prologue, canvas) {
+            // Nothing of it shows (and it casts no shadow here): not even its prologue goes
+            // into the frame. Projection onto it still draws (hwui `forceDraw`).
+            return if bits & RECEIVER != 0
+                && let Some(k) = self.projection.onto(target, frame, list)
+            {
+                self.draw_projected(frame, k, canvas, initial)
+            } else {
+                Ok(())
+            };
+        }
         let save = canvas.save();
         let mut rd = Reader {
             buf: node.prologue,
@@ -323,7 +334,10 @@ impl Replayer {
         self.z_section = false;
         self.in_prologue = false;
         let layer = self.layer.take();
-        if result.is_ok() {
+        // hwui `RenderNodeDrawable::drawContent`: a node clipped to its bounds (the prologue's
+        // clip) wholly outside the clip draws nothing: a long scrolled list replays only the
+        // rows on screen.
+        if result.is_ok() && !canvas.is_clip_empty() {
             result = match layer {
                 Some(layer) => self.draw_layer(frame, index, node, layer, canvas),
                 None => self.run_nested(frame, node, canvas),
@@ -489,6 +503,46 @@ impl Replayer {
 /// The op code at the reader's position.
 fn peek(rd: &Reader) -> Option<u8> {
     rd.buf.get(rd.pos).copied()
+}
+
+/// Whether a node's prologue clips it to a rect (its bounds) wholly outside `canvas`'s clip,
+/// under the transforms before that clip: the node would draw nothing.
+fn outside_clip(prologue: &[u8], canvas: &Canvas) -> bool {
+    let mut m = canvas.local_to_device_as_3x3();
+    let mut rd = Reader {
+        buf: prologue,
+        pos: 0,
+    };
+    let mut read = || -> R<bool> {
+        loop {
+            match peek(&rd) {
+                Some(op::PROJECTION) => {
+                    rd.i()?;
+                    skip_projection(&mut rd)?;
+                }
+                Some(op::TRANSLATE) => {
+                    rd.i()?;
+                    let p = rd.point()?;
+                    m.pre_translate(p);
+                }
+                Some(op::CONCAT) => {
+                    rd.i()?;
+                    m.pre_concat(&rd.matrix()?);
+                }
+                Some(op::CLIP_RECT) => {
+                    rd.i()?;
+                    let r = rd.rect()?;
+                    if rd.i()? != 1 || m.has_perspective() {
+                        return Ok(false);
+                    }
+                    let clip = Rect::from(canvas.device_clip_bounds().unwrap_or_default());
+                    return Ok(!m.map_rect(r).0.intersects(clip));
+                }
+                _ => return Ok(false),
+            }
+        }
+    };
+    read().unwrap_or(false)
 }
 
 /// Applies the transforms a node's prologue starts with (its position, then its matrices),
