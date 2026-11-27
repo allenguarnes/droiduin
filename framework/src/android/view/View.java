@@ -2058,6 +2058,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             } else {
                 drawContent(canvas);
             }
+        } else {
+            // AOSP records a transparent view's display list too and only its rendering is
+            // skipped (hwui's RenderNode::nothingToDraw): its draw methods run, which views
+            // rely on (one that readies its animators in onDraw before it fades in).
+            recordLayer(sx, sy, w, h);
         }
         canvas.restoreToCount(saveCount);
         if (a != null && !more) {
@@ -2087,6 +2092,21 @@ public class View implements android.view.accessibility.AccessibilityEventSource
      * {@code -Ddroiduin.no_layer_cache=1} it records every frame.
      */
     private void drawLayer(Canvas canvas, float alpha, int sx, int sy, int w, int h) {
+        final android.graphics.RenderNode node = recordLayer(sx, sy, w, h);
+        node.setAlpha(alpha);
+        node.setUseCompositingLayer(true, mLayerPaint);
+        node.setSoftwareLayer(mLayerType == LAYER_TYPE_SOFTWARE);
+        node.setRenderEffect(mRenderEffect);
+        canvas.translate(sx, sy);
+        canvas.drawRenderNode(node);
+    }
+
+    /**
+     * The layer's render node with the view's drawing at {@code (sx, sy)}, recorded again
+     * only when needed (see {@link #drawLayer}). A transparent view records into it too,
+     * without drawing it.
+     */
+    private android.graphics.RenderNode recordLayer(int sx, int sy, int w, int h) {
         android.graphics.RenderNode node = mLayerNode;
         if (node == null) {
             node = mLayerNode = new android.graphics.RenderNode("layer");
@@ -2108,12 +2128,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             mLayerScrollX = sx;
             mLayerScrollY = sy;
         }
-        node.setAlpha(alpha);
-        node.setUseCompositingLayer(true, mLayerPaint);
-        node.setSoftwareLayer(mLayerType == LAYER_TYPE_SOFTWARE);
-        node.setRenderEffect(mRenderEffect);
-        canvas.translate(sx, sy);
-        canvas.drawRenderNode(node);
+        return node;
     }
 
     /** Frees the layer's recording (and so, at the next frame, its rendering). */
