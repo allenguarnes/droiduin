@@ -48,6 +48,13 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="image/*" />
             </intent-filter>
+            <!-- The type as a string resource (as Reddit's filters): resolved, as Android's
+                 parser does. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="@string/audio_type" />
+            </intent-filter>
             <!-- Web links by scheme-specific part only (as NewPipe's Bandcamp radio links): not
                  every http link, so not a browser for a bare http:// selector. -->
             <intent-filter>

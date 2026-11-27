@@ -18,7 +18,8 @@ import java.util.Collections;
  * what the package manager resolves it to and lists for it (as BROWSABLE) first; when no
  * activity is found, the extra {@code fallback} is opened instead (as apps fall back from
  * {@code market:} to the web). The extras {@code browse} and {@code choose} open that link in a
- * browser as NewPipe does: with a bare {@code http://} selector, or with a chooser.
+ * browser as NewPipe does: with a bare {@code http://} selector, or with a chooser. The extra
+ * {@code type} logs what a VIEW intent of that MIME type resolves to.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Intents";
@@ -66,7 +67,15 @@ public class MainActivity extends Activity {
                 }
             }
         }
-        String browse = intent.getStringExtra("browse");
+        String type = intent.getStringExtra("type");
+        if (type != null) {
+            android.content.pm.ResolveInfo ri = getPackageManager().resolveActivity(
+                    new Intent(Intent.ACTION_VIEW).setType(type),
+                    android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+            Log.d(TAG, "type " + type + " resolves to "
+                    + (ri == null ? null : ri.activityInfo.packageName + "/" + ri.activityInfo.name));
+        }
+                String browse = intent.getStringExtra("browse");
         if (browse != null) {
             // As NewPipe 0.29's "Open in browser": the link with a bare http:// selector, so
             // that only a browser takes it.
