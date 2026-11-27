@@ -28,7 +28,7 @@
 #     only its ViewActivity (the SDK's check for its browser login) and never reaches the
 #     opener; the other app's link resolves to the chooser and reaches the opener. Last,
 #     "Open in browser" as NewPipe's, of an https link the app's own filter takes: with a bare
-#     http:// selector (it resolves as the selector) and with a chooser (which picks the
+#     http:// selector (it resolves as the selector: to the desktop's browser) and with a chooser (which picks the
 #     desktop over the app), it reaches the opener, never the app's ViewActivity;
 #  5. links from the desktop, which launches whichever entry claims a link's scheme, as its
 #     Exec does (`run --log <pkg> --view <uri>`; the user's xdg-open is never used): the
@@ -216,7 +216,8 @@ wait_for "$opened" "^$theirs\$"
 mine=https://example.org/feed
 later --component .MainActivity --extra "browse=$mine"
 wait_for "$log" "^D/Intents: browse $mine started\$"
-grep -qx "D/Intents: browse $mine resolves to android" "$log" || fail "the selector's resolution"
+grep -qx "D/Intents: browse $mine resolves to droiduin.browser" "$log" ||
+    fail "the selector did not resolve to the browser"
 wait_for "$opened" "^$mine\$"
 later --component .MainActivity --extra "choose=$mine?c"
 wait_for "$log" "^D/Intents: choose $mine?c started\$"

@@ -2,7 +2,8 @@
 //! app for a link (`crate::links`), which decides whether a link the app's own filters don't
 //! take goes to the desktop opener or fails as on Android. In the sandbox the host process
 //! answers (`link-handler`), since the app can't see the desktop's application directories
-//! or other apps.
+//! or other apps. And opening a link on the desktop when unsandboxed (`crate::open_uri`; a
+//! sandboxed app asks its host process, `open`).
 
 use std::ffi::c_void;
 
@@ -13,7 +14,7 @@ use jni::{
 };
 use prefix::Prefix;
 
-use crate::{links, sandbox};
+use crate::{links, open_uri::open, sandbox};
 
 const HOST_INTENTS: &str = "droiduin/app/HostIntents";
 
@@ -26,11 +27,18 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     }
     env.register_native_methods(
         HOST_INTENTS,
-        &[NativeMethod {
-            name: "nativeHasHandler".into(),
-            sig: "(Ljava/lang/String;Ljava/lang/String;)Z".into(),
-            fn_ptr: has_handler as *mut c_void,
-        }],
+        &[
+            NativeMethod {
+                name: "nativeHasHandler".into(),
+                sig: "(Ljava/lang/String;Ljava/lang/String;)Z".into(),
+                fn_ptr: has_handler as *mut c_void,
+            },
+            NativeMethod {
+                name: "nativeOpenUri".into(),
+                sig: "(Ljava/lang/String;)V".into(),
+                fn_ptr: open_uri as *mut c_void,
+            },
+        ],
     )
 }
 
@@ -67,4 +75,15 @@ extern "system" fn has_handler(
         }
     };
     if found { JNI_TRUE } else { JNI_FALSE }
+}
+
+/// `nativeOpenUri(uri)`: opens `uri` on the desktop, in the background.
+extern "system" fn open_uri(mut env: JNIEnv, _: JClass, uri: JString) {
+    if uri.is_null() {
+        return;
+    }
+    match env.get_string(&uri) {
+        Ok(uri) => open(&String::from(uri)),
+        Err(e) => eprintln!("W/HostIntents: bad URI to open: {e}"),
+    }
 }

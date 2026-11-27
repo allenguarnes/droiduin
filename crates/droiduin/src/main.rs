@@ -44,6 +44,7 @@ mod microg;
 mod mpris;
 mod natives;
 mod ndk;
+mod open_uri;
 mod pipewire_loop;
 mod print;
 mod redact;

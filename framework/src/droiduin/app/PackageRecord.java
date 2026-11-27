@@ -11,12 +11,12 @@ import java.util.List;
 /**
  * One package as the app's {@link ApplicationPackageManager} reports it: the app itself,
  * another installed package it sees ({@link InstalledPackages}), or an APK file
- * ({@code getPackageArchiveInfo}), or the platform package {@code android}
- * ({@link #platform}). Its manifest is read through its resources, its parts on first use;
+ * ({@code getPackageArchiveInfo}), the platform package {@code android}
+ * ({@link #platform}), or the desktop's browser ({@link #browser}). Its manifest is read through its resources, its parts on first use;
  * its signer certificates come from the install, or from the file for an APK file.
  */
 final class PackageRecord {
-    enum Kind { SELF, INSTALLED, ARCHIVE, PLATFORM }
+    enum Kind { SELF, INSTALLED, ARCHIVE, PLATFORM, BROWSER }
 
     /** The platform package's name (AOSP {@code PLATFORM_PACKAGE_NAME}). */
     static final String PLATFORM_PACKAGE = "android";
@@ -84,6 +84,17 @@ final class PackageRecord {
     }
 
     /**
+     * The desktop's browser ({@link HostBrowser}): a system package with framework-res as
+     * its code, of the system uid, versioned and signed as the platform. Its activity is
+     * reported by intent queries only.
+     */
+    static PackageRecord browser(ContextImpl.SharedResources base) {
+        return new PackageRecord(HostBrowser.PACKAGE, Kind.BROWSER,
+                base.forApk(base.frameworkResPath()),
+                new File(android.os.Environment.getDataDirectory(), "data/" + HostBrowser.PACKAGE));
+    }
+
+    /**
      * The ApplicationInfo, shared (the app's is its context's), without meta-data: callers
      * copy it before changing it. Another package's native library dir is its app dir's
      * {@code lib}; an APK file has none.
@@ -91,6 +102,7 @@ final class PackageRecord {
     synchronized ApplicationInfo app() {
         if (mApp == null) {
             mApp = kind == Kind.PLATFORM ? platformApp()
+                    : kind == Kind.BROWSER ? browserApp()
                     : manifest() != null ? resources.applicationInfo(packageName, mDataDir)
                     : unreadableApp();
             if (kind == Kind.ARCHIVE) {
@@ -119,7 +131,7 @@ final class PackageRecord {
         if (kind == Kind.SELF) {
             return resources.get();
         }
-        if (kind == Kind.PLATFORM) {
+        if (kind == Kind.PLATFORM || kind == Kind.BROWSER) {
             return null; // framework-res is no app: its own manifest is no package's
         }
         try {
@@ -151,6 +163,14 @@ final class PackageRecord {
         info.flags = ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_PERSISTENT
                 | ApplicationInfo.FLAG_INSTALLED | ApplicationInfo.FLAG_SUPPORTS_RTL
                 | ApplicationInfo.FLAG_ALLOW_CLEAR_USER_DATA;
+        return info;
+    }
+
+    /** The browser's ApplicationInfo ({@link HostBrowser#applicationInfo}). */
+    private ApplicationInfo browserApp() {
+        ApplicationInfo info = HostBrowser.applicationInfo();
+        info.sourceDir = info.publicSourceDir = resources.apkPath();
+        info.dataDir = info.deviceProtectedDataDir = mDataDir.getPath();
         return info;
     }
 
@@ -252,7 +272,7 @@ final class PackageRecord {
     synchronized PackageSigners signers() {
         if (mSigners == null) {
             mSigners = kind == Kind.ARCHIVE ? PackageSigners.ofArchive(resources.apkPath())
-                    : kind == Kind.PLATFORM ? PackageSigners.platform()
+                    : kind == Kind.PLATFORM || kind == Kind.BROWSER ? PackageSigners.platform()
                     : PackageSigners.read(packageName, resources.apkPath())
                             .microg(packageName, manifest());
         }
@@ -268,7 +288,7 @@ final class PackageRecord {
         } else {
             info = new PackageInfo();
             info.packageName = packageName;
-            if (kind == Kind.PLATFORM) {
+            if (kind == Kind.PLATFORM || kind == Kind.BROWSER) {
                 info.setLongVersionCode(android.os.Build.VERSION.SDK_INT);
                 info.versionName = android.os.Build.VERSION.RELEASE;
                 info.sharedUserId = "android.uid.system";

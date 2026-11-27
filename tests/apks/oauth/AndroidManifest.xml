@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A browser sign-in as AppAuth does it: MainActivity looks for a browser, AuthActivity
+     (singleTask, as AuthorizationManagementActivity) opens the sign-in page in it, and
+     RedirectActivity (as RedirectUriReceiverActivity) takes the com.example.oauth: redirect
+     back and hands it to AuthActivity. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.oauth">
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
+    </queries>
+    <application android:label="OAuth">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="com.example.oauth.SIGN_IN" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".AuthActivity" android:launchMode="singleTask"
+            android:exported="false" />
+        <activity android:name=".RedirectActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="com.example.oauth" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
