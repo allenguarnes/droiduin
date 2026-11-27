@@ -741,25 +741,13 @@ fn detach(b: &mut Broker, app: &App) -> bool {
     am_call(b, app, am::DETACH, &[], &Data::default().int(1).0).0 == 1
 }
 
-/// A broker with com.p, whose exported provider com.p.notes runs in its attached process
-/// (`host`), and `client`, com.c, which sees com.p.
-fn provider_apps() -> (Broker, App, App) {
-    use system::index::{Component, ENABLED, EXPORTED, Index, Kind};
+/// A broker with com.p, whose exported `component` runs in its attached process (`host`), and
+/// `client`, com.c, which sees com.p.
+fn host_and_client(component: system::index::Component) -> (Broker, App, App) {
+    use system::index::Index;
     let mut b = broker();
-    let provider = Component {
-        kind: Kind::Provider,
-        name: "com.p.Notes".into(),
-        flags: ENABLED | EXPORTED,
-        permission: None,
-        process: "com.p".into(),
-        filters: Vec::new(),
-        authorities: vec!["com.p.notes".into()],
-        read_permission: None,
-        write_permission: None,
-        authenticator: None,
-    };
     let p = Index {
-        components: vec![provider],
+        components: vec![component],
         ..Index::default()
     };
     let c = Index {
@@ -771,6 +759,32 @@ fn provider_apps() -> (Broker, App, App) {
     attach(&mut b, &host, 1);
     let client = app(&mut b, 10_002, "com.c");
     (b, host, client)
+}
+
+/// An exported component of com.p, in its main process.
+fn exported(kind: system::index::Kind, name: &str) -> system::index::Component {
+    use system::index::{Component, ENABLED, EXPORTED};
+    Component {
+        kind,
+        name: name.into(),
+        flags: ENABLED | EXPORTED,
+        permission: None,
+        process: "com.p".into(),
+        filters: Vec::new(),
+        authorities: Vec::new(),
+        read_permission: None,
+        write_permission: None,
+        authenticator: None,
+    }
+}
+
+/// [`host_and_client`] with com.p's provider com.p.notes.
+fn provider_apps() -> (Broker, App, App) {
+    let provider = system::index::Component {
+        authorities: vec!["com.p.notes".into()],
+        ..exported(system::index::Kind::Provider, "com.p.Notes")
+    };
+    host_and_client(provider)
 }
 
 /// `client` asks for com.p.notes (`GET_PROVIDER`).
@@ -848,4 +862,90 @@ fn a_closed_client_gives_back_its_provider_references() {
     b.close(client.conn);
     assert_eq!(take(&host).0.code, 10, "SCHEDULE_PROVIDERS_RELEASED");
     assert!(detach(&mut b, &host));
+}
+
+/// `client` binds com.p.Echo for `action` (none: explicitly; one intent binding per action) with its
+/// connection binder `cookie` and `BIND_AUTO_CREATE`; the host's `SCHEDULE_BIND_SERVICE` is
+/// answered, and the client connected. The binding's id (the schedule's first 8 bytes).
+fn bind_echo(
+    b: &mut Broker,
+    host: &App,
+    client: &App,
+    cookie: u64,
+    action: Option<&str>,
+) -> Vec<u8> {
+    let data = Data::default()
+        .int(0)
+        .int(1)
+        .string(None)
+        .string(action)
+        .string(None)
+        .string(None)
+        .string(None)
+        .string(Some("com.p"))
+        .string(Some("com.p.Echo"))
+        .int(0)
+        .int(0)
+        .int(-1);
+    assert_eq!(
+        am_call(b, client, am::BIND_SERVICE, &[binder(cookie)], &data.0).0,
+        0
+    );
+    let (h, _, schedule) = take(host);
+    assert_eq!(h.code, 3, "SCHEDULE_BIND_SERVICE");
+    let publish = Header {
+        kind: protocol::TRANSACT,
+        code: am::PUBLISH_SERVICE,
+        flags: protocol::FLAG_ONEWAY,
+        ..Header::default()
+    };
+    let mut d = schedule[..8].to_vec();
+    d.extend_from_slice(&Data::default().int(0).0);
+    pump(b, host, publish, &[binder(100 + cookie)], &d);
+    assert_eq!(take(client).0.code, 1, "CONNECTED");
+    schedule[..8].to_vec()
+}
+
+/// `client` unbinds its connection `cookie`: how many bindings went. The connection's binder
+/// is released (once the broker holds it no more) before the reply.
+fn unbind(b: &mut Broker, client: &App, cookie: u64) -> i32 {
+    let h = Header {
+        kind: protocol::TRANSACT,
+        code: am::UNBIND_SERVICE,
+        txn: 9,
+        ..Header::default()
+    };
+    pump(b, client, h, &[binder(cookie)], &Data::default().int(0).0);
+    assert_eq!(take(client).0.kind, protocol::NODE_RELEASED);
+    let (r, _, data) = take(client);
+    assert_eq!((r.kind, r.status), (protocol::REPLIED, protocol::OK));
+    i32::from_le_bytes(data[..4].try_into().unwrap())
+}
+
+#[test]
+fn each_binding_is_unbound_once() {
+    let (mut b, host, client) =
+        host_and_client(exported(system::index::Kind::Service, "com.p.Echo"));
+    let explicit = bind_echo(&mut b, &host, &client, 2, None);
+    let implicit = bind_echo(&mut b, &host, &client, 3, Some("com.p.ECHO"));
+    // An explicit unbind: its binding's unbind, once.
+    assert_eq!(unbind(&mut b, &client, 2), 1);
+    let (h, _, data) = take(&host);
+    assert_eq!(
+        (h.code, &data[..]),
+        (4, &explicit[..]),
+        "SCHEDULE_UNBIND_SERVICE"
+    );
+    assert!(try_take(&host).is_none());
+    // Unbinding it again, or the client then going, does not unbind it again; the client's
+    // other binding is unbound once.
+    assert_eq!(unbind(&mut b, &client, 2), 0);
+    assert!(try_take(&host).is_none());
+    b.close(client.conn);
+    // Besides the release of the service's binders the client held.
+    let unbinds: Vec<(u32, Vec<u8>)> = std::iter::from_fn(|| try_take(&host))
+        .filter(|(h, ..)| h.kind != protocol::NODE_RELEASED)
+        .map(|(h, _, data)| (h.code, data))
+        .collect();
+    assert_eq!(unbinds, [(4, implicit)], "SCHEDULE_UNBIND_SERVICE");
 }
