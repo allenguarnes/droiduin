@@ -828,9 +828,7 @@ impl Broker {
         if let Some(old) = old {
             self.unref(old);
         }
-        if key == caller.package {
-            self.am_results_attached(&caller.package, caller.conn);
-        }
+        self.am_results_attached(&key, caller.conn);
         let queue = self
             .am
             .procs

@@ -589,6 +589,12 @@ public final class ActivityTask {
         }
         int process = Processes.indexOf(infos[n - 1].processName);
         if (process != Processes.index()) {
+            // For a result: through droiduin-system, as another app's activity, whose result
+            // comes back the same way (envelopes carry none).
+            if (requestCode >= 0 && caller != null && n == 1
+                    && RemoteActivities.start(caller, resolved[0], requestCode)) {
+                return;
+            }
             if (requestCode >= 0) {
                 android.util.Log.w("ActivityTask", "No result from another process for "
                         + resolved[n - 1]);

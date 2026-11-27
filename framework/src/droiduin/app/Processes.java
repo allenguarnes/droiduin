@@ -39,8 +39,9 @@ import java.nio.charset.StandardCharsets;
  * what it starts for), then the intents. Binders in the intents (an account
  * authenticator's response, a result receiver) are registered with droiduin-system under those
  * names ({@code <package>/xprocess.<n>}, kept for the process's life) and looked up by the
- * receiving process; file descriptors don't cross. There are no activity results across
- * processes.
+ * receiving process; file descriptors don't cross. Envelopes carry no activity results: a
+ * start for a result of an activity of another process goes through droiduin-system instead,
+ * as another app's ({@link RemoteActivities}), and its result comes back that way.
  *
  * <p>An {@code android:isolatedProcess} service runs in an isolated process per binding
  * instance, which droiduin-system starts with an isolated uid through the supervisor (the main
