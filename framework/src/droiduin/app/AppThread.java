@@ -31,7 +31,8 @@ import java.io.IOException;
  * not reach its successor). An attached process does not end with its last activity: once
  * nothing needs it for its idle time, it asks the broker to detach, which refuses while
  * work for it is under way, and exits; the broker starts it again for later work. The idle
- * time is {@link #IDLE_MS} for the main process and {@link #EMPTY_MS} for the others, which
+ * time is none for an isolated process, {@link #IDLE_MS} for the main process and
+ * {@link #EMPTY_MS} for the others, which
  * hold the services other apps bind again and again (a push service bound every few seconds
  * was started ten times in 150 s with the short time); tests shorten the latter
  * ({@code Settings.Global "activity_manager_constants"} {@code max_empty_time_millis}, the
@@ -161,7 +162,9 @@ public final class AppThread extends Binder {
                 sMain.post(sBusyCheck);
             }
             sMain.removeCallbacks(t.mIdleCheck);
-            sMain.postDelayed(t.mIdleCheck, Processes.isMainProcess() ? IDLE_MS
+            // An isolated process goes as soon as its service is unbound, as on Android.
+            sMain.postDelayed(t.mIdleCheck, Processes.isIsolated() ? 0
+                    : Processes.isMainProcess() ? IDLE_MS
                     : constant("max_empty_time_millis", EMPTY_MS));
         }
     }

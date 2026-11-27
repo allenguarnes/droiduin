@@ -1,6 +1,7 @@
 //! Natives of `android.os.BinderTransport`: the app's connection to the `droiduin-system`
 //! broker (`crate::broker`; through the sandbox host when sandboxed) and sending and
-//! receiving its frames (`system::protocol`). The framework builds and reads the frames;
+//! receiving its frames (`system::protocol`); an isolated process's one connection, opened
+//! for it as it started. The framework builds and reads the frames;
 //! these move them, with their descriptors, and inline data a sender put in a memfd.
 
 use std::{
@@ -8,6 +9,7 @@ use std::{
     ffi::c_void,
     os::fd::{BorrowedFd, FromRawFd as _, IntoRawFd as _, OwnedFd},
     ptr,
+    sync::Mutex,
 };
 
 use jni::{
@@ -46,24 +48,51 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     )
 }
 
+/// An isolated process's connection (`crate::supervisor`): opened as it started, with the
+/// isolated uid droiduin-system gave it; `Some(None)` once the framework took it.
+static ISOLATED: Mutex<Option<Option<OwnedFd>>> = Mutex::new(None);
+
+/// Makes `conn` the one connection this isolated process gets: it never opens another (one
+/// would carry the app's identity).
+pub(crate) fn set_isolated(conn: OwnedFd) {
+    if let Ok(mut isolated) = ISOLATED.lock() {
+        *isolated = Some(Some(conn));
+    }
+}
+
 /// `nativeOpen(package)`: a connection's descriptor, or -1 (the reason is logged).
 extern "system" fn open(mut env: JNIEnv, _: JClass, package: JString) -> jint {
-    let opened = match sandbox::host_socket() {
-        Some(_) => sandbox::request_fd(&["binder"]),
-        None => {
-            let package: Option<String> = env.get_string(&package).ok().map(Into::into);
-            match (Prefix::from_env(), package) {
-                (Ok(prefix), Some(package)) => crate::broker::open(&prefix, &package),
-                (Err(e), _) => Err(e),
-                (_, None) => Err(std::io::Error::other("no package")),
-            }
-        }
+    let isolated = ISOLATED
+        .lock()
+        .ok()
+        .and_then(|mut i| i.as_mut().map(Option::take));
+    let opened = match isolated {
+        Some(Some(conn)) => Ok(conn),
+        Some(None) => Err(std::io::Error::other(
+            "an isolated process's connection does not come back",
+        )),
+        None => open_own(&mut env, &package),
     };
     match opened {
         Ok(fd) => fd.into_raw_fd(),
         Err(e) => {
             eprintln!("W/droiduin: no connection to droiduin-system: {e}");
             -1
+        }
+    }
+}
+
+/// A connection with the app's identity: from the sandbox host, else opened here.
+fn open_own(env: &mut JNIEnv, package: &JString) -> std::io::Result<OwnedFd> {
+    match sandbox::host_socket() {
+        Some(_) => sandbox::request_fd(&["binder"]),
+        None => {
+            let package: Option<String> = env.get_string(package).ok().map(Into::into);
+            match (Prefix::from_env(), package) {
+                (Ok(prefix), Some(package)) => crate::broker::open(&prefix, &package),
+                (Err(e), _) => Err(e),
+                (_, None) => Err(std::io::Error::other("no package")),
+            }
         }
     }
 }

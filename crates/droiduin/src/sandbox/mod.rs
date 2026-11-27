@@ -19,6 +19,15 @@
 //! - each app process (the main one is PID 2): pivots into the view, seals it, becomes
 //!   dumpable again, leaves the terminal's session, sets no-new-privileges, closes inherited
 //!   directory descriptors, and returns to `run` to start its VM.
+//! - an isolated service's process (`android:isolatedProcess`; PID 1 of PID, network and IPC
+//!   namespaces of its own, `crate::supervisor`) first gets its broker connection from the
+//!   host process (`binder <uid>`, the isolated uid droiduin-system gave it), then does what
+//!   an app process does in a view without the app's data dir (an empty one in its place),
+//!   shared storage, the per-run and runtime dirs (the host socket, bus proxies, display
+//!   sockets) and the app's `/tmp` and `/dev/shm`, with the app dir read-only and its own
+//!   `/proc`; it has no network (`lo` alone, down) and never meets the network broker. That
+//!   is Android's boundary: the app's files and components are reached only through the
+//!   binder it was bound with. Without a sandbox it is only a process of its own.
 //!
 //! The view hides the home, `/mnt`, `/media`, `/run` (but the Wayland and PipeWire sockets
 //! and the resolver), `/tmp`, `/var/tmp`, the prefix (but this app's dirs) and most of
@@ -73,7 +82,7 @@ use settings::{Folder, Grant, Group, Permissions, UserDirs};
 use crate::{
     dbus_proxy::Bus,
     launch,
-    supervisor::{self, Role},
+    supervisor::{self, Isolated, Isolation, Role},
 };
 
 /// Dirs of shared storage where each app has one of its own (`<dir>/<pkg>`), kept in
@@ -122,6 +131,8 @@ pub(crate) struct Setup<'a> {
     pub processes: &'a [String],
     /// The index of the process to start first.
     pub first: usize,
+    /// The isolated process to start first instead (`run --background --isolated`).
+    pub isolated: Option<Isolated>,
     /// The launch socket, which the supervisor serves while no main process runs.
     pub listener: Option<&'a prefix::instance::Primary>,
 }
@@ -335,11 +346,17 @@ impl Sandbox {
     /// supervisor and the other processes of a sandboxed run never return. Single-threaded
     /// callers only.
     pub(crate) fn enter(self, setup: Setup) -> (Entered, Role) {
-        let host = |setup: &Setup| {
-            let role =
-                supervisor::supervise(setup.processes, setup.first, setup.listener, || Ok(()));
-            (Entered::Host, role)
+        let unconfined = |setup: &Setup| {
+            supervisor::supervise(
+                setup.processes,
+                setup.first,
+                setup.isolated.clone(),
+                Isolation::None,
+                setup.listener,
+                |_| Ok(()),
+            )
         };
+        let host = |setup: &Setup| (Entered::Host, unconfined(setup));
         if no_userns() {
             let why = "user namespaces turned off (DROIDUIN_NO_USERNS)";
             self.status(Err(why));
@@ -355,9 +372,7 @@ impl Sandbox {
                 eprintln!("W/droiduin: Android paths not mapped (host root): {e}");
                 return host(&setup);
             }
-            let role =
-                supervisor::supervise(setup.processes, setup.first, setup.listener, || Ok(()));
-            return (Entered::FullAccess, role);
+            return (Entered::FullAccess, unconfined(&setup));
         }
         match self.sandbox(&setup) {
             Ok(role) => (Entered::Sandboxed, role),
@@ -494,7 +509,8 @@ impl Sandbox {
         }
         if init == 0 {
             drop(broker);
-            return Ok(run_init(&view.root, &cwd, setup, app));
+            let isolated = self.isolated_view();
+            return Ok(run_init(&view.root, &cwd, setup, app, &isolated));
         }
         drop(app);
         self.status(Ok(()));
@@ -502,6 +518,35 @@ impl Sandbox {
             eprintln!("I/droiduin: sandboxed in {} us", t0.elapsed().as_micros());
         }
         self.wait(init, &view.root, broker.map(net::Broker::new))
+    }
+
+    /// What an isolated process of the app does not see (see the module docs).
+    fn isolated_view(&self) -> mounts::IsolatedView {
+        let p = &self.prefix;
+        let data = Path::new("data/data").join(&self.package);
+        let app = Path::new("data/app").join(&self.package);
+        let mut hide: Vec<PathBuf> = [
+            "/sdcard",
+            "/storage",
+            "/data/media",
+            "/run",
+            "/tmp",
+            "/dev/shm",
+        ]
+        .map(PathBuf::from)
+        .into();
+        hide.push(p.join("data/media"));
+        hide.push(self.run_dir.clone());
+        hide.extend(
+            env::var_os("XDG_RUNTIME_DIR")
+                .filter(|d| !d.is_empty())
+                .map(PathBuf::from),
+        );
+        mounts::IsolatedView {
+            data: vec![p.join(&data), Path::new("/").join(&data)],
+            hide,
+            ro: vec![p.join(&app), Path::new("/").join(&app)],
+        }
     }
 
     /// Empties the per-run dir (sockets and mount points of this prefix's previous run of the
@@ -685,8 +730,15 @@ impl Sandbox {
 }
 
 /// PID 1 of the app's namespace: see the module docs; `net` is its end of the network
-/// broker's channel. Returns in app processes only.
-fn run_init(root: &Path, cwd: &Path, setup: &Setup, net: Option<OwnedFd>) -> Role {
+/// broker's channel, `isolated` what isolated processes don't see. Returns in app processes
+/// only.
+fn run_init(
+    root: &Path,
+    cwd: &Path,
+    setup: &Setup,
+    net: Option<OwnedFd>,
+    isolated: &mounts::IsolatedView,
+) -> Role {
     // SAFETY: prctl(2) with integer arguments.
     unsafe {
         libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
@@ -700,9 +752,17 @@ fn run_init(root: &Path, cwd: &Path, setup: &Setup, net: Option<OwnedFd>) -> Rol
         eprintln!("E/droiduin: entering the sandbox failed: {e}");
         std::process::exit(1);
     }
-    supervisor::supervise(setup.processes, setup.first, setup.listener, || {
-        enter_app(root, cwd)
-    })
+    supervisor::supervise(
+        setup.processes,
+        setup.first,
+        setup.isolated.clone(),
+        Isolation::Namespaces,
+        setup.listener,
+        |uid| match uid {
+            Some(uid) => enter_isolated(root, cwd, uid, isolated),
+            None => enter_app(root, cwd),
+        },
+    )
 }
 
 /// An app process: see the module docs.
@@ -723,6 +783,44 @@ fn enter_app(root: &Path, cwd: &Path) -> io::Result<()> {
         libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
     }
     net::enter()?;
+    close_dir_fds();
+    Ok(())
+}
+
+/// An isolated process (isolated uid `uid`): see the module docs.
+fn enter_isolated(
+    root: &Path,
+    cwd: &Path,
+    uid: u32,
+    view: &mounts::IsolatedView,
+) -> io::Result<()> {
+    // Before the host socket is out of sight.
+    let binder = request_fd(&["binder", &uid.to_string()])?;
+    crate::natives::binder::set_isolated(binder);
+    // SAFETY: the process is single-threaded here (no other thread reads the environment).
+    unsafe {
+        env::remove_var(HOST_SOCKET_ENV);
+        for (var, ..) in PROXIED {
+            env::remove_var(var);
+        }
+    }
+    // SAFETY: unshare(2) of the mount namespace; single-threaded.
+    if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    mounts::isolate(root, view)?;
+    // Its own PID namespace's: the app's processes are not in it.
+    mounts::proc(root)?;
+    mounts::pivot(root, cwd)?;
+    // SAFETY: prctl(2) with integer arguments.
+    unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 1) };
+    mounts::lock()?;
+    // SAFETY: setsid(2) and prctl(2) take no pointers.
+    unsafe {
+        libc::setsid();
+        libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+    }
+    net::leave();
     close_dir_fds();
     Ok(())
 }

@@ -4,7 +4,7 @@
 mod a11y;
 mod audio;
 mod audio_record;
-mod binder;
+pub(crate) mod binder;
 mod camera;
 mod class_jar;
 mod clipboard;

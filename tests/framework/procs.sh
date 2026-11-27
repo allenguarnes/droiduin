@@ -27,6 +27,12 @@
 # The AOT cache: a process other than the main one never records it (the :worker run leaves
 # no training data and no cache); in a run that began with :worker, the main process a later
 # launch starts does, and the cache is created once the run has ended.
+# Last, an android:isolatedProcess service (IsolatedActivity), sandboxed and not: bound with
+# bindService and as two bindIsolatedService instances, it runs in three processes of its own,
+# each with its own isolated uid (Process.isIsolated, a callback's Binder.getCallingUid), that
+# end once unbound; sandboxed, none reads the app's data dir or shared storage or sees another
+# process (its own PID namespace). An instance name for a service that is not isolated is
+# refused.
 # Asserted from the shared log: each process's name and pid, Application.onCreate once per
 # process, the exit codes, the order where it is fixed, and that the outer `run` ends after
 # the last process (every exit is logged by then).
@@ -180,6 +186,58 @@ EOF
 session sandbox
 session host DROIDUIN_NO_USERNS=1
 
+# isolated <mode> [VAR=value...]: the isolated service's session.
+isolated() {
+    mode=isolated-$1
+    shift
+    log=$t/$mode.log
+    status=0
+    env "$@" DROIDUIN_ROOT="$root" timeout 120 "$d" run --framework target/framework \
+        -J-Ddroiduin.headless=1 "$pkg" --component .IsolatedActivity > "$log" 2>&1 || status=$?
+    check "$mode" "exit status" 0 "$status"
+    case $mode in
+        isolated-sandbox) read="missing,missing others=false" ;;
+        *) read="data-secret,storage-secret others=true" ;;
+    esac
+    s=$pkg:sandboxed
+    lines=$(grep -E 'D/Procs: (isolated|instance|IsolatedService)' "$log" | sed 's/^\[[^]]*\] //')
+    check "$mode" "three isolated processes, each its own" "$(sort << EOF
+D/Procs: IsolatedService onCreate isolated=true
+D/Procs: IsolatedService onCreate isolated=true
+D/Procs: IsolatedService onCreate isolated=true
+D/Procs: IsolatedService onDestroy
+D/Procs: IsolatedService onDestroy
+D/Procs: IsolatedService onDestroy
+D/Procs: instance of a non-isolated service refused
+D/Procs: isolated a bind=true
+D/Procs: isolated b bind=true
+D/Procs: isolated plain bind=true
+D/Procs: isolated plain uid=true isIsolated=true callback=true caller=true read=$read process=$s
+D/Procs: isolated a uid=true isIsolated=true callback=true caller=true read=$read process=$s:$pkg.IsolatedService:a
+D/Procs: isolated b uid=true isIsolated=true callback=true caller=true read=$read process=$s:$pkg.IsolatedService:b
+D/Procs: isolated uids distinct=true
+D/Procs: isolated done
+EOF
+)" "$(echo "$lines" | sort)"
+    check "$mode" "they started and exited" "$(sort << EOF
+I/droiduin: process $s exited with 0
+I/droiduin: process $s started
+I/droiduin: process $s:$pkg.IsolatedService:a exited with 0
+I/droiduin: process $s:$pkg.IsolatedService:a started
+I/droiduin: process $s:$pkg.IsolatedService:b exited with 0
+I/droiduin: process $s:$pkg.IsolatedService:b started
+EOF
+)" \
+        "$(grep "I/droiduin: process $s" "$log" | sed 's/ (pid [0-9]*)//' | sort)"
+    # Unbinding ends them: their exits come before the activity finishes.
+    done_at=$(grep -n 'D/Procs: isolated done' "$log" | cut -d: -f1)
+    last_exit=$(grep -n "I/droiduin: process $s.* exited" "$log" | tail -n 1 | cut -d: -f1)
+    [ -n "$done_at" ] && [ -n "$last_exit" ] && [ "$last_exit" -lt "$done_at" ] || {
+        echo "FAIL ($mode): the isolated processes did not end once unbound" >&2
+        fail=1
+    }
+}
+
 # A background start for :worker alone, with the default idle time.
 rm "$root/data/system/settings.toml"
 log=$t/direct.log
@@ -255,6 +313,8 @@ done
 flock "$app/aot.lock" true
 check aot "one AOT cache, from the main process's run" 1 \
     "$(find "$app" -name 'aot-*.aot' | wc -l | tr -d ' ')"
+isolated sandbox
+isolated host DROIDUIN_NO_USERNS=1
 if [ "$fail" != 0 ]; then
     echo "logs: $t/*.log" >&2
     [ ! -e "$app/aot.log" ] || cat "$app/aot.log" >&2

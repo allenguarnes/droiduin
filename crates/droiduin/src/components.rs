@@ -3,7 +3,8 @@
 //! visibility (`system::visibility`) can decide who sees it without parsing APKs: its target
 //! API, `<queries>` and `android:forceQueryable`, the permissions it defines and requests, and
 //! each activity (and alias),
-//! service, receiver and provider with its exported and enabled state, permission, process,
+//! service, receiver and provider with its exported and enabled state, permission, process
+//! (and for a service whether it is `android:isolatedProcess`),
 //! intent filters and provider authorities, and the account authenticators its services are
 //! (`android.accounts.AccountAuthenticator` meta-data, whose XML is read from the APK).
 //!
@@ -48,6 +49,7 @@ const ATTR_SMALL_ICON: u32 = 0x0101_029e;
 const ATTR_ACCOUNT_PREFERENCES: u32 = 0x0101_029f;
 const ATTR_CUSTOM_TOKENS: u32 = 0x0101_033b;
 const ATTR_FORCE_QUERYABLE: u32 = 0x0101_0608;
+const ATTR_ISOLATED_PROCESS: u32 = 0x0101_03a9;
 /// The meta-data (and intent action) of an account authenticator service.
 const AUTHENTICATOR_META_DATA: &str = "android.accounts.AccountAuthenticator";
 /// Providers stopped being exported by default at API 17.
@@ -344,6 +346,11 @@ fn component(
         write_permission: None,
         authenticator: None,
     };
+    if kind == Kind::Service
+        && bool_attr(p, ATTR_ISOLATED_PROCESS, "isolatedProcess")? == Some(true)
+    {
+        c.flags |= index::ISOLATED;
+    }
     if kind == Kind::Provider {
         c.permission = string_attr(p, ATTR_PERMISSION, "permission")?;
         c.authorities = string_attr(p, ATTR_AUTHORITIES, "authorities")?

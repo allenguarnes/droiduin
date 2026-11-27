@@ -50,8 +50,10 @@
 //!   - `speech`: answers `ok` with a connection to the prefix's `droiduin-speech` helper,
 //!     started here (outside the sandbox, so it can reach the desktop's speech service and
 //!     serve every app) when none runs (`speech::connect`);
-//!   - `binder`: answers `ok` with a connection to the `droiduin-system` broker opened for
-//!     the app's package and uid (`crate::broker`): Binder calls to other apps;
+//!   - `binder [<uid>]`: answers `ok` with a connection to the `droiduin-system` broker opened
+//!     for the app's package and uid (`crate::broker`): Binder calls to other apps; with an
+//!     isolated uid, for the app's isolated process the supervisor starts with it (the
+//!     broker accepts it only while it waits for that process of this app);
 //!   - `print-present` (answers `yes` or `no`): whether the desktop's portal prints
 //!     (`crate::print`);
 //!   - `print-prepare <title>`: the desktop's print dialog (`PreparePrint`); the answer is
@@ -292,8 +294,21 @@ fn serve(listener: UnixListener, host: Host) {
                 let _ = super::answer_fd(&stream, answer);
                 return;
             }
-            if request == ["binder"] {
-                let answer = crate::broker::open(&host.prefix, &host.package);
+            if let [binder, rest @ ..] = request.as_slice()
+                && binder == "binder"
+            {
+                // The app's uid, or an isolated process's of the app's (the broker accepts
+                // only one it gave the app).
+                let answer = match rest {
+                    [] => crate::broker::open(&host.prefix, &host.package),
+                    [uid] => match uid.parse() {
+                        Ok(uid) if system::am::is_isolated(uid) => {
+                            crate::broker::open_as(&host.prefix, uid, &host.package)
+                        }
+                        _ => Err(io::Error::other("not an isolated uid")),
+                    },
+                    _ => Err(io::Error::other("bad binder request")),
+                };
                 if let Err(e) = &answer {
                     eprintln!("W/droiduin: no connection to droiduin-system: {e}");
                 }

@@ -4,7 +4,8 @@
 # then crashes into a crash screen in another process, the way crash reporters do. Services in
 # a process of their own (:worker, bound from the main process) and in :crash; two more, in :ping
 # and :pong, bound to each other, a receiver in :pong for a broadcast from :ping, and runtime
-# receivers in both for its answer. Unsigned.
+# receivers in both for its answer. An android:isolatedProcess service (in :sandboxed), bound
+# three times from IsolatedActivity. Unsigned.
 set -eu
 cd "$(dirname "$0")"
 . ../once.sh

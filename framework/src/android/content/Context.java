@@ -410,7 +410,7 @@ public abstract class Context {
     }
     /**
      * {@code BIND_*} flags as a long. The int overloads they go to keep the low 32 bits: the
-     * long-only flags (isolated-process sharing) have no meaning with every service in-process.
+     * long-only flags have no meaning here.
      */
     public static final class BindServiceFlags {
         private final long mValue;

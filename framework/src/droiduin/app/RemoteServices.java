@@ -52,8 +52,9 @@ final class RemoteServices {
 
     // ---- client ----
 
+    /** {@code instanceName}: an isolated service's instance ({@code bindIsolatedService}). */
     static boolean bind(Intent intent, ServiceConnection connection, int flags,
-            Executor executor, Handler main) {
+            Executor executor, Handler main, String instanceName) {
         Dispatcher d;
         synchronized (sDispatchers) {
             d = sDispatchers.get(connection);
@@ -62,10 +63,10 @@ final class RemoteServices {
                 sDispatchers.put(connection, d);
             }
         }
-        boolean bound = AmClient.bindService(intent, d, flags);
+        boolean bound = AmClient.bindService(intent, d, flags, instanceName);
         if (bound) {
             synchronized (sDispatchers) {
-                d.requests.add(new Object[] {new Intent(intent), flags});
+                d.requests.add(new Object[] {new Intent(intent), flags, instanceName});
             }
         }
         if (!bound) {
@@ -119,7 +120,7 @@ final class RemoteServices {
             for (Object[] r : requests) {
                 int flags = (Integer) r[1];
                 if ((flags & Context.BIND_AUTO_CREATE) != 0 && !d.unbound) {
-                    AmClient.bindService((Intent) r[0], d, flags);
+                    AmClient.bindService((Intent) r[0], d, flags, (String) r[2]);
                 }
             }
         }
@@ -142,7 +143,7 @@ final class RemoteServices {
         final Handler mMain;
         int bindings;
         volatile boolean unbound;
-        /** Each bindService: its intent and flags (guarded by sDispatchers). */
+        /** Each bindService: its intent, flags and instance name (guarded by sDispatchers). */
         final java.util.ArrayList<Object[]> requests = new java.util.ArrayList<>();
         /** The service it is connected to, if any. */
         volatile ComponentName connected;
@@ -217,7 +218,7 @@ final class RemoteServices {
         synchronized (sHosted) {
             sHosted.put(id, c);
         }
-        if (!Services.bind(intent, c, Context.BIND_AUTO_CREATE, null)) {
+        if (!Services.hostBind(intent, c)) {
             synchronized (sHosted) {
                 sHosted.remove(id);
             }

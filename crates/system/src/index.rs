@@ -31,8 +31,8 @@
 //! (its `<account-authenticator>` XML, resolved at install): the account type it manages,
 //! the resource ids of its label, icons and preferences, and `android:customTokens`.
 //!
-//! `<flags>` is a sum of [`EXPORTED`], [`ENABLED`] and [`GRANT_URIS`]. Unknown lines are
-//! skipped (later versions may add some), so a reader never fails on a newer file.
+//! `<flags>` is a sum of [`EXPORTED`], [`ENABLED`], [`GRANT_URIS`] and [`ISOLATED`]. Unknown
+//! lines are skipped (later versions may add some), so a reader never fails on a newer file.
 
 use std::{fs, io, path::Path};
 
@@ -40,11 +40,12 @@ use crate::intent::{Filter, PathKind};
 
 /// The index's file name in the app dir.
 pub const FILE: &str = "components";
-const MAGIC: &str = "droiduin-components 3";
+const MAGIC: &str = "droiduin-components 4";
 /// Older versions are read, and rewritten by `droiduin`: version 1 files lack `sdk` and
-/// `authenticator` lines, version 2 files `force-queryable`.
+/// `authenticator` lines, version 2 files `force-queryable`, version 3 files [`ISOLATED`].
 const MAGIC_V1: &str = "droiduin-components 1";
 const MAGIC_V2: &str = "droiduin-components 2";
+const MAGIC_V3: &str = "droiduin-components 3";
 
 /// Most processes an app gets: the main one and [`Index::processes`].
 pub const MAX_PROCESSES: usize = 16;
@@ -55,6 +56,9 @@ pub const EXPORTED: u32 = 1;
 pub const ENABLED: u32 = 2;
 /// `<provider android:grantUriPermissions>`.
 pub const GRANT_URIS: u32 = 4;
+/// `<service android:isolatedProcess>`: each binding instance runs in an isolated process of
+/// its own, never in the process its `android:process` names.
+pub const ISOLATED: u32 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -133,6 +137,10 @@ impl Component {
     pub fn enabled(&self) -> bool {
         self.flags & ENABLED != 0
     }
+
+    pub fn isolated(&self) -> bool {
+        self.flags & ISOLATED != 0
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -162,13 +170,14 @@ impl Index {
     /// The app's processes besides the main one: the `android:process` names of its
     /// activities, services and providers, without repeats, in index order, at most
     /// [`MAX_PROCESSES`]` - 1`. Components of any further name, and receivers of a name
-    /// nothing else has, run in the main process. The main process has the package's name;
+    /// nothing else has, run in the main process; isolated services name no process (each
+    /// instance gets one of its own). The main process has the package's name;
     /// when nothing runs under that name (`<application android:process>` renamed it), it is
     /// the process most components name.
     pub fn processes(&self, package: &str) -> Vec<&str> {
         let mut names: Vec<(&str, usize)> = Vec::new();
         for c in &self.components {
-            if c.kind == Kind::Receiver || c.process.is_empty() {
+            if c.kind == Kind::Receiver || c.process.is_empty() || c.isolated() {
                 continue;
             }
             match names.iter_mut().find(|(n, _)| *n == c.process) {
@@ -264,7 +273,7 @@ impl Index {
     /// Reads index text; `None` when it is not one.
     pub fn parse(text: &str) -> Option<Index> {
         let mut lines = text.lines();
-        if !matches!(lines.next()?, MAGIC | MAGIC_V2 | MAGIC_V1) {
+        if !matches!(lines.next()?, MAGIC | MAGIC_V3 | MAGIC_V2 | MAGIC_V1) {
             return None;
         }
         let mut index = Index::default();
@@ -503,6 +512,11 @@ mod tests {
             .collect();
         index.components.push(in_process(Kind::Activity, "p"));
         assert_eq!(index.processes("p").len(), MAX_PROCESSES - 1);
+        // An isolated service's process name is no process of the app's.
+        let mut isolated = in_process(Kind::Service, "p:sandboxed");
+        isolated.flags |= ISOLATED;
+        index.components = vec![in_process(Kind::Activity, "p"), isolated];
+        assert!(index.processes("p").is_empty());
     }
 
     #[test]

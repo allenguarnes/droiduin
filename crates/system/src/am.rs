@@ -42,6 +42,16 @@ pub const PENDING_INFO: u32 = 23;
 pub const PENDING_CANCEL: u32 = 24;
 // 25 to 34: the account manager's (`crate::accounts`).
 
+/// Android's isolated uids (`Process.FIRST_ISOLATED_UID`..`LAST_ISOLATED_UID`, user 0): the
+/// broker gives one to each isolated service process it starts.
+pub const FIRST_ISOLATED_UID: u32 = 99_000;
+pub const LAST_ISOLATED_UID: u32 = 99_999;
+
+/// Whether `uid` is an isolated process's.
+pub fn is_isolated(uid: u32) -> bool {
+    (FIRST_ISOLATED_UID..=LAST_ISOLATED_UID).contains(&uid)
+}
+
 // Reply statuses in the parcel (beside the frame status, which stays OK).
 pub const RESULT_OK: i32 = 0;
 pub const RESULT_NOT_FOUND: i32 = -1;

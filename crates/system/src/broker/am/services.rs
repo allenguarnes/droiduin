@@ -13,7 +13,8 @@
 //! clients need; after [`RESTARTS_MAX`] deaths of one binding it stays disconnected (a crash
 //! loop). A binding from an idle process of the service's own package whose service's
 //! process exited idle is disconnected and binds again once its process is busy
-//! (`super::Proc::idle`).
+//! (`super::Proc::idle`). An isolated service binds in its instance's own isolated process
+//! (`super::isolated_key`); it is only bound, never started.
 
 use std::os::fd::OwnedFd;
 
@@ -21,7 +22,7 @@ use system::{index::Kind, intent::Intent, protocol::Frame};
 
 use super::{
     Caller, Outgoing, Payload, RESULT_DENIED, RESULT_NOT_FOUND, RESULT_OK, SCHEDULE_BIND_SERVICE,
-    SCHEDULE_START_SERVICE, SCHEDULE_STOP_SERVICE, SCHEDULE_UNBIND_SERVICE,
+    SCHEDULE_START_SERVICE, SCHEDULE_STOP_SERVICE, SCHEDULE_UNBIND_SERVICE, isolated_key,
     parcel::{Reader, Writer},
     proc_key, read_id, read_intent, write_id,
 };
@@ -70,6 +71,9 @@ struct Target {
     proc: String,
     package: String,
     class: String,
+    /// An `android:isolatedProcess` service: `proc` is its package's main process, and each
+    /// binding instance gets a process of its own instead.
+    isolated: bool,
 }
 
 /// A service request's intent start in the data, its intent, and its target or the reply
@@ -99,6 +103,7 @@ impl Broker {
             proc: proc_key(p, c),
             package: p.name.clone(),
             class: c.name.clone(),
+            isolated: c.isolated(),
         })
     }
 
@@ -126,10 +131,15 @@ impl Broker {
             proc,
             package,
             class,
+            isolated,
         } = match target {
             Ok(t) => t,
             Err(reply) => return Some(reply),
         };
+        if isolated {
+            eprintln!("W/droiduin-system: start of isolated service {package}/{class} refused");
+            return Some(Writer::new().int(RESULT_DENIED).data.clone());
+        }
         let payload = self.am_payload(caller.conn, frame, at, &[], fds)?;
         self.am_grant_intent(caller, &package, &intent);
         let mut head = Writer::new();
@@ -157,8 +167,9 @@ impl Broker {
         fds: &mut Vec<OwnedFd>,
     ) -> Option<Vec<u8>> {
         let (at, _, target) = self.am_service_request(caller, r)?;
-        let Target { proc, class, .. } = match target {
-            Ok(t) => t,
+        let (proc, class) = match target {
+            Ok(t) if !t.isolated => (t.proc, t.class),
+            Ok(_) => return Some(Writer::new().int(0).data.clone()),
             Err(reply) => return Some(reply),
         };
         let attached = self.am.procs.get(&proc).is_some_and(|p| p.conn.is_some());
@@ -180,8 +191,10 @@ impl Broker {
         Some(Writer::new().int(1).data.clone())
     }
 
-    /// `BIND_SERVICE(connection, flags, intent)`: status, then the service's package and
-    /// class. The connection is called once the service answered.
+    /// `BIND_SERVICE(connection, flags, instance name, intent)`: status, then the service's
+    /// package and class. The connection is called once the service answered. The instance
+    /// name (`bindIsolatedService`; null for `bindService`) picks an isolated service's
+    /// process; other services ignore it.
     pub(super) fn am_bind_service(
         &mut self,
         caller: &Caller,
@@ -191,6 +204,7 @@ impl Broker {
     ) -> Option<Vec<u8>> {
         let connection_index = r.object()?;
         let flags = r.int()?;
+        let instance = r.string()?.unwrap_or_default();
         let connection = self.am_node(caller.conn, frame, connection_index)?;
         let Some((at, intent, target)) = self.am_service_request(caller, r) else {
             self.am_drop_unheld(connection);
@@ -200,12 +214,17 @@ impl Broker {
             proc,
             package,
             class,
+            isolated,
         } = match target {
             Ok(t) => t,
             Err(reply) => {
                 self.am_drop_unheld(connection);
                 return Some(reply);
             }
+        };
+        let proc = match isolated {
+            true => isolated_key(&package, &class, &instance),
+            false => proc,
         };
         let consumed: Vec<usize> = connection_index.into_iter().collect();
         let Some(payload) = self.am_payload(caller.conn, frame, at, &consumed, fds) else {
@@ -324,11 +343,15 @@ impl Broker {
     ) -> Option<Vec<u8>> {
         let id = read_id(r)?;
         let binder_index = r.object()?;
-        let ours = self
-            .am
-            .bindings
-            .get(id)
-            .is_some_and(|b| b.package == caller.package && b.binder.is_none() && !b.dead);
+        // An isolated process answers only its own bindings, and only it answers them.
+        let from_its_process = |b: &Binding| {
+            let isolated = super::isolated_parts(&b.proc).is_some();
+            let attached = self.am.procs.get(&b.proc).and_then(|p| p.conn);
+            !(isolated || system::am::is_isolated(caller.uid)) || attached == Some(caller.conn)
+        };
+        let ours = self.am.bindings.get(id).is_some_and(|b| {
+            b.package == caller.package && b.binder.is_none() && !b.dead && from_its_process(b)
+        });
         if !ours {
             return Some(Vec::new());
         }
