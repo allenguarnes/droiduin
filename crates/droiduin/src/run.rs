@@ -657,6 +657,12 @@ pub(crate) fn class_path(framework: &Path, libraries: &[PathBuf]) -> OsString {
 /// - `-XX:AsyncDeflationInterval=1000` (diagnostic): the monitor deflation thread looks for
 ///   idle monitors to free every second instead of every 250 ms: 3 wakeups a second fewer, of
 ///   about 13 for an idle calc, Markor or AntennaPod before.
+/// - `-XX:-G1UseConcRefinement` (diagnostic): no concurrent refinement thread. While a few
+///   dirty cards wait (below its threshold) after the last collection, it checks them 20
+///   times a second, indefinitely in an idle app (AntennaPod, Feeder, NewPipe: 20 of ~24
+///   wakeups a second); the cards are refined in the next young pause instead. Pauses over
+///   `tests/bench/scroll.sh` runs stay at 0-2.5 ms in all (lists, views-list, libresudoku),
+///   frame times unchanged.
 ///
 /// Measured and not adopted: `-XX:G1PeriodicGCInterval` (its concurrent cycles grow and touch
 /// a small heap: +2..6 MB), `-XX:+UseCompactObjectHeaders` (live heaps are 13-25 MB, so it
@@ -682,6 +688,7 @@ pub(crate) const VM_FLAGS: &[&str] = &[
     "-XX:-AOTRecordTraining",
     "-XX:-AOTReplayTraining",
     "-XX:AsyncDeflationInterval=1000",
+    "-XX:-G1UseConcRefinement",
 ];
 
 /// Starts a VM with `class_path` (see [`class_path`]; apps load through their own class
