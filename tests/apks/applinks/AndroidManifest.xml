@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- An app with App Links: LinkActivity's autoVerify filter claims https links of three
+     hosts, which tests/framework/oauth.sh's sign-in server serves Digital Asset Links files
+     for (one naming this app's certificate, one another, one that doesn't answer at first). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.applinks">
+    <application android:label="App Links">
+        <activity android:name=".LinkActivity" android:exported="true">
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="links.test" />
+                <data android:host="other.test" />
+                <data android:host="down.test" />
+                <data android:pathPrefix="/item/" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

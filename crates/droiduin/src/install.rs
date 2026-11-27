@@ -12,7 +12,9 @@
 //! The APK's signer certificates go to `data/app/<pkg>/signatures` ([`crate::signers::store_signers`]), where
 //! the framework's PackageManager reads them; signatures are parsed, never verified. The
 //! languages the app supports go to `data/app/<pkg>/locales` (`crate::app_locales`), for
-//! the hub.
+//! the hub. The App Link domains of its `autoVerify` web filters are verified against their
+//! sites (`crate::app_links`) into `data/app/<pkg>/domains`, without holding the install up
+//! for long.
 //!
 //! A bundle (`.apkm`, `.apks`, `.xapk`, see `crate::bundle`) installs as the APKs it holds
 //! for this device, and its expansion files go to the app's OBB dir.
@@ -178,6 +180,9 @@ pub fn install(args: &[String]) -> Result<()> {
         first
     })?;
     remove_installer_file(&app_dir)?;
+    // After the install is in place: the sites get a few seconds; checks still out are
+    // retried later.
+    crate::app_links::verify_installed(package, &app_dir)?;
     let permissions = settings::permissions_path(&prefix.root);
     if first {
         // Nothing an earlier install left (say, of a version that kept it on uninstall).

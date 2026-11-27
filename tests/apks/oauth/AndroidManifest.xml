@@ -2,7 +2,8 @@
 <!-- A browser sign-in as AppAuth does it: MainActivity looks for a browser, AuthActivity
      (singleTask, as AuthorizationManagementActivity) opens the sign-in page in it, and
      RedirectActivity (as RedirectUriReceiverActivity) takes the com.example.oauth: redirect
-     back and hands it to AuthActivity. -->
+     back and hands it to AuthActivity. OpenActivity opens a link it is given, for the App
+     Links test. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.example.oauth">
     <queries>
@@ -23,6 +24,12 @@
             </intent-filter>
             <intent-filter>
                 <action android:name="com.example.oauth.SIGN_IN" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".OpenActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="com.example.oauth.OPEN" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>

@@ -5,8 +5,9 @@
 //! each activity (and alias),
 //! service, receiver and provider with its exported and enabled state, permission, process
 //! (and for a service whether it is `android:isolatedProcess`),
-//! intent filters and provider authorities, and the account authenticators its services are
-//! (`android.accounts.AccountAuthenticator` meta-data, whose XML is read from the APK).
+//! intent filters (and whether they are `android:autoVerify`) and provider authorities, and
+//! the account authenticators its services are (`android.accounts.AccountAuthenticator`
+//! meta-data, whose XML is read from the APK).
 //!
 //! Android's defaults apply: `exported` is true for a component with intent filters (false
 //! without), and for a provider of an app targeting API < 17; a component's `permission`
@@ -49,6 +50,7 @@ const ATTR_ACCOUNT_PREFERENCES: u32 = 0x0101_029f;
 const ATTR_CUSTOM_TOKENS: u32 = 0x0101_033b;
 const ATTR_FORCE_QUERYABLE: u32 = 0x0101_0608;
 const ATTR_ISOLATED_PROCESS: u32 = 0x0101_03a9;
+const ATTR_AUTO_VERIFY: u32 = 0x0101_04ee;
 /// The meta-data (and intent action) of an account authenticator service.
 const AUTHENTICATOR_META_DATA: &str = "android.accounts.AccountAuthenticator";
 /// Providers stopped being exported by default at API 17.
@@ -61,13 +63,26 @@ pub(crate) fn store(apk: &Path, app_dir: &Path) -> Result<()> {
 }
 
 /// Writes the index of an app installed before indexes (or their current version) existed
-/// (`run` and `setup` call this).
+/// (`run` and `setup` call this), and its App Link domains, unchecked, when it has none
+/// (`crate::app_links` checks them at install).
 pub(crate) fn ensure(apk: &Path, app_dir: &Path) {
     if Index::current(app_dir) {
         return;
     }
     if let Err(e) = store(apk, app_dir) {
         eprintln!("W/droiduin: {}: no component index: {e}", apk.display());
+        return;
+    }
+    // Its App Link domains, checked when a link first finds the app.
+    if !app_dir.join(system::domains::FILE).exists()
+        && let Err(e) =
+            system::domains::Domains::new(system::domains::declared(&Index::read(app_dir)))
+                .write(app_dir)
+    {
+        eprintln!(
+            "W/droiduin: {}: no App Link domains: {e}",
+            app_dir.display()
+        );
     }
 }
 
@@ -242,6 +257,8 @@ fn parse(axml: &[u8], resolve: &mut Resolve) -> Result<(Index, Vec<(usize, u32)>
                             let priority = int_attr(&p, ATTR_PRIORITY, "priority")?;
                             c.filters.push(Filter {
                                 priority: priority.unwrap_or(0) as i32,
+                                auto_verify: bool_attr(&p, ATTR_AUTO_VERIFY, "autoVerify")?
+                                    == Some(true),
                                 ..Filter::default()
                             });
                         }

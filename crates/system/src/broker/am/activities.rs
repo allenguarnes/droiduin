@@ -2,7 +2,8 @@
 //! package's activity, the result back to the caller, and who owns a binder.
 //!
 //! The broker resolves the intent (explicit; or implicit, `CATEGORY_DEFAULT` filters, the
-//! highest priority first: no chooser), checks `exported` and `android:permission`, and asks
+//! highest priority first: no chooser; a web link only to an app approved for its host, as
+//! Android 12+'s App Links, else to nothing, which leaves it to the browser), checks `exported` and `android:permission`, and asks
 //! the target's process to start the activity ([`SCHEDULE_ACTIVITY`](super::SCHEDULE_ACTIVITY),
 //! starting the app in the background if needed, with the caller's display environment, which
 //! then opens its window). For a result,
@@ -13,7 +14,7 @@
 
 use std::os::fd::OwnedFd;
 
-use system::{index::Kind, protocol};
+use system::{domains, index::Kind, protocol};
 
 use system::intent::Intent;
 
@@ -74,27 +75,34 @@ impl Broker {
     }
 
     /// The activity `intent` from `caller` starts (explicit; or implicit, the first default
-    /// one): its package and class, or the status refusing it.
+    /// one; for a web link, the approved app's, `Packages::approved`): its package and class,
+    /// or the status refusing it. Apps a web link finds with domain checks due are checked
+    /// again in the background, for later links.
     pub(super) fn am_resolve_activity(
-        &self,
+        &mut self,
         caller: &Caller,
         intent: &Intent,
     ) -> Result<(String, String), i32> {
         let packages = &self.am.packages;
         let implicit = intent.component.is_none();
-        let (p, c) = packages
-            .resolve(Kind::Activity, intent, implicit, None)
-            .into_iter()
-            .next()
-            .ok_or(RESULT_NOT_FOUND)?;
-        let allowed = (p.name == caller.package || c.exported())
-            && packages.holds(caller.uid, c.permission.as_deref(), Some(&p.name));
-        match allowed {
-            true => Ok((p.name.clone(), c.name.clone())),
-            false => Err(RESULT_DENIED),
+        let found = packages.resolve(Kind::Activity, intent, implicit, None);
+        let (target, due) = match domains::web_host(intent) {
+            Some(host) => packages.approved(&found, &host),
+            None => (found.first().copied(), Vec::new()),
+        };
+        let result = target.ok_or(RESULT_NOT_FOUND).and_then(|(p, c)| {
+            let allowed = (p.name == caller.package || c.exported())
+                && packages.holds(caller.uid, c.permission.as_deref(), Some(&p.name));
+            match allowed {
+                true => Ok((p.name.clone(), c.name.clone())),
+                false => Err(RESULT_DENIED),
+            }
+        });
+        for package in due {
+            self.am_check_links(&package);
         }
+        result
     }
-
     /// Starts activity `target` (package, class) with `payload` (summary and Intent parcel)
     /// for `caller`, its result to `result_node` (a result receiver of `caller.conn`, not
     /// held yet) under `request_code`.

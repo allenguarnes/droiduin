@@ -4,7 +4,8 @@
 //! and uninstall rewrites it), so the broker never watches files or polls.
 //!
 //! Also the permission model: whether a uid holds a permission, and whether one package
-//! sees another (Android 11 package visibility, `system::visibility`).
+//! sees another (Android 11 package visibility, `system::visibility`); and which app a web
+//! link opens in (App Links, `system::domains`).
 
 use std::{
     collections::HashMap,
@@ -15,6 +16,7 @@ use std::{
 
 use prefix::{Prefix, packages};
 use system::{
+    domains::{self, Domains},
     index::{Component, Index, Kind},
     intent::Intent,
     visibility::{self, Viewer},
@@ -32,6 +34,8 @@ pub(crate) struct Package {
     pub name: String,
     pub uid: u32,
     pub installer: Option<String>,
+    /// When it was last installed (`packages.list`).
+    install_time_ms: u64,
     pub index: Index,
     /// The `signer` lines of `signatures`: equal sets mean the same signing key.
     signers: Vec<String>,
@@ -82,6 +86,7 @@ impl Packages {
                 index: Index::read(&dir),
                 signers: signers(&dir),
                 installer: p.installer,
+                install_time_ms: p.install_time_ms,
                 uid,
                 name: p.name,
             });
@@ -184,6 +189,53 @@ impl Packages {
         found.into_iter().map(|(_, p, c)| (p, c)).collect()
     }
 
+    /// The activity of `found` (a web link's matches, [`Packages::resolve`] order) that a
+    /// link to `host` opens in, as AOSP's `filterToApprovedApp`: of the packages with the
+    /// highest approval for the host ([`domains::approval`], with the user's "Open by
+    /// default" choices), the last installed one, and of its activities the last declared.
+    /// `None` when no package is approved: the link goes to the browser. Also the packages
+    /// of `found` with domain checks due.
+    pub fn approved<'a>(
+        &self,
+        found: &[(&'a Package, &'a Component)],
+        host: &str,
+    ) -> (Option<(&'a Package, &'a Component)>, Vec<String>) {
+        let Some(prefix) = &self.prefix else {
+            return (None, Vec::new());
+        };
+        let user = settings::Permissions::load(&settings::permissions_path(&prefix.root))
+            .unwrap_or_default();
+        let now = domains::now();
+        let mut due = Vec::new();
+        let mut best: Option<(u8, &Package)> = None;
+        for (p, _) in found {
+            if due.contains(&p.name) || best.is_some_and(|(_, b)| b.name == p.name) {
+                continue;
+            }
+            let states = Domains::read(&prefix.app_dir(&p.name));
+            if states.due(now).next().is_some() {
+                due.push(p.name.clone());
+            }
+            let (allowed, chosen) = user.link_handling(&p.name);
+            let level = domains::approval(&states, allowed, chosen, host);
+            let better = match best {
+                None => level > 0,
+                Some((l, b)) => level > l || level == l && p.install_time_ms > b.install_time_ms,
+            };
+            if better {
+                best = Some((level, p));
+            }
+        }
+        let chosen = best.and_then(|(_, p)| {
+            found
+                .iter()
+                .filter(|(q, _)| q.name == p.name)
+                .max_by_key(|(q, c)| q.index.components.iter().position(|x| x == *c))
+                .copied()
+        });
+        (chosen, due)
+    }
+
     /// Whether `uid` holds `permission` (none needed: yes). The system and a package's own
     /// uid hold everything of theirs; otherwise the package must request it, and a
     /// signature permission also needs the definer's signers. Permissions no package
@@ -263,6 +315,7 @@ mod tests {
             name: name.into(),
             uid,
             installer: None,
+            install_time_ms: 0,
             index,
             signers: signers.iter().map(|s| s.to_string()).collect(),
         }

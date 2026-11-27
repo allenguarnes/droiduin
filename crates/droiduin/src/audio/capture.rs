@@ -322,7 +322,7 @@ mod tests {
     #[test]
     fn silent_capture_is_paced_zeros() {
         let c = capture(false, 8000, 8000);
-        assert_eq!(read_all(&c, 400, true), [], "not recording");
+        assert_eq!(read_all(&c, 400, true), [0u8; 0], "not recording");
         assert!(!c.start(), "silence needs no backend");
         let t = Instant::now();
         // 800 frames at 8 kHz: 100 ms.
@@ -335,7 +335,7 @@ mod tests {
         let (frames, _) = c.timestamp().unwrap();
         assert!((800..1000).contains(&frames), "{frames}");
         c.stop();
-        assert_eq!(read_all(&c, 400, true), []);
+        assert_eq!(read_all(&c, 400, true), [0u8; 0]);
         assert!(c.timestamp().is_none());
     }
 
@@ -354,7 +354,7 @@ mod tests {
         let c = capture(true, 8000, 16);
         c.push(&[1; 8], 1);
         assert!(c.start(), "live needs the backend");
-        assert_eq!(read_all(&c, 64, false), [], "pushed while stopped");
+        assert_eq!(read_all(&c, 64, false), [0u8; 0], "pushed while stopped");
         let data: Vec<u8> = (0..42).collect();
         c.push(&data, 5);
         assert_eq!(c.timestamp(), Some((10, 5)));
@@ -372,7 +372,11 @@ mod tests {
         c.push(&[9; 4], 8);
         c.stop();
         c.start();
-        assert_eq!(read_all(&c, 400, false), [], "start drops what was left");
+        assert_eq!(
+            read_all(&c, 400, false),
+            [0u8; 0],
+            "start drops what was left"
+        );
     }
 
     #[test]
