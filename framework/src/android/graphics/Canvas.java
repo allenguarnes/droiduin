@@ -1622,10 +1622,13 @@ public class Canvas {
      * Starts a reorder section (hwui reorder barrier): render nodes drawn until
      * {@link #disableZ} cast their elevation shadows and draw sorted by Z, as hwui: negative Z
      * first, then the section's other content in order, then positive Z ({@link Op}). A
-     * section left open draws its nodes in order.
+     * section left open draws its nodes in order. Inside a section this does nothing, and the
+     * next {@link #disableZ} ends it (hwui {@code SkiaRecordingCanvas::enableZ}).
      */
     public void enableZ() {
-        disableZ();
+        if (mZEnabled) {
+            return;
+        }
         mZEnabled = true;
         mZCount = 0;
         if (mDirect) {

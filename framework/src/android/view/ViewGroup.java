@@ -59,6 +59,8 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     private static final int FLAG_CHILDREN_DRAWN_WITH_CACHE = 0x8000;
     /** Children are drawn with {@link #getChildStaticTransformation} (AOSP, hidden). */
     static final int FLAG_SUPPORT_STATIC_TRANSFORMATIONS = 0x800;
+    /** The axes of the nested scroll this group accepted (AOSP). */
+    private int mNestedScrollAxes;
     // Reused by buildOrderedChildList.
     private java.util.ArrayList<View> mPreSortedChildren;
     private static final int FLAG_PADDING_NOT_NULL = 0x20;
@@ -321,9 +323,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     }
 
     private void addInArray(View child, int index) {
-        // Every way children come and go passes here or clears the array: a layer drawing
-        // this group records again (attachViewToParent alone invalidates nothing).
-        dirtyLayers();
+        // Every way children come and go passes here or clears the array: the group records
+        // again when next drawn (attachViewToParent alone invalidates nothing).
+        mPrivateFlags |= PFLAG_INVALIDATED;
         View[] children = mChildren;
         final int count = mChildrenCount;
         final int size = children.length;
@@ -358,7 +360,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         if (start == end) {
             return;
         }
-        dirtyLayers();
+        mPrivateFlags |= PFLAG_INVALIDATED;
         // A transitioning view keeps its parent until endViewTransition (AOSP).
         if (end == childrenCount) {
             for (int i = start; i < end; i++) {
@@ -510,7 +512,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         }
         final View[] children = mChildren;
         mChildrenCount = 0;
-        dirtyLayers();
+        mPrivateFlags |= PFLAG_INVALIDATED;
         final View focused = mFocused;
         final boolean detach = mAttachInfo != null;
         boolean clearChildFocus = false;
@@ -563,6 +565,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         }
         addInArray(child, index);
         child.mParent = this;
+        // AOSP: the child records again where it is attached.
+        child.mPrivateFlags = (child.mPrivateFlags & ~PFLAG_DIRTY_MASK
+                & ~PFLAG_DRAWING_CACHE_VALID) | PFLAG_DRAWN | PFLAG_INVALIDATED;
         if (child.hasFocus()) {
             requestChildFocus(child, child.findFocus());
         }
@@ -587,7 +592,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         }
         final View[] children = mChildren;
         mChildrenCount = 0;
-        dirtyLayers();
+        mPrivateFlags |= PFLAG_INVALIDATED;
         for (int i = count - 1; i >= 0; i--) {
             children[i].mParent = null;
             children[i] = null;
@@ -859,10 +864,14 @@ public abstract class ViewGroup extends android.view.View implements android.vie
                     mScrollX + mRight - mLeft - mPaddingRight,
                     mScrollY + mBottom - mTop - mPaddingBottom);
         }
+        // The children's animations are drawn now.
+        mPrivateFlags &= ~PFLAG_DRAW_ANIMATION;
         final long drawingTime = getDrawingTime();
-        // AOSP sorts by Z here only for software drawing (render nodes reorder on the render
-        // thread); our display list replays in order, so sort always.
-        final java.util.ArrayList<View> preorderedList = buildOrderedChildList();
+        // A reorder section: render nodes sort by Z at replay, casting their shadows, as
+        // hwui's reorder barriers. Software drawing sorts here (AOSP).
+        canvas.enableZ();
+        final java.util.ArrayList<View> preorderedList = drawsWithRenderNode(canvas)
+                ? null : buildOrderedChildList();
         final boolean customOrder = preorderedList == null && isChildrenDrawingOrderEnabled();
         for (int i = 0; i < childrenCount; i++) {
             final int childIndex = getAndVerifyPreorderedIndex(childrenCount, i, customOrder);
@@ -883,6 +892,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
                 drawChild(canvas, disappearing.get(i), drawingTime);
             }
         }
+        canvas.disableZ();
         if (clipToPadding) {
             canvas.restoreToCount(clipSaveCount);
         }
@@ -892,6 +902,38 @@ public abstract class ViewGroup extends android.view.View implements android.vie
             mGroupFlags |= FLAG_NOTIFY_ANIMATION_LISTENER;
             post(this::notifyAnimationListener);
         }
+    }
+
+    /**
+     * AOSP: brings the render nodes of the children drawn (and the overlay's, and those
+     * animating out) up to date without recording this group again.
+     */
+    @Override
+    void dispatchGetDisplayList() {
+        final int count = mChildrenCount;
+        final View[] children = mChildren;
+        for (int i = 0; i < count; i++) {
+            final View child = children[i];
+            if ((child.mViewFlags & F_VISIBILITY_MASK) == VISIBLE || child.getAnimation() != null) {
+                recreateChildDisplayList(child);
+            }
+        }
+        if (mOverlay != null) {
+            recreateChildDisplayList(mOverlay.getOverlayView());
+        }
+        final java.util.ArrayList<View> disappearing = mDisappearingChildren;
+        if (disappearing != null) {
+            for (int i = 0, n = disappearing.size(); i < n; i++) {
+                recreateChildDisplayList(disappearing.get(i));
+            }
+        }
+    }
+
+    private static void recreateChildDisplayList(View child) {
+        child.mRecreateDisplayList = (child.mPrivateFlags & PFLAG_INVALIDATED) != 0;
+        child.mPrivateFlags &= ~PFLAG_INVALIDATED;
+        child.updateDisplayListIfDirty();
+        child.mRecreateDisplayList = false;
     }
 
     /** Binds the layout animation to the visible children and starts it (AOSP dispatchDraw). */
@@ -1030,8 +1072,7 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     }
 
     protected boolean drawChild(android.graphics.Canvas canvas, android.view.View child, long drawingTime) {
-        child.drawFromParent(canvas, this);
-        return false;
+        return child.draw(canvas, this, drawingTime);
     }
 
     public boolean getClipChildren() {
@@ -1039,8 +1080,14 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     }
 
     public void setClipChildren(boolean clipChildren) {
-        setGroupFlag(FLAG_CLIP_CHILDREN, clipChildren);
-        invalidateInternal();
+        if (clipChildren != getClipChildren()) {
+            setGroupFlag(FLAG_CLIP_CHILDREN, clipChildren);
+            // AOSP: the children's nodes clip to their bounds as this group clips them.
+            for (int i = 0; i < mChildrenCount; i++) {
+                mChildren[i].mRenderNode.setClipToBounds(clipChildren);
+            }
+            invalidateInternal();
+        }
     }
 
     public boolean getClipToPadding() {
@@ -1061,7 +1108,8 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     }
 
     @Override
-    void internalSetPadding(int left, int top, int right, int bottom) {
+    @droiduin.Internal
+    protected void internalSetPadding(int left, int top, int right, int bottom) {
         super.internalSetPadding(left, top, right, bottom);
         setGroupFlag(FLAG_PADDING_NOT_NULL,
                 (mPaddingLeft | mPaddingTop | mPaddingRight | mPaddingBottom) != 0);
@@ -2288,7 +2336,6 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     // ViewParent members with no Droiduin behavior yet
 
     @Deprecated public final void invalidateChild(android.view.View child, android.graphics.Rect dirty) {
-        child.dirtyLayers();
         onDescendantInvalidated(child, child);
     }
 
@@ -2297,9 +2344,22 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         return null;
     }
 
-    /** As AOSP: marks this group dirty and passes the call up (the root redraws). */
+    /**
+     * AOSP (hardware path): marks this group dirty, its recording to be checked again (only
+     * the invalidated descendant records again; see {@link View#updateDisplayListIfDirty}),
+     * and passes the call up (the root redraws). A group with a software layer records again
+     * whole.
+     */
     public void onDescendantInvalidated(android.view.View child, android.view.View target) {
-        mPrivateFlags |= PFLAG_INVALIDATED;
+        mPrivateFlags |= (target.mPrivateFlags & PFLAG_DRAW_ANIMATION);
+        if ((target.mPrivateFlags & ~PFLAG_DIRTY_MASK) != 0) {
+            mPrivateFlags = (mPrivateFlags & ~PFLAG_DIRTY_MASK) | PFLAG_DIRTY;
+            mPrivateFlags &= ~PFLAG_DRAWING_CACHE_VALID;
+        }
+        if (getLayerType() == LAYER_TYPE_SOFTWARE) {
+            mPrivateFlags |= PFLAG_INVALIDATED | PFLAG_DIRTY;
+            target = this;
+        }
         if (mParent != null) {
             mParent.onDescendantInvalidated(this, target);
         }
@@ -2347,27 +2407,67 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     }
 
     public void onNestedScrollAccepted(android.view.View child, android.view.View target, int axes) {
+        mNestedScrollAxes = axes;
     }
 
+    /** AOSP: also ends a nested scroll this group passed up. */
     public void onStopNestedScroll(android.view.View child) {
+        stopNestedScroll();
+        mNestedScrollAxes = 0;
     }
 
+    /** AOSP: passed up the tree by default, as each of these. */
     public void onNestedScroll(android.view.View target, int dxConsumed, int dyConsumed, int dxUnconsumed, int dyUnconsumed) {
+        dispatchNestedScroll(dxConsumed, dyConsumed, dxUnconsumed, dyUnconsumed, null);
     }
 
     public void onNestedPreScroll(android.view.View target, int dx, int dy, int[] consumed) {
+        dispatchNestedPreScroll(dx, dy, consumed, null);
     }
 
     public boolean onNestedFling(android.view.View target, float velocityX, float velocityY, boolean consumed) {
-        return false;
+        return dispatchNestedFling(velocityX, velocityY, consumed);
     }
 
     public boolean onNestedPreFling(android.view.View target, float velocityX, float velocityY) {
-        return false;
+        return dispatchNestedPreFling(velocityX, velocityY);
     }
 
     public int getNestedScrollAxes() {
-        return 0;
+        return mNestedScrollAxes;
+    }
+
+    /**
+     * Hidden AOSP: moves every child by {@code offset} vertically, their render nodes along,
+     * without laying out (a list scrolling its rows).
+     */
+    @droiduin.Internal
+    public void offsetChildrenTopAndBottom(int offset) {
+        final int count = mChildrenCount;
+        final View[] children = mChildren;
+        for (int i = 0; i < count; i++) {
+            final View v = children[i];
+            v.mTop += offset;
+            v.mBottom += offset;
+            v.mRenderNode.offsetTopAndBottom(offset);
+        }
+        if (count > 0) {
+            invalidateViewProperty();
+        }
+    }
+
+    /** Hidden AOSP: {@code point} from this group's coordinates to {@code child}'s. */
+    @droiduin.Internal
+    public void transformPointToViewLocal(float[] point, View child) {
+        point[0] += mScrollX - child.mLeft;
+        point[1] += mScrollY - child.mTop;
+        final android.graphics.Matrix m = child.getMatrix();
+        if (!m.isIdentity()) {
+            final android.graphics.Matrix inverse = new android.graphics.Matrix();
+            if (m.invert(inverse)) {
+                inverse.mapPoints(point);
+            }
+        }
     }
 
     // ---------------------------------------------------------------------------------------

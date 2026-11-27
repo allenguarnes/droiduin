@@ -204,7 +204,10 @@ public final class DisplayList {
      * it draws, before a replay reads them. Call without {@link #HANDLE_LOCK} held.
      */
     public void syncObjects() {
-        syncObjects(0);
+        // Skips walking every list of the frame when no bitmap has pending draws.
+        if (Bitmap.hasPendingWriters()) {
+            syncObjects(0);
+        }
     }
 
     // ponytail: revisits shared nodes; depth-capped like the native replay (cycles end there).
@@ -255,12 +258,12 @@ public final class DisplayList {
     }
 
     /** Recorded node table entries. */
-    int nodeCount() {
+    public int nodeCount() {
         return mNodeCount;
     }
 
     /** Node table entry {@code i}. */
-    RenderNode nodeAt(int i) {
+    public RenderNode nodeAt(int i) {
         return mNodes[i];
     }
 

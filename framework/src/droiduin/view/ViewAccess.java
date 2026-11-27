@@ -66,6 +66,13 @@ public abstract class ViewAccess {
     /** Clears {@code view}'s pending layout request ({@code PFLAG_FORCE_LAYOUT}). */
     public abstract void clearLayoutRequest(View view);
 
+    /**
+     * Draws the window's {@code root} view into the window's canvas as hwui's root node does
+     * (AOSP {@code ThreadedRenderer.updateRootDisplayList}): its render node, brought up to
+     * date, in a reorder section, so its elevation casts a shadow and its outline clips it.
+     */
+    public abstract void drawRoot(View root, android.graphics.Canvas canvas);
+
     /** The frame commit callbacks registered since the last frame, or null; the list is cleared. */
     public abstract java.util.ArrayList<Runnable> captureFrameCommitCallbacks(
             ViewTreeObserver observer);

@@ -2,14 +2,17 @@ package droiduin.graphics;
 
 import android.content.Context;
 import android.content.res.Resources;
+import android.util.DisplayMetrics;
 import android.util.TypedValue;
 
 /**
  * The light elevation shadows are cast from, from a theme's {@code Lighting} attributes as
- * hwui reads them ({@code ThreadedRenderer}): its height {@link #y} above the window's top,
+ * hwui reads them ({@code ThreadedRenderer}): its height {@link #y} above the display's top,
  * distance {@link #z} from the screen and {@link #radius} in px, and the ambient and spot
- * shadow alpha (0..255). The light is centered horizontally on the window. Defaults are the
- * framework theme's (0 dp, 500 dp, 800 dp, 0.039, 0.19).
+ * shadow alpha (0..255). Defaults are the framework theme's (0 dp, 500 dp, 800 dp, 0.039,
+ * 0.19). A frame's light ({@link #beginWindowFrame}) is placed as AOSP's
+ * {@code ThreadedRenderer.setLightCenter}: centered horizontally on the display, its Z scaled
+ * with the display's smaller side.
  */
 public final class ShadowLight {
     public final float y;
@@ -23,12 +26,13 @@ public final class ShadowLight {
 
     /**
      * The light of the window frame being drawn, for render nodes (which know no context):
-     * set by {@link #beginFrame} before a window draws; its frame is handed off on the same
-     * thread right after. Light position in the window's px.
+     * set by {@link #beginWindowFrame} before a window draws; its frame is handed off on the
+     * same thread right after. Light position in the window's px.
      */
     private static ShadowLight sFrameLight;
     private static float sFrameX;
     private static float sFrameY;
+    private static float sFrameZ;
 
     private ShadowLight(float y, float z, float radius, int ambientAlpha, int spotAlpha) {
         this.y = y;
@@ -51,19 +55,25 @@ public final class ShadowLight {
     }
 
     /**
-     * Makes {@code context}'s light, centered on a window {@code width} px wide whose top is
-     * {@code windowTop} px below the main window's, the light of the frame about to be drawn.
+     * Makes {@code context}'s light the light of the frame about to be drawn, for a window
+     * whose top left corner is {@code (windowLeft, windowTop)} px from the display's (AOSP
+     * {@code ThreadedRenderer.setLightCenter}): x is half the display width minus
+     * {@code windowLeft}, y the light's height minus {@code windowTop}, and z the light's
+     * distance times {@code (min(display w, h) / 450 dp + 2) / 3}.
      */
-    public static void beginFrame(Context context, int width, int windowTop) {
+    public static void beginWindowFrame(Context context, int windowLeft, int windowTop) {
         ShadowLight light = of(context);
+        DisplayMetrics m = context.getResources().getDisplayMetrics();
+        float zRatio = Math.min(m.widthPixels, m.heightPixels) / (450f * m.density);
         synchronized (ShadowLight.class) {
             sFrameLight = light;
-            sFrameX = width / 2f;
+            sFrameX = m.widthPixels / 2f - windowLeft;
             sFrameY = light.y - windowTop;
+            sFrameZ = light.z * (zRatio + 2) / 3f;
         }
     }
 
-    /** The frame light ({@link #beginFrame}), or null before any window drew. */
+    /** The frame light ({@link #beginWindowFrame}), or null before any window drew. */
     public static synchronized ShadowLight frameLight() {
         return sFrameLight;
     }
@@ -74,6 +84,10 @@ public final class ShadowLight {
 
     public static synchronized float frameY() {
         return sFrameY;
+    }
+
+    public static synchronized float frameZ() {
+        return sFrameZ;
     }
 
     /** {@code color} with its alpha times {@code alpha255} / 255 (hwui multiplyAlpha). */

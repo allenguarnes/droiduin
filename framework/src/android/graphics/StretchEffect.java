@@ -16,18 +16,13 @@
 
 // Derived from AOSP frameworks/base/libs/hwui/effects/StretchEffect.cpp and StretchEffect.h @ android-15.0.0_r36
 
-package android.widget;
-
-import android.graphics.RenderEffect;
-import android.graphics.RuntimeShader;
+package android.graphics;
 
 /**
  * hwui's {@code StretchEffect}: the Android 12+ overscroll stretch of a render node's content,
- * collected from the {@link EdgeEffect}s drawn while the node records ({@link #stretch}, hwui's
- * {@code RenderNode.stretch} merging into the node's effect) and drawn through hwui's stretch
- * shader ({@link #renderEffect}). Package-private: views here draw without their own render
- * node, so the views that show a stretch ({@link AbsListView}) keep one of these, record their
- * content into a node of their own and give it this effect.
+ * collected from the {@code EdgeEffect}s drawn while the node records ({@link RenderNode#stretch}
+ * merging into the node's effect) and drawn through hwui's stretch shader
+ * ({@link #renderEffect}) over the node.
  */
 final class StretchEffect {
     private static final String STRETCH_SHADER = """

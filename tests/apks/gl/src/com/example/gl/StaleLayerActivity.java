@@ -22,11 +22,12 @@ import java.util.ArrayList;
  * over 15 frames, recycling cells that leave on the left as the ones entering on the right;
  * then the panel fades out ({@code animate().alpha(0).withLayer()}), every cell is rebound in
  * place while it is invisible, as RecyclerView's change pass does (scrap: detached from the
- * list, rebound, attached again at the same bounds, with no layout request), and it fades back
- * in.
+ * list, rebound, attached again at the same bounds, inside the layout its adapter's change
+ * notice requests), and it fades back in.
  * <li>B (20,100) 360x60: the same list, rebound in place while its layer is kept.
- * <li>C (20,180) 100x60: a red 40x40 child at (10,10) inside a group that swallows
- * {@code onDescendantInvalidated} (as Compose's AndroidViewsHandler does); it turns blue.
+ * <li>C (20,180) 100x60: a red 40x40 child at (10,10) inside a group that does not pass
+ * {@code onDescendantInvalidated} up but redraws itself instead (as Compose's AndroidView
+ * holder invalidates its layer); it turns blue.
  * <li>D (140,180) 100x60: a red 40x40 child at (10,10) that turns blue, after which the app
  * draws the panel into a Bitmap (a snapshot) before the next frame.
  * </ul>
@@ -62,7 +63,8 @@ public class StaleLayerActivity extends Activity {
         FrameLayout blocker = new FrameLayout(this) {
             @Override
             public void onDescendantInvalidated(View child, View target) {
-                // Swallowed: the host redraws by other means.
+                // Not passed up: the host redraws by other means.
+                invalidate();
             }
         };
         panelC.addView(blocker);
@@ -176,7 +178,9 @@ public class StaleLayerActivity extends Activity {
     /**
      * A horizontal list of {@link #CELL} px cells, recycling as RecyclerView does: cells
      * scrolled out are detached into a scrap list and attached again, rebound, where cells
-     * come in; {@link #rebindInPlace} is RecyclerView's change pass without a layout request.
+     * come in; {@link #rebindInPlace} is RecyclerView's change pass, run by the layout the
+ * adapter's change notice requests (as on Android, a view rebound while detached from its
+ * list is drawn again only through that request).
      */
     static final class Strip extends ViewGroup {
         final ArrayList<Cell> scrap = new ArrayList<>();
@@ -241,6 +245,7 @@ public class StaleLayerActivity extends Activity {
         }
 
         void rebindInPlace() {
+            requestLayout();
             generation++;
             int n = getChildCount();
             Cell[] cells = new Cell[n];

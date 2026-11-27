@@ -23,6 +23,7 @@ import android.content.res.Resources;
 import android.content.res.TypedArray;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.os.Handler;
@@ -41,12 +42,16 @@ import droiduin.view.AttachInfo;
  * {@link ViewTreeObserver}. Layout direction is always LTR. Backgrounds are plain colors
  * (drawn without a Drawable) or Drawables that follow the drawable state and pad the view; a
  * foreground Drawable fills the view.
- * Transforms are translation, rotation, scale, alpha and a view animation
- * ({@link #startAnimation}). Views have no RenderNode: every frame records the whole tree again,
- * except the drawing of a view with a layer ({@link #setLayerType}), kept in a render node and
- * recorded again only when the view or a descendant was invalidated. Property changes
- * (transform, alpha, clips, elevation) invalidate only the parent ({@link
- * #invalidateViewProperty}). Members without a body here throw {@link droiduin.NotImplemented}.
+ * Transforms are translation, rotations about Z, X and Y, scale, alpha and a view animation
+ * ({@link #startAnimation}). Drawing follows AOSP's hardware path: each view records into its
+ * own render node ({@link #updateDisplayListIfDirty}), again only when invalidated; its parent's
+ * recording draws the node by reference, and property changes (transform, alpha, clips,
+ * elevation, layer) reach the node without recording anything again
+ * ({@link #invalidateViewProperty}). Groups draw their children in reorder sections, where
+ * replay sorts nodes by Z and casts their shadows; backgrounds draw through their own node,
+ * onto which a borderless ripple projects. Drawing into a bitmap's canvas is AOSP's software
+ * path (no shadows, no outline clips). Fading edges and fading scroll bars are drawn as AOSP.
+ * Members without a body here throw {@link droiduin.NotImplemented}.
  */
 public class View implements android.view.accessibility.AccessibilityEventSource, android.graphics.drawable.Drawable.Callback, android.view.KeyEvent.Callback {
     public static final int ACCESSIBILITY_DATA_SENSITIVE_AUTO = 0;
@@ -406,21 +411,18 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private static final int PFLAG_ACTIVATED = 0x40000000;
     static final int PFLAG_INVALIDATED = 0x80000000;
     static final int PFLAG_ANIMATION_STARTED = 0x00010000;
-    /**
-     * Something a layer drawing this view records changed (see {@link #dirtyLayers}); cleared
-     * when the view's own layer records. Unlike {@link #PFLAG_INVALIDATED}, drawing the view
-     * by other means (into a Bitmap) leaves it set.
-     */
-    static final int PFLAG_LAYER_DIRTY = 0x00000040;
+    /** A child is running a view animation (AOSP): the group is drawn even off the clip. */
+    static final int PFLAG_DRAW_ANIMATION = 0x00000040;
+    /** The render node's recording is up to date (AOSP). */
+    static final int PFLAG_DRAWING_CACHE_VALID = 0x00008000;
+    /** The view subclass applies its alpha itself ({@link #onSetAlpha}). */
+    private static final int PFLAG_ALPHA_SET = 0x00040000;
+    static final int PFLAG_DIRTY = 0x00200000;
+    static final int PFLAG_DIRTY_MASK = 0x00200000;
 
     private static final int UNDEFINED_PADDING = Integer.MIN_VALUE;
 
     private int mContentSensitivity = CONTENT_SENSITIVITY_AUTO;
-    /** Kept for the getters: scroll bars are not drawn. */
-    private android.graphics.drawable.Drawable mHorizontalThumb;
-    private android.graphics.drawable.Drawable mHorizontalTrack;
-    private android.graphics.drawable.Drawable mVerticalThumb;
-    private android.graphics.drawable.Drawable mVerticalTrack;
     private static final int[] VISIBILITY_FLAGS = {VISIBLE, INVISIBLE, GONE};
 
     /** The View attributes read by the constructor; indices below. */
@@ -470,6 +472,41 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         android.R.attr.foregroundTint,
         android.R.attr.foregroundTintMode,
         android.R.attr.layerType,
+        android.R.attr.rotation,
+        android.R.attr.rotationX,
+        android.R.attr.rotationY,
+        android.R.attr.scaleX,
+        android.R.attr.scaleY,
+        android.R.attr.transformPivotX,
+        android.R.attr.transformPivotY,
+        android.R.attr.clipToOutline,
+        android.R.attr.backgroundTintMode,
+        android.R.attr.fitsSystemWindows,
+        android.R.attr.requiresFadingEdge,
+        android.R.attr.scrollbars,
+        android.R.attr.scrollbarStyle,
+        android.R.attr.stateListAnimator,
+        android.R.attr.overScrollMode,
+        android.R.attr.scrollIndicators,
+        android.R.attr.nestedScrollingEnabled,
+    };
+    /**
+     * The scroll bar and fading edge attributes, read only when a view has scroll bars or
+     * fading edges (AOSP {@code initializeScrollbarsInternal}, {@code
+     * initializeFadingEdgeInternal}); indices below.
+     */
+    private static final int[] SCROLL_ATTRS = {
+        android.R.attr.fadingEdgeLength,
+        android.R.attr.fadeScrollbars,
+        android.R.attr.scrollbarFadeDuration,
+        android.R.attr.scrollbarDefaultDelayBeforeFade,
+        android.R.attr.scrollbarSize,
+        android.R.attr.scrollbarTrackHorizontal,
+        android.R.attr.scrollbarThumbHorizontal,
+        android.R.attr.scrollbarAlwaysDrawHorizontalTrack,
+        android.R.attr.scrollbarTrackVertical,
+        android.R.attr.scrollbarThumbVertical,
+        android.R.attr.scrollbarAlwaysDrawVerticalTrack,
     };
     private static final int A_ID = 0;
     private static final int A_TAG = 1;
@@ -516,6 +553,28 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private static final int A_FOREGROUND_TINT = 42;
     private static final int A_FOREGROUND_TINT_MODE = 43;
     private static final int A_LAYER_TYPE = 44;
+    private static final int A_ROTATION = 45;
+    private static final int A_ROTATION_X = 46;
+    private static final int A_ROTATION_Y = 47;
+    private static final int A_SCALE_X = 48;
+    private static final int A_SCALE_Y = 49;
+    private static final int A_TRANSFORM_PIVOT_X = 50;
+    private static final int A_TRANSFORM_PIVOT_Y = 51;
+    private static final int A_CLIP_TO_OUTLINE = 52;
+    private static final int A_BACKGROUND_TINT_MODE = 53;
+    private static final int A_FITS_SYSTEM_WINDOWS = 54;
+    private static final int A_REQUIRES_FADING_EDGE = 55;
+    private static final int A_SCROLLBARS = 56;
+    private static final int A_SCROLLBAR_STYLE = 57;
+    private static final int A_STATE_LIST_ANIMATOR = 58;
+    private static final int A_OVER_SCROLL_MODE = 59;
+    private static final int A_SCROLL_INDICATORS = 60;
+    private static final int A_NESTED_SCROLLING_ENABLED = 61;
+    /** {@code android:scrollbars} and {@code requiresFadingEdge} flag values (AOSP). */
+    private static final int SCROLLBARS_HORIZONTAL = 0x00000100;
+    private static final int SCROLLBARS_VERTICAL = 0x00000200;
+    private static final int FADING_EDGE_HORIZONTAL = 0x00001000;
+    private static final int FADING_EDGE_VERTICAL = 0x00002000;
 
     private static final java.util.concurrent.atomic.AtomicInteger sNextGeneratedId =
             new java.util.concurrent.atomic.AtomicInteger(1);
@@ -544,7 +603,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private OnApplyWindowInsetsListener mOnApplyWindowInsetsListener;
     private WindowInsetsAnimation.Callback mWindowInsetsAnimationCallback;
     private boolean mFitsSystemWindows;
+    /** AOSP {@code PFLAG3_APPLYING_INSETS} and {@code PFLAG3_FITTING_SYSTEM_WINDOWS}. */
+    private boolean mApplyingInsets;
+    private boolean mFittingSystemWindows;
     private int mSystemUiVisibility;
+    private int mDisabledSystemUiVisibility;
     private OnSystemUiVisibilityChangeListener mOnSystemUiVisibilityChangeListener;
     private int mOverScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS;
     private int mTransientStateCount;
@@ -552,6 +615,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private int mTextAlignment = TEXT_ALIGNMENT_INHERIT;
     private int mImportantForAutofill = IMPORTANT_FOR_AUTOFILL_AUTO;
     private boolean mNestedScrollingEnabled = false;
+    /** The ancestor that accepted the nested scroll in progress (AOSP), or null. */
+    private ViewParent mNestedScrollingParent;
+    private int[] mTempNestedScrollConsumed;
     private boolean mKeyboardNavigationCluster = false;
     private boolean mFocusedByDefault = false;
     private boolean mDefaultFocusHighlight = true;
@@ -567,8 +633,6 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     /** Made on first use (elevation or clip to outline); rebuilt when {@link #mOutlineDirty}. */
     private android.graphics.Outline mOutline;
     private boolean mOutlineDirty = true;
-    /** Scratch for round-rect outline clips, made on first use. */
-    private android.graphics.Path mOutlineClipPath;
     private int mAmbientShadowColor = Color.BLACK;
     private int mSpotShadowColor = Color.BLACK;
     private String mTransitionName = null;
@@ -600,13 +664,37 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     /** {@link #setLayerType}'s paint; null draws the layer with a default paint. */
     private Paint mLayerPaint;
     /**
-     * The layer's drawing, while the view has a layer: recorded again only when the view is
-     * invalidated or its size or scroll changed; replay keeps it rendered between frames.
+     * The view's drawing (AOSP): recorded again only when the view is invalidated; its
+     * properties (transform, alpha, clips, outline, layer) apply when a parent's recording
+     * draws it. A layer ({@link #setLayerType}) is this node composited through a layer, which
+     * replay keeps rendered between frames.
      */
-    private android.graphics.RenderNode mLayerNode;
-    /** The scroll {@link #mLayerNode} was recorded at. */
-    private int mLayerScrollX, mLayerScrollY;
+    final android.graphics.RenderNode mRenderNode = new android.graphics.RenderNode("view");
+    /** The background's render node (a projection receiver), made on first draw. */
+    private android.graphics.RenderNode mBackgroundRenderNode;
+    /**
+     * Whether {@link #updateDisplayListIfDirty} records again (AOSP; Compose reads it by
+     * reflection): set from {@link #PFLAG_INVALIDATED} while the view is drawn.
+     */
+    boolean mRecreateDisplayList;
+    /** The size changed since the outline was built (AOSP). */
+    private boolean mBackgroundSizeChanged;
+    /** AOSP {@code PFLAG3_IS_LAID_OUT}. */
+    private boolean mLaidOut;
+    /** {@link #onResolveDrawables} ran since attached (AOSP resolves drawables on measure). */
+    private boolean mDrawablesResolved;
+    /** The parent left this view out of its recording, outside its clip (AOSP). */
+    private boolean mQuickRejected;
+    /** A view animation set the node's matrix, or alpha (AOSP {@code PFLAG3_VIEW_IS_*}). */
+    private boolean mAnimatingTransform;
+    private boolean mAnimatingAlpha;
+    /** Scroll bar and fading edge state, made when the view first has either. */
+    ScrollabilityCache mScrollCache;
+    /** {@link #setVerticalScrollbarPosition}. */
+    private int mVerticalScrollbarPosition = SCROLLBAR_POSITION_DEFAULT;
     private int mScrollIndicators;
+    private android.graphics.drawable.Drawable mScrollIndicatorDrawable;
+    private static final int SCROLL_INDICATORS_MASK = 0x3f;
     private ViewOutlineProvider mOutlineProvider = ViewOutlineProvider.BACKGROUND;
     private String[] mReceiveContentMimeTypes;
     private android.view.OnReceiveContentListener mOnReceiveContentListener;
@@ -619,7 +707,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     /** {@link #forceHasOverlappingRendering}; null until forced. */
     private Boolean mForcedOverlappingRendering;
     private android.graphics.RenderEffect mRenderEffect;
-    private float mCameraDistance = 1280f * 8; // AOSP default: 1280 dp at density 1, times 8
+    /** In the render node's unit (inches, 8 by default): {@link #getCameraDistance} / dpi. */
+    private float mCameraDistance = 8;
     private float mRequestedFrameRate = Float.NaN;
     private float mFrameContentVelocity;
     /** {@link #requestUnbufferedDispatch(int)}: input source classes to deliver unbatched. */
@@ -683,8 +772,6 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private android.graphics.BlendMode mForegroundTintBlendMode;
     /** A tint list, or mode, was set (even null): the foreground is mutated and given it. */
     private boolean mHasForegroundTintList, mHasForegroundTintMode;
-    /** {@link #setScrollBarSize}, or -1 for the system's. */
-    private int mScrollBarSize = -1;
     private CharSequence mContentDescription;
     private int[] mDrawableState;
 
@@ -735,6 +822,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         int scrollX = 0;
         int scrollY = 0;
         boolean foregroundAttrs = false;
+        boolean initializeScrollbars = false;
+        boolean initializeFadingEdge = false;
         final int n = a.getIndexCount();
         for (int i = 0; i < n; i++) {
             final int attr = a.getIndex(i);
@@ -873,9 +962,83 @@ public class View implements android.view.accessibility.AccessibilityEventSource
                     setLayerType(a.getInt(attr, LAYER_TYPE_NONE), null);
                     break;
                 case A_BACKGROUND_TINT:
-                    // backgroundTintMode is not read yet: the tint applies SRC_IN.
                     setBackgroundTintList(a.getColorStateList(attr));
                     break;
+                case A_BACKGROUND_TINT_MODE:
+                    setBackgroundTintMode(android.graphics.drawable.Drawable.parseTintMode(
+                            a.getInt(attr, -1), android.graphics.PorterDuff.Mode.SRC_IN));
+                    break;
+                case A_ROTATION:
+                    mRotation = a.getFloat(attr, 0);
+                    break;
+                case A_ROTATION_X:
+                    mRotationX = a.getFloat(attr, 0);
+                    break;
+                case A_ROTATION_Y:
+                    mRotationY = a.getFloat(attr, 0);
+                    break;
+                case A_SCALE_X:
+                    mScaleX = a.getFloat(attr, 1f);
+                    break;
+                case A_SCALE_Y:
+                    mScaleY = a.getFloat(attr, 1f);
+                    break;
+                case A_TRANSFORM_PIVOT_X:
+                    mPivotX = a.getDimension(attr, 0);
+                    mPivotExplicit = true;
+                    break;
+                case A_TRANSFORM_PIVOT_Y:
+                    mPivotY = a.getDimension(attr, 0);
+                    mPivotExplicit = true;
+                    break;
+                case A_CLIP_TO_OUTLINE:
+                    mClipToOutline = a.getBoolean(attr, false);
+                    break;
+                case A_FITS_SYSTEM_WINDOWS:
+                    mFitsSystemWindows = a.getBoolean(attr, false);
+                    break;
+                case A_REQUIRES_FADING_EDGE: {
+                    final int fadingEdge = a.getInt(attr, 0);
+                    if (fadingEdge != 0) {
+                        mHorizontalFadingEdge = (fadingEdge & FADING_EDGE_HORIZONTAL) != 0;
+                        mVerticalFadingEdge = (fadingEdge & FADING_EDGE_VERTICAL) != 0;
+                        initializeFadingEdge = true;
+                    }
+                    break;
+                }
+                case A_SCROLLBARS: {
+                    final int scrollbars = a.getInt(attr, 0);
+                    if (scrollbars != 0) {
+                        mHorizontalScrollBar = (scrollbars & SCROLLBARS_HORIZONTAL) != 0;
+                        mVerticalScrollBar = (scrollbars & SCROLLBARS_VERTICAL) != 0;
+                        initializeScrollbars = true;
+                    }
+                    break;
+                }
+                case A_SCROLLBAR_STYLE:
+                    mScrollBarStyle = a.getInt(attr, SCROLLBARS_INSIDE_OVERLAY);
+                    break;
+                case A_OVER_SCROLL_MODE:
+                    setOverScrollMode(a.getInt(attr, OVER_SCROLL_IF_CONTENT_SCROLLS));
+                    break;
+                case A_SCROLL_INDICATORS: {
+                    final int indicators = a.getInt(attr, 0) & SCROLL_INDICATORS_MASK;
+                    if (indicators != 0) {
+                        mScrollIndicators = indicators;
+                        initializeScrollIndicators();
+                    }
+                    break;
+                }
+                case A_NESTED_SCROLLING_ENABLED:
+                    mNestedScrollingEnabled = a.getBoolean(attr, false);
+                    break;
+                case A_STATE_LIST_ANIMATOR: {
+                    final int animator = a.getResourceId(attr, 0);
+                    setStateListAnimator(animator == 0 ? null
+                            : android.animation.AnimatorInflater.loadStateListAnimator(context,
+                                    animator));
+                    break;
+                }
                 case A_TEXT_ALIGNMENT:
                     mTextAlignment = a.getInt(attr, TEXT_ALIGNMENT_INHERIT);
                     break;
@@ -899,6 +1062,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             }
         }
         a.recycle();
+        if (initializeScrollbars || initializeFadingEdge) {
+            initializeScrolling(context, attrs, defStyleAttr, defStyleRes, initializeScrollbars,
+                    initializeFadingEdge);
+        }
         if (foregroundAttrs) {
             // A private attribute (framework decor layouts), read only beside the public
             // foreground ones: a second lookup for every view would cost on the inflate path.
@@ -936,6 +1103,63 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         if (scrollX != 0 || scrollY != 0) {
             scrollTo(scrollX, scrollY);
         }
+        syncRenderNodeProperties();
+    }
+
+    /**
+     * Hidden AOSP: the theme's scroll bar style for a view made in code (AbsListView's
+     * one-argument constructor). AOSP reads it from {@code a}, the theme's View attributes;
+     * they are read here from the theme directly, so {@code a} may be anything.
+     */
+    @droiduin.Internal
+    protected void initializeScrollbarsInternal(TypedArray a) {
+        initializeScrolling(mContext, null, 0, 0, true, false);
+    }
+
+    /**
+     * AOSP {@code initializeScrollbarsInternal} and {@code initializeFadingEdgeInternal}: the
+     * scroll bar drawable with the theme's thumb and track, its size and fade timing, and the
+     * fading edge length.
+     */
+    private void initializeScrolling(Context context, AttributeSet attrs, int defStyleAttr,
+            int defStyleRes, boolean scrollbars, boolean fadingEdge) {
+        final TypedArray a = context.obtainStyledAttributes(attrs, SCROLL_ATTRS, defStyleAttr,
+                defStyleRes);
+        final ScrollabilityCache cache = getScrollCache();
+        if (fadingEdge) {
+            cache.fadingEdgeLength = a.getDimensionPixelSize(0,
+                    ViewConfiguration.get(mContext).getScaledFadingEdgeLength());
+        }
+        if (scrollbars) {
+            final android.widget.ScrollBarDrawable scrollBar = scrollBar();
+            final boolean fadeScrollbars = a.getBoolean(1, true);
+            if (!fadeScrollbars) {
+                cache.state = ScrollabilityCache.ON;
+            }
+            cache.fadeScrollBars = fadeScrollbars;
+            cache.scrollBarFadeDuration = a.getInt(2, ViewConfiguration.getScrollBarFadeDuration());
+            cache.scrollBarDefaultDelayBeforeFade = a.getInt(3,
+                    ViewConfiguration.getScrollDefaultDelay());
+            cache.scrollBarSize = a.getDimensionPixelSize(4,
+                    ViewConfiguration.get(mContext).getScaledScrollBarSize());
+            scrollBar.setHorizontalTrackDrawable(a.getDrawable(5));
+            final android.graphics.drawable.Drawable horizontalThumb = a.getDrawable(6);
+            if (horizontalThumb != null) {
+                scrollBar.setHorizontalThumbDrawable(horizontalThumb);
+            }
+            if (a.getBoolean(7, false)) {
+                scrollBar.setAlwaysDrawHorizontalTrack(true);
+            }
+            scrollBar.setVerticalTrackDrawable(a.getDrawable(8));
+            final android.graphics.drawable.Drawable verticalThumb = a.getDrawable(9);
+            if (verticalThumb != null) {
+                scrollBar.setVerticalThumbDrawable(verticalThumb);
+            }
+            if (a.getBoolean(10, false)) {
+                scrollBar.setAlwaysDrawVerticalTrack(true);
+            }
+        }
+        a.recycle();
     }
 
     /**
@@ -1196,7 +1420,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         internalSetPadding(start, top, end, bottom); // LTR
     }
 
-    void internalSetPadding(int left, int top, int right, int bottom) {
+    /** Hidden AOSP: sets the padding as is, without the start/end resolution. */
+    @droiduin.Internal
+    protected void internalSetPadding(int left, int top, int right, int bottom) {
         boolean changed = false;
         if (mPaddingLeft != left) {
             changed = true;
@@ -1318,6 +1544,15 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             return (size & ~MODE_MASK) | (mode & MODE_MASK);
         }
 
+        /**
+         * Hidden AOSP: {@link #makeMeasureSpec}, except an UNSPECIFIED size of 0 for apps
+         * targeting below API 23 (none here: their sizes were kept since).
+         */
+        @droiduin.Internal
+        public static int makeSafeMeasureSpec(int size, int mode) {
+            return makeMeasureSpec(size, mode);
+        }
+
         public static String toString(int measureSpec) {
             int mode = getMode(measureSpec);
             int size = getSize(measureSpec);
@@ -1336,6 +1571,14 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
 
     public final void measure(int widthMeasureSpec, int heightMeasureSpec) {
+        if (!mDrawablesResolved && mAttachInfo != null) {
+            // AOSP resolves the layout direction (always LTR here) and then the drawables'.
+            mDrawablesResolved = true;
+            if (mBackground != null) {
+                mBackground.setLayoutDirection(LAYOUT_DIRECTION_LTR);
+            }
+            onResolveDrawables(LAYOUT_DIRECTION_LTR);
+        }
         final boolean forceLayout = (mPrivateFlags & PFLAG_FORCE_LAYOUT) == PFLAG_FORCE_LAYOUT;
         final boolean specChanged = widthMeasureSpec != mOldWidthMeasureSpec
                 || heightMeasureSpec != mOldHeightMeasureSpec;
@@ -1485,10 +1728,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mAttachInfo != null && mAttachInfo.root.isInLayout();
     }
 
+    /** AOSP {@code PFLAG3_IS_LAID_OUT}: laid out (onLayout ran) since last attached. */
     public boolean isLaidOut() {
         return mLaidOut;
     }
-    private boolean mLaidOut;
 
     public void layout(int l, int t, int r, int b) {
         int oldL = mLeft;
@@ -1524,25 +1767,37 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             int newWidth = right - left;
             int newHeight = bottom - top;
             boolean sizeChanged = (newWidth != oldWidth) || (newHeight != oldHeight);
-            // A move alone keeps the view's drawing (a layer's), as AOSP's invalidate(false).
-            if (sizeChanged) {
-                invalidate();
-            } else {
-                invalidateViewProperty();
-            }
+            // A move alone keeps the view's drawing, as AOSP's invalidate(false).
+            final boolean drawn = (mPrivateFlags & PFLAG_DRAWN) != 0;
+            invalidateInternal(sizeChanged);
             mLeft = left;
             mTop = top;
             mRight = right;
             mBottom = bottom;
+            mRenderNode.setLeftTopRightBottom(left, top, right, bottom);
             mPrivateFlags |= PFLAG_HAS_BOUNDS;
             if (sizeChanged) {
+                // AOSP sizeChange rebuilds the outline, and (mBackgroundSizeChanged) again when
+                // the view draws, after its layout has sized what the outline comes from.
                 mOutlineDirty = true;
+                syncRenderNodeProperties();
+                mBackgroundSizeChanged = true;
                 if (mOverlay != null) {
                     // The overlay covers the view (AOSP sizeChange).
                     mOverlay.getOverlayView().setRight(newWidth);
                     mOverlay.getOverlayView().setBottom(newHeight);
                 }
                 onSizeChanged(newWidth, newHeight, oldWidth, oldHeight);
+            }
+            if ((mViewFlags & F_VISIBILITY_MASK) == VISIBLE) {
+                // AOSP: through to the parent even if invalidated before; the parent records
+                // again, as what it leaves out depends on the children's bounds.
+                mPrivateFlags |= PFLAG_DRAWN;
+                invalidateInternal(sizeChanged);
+                invalidateParentCaches();
+            }
+            if (drawn) {
+                mPrivateFlags |= PFLAG_DRAWN;
             }
         }
         return changed;
@@ -1606,6 +1861,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             invalidateViewProperty();
         }
     }
+
 
     public void getHitRect(android.graphics.Rect outRect) {
         outRect.set(mLeft + (int) mTranslationX, mTop + (int) mTranslationY,
@@ -1686,8 +1942,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             if (mAttachInfo != null) {
                 mAttachInfo.viewScrollChanged = true;
             }
+            invalidateParentCaches();
             onScrollChanged(mScrollX, mScrollY, oldX, oldY);
-            invalidate();
+            if (!awakenScrollBars()) {
+                invalidate();
+            }
         }
     }
 
@@ -1789,81 +2048,193 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mTranslationX == 0 && mTranslationY == 0;
     }
 
-    /** Whether translation, rotation and scale are all identity (getMatrix() is identity). */
+    /** Whether translation, rotations and scale are all identity (getMatrix() is identity). */
     private boolean isTransformIdentity() {
-        return mTranslationX == 0 && mTranslationY == 0 && mRotation == 0 && mScaleX == 1f
-                && mScaleY == 1f;
+        return mTranslationX == 0 && mTranslationY == 0 && mRotation == 0 && mRotationX == 0
+                && mRotationY == 0 && mScaleX == 1f && mScaleY == 1f;
     }
 
     // ---------------------------------------------------------------------------------------
     // Drawing
 
     public void invalidate() {
-        invalidateInternal();
+        invalidateInternal(true);
     }
 
     /**
-     * Not virtual (AOSP's hidden {@code invalidate(true)}): the dirty-rect overloads and
+     * AOSP's hidden {@code invalidate(true)}, not virtual: the dirty-rect overloads and
      * ViewGroup's own structural changes land here, as on Android, so an app's
      * {@code invalidate()} override is not called from them (it may run before the app's
      * constructor finished, or invalidate a drawable and recurse).
      */
     final void invalidateInternal() {
-        if (mAttachInfo != null && (isShownForDraw() || (mPrivateFlags & PFLAG_DRAWN) != 0)) {
-            mPrivateFlags |= PFLAG_INVALIDATED;
-            dirtyLayers();
-            // As AOSP's hardware path, up the parents: a host that caches its children's
-            // drawing (Compose's AndroidView holders re-record their layer) hears it there.
-            if (mParent instanceof ViewGroup) {
-                ((ViewGroup) mParent).onDescendantInvalidated(this, this);
+        invalidateInternal(true);
+    }
+
+    /**
+     * AOSP {@code invalidate(boolean)} (hardware path): marks the view dirty and, with
+     * {@code invalidateCache}, its drawing invalid, so its render node records again at the
+     * next frame; ancestors learn it through {@link ViewParent#onDescendantInvalidated} and
+     * re-record nothing of their own. A view whose background projects (a borderless ripple)
+     * damages its projection receiver too.
+     */
+    final void invalidateInternal(boolean invalidateCache) {
+        if (skipInvalidate()) {
+            return;
+        }
+        if ((mPrivateFlags & (PFLAG_DRAWN | PFLAG_HAS_BOUNDS)) == (PFLAG_DRAWN | PFLAG_HAS_BOUNDS)
+                || (invalidateCache && (mPrivateFlags & PFLAG_DRAWING_CACHE_VALID) != 0)
+                || (mPrivateFlags & PFLAG_INVALIDATED) == 0) {
+            mPrivateFlags &= ~PFLAG_DRAWN;
+            mPrivateFlags |= PFLAG_DIRTY;
+            if (invalidateCache) {
+                mPrivateFlags |= PFLAG_INVALIDATED;
+                mPrivateFlags &= ~PFLAG_DRAWING_CACHE_VALID;
+            }
+            damageInParent();
+            if (mBackground != null && mBackground.isProjected()) {
+                final View receiver = getProjectionReceiver();
+                if (receiver != null) {
+                    receiver.damageInParent();
+                }
+            }
+        }
+    }
+
+    /** AOSP: a hidden view not animating (or transitioning out) is not redrawn. */
+    private boolean skipInvalidate() {
+        return (mViewFlags & F_VISIBILITY_MASK) != VISIBLE && mCurrentAnimation == null
+                && (!(mParent instanceof ViewGroup)
+                        || !((ViewGroup) mParent).isViewTransitioning(this));
+    }
+
+    /**
+     * Tells the parent chain this view's drawing changed (AOSP {@code damageInParent}), and
+     * schedules a frame: the root redraws even where an app's
+     * {@code onDescendantInvalidated} does not pass the call up.
+     */
+    final void damageInParent() {
+        if (mAttachInfo != null) {
+            if (mParent != null) {
+                mParent.onDescendantInvalidated(this, this);
             }
             mAttachInfo.root.invalidate();
         }
     }
 
+    /** The nearest ancestor with a background (AOSP {@code getProjectionReceiver}), or null. */
+    private View getProjectionReceiver() {
+        ViewParent p = mParent;
+        while (p instanceof View) {
+            final View v = (View) p;
+            if (v.mBackground != null || (v.mBackgroundColor >>> 24) != 0) {
+                return v;
+            }
+            p = v.mParent;
+        }
+        return null;
+    }
+
     /**
-     * A property the parent applies when it draws this view changed (transform, alpha, clips,
-     * elevation, the layer paint; AOSP {@code invalidateViewProperty}): the parent and its
-     * ancestors record again, while the view's own drawing, which a layer keeps, stays valid.
+     * A property the render node applies changed (transform, alpha, clips, elevation, the
+     * layer; AOSP {@code invalidateViewProperty}): the node gets it now, and the frame redraws
+     * without recording anything again. A view never recorded, or one drawn by a view
+     * animation, has its parent record it again instead. A view its parent left out of its
+     * recording (outside the clip) has the parent record again, as it may now show.
      */
     final void invalidateViewProperty() {
-        if (mAttachInfo != null && (isShownForDraw() || (mPrivateFlags & PFLAG_DRAWN) != 0)) {
-            dirtyParentLayers();
-            if (mParent instanceof ViewGroup) {
-                ((ViewGroup) mParent).onDescendantInvalidated(this, this);
-            }
-            mAttachInfo.root.invalidate();
+        syncRenderNodeProperties();
+        if (!mRenderNode.hasDisplayList() || (mPrivateFlags & PFLAG_DRAW_ANIMATION) != 0) {
+            invalidateParentCaches();
+            mPrivateFlags |= PFLAG_DRAWN;
+            invalidateInternal(false);
+        } else {
+            damageInParent();
+        }
+        if (mQuickRejected && mParent instanceof View) {
+            ((View) mParent).invalidateInternal(true);
+        }
+    }
+
+    /** AOSP {@code invalidateParentCaches}: the parent records again when next drawn. */
+    final void invalidateParentCaches() {
+        if (mParent instanceof View) {
+            ((View) mParent).mPrivateFlags |= PFLAG_INVALIDATED;
         }
     }
 
     /**
-     * Marks the layers that record this view's drawing dirty: its own and every ancestor's,
-     * which draw it inline (views have no render nodes), up through an overlay's host. Where
-     * AOSP's renderer finds a layer's damage in its render nodes, droiduin's layers learn it
-     * here, so this walk is not virtual and not {@code onDescendantInvalidated}, which apps
-     * override without calling up (Compose's AndroidViewsHandler). A view without a parent (a
-     * RecyclerView scrap view) marks only itself; its parent marks the rest when it is
-     * attached again ({@link ViewGroup#attachViewToParent}).
+     * Pushes the view's drawing properties into its render node (AOSP keeps them there): its
+     * frame, transform, alpha, clips, outline, shadow colors, layer and render effect. The
+     * node's setters ignore unchanged values. Calls nothing a subclass overrides, so setters
+     * may run it from constructors. View animations, a parent's static transformation and
+     * overlapping rendering are set when the view records or its parent draws it.
      */
-    final void dirtyLayers() {
-        View v = this;
-        while (v != null) {
-            v.mPrivateFlags |= PFLAG_LAYER_DIRTY;
-            if (v.mParent instanceof View) {
-                v = (View) v.mParent;
-            } else if (v instanceof ViewOverlay.OverlayViewGroup) {
-                v = ((ViewOverlay.OverlayViewGroup) v).mHostView;
-            } else {
-                v = null;
-            }
+    private void syncRenderNodeProperties() {
+        final android.graphics.RenderNode n = mRenderNode;
+        n.setLeftTopRightBottom(mLeft, mTop, mRight, mBottom);
+        n.setTranslationX(mTranslationX);
+        n.setTranslationY(mTranslationY);
+        n.setTranslationZ(mTranslationZ);
+        n.setElevation(mElevation);
+        n.setScaleX(mScaleX);
+        n.setScaleY(mScaleY);
+        n.setRotationZ(mRotation);
+        n.setRotationX(mRotationX);
+        n.setRotationY(mRotationY);
+        if (mPivotExplicit) {
+            n.setPivotX(mPivotX);
+            n.setPivotY(mPivotY);
+        } else {
+            n.resetPivot();
         }
+        n.setCameraDistance(mCameraDistance);
+        n.setAlpha(mAlpha * mTransitionAlpha);
+        n.setClipRect(mClipBounds);
+        n.setClipToOutline(mClipToOutline);
+        if (mOutlineDirty && mAttachInfo != null) {
+            // AOSP keeps no outline while detached (the provider may need the view set up).
+            n.setOutline(rebuildOutline());
+        }
+        n.setAmbientShadowColor(mAmbientShadowColor);
+        n.setSpotShadowColor(mSpotShadowColor);
+        n.setUseCompositingLayer(mLayerType != LAYER_TYPE_NONE, mLayerPaint);
+        n.setSoftwareLayer(mLayerType == LAYER_TYPE_SOFTWARE);
+        n.setRenderEffect(mRenderEffect);
+        n.setForceDarkAllowed(mForceDarkAllowed);
     }
 
-    /** {@link #dirtyLayers} of the parent: how it draws this view changed. */
-    final void dirtyParentLayers() {
-        if (mParent instanceof View) {
-            ((View) mParent).dirtyLayers();
+    /**
+     * AOSP {@code setDisplayListProperties}, after the view recorded: the properties, the clip
+     * to the parent's bounds when it clips its children, and a parent's static transformation
+     * (alpha and matrix).
+     */
+    private void setDisplayListProperties(android.graphics.RenderNode renderNode) {
+        syncRenderNodeProperties();
+        renderNode.setHasOverlappingRendering(getHasOverlappingRendering());
+        renderNode.setClipToBounds(mParent instanceof ViewGroup
+                && ((ViewGroup) mParent).getClipChildren());
+        float alpha = 1;
+        Matrix staticMatrix = null;
+        if (mParent instanceof ViewGroup && (((ViewGroup) mParent).mGroupFlags
+                & ViewGroup.FLAG_SUPPORT_STATIC_TRANSFORMATIONS) != 0) {
+            final ViewGroup parent = (ViewGroup) mParent;
+            if (staticTransformation(parent)) {
+                final Transformation t = parent.getChildTransformation();
+                if ((t.getTransformationType() & Transformation.TYPE_ALPHA) != 0) {
+                    alpha = t.getAlpha();
+                }
+                if ((t.getTransformationType() & Transformation.TYPE_MATRIX) != 0) {
+                    staticMatrix = t.getMatrix();
+                }
+            }
         }
+        renderNode.setStaticMatrix(staticMatrix);
+        alpha *= mAlpha * mTransitionAlpha;
+        if (alpha < 1 && onSetAlpha((int) (255 * alpha))) {
+            alpha = 1;
+        }
+        renderNode.setAlpha(alpha);
     }
 
     private boolean isShownForDraw() {
@@ -1871,11 +2242,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
 
     public void invalidate(int l, int t, int r, int b) {
-        invalidateInternal();
+        invalidateInternal(true);
     }
 
     @Deprecated public void invalidate(android.graphics.Rect dirty) {
-        invalidateInternal();
+        invalidateInternal(true);
     }
 
     public void postInvalidate() {
@@ -1909,29 +2280,428 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mAttachInfo != null ? mAttachInfo.drawingTime : 0;
     }
 
+    // ---- render node (AOSP hardware drawing) ----
+
+    /** Whether the view can record into its render node: attached (AOSP). */
+    final boolean canHaveDisplayList() {
+        return mAttachInfo != null;
+    }
+
+    /** AOSP {@code drawsWithRenderNode}: attached, drawn into a window's or node's canvas. */
+    final boolean drawsWithRenderNode(Canvas canvas) {
+        return mAttachInfo != null && canvas.isHardwareAccelerated();
+    }
+
     /**
-     * Draws this view and its children: background, {@link #onDraw}, then
-     * {@link #dispatchDraw}. Fading edges, scroll bars and the foreground are not drawn.
+     * The view's render node, its recording brought up to date (hidden AOSP API, which Compose
+     * calls by reflection): recorded again when the view was invalidated
+     * ({@link #mRecreateDisplayList}), else only its children's are brought up to date.
      */
-    public void draw(android.graphics.Canvas canvas) {
-        mPrivateFlags = (mPrivateFlags | PFLAG_DRAWN) & ~PFLAG_INVALIDATED;
-        drawBackground(canvas);
-        onDraw(canvas);
-        dispatchDraw(canvas);
-        drawOverlay(canvas);
-        if (mForeground != null) {
-            onDrawForeground(canvas);
+    @droiduin.Internal
+    public android.graphics.RenderNode updateDisplayListIfDirty() {
+        final android.graphics.RenderNode renderNode = mRenderNode;
+        if (!canHaveDisplayList()) {
+            return renderNode;
+        }
+        if ((mPrivateFlags & PFLAG_DRAWING_CACHE_VALID) == 0 || !renderNode.hasDisplayList()
+                || mRecreateDisplayList) {
+            if (renderNode.hasDisplayList() && !mRecreateDisplayList) {
+                mPrivateFlags |= PFLAG_DRAWN | PFLAG_DRAWING_CACHE_VALID;
+                mPrivateFlags &= ~PFLAG_DIRTY_MASK;
+                dispatchGetDisplayList();
+                return renderNode;
+            }
+            mRecreateDisplayList = true;
+            final int width = mRight - mLeft;
+            final int height = mBottom - mTop;
+            // AOSP: a stretch applies during the draw pass, so edge effects set it again.
+            renderNode.clearStretch();
+            final Canvas canvas = renderNode.beginRecording(width, height);
+            try {
+                computeScroll();
+                canvas.translate(-mScrollX, -mScrollY);
+                mPrivateFlags |= PFLAG_DRAWN | PFLAG_DRAWING_CACHE_VALID;
+                mPrivateFlags &= ~PFLAG_DIRTY_MASK;
+                if (skipsDraw()) {
+                    dispatchDraw(canvas);
+                    drawOverlay(canvas);
+                } else {
+                    draw(canvas);
+                }
+            } finally {
+                renderNode.endRecording();
+                setDisplayListProperties(renderNode);
+            }
+        } else {
+            mPrivateFlags |= PFLAG_DRAWN | PFLAG_DRAWING_CACHE_VALID;
+            mPrivateFlags &= ~PFLAG_DIRTY_MASK;
+        }
+        return renderNode;
+    }
+
+    /** AOSP {@code dispatchGetDisplayList}: brings the children's render nodes up to date. */
+    void dispatchGetDisplayList() {
+    }
+
+    /** AOSP {@code PFLAG_SKIP_DRAW}: draws nothing of its own, only children and overlay. */
+    private boolean skipsDraw() {
+        return (mViewFlags & F_WILL_NOT_DRAW) != 0 && mBackground == null
+                && (mBackgroundColor >>> 24) == 0 && mForeground == null;
+    }
+
+    /** Frees the recordings (AOSP {@code resetDisplayList}); drawn again when next attached. */
+    private void resetDisplayList() {
+        mRenderNode.discardDisplayList();
+        if (mBackgroundRenderNode != null) {
+            mBackgroundRenderNode.discardDisplayList();
         }
     }
 
     /**
-     * Draws the foreground Drawable placed by {@link #getForegroundGravity} in the view, or
-     * within its padding when not {@link #isForegroundInsidePadding} (scroll bars are not
-     * drawn). A drawable without intrinsic size under a non-fill gravity gets an empty frame on
-     * that axis and draws nothing there, as in AOSP (appcompat's
-     * {@code windowContentOverlay} foreground, {@code fill_horizontal|top}).
+     * Draws this view as a child of {@code parent} (AOSP {@code draw(Canvas, ViewGroup,
+     * long)}): into a window's or node's canvas as a reference to its render node, recorded
+     * again only when invalidated, with the view animation's matrix and alpha set on the node;
+     * into a bitmap's canvas in software, the transform, alpha layer and clips applied to the
+     * canvas and the view drawn inline (no elevation shadow, no outline clip, as AOSP's
+     * software rendering). A child wholly outside the clip draws nothing when the parent clips
+     * children and the child is untransformed. Returns whether a view animation continues.
+     */
+    boolean draw(Canvas canvas, ViewGroup parent, long drawingTime) {
+        final boolean hardwareAcceleratedCanvas = canvas.isHardwareAccelerated();
+        boolean drawingWithRenderNode = drawsWithRenderNode(canvas);
+        boolean more = false;
+        final boolean childHasIdentityMatrix = isTransformIdentity();
+        final int parentFlags = parent.mGroupFlags;
+
+        Transformation transformToApply = null;
+        boolean concatMatrix = false;
+        final Animation a = mCurrentAnimation;
+        if (a != null) {
+            more = applyLegacyAnimation(parent, a);
+            concatMatrix = a.willChangeTransformationMatrix();
+            if (concatMatrix) {
+                mAnimatingTransform = true;
+            }
+            transformToApply = parent.getChildTransformation();
+        } else {
+            if (mAnimatingTransform) {
+                // No longer animating: clear the old animation matrix.
+                mRenderNode.setAnimationMatrix(mAnimationMatrix);
+                mAnimatingTransform = false;
+            }
+            if (!drawingWithRenderNode
+                    && (parentFlags & ViewGroup.FLAG_SUPPORT_STATIC_TRANSFORMATIONS) != 0
+                    && staticTransformation(parent)) {
+                transformToApply = parent.getChildTransformation();
+                concatMatrix = (transformToApply.getTransformationType()
+                        & Transformation.TYPE_MATRIX) != 0;
+            }
+        }
+        concatMatrix |= !childHasIdentityMatrix;
+
+        // As early as possible, so draw() implementations can invalidate while animating.
+        mPrivateFlags |= PFLAG_DRAWN;
+
+        if (!concatMatrix && (parentFlags & ViewGroup.FLAG_SUPPORT_STATIC_TRANSFORMATIONS) == 0
+                && parent.getClipChildren()
+                && canvas.quickReject(mLeft, mTop, mRight, mBottom)
+                && (mPrivateFlags & PFLAG_DRAW_ANIMATION) == 0) {
+            mQuickRejected = true;
+            return more;
+        }
+        mQuickRejected = false;
+
+        if (hardwareAcceleratedCanvas) {
+            // Cleared so the view may invalidate while it draws; kept in mRecreateDisplayList.
+            mRecreateDisplayList = (mPrivateFlags & PFLAG_INVALIDATED) != 0;
+            mPrivateFlags &= ~PFLAG_INVALIDATED;
+        }
+
+        android.graphics.RenderNode renderNode = null;
+        if (drawingWithRenderNode) {
+            renderNode = updateDisplayListIfDirty();
+            if (!renderNode.hasDisplayList()) {
+                // Removed from the hierarchy while recording.
+                renderNode = null;
+                drawingWithRenderNode = false;
+            }
+        }
+
+        int sx = 0;
+        int sy = 0;
+        if (!drawingWithRenderNode) {
+            computeScroll();
+            sx = mScrollX;
+            sy = mScrollY;
+        }
+
+        int restoreTo = -1;
+        if (!drawingWithRenderNode || transformToApply != null) {
+            restoreTo = canvas.save();
+        }
+        if (!drawingWithRenderNode) {
+            if (mAnimationMatrix != null && a == null) {
+                // The animation matrix, between the position and the transform (hwui's
+                // order), in software too.
+                canvas.translate(mLeft, mTop);
+                canvas.concat(mAnimationMatrix);
+                canvas.translate(-sx, -sy);
+            } else {
+                canvas.translate(mLeft - sx, mTop - sy);
+            }
+        }
+
+        float alpha = drawingWithRenderNode ? 1 : mAlpha * mTransitionAlpha;
+        if (transformToApply != null || alpha < 1 || !childHasIdentityMatrix
+                || mAnimatingAlpha) {
+            if (transformToApply != null || !childHasIdentityMatrix) {
+                final int transX = drawingWithRenderNode ? 0 : -sx;
+                final int transY = drawingWithRenderNode ? 0 : -sy;
+                if (transformToApply != null) {
+                    if (concatMatrix) {
+                        if (drawingWithRenderNode) {
+                            renderNode.setAnimationMatrix(transformToApply.getMatrix());
+                        } else {
+                            // Undo the scroll, apply the animation's matrix, redo the scroll.
+                            canvas.translate(-transX, -transY);
+                            canvas.concat(transformToApply.getMatrix());
+                            canvas.translate(transX, transY);
+                        }
+                    }
+                    final float transformAlpha = transformToApply.getAlpha();
+                    if (transformAlpha < 1) {
+                        alpha *= transformAlpha;
+                    }
+                }
+                if (!childHasIdentityMatrix && !drawingWithRenderNode) {
+                    canvas.translate(-transX, -transY);
+                    canvas.concat(getMatrix());
+                    canvas.translate(transX, transY);
+                }
+            }
+            // Alpha that is, or used to be, below 1.
+            if (alpha < 1 || mAnimatingAlpha) {
+                mAnimatingAlpha = alpha < 1;
+                final int multipliedAlpha = (int) (255 * alpha);
+                if (!onSetAlpha(multipliedAlpha)) {
+                    if (drawingWithRenderNode) {
+                        renderNode.setAlpha(alpha * mAlpha * mTransitionAlpha);
+                    } else if (mLayerType == LAYER_TYPE_NONE) {
+                        if (alpha < 1 && !getHasOverlappingRendering()) {
+                            canvas.saveModulatingAlpha(alpha);
+                        } else {
+                            canvas.saveLayerAlpha(sx, sy, sx + getWidth(), sy + getHeight(),
+                                    multipliedAlpha);
+                        }
+                    }
+                } else {
+                    // The view draws its alpha itself.
+                    mPrivateFlags |= PFLAG_ALPHA_SET;
+                }
+            }
+        } else if ((mPrivateFlags & PFLAG_ALPHA_SET) == PFLAG_ALPHA_SET) {
+            onSetAlpha(255);
+            mPrivateFlags &= ~PFLAG_ALPHA_SET;
+        }
+
+        if (!drawingWithRenderNode) {
+            // The node's clips, applied directly.
+            if (parent.getClipChildren()) {
+                canvas.clipRect(sx, sy, sx + getWidth(), sy + getHeight());
+            }
+            if (mClipBounds != null) {
+                // Clip bounds ignore scroll.
+                canvas.clipRect(sx + mClipBounds.left, sy + mClipBounds.top,
+                        sx + mClipBounds.right, sy + mClipBounds.bottom);
+            }
+        }
+
+        if (drawingWithRenderNode) {
+            mPrivateFlags &= ~PFLAG_DIRTY_MASK;
+            canvas.drawRenderNode(renderNode);
+        } else {
+            int layerSave = -1;
+            if (mLayerType != LAYER_TYPE_NONE) {
+                // AOSP draws a software layer's (or, off a window, any layer's) drawing cache:
+                // the drawing composited at once with the layer paint, faded by the alpha.
+                layerSave = saveLayerForCache(canvas, alpha, sx, sy);
+            } else if (mRenderEffect != null) {
+                layerSave = canvas.saveLayerForEffect(sx, sy, sx + getWidth(),
+                        sy + getHeight(), mRenderEffect);
+            }
+            if (skipsDraw()) {
+                mPrivateFlags &= ~PFLAG_DIRTY_MASK;
+                dispatchDraw(canvas);
+                drawOverlay(canvas);
+            } else {
+                draw(canvas);
+            }
+            if (layerSave >= 0) {
+                canvas.restoreToCount(layerSave);
+            }
+        }
+
+        if (restoreTo >= 0) {
+            canvas.restoreToCount(restoreTo);
+        }
+        if (a != null && !more) {
+            if (!hardwareAcceleratedCanvas && !a.getFillAfter()) {
+                onSetAlpha(255);
+            }
+            parent.finishAnimatingView(this, a);
+        }
+        if (more && hardwareAcceleratedCanvas && a.hasAlpha()
+                && (mPrivateFlags & PFLAG_ALPHA_SET) == PFLAG_ALPHA_SET) {
+            // Alpha animations a view draws itself record it again.
+            invalidateInternal(true);
+        }
+        mRecreateDisplayList = false;
+        return more;
+    }
+
+    /** The layer a software-drawn view with a layer draws into, as AOSP's drawing cache. */
+    private int saveLayerForCache(Canvas canvas, float alpha, int sx, int sy) {
+        final Paint paint = mLayerPaint;
+        if (paint == null) {
+            return canvas.saveLayerAlpha(sx, sy, sx + getWidth(), sy + getHeight(),
+                    (int) (alpha * 255));
+        }
+        final int paintAlpha = paint.getAlpha();
+        paint.setAlpha((int) (alpha * paintAlpha));
+        final int save = canvas.saveLayer(sx, sy, sx + getWidth(), sy + getHeight(), paint);
+        paint.setAlpha(paintAlpha);
+        return save;
+    }
+
+    /**
+     * Draws this view and its children (AOSP): background, then (with fading edges) layers
+     * for the edges, {@link #onDraw}, {@link #dispatchDraw}, the fades, the overlay, and
+     * {@link #onDrawForeground} (scroll bars and the foreground).
+     */
+    public void draw(android.graphics.Canvas canvas) {
+        mPrivateFlags = (mPrivateFlags & ~PFLAG_DIRTY_MASK) | PFLAG_DRAWN;
+        drawBackground(canvas);
+
+        final boolean horizontalEdges = mHorizontalFadingEdge;
+        final boolean verticalEdges = mVerticalFadingEdge;
+        if (!verticalEdges && !horizontalEdges) {
+            onDraw(canvas);
+            dispatchDraw(canvas);
+            drawOverlay(canvas);
+            onDrawForeground(canvas);
+            return;
+        }
+
+        // The full routine, with fading edges (AOSP).
+        boolean drawTop = false;
+        boolean drawBottom = false;
+        boolean drawLeft = false;
+        boolean drawRight = false;
+        float topFadeStrength = 0.0f;
+        float bottomFadeStrength = 0.0f;
+        float leftFadeStrength = 0.0f;
+        float rightFadeStrength = 0.0f;
+
+        int paddingLeft = mPaddingLeft;
+        final boolean offsetRequired = isPaddingOffsetRequired();
+        if (offsetRequired) {
+            paddingLeft += getLeftPaddingOffset();
+        }
+        int left = mScrollX + paddingLeft;
+        int right = left + mRight - mLeft - mPaddingRight - paddingLeft;
+        int top = mScrollY + getFadeTop(offsetRequired);
+        int bottom = top + getFadeHeight(offsetRequired);
+        if (offsetRequired) {
+            right += getRightPaddingOffset();
+            bottom += getBottomPaddingOffset();
+        }
+
+        final ScrollabilityCache scrollabilityCache = getScrollCache();
+        final float fadeHeight = scrollabilityCache.fadingEdgeLength;
+        int length = (int) fadeHeight;
+        // Overlapping fades look odd: clip their length.
+        if (verticalEdges && (top + length > bottom - length)) {
+            length = (bottom - top) / 2;
+        }
+        if (horizontalEdges && (left + length > right - length)) {
+            length = (right - left) / 2;
+        }
+        if (verticalEdges) {
+            topFadeStrength = Math.max(0.0f, Math.min(1.0f, getTopFadingEdgeStrength()));
+            drawTop = topFadeStrength * fadeHeight > 1.0f;
+            bottomFadeStrength = Math.max(0.0f, Math.min(1.0f, getBottomFadingEdgeStrength()));
+            drawBottom = bottomFadeStrength * fadeHeight > 1.0f;
+        }
+        if (horizontalEdges) {
+            leftFadeStrength = Math.max(0.0f, Math.min(1.0f, getLeftFadingEdgeStrength()));
+            drawLeft = leftFadeStrength * fadeHeight > 1.0f;
+            rightFadeStrength = Math.max(0.0f, Math.min(1.0f, getRightFadingEdgeStrength()));
+            drawRight = rightFadeStrength * fadeHeight > 1.0f;
+        }
+
+        // AOSP saves an unclipped layer per edge and draws each fade behind the content; one
+        // layer under the whole content, the fades erasing it (DST_OUT), looks the same.
+        final int saveCount = canvas.getSaveCount();
+        final int solidColor = getSolidColor();
+        scrollabilityCache.setFadeColor(solidColor);
+        if (solidColor == 0 && (drawTop || drawBottom || drawLeft || drawRight)) {
+            canvas.saveLayer(null, null);
+        }
+
+        onDraw(canvas);
+        dispatchDraw(canvas);
+
+        // The fades: gradients from the edges inwards, as long as the edge's strength.
+        final Paint p = scrollabilityCache.paint;
+        final Matrix matrix = scrollabilityCache.matrix;
+        final android.graphics.Shader fade = scrollabilityCache.shader;
+        if (drawRight) {
+            matrix.setScale(1, fadeHeight * rightFadeStrength);
+            matrix.postRotate(90);
+            matrix.postTranslate(right, top);
+            fade.setLocalMatrix(matrix);
+            p.setShader(fade);
+            canvas.drawRect(right - length, top, right, bottom, p);
+        }
+        if (drawLeft) {
+            matrix.setScale(1, fadeHeight * leftFadeStrength);
+            matrix.postRotate(-90);
+            matrix.postTranslate(left, top);
+            fade.setLocalMatrix(matrix);
+            p.setShader(fade);
+            canvas.drawRect(left, top, left + length, bottom, p);
+        }
+        if (drawBottom) {
+            matrix.setScale(1, fadeHeight * bottomFadeStrength);
+            matrix.postRotate(180);
+            matrix.postTranslate(left, bottom);
+            fade.setLocalMatrix(matrix);
+            p.setShader(fade);
+            canvas.drawRect(left, bottom - length, right, bottom, p);
+        }
+        if (drawTop) {
+            matrix.setScale(1, fadeHeight * topFadeStrength);
+            matrix.postTranslate(left, top);
+            fade.setLocalMatrix(matrix);
+            p.setShader(fade);
+            canvas.drawRect(left, top, right, top + length, p);
+        }
+        canvas.restoreToCount(saveCount);
+
+        drawOverlay(canvas);
+        onDrawForeground(canvas);
+    }
+
+    /**
+     * Draws the scroll bars, then the foreground Drawable placed by
+     * {@link #getForegroundGravity} in the view, or within its padding when not
+     * {@link #isForegroundInsidePadding} (AOSP). A drawable without intrinsic size under a
+     * non-fill gravity gets an empty frame on that axis and draws nothing there, as in AOSP
+     * (appcompat's {@code windowContentOverlay} foreground, {@code fill_horizontal|top}).
      */
     public void onDrawForeground(android.graphics.Canvas canvas) {
+        onDrawScrollIndicators(canvas);
+        onDrawScrollBars(canvas);
         final android.graphics.drawable.Drawable foreground = mForeground;
         if (foreground != null) {
             final Rect self = sForegroundSelf, bounds = sForegroundBounds;
@@ -1949,215 +2719,95 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
     }
 
+    /**
+     * Draws the background (AOSP): on a window's or node's canvas through its own render node
+     * (a projection receiver, onto which a child's borderless ripple projects), recorded again
+     * each time the view records; else inline. A plain background color draws as a
+     * ColorDrawable would.
+     */
     private void drawBackground(Canvas canvas) {
+        if (mBackgroundSizeChanged) {
+            // AOSP setBackgroundBounds: rebuilt as the view records (setDisplayListProperties).
+            mBackgroundSizeChanged = false;
+            mOutlineDirty = true;
+        }
         final android.graphics.drawable.Drawable background = mBackground;
+        if (background == null && (mBackgroundColor >>> 24) == 0) {
+            return;
+        }
+        final int w = mRight - mLeft;
+        final int h = mBottom - mTop;
         if (background != null) {
-            background.setBounds(0, 0, mRight - mLeft, mBottom - mTop);
-            if ((mScrollX | mScrollY) == 0) {
-                background.draw(canvas);
-            } else {
-                canvas.translate(mScrollX, mScrollY);
-                background.draw(canvas);
-                canvas.translate(-mScrollX, -mScrollY);
-            }
-        } else if ((mBackgroundColor >>> 24) != 0) {
+            background.setBounds(0, 0, w, h);
+        }
+        if (canvas.isHardwareAccelerated() && mAttachInfo != null) {
+            final android.graphics.RenderNode node = backgroundRenderNode(background, w, h);
+            node.setTranslationX(mScrollX);
+            node.setTranslationY(mScrollY);
+            canvas.drawRenderNode(node);
+            return;
+        }
+        if ((mScrollX | mScrollY) != 0) {
+            canvas.translate(mScrollX, mScrollY);
+        }
+        drawBackgroundContent(canvas, background, w, h);
+        if ((mScrollX | mScrollY) != 0) {
+            canvas.translate(-mScrollX, -mScrollY);
+        }
+    }
+
+    private void drawBackgroundContent(Canvas canvas, android.graphics.drawable.Drawable
+            background, int w, int h) {
+        if (background != null) {
+            background.draw(canvas);
+        } else {
             Paint paint = sBackgroundPaint;
             if (paint == null) {
                 paint = sBackgroundPaint = new Paint();
             }
             paint.setColor(mBackgroundColor);
-            canvas.drawRect(mScrollX, mScrollY, mScrollX + mRight - mLeft,
-                    mScrollY + mBottom - mTop, paint);
+            canvas.drawRect(0, 0, w, h, paint);
         }
     }
 
     /**
-     * Draws this view as a child of {@code parent} (AOSP {@code draw(Canvas, ViewGroup,
-     * long)}, software path): scroll animation ({@link #computeScroll}), the view animation
-     * step, translation into the child's frame, the animation's matrix, the view's own
-     * transform, alpha (times the animation's) as a layer, the clip to its bounds, then
-     * {@link #draw} or, for views that do not draw, only {@link #dispatchDraw}. As in AOSP, a
-     * child wholly outside the clip draws nothing (not even its scroll step) when the parent
-     * clips children and the child has no animation, rotation or scale: a long ScrollView
-     * records only its visible rows.
+     * The background's render node, recorded now (AOSP {@code getDrawableRenderNode}): at the
+     * drawable's bounds, a projection receiver, projecting backwards when the drawable is
+     * projected, never clipped to its bounds.
      */
-    final void drawFromParent(Canvas canvas, ViewGroup parent) {
-        final boolean staticTransforms =
-                (parent.mGroupFlags & ViewGroup.FLAG_SUPPORT_STATIC_TRANSFORMATIONS) != 0;
-        if (mCurrentAnimation == null && mRotation == 0 && mScaleX == 1f && mScaleY == 1f
-                && !staticTransforms && parent.getClipChildren()
-                && canvas.quickReject(mLeft + mTranslationX, mTop + mTranslationY,
-                        mRight + mTranslationX, mBottom + mTranslationY)) {
-            return;
-        }
-        computeScroll();
-        final int sx = mScrollX;
-        final int sy = mScrollY;
-        final int w = mRight - mLeft;
-        final int h = mBottom - mTop;
-        final Animation a = mCurrentAnimation;
-        boolean more = false;
-        float alpha = mAlpha * mTransitionAlpha;
-        final int saveCount = canvas.save();
-        if (a != null) {
-            more = applyLegacyAnimation(parent, a);
-            final Transformation t = parent.getChildTransformation();
-            canvas.translate(mLeft, mTop);
-            if (a.willChangeTransformationMatrix()) {
-                canvas.concat(t.getMatrix());
-            }
-            canvas.translate(mTranslationX - sx, mTranslationY - sy);
-            alpha *= t.getAlpha();
-        } else if (staticTransforms && staticTransformation(parent)) {
-            // The parent's static transformation (AOSP draw(Canvas, ViewGroup, long)), as an
-            // animation's: after the move to the child's position, before its own transform.
-            final Transformation t = parent.getChildTransformation();
-            canvas.translate(mLeft, mTop);
-            if ((t.getTransformationType() & Transformation.TYPE_MATRIX) != 0) {
-                canvas.concat(t.getMatrix());
-            }
-            if (mAnimationMatrix != null) {
-                canvas.concat(mAnimationMatrix);
-            }
-            canvas.translate(mTranslationX - sx, mTranslationY - sy);
-            if ((t.getTransformationType() & Transformation.TYPE_ALPHA) != 0) {
-                alpha *= t.getAlpha();
-            }
-        } else if (mAnimationMatrix != null) {
-            canvas.translate(mLeft, mTop);
-            canvas.concat(mAnimationMatrix);
-            canvas.translate(mTranslationX - sx, mTranslationY - sy);
-        } else {
-            canvas.translate(mLeft + mTranslationX - sx, mTop + mTranslationY - sy);
-        }
-        if (mRotation != 0 || mScaleX != 1f || mScaleY != 1f) {
-            final float px = getPivotX() + sx;
-            final float py = getPivotY() + sy;
-            canvas.translate(px, py);
-            canvas.rotate(mRotation);
-            canvas.scale(mScaleX, mScaleY);
-            canvas.translate(-px, -py);
-        }
-        if (alpha > 0f) {
-            final float z = mElevation + mTranslationZ;
-            final android.graphics.Outline outline = z > 0 || mClipToOutline
-                    ? outlineForDraw() : null;
-            if (outline != null && z > 0) {
-                drawShadow(canvas, outline, z, alpha, sx, sy);
-            }
-            if (mLayerType == LAYER_TYPE_NONE) {
-                if (alpha < 1f && !getHasOverlappingRendering() && mRenderEffect == null) {
-                    // AOSP: hwui multiplies the alpha into each draw, with no layer.
-                    canvas.saveModulatingAlpha(alpha);
-                } else if (alpha < 1f) {
-                    canvas.saveLayerAlpha(sx, sy, sx + w, sy + h, (int) (255 * alpha));
-                }
-                if (mRenderEffect != null) {
-                    canvas.saveLayerForEffect(sx, sy, sx + w, sy + h, mRenderEffect);
-                }
-            }
-            // A layer's clips apply to its composite, as hwui's: only the drawing is kept.
-            if (parent.getClipChildren()) {
-                canvas.clipRect(sx, sy, sx + w, sy + h);
-            }
-            if (mClipBounds != null) {
-                canvas.clipRect(sx + mClipBounds.left, sy + mClipBounds.top,
-                        sx + mClipBounds.right, sy + mClipBounds.bottom);
-            }
-            if (outline != null && mClipToOutline) {
-                clipToOutline(canvas, outline, sx, sy);
-            }
-            if (mLayerType != LAYER_TYPE_NONE) {
-                drawLayer(canvas, alpha, sx, sy, w, h);
-            } else {
-                drawContent(canvas);
-            }
-        } else {
-            // AOSP records a transparent view's display list too and only its rendering is
-            // skipped (hwui's RenderNode::nothingToDraw): its draw methods run, which views
-            // rely on (one that readies its animators in onDraw before it fades in).
-            recordLayer(sx, sy, w, h);
-        }
-        canvas.restoreToCount(saveCount);
-        if (a != null && !more) {
-            parent.finishAnimatingView(this, a);
-        }
-    }
-
-    /** {@link #draw}, or for a view that does not draw, only its children and overlay. */
-    private void drawContent(Canvas canvas) {
-        if ((mViewFlags & F_WILL_NOT_DRAW) != 0 && mBackground == null
-                && (mBackgroundColor >>> 24) == 0 && mForeground == null) {
-            mPrivateFlags = (mPrivateFlags | PFLAG_DRAWN) & ~PFLAG_INVALIDATED;
-            dispatchDraw(canvas);
-            drawOverlay(canvas);
-        } else {
-            draw(canvas);
-        }
-    }
-
-    /**
-     * Draws the view's layer at {@code (sx, sy)}: its render node, composited with the layer
-     * paint faded by {@code alpha} and through the render effect. The node records the view's
-     * drawing again only when anything it draws changed ({@link #dirtyLayers}: the view, a
-     * descendant's drawing or properties, the children), the view was invalidated, or its size
-     * or scroll changed; otherwise the parent draws the kept recording, which replay keeps
-     * rendered (AOSP's hardware layer, and software layer's drawing cache). With
-     * {@code -Ddroiduin.no_layer_cache=1} it records every frame.
-     */
-    private void drawLayer(Canvas canvas, float alpha, int sx, int sy, int w, int h) {
-        final android.graphics.RenderNode node = recordLayer(sx, sy, w, h);
-        node.setAlpha(alpha);
-        node.setUseCompositingLayer(true, mLayerPaint);
-        node.setSoftwareLayer(mLayerType == LAYER_TYPE_SOFTWARE);
-        node.setRenderEffect(mRenderEffect);
-        canvas.translate(sx, sy);
-        canvas.drawRenderNode(node);
-    }
-
-    /**
-     * The layer's render node with the view's drawing at {@code (sx, sy)}, recorded again
-     * only when needed (see {@link #drawLayer}). A transparent view records into it too,
-     * without drawing it.
-     */
-    private android.graphics.RenderNode recordLayer(int sx, int sy, int w, int h) {
-        android.graphics.RenderNode node = mLayerNode;
+    private android.graphics.RenderNode backgroundRenderNode(
+            android.graphics.drawable.Drawable background, int w, int h) {
+        android.graphics.RenderNode node = mBackgroundRenderNode;
         if (node == null) {
-            node = mLayerNode = new android.graphics.RenderNode("layer");
+            node = mBackgroundRenderNode = new android.graphics.RenderNode("background");
         }
-        if ((mPrivateFlags & (PFLAG_INVALIDATED | PFLAG_LAYER_DIRTY)) != 0
-                || !droiduin.graphics.Debug.KEEP_LAYERS || !node.hasDisplayList()
-                || node.getWidth() != w || node.getHeight() != h
-                || mLayerScrollX != sx || mLayerScrollY != sy) {
-            // Cleared first: what the recording itself invalidates records again next frame.
-            mPrivateFlags &= ~PFLAG_LAYER_DIRTY;
-            node.setPosition(0, 0, w, h);
-            Canvas c = node.beginRecording(w, h);
-            try {
-                c.translate(-sx, -sy);
-                drawContent(c);
-            } finally {
-                node.endRecording();
-            }
-            mLayerScrollX = sx;
-            mLayerScrollY = sy;
+        final Rect bounds = background != null ? background.getBounds() : null;
+        final int left = bounds != null ? bounds.left : 0;
+        final int top = bounds != null ? bounds.top : 0;
+        final int right = bounds != null ? bounds.right : w;
+        final int bottom = bounds != null ? bounds.bottom : h;
+        final Canvas c = node.beginRecording(right - left, bottom - top);
+        try {
+            c.translate(-left, -top);
+            drawBackgroundContent(c, background, w, h);
+        } finally {
+            node.endRecording();
         }
+        node.setLeftTopRightBottom(left, top, right, bottom);
+        node.setProjectBackwards(background != null && background.isProjected());
+        node.setProjectionReceiver(true);
+        node.setClipToBounds(false);
         return node;
     }
 
-    /** Frees the layer's recording (and so, at the next frame, its rendering). */
-    private void discardLayer() {
-        if (mLayerNode != null) {
-            mLayerNode.discardDisplayList();
-        }
-    }
-
     /**
-     * The outline from the provider (AOSP {@code rebuildOutline}, done lazily: the outline is
-     * marked dirty by size, background and provider changes and by
-     * {@link #invalidateOutline}), or null when there is none or it is empty.
+     * The outline from the provider (AOSP {@code rebuildOutline}, done when the view's
+     * properties reach its render node: the outline is marked dirty by size, background and
+     * provider changes and by {@link #invalidateOutline}), or null when there is none or it is
+     * empty.
      */
-    private android.graphics.Outline outlineForDraw() {
+    private android.graphics.Outline rebuildOutline() {
+        mOutlineDirty = false;
         final ViewOutlineProvider provider = mOutlineProvider;
         if (provider == null) {
             return null;
@@ -2165,18 +2815,14 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         android.graphics.Outline o = mOutline;
         if (o == null) {
             o = mOutline = new android.graphics.Outline();
-            mOutlineDirty = true;
         }
-        if (mOutlineDirty) {
-            mOutlineDirty = false;
-            if (mBackground != null) {
-                // AOSP sets the background bounds before rebuilding the outline.
-                mBackground.setBounds(0, 0, mRight - mLeft, mBottom - mTop);
-            }
-            o.setEmpty();
-            o.setAlpha(1.0f);
-            provider.getOutline(this, o);
+        if (mBackground != null) {
+            // AOSP sets the background bounds before rebuilding the outline.
+            mBackground.setBounds(0, 0, mRight - mLeft, mBottom - mTop);
         }
+        o.setEmpty();
+        o.setAlpha(1.0f);
+        provider.getOutline(this, o);
         return o.isEmpty() ? null : o;
     }
 
@@ -2191,65 +2837,6 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         outline.setRect(0, 0, mRight - mLeft, mBottom - mTop);
         outline.setAlpha((mBackgroundColor >>> 24) / 255.0f);
         return true;
-    }
-
-    /**
-     * The elevation shadow under this view (hwui {@code EndReorderBarrierDrawable::drawShadow}):
-     * drawn in the parent, in this view's transform, before its own clip and alpha layer.
-     */
-    private void drawShadow(Canvas canvas, android.graphics.Outline outline, float z,
-            float alpha, int sx, int sy) {
-        final float casterAlpha = alpha * outline.getAlpha();
-        if (casterAlpha <= 0f || mScaleX == 0 || mScaleY == 0) {
-            return;
-        }
-        final droiduin.graphics.ShadowLight light = droiduin.graphics.ShadowLight.of(mContext);
-        final float lightX;
-        final float lightY;
-        if (mAttachInfo != null) {
-            lightX = mAttachInfo.rootView.getWidth() / 2f;
-            lightY = light.y - mAttachInfo.windowTop;
-        } else {
-            lightX = canvas.getWidth() / 2f;
-            lightY = light.y;
-        }
-        final int ambient = droiduin.graphics.ShadowLight.scaleAlpha(mAmbientShadowColor, light.ambientAlpha * casterAlpha);
-        final int spot = droiduin.graphics.ShadowLight.scaleAlpha(mSpotShadowColor, light.spotAlpha * casterAlpha);
-        if ((sx | sy) != 0) {
-            canvas.translate(sx, sy);
-        }
-        canvas.drawShadow(outline, z, lightX, lightY, light.z, light.radius, ambient, spot,
-                casterAlpha < 1f);
-        if ((sx | sy) != 0) {
-            canvas.translate(-sx, -sy);
-        }
-    }
-
-
-    private void clipToOutline(Canvas canvas, android.graphics.Outline o, int sx, int sy) {
-        if (o.mMode == android.graphics.Outline.MODE_PATH) {
-            if ((sx | sy) != 0) {
-                canvas.translate(sx, sy);
-            }
-            canvas.clipPath(o.mPath);
-            if ((sx | sy) != 0) {
-                canvas.translate(-sx, -sy);
-            }
-            return;
-        }
-        final android.graphics.Rect r = o.mRect;
-        if (o.mRadius <= 0) {
-            canvas.clipRect(r.left + sx, r.top + sy, r.right + sx, r.bottom + sy);
-            return;
-        }
-        android.graphics.Path path = mOutlineClipPath;
-        if (path == null) {
-            path = mOutlineClipPath = new android.graphics.Path();
-        }
-        path.rewind();
-        path.addRoundRect(r.left + sx, r.top + sy, r.right + sx, r.bottom + sy, o.mRadius,
-                o.mRadius, android.graphics.Path.Direction.CW);
-        canvas.clipPath(path);
     }
 
     /** Whether the parent gives this child a non-identity static transformation. */
@@ -2282,6 +2869,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         final boolean more = a.getTransformation(
                 android.view.animation.AnimationUtils.currentAnimationTimeMillis(), t, 1f);
         if (more) {
+            // The child draws an animation, maybe offscreen: the parent records again.
+            parent.mPrivateFlags |= PFLAG_DRAW_ANIMATION;
             parent.invalidate();
         }
         return more;
@@ -2475,10 +3064,12 @@ public class View implements android.view.accessibility.AccessibilityEventSource
 
     @Override
     public void invalidateDrawable(android.graphics.drawable.Drawable drawable) {
-        if (drawable == mBackground) {
-            mOutlineDirty = true; // AOSP rebuildOutline
-        }
         invalidate();
+        if (drawable == mBackground) {
+            // AOSP rebuildOutline: the background's outline may have changed with it.
+            mOutlineDirty = true;
+            syncRenderNodeProperties();
+        }
     }
 
     @Override
@@ -2523,8 +3114,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             clearFocus();
         }
         mViewFlags = (mViewFlags & ~F_VISIBILITY_MASK) | visibility;
-        if (visibility != VISIBLE) {
-            discardLayer();
+        if (visibility != VISIBLE && mAttachInfo != null) {
+            // AOSP cleanupDraw: a hidden view's recording is freed.
+            resetDisplayList();
         }
         if (old == GONE || visibility == GONE) {
             requestLayout();
@@ -2535,11 +3127,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         if (mParent instanceof ViewGroup) {
             ((ViewGroup) mParent).onChildVisibilityChanged(this, old, visibility);
         }
-        dirtyParentLayers();
+        // AOSP: the parent's recording draws the view, or no longer does.
         if (mParent instanceof View) {
-            ((View) mParent).invalidate();
+            ((View) mParent).invalidateInternal(true);
         } else {
-            invalidate();
+            invalidateInternal(true);
         }
         onVisibilityChanged(this, visibility);
     }
@@ -2710,6 +3302,13 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         if (fg != null && fg.isStateful()) {
             changed |= fg.setState(state);
         }
+        if (mScrollCache != null && mScrollCache.scrollBar != null
+                && mScrollCache.scrollBar.isStateful()) {
+            changed |= mScrollCache.scrollBar.setState(state);
+        }
+        if (mStateListAnimator != null) {
+            mStateListAnimator.setState(state);
+        }
         if (changed) {
             invalidate();
         }
@@ -2772,6 +3371,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         if (mBackground != null) {
             mBackground.jumpToCurrentState();
         }
+        if (mStateListAnimator != null) {
+            mStateListAnimator.jumpToCurrentState();
+        }
         if (mForeground != null) {
             mForeground.jumpToCurrentState();
         }
@@ -2793,6 +3395,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             return;
         }
         mAttachInfo = info;
+        // AOSP rebuildOutline on attach: the outline is not kept while detached.
+        mOutlineDirty = true;
         if (mOverlay != null) {
             mOverlay.getOverlayView().dispatchAttachedToWindow(info, visibility);
         }
@@ -2817,6 +3421,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
         if ((mPrivateFlags & PFLAG_DRAWABLE_STATE_DIRTY) != 0 || mDrawableState != null) {
             refreshDrawableState();
+        }
+        if (info.windowVisibility == VISIBLE && isShown()) {
+            // AOSP onVisibilityAggregated at attach: scroll bars show as the view appears.
+            initialAwakenScrollBars();
         }
     }
 
@@ -2849,7 +3457,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
 
     void dispatchDetachedFromWindow() {
-        discardLayer();
+        // AOSP frees the recording here; hwui keeps the window's last frame shown meanwhile.
+        // Here that frame is replayed again from these lists (a snapshot of a finished app),
+        // so the recording stays, marked to record again if the view is attached again.
+        mPrivateFlags = (mPrivateFlags & ~PFLAG_DRAWING_CACHE_VALID) | PFLAG_INVALIDATED;
+        mDrawablesResolved = false;
         onDetachedFromWindow();
         ListenerInfo li = mListenerInfo;
         if (li != null && li.mOnAttachStateChangeListeners != null) {
@@ -2868,6 +3480,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
 
     protected void onAttachedToWindow() {
         mPrivateFlags &= ~PFLAG_DRAWN;
+        mLaidOut = false;
         // AOSP: state set before attaching shows as is, without its transition.
         jumpDrawablesToCurrentState();
     }
@@ -3946,6 +4559,19 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
 
         @Override
+        public void drawRoot(View root, Canvas canvas) {
+            // AOSP ThreadedRenderer.updateViewTreeDisplayList.
+            root.mPrivateFlags |= PFLAG_DRAWN;
+            root.mRecreateDisplayList = (root.mPrivateFlags & PFLAG_INVALIDATED) != 0;
+            root.mPrivateFlags &= ~PFLAG_INVALIDATED;
+            final android.graphics.RenderNode node = root.updateDisplayListIfDirty();
+            root.mRecreateDisplayList = false;
+            canvas.enableZ();
+            canvas.drawRenderNode(node);
+            canvas.disableZ();
+        }
+
+        @Override
         public void dispatchAttachedToWindow(View root, AttachInfo info) {
             root.dispatchAttachedToWindow(info, VISIBLE);
         }
@@ -4050,12 +4676,45 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void autofill(android.util.SparseArray<android.view.autofill.AutofillValue> values) {
     }
     protected boolean awakenScrollBars() {
-        return false;
+        return mScrollCache != null
+                && awakenScrollBars(mScrollCache.scrollBarDefaultDelayBeforeFade, true);
     }
-    protected boolean awakenScrollBars(int p0) {
-        return false;
+    protected boolean awakenScrollBars(int startDelay) {
+        return awakenScrollBars(startDelay, true);
     }
-    protected boolean awakenScrollBars(int p0, boolean p1) {
+    /**
+     * Shows the scroll bars, fading them after {@code startDelay} ms (AOSP): at least 750 ms
+     * when they were hidden. False when the view has no fading scroll bars enabled.
+     */
+    protected boolean awakenScrollBars(int startDelay, boolean invalidate) {
+        final ScrollabilityCache scrollCache = mScrollCache;
+        if (scrollCache == null || !scrollCache.fadeScrollBars) {
+            return false;
+        }
+        if (scrollCache.scrollBar == null) {
+            scrollCache.scrollBar = new android.widget.ScrollBarDrawable();
+            scrollCache.scrollBar.setState(getDrawableState());
+            scrollCache.scrollBar.setCallback(this);
+        }
+        if (isHorizontalScrollBarEnabled() || isVerticalScrollBarEnabled()) {
+            if (invalidate) {
+                postInvalidateOnAnimation();
+            }
+            if (scrollCache.state == ScrollabilityCache.OFF) {
+                // AOSP: WindowManagerService's KEY_REPEAT_FIRST_DELAY.
+                startDelay = Math.max(750, startDelay);
+            }
+            // Moves the fade start later if one was scheduled.
+            final long fadeStartTime =
+                    android.view.animation.AnimationUtils.currentAnimationTimeMillis() + startDelay;
+            scrollCache.fadeStartTime = fadeStartTime;
+            scrollCache.state = ScrollabilityCache.ON;
+            if (mAttachInfo != null) {
+                mAttachInfo.handler.removeCallbacks(scrollCache);
+                mAttachInfo.handler.postAtTime(scrollCache, fadeStartTime);
+            }
+            return true;
+        }
         return false;
     }
     public void bringToFront() {
@@ -4090,8 +4749,21 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         draw(canvas);
         canvas.setBitmap(null);
     }
+    /**
+     * Records the layer's content now (AOSP): a hardware layer's render node, brought up to
+     * date; replay renders it into its kept image when the next frame draws it.
+     */
     public void buildLayer() {
-        throw new droiduin.NotImplemented("android.view.View#buildLayer()");
+        if (mLayerType == LAYER_TYPE_NONE) {
+            return;
+        }
+        if (mAttachInfo == null) {
+            throw new IllegalStateException("This view must be attached to a window first");
+        }
+        if (getWidth() == 0 || getHeight() == 0) {
+            return;
+        }
+        updateDisplayListIfDirty();
     }
     public boolean canResolveLayoutDirection() {
         throw new droiduin.NotImplemented("android.view.View#canResolveLayoutDirection()");
@@ -4197,10 +4869,15 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         mDrawingCache = null;
     }
     public android.view.WindowInsets dispatchApplyWindowInsets(android.view.WindowInsets p0) {
-        if (mOnApplyWindowInsetsListener != null) {
-            return mOnApplyWindowInsetsListener.onApplyWindowInsets(this, p0);
+        mApplyingInsets = true;
+        try {
+            if (mOnApplyWindowInsetsListener != null) {
+                return mOnApplyWindowInsetsListener.onApplyWindowInsets(this, p0);
+            }
+            return onApplyWindowInsets(p0);
+        } finally {
+            mApplyingInsets = false;
         }
-        return onApplyWindowInsets(p0);
     }
     public boolean dispatchCapturedPointerEvent(android.view.MotionEvent p0) {
         throw new droiduin.NotImplemented("android.view.View#dispatchCapturedPointerEvent(android.view.MotionEvent)");
@@ -4233,19 +4910,79 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public boolean dispatchKeyShortcutEvent(android.view.KeyEvent p0) {
         return onKeyShortcut(p0.getKeyCode(), p0);
     }
-    public boolean dispatchNestedFling(float p0, float p1, boolean p2) {
+    public boolean dispatchNestedFling(float velocityX, float velocityY, boolean consumed) {
+        if (isNestedScrollingEnabled() && mNestedScrollingParent != null) {
+            return mNestedScrollingParent.onNestedFling(this, velocityX, velocityY, consumed);
+        }
         return false;
     }
-    public boolean dispatchNestedPreFling(float p0, float p1) {
+    public boolean dispatchNestedPreFling(float velocityX, float velocityY) {
+        if (isNestedScrollingEnabled() && mNestedScrollingParent != null) {
+            return mNestedScrollingParent.onNestedPreFling(this, velocityX, velocityY);
+        }
         return false;
     }
     public boolean dispatchNestedPrePerformAccessibilityAction(int p0, android.os.Bundle p1) {
         return false;
     }
-    public boolean dispatchNestedPreScroll(int p0, int p1, int[] p2, int[] p3) {
+    /** AOSP: offers the parent that accepted the nested scroll a part of the scroll first. */
+    public boolean dispatchNestedPreScroll(int dx, int dy, int[] consumed, int[] offsetInWindow) {
+        if (isNestedScrollingEnabled() && mNestedScrollingParent != null) {
+            if (dx != 0 || dy != 0) {
+                int startX = 0;
+                int startY = 0;
+                if (offsetInWindow != null) {
+                    getLocationInWindow(offsetInWindow);
+                    startX = offsetInWindow[0];
+                    startY = offsetInWindow[1];
+                }
+                if (consumed == null) {
+                    if (mTempNestedScrollConsumed == null) {
+                        mTempNestedScrollConsumed = new int[2];
+                    }
+                    consumed = mTempNestedScrollConsumed;
+                }
+                consumed[0] = 0;
+                consumed[1] = 0;
+                mNestedScrollingParent.onNestedPreScroll(this, dx, dy, consumed);
+                if (offsetInWindow != null) {
+                    getLocationInWindow(offsetInWindow);
+                    offsetInWindow[0] -= startX;
+                    offsetInWindow[1] -= startY;
+                }
+                return consumed[0] != 0 || consumed[1] != 0;
+            } else if (offsetInWindow != null) {
+                offsetInWindow[0] = 0;
+                offsetInWindow[1] = 0;
+            }
+        }
         return false;
     }
-    public boolean dispatchNestedScroll(int p0, int p1, int p2, int p3, int[] p4) {
+    /** AOSP: reports a scroll step to the parent that accepted the nested scroll. */
+    public boolean dispatchNestedScroll(int dxConsumed, int dyConsumed, int dxUnconsumed,
+            int dyUnconsumed, int[] offsetInWindow) {
+        if (isNestedScrollingEnabled() && mNestedScrollingParent != null) {
+            if (dxConsumed != 0 || dyConsumed != 0 || dxUnconsumed != 0 || dyUnconsumed != 0) {
+                int startX = 0;
+                int startY = 0;
+                if (offsetInWindow != null) {
+                    getLocationInWindow(offsetInWindow);
+                    startX = offsetInWindow[0];
+                    startY = offsetInWindow[1];
+                }
+                mNestedScrollingParent.onNestedScroll(this, dxConsumed, dyConsumed,
+                        dxUnconsumed, dyUnconsumed);
+                if (offsetInWindow != null) {
+                    getLocationInWindow(offsetInWindow);
+                    offsetInWindow[0] -= startX;
+                    offsetInWindow[1] -= startY;
+                }
+                return true;
+            } else if (offsetInWindow != null) {
+                offsetInWindow[0] = 0;
+                offsetInWindow[1] = 0;
+            }
+        }
         return false;
     }
     public void dispatchPointerCaptureChanged(boolean p0) {
@@ -4368,9 +5105,48 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             }
         }
     }
-    /** Desktop windows have no system-window insets: nothing to fit, so nothing is consumed. */
+    /**
+     * AOSP: called directly (an app's override chain), goes through
+     * {@link #dispatchApplyWindowInsets}; called from {@link #onApplyWindowInsets}, fits the
+     * view to the insets ({@link #fitSystemWindowsInt}).
+     */
     @Deprecated protected boolean fitSystemWindows(android.graphics.Rect p0) {
-        return false;
+        if (!mApplyingInsets) {
+            if (p0 == null) {
+                // Null insets are consumed by definition.
+                return false;
+            }
+            mFittingSystemWindows = true;
+            try {
+                return dispatchApplyWindowInsets(new WindowInsets.Builder()
+                        .setSystemWindowInsets(android.graphics.Insets.of(p0)).build())
+                        .isConsumed();
+            } finally {
+                mFittingSystemWindows = false;
+            }
+        }
+        return fitSystemWindowsInt(p0);
+    }
+
+    /**
+     * AOSP: a view that fits system windows takes the insets as its padding and consumes
+     * them.
+     */
+    private boolean fitSystemWindowsInt(android.graphics.Rect insets) {
+        if (!mFitsSystemWindows) {
+            return false;
+        }
+        final android.graphics.Rect localInsets = new android.graphics.Rect();
+        final WindowInsets inner = computeSystemWindowInsets(new WindowInsets.Builder()
+                .setSystemWindowInsets(android.graphics.Insets.of(insets)).build(), localInsets);
+        final android.graphics.Insets left = inner.getSystemWindowInsets();
+        insets.set(left.left, left.top, left.right, left.bottom);
+        mUserPaddingStart = UNDEFINED_PADDING;
+        mUserPaddingEnd = UNDEFINED_PADDING;
+        internalSetPadding(localInsets.left, localInsets.top, localInsets.right,
+                localInsets.bottom);
+        // AOSP isSystemWindowInsetsConsumed: none left.
+        return left.equals(android.graphics.Insets.NONE);
     }
     public void forceHasOverlappingRendering(boolean p0) {
         mForcedOverlappingRendering = p0;
@@ -4480,10 +5256,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
                 < computeVerticalScrollRange() ? 1.0f : 0.0f;
     }
     protected int getBottomPaddingOffset() {
-        throw new droiduin.NotImplemented("android.view.View#getBottomPaddingOffset()");
+        return 0;
     }
+    /** AOSP: 8 inches at the display's density by default (8 × densityDpi px). */
     public float getCameraDistance() {
-        return mCameraDistance;
+        return mCameraDistance * mResources.getDisplayMetrics().densityDpi;
     }
     public android.graphics.Rect getClipBounds() {
         return mClipBounds != null ? new android.graphics.Rect(mClipBounds) : null;
@@ -4612,16 +5389,23 @@ public class View implements android.view.accessibility.AccessibilityEventSource
                 : hasOverlappingRendering();
     }
     public int getHorizontalFadingEdgeLength() {
-        return 0;
+        return mHorizontalFadingEdge && mScrollCache != null ? mScrollCache.fadingEdgeLength : 0;
     }
     protected int getHorizontalScrollbarHeight() {
-        throw new droiduin.NotImplemented("android.view.View#getHorizontalScrollbarHeight()");
+        final ScrollabilityCache cache = mScrollCache;
+        if (cache == null || cache.scrollBar == null) {
+            return 0;
+        }
+        final int size = cache.scrollBar.getSize(false);
+        return size <= 0 ? cache.scrollBarSize : size;
     }
     public android.graphics.drawable.Drawable getHorizontalScrollbarThumbDrawable() {
-        return mHorizontalThumb;
+        return mScrollCache != null && mScrollCache.scrollBar != null
+                ? mScrollCache.scrollBar.getHorizontalThumbDrawable() : null;
     }
     public android.graphics.drawable.Drawable getHorizontalScrollbarTrackDrawable() {
-        return mHorizontalTrack;
+        return mScrollCache != null && mScrollCache.scrollBar != null
+                ? mScrollCache.scrollBar.getHorizontalTrackDrawable() : null;
     }
     public int getImportantForAccessibility() {
         return mAccessibility != null ? mAccessibility.importantForAccessibility
@@ -4646,7 +5430,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return computeHorizontalScrollOffset() > 0 ? 1.0f : 0.0f;
     }
     protected int getLeftPaddingOffset() {
-        throw new droiduin.NotImplemented("android.view.View#getLeftPaddingOffset()");
+        return 0;
     }
     public final boolean getLocalVisibleRect(android.graphics.Rect p0) {
         android.graphics.Point offset = new android.graphics.Point();
@@ -4659,14 +5443,12 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void getLocationInSurface(int[] p0) {
         throw new droiduin.NotImplemented("android.view.View#getLocationInSurface(int[])");
     }
+    /** The transform, as the render node applies it (AOSP), 3D rotations included. */
     public android.graphics.Matrix getMatrix() {
         if (mMatrix == null) {
             mMatrix = new android.graphics.Matrix();
         }
-        mMatrix.reset();
-        mMatrix.setTranslate(mTranslationX, mTranslationY);
-        mMatrix.preRotate(mRotation, getPivotX(), getPivotY());
-        mMatrix.preScale(mScaleX, mScaleY, getPivotX(), getPivotY());
+        mRenderNode.getMatrix(mMatrix);
         return mMatrix;
     }
     public int getNextClusterForwardId() {
@@ -4751,7 +5533,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
                 < computeHorizontalScrollRange() ? 1.0f : 0.0f;
     }
     protected int getRightPaddingOffset() {
-        throw new droiduin.NotImplemented("android.view.View#getRightPaddingOffset()");
+        return 0;
     }
     /**
      * Null, the answer for a view without a window surface: windows here have no SurfaceControl
@@ -4774,15 +5556,17 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mRotationY;
     }
     public int getScrollBarDefaultDelayBeforeFade() {
-        throw new droiduin.NotImplemented("android.view.View#getScrollBarDefaultDelayBeforeFade()");
+        return mScrollCache == null ? ViewConfiguration.getScrollDefaultDelay()
+                : mScrollCache.scrollBarDefaultDelayBeforeFade;
     }
     public int getScrollBarFadeDuration() {
-        throw new droiduin.NotImplemented("android.view.View#getScrollBarFadeDuration()");
+        return mScrollCache == null ? ViewConfiguration.getScrollBarFadeDuration()
+                : mScrollCache.scrollBarFadeDuration;
     }
     /** The scroll bar width (stored only: scroll bars are not drawn), by default the system's. */
     public int getScrollBarSize() {
-        return mScrollBarSize >= 0 ? mScrollBarSize
-                : ViewConfiguration.get(mContext).getScaledScrollBarSize();
+        return mScrollCache == null ? ViewConfiguration.get(mContext).getScaledScrollBarSize()
+                : mScrollCache.scrollBarSize;
     }
     public int getScrollBarStyle() {
         return mScrollBarStyle;
@@ -4821,7 +5605,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return computeVerticalScrollOffset() > 0 ? 1.0f : 0.0f;
     }
     protected int getTopPaddingOffset() {
-        throw new droiduin.NotImplemented("android.view.View#getTopPaddingOffset()");
+        return 0;
     }
     public android.view.TouchDelegate getTouchDelegate() {
         return mTouchDelegate;
@@ -4846,19 +5630,26 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mUniqueDrawingId;
     }
     public int getVerticalFadingEdgeLength() {
-        return 0;
+        return mVerticalFadingEdge && mScrollCache != null ? mScrollCache.fadingEdgeLength : 0;
     }
     public int getVerticalScrollbarPosition() {
-        throw new droiduin.NotImplemented("android.view.View#getVerticalScrollbarPosition()");
+        return mVerticalScrollbarPosition;
     }
     public android.graphics.drawable.Drawable getVerticalScrollbarThumbDrawable() {
-        return mVerticalThumb;
+        return mScrollCache != null && mScrollCache.scrollBar != null
+                ? mScrollCache.scrollBar.getVerticalThumbDrawable() : null;
     }
     public android.graphics.drawable.Drawable getVerticalScrollbarTrackDrawable() {
-        return mVerticalTrack;
+        return mScrollCache != null && mScrollCache.scrollBar != null
+                ? mScrollCache.scrollBar.getVerticalTrackDrawable() : null;
     }
     public int getVerticalScrollbarWidth() {
-        throw new droiduin.NotImplemented("android.view.View#getVerticalScrollbarWidth()");
+        final ScrollabilityCache cache = mScrollCache;
+        if (cache == null || cache.scrollBar == null) {
+            return 0;
+        }
+        final int size = cache.scrollBar.getSize(true);
+        return size <= 0 ? cache.scrollBarSize : size;
     }
     public android.view.translation.ViewTranslationResponse getViewTranslationResponse() {
         throw new droiduin.NotImplemented("android.view.View#getViewTranslationResponse()");
@@ -4901,7 +5692,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return hasFocusable();
     }
     public boolean hasNestedScrollingParent() {
-        return false;
+        return mNestedScrollingParent != null;
     }
     public boolean hasOverlappingRendering() {
         return true;
@@ -4915,7 +5706,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     /** Rebuilds the outline from the provider before the next draw. */
     public void invalidateOutline() {
         mOutlineDirty = true;
-        invalidate();
+        invalidateViewProperty();
     }
     public boolean isAccessibilityDataSensitive() {
         return mAccessibility != null
@@ -4938,8 +5729,46 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         throw new droiduin.NotImplemented("android.view.View#isCredential()");
     }
     /** Invalidated (or laid out again) since it last drew. */
+    /** AOSP: invalidated (or a descendant was) and not drawn since. */
     public boolean isDirty() {
-        return (mPrivateFlags & PFLAG_INVALIDATED) != 0;
+        return (mPrivateFlags & PFLAG_DIRTY_MASK) != 0;
+    }
+
+    /** Hidden AOSP: whether the resolved layout direction is RTL (never, here). */
+    @droiduin.Internal
+    public boolean isLayoutRtl() {
+        return getLayoutDirection() == LAYOUT_DIRECTION_RTL;
+    }
+
+    /**
+     * Hidden AOSP hook: the view's drawables take {@code layoutDirection}; called once the
+     * direction is resolved, at the first measure after attach.
+     */
+    @droiduin.Internal
+    public void onResolveDrawables(int layoutDirection) {
+    }
+
+    /** Hidden AOSP: the parent records again (a property it applies changed). */
+    @droiduin.Internal
+    protected void invalidateParentIfNeeded() {
+        if (isHardwareAccelerated() && mParent instanceof View) {
+            ((View) mParent).invalidateInternal(true);
+        }
+    }
+
+    /**
+     * Hidden AOSP: whether the window has a listener fitting the content to its insets (no
+     * window here has one).
+     */
+    @droiduin.Internal
+    public boolean hasContentOnApplyWindowInsetsListener() {
+        return false;
+    }
+
+    /** Hidden AOSP: system UI flags the window disables; stored only (no system bars). */
+    @droiduin.Internal
+    public void setDisabledSystemUiVisibility(int flags) {
+        mDisabledSystemUiVisibility = flags;
     }
     @Deprecated public boolean isDrawingCacheEnabled() {
         return mDrawingCacheEnabled;
@@ -4963,7 +5792,6 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public boolean isHardwareAccelerated() {
         return mAttachInfo != null;
     }
-    /** {@link #setHorizontalFadingEdgeEnabled}'s value (fading edges are not drawn). */
     public boolean isHorizontalFadingEdgeEnabled() {
         return mHorizontalFadingEdge;
     }
@@ -4992,7 +5820,24 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return false;
     }
     protected boolean isPaddingOffsetRequired() {
-        throw new droiduin.NotImplemented("android.view.View#isPaddingOffsetRequired()");
+        return false;
+    }
+
+    /** Where the vertical fading edges start and how far they span (AOSP). */
+    int getFadeTop(boolean offsetRequired) {
+        int top = mPaddingTop;
+        if (offsetRequired) {
+            top += getTopPaddingOffset();
+        }
+        return top;
+    }
+
+    int getFadeHeight(boolean offsetRequired) {
+        int padding = mPaddingTop;
+        if (offsetRequired) {
+            padding += getTopPaddingOffset();
+        }
+        return mBottom - mTop - mPaddingBottom - padding;
     }
     public boolean isPivotSet() {
         throw new droiduin.NotImplemented("android.view.View#isPivotSet()");
@@ -5013,7 +5858,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mScrollContainer;
     }
     public boolean isScrollbarFadingEnabled() {
-        throw new droiduin.NotImplemented("android.view.View#isScrollbarFadingEnabled()");
+        return mScrollCache != null && mScrollCache.fadeScrollBars;
     }
     public final boolean isShowingLayoutBounds() {
         return false;
@@ -5030,7 +5875,6 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public boolean isTextDirectionResolved() {
         throw new droiduin.NotImplemented("android.view.View#isTextDirectionResolved()");
     }
-    /** {@link #setVerticalFadingEdgeEnabled}'s value (fading edges are not drawn). */
     public boolean isVerticalFadingEdgeEnabled() {
         return mVerticalFadingEdge;
     }
@@ -5059,8 +5903,15 @@ public class View implements android.view.accessibility.AccessibilityEventSource
      * A view that fits system windows consumes the system window insets. ponytail: AOSP also
      * replaces its padding with them; desktop insets are zero, so padding stays as inflated.
      */
+    /** AOSP: the compatibility path into {@link #fitSystemWindows}. */
     public android.view.WindowInsets onApplyWindowInsets(android.view.WindowInsets p0) {
-        return mFitsSystemWindows ? p0.consumeSystemWindowInsets() : p0;
+        final android.graphics.Insets sys = p0.getSystemWindowInsets();
+        final android.graphics.Rect rect =
+                new android.graphics.Rect(sys.left, sys.top, sys.right, sys.bottom);
+        if (mFittingSystemWindows ? fitSystemWindowsInt(rect) : fitSystemWindows(rect)) {
+            return p0.consumeSystemWindowInsets();
+        }
+        return p0;
     }
     public void onCancelPendingInputEvents() {
         throw new droiduin.NotImplemented("android.view.View#onCancelPendingInputEvents()");
@@ -5090,8 +5941,108 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public boolean onDragEvent(android.view.DragEvent p0) {
         return false;
     }
-    protected final void onDrawScrollBars(android.graphics.Canvas p0) {
-        throw new droiduin.NotImplemented("android.view.View#onDrawScrollBars(android.graphics.Canvas)");
+    /**
+     * Draws the scroll bars while they show (AOSP): opaque, or fading (and drawn again each
+     * frame until faded out), from the {@code computeScroll*} range, offset and extent.
+     */
+    protected final void onDrawScrollBars(android.graphics.Canvas canvas) {
+        final ScrollabilityCache cache = mScrollCache;
+        if (cache == null || cache.state == ScrollabilityCache.OFF || cache.scrollBar == null) {
+            return;
+        }
+        boolean invalidate = false;
+        if (cache.state == ScrollabilityCache.FADING) {
+            final int alpha = cache.fadeAlpha();
+            if (alpha < 0) {
+                cache.state = ScrollabilityCache.OFF;
+            } else {
+                cache.scrollBar.mutate().setAlpha(alpha);
+            }
+            // Fading scroll bars draw again next frame.
+            invalidate = true;
+        } else {
+            // On, maybe after a fade: opaque again.
+            cache.scrollBar.mutate().setAlpha(255);
+        }
+        final boolean drawHorizontalScrollBar = isHorizontalScrollBarEnabled();
+        final boolean drawVerticalScrollBar = isVerticalScrollBarEnabled()
+                && !isVerticalScrollBarHidden();
+        final android.widget.ScrollBarDrawable scrollBar = cache.scrollBar;
+        final Rect bounds = cache.mScrollBarBounds;
+        if (drawHorizontalScrollBar) {
+            scrollBar.setParameters(computeHorizontalScrollRange(),
+                    computeHorizontalScrollOffset(), computeHorizontalScrollExtent(), false);
+            getHorizontalScrollBarBounds(bounds);
+            onDrawHorizontalScrollBar(canvas, scrollBar, bounds.left, bounds.top, bounds.right,
+                    bounds.bottom);
+        }
+        if (drawVerticalScrollBar) {
+            scrollBar.setParameters(computeVerticalScrollRange(), computeVerticalScrollOffset(),
+                    computeVerticalScrollExtent(), true);
+            getVerticalScrollBarBounds(bounds);
+            onDrawVerticalScrollBar(canvas, scrollBar, bounds.left, bounds.top, bounds.right,
+                    bounds.bottom);
+        }
+        if (invalidate && (drawHorizontalScrollBar || drawVerticalScrollBar)) {
+            invalidateInternal(true);
+        }
+    }
+
+    /** Hidden AOSP hook: hides the vertical scroll bar (a list's fast scroller). */
+    @droiduin.Internal
+    protected boolean isVerticalScrollBarHidden() {
+        return false;
+    }
+
+    /** Hidden AOSP hooks drawing each scroll bar. */
+    @droiduin.Internal
+    protected void onDrawHorizontalScrollBar(Canvas canvas,
+            android.graphics.drawable.Drawable scrollBar, int l, int t, int r, int b) {
+        scrollBar.setBounds(l, t, r, b);
+        scrollBar.draw(canvas);
+    }
+
+    @droiduin.Internal
+    protected void onDrawVerticalScrollBar(Canvas canvas,
+            android.graphics.drawable.Drawable scrollBar, int l, int t, int r, int b) {
+        scrollBar.setBounds(l, t, r, b);
+        scrollBar.draw(canvas);
+    }
+
+    /** AOSP {@code getHorizontalScrollBarBounds}: along the bottom, inside the padding. */
+    private void getHorizontalScrollBarBounds(Rect bounds) {
+        final int inside = isScrollBarOutside() ? 0 : ~0;
+        final boolean drawVerticalScrollBar = isVerticalScrollBarEnabled()
+                && !isVerticalScrollBarHidden();
+        final int size = getHorizontalScrollbarHeight();
+        final int verticalScrollBarGap = drawVerticalScrollBar ? getVerticalScrollbarWidth() : 0;
+        final int width = mRight - mLeft;
+        final int height = mBottom - mTop;
+        bounds.top = mScrollY + height - size - (mPaddingBottom & inside);
+        bounds.left = mScrollX + (mPaddingLeft & inside);
+        bounds.right = mScrollX + width - (mPaddingRight & inside) - verticalScrollBarGap;
+        bounds.bottom = bounds.top + size;
+    }
+
+    /** AOSP {@code getStraightVerticalScrollBarBounds}: along the right edge (LTR). */
+    private void getVerticalScrollBarBounds(Rect bounds) {
+        final int inside = isScrollBarOutside() ? 0 : ~0;
+        final int size = getVerticalScrollbarWidth();
+        final int width = mRight - mLeft;
+        final int height = mBottom - mTop;
+        if (mVerticalScrollbarPosition == SCROLLBAR_POSITION_LEFT) {
+            bounds.left = mScrollX + (mPaddingLeft & inside);
+        } else {
+            bounds.left = mScrollX + width - size - (mPaddingRight & inside);
+        }
+        bounds.top = mScrollY + (mPaddingTop & inside);
+        bounds.right = bounds.left + size;
+        bounds.bottom = mScrollY + height - (mPaddingBottom & inside);
+    }
+
+    /** The scroll bar style is outside the padding ({@code SCROLLBARS_OUTSIDE_MASK}). */
+    private boolean isScrollBarOutside() {
+        return (mScrollBarStyle & 0x02000000) != 0;
     }
     public void onFinishTemporaryDetach() {
     }
@@ -5230,6 +6181,15 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return thisVisible && isVisible;
     }
     public void onVisibilityAggregated(boolean p0) {
+        if (p0 && mAttachInfo != null) {
+            initialAwakenScrollBars();
+        }
+    }
+
+    /** AOSP: scroll bars show when a view first appears, four times as long before fading. */
+    private boolean initialAwakenScrollBars() {
+        return mScrollCache != null
+                && awakenScrollBars(mScrollCache.scrollBarDefaultDelayBeforeFade * 4, true);
     }
     @Deprecated public void onWindowSystemUiVisibilityChanged(int p0) {
     }
@@ -5481,6 +6441,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
      */
     public void setAnimationMatrix(android.graphics.Matrix p0) {
         mAnimationMatrix = p0 != null ? new android.graphics.Matrix(p0) : null;
+        if (!mAnimatingTransform) {
+            mRenderNode.setAnimationMatrix(mAnimationMatrix);
+        }
         invalidateViewProperty();
     }
     public void setAutoHandwritingEnabled(boolean p0) {
@@ -5504,8 +6467,13 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setBackgroundTintBlendMode(android.graphics.BlendMode p0) {
         throw new droiduin.NotImplemented("android.view.View#setBackgroundTintBlendMode(android.graphics.BlendMode)");
     }
+    /** AOSP: the node keeps the distance in inches, {@code distance} / densityDpi. */
     public void setCameraDistance(float p0) {
-        mCameraDistance = p0;
+        final float distance = Math.abs(p0) / mResources.getDisplayMetrics().densityDpi;
+        if (mCameraDistance != distance) {
+            mCameraDistance = distance;
+            invalidateViewProperty();
+        }
     }
     public void setClipBounds(android.graphics.Rect p0) {
         mClipBounds = p0 != null ? new android.graphics.Rect(p0) : null;
@@ -5544,8 +6512,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             invalidateViewProperty();
         }
     }
-    public void setFadingEdgeLength(int p0) {
-        // Fading edges are not drawn.
+    public void setFadingEdgeLength(int length) {
+        getScrollCache().fadingEdgeLength = length;
     }
     public void setFilterTouchesWhenObscured(boolean p0) {
     }
@@ -5556,7 +6524,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         mFocusedByDefault = p0;
     }
     public void setForceDarkAllowed(boolean p0) {
-        mForceDarkAllowed = p0;
+        if (mForceDarkAllowed != p0) {
+            mForceDarkAllowed = p0;
+            invalidateViewProperty();
+        }
     }
     public void setForegroundGravity(int gravity) {
         if ((gravity & Gravity.RELATIVE_HORIZONTAL_GRAVITY_MASK) == 0) {
@@ -5635,18 +6606,20 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setHasTransientState(boolean p0) {
         mTransientStateCount = Math.max(0, mTransientStateCount + (p0 ? 1 : -1));
     }
-    public void setHorizontalFadingEdgeEnabled(boolean p0) {
-        // Kept for the getter; fading edges are not drawn.
-        mHorizontalFadingEdge = p0;
+    public void setHorizontalFadingEdgeEnabled(boolean horizontalFadingEdgeEnabled) {
+        if (horizontalFadingEdgeEnabled) {
+            getScrollCache();
+        }
+        mHorizontalFadingEdge = horizontalFadingEdgeEnabled;
     }
     public void setHorizontalScrollBarEnabled(boolean p0) {
         mHorizontalScrollBar = p0;
     }
     public void setHorizontalScrollbarThumbDrawable(android.graphics.drawable.Drawable drawable) {
-        mHorizontalThumb = drawable;
+        scrollBar().setHorizontalThumbDrawable(drawable);
     }
     public void setHorizontalScrollbarTrackDrawable(android.graphics.drawable.Drawable drawable) {
-        mHorizontalTrack = drawable;
+        scrollBar().setHorizontalTrackDrawable(drawable);
     }
     public void setImportantForAccessibility(int p0) {
         accessibility().importantForAccessibility = p0;
@@ -5691,31 +6664,34 @@ public class View implements android.view.accessibility.AccessibilityEventSource
      * As AOSP, a view with a layer (software or hardware alike) draws into an offscreen
      * buffer that is then drawn back with {@code p1}: blend modes inside it, such as an
      * eraser's CLEAR or a fade's DST_OUT, act on the view's own drawing only, never on what is
-     * beneath it in the window. The buffer is kept between frames and drawn again only when
-     * the view's drawing changes (see {@link #drawLayer}): a hardware layer by the renderer, a
-     * software one by the CPU into a bitmap.
+     * beneath it in the window. The buffer is the view's render node, kept rendered between
+     * frames and drawn again only when the view's drawing changes: a hardware layer by the
+     * renderer, a software one by the CPU into a bitmap.
      */
     public void setLayerType(int p0, android.graphics.Paint p1) {
         if (p0 < LAYER_TYPE_NONE || p0 > LAYER_TYPE_HARDWARE) {
             throw new IllegalArgumentException("Layer type can only be one of: LAYER_TYPE_NONE, "
                     + "LAYER_TYPE_SOFTWARE or LAYER_TYPE_HARDWARE");
         }
-        boolean changed = p0 != mLayerType || p1 != mLayerPaint;
-        if (p0 == LAYER_TYPE_NONE) {
-            mLayerNode = null;
+        if (p0 == mLayerType) {
+            setLayerPaint(p1);
+            return;
         }
         mLayerType = p0;
-        mLayerPaint = p1;
-        if (changed) {
-            // AOSP's invalidate(true): the parent records the view with or without a layer.
-            invalidateInternal();
-        }
+        mLayerPaint = p0 == LAYER_TYPE_NONE ? null : p1;
+        syncRenderNodeProperties();
+        // draw() differs on a layer (AOSP): the parent records again.
+        invalidateParentCaches();
+        invalidateInternal(true);
     }
     public final void setLeftTopRightBottom(int p0, int p1, int p2, int p3) {
         setFrame(p0, p1, p2, p3);
     }
-    public void setNestedScrollingEnabled(boolean p0) {
-        mNestedScrollingEnabled = p0;
+    public void setNestedScrollingEnabled(boolean enabled) {
+        if (!enabled) {
+            stopNestedScroll();
+        }
+        mNestedScrollingEnabled = enabled;
     }
     public void setNextClusterForwardId(int nextClusterForwardId) {
         mNextClusterForwardId = nextClusterForwardId;
@@ -5807,7 +6783,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setOutlineAmbientShadowColor(int color) {
         if (mAmbientShadowColor != color) {
             mAmbientShadowColor = color;
-            invalidate();
+            invalidateViewProperty();
         }
     }
     public void setOutlineProvider(android.view.ViewOutlineProvider provider) {
@@ -5835,7 +6811,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setOutlineSpotShadowColor(int color) {
         if (mSpotShadowColor != color) {
             mSpotShadowColor = color;
-            invalidate();
+            invalidateViewProperty();
         }
     }
     public void setOverScrollMode(int p0) {
@@ -5887,12 +6863,16 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
     }
     public void setRotationX(float p0) {
-        mRotationX = p0;
-        invalidateViewProperty();
+        if (mRotationX != p0) {
+            mRotationX = p0;
+            invalidateViewProperty();
+        }
     }
     public void setRotationY(float p0) {
-        mRotationY = p0;
-        invalidateViewProperty();
+        if (mRotationY != p0) {
+            mRotationY = p0;
+            invalidateViewProperty();
+        }
     }
     public void setSaveEnabled(boolean p0) {
         mSaveEnabled = p0;
@@ -5915,14 +6895,14 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setScreenReaderFocusable(boolean p0) {
         accessibility().screenReaderFocusable = p0;
     }
-    public void setScrollBarDefaultDelayBeforeFade(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setScrollBarDefaultDelayBeforeFade(int)");
+    public void setScrollBarDefaultDelayBeforeFade(int scrollBarDefaultDelayBeforeFade) {
+        getScrollCache().scrollBarDefaultDelayBeforeFade = scrollBarDefaultDelayBeforeFade;
     }
-    public void setScrollBarFadeDuration(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#setScrollBarFadeDuration(int)");
+    public void setScrollBarFadeDuration(int scrollBarFadeDuration) {
+        getScrollCache().scrollBarFadeDuration = scrollBarFadeDuration;
     }
     public void setScrollBarSize(int scrollBarSize) {
-        mScrollBarSize = scrollBarSize;
+        getScrollCache().scrollBarSize = scrollBarSize;
     }
     public void setScrollBarStyle(int p0) {
         mScrollBarStyle = p0;
@@ -5938,13 +6918,72 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         // Only matters for resizing around a soft keyboard, which a desktop does not show.
         mScrollContainer = p0;
     }
-    public void setScrollIndicators(int p0) {
-        mScrollIndicators = p0;
+    public void setScrollIndicators(int indicators) {
+        setScrollIndicators(indicators, SCROLL_INDICATORS_MASK);
     }
-    public void setScrollIndicators(int p0, int p1) {
-        mScrollIndicators = (mScrollIndicators & ~p1) | (p0 & p1);
+    /** AOSP: the indicators in {@code mask} set to {@code indicators}'s. */
+    public void setScrollIndicators(int indicators, int mask) {
+        mask &= SCROLL_INDICATORS_MASK;
+        final int updated = (indicators & mask) | (mScrollIndicators & ~mask);
+        if (mScrollIndicators != updated) {
+            mScrollIndicators = updated;
+            if ((indicators & mask) != 0) {
+                initializeScrollIndicators();
+            }
+            invalidate();
+        }
     }
-    public void setScrollbarFadingEnabled(boolean p0) {
+
+    /** AOSP: a 1 dp foreground-colored rectangle, the framework's scroll indicator. */
+    private void initializeScrollIndicators() {
+        if (mScrollIndicatorDrawable == null) {
+            final int id = droiduin.view.PrivateRes.id(mResources, "drawable",
+                    "scroll_indicator_material");
+            if (id != 0) {
+                mScrollIndicatorDrawable = mContext.getDrawable(id);
+            }
+        }
+    }
+
+    /**
+     * AOSP {@code onDrawScrollIndicators}: each enabled indicator along its edge while the view
+     * can scroll that way.
+     */
+    private void onDrawScrollIndicators(Canvas c) {
+        final android.graphics.drawable.Drawable dr = mScrollIndicatorDrawable;
+        if (mScrollIndicators == 0 || dr == null || mAttachInfo == null) {
+            return;
+        }
+        final int h = dr.getIntrinsicHeight();
+        final int w = dr.getIntrinsicWidth();
+        final int left = mScrollX;
+        final int right = mScrollX + mRight - mLeft;
+        final int top = mScrollY;
+        final int bottom = mScrollY + mBottom - mTop;
+        if ((mScrollIndicators & SCROLL_INDICATOR_TOP) != 0 && canScrollVertically(-1)) {
+            dr.setBounds(left, top, right, top + h);
+            dr.draw(c);
+        }
+        if ((mScrollIndicators & SCROLL_INDICATOR_BOTTOM) != 0 && canScrollVertically(1)) {
+            dr.setBounds(left, bottom - h, right, bottom);
+            dr.draw(c);
+        }
+        // LTR: start is left, end is right.
+        if ((mScrollIndicators & (SCROLL_INDICATOR_LEFT | SCROLL_INDICATOR_START)) != 0
+                && canScrollHorizontally(-1)) {
+            dr.setBounds(left, top, left + w, bottom);
+            dr.draw(c);
+        }
+        if ((mScrollIndicators & (SCROLL_INDICATOR_RIGHT | SCROLL_INDICATOR_END)) != 0
+                && canScrollHorizontally(1)) {
+            dr.setBounds(right - w, top, right, bottom);
+            dr.draw(c);
+        }
+    }
+    public void setScrollbarFadingEnabled(boolean fadeScrollbars) {
+        final ScrollabilityCache cache = getScrollCache();
+        cache.fadeScrollBars = fadeScrollbars;
+        cache.state = fadeScrollbars ? ScrollabilityCache.OFF : ScrollabilityCache.ON;
     }
     public void setSoundEffectsEnabled(boolean p0) {
         mSoundEffectsEnabled = p0;
@@ -5957,8 +6996,24 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         ViewAccessibility.notifyStateChanged(this,
                 android.view.accessibility.AccessibilityEvent.CONTENT_CHANGE_TYPE_STATE_DESCRIPTION);
     }
-    public void setStateListAnimator(android.animation.StateListAnimator p0) {
-        mStateListAnimator = p0;
+    /**
+     * Runs {@code stateListAnimator} on this view's drawable state changes (AOSP): a Button's
+     * resting elevation and press lift, an app bar's shadow.
+     */
+    public void setStateListAnimator(android.animation.StateListAnimator stateListAnimator) {
+        if (mStateListAnimator == stateListAnimator) {
+            return;
+        }
+        if (mStateListAnimator != null) {
+            mStateListAnimator.setTarget(null);
+        }
+        mStateListAnimator = stateListAnimator;
+        if (stateListAnimator != null) {
+            stateListAnimator.setTarget(this);
+            if (isAttachedToWindow()) {
+                stateListAnimator.setState(getDrawableState());
+            }
+        }
     }
     public void setSupplementalDescription(CharSequence p0) {
         throw new droiduin.NotImplemented("android.view.View#setSupplementalDescription(java.lang.CharSequence)");
@@ -5997,8 +7052,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     /** The visibility without a layout or listeners, as transitions set it (AOSP). */
     public void setTransitionVisibility(int p0) {
         mViewFlags = (mViewFlags & ~F_VISIBILITY_MASK) | (p0 & F_VISIBILITY_MASK);
-        // Redrawn by the parent; an ancestor's layer must record it again.
-        invalidateViewProperty();
+        // The parent's recording draws the view, or no longer does.
+        if (mParent instanceof View) {
+            ((View) mParent).invalidateInternal(true);
+        }
     }
     public void setTranslationZ(float p0) {
         if (mTranslationZ != p0) {
@@ -6006,20 +7063,41 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             invalidateViewProperty();
         }
     }
-    public void setVerticalFadingEdgeEnabled(boolean p0) {
-        // Kept for the getter; fading edges are not drawn.
-        mVerticalFadingEdge = p0;
+    public void setVerticalFadingEdgeEnabled(boolean verticalFadingEdgeEnabled) {
+        if (verticalFadingEdgeEnabled) {
+            getScrollCache();
+        }
+        mVerticalFadingEdge = verticalFadingEdgeEnabled;
     }
     public void setVerticalScrollBarEnabled(boolean p0) {
         mVerticalScrollBar = p0;
     }
-    public void setVerticalScrollbarPosition(int p0) {
+    public void setVerticalScrollbarPosition(int position) {
+        mVerticalScrollbarPosition = position;
     }
     public void setVerticalScrollbarThumbDrawable(android.graphics.drawable.Drawable drawable) {
-        mVerticalThumb = drawable;
+        scrollBar().setVerticalThumbDrawable(drawable);
     }
     public void setVerticalScrollbarTrackDrawable(android.graphics.drawable.Drawable drawable) {
-        mVerticalTrack = drawable;
+        scrollBar().setVerticalTrackDrawable(drawable);
+    }
+
+    /** The scroll bar drawable, made on first use (AOSP). */
+    private android.widget.ScrollBarDrawable scrollBar() {
+        final ScrollabilityCache cache = getScrollCache();
+        if (cache.scrollBar == null) {
+            cache.scrollBar = new android.widget.ScrollBarDrawable();
+            cache.scrollBar.setState(getDrawableState());
+            cache.scrollBar.setCallback(this);
+        }
+        return cache.scrollBar;
+    }
+
+    private ScrollabilityCache getScrollCache() {
+        if (mScrollCache == null) {
+            mScrollCache = new ScrollabilityCache(ViewConfiguration.get(mContext), this);
+        }
+        return mScrollCache;
     }
     public void setViewTranslationCallback(android.view.translation.ViewTranslationCallback p0) {
         mViewTranslationCallback = p0;
@@ -6075,11 +7153,41 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         android.util.Log.w(VIEW_LOG_TAG, "Unable to initiate drag: drag and drop is not supported");
         return false;
     }
-    public boolean startNestedScroll(int p0) {
-        // No nested scrolling parents: ViewParent nested scrolling is not dispatched.
+    /**
+     * AOSP: finds the nearest ancestor that takes a nested scroll along {@code axes}
+     * ({@link ViewParent#onStartNestedScroll}); true when one did (or one already has).
+     */
+    public boolean startNestedScroll(int axes) {
+        if (hasNestedScrollingParent()) {
+            return true;
+        }
+        if (isNestedScrollingEnabled()) {
+            ViewParent p = getParent();
+            View child = this;
+            while (p != null) {
+                try {
+                    if (p.onStartNestedScroll(child, this, axes)) {
+                        mNestedScrollingParent = p;
+                        p.onNestedScrollAccepted(child, this, axes);
+                        return true;
+                    }
+                } catch (AbstractMethodError e) {
+                    android.util.Log.e(VIEW_LOG_TAG, "ViewParent " + p + " does not implement "
+                            + "interface method onStartNestedScroll", e);
+                }
+                if (p instanceof View) {
+                    child = (View) p;
+                }
+                p = p.getParent();
+            }
+        }
         return false;
     }
     public void stopNestedScroll() {
+        if (mNestedScrollingParent != null) {
+            mNestedScrollingParent.onStopNestedScroll(this);
+            mNestedScrollingParent = null;
+        }
     }
     /** AOSP: this view's local space to window space, ancestors' scroll and transforms included. */
     public void transformMatrixToGlobal(android.graphics.Matrix p0) {

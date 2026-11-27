@@ -1497,10 +1497,6 @@ public class Switch extends CompoundButton {
         return Switch.class.getName();
     }
 
-    private boolean isLayoutRtl() {
-        return getLayoutDirection() == LAYOUT_DIRECTION_RTL;
-    }
-
     private static final FloatProperty<Switch> THUMB_POS = new FloatProperty<Switch>("thumbPos") {
         @Override
         public Float get(Switch object) {

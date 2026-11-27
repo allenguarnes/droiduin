@@ -1,10 +1,26 @@
 //! Render nodes and Z: `DRAW_RENDER_NODE` (the node's prologue in the drawing list's context,
-//! then its list with fresh paint slots, or through its kept layer), reorder sections (`REORDER_BEGIN`/`REORDER_END`,
-//! nodes sorted by Z as hwui's reorder barriers draw them) and elevation shadows
-//! (`DRAW_SHADOW`).
+//! then its list with fresh paint slots, or through its kept layer), reorder sections
+//! (`REORDER_BEGIN`/`REORDER_END`, nodes sorted by Z as hwui's reorder barriers draw them),
+//! elevation shadows (`DRAW_SHADOW`) and backward projection (`PROJECTION`).
+//!
+//! A section's casters (nodes of positive Z) draw as hwui's `EndReorderBarrierDrawable`:
+//! shadows and casters mostly in Z order, but the shadows of casters whose Z is within
+//! [`SHADOW_DELTA`] of the previous one draw together, before those casters, so neither
+//! of two adjacent cards at the same elevation shades the other.
+//!
+//! Projection follows hwui's `RenderNodeDrawable`: a node marked to project backwards (a
+//! borderless ripple's background node) is not drawn where it is recorded. Instead, a list
+//! that draws a projection receiver (a view's background node) and has such nodes below its
+//! direct children draws them right after that receiver, under the list's own matrix and
+//! clipped to its node's outline: the ripple of a toolbar icon spreads over the toolbar's
+//! background, not cut to the icon. Finding where a projected node sits takes the recorded
+//! matrices of the nodes between, which replay learns by walking those lists' ops on a canvas
+//! with no pixels ([`Replayer::walk`]), only on frames that have projected nodes.
+
+use std::mem;
 
 use skia_safe::utils::shadow_utils::{self, ShadowFlags};
-use skia_safe::{Canvas, Color, M44, Matrix, Path, Point, Point3, RRect};
+use skia_safe::{Canvas, ClipOp, Color, M44, Matrix, Path, Point, Point3, RRect, Rect};
 
 use super::reader::{Bad, R, Reader, pick, read_path};
 use super::{List, MAX_DEPTH, Replayer, Scope, op};
@@ -12,11 +28,125 @@ use super::{List, MAX_DEPTH, Replayer, Scope, op};
 /// hwui's `MathUtils::isZero` tolerance for Z.
 pub(super) const Z_EPSILON: f32 = 0.001;
 
+/// hwui's `SHADOW_DELTA`: casters this close in Z cast their shadows together.
+const SHADOW_DELTA: f32 = 0.1;
+
+/// `PROJECTION` flags (`Op.java`).
+const PROJECT_BACKWARDS: i32 = 1;
+const PROJECTION_RECEIVER: i32 = 2;
+const PROJECTION_OUTLINE: i32 = 4;
+
+/// Per frame list bits of [`Projection`].
+const BACKWARDS: u8 = 1;
+const RECEIVER: u8 = 2;
+/// The list draws a projection receiver.
+const DRAWS_RECEIVER: u8 = 4;
+const VISITED: u8 = 8;
+/// Projected nodes below the list reach further up (hwui `hasBackwardProjectedNodes`).
+const PROJECTS_UP: u8 = 16;
+
+/// Side of the walk canvas; it has no pixels, so the size only bounds its clip.
+const WALK_SIDE: i32 = 1 << 20;
+
 /// A render node drawn in a reorder section: its frame list, Z and recorded matrix.
 pub(super) struct Reordered {
     target: i32,
     z: f32,
     matrix: Matrix,
+}
+
+/// What a frame projects (hwui `SkiaDisplayList::prepareListAndChildren`), worked out when a
+/// root replay starts.
+#[derive(Default)]
+pub(super) struct Projection {
+    /// Bits per frame list; empty when no node in the frame projects backwards.
+    bits: Vec<u8>,
+    /// (receiver, list): list's projected nodes draw after it draws that receiver.
+    receivers: Vec<(i32, usize)>,
+    /// A projected node is being drawn where it projects to, not where it is recorded.
+    drawing: bool,
+}
+
+impl Projection {
+    /// Works out `frame`'s projections.
+    pub(super) fn prepare(&mut self, frame: &[List]) {
+        self.bits.clear();
+        self.receivers.clear();
+        self.drawing = false;
+        if !frame
+            .iter()
+            .any(|l| projection_flags(l.prologue) & PROJECT_BACKWARDS != 0)
+        {
+            return;
+        }
+        self.bits.extend(frame.iter().map(|l| {
+            let f = projection_flags(l.prologue);
+            let mut b = 0;
+            if f & PROJECT_BACKWARDS != 0 {
+                b |= BACKWARDS;
+            }
+            if f & PROJECTION_RECEIVER != 0 {
+                b |= RECEIVER;
+            }
+            b
+        }));
+        self.visit(frame, 0, 0);
+    }
+
+    fn bits(&self, k: usize) -> u8 {
+        self.bits.get(k).copied().unwrap_or(0)
+    }
+
+    /// Visits frame list `k`; returns whether projected nodes below it reach further up.
+    fn visit(&mut self, frame: &[List], k: usize, depth: usize) -> bool {
+        if self.bits[k] & VISITED != 0 || depth >= MAX_DEPTH {
+            return self.bits[k] & PROJECTS_UP != 0;
+        }
+        self.bits[k] |= VISITED;
+        let (mut here, mut below, mut receiver) = (false, false, None);
+        for &c in frame[k].nodes {
+            let Some(c) = usize::try_from(c)
+                .ok()
+                .filter(|&c| c > 0 && c < frame.len())
+            else {
+                continue;
+            };
+            here |= self.bits[c] & BACKWARDS != 0;
+            below |= self.visit(frame, c, depth + 1);
+            if self.bits[c] & RECEIVER != 0 {
+                // hwui's receiver is the last one recorded.
+                receiver = Some(c);
+            }
+        }
+        let up = match receiver {
+            Some(r) => {
+                self.bits[k] |= DRAWS_RECEIVER;
+                if below {
+                    self.receivers.push((r as i32, k));
+                }
+                here
+            }
+            None => here || below,
+        };
+        if up {
+            self.bits[k] |= PROJECTS_UP;
+        }
+        up
+    }
+
+    /// The frame list that projects onto receiver `target` when `list` draws it.
+    fn onto(&self, target: i32, frame: &[List], list: &List) -> Option<usize> {
+        self.receivers
+            .iter()
+            .find(|&&(r, k)| r == target && std::ptr::eq(frame[k].ops, list.ops))
+            .map(|&(_, k)| k)
+    }
+}
+
+/// The alpha multipliers of the real canvas while a walk replays ops on its own.
+struct Outer {
+    alpha: f32,
+    alphas: Vec<(usize, f32)>,
 }
 
 impl Replayer {
@@ -64,15 +194,13 @@ impl Replayer {
         if result.is_ok() {
             // Stable: equal Z keeps recording order.
             section.sort_by(|a, b| a.z.total_cmp(&b.z));
-            result = self.draw_reordered(
-                &section,
-                |z| z < -Z_EPSILON,
-                false,
-                frame,
-                list,
-                canvas,
-                initial,
-            );
+            // hwui's start barrier: negative Z, without shadows.
+            for node in section.iter().take_while(|n| n.z < -Z_EPSILON) {
+                result = self.draw_reordered(node, false, frame, list, canvas, initial);
+                if result.is_err() {
+                    break;
+                }
+            }
         }
         let scope = &mut self.scopes[self.depth];
         scope.section = section;
@@ -80,25 +208,77 @@ impl Replayer {
         result
     }
 
-    /// Draws the nodes of `section` whose Z is `want`ed, each under the list's initial matrix
-    /// times its recorded one; `shadows` as `DRAW_RENDER_NODE`'s reorder flag.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn draw_reordered(
+    /// `REORDER_END` of an open section: its casters (positive Z) and their shadows, as
+    /// hwui's `EndReorderBarrierDrawable` (see the module docs).
+    pub(super) fn reorder_end(
         &mut self,
-        section: &[Reordered],
-        want: impl Fn(f32) -> bool,
-        shadows: bool,
         frame: &[List],
         list: &List,
         canvas: &Canvas,
         initial: &M44,
     ) -> R<()> {
-        for node in section.iter().filter(|n| want(n.z)) {
-            let save = canvas.save();
-            canvas.set_matrix(&M44::concat(initial, &M44::from(&node.matrix)));
-            let result = self.draw_node(frame, list, node.target, shadows, canvas, initial);
-            canvas.restore_to_count(save);
-            result?;
+        let section = std::mem::take(&mut self.scopes[self.depth].section);
+        let first = section.partition_point(|n| n.z <= Z_EPSILON);
+        let casters = &section[first..];
+        let (mut drawn, mut shadowed, mut last_z) = (0, 0, 0.0);
+        let mut result = Ok(());
+        while result.is_ok() && (shadowed < casters.len() || drawn < casters.len()) {
+            if shadowed < casters.len() {
+                let z = casters[shadowed].z;
+                if shadowed == drawn || z - last_z < SHADOW_DELTA {
+                    result =
+                        self.draw_reordered(&casters[shadowed], true, frame, list, canvas, initial);
+                    last_z = z;
+                    shadowed += 1;
+                    continue;
+                }
+            }
+            result = self.draw_reordered(&casters[drawn], false, frame, list, canvas, initial);
+            drawn += 1;
+        }
+        self.scopes[self.depth].section = section;
+        result
+    }
+
+    /// Draws `node` of a section (or only its `shadow`) under the list's initial matrix times
+    /// its recorded one.
+    fn draw_reordered(
+        &mut self,
+        node: &Reordered,
+        shadow: bool,
+        frame: &[List],
+        list: &List,
+        canvas: &Canvas,
+        initial: &M44,
+    ) -> R<()> {
+        let save = canvas.save();
+        canvas.set_matrix(&M44::concat(initial, &M44::from(&node.matrix)));
+        let result = if shadow {
+            self.draw_node_shadow(frame, node.target, canvas)
+        } else {
+            self.draw_node(frame, list, node.target, false, canvas, initial)
+        };
+        canvas.restore_to_count(save);
+        result
+    }
+
+    /// The elevation shadow of frame list `target`'s node: its prologue's transforms, then its
+    /// `DRAW_SHADOW` if it has one (hwui `EndReorderBarrierDrawable::drawShadow`).
+    fn draw_node_shadow(&mut self, frame: &[List], target: i32, canvas: &Canvas) -> R<()> {
+        let Some(node) = usize::try_from(target).ok().and_then(|i| frame.get(i)) else {
+            return Err(Bad);
+        };
+        if target == 0 || self.projection.bits(target as usize) & BACKWARDS != 0 {
+            return Ok(());
+        }
+        let mut rd = Reader {
+            buf: node.prologue,
+            pos: 0,
+        };
+        prologue_transforms(&mut rd, canvas)?;
+        if peek(&rd) == Some(op::DRAW_SHADOW) {
+            let arg = (rd.i()? as u32 >> 8) as usize;
+            draw_shadow(&mut rd, canvas, arg, true, self.light.as_ref())?;
         }
         Ok(())
     }
@@ -116,12 +296,23 @@ impl Replayer {
         if target == 0 {
             return Ok(());
         }
-        let node = usize::try_from(target)
-            .ok()
-            .and_then(|i| frame.get(i))
-            .ok_or(Bad)?;
-        if self.depth + 1 >= MAX_DEPTH {
+        let index = usize::try_from(target).map_err(|_| Bad)?;
+        let node = frame.get(index).ok_or(Bad)?;
+        let projecting = mem::replace(&mut self.projection.drawing, false);
+        let bits = self.projection.bits(index);
+        if self.depth + 1 >= MAX_DEPTH || (bits & BACKWARDS != 0 && !projecting) {
             return Ok(());
+        }
+        if !z_section && outside_clip(node.prologue, canvas) {
+            // Nothing of it shows (and it casts no shadow here): not even its prologue goes
+            // into the frame. Projection onto it still draws (hwui `forceDraw`).
+            return if bits & RECEIVER != 0
+                && let Some(k) = self.projection.onto(target, frame, list)
+            {
+                self.draw_projected(frame, k, canvas, initial)
+            } else {
+                Ok(())
+            };
         }
         let save = canvas.save();
         let mut rd = Reader {
@@ -143,14 +334,23 @@ impl Replayer {
         self.z_section = false;
         self.in_prologue = false;
         let layer = self.layer.take();
-        if result.is_ok() {
+        // hwui `RenderNodeDrawable::drawContent`: a node clipped to its bounds (the prologue's
+        // clip) wholly outside the clip draws nothing: a long scrolled list replays only the
+        // rows on screen.
+        if result.is_ok() && !canvas.is_clip_empty() {
             result = match layer {
-                Some(layer) => self.draw_layer(frame, target as usize, node, layer, canvas),
+                Some(layer) => self.draw_layer(frame, index, node, layer, canvas),
                 None => self.run_nested(frame, node, canvas),
             };
         }
         canvas.restore_to_count(save);
         self.end_alphas(canvas);
+        if result.is_ok()
+            && bits & RECEIVER != 0
+            && let Some(k) = self.projection.onto(target, frame, list)
+        {
+            result = self.draw_projected(frame, k, canvas, initial);
+        }
         result
     }
 
@@ -165,6 +365,251 @@ impl Replayer {
         self.depth -= 1;
         result
     }
+
+    /// Draws the nodes projected onto frame list `k`'s receiver, just drawn: under the list's
+    /// `initial` matrix, clipped to its node's outline (hwui `RenderNodeDrawable::forceDraw`).
+    fn draw_projected(
+        &mut self,
+        frame: &[List],
+        k: usize,
+        canvas: &Canvas,
+        initial: &M44,
+    ) -> R<()> {
+        let Some(walker) = Canvas::new((WALK_SIDE, WALK_SIDE), None) else {
+            return Ok(());
+        };
+        let save = canvas.save();
+        canvas.set_matrix(initial);
+        let mut result = projection_outline(frame[k].prologue).map(|outline| {
+            if let Some(path) = outline {
+                // hwui clips without anti-aliasing here (SkCanvas::clipPath default).
+                canvas.clip_path(&path, ClipOp::Intersect, false);
+            }
+        });
+        walker.set_matrix(initial);
+        // The walk replays ops that draw nothing; its multipliers are its own.
+        let mut outer = Outer {
+            alpha: mem::replace(&mut self.alpha, 1.0),
+            alphas: mem::take(&mut self.alphas),
+        };
+        if result.is_ok() {
+            result = self.walk(frame, k, 0, canvas, &walker, &mut outer);
+        }
+        self.alpha = outer.alpha;
+        self.alphas = outer.alphas;
+        canvas.restore_to_count(save);
+        self.end_alphas(canvas);
+        result
+    }
+
+    /// hwui `drawBackwardsProjectedNodes`: replays frame list `k` on `walker` (no pixels) to
+    /// learn its nodes' recorded matrices; nodes projecting backwards below the list's
+    /// direct children draw on `canvas` there. Paint slots one level down, as a nested list.
+    fn walk(
+        &mut self,
+        frame: &[List],
+        k: usize,
+        nest: u32,
+        canvas: &Canvas,
+        walker: &Canvas,
+        outer: &mut Outer,
+    ) -> R<()> {
+        let list = frame.get(k).ok_or(Bad)?;
+        if self.depth + 1 >= MAX_DEPTH {
+            return Ok(());
+        }
+        self.depth += 1;
+        if self.scopes.len() == self.depth {
+            self.scopes.push(Scope::default());
+        }
+        self.scopes[self.depth].defined = 0;
+        self.scopes[self.depth].in_section = false;
+        let base = walker.save();
+        let initial = walker.local_to_device();
+        let mut rd = Reader {
+            buf: list.ops,
+            pos: 0,
+        };
+        let mut result = Ok(());
+        while result.is_ok() && rd.pos < list.ops.len() {
+            result = match peek(&rd) {
+                Some(op::DRAW_RENDER_NODE) => rd
+                    .i()
+                    .and_then(|_| pick(list.nodes, rd.i()?))
+                    .and_then(|c| self.walk_node(frame, k, c, nest, canvas, walker, outer)),
+                // Nodes are walked where they are recorded, whatever their Z.
+                Some(op::REORDER_BEGIN) => rd.i().and_then(|_| rd.i()).map(drop),
+                Some(op::REORDER_END) => rd.i().and_then(|_| {
+                    let n = rd.count(40)?;
+                    rd.pos += 40 * n;
+                    Ok(())
+                }),
+                _ => self.op(&mut rd, frame, list, walker, base, &initial),
+            };
+        }
+        walker.restore_to_count(base);
+        self.depth -= 1;
+        result
+    }
+
+    /// A node met by [`Self::walk`] in frame list `k` at depth `nest`: drawn on `canvas` if it
+    /// projects backwards (not onto its own parent), then walked into unless `k` draws a
+    /// receiver of its own, which those below project onto instead.
+    #[allow(clippy::too_many_arguments)]
+    fn walk_node(
+        &mut self,
+        frame: &[List],
+        k: usize,
+        target: i32,
+        nest: u32,
+        canvas: &Canvas,
+        walker: &Canvas,
+        outer: &mut Outer,
+    ) -> R<()> {
+        let Some(index) = usize::try_from(target).ok().filter(|&i| i > 0) else {
+            return if target == 0 { Ok(()) } else { Err(Bad) };
+        };
+        let node = frame.get(index).ok_or(Bad)?;
+        if nest > 0 && self.projection.bits(index) & BACKWARDS != 0 {
+            let save = canvas.save();
+            let m = walker.local_to_device();
+            canvas.set_matrix(&m);
+            let walk_alpha = mem::replace(&mut self.alpha, outer.alpha);
+            let walk_alphas = mem::replace(&mut self.alphas, mem::take(&mut outer.alphas));
+            self.projection.drawing = true;
+            let result = self.draw_node(frame, &frame[k], target, false, canvas, &m);
+            self.projection.drawing = false;
+            canvas.restore_to_count(save);
+            self.end_alphas(canvas);
+            outer.alpha = mem::replace(&mut self.alpha, walk_alpha);
+            outer.alphas = mem::replace(&mut self.alphas, walk_alphas);
+            result?;
+        }
+        if nest == 0 || self.projection.bits(k) & DRAWS_RECEIVER == 0 {
+            let save = walker.save();
+            let mut rd = Reader {
+                buf: node.prologue,
+                pos: 0,
+            };
+            let result = prologue_transforms(&mut rd, walker)
+                .and_then(|()| self.walk(frame, index, nest + 1, canvas, walker, outer));
+            walker.restore_to_count(save);
+            result?;
+        }
+        Ok(())
+    }
+}
+
+/// The op code at the reader's position.
+fn peek(rd: &Reader) -> Option<u8> {
+    rd.buf.get(rd.pos).copied()
+}
+
+/// Whether a node's prologue clips it to a rect (its bounds) wholly outside `canvas`'s clip,
+/// under the transforms before that clip: the node would draw nothing.
+fn outside_clip(prologue: &[u8], canvas: &Canvas) -> bool {
+    let mut m = canvas.local_to_device_as_3x3();
+    let mut rd = Reader {
+        buf: prologue,
+        pos: 0,
+    };
+    let mut read = || -> R<bool> {
+        loop {
+            match peek(&rd) {
+                Some(op::PROJECTION) => {
+                    rd.i()?;
+                    skip_projection(&mut rd)?;
+                }
+                Some(op::TRANSLATE) => {
+                    rd.i()?;
+                    let p = rd.point()?;
+                    m.pre_translate(p);
+                }
+                Some(op::CONCAT) => {
+                    rd.i()?;
+                    m.pre_concat(&rd.matrix()?);
+                }
+                Some(op::CLIP_RECT) => {
+                    rd.i()?;
+                    let r = rd.rect()?;
+                    if rd.i()? != 1 || m.has_perspective() {
+                        return Ok(false);
+                    }
+                    let clip = Rect::from(canvas.device_clip_bounds().unwrap_or_default());
+                    return Ok(!m.map_rect(r).0.intersects(clip));
+                }
+                _ => return Ok(false),
+            }
+        }
+    };
+    read().unwrap_or(false)
+}
+
+/// Applies the transforms a node's prologue starts with (its position, then its matrices),
+/// stopping at its first other op.
+fn prologue_transforms(rd: &mut Reader, canvas: &Canvas) -> R<()> {
+    loop {
+        match peek(rd) {
+            Some(op::PROJECTION) => {
+                rd.i()?;
+                skip_projection(rd)?;
+            }
+            Some(op::TRANSLATE) => {
+                rd.i()?;
+                canvas.translate(rd.point()?);
+            }
+            Some(op::CONCAT) => {
+                rd.i()?;
+                canvas.concat(&rd.matrix()?);
+            }
+            _ => return Ok(()),
+        }
+    }
+}
+
+/// The flags of the `PROJECTION` op a node's prologue starts with, or 0.
+fn projection_flags(prologue: &[u8]) -> i32 {
+    match prologue.get(..8) {
+        Some(w) if w[0] == op::PROJECTION => i32::from_le_bytes([w[4], w[5], w[6], w[7]]),
+        _ => 0,
+    }
+}
+
+/// The outline a node's `PROJECTION` op carries for the nodes projected onto its list.
+fn projection_outline(prologue: &[u8]) -> R<Option<Path>> {
+    if projection_flags(prologue) & PROJECTION_OUTLINE == 0 {
+        return Ok(None);
+    }
+    let mut rd = Reader {
+        buf: prologue,
+        pos: 8,
+    };
+    read_outline(&mut rd).map(Some)
+}
+
+/// Reads past a `PROJECTION` op's words (after its header).
+pub(super) fn skip_projection(rd: &mut Reader) -> R<()> {
+    let flags = rd.i()?;
+    if flags & !(PROJECT_BACKWARDS | PROJECTION_RECEIVER | PROJECTION_OUTLINE) != 0 {
+        return Err(Bad);
+    }
+    if flags & PROJECTION_OUTLINE != 0 {
+        read_outline(rd)?;
+    }
+    Ok(())
+}
+
+/// An outline record: i kind, 0 round rect (f l t r b radius), 1 path.
+fn read_outline(rd: &mut Reader) -> R<Path> {
+    match rd.i()? {
+        0 => {
+            let r = rd.rect()?;
+            let radius = rd.f()?;
+            Ok(Path::rrect(RRect::new_rect_xy(r, radius, radius), None))
+        }
+        1 => read_path(rd),
+        _ => Err(Bad),
+    }
 }
 
 /// The Z of frame list `target`'s node (0 for none).
@@ -175,13 +620,15 @@ pub(super) fn node_z(frame: &[List], target: i32) -> f32 {
         .map_or(0.0, |l| l.z)
 }
 
-/// `DRAW_SHADOW`: the ambient and spot shadow of an outline at height `z` under a light in
-/// device space, as hwui draws elevation shadows (`SkShadowUtils::DrawShadow`, analytic for
-/// round rects). In a kept layer being rendered, `light_map` maps the light into it.
-/// Not drawn (read only) unless `draw`.
+/// `DRAW_SHADOW`: the ambient and spot shadow of an outline under a light in device space, as
+/// hwui draws elevation shadows (`SkShadowUtils::DrawShadow`, analytic for round rects). The
+/// outline is at height `z` (slot 0), or for a render node's (slot 1) on the plane
+/// `z = a·x + b·y + c` (hwui's Z parameters, tilted by 3D rotations). In a kept layer being
+/// rendered, `light_map` maps the light into it. Not drawn (read only) unless `draw`.
 pub(super) fn draw_shadow(
     rd: &mut Reader,
     canvas: &Canvas,
+    slot: usize,
     draw: bool,
     light_map: Option<&Matrix>,
 ) -> R<()> {
@@ -191,7 +638,11 @@ pub(super) fn draw_shadow(
         (light.x, light.y) = (p.x, p.y);
     }
     let light_radius = rd.f()?;
-    let z = rd.f()?;
+    let z_params = match slot {
+        0 => Point3::new(0.0, 0.0, rd.f()?),
+        1 => Point3::new(rd.f()?, rd.f()?, rd.f()?),
+        _ => return Err(Bad),
+    };
     let ambient = Color::new(rd.i()? as u32);
     let spot = Color::new(rd.i()? as u32);
     let flags = if rd.bool()? {
@@ -214,7 +665,7 @@ pub(super) fn draw_shadow(
     shadow_utils::draw_shadow(
         canvas,
         &path,
-        Point3::new(0.0, 0.0, z),
+        z_params,
         light,
         light_radius,
         ambient,
