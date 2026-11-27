@@ -286,7 +286,28 @@ public class MainActivity extends Activity {
                         AppOpsManager.OPSTR_CAMERA, uid, pkg) + " watch=" + active
                 + " op=" + AppOpsManager.permissionToOp("android.permission.CAMERA") + ","
                 + AppOpsManager.permissionToOp("android.permission.INTERNET")
-                + " unknown=" + unknown);
+                + " unknown=" + unknown + " hidden=" + hiddenOps());
+    }
+
+    /**
+     * AppOpsManager's hidden op table, by reflection as system tools (App Manager) reach it:
+     * the op count, GPS's switch op (COARSE_LOCATION), CAMERA's code from its
+     * permission and its debug name, a uid state, a mode's name.
+     */
+    private static String hiddenOps() {
+        try {
+            Class<?> c = AppOpsManager.class;
+            int camera = (int) c.getMethod("permissionToOpCode", String.class)
+                    .invoke(null, "android.permission.CAMERA");
+            return c.getField("_NUM_OP").getInt(null) + ","
+                    + c.getMethod("opToSwitch", int.class)
+                            .invoke(null, c.getField("OP_GPS").getInt(null))
+                    + "," + camera + "," + c.getMethod("opToName", int.class).invoke(null, camera)
+                    + "," + c.getField("UID_STATE_CACHED").getInt(null) + ","
+                    + c.getMethod("modeToName", int.class).invoke(null, 1);
+        } catch (ReflectiveOperationException e) {
+            return e.toString();
+        }
     }
 
     /**
