@@ -40,7 +40,9 @@ final class PackageRecord {
     private List<ManifestInfo.ComponentEntry> mServices;
     private List<ManifestInfo.ComponentEntry> mReceivers;
     private PackageSigners mSigners;
+    /** Guarded by {@link #mCodeLoaderLock}. */
     private ClassLoader mCodeLoader;
+    private final Object mCodeLoaderLock = new Object();
     private android.os.Bundle mMetaData;
     private boolean mMetaDataRead;
     private List<ManifestInfo.PropertyEntry> mProperties;
@@ -229,14 +231,19 @@ final class PackageRecord {
 
     /**
      * A loader of the package's code under the framework (Android's boot class path), made
-     * once: {@code createPackageContext} with {@code CONTEXT_INCLUDE_CODE}.
+     * once: {@code createPackageContext} with {@code CONTEXT_INCLUDE_CODE}. Making it may
+     * translate the package's code, seconds for microG's, so it holds a lock of its own: the
+     * record's would keep other threads from the package's manifest meanwhile (Maps' main
+     * thread waited on a {@code getPackageInfo} of microG while its Cronet loader was made).
      */
-    synchronized ClassLoader codeLoader() {
-        if (mCodeLoader == null) {
-            mCodeLoader = new dalvik.system.PathClassLoader(resources.apkPath(),
-                    app().nativeLibraryDir, null);
+    ClassLoader codeLoader() {
+        String libs = app().nativeLibraryDir;
+        synchronized (mCodeLoaderLock) {
+            if (mCodeLoader == null) {
+                mCodeLoader = new dalvik.system.PathClassLoader(resources.apkPath(), libs, null);
+            }
+            return mCodeLoader;
         }
-        return mCodeLoader;
     }
 
     List<ManifestInfo.ActivityEntry> activities() {
