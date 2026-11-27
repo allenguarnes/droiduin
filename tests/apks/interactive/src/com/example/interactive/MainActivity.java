@@ -31,8 +31,10 @@ import android.widget.TextView;
  * changes and the EditText's text are logged (tag {@code Clip}). With
  * {@code interactive.links}, the window shows two link TextViews at the top-left (tag
  * {@code Links}); with {@code interactive.back}, OnBackInvokedCallbacks take Back (tag
- * {@code Back}); with {@code interactive.totask}, Back moves the task to the back instead,
- * as apps do on their root screen, logs the answer and then finishes (tag {@code Back});
+ * {@code Back}); the Activity opts in to them, so Back that none of its own takes finishes it
+ * without {@code onBackPressed} (both logged, tag {@code Back}). With
+ * {@code interactive.totask}, a callback moves the task to the back instead, as apps do on
+ * their root screen, logs the answer and then finishes (tag {@code Back});
  * with {@code interactive.select}, a selectable (non-editable) TextView fills the
  * window's top-left and clipboard changes are logged (tag {@code Select}). With
  * {@code interactive.awake}, the digit keys 1 to 7 step through wake locks and
@@ -123,6 +125,18 @@ public class MainActivity extends Activity {
         }
         if (System.getProperty("interactive.back") != null) {
             registerBackCallbacks();
+        }
+        if (System.getProperty("interactive.totask") != null) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, new OnBackInvokedCallback() {
+                        @Override
+                        public void onBackInvoked() {
+                            // Apps fall back to finishing when this is refused, which loops
+                            // when their own Back handling sends them here again.
+                            Log.d("Back", "moveTaskToBack " + moveTaskToBack(true));
+                            finish();
+                        }
+                    });
         }
         if (System.getProperty("interactive.select") != null) {
             showSelectable();
@@ -683,7 +697,8 @@ public class MainActivity extends Activity {
 
     /**
      * Back goes to the high-priority callback first, which then unregisters; then to the
-     * default-priority one, which also unregisters; then Back reaches onBackPressed.
+     * default-priority one, which also unregisters; then Back reaches the Activity's default,
+     * which finishes it.
      */
     private void registerBackCallbacks() {
         final OnBackInvokedDispatcher d = getOnBackInvokedDispatcher();
@@ -731,17 +746,17 @@ public class MainActivity extends Activity {
         return super.onKeyUp(keyCode, event);
     }
 
+    /** Never called by Back here: the Activity opted in to back callbacks. */
     @Override
     public void onBackPressed() {
         Log.d("Back", "onBackPressed");
-        if (System.getProperty("interactive.totask") != null) {
-            // Apps fall back to super.onBackPressed() when this is refused, which loops when
-            // their own Back handling sends them here again.
-            Log.d("Back", "moveTaskToBack " + moveTaskToBack(true));
-            finish();
-            return;
-        }
         super.onBackPressed();
+    }
+
+    @Override
+    public void finish() {
+        Log.d("Back", "finish");
+        super.finish();
     }
 
     private void addClipboardCheck() {
