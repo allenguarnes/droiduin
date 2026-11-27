@@ -211,8 +211,6 @@ struct State {
     chrome_grab: bool,
     /// The cursor while the pointer is on window chrome (it hides the app's).
     chrome_cursor: Option<CursorIcon>,
-    /// `DROIDUIN_CAPTION=always`: title bars even where the compositor decorates.
-    caption_forced: bool,
     /// Windows whose chrome changed (`caption`), and bar clicks for `Display` to act on.
     redecorate: Vec<WindowId>,
     pending: Vec<(WindowId, Pending)>,
@@ -278,9 +276,11 @@ struct Win {
     /// A toplevel's size mode and defaults, and the lock they give its shown activity.
     policy: sizing::Policy,
     lock: sizing::Lock,
-    /// The last configure (its `forced` resolved), and whether the compositor takes answers.
+    /// The last configure (its `forced` and `chosen` resolved), whether the compositor takes
+    /// answers, and whether the user sized the window where it holds every size (Hyprland).
     proposal: Option<sizing::Proposal>,
     negotiation: sizing::Negotiation,
+    chosen: sizing::Chosen,
     /// Where the content sits while letterboxed; `size` is then the content's.
     letterbox: Option<letterbox::Letterbox>,
     /// The shown activity's shape, and whether the user rotated the window.
@@ -390,7 +390,6 @@ impl Display {
             pointer_out: false,
             chrome_grab: false,
             chrome_cursor: None,
-            caption_forced: caption::env_override() == Some(true),
             redecorate: Vec::new(),
             pending: Vec::new(),
             menu: None,
@@ -445,8 +444,8 @@ impl Display {
             dp_to_logical(size_dp.0, factor),
             dp_to_logical(size_dp.1, factor),
         );
-        let own_bar = caption::env_override()
-            .unwrap_or(policy.defaults.title_bar == settings::TitleBar::Droiduin);
+        let caption = caption::choice(policy.defaults.title_bar);
+        let own_bar = caption.is_some();
         // Until the compositor answers, assume the bar it was asked for.
         let bar = if own_bar { caption::BAR } else { 0 };
         let hints = sizing::Logical::of(lock, |dp| dp_to_logical(dp, factor))
@@ -484,8 +483,8 @@ impl Display {
             w.policy = policy;
             w.lock = lock;
             w.backdrop = backdrop;
-            if own_bar {
-                let mut decor = caption::Decor::new(title);
+            if let Some(forced) = caption {
+                let mut decor = caption::Decor::new(title, forced);
                 decor.set_label(caption::menu::bar_label(policy.mode, false));
                 w.decor = Some(decor);
             }
@@ -714,6 +713,7 @@ impl Display {
             lock: sizing::Lock::Free,
             proposal: None,
             negotiation: sizing::Negotiation::default(),
+            chosen: sizing::Chosen::default(),
             letterbox: None,
             shape: None,
             rotated: false,
@@ -1284,11 +1284,21 @@ impl State {
             || configure.is_tiled_bottom();
         let resizing = configure.is_resizing();
         let insists = !held && w.negotiation.forced(size, resizing);
+        let chosen = w.chosen.configure(
+            size,
+            resizing,
+            configure.is_tiled(),
+            configure.is_fullscreen(),
+        );
         let proposal = sizing::Proposal {
             size,
             forced: held || insists,
             resizing,
+            chosen,
         };
+        if chosen && !w.proposal.is_some_and(|p| p.chosen) && crate::run::verbose() {
+            eprintln!("I/droiduin: window {id}: sized by the user; the content takes it");
+        }
         if insists && w.proposal.is_some_and(|p| !p.forced) && crate::run::verbose() {
             eprintln!("I/droiduin: window {id}: the compositor keeps its size; letterboxing");
         }
@@ -1309,7 +1319,8 @@ impl State {
         w.configured = true;
         w.activated = configure.is_activated();
         w.maximized = configure.is_maximized();
-        w.floating = !proposal.forced;
+        // A size the user chose is worth remembering, held or not.
+        w.floating = !proposal.forced || proposal.chosen;
         self.answer(id, fit);
         self.resize(id, fit.content(), guess.unwrap_or(s.scale_120));
         if bar_was_assumed {

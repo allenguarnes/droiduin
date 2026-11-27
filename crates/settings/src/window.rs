@@ -9,7 +9,7 @@
 //! window_size = "720x960"     # dp; earlier versions wrote "phone", "tablet", ...
 //! window_mode = "ratio:9:16"  # the default mode; only written when not "auto"
 //! window_remember = "false"   # only written when off
-//! title_bar = "desktop"       # only written when not Droiduin's own
+//! title_bar = "desktop"       # or "always"; only written when not Droiduin's own
 //! back_escape = "false"       # each Back shortcut only written when off
 //! back_mouse = "false"
 //! back_alt_left = "false"
@@ -314,9 +314,13 @@ impl SizeMode {
 /// Who draws app windows' title bars.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TitleBar {
-    /// Droiduin's own, with Back and the size menu (client-side decorations).
+    /// Droiduin's own, with Back and the size menu (client-side decorations), where the
+    /// desktop lets apps decorate.
     #[default]
     Droiduin,
+    /// Droiduin's own even where the desktop insists on decorating windows itself (Hyprland,
+    /// which draws no title bar).
+    Always,
     /// The desktop's (server-side decorations); none where the desktop draws none.
     Desktop,
 }
@@ -326,6 +330,7 @@ impl TitleBar {
     pub fn key(self) -> &'static str {
         match self {
             TitleBar::Droiduin => "droiduin",
+            TitleBar::Always => "always",
             TitleBar::Desktop => "desktop",
         }
     }
@@ -333,6 +338,7 @@ impl TitleBar {
     pub fn from_key(key: &str) -> Option<TitleBar> {
         match key {
             "droiduin" => Some(TitleBar::Droiduin),
+            "always" => Some(TitleBar::Always),
             "desktop" => Some(TitleBar::Desktop),
             _ => None,
         }
@@ -465,7 +471,7 @@ mod tests {
 
     #[test]
     fn title_bars_round_trip_through_keys() {
-        for t in [TitleBar::Droiduin, TitleBar::Desktop] {
+        for t in [TitleBar::Droiduin, TitleBar::Always, TitleBar::Desktop] {
             assert_eq!(TitleBar::from_key(t.key()), Some(t));
         }
         assert_eq!(TitleBar::from_key("none"), None);

@@ -32,11 +32,13 @@ use crate::{
 /// When changes apply, said under every control here.
 const NEXT_START: &str = "Takes effect the next time the app starts.";
 
-/// The title bar choices.
-const TITLE_BARS: [(&str, &str); 2] = [
+/// The title bar choices, in [`TITLE_BAR_ORDER`].
+const TITLE_BARS: [(&str, &str); 3] = [
     ("title-bar-droiduin", "Droiduin's"),
+    ("title-bar-always", "Droiduin's, always"),
     ("title-bar-desktop", "The desktop's"),
 ];
+const TITLE_BAR_ORDER: [TitleBar; 3] = [TitleBar::Droiduin, TitleBar::Always, TitleBar::Desktop];
 
 /// The Back shortcut switches, label and description, in `BackKeys::fields`' order.
 const BACK_KEYS: [(&str, &str); 4] = [
@@ -506,8 +508,13 @@ impl Render for WindowsPage {
         let title_bar = Row::new("Title bar")
             .description(match defaults.title_bar {
                 TitleBar::Droiduin => {
-                    "Droiduin's, with Back and the size menu. Takes the app's colors and \
-                     follows dark mode."
+                    "Droiduin's, with Back and the size menu, where the desktop lets apps \
+                     draw their own. Takes the app's colors and follows dark mode."
+                }
+                TitleBar::Always => {
+                    "Droiduin's, even where the desktop wants to decorate windows itself \
+                     (Hyprland, which draws no title bar). A desktop that draws its own then \
+                     shows both."
                 }
                 TitleBar::Desktop => {
                     "The desktop's, as other apps have. Desktops that draw none (GNOME) show \
@@ -517,9 +524,11 @@ impl Render for WindowsPage {
             .control(ui::segmented(
                 "title-bar",
                 TITLE_BARS,
-                Some((defaults.title_bar == TitleBar::Desktop) as usize),
+                TITLE_BAR_ORDER
+                    .iter()
+                    .position(|&t| t == defaults.title_bar),
                 move |i, _, cx| {
-                    let t = [TitleBar::Droiduin, TitleBar::Desktop][i];
+                    let t = TITLE_BAR_ORDER[i];
                     eprintln!("hub: title bar = {}", t.key());
                     prefs.update(cx, |p, cx| {
                         p.edit_permissions(cx, |ps| ps.window_defaults.title_bar = t)
