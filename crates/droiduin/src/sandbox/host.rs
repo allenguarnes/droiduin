@@ -11,8 +11,9 @@
 //!     this app's own entry opens the URI (`crate::links`), for the same schemes `open`
 //!     takes;
 //!   - `open <uri>`: a URI of any well-formed scheme but local data and scripts (`file`,
-//!     `content`, `android.resource`, `javascript`, `data`), with `xdg-open` (or the
-//!     `droiduin.xdg_open` property), so links reach the browser, mail or another app;
+//!     `content`, `android.resource`, `javascript`, `data`), with the desktop portal's
+//!     `OpenURI`, else `xdg-open` (`crate::open_uri`; or the `droiduin.xdg_open` property),
+//!     so links reach the browser, mail or another app;
 //!   - `launch <package>`: starts an installed app the app sees (`crate::visibility`) with
 //!     `droiduin run --log`, as the hub's Launch does;
 //!   - `hub <page>`: the hub at a page (`droiduin.hub`, else the prefix's, else `PATH`'s);
@@ -95,7 +96,10 @@ use settings::{
 };
 
 use super::PROXIED;
-use crate::{Result, USAGE, dbus_proxy, file_chooser, links};
+use crate::{
+    Result, USAGE, dbus_proxy, file_chooser, links,
+    open_uri::{self, detach},
+};
 
 /// First descriptor number the host process gets its sockets at.
 const FD_BASE: i32 = 100;
@@ -620,7 +624,13 @@ impl Host {
                 if !openable(uri) {
                     return refuse("not a URI that opens on the host");
                 }
-                detach(self.prop("droiduin.xdg_open").unwrap_or("xdg-open"), &[uri])
+                match self.prop("droiduin.xdg_open") {
+                    Some(stand_in) => detach(stand_in, &[uri]),
+                    None => {
+                        open_uri::open(uri);
+                        Ok(())
+                    }
+                }
             }
             ["launch", package] => {
                 if !self.sees(package)? {
@@ -785,19 +795,6 @@ fn openable(uri: &str) -> bool {
         .iter()
         .any(|s| s.eq_ignore_ascii_case(scheme));
     well_formed && !local
-}
-
-fn detach(program: &str, args: &[&str]) -> io::Result<()> {
-    let mut child = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .env_remove("XDG_ACTIVATION_TOKEN")
-        .env_remove("DESKTOP_STARTUP_ID")
-        .process_group(0)
-        .spawn()?;
-    thread::spawn(move || child.wait());
-    Ok(())
 }
 
 #[cfg(test)]

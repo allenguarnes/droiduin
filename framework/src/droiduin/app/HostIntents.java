@@ -12,8 +12,9 @@ import android.util.Log;
  * other Android app runs in this process:
  * <ul>
  * <li>{@code ACTION_VIEW} of a URI the app's own filters don't take (they win first) opens it
- * with {@code xdg-open} (the {@code droiduin.xdg_open} property names another opener, for
- * tests). Web links resolve to the desktop's browser ({@link HostBrowser}), and
+ * on the desktop: with the desktop portal's {@code OpenURI}, else {@code xdg-open}
+ * ({@code natives/host_intents.rs}; the {@code droiduin.xdg_open} property names another
+ * opener, for tests). Web links resolve to the desktop's browser ({@link HostBrowser}), and
  * so do intents addressed to it. So do {@code ACTION_SENDTO mailto:} and
  * {@code ACTION_DIAL tel:}. The desktop routes it to whatever handles the scheme: the browser
  * for {@code http}, the mail program, or another installed Droiduin app (whose desktop entry
@@ -52,7 +53,8 @@ import android.util.Log;
  * </ul>
  * Programs start detached from the app, without the app's activation token (in the sandbox,
  * from its host process), and never in headless runs ({@code droiduin.headless}), except an
- * opener the {@code droiduin.xdg_open} property names: the test's own stand-in. Tests replace
+ * opener the {@code droiduin.xdg_open} property names, or a portal on the bus
+ * {@code DROIDUIN_PORTAL_BUS} names: the test's own stand-ins. Tests replace
  * them with properties: {@code droiduin.xdg_open} (the URI opener),
  * {@code droiduin.hub} (the hub binary; default {@code <prefix>/bin/droiduin-hub}, else
  * {@code droiduin-hub} on {@code PATH}) and {@code droiduin.desktop_settings} (the desktop's
@@ -116,13 +118,42 @@ public final class HostIntents {
             openSettings(target);
             return true;
         }
-        String uri = target.getData().toString();
-        String standIn = System.getProperty("droiduin.xdg_open");
-        String opener = standIn != null ? standIn : "xdg-open";
-        Log.i(TAG, "Opening " + uri + " with " + opener);
-        run(new String[] {"open", uri}, standIn != null, opener, uri);
+        open(target.getData().toString());
         return true;
     }
+
+    /**
+     * Opens {@code uri} on the desktop: with the {@code droiduin.xdg_open} stand-in, else
+     * through the portal or {@code xdg-open} ({@link #nativeOpenUri}; in the sandbox, its host
+     * process).
+     */
+    private static void open(String uri) {
+        String standIn = System.getProperty("droiduin.xdg_open");
+        if (standIn != null) {
+            Log.i(TAG, "Opening " + uri + " with " + standIn);
+            run(new String[] {"open", uri}, true, standIn, uri);
+            return;
+        }
+        String portalBus = System.getenv("DROIDUIN_PORTAL_BUS");
+        if ("1".equals(System.getProperty("droiduin.headless"))
+                && (portalBus == null || portalBus.isEmpty())) {
+            Log.i(TAG, "Headless: not opening " + uri);
+            return;
+        }
+        Log.i(TAG, "Opening " + uri + " on the desktop");
+        String socket = System.getenv("DROIDUIN_HOST_SOCKET");
+        if (socket != null && !socket.isEmpty()) {
+            askHost(socket, new String[] {"open", uri});
+        } else {
+            nativeOpenUri(uri);
+        }
+    }
+
+    /**
+     * Hands {@code uri} to the desktop portal's {@code OpenURI}, else (no portal) to
+     * {@code xdg-open}, in the background ({@code crate::open_uri}).
+     */
+    private static native void nativeOpenUri(String uri);
 
     private static final String SETTINGS_PREFIX = "android.settings.";
 
