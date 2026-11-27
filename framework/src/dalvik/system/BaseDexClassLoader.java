@@ -137,10 +137,15 @@ public class BaseDexClassLoader extends ClassLoader {
             if (c != null) {
                 return c;
             }
-            try {
-                return parent.loadClass(name);
-            } catch (ClassNotFoundException e) {
-                // Not the parent's: our own.
+            // The framework's loader is asked only for classes it may have: its lookup of
+            // one it lacks is slow (ClassJar.frameworkMayHave), and most are the app's.
+            final ClassLoader p = parent;
+            if (p != BOOT || ClassJar.frameworkMayHave(name)) {
+                try {
+                    return p.loadClass(name);
+                } catch (ClassNotFoundException e) {
+                    // Not the parent's: our own.
+                }
             }
             return findClass(name);
         }

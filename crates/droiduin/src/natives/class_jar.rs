@@ -10,6 +10,14 @@
 //! The same name index answers the loader's resource lookups (`nativeHas`), so the jar is
 //! never opened a second time for `getResource`.
 //!
+//! The VM's own class path (framework.jar and the shared libraries) gets a name index too
+//! ([`ClassPath`]), so an app class loader asks its parent, the framework's loader, only for
+//! classes it may have: the JDK's lookup of a class it lacks searches each class-path jar in
+//! interpreted `ZipFile` code and throws a `ClassNotFoundException` with the loading stack,
+//! and an app loads thousands of its own classes at startup: 2,200-2,800 before AntennaPod's
+//! and Feeder's first frames, 12-15 us each (25-43 ms a launch, release); the index's check
+//! takes ~1 us.
+//!
 //! Handles are `Box<ClassJar>` pointers. Translated jars are stored, not deflated; a
 //! deflated entry (an older jar) is inflated once and kept until the jar is closed. Names
 //! are looked up raw (UTF-8, as the translator writes them): the zip crate's decoded lookup
@@ -19,9 +27,10 @@ use std::ffi::c_void;
 use std::fs::File;
 use std::io::{Cursor, Read};
 use std::ptr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::JoinHandle;
 
-use jni::objects::{JClass, JString};
+use jni::objects::{JClass, JObjectArray, JString, JValue};
 use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jlong, jobject};
 use jni::{JNIEnv, NativeMethod};
 use zip::{CompressionMethod, ZipArchive};
@@ -63,9 +72,152 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         sig: "(JLjava/lang/String;)Z".into(),
         fn_ptr: has as *mut c_void,
     };
-    match env.register_native_methods(CLASS_JAR, &[has]) {
+    if let Err(e) = env.register_native_methods(CLASS_JAR, &[has]) {
+        return match e {
+            jni::errors::Error::JavaException => env.exception_clear(),
+            e => Err(e),
+        };
+    }
+    let may_have = NativeMethod {
+        name: "nativeFrameworkMayHave".into(),
+        sig: "(Ljava/lang/String;)Z".into(),
+        fn_ptr: framework_may_have as *mut c_void,
+    };
+    match env.register_native_methods(CLASS_JAR, &[may_have]) {
         Err(jni::errors::Error::JavaException) => env.exception_clear(),
-        r => r,
+        Err(e) => Err(e),
+        Ok(()) => {
+            ClassPath::start(env);
+            Ok(())
+        }
+    }
+}
+
+/// What the framework's class loader may hold: hashes of the `.class` entries of the VM's
+/// class path jars and of the packages of the JDK's modules, each sorted. A hash is no proof
+/// that a class is there (two names may share one); only its absence proves that it is not.
+struct ClassPath {
+    classes: Vec<u64>,
+    packages: Vec<u64>,
+}
+
+/// The index, once made; `None` when it could not be made (every class may be there).
+static CLASS_PATH: OnceLock<Option<ClassPath>> = OnceLock::new();
+/// The thread making it, started at registration: ~2 ms for framework.jar's 12,000 entries
+/// and the JDK's 1,000 packages, while the launcher starts.
+static INDEXING: Mutex<Option<JoinHandle<Option<ClassPath>>>> = Mutex::new(None);
+
+impl ClassPath {
+    fn start(env: &mut JNIEnv) {
+        let Ok(vm) = env.get_java_vm() else {
+            return;
+        };
+        let thread = std::thread::Builder::new()
+            .name("droiduin-classpath".into())
+            .spawn(move || {
+                let mut env = vm.attach_current_thread().ok()?;
+                let made = ClassPath::read(&mut env);
+                if env.exception_check().unwrap_or(false) {
+                    let _ = env.exception_clear();
+                }
+                made
+            });
+        if let Ok(t) = thread {
+            *INDEXING.lock().unwrap_or_else(|e| e.into_inner()) = Some(t);
+        }
+    }
+
+    fn read(env: &mut JNIEnv) -> Option<ClassPath> {
+        let key = env.new_string("java.class.path").ok()?;
+        let class_path = env
+            .call_static_method(
+                "java/lang/System",
+                "getProperty",
+                "(Ljava/lang/String;)Ljava/lang/String;",
+                &[JValue::Object(&key)],
+            )
+            .and_then(|v| v.l())
+            .ok()
+            .filter(|v| !v.is_null())?;
+        let class_path: String = env.get_string(&class_path.into()).ok()?.into();
+        let mut classes = Vec::new();
+        for jar in class_path.split(':').filter(|p| !p.is_empty()) {
+            let archive = File::open(jar).ok().and_then(|f| ZipArchive::new(f).ok())?;
+            classes.extend(
+                archive
+                    .file_names_raw()
+                    .filter(|n| n.ends_with(b".class"))
+                    .map(crate::jvm::fnv1a),
+            );
+        }
+        let names: JObjectArray = env
+            .call_static_method(CLASS_JAR, "modulePackages", "()[Ljava/lang/String;", &[])
+            .and_then(|v| v.l())
+            .ok()
+            .filter(|v| !v.is_null())?
+            .into();
+        let count = env.get_array_length(&names).ok()?;
+        let mut packages = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            let name = env.get_object_array_element(&names, i).ok()?;
+            let name: String = env.get_string(&name.into()).ok()?.into();
+            packages.push(crate::jvm::fnv1a(name.as_bytes()));
+        }
+        Some(ClassPath::new(classes, packages))
+    }
+
+    fn new(mut classes: Vec<u64>, mut packages: Vec<u64>) -> ClassPath {
+        classes.sort_unstable();
+        classes.dedup();
+        packages.sort_unstable();
+        packages.dedup();
+        ClassPath { classes, packages }
+    }
+
+    /// Whether the framework's loader may have class `name` (binary): its package is one of
+    /// the JDK modules', or a class-path jar may hold it.
+    fn may_have(&self, name: &str) -> bool {
+        let has =
+            |hashes: &[u64], bytes: &[u8]| hashes.binary_search(&crate::jvm::fnv1a(bytes)).is_ok();
+        if let Some(dot) = name.rfind('.')
+            && has(&self.packages, &name.as_bytes()[..dot])
+        {
+            return true;
+        }
+        let mut entry = Vec::with_capacity(name.len() + 6);
+        entry.extend(name.bytes().map(|b| if b == b'.' { b'/' } else { b }));
+        entry.extend_from_slice(b".class");
+        has(&self.classes, &entry)
+    }
+
+    fn get() -> Option<&'static ClassPath> {
+        CLASS_PATH
+            .get_or_init(|| {
+                let thread = INDEXING.lock().unwrap_or_else(|e| e.into_inner()).take();
+                thread.and_then(|t| t.join().ok()).flatten()
+            })
+            .as_ref()
+    }
+}
+
+/// Whether the framework's class loader may have class `name` (binary name); true when
+/// unknown.
+extern "system" fn framework_may_have<'l>(
+    env: JNIEnv<'l>,
+    _: JClass<'l>,
+    name: JString<'l>,
+) -> jboolean {
+    let Some(index) = ClassPath::get() else {
+        return JNI_TRUE;
+    };
+    // SAFETY: the native's signature makes `name` a `java.lang.String`.
+    let Ok(name) = (unsafe { env.get_string_unchecked(&name) }) else {
+        return JNI_TRUE;
+    };
+    if index.may_have(&String::from(name)) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
     }
 }
 
@@ -203,5 +355,27 @@ extern "system" fn close<'l>(_: JNIEnv<'l>, _: JClass<'l>, handle: jlong) {
     if handle != 0 {
         // SAFETY: `handle` came from `open` and is closed once.
         drop(unsafe { Box::from_raw(handle as *mut ClassJar) });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn class_path_misses_only_classes_it_lacks() {
+        let index = ClassPath::new(
+            vec![
+                crate::jvm::fnv1a(b"android/app/Activity.class"),
+                crate::jvm::fnv1a(b"Top.class"),
+            ],
+            vec![crate::jvm::fnv1a(b"java.lang")],
+        );
+        assert!(index.may_have("android.app.Activity"));
+        assert!(index.may_have("Top"));
+        assert!(index.may_have("java.lang.Anything"));
+        assert!(!index.may_have("android.app.Fragment"));
+        assert!(!index.may_have("com.example.Activity"));
+        assert!(!index.may_have("java.lang.reflect.Proxy2"));
     }
 }

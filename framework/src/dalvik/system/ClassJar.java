@@ -44,6 +44,27 @@ final class ClassJar {
         return nativeHas(mHandle, name);
     }
 
+    /**
+     * Whether the framework's class loader ({@link BaseDexClassLoader#BOOT}) may have class
+     * {@code name} (binary): its package is one of the JDK's modules, or a jar of the VM's
+     * class path may hold it. False only when that loader has no such class, so asking it
+     * would only throw {@code ClassNotFoundException}, after searching each class-path jar
+     * in interpreted code (12-15 us a class; 2,200-2,800 app classes before AntennaPod's and
+     * Feeder's first frames: 25-43 ms). This check takes ~1 us.
+     */
+    static boolean frameworkMayHave(String name) {
+        return nativeFrameworkMayHave(name);
+    }
+
+    /** The packages of the JDK's modules (the boot layer's), for the native index. */
+    private static String[] modulePackages() {
+        java.util.ArrayList<String> all = new java.util.ArrayList<>(2048);
+        for (Module m : ModuleLayer.boot().modules()) {
+            all.addAll(m.getPackages());
+        }
+        return all.toArray(new String[0]);
+    }
+
     /** Created on first use: its thread costs ~2 ms of app start. */
     private static final class Cleaning {
         static final Cleaner CLEANER = Cleaner.create();
@@ -56,4 +77,6 @@ final class ClassJar {
     private static native boolean nativeHas(long handle, String entry);
 
     private static native void nativeClose(long handle);
+
+    private static native boolean nativeFrameworkMayHave(String name);
 }
