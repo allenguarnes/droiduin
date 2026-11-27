@@ -61,7 +61,12 @@ public final class Launcher {
     private final Handler mMain;
     /** {@code android:configChanges}: changes the Activity handles without a relaunch. */
     private final int mConfigChanges;
-    /** The configuration the current Activity was created with or last told about. */
+    /**
+     * The system's configuration (settings and window, {@link #systemConfiguration}) the
+     * current Activity was created with or last told about. Changes are looked for in it, not
+     * in the Resources' configuration: what the app sets there itself (its own locale through
+     * {@code Resources.updateConfiguration}) is no system change, so no relaunch, as on Android.
+     */
     private final android.content.res.Configuration mConfig =
             new android.content.res.Configuration();
     private Activity mActivity;
@@ -385,7 +390,7 @@ public final class Launcher {
                 .getDeclaredConstructor().newInstance();
         mActivity = activity;
         activityContext.setOuterContext(activity);
-        mConfig.setTo(mResources.get().getConfiguration());
+        mConfig.setTo(systemConfiguration());
         // finish() only requests the teardown; the task runs it from the loop, after the
         // caller returns. Inner classes, not lambdas: bootstrapping capturing lambdas costs
         // milliseconds at startup.
@@ -464,8 +469,8 @@ public final class Launcher {
         if (activity == null || activity.isFinishing()) {
             return;
         }
-        android.content.res.Configuration config = mResources.get().getConfiguration();
-        int diff = mConfig.diff(config) | extra;
+        android.content.res.Configuration system = systemConfiguration();
+        int diff = mConfig.diff(system) | extra;
         if (diff == 0) {
             return;
         }
@@ -483,11 +488,16 @@ public final class Launcher {
             relaunch(diff);
             return;
         }
-        mConfig.setTo(config);
+        mConfig.setTo(system);
         if ((diff & ~mConfigChanges) == 0) {
             mAccess.performConfigurationChanged(activity, new android.content.res.Configuration(
-                    config));
+                    mResources.get().getConfiguration()));
         }
+    }
+
+    /** The configuration the system gives the window now: settings and window metrics. */
+    private android.content.res.Configuration systemConfiguration() {
+        return droiduin.res.AppResources.configuration(mResources.get().getDisplayMetrics());
     }
 
     /** Saves, destroys and recreates the Activity in the same window (AOSP relaunch). */

@@ -14,7 +14,8 @@ import android.widget.TextView;
 /**
  * Saved-state check: each Button click counts (kept in the instance state Bundle) and appends
  * an "x" to the EditText (kept by the EditText's own saved state). Every onCreate logs the
- * restored values, the inflated layout's orientation, the density and the retained object.
+ * restored values, the inflated layout's orientation, the density, the app's own locale (set
+ * on its Resources at the first create) and the retained object.
  */
 public class MainActivity extends Activity {
     private int clicks;
@@ -26,6 +27,14 @@ public class MainActivity extends Activity {
         setContentView(R.layout.activity_main);
         if (savedInstanceState != null) {
             clicks = savedInstanceState.getInt("clicks");
+        } else {
+            // An app's own language, set on its Resources as many apps do: window size and
+            // density changes keep it.
+            android.content.res.Resources app = getApplicationContext().getResources();
+            android.content.res.Configuration c =
+                    new android.content.res.Configuration(app.getConfiguration());
+            c.setLocale(java.util.Locale.FRANCE);
+            app.updateConfiguration(c, app.getDisplayMetrics());
         }
         edit = (EditText) findViewById(R.id.edit);
         edit.addTextChangedListener(new TextWatcher() {
@@ -70,6 +79,8 @@ public class MainActivity extends Activity {
         Log.d("State", "create saved=" + (savedInstanceState != null)
                 + " layout=" + ((TextView) findViewById(R.id.orientation)).getText()
                 + " density=" + getResources().getDisplayMetrics().density
+                + " locale=" + getApplicationContext().getResources().getConfiguration()
+                        .getLocales().get(0).toLanguageTag()
                 + " clicks=" + clicks + " edit=" + edit.getText()
                 + " retained=" + getLastNonConfigurationInstance()
                 + " check=" + checked(R.id.check) + " switch=" + checked(R.id.sw)

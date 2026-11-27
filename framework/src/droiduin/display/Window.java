@@ -812,7 +812,8 @@ public final class Window extends Surface implements FrameSink {
             m.xdpi = m.ydpi = DisplayMetrics.DENSITY_DEFAULT * density;
             m.widthPixels = width;
             m.heightPixels = height;
-            mResources.updateConfiguration(AppResources.configuration(m), m);
+            mResources.updateConfiguration(
+                    AppResources.windowConfiguration(mResources.getConfiguration(), m), m);
             if (mRoot != null && mConfigurationCallback != null) {
                 mConfigurationCallback.run();
             }
