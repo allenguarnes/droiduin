@@ -18,7 +18,9 @@
 //! input (the main thread's pointer sees the prompt's surface as no window of its own).
 //!
 //! The watchdog reads the socket like the subsurface producers do: it polls before reading,
-//! and wakes the main thread after a read, which may have queued events for it.
+//! and wakes the main thread after a read, which may have queued events for it. It looks at
+//! the clocks every [`TICK_MS`] only while a close is pending or a prompt is shown; otherwise
+//! it sleeps until an event, or a close the main thread reports, wakes it.
 //!
 //! Force quit needs the watchdog itself to run, and nothing in the process can promise that:
 //! the whole process may be frozen (stopped, or ptrace-suspended while a crash reporter
@@ -65,7 +67,7 @@ use super::{
 
 /// How long after a close an app that is still there gets the prompt.
 pub(super) const CLOSE_GRACE: Duration = Duration::from_secs(5);
-/// How often the watchdog looks at the clocks when nothing happens.
+/// How often the watchdog looks at the clocks while a close is pending or a prompt shown.
 const TICK_MS: i32 = 200;
 /// `BTN_LEFT`.
 const BTN_LEFT: u32 = 0x110;
@@ -85,6 +87,8 @@ pub(super) struct Hang {
 struct Shared {
     prompts: Mutex<Prompts>,
     stall: Stall,
+    /// Signalled when a close is reported, to start the watchdog's clock.
+    wake: OwnedFd,
 }
 
 impl Shared {
@@ -146,6 +150,7 @@ impl Hang {
         let shared = Arc::new(Shared {
             prompts: Mutex::new(Prompts::default()),
             stall,
+            wake: reader::eventfd().ok()?,
         });
         let stop = reader::eventfd().ok()?;
         let watch = Watch {
@@ -263,6 +268,7 @@ impl Hang {
         let mut p = self.shared.lock();
         if p.close.is_none_or(|(w, _)| w != id) {
             p.close = Some((id, Instant::now()));
+            reader::signal(&self.shared.wake);
         }
     }
 }
@@ -296,7 +302,7 @@ fn run(conn: &Connection, mut queue: EventQueue<Watch>, mut watch: Watch, stop: 
             eprintln!("W/droiduin: not-responding prompt stopped: {e}");
             return;
         }
-        watch.tick();
+        let timeout = watch.tick();
         let _ = conn.flush();
         let Some(guard) = queue.prepare_read() else {
             continue; // events arrived meanwhile: dispatch them first
@@ -312,11 +318,19 @@ fn run(conn: &Connection, mut queue: EventQueue<Watch>, mut watch: Watch, stop: 
                 events: libc::POLLIN,
                 revents: 0,
             },
+            libc::pollfd {
+                fd: watch.shared.wake.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
         ];
-        // SAFETY: two valid pollfds over open fds (the socket lives as long as `conn`).
-        let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, TICK_MS) };
+        // SAFETY: three valid pollfds over open fds (the socket lives as long as `conn`).
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), 3, timeout) };
         if fds[1].revents != 0 {
             return; // dropping the guard cancels the read
+        }
+        if fds[2].revents != 0 {
+            reader::drain(&watch.shared.wake);
         }
         if n > 0 && fds[0].revents != 0 {
             match guard.read() {
@@ -333,8 +347,10 @@ fn run(conn: &Connection, mut queue: EventQueue<Watch>, mut watch: Watch, stop: 
 
 impl Watch {
     /// Looks at the clocks: a close past its grace brings up the prompt, a stall that ended
-    /// hides a busy one, and a shown prompt follows its window's size.
-    fn tick(&mut self) {
+    /// hides a busy one, and a shown prompt follows its window's size. Returns the `poll`
+    /// timeout until the next look: [`TICK_MS`] while a close is pending or a prompt shown,
+    /// none (-1) otherwise.
+    fn tick(&mut self) -> i32 {
         let mut p = self.shared.lock();
         if p.shown.is_none()
             && let Some((window, at)) = p.close
@@ -357,8 +373,14 @@ impl Watch {
         }
         let closing =
             p.close.is_some() || p.shown.as_ref().is_some_and(|s| s.reason == Reason::Close);
+        let shown = p.shown.is_some();
         drop(p);
         self.tell_supervisor(closing);
+        if shown || self.closing.is_some() {
+            TICK_MS
+        } else {
+            -1
+        }
     }
 
     /// Keeps the supervisor's view of a pending close current (see the module docs).
