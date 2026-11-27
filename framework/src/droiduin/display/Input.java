@@ -23,6 +23,9 @@ import droiduin.view.ViewRoot;
  * {@code CALLBACK_INPUT}); any other event dispatches a waiting batch first. A fast mouse
  * (500 Hz) used to cost a dispatch through the whole tree per motion: one per frame cut the
  * main thread's time in a Compose list's drags by 20-30% (Read You, release, interleaved runs).
+ * A window whose views asked for unbatched input ({@code View.requestUnbufferedDispatch}:
+ * games, drawing apps, Flutter) gets each motion as it arrives instead
+ * ({@link ViewRoot#unbufferedDispatch}).
  *
  * <ul>
  *   <li>Pointer: as Android's cursor input mapper, the first pressed button starts a
@@ -272,7 +275,9 @@ final class Input {
                     InputDevice.SOURCE_MOUSE, 0);
             mBatchRoot = root;
         }
-        if (!mFlushPosted) {
+        if (root.unbufferedDispatch(InputDevice.SOURCE_MOUSE)) {
+            flushMotion();
+        } else if (!mFlushPosted) {
             mFlushPosted = true;
             Frames.current().post(Frames.CALLBACK_INPUT, mFlushBatch, null, 0);
         }

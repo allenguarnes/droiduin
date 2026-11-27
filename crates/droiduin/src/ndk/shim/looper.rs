@@ -5,10 +5,13 @@
 //! callback returning 0 unregisters its fd.
 //!
 //! A thread gets its looper from `ALooper_prepare` (kept in a thread-local that holds one
-//! reference until the thread exits). The Java main thread's looper is made by
-//! [`prepare_main`] when a `NativeActivity` starts: its epoll fd is watched by the main
-//! `MessageQueue`'s own loop, which runs [`dispatch_current`] when it is readable, so its
-//! callbacks run on the main thread between Java messages, as on Android.
+//! reference until the thread exits). On Android a thread that runs a Java `Looper` (the
+//! main thread, a `HandlerThread`) has its native looper already, the one its
+//! `MessageQueue` polls: `ALooper_forThread` returns it. Here such a thread gets one on
+//! first use ([`java_thread_looper`]): its epoll fd is watched by the thread's
+//! `MessageQueue` loop, which runs [`dispatch_current`] when it is readable, so its
+//! callbacks run on that thread between Java messages, as on Android. Flutter's engine runs
+//! Dart on the main thread this way (its platform task runner is an `ALooper` timerfd).
 //!
 //! Spec reference: NDK `android/looper.h` @ android-15.0.0_r36.
 
@@ -427,12 +430,50 @@ fn prepare_current(allow_non_callbacks: bool) -> *const Looper {
     })
 }
 
-/// The Java main thread's looper (callbacks only), made now if needed: returns its epoll
-/// fd for the main `MessageQueue` to watch.
-pub(super) fn prepare_main() -> Option<RawFd> {
+/// The calling thread's looper, or, on a thread that runs a Java `Looper` and has none
+/// yet, a new one (callbacks only, as a Java looper's native looper) watched by the
+/// thread's `MessageQueue`; null on other threads.
+pub(super) fn java_thread_looper() -> *const Looper {
+    let l = current();
+    if !l.is_null() {
+        return l;
+    }
+    let (Some(vm), Some(p)) = (super::android::VM.get(), super::platform()) else {
+        return ptr::null();
+    };
+    // A thread the JVM doesn't know runs no Java Looper.
+    let Ok(mut env) = vm.get_env() else {
+        return ptr::null();
+    };
+    let has_looper = env
+        .call_static_method(
+            "android/os/Looper",
+            "myLooper",
+            "()Landroid/os/Looper;",
+            &[],
+        )
+        .and_then(|l| l.l())
+        .map(|l| !l.is_null());
+    match has_looper {
+        Ok(true) => {}
+        Ok(false) => return ptr::null(),
+        Err(_) => {
+            let _ = env.exception_clear();
+            return ptr::null();
+        }
+    }
     let l = prepare_current(false);
     // SAFETY: the thread-local's live looper.
-    (!l.is_null()).then(|| unsafe { (*l).epoll.as_raw_fd() })
+    if !l.is_null()
+        && !(p.watch_looper_fd)(
+            &mut env,
+            unsafe { (*l).epoll.as_raw_fd() },
+            dispatch_current,
+        )
+    {
+        eprintln!("W/droiduin: ALooper: the thread's MessageQueue can't watch its looper");
+    }
+    l
 }
 
 /// Runs the calling thread's ready callbacks without waiting (the main `MessageQueue` saw
@@ -453,10 +494,14 @@ pub(super) unsafe fn looper<'a>(l: *const c_void) -> &'a Looper {
 }
 
 extern "C" fn for_thread() -> *const Looper {
-    current()
+    java_thread_looper()
 }
 
 extern "C" fn prepare(opts: c_int) -> *const Looper {
+    let l = java_thread_looper();
+    if !l.is_null() {
+        return l;
+    }
     prepare_current(opts & PREPARE_ALLOW_NON_CALLBACKS != 0)
 }
 
