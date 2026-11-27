@@ -84,6 +84,9 @@ javac --release 21 -XDstringConcat=inline -encoding UTF-8 -implicit:none -Xmaxer
 # Service registrations (e.g. the lenient charset name provider) ship in the jar as-is.
 cp -R framework/src/META-INF "$out/classes/"
 jar --create --file "$out/framework.jar" -C "$out/classes" .
+# The classes of the shared base archive apps map until they have their own AOT cache
+# (crates/droiduin/src/cds/base.rs).
+cp framework/aot-base.classlist "$out/"
 
 # Optional shared libraries, one jar each beside framework.jar: on an app's class path only
 # when its manifest asks (<uses-library>, see crates/droiduin/src/manifest.rs).

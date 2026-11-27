@@ -142,6 +142,8 @@ fn main() {
         Some("accounts") => accounts::run(&args[1..]),
         // Internal: `run` starts it in the background.
         Some("aot-cache") => cds::create(&args[1..]),
+        // Internal: `setup` and `run` start it in the background.
+        Some("aot-base") => cds::base::create(&args[1..]),
         Some("clear-data") => install::clear_data(&args[1..]),
         Some("demo-window") => display::demo::run(&args[1..]),
         // Internal: the framework runs it when the app's shortcuts change.

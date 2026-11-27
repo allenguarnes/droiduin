@@ -13,6 +13,10 @@
 #     started while it is being created (the lock held) waits for it and maps it.
 #     A recording run that is killed has its training data discarded (the next run records
 #     again); one that is stopped (`droiduin stop`) gets its cache.
+#     With the shared base archive's class list beside framework.jar, a launch that finds the
+#     archive missing builds it in the background; then the first run of a new cache maps
+#     it and records nothing, the second records, the third maps the cache; a framework
+#     update replaces the archive.
 #     Reinstalling keeps the data dir, the cached translation and the cache.
 #  2. two icon APKs built here from calc's resources and dex, installed concurrently (both
 #     recorded once in packages.list under its lock): an adaptive icon (color
@@ -205,12 +209,14 @@ done
 "$droiduin" list | grep -q '^com.example.calc	1.0 (1)	Calculator$' ||
     fail "list: $("$droiduin" list)"
 
-# run_calc <expected JVM start summary>: a headless run with a snapshot.
+# run_calc <expected JVM start summary> [option...]: a headless run with a snapshot.
 run_calc() {
-    log=$("$droiduin" run --framework "$fw" -J-Ddroiduin.headless=1 \
+    want=$1
+    shift
+    log=$("$droiduin" run --framework "$fw" -J-Ddroiduin.headless=1 "$@" \
         "-J-Ddroiduin.snapshot=$work/calc.png" com.example.calc 2>&1) ||
         fail "run com.example.calc: $log"
-    echo "$log" | grep -q "JVM start [0-9]* ms ($1)" || fail "run: want AOT '$1': $log"
+    echo "$log" | grep -q "JVM start [0-9]* ms ($want)" || fail "run: want AOT '$want': $log"
 }
 # wait_cache: until the detached creation has consumed the training data and let go of the
 # lock.
@@ -289,6 +295,38 @@ run_calc_until TERM
 wait_cache
 [ "$caches" != "$cache" ] || fail "a stopped recording run made no new AOT cache"
 run_calc 'AOT cache'
+
+# The shared base archive, with its class list beside framework.jar: a launch that finds it
+# missing records as before and builds it in the background. Then the first run of a new
+# cache maps it and records nothing, the next records, the one after maps the cache; a
+# framework update makes another archive, which replaces the old one.
+cp target/framework/aot-base.classlist "$fw/"
+touch "$fw/framework.jar"
+run_calc 'recording the AOT cache'
+# wait_base: until the detached build has let go of its lock; one archive.
+wait_base() {
+    flock "$fw/aot-base.lock" true
+    bases=$(find "$fw" -name 'aot-base-*')
+    [ "$(echo "$bases" | wc -w)" = 1 ] || fail "base archives: $bases; $(cat "$fw/aot-base.log")"
+}
+wait_base
+sed 's/^/  base: /' "$fw/aot-base.log"
+base=$bases
+wait_cache
+rm "$caches"
+run_calc 'no AOT cache yet: its first run; the next records it, shared base archive' -J-Xlog:cds
+echo "$log" | grep -q 'Mapped static .*(ReadOnly)' || fail "the base archive is not mapped: $log"
+echo "$log" | grep -e '^I/droiduin: JVM' | sed 's/^/  run (first): /'
+expect_gone "$app/aot.aotconf"
+[ -z "$(find "$app" -name 'aot-*.aot')" ] || fail "the first run made an AOT cache"
+run_calc 'recording the AOT cache'
+wait_cache
+run_calc 'AOT cache'
+touch "$fw/framework.jar"
+run_calc 'recording the AOT cache'
+wait_base
+[ "$bases" != "$base" ] || fail "framework.jar changed, the base archive did not"
+wait_cache
 
 # --log: the output goes to log/<pkg>.log (nothing on stderr), the run before to .log.1.
 applog=$DROIDUIN_ROOT/log/com.example.calc.log

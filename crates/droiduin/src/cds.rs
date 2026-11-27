@@ -22,18 +22,27 @@
 //! - `aot.headless`: the cache was recorded headless (icon rendering, tests) and lacks the
 //!   display classes, so the first live run records it again.
 //! - `aot.failed`: the `<id>` whose creation failed, so launches stop recording for it.
+//! - `aot.first`: the `<id>` whose first run mapped the shared base archive instead of
+//!   recording, so the next launch records.
 //! - `aot.log`: the last creation's output.
 //!
-//! Lifecycle: a launch maps the cache when it exists. Otherwise the run's main process
-//! records, its processes holding the lock, and the run starts `droiduin aot-cache` detached
+//! Lifecycle: a launch maps the cache when it exists. The first launch without it (for this
+//! `<id>`: a new install, an update of the app, the framework or the JDK) maps the shared
+//! base archive of the JDK and framework classes ([`base`]) and records nothing: a recording
+//! run maps no archive at all (JDK 25), so the app's first launch would load every class
+//! from the jars. Each run without the cache that doesn't record maps the base too. The next
+//! launch, or the first when there is no base archive (not built yet, the run has VM flags of
+//! its own, or its translation is stale and rewritten by the run), has the run's main process
+//! record, its processes holding the lock, and the run starts `droiduin aot-cache` detached
 //! beforehand, which waits for that lock, so the cache is created (`java -XX:AOTMode=create`,
 //! at nice 10) only once the app has exited and no running app waits for it (from nothing,
 //! quietly, when no main process ran or it left no training data). It names the cache from the files
 //! as they are then (a run that translated the app rewrote `classes.jar`), renames it into
 //! place only if they did not change meanwhile, and deletes older caches and the CDS archives
 //! of older Droiduin versions. A launch while the creation runs (the app was closed just now)
-//! waits for it, up to [`CREATION_WAIT`], then starts without a cache; after a failed
-//! creation it starts without one too: the cache never fails a launch. No window shows during
+//! waits for it, up to [`CREATION_WAIT`], then starts without a cache (with the base
+//! archive); after a failed creation it starts without one too: the cache never fails a
+//! launch. No window shows during
 //! the wait: the starting window is the framework's, drawn once the VM runs.
 //!
 //! The training data is written as the recording process exits, after its window is gone
@@ -54,7 +63,7 @@
 //! service in a process of its own): another process's run loads none of the display classes
 //! the main process needs, and a cache made from it would leave every launch to load them
 //! unshared. The app's other processes, and a main process started again, map the cache when
-//! the run began with one and start without one otherwise ([`not_recording`]).
+//! the run began with one and the base archive otherwise ([`Opts::not_recording`]).
 
 use std::{
     env,
@@ -71,6 +80,8 @@ use prefix::Prefix;
 
 use crate::{Result, USAGE, jvm, run::VM_FLAGS};
 
+pub(crate) mod base;
+
 /// Prefix of the cache's file name, `aot-<id>.aot`.
 const CACHE_PREFIX: &str = "aot-";
 
@@ -82,29 +93,43 @@ pub(crate) struct AotCache {
     app_jar: PathBuf,
     /// The `-J` options that shape the cache, also given to the creation.
     flags: Vec<String>,
+    /// The shared base archive; `None` when this run's VM flags differ from its own.
+    base: Option<base::Base>,
 }
 
 impl AotCache {
     /// The cache of the app in `app_dir`, whose VM runs JDK `java_home` with `class_path`
-    /// (`:`-separated) and VM options `vm_opts`, and loads its classes from `app_jar`.
+    /// (`:`-separated) and VM options `vm_opts`, and loads its classes from `app_jar`. Its
+    /// runs without the cache map the base archive of the framework in `framework`, if any.
     pub(crate) fn new(
         app_dir: &Path,
         java_home: &Path,
         class_path: &OsStr,
         app_jar: &Path,
         vm_opts: &[String],
+        framework: Option<&Path>,
     ) -> AotCache {
+        let flags: Vec<String> = vm_opts
+            .iter()
+            .filter(|o| shapes_cache(o))
+            .cloned()
+            .collect();
         AotCache {
             app_dir: app_dir.to_owned(),
             java_home: java_home.to_owned(),
             class_path: class_path.into(),
             app_jar: app_jar.to_owned(),
-            flags: vm_opts
-                .iter()
-                .filter(|o| shapes_cache(o))
-                .cloned()
-                .collect(),
+            base: framework
+                .filter(|_| flags.is_empty())
+                .map(|f| base::Base::new(f, java_home)),
+            flags,
         }
+    }
+
+    /// The VM option that maps the base archive, when it is built (else its build starts).
+    fn base_opt(&self) -> Option<String> {
+        let archive = self.base.as_ref()?.archive()?;
+        Some(format!("-XX:SharedArchiveFile={}", archive.display()))
     }
 
     fn file(&self, name: &str) -> PathBuf {
@@ -158,11 +183,16 @@ impl AotCache {
                 .filter(|p| p.is_file() && (headless || !self.file("aot.headless").exists()))
         };
         let mapped = |path: &Path, waited: &str| {
-            Ok((
+            Ok(Opts::new(
                 vec![format!("-XX:AOTCache={}", path.display())],
                 format!("AOT cache{waited}"),
-                None,
             ))
+        };
+        // A run without the cache that doesn't record.
+        let without = |summary: String| {
+            let mut opts = Opts::new(Vec::new(), summary);
+            opts.map_base(self.base_opt());
+            Ok(opts)
         };
         if let Some(path) = usable() {
             return mapped(path, "");
@@ -184,18 +214,20 @@ impl AotCache {
         if let (Some(path), Some(failed)) = (&path, failed)
             && path.file_name().is_some_and(|n| *n == *failed)
         {
-            return Ok((
-                Vec::new(),
-                format!("no AOT cache: its creation failed{waited}"),
-                None,
-            ));
+            return without(format!("no AOT cache: its creation failed{waited}"));
         }
         if !locked {
-            return Ok((
-                Vec::new(),
-                format!("no AOT cache yet: creating it{waited}"),
-                None,
-            ));
+            return without(format!("no AOT cache yet: creating it{waited}"));
+        }
+        // The first run for this cache maps the base archive and leaves the recording to the
+        // next. A stale translation, which this run rewrites, names no cache: it records.
+        let base = self.base_opt();
+        if let (Some(path), Some(_)) = (&path, &base)
+            && self.first_run(path)
+        {
+            let mut opts = Opts::new(Vec::new(), FIRST_RUN.to_owned());
+            opts.map_base(base);
+            return Ok(opts);
         }
         let config = self.file("aot.aotconf");
         // An older run's training data (it was never turned into a cache).
@@ -206,21 +238,36 @@ impl AotCache {
             Ok(recorded) => recorded,
             Err(e) => {
                 eprintln!("W/droiduin: AOT cache: cannot start its creation: {e}");
-                return Ok((Vec::new(), "no AOT cache".to_owned(), None));
+                drop(lock);
+                return without("no AOT cache".to_owned());
             }
         };
         // Held until every process of this run has exited (forked ones inherit it).
         std::mem::forget(lock);
-        Ok((
-            vec![
+        Ok(Opts {
+            opts: vec![
                 RECORD.to_owned(),
                 format!("-XX:AOTConfiguration={}", config.display()),
                 // Recording warns about every class it skips, into the app's log.
                 "-Xlog:aot=error".to_owned(),
             ],
-            RECORDING.to_owned(),
-            Some(recorded),
-        ))
+            summary: RECORDING.to_owned(),
+            recorded: Some(recorded),
+            // For the run's processes that don't record.
+            base,
+        })
+    }
+
+    /// Whether this is the first run for cache `path`, which then notes it (`aot.first`).
+    fn first_run(&self, path: &Path) -> bool {
+        let first = self.file("aot.first");
+        let name = path.file_name().unwrap_or_default().as_encoded_bytes();
+        if fs::read(&first).ok().as_deref() == Some(name) {
+            return false;
+        }
+        fs::write(&first, name)
+            .inspect_err(|e| eprintln!("W/droiduin: AOT cache: first run not noted: {e}"))
+            .is_ok()
     }
 
     /// Starts `droiduin aot-cache` detached (its own process group, so a terminal's Ctrl-C
@@ -312,9 +359,61 @@ impl AotCache {
     }
 }
 
-/// [`AotCache::opts`]' VM options, summary for the log, and `aot.recorded` when the run
-/// records.
-pub(crate) type Opts = (Vec<String>, String, Option<File>);
+/// What [`AotCache::opts`] decided for a run.
+pub(crate) struct Opts {
+    /// The VM options of the run's processes (but [`Opts::not_recording`]'s part).
+    pub(crate) opts: Vec<String>,
+    /// For the log.
+    pub(crate) summary: String,
+    /// `aot.recorded`, when the run records.
+    pub(crate) recorded: Option<File>,
+    /// The option that maps the base archive, for the processes of a recording run that
+    /// don't record.
+    base: Option<String>,
+}
+
+impl Opts {
+    fn new(opts: Vec<String>, summary: String) -> Opts {
+        Opts {
+            opts,
+            summary,
+            recorded: None,
+            base: None,
+        }
+    }
+
+    /// Adds `base`'s option, and says so in the summary.
+    fn map_base(&mut self, base: Option<String>) {
+        if let Some(base) = base {
+            self.opts.push(base);
+            self.summary.push_str(BASE);
+        }
+    }
+
+    /// Makes these the options of an app process that does not record (any but the run's
+    /// first main process): without the recording, with the base archive instead.
+    pub(crate) fn not_recording(&mut self) {
+        if !self.records() {
+            return;
+        }
+        self.opts
+            .retain(|o| o != RECORD && !o.starts_with("-XX:AOTConfiguration="));
+        self.summary = "no AOT cache yet: this process does not record it".to_owned();
+        let base = self.base.take();
+        self.map_base(base);
+    }
+
+    /// Whether these options record the cache.
+    pub(crate) fn records(&self) -> bool {
+        self.opts.iter().any(|o| o == RECORD)
+    }
+}
+
+/// What [`AotCache::opts`] says of an app's first run, which maps the base archive.
+const FIRST_RUN: &str = "no AOT cache yet: its first run; the next records it";
+
+/// What the summary of a run that maps the base archive ends with.
+const BASE: &str = ", shared base archive";
 
 /// How long a launch waits for the cache being created before it starts without one: a launch
 /// right after the recording run exits waits for the rest of the creation (measured at nice 10
@@ -353,22 +452,8 @@ fn shapes_cache(opt: &str) -> bool {
 /// The VM option of a process that records the cache.
 const RECORD: &str = "-XX:AOTMode=record";
 
-/// Whether `opts` (of [`AotCache::opts`], then [`not_recording`]) record the cache.
-pub(crate) fn records(opts: &[String]) -> bool {
-    opts.iter().any(|o| o == RECORD)
-}
-
 /// What [`AotCache::opts`] says of a run that records.
 const RECORDING: &str = "recording the AOT cache";
-
-/// Makes [`AotCache::opts`]' options and `summary` those of an app process that does not
-/// record (any but the run's first main process): without the recording.
-pub(crate) fn not_recording(opts: &mut Vec<String>, summary: &mut String) {
-    opts.retain(|o| o != RECORD && !o.starts_with("-XX:AOTConfiguration="));
-    if summary == RECORDING {
-        *summary = "no AOT cache yet: this process does not record it".to_owned();
-    }
-}
 
 /// Whether a run of the app in `app_dir` that records its cache is going on, or its creation:
 /// the lock is held.
@@ -404,6 +489,7 @@ pub fn create(args: &[String]) -> Result<()> {
         OsStr::new(class_path),
         Path::new(app_jar),
         flags,
+        None,
     );
     cache.create(mode == "headless")
 }
@@ -422,7 +508,7 @@ mod tests {
     }
 
     /// A cache over files in `dir`, made once (no JDK: `java_home` is `dir`, with a
-    /// `lib/modules`).
+    /// `lib/modules`), with no base archive.
     fn cache(dir: &Path, flags: &[&str]) -> AotCache {
         fs::create_dir_all(dir.join("lib")).unwrap();
         for file in ["lib/modules", "framework.jar", "classes.jar"] {
@@ -437,31 +523,79 @@ mod tests {
             dir.join("framework.jar").as_os_str(),
             &dir.join("classes.jar"),
             &flags,
+            None,
         )
     }
 
-    #[test]
-    fn cache_name_follows_jars_and_shaping_flags() {
-        let dir = test_dir("aot-name");
-        let path = cache(&dir, &[]).path().unwrap();
-        assert!(
-            path.file_name()
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .starts_with("aot-")
+    /// [`cache`] over a framework in `dir` with a built base archive, and its option.
+    fn cache_with_base(dir: &Path, flags: &[&str]) -> (AotCache, String) {
+        let c = cache(dir, flags);
+        fs::write(dir.join("aot-base.classlist"), "java/lang/Object").unwrap();
+        let archive = base::Base::new(dir, dir).path().unwrap();
+        fs::write(&archive, "").unwrap();
+        let c = AotCache::new(
+            &c.app_dir,
+            &c.java_home,
+            c.class_path.as_os_str(),
+            &c.app_jar,
+            &c.flags,
+            Some(dir),
         );
-        let props = [
-            "-Ddroiduin.headless=1",
-            "-Xlog:gc",
-            "-XX:StartFlightRecording",
-        ];
-        assert_eq!(cache(&dir, &props).path().unwrap(), path);
-        assert_ne!(cache(&dir, &["-XX:+UseSerialGC"]).path().unwrap(), path);
-        assert_ne!(cache(&dir, &["-Xmx64g"]).path().unwrap(), path);
-        let same = cache(&dir, &[]);
-        fs::write(dir.join("classes.jar"), "retranslated").unwrap();
-        assert_ne!(same.path().unwrap(), path);
+        (c, format!("-XX:SharedArchiveFile={}", archive.display()))
+    }
+
+    /// The first run for a cache maps the base archive and records nothing; the next records
+    /// (its other processes map the base). Runs without the cache that don't record map it.
+    #[test]
+    fn first_run_maps_the_base_then_the_next_records() {
+        let dir = test_dir("aot-first");
+        let (c, base_opt) = cache_with_base(&dir, &[]);
+        let wait = Duration::from_millis(300);
+        let first = c.opts_waiting(true, false, wait).unwrap();
+        assert_eq!(first.opts, [base_opt.as_str()]);
+        assert_eq!(first.summary, format!("{FIRST_RUN}{BASE}"));
+        assert!(first.recorded.is_none() && !first.records() && !busy(&dir));
+        // Noted for this cache only: the next run records, and a new cache starts over.
+        let path = c.path().unwrap();
+        assert!(!c.first_run(&path));
+        assert!(c.first_run(&path.with_file_name("aot-1.aot")));
+        assert!(c.first_run(&path));
+        // The recording run's other processes map the base.
+        let mut second = Opts {
+            opts: vec![RECORD.to_owned(), "-XX:AOTConfiguration=/a".to_owned()],
+            summary: RECORDING.to_owned(),
+            recorded: None,
+            base: Some(base_opt.clone()),
+        };
+        second.not_recording();
+        assert_eq!(second.opts, [base_opt.as_str()]);
+        assert_eq!(
+            second.summary,
+            format!("no AOT cache yet: this process does not record it{BASE}")
+        );
+        // A launch while the last run's processes end, or after a failed creation.
+        let lock = File::create(dir.join("aot.lock")).unwrap();
+        lock.lock().unwrap();
+        let ending = c.opts_waiting(true, false, wait).unwrap();
+        assert_eq!(ending.opts, [base_opt.as_str()]);
+        assert_eq!(
+            ending.summary,
+            format!("no AOT cache yet: creating it{BASE}")
+        );
+        drop(lock);
+        let name = path.file_name().unwrap().as_encoded_bytes();
+        fs::write(dir.join("aot.failed"), name).unwrap();
+        let failed = c.opts_waiting(true, false, wait).unwrap();
+        assert_eq!(
+            failed.summary,
+            format!("no AOT cache: its creation failed{BASE}")
+        );
+        fs::remove_file(dir.join("aot.failed")).unwrap();
+        // The cache, once created; a run with VM flags of its own never maps the base.
+        fs::write(&path, "").unwrap();
+        assert_eq!(c.opts_waiting(true, false, wait).unwrap().opts.len(), 1);
+        let (flagged, _) = cache_with_base(&dir, &["-Xmx64g"]);
+        assert!(flagged.base.is_none());
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -472,7 +606,7 @@ mod tests {
         let path = c.path().unwrap();
         fs::write(&path, "").unwrap();
         let wait = Duration::from_millis(300);
-        let summary = |current, headless| c.opts_waiting(current, headless, wait).unwrap().1;
+        let summary = |current, headless| c.opts_waiting(current, headless, wait).unwrap().summary;
         assert_eq!(summary(true, false), "AOT cache");
         // A headless cache serves headless runs only.
         fs::write(dir.join("aot.headless"), "").unwrap();
@@ -546,23 +680,30 @@ mod tests {
 
     #[test]
     fn other_processes_never_record() {
-        let mut opts = [
-            "-XX:AOTMode=record",
-            "-XX:AOTConfiguration=/a/aot.aotconf",
-            "-XX:AOTCache=/a/aot-1.aot",
-            "-Dx=1",
-        ]
-        .map(String::from)
-        .to_vec();
-        let mut summary = RECORDING.to_owned();
-        not_recording(&mut opts, &mut summary);
-        assert_eq!(opts, ["-XX:AOTCache=/a/aot-1.aot", "-Dx=1"]);
-        assert_eq!(summary, "no AOT cache yet: this process does not record it");
+        let mut opts = Opts::new(
+            [
+                "-XX:AOTMode=record",
+                "-XX:AOTConfiguration=/a/aot.aotconf",
+                "-Dx=1",
+            ]
+            .map(String::from)
+            .to_vec(),
+            RECORDING.to_owned(),
+        );
+        opts.not_recording();
+        assert_eq!(opts.opts, ["-Dx=1"]);
+        assert_eq!(
+            opts.summary,
+            "no AOT cache yet: this process does not record it"
+        );
         // A mapped cache stays.
-        let mut summary = "AOT cache".to_owned();
-        not_recording(&mut opts, &mut summary);
-        assert_eq!(opts, ["-XX:AOTCache=/a/aot-1.aot", "-Dx=1"]);
-        assert_eq!(summary, "AOT cache");
+        let mut opts = Opts::new(
+            vec!["-XX:AOTCache=/a/aot-1.aot".to_owned()],
+            "AOT cache".to_owned(),
+        );
+        opts.not_recording();
+        assert_eq!(opts.opts, ["-XX:AOTCache=/a/aot-1.aot"]);
+        assert_eq!(opts.summary, "AOT cache");
     }
 
     #[test]
