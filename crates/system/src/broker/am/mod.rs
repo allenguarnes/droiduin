@@ -219,6 +219,8 @@ pub(crate) struct Am {
     results: Table<activities::ResultTo>,
     pending: Table<pending::Record>,
     accounts: accounts::Accounts,
+    /// When each package's domains were last sent for a check ([`Broker::am_check_links`]).
+    link_checks: HashMap<String, Instant>,
 }
 
 impl Am {
@@ -235,6 +237,7 @@ impl Am {
             results: Table::new(),
             pending: Table::new(),
             accounts: accounts::Accounts::new(),
+            link_checks: HashMap::new(),
         }
     }
 
@@ -569,6 +572,36 @@ impl Broker {
         match self.conns.get(conn) {
             Some(c) if super::has_display(&c.env) => c.env.clone(),
             _ => self.display.clone(),
+        }
+    }
+
+    /// Checks `package`'s due App Link domains again (`droiduin verify-links`, in the
+    /// background, at most once per [`system::domains::RETRY_NO_ANSWER`], its warnings to
+    /// the broker's log): the next link to them sees the result.
+    pub(super) fn am_check_links(&mut self, package: &str) {
+        let now = Instant::now();
+        let every = Duration::from_secs(system::domains::RETRY_NO_ANSWER);
+        if self
+            .am
+            .link_checks
+            .get(package)
+            .is_some_and(|t| now.duration_since(*t) < every)
+        {
+            return;
+        }
+        let Some(droiduin) = &self.am.droiduin else {
+            return;
+        };
+        self.am.link_checks.insert(package.to_owned(), now);
+        let started = Command::new(droiduin)
+            .args(["verify-links", package])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn();
+        match started {
+            // Reaped by the kernel: the broker ignores SIGCHLD (`main`).
+            Ok(child) => drop(child),
+            Err(e) => eprintln!("W/droiduin-system: no link check for {package}: {e}"),
         }
     }
 

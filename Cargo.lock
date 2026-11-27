@@ -6917,6 +6917,7 @@ dependencies = [
  "libc",
  "prefix",
  "rustix",
+ "settings",
 ]
 
 [[package]]
