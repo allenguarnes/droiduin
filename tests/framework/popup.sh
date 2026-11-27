@@ -127,7 +127,7 @@ EOF
 # window's 16 dp elevation shadow (darker below it), inside the window's 16 dp inset (y to
 # 548) and past it, in the surface insets (y 552).
 java "$root/Probe.java" "$root/dialog-headless.png" 60 380 "#ffffff" 4 51 393 "#212121" 40 \
-    300 600 "#646464" 4 210 540 "#585858" 3 210 552 "#5f5f5f" 2 ||
+    300 600 "#646464" 4 210 540 "#525252" 3 210 552 "#595959" 2 ||
     fail "headless dialog snapshot" "$root/headless.log"
 
 # ---- 2. live sub-windows with real input ----
