@@ -40,10 +40,16 @@ use skia_safe::{
 pub(super) const ANTI_ALIAS: i32 = 1;
 pub(super) const FAKE_BOLD: i32 = 32;
 const LINEAR_TEXT: i32 = 64;
-const FONT_FLAGS: i32 = ANTI_ALIAS | FAKE_BOLD | LINEAR_TEXT;
+const SUBPIXEL_TEXT: i32 = 128;
+const EMBEDDED_BITMAP_TEXT: i32 = 1024;
+const FONT_FLAGS: i32 = ANTI_ALIAS | FAKE_BOLD | LINEAR_TEXT | SUBPIXEL_TEXT | EMBEDDED_BITMAP_TEXT;
 
 /// Font cache entries per thread; a UI uses a few text styles at a time.
 const FONT_CACHE: usize = 8;
+
+/// Android's Skia emboldens fake bold outlines by size / 34 (`SK_OUTLINE_EMBOLDEN_DIVISOR` in
+/// AOSP's build; the host's Skia uses 24).
+pub(crate) const EMBOLDEN_DIVISOR: f32 = 34.0;
 
 /// Skew of a synthesized italic (Skia's and minikin's fake italic).
 const FAKE_ITALIC_SKEW: f32 = -0.25;
@@ -707,14 +713,17 @@ pub(crate) fn font(key: FontKey) -> Option<Font> {
         };
         let mut f = Font::from_typeface(typeface, key.size);
         let skew = key.skew_x + if fake_italic { FAKE_ITALIC_SKEW } else { 0.0 };
+        // Android's Skia hints with FreeType's autohinter off (`FT_LOAD_NO_AUTOHINT`), and its
+        // fonts carry no hinting bytecode: outlines are unhinted, as here. Hinted advances
+        // (whole pixels at the integer ppem) are applied after shaping ([`hinted_scale`]);
+        // shaping sees unrounded ones.
         f.set_scale_x(key.scale_x)
             .set_skew_x(skew)
             .set_embolden(key.flags & FAKE_BOLD != 0 || fake_bold)
             .set_linear_metrics(key.flags & LINEAR_TEXT != 0)
-            // Fractional advances and positions, as Android measures (SkShaper rounds a
-            // non-subpixel font's advances); slight hinting is y-only, so it keeps them.
-            .set_subpixel(true)
-            .set_hinting(FontHinting::Slight)
+            .set_subpixel(key.flags & SUBPIXEL_TEXT != 0)
+            .set_hinting(FontHinting::None)
+            .set_embedded_bitmaps(key.flags & EMBEDDED_BITMAP_TEXT != 0)
             .set_edging(if key.flags & ANTI_ALIAS != 0 {
                 Edging::AntiAlias
             } else {
@@ -728,6 +737,38 @@ pub(crate) fn font(key: FontKey) -> Option<Font> {
         }
         Some(f)
     })
+}
+
+/// The size text lays out at (hwui's `MinikinUtils::prepareMinikinPaint`): the paint's size for
+/// linear text, else truncated to whole pixels. Shaping, kerning, letter spacing, glyph bounds
+/// and the font extent use it; drawing and font metrics use the paint's own size.
+pub(crate) fn layout_size(key: &FontKey) -> f32 {
+    if key.flags & LINEAR_TEXT != 0 {
+        key.size
+    } else {
+        key.size.trunc()
+    }
+}
+
+/// Whether `font`'s advances are hinted on Android (normal hinting, as a paint has unless it
+/// sets linear text or `HINTING_OFF`): whole pixels, [`hinted_advance`] of the unhinted ones.
+/// Color bitmap fonts (emoji) keep HarfBuzz's own advances, as minikin takes them.
+pub(crate) fn hints(font: &Font) -> bool {
+    !font.is_linear_metrics() && !is_color_bitmap(&font.typeface())
+}
+
+/// FreeType's hinted advance from an unhinted `width` at a whole-pixel size: the 26.6 value
+/// rounded to whole pixels (`FT_PIX_ROUND`), so 18.5 px becomes 19. Android's fonts carry no
+/// hinting bytecode, so this is all hinting changes.
+pub(crate) fn hinted_advance(width: f32) -> f32 {
+    ((width * 64.0).round() + 32.0).div_euclid(64.0).max(0.0)
+}
+
+/// Whether `typeface` has color bitmap glyphs (a `CBDT` table, as minikin checks).
+fn is_color_bitmap(typeface: &Typeface) -> bool {
+    typeface
+        .get_table_size(u32::from_be_bytes(*b"CBDT"))
+        .is_some_and(|n| n > 0)
 }
 
 #[cfg(test)]
@@ -783,6 +824,29 @@ pub(super) mod tests {
             Some(condensed)
         );
         assert_eq!(typeface_id("sans-serif", 700, false), Some(1));
+        // Roboto's bold is a variable instance at wght 700: not synthesized on top.
+        assert!(!table().faces[1].fake_bold);
+        assert_eq!(hinted_advance(18.497), 19.0);
+        assert_eq!(hinted_advance(18.49), 18.0);
+        // 'n' (1131 units) at 19 px: 671.53 / 64 px rounds up, as on Android.
+        let key = FontKey {
+            typeface: 0,
+            size: 19.2,
+            scale_x: 1.0,
+            skew_x: 0.0,
+            flags: ANTI_ALIAS,
+        };
+        let f = font(FontKey {
+            size: layout_size(&key),
+            ..key
+        })
+        .unwrap();
+        assert!(hints(&f));
+        let n = f.unichar_to_glyph('n' as i32);
+        let mut w = [0.0];
+        f.get_widths(&[n], &mut w);
+        assert_eq!(hinted_advance(w[0]), 11.0);
+        assert_eq!(hinted_advance(0.2), 0.0);
         // Mono has no bold face: synthesized.
         let mono_bold = typeface_id("monospace", 700, false).unwrap();
         assert!(table().faces[mono_bold as usize].fake_bold);

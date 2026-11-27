@@ -1,6 +1,7 @@
 //! ICU line breaking (UAX #14) and bidi levels (UAX #9) for `android.text` layouts, the work
-//! AOSP hands to minikin and ICU, and the Unicode emoji properties (UTS #51) font fallback
-//! picks the emoji font by.
+//! AOSP hands to minikin and ICU, the Unicode emoji properties (UTS #51) font fallback
+//! picks the emoji font by, and the script and control-character properties minikin's letter
+//! spacing and shaping language follow.
 //!
 //! Calls the ICU C API that Skia's prebuilt `skunicode_icu` links statically (unrenamed
 //! symbols, the same ICU SkShaper and SkParagraph use), so there is no second ICU. The line
@@ -45,6 +46,9 @@ unsafe extern "C" {
     fn ubidi_getParaLevel(bidi: *const UBiDi) -> u8;
     fn ubidi_close(bidi: *mut UBiDi);
     fn u_hasBinaryProperty(c: i32, which: i32) -> i8;
+    fn u_iscntrl(c: i32) -> i8;
+    fn uscript_getScript(c: i32, status: *mut i32) -> i32;
+    fn uscript_getShortName(script: i32) -> *const c_char;
 }
 
 // ICU `UProperty` values (uchar.h).
@@ -71,6 +75,27 @@ pub(crate) fn is_emoji_presentation(c: char) -> bool {
 /// UTS #51 `Extended_Pictographic`: may continue a ZWJ sequence.
 pub(crate) fn is_pictographic(c: char) -> bool {
     has(c, UCHAR_EXTENDED_PICTOGRAPHIC)
+}
+
+/// ICU's `u_iscntrl`: Cc, Cf, Zl and Zp characters (minikin skips them in letter spacing).
+pub(crate) fn is_control(c: char) -> bool {
+    // SAFETY: a pure lookup in ICU's compiled-in property tables.
+    unsafe { u_iscntrl(c as i32) != 0 }
+}
+
+/// The ISO 15924 code of `c`'s script (`Zyyy` common, `Zinh` inherited, `Zzzz` unknown).
+pub(crate) fn script(c: char) -> [u8; 4] {
+    let mut status = 0;
+    // SAFETY: pure lookups; the short name is a static NUL-terminated string or null.
+    unsafe {
+        let code = uscript_getScript(c as i32, &mut status);
+        let name = uscript_getShortName(code);
+        if failed(status) || name.is_null() {
+            return *b"Zzzz";
+        }
+        let name = std::ffi::CStr::from_ptr(name).to_bytes();
+        name.try_into().unwrap_or(*b"Zzzz")
+    }
 }
 
 /// ICU error codes are > 0 (warnings < 0).
@@ -182,6 +207,15 @@ mod tests {
         assert!(is_emoji_presentation('\u{1F602}') && is_pictographic('\u{1F602}'));
         assert!(is_emoji('1') && !is_emoji_presentation('1') && !is_pictographic('1'));
         assert!(!is_emoji('a') && !is_pictographic('\u{200D}'));
+    }
+
+    #[test]
+    fn scripts_and_controls() {
+        assert_eq!(&script('a'), b"Latn");
+        assert_eq!(&script('\u{0627}'), b"Arab");
+        assert_eq!(&script(' '), b"Zyyy");
+        assert_eq!(&script('\u{4E00}'), b"Hani");
+        assert!(is_control('\n') && is_control('\u{200D}') && !is_control('a'));
     }
 
     #[test]

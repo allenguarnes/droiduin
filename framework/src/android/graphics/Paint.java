@@ -45,6 +45,9 @@ public class Paint {
     private static final int HIDDEN_DEFAULT_FLAGS =
             DEV_KERN_TEXT_FLAG | EMBEDDED_BITMAP_TEXT_FLAG | FILTER_BITMAP_FLAG;
 
+    /** Both run edge flags: measureText and getTextWidths measure a whole line (AOSP). */
+    private static final int WHOLE_LINE = TEXT_RUN_FLAG_LEFT_EDGE | TEXT_RUN_FLAG_RIGHT_EDGE;
+
     // Bidi modes of the text natives (AOSP's hidden Paint.BIDI_*). Measurement and drawText
     // resolve the direction from the first strong character, defaulting to left-to-right.
     static final int BIDI_DEFAULT_LTR = 2;
@@ -73,7 +76,10 @@ public class Paint {
     private float mLetterSpacing;
     private Typeface mTypeface;
     private String mFontFeatureSettings;
-    /** Native id of {@link #mFontFeatureSettings}, 0 for none. */
+    /**
+     * Native id of the text style extras: {@link #mFontFeatureSettings}, the text locales and
+     * {@link #mWordSpacing}; 0 for none, -1 until computed ({@link #textStyle}).
+     */
     private int mFeatures;
     private Shader mShader;
     private ColorFilter mColorFilter;
@@ -94,8 +100,8 @@ public class Paint {
     private MaskFilter mMaskFilter;
     private android.os.LocaleList mLocales;
     private boolean mElegantTextHeight;
-    /** Stored for the getters; word spacing and hyphen edits are not applied to text. */
     private float mWordSpacing;
+    /** Stored for the getters; hyphen edits are not applied to text. */
     private int mStartHyphenEdit;
     private int mEndHyphenEdit;
 
@@ -132,7 +138,7 @@ public class Paint {
         mLetterSpacing = 0;
         mTypeface = null;
         mFontFeatureSettings = null;
-        mFeatures = 0;
+        mFeatures = -1;
         mShader = null;
         mColorFilter = null;
         mBlendMode = null;
@@ -498,23 +504,47 @@ public class Paint {
             return;
         }
         mFontFeatureSettings = settings;
-        mFeatures = settings == null ? 0 : nFeatures(settings);
+        mFeatures = -1;
         mVersion++;
     }
 
     public boolean equalsForTextMeasurement(Paint other) {
-        return other == this || other.mFlags == mFlags && other.mTextSize == mTextSize
+        return other == this || other.textFlags() == textFlags() && other.mTextSize == mTextSize
                 && other.mScaleX == mScaleX && other.mSkewX == mSkewX
                 && other.mLetterSpacing == mLetterSpacing && other.mTypeface == mTypeface
-                && other.mFeatures == mFeatures;
+                && other.tf() == tf() && other.textStyle() == textStyle();
+    }
+
+    /**
+     * The flags the text natives and the paint record get: {@link #HINTING_OFF} measures as
+     * linear text, as Skia's unhinted fonts do on Android.
+     */
+    private int textFlags() {
+        return mHinting == HINTING_OFF ? mFlags | LINEAR_TEXT_FLAG : mFlags;
+    }
+
+    /** The native id of the text style extras, computed on first use after a change. */
+    private int textStyle() {
+        if (mFeatures < 0) {
+            mFeatures = nTextStyle(mFontFeatureSettings, getTextLocales().toLanguageTags(),
+                    mWordSpacing);
+        }
+        return mFeatures;
     }
 
     // ---- measurement ----
 
+    /**
+     * The advance rounded up to whole pixels, measured as a whole line (letter spacing has no
+     * half spacing outside the first and last character), as AOSP measures.
+     */
     public float measureText(char[] text, int index, int count) {
         checkRange(text.length, index, index + count);
-        return nMeasure(text, index, count, BIDI_DEFAULT_LTR, tf(), mTextSize, mScaleX, mSkewX,
-                mFlags, mLetterSpacing, mFeatures);
+        if (count == 0) {
+            return 0;
+        }
+        return (float) Math.ceil(nMeasure(text, index, count, BIDI_DEFAULT_LTR, tf(), mTextSize,
+                mScaleX, mSkewX, textFlags() | WHOLE_LINE, mLetterSpacing, textStyle()));
     }
 
     public float measureText(String text, int start, int end) {
@@ -527,8 +557,7 @@ public class Paint {
 
     public float measureText(CharSequence text, int start, int end) {
         checkRange(text.length(), start, end);
-        return nMeasure(chars(text, start, end), 0, end - start, BIDI_DEFAULT_LTR, tf(),
-                mTextSize, mScaleX, mSkewX, mFlags, mLetterSpacing, mFeatures);
+        return measureText(chars(text, start, end), 0, end - start);
     }
 
     public int getTextWidths(char[] text, int index, int count, float[] widths) {
@@ -536,8 +565,8 @@ public class Paint {
         if (widths.length < count) {
             throw new ArrayIndexOutOfBoundsException();
         }
-        nWidths(text, index, count, BIDI_DEFAULT_LTR, tf(), mTextSize, mScaleX, mSkewX, mFlags,
-                mLetterSpacing, mFeatures, widths, 0);
+        nWidths(text, index, count, BIDI_DEFAULT_LTR, tf(), mTextSize, mScaleX, mSkewX,
+                textFlags() | WHOLE_LINE, mLetterSpacing, textStyle(), widths, 0);
         return count;
     }
 
@@ -579,7 +608,7 @@ public class Paint {
             float[] measuredWidth) {
         float[] m = metricsScratch();
         int n = nBreak(text, start, count, forwards, maxWidth, BIDI_DEFAULT_LTR, tf(), mTextSize,
-                mScaleX, mSkewX, mFlags, mLetterSpacing, mFeatures, m);
+                mScaleX, mSkewX, textFlags(), mLetterSpacing, textStyle(), m);
         if (measuredWidth != null && measuredWidth.length > 0) {
             measuredWidth[0] = m[0];
         }
@@ -598,8 +627,8 @@ public class Paint {
     public void getTextBounds(char[] text, int index, int count, Rect bounds) {
         checkRange(text.length, index, index + count);
         float[] m = metricsScratch();
-        nBounds(text, index, count, BIDI_DEFAULT_LTR, tf(), mTextSize, mScaleX, mSkewX, mFlags,
-                mLetterSpacing, mFeatures, m);
+        nBounds(text, index, count, BIDI_DEFAULT_LTR, tf(), mTextSize, mScaleX, mSkewX, textFlags(),
+                mLetterSpacing, textStyle(), m);
         bounds.left = (int) Math.floor(m[0]);
         bounds.top = (int) Math.floor(m[1]);
         bounds.right = (int) Math.ceil(m[2]);
@@ -660,7 +689,7 @@ public class Paint {
             advancesIndex = 0;
         }
         return nWidths(chars, index, count, isRtl ? BIDI_FORCE_RTL : BIDI_FORCE_LTR, tf(),
-                mTextSize, mScaleX, mSkewX, mFlags, mLetterSpacing, mFeatures, out, advancesIndex);
+                mTextSize, mScaleX, mSkewX, textFlags(), mLetterSpacing, textStyle(), out, advancesIndex);
     }
 
     public float getRunAdvance(char[] text, int start, int end, int contextStart,
@@ -754,7 +783,7 @@ public class Paint {
 
     private float[] fontMetrics() {
         float[] m = metricsScratch();
-        nMetrics(tf(), mTextSize, mScaleX, mSkewX, mFlags, m);
+        nMetrics(tf(), mTextSize, mScaleX, mSkewX, textFlags(), m);
         return m;
     }
 
@@ -834,7 +863,7 @@ public class Paint {
     void write(DisplayList dl) {
         dl.ensure(56);
         dl.i(mColor);
-        dl.i(mFlags);
+        dl.i(textFlags());
         dl.i(mStyle.ordinal() | mCap.ordinal() << 2 | mJoin.ordinal() << 4 | mAlign.ordinal() << 6
                 | (mBlendMode == null ? 0 : mBlendMode.ordinal() + 1) << 8);
         dl.f(mStrokeWidth);
@@ -844,7 +873,7 @@ public class Paint {
         dl.f(mSkewX);
         dl.f(mLetterSpacing);
         dl.i(tf());
-        dl.i(mFeatures);
+        dl.i(textStyle());
         if (mShader == null) {
             dl.i(0);
         } else {
@@ -888,7 +917,7 @@ public class Paint {
     public int[] shapeGlyphs(char[] text, int start, int count, boolean isRtl) {
         checkRange(text.length, start, start + count);
         return nGlyphs(text, start, count, isRtl ? BIDI_FORCE_RTL : BIDI_FORCE_LTR, tf(),
-                mTextSize, mScaleX, mSkewX, mFlags, mLetterSpacing, mFeatures);
+                mTextSize, mScaleX, mSkewX, textFlags(), mLetterSpacing, textStyle());
     }
 
     private static native int[] nGlyphs(char[] text, int start, int count, int bidi,
@@ -933,7 +962,7 @@ public class Paint {
     private static native int nVariation(int typeface, int[] tags, float[] values);
 
     /** Interns a font feature settings string; returns its id (0 if it has no features). */
-    private static native int nFeatures(String settings);
+    private static native int nTextStyle(String features, String locales, float wordSpacing);
 
     /** Ordinals match {@code SkPaint::Style}. */
     public enum Style {
@@ -1063,8 +1092,8 @@ public class Paint {
     private void extent(char[] text, int start, int count, int bidi, FontMetricsInt out) {
         getFontMetricsInt(out);
         float[] e = metricsScratch();
-        if (nExtent(text, start, count, bidi, tf(), mTextSize, mScaleX, mSkewX, mFlags,
-                mLetterSpacing, mFeatures, e)) {
+        if (nExtent(text, start, count, bidi, tf(), mTextSize, mScaleX, mSkewX, textFlags(),
+                mLetterSpacing, textStyle(), e)) {
             out.ascent = Math.round(e[0]);
             out.descent = Math.round(e[1]);
             out.top = Math.min(out.top, out.ascent);
@@ -1166,11 +1195,11 @@ public class Paint {
         float x = p3;
         if (mAlign != Align.LEFT && p2 > 0) {
             float w = nMeasure(p0, p1, p2, BIDI_DEFAULT_LTR, tf(), mTextSize, mScaleX, mSkewX,
-                    mFlags, mLetterSpacing, mFeatures);
+                    textFlags(), mLetterSpacing, textStyle());
             x -= mAlign == Align.CENTER ? w / 2 : w;
         }
         p5.setRecord(nTextPath(p0, p1, p2, BIDI_DEFAULT_LTR, tf(), mTextSize, mScaleX, mSkewX,
-                mFlags, mLetterSpacing, mFeatures, x, p4));
+                textFlags(), mLetterSpacing, textStyle(), x, p4));
     }
     public void getTextPath(String p0, int p1, int p2, float p3, float p4, android.graphics.Path p5) {
         if ((p1 | p2 | (p2 - p1) | (p0.length() - p2)) < 0) {
@@ -1266,6 +1295,7 @@ public class Paint {
     }
     public void setHinting(int p0) {
         mHinting = p0;
+        mVersion++;
     }
     public android.graphics.MaskFilter setMaskFilter(android.graphics.MaskFilter p0) {
         mMaskFilter = p0;
@@ -1288,9 +1318,13 @@ public class Paint {
             throw new IllegalArgumentException("locales cannot be null or empty");
         }
         mLocales = p0;
+        mFeatures = -1;
+        mVersion++;
     }
     public void setWordSpacing(float p0) {
         mWordSpacing = p0;
+        mFeatures = -1;
+        mVersion++;
     }
     public android.graphics.Xfermode setXfermode(android.graphics.Xfermode p0) {
         setBlendMode(p0 != null ? p0.blend : null);
