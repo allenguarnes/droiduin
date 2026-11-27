@@ -506,6 +506,34 @@ impl Permissions {
             .map_or((true, &[][..]), |a| (!a.links_off, &a.link_hosts[..]))
     }
 
+    /// Turns `package`'s "Open supported links" on or off.
+    pub fn set_open_links(&mut self, package: &str, on: bool) {
+        self.apps.entry(package.to_owned()).or_default().links_off = !on;
+    }
+
+    /// Chooses `package` for web links of `host` (lower case), or no longer. A host is
+    /// chosen for one app at a time, as Android's `setDomainVerificationUserSelection`
+    /// revokes other apps' selections: choosing it takes it from the apps that had it, which
+    /// are returned.
+    pub fn choose_link_host(&mut self, package: &str, host: &str, chosen: bool) -> Vec<String> {
+        let mut taken = Vec::new();
+        if chosen {
+            for (name, app) in &mut self.apps {
+                if name != package && app.link_hosts.iter().any(|h| h == host) {
+                    app.link_hosts.retain(|h| h != host);
+                    taken.push(name.clone());
+                }
+            }
+        }
+        let hosts = &mut self.apps.entry(package.to_owned()).or_default().link_hosts;
+        match chosen {
+            true if !hosts.iter().any(|h| h == host) => hosts.push(host.to_owned()),
+            true => {}
+            false => hosts.retain(|h| h != host),
+        }
+        taken
+    }
+
     /// How `package`'s window may be sized: its own mode, else the default mode (which is
     /// Automatic unless the user chose another).
     pub fn window(&self, package: &str) -> SizeMode {
@@ -1367,6 +1395,26 @@ mod tests {
         let left = AccessLog::load(&log).unwrap();
         assert_eq!(left.apps.keys().collect::<Vec<_>>(), ["c.d"]);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_link_host_is_chosen_for_one_app_at_a_time() {
+        let mut p = Permissions::default();
+        assert!(p.choose_link_host("a", "x.example", true).is_empty());
+        p.choose_link_host("a", "y.example", true);
+        p.choose_link_host("b", "z.example", true);
+        // Choosing it again changes nothing.
+        assert!(p.choose_link_host("a", "x.example", true).is_empty());
+        assert_eq!(p.link_handling("a").1, ["x.example", "y.example"]);
+        assert_eq!(p.choose_link_host("b", "x.example", true), ["a"]);
+        assert_eq!(p.link_handling("a").1, ["y.example"]);
+        assert_eq!(p.link_handling("b").1, ["z.example", "x.example"]);
+        assert!(p.choose_link_host("b", "z.example", false).is_empty());
+        assert_eq!(p.link_handling("b").1, ["x.example"]);
+        p.set_open_links("b", false);
+        assert_eq!(p.link_handling("b"), (false, &["x.example".to_owned()][..]));
+        p.set_open_links("b", true);
+        assert!(p.link_handling("b").0);
     }
 
     #[test]
