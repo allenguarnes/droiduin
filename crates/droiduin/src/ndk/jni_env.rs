@@ -540,14 +540,19 @@ unsafe fn is_critical(
 /// Whether the one adapter ([`THUNK`]) serves a `@CriticalNative` of descriptor `sig`
 /// (primitive only): on x86-64 its integer arguments move down two registers, the fifth and
 /// sixth from the caller's stack into `r8`/`r9`, and floating-point ones stay in their `xmm`
-/// registers. That holds while the function takes at most six integer and eight
-/// floating-point arguments, so none of its own are on the stack (System V AMD64 ABI
-/// §3.2.3).
+/// registers (System V AMD64 ABI §3.2.3). That holds while it takes at most six integer
+/// arguments and either
+/// - at most four, so `JNIEnv*` and `jclass` still leave every integer one in a register
+///   and the stack holds the same arguments for both (floating-point ones past the eighth,
+///   in order): Google Maps' `glUniformMatrix4fv(int, boolean, 16 floats)`; or
+/// - at most eight floating-point ones, so the stack holds only the fifth and sixth
+///   integer ones, which move into registers.
 fn fits_adapter(sig: &[u8]) -> bool {
     let close = sig.iter().position(|&c| c == b')').unwrap_or(sig.len());
     let args = sig.get(1..close).unwrap_or_default();
     let floats = args.iter().filter(|c| b"FD".contains(c)).count();
-    args.len() - floats <= 6 && floats <= 8
+    let ints = args.len() - floats;
+    ints <= 4 || (ints <= 6 && floats <= 8)
 }
 
 /// The adapter: `JNIEnv*` and `jclass` dropped, then a jump to the function (patched into
@@ -690,6 +695,55 @@ mod tests {
         assert_eq!(mix(0xe, 0xc, 1, 2.0, 3, 4.0), 4321.0);
     }
 
+    /// An int, then ten floats: the ninth and tenth on the stack, as Google Maps'
+    /// `glUniformMatrix4fv(int, boolean, 16 floats)` passes its last eight.
+    #[allow(clippy::too_many_arguments)]
+    extern "C" fn floats10(
+        n: i32,
+        a: f32,
+        b: f32,
+        c: f32,
+        d: f32,
+        e: f32,
+        f: f32,
+        g: f32,
+        h: f32,
+        i: f32,
+        j: f32,
+    ) -> f32 {
+        let sum: f32 = [a, b, c, d, e, f, g, h].iter().sum();
+        n as f32 * 1000.0 + sum + i * 10.0 + j * 100.0
+    }
+
+    #[test]
+    fn critical_adapter_keeps_floats_past_the_eighth_on_the_stack() {
+        assert!(fits_adapter(b"(IZFFFFFFFFFFFFFFFF)V"));
+        let mut thunks = Thunks::default();
+        let adapter = thunks.add(floats10 as *mut c_void).unwrap();
+        thunks.seal();
+        type Jni = extern "C" fn(
+            usize,
+            usize,
+            i32,
+            f32,
+            f32,
+            f32,
+            f32,
+            f32,
+            f32,
+            f32,
+            f32,
+            f32,
+            f32,
+        ) -> f32;
+        // SAFETY: the adapter forwards to `floats10`, whose arguments are these minus two.
+        let call = unsafe { std::mem::transmute::<*mut c_void, Jni>(adapter) };
+        let r = call(
+            0xe, 0xc, 3, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 4.0,
+        );
+        assert_eq!(r, 3428.0);
+    }
+
     #[test]
     fn critical_natives_the_adapter_serves() {
         assert!(primitive_only(b"(JJ)V"));
@@ -698,8 +752,9 @@ mod tests {
         assert!(!primitive_only(b"(J)Ljava/lang/String;"));
         assert!(fits_adapter(b"(JJJJJJ)J"));
         assert!(fits_adapter(b"(IDDDDDDDDJ)V"));
+        assert!(fits_adapter(b"(FFFFFFFFF)V"));
         assert!(!fits_adapter(b"(JJJJJJJ)J"));
-        assert!(!fits_adapter(b"(FFFFFFFFF)V"));
+        assert!(!fits_adapter(b"(JJJJJFFFFFFFFF)V"));
     }
 
     #[test]
