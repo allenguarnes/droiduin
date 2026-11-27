@@ -7,8 +7,8 @@
 # CheckBox with Tab focus and Space (Right finds no view to its right), edits the EditText with keys and the clipboard, then
 #   - resizes within portrait: relayout only, no relaunch;
 #   - resizes to landscape: the app has a layout-land, so the Activity is relaunched with
-#     its instance state (click count), the EditText's text, the retained object, and the
-#     landscape layout;
+#     its instance state (click count), the EditText's text, a ScrollView's position, the
+#     retained object, and the landscape layout;
 #   - changes the output scale to 2: a density change relaunches it again at density 2;
 #   - resizes across the app's values-h700dp bucket (720 -> 690dp high, which also makes the
 #     screen layout large instead of xlarge): relaunched again, as Android relaunches a resized
@@ -127,6 +127,19 @@ if [ "$got" != "$want" ]; then
     grep -v '\[INFO\]' "$log" | grep -B2 -A8 'Exception\|NotImplemented' >&2 || true
     exit 1
 fi
+# The ScrollView's own saved state (AOSP ScrollView.SavedState) puts it back at 50 px at its
+# first layout after the landscape relaunch. (The density relaunch is relaunched again before
+# its first layout, so, as AOSP's ScrollView, it saves the unapplied position as 0.)
+got=$(grep '^D/State: scroll' "$log" | head -2 || true)
+want='D/State: scroll set 50
+D/State: scroll restored 50 density=1.0'
+if [ "$got" != "$want" ]; then
+    echo "FAIL: ScrollView position; want:" >&2
+    printf '%s\n' "$want" >&2
+    echo "got:" >&2
+    printf '%s\n' "$got" >&2
+    exit 1
+fi
 if grep -q '^D/State: back callback' "$log"; then
     echo "FAIL: an OnBackInvokedCallback of an app that did not opt in took Back" >&2
     exit 1
@@ -136,4 +149,4 @@ if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log"; then
     grep -B2 -A6 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log" >&2
     exit 1
 fi
-echo "ok: state (compound buttons by pointer and Space; EditText keys and clipboard; 3 relaunches: layout-land, density, size bucket; instance + view state restored; Back skips callbacks of apps not opted in)"
+echo "ok: state (compound buttons by pointer and Space; EditText keys and clipboard; 3 relaunches: layout-land, density, size bucket; instance + view state (ScrollView position too) restored; Back skips callbacks of apps not opted in)"

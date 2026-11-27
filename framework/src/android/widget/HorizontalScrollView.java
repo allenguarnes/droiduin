@@ -18,23 +18,34 @@
 
 package android.widget;
 
+
 import android.content.Context;
+import android.content.res.Configuration;
 import android.content.res.TypedArray;
 import android.graphics.Canvas;
 import android.graphics.Rect;
-import android.os.SystemClock;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Parcel;
+import android.os.Parcelable;
 import android.util.AttributeSet;
 import android.util.Log;
+import android.view.FocusFinder;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.ViewDebug;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.animation.AnimationUtils;
 
 
+import java.util.List;
 
 /**
  * Layout container for a view hierarchy that can be scrolled by the user,
@@ -77,14 +88,22 @@ public class HorizontalScrollView extends FrameLayout {
     /**
      * Tracks the state of the left edge glow.
      *
+     * Even though this field is practically final, we cannot make it final because there are apps
+     * setting it via reflection and they need to keep working until they target Q.
+     * @hide
      */
-    EdgeEffect mEdgeGlowLeft;
+    @droiduin.Internal
+    public EdgeEffect mEdgeGlowLeft;
 
     /**
      * Tracks the state of the bottom edge glow.
      *
+     * Even though this field is practically final, we cannot make it final because there are apps
+     * setting it via reflection and they need to keep working until they target Q.
+     * @hide
      */
-    EdgeEffect mEdgeGlowRight;
+    @droiduin.Internal
+    public EdgeEffect mEdgeGlowRight;
 
     /**
      * Position of the last motion event.
@@ -148,12 +167,20 @@ public class HorizontalScrollView extends FrameLayout {
      */
     private static final int INVALID_POINTER = -1;
 
-    private int mOverScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS;
+    private SavedState mSavedState;
 
-    private static final int[] SCROLL_ATTRS = {
-        android.R.attr.fillViewport,
-        android.R.attr.overScrollMode,
+    /**
+     * AOSP {@code R.styleable.HorizontalScrollView} ({@code fillViewport}), with View's
+     * {@code overScrollMode}, which View does not read yet. Ascending ids.
+     */
+    private static final int[] STYLEABLE_HORIZONTAL_SCROLL_VIEW = {
+        android.R.attr.fillViewport, android.R.attr.overScrollMode,
     };
+
+    /** AOSP View's hidden {@code isLayoutRtl}, which View does not have yet. */
+    private boolean isLayoutRtl() {
+        return getLayoutDirection() == LAYOUT_DIRECTION_RTL;
+    }
 
     public HorizontalScrollView(Context context) {
         this(context, null);
@@ -175,13 +202,21 @@ public class HorizontalScrollView extends FrameLayout {
         initScrollView();
 
         final TypedArray a = context.obtainStyledAttributes(
-                attrs, SCROLL_ATTRS, defStyleAttr, defStyleRes);
+                attrs, STYLEABLE_HORIZONTAL_SCROLL_VIEW, defStyleAttr, defStyleRes);
+        saveAttributeDataForStyleable(context, STYLEABLE_HORIZONTAL_SCROLL_VIEW,
+                attrs, a, defStyleAttr, defStyleRes);
 
         setFillViewport(a.getBoolean(0, false));
-        // View does not read android:overScrollMode, so the attribute is read here.
-        mOverScrollMode = a.getInt(1, OVER_SCROLL_IF_CONTENT_SCROLLS);
+        // View does not read android:overScrollMode yet (AOSP's View constructor does).
+        if (a.hasValue(1)) {
+            setOverScrollMode(a.getInt(1, OVER_SCROLL_IF_CONTENT_SCROLLS));
+        }
 
         a.recycle();
+
+        if (context.getResources().getConfiguration().uiMode == Configuration.UI_MODE_TYPE_WATCH) {
+            setRevealOnFocusHint(false);
+        }
     }
 
     @Override
@@ -412,9 +447,14 @@ public class HorizontalScrollView extends FrameLayout {
             final int widthPadding;
             final int heightPadding;
             final FrameLayout.LayoutParams lp = (LayoutParams) child.getLayoutParams();
-            // targetSdkVersion >= M behavior.
-            widthPadding = getPaddingLeft() + getPaddingRight() + lp.leftMargin + lp.rightMargin;
-            heightPadding = getPaddingTop() + getPaddingBottom() + lp.topMargin + lp.bottomMargin;
+            final int targetSdkVersion = getContext().getApplicationInfo().targetSdkVersion;
+            if (targetSdkVersion >= Build.VERSION_CODES.M) {
+                widthPadding = getPaddingLeft() + getPaddingRight() + lp.leftMargin + lp.rightMargin;
+                heightPadding = getPaddingTop() + getPaddingBottom() + lp.topMargin + lp.bottomMargin;
+            } else {
+                widthPadding = getPaddingLeft() + getPaddingRight();
+                heightPadding = getPaddingTop() + getPaddingBottom();
+            }
 
             int desiredWidth = getMeasuredWidth() - widthPadding;
             if (child.getMeasuredWidth() < desiredWidth) {
@@ -445,8 +485,14 @@ public class HorizontalScrollView extends FrameLayout {
         mTempRect.setEmpty();
 
         if (!canScroll()) {
-            // ponytail: no FocusFinder, so focus does not move on to the next view; port
-            // FocusFinder to restore AOSP's FOCUS_RIGHT search here.
+            if (isFocused()) {
+                View currentFocused = findFocus();
+                if (currentFocused == this) currentFocused = null;
+                View nextFocused = FocusFinder.getInstance().findNextFocus(this,
+                        currentFocused, View.FOCUS_RIGHT);
+                return nextFocused != null && nextFocused != this &&
+                        nextFocused.requestFocus(View.FOCUS_RIGHT);
+            }
             return false;
         }
 
@@ -616,7 +662,7 @@ public class HorizontalScrollView extends FrameLayout {
                 mIsBeingDragged = false;
                 mActivePointerId = INVALID_POINTER;
                 if (mScroller.springBack(getScrollX(), getScrollY(), 0, getScrollRange(), 0, 0)) {
-                    invalidate();
+                    postInvalidateOnAnimation();
                 }
                 break;
             case MotionEvent.ACTION_POINTER_DOWN: {
@@ -738,7 +784,7 @@ public class HorizontalScrollView extends FrameLayout {
                         }
                         if (shouldDisplayEdgeEffects()
                                 && (!mEdgeGlowLeft.isFinished() || !mEdgeGlowRight.isFinished())) {
-                            invalidate();
+                            postInvalidateOnAnimation();
                         }
                     }
                 }
@@ -755,7 +801,7 @@ public class HorizontalScrollView extends FrameLayout {
                         } else {
                             if (mScroller.springBack(getScrollX(), getScrollY(), 0,
                                     getScrollRange(), 0, 0)) {
-                                invalidate();
+                                postInvalidateOnAnimation();
                             }
                         }
                     }
@@ -773,7 +819,7 @@ public class HorizontalScrollView extends FrameLayout {
             case MotionEvent.ACTION_CANCEL:
                 if (mIsBeingDragged && getChildCount() > 0) {
                     if (mScroller.springBack(getScrollX(), getScrollY(), 0, getScrollRange(), 0, 0)) {
-                        invalidate();
+                        postInvalidateOnAnimation();
                     }
                     mActivePointerId = INVALID_POINTER;
                     mIsBeingDragged = false;
@@ -881,17 +927,88 @@ public class HorizontalScrollView extends FrameLayout {
     protected void onOverScrolled(int scrollX, int scrollY,
             boolean clampedX, boolean clampedY) {
         // Treat animating scrolls differently; see #computeScroll() for why.
-        // View's scroll fields are package-private, so both cases go through View#scrollTo;
-        // scroll bars are not drawn, so there are none to awaken.
-        super.scrollTo(scrollX, scrollY);
-        if (!mScroller.isFinished() && clampedX) {
-            mScroller.springBack(getScrollX(), getScrollY(), 0, getScrollRange(), 0, 0);
+        if (!mScroller.isFinished()) {
+            // AOSP sets View's scroll fields and reports the change; View.scrollTo does both
+            // (the fields are not visible here).
+            super.scrollTo(scrollX, scrollY);
+            if (clampedX) {
+                mScroller.springBack(getScrollX(), getScrollY(), 0, getScrollRange(), 0, 0);
+            }
+        } else {
+            super.scrollTo(scrollX, scrollY);
         }
+
+        awakenScrollBars();
+    }
+
+    /** @hide */
+    @Override
+    @droiduin.Internal
+    public boolean performAccessibilityActionInternal(int action, Bundle arguments) {
+        if (super.performAccessibilityActionInternal(action, arguments)) {
+            return true;
+        }
+        switch (action) {
+            case AccessibilityNodeInfo.ACTION_SCROLL_FORWARD:
+            case android.R.id.accessibilityActionScrollRight: {
+                if (!isEnabled()) {
+                    return false;
+                }
+                final int viewportWidth = getWidth() - getPaddingLeft() - getPaddingRight();
+                final int targetScrollX = Math.min(getScrollX() + viewportWidth, getScrollRange());
+                if (targetScrollX != getScrollX()) {
+                    smoothScrollTo(targetScrollX, 0);
+                    return true;
+                }
+            } return false;
+            case AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD:
+            case android.R.id.accessibilityActionScrollLeft: {
+                if (!isEnabled()) {
+                    return false;
+                }
+                final int viewportWidth = getWidth() - getPaddingLeft() - getPaddingRight();
+                final int targetScrollX = Math.max(0, getScrollX() - viewportWidth);
+                if (targetScrollX != getScrollX()) {
+                    smoothScrollTo(targetScrollX, 0);
+                    return true;
+                }
+            } return false;
+        }
+        return false;
     }
 
     @Override
     public CharSequence getAccessibilityClassName() {
         return HorizontalScrollView.class.getName();
+    }
+
+    /** @hide */
+    @Override
+    @droiduin.Internal
+    public void onInitializeAccessibilityNodeInfoInternal(AccessibilityNodeInfo info) {
+        super.onInitializeAccessibilityNodeInfoInternal(info);
+        final int scrollRange = getScrollRange();
+        if (scrollRange > 0) {
+            info.setScrollable(true);
+            if (isEnabled() && getScrollX() > 0) {
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD);
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT);
+            }
+            if (isEnabled() && getScrollX() < scrollRange) {
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT);
+            }
+        }
+    }
+
+    /** @hide */
+    @Override
+    @droiduin.Internal
+    public void onInitializeAccessibilityEventInternal(AccessibilityEvent event) {
+        super.onInitializeAccessibilityEventInternal(event);
+        event.setScrollable(getScrollRange() > 0);
+        event.setMaxScrollX(getScrollRange());
+        event.setMaxScrollY(getScrollY());
     }
 
     private int getScrollRange() {
@@ -927,7 +1044,7 @@ public class HorizontalScrollView extends FrameLayout {
          * since it's mostly visible, so we divide the actual fading edge length
          * by 2.
          */
-        final int fadingEdgeLength = 0; // Fading edges are not drawn.
+        final int fadingEdgeLength = getHorizontalFadingEdgeLength() / 2;
         final int leftWithoutFadingEdge = left + fadingEdgeLength;
         final int rightWithoutFadingEdge = left + getWidth() - fadingEdgeLength;
 
@@ -958,8 +1075,7 @@ public class HorizontalScrollView extends FrameLayout {
      */
     private View findFocusableViewInBounds(boolean leftFocus, int left, int right) {
 
-        final java.util.ArrayList<View> focusables = new java.util.ArrayList<>();
-        addFocusables(focusables, View.FOCUS_FORWARD);
+        List<View> focusables = getFocusables(View.FOCUS_FORWARD);
         View focusCandidate = null;
 
         /*
@@ -1140,14 +1256,13 @@ public class HorizontalScrollView extends FrameLayout {
         View currentFocused = findFocus();
         if (currentFocused == this) currentFocused = null;
 
-        // ponytail: no FocusFinder, so arrow keys only scroll; port FocusFinder to move focus.
-        View nextFocused = null;
+        View nextFocused = FocusFinder.getInstance().findNextFocus(this, currentFocused, direction);
 
         final int maxJump = getMaxScrollAmount();
 
         if (nextFocused != null && isWithinDeltaOfScreen(nextFocused, maxJump)) {
             nextFocused.getDrawingRect(mTempRect);
-            offsetDescendantRect(this, nextFocused, mTempRect);
+            offsetDescendantRectToMyCoords(nextFocused, mTempRect);
             int scrollDelta = computeScrollDeltaToGetChildRectOnScreen(mTempRect);
             doScrollX(scrollDelta);
             nextFocused.requestFocus(direction);
@@ -1202,7 +1317,7 @@ public class HorizontalScrollView extends FrameLayout {
      */
     private boolean isWithinDeltaOfScreen(View descendant, int delta) {
         descendant.getDrawingRect(mTempRect);
-        offsetDescendantRect(this, descendant, mTempRect);
+        offsetDescendantRectToMyCoords(descendant, mTempRect);
 
         return (mTempRect.right + delta) >= getScrollX()
                 && (mTempRect.left - delta) <= (getScrollX() + getWidth());
@@ -1234,7 +1349,7 @@ public class HorizontalScrollView extends FrameLayout {
             // Nothing to do.
             return;
         }
-        long duration = SystemClock.uptimeMillis() - mLastScroll;
+        long duration = AnimationUtils.currentAnimationTimeMillis() - mLastScroll;
         if (duration > ANIMATED_SCROLL_GAP) {
             final int width = getWidth() - getPaddingRight() - getPaddingLeft();
             final int right = getChildAt(0).getWidth();
@@ -1243,14 +1358,14 @@ public class HorizontalScrollView extends FrameLayout {
             dx = Math.max(0, Math.min(scrollX + dx, maxX)) - scrollX;
 
             mScroller.startScroll(scrollX, getScrollY(), dx, 0);
-            invalidate();
+            postInvalidateOnAnimation();
         } else {
             if (!mScroller.isFinished()) {
                 mScroller.abortAnimation();
             }
             scrollBy(dx, dy);
         }
-        mLastScroll = SystemClock.uptimeMillis();
+        mLastScroll = AnimationUtils.currentAnimationTimeMillis();
     }
 
     /**
@@ -1289,7 +1404,7 @@ public class HorizontalScrollView extends FrameLayout {
 
     @Override
     protected int computeHorizontalScrollOffset() {
-        return Math.max(0, getScrollX());
+        return Math.max(0, super.computeHorizontalScrollOffset());
     }
 
     @Override
@@ -1368,7 +1483,9 @@ public class HorizontalScrollView extends FrameLayout {
                 }
             }
 
-            invalidate();
+            if (!awakenScrollBars()) {
+                postInvalidateOnAnimation();
+            }
 
             // For variable refresh rate project to track the current velocity of this View
         }
@@ -1418,7 +1535,7 @@ public class HorizontalScrollView extends FrameLayout {
         child.getDrawingRect(mTempRect);
 
         /* Offset from child's local coordinates to ScrollView coordinates */
-        offsetDescendantRect(this, child, mTempRect);
+        offsetDescendantRectToMyCoords(child, mTempRect);
 
         int scrollDelta = computeScrollDeltaToGetChildRectOnScreen(mTempRect);
 
@@ -1463,7 +1580,7 @@ public class HorizontalScrollView extends FrameLayout {
         int screenLeft = getScrollX();
         int screenRight = screenLeft + width;
 
-        int fadingEdge = 0; // Fading edges are not drawn.
+        int fadingEdge = getHorizontalFadingEdgeLength();
 
         // leave room for left fading edge as long as rect isn't at very left
         if (rect.left > 0) {
@@ -1516,7 +1633,7 @@ public class HorizontalScrollView extends FrameLayout {
 
     @Override
     public void requestChildFocus(View child, View focused) {
-        if (focused != null) { // getRevealOnFocusHint() is always true here.
+        if (focused != null && focused.getRevealOnFocusHint()) {
             if (!mIsLayoutDirty) {
                 scrollToChild(focused);
             } else {
@@ -1539,9 +1656,28 @@ public class HorizontalScrollView extends FrameLayout {
     protected boolean onRequestFocusInDescendants(int direction,
             Rect previouslyFocusedRect) {
 
-        // ponytail: no FocusFinder; ViewGroup's in-order search replaces AOSP's geometric one,
-        // and requestChildFocus() then scrolls an off-screen result into view.
-        return super.onRequestFocusInDescendants(direction, previouslyFocusedRect);
+        // convert from forward / backward notation to up / down / left / right
+        // (ugh).
+        if (direction == View.FOCUS_FORWARD) {
+            direction = View.FOCUS_RIGHT;
+        } else if (direction == View.FOCUS_BACKWARD) {
+            direction = View.FOCUS_LEFT;
+        }
+
+        final View nextFocus = previouslyFocusedRect == null ?
+                FocusFinder.getInstance().findNextFocus(this, null, direction) :
+                FocusFinder.getInstance().findNextFocusFromRect(this,
+                        previouslyFocusedRect, direction);
+
+        if (nextFocus == null) {
+            return false;
+        }
+
+        if (isOffScreen(nextFocus)) {
+            return false;
+        }
+
+        return nextFocus.requestFocus(direction, previouslyFocusedRect);
     }
 
     @Override
@@ -1571,7 +1707,8 @@ public class HorizontalScrollView extends FrameLayout {
             childMargins = childParams.leftMargin + childParams.rightMargin;
         }
 
-        final int available = r - l - getPaddingLeft() - getPaddingRight() - childMargins;
+        final int available = r - l - getPaddingLeftWithForeground() -
+                getPaddingRightWithForeground() - childMargins;
 
         final boolean forceLeftGravity = (childWidth > available);
 
@@ -1584,9 +1721,31 @@ public class HorizontalScrollView extends FrameLayout {
         }
         mChildToScrollTo = null;
 
-        // Layout is always LTR and there is no saved state, so of AOSP's first-layout scroll
-        // restore only the clamp in scrollTo remains.
-        scrollTo(getScrollX(), getScrollY());
+        // AOSP assigns View's mScrollX here; it goes through scrollTo below instead.
+        int scrollX = getScrollX();
+        if (!isLaidOut()) {
+            final int scrollRange = Math.max(0,
+                    childWidth - (r - l - getPaddingLeft() - getPaddingRight()));
+            if (mSavedState != null) {
+                scrollX = isLayoutRtl()
+                        ? scrollRange - mSavedState.scrollOffsetFromStart
+                        : mSavedState.scrollOffsetFromStart;
+                mSavedState = null;
+            } else {
+                if (isLayoutRtl()) {
+                    scrollX = scrollRange - scrollX;
+                } // mScrollX default value is "0" for LTR
+            }
+            // Don't forget to clamp
+            if (scrollX > scrollRange) {
+                scrollX = scrollRange;
+            } else if (scrollX < 0) {
+                scrollX = 0;
+            }
+        }
+
+        // Calling this with the present values causes it to re-claim them
+        scrollTo(scrollX, getScrollY());
     }
 
     @Override
@@ -1601,7 +1760,7 @@ public class HorizontalScrollView extends FrameLayout {
 
         if (isWithinDeltaOfScreen(currentFocused, maxJump)) {
             currentFocused.getDrawingRect(mTempRect);
-            offsetDescendantRect(this, currentFocused, mTempRect);
+            offsetDescendantRectToMyCoords(currentFocused, mTempRect);
             int scrollDelta = computeScrollDeltaToGetChildRectOnScreen(mTempRect);
             doScrollX(scrollDelta);
         }
@@ -1670,7 +1829,7 @@ public class HorizontalScrollView extends FrameLayout {
                 }
             }
 
-            invalidate();
+            postInvalidateOnAnimation();
         }
     }
 
@@ -1717,104 +1876,6 @@ public class HorizontalScrollView extends FrameLayout {
         return getOverScrollMode() != OVER_SCROLL_NEVER;
     }
 
-    // View keeps no over-scroll mode, so this class does.
-    @Override
-    public int getOverScrollMode() {
-        return mOverScrollMode;
-    }
-
-    @Override
-    public void setOverScrollMode(int overScrollMode) {
-        if (overScrollMode != OVER_SCROLL_ALWAYS
-                && overScrollMode != OVER_SCROLL_IF_CONTENT_SCROLLS
-                && overScrollMode != OVER_SCROLL_NEVER) {
-            throw new IllegalArgumentException("Invalid overscroll mode " + overScrollMode);
-        }
-        mOverScrollMode = overScrollMode;
-    }
-
-    // AOSP View#canScrollHorizontally, which View does not implement; the extent is the width.
-    @Override
-    public boolean canScrollHorizontally(int direction) {
-        final int offset = computeHorizontalScrollOffset();
-        final int range = computeHorizontalScrollRange() - getWidth();
-        if (range == 0) return false;
-        if (direction < 0) {
-            return offset > 0;
-        } else {
-            return offset < range - 1;
-        }
-    }
-
-    // AOSP View#overScrollBy, which View does not implement; the vertical scroll range and
-    // extent are both the view height (View's defaults), so only horizontal over-scroll applies.
-    @Override
-    protected boolean overScrollBy(int deltaX, int deltaY,
-            int scrollX, int scrollY,
-            int scrollRangeX, int scrollRangeY,
-            int maxOverScrollX, int maxOverScrollY,
-            boolean isTouchEvent) {
-        final int overScrollMode = mOverScrollMode;
-        final boolean canScrollHorizontal = computeHorizontalScrollRange() > getWidth();
-        final boolean overScrollHorizontal = overScrollMode == OVER_SCROLL_ALWAYS
-                || (overScrollMode == OVER_SCROLL_IF_CONTENT_SCROLLS && canScrollHorizontal);
-        final boolean overScrollVertical = overScrollMode == OVER_SCROLL_ALWAYS;
-
-        int newScrollX = scrollX + deltaX;
-        if (!overScrollHorizontal) {
-            maxOverScrollX = 0;
-        }
-
-        int newScrollY = scrollY + deltaY;
-        if (!overScrollVertical) {
-            maxOverScrollY = 0;
-        }
-
-        // Clamp values if at the limits and record
-        final int left = -maxOverScrollX;
-        final int right = maxOverScrollX + scrollRangeX;
-        final int top = -maxOverScrollY;
-        final int bottom = maxOverScrollY + scrollRangeY;
-
-        boolean clampedX = false;
-        if (newScrollX > right) {
-            newScrollX = right;
-            clampedX = true;
-        } else if (newScrollX < left) {
-            newScrollX = left;
-            clampedX = true;
-        }
-
-        boolean clampedY = false;
-        if (newScrollY > bottom) {
-            newScrollY = bottom;
-            clampedY = true;
-        } else if (newScrollY < top) {
-            newScrollY = top;
-            clampedY = true;
-        }
-
-        onOverScrolled(newScrollX, newScrollY, clampedX, clampedY);
-
-        return clampedX || clampedY;
-    }
-
-    /**
-     * Offsets {@code rect} from {@code descendant}'s coordinates to {@code ancestor}'s, like
-     * ViewGroup#offsetDescendantRectToMyCoords, which ViewGroup does not implement.
-     */
-    static void offsetDescendantRect(ViewGroup ancestor, View descendant, Rect rect) {
-        View v = descendant;
-        while (v != ancestor) {
-            rect.offset(v.getLeft() - v.getScrollX(), v.getTop() - v.getScrollY());
-            final ViewParent parent = v.getParent();
-            if (!(parent instanceof View)) {
-                throw new IllegalArgumentException("parameter must be a descendant of this view");
-            }
-            v = (View) parent;
-        }
-    }
-
     @SuppressWarnings({"SuspiciousNameCombination"})
     @Override
     public void draw(Canvas canvas) {
@@ -1829,7 +1890,7 @@ public class HorizontalScrollView extends FrameLayout {
                 canvas.translate(-height + getPaddingTop(), Math.min(0, scrollX));
                 mEdgeGlowLeft.setSize(height, getWidth());
                 if (mEdgeGlowLeft.draw(canvas)) {
-                    invalidate();
+                    postInvalidateOnAnimation();
                 }
                 canvas.restoreToCount(restoreCount);
             }
@@ -1843,7 +1904,7 @@ public class HorizontalScrollView extends FrameLayout {
                         -(Math.max(getScrollRange(), scrollX) + width));
                 mEdgeGlowRight.setSize(height, width);
                 if (mEdgeGlowRight.draw(canvas)) {
-                    invalidate();
+                    postInvalidateOnAnimation();
                 }
                 canvas.restoreToCount(restoreCount);
             }
@@ -1858,5 +1919,71 @@ public class HorizontalScrollView extends FrameLayout {
             return child - my;
         }
         return n;
+    }
+
+    @Override
+    protected void onRestoreInstanceState(Parcelable state) {
+        if (getContext().getApplicationInfo().targetSdkVersion <= Build.VERSION_CODES.JELLY_BEAN_MR2) {
+            // Some old apps reused IDs in ways they shouldn't have.
+            // Don't break them, but they don't get scroll state restoration.
+            super.onRestoreInstanceState(state);
+            return;
+        }
+        SavedState ss = (SavedState) state;
+        super.onRestoreInstanceState(ss.getSuperState());
+        mSavedState = ss;
+        requestLayout();
+    }
+
+    @Override
+    protected Parcelable onSaveInstanceState() {
+        if (getContext().getApplicationInfo().targetSdkVersion <= Build.VERSION_CODES.JELLY_BEAN_MR2) {
+            // Some old apps reused IDs in ways they shouldn't have.
+            // Don't break them, but they don't get scroll state restoration.
+            return super.onSaveInstanceState();
+        }
+        Parcelable superState = super.onSaveInstanceState();
+        SavedState ss = new SavedState(superState);
+        ss.scrollOffsetFromStart = isLayoutRtl() ? -getScrollX() : getScrollX();
+        return ss;
+    }
+
+
+    static class SavedState extends BaseSavedState {
+        public int scrollOffsetFromStart;
+
+        SavedState(Parcelable superState) {
+            super(superState);
+        }
+
+        public SavedState(Parcel source) {
+            super(source);
+            scrollOffsetFromStart = source.readInt();
+        }
+
+        @Override
+        public void writeToParcel(Parcel dest, int flags) {
+            super.writeToParcel(dest, flags);
+            dest.writeInt(scrollOffsetFromStart);
+        }
+
+        @Override
+        public String toString() {
+            return "HorizontalScrollView.SavedState{"
+                    + Integer.toHexString(System.identityHashCode(this))
+                    + " scrollPosition=" + scrollOffsetFromStart
+                    + "}";
+        }
+
+        public static final Parcelable.Creator<SavedState> CREATOR
+                = new Parcelable.Creator<SavedState>() {
+            public SavedState createFromParcel(Parcel in) {
+                return new SavedState(in);
+            }
+
+            public SavedState[] newArray(int size) {
+                return new SavedState[size];
+            }
+        };
     }
 }

@@ -6,16 +6,19 @@ import android.text.Editable;
 import android.text.TextWatcher;
 import android.util.Log;
 import android.view.View;
+import android.view.ViewTreeObserver;
 import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.RadioGroup;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 /**
  * Saved-state check: each Button click counts (kept in the instance state Bundle) and appends
  * an "x" to the EditText (kept by the EditText's own saved state). Every onCreate logs the
  * restored values, the inflated layout's orientation, the density, the app's own locale (set
- * on its Resources at the first create) and the retained object. The app does not opt in to
+ * on its Resources at the first create) and the retained object; a ScrollView keeps its
+ * position ({@link #watchScroll}). The app does not opt in to
  * OnBackInvokedCallbacks, so the one it registers (as AndroidX does on API 33+) is ignored and
  * Back reaches onBackPressed.
  */
@@ -27,6 +30,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
+        watchScroll(savedInstanceState != null);
         if (savedInstanceState != null) {
             clicks = savedInstanceState.getInt("clicks");
         } else {
@@ -80,6 +84,28 @@ public class MainActivity extends Activity {
                 Log.d("State", "click " + clicks);
             }
         });
+    }
+
+    /**
+     * The ScrollView keeps its position in its own saved state: the first create scrolls it to
+     * 50 px after its first layout, every relaunch logs where its first layout put it.
+     */
+    private void watchScroll(final boolean restored) {
+        final ScrollView scroll = (ScrollView) findViewById(R.id.scroll);
+        scroll.getViewTreeObserver().addOnGlobalLayoutListener(
+                new ViewTreeObserver.OnGlobalLayoutListener() {
+                    @Override
+                    public void onGlobalLayout() {
+                        scroll.getViewTreeObserver().removeOnGlobalLayoutListener(this);
+                        if (restored) {
+                            Log.d("State", "scroll restored " + scroll.getScrollY()
+                                    + " density=" + getResources().getDisplayMetrics().density);
+                        } else {
+                            scroll.scrollTo(0, 50);
+                            Log.d("State", "scroll set " + scroll.getScrollY());
+                        }
+                    }
+                });
     }
 
     @Override
