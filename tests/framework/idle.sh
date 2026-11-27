@@ -7,6 +7,9 @@
 # 2. An endless animation (the interactive APK's indeterminate ProgressBar, for 3 s) keeps
 #    to the output's refresh rate (cage's 60 Hz): frames never run faster than the display
 #    refreshes, even where a compositor answers frame callbacks at once (Window.EARLY_SHARE).
+# 3. A hidden window (cage's output turned off: the surface is on no output) stops its
+#    Activity (onStop) and draws nothing; shown again, the Activity restarts and the spinner
+#    draws on: about 6 s of a 9 s spin visible, the 3 s hidden in between without frames.
 set -eu
 cd "$(dirname "$0")/../.."
 # Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
@@ -68,4 +71,30 @@ m=$(frames "$root/spin.log")
     echo "FAIL: spin: ${m:-no} frames in 3 s of animation (want 60 to 250 at 60 Hz)" >&2
     exit 1
 }
-echo "ok: idle (static placeholder: $n frames in 5 s; spinner: $m frames in about 3 s)"
+
+# 3. A 9 s spin, hidden for 3 s of it.
+cat > "$root/hidden.steps" << EOF
+wait-log "^I/Window: First frame on screen" 30000
+wait 1000
+output off
+wait-log "^D/Life: stop$" 5000
+wait 3000
+output on
+wait-log "^D/Life: restart$" 5000
+wait-exit 30000
+EOF
+target/debug/wl-inject --log "$root/hidden.log" --script "$root/hidden.steps" -- \
+    env DROIDUIN_ROOT="$root/hidden/prefix" target/debug/droiduin run \
+    --framework target/framework -J-Ddroiduin.density=1 -J-Dinteractive.spin=9000 \
+    tests/apks/interactive/build/interactive.apk 2> "$root/hidden.inject" || {
+    echo "FAIL: hidden: wl-inject failed; app log:" >&2
+    cat "$root/hidden.log" >&2
+    exit 1
+}
+h=$(frames "$root/hidden.log")
+[ -n "$h" ] && [ "$h" -ge 120 ] && [ "$h" -le 450 ] || {
+    echo "FAIL: hidden: ${h:-no} frames in a 9 s spin hidden for 3 s (want 120 to 450)" >&2
+    exit 1
+}
+echo "ok: idle (static placeholder: $n frames in 5 s; spinner: $m frames in about 3 s;" \
+    "hidden for 3 s of 9: $h frames, stopped and restarted)"

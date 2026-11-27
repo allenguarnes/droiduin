@@ -105,6 +105,9 @@ public final class Window extends Surface implements FrameSink {
     private ViewRoot mRoot;
     private Runnable mFinish;
     private Runnable mConfigurationCallback;
+    private Runnable mVisibilityCallback;
+    /** The compositor shows the window (not suspended, on an output). */
+    private boolean mVisible = true;
     private boolean mCloseRequested;
     /** The compositor's last activation state, for roots swapped in later. */
     private boolean mFocused = true;
@@ -577,6 +580,19 @@ public final class Window extends Surface implements FrameSink {
         mConfigurationCallback = callback;
     }
 
+    /** {@code callback} runs when the window is hidden or shown again ({@link #isVisible}). */
+    public void setVisibilityCallback(Runnable callback) {
+        mVisibilityCallback = callback;
+    }
+
+    /**
+     * Whether the compositor shows the window: false while it is suspended (minimized,
+     * covered, on another workspace) or on no output. A hidden window gets no frames.
+     */
+    public boolean isVisible() {
+        return mVisible;
+    }
+
     /**
      * Destroys the window and closes the display connection; before the Looper quits. While
      * an overlay window is shown, only this window goes: the connection stays for the
@@ -866,6 +882,16 @@ public final class Window extends Surface implements FrameSink {
         mCloseRequested = true;
         if (mFinish != null) {
             mFinish.run();
+        }
+    }
+
+    void onVisibility(boolean visible) {
+        if (visible == mVisible) {
+            return;
+        }
+        mVisible = visible;
+        if (mVisibilityCallback != null) {
+            mVisibilityCallback.run();
         }
     }
 

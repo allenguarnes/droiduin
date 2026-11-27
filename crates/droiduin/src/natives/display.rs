@@ -74,6 +74,7 @@ struct Upcalls {
     frame: JStaticMethodID,
     close: JStaticMethodID,
     focus: JStaticMethodID,
+    visibility: JStaticMethodID,
     pointer: JStaticMethodID,
     scroll: JStaticMethodID,
     touch: JStaticMethodID,
@@ -111,6 +112,7 @@ impl Upcalls {
             frame: id("onFrame", "(I)V")?,
             close: id("onClose", "(I)V")?,
             focus: id("onFocus", "(IZ)V")?,
+            visibility: id("onVisibility", "(IZ)V")?,
             pointer: id("onPointer", "(IIFFIIJZ)V")?,
             scroll: id("onScroll", "(IFFFFIIZZIJ)V")?,
             touch: id("onTouch", "(IIIFFJ)V")?,
@@ -171,6 +173,9 @@ impl Upcalls {
             Event::Close { window } => self.call(env, self.close, &[i(window)]),
             Event::Focus { window, focused } => {
                 self.call(env, self.focus, &[i(window), z(focused)])
+            }
+            Event::Visibility { window, visible } => {
+                self.call(env, self.visibility, &[i(window), z(visible)])
             }
             Event::Pointer {
                 window,

@@ -96,6 +96,14 @@ public final class ActivityTask {
     /** The bottom Activity's intent when finishing every Activity began. */
     private Intent mRootIntent;
     private final Runnable mCloseRequest;
+    /** The window is hidden and its visible Activities were stopped ({@link #hide}). */
+    private boolean mHidden;
+    private final Runnable mHide = new Runnable() {
+        @Override
+        public void run() {
+            hide();
+        }
+    };
 
     ActivityTask(String packageName, ApplicationPackageManager packageManager,
             droiduin.display.Window window, Looper mainLooper) {
@@ -124,6 +132,12 @@ public final class ActivityTask {
                     if (top != null) {
                         top.onConfigurationChanged(0);
                     }
+                }
+            });
+            window.setVisibilityCallback(new Runnable() {
+                @Override
+                public void run() {
+                    visibilityChanged();
                 }
             });
         }
@@ -827,6 +841,56 @@ public final class ActivityTask {
     }
 
     // ---- visibility ----
+
+    /**
+     * How long the window stays hidden before its Activities stop, so a hide that ends at
+     * once (a window moving between outputs) changes nothing.
+     */
+    private static final long HIDE_DELAY_MS = 500;
+
+    /** The window was hidden or shown again (see {@link droiduin.display.Window#isVisible}). */
+    private void visibilityChanged() {
+        mMain.removeCallbacks(mHide);
+        if (!mWindow.isVisible()) {
+            mMain.postDelayed(mHide, HIDE_DELAY_MS);
+        } else if (mHidden) {
+            show();
+        }
+    }
+
+    /**
+     * The window is hidden: as for an app in the background on Android, the resumed Activity
+     * pauses, then the visible ones stop ({@code onStop}, state saved). Their timers and
+     * threads go on; frames stop with the window's frame callbacks.
+     */
+    private void hide() {
+        if (mHidden || mEnded || mRemoving || mWindow.isVisible() || mStack.isEmpty()) {
+            return;
+        }
+        mHidden = true;
+        int lowest = lowestVisible();
+        android.util.Log.i("ActivityTask", "Window hidden: stopping the visible activities");
+        for (int i = mStack.size() - 1; i >= lowest; i--) {
+            mStack.get(i).pause();
+        }
+        for (int i = mStack.size() - 1; i >= lowest; i--) {
+            mStack.get(i).stop();
+        }
+    }
+
+    /** Shown again after {@link #hide}: the visible Activities restart, the top resumes. */
+    private void show() {
+        mHidden = false;
+        if (mEnded || mRemoving || mStack.isEmpty()) {
+            return;
+        }
+        android.util.Log.i("ActivityTask", "Window shown: restarting the visible activities");
+        int lowest = lowestVisible();
+        for (int i = lowest; i < mStack.size() - 1; i++) {
+            mStack.get(i).restart();
+        }
+        top().resume();
+    }
 
     /**
      * Index of the lowest visible record: the top, and every one below a translucent visible

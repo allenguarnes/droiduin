@@ -18,8 +18,12 @@
 //! by the next one, as a mailbox (Android's BufferQueue drops queued frames for them, it never
 //! makes a camera or decoder wait). A drawing loop (lockCanvas, EGL swaps at swap interval
 //! one) waits for the frame callback of its previous commit, the Wayland counterpart of
-//! `dequeueBuffer` blocking, but at most [`FRAME_TIMEOUT`]: a hidden, covered or scrolled-out
-//! surface (no frame callbacks) still ticks at about the display rate instead of stalling.
+//! `dequeueBuffer` blocking, but at most [`FRAME_TIMEOUT`]: a covered or scrolled-out
+//! surface (no frame callbacks) still ticks at about the display rate instead of stalling. In
+//! a hidden window (`visibility`) the wait is [`HIDDEN_FRAME_TIMEOUT`] instead: nothing is
+//! shown, so a drawing loop slows to about one frame a second rather than drawing at the
+//! display rate in the background (Android stops it by destroying the surface), and the frame
+//! callback that comes once the window shows again ends the wait at once.
 //! Buffers are never written while the compositor holds them (`wl_buffer.release`); a stream
 //! frame with no free buffer is dropped.
 //!
@@ -89,6 +93,8 @@ use super::{
 /// Longest wait for the previous commit's frame callback, or for a buffer the compositor still
 /// holds: one 60 Hz frame and some slack.
 const FRAME_TIMEOUT: Duration = Duration::from_millis(20);
+/// The same wait in a hidden window.
+const HIDDEN_FRAME_TIMEOUT: Duration = Duration::from_secs(1);
 /// The one shown, one committed but not yet taken, and one to draw into.
 const BUFFERS: usize = 3;
 /// No presentation time set for the next frame.
@@ -113,6 +119,8 @@ pub struct Subsurface {
     size: AtomicU64,
     /// Unmapped by the main thread: producers draw nothing more.
     dead: AtomicBool,
+    /// Its window is hidden: frame waits use [`HIDDEN_FRAME_TIMEOUT`].
+    hidden: AtomicBool,
     /// Last stacking applied: 0 none, 1 above the parent, 2 below.
     z: AtomicU8,
     /// A producer commits buffers this code does not see (Vulkan): never cropped.
@@ -330,6 +338,7 @@ impl Subsurface {
             wl: None,
             size: AtomicU64::new(0),
             dead: AtomicBool::new(false),
+            hidden: AtomicBool::new(false),
             z: AtomicU8::new(0),
             foreign: AtomicBool::new(false),
             opaque: AtomicBool::new(false),
@@ -371,6 +380,20 @@ impl Subsurface {
     /// Frames posted or stored so far.
     pub fn frames(&self) -> u64 {
         self.frames.load(Ordering::Acquire)
+    }
+
+    /// Its window was hidden or shown again: frame waits are long while hidden.
+    pub(super) fn set_hidden(&self, hidden: bool) {
+        self.hidden.store(hidden, Ordering::Release);
+    }
+
+    /// The longest wait for a frame callback or a released buffer.
+    fn frame_timeout(&self) -> Duration {
+        if self.hidden.load(Ordering::Acquire) {
+            HIDDEN_FRAME_TIMEOUT
+        } else {
+            FRAME_TIMEOUT
+        }
     }
 
     /// Whether headless EGL swaps are paced to the display rate.
@@ -485,7 +508,7 @@ impl Subsurface {
         };
         let queue = io.queue.as_mut().expect("wl subsurface has a queue");
         match pacing {
-            Pacing::Display => wait(wl, queue, &mut io.events, FRAME_TIMEOUT, |e| {
+            Pacing::Display => wait(wl, queue, &mut io.events, self.frame_timeout(), |e| {
                 !e.frame_pending
             })?,
             // Only takes in the releases that have arrived.
@@ -506,7 +529,7 @@ impl Subsurface {
         };
         let free = |e: &Events| e.busy.iter().position(|b| !b);
         if free(&io.events).is_none() {
-            wait(wl, queue, &mut io.events, FRAME_TIMEOUT, |e| {
+            wait(wl, queue, &mut io.events, self.frame_timeout(), |e| {
                 free(e).is_some()
             })?;
         }
@@ -590,7 +613,7 @@ impl Subsurface {
         });
         if paced && !self.dead.load(Ordering::Acquire) {
             let queue = io.queue.as_mut().expect("wl subsurface has a queue");
-            if let Err(e) = wait(wl, queue, &mut io.events, FRAME_TIMEOUT, |e| {
+            if let Err(e) = wait(wl, queue, &mut io.events, self.frame_timeout(), |e| {
                 !e.frame_pending
             }) {
                 eprintln!("W/droiduin: surface frame wait: {e}");
@@ -784,6 +807,7 @@ pub struct SubPlacement {
 impl Display {
     /// A desynchronized subsurface of window `parent`, unmapped until its first commit.
     pub fn create_subsurface(&mut self, parent: WindowId) -> io::Result<Arc<Subsurface>> {
+        let window = parent;
         let s = &self.state;
         let Some(sub) = &s.subcompositor else {
             return Err(io::Error::other("compositor has no wl_subcompositor"));
@@ -802,7 +826,7 @@ impl Display {
             .viewporter
             .as_ref()
             .map(|v| v.get_viewport(&surface, &qh, ()));
-        Ok(Arc::new(Subsurface {
+        let sub = Arc::new(Subsurface {
             wl: Some(Wl {
                 conn: self.conn.clone(),
                 surface,
@@ -814,6 +838,7 @@ impl Display {
             }),
             size: AtomicU64::new(1 << 32 | 1),
             dead: AtomicBool::new(false),
+            hidden: AtomicBool::new(false),
             z: AtomicU8::new(0),
             foreign: AtomicBool::new(false),
             opaque: AtomicBool::new(false),
@@ -829,7 +854,9 @@ impl Display {
                 egl: None,
                 crop: Crop::default(),
             }),
-        }))
+        });
+        self.state.track_subsurface(window, &sub);
+        Ok(sub)
     }
 
     /// Moves, resizes, clips and restacks a subsurface of window `parent`. Position and

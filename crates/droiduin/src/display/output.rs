@@ -64,5 +64,8 @@ impl OutputHandler for State {
             }
         }
         self.events.push_back(Event::Outputs);
+        for id in 0..self.windows.len() as WindowId {
+            self.update_visibility(id);
+        }
     }
 }

@@ -366,6 +366,12 @@ final class Bridge {
         }
     }
 
+    private static void onVisibility(int id, boolean visible) {
+        if (window(id) instanceof Window main) {
+            main.onVisibility(visible);
+        }
+    }
+
     private static void onFocus(int id, boolean focused) {
         Surface w = window(id);
         if (w != null) {
