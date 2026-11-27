@@ -657,38 +657,6 @@ unsafe extern "C" fn get_configuration(
     SUCCESS
 }
 
-// ---- framework calls ----
-
-/// `<class>.<method>()I` in the framework, from any thread; `None` without a VM or when it
-/// throws.
-fn call_static_int(class: &str, method: &str) -> Option<i32> {
-    let vm = super::android::VM.get()?;
-    let mut env = vm.attach_current_thread_permanently().ok()?;
-    let r = env
-        .call_static_method(class, method, "()I", &[])
-        .and_then(|v| v.i());
-    if r.is_err() {
-        let _ = env.exception_clear();
-    }
-    r.ok()
-}
-
-/// Records a real microphone access for the hub (`NativeAudioRecord.accessed`).
-fn record_access() {
-    let Some(vm) = super::android::VM.get() else {
-        return;
-    };
-    let Ok(mut env) = vm.attach_current_thread_permanently() else {
-        return;
-    };
-    if env
-        .call_static_method("android/media/NativeAudioRecord", "accessed", "()V", &[])
-        .is_err()
-    {
-        let _ = env.exception_clear();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

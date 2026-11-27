@@ -37,6 +37,7 @@ mod log;
 mod looper;
 mod malloc;
 mod media;
+mod microphone;
 mod netdb;
 mod opensles;
 mod pattern;
