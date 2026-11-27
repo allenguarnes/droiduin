@@ -13,6 +13,8 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/os/Looper.java                      frameworks/base core/java/android/os/Looper.java
   framework/src/android/os/Handler.java                     frameworks/base core/java/android/os/Handler.java
   framework/src/android/os/Message.java                     frameworks/base core/java/android/os/Message.java
+  framework/src/android/os/Messenger.java                   frameworks/base core/java/android/os/Messenger.java
+  framework/src/android/os/IMessenger.java                  frameworks/base core/java/android/os/IMessenger.aidl (written out)
   framework/src/android/os/ConditionVariable.java           frameworks/base core/java/android/os/ConditionVariable.java
   framework/src/android/media/audiofx/AudioEffect.java      frameworks/base media/java/android/media/audiofx/AudioEffect.java (effect type ids)
   framework/src/android/os/VibrationAttributes.java         frameworks/base core/java/android/os/VibrationAttributes.java (usage mapping)
