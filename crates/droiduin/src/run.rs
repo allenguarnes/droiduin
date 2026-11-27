@@ -294,11 +294,19 @@ pub fn run(args: &[String]) -> Result<()> {
     if let Some(file) = log_file {
         crate::app_log::start(file, verbose());
     }
-    let aot = cds::AotCache::new(&app_dir, &java_home, &class_path, &jar.path, &vm_args.opts);
-    let (mut opts, mut cds, recorded) = aot.opts(jar.current, headless)?;
-    if let Some(recorded) = recorded {
+    let aot = cds::AotCache::new(
+        &app_dir,
+        &java_home,
+        &class_path,
+        &jar.path,
+        &vm_args.opts,
+        Some(&framework),
+    );
+    let mut cds = aot.opts(jar.current, headless)?;
+    if let Some(recorded) = cds.recorded.take() {
         supervisor::recording(recorded);
     }
+    let mut opts = Vec::new();
     // Wall-clock launch time, for the framework's time-to-first-frame log.
     opts.push(format!("-Ddroiduin.launch_ms={}", launched.as_millis()));
     // The package's uid (Process.myUid); an APK file run without an install has the first
@@ -356,9 +364,10 @@ pub fn run(args: &[String]) -> Result<()> {
         listener: Some(&primary),
     });
     if role.index != 0 || !role.fresh {
-        cds::not_recording(&mut opts, &mut cds);
+        cds.not_recording();
     }
-    supervisor::set_recording(cds::records(&opts));
+    supervisor::set_recording(cds.records());
+    opts.splice(0..0, cds.opts);
     let primary = process_setup(role, primary, &processes, &mut opts, &mut intent)?;
     // An isolated process has no window, and a sandboxed one got its connection already.
     let headless = headless || role.start == Start::Isolated;
@@ -399,8 +408,9 @@ pub fn run(args: &[String]) -> Result<()> {
     let cached = jar.current;
     jar.update(&JvmClassInfo::with_vm(&vm, &class_path))?;
     eprintln!(
-        "I/droiduin: JVM start {} ms ({cds}), translate {} ms ({})",
+        "I/droiduin: JVM start {} ms ({}), translate {} ms ({})",
         t_vm.as_millis(),
+        cds.summary,
         t0.elapsed().as_millis(),
         if cached { "cached" } else { "cold" },
     );

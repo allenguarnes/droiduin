@@ -49,6 +49,13 @@ sh tests/build.sh -p droiduin -p wl-inject
 
 root=target/framework-tests/close
 rm -rf "$root" && mkdir -p "$root"
+fw=$PWD/$root/fw
+# The framework without the shared base archive's class list (cds/base.rs): every first
+# run of an app records its AOT cache, as these checks expect.
+mkdir -p "$fw"
+for f in target/framework/*.jar target/framework/framework-res.apk target/framework/fonts; do
+    [ ! -e "$f" ] || ln -s "$PWD/$f" "$fw/"
+done
 apk=tests/apks/interactive/build/interactive.apk
 
 # run NAME MODE: the interactive APK with interactive.close=MODE in prefix $root/NAME, the
@@ -58,7 +65,7 @@ run() {
     log=$root/$1.log
     target/debug/wl-inject --size 420x900 --log "$log" --script "$root/$1.steps" -- \
         sh -c "env DROIDUIN_CAPTION=always DROIDUIN_ROOT='$root/$1/prefix' target/debug/droiduin \
-        run --framework target/framework -J-Ddroiduin.density=1 -J-Dinteractive.close=$2 \
+        run --framework $fw -J-Ddroiduin.density=1 -J-Dinteractive.close=$2 \
         '$apk'; echo \"app exit \$?\"" || {
         echo "FAIL: $1: wl-inject failed; app log:" >&2
         grep -v '\[INFO\]' "$log" >&2 || true
@@ -278,7 +285,7 @@ status stuck 143
 cat > "$root/relaunch.sh" << EOF
 run() {
     env DROIDUIN_CAPTION=always DROIDUIN_ROOT='$root/relaunch/prefix' target/debug/droiduin \
-        run --framework target/framework -J-Ddroiduin.density=1 '$apk'
+        run --framework $fw -J-Ddroiduin.density=1 '$apk'
 }
 run & first=\$!
 lock='$root/relaunch/prefix/data/data/com.example.interactive/.droiduin_launch.lock'

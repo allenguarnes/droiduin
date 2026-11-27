@@ -52,6 +52,13 @@ pkg=com.example.procs
 d=$PWD/target/debug/droiduin
 rm -rf "$t"
 mkdir -p "$t/home"
+fw=$t/fw
+# The framework without the shared base archive's class list (cds/base.rs): every first
+# run of an app records its AOT cache, as these checks expect.
+mkdir -p "$fw"
+for f in target/framework/*.jar target/framework/framework-res.apk target/framework/fonts; do
+    [ ! -e "$f" ] || ln -s "$PWD/$f" "$fw/"
+done
 # One prefix for both sessions: droiduin-system, which may outlive the first, serves the
 # prefix it started with.
 root=$t/prefix
@@ -71,7 +78,7 @@ victim=$!
 run=
 trap 'kill $victim $run 2>/dev/null || true' EXIT
 
-DROIDUIN_ROOT="$root" "$d" install --framework target/framework "$apk" > /dev/null 2>&1
+DROIDUIN_ROOT="$root" "$d" install --framework "$fw" "$apk" > /dev/null 2>&1
 mkdir -p "$root/data/system"
 printf '[global]\nactivity_manager_constants = "max_empty_time_millis=3000"\n' \
     > "$root/data/system/settings.toml"
@@ -93,14 +100,14 @@ session() {
     shift
     log=$t/$mode.log
     rm -f "$root/data/data/$pkg/files/stage"
-    env "$@" DROIDUIN_ROOT="$root" timeout 180 "$d" run --framework target/framework \
+    env "$@" DROIDUIN_ROOT="$root" timeout 180 "$d" run --framework "$fw" \
         -J-Ddroiduin.headless=1 "$pkg" --component .MainActivity --ei "victim=$victim" > "$log" 2>&1 &
     run=$!
     for _ in $(seq 600); do
         grep -q "D/Procs: crash screen pid" "$log" && break
         sleep 0.1
     done
-    env "$@" DROIDUIN_ROOT="$root" timeout 60 "$d" run --framework target/framework \
+    env "$@" DROIDUIN_ROOT="$root" timeout 60 "$d" run --framework "$fw" \
         -J-Ddroiduin.headless=1 "$pkg" --component .MainActivity --extra from=desktop \
         > "$t/$mode.second.log" 2>&1 || true
     status=0
@@ -192,7 +199,7 @@ isolated() {
     shift
     log=$t/$mode.log
     status=0
-    env "$@" DROIDUIN_ROOT="$root" timeout 120 "$d" run --framework target/framework \
+    env "$@" DROIDUIN_ROOT="$root" timeout 120 "$d" run --framework "$fw" \
         -J-Ddroiduin.headless=1 "$pkg" --component .IsolatedActivity > "$log" 2>&1 || status=$?
     check "$mode" "exit status" 0 "$status"
     case $mode in
@@ -244,7 +251,7 @@ log=$t/direct.log
 began=$(date +%s)
 status=0
 DROIDUIN_ROOT="$root" timeout 120 "$d" run --background --process "$pkg:worker" \
-    --framework target/framework -J-Ddroiduin.headless=1 "$pkg" > "$log" 2>&1 || status=$?
+    --framework "$fw" -J-Ddroiduin.headless=1 "$pkg" > "$log" 2>&1 || status=$?
 took=$(($(date +%s) - began))
 check direct "exit status" 0 "$status"
 check direct "only :worker started" "$pkg:worker" \
@@ -267,7 +274,7 @@ printf '[global]\nactivity_manager_constants = "max_empty_time_millis=3000"\n' \
 log=$t/cycle.log
 status=0
 DROIDUIN_ROOT="$root" timeout 90 "$d" run --background --process "$pkg:ping" \
-    --framework target/framework -J-Ddroiduin.headless=1 "$pkg" > "$log" 2>&1 || status=$?
+    --framework "$fw" -J-Ddroiduin.headless=1 "$pkg" > "$log" 2>&1 || status=$?
 check cycle "exit status" 0 "$status"
 check cycle "the broadcast runs in :pong only" "[$pkg:pong] D/Procs: hello received in $pkg:pong" \
     "$(grep 'hello received' "$log")"
@@ -287,14 +294,14 @@ I/droiduin: process $pkg:pong exited with 0" \
 log=$t/aot.log
 echo 2 > "$root/data/data/$pkg/files/stage"
 DROIDUIN_ROOT="$root" timeout 90 "$d" run --background --process "$pkg:worker" \
-    --framework target/framework -J-Ddroiduin.headless=1 "$pkg" > "$log" 2>&1 &
+    --framework "$fw" -J-Ddroiduin.headless=1 "$pkg" > "$log" 2>&1 &
 run=$!
 for _ in $(seq 300); do
     grep -q "D/Procs: app onCreate" "$log" && break
     sleep 0.1
 done
 check aot "the launch reaches the running app" "I/droiduin: $pkg is running: delivered" \
-    "$(DROIDUIN_ROOT="$root" timeout 60 "$d" run --framework target/framework \
+    "$(DROIDUIN_ROOT="$root" timeout 60 "$d" run --framework "$fw" \
         -J-Ddroiduin.headless=1 "$pkg" --component .MainActivity --extra from=aot 2>&1)"
 status=0
 wait $run || status=$?

@@ -1,10 +1,12 @@
 //! `droiduin setup`: installs Droiduin itself into the prefix. This binary goes to
 //! `bin/droiduin`; framework.jar, the shared library jars beside it (`<name>.jar`, see
-//! `Manifest::library_jars`), framework-res.apk and fonts/ go to `system/framework/`, where
-//! `run` and `install` look when no `--framework` is given. When a `droiduin-hub`
-//! binary sits next to this one, it goes to `bin/droiduin-hub` with a desktop entry and the
-//! Droiduin icon (`assets/icon.svg`, as hicolor `scalable/apps/droiduin-hub.svg`), and the
-//! MIME types of the split-APK bundles it opens (`mime/packages/droiduin.xml`); a
+//! `Manifest::library_jars`), framework-res.apk, fonts/ and the class list of the shared base
+//! archive go to `system/framework/`, where `run` and `install` look when no `--framework` is
+//! given; the base archive is then built there in the background (`cds::base`). When a
+//! `droiduin-hub` binary sits next to this one, it goes to `bin/droiduin-hub` with a desktop
+//! entry and the Droiduin icon (`assets/icon.svg`, as hicolor
+//! `scalable/apps/droiduin-hub.svg`), and the MIME types of the split-APK bundles it opens
+//! (`mime/packages/droiduin.xml`); a
 //! `droiduin-webview` (the WebView helper), `droiduin-speech` (the text-to-speech helper) and
 //! `droiduin-system` (the Binder broker between apps), which the runtime finds next to
 //! `droiduin`, go to `bin/`. A speech helper still running from the previous version serves on
@@ -81,6 +83,10 @@ pub fn run(args: &[String]) -> Result<()> {
         if name != "framework.jar" && name.to_string_lossy().ends_with(".jar") {
             installed.push(copy_file(&source.join(&name), &framework.join(&name))?);
         }
+    }
+    let list = source.join("aot-base.classlist");
+    if list.is_file() {
+        installed.push(copy_file(&list, &framework.join("aot-base.classlist"))?);
     }
     let fonts = source.join("fonts");
     if fonts.is_dir() {
@@ -168,6 +174,13 @@ pub fn run(args: &[String]) -> Result<()> {
         eprintln!("droiduin: media encoders were not probed: {e}");
     }
     restart_background(&prefix);
+    // Detached: apps launched meanwhile start without it.
+    let base = crate::jvm::find_java_home().and_then(|java_home| {
+        crate::cds::base::build_in_background(&java_home, &framework).map_err(Into::into)
+    });
+    if let Err(e) = base {
+        eprintln!("droiduin: the shared base archive is not built: {e}");
+    }
     // The `droiduin` a shell runs: the first on PATH. Another one (an old `cargo install`)
     // there would shadow this installation.
     let first = env::var_os("PATH").and_then(|p| {
