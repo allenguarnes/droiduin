@@ -200,6 +200,19 @@ fn a_second_hello_closes_the_connection() {
 }
 
 #[test]
+fn an_isolated_uid_needs_the_broker_to_give_it_out() {
+    let mut b = broker();
+    let r = raw(&mut b);
+    let hello = Header {
+        kind: protocol::HELLO,
+        uid: system::am::FIRST_ISOLATED_UID,
+        ..Header::default()
+    };
+    pump(&mut b, &r, hello, &[], b"com.a");
+    assert_eq!(b.stats().conns, 0);
+}
+
+#[test]
 fn garbage_closes_only_its_sender() {
     let mut b = broker();
     let a = app(&mut b, 10_001, "com.a");

@@ -22,7 +22,8 @@
 //! processes; the sandbox hides `$XDG_RUNTIME_DIR`, and connections from another Linux user
 //! are refused by `SO_PEERCRED`). Identity comes only from that trusted side: a connection's
 //! first frame, [`protocol::HELLO`], names its uid and package, and the trusted opener sends
-//! it before passing the connection into the sandbox. Every later HELLO is a forgery and
+//! it before passing the connection into the sandbox (an isolated uid only while the broker
+//! waits for that package's isolated process of it: `am`). Every later HELLO is a forgery and
 //! closes the connection; every delivered transaction is stamped by the broker with the
 //! sender's uid and virtual pid, never with what the sender wrote. An app reaches only the
 //! nodes it was given handles to (by another app or a service lookup); handles are per
@@ -265,6 +266,11 @@ impl Broker {
                 self.link_death(from, h.handle, h.kind == protocol::LINK_DEATH);
                 Ok(())
             }
+            // An isolated process reaches no named service (`am`'s module docs).
+            protocol::ADD_SERVICE | protocol::GET_SERVICE if self.isolated(from) => {
+                self.result(from, h.txn, protocol::PERMISSION_DENIED, None, &[]);
+                Ok(())
+            }
             protocol::ADD_SERVICE => self.add_service(from, &frame),
             protocol::GET_SERVICE => self.get_service(from, &frame),
             protocol::STATS => {
@@ -288,6 +294,13 @@ impl Broker {
         }
     }
 
+    /// Whether `conn` is an isolated process's.
+    fn isolated(&self, conn: Id) -> bool {
+        self.conns
+            .get(conn)
+            .is_some_and(|c| system::am::is_isolated(c.uid))
+    }
+
     fn hello(&mut self, from: Id, frame: &Frame) -> Result<(), Refusal> {
         let text = std::str::from_utf8(frame.data).map_err(|_| "HELLO is not UTF-8")?;
         let mut parts = text.split('\0');
@@ -304,6 +317,11 @@ impl Broker {
             }
             env.push((name.to_owned(), value.to_owned()));
         }
+        let uid = frame.header.uid;
+        let taken = || self.conns.iter().any(|(_, c)| c.welcomed && c.uid == uid);
+        if system::am::is_isolated(uid) && (!self.am_isolated_expected(uid, package) || taken()) {
+            return Err("HELLO of an isolated uid the broker did not give out");
+        }
         if has_display(&env) {
             self.display.clone_from(&env);
         }
@@ -313,7 +331,7 @@ impl Broker {
             return Ok(());
         };
         c.welcomed = true;
-        c.uid = frame.header.uid;
+        c.uid = uid;
         c.pid = pid;
         c.package = package.to_owned();
         c.env = env;

@@ -31,6 +31,17 @@
 //! the main process. Each has its own entry ([`proc_key`]), and a package's own requests for
 //! a service or provider of another of its processes come here like another app's.
 //!
+//! An `android:isolatedProcess` service runs in an isolated process of its own per instance
+//! (the component and `bindIsolatedService`'s instance name, [`isolated_key`]), as AOSP's
+//! ActiveServices: the broker gives each one an isolated uid when it starts it
+//! (`run --background --isolated <uid> <name>`, [`FIRST_ISOLATED_UID`]..), accepts a
+//! connection of that uid only for that package while the process is expected (its HELLO,
+//! [`Broker::am_isolated_expected`]), and keys the process by it when it attaches. An
+//! isolated process reaches nothing but what it was handed: of the activity manager only
+//! attaching, detaching and publishing its service ([`isolated_may_call`]), no named
+//! services, and no permissions (its uid is no package's). Once its service has no binding
+//! left, it detaches and exits like any idle process, and its uid is free again.
+//!
 //! An app started for an activity start gets the display environment of the connection that
 //! asked (its HELLO; else the latest one with a display), so its window opens where the caller
 //! runs even when the broker itself started without one (systemd); background starts keep
@@ -65,9 +76,10 @@ use system::accounts::{
     ACCOUNT_ADD, ACCOUNT_READ, ACCOUNT_REMOVE, ACCOUNT_RENAME, ACCOUNT_SESSION,
     ACCOUNT_VISIBILITIES, ACCOUNT_WRITE, ACCOUNTS_GET, AUTHENTICATORS, TOKEN_INVALIDATE,
 };
+use system::am::{FIRST_ISOLATED_UID, LAST_ISOLATED_UID, is_isolated};
 use system::parcel;
 use system::{
-    index::Component,
+    index::{Component, Kind},
     intent::Intent,
     protocol::{self, Frame, Header, Object},
 };
@@ -156,6 +168,23 @@ fn key_parts(key: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// The key in [`Am::procs`] of the isolated process of service `class` of `package` for
+/// instance name `instance` (empty for a plain `bindService`): `<package>//<class>/<instance>`
+/// (a process name never starts with `/`).
+fn isolated_key(package: &str, class: &str, instance: &str) -> String {
+    format!("{package}//{class}/{instance}")
+}
+
+/// An isolated process key's service class and instance name.
+fn isolated_parts(key: &str) -> Option<(&str, &str)> {
+    key_parts(key).1?.strip_prefix('/')?.split_once('/')
+}
+
+/// Whether an isolated process may make activity manager call `code` (see the module docs).
+fn isolated_may_call(code: u32) -> bool {
+    matches!(code, ATTACH | DETACH | PUBLISH_SERVICE)
+}
+
 /// One of a package's processes, as far as the activity manager knows.
 #[derive(Default)]
 struct Proc {
@@ -172,6 +201,8 @@ struct Proc {
     queue: VecDeque<Outgoing>,
     /// Its published providers by authority.
     providers: HashMap<String, Id>,
+    /// An isolated process's uid, given when the broker started it.
+    uid: Option<u32>,
 }
 
 pub(crate) struct Am {
@@ -290,6 +321,13 @@ impl Broker {
             package: c.package.clone(),
         };
         self.am.packages.refresh();
+        if is_isolated(caller.uid) && !isolated_may_call(h.code) {
+            if !oneway {
+                let denied = Writer::new().int(RESULT_DENIED).data.clone();
+                self.result(from, h.txn, protocol::OK, None, &denied);
+            }
+            return Ok(());
+        }
         let mut r = Reader::new(frame.data);
         let reply = match h.code {
             ATTACH => self.am_attach(&caller, frame, &mut r),
@@ -538,6 +576,19 @@ impl Broker {
     /// `env` in place of the broker's own when given.
     fn am_start_process(&mut self, key: &str, env: Option<&[(String, String)]>) {
         let (package, process) = key_parts(key);
+        let isolated = match isolated_parts(key) {
+            Some((class, instance)) => {
+                match self.am_isolated_start(key, package, class, instance) {
+                    Some(start) => Some(start),
+                    None => {
+                        eprintln!("W/droiduin-system: {key} not started: no isolated uid is free");
+                        self.am_fail_queue(key);
+                        return;
+                    }
+                }
+            }
+            None => None,
+        };
         let started = self.am.droiduin.as_ref().map(|droiduin| {
             let mut command = Command::new(droiduin);
             if let Some(env) = env.filter(|e| !e.is_empty()) {
@@ -547,8 +598,14 @@ impl Broker {
                 command.envs(env.iter().map(|(k, v)| (k, v)));
             }
             command.args(["run", "--log", "--background"]);
-            if let Some(process) = process {
-                command.args(["--process", process]);
+            match (&isolated, process) {
+                (Some((uid, name)), _) => {
+                    command.args(["--isolated", &uid.to_string(), name]);
+                }
+                (None, Some(process)) => {
+                    command.args(["--process", process]);
+                }
+                (None, None) => {}
             }
             // The framework the apps of this broker run with (`droiduin run` exports it, and
             // the broker inherits it from the app that started it); else the prefix's.
@@ -594,14 +651,56 @@ impl Broker {
         }
     }
 
+    /// Readies the start of isolated process `key` (service `class` of `package`, instance
+    /// `instance`): gives it a free isolated uid; the uid and the process's name
+    /// (`<process>:<class>:<instance>` as AOSP names it, `<process>` with no instance).
+    /// `None` when every isolated uid is taken.
+    fn am_isolated_start(
+        &mut self,
+        key: &str,
+        package: &str,
+        class: &str,
+        instance: &str,
+    ) -> Option<(u32, String)> {
+        let taken: Vec<u32> = self.am.procs.values().filter_map(|p| p.uid).collect();
+        let uid = (FIRST_ISOLATED_UID..=LAST_ISOLATED_UID).find(|u| !taken.contains(u))?;
+        let process = self
+            .am
+            .packages
+            .get(package)
+            .and_then(|p| p.index.component(Kind::Service, class))
+            .map_or(package, |c| c.process.as_str());
+        let name = match instance.is_empty() {
+            true => process.to_owned(),
+            false => format!("{process}:{class}:{instance}"),
+        };
+        self.am.procs.get_mut(key)?.uid = Some(uid);
+        Some((uid, name))
+    }
+
+    /// Whether a connection of isolated `uid` for `package` is one the broker waits for: the
+    /// uid of an isolated process of that package it started that has no connection yet.
+    pub(super) fn am_isolated_expected(&self, uid: u32, package: &str) -> bool {
+        self.am
+            .procs
+            .iter()
+            .any(|(key, p)| p.uid == Some(uid) && p.conn.is_none() && key_parts(key).0 == package)
+    }
+
     /// `ATTACH(application thread, process name)`: the caller's process takes work for
     /// others; the name is null for the package's main process. A process attached already
     /// (to a broker before this one, as far as it knows) attaches again.
     fn am_attach(&mut self, caller: &Caller, frame: &Frame, r: &mut Reader) -> Option<Vec<u8>> {
         let node = self.am_node(caller.conn, frame, r.object()?)?;
-        let key = match r.string().flatten() {
-            None => Some(caller.package.clone()),
-            Some(process) => self
+        let name = r.string().flatten();
+        let isolated = is_isolated(caller.uid).then(|| {
+            let mut procs = self.am.procs.iter();
+            procs.find_map(|(key, p)| (p.uid == Some(caller.uid)).then(|| key.clone()))
+        });
+        let key = match (isolated, name) {
+            (Some(key), _) => key,
+            (None, None) => Some(caller.package.clone()),
+            (None, Some(process)) => self
                 .am
                 .packages
                 .get(&caller.package)
@@ -740,6 +839,15 @@ impl Broker {
         self.am_broadcasts_failed(key);
         self.am_provider_waits_failed(key);
         self.am_results_failed(key, None);
+        // An isolated process that never came lets its uid go.
+        if self
+            .am
+            .procs
+            .get(key)
+            .is_some_and(|p| p.uid.is_some() && p.conn.is_none())
+        {
+            self.am.procs.remove(key);
+        }
     }
 
     /// Time passed: starts that didn't attach fail, receivers that didn't finish are
@@ -862,3 +970,23 @@ fn read_id(r: &mut Reader) -> Option<Id> {
 }
 
 use std::os::unix::process::CommandExt as _;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn isolated_keys_name_the_service_and_instance() {
+        let key = isolated_key("com.a", "com.a.Svc", "i/1");
+        assert_eq!(key_parts(&key).0, "com.a");
+        assert_eq!(isolated_parts(&key), Some(("com.a.Svc", "i/1")));
+        assert_eq!(
+            isolated_parts(&isolated_key("com.a", "S", "")),
+            Some(("S", ""))
+        );
+        // Other processes' keys are not isolated ones.
+        assert_eq!(isolated_parts("com.a"), None);
+        assert_eq!(isolated_parts("com.a/com.a:worker"), None);
+        assert!(isolated_may_call(PUBLISH_SERVICE) && !isolated_may_call(BIND_SERVICE));
+    }
+}
