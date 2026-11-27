@@ -521,11 +521,16 @@ fn hello_carries_the_display_environment() {
         ("XDG_RUNTIME_DIR".to_owned(), "/r".to_owned()),
     ];
     assert_eq!(b.display, want);
+    // A headless app's (no display) keeps the default.
+    let headless = raw(&mut b);
+    pump(&mut b, &headless, hello, &[], b"com.h\0XDG_RUNTIME_DIR=/h");
+    assert_eq!(take(&headless).0.kind, protocol::WELCOME);
+    assert_eq!(b.display, want);
     // Only display variables: anything else is refused with the connection.
     let r = raw(&mut b);
     pump(&mut b, &r, hello, &[], b"com.r\0LD_PRELOAD=/x.so");
     assert!(try_take(&r).is_none());
-    assert_eq!(b.stats().conns, 1);
+    assert_eq!(b.stats().conns, 2);
 }
 
 /// Parcel data the activity manager reads: ints and strings.

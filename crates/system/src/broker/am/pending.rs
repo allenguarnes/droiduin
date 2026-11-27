@@ -332,7 +332,7 @@ impl Broker {
         } else {
             let mut head = Writer::new();
             head.int(kind).string(permission.as_deref());
-            self.am_schedule(
+            self.am_schedule_for(
                 &creator.package,
                 Outgoing {
                     code: SCHEDULE_SEND_PENDING,
@@ -340,6 +340,7 @@ impl Broker {
                     payload: Some(payload),
                     binding: None,
                 },
+                caller.conn,
             );
         }
         status(RESULT_OK)

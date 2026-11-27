@@ -142,8 +142,7 @@ impl Broker {
             }
         }
         head.string(Some(&caller.package)).string(Some(class));
-        let env = self.am_display_env(caller.conn);
-        self.am_schedule_with(
+        self.am_schedule_for(
             package,
             Outgoing {
                 code: SCHEDULE_ACTIVITY,
@@ -151,7 +150,7 @@ impl Broker {
                 payload: Some(payload),
                 binding: None,
             },
-            Some(env),
+            caller.conn,
         );
     }
 

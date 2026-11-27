@@ -252,6 +252,8 @@ pub fn run(args: &[String]) -> Result<()> {
         scope = crate::app_scope::enter(&manifest.package);
     }
     let framework = prefix.framework_dir(vm_args.framework.as_deref())?;
+    let headless = vm_args.opts.iter().any(|o| o == "-Ddroiduin.headless=1")
+        || env::var_os("WAYLAND_DISPLAY").is_none();
     // Installs the app makes (its PackageInstaller, through the sandbox host) use the same
     // framework (see `install::install_for`).
     // SAFETY: the process is single-threaded here (no other thread reads the environment).
@@ -259,6 +261,13 @@ pub fn run(args: &[String]) -> Result<()> {
         env::set_var(install::FRAMEWORK_ENV, &framework);
         for (name, value) in ANDROID_ENVIRONMENT {
             env::set_var(name, value);
+        }
+        // A headless run renders nowhere, and says so: the display environment its broker
+        // connection carries (the apps the broker starts for it run headless too) and its
+        // helpers' have no display.
+        if headless {
+            env::remove_var("WAYLAND_DISPLAY");
+            env::remove_var("DISPLAY");
         }
     }
     let app_dir = prefix.app_dir(&manifest.package);
@@ -272,8 +281,6 @@ pub fn run(args: &[String]) -> Result<()> {
     install::link_lib_dir(&app_dir.join("lib"), &data_dir)?;
     crate::app_locales::ensure(&apk, &manifest, &app_dir);
 
-    let headless = vm_args.opts.iter().any(|o| o == "-Ddroiduin.headless=1")
-        || env::var_os("WAYLAND_DISPLAY").is_none();
     let java_home = match &vm_args.lib {
         Some(lib) => jvm::home_of(lib)
             .ok_or("--vm: not a JDK's libjvm.so")?

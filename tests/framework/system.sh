@@ -456,4 +456,20 @@ if [ $code -ne 137 ] || ! grep -q '^I/Permissions: Device identity changed; stop
     cat "$out" >&2
     exit 1
 fi
+# The speech helper the runs started (text to speech without an engine) leaves once their
+# processes are gone, not minutes later.
+speech_helpers() {
+    pgrep -f "droiduin-speech --listen-fd [0-9]+ --prefix ($PWD/)?$root\$" || true
+}
+i=0
+while [ -n "$(speech_helpers)" ] && [ $i -lt 50 ]; do
+    i=$((i + 1))
+    sleep 0.2
+done
+left=$(speech_helpers)
+if [ -n "$left" ]; then
+    echo "FAIL: droiduin-speech of the test's prefix still runs after its apps ended: $left" >&2
+    kill $left 2> /dev/null || true
+    exit 1
+fi
 echo "ok: system ($lines lines, crash, kill, network, identity)"

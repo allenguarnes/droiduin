@@ -127,7 +127,7 @@ impl Broker {
         let mut head = Writer::new();
         write_id(&mut head, id);
         head.string(Some(&authority));
-        self.am_schedule(
+        self.am_schedule_for(
             &proc,
             Outgoing {
                 code: SCHEDULE_GET_PROVIDER,
@@ -135,6 +135,7 @@ impl Broker {
                 payload: None,
                 binding: None,
             },
+            caller.conn,
         );
         Ok(())
     }

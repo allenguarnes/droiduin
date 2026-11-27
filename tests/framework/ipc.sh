@@ -61,8 +61,10 @@
 # - a new broker: ipc-c, attached to a broker that is killed while it can't connect again,
 #   attaches to the next one when that asks it to (no start timeout); a broker whose socket
 #   is removed exits on its own, and ipc-c and ipc-a reach the next one;
-# - display: from inside the test's own cage (wl-inject), ipc-a starts ipc-c's activity;
-#   the broker, started without a display, starts ipc-c on ipc-a's (its WAYLAND_DISPLAY);
+# - display: ipc-a, headless though it inherits a WAYLAND_DISPLAY (as a run from a desktop
+#   terminal does), starts ipc-c's activity, and ipc-c runs headless too (no WAYLAND_DISPLAY);
+#   then from inside the test's own cage (wl-inject), ipc-a starts ipc-c's activity, and the
+#   broker, started without a display, starts ipc-c on ipc-a's (the cage's WAYLAND_DISPLAY);
 # - restart: ipc-b registered its service and a runtime receiver; the test kills the broker
 #   (the one of this test's prefix): ipc-b connects again and registers both again, and a new
 #   ipc-a finds the service and reaches the receiver. (URI grants are not restored: the
@@ -486,13 +488,25 @@ fi
 $d stop com.example.ipc.a > /dev/null
 wait "$ppid" 2> /dev/null || true
 
-# An activity the broker starts opens on the caller's display: ipc-a runs in the test's cage
-# (WAYLAND_DISPLAY as an absolute path, so the broker's runtime dir stays the test's).
+# An activity the broker starts opens on the caller's display. A headless caller has none,
+# whatever WAYLAND_DISPLAY it inherited (a path nothing listens on), and nor has its target.
+WAYLAND_DISPLAY=$t/inherited-display timeout 300 $d run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Dipc.display_wait_ms=3000 com.example.ipc.a \
+    --component com.example.ipc.a.BrokerActivity --extra step=display > "$t/step-headless.log" 2>&1 || {
+    echo "FAIL: ipc-a headless display step exited nonzero:" >&2
+    cat "$t/step-headless.log" >&2
+    fail=1
+}
+check "display of a headless caller's target" "D/IpcC: display null" \
+    "$(logged com.example.ipc.c 1 '^D/IpcC: display ')"
+stopped com.example.ipc.c
+# ipc-a runs in the test's cage (WAYLAND_DISPLAY as an absolute path, so the broker's runtime
+# dir stays the test's).
 rt=$XDG_RUNTIME_DIR
 target/debug/wl-inject --log "$t/display.log" --step "wait-log ^D/IpcA:.display.started 120000" \
     --step "wait-exit 120000" -- sh -c 'echo "socket $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
         WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" XDG_RUNTIME_DIR="$1" \
-        exec "$2" run --framework target/framework -J-Ddroiduin.headless=1 \
+        exec "$2" run --framework target/framework \
         com.example.ipc.a --component com.example.ipc.a.BrokerActivity --extra step=display' \
     sh "$rt" "$PWD/$d" > /dev/null 2>&1 || {
     echo "FAIL: wl-inject (display step) failed:" >&2
@@ -502,7 +516,7 @@ target/debug/wl-inject --log "$t/display.log" --step "wait-log ^D/IpcA:.display.
 export XDG_RUNTIME_DIR="$rt"
 socket=$(sed -n 's/^socket //p' "$t/display.log")
 check "display of a started app" "D/IpcC: display $socket" \
-    "$(logged com.example.ipc.c 1 '^D/IpcC: display ')"
+    "$(logged com.example.ipc.c 2 '^D/IpcC: display ' | grep -v 'display null$')"
 stopped com.example.ipc.c
 
 # The broker killed while ipc-b runs: ipc-b registers again.

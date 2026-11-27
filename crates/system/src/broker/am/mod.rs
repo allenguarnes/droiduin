@@ -43,10 +43,14 @@
 //! services, and no permissions (its uid is no package's). Once its service has no binding
 //! left, it detaches and exits like any idle process, and its uid is free again.
 //!
-//! An app started for an activity start gets the display environment of the connection that
-//! asked (its HELLO; else the latest one with a display), so its window opens where the caller
-//! runs even when the broker itself started without one (systemd); background starts keep
-//! the broker's own environment.
+//! A process started for a connection's request (an activity start, a service start or bind,
+//! a provider, an account session, a `PendingIntent` sent) gets that connection's display
+//! environment (its HELLO), so its window opens where the caller renders: a cage's socket
+//! for a caller in a cage, and no display for a headless caller, whose targets run headless
+//! too. Starts no connection asked for (a manifest receiver's broadcast, a restart) get the
+//! broker's default: the display of the latest connection that had one, which is the user's
+//! session for the user's prefix and nothing for a test that runs only headless apps; never
+//! the display the broker itself inherited (from systemd, or from whichever app started it).
 //!
 //! Requests are up to 1 MB (Android's binder buffer); larger than a socket message they come
 //! as a memfd, and deliveries that large go out the same way.
@@ -126,6 +130,8 @@ const SEND_RESULT: u32 = 1;
 
 /// The framework directory `droiduin run` exports to what it starts.
 const FRAMEWORK_ENV: &str = "DROIDUIN_FRAMEWORK";
+/// The variables that name a display (and its X authority): what a start with no display drops.
+const DISPLAY_VARS: [&str; 3] = ["WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY"];
 /// How long a started process has to attach.
 const START_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -573,8 +579,15 @@ impl Broker {
         self.am_schedule_with(key, out, None);
     }
 
-    /// [`Broker::am_schedule`], starting the process with display environment `env` (for an
-    /// activity start) when it doesn't run.
+    /// [`Broker::am_schedule`] for connection `caller`: a process it starts gets the caller's
+    /// display environment.
+    fn am_schedule_for(&mut self, key: &str, out: Outgoing, caller: Id) {
+        let env = self.am_display_env(caller);
+        self.am_schedule_with(key, out, env);
+    }
+
+    /// [`Broker::am_schedule`], starting the process with display environment `env` (the
+    /// broker's default when `None`) when it doesn't run.
     fn am_schedule_with(&mut self, key: &str, out: Outgoing, env: Option<Vec<(String, String)>>) {
         let proc = self.am.procs.entry(key.to_owned()).or_default();
         if let (Some(conn), Some(thread), false) = (proc.conn, proc.thread, proc.detaching) {
@@ -588,13 +601,10 @@ impl Broker {
         }
     }
 
-    /// The display environment for an activity start `conn` asked for: its own, else the
-    /// latest one seen (a caller the broker started headless).
-    fn am_display_env(&self, conn: Id) -> Vec<(String, String)> {
-        match self.conns.get(conn) {
-            Some(c) if super::has_display(&c.env) => c.env.clone(),
-            _ => self.display.clone(),
-        }
+    /// The display environment for a start connection `conn` asked for: its own, display or
+    /// none (see the module doc); `None` once it is gone.
+    fn am_display_env(&self, conn: Id) -> Option<Vec<(String, String)>> {
+        self.conns.get(conn).map(|c| c.env.clone())
     }
 
     /// Checks `package`'s due App Link domains again (`droiduin verify-links`, in the
@@ -628,7 +638,7 @@ impl Broker {
     }
 
     /// Starts process `key` in the background (see the module doc), with display environment
-    /// `env` in place of the broker's own when given.
+    /// `env`, else the broker's default.
     fn am_start_process(&mut self, key: &str, env: Option<&[(String, String)]>) {
         let (package, process) = key_parts(key);
         let isolated = match isolated_parts(key) {
@@ -646,12 +656,11 @@ impl Broker {
         };
         let started = self.am.droiduin.as_ref().map(|droiduin| {
             let mut command = Command::new(droiduin);
-            if let Some(env) = env.filter(|e| !e.is_empty()) {
-                for name in protocol::DISPLAY_ENV {
-                    command.env_remove(name);
-                }
-                command.envs(env.iter().map(|(k, v)| (k, v)));
+            let (removed, set) = start_env(env, &self.display);
+            for name in removed {
+                command.env_remove(name);
             }
+            command.envs(set.iter().map(|(k, v)| (k, v)));
             command.args(["run", "--log", "--background"]);
             match (&isolated, process) {
                 (Some((uid, name)), _) => {
@@ -1041,9 +1050,49 @@ fn read_id(r: &mut Reader) -> Option<Id> {
 
 use std::os::unix::process::CommandExt as _;
 
+/// How a started process's environment differs from the broker's: the variables removed,
+/// then those set. `env` is the display environment it gets, else `default` (the broker's
+/// default): a whole connection's environment, or, when there is none, the broker's own
+/// without its display, never the one the broker inherited.
+fn start_env<'a>(
+    env: Option<&'a [(String, String)]>,
+    default: &'a [(String, String)],
+) -> (&'static [&'static str], &'a [(String, String)]) {
+    let env = env.unwrap_or(default);
+    match env.is_empty() {
+        true => (&DISPLAY_VARS, env),
+        false => (protocol::DISPLAY_ENV, env),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn started_processes_get_the_callers_display_or_none() {
+        let pair = |k: &str, v: &str| (k.to_owned(), v.to_owned());
+        let session = [
+            pair("WAYLAND_DISPLAY", "wayland-1"),
+            pair("XDG_RUNTIME_DIR", "/r"),
+        ];
+        // A headless caller's target has no display, whatever the broker's default is.
+        let headless = [pair("XDG_RUNTIME_DIR", "/t")];
+        let (removed, set) = start_env(Some(&headless), &session);
+        assert!(removed.contains(&"WAYLAND_DISPLAY") && removed.contains(&"DISPLAY"));
+        assert_eq!(set, &headless);
+        // A caller in a cage passes the cage's socket.
+        let cage = [
+            pair("WAYLAND_DISPLAY", "cage-1"),
+            pair("XDG_RUNTIME_DIR", "/t"),
+        ];
+        assert_eq!(start_env(Some(&cage), &session).1, &cage);
+        // No caller: the broker's default, else no display (not the inherited one).
+        assert_eq!(start_env(None, &session).1, &session);
+        let (removed, set) = start_env(None, &[]);
+        assert_eq!(removed, &DISPLAY_VARS);
+        assert!(set.is_empty());
+    }
 
     #[test]
     fn isolated_keys_name_the_service_and_instance() {
