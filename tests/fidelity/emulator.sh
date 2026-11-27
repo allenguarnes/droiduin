@@ -1,5 +1,6 @@
 #!/bin/sh
-# The reference Android for tests/fidelity: an Android 15 (API 35) google_apis x86_64 emulator,
+# The reference Android for tests/fidelity: an Android 15 (API 35) AOSP x86_64 emulator (the
+# "default" image: stock AOSP framework values, no Google or Pixel overlays),
 # headless, entirely under target/fidelity/ (its own SDK root, AVD home and Android user home;
 # ~/Android/Sdk and existing AVDs are never touched).
 #
@@ -48,7 +49,7 @@ hw.cpu.ncore=4
 hw.ramSize=4096
 disk.dataPartition.size=16G
 image.sysdir.1=$IMAGE_DIR/
-tag.id=google_apis
+tag.id=default
 PlayStore.enabled=false
 hw.lcd.width=720
 hw.lcd.height=1280
@@ -120,7 +121,7 @@ case "${1:-}" in
             exit 0
         fi
         setup
-        if [ -f "$FID/snapshot-ready" ]; then
+        if [ -f "$FID/snapshot-ready-$AVD" ]; then
             boot -snapshot fidelity -no-snapshot-save
             adb root > /dev/null 2>&1 || true
             sleep 2
@@ -129,7 +130,7 @@ case "${1:-}" in
             boot -no-snapshot-load
             configure
             adb emu avd snapshot save fidelity > /dev/null
-            touch "$FID/snapshot-ready"
+            touch "$FID/snapshot-ready-$AVD"
         fi
         echo "$SERIAL"
         ;;

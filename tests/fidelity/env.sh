@@ -2,10 +2,10 @@
 # and the reports live, and the size cases.
 FID=$PWD/target/fidelity
 SDK=$FID/sdk
-AVD=fidelity35
+AVD=fidelity35aosp
 AVD_HOME=$FID/avd
-IMAGE="system-images;android-35;google_apis;x86_64"
-IMAGE_DIR=system-images/android-35/google_apis/x86_64
+IMAGE="system-images;android-35;default;x86_64"
+IMAGE_DIR=system-images/android-35/default/x86_64
 PORT=5600
 SERIAL=emulator-$PORT
 ADB_BIN=$SDK/platform-tools/adb

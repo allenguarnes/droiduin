@@ -9,10 +9,11 @@
 # (Compare.java). Reports go to target/fidelity/report/<case>/<app>/, the corpus index to
 # target/fidelity/report/index.html and the gaps by class to target/fidelity/report/gaps.tsv.
 #
-# APP is a test APK (a directory name in tests/apks, built with its build.sh), compat/<name>
+# APP is a test APK (a directory name in tests/apks, built with its build.sh), <group>/<package>
 # or user/<package> (APKs under $DROIDUIN_FIDELITY_INPUT, default target/fidelity-input:
-# compat/<package>_<version>.apk, user/<package>/{base,split*}.apk), or a path to an APK.
-# "all" is the test APKs listed in tests/fidelity/corpus.txt plus every compat and user app.
+# <group>/<package>_<version>.apk for any group, e.g. compat/ or fdroid/;
+# user/<package>/{base,split*}.apk), or a path to an APK. "all" is the test APKs listed in
+# tests/fidelity/corpus.txt plus every app of every group and every user app.
 #
 # Steps: tests/fidelity/steps/<app>.steps when present (the app name with / as -), else
 # "wait 3000" and "capture main". One per line, coordinates in dp:
@@ -43,8 +44,10 @@ while [ $# -gt 0 ]; do
         -h | --help) sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
         all)
             apps="$apps $(grep -v '^#' tests/fidelity/corpus.txt | tr '\n' ' ')"
-            for f in "$INPUT"/compat/*.apk; do
-                [ -f "$f" ] && apps="$apps compat/$(basename "$f" .apk | sed 's/_[0-9]*$//')"
+            for f in "$INPUT"/*/*.apk; do
+                [ -f "$f" ] || continue
+                g=${f%/*}
+                apps="$apps ${g##*/}/$(basename "$f" .apk | sed 's/_[0-9]*$//')"
             done
             for d in "$INPUT"/user/*/; do
                 p=$(basename "$d")
@@ -150,13 +153,14 @@ resolve() {
             return 0 ;;
     esac
     case $1 in
-        compat/*)
-            apks=$(ls "$INPUT/compat/${1#compat/}"_*.apk 2> /dev/null | head -1) ;;
         user/*)
             d=$INPUT/user/${1#user/}
             apks="$d/base.apk $(ls "$d"/*.apk | grep -v '/base\.apk$' | tr '\n' ' ')" ;;
         *.apk)
             apks=$1; name=$(basename "$1" .apk) ;;
+        */*)
+            # A group of downloaded APKs (compat/, fdroid/, ...): <group>/<package>.
+            apks=$(ls "$INPUT/$1"_*.apk 2> /dev/null | head -1) ;;
         *)
             # Once per run, and never while another run builds it.
             # The APK is copied out under the lock: another run's build deletes build/.
