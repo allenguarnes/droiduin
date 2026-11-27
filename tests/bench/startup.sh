@@ -1,9 +1,9 @@
 #!/bin/sh
 # Launch benchmark (not part of the gate): installs each app into a fresh prefix under
 # target/bench/startup/, then launches it --runs times live in a headless cage
-# (tools/wl-inject, 540x960; --gpu runs cage on the GPU, where droiduin picks Vulkan, else
-# pixman and raster) and prints one TSV row per launch, then min, p25 and median per app and
-# variant:
+# (tools/wl-inject, 540x960 or --size WxH at output scale 1 or --scale S; --gpu runs cage on
+# the GPU, where droiduin picks Vulkan, else pixman and raster) and prints one TSV row per
+# launch, then min, p25 and median per app and variant:
 #   first_ms    launch to the first frame on screen (I/Window: First frame on screen)
 #   resumed_ms  Launcher.main to the launcher activity resumed (I/Launcher: Resumed)
 #   jvm_ms      the VM's creation (I/droiduin: JVM start)
@@ -18,7 +18,8 @@
 # framework from FRAMEWORK (default target/framework); each variant installs into its own
 # prefix. Without one, the release build is variant "current".
 #
-#   tests/bench/startup.sh [--gpu] [--cold] [--runs N] [--variant NAME=DIR[,FW]]... <apk|pkg|calc>...
+#   tests/bench/startup.sh [--gpu] [--cold] [--runs N] [--size WxH] [--scale S]
+#                          [--variant NAME=DIR[,FW]]... <apk|pkg|calc>...
 #
 # A package name runs target/apks/compat/<pkg>_*.apk (see tests/compat/survey.sh), a directory
 # (ending in /) installs its APKs together (a base APK and its splits); calc builds
@@ -26,17 +27,19 @@
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
-renderer=pixman cold= runs=5 variants=
+renderer=pixman cold= runs=5 variants= size=540x960 scale=1
 while [ $# -gt 0 ]; do
     case $1 in
         --gpu) renderer=gles2; shift ;;
         --cold) cold=1; shift ;;
         --runs) runs=$2; shift 2 ;;
+        --size) size=$2; shift 2 ;;
+        --scale) scale=$2; shift 2 ;;
         --variant) variants="$variants $2"; shift 2 ;;
         *) break ;;
     esac
 done
-[ $# -gt 0 ] || { echo "usage: $0 [--gpu] [--cold] [--runs N] [--variant NAME=DIR[,FW]]... <apk|pkg|calc>..." >&2; exit 2; }
+[ $# -gt 0 ] || { echo "usage: $0 [--gpu] [--cold] [--runs N] [--size WxH] [--scale S] [--variant NAME=DIR[,FW]]... <apk|pkg|calc>..." >&2; exit 2; }
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 [ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
@@ -49,10 +52,12 @@ mode=warm
 [ -n "$cold" ] && mode=cold
 
 # launch <bin> <fw> <dir> <pkg> <log>: one launch, ended once its first frame is on screen.
+# An app that stays after the Escapes (many keep their first activity) ends with the
+# compositor, its connection lost, which exits the VM normally (the recording is kept).
 launch() {
-    printf 'wait-log "^I/Window: First frame on screen" 60000\nwait 1000\nkey Escape\nwait 500\nkey Escape\nwait-exit 20000\n' > "$3/steps"
+    printf 'wait-log "^I/Window: First frame on screen" 60000\nwait 1000\nkey Escape\nwait 500\nkey Escape\nwait-exit 3000\n' > "$3/steps"
     timeout -k 5 120 env DROIDUIN_ROOT="$3/prefix" XDG_DATA_HOME="$3/xdg" "$1/wl-inject" \
-        --renderer "$renderer" --size 540x960 --log "$5" --script "$3/steps" \
+        --renderer "$renderer" --size "$size" --scale "$scale" --log "$5" --script "$3/steps" \
         -- "$1/droiduin" run --framework "$2" "$4" > /dev/null 2>&1 || true
     DROIDUIN_ROOT="$3/prefix" "$1/droiduin" stop "$4" > /dev/null 2>&1 || true
     # The detached cache creation removes the training data once done (bounded: it may fail).

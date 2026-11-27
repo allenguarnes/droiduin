@@ -1,19 +1,21 @@
 package droiduin.security;
 
 import java.security.Provider;
-import java.security.Security;
 import java.util.function.Supplier;
 
 /**
  * The {@code AndroidKeyStore} security provider: the app's key store ({@link KeystoreSpi})
  * and the generators that create keys in it ({@link KeyGeneration}): RSA and EC key pairs,
  * AES and HMAC-SHA* secret keys. Ciphers, signatures and MACs on its keys are the JDK's.
- * Installed at process start with the app's data dir, which holds the store.
+ * Listed in the JDK's provider list ({@code META-INF/droiduin/java.security}); the app's data
+ * dir, which holds the store, is set at process start ({@link #init}).
  */
 public final class KeystoreProvider extends Provider {
     private static final String NAME = "AndroidKeyStore";
 
-    private KeystoreProvider() {
+    /** Made by the JDK's provider list ({@code META-INF/droiduin/java.security}). */
+    @droiduin.Internal
+    public KeystoreProvider() {
         super(NAME, "1.0", "Android Keystore (app data dir)");
         add("KeyStore", NAME, KeystoreSpi::new);
         add("KeyPairGenerator", "RSA", () -> new KeyGeneration.Pair("RSA"));
@@ -26,11 +28,10 @@ public final class KeystoreProvider extends Provider {
         add("KeyGenerator", "HmacSHA512", () -> new KeyGeneration.Secret("HmacSHA512", 512));
     }
 
-    /** Registers the provider for the app whose data lives in {@code dataDir}. */
+    /** Sets the store to that of the app whose data lives in {@code dataDir}. */
     @droiduin.Internal
-    public static void install(java.io.File dataDir) {
+    public static void init(java.io.File dataDir) {
         Keystore.init(dataDir);
-        Security.addProvider(new KeystoreProvider());
     }
 
     private void add(String type, String algorithm, Supplier<Object> factory) {

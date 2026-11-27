@@ -8,7 +8,6 @@ import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
 import java.security.Provider;
 import java.security.SecureRandom;
-import java.security.Security;
 import java.security.spec.AlgorithmParameterSpec;
 import javax.crypto.BadPaddingException;
 import javax.crypto.Cipher;
@@ -24,7 +23,7 @@ import javax.crypto.spec.IvParameterSpec;
  * JDK's, which also takes its nonce as an {@link IvParameterSpec}, as Android's Conscrypt
  * does (with a 128-bit tag). The JDK's refuses anything but a {@link GCMParameterSpec}
  * ("AlgorithmParameterSpec not of GCMParameterSpec"), and apps written for Android pass
- * the plain IV (microG encrypts its proof-of-origin tokens that way). Registered first, so
+ * the plain IV (microG encrypts its proof-of-origin tokens that way). Listed before SunJCE, so
  * {@code Cipher.getInstance("AES/GCM/NoPadding")} resolves to it.
  *
  * <p>Reference: Conscrypt {@code OpenSSLAeadCipher.engineInitInternal} @ android-15.0.0_r36.
@@ -33,7 +32,9 @@ public final class GcmProvider extends Provider {
     /** Conscrypt's tag length for a nonce given without one. */
     private static final int DEFAULT_TAG_BITS = 128;
 
-    private GcmProvider() {
+    /** Made by the JDK's provider list ({@code META-INF/droiduin/java.security}). */
+    @droiduin.Internal
+    public GcmProvider() {
         super("DroiduinGcm", "1.0", "AES-GCM taking an IvParameterSpec, as Android's");
         for (String transformation : new String[] {
                 "AES/GCM/NoPadding", "AES_128/GCM/NoPadding", "AES_256/GCM/NoPadding"}) {
@@ -46,12 +47,6 @@ public final class GcmProvider extends Provider {
                 }
             });
         }
-    }
-
-    /** Registers the provider ahead of the JDK's. */
-    @droiduin.Internal
-    public static void install() {
-        Security.insertProviderAt(new GcmProvider(), 1);
     }
 
     private static final class Spi extends CipherSpi {

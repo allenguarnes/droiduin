@@ -638,38 +638,23 @@ public final class Launcher {
     }
 
     /**
-     * Installs Droiduin's security providers on a thread of its own, which the caller joins
-     * before any app code runs. Their first use initializes the JDK's security framework
-     * (its configuration and the default providers' services), 13-16 ms interpreted on every
-     * launch, which runs beside the main thread's own startup (class loader, resources,
-     * window) instead of before it: the main thread waits ~7 ms for it (calc, release).
+     * Lists Droiduin's security providers in the JDK's ({@code META-INF/droiduin/java.security},
+     * read when the JDK's security framework initializes), where a lookup finds them however
+     * far the JDK has got making its providers, then has a thread of its own make them all.
+     * Registering them with {@code Security.addProvider} instead needed the JDK's whole
+     * provider list made first (SUN, SunEC, SunJCE, SunJSSE and the others; 13-16 ms
+     * interpreted), so the main thread waited for that thread before any app code ran: 7-12 ms
+     * on every launch (calc, Markor; release, AOT cache). Now nothing waits for it, and an app
+     * that uses crypto while it runs waits only for the provider being made. Before anything
+     * initializes the JDK's security framework.
      */
-    private static Thread installSecurityProviders(File dataDir) {
-        Thread t = new Thread(() -> {
-            droiduin.security.KeystoreProvider.install(dataDir);
-            droiduin.security.CaStoreProvider.install();
-            droiduin.security.TrustProvider.install();
-            droiduin.security.GcmProvider.install();
-        }, "SecurityInit");
+    private static void listSecurityProviders(File dataDir) {
+        System.setProperty("java.security.properties",
+                Launcher.class.getResource("/META-INF/droiduin/java.security").toString());
+        droiduin.security.KeystoreProvider.init(dataDir);
+        Thread t = new Thread(java.security.Security::getProviders, "SecurityInit");
         t.setDaemon(true);
         t.start();
-        return t;
-    }
-
-    /** Waits for {@code t} to end, keeping an interrupt for later. */
-    private static void joinUninterruptibly(Thread t) {
-        boolean interrupted = false;
-        while (true) {
-            try {
-                t.join();
-                break;
-            } catch (InterruptedException e) {
-                interrupted = true;
-            }
-        }
-        if (interrupted) {
-            Thread.currentThread().interrupt();
-        }
     }
 
     private static void start(String[] args, long start)
@@ -681,7 +666,7 @@ public final class Launcher {
         // dataDir is <prefix>/data/data/<package>.
         android.os.Environment.setDataDirectory(dataDir.getAbsoluteFile().getParentFile()
                 .getParentFile(), packageName);
-        final Thread security = installSecurityProviders(dataDir);
+        listSecurityProviders(dataDir);
         final String applicationClass = args[4].isEmpty() ? null : args[4];
         final int theme = Integer.decode(args[5]);
         final String label = args[6];
@@ -727,7 +712,6 @@ public final class Launcher {
         }
         ContextImpl appContext =
                 new ContextImpl(packageName, apkPath, dataDir, loader, mainLooper, resources);
-        joinUninterruptibly(security);
         Application app = applicationClass == null ? new Application()
                 : (Application) loader.loadClass(applicationClass).getDeclaredConstructor()
                         .newInstance();

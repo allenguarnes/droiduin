@@ -12,7 +12,6 @@ import java.security.KeyStoreSpi;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.Provider;
-import java.security.Security;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
@@ -39,7 +38,9 @@ public final class CaStoreProvider extends Provider {
         "/etc/ssl/cert.pem", // others
     };
 
-    private CaStoreProvider() {
+    /** Made by the JDK's provider list ({@code META-INF/droiduin/java.security}). */
+    @droiduin.Internal
+    public CaStoreProvider() {
         // Android registers AndroidCAStore under conscrypt's HarmonyJSSE provider.
         super("HarmonyJSSE", "1.0", "Android CA store (host CA bundle)");
         putService(new Service(this, "KeyStore", "AndroidCAStore", Spi.class.getName(), null,
@@ -49,12 +50,6 @@ public final class CaStoreProvider extends Provider {
                 return new Spi();
             }
         });
-    }
-
-    /** Registers the provider; the bundle is read when a store is loaded. */
-    @droiduin.Internal
-    public static void install() {
-        Security.addProvider(new CaStoreProvider());
     }
 
     /** The first host bundle that exists, or null. */
