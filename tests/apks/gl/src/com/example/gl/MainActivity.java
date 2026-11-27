@@ -33,6 +33,10 @@ import javax.microedition.khronos.opengles.GL10;
  * opens {@link TextureActivity} instead, with -Dgl.es1=1 {@link Gles1Activity}, with
  * -Dgl.clip=1 {@link ClipActivity}, with -Dgl.alpha=1 {@link AlphaActivity}, with -Dgl.stale=1
  * {@link StaleLayerActivity}.
+ *
+ * <p>Surface callbacks, onStop/onRestart and, after a surface comes back, the GL view's first
+ * frame are logged, numbered, so a hidden window (its surfaces destroyed while stopped) can be
+ * followed: {@code gl frames} at each GL surface callback show nothing was drawn in between.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Gl";
@@ -80,7 +84,28 @@ public class MainActivity extends Activity {
 
         GLSurfaceView glView = new GLSurfaceView(this);
         glView.setEGLContextClientVersion(2);
-        glView.setRenderer(new Renderer());
+        final Renderer renderer = new Renderer();
+        glView.setRenderer(renderer);
+        // Added after GLSurfaceView's own: its GL thread let go of the surface before this runs.
+        glView.getHolder().addCallback(new SurfaceHolder.Callback() {
+            int created;
+            int destroyed;
+
+            @Override
+            public void surfaceCreated(SurfaceHolder holder) {
+                Log.d(TAG, "gl surfaceCreated #" + ++created + ", gl frames " + renderer.frames);
+            }
+
+            @Override
+            public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+            }
+
+            @Override
+            public void surfaceDestroyed(SurfaceHolder holder) {
+                Log.d(TAG, "gl surfaceDestroyed #" + ++destroyed + ", gl frames "
+                        + renderer.frames);
+            }
+        });
         // -Dgl.continuous=1 (droiduin -J): render continuously and log frame pacing.
         glView.setRenderMode("1".equals(System.getProperty("gl.continuous"))
                 ? GLSurfaceView.RENDERMODE_CONTINUOUSLY : GLSurfaceView.RENDERMODE_WHEN_DIRTY);
@@ -88,6 +113,18 @@ public class MainActivity extends Activity {
         bottom.setMargins(dp(20), dp(20), 0, 0);
         root.addView(glView, bottom);
         setContentView(root);
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        Log.d(TAG, "onStop");
+    }
+
+    @Override
+    protected void onRestart() {
+        super.onRestart();
+        Log.d(TAG, "onRestart");
     }
 
     @Override
@@ -109,6 +146,7 @@ public class MainActivity extends Activity {
     static final class CanvasCallback implements SurfaceHolder.Callback {
         final SurfaceView view;
         Thread thread;
+        int created;
 
         CanvasCallback(SurfaceView view) {
             this.view = view;
@@ -116,7 +154,8 @@ public class MainActivity extends Activity {
 
         @Override
         public void surfaceCreated(final SurfaceHolder holder) {
-            Log.d(TAG, "canvas surfaceCreated " + holder.getSurface().isValid());
+            Log.d(TAG, "canvas surfaceCreated " + holder.getSurface().isValid() + " #"
+                    + ++created);
             thread = new Thread(new Runnable() {
                 @Override
                 public void run() {
@@ -180,8 +219,11 @@ public class MainActivity extends Activity {
         int program;
         int width;
         int height;
-        int frames;
+        volatile int frames;
         long last;
+        /** onSurfaceChanged calls, and whether a frame was drawn since the last one. */
+        int changes;
+        boolean drawnSinceChange;
 
         @Override
         public void onSurfaceCreated(GL10 gl, EGLConfig config) {
@@ -229,6 +271,8 @@ public class MainActivity extends Activity {
             height = h;
             GLES20.glViewport(0, 0, w, h);
             Log.d(TAG, "gl onSurfaceChanged " + w + "x" + h);
+            changes++;
+            drawnSinceChange = false;
         }
 
         @Override
@@ -251,7 +295,11 @@ public class MainActivity extends Activity {
             if (frames++ == 0) {
                 Log.d(TAG, "gl center " + pixel(width / 2, height / 2) + " corner "
                         + pixel(2, 2) + " error 0x" + Integer.toHexString(GLES20.glGetError()));
+            } else if (!drawnSinceChange && changes > 1) {
+                Log.d(TAG, "gl center again " + pixel(width / 2, height / 2) + " (surface "
+                        + changes + ")");
             }
+            drawnSinceChange = true;
         }
 
         static String pixel(int x, int y) {

@@ -8,8 +8,8 @@ import android.view.ViewTreeObserver;
 /**
  * Window state shared by every view attached to one {@link ViewRoot} (AOSP
  * {@code View.AttachInfo}): the main-thread Handler that {@code View.post} uses, the root
- * view, the window's {@link ViewTreeObserver} and display, window focus and touch mode, and
- * the key dispatcher state.
+ * view, the window's {@link ViewTreeObserver} and display, window focus, visibility and touch
+ * mode, and the key dispatcher state.
  */
 public final class AttachInfo {
     public final ViewRoot root;
@@ -34,6 +34,11 @@ public final class AttachInfo {
     /** The window's place relative to its Activity window, px ({@code getLocationOnScreen}). */
     public int windowLeft;
     public int windowTop;
+    /**
+     * {@code View.getWindowVisibility}: GONE while the window's Activity is stopped
+     * ({@link ViewRoot#setWindowStopped}).
+     */
+    public int windowVisibility = View.VISIBLE;
 
     AttachInfo(ViewRoot root, Handler handler, View rootView) {
         this.root = root;

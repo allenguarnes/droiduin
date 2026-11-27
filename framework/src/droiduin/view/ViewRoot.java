@@ -114,6 +114,8 @@ public final class ViewRoot implements ViewParent {
     private ViewRoot mCoveredBy;
     /** A SurfaceView in the tree shows through the window ({@link #requestTransparentRegion}). */
     private boolean mTransparentRegionRequested;
+    /** The window's Activity is stopped ({@link #setWindowStopped}). */
+    private boolean mStopped;
 
     /** A root for {@code view}, sized {@code width} x {@code height} px until told otherwise. */
     public ViewRoot(View view, int width, int height) {
@@ -130,6 +132,37 @@ public final class ViewRoot implements ViewParent {
         mAdded = true;
         requestLayout();
         droiduin.a11y.AtSpi.windowAdded(mView);
+    }
+
+    /**
+     * AOSP {@code ViewRootImpl.setWindowStopped}: the window's Activity stopped (covered by
+     * another, or its window hidden) or started again. Stopping makes the window's visibility
+     * GONE at once, so its SurfaceViews destroy their surfaces before {@code onStop}, as on
+     * Android; started again, the window is visible from the next traversal on, where they
+     * are created anew.
+     */
+    public void setWindowStopped(boolean stopped) {
+        if (stopped == mStopped) {
+            return;
+        }
+        mStopped = stopped;
+        if (stopped) {
+            dispatchWindowVisibility();
+        } else {
+            scheduleTraversals();
+        }
+    }
+
+    /** Tells the tree the window's visibility when it changed ({@link #setWindowStopped}). */
+    private void dispatchWindowVisibility() {
+        final int visibility = mStopped ? View.GONE : View.VISIBLE;
+        if (visibility != mAttachInfo.windowVisibility) {
+            mAttachInfo.windowVisibility = visibility;
+            if (mView.isAttachedToWindow()) {
+                mView.dispatchWindowVisibilityChanged(visibility);
+                ViewAccess.get().dispatchVisibilityAggregated(mView, visibility == View.VISIBLE);
+            }
+        }
     }
 
     /** Removes the view from the window, detaching the tree. */
@@ -444,6 +477,7 @@ public final class ViewRoot implements ViewParent {
             ViewAccess.get().dispatchOnWindowAttachedChange(mAttachInfo.treeObserver, true);
             mLayoutRequested = true;
         }
+        dispatchWindowVisibility();
         if (mApplyInsetsRequested) {
             // AOSP dispatchApplyInsets: a desktop window has no bars, so the insets are zero.
             mApplyInsetsRequested = false;

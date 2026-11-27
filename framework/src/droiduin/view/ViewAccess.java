@@ -43,6 +43,12 @@ public abstract class ViewAccess {
     /** Detaches the tree under {@code root} from its window. */
     public abstract void dispatchDetachedFromWindow(View root);
 
+    /**
+     * Tells the tree under {@code root} whether it can be seen now that its window was hidden
+     * or shown (AOSP {@code dispatchVisibilityAggregated}, {@code onVisibilityAggregated}).
+     */
+    public abstract void dispatchVisibilityAggregated(View root, boolean visible);
+
     /** A new window observer (its constructor is package-private, as in AOSP). */
     public abstract ViewTreeObserver newTreeObserver();
 

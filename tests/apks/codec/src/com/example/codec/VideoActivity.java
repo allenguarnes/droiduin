@@ -36,6 +36,10 @@ import java.util.concurrent.atomic.AtomicReference;
  * {@code D/CodecPerf}, then finishes. With {@code -Dvideo.hidden=1} (live, in a compositor) it
  * only compares decode-and-show rates with the SurfaceView shown and scrolled out of view
  * (its surface alive, but no longer on screen, so the compositor sends it no frame callbacks).
+ * With {@code -Dvideo.stop=1} (live, the test hides the window) it plays colors.mp4 looping
+ * into a SurfaceView and leaves the player playing when the surface is destroyed (an app that
+ * never detaches it), sets the display again when the surface comes back, and checks the
+ * position moved on and the picture shows again.
  */
 public class VideoActivity extends Activity {
     private static final String TAG = "Video";
@@ -63,10 +67,13 @@ public class VideoActivity extends Activity {
         ht.start();
         mCallbacks = new Handler(ht.getLooper());
         boolean hidden = "1".equals(System.getProperty("video.hidden"));
+        boolean stop = "1".equals(System.getProperty("video.stop"));
         new Thread(() -> {
             try {
                 if (hidden) {
                     hidden(root);
+                } else if (stop) {
+                    stopped();
                 } else {
                     surfaces();
                     videoView();
@@ -241,6 +248,71 @@ public class VideoActivity extends Activity {
                 + " fullRate=" + (hidden * 10 >= shown * 7));
     }
 
+    /**
+     * A playing video whose surface is destroyed (the window hidden, the Activity stopped)
+     * and created again (shown): playback goes on without a surface, and shows again once the
+     * display is set to the new one.
+     */
+    private void stopped() throws Exception {
+        awaitSurface(mSurfaceA);
+        CountDownLatch prepared = new CountDownLatch(1);
+        CountDownLatch back = new CountDownLatch(1);
+        MediaPlayer[] player = new MediaPlayer[1];
+        int[] gone = {-1};
+        SurfaceHolder.Callback[] callback = new SurfaceHolder.Callback[1];
+        runOnUiThread(() -> {
+            MediaPlayer mp = new MediaPlayer();
+            player[0] = mp;
+            mp.setLooping(true);
+            mp.setOnPreparedListener(p -> prepared.countDown());
+            callback[0] = new SurfaceHolder.Callback() {
+                @Override
+                public void surfaceCreated(SurfaceHolder holder) {
+                    mp.setDisplay(holder);
+                    Log.d(TAG, "stop surfaceCreated again playing=" + mp.isPlaying());
+                    back.countDown();
+                }
+
+                @Override
+                public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {
+                }
+
+                @Override
+                public void surfaceDestroyed(SurfaceHolder holder) {
+                    gone[0] = mp.getCurrentPosition();
+                    Log.d(TAG, "stop surfaceDestroyed playing=" + mp.isPlaying());
+                }
+            };
+            mSurfaceA.getHolder().addCallback(callback[0]);
+            try (AssetFileDescriptor afd = getAssets().openFd("colors.mp4")) {
+                mp.setDataSource(afd);
+                mp.setDisplay(mSurfaceA.getHolder());
+                mp.prepareAsync();
+            } catch (Exception e) {
+                Log.e(TAG, "setDataSource", e);
+            }
+        });
+        prepared.await(10, TimeUnit.SECONDS);
+        MediaPlayer mp = player[0];
+        mp.start();
+        waitPosition(mp, 500);
+        Log.d(TAG, "stop playing " + probe(mSurfaceA));
+        boolean shown = back.await(30, TimeUnit.SECONDS);
+        SystemClock.sleep(1200);
+        // Looping 4 s: count the time played since the surface went, wrapped.
+        int now = mp.getCurrentPosition();
+        String c = probe(mSurfaceA);
+        boolean picture = c.equals("red") || c.equals("green") || c.equals("blue")
+                || c.equals("white");
+        Log.d(TAG, "stop resumed shown=" + shown + " playing=" + mp.isPlaying() + " moved="
+                + (gone[0] >= 0 && now != gone[0]) + " picture=" + picture
+                + (picture ? "" : " (" + c + ")"));
+        runOnUiThread(() -> {
+            mSurfaceA.getHolder().removeCallback(callback[0]);
+            mp.release();
+        });
+    }
+
     private void scrollTo(LinearLayout root, int y) throws InterruptedException {
         CountDownLatch scrolled = new CountDownLatch(1);
         runOnUiThread(() -> {
@@ -337,6 +409,19 @@ public class VideoActivity extends Activity {
     }
 
     /** The color at the view's center, read with PixelCopy. */
+    /**
+     * The color of the center of the surface's last frame, read through droiduin's
+     * SurfaceView self-test hook: PixelCopy has no frames of a live (not headless) surface.
+     */
+    private static String probe(SurfaceView view) {
+        try {
+            int c = (Integer) SurfaceView.class.getMethod("probeCenterPixel").invoke(view);
+            return name(c);
+        } catch (ReflectiveOperationException e) {
+            return "n/a";
+        }
+    }
+
     private String color(SurfaceView view) throws InterruptedException {
         Bitmap b = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
         CountDownLatch done = new CountDownLatch(1);
@@ -353,7 +438,11 @@ public class VideoActivity extends Activity {
         if (status[0] != PixelCopy.SUCCESS) {
             return "copy" + status[0];
         }
-        int c = b.getPixel(W / 2, H / 2);
+        return name(b.getPixel(W / 2, H / 2));
+    }
+
+    /** One of the fixture's colors, black, or the pixel as #rrggbb. */
+    private static String name(int c) {
         int r = Color.red(c);
         int g = Color.green(c);
         int bl = Color.blue(c);

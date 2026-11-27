@@ -39,6 +39,12 @@
 #    kept; a child changed below a group that swallows onDescendantInvalidated; a child changed
 #    before the app draws its layered parent into a Bitmap. Then with -Ddroiduin.no_layer_cache=1
 #    no layer is kept.
+# 2d. Hidden window, live in cage with the GL view rendering continuously (-Dgl.continuous=1):
+#    cage's output turned off hides the window, so the Activity stops and, as on Android, both
+#    surfaces are destroyed before onStop (the GL thread lets go of its EGL surface and draws
+#    nothing until shown again); shown, the Activity restarts and both surfaces are created
+#    again: the canvas thread fills its new surface and the GL view draws on, as the
+#    screenshot shows.
 # 3. TextureViews (-Dgl.texture=1), headless then live in cage: one an EGL14 thread renders
 #    into through its SurfaceTexture (purple, top half yellow: the read back keeps the frame
 #    upright), one filled through lockCanvas and drawn with a transform squeezing it into its
@@ -215,6 +221,54 @@ target/debug/wl-inject --size 420x900 --log "$log" --script "$root/steps" -- \
     env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
     -J-Ddroiduin.density=1 "$apk" || fail "wl-inject failed" "$log"
 cat "$headless" "$root/snapshot.log" "$es1" >> "$log"
+
+# ---- 2d. a hidden window destroys its surfaces, shown again it gets new ones ----
+hidden=$root/hidden.log
+cat > "$root/steps-hidden" <<STEPS
+wait-log "^I/Window: First frame on screen" 30000
+wait-log "^D/Gl: canvas center" 15000
+wait-log "^D/Gl: gl center" 15000
+wait 500
+output off
+wait-log "^D/Gl: onStop$" 5000
+wait 2000
+output on
+wait-log "^D/Gl: onRestart$" 5000
+wait-log "^D/Gl: gl center again" 10000
+wait-log "^D/Gl: canvas surfaceCreated true #2" 10000
+wait 1000
+screenshot $root/shown.png
+expect-pixel 170 120 #1565c0 4
+expect-pixel 170 340 #ff9800 4
+key Escape
+wait-exit 30000
+STEPS
+target/debug/wl-inject --size 420x900 --log "$hidden" --script "$root/steps-hidden" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dgl.continuous=1 "$apk" || fail "hidden window" "$hidden"
+# In order: both surfaces destroyed, onStop, onRestart, both created again; the GL view drew
+# nothing in between (the same frame count at its destroy and create) and draws orange again.
+pat='canvas surfaceDestroyed\|gl surfaceDestroyed #1\|onStop\|onRestart\|canvas surfaceCreated true #2\|gl surfaceCreated #2'
+seq=$(sed -n "s/^D\/Gl: \($pat\).*/\1/p" "$hidden" | tr '\n' ,)
+case $seq in
+"canvas surfaceDestroyed,gl surfaceDestroyed #1,onStop,onRestart,"*) ;;
+*) fail "hidden window: want both surfaces destroyed before onStop, got $seq" "$hidden" ;;
+esac
+case $seq in
+*"canvas surfaceCreated true #2"*) ;;
+*) fail "hidden window: the canvas surface isn't created again: $seq" "$hidden" ;;
+esac
+case $seq in
+*"gl surfaceCreated #2"*) ;;
+*) fail "hidden window: the GL surface isn't created again: $seq" "$hidden" ;;
+esac
+gone=$(sed -n 's/^D\/Gl: gl surfaceDestroyed #1, gl frames \([0-9]*\)$/\1/p' "$hidden")
+back=$(sed -n 's/^D\/Gl: gl surfaceCreated #2, gl frames \([0-9]*\)$/\1/p' "$hidden")
+[ -n "$gone" ] && [ "$gone" = "$back" ] ||
+    fail "hidden window: the GL view drew without a surface (frames $gone, then $back)" "$hidden"
+grep -q '^D/Gl: gl center again #ff9800' "$hidden" ||
+    fail "hidden window: the GL view doesn't draw its triangle again" "$hidden"
+cat "$hidden" >> "$log"
 
 # ---- 2a. a SurfaceView clipped by its parent and the window ----
 # Parent (20,20) 200x150 (#9e9e9e); frame blue x<100, orange 100..200, magenta beyond.
@@ -439,5 +493,5 @@ canvas=$(sed -n 's/^D\/Gl: canvas posted \(.*\)$/\1/p' "$root/app.log" | head -1
 sed -n 's/^I\/Gl: \(texture 1080x1920.*\)$/  debug natives: \1/p' "$texture"
 sed -n 's/^I\/Gl: \(es1 GL10 calls.*\)$/  debug natives: \1/p' "$es1"
 echo "ok: gl (headless canvas + GL readback; snapshot composites surfaces; $es1_result; live subsurfaces in cage: $renderer; canvas" \
-    "$canvas; hide + move; clipped to parent and window; stale layers redrawn; TextureView GL + lockCanvas + transform, headless and live; layers keep erases, opaque" \
+    "$canvas; hide + move; hidden window destroys and recreates surfaces; clipped to parent and window; stale layers redrawn; TextureView GL + lockCanvas + transform, headless and live; layers keep erases, opaque" \
     "window over black: $backdrop)"

@@ -15,7 +15,7 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec};
-use wayland_client::globals::{BindError, GlobalListContents, registry_queue_init};
+use wayland_client::globals::{BindError, GlobalList, GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_pointer::{Axis, AxisSource, ButtonState};
 use wayland_client::protocol::{
     wl_buffer, wl_keyboard, wl_output, wl_registry, wl_seat, wl_shm, wl_shm_pool,
@@ -90,6 +90,8 @@ pub struct Session {
     queue: EventQueue<State>,
     qh: QueueHandle<State>,
     state: State,
+    globals: GlobalList,
+    /// Screenshots capture it; bound again after `output on` (cage makes a new global).
     output: wl_output::WlOutput,
     shm: wl_shm::WlShm,
     screencopy: ZwlrScreencopyManagerV1,
@@ -178,6 +180,7 @@ impl Session {
             queue,
             qh,
             state: State::default(),
+            globals,
             output,
             shm,
             screencopy,
@@ -210,7 +213,16 @@ impl Session {
 
     /// Enables or disables the output (off: nothing on screen, no frame callbacks).
     pub fn set_output(&mut self, on: bool) -> Result<(), String> {
-        self.configure_output(on, None, None)
+        self.configure_output(on, None, None)?;
+        if on {
+            // A disabled output's wl_output global goes; enabled, it comes back as a new one.
+            self.queue.roundtrip(&mut self.state).map_err(wl_err)?;
+            self.output = self
+                .globals
+                .bind(&self.qh, 1..=4, ())
+                .map_err(|e| format!("cage lacks wl_output: {e}"))?;
+        }
+        Ok(())
     }
 
     fn configure_output(
