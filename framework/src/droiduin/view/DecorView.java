@@ -16,8 +16,8 @@ import android.widget.FrameLayout;
  * system bar area. Legacy
  * system UI visibility flags are mirrored into the window's insets controller (light bars as
  * appearance, fullscreen/hide-navigation as hidden types), as AOSP's ViewRootImpl does. A
- * floating window measured {@code AT_MOST} (a wrapped dialog) is at least the theme's
- * minimum width for the display's orientation (AOSP {@code DecorView.onMeasure}).
+ * window measured {@code AT_MOST} (a wrapped width: dialogs) is at least the theme's minimum
+ * width for the display's orientation (AOSP {@code DecorView.onMeasure}), floating or not.
  */
 public final class DecorView extends FrameLayout {
     private final PhoneWindow mWindow;
@@ -45,8 +45,7 @@ public final class DecorView extends FrameLayout {
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         super.onMeasure(widthMeasureSpec, heightMeasureSpec);
-        if (!mWindow.isFloating()
-                || MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.AT_MOST) {
+        if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.AT_MOST) {
             return;
         }
         final android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
@@ -62,8 +61,9 @@ public final class DecorView extends FrameLayout {
             return;
         }
         if (getMeasuredWidth() < min) {
-            super.onMeasure(MeasureSpec.makeMeasureSpec(
-                    Math.min(min, MeasureSpec.getSize(widthMeasureSpec)), MeasureSpec.EXACTLY),
+            // Not capped by the spec (AOSP): a window first measured at the preferred dialog
+            // width (ViewRoot) still grows to the theme's minimum.
+            super.onMeasure(MeasureSpec.makeMeasureSpec(min, MeasureSpec.EXACTLY),
                     heightMeasureSpec);
         }
     }

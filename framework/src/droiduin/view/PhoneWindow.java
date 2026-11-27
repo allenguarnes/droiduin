@@ -21,13 +21,14 @@ import android.widget.FrameLayout;
  * ({@link ToolbarActionBar}), which then owns the options menu; they have no system bar
  * decorations. Floating windows
  * (themes with {@code windowIsFloating}, i.e. dialogs) wrap their content, honor
- * {@code windowMinWidthMajor}/{@code Minor} and {@code windowCloseOnTouchOutside}, and show
- * the title above the content ({@code dialog_title_material})
+ * {@code windowCloseOnTouchOutside}, and show the title above the content
+ * ({@code dialog_title_material})
  * unless {@code FEATURE_NO_TITLE} or {@code windowNoTitle}. The window's default format is
  * opaque, translucent for {@code windowIsTranslucent} and floating themes; a translucent,
  * non-floating Activity window with nothing of its app beneath is backed with the theme's
- * {@code colorBackground} ({@link #backing}). Without an action bar the options
- * panel opens as a popup menu at the window's top end. Context menus open as popups at the
+ * {@code colorBackground} ({@link #backing}). Any window of wrapped width (floating, or
+ * set so as Compose dialogs do) is at least {@code windowMinWidthMajor}/{@code Minor} wide.
+ * Without an action bar the options panel opens as a popup menu at the window's top end. Context menus open as popups at the
  * pointer. Desktop windows have no system bars: the bar colors,
  * divider, contrast flags and the {@link WindowInsetsController} appearance, behavior and
  * hidden types are stored and reported (theme defaults from {@code statusBarColor},
@@ -47,7 +48,7 @@ public final class PhoneWindow extends Window {
     private boolean mIsFloating;
     /** The theme's {@code colorBackground} as an opaque color, else black ({@link #backing}). */
     private int mBacking = 0xff000000;
-    /** Floating windows: minimum width in portrait (minor) and landscape (major). */
+    /** Wrapped-width windows: minimum width in portrait (minor) and landscape (major). */
     final TypedValue mMinWidthMinor = new TypedValue();
     final TypedValue mMinWidthMajor = new TypedValue();
     private android.widget.TextView mTitleView;
@@ -86,10 +87,11 @@ public final class PhoneWindow extends Window {
         TypedValue tv = new TypedValue();
         mIsFloating = theme.resolveAttribute(android.R.attr.windowIsFloating, tv, true)
                 && tv.data != 0;
+        // Any window measured AT_MOST (a wrapped width) honors these (AOSP generateLayout).
+        theme.resolveAttribute(android.R.attr.windowMinWidthMinor, mMinWidthMinor, true);
+        theme.resolveAttribute(android.R.attr.windowMinWidthMajor, mMinWidthMajor, true);
         if (mIsFloating) {
             setLayout(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            theme.resolveAttribute(android.R.attr.windowMinWidthMinor, mMinWidthMinor, true);
-            theme.resolveAttribute(android.R.attr.windowMinWidthMajor, mMinWidthMajor, true);
             if (theme.resolveAttribute(android.R.attr.windowNoTitle, tv, true) && tv.data != 0) {
                 requestFeature(FEATURE_NO_TITLE);
             }
