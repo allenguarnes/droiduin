@@ -129,7 +129,7 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/view/autofill/{AutofillId,AutofillValue}.java, android/view/ViewOutlineProvider.java  frameworks/base core/java/android/view/
   framework/src/android/os/CountDownTimer.java, android/appwidget/{AppWidgetProvider,AppWidgetProviderInfo}.java, android/view/{ScaleGestureDetector,PointerIcon}.java  frameworks/base core/java/android/
   framework/src/android/app/Activity.java (managed dialogs, onProvideKeyboardShortcuts)  frameworks/base core/java/android/app/Activity.java
-  framework/src/android/widget/{TextView,TextViewAutoSizer}.java (auto-size, bringPointIntoView, extended paddings, text appearance, layout core)  frameworks/base core/java/android/widget/TextView.java
+  framework/src/android/widget/{TextView,TextViewAutoSizer}.java (auto-size, bringPointIntoView, extended paddings, text appearance, layout core, editor hooks)  frameworks/base core/java/android/widget/TextView.java
   framework/src/android/view/MenuInflater.java  frameworks/base core/java/android/view/MenuInflater.java
   framework/src/android/widget/{AdapterView,ArrayAdapter,BaseAdapter,HeaderViewListAdapter,CheckedTextView,RelativeLayout,PopupWindow,ListPopupWindow,PopupMenu,DropDownListView,MenuPopupWindow,ForwardingListener,MenuItemHoverListener}.java  frameworks/base core/java/android/widget/
   framework/src/com/android/internal/app/AlertController.java  frameworks/base core/java/com/android/internal/app/AlertController.java
@@ -334,7 +334,7 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/bluetooth/le/AdvertiseCallback.java packages/modules/Bluetooth framework/java/android/bluetooth/le/AdvertiseCallback.java
   framework/src/android/bluetooth/le/BluetoothLeUtils.java  packages/modules/Bluetooth framework/java/android/bluetooth/le/BluetoothLeUtils.java (+ BluetoothUuid.parseUuidFrom)
   framework/src/android/text/DynamicLayout.java             frameworks/base core/java/android/text/DynamicLayout.java
-  framework/src/droiduin/view/DecorView.java                frameworks/base core/java/com/android/internal/policy/DecorView.java (onMeasure, onLayout, onApplyWindowInsets)
+  framework/src/droiduin/view/DecorView.java                frameworks/base core/java/com/android/internal/policy/DecorView.java (onMeasure, onLayout, onApplyWindowInsets, action modes)
   framework/src/android/widget/{Toolbar,ActionMenuView,ActionMenuPresenter,RtlSpacingHelper}.java  frameworks/base core/java/android/widget/
   framework/src/com/android/internal/view/menu/{ActionMenuItemView,BaseMenuPresenter}.java  frameworks/base core/java/com/android/internal/view/menu/
   framework/src/com/android/internal/view/ActionBarPolicy.java  frameworks/base core/java/com/android/internal/view/ActionBarPolicy.java
@@ -348,7 +348,10 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/widget/ScrollBarDrawable.java       frameworks/base core/java/android/widget/ScrollBarDrawable.java (+ ScrollBarUtils)
   framework/src/droiduin/graphics/ShadowLight.java          frameworks/base core/java/android/view/ThreadedRenderer.java (setLightCenter)
   crates/droiduin/src/natives/graphics/replay/nodes.rs      frameworks/base libs/hwui/pipeline/skia/ReorderBarrierDrawables.cpp, RenderNodeDrawable.cpp (shadow grouping, projection)
-  framework/src/android/widget/Editor.java                  frameworks/base core/java/android/widget/Editor.java (cursor)
+  framework/src/android/widget/{Editor,EditorTouchState,SelectionActionModeHelper}.java  frameworks/base core/java/android/widget/ (Editor: cursor, selection and insertion)
+  framework/src/android/text/method/WordIterator.java       frameworks/base core/java/android/text/method/WordIterator.java
+  framework/src/com/android/internal/view/{FloatingActionMode,StandaloneActionMode}.java  frameworks/base core/java/com/android/internal/view/
+  framework/src/com/android/internal/widget/floatingtoolbar/{FloatingToolbar,LocalFloatingToolbarPopup}.java  frameworks/base core/java/com/android/internal/widget/floatingtoolbar/
   framework/src/android/text/StaticLayout.java              frameworks/base core/java/android/text/StaticLayout.java (generate, out); frameworks/minikin libs/minikin/OptimalLineBreaker.cpp, LineBreakerUtil.h (scoring)
   framework/src/android/text/AndroidCharacter.java          frameworks/base core/java/android/text/AndroidCharacter.java
   framework/src/android/widget/VideoView.java               frameworks/base core/java/android/widget/VideoView.java
