@@ -64,6 +64,10 @@ pub enum Step {
     KeyUp(String),
     Hold(String, u64),
     Type(String),
+    /// Uploads a keymap of the comma-separated xkb layouts (`us,fr(azerty)`), one group each.
+    Keymap(String),
+    /// Makes the keymap's layout (group, from 0) the active one, as a layout switch does.
+    Layout(u32),
     Wait(u64),
     WaitLog(Regex, u64),
     WaitExit(u64),
@@ -193,6 +197,20 @@ fn parse_step(w: &[String]) -> Result<Step, String> {
             1,
             1,
             Step::Type(args.first().cloned().ok_or("missing text")?),
+        ),
+        "keymap" => (
+            1,
+            1,
+            Step::Keymap(args.first().cloned().ok_or("missing layouts")?),
+        ),
+        "layout" => (
+            1,
+            1,
+            Step::Layout(
+                args.first()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("layout: expected a group number")?,
+            ),
         ),
         "wait" => (1, 1, Step::Wait(ms(0, None)?)),
         "clipboard-set" => (

@@ -1,6 +1,6 @@
-//! US xkb keymap for the virtual keyboard: compiles it with xkbcommon, maps
-//! keysym names and characters to evdev keycodes, and tracks the modifier
-//! state the virtual keyboard must report.
+//! The virtual keyboard's xkb keymap (US, or the layouts a `keymap` step names): compiles it
+//! with xkbcommon, maps keysym names and characters to evdev keycodes (in the first layout),
+//! and tracks the modifier and layout state the virtual keyboard must report.
 
 use xkbcommon::xkb;
 
@@ -31,17 +31,32 @@ impl Keymap {
     /// Compiles `evdev/pc105/us` with explicit names, so `XKB_DEFAULT_*`
     /// from the environment can't change the layout.
     pub fn us() -> Result<Keymap, String> {
+        Keymap::new("us")
+    }
+
+    /// Compiles `evdev/pc105` with `layouts`, comma-separated xkb layouts with optional
+    /// variants (`us,fr(azerty)`), one group each.
+    pub fn new(layouts: &str) -> Result<Keymap, String> {
+        let (mut layout, mut variant) = (Vec::new(), Vec::new());
+        for l in layouts.split(',') {
+            let (name, v) = match l.split_once('(') {
+                Some((name, v)) => (name, v.strip_suffix(')').ok_or("unclosed variant")?),
+                None => (l, ""),
+            };
+            layout.push(name);
+            variant.push(v);
+        }
         let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
         let keymap = xkb::Keymap::new_from_names(
             &ctx,
             "evdev",
             "pc105",
-            "us",
-            "",
+            &layout.join(","),
+            &variant.join(","),
             Some(String::new()),
             xkb::KEYMAP_COMPILE_NO_FLAGS,
         )
-        .ok_or("xkbcommon could not compile the us keymap")?;
+        .ok_or_else(|| format!("xkbcommon could not compile the {layouts} keymap"))?;
         let state = xkb::State::new(&keymap);
         let mut km = Keymap {
             keymap,
@@ -115,6 +130,21 @@ impl Keymap {
             xkb::KeyDirection::Up
         };
         self.state.update_key((code + 8).into(), dir);
+        self.mods()
+    }
+
+    /// Locks layout `group` (as a layout switch shortcut does) and returns the new state.
+    pub fn lock_layout(&mut self, group: u32) -> Result<Mods, String> {
+        if group >= self.keymap.num_layouts() {
+            return Err(format!("the keymap has no layout {group}"));
+        }
+        let m = self.mods();
+        self.state
+            .update_mask(m.depressed, m.latched, m.locked, 0, 0, group);
+        Ok(self.mods())
+    }
+
+    fn mods(&self) -> Mods {
         Mods {
             depressed: self.state.serialize_mods(xkb::STATE_MODS_DEPRESSED),
             latched: self.state.serialize_mods(xkb::STATE_MODS_LATCHED),
@@ -187,5 +217,14 @@ mod tests {
         assert_ne!(km.update(shift, true).depressed, 0);
         assert_eq!(km.update(shift, false).depressed, 0);
         assert!(km.text().ends_with('\0'));
+    }
+
+    #[test]
+    fn locks_a_layout() {
+        let mut km = Keymap::new("us,fr(azerty)").unwrap();
+        assert!(km.text().contains("\"French (AZERTY)\""));
+        assert_eq!(km.lock_layout(1).unwrap().group, 1);
+        assert!(km.lock_layout(2).is_err());
+        assert_eq!(km.lock_layout(0).unwrap().group, 0);
     }
 }
