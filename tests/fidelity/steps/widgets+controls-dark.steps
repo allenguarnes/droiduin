@@ -1,0 +1,3 @@
+activity com.example.widgets.ControlsActivity$MaterialDark
+wait 3000
+capture main

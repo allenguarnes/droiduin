@@ -276,6 +276,22 @@ fn run_step(s: &mut Session, step: &Step, log: Option<&Path>) -> Result<(), Stri
         Step::CloseWindow => s.close_window()?,
         Step::Scale(scale) => s.set_scale(*scale)?,
         Step::Cursor(on) => s.overlay_cursor = *on,
+        Step::Run(argv) => {
+            let mut child = std::process::Command::new(&argv[0])
+                .args(&argv[1..])
+                .spawn()
+                .map_err(|e| format!("{}: {e}", argv[0]))?;
+            // Keep the session pumped while the command runs.
+            let status = loop {
+                if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+                    break status;
+                }
+                s.sleep(Duration::from_millis(20))?;
+            };
+            if !status.success() {
+                return Err(format!("{} exited with {status}", argv[0]));
+            }
+        }
         Step::Screenshot(path) => {
             let img = s.capture()?;
             write_png(path, &img).map_err(|e| format!("{}: {e}", path.display()))?;

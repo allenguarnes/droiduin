@@ -1,0 +1,7 @@
+activity com.example.widgets.BarsActivity
+wait 3000
+capture main
+# The ActionBar's overflow menu.
+tap-text More options
+wait 1500
+capture overflow

@@ -816,6 +816,9 @@ public final class Launcher {
         if (droiduin.explore.Explorer.ENABLED) {
             droiduin.explore.Explorer.start(mainLooper);
         }
+        if (droiduin.explore.UiDump.ENABLED) {
+            droiduin.explore.UiDump.start(mainLooper);
+        }
         if (launcher.isResumed()) {
             Log.i(TAG, new StringBuilder("Resumed ")
                     .append(launcher.mComponent.flattenToShortString()).append(" in ")
