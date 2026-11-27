@@ -13,7 +13,7 @@ mod clipboard;
 mod codec;
 mod debug;
 mod dex_loader;
-mod display;
+pub(crate) mod display;
 pub(crate) mod documents;
 mod egl;
 mod encoder;

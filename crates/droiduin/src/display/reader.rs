@@ -11,8 +11,9 @@
 //!
 //! "Not responding": when the main thread has left woken-up events undispatched for
 //! [`ANR_AFTER`], the reader logs `W/droiduin: <pkg> not responding (main thread busy N s)`
-//! once per stall, the counterpart of Android's input ANR; a click on the window then brings
-//! up Droiduin's prompt (`hang`), which reads the stall through a [`Stall`].
+//! once per stall, the counterpart of Android's input ANR, followed by the main thread's
+//! stack (`natives::display::log_main_stack`); a click on the window then brings up
+//! Droiduin's prompt (`hang`), which reads the stall through a [`Stall`].
 //!
 //! The thread has no periodic tick: it sleeps in `poll` until the socket turns readable, and
 //! only while a stall is pending does it wake when the stall would reach [`ANR_AFTER`].
@@ -235,6 +236,7 @@ impl Shared {
             crate::live_settings::package().unwrap_or("app"),
             busy / 1000
         );
+        crate::natives::display::log_main_stack();
         since
     }
 }
