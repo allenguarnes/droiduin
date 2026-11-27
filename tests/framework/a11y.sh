@@ -10,7 +10,8 @@
 #     services: one AccessibilityServiceInfo standing for the AT-SPI client) and toggles the
 #     check box;
 #   - Text of the entry, EditableText.SetTextContents, Value of the slider, extents;
-#   - focus, checked-state and text-changed events arrive as signals.
+#   - focus, checked-state and text-changed events arrive as signals;
+#   - an event for a virtual node no assistive technology has seen does not fetch it.
 # Prints the tree query time. Then, when tests/compat/survey.sh fetched it, LibreSudoku
 # (Compose) through AT-SPI only: its welcome screen's named Start button, a DoAction to the
 # home screen (Play, navigation tabs as list items), Play to the quick tour dialog.
@@ -143,6 +144,12 @@ echo "$extents" | grep -q '^extents=0,[0-9]*,[1-9][0-9]*,[1-9][0-9]*$' || fail "
 slider=$(echo "$tree" | sed -n 's/.*slider "Volume" \[[^]]*\] \([^ ]*\) \([^ ]*\)$/\1 \2/p')
 value=$(busctl --address="$AT_SPI_BUS_ADDRESS" get-property $slider org.a11y.atspi.Value CurrentValue)
 [ "$value" = "d 30" ] || fail "slider value: $value"
+
+# An event for a virtual node no assistive technology has seen is not fetched: an app's info
+# for a child built before its parent's (Compose's drawing order) never happens that way.
+wait_for "$log" '^D/A11yTest: virtual change sent$'
+sleep 0.5
+! grep -q '^D/A11yTest: virtual 5 built$' "$log" || fail "an unseen virtual node was fetched for its event"
 
 kill "$app" 2> /dev/null || true
 ! grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log" || fail "framework gaps"
