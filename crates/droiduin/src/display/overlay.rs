@@ -77,6 +77,7 @@ impl Resize {
             size: Some(size),
             forced: false,
             resizing: true,
+            chosen: false,
         };
         let fit = sizing::fit(Logical::Ratio(self.ratio), proposal, current, self.min);
         (fit.content(), self.active && !resizing)

@@ -318,7 +318,7 @@ for line in 'new_requests = "ask"' 'stand_in_place = "Tokyo"' 'stand_in_location
     grep -qF "$line" "$perms" || { echo "FAIL: permissions.toml lacks $line" >&2; cat "$perms" >&2; exit 1; }
 done
 # Run 7: window sizes. On Windows, the Remember switch is at (990,508), the default size's
-# menu at (926,281) with Tablet at (896,370), "The desktop's" title bar at (951,592).
+# menu at (926,281) with Tablet at (896,370), "The desktop's" title bar at (951,615).
 # Scrolled to the end: the touchpad swipe's switch at (990,622), 9:16's title bar switch at
 # (818,48), "Add ratio" at (394,244) opening the name, width and height fields at
 # (440,248), (585,248) and (686,248). Back at the top, the default size mode's Locked ratio
@@ -336,7 +336,7 @@ click 926 281
 wait 300
 click 896 370
 wait-log "^hub: default window size = 720x960$"
-click 951 592
+click 951 615
 wait-log "^hub: title bar = desktop"
 wait 300
 scroll 600 400 0 30

@@ -13,7 +13,8 @@
 //! [`Negotiation`] that shows it ignores our answers), the window takes that size and the
 //! content is letterboxed: the largest rect of the locked shape, centered. A ratio within
 //! [`RATIO_SLACK`] of the forced size takes the whole window instead: a few px of bars help
-//! nobody.
+//! nobody. A size the user dragged a held window to ([`Chosen`]) is the content's whatever
+//! the locked ratio: the user picked it, and the compositor won't take the ratio's.
 //!
 //! Spec: xdg-shell (`xdg_toplevel.configure` states, `set_min_size`/`set_max_size`), AOSP
 //! `ActivityInfo` (`screenOrientation`, `minAspectRatio`/`maxAspectRatio`, `resizeMode`).
@@ -290,6 +291,8 @@ pub(super) struct Proposal {
     pub forced: bool,
     /// The user is resizing the window interactively.
     pub resizing: bool,
+    /// The user dragged the forced window to `size` ([`Chosen`]): a locked ratio gives way.
+    pub chosen: bool,
 }
 
 /// How a window answers a configure. Logical sizes.
@@ -333,7 +336,7 @@ pub(super) fn fit(lock: Logical, p: Proposal, current: (u32, u32), min: u32) -> 
     if p.forced {
         let content = match lock {
             Logical::Free => size,
-            Logical::Ratio(r) if r.matches(size) => size,
+            Logical::Ratio(r) if r.matches(size) || p.chosen => size,
             Logical::Ratio(r) => r.inside(size),
             Logical::Size(w, h) if w <= size.0 && h <= size.1 => (w, h),
             Logical::Size(w, h) => Ratio::of((w, h)).inside(size),
@@ -418,6 +421,44 @@ impl Negotiation {
     /// A frame callback fired: the last answer is on screen.
     pub(super) fn frame(&mut self) {
         self.shown = true;
+    }
+}
+
+/// Tells whether the user chose the size of a window the compositor holds on all four tiled
+/// edges. Hyprland sends all four tiled states and the maximized state to every mapped
+/// window, its floating ones too (to keep clients from drawing their own decorations), and
+/// keeps each window at the size it proposed whatever the client answers: a floating window
+/// there looks like a tiled or maximized one, and a ratio-locked app could never get rid of
+/// its bars. What shows the user sizing it is an interactive resize (the `resizing` state),
+/// which no compositor runs on a window it really holds maximized. The size dragged to stays
+/// chosen until the compositor proposes another one without a drag (a layout change, a move
+/// to another workspace); fullscreen configures leave it as it was, for the window's return.
+/// Windows without all four tiled states (floating ones, GNOME's and KDE's edge tiling)
+/// never count as chosen.
+#[derive(Debug, Default)]
+pub(super) struct Chosen(Option<(u32, u32)>);
+
+impl Chosen {
+    /// Takes a configure of `size`; `all_tiled`: its four tiled states. Returns whether the
+    /// user chose `size`.
+    pub(super) fn configure(
+        &mut self,
+        size: Option<(u32, u32)>,
+        resizing: bool,
+        all_tiled: bool,
+        fullscreen: bool,
+    ) -> bool {
+        if fullscreen {
+            return false;
+        }
+        match size {
+            Some(size) if all_tiled && resizing => self.0 = Some(size),
+            Some(size) if all_tiled && self.0 == Some(size) => {}
+            // The client chooses: nothing to give way to, and nothing proposed in its place.
+            None if all_tiled => return false,
+            _ => self.0 = None,
+        }
+        self.0.is_some()
     }
 }
 
@@ -547,6 +588,7 @@ mod tests {
             size,
             forced: false,
             resizing: false,
+            chosen: false,
         }
     }
 
@@ -573,6 +615,7 @@ mod tests {
             size: Some(size),
             forced: false,
             resizing: true,
+            chosen: false,
         };
         assert_eq!(
             fit(R169, drag((900, 450)), (800, 450), 200),
@@ -605,6 +648,7 @@ mod tests {
             size: Some(size),
             forced: true,
             resizing: false,
+            chosen: false,
         };
         let f = fit(R169, forced((420, 900)), (420, 900), 200);
         assert_eq!(
@@ -634,6 +678,55 @@ mod tests {
         assert_eq!(
             fit(Logical::Free, forced((1000, 400)), (1, 1), 200),
             Fit::Window((1000, 400))
+        );
+    }
+
+    #[test]
+    fn a_size_the_user_dragged_a_held_window_to_is_the_apps() {
+        let mut c = Chosen::default();
+        let (tiled, floating) = (true, false);
+        // Hyprland (all four tiled states, maximized too): a window on a floating workspace
+        // opens and is sized without a drag: still the compositor's size.
+        assert!(!c.configure(Some((1024, 680)), false, tiled, false));
+        // The user drags it, and lets go: chosen, the drag's last size.
+        assert!(c.configure(Some((900, 700)), true, tiled, false));
+        assert!(c.configure(Some((1100, 640)), true, tiled, false));
+        assert!(c.configure(Some((1100, 640)), false, tiled, false));
+        // Focus changes keep it; fullscreen it isn't, and back at the size it is again.
+        assert!(c.configure(Some((1100, 640)), false, tiled, false));
+        assert!(!c.configure(Some((1600, 1000)), false, tiled, true));
+        assert!(c.configure(Some((1100, 640)), false, tiled, false));
+        // The layout proposes another size (tiled again, another workspace): held.
+        assert!(!c.configure(Some((1600, 1000)), false, tiled, false));
+        assert!(!c.configure(Some((1100, 640)), false, tiled, false));
+        // GNOME and KDE edge tiling (three edges) and floating windows never count.
+        assert!(!c.configure(Some((800, 1000)), true, floating, false));
+        assert!(!c.configure(Some((800, 1000)), false, floating, false));
+        // A ratio-locked window takes the chosen size whole; the lock still letterboxes a
+        // size it didn't choose, and a locked size keeps its size.
+        let chosen = |size, chosen| Proposal {
+            size: Some(size),
+            forced: true,
+            resizing: false,
+            chosen,
+        };
+        assert_eq!(
+            fit(R169, chosen((700, 900), true), (800, 450), 200),
+            Fit::Window((700, 900))
+        );
+        assert_eq!(
+            fit(R169, chosen((700, 900), false), (800, 450), 200).content(),
+            (700, 394)
+        );
+        assert_eq!(
+            fit(
+                Logical::Size(300, 500),
+                chosen((700, 900), true),
+                (300, 500),
+                200
+            )
+            .content(),
+            (300, 500)
         );
     }
 

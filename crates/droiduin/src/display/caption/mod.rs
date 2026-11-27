@@ -2,11 +2,14 @@
 //! ChromeOS's caption for Android apps: `[←] Title …… [size ▾] [–] [□] [×]`.
 //!
 //! A toplevel asks for client-side decorations through `zxdg_decoration_manager_v1` when the
-//! Hub's title bar setting is Droiduin's (the default), else for the desktop's. It draws the
-//! bar while the compositor's configure says client-side, which is also the answer on
-//! compositors without the protocol (GNOME); a compositor that insists on server-side gets no
-//! bar. `DROIDUIN_CAPTION` overrides the setting (tests): `always` draws the bar even then,
-//! `off` never draws it (wl-inject's default, so tests see the content at the origin).
+//! Hub's title bar setting is Droiduin's (the default) or Droiduin's always, else for the
+//! desktop's. With Droiduin's it draws the bar while the compositor's configure says
+//! client-side, which is also the answer on compositors without the protocol (GNOME); a
+//! compositor that insists on server-side gets no bar. With Droiduin's always it draws the
+//! bar even then (Hyprland answers server-side and draws none). The setting is read when a
+//! window opens. `DROIDUIN_CAPTION` wins over the setting (tests, and a quick try without the
+//! Hub): `always` draws the bar even where the compositor decorates, `off` never draws it
+//! (wl-inject's default, so tests see the content at the origin).
 //!
 //! The bar is drawn into the window's own buffer by the render thread, above the content
 //! (`paint`, `render`): the surface is the window geometry (the bar, then the content area,
@@ -156,8 +159,10 @@ pub(super) enum Hit {
 
 /// A toplevel's title bar state (main thread).
 pub(super) struct Decor {
-    /// The compositor lets us decorate: the bar and shadow are drawn.
+    /// The compositor lets us decorate, or `forced`: the bar and shadow are drawn.
     pub drawn: bool,
+    /// Drawn even where the compositor says it decorates (Droiduin's always).
+    forced: bool,
     /// Neither maximized, fullscreen nor tiled: shadow, rounded corners, resize band.
     floating: bool,
     fullscreen: bool,
@@ -179,9 +184,10 @@ pub(super) struct Decor {
 }
 
 impl Decor {
-    pub(super) fn new(title: &str) -> Decor {
+    pub(super) fn new(title: &str, forced: bool) -> Decor {
         Decor {
             drawn: false,
+            forced,
             floating: true,
             fullscreen: false,
             maximized: false,
@@ -217,13 +223,14 @@ impl Decor {
     }
 
     /// Takes a configure's decoration mode (`drawn`), state and capabilities.
+    /// Takes a configure: `client_mode` is its decoration mode.
     pub(super) fn configure(
         &mut self,
-        drawn: bool,
+        client_mode: bool,
         state: WindowState,
         caps: WindowManagerCapabilities,
     ) {
-        self.drawn = drawn;
+        self.drawn = client_mode || self.forced;
         self.fullscreen = state.contains(WindowState::FULLSCREEN);
         self.maximized = state.contains(WindowState::MAXIMIZED);
         self.floating = !self.maximized && !state.intersects(WindowState::TILED);
@@ -316,10 +323,10 @@ pub(super) fn prewarm() {
     let _ = std::thread::Builder::new()
         .name("droiduin-chrome".into())
         .spawn(|| {
-            let desktop = crate::live_settings::with(|s| {
-                s.permissions.window_defaults.title_bar == settings::TitleBar::Desktop
+            let none = crate::live_settings::with(|s| {
+                choice(s.permissions.window_defaults.title_bar).is_none()
             });
-            if desktop != Some(true) {
+            if none != Some(true) {
                 paint::warm_up();
             }
         });
@@ -327,11 +334,27 @@ pub(super) fn prewarm() {
 
 /// `DROIDUIN_CAPTION`: `Some(true)` (`always`) draws the bar even where the compositor
 /// decorates, `Some(false)` (`off`) never draws it; `None` follows the Hub's setting.
-pub(super) fn env_override() -> Option<bool> {
+fn env_override() -> Option<bool> {
     match std::env::var("DROIDUIN_CAPTION").ok()?.as_str() {
         "always" => Some(true),
         "off" => Some(false),
         _ => None,
+    }
+}
+
+/// Which bar a new toplevel gets with title bar setting `setting`: `None` (the desktop's),
+/// `Some(false)` (Droiduin's where the compositor lets us decorate) or `Some(true)` (Droiduin's
+/// always). `DROIDUIN_CAPTION` wins over the setting.
+pub(super) fn choice(setting: settings::TitleBar) -> Option<bool> {
+    choose(env_override(), setting)
+}
+
+fn choose(env: Option<bool>, setting: settings::TitleBar) -> Option<bool> {
+    match (env, setting) {
+        (Some(true), _) => Some(true),
+        (Some(false), _) | (None, settings::TitleBar::Desktop) => None,
+        (None, settings::TitleBar::Droiduin) => Some(false),
+        (None, settings::TitleBar::Always) => Some(true),
     }
 }
 
@@ -418,12 +441,11 @@ impl State {
         state: WindowState,
         caps: WindowManagerCapabilities,
     ) {
-        let forced = self.caption_forced;
         let Some(d) = self.win_mut(id).and_then(|w| w.decor.as_mut()) else {
             return;
         };
         let was = d.drawn;
-        d.configure(client_mode || forced, state, caps);
+        d.configure(client_mode, state, caps);
         let drawn = d.drawn;
         if was != drawn || drawn {
             self.redecorate(id);
@@ -770,7 +792,7 @@ mod tests {
     }
 
     fn decor(floating: bool) -> Decor {
-        let mut d = Decor::new("t");
+        let mut d = Decor::new("t", false);
         let state = if floating {
             WindowState::ACTIVATED
         } else {
@@ -804,7 +826,7 @@ mod tests {
 
     #[test]
     fn fullscreen_hides_the_bar() {
-        let mut d = Decor::new("t");
+        let mut d = Decor::new("t", false);
         d.configure(
             true,
             WindowState::FULLSCREEN,
@@ -819,5 +841,24 @@ mod tests {
             WindowManagerCapabilities::all(),
         );
         assert_eq!((d.bar(), d.insets()), (0, [0; 4]));
+        // Droiduin's always: drawn where the compositor says it decorates.
+        let mut d = Decor::new("t", true);
+        d.configure(
+            false,
+            WindowState::empty(),
+            WindowManagerCapabilities::all(),
+        );
+        assert_eq!(d.bar(), BAR);
+    }
+
+    #[test]
+    fn the_environment_wins_over_the_title_bar_setting() {
+        use settings::TitleBar::{Always, Desktop, Droiduin};
+        assert_eq!(choose(None, Droiduin), Some(false));
+        assert_eq!(choose(None, Always), Some(true));
+        assert_eq!(choose(None, Desktop), None);
+        assert_eq!(choose(Some(true), Desktop), Some(true));
+        assert_eq!(choose(Some(true), Droiduin), Some(true));
+        assert_eq!(choose(Some(false), Always), None);
     }
 }
