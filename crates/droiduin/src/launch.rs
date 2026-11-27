@@ -18,11 +18,17 @@
 //! A process that is ending ([`stop_serving`]: the one that records the AOT cache, whose VM
 //! writes the training data for a second or more after the app is gone) closes later
 //! launches unanswered, which the launching `run` retries (`prefix::instance::claim`) until
-//! the process is gone and the supervisor, or a new run, takes them.
+//! the process is gone and the supervisor, or a new run, takes them. It also marks the
+//! instance lock as ending (`Primary::set_ending`), so the hub shows the app stopped once
+//! its windows are gone; the supervisor clears the mark should other processes of the app
+//! go on.
 
 use std::{
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
 };
 
@@ -197,14 +203,23 @@ fn uri_path(uri: &str) -> Option<std::path::PathBuf> {
 /// This process is ending: launches are left to what runs next (module docs).
 static ENDING: AtomicBool = AtomicBool::new(false);
 
+/// The launch socket this process serves, once it does.
+static SERVED: OnceLock<Primary> = OnceLock::new();
+
 /// Stops handing launches to this process, which is ending (module docs).
 pub(crate) fn stop_serving() {
     ENDING.store(true, Ordering::Relaxed);
+    if let Some(primary) = SERVED.get()
+        && let Err(e) = primary.set_ending(true)
+    {
+        eprintln!("W/droiduin: the app shows as running until it exits: {e}");
+    }
 }
 
 /// Serves later `run`s of this package: each message (activation token, then intent args)
 /// goes to `Launcher.onLaunch(String[])`, which queues it until the app runs.
 pub fn serve(primary: Primary, vm: JavaVM) {
+    let primary = SERVED.get_or_init(|| primary);
     let spawned = thread::Builder::new()
         .name("droiduin-launch".into())
         .spawn(move || {

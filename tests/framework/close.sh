@@ -28,7 +28,9 @@
 #    own (the card on nothing: the closed window stays hidden; screenshot), Wait takes it away
 #    until the next 5 s, Force quit ends the app.
 # 6. Relaunch right after Close, while the first run's VM writes the AOT cache's training data:
-#    the launch is not lost to the ending process; the app's window shows again.
+#    the ending process has marked its instance lock as ending (the hub then shows the app
+#    stopped) while it still holds it; the launch is not lost to it; the app's window shows
+#    again.
 # The prompt's layout is unit-tested in crates/droiduin/src/display/caption/prompt.rs.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -248,7 +250,14 @@ run() {
         run --framework target/framework -J-Ddroiduin.density=1 '$apk'
 }
 run & first=\$!
+lock='$root/relaunch/prefix/data/data/com.example.interactive/.droiduin_launch.lock'
 until grep -q 'closed: hidden' '$root/relaunch.log'; do sleep 0.01; done
+i=0
+until [ "\$(sed -n 2p "\$lock")" = ending ]; do
+    i=\$((i + 1)); [ \$i -lt 500 ] || break
+    sleep 0.01
+done
+flock -n -s "\$lock" true || echo "ending while running: \$(sed -n 2p "\$lock")"
 echo relaunching
 run 2>&1 | while IFS= read -r line; do printf '2: %s\\n' "\$line"; done
 wait \$first
@@ -271,6 +280,7 @@ target/debug/wl-inject --size 420x900 --log "$root/relaunch.log" --script "$root
     exit 1
 }
 want relaunch 'JVM start .*(recording the AOT cache)'
+want relaunch '^ending while running: ending$'
 want relaunch '^app exit 0$'
 # The relaunch came while the first process was still there.
 sed -n '/^relaunching$/,$p' "$root/relaunch.log" | grep -q '^I/droiduin: process .* exited with 0$' || {
@@ -278,4 +288,4 @@ sed -n '/^relaunching$/,$p' "$root/relaunch.log" | grep -q '^I/droiduin: process
     exit 1
 }
 
-echo "ok: close (Close removes the task: 2 activities, onTaskRemoved, exit 0; a hung app gets the not-responding prompt 5 s after Close, Wait hides it until the next 5 s, Force quit ends the sandboxed process tree as stopped; an app frozen whole after Close is stopped by the supervisor; a click on an ANR'd window brings it up; a closed window is hidden at once, an app stuck tearing down gets the prompt in a window of its own, and a relaunch while the recording run ends shows the app)"
+echo "ok: close (Close removes the task: 2 activities, onTaskRemoved, exit 0; a hung app gets the not-responding prompt 5 s after Close, Wait hides it until the next 5 s, Force quit ends the sandboxed process tree as stopped; an app frozen whole after Close is stopped by the supervisor; a click on an ANR'd window brings it up; a closed window is hidden at once, an app stuck tearing down gets the prompt in a window of its own, and a relaunch while the recording run ends, marked as ending, shows the app)"

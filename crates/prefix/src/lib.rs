@@ -113,6 +113,12 @@ impl Prefix {
         instance::running(&self.data_dir(package), APP_INSTANCE)
     }
 
+    /// Whether `package`'s running process is ending: its windows are gone and it takes no
+    /// more launches, but its exit work still holds the instance lock (`instance::ending`).
+    pub fn ending(&self, package: &str) -> bool {
+        instance::ending(&self.data_dir(package), APP_INSTANCE)
+    }
+
     /// `data/data/<pkg>/.droiduin_exit`: how the app's last run ended (`last_exit`).
     pub fn last_exit(&self, package: &str) -> PathBuf {
         self.data_dir(package).join(".droiduin_exit")
