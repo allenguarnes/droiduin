@@ -12,6 +12,8 @@ import android.view.WindowManagerGlobal;
 import droiduin.view.Frames;
 import droiduin.view.ViewRoot;
 
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadMXBean;
 import java.util.concurrent.Callable;
 
 /**
@@ -25,10 +27,14 @@ import java.util.concurrent.Callable;
  * typed text are key events to the window keys go to ({@code WindowManagerGlobal.keyTarget}).
  *
  * <p>Idle means: no main-thread message due within {@link #SOON_MS}, no frame scheduled and
- * no input, animation or traversal callback due, seen twice in a row (polled every
- * {@link #POLL_MS}); at most {@code droiduin.explore_wait_ms} (default 2000), after which the
- * step counts as busy, or {@link #BUSY_WAIT_MS} while the app keeps being busy. Background
- * threads are not waited for.
+ * no input, animation or traversal callback due, and the app's other threads not computing
+ * either (under {@link #BACKGROUND_SHARE} of one core between polls, by their CPU time),
+ * throughout {@link #QUIET_MS} ({@link #LAUNCH_QUIET_MS} after launch; polled every
+ * {@link #POLL_MS}): an app that loads its data on worker threads is not tapped before it
+ * shows it, which no person could do (Fossify Notes reads its notes from Room at launch and
+ * sets its pager adapter afterwards); at most
+ * {@code droiduin.explore_wait_ms} (default 2000), after which the step counts as busy, or
+ * {@link #BUSY_WAIT_MS} while the app keeps being busy.
  */
 final class Actions {
     private static final long WAIT_MS = Long.getLong("droiduin.explore_wait_ms", 2000);
@@ -40,6 +46,19 @@ final class Actions {
      * run from messages posted with a delay (AbsListView: the pressed-state duration).
      */
     private static final long SOON_MS = 200;
+    /**
+     * How long the app must stay idle after a step: work the step started on other threads
+     * waits on I/O between bursts (a database written at first use).
+     */
+    private static final long QUIET_MS = 50;
+    /**
+     * How long it must stay idle after launch, before the first step: apps load their data
+     * then, and no person taps the first frame.
+     */
+    static final long LAUNCH_QUIET_MS = 500;
+    /** Background threads using more than this share of a core count as busy. */
+    private static final double BACKGROUND_SHARE = 0.3;
+    private static final ThreadMXBean THREADS = ManagementFactory.getThreadMXBean();
     /**
      * The wait cap after {@link #BUSY_STREAK} busy waits in a row: an app that never idles
      * (a ticking clock, an endless animation) costs this per step instead of the full wait.
@@ -185,6 +204,14 @@ final class Actions {
 
     /** Waits until the app is idle; false if it was still busy after the wait cap. */
     static boolean waitIdle() {
+        return waitIdle(QUIET_MS);
+    }
+
+    /**
+     * Waits until the app has been idle for {@code quietMs}; false if it was still busy after
+     * the wait cap.
+     */
+    static boolean waitIdle(long quietMs) {
         final long end = SystemClock.uptimeMillis()
                 + (sBusy >= BUSY_STREAK ? BUSY_WAIT_MS : WAIT_MS);
         Callable<Boolean> idle = new Callable<Boolean>() {
@@ -194,15 +221,26 @@ final class Actions {
                         && Frames.current().isIdle();
             }
         };
-        int quiet = 0;
+        long quietSince = -1;
+        long cpu = otherThreadsCpuNanos();
+        long at = System.nanoTime();
         while (true) {
-            if (onMain(idle)) {
-                if (++quiet == 2) {
+            boolean mainIdle = onMain(idle);
+            long cpuNow = otherThreadsCpuNanos();
+            long now = System.nanoTime();
+            boolean backgroundIdle = cpuNow - cpu < (now - at) * BACKGROUND_SHARE;
+            cpu = cpuNow;
+            at = now;
+            if (mainIdle && backgroundIdle) {
+                long t = SystemClock.uptimeMillis();
+                if (quietSince < 0) {
+                    quietSince = t;
+                } else if (t - quietSince >= quietMs) {
                     sBusy = 0;
                     return true;
                 }
             } else {
-                quiet = 0;
+                quietSince = -1;
             }
             if (SystemClock.uptimeMillis() >= end) {
                 sBusy++;
@@ -210,6 +248,24 @@ final class Actions {
             }
             sleep(POLL_MS);
         }
+    }
+
+    /**
+     * The CPU time of every live thread but the explorer's, in ns (the JVM's compiler and GC
+     * threads are not among them). A thread that ended drops out, so the sum can go down.
+     */
+    private static long otherThreadsCpuNanos() {
+        long self = Thread.currentThread().threadId();
+        long sum = 0;
+        for (long id : THREADS.getAllThreadIds()) {
+            if (id != self) {
+                long t = THREADS.getThreadCpuTime(id);
+                if (t > 0) {
+                    sum += t;
+                }
+            }
+        }
+        return sum;
     }
 
     /**

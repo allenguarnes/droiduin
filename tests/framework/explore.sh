@@ -1,10 +1,11 @@
 #!/bin/sh
 # UI explorer check: explores the sub-window test app (tests/apks/popup) with a crash planted
-# in its PopupMenu (-Dpopup.crash=1: the Gamma item throws) through tests/compat/explore.sh,
-# then checks that the explorer reached the AlertDialog, the long-press edit dialog with its
-# Spinner dropdown and the PopupMenu, typed into the EditText, recorded the planted crash with
-# the steps to it (Menu, then Gamma), finished with nothing left to try, and that --replay
-# reproduces the crash. Then explores the scrolling test app (tests/apks/scroll) with a crash
+# in its PopupMenu (-Dpopup.crash=1: the Gamma item throws; the buttons throw if clicked while
+# its 500 ms launch work on a background thread runs) through tests/compat/explore.sh, then
+# checks that the explorer waited for that work before tapping, reached the AlertDialog, the
+# long-press edit dialog with its Spinner dropdown and the PopupMenu, typed into the EditText,
+# recorded the planted crash with the steps to it (Menu, then Gamma), finished with nothing
+# left to try, and that --replay reproduces the crash. Then explores the scrolling test app (tests/apks/scroll) with a crash
 # planted on mouse-wheel scroll (-Dscroll.crash=1) and checks that a fling brought the button
 # below the fold into view and the explorer tapped it, and that the wheel crash was recorded
 # with the steps to it (the fling, then the wheel) and replays.
@@ -38,6 +39,8 @@ check "the edit dialog" '^T	com\.example\.popup\.MainActivity/dialog:[0-9a-f]*	e
 check "the Spinner dropdown" '^C	com\.example\.popup\.MainActivity/popup:.*TextView#text1 "Green"'
 check "the PopupMenu" '^C	com\.example\.popup\.MainActivity/popup:.*ListMenuItemView "Beta"'
 check "the planted crash" '^X	java\.lang\.IllegalStateException	planted crash	android\.widget\.PopupMenu.*Button#menu "Menu" > tap.*ListMenuItemView "Gamma"	'
+grep -q '^X	.*clicked before the background work' "$events" &&
+    fail "tapped while the app's background thread was computing"
 [ "$(grep -c '^X' "$events")" = 1 ] || fail "one crash expected"
 [ "$(cut -f8 "$out/result")" = done ] || fail "the exploration did not finish: $(cat "$out/result")"
 EXPLORE_OUT=$out sh tests/compat/explore.sh --replay com.example.popup 1 > "$out/replay"
