@@ -47,7 +47,9 @@
 #       classes then run in a child class loader (ChildLoader.java), as an app does.
 #   //@runtime <Class>...             framework/src/droiduin/runtime/<Class>.java (pure
 #       JDK stand-ins the translator redirects calls to) are compiled onto the translated
-#       half's class path; without it those calls end in NoClassDefFoundError.
+#       half's class path; without it those calls end in NoClassDefFoundError. A name with
+#       a slash is a path under framework/src instead (e.g. dalvik/system/ZipPathValidator),
+#       for the framework classes a stand-in uses.
 #   //@repeat <N> ... //@end           the lines between are repeated N times, with `$i`
 #       replaced by 0..N-1: big generated methods stay small in the source.
 # Both halves run with -XX:-ShowCodeDetailsInExceptionMessages, since helpful
@@ -265,7 +267,10 @@ run_case() {
     fi
     local cp=$dir/out.jar runtime=() main=$name
     for c in $(sed -n 's|^//@runtime ||p' "$cases_dir/$name.java"); do
-        runtime+=("$root/framework/src/droiduin/runtime/$c.java")
+        case $c in
+            */*) runtime+=("$root/framework/src/$c.java") ;;
+            *) runtime+=("$root/framework/src/droiduin/runtime/$c.java") ;;
+        esac
     done
     if [ ${#framework[@]} -gt 0 ]; then
         runtime+=("$root/tests/translate/ChildLoader.java")

@@ -667,6 +667,20 @@ public final class Launcher {
         t.start();
     }
 
+    /**
+     * AOSP {@code ActivityThread.initZipPathValidatorCallback}, before the application is made:
+     * apps targeting Android 14 or later get the callback that refuses zip entry names that
+     * start with "/" or have a ".." element; older ones the default, which accepts all.
+     */
+    private static void initZipPathValidatorCallback(int targetSdkVersion) {
+        if (targetSdkVersion >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            dalvik.system.ZipPathValidator.setCallback(
+                    new com.android.internal.os.SafeZipPathValidatorCallback());
+        } else {
+            dalvik.system.ZipPathValidator.clearCallback();
+        }
+    }
+
     private static void start(String[] args, long start)
             throws ReflectiveOperationException, java.io.IOException {
         final String packageName = args[0];
@@ -722,6 +736,8 @@ public final class Launcher {
         }
         ContextImpl appContext =
                 new ContextImpl(packageName, apkPath, dataDir, loader, mainLooper, resources);
+        initZipPathValidatorCallback(
+                resources.applicationInfo(packageName, dataDir).targetSdkVersion);
         Application app = applicationClass == null ? new Application()
                 : (Application) loader.loadClass(applicationClass).getDeclaredConstructor()
                         .newInstance();
