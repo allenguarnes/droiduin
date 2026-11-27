@@ -7,8 +7,9 @@
 //! in an output card. The list reloads when `packages.list` changes.
 //!
 //! Each app shows whether it runs (`running`): its Launch button reads "Launching…" until
-//! its window is up, then "Show" (a launch of a running app brings it forward); a tag says
-//! Running or Crashed, and a crashed app's page says why, with its log. A running (or
+//! its window is up, then "Show" (a launch of a running app brings it forward); a badge on its
+//! icon in the list and the grid (a tag on its page) says Running or Crashed, and a crashed
+//! app's page says why, with its log. A running (or
 //! launching) app's page has Force stop, which after a confirmation ends all its processes
 //! (`droiduin stop`), even when it hangs; the app then counts as stopped, not crashed. An
 //! app that crashed out of Java heap points to its memory limit.
@@ -24,15 +25,16 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::VecDeque,
     io::{BufRead as _, BufReader},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     rc::Rc,
     time::SystemTime,
 };
 
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
     ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
@@ -47,6 +49,7 @@ use gpui_component::{
     scroll::ScrollableElement as _,
     spinner::Spinner,
     tag::Tag,
+    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit_assets::IconName as Lucide;
@@ -58,7 +61,9 @@ use prefix::{
 
 use crate::{
     app_list::{self, Choice, Filter, Sort, View},
-    documents, paths,
+    documents,
+    install_prompt::{self, Prompt},
+    paths,
     prefs::Prefs,
     privacy,
     running::{self, Runs, State},
@@ -105,6 +110,8 @@ struct Output {
     /// "Done.", "Failed (…).", or nothing while running.
     status: Option<SharedString>,
     log: Vec<SharedString>,
+    /// The app an install from the prompt installed, which Open launches once it is done.
+    opens: Option<String>,
 }
 
 pub struct AppsPage {
@@ -127,6 +134,9 @@ pub struct AppsPage {
     ram_mb: Option<u64>,
     /// The packages the list last showed, in order, for its log line.
     listed: RefCell<String>,
+    /// The APK being asked about (`install_prompt`), and those waiting their turn.
+    prompt: Option<Prompt>,
+    queued: VecDeque<PathBuf>,
     /// The page shows, and the run states are followed.
     shown: bool,
     /// The run states' refresh loop runs (it ends at its next turn once the page is hidden).
@@ -162,7 +172,12 @@ impl AppsPage {
             }
             Err(e) => eprintln!("hub: watching {} failed: {e}", list.display()),
         }
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search apps"));
+        // Esc empties the search (as GNOME's search fields do) rather than leave the page.
+        let search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Search apps")
+                .clean_on_escape()
+        });
         cx.subscribe(&search, |_, _, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
                 cx.notify();
@@ -187,6 +202,8 @@ impl AppsPage {
             window_size,
             ram_mb: settings::heap::ram_mb(),
             listed: RefCell::default(),
+            prompt: None,
+            queued: VecDeque::new(),
             shown: false,
             polling: false,
         }
@@ -270,12 +287,19 @@ impl AppsPage {
         );
     }
 
-    /// Back to the list from an app's page.
-    pub fn show_list(&mut self, cx: &mut Context<Self>) {
-        if self.selected.take().is_some() {
+    /// Back to the list from an app's page, or from the install prompt (cancelling it);
+    /// whether either was open.
+    pub fn show_list(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.prompt.is_some() {
+            self.cancel_prompt(cx);
+            return true;
+        }
+        let open = self.selected.take().is_some();
+        if open {
             eprintln!("hub: app list");
             cx.notify();
         }
+        open
     }
 
     fn kind(&self, p: &Package) -> Kind {
@@ -339,6 +363,7 @@ impl AppsPage {
             outcome: Outcome::Failed,
             status: Some(paths::tilde(&path).into()),
             log: running::crash_log(&self.prefix, &p.name, 200),
+            opens: None,
         });
         cx.notify();
     }
@@ -354,6 +379,7 @@ impl AppsPage {
             outcome: Outcome::Running,
             status: None,
             log: Vec::new(),
+            opens: None,
         });
         cx.notify();
         let (tx, rx) = async_channel::bounded::<(Outcome, String, Vec<SharedString>)>(1);
@@ -405,6 +431,7 @@ impl AppsPage {
                     out.status = Some(shown.into());
                     out.log = lines;
                 }
+                p.next_prompt(cx);
                 cx.notify();
             });
         })
@@ -436,14 +463,78 @@ impl AppsPage {
         .detach();
     }
 
-    /// Installs `apk` with `droiduin install`, as picking it in the file chooser does.
+    /// Asks before installing `apk` (`install_prompt`): at once, or after the prompts and
+    /// the install before it.
     pub fn install_apk(&mut self, apk: &Path, cx: &mut Context<Self>) {
-        let file = apk.file_name().unwrap_or(apk.as_os_str()).to_string_lossy();
+        self.queued.push_back(apk.to_owned());
+        self.next_prompt(cx);
+    }
+
+    /// Shows the next waiting APK's prompt, unless one shows or an install runs.
+    fn next_prompt(&mut self, cx: &mut Context<Self>) {
+        if self.prompt.is_some() || self.running() {
+            return;
+        }
+        let Some(apk) = self.queued.pop_front() else {
+            return;
+        };
+        eprintln!("hub: install prompt {}", apk.display());
+        self.prompt = Some(Prompt::start(apk, cx));
+        cx.notify();
+    }
+
+    /// `droiduin inspect` has read the prompt's APK.
+    pub fn prompt_read(&mut self, state: install_prompt::State, cx: &mut Context<Self>) {
+        let Some(prompt) = &mut self.prompt else {
+            return;
+        };
+        match &state {
+            install_prompt::State::Ready(info) => eprintln!(
+                "hub: install prompt: {} {} {:?}{}",
+                info.package,
+                info.version_name,
+                info.change(),
+                info.refused
+                    .as_ref()
+                    .map_or(String::new(), |r| format!(", refused: {r}"))
+            ),
+            install_prompt::State::Failed(why) => eprintln!("hub: install prompt failed: {why}"),
+            install_prompt::State::Reading => {}
+        }
+        prompt.state = state;
+        cx.notify();
+    }
+
+    pub fn cancel_prompt(&mut self, cx: &mut Context<Self>) {
+        if let Some(prompt) = self.prompt.take() {
+            eprintln!("hub: install cancelled: {}", prompt.file_name());
+            cx.notify();
+        }
+        self.next_prompt(cx);
+    }
+
+    /// Install, on the prompt: runs `droiduin install` for its APK.
+    pub fn confirm_prompt(&mut self, cx: &mut Context<Self>) {
+        let Some(prompt) = self.prompt.take() else {
+            return;
+        };
+        let install_prompt::State::Ready(info) = &prompt.state else {
+            return;
+        };
+        if info.refused.is_some() {
+            return;
+        }
+        let opens = info.launchable.then(|| info.package.clone());
+        eprintln!("hub: install confirmed: {}", prompt.file_name());
+        self.selected = None;
         self.run_cli(
-            format!("Installing {file}…"),
-            vec!["install".into(), apk.to_string_lossy().into_owned()],
+            format!("Installing {}…", prompt.file_name()),
+            vec!["install".into(), prompt.apk.to_string_lossy().into_owned()],
             cx,
         );
+        if let Some(out) = &mut self.output {
+            out.opens = opens;
+        }
     }
 
     fn confirm_uninstall(
@@ -524,12 +615,14 @@ impl AppsPage {
                                 outcome: Outcome::Done,
                                 status: None,
                                 log: Vec::new(),
+                                opens: None,
                             },
                             Err(e) => Output {
                                 title: format!("Couldn't clear {label}'s data: {e}").into(),
                                 outcome: Outcome::Failed,
                                 status: None,
                                 log: Vec::new(),
+                                opens: None,
                             },
                         });
                         cx.notify();
@@ -606,7 +699,64 @@ impl AppsPage {
         }))
     }
 
-    /// The tag after an app's name: Running or Crashed.
+    /// `p`'s icon at `size` px with its run state on the corner, as the list and the grid
+    /// show it: a green badge with a play mark while it runs, a red one with "!" when it
+    /// crashed. Its tooltip, accessible name and description say which (and why it crashed).
+    fn state_icon(&self, p: &Package, size: f32, cx: &App) -> gpui::Div {
+        let theme = cx.theme();
+        let badge = match self.runs.state(&p.name) {
+            State::Running => Some((
+                theme.success,
+                theme.success_foreground,
+                Icon::new(IconName::Play).size(px(8.)).into_any_element(),
+                SharedString::from("Running"),
+                None,
+            )),
+            State::Crashed(why) => Some((
+                theme.danger,
+                theme.danger_foreground,
+                div().font_bold().child("!").into_any_element(),
+                SharedString::from("Crashed"),
+                Some(why),
+            )),
+            _ => None,
+        };
+        let ring = theme.background;
+        div()
+            .relative()
+            .flex_shrink_0()
+            .child(AppIcon::new(&p.name, &p.label, size))
+            .when_some(badge, |d, (bg, fg, mark, name, why)| {
+                let tip: SharedString = match &why {
+                    Some(why) => format!("Crashed: {}", short(why, 120)).into(),
+                    None => name.clone(),
+                };
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("state-{}", p.name)))
+                        .absolute()
+                        .right(px(-5.))
+                        .bottom(px(-5.))
+                        .size(px(18.))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(ring)
+                        .bg(bg)
+                        .text_color(fg)
+                        .text_size(px(11.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(mark)
+                        .role(gpui::accesskit::Role::Image)
+                        .aria_label(name)
+                        .when_some(why, |d, why| d.aria_description(why))
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
+                )
+            })
+    }
+
+    /// The tag after an app's name on its page: Running or Crashed.
     fn state_tag(&self, p: &Package) -> Option<Tag> {
         match self.runs.state(&p.name) {
             State::Running => Some(Tag::success().small().child("Running")),
@@ -661,7 +811,7 @@ impl AppsPage {
             .gap_3()
             .hover(|d| d.bg(cx.theme().list_hover))
             .on_click(cx.listener(move |this, _, _, cx| this.open(&open, cx)))
-            .child(AppIcon::new(&p.name, &p.label, 40.))
+            .child(self.state_icon(p, 40., cx))
             .child(
                 v_flex()
                     .flex_1()
@@ -680,8 +830,7 @@ impl AppsPage {
                             .when(*kind != Kind::App && component(p).is_none(), |d| {
                                 d.child(add_on_tag())
                             })
-                            .when(component(p).is_some(), |d| d.child(component_tag()))
-                            .children(self.state_tag(p)),
+                            .when(component(p).is_some(), |d| d.child(component_tag())),
                     )
                     .child(ui::muted(details(p, kind), cx).truncate()),
             )
@@ -699,16 +848,32 @@ impl AppsPage {
             )
     }
 
-    /// One app in the grid: a card with its icon, name and tags, and its Launch button.
+    /// One app in the grid: a card with its icon (and run state, see [`Self::state_icon`]),
+    /// name, version and package name, and its Launch button, or for a package that has
+    /// nothing to launch, what it is (Add-on or Component).
     fn grid_tile(&self, p: &Package, kind: &Kind, cx: &mut Context<Self>) -> impl IntoElement {
         let open = p.name.clone();
         let theme = cx.theme();
+        let line = |text: String| {
+            div()
+                .w_full()
+                .text_center()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .truncate()
+                .child(text)
+        };
+        let version = match (*kind == Kind::App, component(p).is_some()) {
+            // A component's app (microG's) has its Launch button in the tag's place.
+            (true, true) => format!("Component · {}", p.version_name),
+            _ => format!("Version {}", p.version_name),
+        };
         v_flex()
             .id(SharedString::from(format!("app-{}", p.name)))
             .w(GRID_TILE)
-            .h(px(176.))
+            .h(px(196.))
             .p_3()
-            .gap_2()
+            .gap_1()
             .items_center()
             .border_1()
             .border_color(theme.border)
@@ -716,7 +881,7 @@ impl AppsPage {
             .bg(theme.background)
             .hover(|d| d.bg(theme.list_hover))
             .on_click(cx.listener(move |this, _, _, cx| this.open(&open, cx)))
-            .child(AppIcon::new(&p.name, &p.label, 48.))
+            .child(div().pb_1().child(self.state_icon(p, 48., cx)))
             .child(
                 div()
                     .w_full()
@@ -726,20 +891,13 @@ impl AppsPage {
                     .line_clamp(2)
                     .child(p.label.clone()),
             )
-            .child(
-                h_flex()
-                    .gap_1()
-                    .flex_wrap()
-                    .justify_center()
-                    .when(*kind != Kind::App && component(p).is_none(), |d| {
-                        d.child(add_on_tag())
-                    })
-                    .when(component(p).is_some(), |d| d.child(component_tag()))
-                    .children(self.state_tag(p)),
-            )
+            .child(line(version))
+            .child(line(p.name.clone()))
             .child(div().flex_1())
-            .when(*kind == Kind::App, |d| {
-                d.child(self.launch_button(p, cx).small().outline())
+            .map(|d| match (kind, component(p)) {
+                (Kind::App, _) => d.child(self.launch_button(p, cx).small().outline()),
+                (_, Some(_)) => d.child(component_tag()),
+                _ => d.child(add_on_tag()),
             })
     }
 
@@ -922,7 +1080,9 @@ impl AppsPage {
                 .label("Apps")
                 .small()
                 .ghost()
-                .on_click(cx.listener(|this, _, _, cx| this.show_list(cx))),
+                .accessibility_label("Back to Apps")
+                .tooltip("Back (Esc)")
+                .on_click(cx.listener(|this, _, _, cx| _ = this.show_list(cx))),
         )
         .icon(AppIcon::new(&p.name, &p.label, 56.))
         .when(add_on && component(p).is_none(), |page| {
@@ -1174,19 +1334,46 @@ impl AppsPage {
                     .child(div().text_sm().font_medium().child(out.title.clone()))
                     .when_some(out.status.clone(), |d, s| d.child(ui::muted(s, cx))),
             )
-            .child(
-                Button::new("output-dismiss")
-                    .icon(IconName::Close)
-                    .small()
-                    .ghost()
-                    .disabled(out.outcome == Outcome::Running)
-                    .accessibility_label("Dismiss")
-                    .tooltip("Dismiss")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.output = None;
-                        cx.notify();
-                    })),
-            );
+            .map(|d| match (out.outcome, out.opens.clone()) {
+                // A finished install from the prompt: Open (the app) or Done.
+                (Outcome::Done, Some(package)) => d.child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("output-open")
+                                .label("Open")
+                                .small()
+                                .primary()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.output = None;
+                                    this.launch(&package, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("output-done")
+                                .label("Done")
+                                .small()
+                                .outline()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.output = None;
+                                    cx.notify();
+                                })),
+                        ),
+                ),
+                _ => d.child(
+                    Button::new("output-dismiss")
+                        .icon(IconName::Close)
+                        .small()
+                        .ghost()
+                        .disabled(out.outcome == Outcome::Running)
+                        .accessibility_label("Dismiss")
+                        .tooltip("Dismiss")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.output = None;
+                            cx.notify();
+                        })),
+                ),
+            });
         let log = (!out.log.is_empty()).then(|| {
             div()
                 .id("output")
@@ -1243,6 +1430,14 @@ fn details(p: &Package, kind: &Kind) -> String {
     }
 }
 
+/// `text` cut to at most `max` characters, with an ellipsis when cut.
+fn short(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", text[..end].trim_end()),
+        None => text.to_owned(),
+    }
+}
+
 /// Whether `p` matches the search box: its label or package name contains `query`,
 /// ignoring case. An empty query matches everything.
 /// The crash card's description for crash reason `why`: when the app ran out of Java heap,
@@ -1264,6 +1459,9 @@ fn matches(p: &Package, query: &str) -> bool {
 
 impl Render for AppsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(prompt) = &self.prompt {
+            return install_prompt::page(prompt, cx);
+        }
         let selected = self
             .selected
             .as_ref()

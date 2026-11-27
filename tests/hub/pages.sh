@@ -4,19 +4,23 @@
 # no service activation (tests/hub/bus.conf). The prefix lists four packages (no APKs):
 # two apps (desktop entries under its XDG_DATA_HOME), an add-on one of them installed, and
 # microG's package as installed by its component; the apps' exit records date their last
-# runs.
+# runs (Notes' says it crashed, for its badge in the list and the grid).
 #
-# Screenshots of every page, light and dark, at 1100x700, and of two pages in a narrow
+# Screenshots of every page, light and dark, at 1100x700 (Apps in its grid view too, the
+# Monitor page with all apps and with only the running ones), and of two pages in a narrow
 # window (720x600), go to target/hub-tests/pages/<theme>-<page>.png (PAGES_SHOTS=DIR puts
-# them elsewhere, for before/after comparisons).
+# them elsewhere, for before/after comparisons); with an accent color, accent-<theme>-<page>.png.
 #
 # Then the Apps page's filter, order and view: each filter lists its packages, "Recently used"
 # lists the apps by their last run (never-run packages last, by name), and the grid view and
 # the order are kept in settings.toml.
 #
+# Back navigation: Esc and the mouse's back button leave an app's page for the list; an open
+# menu takes the first Esc (closing), and the search field too (emptying).
+#
 # The Privacy page jumps to a section from the sidebar. The accent color colors the hub in
-# both modes, until "Use accent color" is turned off. A slider shows its value while dragged
-# and writes the setting on release.
+# both modes, its tint follows a new accent live, until "Use accent color" is turned off. A
+# slider shows its value while dragged and writes the setting on release.
 #
 # Also checks the version: `droiduin-hub --version` says what `droiduin --version` does,
 # the workspace version with the short commit after it in a git checkout.
@@ -60,7 +64,8 @@ cp tests/compat/mihon/icon.png "$root/xdg/icons/hicolor/48x48/apps/droiduin-com.
 # Atlas ran an hour ago, Notes a day ago.
 echo 'status 0' > "$root/prefix/data/data/com.example.atlas/.droiduin_exit"
 touch -d '1 hour ago' "$root/prefix/data/data/com.example.atlas/.droiduin_exit"
-echo 'status 0' > "$root/prefix/data/data/org.example.notes/.droiduin_exit"
+printf 'status 1\nreason java.lang.IllegalStateException: notes: crashing on start\n' \
+    > "$root/prefix/data/data/org.example.notes/.droiduin_exit"
 touch -d '1 day ago' "$root/prefix/data/data/org.example.notes/.droiduin_exit"
 printf '\n[app."org.example.notes"]\nlocation = "allow"\ndeclared = "location camera"\n' \
     > "$root/prefix/data/system/permissions.toml"
@@ -93,9 +98,19 @@ EOF
 settings=$root/prefix/data/system/settings.toml
 for theme in light dark; do
     printf '[droiduin]\nnight_mode = "%s"\n' "$theme" > "$settings"
-    for page in apps app:org.example.notes app:com.example.atlas.offline privacy links \
+    for page in apps app:org.example.notes app:com.example.atlas.offline monitor privacy links \
         appearance windows speech developer components about; do
         shot "$theme-$(echo "$page" | tr : -)" 1100x700 "$page"
+    done
+    printf '[droiduin]\nnight_mode = "%s"\nhub_apps_view = "grid"\nhub_monitor_rows = "running"\n' \
+        "$theme" > "$settings"
+    shot "$theme-apps-grid" 1100x700 apps
+    shot "$theme-monitor-running" 1100x700 monitor
+    # With an accent: Google blue's tint.
+    printf '[droiduin]\nnight_mode = "%s"\naccent = "#4285F4"\nhub_apps_view = "grid"\n' \
+        "$theme" > "$settings"
+    for page in apps app:org.example.notes monitor appearance; do
+        shot "accent-$theme-$(echo "$page" | tr : -)" 1100x700 "$page"
     done
 done
 printf '[droiduin]\nnight_mode = "light"\n' > "$settings"
@@ -136,6 +151,62 @@ for line in 'hub_apps_sort = "recent"' 'hub_apps_view = "grid"'; do
     grep -qF "$line" "$settings" || { echo "FAIL: settings.toml lacks $line" >&2; cat "$settings" >&2; exit 1; }
 done
 ! grep -q hub_apps_filter "$settings" || { echo "FAIL: the default filter is stored" >&2; exit 1; }
+# Back navigation, from Notes' page. Coordinates: Atlas Maps' row at (600,240); the search
+# field at (600,138); on Atlas Maps' page, scrolled down 6, its App language menu at
+# (940,347).
+printf '[droiduin]\nnight_mode = "light"\n' > "$settings"
+cat > "$root/back.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait 500
+key Escape
+wait-log "^hub: back [(]escape[)]$"
+wait 300
+click 600 240
+wait-log "^hub: app page com.example.atlas$"
+wait 300
+click 600 400 side
+wait-log "^hub: back [(]mouse[)]$"
+wait 300
+click 600 138
+type "zzq"
+wait-log "^hub: apps: listed $"
+key Escape
+wait 500
+key Escape
+wait 300
+click 600 240
+wait 500
+scroll 700 400 0 6
+wait 500
+click 940 347
+wait 500
+key Escape
+wait 500
+key Escape
+wait 500
+EOF
+# shellcheck disable=SC2086 # hub_env is a list of assignments
+target/debug/wl-inject --size 1100x700 --log "$root/back.log" --script "$root/back.steps" -- \
+    env $hub_env target/debug/droiduin-hub --page app:org.example.notes || {
+    echo "FAIL: wl-inject failed (back); hub log:" >&2
+    grep '^hub:\|panicked' "$root/back.log" >&2 || true
+    exit 1
+}
+all="com.example.atlas com.example.atlas.offline com.google.android.gms org.example.notes"
+want="hub: app page org.example.notes
+hub: app list
+hub: back (escape)
+hub: apps: listed $all
+hub: app page com.example.atlas
+hub: app list
+hub: back (mouse)
+hub: apps: listed 
+hub: apps: listed $all
+hub: app page com.example.atlas
+hub: app list
+hub: back (escape)"
+got=$(grep '^hub: \(back\|app list\|app page\|apps: listed\)' "$root/back.log")
+[ "$got" = "$want" ] || { printf 'FAIL: back navigation:\n%s\n' "$got" >&2; exit 1; }
 # The Privacy page's sections under it in the sidebar: Device identity, at (95,304) below Monitor, scrolls
 # the page to its end and shows as the section in view.
 cat > "$root/toc.steps" << EOF
@@ -154,17 +225,23 @@ target/debug/wl-inject --size 1100x700 --log "$root/toc.log" --script "$root/toc
     exit 1
 }
 # The accent color: Google blue's Material 3 primary (light #445e91, dark #adc6ff) colors the
-# hub, in both modes, until "Use accent color" (on Appearance, at (990,604)) is turned off.
+# hub, and its tint the neutral colors, in both modes; a new accent (green, primary #296a48)
+# applies live; until "Use accent color" (on Appearance, at (990,604)) is turned off.
 printf '[droiduin]\nnight_mode = "dark"\naccent = "#4285F4"\n' > "$settings"
 shot accent-dark-developer 1100x700 developer
 grep -q '^hub: theme dark, primary #adc6ff$' "$root/accent-dark-developer.log" ||
     { echo "FAIL: no accent in dark mode" >&2; exit 1; }
+grep -q '^hub: theme background #060a13, sidebar #050917$' "$root/accent-dark-developer.log" ||
+    { echo "FAIL: no accent tint in dark mode" >&2; exit 1; }
 printf '[droiduin]\nnight_mode = "light"\naccent = "#4285F4"\n' > "$settings"
 cat > "$root/accent.steps" << EOF
 wait-log "^hub: first frame" 20000
 wait-log "^hub: theme light, primary #445e91$"
 wait 500
 screenshot $shots/accent-light-appearance.png
+wait-log "^hub: theme light, primary #296a48$" 20000
+wait 500
+screenshot $shots/accent-live-green-appearance.png
 click 990 604
 wait-log "^hub: theme light, primary neutral$"
 wait 500
@@ -172,11 +249,24 @@ screenshot $shots/accent-off-appearance.png
 EOF
 # shellcheck disable=SC2086 # hub_env is a list of assignments
 target/debug/wl-inject --size 1100x700 --log "$root/accent.log" --script "$root/accent.steps" -- \
-    env $hub_env target/debug/droiduin-hub --page appearance || {
+    env $hub_env target/debug/droiduin-hub --page appearance &
+accent=$!
+# Once the blue shows, the accent changes (as the desktop's would, through the settings watch).
+i=0
+until grep -q '^hub: theme light, primary #445e91$' "$root/accent.log" 2> /dev/null; do
+    i=$((i + 1))
+    [ $i -lt 600 ] || break
+    sleep 0.05
+done
+sleep 1
+printf '[droiduin]\nnight_mode = "light"\naccent = "#2EC27E"\n' > "$settings"
+wait "$accent" || {
     echo "FAIL: wl-inject failed (accent); hub log:" >&2
     grep '^hub:\|panicked' "$root/accent.log" >&2 || true
     exit 1
 }
+grep -q '^hub: theme background #[0-9a-f]*, sidebar #[0-9a-f]*$' "$root/accent.log" ||
+    { echo "FAIL: no theme background logged" >&2; exit 1; }
 grep -qF 'hub_accent = "off"' "$settings" || { echo "FAIL: settings.toml lacks hub_accent" >&2; exit 1; }
 # A slider shows its value while dragged (the screenshot, mid-drag: 5.0×) and writes the
 # setting once, on release. The Window animation scale's thumb is at (771,212).

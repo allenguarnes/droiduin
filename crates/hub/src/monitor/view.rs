@@ -19,11 +19,14 @@ use gpui_kit_assets::IconName as Lucide;
 use prefix::packages::Package;
 
 use super::{
-    Column, MonitorPage, OpenApp, Point,
+    Column, MonitorPage, OpenApp, Point, Rows,
     sampler::{Group, Key, Process},
     storage::Storage,
 };
-use crate::ui::{self, AppIcon, Card, Page};
+use crate::{
+    app_list::Choice as _,
+    ui::{self, AppIcon, Card, Page},
+};
 
 /// The numeric columns' widths, and the open/close chevron's.
 const NUMBER: Pixels = px(76.);
@@ -61,16 +64,20 @@ impl Entry<'_> {
 }
 
 pub(super) fn page(p: &MonitorPage, cx: &mut Context<MonitorPage>) -> Page {
+    let rows = p.rows(cx);
+    let group = |name: &str| {
+        p.groups
+            .iter()
+            .find(|g| matches!(&g.key, Key::App(n) if n == name))
+    };
     let mut entries: Vec<Entry> = p
         .packages
         .iter()
+        .filter(|pkg| rows == Rows::All || group(&pkg.name).is_some())
         .map(|pkg| Entry {
             key: Key::App(pkg.name.clone()),
             package: Some(pkg),
-            group: p
-                .groups
-                .iter()
-                .find(|g| g.key == Key::App(pkg.name.clone())),
+            group: group(&pkg.name),
             storage: p.storage.get(&pkg.name),
         })
         .collect();
@@ -86,6 +93,7 @@ pub(super) fn page(p: &MonitorPage, cx: &mut Context<MonitorPage>) -> Page {
         let order = if down { order.reverse() } else { order };
         order.then_with(|| a.label().cmp(&b.label()))
     });
+    let shown = entries.len();
     // Droiduin's own processes stay last.
     entries.push(Entry {
         key: Key::System,
@@ -94,6 +102,9 @@ pub(super) fn page(p: &MonitorPage, cx: &mut Context<MonitorPage>) -> Page {
         storage: None,
     });
     let mut table = Card::new().child(headings(p, cx));
+    if shown == 0 && rows == Rows::Running {
+        table = table.child(ui::muted("No apps running.", cx).px_4().py_3());
+    }
     for entry in &entries {
         table = table.child(row(p, entry, cx));
         if p.expanded.contains(&entry.key) {
@@ -110,16 +121,50 @@ pub(super) fn page(p: &MonitorPage, cx: &mut Context<MonitorPage>) -> Page {
             })
         })
         .child(
-            ui::section(
-                "Apps",
-                "Each app's processes together. Open one for its processes and history.",
-                cx,
-            )
-            .child(table),
+            v_flex()
+                .gap_3()
+                .child(apps_heading(p, rows, shown, cx))
+                .child(table),
         )
 }
 
-/// The totals: all of Droiduin's processes, and every app's storage.
+/// The Apps section's heading, with the choice of rows at its right: all apps, or only the
+/// running ones (then saying how many of how many, and that the totals still cover all).
+fn apps_heading(
+    p: &MonitorPage,
+    rows: Rows,
+    shown: usize,
+    cx: &mut Context<MonitorPage>,
+) -> impl IntoElement {
+    let description: SharedString = match rows {
+        Rows::All => {
+            "Each app's processes together. Open one for its processes and history.".into()
+        }
+        Rows::Running => format!(
+            "Running apps only: {shown} of {}. The totals above cover all apps.",
+            p.packages.len()
+        )
+        .into(),
+    };
+    let page = cx.entity();
+    h_flex()
+        .gap_4()
+        .flex_wrap()
+        .child(
+            ui::section_heading("Apps", description, cx)
+                .flex_1()
+                .min_w(px(240.)),
+        )
+        .child(ui::segmented(
+            "monitor-rows",
+            Rows::ALL.iter().map(|r| (r.key(), r.label())),
+            Some(rows.index()),
+            move |i, _, cx| page.update(cx, |p, cx| p.set_rows(Rows::ALL[i], cx)),
+        ))
+}
+
+/// The totals: all of Droiduin's processes, and every app's storage, whichever rows the list
+/// shows.
 fn totals(p: &MonitorPage, cx: &App) -> impl IntoElement {
     let running = p
         .groups
@@ -151,7 +196,7 @@ fn totals(p: &MonitorPage, cx: &App) -> impl IntoElement {
             .child(tile("CPU", if sampled { percent(cpu) } else { dash() }))
             .child(tile("Memory", if sampled { bytes(memory) } else { dash() }))
             .child(tile(
-                "Storage",
+                "Storage, all apps",
                 if p.storage.is_empty() {
                     dash()
                 } else {

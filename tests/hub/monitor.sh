@@ -7,7 +7,8 @@
 #
 # The hub opens at the Monitor page (`--page monitor`): it samples, the app's row shows it
 # running with nonzero memory (the hub logs each running app's processes and memory); the
-# row opens to its processes and graphs; the row's Force stop (after the confirmation) ends
+# list then shows only the running apps (kept in settings.toml); the row opens to its
+# processes and graphs; the row's Force stop (after the confirmation) ends
 # the app (the run exits with 143) and the page then counts no app running. Leaving the page
 # stops the sampling. Screenshots in target/hub-tests/monitor/.
 #
@@ -58,14 +59,19 @@ until grep -q '^I/droiduin: process com.example.exits started' "$log" 2> /dev/nu
     sleep 0.05
 done
 
-# Coordinates: the app's row (the first, by CPU) at (600,375); opened, its Force stop at
-# (620,412); the confirmation's Force stop at (711,189); Apps in the sidebar at (60,73).
+# Coordinates: the list's Running choice at (988,260); the app's row (the first, by CPU) at
+# (600,375); opened, its Force stop at (620,412); the confirmation's Force stop at (711,189);
+# Apps in the sidebar at (60,73).
 cat > "$root/steps" << EOF
 wait-log "^hub: first frame" 20000
 wait-log "^hub: monitor: com.example.exits runs, [0-9]+ processes, [1-9][0-9]* bytes" 60000
 wait-log "^hub: monitor: 1 apps running"
 wait 2500
 screenshot $root/running.png
+click 988 260
+wait-log "^hub: monitor: rows = running$"
+wait 500
+screenshot $root/running-only.png
 click 600 375
 wait 1500
 screenshot $root/open.png
@@ -99,4 +105,6 @@ code=0
 wait "$app" || code=$?
 app=
 [ "$code" = 143 ] || fail "the run exited with $code, want 143"
+grep -qx 'hub_monitor_rows = "running"' "$root/prefix/data/system/settings.toml" ||
+    fail "settings.toml lacks hub_monitor_rows"
 echo "ok: hub monitor (a running app's row with its memory, opened, force stopped)"

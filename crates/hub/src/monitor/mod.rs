@@ -4,7 +4,9 @@
 //! processes (main, `:<name>` and isolated ones, and the launcher's helpers; see `sampler`),
 //! a CPU and a memory graph of the last [`HISTORY`] samples, its storage (`storage`) and its
 //! actions: Open in Apps, Clear cache and Force stop (`droiduin stop`, after the same
-//! confirmation as the app's page).
+//! confirmation as the app's page). The list shows every installed app or only the running
+//! ones ([`Rows`], remembered as the hub's `hub_monitor_rows` setting, as the Apps page
+//! remembers its choices); the totals always cover all of them.
 //!
 //! Sampling costs only while the page is looked at: every [`INTERVAL`] while it shows and
 //! the hub's window is active, on the background executor; nothing runs otherwise. The
@@ -26,8 +28,8 @@ use std::{
 };
 
 use gpui::{
-    AppContext as _, Context, EventEmitter, IntoElement, Render, SharedString, Subscription, Task,
-    Window,
+    AppContext as _, Context, Entity, EventEmitter, IntoElement, Render, SharedString,
+    Subscription, Task, Window,
 };
 use gpui_component::{WindowExt as _, button::ButtonVariant};
 use prefix::{
@@ -39,7 +41,7 @@ use self::{
     sampler::{Group, Key, Sampler},
     storage::Storage,
 };
-use crate::paths;
+use crate::{app_list::Choice, paths, prefs::Prefs};
 
 /// How often the page samples while it is looked at.
 const INTERVAL: Duration = Duration::from_secs(1);
@@ -64,6 +66,32 @@ enum Column {
     Storage,
 }
 
+/// Which apps the list shows (Droiduin's own row always shows).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Rows {
+    All,
+    Running,
+}
+
+impl Choice for Rows {
+    const KEY: &'static str = "hub_monitor_rows";
+    const ALL: &'static [Rows] = &[Rows::All, Rows::Running];
+
+    fn key(self) -> &'static str {
+        match self {
+            Rows::All => "all",
+            Rows::Running => "running",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Rows::All => "All",
+            Rows::Running => "Running",
+        }
+    }
+}
+
 /// A CPU and memory sample, for the graphs.
 #[derive(Clone, Copy)]
 struct Point {
@@ -79,6 +107,7 @@ struct Notice {
 
 pub struct MonitorPage {
     prefix: Prefix,
+    prefs: Entity<Prefs>,
     packages: Vec<Package>,
     sampler: Arc<Mutex<Sampler>>,
     /// The last sample, and each row's history.
@@ -100,10 +129,17 @@ pub struct MonitorPage {
 }
 
 impl MonitorPage {
-    pub fn new(prefix: Prefix, window: &mut Window, cx: &mut Context<Self>) -> MonitorPage {
+    pub fn new(
+        prefix: Prefix,
+        prefs: Entity<Prefs>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> MonitorPage {
+        cx.observe(&prefs, |_, _, cx| cx.notify()).detach();
         MonitorPage {
             sampler: Arc::new(Mutex::new(Sampler::new(&prefix))),
             prefix,
+            prefs,
             packages: Vec::new(),
             groups: Vec::new(),
             history: HashMap::new(),
@@ -252,6 +288,17 @@ impl MonitorPage {
             self.expanded.insert(key);
         }
         cx.notify();
+    }
+
+    /// Which apps the list shows.
+    fn rows(&self, cx: &gpui::App) -> Rows {
+        Rows::read(self.prefs.read(cx).store())
+    }
+
+    fn set_rows(&mut self, rows: Rows, cx: &mut Context<Self>) {
+        eprintln!("hub: monitor: rows = {}", rows.key());
+        self.prefs
+            .update(cx, |p, cx| p.edit(cx, move |s| rows.write(s)));
     }
 
     /// Sorts by `column`; again, the other way.

@@ -35,6 +35,7 @@ mod exec;
 mod ffmpeg;
 mod file_chooser;
 mod geoclue;
+mod inspect;
 mod install;
 mod jvm;
 mod launch;
@@ -154,6 +155,8 @@ fn main() {
         Some("desktop-entry") => install::desktop_entry(&args[1..]),
         Some("exec") => exec::run(&args[1..]),
         Some("exec-native") => ndk::exec::run(&args[1..]),
+        // Internal: the hub's install prompt.
+        Some("inspect") => inspect::run(&args[1..]),
         Some("install") => install::install(&args[1..]),
         Some("list") => install::list(&args[1..]),
         Some("microg") => microg::run(&args[1..]),
