@@ -180,6 +180,25 @@ pub(crate) fn set_grant(group: Group, grant: Grant) -> io::Result<()> {
     })
 }
 
+/// Asks the user whether the app may have `group` (`crate::consent`: outside the app, through
+/// the host process in the sandbox), which stores the answer, then updates the snapshot to
+/// it. The stored answer; `None` when the user dismissed the dialog.
+pub(crate) fn ask(group: Group) -> io::Result<Option<Grant>> {
+    let path = permissions_path()?;
+    let answer = if crate::sandbox::host_socket().is_some() {
+        let values = crate::sandbox::request_values(&["ask", group.key()], true)?;
+        values.first().and_then(|k| Grant::from_key(k))
+    } else {
+        let (prefix, package) = crate::consent::own()?;
+        crate::consent::ask_permission(&prefix, package, group)?
+    };
+    let saved = Permissions::load(&path)?;
+    if let Some(s) = CURRENT.write().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        s.permissions = saved;
+    }
+    Ok(answer)
+}
+
 /// Makes `change`, or in the sandbox (where the prefix's `data/system` is read-only) asks
 /// the host process for `request`, which checks it.
 pub(crate) fn edit_permissions(

@@ -26,10 +26,13 @@
 #   notifyAuthFailure the authenticator's process posts the "Sign-in error" notification;
 # - features (hasFeatures, getAccountsByTypeAndFeatures), removeAccount refused to a
 #   non-owner, the accounts listener and LOGIN_ACCOUNTS_CHANGED broadcast reach the client;
-# - the account chooser (newChooseAccountIntent), in a headless cage (tools/wl-inject): it
-#   offers the client the type's three accounts, ada and carol among them although hidden from
-#   it (the user may make them visible, as AOSP's chooser), and "Add account"; a click on ada
-#   returns it and makes it visible to the client;
+# - the account chooser (newChooseAccountIntent), in a headless cage (tools/wl-inject):
+#   Droiduin's dialog in a process of its own outside the client's sandbox (droiduin
+#   system-dialog, started by the sandbox host) offers the client the type's three accounts,
+#   ada and carol among them although hidden from it (the user may make them visible, as
+#   AOSP's chooser), and "Add account"; a click on ada returns it and makes it visible to the
+#   client. The chooser's broker calls, made by the client itself, are refused (nothing
+#   offered, ada stays hidden);
 # - the store: metadata in data/system/accounts (0600, no secrets), secrets in
 #   data/system/accounts.secrets (0600);
 # - droiduin accounts (the hub's view) lists all three and removes carol as the system;
@@ -60,8 +63,9 @@ if [ -z "${DROIDUIN_GATE_RT:-}" ]; then
     trap 'rm -rf "$XDG_RUNTIME_DIR"' EXIT
 fi
 d="target/debug/droiduin"
-# ada, the chooser's first item (density 1 in a 480x800 window).
-chooser_ada="240 322"
+# ada, the chooser's first item: Droiduin's dialog (320 dp wide, its title, the "For <app>"
+# hint, then five 48 dp buttons) centered in a 480x800 screen, density 1.
+chooser_ada="240 334"
 $d install --framework target/framework tests/apks/accounts-auth/build/accounts-auth.apk > /dev/null 2>&1
 $d install --framework target/framework tests/apks/accounts-client/build/accounts-client.apk > /dev/null 2>&1
 # Full logs from the processes the broker starts (the authenticator's info lines).
@@ -117,8 +121,9 @@ D/AccountsClient: heard bob true broadcasts true" \
 
 # The chooser asks (one dialog item per account, then "Add account"), in a window.
 cat > "$t/steps" <<STEPS
-wait-log "^I/AccountChooser: Choosing among 3 accounts" 60000
-wait 1000
+wait-log "^I/droiduin: choosing an account among 3" 60000
+wait-log "^I/SystemDialog: showing .Accounts Client: choose an account. .Choose an account.: ada, carol, bob, Add account, Cancel" 30000
+wait 500
 screenshot $t/chooser.png
 click $chooser_ada
 wait-log "^D/AccountsClient: picked " 30000
@@ -132,6 +137,7 @@ target/debug/wl-inject --size 480x800 --log "$t/chooser.log" --script "$t/steps"
     exit 1
 }
 check chooser "D/AccountsClient: ada visible before false
+D/AccountsClient: direct choosable 0 chosen 0 ada visible false
 D/AccountsClient: picked -1 ada ada visible true" \
     "$(grep -e '^D/AccountsClient: ' -e '^E/AccountsClient' "$t/chooser.log")"
 

@@ -3,31 +3,28 @@ package droiduin.app;
 import android.accounts.Account;
 import android.accounts.AccountManager;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.Intent;
-import android.content.res.Configuration;
 import android.os.Bundle;
 import android.util.Log;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.List;
 
 /**
  * Android's account chooser (AOSP {@code ChooseTypeAndAccountActivity}) for
- * {@link AccountManager#newChooseAccountIntent}: shown in the caller's window as a
- * DeviceDefault alert dialog in the system's night mode, listing the accounts the intent
- * allows ({@code allowableAccounts}, {@code allowableAccountTypes}) that the caller sees or
- * that the user may make visible to it (Android 8 visibility: another app's accounts are
- * hidden from it until the user picks one here), plus "Add account" when exactly one allowed
- * type has an authenticator. Picking one makes it visible to the caller, as AOSP, and returns
- * {@code RESULT_OK} with {@link AccountManager#KEY_ACCOUNT_NAME} and
- * {@link AccountManager#KEY_ACCOUNT_TYPE}; cancelling, {@code RESULT_CANCELED}. As Android 15,
- * the user is always asked, even for one account; with no account and one addable type it
- * goes straight to adding one ({@link AccountManager#addAccount} from the caller's activity,
- * so the authenticator's own screens show). droiduin-system lists the accounts and records
- * the pick for the caller's uid; unlike AOSP's system activity, this one runs in the app.
+ * {@link AccountManager#newChooseAccountIntent}: Droiduin shows it outside the app, in a
+ * window and process of its own (as Android's system activity: the app can't pick for the
+ * user), listing the accounts the intent allows ({@code allowableAccounts},
+ * {@code allowableAccountTypes}) that the caller sees or that the user may make visible to it
+ * (Android 8 visibility: another app's accounts are hidden from it until the user picks one
+ * there), plus "Add account" when exactly one allowed type has an authenticator. The pick
+ * becomes visible to the caller, as AOSP, and returns {@code RESULT_OK} with
+ * {@link AccountManager#KEY_ACCOUNT_NAME} and {@link AccountManager#KEY_ACCOUNT_TYPE};
+ * cancelling, {@code RESULT_CANCELED}. As Android 15, the user is always asked, even for one
+ * account; with no account and one addable type it goes straight to adding one
+ * ({@link AccountManager#addAccount} from the caller's activity, so the authenticator's own
+ * screens show), and the account added becomes visible to the caller.
  */
 final class AccountChooser {
     private static final String TAG = "AccountChooser";
@@ -46,59 +43,41 @@ final class AccountChooser {
             Log.w(TAG, "No activity to choose an account in");
             return;
         }
-        caller.runOnUiThread(() -> choose(intent, caller, requestCode));
+        String addType = addableType(AccountManager.get(caller),
+                intent.getStringArrayExtra("allowableAccountTypes"));
+        Thread choosing = new Thread(() -> choose(intent, caller, requestCode, addType),
+                "AccountChooser");
+        choosing.setDaemon(true);
+        choosing.start();
     }
 
-    private static void choose(Intent intent, Activity caller, int requestCode) {
-        AccountManager am = AccountManager.get(caller);
+    /** Off the main thread: waits for the user. */
+    private static void choose(Intent intent, Activity caller, int requestCode, String addType) {
         ArrayList<Account> allowable = intent.getParcelableArrayListExtra("allowableAccounts");
-        String[] types = intent.getStringArrayExtra("allowableAccountTypes");
-        List<Account> accounts = new ArrayList<>();
-        for (Account a : choosable()) {
-            if ((allowable == null || allowable.contains(a))
-                    && (types == null || Arrays.asList(types).contains(a.type))) {
-                accounts.add(a);
+        String[] pairs = null;
+        if (allowable != null) {
+            pairs = new String[allowable.size() * 2];
+            for (int i = 0; i < allowable.size(); i++) {
+                pairs[2 * i] = allowable.get(i).type;
+                pairs[2 * i + 1] = allowable.get(i).name;
             }
         }
-        String addType = addableType(am, types);
-        if (accounts.isEmpty() && addType != null) {
-            add(intent, caller, requestCode, addType);
-            return;
+        String[] choice;
+        try {
+            choice = nativeChoose(intent.getStringExtra("descriptionTextOverride"), addType,
+                    intent.getStringArrayExtra("allowableAccountTypes"), pairs);
+        } catch (UnsatisfiedLinkError e) {
+            choice = null;
         }
-        boolean night = (caller.getResources().getConfiguration().uiMode
-                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        AlertDialog.Builder b = new AlertDialog.Builder(caller, night
-                ? android.R.style.Theme_DeviceDefault_Dialog_Alert
-                : android.R.style.Theme_DeviceDefault_Light_Dialog_Alert);
-        int n = accounts.size() + (addType != null ? 1 : 0);
-        CharSequence[] items = new CharSequence[n];
-        for (int i = 0; i < accounts.size(); i++) {
-            items[i] = accounts.get(i).name;
-        }
-        if (addType != null) {
-            items[n - 1] = "Add account";
-        }
-        String title = intent.getStringExtra("descriptionTextOverride");
-        boolean[] answered = new boolean[1];
-        b.setTitle(title != null ? title : "Choose an account")
-                .setItems(items, (d, which) -> {
-                    answered[0] = true;
-                    if (which < accounts.size()) {
-                        chosen(caller, requestCode, accounts.get(which));
-                    } else {
-                        add(intent, caller, requestCode, addType);
-                    }
-                })
-                .setNegativeButton(android.R.string.cancel, null)
-                .setOnDismissListener(d -> {
-                    if (!answered[0]) {
-                        ActivityTask.postResult(caller, requestCode, Activity.RESULT_CANCELED,
-                                null);
-                    }
-                })
-                .show();
-        if (Log.DIAGNOSTICS) {
-            Log.i(TAG, "Choosing among " + accounts.size() + " accounts");
+        if (choice != null && choice.length == 3) {
+            Log.i(TAG, "Picked an account");
+            Account picked = new Account(choice[2], choice[1]);
+            caller.runOnUiThread(() -> deliver(caller, requestCode, picked));
+        } else if (choice != null && choice.length == 1 && addType != null) {
+            caller.runOnUiThread(() -> add(intent, caller, requestCode, addType));
+        } else {
+            Log.i(TAG, "No account chosen");
+            ActivityTask.postResult(caller, requestCode, Activity.RESULT_CANCELED, null);
         }
     }
 
@@ -126,7 +105,13 @@ final class AccountChooser {
                         String name = result.getString(AccountManager.KEY_ACCOUNT_NAME);
                         String added = result.getString(AccountManager.KEY_ACCOUNT_TYPE);
                         if (name != null && added != null) {
-                            chosen(caller, requestCode, new Account(name, added));
+                            Account a = new Account(name, added);
+                            new Thread(() -> {
+                                if (!added(a)) {
+                                    Log.w(TAG, "The added account is not visible to the app");
+                                }
+                                caller.runOnUiThread(() -> deliver(caller, requestCode, a));
+                            }, "AccountChooser").start();
                             return;
                         }
                     } catch (android.accounts.OperationCanceledException
@@ -138,43 +123,29 @@ final class AccountChooser {
                 }, null);
     }
 
-    /** The accounts the caller sees or the user may make visible to it. */
-    private static List<Account> choosable() {
-        List<Account> out = new ArrayList<>();
-        android.os.Parcel p = android.os.Parcel.obtain();
+    /** Makes the account the user added visible to the app; whether it did. */
+    private static boolean added(Account a) {
         try {
-            android.os.Parcel reply = AmClient.call(AmClient.ACCOUNTS_CHOOSABLE, p);
-            try {
-                for (int n = reply.readInt(); n > 0; n--) {
-                    String name = reply.readString();
-                    out.add(new Account(name, reply.readString()));
-                }
-            } finally {
-                reply.recycle();
-            }
-        } catch (android.os.RemoteException e) {
-            Log.w(TAG, "Accounts not read: " + e);
-        } finally {
-            p.recycle();
+            return nativeAdded(a.type, a.name);
+        } catch (UnsatisfiedLinkError e) {
+            return false;
         }
-        return out;
     }
 
-    /** The user picked {@code a}: visible to the caller from now on. */
-    private static void chosen(Activity caller, int requestCode, Account a) {
-        android.os.Parcel p = android.os.Parcel.obtain();
-        p.writeString(a.name);
-        p.writeString(a.type);
-        try {
-            AmClient.call(AmClient.ACCOUNT_CHOSEN, p).recycle();
-        } catch (android.os.RemoteException e) {
-            Log.w(TAG, "Pick not recorded: " + e);
-        } finally {
-            p.recycle();
-        }
+    private static void deliver(Activity caller, int requestCode, Account a) {
         Intent data = new Intent()
                 .putExtra(AccountManager.KEY_ACCOUNT_NAME, a.name)
                 .putExtra(AccountManager.KEY_ACCOUNT_TYPE, a.type);
         ActivityTask.postResult(caller, requestCode, Activity.RESULT_OK, data);
     }
+
+    /**
+     * Droiduin's chooser for the app ({@code accounts} as type, name pairs; null arrays allow
+     * any), waiting for the user: {@code {"account", type, name}}, {@code {"add"}}, or an empty
+     * array when cancelled.
+     */
+    private static native String[] nativeChoose(String title, String addType, String[] types,
+            String[] accounts);
+
+    private static native boolean nativeAdded(String type, String name);
 }

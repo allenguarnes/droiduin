@@ -2,6 +2,7 @@
 //! One submodule per Java area, each with its own `register`; [`register`] calls them all.
 
 mod a11y;
+mod account_chooser;
 mod audio;
 mod audio_fx;
 mod audio_record;
@@ -81,6 +82,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     os::register(env)?;
     packages::register(env)?;
     permissions::register(env)?;
+    account_chooser::register(env)?;
     playback::register(env)?;
     print::register(env)?;
     processes::register(env)?;

@@ -78,6 +78,7 @@ mod reader;
 mod render;
 mod sizing;
 mod subsurface;
+pub(crate) mod system_dialog;
 mod text_input;
 mod toplevel;
 mod visibility;

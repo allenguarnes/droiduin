@@ -21,9 +21,19 @@
 //!     `gnome-control-center` or `droiduin.desktop_settings`);
 //!   - `put <ns> <key> <value>`, `remove <ns> <key>`: an Android setting (not Droiduin's own);
 //!   - `declare <group>...`, `grant <group> <answer>`, `access <group>`: the app's
-//!     permissions. The app may answer anything but Allow; Allow for storage or location,
-//!     which open the sandbox at the next launch, only stands in for a dialog the user saw:
-//!     when new requests are asked and the group was not answered or denied;
+//!     permissions. The app may store, without the user, only an answer that grants no more
+//!     than it holds ([`may_store`]): taking a grant back, or the answer the "new requests"
+//!     default (or the API level's legacy rule) gives a group not answered yet;
+//!   - `ask <group>`: the permission dialog, drawn outside the sandbox
+//!     (`crate::consent::ask_permission`), which stores the user's answer; the answer is `ok`
+//!     and the stored answer (nothing when the user dismissed it);
+//!   - `choose-account <request>`: the account chooser, drawn outside the sandbox
+//!     (`crate::consent::choose_account`, the request as `consent::AccountRequest` writes
+//!     it), which makes the picked account visible to the app; the answer is `ok` and
+//!     `account <type> <name>`, `add`, or nothing when cancelled;
+//!   - `account-added <type> <name>`: the account the app added after the user chose "Add
+//!     account" there (`crate::consent::account_added`); answers `yes` when it became
+//!     visible to the app, else `no`;
 //!   - `locales <tags>`, `locale-config [<tags>]`: the app's own languages and the ones it
 //!     says it supports (`LocaleManager`), comma-separated BCP-47 tags;
 //!   - `window <mode>`: the app's own window size mode (`settings::SizeMode`, or `default`
@@ -450,6 +460,22 @@ impl Host {
                     .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?;
                 Ok(Vec::new())
             }
+            ["ask", group] => {
+                let group =
+                    Group::from_key(group).ok_or_else(|| io::Error::other("unknown group"))?;
+                let answer = crate::consent::ask_permission(&self.prefix, &self.package, group)?;
+                Ok(answer.map(|a| a.key().to_owned()).into_iter().collect())
+            }
+            ["choose-account", ref args @ ..] => {
+                let request = crate::consent::AccountRequest::from_args(args)
+                    .ok_or_else(|| io::Error::other("malformed account request"))?;
+                crate::consent::choose_account(&self.prefix, &self.package, &request)
+                    .map(|c| c.values())
+            }
+            ["account-added", kind, name] => {
+                let made = crate::consent::account_added(&self.prefix, &self.package, kind, name)?;
+                Ok(vec![if made { "yes" } else { "no" }.to_owned()])
+            }
             ["release-document", path] => {
                 settings::update_permissions(
                     &settings::permissions_path(&self.prefix.root),
@@ -676,19 +702,15 @@ impl Host {
                 else {
                     return refuse("unknown group or answer");
                 };
+                let target_sdk =
+                    system::index::Index::read(&self.prefix.app_dir(&self.package)).target_sdk;
                 let mut refused = None;
                 settings::update_permissions(&permissions, |p| {
                     let current = p.grant(&self.package, group);
-                    let dialog = p.new_requests == NewRequests::Ask
-                        && matches!(current, None | Some(Grant::Deny));
                     if !group.choices().contains(&answer) && answer != Grant::DenyFixed {
                         refused = Some("not an answer for this group");
-                    } else if answer == Grant::Allow
-                        && matches!(group, Group::Storage | Group::Location)
-                        && current != Some(Grant::Allow)
-                        && !dialog
-                    {
-                        refused = Some("Allow comes from the user, in the hub");
+                    } else if !may_store(group, current, answer, p.new_requests, target_sdk) {
+                        refused = Some("that answer comes from the user");
                     } else {
                         p.set_grant(&self.package, group, Some(answer));
                     }
@@ -766,6 +788,41 @@ impl Host {
         }
         store.save(&path)
     }
+}
+
+/// Whether the app may store `answer` for `group` itself, without the user (who answers in
+/// the dialog, [`crate::consent`]), its stored answer being `current`: an answer that grants
+/// no more than it holds (Allow, then Allow privately, then denials), never undoing a
+/// denial for good; or, for a group not answered yet, the one it gets without being asked:
+/// the "new requests" default's, else (when the user is asked) an old app's, as Android
+/// grants apps targeting API 22 or lower at install, and notifications below API 33.
+fn may_store(
+    group: Group,
+    current: Option<Grant>,
+    answer: Grant,
+    default: NewRequests,
+    target_sdk: u32,
+) -> bool {
+    let level = |g: Option<Grant>| match g {
+        Some(Grant::Allow) => 2,
+        Some(Grant::Private) => 1,
+        _ => 0,
+    };
+    if current == Some(Grant::DenyFixed) {
+        return answer == Grant::DenyFixed;
+    }
+    if level(Some(answer)) <= level(current) {
+        return true;
+    }
+    if current.is_some() {
+        return false;
+    }
+    let legacy = match group {
+        Group::Notifications if target_sdk < 33 => Some(Grant::Allow),
+        _ if target_sdk <= 22 => Some(Grant::Private),
+        _ => None,
+    };
+    group.default_grant(default).or(legacy) == Some(answer)
 }
 
 fn now_ms() -> u64 {
@@ -857,6 +914,34 @@ mod tests {
             assert!(host.own_pdf(Path::new(refused)).is_err(), "{refused}");
         }
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_app_stores_no_grant_the_user_did_not_give() {
+        use Grant::*;
+        let (ask, private) = (NewRequests::Ask, NewRequests::AllowPrivately);
+        let cam = Group::Camera;
+        // Raising: only from the dialog.
+        assert!(!may_store(cam, None, Allow, ask, 34));
+        assert!(!may_store(cam, None, Private, ask, 34));
+        assert!(!may_store(cam, Some(Deny), Private, private, 34));
+        assert!(!may_store(cam, Some(Private), Allow, private, 34));
+        assert!(!may_store(Group::Storage, None, Allow, private, 34));
+        // Taking back, and denying.
+        assert!(may_store(cam, Some(Allow), Private, ask, 34));
+        assert!(may_store(cam, Some(Private), Deny, ask, 34));
+        assert!(may_store(cam, None, Deny, ask, 34));
+        assert!(may_store(cam, Some(Deny), DenyFixed, ask, 34));
+        // A denial for good stays.
+        assert!(!may_store(cam, Some(DenyFixed), Deny, ask, 34));
+        // What a group not answered yet gets without asking.
+        assert!(may_store(cam, None, Private, private, 34));
+        assert!(may_store(Group::Notifications, None, Allow, private, 34));
+        assert!(may_store(cam, None, DenyFixed, NewRequests::Deny, 34));
+        assert!(may_store(cam, None, Private, ask, 22));
+        assert!(!may_store(cam, None, Allow, ask, 22));
+        assert!(may_store(Group::Notifications, None, Allow, ask, 32));
+        assert!(!may_store(Group::Notifications, None, Allow, ask, 33));
     }
 
     #[test]

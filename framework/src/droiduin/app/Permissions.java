@@ -19,7 +19,9 @@ import java.util.Set;
  * stand-in camera showing a placeholder). A group not asked yet takes the answer of the "new
  * requests" default the first time the app checks or requests it, and that answer is stored;
  * with "Ask each time" it stays
- * denied until {@link #request} shows Android's permission dialog. Apps targeting API 22 or
+ * denied until {@link #request} asks the user in Android's permission dialog, which Droiduin
+ * shows outside the app (a process of its own, as Android's PermissionController) and whose
+ * answer it stores: the app itself may only store answers that grant it nothing new. Apps targeting API 22 or
  * lower got their permissions at install on Android, and apps below API 33 could notify
  * without asking, so those count as answered with the default's grant (Allow privately when
  * the default asks).
@@ -218,6 +220,11 @@ public final class Permissions {
         void onResult(String[] permissions, int[] grantResults);
     }
 
+    /**
+     * Asks for {@code groups[i]}, then the next on the main thread once answered. Droiduin's
+     * dialog asks, outside the app ({@link #nativeAsk}), and stores the answer: the app can't
+     * answer for the user.
+     */
     private static void askNext(Activity activity, ArrayList<String> groups, int i,
             Runnable deliver) {
         if (i == groups.size() || activity.isFinishing() || activity.isDestroyed()) {
@@ -225,15 +232,24 @@ public final class Permissions {
             return;
         }
         String group = groups.get(i);
-        String before = stored(group);
-        GrantDialog.show(activity, group, choices(group), answer -> {
-            if (answer != null) {
-                // A second denial is final, as Android's "don't ask again".
-                store(group, DENY.equals(answer) && DENY.equals(before) ? DENY_FIXED : answer);
-            }
+        Log.i(TAG, "Asking for " + group + ": " + String.join(", ", choices(group)));
+        android.os.Handler main = new android.os.Handler(activity.getMainLooper());
+        Thread asking = new Thread(() -> {
+            String answer = ask(group);
             Log.i(TAG, "Answered " + group + ": " + (answer != null ? answer : "dismissed"));
-            askNext(activity, groups, i + 1, deliver);
-        });
+            main.post(() -> askNext(activity, groups, i + 1, deliver));
+        }, "PermissionRequest");
+        asking.setDaemon(true);
+        asking.start();
+    }
+
+    /** The user's answer for {@code group}, stored; null when dismissed. */
+    private static String ask(String group) {
+        try {
+            return nativeAsk(group);
+        } catch (UnsatisfiedLinkError e) {
+            return ALLOW;
+        }
     }
 
     private static String[] choices(String group) {
@@ -270,6 +286,8 @@ public final class Permissions {
     private static native String nativeDefaultGrant(String group);
 
     private static native String[] nativeChoices(String group);
+
+    private static native String nativeAsk(String group);
 
     private static native boolean nativeSetGrant(String group, String answer);
 
