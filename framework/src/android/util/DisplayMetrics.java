@@ -309,6 +309,14 @@ public class DisplayMetrics {
     public float scaledDensity;
 
     /**
+     * If non-null, this will be used to calculate font sizes instead of {@link #scaledDensity}.
+     *
+     * @hide
+     */
+    @droiduin.Internal
+    public android.content.res.FontScaleConverter fontScaleConverter;
+
+    /**
      * The exact physical pixels per inch of the screen in the X dimension.
      */
     public float xdpi;
@@ -382,6 +390,7 @@ public class DisplayMetrics {
         noncompatScaledDensity = o.noncompatScaledDensity;
         noncompatXdpi = o.noncompatXdpi;
         noncompatYdpi = o.noncompatYdpi;
+        fontScaleConverter = o.fontScaleConverter;
     }
     
     public void setToDefaults() {
@@ -399,6 +408,7 @@ public class DisplayMetrics {
         noncompatScaledDensity = scaledDensity;
         noncompatXdpi = xdpi;
         noncompatYdpi = ydpi;
+        fontScaleConverter = null;
     }
 
     @Override
@@ -460,7 +470,20 @@ public class DisplayMetrics {
         // when running in the emulator, allowing for dynamic configurations.
         // The reason for this is that ro.sf.lcd_density is write-once and is
         // set by the init process when it parses build.prop before anything else.
-        // Droiduin: no system properties; the loader sets real metrics.
+        // Droiduin: no ro.sf.lcd_density. The density the launcher starts at
+        // (droiduin.density, as Launcher's metrics before a window reports its own), else
+        // DENSITY_DEFAULT. A window's real density is known only after this class is loaded.
+        try {
+            String d = System.getProperty("droiduin.density");
+            if (d != null) {
+                int dpi = Math.round(DENSITY_DEFAULT * Float.parseFloat(d));
+                if (dpi > 0) {
+                    return dpi;
+                }
+            }
+        } catch (RuntimeException e) {
+            // Unparsable: the default.
+        }
         return DENSITY_DEFAULT;
     }
 }

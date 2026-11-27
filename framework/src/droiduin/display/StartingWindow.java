@@ -65,9 +65,10 @@ final class StartingWindow {
     static StartingWindow resolve(Resources res, int theme, java.util.function.IntSupplier appIcon) {
         try {
             Resources.Theme t = res.newTheme();
-            // As ContextImpl: Android's default when the manifest names no theme.
+            // As AOSP's WM Shell (AbsSplashWindowCreator.getSplashScreenTheme): the activity's
+            // theme, else DeviceDefault.DayNight, whatever the app's targetSdk.
             t.applyStyle(theme != 0 ? theme
-                    : android.R.style.Theme_DeviceDefault_Light_DarkActionBar, true);
+                    : android.R.style.Theme_DeviceDefault_DayNight, true);
             TypedValue v = new TypedValue();
             if (flag(t, android.R.attr.windowIsTranslucent, v)
                     || flag(t, android.R.attr.windowIsFloating, v)) {

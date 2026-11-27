@@ -81,10 +81,8 @@ public class ContextThemeWrapper extends android.content.ContextWrapper {
         if (mTheme != null) {
             return mTheme;
         }
-        if (mThemeResource == 0) {
-            // Android's default for targetSdk >= 24 when the manifest names no theme.
-            mThemeResource = android.R.style.Theme_DeviceDefault_Light_DarkActionBar;
-        }
+        mThemeResource = android.content.res.Resources.selectDefaultTheme(mThemeResource,
+                getApplicationInfo().targetSdkVersion);
         initializeTheme();
         return mTheme;
     }

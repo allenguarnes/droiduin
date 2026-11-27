@@ -415,8 +415,14 @@ public class TypedValue {
             case COMPLEX_UNIT_DIP:
                 return value * metrics.density;
             case COMPLEX_UNIT_SP:
-                // Droiduin: linear sp scaling (no non-linear FontScaleConverter).
-                return value * metrics.scaledDensity;
+                if (metrics.fontScaleConverter != null) {
+                    return applyDimension(
+                            COMPLEX_UNIT_DIP,
+                            metrics.fontScaleConverter.convertSpToDp(value),
+                            metrics);
+                } else {
+                    return value * metrics.scaledDensity;
+                }
             case COMPLEX_UNIT_PT:
                 return value * metrics.xdpi * INCHES_PER_PT;
             case COMPLEX_UNIT_IN:
@@ -456,11 +462,15 @@ public class TypedValue {
                 return pixelValue / metrics.density;
             }
             case COMPLEX_UNIT_SP:
-                // Droiduin: linear sp scaling (no non-linear FontScaleConverter).
-                if (metrics.scaledDensity == 0) {
-                    return 0;
+                if (metrics.fontScaleConverter != null) {
+                    final float dpValue = deriveDimension(COMPLEX_UNIT_DIP, pixelValue, metrics);
+                    return metrics.fontScaleConverter.convertDpToSp(dpValue);
+                } else {
+                    if (metrics.scaledDensity == 0) {
+                        return 0;
+                    }
+                    return pixelValue / metrics.scaledDensity;
                 }
-                return pixelValue / metrics.scaledDensity;
             case COMPLEX_UNIT_PT: {
                 if (metrics.xdpi == 0) {
                     return 0;

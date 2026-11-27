@@ -339,6 +339,24 @@ impl<'a> ResourceTable<'a> {
     /// The value of resource `id` best matching the device configuration,
     /// or `None` when no matching configuration defines it.
     pub fn entry(&self, id: u32) -> Result<Option<Entry<'_>>> {
+        self.entry_for(id, &self.device)
+    }
+
+    /// As [`entry`](Self::entry), picked for a device of `density` dpi instead of the
+    /// configured one (`AssetManager2::GetResource`'s density override; 0 = the device's).
+    /// Density never decides whether a value matches, only which is better.
+    pub fn entry_for_density(&self, id: u32, density: u16) -> Result<Option<Entry<'_>>> {
+        if density == 0 || density == self.device.density {
+            return self.entry(id);
+        }
+        let device = Config {
+            density,
+            ..self.device
+        };
+        self.entry_for(id, &device)
+    }
+
+    fn entry_for(&self, id: u32, device: &Config) -> Result<Option<Entry<'_>>> {
         let Some((g, e)) = self.group(id) else {
             return Ok(None);
         };
@@ -346,7 +364,7 @@ impl<'a> ResourceTable<'a> {
         for &i in &g.matching {
             let t = &g.types[i as usize];
             if let Some(off) = t.entry_offset(e)?
-                && best.is_none_or(|(b, _)| t.config.is_better_than(&b.config, &self.device))
+                && best.is_none_or(|(b, _)| t.config.is_better_than(&b.config, device))
             {
                 best = Some((t, off));
             }

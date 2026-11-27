@@ -154,6 +154,18 @@ public class Resources {
             throw new NotFoundException("Resource \"" + nameOf(id) + "\" (0x"
                     + Integer.toHexString(id) + ") is not a Drawable (color or path): " + value);
         }
+        // As AOSP ResourcesImpl.loadDrawable: pretend the requested density is actually the
+        // display density. If the drawable returned is not the requested density, then force
+        // it to be scaled later by dividing its density by the ratio of requested density to
+        // actual device density. Drawables that have undefined density or no density don't
+        // need to be handled here.
+        if (density > 0 && value.density > 0 && value.density != TypedValue.DENSITY_NONE) {
+            if (value.density == density) {
+                value.density = mMetrics.densityDpi;
+            } else {
+                value.density = (value.density * mMetrics.densityDpi) / density;
+            }
+        }
         final String file = value.string.toString();
         final boolean xml = file.endsWith(".xml");
         final String themeKey = xml && theme != null ? theme.key() : "";
@@ -184,7 +196,7 @@ public class Resources {
                 throw rnf;
             }
         } else {
-            dr = decodeImageDrawable(value, id, density, file);
+            dr = decodeImageDrawable(value, id, file);
         }
         final android.graphics.drawable.Drawable.ConstantState cs = dr.getConstantState();
         if (id != 0 && cs != null) {
@@ -228,8 +240,8 @@ public class Resources {
 
     /** A bitmap or nine-patch drawable from image file {@code file}. */
     private android.graphics.drawable.Drawable decodeImageDrawable(TypedValue value, int id,
-            int density, String file) {
-        final int target = density > 0 ? density : mMetrics.densityDpi;
+            String file) {
+        final int target = mMetrics.densityDpi;
         final int inDensity = value.density == TypedValue.DENSITY_DEFAULT
                 ? android.util.DisplayMetrics.DENSITY_DEFAULT
                 : value.density == TypedValue.DENSITY_NONE ? 0 : value.density;
@@ -558,10 +570,6 @@ public class Resources {
     @Deprecated public android.graphics.drawable.Drawable getDrawableForDensity(int p0, int p1) throws android.content.res.Resources.NotFoundException {
         return getDrawableForDensity(p0, p1, null);
     }
-    /**
-     * Droiduin: the variant chosen for the display density is decoded and scaled to
-     * {@code density}; the table is not re-matched for the override density.
-     */
     public android.graphics.drawable.Drawable getDrawableForDensity(int p0, int p1, android.content.res.Resources.Theme p2) {
         final TypedValue value = obtainTempTypedValue();
         try {
@@ -838,8 +846,10 @@ public class Resources {
         throw new NotFoundException("String resource name " + p0);
     }
     public void getValueForDensity(int p0, int p1, android.util.TypedValue p2, boolean p3) throws android.content.res.Resources.NotFoundException {
-        // Droiduin: density overrides are not supported; the device density applies.
-        getValue(p0, p2, p3);
+        // As AOSP ResourcesImpl: the variant a screen of density p1 would pick.
+        if (!mAssets.getResourceValue(p0, p1, p2, p3)) {
+            throw new NotFoundException("Resource ID #0x" + Integer.toHexString(p0));
+        }
     }
     public android.content.res.XmlResourceParser getXml(int p0) throws android.content.res.Resources.NotFoundException {
         return loadXmlResourceParser(p0, "xml");
@@ -999,7 +1009,9 @@ public class Resources {
     /**
      * As AOSP ResourcesImpl.updateConfiguration: {@code p0}'s defined fields are merged in
      * ({@code updateFrom}), so a partial configuration (an app's {@code new Configuration()}
-     * with only a locale) keeps night mode, font scale and the screen's fields.
+     * with only a locale) keeps night mode, font scale and the screen's fields. Of several
+     * locales, resources use the first one the app has resources for (English counting as
+     * supported), which then heads the configuration's list.
      */
     private void applyConfiguration(Configuration p0, android.util.DisplayMetrics p1) {
         synchronized (mLock) {
@@ -1008,6 +1020,11 @@ public class Resources {
                 if (mConfiguration.getLocales().isEmpty()) {
                     mConfiguration.setLocales(android.os.LocaleList.getDefault());
                 }
+            }
+            android.os.LocaleList locales = mConfiguration.getLocales();
+            if (!locales.equals(mSelectedFor)) {
+                mSelectedLocale = selectLocale(locales);
+                mSelectedFor = mConfiguration.getLocales();
             }
             if (p1 != null) {
                 mMetrics.setTo(p1);
@@ -1018,13 +1035,126 @@ public class Resources {
             }
             mMetrics.scaledDensity = mMetrics.density
                     * (mConfiguration.fontScale != 0 ? mConfiguration.fontScale : 1.0f);
-            mAssets.setConfiguration(mConfiguration, mMetrics);
+            mMetrics.fontScaleConverter =
+                    FontScaleConverterFactory.forScale(mConfiguration.fontScale);
+            mAssets.setConfiguration(mConfiguration, mMetrics, mSelectedLocale);
             android.graphics.Bitmap.setDefaultDensity(mMetrics.densityDpi);
             synchronized (mDrawableCache) {
                 mDrawableCache.clear();
             }
         }
     }
+    /**
+     * The theme a context without one uses (AOSP's hidden method): {@code curTheme} when set,
+     * else Android's default for {@code targetSdkVersion}.
+     */
+    @droiduin.Internal
+    public static int selectDefaultTheme(int curTheme, int targetSdkVersion) {
+        return selectSystemTheme(curTheme, targetSdkVersion,
+                android.R.style.Theme,
+                android.R.style.Theme_Holo,
+                android.R.style.Theme_DeviceDefault,
+                android.R.style.Theme_DeviceDefault_Light_DarkActionBar);
+    }
+
+    /** AOSP's hidden method: {@code curTheme}, else the theme for the targetSdk's era. */
+    @droiduin.Internal
+    public static int selectSystemTheme(int curTheme, int targetSdkVersion, int orig, int holo,
+            int dark, int deviceDefault) {
+        if (curTheme != ID_NULL) {
+            return curTheme;
+        }
+        if (targetSdkVersion < android.os.Build.VERSION_CODES.HONEYCOMB) {
+            return orig;
+        }
+        if (targetSdkVersion < android.os.Build.VERSION_CODES.ICE_CREAM_SANDWICH) {
+            return holo;
+        }
+        if (targetSdkVersion < android.os.Build.VERSION_CODES.N) {
+            return dark;
+        }
+        return deviceDefault;
+    }
+
+    /** The locale list {@link #mSelectedLocale} was picked from (after the pick). */
+    private android.os.LocaleList mSelectedFor;
+    /** The language tag resources are matched against ({@link #selectLocale}). */
+    private String mSelectedLocale;
+
+    /**
+     * As AOSP ResourcesImpl.updateConfiguration: the tag of the first of {@code locales} the
+     * app's resources (else framework-res's) support, English counting as supported; with one
+     * locale, that one. Moves the pick to the head of the configuration's locales.
+     */
+    private String selectLocale(android.os.LocaleList locales) {
+        if (locales.size() > 1) {
+            String[] availableLocales = mAssets.getNonSystemLocales();
+            if (android.os.LocaleList.isPseudoLocalesOnly(availableLocales)) {
+                // No app defined locales, so grab the system locales.
+                availableLocales = mAssets.getLocales();
+                if (android.os.LocaleList.isPseudoLocalesOnly(availableLocales)) {
+                    availableLocales = null;
+                }
+            }
+            if (availableLocales != null) {
+                final java.util.Locale bestLocale =
+                        locales.getFirstMatchWithEnglishSupported(availableLocales);
+                if (bestLocale != null) {
+                    if (!bestLocale.equals(locales.get(0))) {
+                        mConfiguration.setLocales(new android.os.LocaleList(bestLocale, locales));
+                    }
+                    return adjustLanguageTag(bestLocale.toLanguageTag());
+                }
+            }
+        }
+        return adjustLanguageTag(locales.get(0).toLanguageTag());
+    }
+
+    /**
+     * {@code Locale.toLanguageTag} will transform the obsolete (and deprecated)
+     * language codes "in", "ji" and "iw" to "id", "yi" and "he" respectively.
+     *
+     * All released versions of android prior to "L" used the deprecated language
+     * tags, so we will need to support them for backwards compatibility.
+     *
+     * Note that this conversion needs to take place *after* the call to
+     * {@code toLanguageTag} because that will convert all the deprecated codes to
+     * the new ones, even if they're set manually.
+     */
+    // From AOSP frameworks/base/core/java/android/content/res/ResourcesImpl.java
+    static String adjustLanguageTag(String languageTag) {
+        final int separator = languageTag.indexOf('-');
+        final String language;
+        final String remainder;
+
+        if (separator == -1) {
+            language = languageTag;
+            remainder = "";
+        } else {
+            language = languageTag.substring(0, separator);
+            remainder = languageTag.substring(separator);
+        }
+
+        // No need to convert to lower cases because the language in the return value of
+        // Locale.toLanguageTag has been lower-cased.
+        final String adjustedLanguage;
+        switch(language) {
+            case "id":
+                adjustedLanguage = "in";
+                break;
+            case "yi":
+                adjustedLanguage = "ji";
+                break;
+            case "he":
+                adjustedLanguage = "iw";
+                break;
+            default:
+                adjustedLanguage = language;
+                break;
+        }
+        return adjustedLanguage + remainder;
+    }
+
     public static class NotFoundException extends java.lang.RuntimeException {
         public NotFoundException() {
         }
@@ -1117,6 +1247,25 @@ public class Resources {
         }
         public void rebase() {
             // Native themes replay their styles after a configuration change on their own.
+        }
+        /**
+         * AOSP's hidden method: {@code attrs} with values from this theme for the attribute
+         * ids in {@code values} (0 entries stay undefined).
+         */
+        @droiduin.Internal
+        public TypedArray resolveAttributes(int[] values, int[] attrs) {
+            synchronized (mLock) {
+                final int len = attrs.length;
+                if (values == null || len != values.length) {
+                    throw new IllegalArgumentException(
+                            "Base attribute values must the same length as attrs");
+                }
+                final TypedArray array = TypedArray.obtain(Resources.this, len);
+                mAssets.resolveThemeAttrs(mTheme, values, attrs, array.mData, array.mIndices);
+                array.mTheme = this;
+                array.mXml = null;
+                return array;
+            }
         }
         public boolean resolveAttribute(int p0, android.util.TypedValue p1, boolean p2) {
             synchronized (mLock) {

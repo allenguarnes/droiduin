@@ -130,6 +130,81 @@ public final class Configuration implements java.lang.Comparable<android.content
     private static final int GRAMMATICAL_GENDER_UNDEFINED = -1;
     /** Hidden in Android: the screen layout needs compatibility mode. */
     private static final int SCREENLAYOUT_COMPAT_NEEDED = 0x10000000;
+    /** AOSP's hidden {@code resetScreenLayout}: the largest layout, for reducing. */
+    @droiduin.Internal
+    static public int resetScreenLayout(int curLayout) {
+        return (curLayout&~(SCREENLAYOUT_LONG_MASK | SCREENLAYOUT_SIZE_MASK
+                        | SCREENLAYOUT_COMPAT_NEEDED))
+                | (SCREENLAYOUT_LONG_YES | SCREENLAYOUT_SIZE_XLARGE);
+    }
+
+    /**
+     * AOSP's hidden {@code reduceScreenLayout}: {@code curLayout} limited to the size, long
+     * and compatibility bits of a screen {@code longSizeDp} x {@code shortSizeDp}.
+     */
+    @droiduin.Internal
+    static public int reduceScreenLayout(int curLayout, int longSizeDp, int shortSizeDp) {
+        int screenLayoutSize;
+        boolean screenLayoutLong;
+        boolean screenLayoutCompatNeeded;
+
+        // These semi-magic numbers define our compatibility modes for
+        // applications with different screens.  These are guarantees to
+        // app developers about the space they can expect for a particular
+        // configuration.  DO NOT CHANGE!
+        if (longSizeDp < 470) {
+            // This is shorter than an HVGA normal density screen (which
+            // is 480 pixels on its long side).
+            screenLayoutSize = SCREENLAYOUT_SIZE_SMALL;
+            screenLayoutLong = false;
+            screenLayoutCompatNeeded = false;
+        } else {
+            // What size is this screen screen?
+            if (longSizeDp >= 960 && shortSizeDp >= 720) {
+                // 1.5xVGA or larger screens at medium density are the point
+                // at which we consider it to be an extra large screen.
+                screenLayoutSize = SCREENLAYOUT_SIZE_XLARGE;
+            } else if (longSizeDp >= 640 && shortSizeDp >= 480) {
+                // VGA or larger screens at medium density are the point
+                // at which we consider it to be a large screen.
+                screenLayoutSize = SCREENLAYOUT_SIZE_LARGE;
+            } else {
+                screenLayoutSize = SCREENLAYOUT_SIZE_NORMAL;
+            }
+
+            // If this screen is wider than normal HVGA, or taller
+            // than FWVGA, then for old apps we want to run in size
+            // compatibility mode.
+            if (shortSizeDp > 321 || longSizeDp > 570) {
+                screenLayoutCompatNeeded = true;
+            } else {
+                screenLayoutCompatNeeded = false;
+            }
+
+            // Is this a long screen?
+            if (((longSizeDp*3)/5) >= (shortSizeDp-1)) {
+                // Anything wider than WVGA (5:3) is considering to be long.
+                screenLayoutLong = true;
+            } else {
+                screenLayoutLong = false;
+            }
+        }
+
+        // Now reduce the last screenLayout to not be better than what we
+        // have found.
+        if (!screenLayoutLong) {
+            curLayout = (curLayout&~SCREENLAYOUT_LONG_MASK) | SCREENLAYOUT_LONG_NO;
+        }
+        if (screenLayoutCompatNeeded) {
+            curLayout |= SCREENLAYOUT_COMPAT_NEEDED;
+        }
+        int curSize = curLayout&SCREENLAYOUT_SIZE_MASK;
+        if (screenLayoutSize < curSize) {
+            curLayout = (curLayout&~SCREENLAYOUT_SIZE_MASK) | screenLayoutSize;
+        }
+        return curLayout;
+    }
+
     /** As AOSP ({@code unset()}): the defaults, font scale undefined (0). */
     public Configuration() {
         setToDefaults();
@@ -182,17 +257,13 @@ public final class Configuration implements java.lang.Comparable<android.content
     public void readFromParcel(android.os.Parcel p0) {
         throw new droiduin.NotImplemented("android.content.res.Configuration#readFromParcel(android.os.Parcel)");
     }
-    public void setLayoutDirection(java.util.Locale p0) {
-        // Droiduin: no ICU layout-direction data; right-to-left scripts only.
-        int dir = SCREENLAYOUT_LAYOUTDIR_LTR;
-        if (p0 != null) {
-            String lang = p0.getLanguage();
-            if (lang.equals("ar") || lang.equals("fa") || lang.equals("he") || lang.equals("iw")
-                    || lang.equals("ur") || lang.equals("yi") || lang.equals("ps")) {
-                dir = SCREENLAYOUT_LAYOUTDIR_RTL;
-            }
-        }
-        screenLayout = (screenLayout & ~SCREENLAYOUT_LAYOUTDIR_MASK) | dir;
+    public void setLayoutDirection(java.util.Locale loc) {
+        // As AOSP, through TextUtils.getLayoutDirectionFromLocale: right-to-left when the
+        // locale's script (given, else ICU's likely script for it) is.
+        final boolean rtl = loc != null && !loc.equals(java.util.Locale.ROOT)
+                && android.icu.util.ULocale.forLocale(loc).isRightToLeft();
+        screenLayout = (screenLayout & ~SCREENLAYOUT_LAYOUTDIR_MASK)
+                | (rtl ? SCREENLAYOUT_LAYOUTDIR_RTL : SCREENLAYOUT_LAYOUTDIR_LTR);
     }
     public void setLocale(java.util.Locale p0) {
         setLocales(p0 == null ? android.os.LocaleList.getEmptyLocaleList()

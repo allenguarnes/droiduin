@@ -1,8 +1,10 @@
 //! Window size and density math: dp, Wayland logical units and buffer pixels.
 //!
-//! Android density is `dpi / 160`. We set `dpi = 160 × compositor scale × user factor`, so
-//! `density = scale × factor`. One Wayland logical unit is `scale` buffer pixels, which makes
-//! one dp equal to `factor` logical units. Fractional scales come from `wp_fractional_scale_v1`
+//! Android density is `dpi / 160` with an integer `dpi`. We set
+//! `dpi = round(160 × compositor scale × user factor)`, so `density ≈ scale × factor`, exactly
+//! the `DisplayMetrics.density` the framework derives from `densityDpi` (AOSP
+//! `densityDpi * DENSITY_DEFAULT_SCALE`). One Wayland logical unit is `scale` buffer pixels,
+//! which makes one dp about `factor` logical units. Fractional scales come from `wp_fractional_scale_v1`
 //! in 120ths; integer `wl_surface` buffer scales are expressed in the same unit (`n × 120`).
 
 /// Fixed-point denominator of `wp_fractional_scale_v1.preferred_scale`.
@@ -22,7 +24,7 @@ pub struct WindowSize {
     pub height_logical: u32,
     /// Compositor scale in 120ths (120 = 1.0).
     pub scale_120: u32,
-    /// Android density: px per dp.
+    /// Android density: px per dp, `dpi() / 160` (see the module docs).
     pub density: f32,
 }
 
@@ -39,13 +41,13 @@ impl WindowSize {
             width_logical,
             height_logical,
             scale_120,
-            density: scale_120 as f32 / SCALE_DENOM as f32 * factor,
+            density: density(scale_120, factor),
         }
     }
 
     /// `densityDpi` for `DisplayMetrics`.
     pub fn dpi(&self) -> f32 {
-        BASE_DPI * self.density
+        (BASE_DPI * self.density).round()
     }
 
     pub fn width_dp(&self) -> f32 {
@@ -60,6 +62,14 @@ impl WindowSize {
     pub(crate) fn to_px(self, logical: f64) -> f32 {
         (logical * self.scale_120 as f64 / SCALE_DENOM as f64) as f32
     }
+}
+
+/// Android density for a compositor scale and user factor: the integer `densityDpi` nearest
+/// `160 × scale × factor`, times AOSP's `DENSITY_DEFAULT_SCALE` (`1 / 160` as a float), so
+/// it is bit for bit the `DisplayMetrics.density` Java derives from that `densityDpi`.
+fn density(scale_120: u32, factor: f32) -> f32 {
+    let dpi = (BASE_DPI * (scale_120 as f32 / SCALE_DENOM as f32) * factor).round();
+    dpi * (1.0 / BASE_DPI)
 }
 
 /// Buffer pixels for a logical length, rounded half away from zero as
@@ -122,6 +132,17 @@ mod tests {
         assert_eq!(s.density, 1.5);
         assert_eq!(s.dpi(), 240.0);
         assert_eq!(s.to_px(10.0), 15.0);
+    }
+
+    #[test]
+    fn density_is_whole_dpi_over_160() {
+        // Scale 4/3 (160/120): 213.33 dpi rounds to 213, density 213/160 as Java derives it.
+        let s = WindowSize::new(360, 640, 160, 1.0);
+        assert_eq!(s.dpi(), 213.0);
+        assert_eq!(s.density.to_bits(), (213.0f32 * (1.0f32 / 160.0)).to_bits());
+        // Scale 1.2: 192 dpi exactly.
+        let s = WindowSize::new(400, 300, 144, 1.0);
+        assert_eq!((s.dpi(), s.density), (192.0, 1.2));
     }
 
     #[test]
