@@ -529,7 +529,8 @@ grep -q 'com.example.icons' "$access" && fail "reinstall kept the access log: $(
     fail "list after uninstall: $("$droiduin" list)"
 
 # --- 4. --version, clear-data, setup ---------------------------------------------------
-"$droiduin" --version | grep -Eqx 'droiduin [0-9]+\.[0-9]+\.[0-9]+' ||
+# A semantic version, with the short commit on development builds (0.1.0-1a2b3c4d).
+"$droiduin" --version | grep -Eqx 'droiduin [0-9]+\.[0-9]+\.[0-9]+(-[0-9a-f]{7,})?' ||
     fail "--version: $("$droiduin" --version)"
 [ "$("$droiduin" -V)" = "$("$droiduin" --version)" ] || fail "-V differs from --version"
 
