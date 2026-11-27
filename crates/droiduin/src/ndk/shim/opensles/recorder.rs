@@ -27,7 +27,10 @@ use super::{
     queue::{QUEUE_VTBL, Shared},
     set_priority,
 };
-use crate::audio::{self, capture::Capture, stream::Format};
+use crate::{
+    audio::{self, capture::Capture, stream::Format},
+    ndk::shim::microphone::{self, Access},
+};
 
 const LOCATOR_IODEVICE: u32 = 0x3;
 const IODEVICE_AUDIOINPUT: u32 = 1;
@@ -43,14 +46,6 @@ fn source(preset: u32) -> i32 {
         5 => 9, // UNPROCESSED
         _ => 1, // GENERIC, NONE: MIC
     }
-}
-
-/// What the app may record (`NativeAudioRecord.access`).
-#[derive(Clone, Copy, PartialEq)]
-enum Access {
-    Denied,
-    Private,
-    Allowed,
 }
 
 pub(super) struct Recorder {
@@ -143,7 +138,7 @@ impl Recorder {
                 let _lock = self.reading.lock().unwrap_or_else(|e| e.into_inner());
                 if capture.start() {
                     audio::start_capture(capture);
-                    super::record_access();
+                    microphone::record_access();
                 }
             }
         } else if was == RECORDSTATE_RECORDING {
@@ -222,16 +217,6 @@ fn fill(capture: &Capture, shared: &Shared, reading: &Mutex<()>, caller: usize) 
     }
 }
 
-/// The app's microphone answer, asked of the framework (`NativeAudioRecord.access`); without
-/// the framework (no VM), silence, as `AudioRecord` without an app context.
-fn access() -> Access {
-    match super::call_static_int("android/media/NativeAudioRecord", "access") {
-        Some(0) => Access::Denied,
-        Some(2) => Access::Allowed,
-        _ => Access::Private,
-    }
-}
-
 /// # Safety
 /// `out` is writable; `src`/`sink` valid data descriptions; ids per [`check_required`].
 pub(super) unsafe extern "C" fn create_audio_recorder(
@@ -281,7 +266,7 @@ pub(super) unsafe extern "C" fn create_audio_recorder(
     if let Err(e) = unsafe { check_required(n, iids, required, &have) } {
         return e;
     }
-    let access = access();
+    let access = microphone::access();
     if access == Access::Denied {
         eprintln!("E/libOpenSLES: CreateAudioRecorder: RECORD_AUDIO not granted");
         return PERMISSION_DENIED;

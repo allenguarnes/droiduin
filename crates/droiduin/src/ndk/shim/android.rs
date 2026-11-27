@@ -32,6 +32,20 @@ pub(crate) fn set_vm(vm: JavaVM) {
     let _ = VM.set(vm);
 }
 
+/// `<class>.<method>()I` in the framework, from any thread; `None` without a VM or when it
+/// throws.
+pub(super) fn call_static_int(class: &str, method: &str) -> Option<i32> {
+    let vm = VM.get()?;
+    let mut env = vm.attach_current_thread_permanently().ok()?;
+    let r = env
+        .call_static_method(class, method, "()I", &[])
+        .and_then(|v| v.i());
+    if r.is_err() {
+        let _ = env.exception_clear();
+    }
+    r.ok()
+}
+
 pub(super) fn lookup(name: &[u8]) -> Option<usize> {
     Some(match name {
         b"AAssetManager_fromJava" => asset_manager_from_java as *const () as usize,

@@ -108,6 +108,12 @@ public class MainActivity extends Activity {
     /** An OpenSL ES recorder (silence under "Allow privately"; fails when denied). */
     static native String slesRecord();
 
+    /** AAudio outputs: a data callback stream and blocking writes (null audio sink in tests). */
+    static native String aaudio();
+
+    /** An AAudio input read with blocking reads (silence under "Allow privately"). */
+    static native String aaudioRecord();
+
     /** ANativeWindow_lock/unlockAndPost filling the surface with {@code rgb}. */
     static native String window(Surface surface, int rgb);
 
@@ -177,6 +183,7 @@ public class MainActivity extends Activity {
         }
         if (System.getProperty("ndk.record") != null) {
             Log.d(TAG, "sles record " + slesRecord());
+            Log.d(TAG, "aaudio " + aaudioRecord());
             finish();
             return;
         }
@@ -234,6 +241,8 @@ public class MainActivity extends Activity {
         Log.d(TAG, "critical " + Critical.mix(1, 2, 3, 4.0, 5, 6, 7));
         Log.d(TAG, "sles " + sles());
         Log.d(TAG, "sles record " + slesRecord());
+        Log.d(TAG, "aaudio " + aaudio());
+        Log.d(TAG, "aaudio " + aaudioRecord());
         try (FileInputStream in = new FileInputStream(getPackageCodePath())) {
             Log.d(TAG, "descriptor " + descriptor(in.getFD()));
         } catch (IOException e) {

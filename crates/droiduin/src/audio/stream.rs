@@ -10,6 +10,10 @@
 //! `SeqCst` atomics. Activation follows the same pattern on `running`: the consumer clears it
 //! when it runs dry and re-checks for work, the producer sets it after queueing work and asks
 //! the backend to (re)start the stream only when it was clear.
+//!
+//! Writers waiting for room sleep on a futex over `reads`, which the consumer bumps after each
+//! render that took frames from a ring (a wake syscall only while someone waits), so they
+//! refill as soon as room appears instead of after a fixed sleep.
 
 use std::{
     cell::UnsafeCell,
@@ -23,6 +27,7 @@ use std::{
 };
 
 use super::{
+    Disconnect,
     mixer::Pool,
     ring::{AlignedBuf, ByteRing},
 };
@@ -172,6 +177,15 @@ pub(crate) struct Stream {
     clock: Clock,
     /// Bumped by stop/flush/release to wake blocked writers.
     epoch: AtomicU32,
+    /// Bumped by the consumer after it took frames from a ring, and by `epoch` changes; the
+    /// futex word of writers waiting for room.
+    reads: AtomicU32,
+    /// Writers sleeping on `reads`.
+    waiters: AtomicU32,
+    /// Frames the consumer asked for in its last render.
+    pull_frames: AtomicU32,
+    /// Set when the backend lost the stream's device.
+    pub(crate) disconnect: Disconnect,
     carry: Mutex<Carry>,
     /// Mixing scratch for pool streams (consumer only).
     scratch: UnsafeCell<Box<[f32]>>,
@@ -220,6 +234,10 @@ impl Stream {
             underruns: AtomicU32::new(0),
             clock: Clock::new(),
             epoch: AtomicU32::new(0),
+            reads: AtomicU32::new(0),
+            waiters: AtomicU32::new(0),
+            pull_frames: AtomicU32::new(0),
+            disconnect: Disconnect::new(),
             carry: Mutex::new(Carry {
                 bytes: [0; 64],
                 len: 0,
@@ -313,6 +331,8 @@ impl Stream {
         let want = out.len();
         let have = ring.available() / fb * fb;
         let n = want.min(have);
+        self.pull_frames
+            .store((want / fb) as u32, Ordering::Relaxed);
         // SAFETY: the audio thread is the ring's only consumer.
         let (a, b) = unsafe { ring.read_slices(n) };
         let gains = self.gains();
@@ -322,6 +342,7 @@ impl Stream {
         out[n..].fill(0);
         if n > 0 {
             self.flowing.store(true, Ordering::Relaxed);
+            self.notify();
         }
         if n < want {
             if state == STOPPING {
@@ -507,6 +528,7 @@ impl Stream {
             _ => self.state.store(STOPPED, Ordering::SeqCst),
         }
         self.epoch.fetch_add(1, Ordering::SeqCst);
+        self.notify();
     }
 
     /// Drops queued data of a paused or stopped streaming track and rewinds its position. A
@@ -529,13 +551,50 @@ impl Stream {
         self.consumed.store(0, Ordering::Relaxed);
         self.clock.write(0, 0);
         self.epoch.fetch_add(1, Ordering::SeqCst);
+        self.notify();
     }
 
     /// Wakes blocked writers for good.
     pub(crate) fn release(&self) {
         self.state.store(RELEASED, Ordering::SeqCst);
         self.epoch.fetch_add(1, Ordering::SeqCst);
+        self.notify();
         self.quiesce();
+    }
+
+    /// The backend lost the stream's device: marks it and wakes waiting writers.
+    pub(crate) fn lose(&self) {
+        self.disconnect.fire();
+        self.notify();
+    }
+
+    /// Bumps `reads` and wakes the writers sleeping on it, if any (a `SeqCst` pair with
+    /// [`Stream::wait_read`]'s registration, so a writer either sees the bump or is woken).
+    fn notify(&self) {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        if self.waiters.load(Ordering::SeqCst) > 0 {
+            futex::wake(&self.reads);
+        }
+    }
+
+    /// The consumer's read count, to pass to [`Stream::wait_read`].
+    pub(crate) fn reads(&self) -> u32 {
+        self.reads.load(Ordering::SeqCst)
+    }
+
+    /// Sleeps until the consumer reads again after `seen` was taken (or the stream stops,
+    /// flushes, is released or lost), at most `timeout`.
+    pub(crate) fn wait_read(&self, seen: u32, timeout: Duration) {
+        self.waiters.fetch_add(1, Ordering::SeqCst);
+        if self.reads.load(Ordering::SeqCst) == seen {
+            futex::wait(&self.reads, seen, timeout);
+        }
+        self.waiters.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// Frames the consumer asked for in its last render (its period), 0 before the first.
+    pub(crate) fn pull_frames(&self) -> u32 {
+        self.pull_frames.load(Ordering::Relaxed)
     }
 
     /// Frames presented by `now_nanos`, extrapolated from the last callback. A stopped
@@ -574,6 +633,7 @@ impl Stream {
         };
         let fb = self.format.frame_bytes();
         let epoch = self.epoch.load(Ordering::SeqCst);
+        let mut seen = self.reads();
         let mut carry = self.carry.lock().unwrap_or_else(|e| e.into_inner());
         let mut done = 0;
         // Complete a frame left over from the previous write.
@@ -587,7 +647,7 @@ impl Stream {
                 return done;
             }
             while ring.push(&carry.bytes[..fb]) == 0 {
-                if !self.wait(blocking, epoch, fb) {
+                if !self.wait(blocking, epoch, fb, &mut seen) {
                     carry.len = fb;
                     return done;
                 }
@@ -612,7 +672,7 @@ impl Stream {
             if (len - done) < fb {
                 break;
             }
-            if !self.wait(blocking, epoch, len - done) {
+            if !self.wait(blocking, epoch, len - done, &mut seen) {
                 return done;
             }
         }
@@ -626,14 +686,16 @@ impl Stream {
         done
     }
 
-    /// Sleeps until about `bytes` of room may be free; false when the writer should give up.
-    fn wait(&self, blocking: bool, epoch: u32, bytes: usize) -> bool {
+    /// Sleeps until the consumer reads after `seen` (updated), at most about as long as
+    /// `bytes` take to play; false when the writer should give up.
+    fn wait(&self, blocking: bool, epoch: u32, bytes: usize, seen: &mut u32) -> bool {
         if !blocking || self.epoch.load(Ordering::SeqCst) != epoch || self.state() == RELEASED {
             return false;
         }
         let frames = (bytes / self.format.frame_bytes()).max(1) as u64;
         let micros = (frames * 1_000_000 / u64::from(self.format.rate)).clamp(1_000, 20_000);
-        thread::sleep(Duration::from_micros(micros));
+        self.wait_read(*seen, Duration::from_micros(micros));
+        *seen = self.reads();
         true
     }
 
@@ -703,6 +765,42 @@ impl Stream {
             Source::Ring(ring) => ring.available() / self.format.frame_bytes(),
             _ => 0,
         }
+    }
+}
+
+/// `FUTEX_WAIT`/`FUTEX_WAKE` on a process-private word.
+mod futex {
+    use std::{sync::atomic::AtomicU32, time::Duration};
+
+    /// Sleeps while `word` holds `value`, at most `timeout` (spurious wakeups allowed).
+    pub(super) fn wait(word: &AtomicU32, value: u32, timeout: Duration) {
+        let ts = libc::timespec {
+            tv_sec: timeout.as_secs() as libc::time_t,
+            tv_nsec: timeout.subsec_nanos().into(),
+        };
+        // SAFETY: a futex wait on a live, aligned u32 with a valid relative timeout.
+        unsafe {
+            libc::syscall(
+                libc::SYS_futex,
+                word.as_ptr(),
+                libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG,
+                value,
+                &ts,
+            )
+        };
+    }
+
+    /// Wakes every thread sleeping on `word`.
+    pub(super) fn wake(word: &AtomicU32) {
+        // SAFETY: a futex wake on a live, aligned u32.
+        unsafe {
+            libc::syscall(
+                libc::SYS_futex,
+                word.as_ptr(),
+                libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG,
+                i32::MAX,
+            )
+        };
     }
 }
 
@@ -827,6 +925,34 @@ mod tests {
         let mut out = [0u8; 4];
         st.render(&mut out, 1, 0);
         assert_eq!(write(&st, &[2; 4], true), 4);
+    }
+
+    #[test]
+    fn a_waiting_writer_wakes_on_the_next_read() {
+        let st = std::sync::Arc::new(Stream::new(1, s16(1), 3, Source::Ring(ByteRing::new(4)), 0));
+        write(&st, &[1; 4], false);
+        st.play();
+        let seen = st.reads();
+        let waiter = {
+            let st = st.clone();
+            thread::spawn(move || {
+                let t = std::time::Instant::now();
+                st.wait_read(seen, Duration::from_secs(10));
+                t.elapsed()
+            })
+        };
+        while st.waiters.load(Ordering::SeqCst) == 0 {
+            thread::yield_now();
+        }
+        let mut out = [0u8; 2];
+        st.render(&mut out, 1, 0);
+        assert!(waiter.join().unwrap() < Duration::from_secs(5));
+        assert_eq!(st.pull_frames(), 1);
+        // A read before the wait returns at once.
+        st.render(&mut out, 2, 0);
+        let t = std::time::Instant::now();
+        st.wait_read(seen, Duration::from_secs(10));
+        assert!(t.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

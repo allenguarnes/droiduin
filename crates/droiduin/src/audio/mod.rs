@@ -12,6 +12,9 @@
 //!
 //! A [`Capture`](capture::Capture) is a PipeWire input stream from the default source, or
 //! paced silence when the app may only record privately or the backend is the null sink.
+//!
+//! Both carry a [`Disconnect`]: PipeWire sets it when their stream fails or the daemon goes
+//! away, so native APIs that report a lost device (AAudio) can tell their app.
 
 pub(crate) mod capture;
 pub(crate) mod decode;
@@ -21,7 +24,10 @@ mod pipewire;
 pub(crate) mod ring;
 pub(crate) mod stream;
 
-use std::sync::{Arc, OnceLock, atomic::AtomicU32, atomic::Ordering};
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicBool, AtomicU32, Ordering},
+};
 
 use capture::Capture;
 use stream::Stream;
@@ -99,6 +105,49 @@ pub(crate) fn remove_capture(capture: &Capture) {
     }
 }
 
+/// Whether the backend lost a stream's or capture's device, and who to tell, once.
+pub(crate) struct Disconnect {
+    lost: AtomicBool,
+    told: AtomicBool,
+    hook: OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+impl Disconnect {
+    pub(crate) const fn new() -> Self {
+        Self {
+            lost: AtomicBool::new(false),
+            told: AtomicBool::new(false),
+            hook: OnceLock::new(),
+        }
+    }
+
+    /// Marks the device lost and runs the hook (on the caller's thread: the PipeWire loop).
+    pub(crate) fn fire(&self) {
+        self.lost.store(true, Ordering::SeqCst);
+        self.tell();
+    }
+
+    pub(crate) fn lost(&self) -> bool {
+        self.lost.load(Ordering::SeqCst)
+    }
+
+    /// Sets what runs once the device is lost (at once if it already is); the first hook
+    /// stays.
+    pub(crate) fn on_lost(&self, hook: Box<dyn Fn() + Send + Sync>) {
+        let _ = self.hook.set(hook);
+        self.tell();
+    }
+
+    fn tell(&self) {
+        if self.lost()
+            && let Some(hook) = self.hook.get()
+            && !self.told.swap(true, Ordering::SeqCst)
+        {
+            hook();
+        }
+    }
+}
+
 /// A process-unique stream id.
 pub(crate) fn next_id() -> u32 {
     static NEXT: AtomicU32 = AtomicU32::new(1);
@@ -114,4 +163,32 @@ pub(crate) fn monotonic_nanos() -> i64 {
     // SAFETY: `ts` is a valid out-pointer.
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
     ts.tv_sec * 1_000_000_000 + ts.tv_nsec
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicU32;
+
+    use super::*;
+
+    #[test]
+    fn a_disconnect_tells_its_hook_once_whenever_it_is_set() {
+        static TOLD: AtomicU32 = AtomicU32::new(0);
+        let tell = || {
+            Box::new(|| {
+                TOLD.fetch_add(1, Ordering::SeqCst);
+            }) as Box<dyn Fn() + Send + Sync>
+        };
+        let before = Disconnect::new();
+        before.on_lost(tell());
+        assert!(!before.lost());
+        before.fire();
+        before.fire();
+        assert_eq!(TOLD.load(Ordering::SeqCst), 1);
+        let after = Disconnect::new();
+        after.fire();
+        after.on_lost(tell());
+        assert!(after.lost());
+        assert_eq!(TOLD.load(Ordering::SeqCst), 2);
+    }
 }

@@ -3,9 +3,11 @@
 //!
 //! A lookup asks the translated functions first (libc: [`malloc`] when counting the app's
 //! allocations, [`bionic`], [`exit`], [`fortify`], [`stdio`], [`procfs`], [`signal`],
-//! [`netdb`], [`sem`], [`thread`], [`pattern`], [`dl`]; [`log`]; libandroid and friends: [`android`], [`shared_memory`], [`hardware_buffer`],
-//! [`configuration`], [`bitmap`], [`image_decoder`], [`window`], [`activity`], [`looper`], [`input`],
-//! [`choreographer`], [`trace`], [`sensor`], [`font`], [`surface_control`]; [`egl`] (with [`buffer_texture`]); [`vulkan`]; [`opensles`]; [`media`]), refuses the names
+//! [`netdb`], [`sem`], [`thread`], [`pattern`], [`dl`]; [`log`]; libandroid and friends:
+//! [`android`], [`shared_memory`], [`hardware_buffer`], [`configuration`], [`bitmap`],
+//! [`image_decoder`], [`window`], [`activity`], [`looper`], [`input`], [`choreographer`],
+//! [`trace`], [`sensor`], [`font`], [`surface_control`]; [`egl`] (with [`buffer_texture`]);
+//! [`vulkan`]; [`opensles`]; [`aaudio`]; [`media`]), refuses the names
 //! whose bionic ABI differs from glibc's and that have no translation yet
 //! ([`UNSUPPORTED`]), then forwards to the host library with the same ABI (`dlsym` on its
 //! own handle, never `RTLD_DEFAULT`, so nothing else in the process, such as libjvm or
@@ -16,6 +18,7 @@
 //! `natives/ndk.rs` installs at startup; the framework classes the native glue calls into
 //! (`NativeActivity`, `droiduin.ndk.*`) get their natives from [`register`].
 
+mod aaudio;
 mod activity;
 mod android;
 mod bionic;
@@ -37,6 +40,7 @@ mod log;
 mod looper;
 mod malloc;
 mod media;
+mod microphone;
 mod netdb;
 mod opensles;
 mod pattern;
@@ -140,7 +144,7 @@ const fn sys(name: &'static str, host: Option<&'static str>) -> SystemLib {
 }
 
 /// The NDK's stable system libraries that apps link against and we provide.
-static SYSTEM_LIBS: [SystemLib; 16] = [
+static SYSTEM_LIBS: [SystemLib; 17] = [
     sys("libc.so", Some("libc.so.6")),
     sys("libm.so", Some("libm.so.6")),
     // glibc 2.34+ has dlopen and friends in libc; ours come from the translated table.
@@ -160,6 +164,7 @@ static SYSTEM_LIBS: [SystemLib; 16] = [
     sys("libGLESv2.so", Some("libGLESv2.so.2")),
     sys("libGLESv3.so", Some("libGLESv2.so.2")),
     sys("libOpenSLES.so", None),
+    sys("libaaudio.so", None),
     sys("libmediandk.so", None),
     // The host's Vulkan loader; the Android WSI is translated to Wayland's.
     sys("libvulkan.so", Some("libvulkan.so.1")),
@@ -229,6 +234,7 @@ pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
         .or_else(|| egl::lookup(name))
         .or_else(|| vulkan::lookup(name))
         .or_else(|| opensles::lookup(name))
+        .or_else(|| aaudio::lookup(name))
         .or_else(|| media::lookup(name))
     {
         return Some(a);
