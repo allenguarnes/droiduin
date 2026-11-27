@@ -222,13 +222,12 @@ fn cached_jar(
 
 /// The install-time jar of `apk` when it is an installed package's `base.apk` and the jar is
 /// current and complete (one translated with shared libraries is not: this loader's parents
-/// decide what it sees).
+/// decide what it sees). The package's own code loader in other apps takes a partial one too
+/// (`natives::packages`).
 fn installed_jar(apk: &Path) -> Option<PathBuf> {
-    let dir = apk
-        .parent()
-        .filter(|_| apk.file_name().is_some_and(|n| n == "base.apk"))?;
-    let jar = AppJar::check(apk, dir, &[]).ok().filter(|j| j.current)?;
-    (!jar.path.with_extension("jar.partial").exists()).then_some(jar.path)
+    AppJar::installed(apk)
+        .filter(|j| j.current && !j.partial && j.libraries.is_empty())
+        .map(|j| j.path)
 }
 
 /// The cache key of `inputs`: a hash of the translator version and each input's content.

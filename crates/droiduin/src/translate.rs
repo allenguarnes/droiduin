@@ -43,8 +43,8 @@ pub fn run(args: &[String]) -> Result<()> {
 /// APK and its installed splits (`apk_set::app_apks`), whose dex
 /// (feature splits) joins the same jar: splits share one class loader, as non-isolated
 /// splits do on Android (`isolatedSplits` gets no loader of its own).
-/// `classes.jar.partial` marks a translation that used classes it could not see. APKs without
-/// dex get an empty jar.
+/// `classes.jar.partial` marks a translation that used classes it could not see, and
+/// `classes.jar.lock` is held while one is made. APKs without dex get an empty jar.
 pub(crate) struct AppJar {
     pub path: PathBuf,
     pub current: bool,
@@ -79,6 +79,32 @@ impl AppJar {
         })
     }
 
+    /// The translation of installed package `apk` (an app dir's `base.apk`) as its install
+    /// (or its last run) left it: `None` without a stamp, else the jar, whether it is current,
+    /// the shared libraries its stamp names, and whether it is partial.
+    pub fn installed(apk: &Path) -> Option<InstalledJar> {
+        let dir = apk
+            .parent()
+            .filter(|_| apk.file_name().is_some_and(|n| n == "base.apk"))?;
+        let recorded = fs::read_to_string(dir.join("classes.jar.stamp")).ok()?;
+        let libraries: Vec<String> = recorded
+            .lines()
+            .filter_map(|l| l.strip_prefix("library="))
+            .filter(|name| name.ends_with(".jar") && !name.contains('/'))
+            .map(str::to_owned)
+            .collect();
+        // The stamp holds the library jars' file names only.
+        let jars: Vec<PathBuf> = libraries.iter().map(PathBuf::from).collect();
+        let jar = AppJar::check(apk, dir, &jars).ok()?;
+        let partial = jar.path.with_extension("jar.partial").exists();
+        Some(InstalledJar {
+            path: jar.path,
+            current: jar.current,
+            libraries,
+            partial,
+        })
+    }
+
     /// Translates the APKs unless the jar is current, with `host` answering for non-app
     /// classes.
     pub fn update(&mut self, host: &JvmClassInfo) -> Result<()> {
@@ -88,6 +114,19 @@ impl AppJar {
         let stamp_path = self.path.with_extension("jar.stamp");
         if let Some(dir) = self.path.parent() {
             fs::create_dir_all(dir)?;
+        }
+        // One translation of the app dir at a time: `droiduin setup` translates microG's
+        // (`install::translate_installed`) while microG may start and translate it itself.
+        // The second one to get here finds the jar current.
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.path.with_extension("jar.lock"))?;
+        lock.lock()?;
+        if self.path.is_file() && fs::read_to_string(&stamp_path).is_ok_and(|s| s == self.stamp) {
+            self.current = true;
+            return Ok(());
         }
         // Write under a temporary name so an interrupted run never leaves a jar
         // that looks complete; the stamp is written last.
@@ -124,6 +163,19 @@ impl AppJar {
         self.current = true;
         Ok(())
     }
+}
+
+/// An installed package's translation, read by [`AppJar::installed`] for loaders of the
+/// package's code in other apps.
+pub(crate) struct InstalledJar {
+    pub path: PathBuf,
+    pub current: bool,
+    /// The file names of the shared library jars (beside framework.jar) it was translated
+    /// with: the package's loader sees them.
+    pub libraries: Vec<String>,
+    /// Whether it used classes it could not see (`classes.jar.partial`). A loader that sees
+    /// what the translation saw (the framework and `libraries`) can use it all the same.
+    pub partial: bool,
 }
 
 /// The cache stamp of `apk`'s translation.

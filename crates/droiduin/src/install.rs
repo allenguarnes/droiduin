@@ -36,6 +36,11 @@
 //!
 //! `droiduin desktop-entry <pkg>` (internal: the framework runs it when the app's dynamic
 //! shortcuts change) rewrites an installed app's desktop entry, if it has one.
+//!
+//! `droiduin translate-installed <pkg>` (internal: `setup` runs it for microG's packages)
+//! translates an installed package's code again unless current, as an install does: other
+//! apps load microG's code (Google's dynamite modules) from that one translation, so a
+//! translator update is done before any of them needs it.
 
 use std::{
     env, fs,
@@ -317,6 +322,37 @@ pub fn desktop_entry(args: &[String]) -> Result<()> {
     if fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
         desktop::write_entry(&path, &text)?;
     }
+    Ok(())
+}
+
+/// `droiduin translate-installed <package>`: see the module doc.
+pub fn translate_installed(args: &[String]) -> Result<()> {
+    let [package] = args else {
+        return Err(USAGE.into());
+    };
+    let prefix = Prefix::from_env()?;
+    let installed = packages::read(&prefix.packages_list())?
+        .into_iter()
+        .find(|p| &p.name == package)
+        .ok_or_else(|| format!("{package} is not installed"))?;
+    let base = PathBuf::from(&installed.apk);
+    let framework = prefix.system_framework();
+    let libraries = Manifest::read(&base)?.library_jars(&framework)?;
+    let app_dir = prefix.app_dir(package);
+    let mut jar = AppJar::check(&base, &app_dir, &libraries)?;
+    if jar.current {
+        return Ok(());
+    }
+    // Recorded with the old jar.
+    crate::cds::remove_caches(&app_dir, None);
+    let class_path = crate::run::class_path(&framework, &libraries);
+    let vm = app_vm(&framework, &class_path, None, Vec::new())?;
+    let t0 = std::time::Instant::now();
+    jar.update(&JvmClassInfo::with_vm(&vm, &class_path))?;
+    println!(
+        "Translated {package} for this version ({} s)",
+        t0.elapsed().as_secs()
+    );
     Ok(())
 }
 

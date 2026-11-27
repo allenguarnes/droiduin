@@ -4,8 +4,9 @@
 //! `PackageInstaller`, through the sandbox host when sandboxed (which checks them), else
 //! with the same checks here (`crate::install::install_for`); whether microG's package
 //! came from the hub's Components page, for its signature rule; and the package of a uid,
-//! for a provider's `getCallingPackage` in a call from another app; and the app's own App
-//! Link states (`system::domains`), for its `DomainVerificationManager`.
+//! for a provider's `getCallingPackage` in a call from another app; the app's own App
+//! Link states (`system::domains`), for its `DomainVerificationManager`; and a package's
+//! install-time translation, for the loader of its code in another app.
 
 use std::{ffi::c_void, path::Path, ptr, sync::OnceLock};
 
@@ -16,7 +17,9 @@ use jni::{
 };
 use prefix::Prefix;
 
-use crate::{Result, install, live_settings, manifest::Manifest, sandbox, visibility};
+use crate::{
+    Result, install, live_settings, manifest::Manifest, sandbox, translate::AppJar, visibility,
+};
 
 const INSTALLED_PACKAGES: &str = "droiduin/app/InstalledPackages";
 
@@ -60,6 +63,11 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 "nativeLinkStates",
                 "(Ljava/lang/String;[Ljava/lang/String;)[I",
                 link_states as *mut c_void,
+            ),
+            method(
+                "nativeInstalledCode",
+                "(Ljava/lang/String;)[Ljava/lang/String;",
+                installed_code as *mut c_void,
             ),
             method(
                 "nativePackageForUid",
@@ -107,15 +115,48 @@ extern "system" fn visible(mut env: JNIEnv, _: JClass, apk: JString) -> jobjectA
         .zip(&uids)
         .flat_map(|(p, uid)| [p.name.as_str(), p.apk.as_str(), uid.as_str()])
         .collect();
+    string_array(&mut env, &flat)
+}
+
+/// A `String[]` of `items`, or null when it can't be made.
+fn string_array(env: &mut JNIEnv, items: &[&str]) -> jobjectArray {
     let result = (|| {
-        let out = env.new_object_array(flat.len() as jsize, "java/lang/String", JObject::null())?;
-        for (i, s) in flat.iter().enumerate() {
+        let out =
+            env.new_object_array(items.len() as jsize, "java/lang/String", JObject::null())?;
+        for (i, s) in items.iter().enumerate() {
             let s = env.new_string(s)?;
             env.set_object_array_element(&out, i as jsize, s)?;
         }
         jni::errors::Result::Ok(out.into_raw())
     })();
     result.unwrap_or(ptr::null_mut())
+}
+
+/// `nativeInstalledCode(apk)`: for installed package `apk` (its `base.apk`), the install-time
+/// jar of its code (empty when not current: a translator update it has not been translated
+/// for yet) and the file names of the shared library jars it was translated with; null
+/// without a translation. A loader of the package's code under the framework and those
+/// libraries sees what the translation saw, so it uses the jar even when partial, rather
+/// than translating the package again in every app that loads its code (microG's: 38,000
+/// classes, 120 MB).
+extern "system" fn installed_code(mut env: JNIEnv, _: JClass, apk: JString) -> jobjectArray {
+    let t0 = std::time::Instant::now();
+    let Some(jar) = string(&mut env, &apk).and_then(|a| AppJar::installed(Path::new(&a))) else {
+        return ptr::null_mut();
+    };
+    let path = match jar.current {
+        true => jar.path.to_string_lossy(),
+        false => "".into(),
+    };
+    if crate::run::verbose() && jar.current {
+        eprintln!(
+            "I/droiduin: dex load {path} installed, {} us",
+            t0.elapsed().as_micros()
+        );
+    }
+    let mut items = vec![path.as_ref()];
+    items.extend(jar.libraries.iter().map(String::as_str));
+    string_array(&mut env, &items)
 }
 
 /// `nativeLinkStates(package, hosts)`: whether the user lets installed `package` open web
