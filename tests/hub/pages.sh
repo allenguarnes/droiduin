@@ -15,7 +15,8 @@
 # the order are kept in settings.toml.
 #
 # The Privacy page jumps to a section from the sidebar. The accent color colors the hub in
-# both modes, until "Use accent color" is turned off.
+# both modes, until "Use accent color" is turned off. A slider shows its value while dragged
+# and writes the setting on release.
 #
 # Also checks the version: `droiduin-hub --version` says what `droiduin --version` does,
 # the workspace version with the short commit after it in a git checkout.
@@ -177,4 +178,28 @@ target/debug/wl-inject --size 1100x700 --log "$root/accent.log" --script "$root/
     exit 1
 }
 grep -qF 'hub_accent = "off"' "$settings" || { echo "FAIL: settings.toml lacks hub_accent" >&2; exit 1; }
+# A slider shows its value while dragged (the screenshot, mid-drag: 5.0×) and writes the
+# setting once, on release. The Window animation scale's thumb is at (771,212).
+printf '[droiduin]\nnight_mode = "light"\n' > "$settings"
+cat > "$root/drag.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait 800
+down 771 212
+move 800 212
+move 830 212
+move 850 212
+wait 400
+screenshot $shots/slider-dragging.png
+up
+wait-log "^hub: settings saved: .*window_animation_scale: 5.0"
+EOF
+# shellcheck disable=SC2086 # hub_env is a list of assignments
+target/debug/wl-inject --size 1100x700 --log "$root/drag.log" --script "$root/drag.steps" -- \
+    env $hub_env target/debug/droiduin-hub --page developer || {
+    echo "FAIL: wl-inject failed (drag); hub log:" >&2
+    grep '^hub:\|panicked' "$root/drag.log" >&2 || true
+    exit 1
+}
+[ "$(grep -c '^hub: settings saved' "$root/drag.log")" = 1 ] ||
+    { echo "FAIL: the slider wrote the setting more than once" >&2; exit 1; }
 echo "ok: hub pages ($shots)"

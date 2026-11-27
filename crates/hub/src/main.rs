@@ -547,7 +547,9 @@ fn main() {
             let first = std::mem::take(&mut *pending.borrow_mut());
             hub.update(cx, |hub, cx| {
                 hub.apply(first, cx);
-                hub.show(hub.page, cx);
+                // Without a page asked for (no `show` yet): the Apps page.
+                let on_apps = hub.page == Page::Apps;
+                hub.apps.update(cx, |p, cx| p.set_shown(on_apps, cx));
             });
             window.on_next_frame(move |_, _| {
                 eprintln!("hub: first frame after {:?}", started.elapsed());
