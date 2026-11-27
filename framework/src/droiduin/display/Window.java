@@ -95,9 +95,15 @@ public final class Window extends Surface implements FrameSink {
     private static final long HIDDEN_UNPACED_FRAME_MS = 1000;
     /**
      * A frame callback sooner than this share of the output's refresh period after the last
-     * frame came without the compositor waiting for a refresh (KWin can answer at once for a
-     * window it doesn't show): that frame waits for the period, as Android's vsync never
-     * runs frames faster than the display refreshes.
+     * display-paced frame ({@link #mPacedNanos}) came without the compositor waiting for a
+     * refresh (KWin can answer at once for a window it doesn't show): that frame waits for the
+     * period, as Android's vsync never runs frames faster than the display refreshes. Measured
+     * from paced frames, not from any frame: a frame run without a callback (after one that
+     * drew nothing, or after idle) starts anywhere in the refresh period, and its callback,
+     * at the next refresh, used to count as early when that came soon after it. The frame then
+     * waited a period from its own start, so every frame after it kept the same phase: in a
+     * scroll begun from idle, frames started up to a whole period after the refresh, which
+     * left them that much less time before the next one (and added it to the latency).
      */
     private static final double EARLY_SHARE = 0.75;
 
@@ -132,7 +138,13 @@ public final class Window extends Surface implements FrameSink {
     private boolean mWanted;
     private boolean mUnpacedPosted;
     private long mLastFrameMs;
-    private long mLastFrameNanos;
+    /**
+     * When the last frame paced by the display began: one a frame callback ran, or one an early
+     * callback deferred to the refresh period after the paced frame before it. 0: none yet.
+     */
+    private long mPacedNanos;
+    /** The posted {@link #mUnpacedFrame} is an early callback's deferred frame. */
+    private boolean mDeferred;
     /** Frame callbacks answered early in a row ({@link #EARLY_SHARE}); logged once at 60. */
     private int mEarly;
     private boolean mEarlyLogged;
@@ -180,6 +192,10 @@ public final class Window extends Surface implements FrameSink {
         @Override
         public void run() {
             mUnpacedPosted = false;
+            if (mDeferred) {
+                mDeferred = false;
+                mPacedNanos = System.nanoTime();
+            }
             runFrame();
         }
     };
@@ -791,12 +807,12 @@ public final class Window extends Surface implements FrameSink {
         }
         mWanted = false;
         if (mUnpacedPosted) {
+            mDeferred = false;
             mHandler.removeCallbacks(mUnpacedFrame);
             mUnpacedPosted = false;
         }
         mLastFrameMs = SystemClock.uptimeMillis();
         final long start = System.nanoTime();
-        mLastFrameNanos = start;
         Frames.doFrame(start);
         if (mCallbackPending) {
             long took = System.nanoTime() - start;
@@ -859,8 +875,8 @@ public final class Window extends Surface implements FrameSink {
         }
         mCallbackPending = false;
         long period = Output.periodNanos();
-        long early = mLastFrameNanos + (long) (period * EARLY_SHARE) - System.nanoTime();
-        if (mLastFrameNanos != 0 && early > 0) {
+        long now = System.nanoTime();
+        if (mPacedNanos != 0 && now - mPacedNanos < (long) (period * EARLY_SHARE)) {
             if (++mEarly >= 60 && !mEarlyLogged) {
                 mEarlyLogged = true;
                 if (Log.DIAGNOSTICS) {
@@ -871,12 +887,14 @@ public final class Window extends Surface implements FrameSink {
             }
             if (!mUnpacedPosted) {
                 mUnpacedPosted = true;
+                mDeferred = true;
                 mHandler.postAtTime(mUnpacedFrame, SystemClock.uptimeMillis()
-                        + Math.max(1, (mLastFrameNanos + period - System.nanoTime()) / 1_000_000));
+                        + Math.max(1, (mPacedNanos + period - now) / 1_000_000));
             }
             return;
         }
         mEarly = 0;
+        mPacedNanos = now;
         runFrame();
     }
 
@@ -902,6 +920,7 @@ public final class Window extends Surface implements FrameSink {
             // Shown again: the next frame comes at the display rate, not the hidden one's.
             mHandler.removeCallbacks(mUnpacedFrame);
             mUnpacedPosted = false;
+            mDeferred = false;
             maybeRunUnpaced();
         }
         if (mVisibilityCallback != null) {
