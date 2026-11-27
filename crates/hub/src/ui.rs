@@ -1,6 +1,7 @@
 //! The hub's visual system, shared by every page: the scrolling [`Page`] with its title, a
 //! [`section`] (heading and a short description) or a [`CollapsedSection`], a [`Card`] of setting [`Row`]s, the
-//! [`segmented`] choice, the [`menu_button`] choice, the [`AppIcon`], the [`full_logs_row`]
+//! [`segmented`] choice, the [`menu_button`] choice, the [`slider`] with its value, the
+//! [`AppIcon`], the [`full_logs_row`]
 //! (on two pages), and the icons the hub draws ([`Assets`]). Pages build from these instead of styling their
 //! own, so spacing, type sizes and colors (all from the theme) match across pages and themes.
 //!
@@ -14,9 +15,9 @@
 //!   right edge; when the window is too narrow for both, the control wraps under the label.
 
 use gpui::{
-    Anchor, AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement,
-    Pixels, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, div, img, prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, App, ElementId, Entity, InteractiveElement as _, IntoElement,
+    ParentElement, Pixels, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, img, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
@@ -24,6 +25,7 @@ use gpui_component::{
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
     scroll::ScrollableElement as _,
+    slider::{Slider, SliderState},
     switch::Switch,
     v_flex,
 };
@@ -32,11 +34,11 @@ use settings::TimeFormat;
 
 use crate::paths;
 
-gpui_kit_assets::icon_assets!(ExtraIcons, [Speech, CircleStop]);
+gpui_kit_assets::icon_assets!(ExtraIcons, [Speech, CircleStop, LayoutList, LayoutGrid]);
 
 /// The hub's assets: gpui-component's default icons, plus the few others the hub uses
-/// (`gpui_kit_assets::IconName::{Speech, CircleStop}`), so the full catalog stays out of the
-/// binary.
+/// (`gpui_kit_assets::IconName::{Speech, CircleStop, LayoutList, LayoutGrid}`), so the full
+/// catalog stays out of the binary.
 pub struct Assets;
 
 impl gpui::AssetSource for Assets {
@@ -357,6 +359,21 @@ impl RenderOnce for Card {
     }
 }
 
+/// What a card shows when it has nothing to list: an icon over a short message, centered.
+pub fn empty(icon: impl Into<Icon>, message: impl Into<SharedString>, cx: &App) -> gpui::Div {
+    v_flex()
+        .items_center()
+        .gap_2()
+        .px_4()
+        .py_8()
+        .child(
+            Icon::new(icon)
+                .size_6()
+                .text_color(cx.theme().muted_foreground),
+        )
+        .child(muted(message, cx).text_center())
+}
+
 /// Content padded like a row, for a card's part that is not a setting (a group of radio
 /// buttons, a note).
 pub fn block(content: impl IntoElement) -> gpui::Div {
@@ -501,6 +518,33 @@ pub fn menu_button(
             }
             menu
         })
+}
+
+/// How wide a slider in a row is.
+const SLIDER_WIDTH: Pixels = px(200.);
+
+/// A slider with its value after it, as `show` writes it. The value is the slider's own, so
+/// it follows the thumb while it is dragged; the page re-renders on the slider's
+/// `SliderEvent::Change` and writes the setting on `Release`.
+pub fn slider(
+    state: &Entity<SliderState>,
+    label: &'static str,
+    show: impl Fn(f32) -> String,
+    cx: &App,
+) -> gpui::Div {
+    h_flex()
+        .gap_3()
+        .child(
+            Slider::new(state)
+                .accessibility_label(label)
+                .w(SLIDER_WIDTH),
+        )
+        .child(
+            div()
+                .w(px(44.))
+                .text_sm()
+                .child(show(state.read(cx).value().start())),
+        )
 }
 
 /// An installed app's icon at `size` px, or, when it has none (an add-on), its label's

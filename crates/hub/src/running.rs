@@ -4,8 +4,8 @@
 //! work still running, as for the run that records the AOT cache), or crashed the last time
 //! it ran, with why (`prefix::last_exit`, recorded by the run that started it).
 //!
-//! The states refresh every [`REFRESH`]: per app, one lock tried and one `stat` of its exit
-//! record. A launch from the hub is watched closer, by a thread that reaps its `droiduin run`
+//! The states refresh every [`REFRESH`] while the Apps page shows (`apps`): per app, one
+//! lock tried and one `stat` of its exit record. A launch from the hub is watched closer, by a thread that reaps its `droiduin run`
 //! process and, until the first frame is on screen, looks for that in the app's new log
 //! every [`POLL`] (at most [`SHOWN_WITHIN`]; an app that shows nothing by then counts as
 //! running).
@@ -203,7 +203,7 @@ fn launch(prefix: &Prefix, package: &str) -> async_channel::Receiver<Launch> {
         Ok(child) => child,
         Err(e) => {
             eprintln!("hub: launching {package} failed: {e}");
-            let error = Some(format!("Couldn't start droiduin: {e}"));
+            let error = Some(format!("Couldn't start the app: {e}"));
             _ = tx.try_send(Launch::Ended(ExitStatus::from_raw(1 << 8), error));
             return rx;
         }

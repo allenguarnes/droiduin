@@ -26,6 +26,7 @@ use settings::{Grant, Group, NewRequests, Place};
 use crate::{
     prefs::Prefs,
     sandbox,
+    toc::Toc,
     ui::{self, AppIcon, Card, Page, Row},
 };
 
@@ -157,10 +158,16 @@ pub struct PrivacyPage {
     coordinates: Entity<InputState>,
     /// Why the typed place was not taken, if it wasn't.
     place_error: Option<SharedString>,
+    toc: Toc,
     _subscriptions: Vec<Subscription>,
 }
 
 impl PrivacyPage {
+    /// The page's sections, for the sidebar.
+    pub fn toc(&self) -> &Toc {
+        &self.toc
+    }
+
     pub fn new(
         prefix: prefix::Prefix,
         prefs: Entity<Prefs>,
@@ -188,6 +195,13 @@ impl PrivacyPage {
             }
         };
         PrivacyPage {
+            toc: Toc::new(&[
+                "New requests",
+                "Custom location",
+                "Permissions",
+                "Storage",
+                "Device identity",
+            ]),
             _subscriptions: vec![
                 cx.observe(&prefs, |_, _, cx| cx.notify()),
                 cx.subscribe_in(&place_name, window, on_enter),
@@ -324,66 +338,77 @@ impl Render for PrivacyPage {
             )
         });
 
+        let toc = &self.toc;
         Page::new("privacy-page", "Privacy")
+            .scroll(toc.scroll())
             .description(
                 "Allowed privately, an app works as if allowed, but sees made-up data you \
                  control instead of yours.",
             )
             .children(sandbox::status_note(&self.prefix))
             .child(
-                ui::section(
-                    "New permission requests",
-                    "What an app gets the first time it asks for a permission such as your \
+                toc.section(
+                    0,
+                    ui::section(
+                        "New permission requests",
+                        "What an app gets the first time it asks for a permission such as your \
                      location or contacts.",
-                    cx,
-                )
-                .child(
-                    Card::new().child(ui::block(
-                        RadioGroup::vertical("new-requests")
-                            .children(NEW_REQUESTS.map(|(_, l)| Radio::new(l).label(l)))
-                            .selected_index(
-                                NEW_REQUESTS
-                                    .iter()
-                                    .position(|(v, _)| *v == perms.new_requests),
-                            )
-                            .on_click(cx.listener(|this, i: &usize, _, cx| {
-                                let v = NEW_REQUESTS[*i].0;
-                                eprintln!("hub: new requests {}", v.key());
-                                this.prefs.update(cx, |p, cx| {
-                                    p.edit_permissions(cx, |ps| ps.new_requests = v)
-                                });
-                            })),
-                    )),
-                ),
-            )
-            .child(
-                ui::section(
-                    "Custom location",
-                    format!(
-                        "Apps you allow privately see this place instead of where you are: \
-                         {} ({:.4}, {:.4}).",
-                        place.name, place.latitude, place.longitude
+                        cx,
+                    )
+                    .child(
+                        Card::new().child(ui::block(
+                            RadioGroup::vertical("new-requests")
+                                .children(NEW_REQUESTS.map(|(_, l)| Radio::new(l).label(l)))
+                                .selected_index(
+                                    NEW_REQUESTS
+                                        .iter()
+                                        .position(|(v, _)| *v == perms.new_requests),
+                                )
+                                .on_click(cx.listener(|this, i: &usize, _, cx| {
+                                    let v = NEW_REQUESTS[*i].0;
+                                    eprintln!("hub: new requests {}", v.key());
+                                    this.prefs.update(cx, |p, cx| {
+                                        p.edit_permissions(cx, |ps| ps.new_requests = v)
+                                    });
+                                })),
+                        )),
                     ),
-                    cx,
-                )
-                .child(
-                    Card::new()
-                        .child(ui::block(presets))
-                        .child(ui::block(typed)),
                 ),
             )
             .child(
-                ui::section(
-                    "Permissions",
-                    "Each permission and the apps that use it. Permissions with nothing real \
+                toc.section(
+                    1,
+                    ui::section(
+                        "Custom location",
+                        format!(
+                            "Apps you allow privately see this place instead of where you are: \
+                         {} ({:.4}, {:.4}).",
+                            place.name, place.latitude, place.longitude
+                        ),
+                        cx,
+                    )
+                    .child(
+                        Card::new()
+                            .child(ui::block(presets))
+                            .child(ui::block(typed)),
+                    ),
+                ),
+            )
+            .child(
+                toc.section(
+                    2,
+                    ui::section(
+                        "Permissions",
+                        "Each permission and the apps that use it. Permissions with nothing real \
                      to share on a desktop (phone, SMS, sensors, ...) can only be allowed \
                      privately.",
-                    cx,
-                )
-                .child(v_flex().gap_4().children(groups)),
+                        cx,
+                    )
+                    .child(v_flex().gap_4().children(groups)),
+                ),
             )
-            .child(sandbox::storage_section(&self.prefs, cx))
-            .child(crate::device::default_section(&self.prefs, cx))
+            .child(toc.section(3, sandbox::storage_section(&self.prefs, cx)))
+            .child(toc.section(4, crate::device::default_section(&self.prefs, cx)))
     }
 }
 

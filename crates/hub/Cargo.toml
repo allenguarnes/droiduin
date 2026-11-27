@@ -5,6 +5,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
+# The version `droiduin --version` shows (with the commit, in a git checkout).
+build = "../droiduin/build.rs"
 
 [[bin]]
 name = "droiduin-hub"

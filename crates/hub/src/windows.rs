@@ -24,6 +24,7 @@ use settings::{PresetKind, SizeMode, TitleBar, WindowPresets, window::parse_size
 
 use crate::{
     prefs::Prefs,
+    toc::Toc,
     ui::{self, Card, Page, Row},
     window_presets::{PresetList, value_error},
 };
@@ -232,10 +233,16 @@ pub struct WindowsPage {
     /// Custom is picked for the default size but no valid size typed yet.
     custom: bool,
     error: Option<SharedString>,
+    toc: Toc,
     _subscriptions: Vec<Subscription>,
 }
 
 impl WindowsPage {
+    /// The page's sections, for the sidebar.
+    pub fn toc(&self) -> &Toc {
+        &self.toc
+    }
+
     pub fn new(
         prefix: prefix::Prefix,
         prefs: Entity<Prefs>,
@@ -265,6 +272,7 @@ impl WindowsPage {
         let sizes = cx.new(|cx| PresetList::new(prefs.clone(), PresetKind::Size, window, cx));
         let ratios = cx.new(|cx| PresetList::new(prefs.clone(), PresetKind::Ratio, window, cx));
         WindowsPage {
+            toc: Toc::new(&["New windows", "Sizes", "Ratios", "Back"]),
             _subscriptions: vec![
                 cx.observe(&prefs, |_, _, cx| cx.notify()),
                 cx.subscribe_in(&width, window, on_enter),
@@ -540,32 +548,40 @@ impl Render for WindowsPage {
                 ),
             );
         }
+        let toc = &self.toc;
         Page::new("windows-page", "Windows")
+            .scroll(toc.scroll())
             .description(
                 "How app windows look and behave. An app's own size mode, set on its page or \
                  in its title bar, comes first, then the size mode here; a window that isn't \
                  locked to a size opens at the size it last had, else the default size.",
             )
             .child(
-                ui::section("New windows", NEXT_START, cx).child(
-                    Card::new()
-                        .child(size_row)
-                        .child(mode_row)
-                        .child(remember)
-                        .child(title_bar)
-                        .child(reset_row),
+                toc.section(
+                    0,
+                    ui::section("New windows", NEXT_START, cx).child(
+                        Card::new()
+                            .child(size_row)
+                            .child(mode_row)
+                            .child(remember)
+                            .child(title_bar)
+                            .child(reset_row),
+                    ),
                 ),
             )
-            .child(self.sizes.clone())
-            .child(self.ratios.clone())
+            .child(toc.section(1, self.sizes.clone()))
+            .child(toc.section(2, self.ratios.clone()))
             .child(
-                ui::section(
-                    "Back",
-                    "Besides the title bar's Back button, these work as Android's Back. \
+                toc.section(
+                    3,
+                    ui::section(
+                        "Back",
+                        "Besides the title bar's Back button, these work as Android's Back. \
                      Changes apply at once.",
-                    cx,
-                )
-                .child(back),
+                        cx,
+                    )
+                    .child(back),
+                ),
             )
     }
 }

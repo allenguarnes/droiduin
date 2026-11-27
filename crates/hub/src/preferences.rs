@@ -10,7 +10,7 @@ use gpui_component::{
     ActiveTheme as _, Sizable as _,
     color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
     h_flex,
-    slider::{Slider, SliderEvent, SliderState},
+    slider::{SliderEvent, SliderState},
     switch::Switch,
     v_flex,
 };
@@ -34,7 +34,8 @@ fn rgb24(color: Hsla) -> u32 {
     byte(c.r) << 16 | byte(c.g) << 8 | byte(c.b)
 }
 
-/// A slider writing a `Pref<f32>`-like value to the store on release.
+/// A slider writing a `Pref<f32>`-like value to the store on release; the page re-renders
+/// while it is dragged, for the value shown beside it.
 fn slider<T: 'static>(
     prefs: &Entity<Prefs>,
     range: (f32, f32, f32),
@@ -51,8 +52,9 @@ fn slider<T: 'static>(
             .default_value(value)
     });
     let prefs = prefs.clone();
-    let sub = cx.subscribe(&state, move |_, _, e: &SliderEvent, cx| {
-        if let SliderEvent::Release(v) = e {
+    let sub = cx.subscribe(&state, move |_, _, e: &SliderEvent, cx| match e {
+        SliderEvent::Change(_) => cx.notify(),
+        SliderEvent::Release(v) => {
             let v = v.start();
             prefs.update(cx, |p, cx| p.edit(cx, |s| write(s, v)));
         }
@@ -66,21 +68,6 @@ const NIGHT_OPTIONS: [(Pref<NightMode>, &str, &str); 3] = [
     (Pref::Set(NightMode::Light), "night-light", "Light"),
     (Pref::Set(NightMode::Dark), "night-dark", "Dark"),
 ];
-
-/// How wide a slider in a row is.
-const SLIDER_WIDTH: f32 = 200.;
-
-/// A slider in a row, with its value after it.
-fn slider_control(state: &Entity<SliderState>, label: &'static str, value: String) -> gpui::Div {
-    h_flex()
-        .gap_3()
-        .child(
-            Slider::new(state)
-                .accessibility_label(label)
-                .w(px(SLIDER_WIDTH)),
-        )
-        .child(div().w(px(44.)).text_sm().child(value))
-}
 
 /// A "Match desktop" switch.
 fn follow_switch(id: &'static str, label: &'static str, on: bool) -> Switch {
@@ -231,20 +218,23 @@ impl Render for AppearancePage {
                     .child(
                         Row::new("Font size")
                             .description(format!(
-                                "Size of text in apps: {:.2}×. Your desktop: {}.",
-                                eff.font_scale,
+                                "Size of text in apps. Your desktop: {}.",
                                 host.font_scale
                                     .map_or(NOT_DETECTED.into(), |s| format!("{s:.2}×"))
                             ))
                             .control(
                                 h_flex()
                                     .gap_4()
-                                    .when(!font_follow, |d| {
-                                        d.child(
-                                            Slider::new(&self.font_scale)
-                                                .accessibility_label("Font size")
-                                                .w(px(SLIDER_WIDTH)),
-                                        )
+                                    .child(match font_follow {
+                                        true => {
+                                            div().text_sm().child(format!("{:.2}×", eff.font_scale))
+                                        }
+                                        false => ui::slider(
+                                            &self.font_scale,
+                                            "Font size",
+                                            |v| format!("{v:.2}×"),
+                                            cx,
+                                        ),
                                     })
                                     .child(
                                         follow_switch("font-follow", "Font size", font_follow)
@@ -261,6 +251,27 @@ impl Render for AppearancePage {
                                     ),
                             ),
                     ),
+            )
+            .child(
+                ui::section("Droiduin Hub", "How this window looks.", cx).child(
+                    Card::new().child(
+                        Row::new("Use accent color")
+                            .description(
+                                "Buttons, switches, sliders and selections here take the \
+                                 accent color above. Off: black and gray.",
+                            )
+                            .control(
+                                Switch::new("hub-accent")
+                                    .accessibility_label("Use accent color")
+                                    .checked(crate::theme::uses_accent(store))
+                                    .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                        let on = *on;
+                                        eprintln!("hub: use accent color = {on}");
+                                        this.edit(cx, |s| crate::theme::set_uses_accent(s, on));
+                                    })),
+                            ),
+                    ),
+                ),
             )
     }
 }
@@ -343,14 +354,14 @@ impl Render for DeveloperPage {
             .animation_scale
             .map_or(NOT_DETECTED.into(), |s| format!("{s:.1}×"));
         let renderer = eff.renderer;
-        let density = eff.density_factor;
         let full_logs_until = p.store().full_logs_until();
         let time_format = eff.time_format;
         let scales = SCALES.iter().zip(&self.scales).map(|(scale, state)| {
-            Row::new(scale.title).control(slider_control(
+            Row::new(scale.title).control(ui::slider(
                 state,
                 scale.title,
-                format!("{:.1}×", (scale.value)(eff)),
+                |v| format!("{v:.1}×"),
+                cx,
             ))
         });
         let prefs = self.prefs.clone();
@@ -386,10 +397,11 @@ impl Render for DeveloperPage {
                         .child(
                             Row::new("Display size")
                                 .description("Larger values make everything in apps bigger.")
-                                .control(slider_control(
+                                .control(ui::slider(
                                     &self.density,
                                     "Display size",
-                                    format!("{density:.2}×"),
+                                    |v| format!("{v:.2}×"),
+                                    cx,
                                 )),
                         ),
                 ),

@@ -4,11 +4,11 @@
 //! Privacy (`privacy`: runtime permission defaults, the custom location, apps per
 //! permission), Links (`links`: schemes several apps open, and the desktop's default for
 //! each), Appearance and Developer (`preferences`), Windows (`windows`: the size app windows
-//! open at), Speech (`tts`: text-to-speech engines and voices), Components (`components`:
-//! the parts downloaded separately: the WebView engine, Natural voices and microG), Google
-//! Play services (`play_services`: microG's accounts and settings; in the sidebar only while
-//! microG is installed), About (`about`).
-//! The theme follows the effective night mode and font scale. Speech's "Get Natural voices"
+//! open at), Speech (`tts`: text-to-speech engines and voices), Google Play services
+//! (`play_services`: microG's accounts and settings; in the sidebar only while microG is
+//! installed), Developer, Components (`components`: the parts downloaded separately: the
+//! WebView engine, Natural voices and microG), About (`about`).
+//! The theme follows the effective night mode, font scale and accent color (`theme`). Speech's "Get Natural voices"
 //! opens Components at Natural voices, and installing or removing them updates Speech.
 //!
 //! `droiduin-hub --install APK` opens the hub and installs `APK` as if it had been picked
@@ -21,12 +21,15 @@
 //! `components:natural`) arrive this way. `--install` without an APK (the desktop entry's
 //! `--install %f` launched from the menu) opens the hub.
 //!
+//! `droiduin-hub --version` prints the version `droiduin --version` does.
+//!
 //! One hub per prefix (`prefix::instance`, `hub.sock` in the prefix): a later `droiduin-hub`
 //! hands its arguments to the running one, which installs and switches page as if it had been
 //! started with them, raises its window, and exits.
 
 mod about;
 mod ago;
+mod app_list;
 mod apps;
 mod brand;
 mod components;
@@ -45,6 +48,8 @@ mod prefs;
 mod privacy;
 mod running;
 mod sandbox;
+mod theme;
+mod toc;
 mod tts;
 mod ui;
 mod window_presets;
@@ -58,9 +63,8 @@ use gpui::{
 };
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, Root, Theme, ThemeMode, h_flex,
-    sidebar::{Sidebar, SidebarMenu, SidebarMenuItem},
+    sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem},
 };
-use settings::NightMode;
 
 use crate::{
     about::AboutPage,
@@ -76,6 +80,8 @@ use crate::{
     tts::{GetNaturalVoices, SpeechPage},
     windows::WindowsPage,
 };
+
+include!(concat!(env!("OUT_DIR"), "/version.rs"));
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Page {
@@ -93,6 +99,7 @@ enum Page {
 }
 
 impl Page {
+    /// The sidebar's order.
     const ALL: [Page; 11] = [
         Page::Apps,
         Page::Monitor,
@@ -101,9 +108,9 @@ impl Page {
         Page::Appearance,
         Page::Windows,
         Page::Speech,
+        Page::PlayServices,
         Page::Developer,
         Page::Components,
-        Page::PlayServices,
         Page::About,
     ];
 
@@ -178,6 +185,16 @@ impl Hub {
         self.show(page, cx);
     }
 
+    /// `page`'s sections, listed under it in the sidebar, for a page that has them.
+    fn toc<'a>(&self, page: Page, cx: &'a App) -> Option<&'a toc::Toc> {
+        match page {
+            Page::Privacy => Some(self.privacy.read(cx).toc()),
+            Page::Windows => Some(self.windows.read(cx).toc()),
+            Page::Components => Some(self.components.read(cx).toc()),
+            _ => None,
+        }
+    }
+
     /// Whether `page` is offered: Google Play services only while microG is installed.
     fn offers(&self, page: Page, cx: &App) -> bool {
         page != Page::PlayServices || self.components.read(cx).microg_installed()
@@ -199,6 +216,8 @@ impl Hub {
         }
         self.monitor
             .update(cx, |p, cx| p.set_shown(page == Page::Monitor, cx));
+        self.apps
+            .update(cx, |p, cx| p.set_shown(page == Page::Apps, cx));
         if self.page != page {
             eprintln!("hub: page {}", page.title());
             self.page = page;
@@ -217,23 +236,46 @@ impl Render for Hub {
         let menu = SidebarMenu::new().children(
             pages
                 .map(|page| {
-                    SidebarMenuItem::new(page.title())
+                    let item = SidebarMenuItem::new(page.title())
                         .icon(page.icon())
                         .active(self.page == page)
                         .on_click(cx.listener(move |hub, _, window, cx| {
-                            // Apps again, from an app's page: back to the list.
-                            if hub.page == page && page == Page::Apps {
-                                hub.apps.update(cx, |p, cx| p.show_list(cx));
-                                draw_now(window, cx);
-                            }
-                            if hub.page != page {
+                            if hub.page == page {
+                                // Apps again, from an app's page: back to the list; a page
+                                // with sections: back to its top.
+                                if page == Page::Apps {
+                                    hub.apps.update(cx, |p, cx| p.show_list(cx));
+                                }
+                                if let Some(toc) = hub.toc(page, cx) {
+                                    toc.jump(0, window);
+                                }
+                            } else {
                                 hub.show(page, cx);
-                                draw_now(window, cx);
                             }
-                        }))
+                            draw_now(window, cx);
+                        }));
+                    // The page's sections under it while it shows: one level only.
+                    match self.toc(page, cx).filter(|_| self.page == page) {
+                        Some(toc) => {
+                            let current = toc.current();
+                            item.default_open(true)
+                                .children(toc.titles().iter().enumerate().map(|(i, title)| {
+                                    SidebarMenuItem::new(*title).active(i == current).on_click(
+                                        cx.listener(move |hub, _, window, cx| {
+                                            if let Some(toc) = hub.toc(page, cx) {
+                                                toc.jump(i, window);
+                                            }
+                                        }),
+                                    )
+                                }))
+                        }
+                        None => item,
+                    }
                 })
                 .collect::<Vec<_>>(),
         );
+        // A narrow window keeps the sidebar to its icons, leaving the page room.
+        let narrow = window.viewport_size().width < NARROW;
         let content = match self.page {
             Page::Apps => self.apps.clone().into_any_element(),
             Page::Monitor => self.monitor.clone().into_any_element(),
@@ -253,18 +295,20 @@ impl Render for Hub {
             .text_color(cx.theme().foreground)
             .child(
                 Sidebar::new("nav")
-                    .collapsible(false)
-                    .header(div().p_2().child(brand::logo(
-                        Logo::Horizontal,
-                        size(px(139.), px(20.)),
-                        window,
-                        cx,
-                    )))
+                    .collapsible(SidebarCollapsible::Icon)
+                    .collapsed(narrow)
+                    .header(div().p_2().child(match narrow {
+                        true => brand::logo(Logo::Mascot, size(px(16.), px(16.)), window, cx),
+                        false => brand::logo(Logo::Horizontal, size(px(139.), px(20.)), window, cx),
+                    }))
                     .child(menu),
             )
             .child(div().flex_1().h_full().overflow_hidden().child(content))
     }
 }
+
+/// Below this window width, the sidebar shows only its icons.
+const NARROW: Pixels = px(800.);
 
 /// Lays out the window again as soon as the current event is handled, instead of at the
 /// next frame callback.
@@ -277,30 +321,7 @@ fn draw_now(window: &Window, cx: &mut App) {
     window.defer(cx, |window, cx| window.draw(cx).clear(cx));
 }
 
-/// The theme's unscaled text sizes (body, monospace), taken before the first scaling.
-#[derive(Clone, Copy)]
-struct BaseFontSizes(Pixels, Pixels);
-
-/// Follows the effective night mode and font scale. gpui-component sizes the window's rem
-/// from the theme's font size, so the scale applies to all text and the rem-based spacing
-/// around it.
-fn apply_theme(prefs: &Entity<Prefs>, base: BaseFontSizes, cx: &mut App) {
-    let effective = prefs.read(cx).effective();
-    let mode = match effective.night_mode {
-        NightMode::Light => ThemeMode::Light,
-        NightMode::Dark => ThemeMode::Dark,
-    };
-    let scale = effective.font_scale;
-    if cx.theme().mode != mode {
-        Theme::change(mode, None, cx);
-    }
-    let sizes = (base.0 * scale, base.1 * scale);
-    if (cx.theme().font_size, cx.theme().mono_font_size) != sizes {
-        Theme::update(cx, |theme| (theme.font_size, theme.mono_font_size) = sizes);
-    }
-}
-
-const USAGE: &str = "usage: droiduin-hub [--install APK] \
+const USAGE: &str = "usage: droiduin-hub --version | [--install APK] \
     [--page apps|app:<package>|monitor|privacy|links|preferences|windows|speech|developer|components|components:<entry>|play-services|about]";
 
 /// What the command line asks for.
@@ -415,12 +436,20 @@ fn serve(primary: prefix::instance::Primary) -> async_channel::Receiver<Args> {
 
 fn main() {
     let started = std::time::Instant::now();
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == "--version" || a == "-V")
+    {
+        println!("droiduin-hub {VERSION}");
+        return;
+    }
     // Before GPUI's renderer (wgpu: Vulkan, and GL over EGL) loads any driver; the apps the
     // hub starts inherit it.
     // SAFETY: no other thread runs yet.
     if let Some(gpu) = unsafe { gpu_driver::select() } {
         eprintln!("hub: GPU drivers for {gpu}");
     }
+    eprintln!("hub: version {VERSION}");
     let args = parse_args(std::env::args_os().skip(1)).unwrap_or_else(|e| {
         eprintln!("droiduin-hub: {e}\n{USAGE}");
         std::process::exit(2);
@@ -449,9 +478,9 @@ fn main() {
         gpui_component::init(cx);
         let prefs = Prefs::new(cx, &prefix.root);
         Theme::change(ThemeMode::Light, None, cx);
-        let base = BaseFontSizes(cx.theme().font_size, cx.theme().mono_font_size);
-        apply_theme(&prefs, base, cx);
-        cx.observe(&prefs, move |prefs, cx| apply_theme(&prefs, base, cx))
+        let base = theme::BaseFontSizes::of(cx);
+        theme::apply(&prefs, base, cx);
+        cx.observe(&prefs, move |prefs, cx| theme::apply(&prefs, base, cx))
             .detach();
         let options = WindowOptions {
             app_id: Some("droiduin-hub".into()),
@@ -459,6 +488,7 @@ fn main() {
                 gpui::size(gpui::px(960.), gpui::px(640.)),
                 cx,
             )),
+            window_min_size: Some(gpui::size(gpui::px(480.), gpui::px(360.))),
             ..Default::default()
         };
         cx.open_window(options, |window, cx| {
@@ -535,7 +565,12 @@ fn main() {
                 }
             });
             let first = std::mem::take(&mut *pending.borrow_mut());
-            hub.update(cx, |hub, cx| hub.apply(first, cx));
+            hub.update(cx, |hub, cx| {
+                hub.apply(first, cx);
+                // Without a page asked for (no `show` yet): the Apps page.
+                let on_apps = hub.page == Page::Apps;
+                hub.apps.update(cx, |p, cx| p.set_shown(on_apps, cx));
+            });
             window.on_next_frame(move |_, _| {
                 eprintln!("hub: first frame after {:?}", started.elapsed());
             });

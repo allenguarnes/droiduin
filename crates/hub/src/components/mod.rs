@@ -16,13 +16,13 @@ mod webview;
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::{
-    Context, EventEmitter, IntoElement, ParentElement as _, Render, ScrollHandle, Styled as _,
-    Window, canvas, div, point, prelude::FluentBuilder as _, px,
+    Context, EventEmitter, IntoElement, ParentElement as _, Render, Styled as _, Window, canvas,
+    point, prelude::FluentBuilder as _, px,
 };
 use prefix::Prefix;
 
 use self::{card::ComponentCard, microg::MicroG, natural::Natural, webview::WebView};
-use crate::{prefs::Prefs, ui::Page};
+use crate::{prefs::Prefs, toc::Toc, ui::Page};
 
 /// The entries' keys, in page order.
 const ENTRIES: [&str; 3] = [webview::KEY, natural::KEY, microg::KEY];
@@ -34,7 +34,7 @@ pub struct ComponentsPage {
     webview: WebView,
     natural: Natural,
     microg: MicroG,
-    scroll: ScrollHandle,
+    toc: Toc,
     /// The entry the page was opened at, highlighted.
     focus: Option<&'static str>,
     /// Set until the page has scrolled to `focus`.
@@ -68,13 +68,18 @@ impl ComponentsPage {
             webview: WebView::new(prefix),
             natural: Natural::new(prefix, prefs),
             microg: MicroG::new(prefix),
-            scroll: ScrollHandle::new(),
+            toc: Toc::new(&["WebView", "Natural voices", "Google Play services"]),
             focus: None,
             reveal: Rc::default(),
             requests: 0,
         };
         WebView::start(&mut page, cx);
         page
+    }
+
+    /// The page's entries, for the sidebar.
+    pub fn toc(&self) -> &Toc {
+        &self.toc
     }
 
     /// Whether microG is installed (the Google Play services page is offered).
@@ -114,10 +119,10 @@ impl ComponentsPage {
     fn entry(&self, key: &'static str, card: ComponentCard) -> gpui::Div {
         let focused = self.focus == Some(key);
         let reveal = self.reveal.clone();
-        let scroll = self.scroll.clone();
-        div()
-            .relative()
-            .child(card.highlighted(focused))
+        let scroll = self.toc.scroll().clone();
+        let i = ENTRIES.iter().position(|k| *k == key).unwrap_or(0);
+        self.toc
+            .section(i, card.highlighted(focused))
             .when(focused && reveal.get(), |d| {
                 // Measures the entry where it is drawn, and scrolls so it starts near the top.
                 d.child(
@@ -156,7 +161,7 @@ impl Render for ComponentsPage {
         let microg = self.microg.card(cx);
         Page::new("components-page", "Components")
             .description("Parts that some apps need, downloaded separately.")
-            .scroll(&self.scroll)
+            .scroll(self.toc.scroll())
             .child(self.entry(webview::KEY, webview))
             .child(self.entry(natural::KEY, natural))
             .child(self.entry(microg::KEY, microg))

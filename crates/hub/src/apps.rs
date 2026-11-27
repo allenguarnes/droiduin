@@ -1,5 +1,5 @@
-//! The Apps page: installed packages (icon, label, package, version) with a search filter,
-//! and each app's own page: its permission answers, special access (Install other apps,
+//! The Apps page: installed packages (icon, label, package, version) with a search box, a
+//! filter, an order and a list or grid view (`app_list`), and each app's own page: its permission answers, special access (Install other apps,
 //! Full access, see `sandbox`), its language (`language`), the web links it opens
 //! (`open_by_default`), its links, kept files and folders, and its data, then a collapsed
 //! Advanced section (its memory limit, `settings::heap`). Actions run the `droiduin` CLI
@@ -23,7 +23,7 @@
 //! entry installs, updates and removes them together, and keeps its own record of them.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     io::{BufRead as _, BufReader},
     path::Path,
     process::{Command, Stdio},
@@ -37,10 +37,10 @@ use gpui::{
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
-    WindowExt as _,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
+    StyledExt as _, WindowExt as _,
     alert::Alert,
-    button::{Button, ButtonVariant, ButtonVariants as _},
+    button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _},
     checkbox::Checkbox,
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -57,6 +57,7 @@ use prefix::{
 };
 
 use crate::{
+    app_list::{self, Choice, Filter, Sort, View},
     documents, paths,
     prefs::Prefs,
     privacy,
@@ -124,7 +125,16 @@ pub struct AppsPage {
     window_size: Entity<crate::windows::AppWindow>,
     /// This machine's RAM in MB, which bounds the memory limits offered.
     ram_mb: Option<u64>,
+    /// The packages the list last showed, in order, for its log line.
+    listed: RefCell<String>,
+    /// The page shows, and the run states are followed.
+    shown: bool,
+    /// The run states' refresh loop runs (it ends at its next turn once the page is hidden).
+    polling: bool,
 }
+
+/// How wide an app's card is in the grid view.
+const GRID_TILE: gpui::Pixels = px(165.);
 
 impl AppsPage {
     pub fn new(
@@ -160,15 +170,6 @@ impl AppsPage {
         })
         .detach();
         cx.observe(&prefs, |_, _, cx| cx.notify()).detach();
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(running::REFRESH).await;
-                if this.update(cx, |p, cx| p.refresh_runs(cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
         let window_size = cx.new(|cx| crate::windows::AppWindow::new(prefs.clone(), window, cx));
         let mut runs = Runs::new(prefix.clone());
         runs.refresh(packages.iter().map(|p| p.name.as_str()));
@@ -185,7 +186,44 @@ impl AppsPage {
             output: None,
             window_size,
             ram_mb: settings::heap::ram_mb(),
+            listed: RefCell::default(),
+            shown: false,
+            polling: false,
         }
+    }
+
+    /// Follows the apps' run states while the page shows: at once, then every
+    /// `running::REFRESH`. Hidden, nothing wakes the hub for them; a launch from the hub is
+    /// still followed (`launch`).
+    pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.shown == shown {
+            return;
+        }
+        self.shown = shown;
+        if !shown {
+            return;
+        }
+        self.refresh_runs(cx);
+        if self.polling {
+            return;
+        }
+        self.polling = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(running::REFRESH).await;
+                let go_on = this.update(cx, |p, cx| {
+                    p.polling = p.shown;
+                    if p.shown {
+                        p.refresh_runs(cx);
+                    }
+                    p.shown
+                });
+                if !matches!(go_on, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Opens `package`'s page (`--page app:<package>`: an app's settings intent).
@@ -639,7 +677,9 @@ impl AppsPage {
                                     .font_medium()
                                     .child(p.label.clone()),
                             )
-                            .when(*kind != Kind::App, |d| d.child(add_on_tag()))
+                            .when(*kind != Kind::App && component(p).is_none(), |d| {
+                                d.child(add_on_tag())
+                            })
                             .when(component(p).is_some(), |d| d.child(component_tag()))
                             .children(self.state_tag(p)),
                     )
@@ -659,25 +699,194 @@ impl AppsPage {
             )
     }
 
+    /// One app in the grid: a card with its icon, name and tags, and its Launch button.
+    fn grid_tile(&self, p: &Package, kind: &Kind, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = p.name.clone();
+        let theme = cx.theme();
+        v_flex()
+            .id(SharedString::from(format!("app-{}", p.name)))
+            .w(GRID_TILE)
+            .h(px(176.))
+            .p_3()
+            .gap_2()
+            .items_center()
+            .border_1()
+            .border_color(theme.border)
+            .rounded(theme.radius_lg)
+            .bg(theme.background)
+            .hover(|d| d.bg(theme.list_hover))
+            .on_click(cx.listener(move |this, _, _, cx| this.open(&open, cx)))
+            .child(AppIcon::new(&p.name, &p.label, 48.))
+            .child(
+                div()
+                    .w_full()
+                    .text_center()
+                    .text_sm()
+                    .font_medium()
+                    .line_clamp(2)
+                    .child(p.label.clone()),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .flex_wrap()
+                    .justify_center()
+                    .when(*kind != Kind::App && component(p).is_none(), |d| {
+                        d.child(add_on_tag())
+                    })
+                    .when(component(p).is_some(), |d| d.child(component_tag()))
+                    .children(self.state_tag(p)),
+            )
+            .child(div().flex_1())
+            .when(*kind == Kind::App, |d| {
+                d.child(self.launch_button(p, cx).small().outline())
+            })
+    }
+
+    /// The list's filter, order and view controls.
+    fn list_options(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let store = self.prefs.read(cx).store();
+        let (filter, sort, view) = (Filter::read(store), Sort::read(store), View::read(store));
+        let prefs = self.prefs.clone();
+        let set = move |cx: &mut gpui::App, edit: Box<dyn FnOnce(&mut settings::Store)>| {
+            prefs.update(cx, |p, cx| p.edit(cx, edit));
+        };
+        let (set_filter, set_sort, set_view) = (set.clone(), set.clone(), set);
+        let view_button = |v: View, icon: Lucide| {
+            Button::new(SharedString::from(format!("apps-view-{}", v.key())))
+                .icon(Icon::new(icon))
+                .accessibility_label(format!("{} view", v.label()))
+                .tooltip(v.label())
+                .selected(view == v)
+                .map(|b| match view == v {
+                    true => b.primary(),
+                    false => b.outline(),
+                })
+        };
+        h_flex()
+            .gap_3()
+            .flex_wrap()
+            .child(ui::segmented(
+                "apps-filter",
+                Filter::ALL.iter().map(|f| (f.key(), f.label())),
+                Some(filter.index()),
+                move |i, _, cx| {
+                    let f = Filter::ALL[i];
+                    eprintln!("hub: apps: filter = {}", f.key());
+                    set_filter(cx, Box::new(move |s| f.write(s)));
+                },
+            ))
+            .child(div().flex_1())
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(ui::muted("Sort by", cx))
+                    .child(ui::menu_button(
+                        "apps-sort",
+                        "Sort by",
+                        Sort::ALL.iter().map(|s| s.label().into()).collect(),
+                        sort.index(),
+                        move |i, _, cx| {
+                            let s = Sort::ALL[i];
+                            eprintln!("hub: apps: sort = {}", s.key());
+                            set_sort(cx, Box::new(move |st| s.write(st)));
+                        },
+                    )),
+            )
+            .child(
+                ButtonGroup::new("apps-view")
+                    .small()
+                    .child(view_button(View::List, Lucide::LayoutList))
+                    .child(view_button(View::Grid, Lucide::LayoutGrid))
+                    .on_click(move |clicked: &Vec<usize>, _, cx| {
+                        if let Some(&i) = clicked.first() {
+                            let v = View::ALL[i];
+                            eprintln!("hub: apps: view = {}", v.key());
+                            set_view(cx, Box::new(move |s| v.write(s)));
+                        }
+                    }),
+            )
+    }
+
     fn list(&self, cx: &mut Context<Self>) -> Page {
         let query = self.search.read(cx).value();
-        let rows: Vec<_> = self
+        let store = self.prefs.read(cx).store();
+        let (filter, sort, view) = (Filter::read(store), Sort::read(store), View::read(store));
+        let shown: Vec<(&Package, Kind)> = self
             .packages
             .iter()
             .filter(|p| matches(p, &query))
-            .map(|p| self.list_row(p, &self.kind(p), cx).into_any_element())
+            .map(|p| (p, self.kind(p)))
+            .filter(|(p, kind)| filter.shows(*kind == Kind::App, component(p).is_some()))
             .collect();
-        let list = if rows.is_empty() {
-            Card::new().child(ui::block(ui::muted(
-                if self.packages.is_empty() {
-                    "No apps installed yet. Install an APK to get started."
-                } else {
-                    "No apps match your search."
+        let mut order: Vec<app_list::Entry> = shown
+            .iter()
+            .map(|(p, _)| app_list::Entry {
+                label: &p.label,
+                package: &p.name,
+                last_used: match sort {
+                    Sort::Recent => {
+                        let running =
+                            matches!(self.runs.state(&p.name), State::Running | State::Launching);
+                        app_list::last_used(&self.prefix, &p.name, running)
+                    }
+                    _ => None,
                 },
-                cx,
-            )))
+            })
+            .collect();
+        sort.order(&mut order);
+        let ordered: Vec<&(&Package, Kind)> = order
+            .iter()
+            .filter_map(|e| shown.iter().find(|(p, _)| p.name == e.package))
+            .collect();
+        let listed = ordered
+            .iter()
+            .map(|(p, _)| p.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if *self.listed.borrow() != listed {
+            eprintln!("hub: apps: listed {listed}");
+            *self.listed.borrow_mut() = listed;
+        }
+        let list = if ordered.is_empty() {
+            Card::new()
+                .child(ui::empty(
+                    Lucide::LayoutGrid,
+                    match (self.packages.is_empty(), query.is_empty(), filter) {
+                        (true, ..) => "No apps installed yet. Install an APK to get started.",
+                        (_, false, _) => "No apps match your search.",
+                        (_, _, Filter::AddOns) => {
+                            "No add-ons. Apps you allow to install other apps add them here."
+                        }
+                        (_, _, Filter::Components) => {
+                            "No components installed. The Components page downloads them."
+                        }
+                        _ => "No apps installed.",
+                    },
+                    cx,
+                ))
+                .into_any_element()
         } else {
-            Card::new().children(rows)
+            match view {
+                View::List => Card::new()
+                    .children(
+                        ordered
+                            .iter()
+                            .map(|(p, kind)| self.list_row(p, kind, cx).into_any_element())
+                            .collect::<Vec<_>>(),
+                    )
+                    .into_any_element(),
+                View::Grid => h_flex()
+                    .flex_wrap()
+                    .gap_3()
+                    .children(
+                        ordered
+                            .iter()
+                            .map(|(p, kind)| self.grid_tile(p, kind, cx).into_any_element())
+                            .collect::<Vec<_>>(),
+                    )
+                    .into_any_element(),
+            }
         };
         Page::new("apps-page", "Apps")
             .description("Android apps installed in Droiduin.")
@@ -694,6 +903,7 @@ impl AppsPage {
                 v_flex()
                     .gap_3()
                     .child(Input::new(&self.search).cleanable(true))
+                    .child(self.list_options(cx))
                     .child(list),
             )
     }
@@ -715,7 +925,9 @@ impl AppsPage {
                 .on_click(cx.listener(|this, _, _, cx| this.show_list(cx))),
         )
         .icon(AppIcon::new(&p.name, &p.label, 56.))
-        .when(add_on, |page| page.tag(add_on_tag()))
+        .when(add_on && component(p).is_none(), |page| {
+            page.tag(add_on_tag())
+        })
         .when(component(p).is_some(), |page| page.tag(component_tag()))
         .when_some(self.state_tag(p), |page, tag| page.tag(tag))
         .description(details(p, &kind))

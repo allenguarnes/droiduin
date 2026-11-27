@@ -153,7 +153,7 @@ run_hub() {
 # Coordinates: the sidebar items (Apps, Privacy, Links, Appearance, Windows, Speech,
 # Developer, Components, About) sit at y=74/110/146/182/218/254/290/326/362. Page content is a
 # column 696 px wide from x=329, controls at its right edge (x≈1008). The first
-# app row is centered at y=204; One (an add-on: no desktop entry in this prefix)
+# app row is centered at y=240; One (an add-on: no desktop entry in this prefix)
 # has its Uninstall… at (963,433) on its page; the dialog's "Keep app data" is
 # at (351,151), its Uninstall at (718,192). The wait lets the closed dialog
 # finish fading out (it still takes clicks inside its box meanwhile); the
@@ -164,7 +164,7 @@ run_hub() {
 cat > "$root/ui.steps" << EOF
 wait-log "^hub: first frame" 20000
 wait 300
-click 600 204
+click 600 240
 wait-log "^hub: app page org.example.one"
 wait 500
 click 963 433
@@ -173,7 +173,7 @@ click 351 151
 click 718 192
 wait-log "^hub: packages.list reloaded [(]1 apps[)]" 20000
 wait 500
-click 82 182
+click 82 218
 click 934 158
 wait-log "^hub: settings saved: .*night_mode: Light"
 wait 500
@@ -185,7 +185,7 @@ click 982 158
 wait-log "^hub: settings saved: .*night_mode: Dark"
 wait 500
 expect-pixel 700 600 #0a0a0a 8
-click 75 290
+click 75 326
 wait-log "^hub: page Developer"
 scroll 700 500 0 10
 wait 500
@@ -195,7 +195,7 @@ wait 700
 screenshot $root/developer.png
 click 989 611
 wait-log "^hub: full logs for all apps until None"
-click 62 362
+click 62 398
 wait-log "^hub: page About"
 screenshot $root/about.png
 EOF
@@ -300,7 +300,7 @@ click 989 611
 wait-log "^hub: com.example.hello full logs until Some"
 wait 300
 screenshot $root/full-logs.png
-click 82 110
+click 82 146
 wait-log "^hub: page Privacy"
 wait 300
 click 416 239
@@ -324,7 +324,7 @@ done
 # (440,248), (585,248) and (686,248). Back at the top, the default size mode's Locked ratio
 # is at (958,400), and once chosen its ratio menu at (377,528), Cinema at (350,673). At the
 # end again (five ratios), "Restore defaults…" is at (940,244) and the dialog's Restore
-# defaults at (692,212). hello is the only app in the list, at y=204. Its page scrolled to
+# defaults at (692,212). hello is the only app in the list, at y=240. Its page scrolled to
 # the end shows the Window section's Locked ratio at (958,306), and once it is chosen, the
 # ratio menu under it at (377,306), 16:9 at (350,423).
 cat > "$root/windows.steps" << EOF
@@ -376,7 +376,7 @@ wait-log "^hub: window ratios = 9:16 9:21 3:4 16:9$"
 click 75 74
 wait-log "^hub: page Apps"
 wait 300
-click 600 204
+click 600 240
 wait-log "^hub: app page com.example.hello"
 wait 500
 scroll 600 400 0 30
@@ -447,7 +447,7 @@ for pkg in com.example.hello org.example.two; do
 done
 # Run 9: speech and Natural voices. On Speech, the test voices' "Make default" is at
 # (956,381) once Natural voices are listed (before, the "Get Natural voices" offer's button
-# covers (856..1003,383)), the rate slider's track from x=752 to 952 at y=601 (802: 1.2), the
+# covers (856..1003,383), in the accent's dark primary #adc6ff: the run 1 settings), the rate slider's track from x=752 to 952 at y=601 (802: 1.2), the
 # voice menu at (955,540) with fake-tone at (930,601), Natural voices' "Manage in Components"
 # at (800,320) (beside their "Make default"); scrolled to the end, Listen is at (970,623). On Components opened at Natural
 # voices (scrolled to their entry's top), Download is at (408,278), Update (below the update
@@ -470,7 +470,7 @@ if command -v python3 > /dev/null; then
 wait-log "^hub: first frame" 20000
 wait-log "^hub: speech: engines .fake. default fake" 20000
 wait 300
-expect-pixel 856 383 #fafafa 8
+expect-pixel 856 383 #adc6ff 8
 screenshot $root/speech.png
 click 930 383
 wait-log "^hub: components: showing natural"
@@ -482,7 +482,7 @@ wait-log "^hub: components: Natural voices installed" 20000
 wait-log "^hub: components: Natural voices are now the default"
 wait 500
 screenshot $root/components-installed.png
-click 67 254
+click 67 290
 wait-log "^hub: speech: engines .kokoro fake. default kokoro" 20000
 wait 500
 screenshot $root/speech-installed.png
@@ -511,9 +511,9 @@ click 471 278
 wait-log "^hub: components: Natural voices removed"
 wait 500
 screenshot $root/components-removed.png
-click 67 254
+click 67 290
 wait 1000
-expect-pixel 856 383 #fafafa 8
+expect-pixel 856 383 #adc6ff 8
 screenshot $root/speech-removed.png
 EOF
     saved_env=$hub_env
@@ -699,7 +699,7 @@ scroll 600 400 0 30
 wait 500
 click 955 294
 wait-log "^hub: links: examplescheme now opened by Some..droiduin-org.example.linkB.desktop"
-click 82 146
+click 82 182
 wait-log "^hub: page Links"
 wait 500
 expect-pixel 1003 327 #0a0a0a 8
