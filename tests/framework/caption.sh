@@ -28,7 +28,8 @@
 #    WindowManager as Telegram's photo viewer and story editor are): the window covers the
 #    content, never the bar, which keeps its input; clearing FLAG_NOT_FOCUSABLE (or, with
 #    Telegram's attributes, FLAG_ALT_FOCUSABLE_IM) with updateViewLayout gives it focus and
-#    keys; a window removed on a press (its release never comes) leaves the bar working; a
+#    keys (with Telegram's, into an EditText whose input type is a bare flag, as its story
+#    editor's text tool sets it); a window removed on a press (its release never comes) leaves the bar working; a
 #    hidden window (root view GONE) shows the Activity and lets clicks and keys through;
 #    Close ends the app while a window is shown.
 # The swipe detector's rules are unit-tested (tests/framework/units/BackSwipeTest.java), the

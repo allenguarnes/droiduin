@@ -3028,7 +3028,11 @@ public class TextView extends android.view.View implements android.view.ViewTree
         mInputExtras = new android.os.Bundle();
         getResources().parseBundleExtras(parser, mInputExtras);
     }
-    /** AOSP setInputType: also picks the key listener of the input class. */
+    /**
+     * AOSP setInputType: also picks the key listener of the input class. Every class has one,
+     * {@code TYPE_NULL} too (AOSP's plain {@code TextKeyListener}): apps pass bare flags such
+     * as {@code TYPE_TEXT_FLAG_CAP_SENTENCES} and still take hardware keys.
+     */
     public void setInputType(int p0) {
         mInputType = p0;
         final int cls = p0 & android.text.InputType.TYPE_MASK_CLASS;
@@ -3037,8 +3041,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
             input = android.text.method.DigitsKeyListener.getInstance(getTextLocale(),
                     (p0 & android.text.InputType.TYPE_NUMBER_FLAG_SIGNED) != 0,
                     (p0 & android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL) != 0);
-        } else if (cls == android.text.InputType.TYPE_NULL) {
-            input = null;
+        } else if (cls != android.text.InputType.TYPE_CLASS_TEXT
+                && cls != android.text.InputType.TYPE_CLASS_PHONE
+                && cls != android.text.InputType.TYPE_CLASS_DATETIME) {
+            input = android.text.method.TextKeyListener.getInstance();
         } else {
             // ponytail: phone and date/time classes get the text listener until
             // DialerKeyListener and DateTimeKeyListener are ported.
