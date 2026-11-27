@@ -9,7 +9,9 @@
 //!   `libyoga`, a library the app maps to libgoogle3 only once `JNI_OnLoad` has returned). For
 //!   a caller in an app's class loader, `FindClass` is `Class.forName(name, false, loader)`
 //!   with that loader (ART's choice: the calling native method's class's loader), and a
-//!   missing class throws `NoClassDefFoundError` as both JVMs do. Callers in the boot loader
+//!   missing class throws `NoClassDefFoundError` as both JVMs do, and an exception already
+//!   pending stays pending (comScore's JUCE helpers call `FindClass` with a failed
+//!   `GetMethodID`'s error uncleared, then use the class). Callers in the boot loader
 //!   (the JDK, the framework's own natives) and threads with no Java frame keep HotSpot's
 //!   `FindClass`.
 //! - `@CriticalNative` methods (static, primitive arguments and result) are called on ART
@@ -305,8 +307,21 @@ unsafe extern "system" fn find_class_art(
         if found != 0 || loader.is_null() {
             return orig(env, name);
         }
+        // An exception already pending (a failed lookup the caller never cleared) would read
+        // as `forName`'s own failure. ART's and HotSpot's FindClass find the class and leave
+        // it pending, so the lookup runs without it and it is thrown again on success.
+        let pending = f.ExceptionOccurred.unwrap_unchecked()(env);
+        if !pending.is_null() {
+            f.ExceptionClear.unwrap_unchecked()(env);
+        }
         let found = for_name(env, finder, orig, name, loader);
         f.DeleteLocalRef.unwrap_unchecked()(env, loader);
+        if !pending.is_null() {
+            if !found.is_null() {
+                f.Throw.unwrap_unchecked()(env, pending);
+            }
+            f.DeleteLocalRef.unwrap_unchecked()(env, pending);
+        }
         found
     }
 }

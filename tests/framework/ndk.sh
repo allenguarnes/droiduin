@@ -28,7 +28,8 @@
 # an OpenSL ES buffer queue played on the null sink, an OpenSL ES recorder (voice
 # communication preset; "Allow privately" by default, so 200 ms of silence delivered in
 # real time, then again with the microphone denied: creation fails), FileDescriptor.descriptor
-# (ART's name for HotSpot's fd) on the main thread and an attached one, native and Java logs
+# (ART's name for HotSpot's fd) on the main thread and an attached one, FindClass with an
+# exception pending (finds the class, the exception stays), native and Java logs
 # while descriptor 2 is a pipe (as gomobile's runtime sets it: the log is not stderr), the error for a
 # missing library, JNI 21's IsVirtualThread, a native exit handler (run on an attached thread at System.exit, not after
 # SIGTERM), and libndkexec.so (a bionic executable shipped as a library) started with
@@ -86,7 +87,7 @@ D/Ndk: Critical initialized
 D/Ndk: critical 7654321
 D/Ndk: sles played 30 buffers, full queue 7, position >= 150 ms, real time
 D/Ndk: sles record recorded 20 buffers, preset 4, late config 1, state 1, silence, real time
-D/Ndk: descriptor main PK thread PK unmapped fail
+D/Ndk: descriptor main PK thread PK unmapped fail, pending kept
 I/Ndk: native log while stderr is a pipe
 D/Ndk: java log while stderr is a pipe
 D/Ndk: stderr pipe got [stderr text]
@@ -146,7 +147,6 @@ if [ "$status" != 143 ] || echo "$out" | grep -q 'exit handler'; then
     echo "$out" >&2
     exit 1
 fi
-
 # ---- a bionic executable from the app's native library directory ----
 exe=$root/data/data/com.example.ndk/lib/libndkexec.so
 status=0
