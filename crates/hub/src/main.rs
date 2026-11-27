@@ -46,6 +46,7 @@ mod prefs;
 mod privacy;
 mod running;
 mod sandbox;
+mod toc;
 mod tts;
 mod ui;
 mod window_presets;
@@ -176,6 +177,16 @@ impl Hub {
         self.show(page, cx);
     }
 
+    /// `page`'s sections, listed under it in the sidebar, for a page that has them.
+    fn toc<'a>(&self, page: Page, cx: &'a App) -> Option<&'a toc::Toc> {
+        match page {
+            Page::Privacy => Some(self.privacy.read(cx).toc()),
+            Page::Windows => Some(self.windows.read(cx).toc()),
+            Page::Components => Some(self.components.read(cx).toc()),
+            _ => None,
+        }
+    }
+
     /// Whether `page` is offered: Google Play services only while microG is installed.
     fn offers(&self, page: Page, cx: &App) -> bool {
         page != Page::PlayServices || self.components.read(cx).microg_installed()
@@ -213,20 +224,41 @@ impl Render for Hub {
         let menu = SidebarMenu::new().children(
             pages
                 .map(|page| {
-                    SidebarMenuItem::new(page.title())
+                    let item = SidebarMenuItem::new(page.title())
                         .icon(page.icon())
                         .active(self.page == page)
                         .on_click(cx.listener(move |hub, _, window, cx| {
-                            // Apps again, from an app's page: back to the list.
-                            if hub.page == page && page == Page::Apps {
-                                hub.apps.update(cx, |p, cx| p.show_list(cx));
-                                draw_now(window, cx);
-                            }
-                            if hub.page != page {
+                            if hub.page == page {
+                                // Apps again, from an app's page: back to the list; a page
+                                // with sections: back to its top.
+                                if page == Page::Apps {
+                                    hub.apps.update(cx, |p, cx| p.show_list(cx));
+                                }
+                                if let Some(toc) = hub.toc(page, cx) {
+                                    toc.jump(0, window);
+                                }
+                            } else {
                                 hub.show(page, cx);
-                                draw_now(window, cx);
                             }
-                        }))
+                            draw_now(window, cx);
+                        }));
+                    // The page's sections under it while it shows: one level only.
+                    match self.toc(page, cx).filter(|_| self.page == page) {
+                        Some(toc) => {
+                            let current = toc.current();
+                            item.default_open(true)
+                                .children(toc.titles().iter().enumerate().map(|(i, title)| {
+                                    SidebarMenuItem::new(*title).active(i == current).on_click(
+                                        cx.listener(move |hub, _, window, cx| {
+                                            if let Some(toc) = hub.toc(page, cx) {
+                                                toc.jump(i, window);
+                                            }
+                                        }),
+                                    )
+                                }))
+                        }
+                        None => item,
+                    }
                 })
                 .collect::<Vec<_>>(),
         );

@@ -14,6 +14,8 @@
 # lists the apps by their last run (never-run packages last, by name), and the grid view and
 # the order are kept in settings.toml.
 #
+# The Privacy page jumps to a section from the sidebar.
+#
 # Also checks the version: `droiduin-hub --version` says what `droiduin --version` does,
 # the workspace version with the short commit after it in a git checkout.
 #
@@ -132,4 +134,21 @@ for line in 'hub_apps_sort = "recent"' 'hub_apps_view = "grid"'; do
     grep -qF "$line" "$settings" || { echo "FAIL: settings.toml lacks $line" >&2; cat "$settings" >&2; exit 1; }
 done
 ! grep -q hub_apps_filter "$settings" || { echo "FAIL: the default filter is stored" >&2; exit 1; }
+# The Privacy page's sections under it in the sidebar: Device identity, at (95,268), scrolls
+# the page to its end and shows as the section in view.
+cat > "$root/toc.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait 500
+click 95 268
+wait-log "^hub: section Device identity$"
+wait 500
+screenshot $shots/privacy-toc.png
+EOF
+# shellcheck disable=SC2086 # hub_env is a list of assignments
+target/debug/wl-inject --size 1100x700 --log "$root/toc.log" --script "$root/toc.steps" -- \
+    env $hub_env target/debug/droiduin-hub --page privacy || {
+    echo "FAIL: wl-inject failed (toc); hub log:" >&2
+    grep '^hub:\|panicked' "$root/toc.log" >&2 || true
+    exit 1
+}
 echo "ok: hub pages ($shots)"
