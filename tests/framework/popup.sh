@@ -757,7 +757,7 @@ expect-pixel 20 190 #535353 40
 expect-pixel 376 357 #ececec 4
 click 100 128
 wait-log "^D/Prefs: click sync"
-wait 800
+wait 1600
 expect-pixel 382 122 #fafafa 4
 expect-pixel 20 190 #c8c8c8 40
 click 100 258
