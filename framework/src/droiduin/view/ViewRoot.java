@@ -86,6 +86,8 @@ public final class ViewRoot implements ViewParent {
     private boolean mLayoutRequested;
     private boolean mDirty;
     private boolean mInLayout;
+    /** The second layout pass for views that requested layout during the first. */
+    private boolean mHandlingLayoutInLayoutRequest;
     private boolean mWindowFocusReported;
     /** The dim of a window above this one ({@code FLAG_DIM_BEHIND}), drawn over the frame. */
     private float mDimAmount;
@@ -416,14 +418,22 @@ public final class ViewRoot implements ViewParent {
         return mInLayout;
     }
 
-    /** Records a view that requested layout during the layout pass. */
-    public void requestLayoutDuringLayout(View view) {
+    /**
+     * Records a view that requested layout during the layout pass (AOSP
+     * {@code ViewRootImpl.requestLayoutDuringLayout}). Returns whether its request goes on as
+     * usual: false during the second pass, whose requests wait for the next frame.
+     */
+    public boolean requestLayoutDuringLayout(View view) {
+        if (view.getParent() == null) {
+            return true;
+        }
         if (mLayoutRequesters == null) {
             mLayoutRequesters = new ArrayList<>();
         }
         if (!mLayoutRequesters.contains(view)) {
             mLayoutRequesters.add(view);
         }
+        return !mHandlingLayoutInLayoutRequest;
     }
 
     /** Schedules a redraw of the whole window. */
@@ -493,30 +503,12 @@ public final class ViewRoot implements ViewParent {
         if (mLayoutRequested) {
             mLayoutRequested = false;
             final long start = System.nanoTime();
-            if (mParams != null) {
-                measureSubWindow();
-            } else {
-                mView.measure(View.MeasureSpec.makeMeasureSpec(mWidth, View.MeasureSpec.EXACTLY),
-                        View.MeasureSpec.makeMeasureSpec(mHeight, View.MeasureSpec.EXACTLY));
-            }
-            mInLayout = true;
-            try {
-                mView.layout(0, 0, mView.getMeasuredWidth(), mView.getMeasuredHeight());
-            } finally {
-                mInLayout = false;
-            }
+            measureHierarchy();
+            layoutHierarchy();
+            handleLayoutDuringLayout();
             final long end = System.nanoTime();
             if (FrameStats.ENABLED) {
                 FrameStats.layout(end - start);
-            }
-            if (mLayoutRequesters != null && !mLayoutRequesters.isEmpty()) {
-                // Their requests stopped at ancestors that were mid-layout; request again
-                // now so they reach this root and get the next pass.
-                Object[] views = mLayoutRequesters.toArray();
-                mLayoutRequesters.clear();
-                for (Object v : views) {
-                    ((View) v).requestLayout();
-                }
             }
             mDirty = true;
             if (first && DUMP_VIEWS) {
@@ -567,6 +559,105 @@ public final class ViewRoot implements ViewParent {
                 }
             });
         }
+    }
+
+    private void measureHierarchy() {
+        if (mParams != null) {
+            measureSubWindow();
+        } else {
+            mView.measure(View.MeasureSpec.makeMeasureSpec(mWidth, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(mHeight, View.MeasureSpec.EXACTLY));
+        }
+    }
+
+    private void layoutHierarchy() {
+        mInLayout = true;
+        try {
+            mView.layout(0, 0, mView.getMeasuredWidth(), mView.getMeasuredHeight());
+        } finally {
+            mInLayout = false;
+        }
+    }
+
+    /**
+     * AOSP {@code ViewRootImpl.performLayout}: views that requested layout during the pass
+     * get a second measure and layout now. Their requests stopped at ancestors that were
+     * mid-layout and set {@code PFLAG_FORCE_LAYOUT} on ancestors already laid out; those
+     * flags are cleared first, or a request under an ancestor whose own request is still
+     * pending would stop there and never reach this root (a menu filled in during layout
+     * stayed unlaid out until something else relaid the window out). Requests during the
+     * second pass get the next frame.
+     */
+    private void handleLayoutDuringLayout() {
+        ArrayList<View> valid = validLayoutRequesters(false);
+        if (valid == null) {
+            return;
+        }
+        mHandlingLayoutInLayoutRequest = true;
+        try {
+            for (View view : valid) {
+                view.requestLayout();
+            }
+            measureHierarchy();
+            layoutHierarchy();
+        } finally {
+            mHandlingLayoutInLayoutRequest = false;
+        }
+        final ArrayList<View> again = validLayoutRequesters(true);
+        if (again != null) {
+            mAttachInfo.handler.post(new Runnable() {
+                @Override
+                public void run() {
+                    for (View view : again) {
+                        view.requestLayout();
+                    }
+                }
+            });
+        }
+    }
+
+    /**
+     * AOSP {@code ViewRootImpl.getValidLayoutRequesters}: the recorded requesters still
+     * attached, with no GONE ancestor, and (unless {@code secondPass}, whose requests set no
+     * flags) still asking for layout; or null when none. Clears the record; outside the second
+     * pass also each requester's layout flags up to the first ancestor without one.
+     */
+    private ArrayList<View> validLayoutRequesters(boolean secondPass) {
+        if (mLayoutRequesters == null || mLayoutRequesters.isEmpty()) {
+            return null;
+        }
+        ArrayList<View> valid = null;
+        for (View view : mLayoutRequesters) {
+            if (view == null || !view.isAttachedToWindow() || view.getParent() == null
+                    || !secondPass && !view.isLayoutRequested()) {
+                continue;
+            }
+            boolean gone = false;
+            for (View v = view; v != null; ) {
+                if (v.getVisibility() == View.GONE) {
+                    gone = true;
+                    break;
+                }
+                v = v.getParent() instanceof View p ? p : null;
+            }
+            if (!gone) {
+                if (valid == null) {
+                    valid = new ArrayList<>();
+                }
+                valid.add(view);
+            }
+        }
+        if (!secondPass) {
+            final ViewAccess access = ViewAccess.get();
+            for (View view : mLayoutRequesters) {
+                for (View v = view; v != null && v.isLayoutRequested(); ) {
+                    access.clearLayoutRequest(v);
+                    v = v.getParent() instanceof View p ? p : null;
+                }
+            }
+        }
+        mLayoutRequesters.clear();
+        return valid;
     }
 
     /**
@@ -1068,8 +1159,11 @@ public final class ViewRoot implements ViewParent {
 
     @Override
     public void requestLayout() {
-        mLayoutRequested = true;
-        scheduleTraversals();
+        // AOSP: the second pass for requests during layout runs now, not next frame.
+        if (!mHandlingLayoutInLayoutRequest) {
+            mLayoutRequested = true;
+            scheduleTraversals();
+        }
     }
 
     @Override

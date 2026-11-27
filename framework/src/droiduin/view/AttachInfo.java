@@ -25,6 +25,8 @@ public final class AttachInfo {
     public long drawingTime;
     /** Set when a view scrolled; the next draw fires the observer's scroll listeners. */
     public boolean viewScrollChanged;
+    /** The view whose {@code requestLayout} is walking up to the root (AOSP), or null. */
+    public View viewRequestingLayout;
     /** The window's identity ({@code View.getWindowToken}). */
     public final android.os.IBinder windowToken = new WindowToken();
     /** The window's {@code View.getWindowId}, made on first use. */

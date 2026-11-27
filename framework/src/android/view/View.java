@@ -1452,13 +1452,23 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     // Layout
 
     public void requestLayout() {
-        if (mAttachInfo != null && mAttachInfo.root.isInLayout()) {
-            mAttachInfo.root.requestLayoutDuringLayout(this);
+        // AOSP: a request during the root's layout pass gets a second pass; one during that
+        // second pass waits for the next frame. Only the view that asks is recorded, not the
+        // ancestors its request walks through.
+        if (mAttachInfo != null && mAttachInfo.viewRequestingLayout == null) {
+            if (mAttachInfo.root.isInLayout()
+                    && !mAttachInfo.root.requestLayoutDuringLayout(this)) {
+                return;
+            }
+            mAttachInfo.viewRequestingLayout = this;
         }
         mPrivateFlags |= PFLAG_FORCE_LAYOUT;
         mPrivateFlags |= PFLAG_INVALIDATED;
         if (mParent != null && !mParent.isLayoutRequested()) {
             mParent.requestLayout();
+        }
+        if (mAttachInfo != null && mAttachInfo.viewRequestingLayout == this) {
+            mAttachInfo.viewRequestingLayout = null;
         }
     }
 
@@ -3926,6 +3936,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         @Override
         public void assignParent(View view, ViewParent parent) {
             view.assignParent(parent);
+        }
+
+        @Override
+        public void clearLayoutRequest(View view) {
+            view.mPrivateFlags &= ~PFLAG_FORCE_LAYOUT;
         }
 
         @Override

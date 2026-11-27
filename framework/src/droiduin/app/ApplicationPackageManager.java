@@ -1262,7 +1262,7 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         java.util.List<android.content.pm.ResolveInfo> out = queryOwn(p0, p1);
         android.content.pm.ResolveInfo host = HostIntents.resolve(p0, mPackageName);
         if (host != null) {
-            out.add(host);
+            out.add(DocumentPicker.overridesApp(p0) ? 0 : out.size(), host);
         }
         return out;
     }
@@ -1330,7 +1330,8 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     @Override
     public android.content.pm.ResolveInfo resolveActivity(android.content.Intent p0, int p1) {
-        java.util.List<android.content.pm.ResolveInfo> found = queryOwn(p0, p1);
+        java.util.List<android.content.pm.ResolveInfo> found =
+                DocumentPicker.overridesApp(p0) ? java.util.List.of() : queryOwn(p0, p1);
         return !found.isEmpty() ? found.get(0) : HostIntents.resolve(p0, mPackageName);
     }
 

@@ -8,5 +8,18 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- The app's own picker, as Google Drive's GetContentActivity alias: the system
+             picker takes implicit picks first, this one only those for the package. -->
+        <activity android:name=".OwnPicker" android:exported="false" />
+        <activity-alias android:name=".GetContent" android:targetActivity=".OwnPicker"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.GET_CONTENT" />
+                <action android:name="android.intent.action.OPEN_DOCUMENT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.OPENABLE" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity-alias>
     </application>
 </manifest>
