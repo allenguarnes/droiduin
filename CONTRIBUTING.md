@@ -196,7 +196,7 @@ Apps run sandboxed in tests too: a path an app reads or writes outside the prefi
 | `DROIDUIN_CAPTION=always\|off` | force Droiduin's title bar on or off (`tools/wl-inject` starts apps with `off` unless set, so click coordinates don't include the bar) |
 | `DROIDUIN_CAMERA_PERF=1` | print the camera pipeline's per-stage timings and frame rates every 2 s |
 | `DROIDUIN_NO_USERNS=1` | run apps unsandboxed, as on a system without unprivileged user namespaces |
-| `DROIDUIN_PORTAL_BUS=<address>` | the file chooser portal's bus (tests run a fake one, `crates/dbus-lite/examples/fake_file_chooser`); headless runs show no chooser without it |
+| `DROIDUIN_PORTAL_BUS=<address>` | the bus of the desktop portals apps use: file chooser, print and OpenURI (tests run fakes, `crates/dbus-lite/examples/fake_file_chooser` and `fake_open_uri_portal`); headless runs show no chooser and open no links without it |
 | `DROIDUIN_SPEECHD_SOCKET=<path>` | the speech-dispatcher socket text-to-speech uses (tests run a fake one, `crates/speech/examples/fake_speechd`). Without it, runs with `DROIDUIN_AUDIO=null` have no speech-dispatcher engine, so tests never speak through your desktop |
 | `DROIDUIN_SPEECH_FAKE_ENGINE=1` | the speech helper also offers a test engine, "Droiduin test voices" (`crates/speech/src/engine/fake.rs`: a 0.25 s tone per word), so tests cover audio returned to apps without a model. The helper inherits it from the app that starts it; it is per prefix, so use a fresh prefix |
 | `DROIDUIN_KOKORO_RELEASE=<file>` | stands in for the Natural voices' pinned downloads, one `name size sha256 url` line per file (`tests/hub/smoke.sh` serves three small files locally), for the hub's download and the helper's file check alike |
