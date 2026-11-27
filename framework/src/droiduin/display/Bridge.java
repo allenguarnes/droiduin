@@ -471,7 +471,7 @@ final class Bridge {
 
     /** A key press or release for {@code w}'s key target, as from the keyboard. */
     private static void key(Surface w, boolean pressed, int keyCode, int scanCode, long time) {
-        onKeyTo(w, pressed, keyCode, scanCode, 0, -1, false, time);
+        Keyboard.key(w, pressed, keyCode, scanCode, 0, -1, false, time);
     }
 
     /** {@code kind}: 0 down, 1 motion, 2 up, 3 cancel (all points; no {@code time}). */
@@ -487,20 +487,15 @@ final class Bridge {
             int unicode, long time) {
         Surface w = window(id);
         if (w != null) {
-            onKeyTo(w, pressed, keyCode, scanCode, metaState, unicode, true, time);
+            Keyboard.key(w, pressed, keyCode, scanCode, metaState, unicode, true, time);
         }
     }
 
-    private static void onKeyTo(Surface w, boolean pressed, int keyCode, int scanCode,
-            int metaState, int unicode, boolean repeats, long time) {
+    /** The window whose root gets the keys the compositor delivers to {@code w} now. */
+    static Surface keySurface(Surface w) {
         ViewRoot target = WindowManagerGlobal.getInstance().keyTarget(w.root());
         Surface t = target != w.root() ? surfaceOf(target) : null;
-        if (t != null) {
-            t.input().key(target, pressed, keyCode, scanCode, metaState, unicode, repeats, time);
-        } else {
-            w.input().key(w.root(), pressed, keyCode, scanCode, metaState, unicode, repeats,
-                    time);
-        }
+        return t != null ? t : w;
     }
 
     /**

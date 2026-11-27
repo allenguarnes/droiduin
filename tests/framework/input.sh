@@ -12,8 +12,9 @@
 # keep-screen-on put a Wayland idle inhibitor on the window (and partial wake locks don't), a
 # seventh sets the cursor from views' pointer icons, an eighth scrolls a row of chips by mouse
 # drag and Shift+wheel, a ninth releases a (stand-in) Compose pull-to-refresh after a wheel,
-# a tenth (headless) feeds an EditText input method edits, and an eleventh switches the
-# keyboard's layouts and checks the input method's subtypes follow.
+# a tenth (headless) feeds an EditText input method edits, an eleventh switches the
+# keyboard's layouts and checks the input method's subtypes follow, and a twelfth checks key
+# events across windows (canceled releases on focus loss, down times, dialogs closed by keys).
 set -eu
 cd "$(dirname "$0")/../.."
 # Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
@@ -518,4 +519,52 @@ if [ "$got" != "$want" ]; then
 fi
 log=$ilog
 check "EditText served" '^D/InputMethodManager: serving android.widget.EditText inputType 0x20001$'
-echo "ok: input (6 clicks, the first as the first input, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links; back callbacks; selectable text; idle inhibit; drag and Shift+wheel scrolling; pull release after a wheel; input method edits; keyboard layouts as subtypes)"
+# Keys across windows, as Android's input dispatcher sends them: D pressed in the Activity opens
+# a dialog; focus leaves the Activity with D held, so it gets D's release canceled, and the real
+# release goes to the dialog, which never saw the press, with the press's down time (AOSP lets
+# such a release through). Escape cancels the dialog on its press (AOSP Dialog.onKeyDown), so
+# its release reaches the Activity below, with the press's down time and not as Back; so does
+# X's release after the second dialog closes on X's press. A last Escape, unhandled, goes on as
+# Back, which closes the Activity.
+flog=$root/keys.log
+cat > "$root/keys-steps" <<'EOF'
+wait-log "^I/Window: First frame on screen" 30000
+keydown d
+wait-log "^D/Keys: dialog focus=true$"
+wait-log "^D/Keys: activity KEYCODE_D up "
+keyup d
+wait-log "^D/Keys: dialog KEYCODE_D up "
+key Escape
+wait-log "^D/Keys: dialog2 focus=true$"
+key x
+wait-log "^D/Keys: activity KEYCODE_X up "
+key Escape
+wait-exit 30000
+EOF
+target/debug/wl-inject --log "$flog" --script "$root/keys-steps" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dinteractive.keys=1 \
+    tests/apks/interactive/build/interactive.apk || {
+    echo "FAIL: keys phase failed; app log:" >&2
+    grep -v '\[INFO\]' "$flog" >&2 || true
+    exit 1
+}
+got=$(grep '^D/Keys: ' "$flog" | sed 's/^D\/Keys: //' | grep -v ' focus=')
+want='activity KEYCODE_D down
+activity KEYCODE_D up canceled=true same=true
+dialog KEYCODE_D up canceled=false same=true
+dialog KEYCODE_ESCAPE down
+activity KEYCODE_ESCAPE up canceled=false same=true
+dialog canceled
+dialog2 KEYCODE_X down
+activity KEYCODE_X up canceled=false same=true
+activity KEYCODE_ESCAPE down
+activity KEYCODE_BACK down
+activity KEYCODE_ESCAPE up canceled=false same=true
+activity KEYCODE_BACK up canceled=true same=true'
+if [ "$got" != "$want" ]; then
+    echo "FAIL: keys across windows: got" >&2
+    echo "$got" >&2
+    exit 1
+fi
+echo "ok: input (6 clicks, the first as the first input, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links; back callbacks; selectable text; idle inhibit; drag and Shift+wheel scrolling; pull release after a wheel; input method edits; keyboard layouts as subtypes; keys across windows)"

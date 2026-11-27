@@ -802,6 +802,14 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (System.getProperty("interactive.keys") != null) {
+            KeyFocus.activityKey(this, event);
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (System.getProperty("interactive.awake") != null && event.getRepeatCount() == 0
                 && keyCode >= KeyEvent.KEYCODE_1 && keyCode <= KeyEvent.KEYCODE_7) {
