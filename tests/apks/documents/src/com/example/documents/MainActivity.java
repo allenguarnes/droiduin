@@ -24,7 +24,9 @@ import java.util.List;
  * <ul>
  * <li>{@code open}, {@code multiple}, {@code create}, {@code tree}, {@code cancel}: start the
  * picker intent and report the result (reading, writing, DocumentFile operations and refused
- * paths outside the grant; {@code secret} names a host file outside it);
+ * paths outside the grant; {@code secret} names a host file outside it); the app's own
+ * picker ({@link OwnPicker}) also takes {@code open} and {@code multiple}, as Google Drive's;
+ * <li>{@code own}: {@code GET_CONTENT} for the app's own package, which its picker takes;
  * <li>{@code kept}: no picker; list a kept tree with DocumentFile ({@code release=1}: then
  * release it);
  * <li>{@code released}: the kept grants, and listing the {@code tree} URI.
@@ -59,6 +61,10 @@ public class MainActivity extends Activity {
                 pick = new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain")
                         .putExtra(Intent.EXTRA_TITLE, "saved.txt");
                 break;
+            case "own":
+                pick = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("*/*").setPackage(getPackageName());
+                break;
             case "tree":
             case "cancel":
                 pick = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
@@ -85,7 +91,8 @@ public class MainActivity extends Activity {
                 finish();
                 return;
         }
-        Log.d(TAG, "resolves=" + (pick.resolveActivity(getPackageManager()) != null));
+        android.content.ComponentName resolved = pick.resolveActivity(getPackageManager());
+        Log.d(TAG, "resolves=" + (resolved != null ? resolved.getPackageName() : null));
         startActivityForResult(pick, REQUEST);
     }
 

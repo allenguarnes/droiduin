@@ -43,6 +43,17 @@ final class DocumentPicker {
                 || Intent.ACTION_OPEN_DOCUMENT_TREE.equals(action);
     }
 
+    /**
+     * Whether the picker takes {@code intent} before the app's own activities: implicit and
+     * for no package. On Android, DocumentsUI's {@code GET_CONTENT} filter has priority 100
+     * and the other picker actions are the system's, so an app whose own picker declares
+     * them (Google Drive's {@code GetContentActivity}) still gets DocumentsUI, which never
+     * lists the calling app.
+     */
+    static boolean overridesApp(Intent intent) {
+        return handles(intent) && intent.getPackage() == null;
+    }
+
     /** Shows the chooser for {@code intent}; {@code caller} gets the result. */
     static void start(Intent intent, Activity caller, int requestCode) {
         String action = intent.getAction();

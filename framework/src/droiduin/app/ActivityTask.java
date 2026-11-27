@@ -187,11 +187,18 @@ public final class ActivityTask {
     void startExternal(Intent intent, String token) {
         offerActivationToken(token);
         BackgroundStarts.userAction();
-        if (mPackageManager.queryOwn(intent, PackageManager.MATCH_DEFAULT_ONLY).isEmpty()) {
+        List<ResolveInfo> found =
+                mPackageManager.queryOwn(intent, PackageManager.MATCH_DEFAULT_ONLY);
+        if (found.isEmpty()) {
             android.util.Log.w("ActivityTask", "No activity of " + mPackageName + " handles "
                     + intent);
             activate();
             return;
+        }
+        if (DocumentPicker.overridesApp(intent)) {
+            // Another app chose this app's picker: it opens, not the desktop's.
+            intent = new Intent(intent).setComponent(
+                    new ComponentName(mPackageName, found.get(0).activityInfo.name));
         }
         start(null, new Intent[] {intent}, -1);
     }
@@ -507,8 +514,8 @@ public final class ActivityTask {
                     }
                 }
             }
-            List<ResolveInfo> found =
-                    mPackageManager.queryOwn(intent, PackageManager.MATCH_DEFAULT_ONLY);
+            List<ResolveInfo> found = n == 1 && DocumentPicker.overridesApp(intent) ? List.of()
+                    : mPackageManager.queryOwn(intent, PackageManager.MATCH_DEFAULT_ONLY);
             if (!found.isEmpty()) {
                 infos[i] = found.get(0).activityInfo;
                 resolved[i] = intent.setComponent(new ComponentName(mPackageName,

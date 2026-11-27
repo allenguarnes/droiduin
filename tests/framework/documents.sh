@@ -19,6 +19,9 @@
 # - document ids are `:<host path>`: the tree's display path, computed as UniFile does (what
 #   Mihon shows), is the host path, and its name the folder's; a URI with an id of the earlier
 #   form (`host:<path>`, with a trailing slash) still works;
+# - the app declares a picker of its own for GET_CONTENT and OPEN_DOCUMENT (as Google Drive
+#   does): implicit picks still resolve to and open the desktop's chooser, and only a
+#   GET_CONTENT for the app's package opens its own;
 # - a cancelled picker gives RESULT_CANCELED; a headless run without the fake shows nothing;
 # - Full access runs use the same picker.
 set -eu
@@ -91,7 +94,7 @@ portal() { tail -n 1 "$t/portal.log"; }
 tab=$(printf '\t')
 
 echo "$h/Docs/a.txt" > "$answers"
-check "open" "resolves=true
+check "open" "resolves=android
 open code=-1 name=a.txt size=5 type=text/plain text=alpha" "$(run_app open --extra step=open)"
 shared=$root/data/media/private/$pkg
 check "open: portal call" "OpenFile title=Open file multiple=false directory=false \
@@ -99,7 +102,7 @@ filters=text/plain,image/png folder=$shared" "$(portal)"
 grep -q 'sandboxed in' "$t/run-open.log" || { echo "FAIL: open did not run sandboxed" >&2; fail=1; }
 
 echo "$h/Docs/a.txt$tab$h/Docs/b.txt" > "$answers"
-check "multiple" "resolves=true
+check "multiple" "resolves=android
 multiple code=-1 data=null clip=2 texts=alpha,beta write=refused" \
     "$(run_app multiple --extra step=multiple)"
 check "multiple: read only" alpha "$(cat "$h/Docs/a.txt")"
@@ -107,7 +110,7 @@ check "multiple: portal call" "OpenFile title=Open files multiple=true directory
 filters=text/plain folder=$shared" "$(portal)"
 
 echo "$h/Saved" > "$answers"
-check "create" "resolves=true
+check "create" "resolves=android
 create code=-1 name=saved.txt text=written" "$(run_app create --extra step=create)"
 check "create: portal call" "SaveFile title=Save file name=saved.txt filters=text/plain \
 folder=$shared" "$(portal)"
@@ -116,7 +119,7 @@ check "create: on the host" written "$(cat "$h/Saved/saved.txt" 2>&1)"
 echo "$h/Library" > "$answers"
 got=$(run_app tree --extra step=tree)
 tree=$(echo "$got" | sed -n 's/^tree uri=//p')
-check "tree" "resolves=true
+check "tree" "resolves=android
 tree uri=$tree
 tree isTree=true persistable=true
 tree kept=1
@@ -158,12 +161,18 @@ grep -q "Library" "$perms" &&
 check "released" "released n=0 list=refused" \
     "$(run_app released --extra step=released --extra "tree=$tree")"
 
+calls=$(grep -c '^[OS]' "$t/portal.log")
+check "own picker for the package" "resolves=com.example.documents
+own picker android.intent.action.GET_CONTENT
+own code=0 data=null" "$(run_app own --extra step=own)"
+check "own picker: no portal call" "$calls" "$(grep -c '^[OS]' "$t/portal.log")"
+
 echo cancel > "$answers"
-check "cancel" "resolves=true
+check "cancel" "resolves=android
 cancel code=0 data=null" "$(run_app cancel --extra step=cancel)"
 
 calls=$(grep -c '^[OS]' "$t/portal.log")
-check "headless without a portal" "resolves=true
+check "headless without a portal" "resolves=android
 open code=0 data=null" "$(DROIDUIN_PORTAL_BUS= run_app headless --extra step=open)"
 check "headless without a portal: no call" "$calls" "$(grep -c '^[OS]' "$t/portal.log")"
 
@@ -174,7 +183,7 @@ printf old > "$h/Library/old.txt"
 echo "$h/Library" > "$answers"
 got=$(run_app full --extra step=tree)
 tree=$(echo "$got" | sed -n 's/^tree uri=//p')
-check "Full access tree" "resolves=true
+check "Full access tree" "resolves=android
 tree uri=$tree
 tree isTree=true persistable=true
 tree kept=1
