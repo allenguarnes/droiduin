@@ -387,18 +387,17 @@ final class Bridge {
     /**
      * {@code kind}: 0 enter, 1 leave, 2 motion, 3 button down, 4 button up; {@code metaState}:
      * the keyboard's modifiers at the event; {@code time}: when it happened
-     * ({@link android.os.SystemClock#uptimeMillis} clock, as for every input upcall);
-     * {@code more}: another motion of this window comes right after this one.
+     * ({@link android.os.SystemClock#uptimeMillis} clock, as for every input upcall).
      */
     private static void onPointer(int id, int kind, float x, float y, int button,
-            int metaState, long time, boolean more) {
+            int metaState, long time) {
         Surface w = window(id);
         if (w != null && (kind == 3 || kind == 4) && sideButton(w, kind == 3, button, time)) {
             return;
         }
         if (w != null && !blocked(w, kind == 3, kind == 4, kind == 2)) {
             w.input().pointer(w.root(), kind, x - w.insetLeft(), y - w.insetTop(), button,
-                    metaState, time, more);
+                    metaState, time);
         }
     }
 

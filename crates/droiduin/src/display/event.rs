@@ -41,9 +41,6 @@ pub enum Event {
         /// own key event, so only pointer events see a held Shift (Shift+wheel, Shift+click).
         modifiers: Modifiers,
         time_ms: u64,
-        /// A motion with another motion of this window queued right behind it: the framework
-        /// batches it into that one's event as a historical sample.
-        more: bool,
     },
     Touch {
         window: WindowId,

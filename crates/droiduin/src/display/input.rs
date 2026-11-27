@@ -1,10 +1,8 @@
 //! Seat input: `wl_pointer`, `wl_touch` and `wl_keyboard` (xkbcommon via sctk) translated to
 //! [`Event`]s in buffer pixels.
 //!
-//! Pointer motion is batched: a motion queued right behind another motion of the same window
-//! (the main thread fell behind) marks that one `more`, and the framework folds the run into
-//! one `MotionEvent` with the earlier samples as history, as Android's input consumer batches
-//! motion per frame. Presses, releases, scrolls, touch and keys are kept one for one.
+//! Events are kept one for one; the framework batches pointer motion per frame
+//! (`droiduin.display.Input`), as Android's input consumer does.
 //!
 //! Every input event carries the compositor's event time on `SystemClock.uptimeMillis`'s
 //! clock ([`uptime_ms`]), so velocity (flings) stays right however late the main thread
@@ -103,17 +101,6 @@ impl State {
     }
 
     fn push_pointer(&mut self, window: WindowId, x: f32, y: f32, kind: PointerKind, time_ms: u64) {
-        if kind == PointerKind::Motion
-            && let Some(Event::Pointer {
-                window: w,
-                kind: PointerKind::Motion,
-                more,
-                ..
-            }) = self.events.back_mut()
-            && *w == window
-        {
-            *more = true;
-        }
         self.events.push_back(Event::Pointer {
             window,
             x,
@@ -121,7 +108,6 @@ impl State {
             kind,
             modifiers: self.modifiers,
             time_ms,
-            more: false,
         });
     }
 

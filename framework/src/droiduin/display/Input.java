@@ -8,6 +8,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.ViewConfiguration;
 
+import droiduin.view.Frames;
 import droiduin.view.ViewRoot;
 
 /**
@@ -16,9 +17,12 @@ import droiduin.view.ViewRoot;
  * {@link SystemClock#uptimeMillis} clock), as Android stamps them with the input device's: a
  * late main thread doesn't stretch the gaps between moves, which velocity (flings) reads.
  * Events Droiduin makes itself (the end of a wheel burst, a cancel) take the time
- * they are made. Pointer motions queued behind a busy main thread arrive marked {@code more}
- * and become one MOVE (or HOVER_MOVE) with the earlier ones as its history, as Android's input
- * consumer batches them.
+ * they are made. Pointer motions are batched as Android's input consumer batches them: the
+ * motions since the last frame become one MOVE (or HOVER_MOVE) with the earlier ones as its
+ * history, dispatched at the start of the next frame (its input phase, AOSP's
+ * {@code CALLBACK_INPUT}); any other event dispatches a waiting batch first. A fast mouse
+ * (500 Hz) used to cost a dispatch through the whole tree per motion: one per frame cut the
+ * main thread's time in a Compose list's drags by 20-30% (Read You, release, interleaved runs).
  *
  * <ul>
  *   <li>Pointer: as Android's cursor input mapper, the first pressed button starts a
@@ -81,9 +85,12 @@ final class Input {
     private int mMetaState;
     /** The time of the event being handled, {@link SystemClock#uptimeMillis} clock. */
     private long mEventTime;
-    /** A pointer motion batch waiting for its last sample, and where it goes. */
+    /** A pointer motion batch waiting for the next frame, and where it goes. */
     private MotionEvent mBatch;
     private ViewRoot mBatchRoot;
+    /** {@link #flushMotion}, posted to the frame's input phase while a batch waits. */
+    private final Runnable mFlushBatch = this::flushMotion;
+    private boolean mFlushPosted;
 
     // Pointer.
     private int mButtons;
@@ -144,6 +151,7 @@ final class Input {
             mBatch = null;
             mBatchRoot = null;
         }
+        unpostFlush();
         Keyboard.reset(this);
         mButtons = 0;
         mHovering = false;
@@ -177,9 +185,8 @@ final class Input {
 
     // ---- pointer ----
 
-    /** {@code more}: another motion follows right after this one (class comment). */
     void pointer(ViewRoot root, int kind, float x, float y, int button, int metaState,
-            long time, boolean more) {
+            long time) {
         if (kind != 2) {
             flushMotion();
         }
@@ -204,7 +211,7 @@ final class Input {
                 }
                 break;
             case 2: // motion
-                motion(root, x, y, more);
+                motion(root, x, y);
                 break;
             case 3: { // button down
                 final int bit = buttonBit(button);
@@ -241,10 +248,10 @@ final class Input {
     }
 
     /**
-     * A pointer motion: a MOVE while a button is held, else a HOVER_MOVE. With {@code more} it
-     * waits as a sample of {@link #mBatch} for the motion after it.
+     * A pointer motion: a MOVE while a button is held, else a HOVER_MOVE, added to
+     * {@link #mBatch} for the next frame.
      */
-    private void motion(ViewRoot root, float x, float y, boolean more) {
+    private void motion(ViewRoot root, float x, float y) {
         final boolean hover = mButtons == 0;
         if (hover) {
             mHovering = true;
@@ -265,13 +272,22 @@ final class Input {
                     InputDevice.SOURCE_MOUSE, 0);
             mBatchRoot = root;
         }
-        if (!more) {
-            flushMotion();
+        if (!mFlushPosted) {
+            mFlushPosted = true;
+            Frames.current().post(Frames.CALLBACK_INPUT, mFlushBatch, null, 0);
+        }
+    }
+
+    private void unpostFlush() {
+        if (mFlushPosted) {
+            mFlushPosted = false;
+            Frames.current().remove(Frames.CALLBACK_INPUT, mFlushBatch, null);
         }
     }
 
     /** Dispatches the motion batch, if one is waiting. */
     void flushMotion() {
+        unpostFlush();
         final MotionEvent ev = mBatch;
         if (ev == null) {
             return;

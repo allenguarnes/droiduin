@@ -117,9 +117,9 @@ public final class FrameStats {
         }
     }
 
-    /** Input dispatch of {@code nanos}, outside frames. */
+    /** Input dispatch of {@code nanos}; counted only outside frames (inside, it is frame time). */
     public static void input(long nanos) {
-        if (!onMain()) {
+        if (!onMain() || sDepth > 0) {
             return;
         }
         sInput += nanos;
