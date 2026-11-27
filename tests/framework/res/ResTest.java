@@ -1,21 +1,26 @@
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.content.res.TypedArray;
 import android.content.res.XmlResourceParser;
 import android.util.DisplayMetrics;
+import android.os.LocaleList;
 import android.util.TypedValue;
+import android.view.View;
 
 import droiduin.res.AppResources;
 
 import org.xmlpull.v1.XmlPullParser;
 
 import java.util.Arrays;
+import java.util.Locale;
 
 /**
  * Resources end to end: framework-res + hello.apk through the Java
  * Resources/Theme/TypedArray/XmlResourceParser stack and the Rust natives.
  * Args: framework-res.apk, hello.apk, then expected values from aapt2 dump:
- * the app's string/hello and framework color/holo_blue_light (#aarrggbb).
+ * the app's string/hello, framework color/holo_blue_light (#aarrggbb), and framework
+ * string/cancel in values-in, values-iw and values-fr.
  */
 public class ResTest {
     static final String ANDROID = "http://schemas.android.com/apk/res/android";
@@ -153,6 +158,28 @@ public class ResTest {
         Resources.Theme copy = res.newTheme();
         copy.setTo(theme);
         check("setTo", copy.resolveAttribute(android.R.attr.colorAccent, tv, true) && tv.data == 0xff008577, true);
+
+        // Density override: the variant for the asked density, at its own pixel size (AOSP
+        // pretends it is the display's), here xxhdpi 96 px and mdpi 32 px at 320 dpi.
+        check("getDrawable(ic_menu_add) xhdpi", res.getDrawable(android.R.drawable.ic_menu_add, null).getIntrinsicWidth(), 64);
+        check("getDrawableForDensity(480) xxhdpi", res.getDrawableForDensity(android.R.drawable.ic_menu_add, 480, null).getIntrinsicWidth(), 96);
+        check("getDrawableForDensity(160) mdpi", res.getDrawableForDensity(android.R.drawable.ic_menu_add, 160, null).getIntrinsicWidth(), 32);
+
+        // Locales: Java's id/he are Android's legacy in/iw resource languages; of several
+        // locales, the first one with resources (English counting) heads the configuration.
+        Configuration lc = new Configuration(res.getConfiguration());
+        lc.setLocale(Locale.forLanguageTag("id-ID"));
+        res.updateConfiguration(lc, null);
+        check("values-in for id-ID", res.getString(android.R.string.cancel), args[4]);
+        lc.setLocale(Locale.forLanguageTag("he"));
+        res.updateConfiguration(lc, null);
+        check("values-iw for he", res.getString(android.R.string.cancel), args[5]);
+        check("he is right-to-left", res.getConfiguration().getLayoutDirection(), View.LAYOUT_DIRECTION_RTL);
+        lc.setLocales(LocaleList.forLanguageTags("tlh,fr-FR,en-US"));
+        res.updateConfiguration(lc, null);
+        check("first supported of tlh,fr-FR,en-US", res.getString(android.R.string.cancel), args[6]);
+        check("picked locale heads the list", res.getConfiguration().getLocales().toLanguageTags(), "fr-FR,tlh,en-US");
+        check("fr is left-to-right", res.getConfiguration().getLayoutDirection(), View.LAYOUT_DIRECTION_LTR);
 
         // Timing: AOSP TextView's styleable (framework attrs only), sorted.
         String[] names = TEXT_VIEW_ATTRS.split(" ");

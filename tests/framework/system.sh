@@ -157,7 +157,7 @@ D/System: bluetooth same=true feature=true le=false enabled=false state=10 enabl
 D/System: accounts all=0 byType=0 authenticators=1 same=true updates=0
 D/System: trust chain=1,true same=true user=false auth=UNKNOWN rejected
 D/System: trustAuthTypes GENERIC=ok RSA=ok ECDHE_ECDSA=ok =IllegalArgumentException
-D/System: deviceInfo locales=true,true,true,true,false,true libs=2 config=3,2,1,3.2 archived=null holding=[com.example.system],0 domains={system.example.com=0},true,com.example.system other=NameNotFound
+D/System: deviceInfo locales=true,true,true,true,false,true libs=2 config=3,1,0,3.2 archived=null holding=[com.example.system],0 domains={system.example.com=0},true,com.example.system other=NameNotFound
 D/System: shortcuts [a:3d, b:1d, c:2d] pkg=true label=Label a action=android.intent.action.VIEW noAction=IllegalArgument afterRemove=2 cleared=0 max=15 pin=false same=true
 D/System: users me=UserHandle{0} hidden=0,0 parcel=true forUid=true binder=true creator=true service=true unlocked=true profiles=[UserHandle{0}] managed=false name=Owner
 D/System: audio music=5/15 set=9 clamped=15 focus=1,1,true,1 music=false ringer=2 devices=2 same=true stream=-2147483648,3 widgets ids=0 pin=false providers=1 same=true

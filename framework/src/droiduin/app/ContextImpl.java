@@ -1040,10 +1040,11 @@ public final class ContextImpl extends Context {
     @Override
     public android.content.res.Resources.Theme getTheme() {
         if (mTheme == null) {
+            // As AOSP: the manifest's theme, else Android's default for the targetSdk.
+            mThemeResource = android.content.res.Resources.selectDefaultTheme(mThemeResource,
+                    mOuterContext.getApplicationInfo().targetSdkVersion);
             mTheme = getResources().newTheme();
-            // Android's default for targetSdk >= 24 when the manifest names no theme.
-            mTheme.applyStyle(mThemeResource != 0 ? mThemeResource
-                    : android.R.style.Theme_DeviceDefault_Light_DarkActionBar, true);
+            mTheme.applyStyle(mThemeResource, true);
         }
         return mTheme;
     }

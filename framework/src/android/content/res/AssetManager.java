@@ -3,7 +3,6 @@ package android.content.res;
 import android.util.TypedValue;
 
 import java.io.IOException;
-import java.util.Locale;
 
 /**
  * Droiduin's AssetManager: the loaded APKs (framework-res first) and their
@@ -17,6 +16,9 @@ public final class AssetManager implements java.lang.AutoCloseable {
     public static final int ACCESS_RANDOM = 1;
     public static final int ACCESS_STREAMING = 2;
     public static final int ACCESS_UNKNOWN = 0;
+
+    /** Hidden in Android: {@code Configuration.KEYBOARDHIDDEN_SOFT}. */
+    private static final int KEYBOARDHIDDEN_SOFT = 3;
 
     /** The platform version resources are matched against (Android 15). */
     private static final int SDK_VERSION = 35;
@@ -74,16 +76,27 @@ public final class AssetManager implements java.lang.AutoCloseable {
     }
 
     /**
-     * Selects the device configuration resources are matched against.
+     * Selects the device configuration resources are matched against, with {@code locale}
+     * (a BCP-47 tag in Android's legacy language codes, as AOSP ResourcesImpl passes) as the
+     * locale.
      *
      * @hide
      */
-    public void setConfiguration(Configuration config, android.util.DisplayMetrics metrics) {
-        Locale locale = config.locale != null ? config.locale : Locale.getDefault();
-        int inputFlags = (config.keyboardHidden & 0x3) | ((config.navigationHidden & 0x3) << 2);
+    void setConfiguration(Configuration config, android.util.DisplayMetrics metrics,
+            String locale) {
+        // As AOSP ResourcesImpl.updateConfiguration: a soft keyboard counts while the hardware
+        // one is hidden.
+        final int keyboardHidden;
+        if (config.keyboardHidden == Configuration.KEYBOARDHIDDEN_NO
+                && config.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_YES) {
+            keyboardHidden = KEYBOARDHIDDEN_SOFT;
+        } else {
+            keyboardHidden = config.keyboardHidden;
+        }
+        int inputFlags = (keyboardHidden & 0x3) | ((config.navigationHidden & 0x3) << 2);
         int width = Math.max(metrics.widthPixels, metrics.heightPixels);
         int height = Math.min(metrics.widthPixels, metrics.heightPixels);
-        nativeSetConfiguration(handle(), config.mcc, config.mnc, locale.toLanguageTag(),
+        nativeSetConfiguration(handle(), config.mcc, config.mnc, locale,
                 config.orientation, config.touchscreen, config.densityDpi, config.keyboard,
                 inputFlags, config.navigation, width, height, config.smallestScreenWidthDp,
                 config.screenWidthDp, config.screenHeightDp, config.screenLayout, config.uiMode,
@@ -92,8 +105,17 @@ public final class AssetManager implements java.lang.AutoCloseable {
 
     /** Fills {@code outValue} with resource {@code resId}; false if it does not exist. */
     boolean getResourceValue(int resId, TypedValue outValue, boolean resolveRefs) {
+        return getResourceValue(resId, 0, outValue, resolveRefs);
+    }
+
+    /**
+     * As {@link #getResourceValue(int, TypedValue, boolean)}, the variant picked for a screen
+     * of {@code densityDpi} (0: the configured density), as AOSP's density override.
+     */
+    boolean getResourceValue(int resId, int densityDpi, TypedValue outValue,
+            boolean resolveRefs) {
         int[] v = new int[VALUE_ENTRIES];
-        if (!nativeGetResourceValue(handle(), resId, resolveRefs, v)) {
+        if (!nativeGetResourceValue(handle(), resId, densityDpi, resolveRefs, v)) {
             return false;
         }
         fillValue(v, outValue);
@@ -108,6 +130,34 @@ public final class AssetManager implements java.lang.AutoCloseable {
         }
         fillValue(v, outValue);
         return true;
+    }
+
+    /**
+     * AOSP {@code resolveAttrs} for a theme and no XML or style: each {@code values[i]} that
+     * is an attribute id resolves through {@code theme} into {@code attrs[i]}'s
+     * {@link TypedArray} slot ({@code outData}, {@code outIndices} as TypedArray lays them out).
+     */
+    void resolveThemeAttrs(long theme, int[] values, int[] attrs, int[] outData,
+            int[] outIndices) {
+        final int[] v = new int[VALUE_ENTRIES];
+        int count = 0;
+        for (int i = 0; i < attrs.length; i++) {
+            final int base = i * TypedArray.STYLE_NUM_ENTRIES;
+            java.util.Arrays.fill(outData, base, base + TypedArray.STYLE_NUM_ENTRIES, 0);
+            if (values[i] == 0 || !nativeThemeGetAttributeValue(theme, values[i], true, v)
+                    || v[0] == TypedValue.TYPE_NULL) {
+                continue;
+            }
+            mSeenNativeConfigs |= v[4];
+            outData[base + TypedArray.STYLE_TYPE] = v[0];
+            outData[base + TypedArray.STYLE_DATA] = v[1];
+            outData[base + TypedArray.STYLE_ASSET_COOKIE] = v[2];
+            outData[base + TypedArray.STYLE_RESOURCE_ID] = v[3];
+            outData[base + TypedArray.STYLE_CHANGING_CONFIGURATIONS] = v[4];
+            outData[base + TypedArray.STYLE_DENSITY] = v[5];
+            outIndices[++count] = i;
+        }
+        outIndices[0] = count;
     }
 
     private void fillValue(int[] v, TypedValue outValue) {
@@ -266,7 +316,16 @@ public final class AssetManager implements java.lang.AutoCloseable {
 
     /** The BCP-47 tags of every locale the loaded APKs have resources for, sorted. */
     public String[] getLocales() {
-        return nativeGetLocales(handle());
+        return nativeGetLocales(handle(), false /*excludeSystem*/);
+    }
+
+    /**
+     * As {@link #getLocales}, without the locales only framework-res provides (AOSP's hidden
+     * method).
+     */
+    @droiduin.Internal
+    public String[] getNonSystemLocales() {
+        return nativeGetLocales(handle(), true /*excludeSystem*/);
     }
     /** The files and directories in {@code assets/<path>} of every APK; empty if none. */
     public String[] list(String p0) throws java.io.IOException {
@@ -404,7 +463,7 @@ public final class AssetManager implements java.lang.AutoCloseable {
     private static native String nativeOpenFd(long ptr, int cookie, String path, long[] outRange)
             throws IOException;
     private static native String[] nativeList(long ptr, String dir);
-    private static native String[] nativeGetLocales(long ptr);
+    private static native String[] nativeGetLocales(long ptr, boolean excludeSystem);
     private static native int[] nativeGetSizeConfigurations(long ptr);
     private static native long nativeCreate(String[] apkPaths) throws IOException;
     private static native void nativeDestroy(long ptr);
@@ -413,7 +472,8 @@ public final class AssetManager implements java.lang.AutoCloseable {
             int navigation, int screenWidth, int screenHeight, int smallestScreenWidthDp,
             int screenWidthDp, int screenHeightDp, int screenLayout, int uiMode, int colorMode,
             int grammaticalGender, int majorVersion);
-    private static native boolean nativeGetResourceValue(long ptr, int resId, boolean resolve,
+    private static native boolean nativeGetResourceValue(long ptr, int resId, int density,
+            boolean resolve,
             int[] outValue);
     private static native String nativeGetPooledString(long ptr, int cookie, int index);
     private static native String nativeGetResourceName(long ptr, int resId, int part);

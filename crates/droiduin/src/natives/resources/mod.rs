@@ -82,7 +82,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 set_configuration
             ),
             m!("nativeSetLoaderTables", "(J[[B)V", set_loader_tables),
-            m!("nativeGetResourceValue", "(JIZ[I)Z", get_resource_value),
+            m!("nativeGetResourceValue", "(JIIZ[I)Z", get_resource_value),
             m!(
                 "nativeGetPooledString",
                 "(JII)Ljava/lang/String;",
@@ -116,7 +116,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 "(JLjava/lang/String;)[Ljava/lang/String;",
                 list
             ),
-            m!("nativeGetLocales", "(J)[Ljava/lang/String;", get_locales),
+            m!("nativeGetLocales", "(JZ)[Ljava/lang/String;", get_locales),
             m!(
                 "nativeGetSizeConfigurations",
                 "(J)[I",
@@ -323,12 +323,14 @@ extern "system" fn get_resource_value(
     _: JClass,
     h: jlong,
     resid: jint,
+    density: jint,
     resolve: jboolean,
     out: JIntArray,
 ) -> jboolean {
     // SAFETY: Java passes its live AssetManager handle.
     let tables = unsafe { assets(h) }.tables();
-    let Some(mut v) = style::get_resource(&tables, resid as u32, false) else {
+    let Some(mut v) = style::get_resource_for_density(&tables, resid as u32, false, density as u16)
+    else {
         return 0;
     };
     if resolve != 0 {
@@ -588,17 +590,28 @@ fn string_array<S: AsRef<str>>(env: &mut JNIEnv, strings: &[S]) -> jobjectArray 
 /// The BCP-47 tags of every locale some resource of the loaded APKs has a value for, sorted
 /// (AOSP `AssetManager2::GetResourceLocales`, system APK included). A type's configurations
 /// are found through its entries' values, stopping once all of them are seen.
-extern "system" fn get_locales(mut env: JNIEnv, _: JClass, h: jlong) -> jobjectArray {
+/// AOSP `nativeGetLocales`: with `exclude_system`, the locales of the app's packages only
+/// (`getNonSystemLocales`), not framework-res's.
+extern "system" fn get_locales(
+    mut env: JNIEnv,
+    _: JClass,
+    h: jlong,
+    exclude_system: jboolean,
+) -> jobjectArray {
     // SAFETY: Java passes its live AssetManager handle.
     let tables = unsafe { assets(h) }.tables();
-    let locales = resource_locales(tables.table());
+    let locales = locales_of(tables.table(), exclude_system != 0);
     string_array(&mut env, &locales.into_iter().collect::<Vec<_>>())
 }
 
 /// The BCP-47 tags of every locale some resource of `table` has a value for.
 pub(crate) fn resource_locales(table: &ResourceTable) -> std::collections::BTreeSet<String> {
+    locales_of(table, false)
+}
+
+fn locales_of(table: &ResourceTable, app_only: bool) -> std::collections::BTreeSet<String> {
     let mut locales = std::collections::BTreeSet::new();
-    for_each_config(table, false, |config| {
+    for_each_config(table, app_only, |config| {
         if let Some(tag) = bcp47(config) {
             locales.insert(tag);
         }

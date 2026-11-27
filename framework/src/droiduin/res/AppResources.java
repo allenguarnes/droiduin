@@ -76,69 +76,68 @@ public final class AppResources {
 
     /**
      * The device configuration of a desktop window with {@code metrics} and the user's
-     * settings (night mode, font scale, locales).
+     * settings (night mode, font scale, locales), as an Android phone of the window's size and
+     * density reports it: screen dp as AOSP's TaskFragment rounds them, AOSP's screen layout
+     * reduction, and a touchscreen phone's input (no keys, a soft keyboard, no navigation).
+     * The PC's keyboard still delivers key events; it just isn't reported, as a phone's
+     * framework doesn't report the keyboard it has none of (menus then show no shortcuts).
      */
     public static Configuration configuration(DisplayMetrics metrics) {
         Configuration c = new Configuration();
-        c.densityDpi = metrics.densityDpi;
-        float density = metrics.densityDpi / (float) DisplayMetrics.DENSITY_DEFAULT;
-        c.screenWidthDp = (int) (metrics.widthPixels / density + 0.5f);
-        c.screenHeightDp = (int) (metrics.heightPixels / density + 0.5f);
-        c.smallestScreenWidthDp = Math.min(c.screenWidthDp, c.screenHeightDp);
-        c.orientation = metrics.widthPixels > metrics.heightPixels
-                ? Configuration.ORIENTATION_LANDSCAPE : Configuration.ORIENTATION_PORTRAIT;
+        setWindowFields(c, metrics);
         c.touchscreen = Configuration.TOUCHSCREEN_FINGER;
-        c.keyboard = Configuration.KEYBOARD_QWERTY;
+        // AOSP DisplayContent + PhoneWindowManager.adjustConfigurationLw for a device without
+        // a hardware keyboard or navigation but with soft input.
+        c.keyboard = Configuration.KEYBOARD_NOKEYS;
         c.keyboardHidden = Configuration.KEYBOARDHIDDEN_NO;
-        c.hardKeyboardHidden = Configuration.HARDKEYBOARDHIDDEN_NO;
+        c.hardKeyboardHidden = Configuration.HARDKEYBOARDHIDDEN_YES;
         c.navigation = Configuration.NAVIGATION_NONAV;
         c.navigationHidden = Configuration.NAVIGATIONHIDDEN_YES;
         c.uiMode = Configuration.UI_MODE_TYPE_NORMAL | SystemSettings.uiModeNight();
         c.fontScale = SystemSettings.fontScale();
-        c.screenLayout = screenSize(c.screenWidthDp, c.screenHeightDp)
-                | Configuration.SCREENLAYOUT_ROUND_NO;
+        c.screenLayout = c.screenLayout | Configuration.SCREENLAYOUT_ROUND_NO;
         c.setLocales(SystemSettings.locales());
         return c;
     }
 
     /**
      * {@code base} with the window's fields for {@code metrics} (density, screen size,
-     * orientation, the screen layout's size and long bits). A window's size or scale change
-     * is not a change of the system's configuration (as an Android window's resize changes
-     * only its own), so what the app set itself, a locale through
+     * orientation, the screen layout's size, long and compatibility bits). A window's size or
+     * scale change is not a change of the system's configuration (as an Android window's
+     * resize changes only its own), so what the app set itself, a locale through
      * {@code Resources.updateConfiguration} among it, stays.
      */
     public static Configuration windowConfiguration(Configuration base, DisplayMetrics metrics) {
-        Configuration window = configuration(metrics);
         Configuration c = new Configuration(base);
-        c.densityDpi = window.densityDpi;
-        c.screenWidthDp = window.screenWidthDp;
-        c.screenHeightDp = window.screenHeightDp;
-        c.smallestScreenWidthDp = window.smallestScreenWidthDp;
-        c.orientation = window.orientation;
-        int sizeBits = Configuration.SCREENLAYOUT_SIZE_MASK | Configuration.SCREENLAYOUT_LONG_MASK;
-        c.screenLayout = base.screenLayout == Configuration.SCREENLAYOUT_UNDEFINED
-                ? window.screenLayout
-                : base.screenLayout & ~sizeBits | window.screenLayout & sizeBits;
+        setWindowFields(c, metrics);
         return c;
     }
 
-    /** SCREENLAYOUT size and long bits, as AOSP Configuration.reduceScreenLayout. */
-    private static int screenSize(int widthDp, int heightDp) {
-        int longSide = Math.max(widthDp, heightDp);
-        int shortSide = Math.min(widthDp, heightDp);
-        int size;
-        if (longSide < 470) {
-            size = Configuration.SCREENLAYOUT_SIZE_SMALL;
-        } else if (longSide >= 960 && shortSide >= 720) {
-            size = Configuration.SCREENLAYOUT_SIZE_XLARGE;
-        } else if (longSide >= 640 && shortSide >= 480) {
-            size = Configuration.SCREENLAYOUT_SIZE_LARGE;
-        } else {
-            size = Configuration.SCREENLAYOUT_SIZE_NORMAL;
-        }
-        boolean isLong = ((longSide * 3) / 5) >= (shortSide - 1);
-        return size | (isLong ? Configuration.SCREENLAYOUT_LONG_YES
-                : Configuration.SCREENLAYOUT_LONG_NO);
+    /** Hidden in Android: {@code Configuration.SCREENLAYOUT_COMPAT_NEEDED}. */
+    private static final int SCREENLAYOUT_COMPAT_NEEDED = 0x10000000;
+
+    /**
+     * Sets {@code c}'s density, screen dp, orientation and screen layout size bits for a window
+     * of {@code metrics}, as AOSP TaskFragment.computeConfigResourceOverrides: dp are
+     * {@code (int) (px / density + 0.5f)} with {@code density = densityDpi / 160}.
+     */
+    private static void setWindowFields(Configuration c, DisplayMetrics metrics) {
+        c.densityDpi = metrics.densityDpi;
+        final float density = metrics.densityDpi * DisplayMetrics.DENSITY_DEFAULT_SCALE;
+        c.screenWidthDp = (int) (metrics.widthPixels / density + 0.5f);
+        c.screenHeightDp = (int) (metrics.heightPixels / density + 0.5f);
+        c.smallestScreenWidthDp = Math.min(c.screenWidthDp, c.screenHeightDp);
+        c.orientation = c.screenWidthDp <= c.screenHeightDp
+                ? Configuration.ORIENTATION_PORTRAIT : Configuration.ORIENTATION_LANDSCAPE;
+        // WindowContainer.computeScreenLayout from the display's reset layout.
+        final int sizeBits = Configuration.SCREENLAYOUT_SIZE_MASK
+                | Configuration.SCREENLAYOUT_LONG_MASK | SCREENLAYOUT_COMPAT_NEEDED;
+        final int reduced = Configuration.reduceScreenLayout(
+                Configuration.resetScreenLayout(0) & sizeBits,
+                Math.max(c.screenWidthDp, c.screenHeightDp),
+                Math.min(c.screenWidthDp, c.screenHeightDp));
+        final int base = c.screenLayout == Configuration.SCREENLAYOUT_UNDEFINED
+                ? 0 : c.screenLayout & ~sizeBits;
+        c.screenLayout = base | reduced;
     }
 }

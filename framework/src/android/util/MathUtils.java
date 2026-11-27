@@ -41,6 +41,29 @@ public final class MathUtils {
         return lerp((float) start, (float) stop, amount);
     }
 
+    public static float lerpInv(float a, float b, float value) {
+        return a != b ? ((value - a) / (b - a)) : 0.0f;
+    }
+
+    /** Returns the single argument constrained between [0.0, 1.0]. */
+    public static float saturate(float value) {
+        return constrain(value, 0.0f, 1.0f);
+    }
+
+    /** Returns the saturated (constrained between [0, 1]) result of {@link #lerpInv}. */
+    public static float lerpInvSat(float a, float b, float value) {
+        return saturate(lerpInv(a, b, value));
+    }
+
+    /**
+     * Maps {@code value} from [{@code valueMin}, {@code valueMax}] to [{@code rangeMin},
+     * {@code rangeMax}], clamped to that range.
+     */
+    public static float constrainedMap(
+            float rangeMin, float rangeMax, float valueMin, float valueMax, float value) {
+        return lerp(rangeMin, rangeMax, lerpInvSat(valueMin, valueMax, value));
+    }
+
     /** An angle in degrees between {@code start} and {@code end}, the shortest way round. */
     public static float lerpDeg(float start, float end, float amount) {
         final float minAngle = (((end - start) + 180) % 360) - 180;

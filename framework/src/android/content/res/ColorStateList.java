@@ -19,6 +19,9 @@ package android.content.res;
 
 import android.util.AttributeSet;
 
+import com.android.internal.graphics.ColorUtils;
+import com.android.internal.graphics.cam.Cam;
+
 import org.xmlpull.v1.XmlPullParser;
 import org.xmlpull.v1.XmlPullParserException;
 
@@ -26,9 +29,10 @@ import java.io.IOException;
 import java.util.Arrays;
 
 /**
- * Colors per view state, inflated from {@code <selector>} XML or built from
- * a single color. Droiduin subset: no theme re-application after inflation,
- * no {@code android:lStar} modulation, no parceling.
+ * Colors per view state, inflated from {@code <selector>} XML or built from a single color,
+ * with AOSP's alpha and {@code android:lStar} (CAM16 tone) modulation and theme
+ * re-application ({@link #obtainForTheme}). Not ported: the ComplexColor base class and
+ * proto serialization.
  */
 public class ColorStateList implements android.os.Parcelable {
     public static final android.os.Parcelable.Creator<android.content.res.ColorStateList> CREATOR =
@@ -63,7 +67,9 @@ public class ColorStateList implements android.os.Parcelable {
     };
     private static final int ITEM_COLOR = 0;
     private static final int ITEM_ALPHA = 1;
+    private static final int ITEM_LSTAR = 2;
 
+    private int[][] mThemeAttrs;
     private int mChangingConfigurations;
     private int[][] mStateSpecs;
     private int[] mColors;
@@ -71,6 +77,20 @@ public class ColorStateList implements android.os.Parcelable {
     private boolean mIsOpaque;
 
     private ColorStateList() {
+    }
+
+    /** Creates a ColorStateList that is a deep copy of {@code orig} (AOSP). */
+    private ColorStateList(ColorStateList orig) {
+        if (orig != null) {
+            mChangingConfigurations = orig.mChangingConfigurations;
+            mStateSpecs = orig.mStateSpecs;
+            mDefaultColor = orig.mDefaultColor;
+            mIsOpaque = orig.mIsOpaque;
+
+            // Deep copy, these may change due to applyTheme().
+            mThemeAttrs = orig.mThemeAttrs.clone();
+            mColors = orig.mColors.clone();
+        }
     }
 
     public ColorStateList(int[][] states, int[] colors) {
@@ -144,7 +164,10 @@ public class ColorStateList implements android.os.Parcelable {
         int changingConfigurations = 0;
         int defaultColor = DEFAULT_COLOR;
 
+        boolean hasUnresolvedAttrs = false;
+
         int[][] stateSpecList = new int[20][];
+        int[][] themeAttrsList = new int[stateSpecList.length][];
         int[] colorList = new int[stateSpecList.length];
         int listSize = 0;
 
@@ -158,11 +181,10 @@ public class ColorStateList implements android.os.Parcelable {
             final TypedArray a = theme == null
                     ? r.obtainAttributes(attrs, ITEM_ATTRS)
                     : theme.obtainStyledAttributes(attrs, ITEM_ATTRS, 0, 0);
-            // A theme attribute the theme doesn't resolve keeps the default, as Android's
-            // extractThemeAttrs leaves it (for an applyTheme Droiduin doesn't do).
-            final int baseColor = a.getType(ITEM_COLOR) == android.util.TypedValue.TYPE_ATTRIBUTE
-                    ? MAGENTA : a.getColor(ITEM_COLOR, MAGENTA);
+            final int[] themeAttrs = a.extractThemeAttrs();
+            final int baseColor = a.getColor(ITEM_COLOR, MAGENTA);
             final float alphaMod = a.getFloat(ITEM_ALPHA, 1.0f);
+            final float lStar = a.getFloat(ITEM_LSTAR, -1.0f);
 
             changingConfigurations |= a.getChangingConfigurations();
 
@@ -184,35 +206,138 @@ public class ColorStateList implements android.os.Parcelable {
             }
             stateSpec = Arrays.copyOf(stateSpec, j);
 
-            final int color = modulateColor(baseColor, alphaMod);
+            // Apply alpha and luma modulation. If we couldn't resolve the color or
+            // alpha yet, the default values leave us enough information to
+            // modulate again during applyTheme().
+            final int color = modulateColor(baseColor, alphaMod, lStar);
 
             if (listSize == 0 || stateSpec.length == 0) {
                 defaultColor = color;
             }
 
+            if (themeAttrs != null) {
+                hasUnresolvedAttrs = true;
+            }
+
             if (listSize == colorList.length) {
                 colorList = Arrays.copyOf(colorList, listSize * 2);
+                themeAttrsList = Arrays.copyOf(themeAttrsList, listSize * 2);
                 stateSpecList = Arrays.copyOf(stateSpecList, listSize * 2);
             }
             colorList[listSize] = color;
+            themeAttrsList[listSize] = themeAttrs;
             stateSpecList[listSize] = stateSpec;
             listSize++;
         }
 
         mChangingConfigurations = changingConfigurations;
         mDefaultColor = defaultColor;
+
+        if (hasUnresolvedAttrs) {
+            mThemeAttrs = Arrays.copyOf(themeAttrsList, listSize);
+        } else {
+            mThemeAttrs = null;
+        }
+
         mColors = Arrays.copyOf(colorList, listSize);
         mStateSpecs = Arrays.copyOf(stateSpecList, listSize);
 
         onColorsChanged();
     }
 
-    private static int modulateColor(int baseColor, float alphaMod) {
-        if (alphaMod == 1.0f) {
+    /**
+     * Whether theme attributes are left to resolve ({@link #obtainForTheme}); AOSP's hidden
+     * {@code ComplexColor} method.
+     */
+    @droiduin.Internal
+    public boolean canApplyTheme() {
+        return mThemeAttrs != null;
+    }
+
+    private void applyTheme(Resources.Theme t) {
+        if (mThemeAttrs == null) {
+            return;
+        }
+
+        boolean hasUnresolvedAttrs = false;
+
+        final int[][] themeAttrsList = mThemeAttrs;
+        final int N = themeAttrsList.length;
+        for (int i = 0; i < N; i++) {
+            if (themeAttrsList[i] != null) {
+                final TypedArray a = t.resolveAttributes(themeAttrsList[i], ITEM_ATTRS);
+
+                final float defaultAlphaMod;
+                if (themeAttrsList[i][ITEM_COLOR] != 0) {
+                    // If the base color hasn't been resolved yet, the current
+                    // color's alpha channel is either full-opacity (if we
+                    // haven't resolved the alpha modulation yet) or
+                    // pre-modulated. Either is okay as a default value.
+                    defaultAlphaMod = (mColors[i] >>> 24) / 255.0f;
+                } else {
+                    // Otherwise, the only correct default value is 1. Even if
+                    // nothing is resolved during this call, we can apply this
+                    // multiple times without losing of information.
+                    defaultAlphaMod = 1.0f;
+                }
+
+                // Extract the theme attributes, if any, before attempting to
+                // read from the typed array. This prevents a crash if we have
+                // unresolved attrs.
+                themeAttrsList[i] = a.extractThemeAttrs(themeAttrsList[i]);
+                if (themeAttrsList[i] != null) {
+                    hasUnresolvedAttrs = true;
+                }
+
+                final int baseColor = a.getColor(ITEM_COLOR, mColors[i]);
+                final float alphaMod = a.getFloat(ITEM_ALPHA, defaultAlphaMod);
+                final float lStar = a.getFloat(ITEM_LSTAR, -1.0f);
+                mColors[i] = modulateColor(baseColor, alphaMod, lStar);
+
+                // Account for any configuration changes.
+                mChangingConfigurations |= a.getChangingConfigurations();
+
+                a.recycle();
+            }
+        }
+
+        if (!hasUnresolvedAttrs) {
+            mThemeAttrs = null;
+        }
+
+        onColorsChanged();
+    }
+
+    /**
+     * This list with its theme attributes resolved through {@code t} (a copy), or this list
+     * when it has none; AOSP's hidden {@code ComplexColor} method.
+     */
+    @droiduin.Internal
+    public ColorStateList obtainForTheme(Resources.Theme t) {
+        if (t == null || !canApplyTheme()) {
+            return this;
+        }
+
+        final ColorStateList clone = new ColorStateList(this);
+        clone.applyTheme(t);
+        return clone;
+    }
+
+    private int modulateColor(int baseColor, float alphaMod, float lStar) {
+        final boolean validLStar = lStar >= 0.0f && lStar <= 100.0f;
+        if (alphaMod == 1.0f && !validLStar) {
             return baseColor;
         }
+
         final int baseAlpha = baseColor >>> 24;
-        final int alpha = Math.max(0, Math.min(255, (int) (baseAlpha * alphaMod + 0.5f)));
+        final int alpha = android.util.MathUtils.constrain(
+                (int) (baseAlpha * alphaMod + 0.5f), 0, 255);
+
+        if (validLStar) {
+            final Cam baseCam = ColorUtils.colorToCAM(baseColor);
+            baseColor = ColorUtils.CAMToColor(baseCam.getHue(), baseCam.getChroma(), lStar);
+        }
+
         return (baseColor & 0xFFFFFF) | (alpha << 24);
     }
 
@@ -291,8 +416,44 @@ public class ColorStateList implements android.os.Parcelable {
         }
         return new ColorStateList(mStateSpecs, colors);
     }
-    public android.content.res.ColorStateList withLStar(float p0) {
-        throw new droiduin.NotImplemented("android.content.res.ColorStateList#withLStar(float)");
+    public ColorStateList withLStar(float lStar) {
+        final int[] colors = new int[mColors.length];
+        final int len = colors.length;
+        for (int i = 0; i < len; i++) {
+            colors[i] = modulateColor(mColors[i], 1.0f /* alphaMod */, lStar);
+        }
+
+        return new ColorStateList(mStateSpecs, colors);
+    }
+
+    /** Whether a state spec names {@code state_focused} (AOSP's hidden method). */
+    @droiduin.Internal
+    public boolean hasFocusStateSpecified() {
+        // StateSet.containsAttribute
+        for (int[] spec : mStateSpecs) {
+            if (spec == null) {
+                break;
+            }
+            for (int specAttr : spec) {
+                if (specAttr == android.R.attr.state_focused
+                        || -specAttr == android.R.attr.state_focused) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** The state specs (AOSP's hidden accessor, used by apps through reflection). */
+    @droiduin.Internal
+    public int[][] getStates() {
+        return mStateSpecs;
+    }
+
+    /** The colors, one per state spec (AOSP's hidden accessor). */
+    @droiduin.Internal
+    public int[] getColors() {
+        return mColors;
     }
     public void writeToParcel(android.os.Parcel dest, int flags) {
         final int n = mStateSpecs.length;
@@ -305,7 +466,10 @@ public class ColorStateList implements android.os.Parcelable {
 
     @Override
     public String toString() {
-        return "ColorStateList{mStateSpecs=" + Arrays.deepToString(mStateSpecs)
+        return "ColorStateList{" +
+               "mThemeAttrs=" + Arrays.deepToString(mThemeAttrs) +
+               "mChangingConfigurations=" + mChangingConfigurations +
+               "mStateSpecs=" + Arrays.deepToString(mStateSpecs)
                 + "mColors=" + Arrays.toString(mColors)
                 + "mDefaultColor=" + mDefaultColor + '}';
     }

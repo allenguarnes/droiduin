@@ -101,6 +101,17 @@ fn is_undefined(ty: u8, data: u32) -> bool {
 /// The best value of resource `resid`. A bag reads as a reference to
 /// itself when `may_be_bag`, else as missing.
 pub(crate) fn get_resource(tables: &Tables, resid: u32, may_be_bag: bool) -> Option<Selected> {
+    get_resource_for_density(tables, resid, may_be_bag, 0)
+}
+
+/// As [`get_resource`], picked for a device of `density` dpi (0: the configured one), as
+/// `AssetManager2::GetResource`'s density override.
+pub(crate) fn get_resource_for_density(
+    tables: &Tables,
+    resid: u32,
+    may_be_bag: bool,
+    density: u16,
+) -> Option<Selected> {
     let t = tables.table();
     if let Some((ty, data)) = tables.value_override(resid) {
         return Some(Selected {
@@ -112,7 +123,7 @@ pub(crate) fn get_resource(tables: &Tables, resid: u32, may_be_bag: bool) -> Opt
             density: 0,
         });
     }
-    let entry = t.entry(resid).ok()??;
+    let entry = t.entry_for_density(resid, density).ok()??;
     let (ty, data) = match entry.value() {
         Some(v) => (v.data_type, v.data),
         None if may_be_bag => (Value::TYPE_REFERENCE, resid),
