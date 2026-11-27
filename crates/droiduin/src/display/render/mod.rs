@@ -34,6 +34,8 @@
 //! largest window, resources unused for seconds freed while frames keep coming, and everything
 //! unlocked freed once rendering has been idle for [`cache::PURGE_AFTER`] (the app stopped
 //! drawing, or its windows were hidden or minimized, which stops their frame callbacks).
+//! Their compiled shaders outlive the process ([`shaders`]): a file per backend in the app's
+//! cache dir, read when the backend is made and written when rendering goes idle or quits.
 //!
 //! Backends, chosen once on the render thread (`DROIDUIN_RENDERER=vulkan|gl|raster`, else the
 //! `droiduin.renderer` setting; default auto = Vulkan, then GL, then raster): [`vulkan`]
