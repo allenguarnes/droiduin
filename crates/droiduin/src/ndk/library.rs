@@ -448,9 +448,11 @@ impl Library {
             let words =
                 unsafe { std::slice::from_raw_parts(self.relr.0 as *const u64, self.relr.1) };
             relr_offsets(words, |off| {
+                let slot = (b + off as usize) as *mut usize;
                 // SAFETY: RELR entries name word-sized slots in this library's writable
-                // (or not yet protected RELRO) data.
-                unsafe { *((b + off as usize) as *mut usize) += b };
+                // (or not yet protected RELRO) data; not always word-aligned (Google Maps'
+                // libgoogle3.so has 4-aligned ones), which x86-64 allows.
+                unsafe { slot.write_unaligned(slot.read_unaligned().wrapping_add(b)) };
             });
         }
         let packed = if self.android_rela.0 != 0 {
