@@ -31,6 +31,11 @@
 //!   core size above the maximum (Picasso sets the core size first), where the JDK throws.
 //!   A call matches on its owner's superclass chain ([`inherited`]): R8 and javac name the
 //!   receiver's static type, often an app subclass such as Picasso's executor.
+//! - **`Security.insertProviderAt`** calls `SecurityProviders`, which first initializes the
+//!   JDK's TLS named groups: their initializer asks the most preferred provider for every
+//!   curve's parameters, and Conscrypt (Google Play services' provider installer puts it
+//!   first) throws an unchecked exception for binary curves the JDK does not expect, which
+//!   leaves every later JDK TLS connection of the process failing.
 //!
 //! The `Runtime`, connection, `Class` and `ClassLoader` methods get the receiver as first argument. A bypass call matches on its
 //! parameter types; its result may be unused, which R8 marks by making the library method
@@ -55,9 +60,10 @@ impl Redirect {
 /// The redirect for an invoke of `owner.name` with descriptor `desc`, if it has one.
 pub(super) fn call(kind: InvokeKind, owner: &str, name: &str, desc: &str) -> Option<Redirect> {
     match kind {
-        InvokeKind::Static => {
-            native_load(owner, name, desc, false).or_else(|| bypass(owner, name, desc))
-        }
+        InvokeKind::Static => match owner {
+            "java/security/Security" => table(SECURITY_PROVIDERS, INSERT_PROVIDER, name, desc),
+            _ => native_load(owner, name, desc, false).or_else(|| bypass(owner, name, desc)),
+        },
         InvokeKind::Virtual => match owner {
             "java/lang/Runtime" => native_load(owner, name, desc, true)
                 .or_else(|| table(PROCESS_LAUNCHER, RUNTIME_EXEC, name, desc)),
@@ -129,6 +135,8 @@ const URL_CONNECTIONS: &str = "droiduin/runtime/UrlConnections";
 const CLASS_LOADERS: &str = "droiduin/runtime/ClassLoaders";
 /// The class that sets thread pool sizes as Android does.
 const THREAD_POOLS: &str = "droiduin/runtime/ThreadPools";
+/// The class that inserts security providers after the JDK's TLS setup reads them.
+const SECURITY_PROVIDERS: &str = "droiduin/runtime/SecurityProviders";
 /// The stand-in for hidden-API bypass libraries.
 const BYPASS: &str = "droiduin/runtime/HiddenApiBypass";
 
@@ -174,6 +182,12 @@ const GET_PARENT: Table = &[(
     "getParent",
     "()Ljava/lang/ClassLoader;",
     "(Ljava/lang/ClassLoader;)Ljava/lang/ClassLoader;",
+)];
+
+const INSERT_PROVIDER: Table = &[(
+    "insertProviderAt",
+    "(Ljava/security/Provider;I)I",
+    "(Ljava/security/Provider;I)I",
 )];
 
 const SET_DO_OUTPUT: Table = &[("setDoOutput", "(Z)V", "(Ljava/net/URLConnection;Z)V")];
@@ -436,6 +450,21 @@ mod tests {
         );
         // A call naming an app class as owner is not matched (no hierarchy here).
         assert_eq!(call(v, "com/example/Loader", "getParent", parent), None);
+    }
+
+    #[test]
+    fn provider_inserts_go_through_the_stand_in() {
+        let s = InvokeKind::Static;
+        let d = "(Ljava/security/Provider;I)I";
+        let sec = "java/security/Security";
+        assert_eq!(
+            call(s, sec, "insertProviderAt", d),
+            to(SECURITY_PROVIDERS, d)
+        );
+        assert_eq!(
+            call(s, sec, "addProvider", "(Ljava/security/Provider;)I"),
+            None
+        );
     }
 
     #[test]
