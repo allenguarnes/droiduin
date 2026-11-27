@@ -205,9 +205,30 @@ pub struct Filter {
     pub paths: Vec<(PathKind, String)>,
     /// Lowercase MIME types (`image/*`, `*/*` allowed).
     pub types: Vec<String>,
+    /// `android:autoVerify`: its web hosts are App Links to verify (`crate::domains`).
+    pub auto_verify: bool,
 }
 
 impl Filter {
+    /// `IntentFilter.handlesWebUris(onlyWebSchemes)`: a `VIEW` + `BROWSABLE` filter with an
+    /// `http` or `https` scheme (with `only_web`, no other scheme).
+    pub fn handles_web_uris(&self, only_web: bool) -> bool {
+        let web = |s: &String| s == "http" || s == "https";
+        self.actions
+            .iter()
+            .any(|a| a == "android.intent.action.VIEW")
+            && self.has_category("android.intent.category.BROWSABLE")
+            && !self.schemes.is_empty()
+            && match only_web {
+                true => self.schemes.iter().all(web),
+                false => self.schemes.iter().any(web),
+            }
+    }
+
+    pub fn has_category(&self, category: &str) -> bool {
+        self.categories.iter().any(|c| c == category)
+    }
+
     /// Whether `intent` matches, as `IntentFilter.match(action, type, scheme, data,
     /// categories)`; `default_only` also asks for `CATEGORY_DEFAULT` (implicit activity
     /// starts).

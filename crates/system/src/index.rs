@@ -20,7 +20,7 @@
 //! <activity|service|receiver|provider> <class> <flags> <permission|-> <process>
 //! authority <name>                 (provider)
 //! read <permission> / write <permission>   (provider)
-//! filter <priority>
+//! filter <priority> [verify]       (verify: android:autoVerify)
 //! action <a> / category <c> / scheme <s> / type <mime>
 //! host <host> <port|-1>
 //! path <literal|prefix|glob|suffix> <path>
@@ -40,12 +40,14 @@ use crate::intent::{Filter, PathKind};
 
 /// The index's file name in the app dir.
 pub const FILE: &str = "components";
-const MAGIC: &str = "droiduin-components 4";
+const MAGIC: &str = "droiduin-components 5";
 /// Older versions are read, and rewritten by `droiduin`: version 1 files lack `sdk` and
-/// `authenticator` lines, version 2 files `force-queryable`, version 3 files [`ISOLATED`].
+/// `authenticator` lines, version 2 files `force-queryable`, version 3 files [`ISOLATED`],
+/// version 4 files a filter's `verify`.
 const MAGIC_V1: &str = "droiduin-components 1";
 const MAGIC_V2: &str = "droiduin-components 2";
 const MAGIC_V3: &str = "droiduin-components 3";
+const MAGIC_V4: &str = "droiduin-components 4";
 
 /// Most processes an app gets: the main one and [`Index::processes`].
 pub const MAX_PROCESSES: usize = 16;
@@ -263,7 +265,11 @@ impl Index {
                 ]);
             }
             for f in &c.filters {
-                line(&["filter", &f.priority.to_string()]);
+                let priority = f.priority.to_string();
+                match f.auto_verify {
+                    true => line(&["filter", &priority, "verify"]),
+                    false => line(&["filter", &priority]),
+                }
                 filter_lines(f, &mut line);
             }
         }
@@ -273,7 +279,10 @@ impl Index {
     /// Reads index text; `None` when it is not one.
     pub fn parse(text: &str) -> Option<Index> {
         let mut lines = text.lines();
-        if !matches!(lines.next()?, MAGIC | MAGIC_V3 | MAGIC_V2 | MAGIC_V1) {
+        if !matches!(
+            lines.next()?,
+            MAGIC | MAGIC_V4 | MAGIC_V3 | MAGIC_V2 | MAGIC_V1
+        ) {
             return None;
         }
         let mut index = Index::default();
@@ -348,6 +357,7 @@ impl Index {
                     if let Some(c) = index.components.last_mut() {
                         c.filters.push(Filter {
                             priority: priority.and_then(|p| p.parse().ok()).unwrap_or(0),
+                            auto_verify: f(2) == Some("verify"),
                             ..Filter::default()
                         });
                     }
@@ -550,6 +560,7 @@ mod tests {
                         hosts: vec![("h".into(), 80)],
                         paths: vec![(PathKind::Prefix, "/x".into())],
                         types: vec!["image/*".into()],
+                        auto_verify: true,
                     }],
                     authorities: Vec::new(),
                     read_permission: None,
