@@ -13,8 +13,9 @@
 //! A [`Capture`](capture::Capture) is a PipeWire input stream from the default source, or
 //! paced silence when the app may only record privately or the backend is the null sink.
 //!
-//! Both carry a [`Disconnect`]: PipeWire sets it when their stream fails or the daemon goes
-//! away, so native APIs that report a lost device (AAudio) can tell their app.
+//! Both carry a [`Disconnect`]: PipeWire sets it when their stream fails, or the daemon goes
+//! away for those whose owner watches for it (AAudio), so native APIs that report a lost
+//! device can tell their app; the others are restored once PipeWire is back.
 
 pub(crate) mod capture;
 pub(crate) mod decode;
@@ -129,6 +130,13 @@ impl Disconnect {
 
     pub(crate) fn lost(&self) -> bool {
         self.lost.load(Ordering::SeqCst)
+    }
+
+    /// Whether the owner watches for a lost device (it set a hook: AAudio, whose streams
+    /// Android disconnects); else the backend restores the stream when its daemon comes back,
+    /// as Android restores an AudioTrack or AudioRecord after the audio server died.
+    pub(crate) fn reports(&self) -> bool {
+        self.hook.get().is_some()
     }
 
     /// Sets what runs once the device is lost (at once if it already is); the first hook

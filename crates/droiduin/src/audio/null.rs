@@ -25,6 +25,8 @@ const MAX_CATCH_UP_MS: u64 = 100;
 enum Command {
     Start(Arc<Stream>),
     Remove(u32),
+    /// Removes a stream and says when it is no longer rendered.
+    Hand(u32, Sender<()>),
 }
 
 pub(super) struct Output {
@@ -58,6 +60,15 @@ impl Output {
     pub(super) fn remove(&self, id: u32) {
         let _ = self.tx.send(Command::Remove(id));
     }
+
+    /// Removes a stream and returns once this sink no longer renders it, so another consumer
+    /// may take it over (a stream has one consumer at a time).
+    pub(super) fn hand_over(&self, id: u32) {
+        let (done, wait) = mpsc::channel();
+        if self.tx.send(Command::Hand(id, done)).is_ok() {
+            let _ = wait.recv();
+        }
+    }
 }
 
 fn apply(command: Command, running: &mut Vec<Running>) {
@@ -72,6 +83,10 @@ fn apply(command: Command, running: &mut Vec<Running>) {
             }
         }
         Command::Remove(id) => running.retain(|r| r.stream.id != id),
+        Command::Hand(id, done) => {
+            running.retain(|r| r.stream.id != id);
+            let _ = done.send(());
+        }
     }
 }
 

@@ -8,19 +8,41 @@
 //! (S16/F32, rate, channels; PipeWire converts to the device) with `RT_PROCESS`, so
 //! [`Stream::render`] runs on PipeWire's real-time data thread. A stream with nothing left to
 //! play drains (`pw_stream_flush(drain)`) and is deactivated from the main loop, so idle
-//! players cost no wakeups. A stream that fails, or loses the daemon (unconnected), marks its
-//! player's or capture's [`Disconnect`](super::Disconnect).
+//! players cost no wakeups.
+//!
+//! **A lost daemon** (it restarted or the connection dropped: the core's error event) is
+//! handled as Android handles a dead audioserver. Players and recorders whose owner watches
+//! for a lost device (AAudio, whose streams Android disconnects) are marked lost
+//! ([`Disconnect`](super::Disconnect)). The others (AudioTrack, SoundPool, MediaPlayer,
+//! OpenSL ES, AudioRecord) are restored on the next connection, as AOSP's
+//! `AudioTrack::restoreTrack_l` and `AudioRecord::restoreRecord_l` do: playing ones are
+//! consumed at real-time rate by a null sink meanwhile (so blocking writes and positions go
+//! on), and their PipeWire streams are made again once the daemon is back. The connection is
+//! retried every [`RETRY`], and at once when a player starts. A single stream that fails on a
+//! live connection is marked lost.
 
-use std::{cell::RefCell, collections::HashMap, sync::Arc, sync::atomic::Ordering};
+use std::{
+    cell::{Cell, OnceCell, RefCell},
+    collections::HashMap,
+    rc::{Rc, Weak},
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
 
 use pipewire as pw;
 use pw::{properties::properties, spa};
 
 use super::{
-    capture::Capture,
-    monotonic_nanos,
+    capture::{self, Capture},
+    monotonic_nanos, null,
     stream::{Encoding, Format, Render, Stream},
 };
+
+/// How often a lost connection is retried.
+const RETRY: Duration = Duration::from_millis(500);
+/// How long a failed stream waits before it is marked lost, so the daemon's loss (whose
+/// event may come after the stream's) restores it instead.
+const SETTLE: Duration = Duration::from_millis(100);
 
 enum Command {
     Start(Arc<Stream>),
@@ -48,16 +70,69 @@ struct Streams {
     captures: HashMap<u32, Entry<Capture>>,
 }
 
+#[derive(Default)]
+struct Waiting {
+    outputs: HashMap<u32, Arc<Stream>>,
+    captures: HashMap<u32, Arc<Capture>>,
+}
+
+/// A connection to the daemon.
+struct Connection {
+    // Dropped before the core it listens to.
+    _listener: pw::core::Listener,
+    core: pw::core::CoreRc,
+}
+
+/// The audio thread's state.
+struct Audio {
+    context: pw::context::ContextRc,
+    /// None while the daemon is away.
+    conn: RefCell<Option<Connection>>,
+    /// Set by the core's error event: the connection is dead.
+    dead: Cell<bool>,
+    streams: RefCell<Streams>,
+    /// Restorable streams and captures that failed on a live connection, marked lost once
+    /// [`SETTLE`] has passed unless the daemon's loss came meanwhile.
+    failed: RefCell<Vec<u32>>,
+    /// While disconnected: the playing streams (on [`Audio::null`] meanwhile) and recording
+    /// captures to restore.
+    waiting: RefCell<Waiting>,
+    null: OnceCell<null::Output>,
+    /// Fires [`Audio::tick`]; armed while something waits.
+    timer: OnceCell<pw::loop_::TimerSource<'static>>,
+}
+
 impl Output {
     /// Starts the PipeWire thread and connects to the daemon; fails without one.
     pub(super) fn connect() -> Result<Self, String> {
         let tx = crate::pipewire_loop::spawn(
             "droiduin-audio",
-            |_, context| {
-                let core = context.connect_rc(None).map_err(|e| e.to_string())?;
-                Ok((core, RefCell::new(Streams::default())))
+            |mainloop, context| {
+                let audio = Rc::new(Audio {
+                    context: context.clone(),
+                    conn: RefCell::new(None),
+                    dead: Cell::new(false),
+                    streams: RefCell::default(),
+                    failed: RefCell::default(),
+                    waiting: RefCell::default(),
+                    null: OnceCell::new(),
+                    timer: OnceCell::new(),
+                });
+                let conn = connect(&audio).map_err(|e| e.to_string())?;
+                *audio.conn.borrow_mut() = Some(conn);
+                // The loop runs for the process's life, so the timer may borrow it for good.
+                let mainloop: &'static pw::main_loop::MainLoopRc =
+                    Box::leak(Box::new(mainloop.clone()));
+                let weak = Rc::downgrade(&audio);
+                let timer = mainloop.loop_().add_timer(move |_| {
+                    if let Some(audio) = weak.upgrade() {
+                        audio.tick();
+                    }
+                });
+                let _ = audio.timer.set(timer);
+                Ok(audio)
             },
-            |command, (core, streams)| handle(command, core, streams),
+            |command, audio: &Rc<Audio>| audio.handle(command),
         )?;
         Ok(Self { tx })
     }
@@ -83,54 +158,237 @@ impl Output {
     }
 }
 
-fn handle(command: Command, core: &pw::core::CoreRc, streams: &RefCell<Streams>) {
-    let mut streams = streams.borrow_mut();
-    match command {
-        Command::Start(shared) => {
-            if let Some(entry) = streams.outputs.get(&shared.id) {
-                let _ = entry.stream.set_active(true);
+/// Connects to the daemon, with a listener that notices when the connection dies.
+fn connect(audio: &Rc<Audio>) -> Result<Connection, pw::Error> {
+    let core = match audio.context.connect_rc(None) {
+        Ok(core) => core,
+        // A sandbox has the socket of the daemon that ran at launch; a restarted daemon's is
+        // reached through the host.
+        Err(e) if crate::sandbox::host_socket().is_some() => {
+            let fd = crate::sandbox::request_fd(&["pipewire"]).map_err(|_| e)?;
+            audio.context.connect_fd_rc(fd, None)?
+        }
+        Err(e) => return Err(e),
+    };
+    let weak = Rc::downgrade(audio);
+    let listener = core
+        .add_listener_local()
+        .error(move |id, _, _, message| {
+            if id != pw::core::PW_ID_CORE {
                 return;
             }
-            let id = shared.id;
-            match create(core, shared) {
-                Ok(entry) => {
-                    streams.outputs.insert(id, entry);
-                }
-                Err(e) => eprintln!("W/droiduin: audio: PipeWire stream failed: {e}"),
-            }
-        }
-        Command::Pause(id) => {
-            if let Some(entry) = streams.outputs.get(&id)
-                && !entry.shared.running.load(Ordering::SeqCst)
+            if let Some(audio) = weak.upgrade()
+                && !audio.dead.replace(true)
             {
-                let _ = entry.stream.set_active(false);
+                eprintln!("I/droiduin: audio: PipeWire connection lost ({message}); reconnecting");
+                audio.arm(Duration::from_millis(1));
+            }
+        })
+        .register();
+    Ok(Connection {
+        _listener: listener,
+        core,
+    })
+}
+
+impl Audio {
+    fn handle(self: &Rc<Self>, command: Command) {
+        self.reconnect();
+        let connected = self.conn.borrow().is_some();
+        match command {
+            Command::Start(shared) if !connected => {
+                if shared.disconnect.reports() {
+                    shared.lose();
+                } else {
+                    self.null().start(shared.clone());
+                    self.waiting.borrow_mut().outputs.insert(shared.id, shared);
+                }
+            }
+            Command::Start(shared) => self.start(shared),
+            Command::Pause(id) => {
+                let streams = self.streams.borrow();
+                if let Some(entry) = streams.outputs.get(&id)
+                    && !entry.shared.running.load(Ordering::SeqCst)
+                {
+                    let _ = entry.stream.set_active(false);
+                }
+            }
+            Command::StartCapture(shared) if !connected => {
+                if shared.disconnect.reports() {
+                    shared.disconnect.fire();
+                } else {
+                    self.waiting.borrow_mut().captures.insert(shared.id, shared);
+                }
+            }
+            Command::StartCapture(shared) => self.start_capture(shared),
+            Command::StopCapture(id) => {
+                if let Some(entry) = self.streams.borrow().captures.get(&id) {
+                    let _ = entry.stream.set_active(false);
+                }
+                self.waiting.borrow_mut().captures.remove(&id);
+            }
+            Command::Remove(id) => {
+                let mut streams = self.streams.borrow_mut();
+                streams.outputs.remove(&id);
+                streams.captures.remove(&id);
+                drop(streams);
+                let mut waiting = self.waiting.borrow_mut();
+                if waiting.outputs.remove(&id).is_some()
+                    && let Some(null) = self.null.get()
+                {
+                    null.remove(id);
+                }
+                waiting.captures.remove(&id);
             }
         }
-        Command::StartCapture(shared) => {
-            if let Some(entry) = streams.captures.get(&shared.id) {
-                let _ = entry.stream.set_active(true);
+    }
+
+    fn start(self: &Rc<Self>, shared: Arc<Stream>) {
+        if let Some(entry) = self.streams.borrow().outputs.get(&shared.id) {
+            let _ = entry.stream.set_active(true);
+            return;
+        }
+        let id = shared.id;
+        let created = match &*self.conn.borrow() {
+            Some(conn) => create(&conn.core, shared, self.failure_hook()),
+            None => return,
+        };
+        match created {
+            Ok(entry) => {
+                self.streams.borrow_mut().outputs.insert(id, entry);
+            }
+            Err(e) => eprintln!("W/droiduin: audio: PipeWire stream failed: {e}"),
+        }
+    }
+
+    fn start_capture(self: &Rc<Self>, shared: Arc<Capture>) {
+        if let Some(entry) = self.streams.borrow().captures.get(&shared.id) {
+            let _ = entry.stream.set_active(true);
+            return;
+        }
+        let id = shared.id;
+        let describe = shared.describe();
+        let created = match &*self.conn.borrow() {
+            Some(conn) => create_capture(&conn.core, shared, self.failure_hook()),
+            None => return,
+        };
+        match created {
+            Ok(entry) => {
+                self.streams.borrow_mut().captures.insert(id, entry);
+            }
+            Err(e) => eprintln!("I/droiduin: audio: capture failed to start ({describe}): {e}"),
+        }
+    }
+
+    /// What a restorable stream's listener calls when it fails: noted, and checked after
+    /// [`SETTLE`].
+    fn failure_hook(self: &Rc<Self>) -> Failed {
+        let weak: Weak<Audio> = Rc::downgrade(self);
+        Rc::new(move |id| {
+            if let Some(audio) = weak.upgrade() {
+                audio.failed.borrow_mut().push(id);
+                audio.arm(SETTLE);
+            }
+        })
+    }
+
+    /// The timer: a dead connection is dropped and retried, failed streams marked lost.
+    fn tick(self: &Rc<Self>) {
+        self.reconnect();
+        let failed = std::mem::take(&mut *self.failed.borrow_mut());
+        let streams = self.streams.borrow();
+        for id in failed {
+            if let Some(entry) = streams.outputs.get(&id) {
+                entry.shared.lose();
+            } else if let Some(entry) = streams.captures.get(&id) {
+                entry.shared.disconnect.fire();
+            }
+        }
+        drop(streams);
+        if self.conn.borrow().is_some() {
+            self.arm(Duration::ZERO);
+        }
+    }
+
+    /// Drops a dead connection, and connects when there is none; restores what waits.
+    fn reconnect(self: &Rc<Self>) {
+        if self.dead.replace(false) {
+            self.drop_connection();
+        }
+        if self.conn.borrow().is_some() {
+            return;
+        }
+        match connect(self) {
+            Ok(conn) => *self.conn.borrow_mut() = Some(conn),
+            Err(_) => {
+                self.arm(RETRY);
                 return;
             }
-            let id = shared.id;
-            let describe = shared.describe();
-            match create_capture(core, shared) {
-                Ok(entry) => {
-                    streams.captures.insert(id, entry);
-                }
-                Err(e) => eprintln!("I/droiduin: audio: capture failed to start ({describe}): {e}"),
+        }
+        eprintln!("I/droiduin: audio: PipeWire reconnected");
+        let Waiting { outputs, captures } = std::mem::take(&mut *self.waiting.borrow_mut());
+        for (id, shared) in outputs {
+            if let Some(null) = self.null.get() {
+                null.hand_over(id);
+            }
+            self.start(shared);
+        }
+        for shared in captures.into_values() {
+            self.start_capture(shared);
+        }
+    }
+
+    /// The daemon is gone: its streams are lost or wait for the next connection.
+    fn drop_connection(&self) {
+        let conn = self.conn.borrow_mut().take();
+        let (outputs, captures) = {
+            let mut streams = self.streams.borrow_mut();
+            (
+                std::mem::take(&mut streams.outputs),
+                std::mem::take(&mut streams.captures),
+            )
+        };
+        let mut waiting = self.waiting.borrow_mut();
+        for (id, entry) in outputs {
+            let shared = entry.shared.clone();
+            drop(entry);
+            if shared.disconnect.reports() {
+                shared.lose();
+            } else if shared.running.load(Ordering::SeqCst) {
+                self.null().start(shared.clone());
+                waiting.outputs.insert(id, shared);
             }
         }
-        Command::StopCapture(id) => {
-            if let Some(entry) = streams.captures.get(&id) {
-                let _ = entry.stream.set_active(false);
+        for (id, entry) in captures {
+            let shared = entry.shared.clone();
+            drop(entry);
+            if shared.disconnect.reports() {
+                shared.disconnect.fire();
+            } else if shared.state() == capture::RECORDING {
+                waiting.captures.insert(id, shared);
             }
         }
-        Command::Remove(id) => {
-            streams.outputs.remove(&id);
-            streams.captures.remove(&id);
+        drop(conn);
+    }
+
+    /// The sink that plays waiting streams, started the first time one waits.
+    fn null(&self) -> &null::Output {
+        self.null.get_or_init(null::Output::spawn)
+    }
+
+    /// Fires [`Audio::tick`] after `after` and then every [`RETRY`]; zero disarms it.
+    fn arm(&self, after: Duration) {
+        if let Some(timer) = self.timer.get() {
+            let _ = match after.is_zero() {
+                true => timer.update_timer(None, None),
+                false => timer.update_timer(Some(after), Some(RETRY)),
+            };
         }
     }
 }
+
+/// Called with a restorable stream's or capture's id when it fails.
+type Failed = Rc<dyn Fn(u32)>;
 
 /// `media.role` for an `AudioManager.STREAM_*` type.
 fn role(stream_type: usize) -> &'static str {
@@ -144,7 +402,11 @@ fn role(stream_type: usize) -> &'static str {
     }
 }
 
-fn create(core: &pw::core::CoreRc, shared: Arc<Stream>) -> Result<Entry<Stream>, pw::Error> {
+fn create(
+    core: &pw::core::CoreRc,
+    shared: Arc<Stream>,
+    failed: Failed,
+) -> Result<Entry<Stream>, pw::Error> {
     let format = shared.format;
     let latency = format!("{}/{}", shared.latency_frames.max(64), format.rate);
     let stream = pw::stream::StreamRc::new(
@@ -167,12 +429,16 @@ fn create(core: &pw::core::CoreRc, shared: Arc<Stream>) -> Result<Entry<Stream>,
                 let _ = stream.set_active(false);
             }
         })
-        .state_changed(|_, shared, _, state| {
+        .state_changed(move |_, shared, _, state| {
             if matches!(
                 state,
                 pw::stream::StreamState::Error(_) | pw::stream::StreamState::Unconnected
             ) {
-                shared.lose();
+                if shared.disconnect.reports() {
+                    shared.lose();
+                } else {
+                    failed(shared.id);
+                }
             }
         })
         .register()?;
@@ -241,6 +507,7 @@ fn format_param(format: Format) -> Result<Vec<u8>, pw::Error> {
 fn create_capture(
     core: &pw::core::CoreRc,
     shared: Arc<Capture>,
+    failed: Failed,
 ) -> Result<Entry<Capture>, pw::Error> {
     let format = shared.format;
     let latency = format!("{}/{}", shared.latency_frames.max(64), format.rate);
@@ -258,22 +525,26 @@ fn create_capture(
         .process(capture)
         .state_changed({
             // PipeWire reports a failure twice (core and node error); one line is enough.
-            let mut failed = false;
+            let mut logged = false;
+            let lost = move |shared: &Arc<Capture>| match shared.disconnect.reports() {
+                true => shared.disconnect.fire(),
+                false => failed(shared.id),
+            };
             move |_, shared, _, state| match state {
                 pw::stream::StreamState::Streaming => {
                     if crate::run::verbose() {
                         eprintln!("I/droiduin: audio: capture started ({})", shared.describe());
                     }
                 }
-                pw::stream::StreamState::Error(e) if !failed => {
-                    failed = true;
+                pw::stream::StreamState::Error(e) if !logged => {
+                    logged = true;
                     eprintln!(
                         "I/droiduin: audio: capture failed to start ({}): {e}",
                         shared.describe()
                     );
-                    shared.disconnect.fire();
+                    lost(shared);
                 }
-                pw::stream::StreamState::Unconnected => shared.disconnect.fire(),
+                pw::stream::StreamState::Unconnected => lost(shared),
                 _ => {}
             }
         })

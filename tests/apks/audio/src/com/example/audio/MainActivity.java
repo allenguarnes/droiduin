@@ -58,6 +58,10 @@ public class MainActivity extends Activity {
             bench();
             return;
         }
+        if ("1".equals(System.getProperty("audio.reconnect"))) {
+            Reconnect.run();
+            return;
+        }
         // -J-Daudio.record=denied|live|camcorder: only that AudioRecord check.
         String record = System.getProperty("audio.record");
         if ("denied".equals(record)) {
