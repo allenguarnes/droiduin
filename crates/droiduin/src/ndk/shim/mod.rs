@@ -45,6 +45,7 @@ mod netdb;
 mod opensles;
 mod passwd;
 mod pattern;
+mod performance_hint;
 mod procfs;
 mod sem;
 mod sensor;
@@ -237,6 +238,7 @@ pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
         .or_else(|| input::lookup(name))
         .or_else(|| choreographer::lookup(name))
         .or_else(|| trace::lookup(name))
+        .or_else(|| performance_hint::lookup(name))
         .or_else(|| sensor::lookup(name))
         .or_else(|| font::lookup(name))
         .or_else(|| surface_control::lookup(name))
