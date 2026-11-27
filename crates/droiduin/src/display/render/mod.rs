@@ -60,6 +60,7 @@
 mod cache;
 mod gl;
 mod raster;
+mod shaders;
 mod vulkan;
 
 pub(super) use raster::reserve;
@@ -126,6 +127,10 @@ trait Backend {
 
     /// Readies a backend made on another thread for this one, which draws with it from now.
     fn adopt(&mut self) {}
+
+    /// Writes the shaders compiled since the last call to the backend's shader cache
+    /// ([`shaders`]). Rendering is idle or quitting.
+    fn save_shaders(&mut self) {}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -537,6 +542,8 @@ impl Ctx {
                             t.write();
                         }
                         drop(q.gpu.take());
+                        drop(q);
+                        backend.save_shaders();
                         return;
                     }
                     if let Some(Made(mut gpu, after)) = q.gpu.take() {
@@ -613,6 +620,7 @@ impl Ctx {
                         drop(q);
                         drew = false;
                         cache::purge(&mut *backend);
+                        backend.save_shaders();
                         q = self.shared.lock();
                     }
                 }
