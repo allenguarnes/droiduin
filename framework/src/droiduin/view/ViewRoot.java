@@ -99,8 +99,6 @@ public final class ViewRoot implements ViewParent {
     private boolean mBackFallback;
     /** The window's back callbacks (Activity and Dialog windows); null for other windows. */
     private BackDispatcher mBackDispatcher;
-    /** The app opted in to {@code OnBackInvokedCallback}s for this window; null until asked. */
-    private Boolean mBackCallbacksOnly;
     private ArrayList<View> mLayoutRequesters;
     /** The window keeps the screen on, as last told to the sink. */
     private boolean mKeepScreenOn;
@@ -844,9 +842,9 @@ public final class ViewRoot implements ViewParent {
     }
 
     /**
-     * A Back key event: to the top {@code OnBackInvokedCallback} if the window has one, else
-     * down the key path ({@code onKeyDown}/{@code onKeyUp}, {@code onBackPressed}). For a
-     * window whose app opted in ({@code android:enableOnBackInvokedCallback}), the views still
+     * A Back key event: to the top {@code OnBackInvokedCallback} if the window has one (only
+     * windows whose app opted in, {@code android:enableOnBackInvokedCallback}, can), else down
+     * the key path ({@code onKeyDown}/{@code onKeyUp}, {@code onBackPressed}). The views still
      * see a press that went to a callback, with its release canceled, so the key path never
      * acts on it (AOSP {@code ViewRootImpl.doOnBackKeyEvent}). Without a callback, the key path
      * stands in for the system's default callback (finish the Activity, cancel the Dialog).
@@ -855,14 +853,9 @@ public final class ViewRoot implements ViewParent {
         if (mBackDispatcher == null || !mBackDispatcher.dispatchBackKey(event)) {
             return mView.dispatchKeyEvent(event);
         }
-        if (mBackCallbacksOnly == null) {
-            mBackCallbacksOnly = droiduin.app.ManifestInfo.backCallbackEnabled(mView.getContext());
-        }
-        if (mBackCallbacksOnly) {
-            mView.dispatchKeyEvent(event.getAction() == KeyEvent.ACTION_UP
-                    ? KeyEvent.changeFlags(event, event.getFlags() | KeyEvent.FLAG_CANCELED)
-                    : event);
-        }
+        mView.dispatchKeyEvent(event.getAction() == KeyEvent.ACTION_UP
+                ? KeyEvent.changeFlags(event, event.getFlags() | KeyEvent.FLAG_CANCELED)
+                : event);
         return true;
     }
 

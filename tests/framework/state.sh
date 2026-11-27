@@ -8,7 +8,9 @@
 #   - resizes to landscape: the app has a layout-land, so the Activity is relaunched with
 #     its instance state (click count), the EditText's text, the retained object, and the
 #     landscape layout;
-#   - changes the output scale to 2: a density change relaunches it again at density 2.
+#   - changes the output scale to 2: a density change relaunches it again at density 2;
+#   - presses Back: the app did not opt in to OnBackInvokedCallbacks, so the one it registered
+#     is ignored (as on Android) and Back reaches onBackPressed, which finishes it.
 # The locale the app set on its own Resources at the start stays through all of them.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -87,6 +89,7 @@ wait-log "^D/State: create saved=true layout=land"
 scale 2
 wait-log "^D/State: create saved=true layout=land density=2.0"
 key Escape
+wait-log "^D/State: onBackPressed$"
 wait-exit 30000
 STEPS
 
@@ -112,9 +115,13 @@ if [ "$got" != "$want" ]; then
     grep -v '\[INFO\]' "$log" | grep -B2 -A8 'Exception\|NotImplemented' >&2 || true
     exit 1
 fi
+if grep -q '^D/State: back callback' "$log"; then
+    echo "FAIL: an OnBackInvokedCallback of an app that did not opt in took Back" >&2
+    exit 1
+fi
 if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log"; then
     echo "FAIL: framework gaps or uncaught exceptions:" >&2
     grep -B2 -A6 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log" >&2
     exit 1
 fi
-echo "ok: state (compound buttons by pointer and Space; EditText keys and clipboard; 2 relaunches: layout-land, density; instance + view state restored)"
+echo "ok: state (compound buttons by pointer and Space; EditText keys and clipboard; 2 relaunches: layout-land, density; instance + view state restored; Back skips callbacks of apps not opted in)"

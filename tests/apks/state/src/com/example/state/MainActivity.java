@@ -15,7 +15,9 @@ import android.widget.TextView;
  * Saved-state check: each Button click counts (kept in the instance state Bundle) and appends
  * an "x" to the EditText (kept by the EditText's own saved state). Every onCreate logs the
  * restored values, the inflated layout's orientation, the density, the app's own locale (set
- * on its Resources at the first create) and the retained object.
+ * on its Resources at the first create) and the retained object. The app does not opt in to
+ * OnBackInvokedCallbacks, so the one it registers (as AndroidX does on API 33+) is ignored and
+ * Back reaches onBackPressed.
  */
 public class MainActivity extends Activity {
     private int clicks;
@@ -62,6 +64,14 @@ public class MainActivity extends Activity {
         ((CompoundButton) findViewById(R.id.check)).setOnCheckedChangeListener(log);
         ((CompoundButton) findViewById(R.id.sw)).setOnCheckedChangeListener(log);
         ((CompoundButton) findViewById(R.id.toggle)).setOnCheckedChangeListener(log);
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                new android.window.OnBackInvokedCallback() {
+                    @Override
+                    public void onBackInvoked() {
+                        Log.d("State", "back callback");
+                    }
+                });
         findViewById(R.id.button).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -97,6 +107,12 @@ public class MainActivity extends Activity {
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
         outState.putInt("clicks", clicks);
+    }
+
+    @Override
+    public void onBackPressed() {
+        Log.d("State", "onBackPressed");
+        super.onBackPressed();
     }
 
     @Override
