@@ -21,6 +21,10 @@ pub const TOKEN_INVALIDATE: u32 = 31;
 pub const ACCOUNT_VISIBILITIES: u32 = 32;
 pub const AUTHENTICATORS: u32 = 33;
 pub const ACCOUNT_SESSION: u32 = 34;
+// The account chooser's (AOSP `ChooseTypeAndAccountActivity`, a system activity; Droiduin's
+// is drawn in the app's own window).
+pub const ACCOUNTS_CHOOSABLE: u32 = 38;
+pub const ACCOUNT_CHOSEN: u32 = 39;
 
 /// Every account, as (type, name), in the order they were added; `conn` is a system
 /// connection.

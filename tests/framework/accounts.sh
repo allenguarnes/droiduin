@@ -24,9 +24,12 @@
 #   is cached (no second call) until invalidated; a token the user must sign in for comes
 #   back as the authenticator's intent, which nothing opens (no activity passed), and with
 #   notifyAuthFailure the authenticator's process posts the "Sign-in error" notification;
-# - features (hasFeatures, getAccountsByTypeAndFeatures), the account chooser (one account:
-#   returned without asking), removeAccount refused to a non-owner, the accounts listener and
-#   LOGIN_ACCOUNTS_CHANGED broadcast reach the client;
+# - features (hasFeatures, getAccountsByTypeAndFeatures), removeAccount refused to a
+#   non-owner, the accounts listener and LOGIN_ACCOUNTS_CHANGED broadcast reach the client;
+# - the account chooser (newChooseAccountIntent), in a headless cage (tools/wl-inject): it
+#   offers the client the type's three accounts, ada and carol among them although hidden from
+#   it (the user may make them visible, as AOSP's chooser), and "Add account"; a click on ada
+#   returns it and makes it visible to the client;
 # - the store: metadata in data/system/accounts (0600, no secrets), secrets in
 #   data/system/accounts.secrets (0600);
 # - droiduin accounts (the hub's view) lists all three and removes carol as the system;
@@ -42,18 +45,23 @@ unset WAYLAND_DISPLAY DISPLAY DBUS_SESSION_BUS_ADDRESS DROIDUIN_KEYRING_BUS
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/accounts-auth/build.sh > /dev/null
 sh tests/apks/accounts-client/build.sh > /dev/null
-sh tests/build.sh -p droiduin -p system
+sh tests/build.sh -p droiduin -p system -p wl-inject
 
 t=$PWD/target/framework-tests/accounts
 rm -rf "$t"
 mkdir -p "$t"
 export DROIDUIN_ROOT="$t/prefix" XDG_DATA_HOME="$t/xdg-data"
+# The broker's socket and the sandbox's run dirs: never the desktop's. A short path (socket
+# paths under it, and wl-inject's own runtime dir, must fit in sun_path): the gate's per-step
+# dir, else a private one in the user's runtime dir, removed at exit.
 if [ -z "${DROIDUIN_GATE_RT:-}" ]; then
-    export XDG_RUNTIME_DIR="$PWD/target/accounts-rt"
-    rm -rf "$XDG_RUNTIME_DIR"
-    mkdir -m 700 "$XDG_RUNTIME_DIR"
+    XDG_RUNTIME_DIR=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/droiduin-accounts.XXXXXX")
+    export XDG_RUNTIME_DIR
+    trap 'rm -rf "$XDG_RUNTIME_DIR"' EXIT
 fi
 d="target/debug/droiduin"
+# ada, the chooser's first item (density 1 in a 480x800 window).
+chooser_ada="240 322"
 $d install --framework target/framework tests/apks/accounts-auth/build/accounts-auth.apk > /dev/null 2>&1
 $d install --framework target/framework tests/apks/accounts-client/build/accounts-client.apk > /dev/null 2>&1
 # Full logs from the processes the broker starts (the authenticator's info lines).
@@ -103,10 +111,29 @@ D/AccountsClient: token cached true
 D/AccountsClient: token after invalidate tok2
 D/AccountsClient: interactive intent true token null notifying intent true
 D/AccountsClient: features f1 true by f2 0
-D/AccountsClient: picked -1 bob
 D/AccountsClient: removeAccount denied
 D/AccountsClient: heard bob true broadcasts true" \
     "$(grep -e '^D/AccountsClient: ' -e '^E/AccountsClient' "$t/client.log")"
+
+# The chooser asks (one dialog item per account, then "Add account"), in a window.
+cat > "$t/steps" <<STEPS
+wait-log "^I/AccountChooser: Choosing among 3 accounts" 60000
+wait 1000
+screenshot $t/chooser.png
+click $chooser_ada
+wait-log "^D/AccountsClient: picked " 30000
+wait-exit 30000
+STEPS
+target/debug/wl-inject --size 480x800 --log "$t/chooser.log" --script "$t/steps" -- \
+    env DROIDUIN_VERBOSE=1 $d run --framework target/framework -J-Ddroiduin.density=1 \
+    com.example.accounts.client --component com.example.accounts.client.ChooseActivity || {
+    echo "FAIL: chooser: wl-inject failed; app log:" >&2
+    grep -v '\[INFO\]' "$t/chooser.log" >&2 || true
+    exit 1
+}
+check chooser "D/AccountsClient: ada visible before false
+D/AccountsClient: picked -1 ada ada visible true" \
+    "$(grep -e '^D/AccountsClient: ' -e '^E/AccountsClient' "$t/chooser.log")"
 
 # getAuthToken answered with an intent: nothing opened it (no activity was passed); with
 # notifyAuthFailure the authenticator's process posted the sign-in notification.
