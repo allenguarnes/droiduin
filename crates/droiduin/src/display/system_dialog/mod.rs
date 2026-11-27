@@ -1,0 +1,222 @@
+//! `droiduin system-dialog <title> <message> <emphasis> <hint> <option>...` (internal): a
+//! dialog of Droiduin's own, in a process and window of its own, for what Android asks in its
+//! system UI rather than in the app (the runtime permission prompt, the account chooser):
+//! the app's code never runs here, so it can't answer for the user. `crate::consent` starts
+//! it outside the app's sandbox and acts on the answer.
+//!
+//! The window (`title`, the Hub's app id, so the desktop shows it as Droiduin's) is a fixed
+//! size, as a dialog: tiling compositors float it and cage centers it. It shows `message`
+//! (its `emphasis` in bold; empty for none), `hint` under it (empty for none) and one button
+//! per option, stacked ([`look`]). A click or a tap on a button, or Enter on the one Tab and
+//! the arrow keys moved to, prints that option's index on stdout and ends the process;
+//! Escape or closing the window ends it with nothing printed. Without a display it prints
+//! nothing either.
+
+mod look;
+
+use std::{io::Write as _, mem::MaybeUninit};
+
+use rustix::event::epoll;
+
+use super::{Display, Event, PointerKind, TouchKind, WindowSize};
+use crate::{Result, live_settings};
+
+/// The Hub's app id: the desktop shows the dialog with Droiduin's name and icon.
+const APP_ID: &str = "droiduin-hub";
+const BTN_LEFT: u32 = 0x110;
+const KEY_ESC: u32 = 1;
+const KEY_TAB: u32 = 15;
+const KEY_ENTER: u32 = 28;
+const KEY_SPACE: u32 = 57;
+const KEY_KPENTER: u32 = 96;
+const KEY_UP: u32 = 103;
+const KEY_DOWN: u32 = 108;
+
+pub(crate) fn run(args: &[String]) -> Result<()> {
+    let [title, message, emphasis, hint, options @ ..] = args else {
+        return Err(crate::USAGE.into());
+    };
+    if options.is_empty() {
+        return Err(crate::USAGE.into());
+    }
+    let dialog = look::Dialog {
+        message: message.clone(),
+        emphasis: emphasis.clone(),
+        hint: hint.clone(),
+        options: options.to_vec(),
+    };
+    // The renderer, density factor and night mode, as the app's windows get them.
+    let prefix = prefix::Prefix::from_env()?;
+    live_settings::start(&prefix.root)
+        .join()
+        .map_err(|_| "the settings thread panicked")?;
+    let dark = live_settings::with(|s| s.effective.night_mode == settings::NightMode::Dark)
+        .unwrap_or(false);
+    let answer = match Display::connect(None) {
+        Ok(display) => show(display, title, &dialog, dark)?,
+        Err(e) => {
+            eprintln!("W/SystemDialog: no display for \"{title}\": {e}");
+            None
+        }
+    };
+    eprintln!(
+        "I/SystemDialog: \"{title}\": {}",
+        answer.map_or("dismissed", |i| dialog.options[i].as_str())
+    );
+    if let Some(i) = answer {
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "{i}")?;
+        out.flush()?;
+    }
+    Ok(())
+}
+
+/// Shows `dialog` until the user answers: the option's index, `None` when dismissed.
+fn show(
+    mut display: Display,
+    title: &str,
+    dialog: &look::Dialog,
+    dark: bool,
+) -> Result<Option<usize>> {
+    let layout = dialog.layout();
+    let size = (look::WIDTH as u32, layout.height as u32);
+    let window = display.create_window(
+        title,
+        APP_ID,
+        super::Policy {
+            mode: settings::SizeMode::Size(size.0, size.1),
+            own: true,
+            defaults: settings::WindowDefaults {
+                size,
+                remember: false,
+                title_bar: settings::TitleBar::Desktop,
+                ..Default::default()
+            },
+        },
+        None,
+        false,
+    )?;
+    let epoll = epoll::create(epoll::CreateFlags::CLOEXEC)?;
+    epoll::add(
+        &epoll,
+        display.wake_fd(),
+        epoll::EventData::new_u64(0),
+        epoll::EventFlags::IN,
+    )?;
+    let mut ready = [MaybeUninit::uninit(); 4];
+    let mut state = look::State::default();
+    let mut current: Option<WindowSize> = None;
+    let mut dirty = false;
+    let mut shown = false;
+    let n = dialog.options.len();
+    loop {
+        display.drain_wake();
+        display.dispatch_pending()?;
+        while let Some(event) = display.next_event() {
+            let before = state;
+            let dp = |x: f32, y: f32| {
+                let d = current.map_or(1.0, |s| s.density);
+                (x / d, y / d)
+            };
+            match event {
+                Event::Configure { size, .. } => {
+                    current = Some(size);
+                    dirty = true;
+                }
+                Event::Close { .. } => return Ok(None),
+                Event::Pointer { x, y, kind, .. } => {
+                    let at = layout.hit(dp(x, y));
+                    match kind {
+                        PointerKind::Enter | PointerKind::Motion => state.hover = at,
+                        PointerKind::Leave => {
+                            state = look::State {
+                                hover: None,
+                                pressed: None,
+                                ..state
+                            }
+                        }
+                        PointerKind::Down { button: BTN_LEFT } => state.pressed = at,
+                        PointerKind::Up { button: BTN_LEFT }
+                            if at.is_some() && at == state.pressed.take() =>
+                        {
+                            return Ok(at);
+                        }
+                        _ => {}
+                    }
+                }
+                Event::Touch { x, y, kind, .. } => {
+                    let at = layout.hit(dp(x, y));
+                    match kind {
+                        TouchKind::Down => state.pressed = at,
+                        TouchKind::Up if at.is_some() && at == state.pressed.take() => {
+                            return Ok(at);
+                        }
+                        TouchKind::Motion | TouchKind::Up => {}
+                    }
+                }
+                Event::TouchCancel { .. } => state.pressed = None,
+                Event::Key {
+                    pressed: true,
+                    code,
+                    modifiers,
+                    ..
+                } => match code {
+                    KEY_ESC => return Ok(None),
+                    KEY_TAB if modifiers.shift => state.focus = Some(step(state.focus, n, false)),
+                    KEY_TAB | KEY_DOWN => state.focus = Some(step(state.focus, n, true)),
+                    KEY_UP => state.focus = Some(step(state.focus, n, false)),
+                    KEY_ENTER | KEY_KPENTER | KEY_SPACE if state.focus.is_some() => {
+                        return Ok(state.focus);
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+            dirty |= state != before;
+        }
+        if dirty
+            && let Some(size) = current
+            && let Some(canvas) = display.begin_frame(window)?
+        {
+            canvas.scale((size.density, size.density));
+            look::draw(canvas, dialog, &layout, state, dark);
+            display.present(window, &[])?;
+            dirty = false;
+            if !shown {
+                shown = true;
+                eprintln!(
+                    "I/SystemDialog: showing \"{title}\" ({}): {}",
+                    dialog.message,
+                    dialog.options.join(", ")
+                );
+            }
+        }
+        display.flush()?;
+        epoll::wait(&epoll, &mut ready, None)?;
+    }
+}
+
+/// The option after (`forward`) or before `focus` among `n`, wrapping; the first or the last
+/// when none has focus.
+fn step(focus: Option<usize>, n: usize, forward: bool) -> usize {
+    match (focus, forward) {
+        (None, true) => 0,
+        (None, false) => n - 1,
+        (Some(i), true) => (i + 1) % n,
+        (Some(i), false) => (i + n - 1) % n,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyboard_focus_wraps_around_the_options() {
+        assert_eq!(step(None, 3, true), 0);
+        assert_eq!(step(None, 3, false), 2);
+        assert_eq!(step(Some(2), 3, true), 0);
+        assert_eq!(step(Some(0), 3, false), 2);
+        assert_eq!(step(Some(1), 3, true), 2);
+    }
+}

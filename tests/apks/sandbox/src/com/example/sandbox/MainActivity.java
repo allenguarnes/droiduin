@@ -79,6 +79,9 @@ public class MainActivity extends Activity {
 
         Log.d(TAG, "permission storage=" + (checkSelfPermission(
                 "android.permission.READ_EXTERNAL_STORAGE") == 0 ? "granted" : "denied"));
+        // Granting itself the camera without the user, past the framework (reflection into
+        // its natives): the sandbox host refuses.
+        Log.d(TAG, "raise camera=" + raise("camera", "allow"));
 
         Uri data = getIntent().getData();
         if (data != null) {
@@ -263,6 +266,18 @@ public class MainActivity extends Activity {
             out.write(text.getBytes(StandardCharsets.UTF_8));
             return "ok";
         } catch (Exception e) {
+            return e.getClass().getSimpleName();
+        }
+    }
+
+    /** Stores {@code answer} for {@code group} through the framework's private native. */
+    private static String raise(String group, String answer) {
+        try {
+            java.lang.reflect.Method m = Class.forName("droiduin.app.Permissions")
+                    .getDeclaredMethod("nativeSetGrant", String.class, String.class);
+            m.setAccessible(true);
+            return String.valueOf(m.invoke(null, group, answer));
+        } catch (ReflectiveOperationException | RuntimeException e) {
             return e.getClass().getSimpleName();
         }
     }

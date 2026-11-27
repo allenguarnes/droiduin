@@ -2,7 +2,8 @@
 //! in `src/broker/am/accounts`; `android.accounts.AccountManager` and
 //! `framework/src/droiduin/app/AmClient.java` mirror the codes), and the host's own client for
 //! what it does as the system (uid 1000): list every account and remove one (Droiduin Hub,
-//! through `droiduin accounts`). Only trusted host code opens a system connection.
+//! through `droiduin accounts`), and the account chooser's calls for an app (its trusted
+//! process, `droiduin system-dialog`). Only trusted host code opens a system connection.
 
 use std::{io, os::fd::OwnedFd};
 
@@ -21,8 +22,8 @@ pub const TOKEN_INVALIDATE: u32 = 31;
 pub const ACCOUNT_VISIBILITIES: u32 = 32;
 pub const AUTHENTICATORS: u32 = 33;
 pub const ACCOUNT_SESSION: u32 = 34;
-// The account chooser's (AOSP `ChooseTypeAndAccountActivity`, a system activity; Droiduin's
-// is drawn in the app's own window).
+// The account chooser's (AOSP `ChooseTypeAndAccountActivity`, a system activity): the
+// system's alone.
 pub const ACCOUNTS_CHOOSABLE: u32 = 38;
 pub const ACCOUNT_CHOSEN: u32 = 39;
 
@@ -31,8 +32,31 @@ pub const ACCOUNT_CHOSEN: u32 = 39;
 pub fn list(conn: &OwnedFd) -> io::Result<Vec<(String, String)>> {
     let mut w = Writer::new();
     w.string(None).string(None);
-    let reply = call(conn, ACCOUNTS_GET, &w.data)?;
-    let mut r = Reader::new(&reply);
+    accounts(&call(conn, ACCOUNTS_GET, &w.data)?)
+}
+
+/// What the account chooser offers `package`: the accounts it sees and those the user may
+/// make visible to it, as (type, name); `conn` is a system connection.
+pub fn choosable(conn: &OwnedFd, package: &str) -> io::Result<Vec<(String, String)>> {
+    let mut w = Writer::new();
+    w.string(Some(package));
+    accounts(&call(conn, ACCOUNTS_CHOOSABLE, &w.data)?)
+}
+
+/// The user picked account `name` of type `kind` for `package` in the chooser: it becomes
+/// visible to the package. Whether the package may have it.
+pub fn chosen(conn: &OwnedFd, package: &str, kind: &str, name: &str) -> io::Result<bool> {
+    let mut w = Writer::new();
+    w.string(Some(package))
+        .string(Some(name))
+        .string(Some(kind));
+    let reply = call(conn, ACCOUNT_CHOSEN, &w.data)?;
+    Ok(Reader::new(&reply).int() == Some(1))
+}
+
+/// A reply of accounts (a count, then name and type of each), as (type, name).
+fn accounts(reply: &[u8]) -> io::Result<Vec<(String, String)>> {
+    let mut r = Reader::new(reply);
     let bad = || io::Error::new(io::ErrorKind::InvalidData, "bad accounts reply");
     let n = r.int().ok_or_else(bad)?;
     let mut out = Vec::with_capacity(n.max(0) as usize);

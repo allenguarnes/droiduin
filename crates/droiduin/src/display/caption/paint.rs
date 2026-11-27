@@ -20,7 +20,9 @@ use skia_safe::{
     PictureRecorder, RRect, Rect,
     font_style::{Slant, Weight, Width},
     surfaces,
-    textlayout::{FontCollection, Paragraph, ParagraphBuilder, ParagraphStyle, TextStyle},
+    textlayout::{
+        FontCollection, Paragraph, ParagraphBuilder, ParagraphStyle, TextAlign, TextStyle,
+    },
 };
 
 use super::{BarLayout, Part, menu};
@@ -186,7 +188,7 @@ fn paragraph(text: &str, size: f32, weight: Weight, color: u32, width: f32) -> P
 
 /// `text` in the system UI font, wrapped `width` wide to at most `max` lines (the last
 /// ellipsized).
-pub(super) fn lines(
+pub(in crate::display) fn lines(
     text: &str,
     size: f32,
     weight: Weight,
@@ -194,28 +196,47 @@ pub(super) fn lines(
     width: f32,
     max: usize,
 ) -> Paragraph {
+    styled(&[(text, weight)], size, color, width, max, TextAlign::Left)
+}
+
+/// `runs` of text, each in its own weight, in the system UI font, wrapped `width` wide to at
+/// most `max` lines (the last ellipsized), aligned by `align`.
+pub(in crate::display) fn styled(
+    runs: &[(&str, Weight)],
+    size: f32,
+    color: u32,
+    width: f32,
+    max: usize,
+    align: TextAlign,
+) -> Paragraph {
     let mut fonts = FONTS.lock().unwrap_or_else(|e| e.into_inner());
     let Fonts(fonts) = fonts.get_or_insert_with(|| {
         let mut c = FontCollection::new();
         c.set_default_font_manager(crate::natives::graphics::text::fonts::mgr().clone(), None);
         Fonts(c)
     });
-    {
+    let style = |weight| {
         let mut ts = TextStyle::new();
         ts.set_font_size(size);
         ts.set_font_families(&["sans-serif"]);
         ts.set_font_style(FontStyle::new(weight, Width::NORMAL, Slant::Upright));
         ts.set_color(Color::new(color));
-        let mut ps = ParagraphStyle::new();
-        ps.set_text_style(&ts);
-        ps.set_max_lines(max);
-        ps.set_ellipsis("…");
-        let mut b = ParagraphBuilder::new(&ps, &*fonts);
+        ts
+    };
+    let mut ps = ParagraphStyle::new();
+    ps.set_text_style(&style(Weight::NORMAL));
+    ps.set_max_lines(max);
+    ps.set_ellipsis("…");
+    ps.set_text_align(align);
+    let mut b = ParagraphBuilder::new(&ps, &*fonts);
+    for (text, weight) in runs {
+        b.push_style(&style(*weight));
         b.add_text(text);
-        let mut p = b.build();
-        p.layout(width);
-        p
+        b.pop();
     }
+    let mut p = b.build();
+    p.layout(width);
+    p
 }
 
 /// The width `text` takes in the caption's label style, px (logical).
@@ -319,7 +340,7 @@ impl Pen {
     }
 }
 
-pub(super) fn fill(color: u32) -> Paint {
+pub(in crate::display) fn fill(color: u32) -> Paint {
     let mut p = Paint::default();
     p.set_anti_alias(true);
     p.set_color(Color::new(color));
@@ -327,7 +348,7 @@ pub(super) fn fill(color: u32) -> Paint {
 }
 
 /// `argb` at `alpha` (0..255) times its own alpha.
-pub(super) fn with_alpha(argb: u32, alpha: u32) -> u32 {
+pub(in crate::display) fn with_alpha(argb: u32, alpha: u32) -> u32 {
     let a = ((argb >> 24) * alpha / 255).min(255);
     (a << 24) | (argb & 0x00ff_ffff)
 }

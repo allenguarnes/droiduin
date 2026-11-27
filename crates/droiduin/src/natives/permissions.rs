@@ -1,6 +1,8 @@
 //! Natives of `droiduin.app.Permissions`: the app's runtime permissions from the snapshot
-//! `crate::live_settings` keeps (the prefix's `permissions.toml`), and its answers written
-//! back. Groups and answers cross as their `settings` keys (`location`, `private`, ...).
+//! `crate::live_settings` keeps (the prefix's `permissions.toml`), its own answers written
+//! back (those it may store without the user), and the user's asked in Droiduin's dialog
+//! (`crate::consent`). Groups and answers cross as their `settings` keys (`location`,
+//! `private`, ...).
 
 use std::{ffi::c_void, ptr};
 
@@ -55,6 +57,11 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 "nativeChoices",
                 "(Ljava/lang/String;)[Ljava/lang/String;",
                 choices as *mut c_void,
+            ),
+            method(
+                "nativeAsk",
+                "(Ljava/lang/String;)Ljava/lang/String;",
+                ask as *mut c_void,
             ),
             method(
                 "nativeSetGrant",
@@ -149,7 +156,21 @@ extern "system" fn choices(mut env: JNIEnv, _: JClass, group: JString) -> jobjec
     result.unwrap_or(ptr::null_mut())
 }
 
-/// Stores the app's answer; false if it could not be written.
+/// Asks the user for a group in Droiduin's permission dialog, outside the app, which stores
+/// the answer (`crate::consent`); blocks until the user answers. The stored answer, or null
+/// when the user dismissed the dialog (or it could not be shown).
+extern "system" fn ask(mut env: JNIEnv, _: JClass, group: JString) -> jstring {
+    let Some(g) = group_arg(&mut env, &group) else {
+        return ptr::null_mut();
+    };
+    let answer = live_settings::ask(g).unwrap_or_else(|e| {
+        eprintln!("W/droiduin: asking for {}: {e}", g.key());
+        None
+    });
+    new_string(&mut env, answer.map(Grant::key))
+}
+
+/// Stores the app's answer; false if it could not be written (or the user's alone to give).
 extern "system" fn set_grant(
     mut env: JNIEnv,
     _: JClass,

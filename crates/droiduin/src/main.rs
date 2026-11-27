@@ -26,6 +26,7 @@ mod bus_thread;
 mod camera;
 mod cds;
 mod components;
+mod consent;
 mod dbus_proxy;
 mod desktop;
 mod device;
@@ -163,6 +164,8 @@ fn main() {
         Some("sandbox-host") => sandbox::host_main(&args[1..]),
         Some("setup") => setup::run(&args[1..]),
         Some("stop") => stop::run(&args[1..]),
+        // Internal: `consent` starts it for a permission prompt or the account chooser.
+        Some("system-dialog") => display::system_dialog::run(&args[1..]),
         Some("translate") => translate::run(&args[1..]),
         Some("uninstall") => install::uninstall(&args[1..]),
         // Internal: droiduin-system runs it when an app's App Link checks are due.

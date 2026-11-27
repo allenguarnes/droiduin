@@ -11,6 +11,10 @@
 #   notifications, refuses another name, and the real bus socket is out of reach;
 # - Allow privately: app-only storage, the host folder untouched, the same external files
 #   and OBB dirs;
+# - in every sandboxed run, the app granting itself the camera past the framework (its
+#   natives, by reflection) is refused by the sandbox host: only the user grants, in
+#   Droiduin's dialog outside the sandbox (tests/framework/popup.sh); with Full access the
+#   app writes the store itself;
 # - Don't allow: the same storage, the permission check says denied;
 # - network interfaces: by every path an app has (java.net.NetworkInterface, also off the
 #   main thread, getifaddrs,
@@ -95,6 +99,7 @@ D/Sandbox: download write=ok,ok read=n,j
 D/Sandbox: extfiles write=ok native=x
 D/Sandbox: obb java=o os=o native=o others=1
 D/Sandbox: permission storage=$1
+D/Sandbox: raise camera=false
 D/Sandbox: opened file java=opened-doc native=opened-doc
 D/Sandbox: dbus allowed=reply refused=error:org.freedesktop.DBus.Error.AccessDenied direct=E2"
 }
@@ -240,6 +245,7 @@ D/Sandbox: download write=ok,ok read=n,j
 D/Sandbox: extfiles write=ok native=x
 D/Sandbox: obb java=o os=o native=o others=1
 D/Sandbox: permission storage=granted
+D/Sandbox: raise camera=true
 D/Sandbox: opened file java=opened-doc native=opened-doc
 D/Sandbox: dbus allowed=reply refused=error:org.freedesktop.DBus.Error.ServiceUnknown direct=reply" \
     "$got"

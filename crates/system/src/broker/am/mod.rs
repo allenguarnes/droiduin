@@ -399,7 +399,7 @@ impl Broker {
             ACCOUNT_VISIBILITIES => self.am_account_visibilities(&caller, &mut r),
             AUTHENTICATORS => self.am_authenticators(),
             ACCOUNT_SESSION => self.am_account_session(&caller, frame, &mut r, fds),
-            ACCOUNTS_CHOOSABLE => self.am_accounts_choosable(&caller),
+            ACCOUNTS_CHOOSABLE => self.am_accounts_choosable(&caller, &mut r),
             ACCOUNT_CHOSEN => self.am_account_chosen(&caller, &mut r),
             background::VISIBILITY => self.am_visibility(&caller, &mut r),
             background::MAY_START_ACTIVITY => self.am_may_start_activity(&caller, &mut r),

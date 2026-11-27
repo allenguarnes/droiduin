@@ -1033,3 +1033,70 @@ fn a_headless_process_gets_the_callers_display_with_an_activity_start() {
     assert_eq!(data[data.len() - 4..], (-1i32).to_le_bytes());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn only_the_system_speaks_for_the_account_chooser() {
+    let mut b = broker();
+    b.am.install(vec![("com.c", 10_002, system::index::Index::default())]);
+    // Hidden from com.c until the user picks it (no authenticator, no legacy visibility).
+    b.add_account("t", "ada");
+    let c = app(&mut b, 10_002, "com.c");
+    let sys = app(&mut b, 1000, "android");
+    let choosable = Data::default().string(Some("com.c"));
+    let chosen = || {
+        Data::default()
+            .string(Some("com.c"))
+            .string(Some("ada"))
+            .string(Some("t"))
+    };
+    let visible = |b: &mut Broker| {
+        let get = Data::default().string(Some("t")).string(None);
+        am_call(b, &c, system::accounts::ACCOUNTS_GET, &[], &get.0).0
+    };
+    // The app itself: offered nothing, its pick refused, ada stays hidden.
+    let (n, _) = am_call(
+        &mut b,
+        &c,
+        system::accounts::ACCOUNTS_CHOOSABLE,
+        &[],
+        &choosable.0,
+    );
+    assert_eq!(n, 0);
+    let (ok, _) = am_call(
+        &mut b,
+        &c,
+        system::accounts::ACCOUNT_CHOSEN,
+        &[],
+        &chosen().0,
+    );
+    assert_eq!(ok, 0);
+    assert_eq!(visible(&mut b), 0);
+    // The system, for the app: ada offered, the pick makes it visible.
+    let (n, _) = am_call(
+        &mut b,
+        &sys,
+        system::accounts::ACCOUNTS_CHOOSABLE,
+        &[],
+        &choosable.0,
+    );
+    assert_eq!(n, 1);
+    let (ok, _) = am_call(
+        &mut b,
+        &sys,
+        system::accounts::ACCOUNT_CHOSEN,
+        &[],
+        &chosen().0,
+    );
+    assert_eq!(ok, 1);
+    assert_eq!(visible(&mut b), 1);
+    // An unknown package gets nothing.
+    let other = Data::default().string(Some("com.x"));
+    let (n, _) = am_call(
+        &mut b,
+        &sys,
+        system::accounts::ACCOUNTS_CHOOSABLE,
+        &[],
+        &other.0,
+    );
+    assert_eq!(n, 0);
+}

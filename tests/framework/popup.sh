@@ -57,10 +57,12 @@
 #    the default notification sound, Escape closes the nested screen, Escape returns to the
 #    headers and Escape finishes; the stored file holds the values. In a large window the
 #    headers and the fragment (under a bread crumb title) show side by side.
-# 7. The runtime permission dialog, live, in a prefix whose default is "Ask each time": the
-#    location dialog offers Allow, Allow privately and Don't allow, the camera one Allow
-#    privately and Don't allow; the answers (Allow privately, Don't allow) reach
-#    onRequestPermissionsResult, the rationale, and the prefix's permission store.
+# 7. The runtime permission dialog, live, in a prefix whose default is "Ask each time":
+#    Droiduin's dialog, in a process of its own outside the app's sandbox (droiduin
+#    system-dialog, started by the sandbox host, which stores the answer); the location
+#    dialog offers Allow, Allow privately and Don't allow, the camera one the same; the
+#    answers (Allow privately, Don't allow) reach onRequestPermissionsResult, the rationale,
+#    and the prefix's permission store.
 set -eu
 cd "$(dirname "$0")/../.."
 # Settings from the store only, never from the desktop running the test.
@@ -737,21 +739,27 @@ cat "$prefs" >> "$log"
 
 # ---- 7. the permission dialog ----
 # With "Ask each time", requestPermissions asks for location (Allow, Allow privately, Don't
-# allow; Allow privately at y 537) and then camera (the same three answers; its title
-# wraps to two lines, so Don't allow is at y 591). The answers reach onRequestPermissionsResult and the prefix's store.
+# allow) and then camera (the same three answers), each in Droiduin's dialog (naming the app
+# by its package: an APK run without an install has no label in packages.list; 320 dp wide,
+# a two-line message and hint, then the answers: Allow privately at y 515, Don't allow at
+# y 569 in the dialog centered on the 420x900 screen). The answers reach
+# onRequestPermissionsResult and the prefix's store.
 perms=$root/permissions.log
 mkdir -p "$root/prefix-ask/data/system"
 printf '%s\n' '[default]' 'new_requests = "ask"' > "$root/prefix-ask/data/system/permissions.toml"
 cat > "$root/steps-permission" <<STEPS
 wait-log "^I/Window: First frame on screen" 30000
 wait-log "^I/Permissions: Asking for location: allow, private, deny"
+wait-log "^I/SystemDialog: showing .com.example.popup: permission. .Allow com.example.popup to access this device’s location..: Allow, Allow privately, Don’t allow"
 wait 500
 screenshot $root/permission-location.png
 expect-pixel 60 300 #f2f0f7 6
-click 209 537
+click 209 515
 wait-log "^I/Permissions: Asking for camera: allow, private, deny"
+wait-log "^I/SystemDialog: showing .com.example.popup: permission. .Allow com.example.popup to take pictures and record video..: Allow, Allow privately, Don’t allow"
 wait 500
-click 209 591
+screenshot $root/permission-camera.png
+click 209 569
 wait-log "^D/Popup: permissions 7"
 wait 300
 key Escape
