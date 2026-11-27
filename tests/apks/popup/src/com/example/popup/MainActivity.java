@@ -163,6 +163,9 @@ public class MainActivity extends Activity {
             requestPermissions(new String[] {"android.permission.ACCESS_FINE_LOCATION",
                     "android.permission.CAMERA"}, 7);
         }
+        if (System.getProperty("popup.wrapdialog") != null) {
+            showWrapDialog();
+        }
         final String picker = System.getProperty("popup.picker");
         if ("date".equals(picker)) {
             showDatePicker();
@@ -194,6 +197,26 @@ public class MainActivity extends Activity {
                 Log.d(TAG, "date picker shown");
             }
         });
+        dialog.show();
+    }
+
+    /**
+     * As Compose's Dialog: a non-floating theme, the window's width set to WRAP_CONTENT and
+     * content that fills whatever width it gets, which is config_prefDialogWidth.
+     */
+    private void showWrapDialog() {
+        android.app.Dialog dialog = new android.app.Dialog(this,
+                android.R.style.Theme_Material_Light_NoActionBar);
+        dialog.getWindow().setLayout(android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+        View content = new View(this) {
+            @Override
+            protected void onLayout(boolean changed, int l, int t, int r, int b) {
+                Log.d(TAG, "wrap dialog width=" + (r - l));
+            }
+        };
+        dialog.setContentView(content, new android.view.ViewGroup.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT, 100));
         dialog.show();
     }
 

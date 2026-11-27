@@ -663,15 +663,38 @@ public final class ViewRoot implements ViewParent {
     /**
      * Measures a sub-window's content against its parent's size as its attributes ask; a new
      * content size becomes the window size and goes to the sink. A size the compositor set
-     * since stays, and the content is measured again at exactly that size.
+     * since stays, and the content is measured again at exactly that size. A wrapped width
+     * is tried first at {@code config_prefDialogWidth} (320 dp; 580 dp from sw600dp), then
+     * halfway to the full width, and takes the full width only if the content reports
+     * {@code MEASURED_STATE_TOO_SMALL} at both (AOSP {@code ViewRootImpl.measureHierarchy}):
+     * a dialog that fills its width (Compose's) is 320 dp wide, not the window's width.
      */
     private void measureSubWindow() {
+        final Resources res = mView.getResources();
         final int availWidth = mParentRoot != null ? mParentRoot.mWidth
-                : mView.getResources().getDisplayMetrics().widthPixels;
+                : res.getDisplayMetrics().widthPixels;
         final int availHeight = mParentRoot != null ? mParentRoot.mHeight
-                : mView.getResources().getDisplayMetrics().heightPixels;
-        mView.measure(rootMeasureSpec(availWidth, mParams.width),
-                rootMeasureSpec(availHeight, mParams.height));
+                : res.getDisplayMetrics().heightPixels;
+        final int heightSpec = rootMeasureSpec(availHeight, mParams.height);
+        boolean good = false;
+        if (mParams.width == ViewGroup.LayoutParams.WRAP_CONTENT) {
+            int base = (int) res.getDimension(PrivateRes.id(res, "dimen",
+                    "config_prefDialogWidth"));
+            if (base != 0 && availWidth > base) {
+                mView.measure(rootMeasureSpec(base, mParams.width), heightSpec);
+                if ((mView.getMeasuredWidthAndState() & View.MEASURED_STATE_TOO_SMALL) == 0) {
+                    good = true;
+                } else {
+                    base = (base + availWidth) / 2;
+                    mView.measure(rootMeasureSpec(base, mParams.width), heightSpec);
+                    good = (mView.getMeasuredWidthAndState()
+                            & View.MEASURED_STATE_TOO_SMALL) == 0;
+                }
+            }
+        }
+        if (!good) {
+            mView.measure(rootMeasureSpec(availWidth, mParams.width), heightSpec);
+        }
         final int w = mView.getMeasuredWidth();
         final int h = mView.getMeasuredHeight();
         if (w != mContentWidth || h != mContentHeight) {

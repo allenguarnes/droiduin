@@ -43,7 +43,10 @@
 #    another day and a year from its year list, and OK delivers that date; the TimePickerDialog
 #    takes an hour and a minute tapped on its clock and PM, then (again) an hour and minute
 #    typed in its text input mode, and OK delivers each time. Screenshots are probed for the
-#    header and the selected day and clock value.
+#    header and the selected day and clock value. Both wrap their width, so they are 320 dp
+#    wide (config_prefDialogWidth). Headless, a dialog as Compose makes one (non-floating
+#    theme, WRAP_CONTENT window, content filling its width) is 320 dp wide too, not the
+#    window's width.
 # 6. android.preference (-Dpopup.prefs, PrefsActivity, Theme.Material.Light). Headless probe:
 #    setDefaultValues fills the XML defaults once (a changed value survives), the hierarchy
 #    inflates, list clicks toggle the checkbox through its change listener (stored, its
@@ -454,10 +457,11 @@ target/debug/wl-inject --size 420x900 --log "$bar" --script "$root/steps-actionb
 cat "$bar" >> "$log"
 
 # ---- 5. date and time picker dialogs ----
-# The DatePickerDialog (opened on 2025-03-14) is a card x 36..383, y 200..700: the header
-# (#008577) with the year at (78,226); the month grid with next month at (342,335), day 14 at
-# (298,499), 21 at (298,539); OK at (340,668). April 2025 has day 10 at (254,459). The year
-# list centers the selected year at y 412, 2027 at y 518.
+# The DatePickerDialog (opened on 2025-03-14) wraps its width, so it is measured at
+# config_prefDialogWidth first (320 dp, AOSP ViewRootImpl): a card x 66..354, y 203..696: the
+# header (#008577) with the year at (108,228); the month grid with next month at (316,330),
+# day 14 at (278,494), 21 at (278,534); OK at (309,665). April 2025 has day 10 at (243,454).
+# The year list centers the selected year at y 408, 2027 at y 510.
 dates=$root/dates.log
 cat > "$root/steps-date" <<STEPS
 wait-log "^I/Window: First frame on screen" 30000
@@ -465,25 +469,25 @@ wait-log "^D/Popup: date picker shown"
 wait 1000
 screenshot $root/date.png
 expect-pixel 100 250 #008577 6
-expect-pixel 285 499 #008577 6
-expect-pixel 241 499 #ffffff 4
-click 298 539
+expect-pixel 265 494 #008577 6
+expect-pixel 255 494 #ffffff 4
+click 278 534
 wait 600
-expect-pixel 285 539 #008577 6
-expect-pixel 285 499 #ffffff 4
-click 342 335
+expect-pixel 265 534 #008577 6
+expect-pixel 265 494 #ffffff 4
+click 316 330
 wait 1000
-click 254 459
+click 243 454
 wait 600
 screenshot $root/date-april.png
-expect-pixel 241 459 #008577 6
-click 78 226
+expect-pixel 230 454 #008577 6
+click 108 228
 wait 1000
 screenshot $root/date-years.png
 expect-pixel 210 356 #ffffff 4
-click 210 518
+click 210 510
 wait 1000
-click 340 668
+click 309 665
 wait-log "^D/Popup: date set 2027-4-10" 5000
 wait 300
 key Escape
@@ -494,28 +498,29 @@ target/debug/wl-inject --size 420x900 --log "$dates" --script "$root/steps-date"
     -J-Ddroiduin.density=1 -J-Dpopup.picker=date "$apk" || fail "date picker dialog" "$dates"
 cat "$dates" >> "$log"
 
-# The TimePickerDialog (9:30 AM, 12-hour) is a card x 16..403, y 250..650: the header
-# (#008577) with PM at (310,311), the clock centered at (210,477) with hour 3 at (299,477)
-# (then minutes: 45 at (120,477)), the keyboard toggle at (52,619), OK at (360,618). In text
-# input mode the hour field is at (80,481), the minute field at (130,481) and OK at (360,559).
+# The TimePickerDialog (9:30 AM, 12-hour), measured at 320 dp too, is a card x 66..354,
+# y 250..650: the header (#008577) with PM at (307,314), the clock centered at (210,477) with
+# hour 3 at (299,477) (then minutes: 45 at (120,477)), the keyboard toggle at (101,619), OK at
+# (309,619). In text input mode the hour field is at (110,478), the minute field at (160,478)
+# and OK at (309,553).
 times=$root/times.log
 cat > "$root/steps-time" <<STEPS
 wait-log "^I/Window: First frame on screen" 30000
 wait-log "^D/Popup: time picker shown"
 wait 1000
 screenshot $root/time.png
-expect-pixel 385 270 #008577 6
+expect-pixel 340 270 #008577 6
 expect-pixel 107 477 #008577 6
 click 299 477
 wait 1000
 click 120 477
 wait 600
-click 310 311
+click 307 314
 wait 600
 screenshot $root/time-set.png
 expect-pixel 107 477 #008577 6
 expect-pixel 286 477 #eeeeee 6
-click 360 618
+click 309 619
 wait-log "^D/Popup: time set 15:45" 5000
 wait 300
 key Escape
@@ -529,22 +534,22 @@ cat > "$root/steps-time-input" <<STEPS
 wait-log "^I/Window: First frame on screen" 30000
 wait-log "^D/Popup: time picker shown"
 wait 1000
-click 52 619
+click 101 619
 wait 1000
-click 80 481
+click 110 478
 wait 300
 key BackSpace
 key BackSpace
 type 11
 wait 300
-click 130 481
+click 160 478
 wait 300
 key BackSpace
 key BackSpace
 type 05
 wait 600
 screenshot $root/time-input.png
-click 360 559
+click 309 553
 wait-log "^D/Popup: time set 11:5" 5000
 wait 300
 key Escape
@@ -554,6 +559,15 @@ target/debug/wl-inject --size 420x900 --log "$times" --script "$root/steps-time-
     env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
     -J-Ddroiduin.density=1 -J-Dpopup.picker=time "$apk" || fail "time picker text input" "$times"
 cat "$times" >> "$log"
+
+# A Compose-style wrapped dialog: measured at config_prefDialogWidth first (AOSP
+# ViewRootImpl.measureHierarchy), which its content fills.
+wrap=$root/wrap.log
+DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 -J-Dpopup.wrapdialog=1 \
+    -J-Ddroiduin.snapshot="$PWD/$root/wrap.png" "$apk" > "$wrap" 2>&1 ||
+    fail "headless wrapped dialog" "$wrap"
+grep -q '^D/Popup: wrap dialog width=320$' "$wrap" || fail "wrapped dialog width" "$wrap"
 
 # ---- 6. android.preference ----
 prefs=$root/prefs.log
@@ -598,9 +612,10 @@ java "$root/Probe.java" "$root/prefs-headless.png" 300 40 "#f5f5f5" 1 382 122 "#
     395 357 "#008275" 4 376 357 "#b9dbd8" 4 || fail "preference snapshot" "$prefs"
 
 # Rows (density 1): header General at y 83; in the fragment Sync (box at 382,122) y 128, Name
-# y 193, Color y 258 (its dialog: Red, Green, Blue at y 398, 446, 494), Wi-Fi y 358 (thumb at
-# 395 when on), Advanced y 478; the nested screen's Debug box at (380,83), its Ringtone y 138
-# (the picker dialog: Default ringtone y 422, None y 470).
+# y 193, Color y 258 (its dialog, 95% of the window wide: Red, Green, Blue at y 398, 446, 494,
+# radio buttons at x 62), Wi-Fi y 358 (thumb at 395 when on), Advanced y 478; the nested
+# screen's Debug box at (380,83), its Ringtone y 138 (the picker dialog: Default ringtone
+# y 422, None y 470).
 cat > "$root/steps-prefs" <<STEPS
 wait-log "^I/Window: First frame on screen" 30000
 wait 500
@@ -622,7 +637,7 @@ wait-log "^D/Prefs: click color"
 wait 800
 screenshot $root/prefs-list.png
 expect-pixel 60 380 #ffffff 4
-expect-pixel 52 446 #008577 4
+expect-pixel 62 446 #008577 4
 expect-pixel 300 700 #646464 4
 click 90 398
 wait-log "^D/Prefs: change color=r refused"
@@ -648,7 +663,7 @@ click 100 138
 wait-log "^D/Prefs: click tone"
 wait 800
 screenshot $root/prefs-ringtone.png
-expect-pixel 52 470 #008577 4
+expect-pixel 62 470 #008577 4
 expect-pixel 300 700 #646464 4
 click 100 422
 wait-log "^D/Prefs: stored tone="
@@ -786,6 +801,6 @@ shown=$(sed -n 's/^D\/Popup: toast hidden after \([0-9]*\) ms$/\1/p' "$log")
 [ "$shown" -ge 1900 ] && [ "$shown" -le 2600 ] || fail "toast shown for $shown ms" "$log"
 echo "ok: popup (headless dialog snapshot; dialog centered/dim/OK/Escape/outside click, dialog typing and Spinner popup, menu item/Escape, popup outside" \
     "click, context menu item/Escape, right-click context menu, toast ${shown} ms; media controller headless/live; popup screen locations headless/live; dialog from onCreate; action bar" \
-    "snapshot, up/action/overflow item; date picker day/month/year, time picker clock and text input;" \
+    "snapshot, up/action/overflow item; date picker day/month/year, time picker clock and text input; wrapped dialog 320 dp;" \
     "preferences: defaults, inflation, listeners, dependency, headers, list dialog, nested screen, ringtone, Back, two panes;" \
     "permission dialog answers)"
