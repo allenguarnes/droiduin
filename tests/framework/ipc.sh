@@ -49,6 +49,10 @@
 #   from the broker, the canceled one is refused, ipc-c can't cancel ipc-a's, and ipc-a,
 #   started in the background, gets the broadcast (with ipc-c's fill-in), the service start
 #   and the activity (headless) as its own;
+# - background-start: ipc-c's service, in the background, starts ipc-a's activity and its
+#   own: both blocked (Android 10+'s background activity starts; the broker logs each) under
+#   ipc-a's plain binding, both started under its BIND_ALLOW_ACTIVITY_STARTS binding (ipc-b's
+#   FireActivity above binds so too, for ipc-c's sends of ipc-a's activity PendingIntent);
 # - service-restart: ipc-c's process is killed while ipc-a is bound with BIND_AUTO_CREATE:
 #   ipc-a is disconnected, the broker restarts ipc-c, and ipc-a is connected again;
 # - a new broker: ipc-c, attached to a broker that is killed while it can't connect again,
@@ -313,6 +317,25 @@ D/IpcA: private receiver got later v2 fill c
 D/IpcA: shown for pending intent" \
     "$(logged com.example.ipc.a 3 -e '^D/IpcA: pending service' -e '^D/IpcA: private receiver' \
         -e '^D/IpcA: shown for')"
+stopped com.example.ipc.a
+stopped com.example.ipc.c
+
+# Background activity starts: ipc-c's service, in the background, starts ipc-a's activity and
+# one of its own; both are blocked (logged by the broker) while ipc-a binds it plainly, and
+# start while ipc-a (shown) binds it with BIND_ALLOW_ACTIVITY_STARTS.
+check "background starts" "D/IpcA: background start plain 1
+D/IpcA: background start allowed 1
+D/IpcA: started by ipc-c allowed" "$(step background-start)"
+check "background starts in ipc-c" "D/IpcC: ResultActivity for allowed" \
+    "$(logged com.example.ipc.c 1 -e '^D/IpcC: ResultActivity for' | sed 's/^\[[^]]*\] //')"
+syslog="$DROIDUIN_ROOT/log/droiduin-system.log"
+check "background starts in the broker" "W/droiduin-system: Background activity launch blocked: com.example.ipc.c -> com.example.ipc.a/com.example.ipc.a.BrokerActivity
+W/droiduin-system: Background activity launch blocked: com.example.ipc.c -> com.example.ipc.c/com.example.ipc.c.ResultActivity
+I/droiduin-system: activity start: com.example.ipc.c -> com.example.ipc.a/com.example.ipc.a.BrokerActivity: bound by a visible app
+I/droiduin-system: activity start: com.example.ipc.c -> com.example.ipc.c/com.example.ipc.c.ResultActivity: bound by a visible app" \
+    "$(cat "$syslog"* | grep -e 'Background activity launch blocked: com.example.ipc.c' \
+        -e 'activity start: com.example.ipc.c ' | sed 's/ (uid [^)]*)//' \
+        | grep -e BrokerActivity -e ResultActivity)"
 stopped com.example.ipc.a
 stopped com.example.ipc.c
 

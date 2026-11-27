@@ -52,11 +52,13 @@
 //!
 //! The parts: `services` (start, stop, bind), `broadcasts` (registered and manifest
 //! receivers, ordered results), `providers` (content providers and URI grants),
-//! `activities` (starts and results across apps, binder owners), `pending` (`PendingIntent`
-//! records), `accounts` (the account manager).
+//! `activities` (starts and results across apps, binder owners), `background` (which apps
+//! may start activities now), `pending` (`PendingIntent` records), `accounts` (the account
+//! manager).
 
 mod accounts;
 mod activities;
+mod background;
 mod broadcasts;
 mod packages;
 mod pending;
@@ -101,7 +103,7 @@ pub(crate) use system::am::{
 use system::am::{
     RESULT_DENIED, RESULT_FAILED, RESULT_NOT_FOUND, RESULT_OK, write_intent, write_intent_parcel,
 };
-// 25 to 34: the account manager's (`system::accounts`).
+// 25 to 34: the account manager's (`system::accounts`); 35 and 36: `background`'s.
 
 // Calls from it: to an application thread...
 const SCHEDULE_START_SERVICE: u32 = 1;
@@ -221,6 +223,8 @@ pub(crate) struct Am {
     accounts: accounts::Accounts,
     /// When each package's domains were last sent for a check ([`Broker::am_check_links`]).
     link_checks: HashMap<String, Instant>,
+    /// Each connection's process as its framework reported it (`background`).
+    shown: HashMap<Id, background::Shown>,
 }
 
 impl Am {
@@ -238,6 +242,7 @@ impl Am {
             pending: Table::new(),
             accounts: accounts::Accounts::new(),
             link_checks: HashMap::new(),
+            shown: HashMap::new(),
         }
     }
 
@@ -369,6 +374,8 @@ impl Broker {
             ACCOUNT_VISIBILITIES => self.am_account_visibilities(&caller, &mut r),
             AUTHENTICATORS => self.am_authenticators(),
             ACCOUNT_SESSION => self.am_account_session(&caller, frame, &mut r, fds),
+            background::VISIBILITY => self.am_visibility(&caller, &mut r),
+            background::MAY_START_ACTIVITY => self.am_may_start_activity(&caller, &mut r),
             _ => None,
         };
         if oneway {
@@ -937,6 +944,7 @@ impl Broker {
         self.am_receivers_died(conn);
         self.am_provider_waits_client_died(conn);
         self.am_results_caller_died(conn);
+        self.am_shown_closed(conn);
         if let Some(key) = key.as_deref()
             && restart
             && self.am.procs.get(key).is_some_and(|p| p.deadline.is_none())

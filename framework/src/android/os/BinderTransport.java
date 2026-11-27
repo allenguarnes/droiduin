@@ -151,6 +151,7 @@ final class BinderTransport {
     /** The connection, opened on first use (and again after it ended). */
     static BinderTransport get() throws RemoteException {
         BinderTransport t;
+        boolean first;
         synchronized (sLock) {
             if (sInstance != null && !sInstance.mClosed) {
                 return sInstance;
@@ -161,13 +162,16 @@ final class BinderTransport {
                 throw new RemoteException("droiduin-system is not available");
             }
             t = sInstance = new BinderTransport(fd);
-            if (sOpened++ == 0) {
-                return t;
-            }
+            first = sOpened++ == 0;
         }
-        // Outside the lock: registering again makes calls on the new connection.
-        ServiceManager.reregister();
-        droiduin.app.AmClient.reconnected();
+        // Outside the lock, before the call that opened it: the broker learns whether this
+        // process may start activities.
+        droiduin.app.BackgroundStarts.connected();
+        if (!first) {
+            // Registering again makes calls on the new connection.
+            ServiceManager.reregister();
+            droiduin.app.AmClient.reconnected();
+        }
         return t;
     }
 

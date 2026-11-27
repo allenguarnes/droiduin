@@ -64,6 +64,10 @@ public class BrokerActivity extends Activity {
                         display();
                     } else if ("restart".equals(step)) {
                         restart();
+                    } else if ("background-start".equals(step)) {
+                        backgroundStart();
+                    } else if (step != null && step.startsWith("from-c-")) {
+                        log("started by ipc-c " + step.substring("from-c-".length()));
                     } else {
                         log("unknown step " + step);
                     }
@@ -198,6 +202,25 @@ public class BrokerActivity extends Activity {
         Conn c = bindC();
         log("linger " + mode + " " + (transact(c.binder, 8, mode, null) == 1));
         unbindService(c);
+    }
+
+    /**
+     * ipc-c's service, in the background, starts ipc-a's activity and its own: blocked while
+     * ipc-a binds it plainly, allowed while ipc-a (shown) binds it with
+     * BIND_ALLOW_ACTIVITY_STARTS.
+     */
+    private void backgroundStart() throws Exception {
+        Conn plain = bindC();
+        log("background start plain " + transact(plain.binder, 11, "plain", null));
+        unbindService(plain);
+        Conn allowed = new Conn();
+        bindService(new Intent().setComponent(new ComponentName(C, C + ".EchoService")), allowed,
+                Context.BIND_AUTO_CREATE | Context.BIND_ALLOW_ACTIVITY_STARTS);
+        allowed.connected.await(90, TimeUnit.SECONDS);
+        log("background start allowed " + transact(allowed.binder, 11, "allowed", null));
+        // ipc-c's start of this activity comes back to this process.
+        Thread.sleep(3000);
+        unbindService(allowed);
     }
 
     private void display() throws Exception {

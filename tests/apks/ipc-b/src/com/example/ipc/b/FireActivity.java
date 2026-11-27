@@ -55,7 +55,9 @@ public class FireActivity extends Activity {
             public void onServiceDisconnected(ComponentName n) {}
         };
         Intent echo = new Intent().setComponent(new ComponentName(C, C + ".EchoService"));
-        bindService(echo, c, Context.BIND_AUTO_CREATE);
+        // ipc-c sends an activity PendingIntent from the background: allowed while this
+        // (shown) app binds it so.
+        bindService(echo, c, Context.BIND_AUTO_CREATE | Context.BIND_ALLOW_ACTIVITY_STARTS);
         connected.await(90, TimeUnit.SECONDS);
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
