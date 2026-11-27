@@ -32,10 +32,11 @@
 #   3. compare stdout and exit code (stderr is not compared: stack traces
 #      legitimately differ). PASS, FAIL or SKIP per case, then a summary.
 # Directives in a case's source, one per line:
-#   //@retarget <Class> <From> <To>   after javac, constructor calls on From in
+#   //@retarget <Class> <From> <To> [all]   after javac, constructor calls on From in
 #       <Class>.class name To instead (Retarget.java): R8's calls of an ancestor's
-#       constructor, which javac never emits. The expected half then runs
-#       unverified, which runs them as ART does.
+#       constructor, which javac never emits. With `all`, every use of From there (casts,
+#       member owners) names To: R8's protected accesses on a receiver of another class.
+#       The expected half then runs unverified, which runs them as ART does.
 #   //@classes2 <Class>...            these classes go to classes2.dex, the rest
 #       to classes.dex (calls across dex files).
 #   //@framework <Class>...           these classes (paths under the classes dir, e.g.
@@ -197,9 +198,9 @@ run_case() {
         "${sources[@]}" >"$dir/javac.log" 2>&1; then
         echo "FAIL $name javac failed"; show "$dir/javac.log"; return
     fi
-    local expected_flags=() from to cls
-    while read -r _ cls from to; do
-        if ! "$java" "$root/tests/translate/Retarget.java" "$dir/classes/$cls.class" "$from" "$to" \
+    local expected_flags=() from to mode cls
+    while read -r _ cls from to mode; do
+        if ! "$java" "$root/tests/translate/Retarget.java" "$dir/classes/$cls.class" "$from" "$to" $mode \
             >>"$dir/javac.log" 2>&1; then
             echo "FAIL $name retarget failed"; show "$dir/javac.log"; return
         fi
