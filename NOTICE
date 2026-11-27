@@ -11,8 +11,20 @@ line naming the source path and tag (android-15.0.0_r36):
   crates/apk/src/config/qualifiers.rs   frameworks/base/libs/androidfw (ResourceTypes)
   crates/apk/src/config/locale_data.rs  frameworks/base/libs/androidfw (LocaleDataTables)
   crates/droiduin/src/logcat.rs        system/logging logcat/logcat.cpp, liblog/logprint.cpp (options and output formats)
+  crates/droiduin/src/audio/fx/visualizer.rs  system/media audio_utils/fixedfft.cpp, frameworks/base media/jni/audioeffect/Visualizer.cpp (doFft)
   crates/droiduin/src/ndk/shim/aaudio/  frameworks/av media/libaaudio (AAudio.h constants, AudioGlobal names, stream validation and state tables)
   framework/src/droiduin/app/SizeConfigurationBuckets.java  frameworks/base core/java/android/window/SizeConfigurationBuckets.java
+  framework/src/android/media/audiofx/AudioEffect.java             frameworks/base media/java/android/media/audiofx/AudioEffect.java
+  framework/src/android/media/audiofx/Equalizer.java               frameworks/base media/java/android/media/audiofx/Equalizer.java
+  framework/src/android/media/audiofx/BassBoost.java               frameworks/base media/java/android/media/audiofx/BassBoost.java
+  framework/src/android/media/audiofx/Virtualizer.java             frameworks/base media/java/android/media/audiofx/Virtualizer.java
+  framework/src/android/media/audiofx/LoudnessEnhancer.java        frameworks/base media/java/android/media/audiofx/LoudnessEnhancer.java
+  framework/src/android/media/audiofx/PresetReverb.java            frameworks/base media/java/android/media/audiofx/PresetReverb.java
+  framework/src/android/media/audiofx/EnvironmentalReverb.java     frameworks/base media/java/android/media/audiofx/EnvironmentalReverb.java
+  framework/src/android/media/audiofx/Visualizer.java              frameworks/base media/java/android/media/audiofx/Visualizer.java
+  framework/src/android/media/audiofx/EqualizerEngine.java  frameworks/av media/libeffects/lvm/wrapper/Bundle/EffectBundle.cpp, EffectBundle.h
+  framework/src/android/media/audiofx/StrengthEngine.java   frameworks/av media/libeffects/lvm/wrapper/Bundle/EffectBundle.cpp, EffectBundle.h
+  framework/src/android/media/audiofx/ReverbEngine.java     frameworks/av media/libeffects/lvm/wrapper/Reverb/EffectReverb.cpp
   framework/src/android/os/Looper.java                      frameworks/base core/java/android/os/Looper.java
   framework/src/android/os/Handler.java                     frameworks/base core/java/android/os/Handler.java
   framework/src/android/os/Message.java                     frameworks/base core/java/android/os/Message.java
