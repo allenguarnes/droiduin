@@ -3,10 +3,10 @@
 //! permissions), Privacy (`privacy`: runtime permission defaults, the custom location, apps per
 //! permission), Links (`links`: schemes several apps open, and the desktop's default for
 //! each), Appearance and Developer (`preferences`), Windows (`windows`: the size app windows
-//! open at), Speech (`tts`: text-to-speech engines and voices), Components (`components`:
-//! the parts downloaded separately: the WebView engine, Natural voices and microG), Google
-//! Play services (`play_services`: microG's accounts and settings; in the sidebar only while
-//! microG is installed), About (`about`).
+//! open at), Speech (`tts`: text-to-speech engines and voices), Google Play services
+//! (`play_services`: microG's accounts and settings; in the sidebar only while microG is
+//! installed), Developer, Components (`components`: the parts downloaded separately: the
+//! WebView engine, Natural voices and microG), About (`about`).
 //! The theme follows the effective night mode and font scale. Speech's "Get Natural voices"
 //! opens Components at Natural voices, and installing or removing them updates Speech.
 //!
@@ -89,6 +89,7 @@ enum Page {
 }
 
 impl Page {
+    /// The sidebar's order.
     const ALL: [Page; 10] = [
         Page::Apps,
         Page::Privacy,
@@ -96,9 +97,9 @@ impl Page {
         Page::Appearance,
         Page::Windows,
         Page::Speech,
+        Page::PlayServices,
         Page::Developer,
         Page::Components,
-        Page::PlayServices,
         Page::About,
     ];
 
