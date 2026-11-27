@@ -56,13 +56,15 @@ public final class NativeLoader {
                 nRunExitHandlers();
             }
         }, "NdkExitHandlers"));
-        // A process ended by a signal never calls exit() on Android: the JVM's handlers for
-        // these run the shutdown hooks (kept, with the same exit status), but no native
-        // exit handler may run while the app's native threads still use what they destroy.
+        // A process ended by a signal never calls exit() on Android: it ends as Android
+        // kills a process (droiduin.app.Processes.end), with the signal's exit status. Where
+        // the VM's exit work must run, the shutdown hooks run too, but no native exit handler
+        // may run while the app's native threads still use what they destroy.
         for (String name : new String[] {"TERM", "INT", "HUP"}) {
             try {
                 sun.misc.Signal.handle(new sun.misc.Signal(name), s -> {
                     sKilled = true;
+                    droiduin.app.Processes.end(128 + s.getNumber());
                     System.exit(128 + s.getNumber());
                 });
             } catch (IllegalArgumentException e) {

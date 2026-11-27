@@ -1,5 +1,6 @@
 //! `droiduin.app.Processes` natives: the app process's side of the supervisor's channel
-//! (`crate::supervisor`): sending envelopes and signal requests, and reading the inbox.
+//! (`crate::supervisor`): sending envelopes and signal requests, and reading the inbox; and
+//! ending the process (`supervisor::end`).
 
 use std::{ffi::c_void, ptr};
 
@@ -29,6 +30,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             native("nSend", "(I[B)Z", send as *mut c_void),
             native("nReceive", "()[B", receive as *mut c_void),
             native("nSignal", "(II)Z", signal as *mut c_void),
+            native("nEnd", "(I)V", end as *mut c_void),
         ],
     )
 }
@@ -64,4 +66,9 @@ extern "system" fn receive(env: JNIEnv, _: JClass) -> jbyteArray {
 /// Asks the supervisor to send `sig` to app process `pid`; false when it could not ask.
 extern "system" fn signal(_: JNIEnv, _: JClass, pid: jint, sig: jint) -> jboolean {
     supervisor::signal(pid, sig).is_ok() as jboolean
+}
+
+/// Ends the process with `status` at once, unless its VM must do its exit work.
+extern "system" fn end(_: JNIEnv, _: JClass, status: jint) {
+    supervisor::end(status);
 }

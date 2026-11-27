@@ -53,7 +53,10 @@ import android.widget.TextView;
  * list sits above a plain Button ({@link #showPull}, tag {@code Pull}). With
  * {@code interactive.close}, the Activity starts {@link CloseService} and
  * a click starts {@link SecondActivity}; both Activities log their destruction (tag
- * {@code Close}). With {@code interactive.spin}, an indeterminate ProgressBar spins under the
+ * {@code Close}), and the main one's {@code onDestroy} applies a SharedPreferences write
+ * ({@code close.xml}: {@code destroyed} = {@code main}); a non-daemon HandlerThread the app
+ * never quits stays in its native poll, and a shutdown hook would log {@code shutdown hook}
+ * (an app process ends as Android kills it: neither waits for that thread nor runs hooks). With {@code interactive.spin}, an indeterminate ProgressBar spins under the
  * Button; a number is how long, in ms, before the Activity finishes. With
  * {@code interactive.overlay}, the Activity starts {@link OverlayService}, which shows an
  * overlay window and finishes the Activity (tag {@code Overlay}). With
@@ -93,6 +96,8 @@ public class MainActivity extends Activity {
         });
         if (System.getProperty("interactive.close") != null) {
             startService(new android.content.Intent(this, CloseService.class));
+            new android.os.HandlerThread("Stray").start();
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> Log.d("Close", "shutdown hook")));
         }
         if (System.getProperty("interactive.overlay") != null) {
             OverlayService.activity = this;
@@ -718,6 +723,8 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         super.onDestroy();
         if (System.getProperty("interactive.close") != null) {
+            getSharedPreferences("close", MODE_PRIVATE).edit().putString("destroyed", "main")
+                    .apply();
             Log.d("Close", "main destroyed");
         }
         if (System.getProperty("interactive.overlay") != null) {

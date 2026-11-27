@@ -60,7 +60,7 @@ use std::{
     path::PathBuf,
     sync::{
         Mutex, OnceLock,
-        atomic::{AtomicI32, Ordering},
+        atomic::{AtomicBool, AtomicI32, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -80,7 +80,7 @@ pub(crate) const CLOSING: u16 = u16::MAX - 2;
 /// How long a stop waits for the app's processes to end on SIGTERM before killing them.
 const STOP_GRACE: Duration = Duration::from_secs(2);
 /// The same for the process that records the AOT cache (`cds`), whose VM writes the training
-/// data once SIGTERM has run its shutdown hooks. Measured headless on a 16-thread desktop,
+/// data as SIGTERM halts it. Measured headless on a 16-thread desktop,
 /// from the stop to the run's exit: NewPipe 1.6-1.9 s (56 MB of training data), Telegram
 /// 2.5 s (108 MB). Six times the longest, for slower machines, larger apps and longer
 /// sessions, and still a wait a user who asked for a stop sits through; past it the
@@ -191,6 +191,27 @@ static RECORDED: OnceLock<fs::File> = OnceLock::new();
 /// a path: a sandbox's supervisor does not see the host's paths.
 pub(crate) fn recording(recorded: fs::File) {
     let _ = RECORDED.set(recorded);
+}
+
+/// Whether this app process records the app's AOT cache (`cds`): its VM writes the training
+/// data as it exits, so the process must end through the VM.
+static RECORDING: AtomicBool = AtomicBool::new(false);
+
+/// Says whether this app process records the app's AOT cache (see [`end`]).
+pub(crate) fn set_recording(recording: bool) {
+    RECORDING.store(recording, Ordering::Relaxed);
+}
+
+/// Ends this app process with `status` at once, as Android kills an app's process: no exit
+/// handlers, no wait for its threads or for the VM's exit (`droiduin.app.Processes.end`
+/// flushed what had to be written). Returns, doing nothing, in the process that records
+/// the AOT cache, which must end through the VM.
+pub(crate) fn end(status: i32) {
+    if !RECORDING.load(Ordering::Relaxed) {
+        let _ = io::stdout().flush();
+        // SAFETY: _exit(2) ends the process without running anything of it.
+        unsafe { libc::_exit(status) }
+    }
 }
 
 /// Tells the supervisor whether a close the user asked for is still unanswered in this

@@ -5,7 +5,10 @@
 # (210,495)) starts a second, orange Activity; a started stopWithTask service runs.
 #
 # 1. Close: both Activities are destroyed (top first), the service gets onTaskRemoved and is
-#    destroyed, and the process exits 0.
+#    destroyed, and the process exits 0 at once, as Android kills it: the SharedPreferences
+#    write the main Activity's onDestroy applied is on disk, the app's shutdown hook never
+#    ran, and the non-daemon thread it left in a native poll kept nothing waiting (the run
+#    ends within 3 s of the click; the VM's own exit waits 300 ms for such a thread).
 # 2. Hung (interactive.close=hang: a click on the second Activity blocks its main thread for
 #    30 s), then Close: the main thread never sees that click, but the prompt's own watchdog
 #    does, and 5 s later Droiduin's "isn't responding" prompt covers the window (dimmed
@@ -81,7 +84,7 @@ click 210 495
 wait-log "^D/Close: second created"
 wait 500
 click 398 20
-wait-exit 30000
+wait-exit 3000
 EOF
 run close 1
 got=$(grep '^D/Close: \|^I/ActivityTask: Removing' "$root/close.log" | sed 's/^[A-Z]\/[A-Za-z]*: //')
@@ -98,6 +101,11 @@ service destroyed'
 }
 want close '^app exit 0$'
 status close 0
+grep -q '<string name="destroyed">main</string>' \
+    "$root/close/prefix/data/data/com.example.interactive/shared_prefs/close.xml" || {
+    echo "FAIL: close: the SharedPreferences write applied in onDestroy is not on disk" >&2
+    exit 1
+}
 
 # 2. Close on a hung app: the prompt, Wait, the prompt again, Force quit.
 # The card is centered: Wait at (212,495), Force quit at (316,495).

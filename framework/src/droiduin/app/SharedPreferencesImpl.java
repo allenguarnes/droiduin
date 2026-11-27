@@ -79,6 +79,19 @@ final class SharedPreferencesImpl implements SharedPreferences {
         return !file.exists() || file.delete();
     }
 
+    /**
+     * Waits until every write {@code apply} queued so far is done, as Android's
+     * {@code QueuedWork.waitToFinish}: the writer is a daemon thread, which the process's end
+     * would cut off.
+     */
+    static void waitToFinish() {
+        try {
+            sWriter.submit(() -> { }).get();
+        } catch (Exception e) {
+            Log.w(TAG, "waiting for queued writes failed: " + e);
+        }
+    }
+
     private void load() {
         Map<String, Object> map = new HashMap<>();
         if (mFile.isFile()) {
