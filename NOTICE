@@ -94,7 +94,7 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/app/{Dialog,AlertDialog}.java  frameworks/base core/java/android/app/
   framework/src/android/widget/{ViewAnimator,ViewSwitcher,ViewFlipper}.java  frameworks/base core/java/android/widget/
   framework/src/android/content/Intent.java (parseIntent)  frameworks/base core/java/android/content/Intent.java
-  framework/src/android/widget/{Filter,CursorAdapter,CursorFilter,ResourceCursorAdapter,SimpleCursorAdapter,SimpleAdapter,AbsSpinner,Spinner,AutoCompleteTextView,GridView}.java  frameworks/base core/java/android/widget/ (GridView: determineColumns and measure only)
+  framework/src/android/widget/{Filter,CursorAdapter,CursorFilter,ResourceCursorAdapter,SimpleCursorAdapter,SimpleAdapter,AbsSpinner,Spinner,AutoCompleteTextView}.java  frameworks/base core/java/android/widget/
   framework/src/android/view/animation/{Animation,AnimationSet,AlphaAnimation,TranslateAnimation,ScaleAnimation,RotateAnimation,Transformation,LayoutAnimationController,GridLayoutAnimationController}.java  frameworks/base core/java/android/view/animation/
   framework/src/android/widget/Scroller.java  frameworks/base core/java/android/widget/Scroller.java
   framework/src/android/app/LoaderManager.java  frameworks/base core/java/android/app/LoaderManager.java
@@ -166,7 +166,7 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/text/{Editable,Selection,Spannable,SpannableString,SpannableStringBuilder,SpannableStringInternal,SpannedString,TextUtils,Highlights,PrecomputedText}.java  frameworks/base core/java/android/text/
   framework/src/android/util/{ArrayMap,ArraySet,ContainerHelpers,LongArray,LongSparseArray,MapCollections,SparseArray,SparseBooleanArray,SparseIntArray,SparseLongArray}.java  frameworks/base core/java/android/util/
   framework/src/android/view/{GestureDetector,VelocityTracker}.java  frameworks/base core/java/android/view/ (VelocityTracker from libs/input VelocityTracker.cpp)
-  framework/src/android/widget/{EdgeEffect,EditText,HorizontalScrollView,ImageButton,ImageView,OverScroller,ScrollView,TableLayout,TableRow}.java  frameworks/base core/java/android/widget/
+  framework/src/android/widget/{EditText,HorizontalScrollView,ImageButton,ImageView,OverScroller,ScrollView,TableLayout,TableRow}.java  frameworks/base core/java/android/widget/
   framework/src/android/content/res/{Configuration,ConstantState}.java  frameworks/base core/java/android/content/res/
   framework/src/android/database/{Observable,DataSetObservable}.java  frameworks/base core/java/android/database/
   framework/src/com/android/internal/util/GrowingArrayUtils.java  frameworks/base core/java/com/android/internal/util/
