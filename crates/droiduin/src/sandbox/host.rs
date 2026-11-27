@@ -439,15 +439,10 @@ impl Host {
                     .iter()
                     .map(|p| self.own_file(Path::new(p)))
                     .collect::<io::Result<Vec<_>>>()?;
+                // The install binds the new package's dir into this app's sandbox, as into
+                // every running app's that sees it.
                 let package = crate::install::install_for(&self.package, &apks)
                     .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?;
-                // Installed: a failed bind-in doesn't undo that (an upgrade replaced the old
-                // files in place), so the app hears of success. Until its next launch binds
-                // the dir in, it sees the package only where that doesn't need the dir
-                // (`QUERY_ALL_PACKAGES`, `<queries>`), and without its APK's contents.
-                if let Err(e) = super::attach_package(&self.prefix.root, &self.package, &package) {
-                    eprintln!("W/droiduin: installed {package}, not shown to the app yet: {e}");
-                }
                 Ok(vec![package])
             }
             ["uninstall", package] => {
