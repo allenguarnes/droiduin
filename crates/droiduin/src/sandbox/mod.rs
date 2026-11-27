@@ -10,8 +10,10 @@
 //!   from is taken back.
 //! - the `run` process itself, which enters a new user, mount and PID namespace, builds the
 //!   view ([`mounts`]), then waits: it forwards signals, and binds files that later "open
-//!   with" runs pass in (a socket only host processes reach, `<run dir>.attach`).
-//! - PID 1 of the namespace: mounts a fresh `/proc` in the view and becomes the supervisor of
+//!   with" runs pass in (a socket only host processes reach, `<run dir>.attach`), and
+//!   serves the network broker ([`net`]), which makes the app's sockets.
+//! - PID 1 of the namespace: mounts a fresh `/proc` in the view, enters the app's network
+//!   namespace (and shows it in the view's `/sys`), and becomes the supervisor of
 //!   the app's processes (`crate::supervisor`), which never pivots and is not dumpable (an
 //!   app process could otherwise trace it, and it still sees the host).
 //! - each app process (the main one is PID 2): pivots into the view, seals it, becomes
@@ -28,6 +30,9 @@
 //! asks it), and at later launches from the grants the app kept (`settings::DocumentGrant`),
 //! read-only unless the grant allows writing. Only what was picked is bound, never its
 //! folder.
+//!
+//! The app's network interfaces are its own ([`net`]): `lo` and a `wlan0` mirroring the
+//! host's default link, while its sockets are made on the host by `run`'s broker.
 //!
 //! The per-run dir and the attach socket are keyed by prefix and package, so runs of one
 //! package from two prefixes (a test run beside the desktop's app) keep their own sockets and
@@ -46,6 +51,7 @@
 
 mod host;
 mod mounts;
+pub(crate) mod net;
 
 use std::{
     env, fs,
@@ -479,6 +485,7 @@ impl Sandbox {
         for doc in &self.docs {
             bind_doc(&view.root, &doc.src, &doc.dst, doc.write)?;
         }
+        let (broker, app) = net::channel()?.unzip();
         let cwd = cwd();
         // SAFETY: fork(2) in a single-threaded process.
         let init = unsafe { libc::fork() };
@@ -486,13 +493,15 @@ impl Sandbox {
             return Err(io::Error::last_os_error());
         }
         if init == 0 {
-            return Ok(run_init(&view.root, &cwd, setup));
+            drop(broker);
+            return Ok(run_init(&view.root, &cwd, setup, app));
         }
+        drop(app);
         self.status(Ok(()));
         if crate::run::verbose() {
             eprintln!("I/droiduin: sandboxed in {} us", t0.elapsed().as_micros());
         }
-        self.wait(init, &view.root)
+        self.wait(init, &view.root, broker.map(net::Broker::new))
     }
 
     /// Empties the per-run dir (sockets and mount points of this prefix's previous run of the
@@ -572,8 +581,8 @@ impl Sandbox {
     }
 
     /// The `run` process of a sandboxed app: forwards signals to PID 1, binds files that
-    /// later runs pass in, and exits with PID 1's status.
-    fn wait(&self, init: libc::pid_t, root: &Path) -> ! {
+    /// later runs pass in, serves the network `broker`, and exits with PID 1's status.
+    fn wait(&self, init: libc::pid_t, root: &Path, mut broker: Option<net::Broker>) -> ! {
         supervisor::set_signal_target(init);
         supervisor::forward_signals(true);
         let _ = fs::remove_file(&self.attach);
@@ -594,9 +603,14 @@ impl Sandbox {
                     revents: 0,
                 });
             }
+            let brokered = fds.len();
+            if let Some(b) = &broker {
+                fds.extend(b.poll_fds());
+            }
+            let timeout = broker.as_ref().map_or(-1, net::Broker::timeout);
             if pidfd >= 0 {
                 // SAFETY: poll(2) on a live array.
-                unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) };
+                unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout) };
             }
             if pidfd < 0 || fds[0].revents != 0 {
                 let mut status = 0;
@@ -607,6 +621,9 @@ impl Sandbox {
                     supervisor::finish(supervisor::exit_code(status));
                 }
                 continue;
+            }
+            if let Some(b) = &mut broker {
+                b.serve(&fds[brokered..]);
             }
             if let Some(l) = &listener
                 && fds.get(1).is_some_and(|f| f.revents != 0)
@@ -667,14 +684,19 @@ impl Sandbox {
     }
 }
 
-/// PID 1 of the app's namespace: see the module docs. Returns in app processes only.
-fn run_init(root: &Path, cwd: &Path, setup: &Setup) -> Role {
+/// PID 1 of the app's namespace: see the module docs; `net` is its end of the network
+/// broker's channel. Returns in app processes only.
+fn run_init(root: &Path, cwd: &Path, setup: &Setup, net: Option<OwnedFd>) -> Role {
     // SAFETY: prctl(2) with integer arguments.
     unsafe {
         libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
         libc::prctl(libc::PR_SET_DUMPABLE, 0);
     }
-    if let Err(e) = mounts::proc(root) {
+    let entered = mounts::proc(root).and_then(|()| match net {
+        Some(channel) => net::init(root, channel),
+        None => Ok(()),
+    });
+    if let Err(e) = entered {
         eprintln!("E/droiduin: entering the sandbox failed: {e}");
         std::process::exit(1);
     }
@@ -700,6 +722,7 @@ fn enter_app(root: &Path, cwd: &Path) -> io::Result<()> {
         libc::setsid();
         libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
     }
+    net::enter()?;
     close_dir_fds();
     Ok(())
 }

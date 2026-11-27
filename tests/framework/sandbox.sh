@@ -12,6 +12,12 @@
 # - Allow privately: app-only storage, the host folder untouched, the same external files
 #   and OBB dirs;
 # - Don't allow: the same storage, the permission check says denied;
+# - network interfaces: by every path an app has (java.net.NetworkInterface, also off the
+#   main thread, getifaddrs,
+#   if_nameindex, SIOCGIFCONF, rtnetlink, /sys/class/net, /proc/net, /proc/sys/net,
+#   ConnectivityManager) the app sees lo and, when the host is online, wlan0 with MAC
+#   02:00:00:00:00:00, and no host link name or MAC address; its sockets are the host's (a
+#   server on the host's loopback answers);
 # - Full access: nothing hidden, no proxy;
 # - two prefixes running the app at once: each run keeps its own per-run dir and host
 #   process, so "open with" and host requests (a setting) of each reach its own prefix;
@@ -44,8 +50,8 @@ bus=$rt/bus
 dbus-daemon --config-file=tests/hub/bus.conf --address="unix:path=$bus" --nofork \
     > /dev/null 2>&1 &
 daemon=$!
-fake= first= second=
-trap 'kill $daemon $fake $first $second 2>/dev/null || true; rm -rf "$rt"' EXIT
+fake= first= second= server=
+trap 'kill $daemon $fake $first $second $server 2>/dev/null || true; rm -rf "$rt"' EXIT
 for _ in $(seq 50); do [ -S "$bus" ] && break; sleep 0.1; done
 DBUS_SESSION_BUS_ADDRESS=unix:path=$bus target/debug/examples/fake_notifications \
     > "$t/fake.log" &
@@ -106,6 +112,58 @@ grep -q '^GetCapabilities' "$t/fake.log" ||
 grep -q 'sandboxed in' "$t/run-allow.log" || { echo "FAIL: no sandbox log line" >&2; fail=1; }
 [ "$(cat "$root/data/system/sandbox_status")" = ok ] ||
     { echo "FAIL: sandbox_status is not ok" >&2; fail=1; }
+
+# Network interfaces, with a server on the host's loopback that greets each connection.
+python3 -c '
+import socket
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+s.listen(8)
+print(s.getsockname()[1], flush=True)
+while True:
+    c, _ = s.accept()
+    c.sendall(b"hello\n")
+    c.close()
+' > "$t/port" &
+server=$!
+for _ in $(seq 50); do [ -s "$t/port" ] && break; sleep 0.1; done
+target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 "$apk" \
+    --component .MainActivity --extra "net=$(cat "$t/port")" > "$t/run-net.log" 2>&1 ||
+    { echo "FAIL: network run exited nonzero:" >&2; cat "$t/run-net.log" >&2; fail=1; }
+got=$(grep '^D/Sandbox: net ' "$t/run-net.log" || true)
+for word in $(ls /sys/class/net | grep -vx -e lo -e wlan0) \
+    $(cat /sys/class/net/*/address | grep -vx '00:00:00:00:00:00' | sort -u); do
+    echo "$got" | grep -qF -- "$word" &&
+        { echo "FAIL: network: the app sees the host's $word" >&2; fail=1; }
+done
+if [ -n "$(ip -4 route show default)" ]; then
+    l=lo,wlan0 m=lo,mac=02:00:00:00:00:00,wlan0 route=wlan0 link=wlan0
+else
+    l=lo m=lo route= link=none
+fi
+check "network interfaces" "D/Sandbox: net NetworkInterface=$m
+D/Sandbox: net NetworkInterface thread=$m
+D/Sandbox: net ifaddrs=$m
+D/Sandbox: net nameindex=$l
+D/Sandbox: net ifconf=$m
+D/Sandbox: net netlink=$m
+D/Sandbox: net /sys/class/net=$l
+D/Sandbox: net /sys/devices/virtual/net=$l
+D/Sandbox: net /sys/class/ieee80211=
+D/Sandbox: net /proc/sys/net/ipv4/conf=all,default,$l
+D/Sandbox: net java /sys/class/net=$l
+D/Sandbox: net /proc/net/dev=$l
+D/Sandbox: net /proc/self/net/dev=$l
+D/Sandbox: net /proc/1/net/dev=$l
+D/Sandbox: net /proc/thread-self/net/dev=$l
+D/Sandbox: net /proc/net/route=$route
+D/Sandbox: net /proc/net/if_inet6=$l
+D/Sandbox: net /proc/net/arp=
+D/Sandbox: net /proc/net/ipv6_route=$l
+D/Sandbox: net /proc/net/igmp=$l
+D/Sandbox: net LinkProperties=$link
+D/Sandbox: net loopback=hello" "$got"
+kill $server
 
 for answer in private deny; do
     rm -f "$t/Downloads/"* "$ext"
