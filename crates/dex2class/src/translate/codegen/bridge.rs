@@ -5,7 +5,9 @@
 //! where ART compares package names: apps put classes in framework packages
 //! (`android.view.JavaViewSpy`) to reach package-private and protected members. ART also
 //! lets a subclass use a protected member on a receiver of any class, where the JVM verifier
-//! wants one of the current class (§4.10.1.8). Such an access becomes an `invokedynamic`
+//! wants one of the current class (§4.10.1.8), also when both are app classes in different
+//! packages (an R8-inlined lambda calling its outer class's inherited protected method).
+//! Such an access becomes an `invokedynamic`
 //! whose bootstrap, `droiduin.runtime.MemberAccess`, finds the member through a private
 //! lookup in its class: virtual dispatch for `invoke-virtual`, none for `invoke-super`.
 //!
@@ -17,8 +19,12 @@
 //! - protected, the accessing class does not extend `D` and has `D`'s package name;
 //! - package-private and the accessing class has `D`'s package name.
 //!
+//! and when an app class `D` declares it, it is protected, the accessing class extends `D`
+//! from another package, and it is an instance member whose receiver is not known to be of
+//! the accessing class.
+//!
 //! Everything else stays as it was: constructors, `Object`'s members (see
-//! `invoke::protected_object_owner`), members referenced through an app class, and
+//! `invoke::protected_object_owner`), other members declared by app classes, and
 //! interface members (public). A public override between the referenced class and `D` is
 //! not seen: that access is bridged too, with the same result.
 
@@ -42,23 +48,36 @@ pub(super) enum MemberRef {
 }
 
 const UNKNOWN: u8 = 0;
-/// Resolved, and not to a non-public member of a class outside the app.
+/// Resolved, and not to a member [`Translator::non_public`] returns.
 const PLAIN: u8 = 1;
 /// Resolved to one, recorded in [`Tables::resolved`].
 const NON_PUBLIC: u8 = 2;
+
+/// The member an access resolves to, when [`Translator::non_public`] returns it.
+#[derive(Clone)]
+struct Resolved {
+    /// Internal name of the declaring class.
+    decl: String,
+    flags: u16,
+    /// The declaring class when the app defines it.
+    app: Option<u32>,
+}
 
 /// Bits of [`Tables::classes`]: what makes a class of the dex a candidate.
 const SHARED_PACKAGE: u8 = 1;
 const OUTSIDE_SUPER: u8 = 2;
 const ASKED: u8 = 4;
+/// It extends an app class with another package name.
+const APP_SUPER_ELSEWHERE: u8 = 8;
 
 /// Per-dex answers, filled on first use from any translation thread.
 pub(crate) struct Tables {
     /// Per method id, then per field id: [`UNKNOWN`], [`PLAIN`] or [`NON_PUBLIC`].
     state: Vec<AtomicU8>,
-    /// Declaring class and access flags of the [`NON_PUBLIC`] ones, by `state` index.
-    resolved: Mutex<HashMap<u32, (String, u16)>>,
-    /// Per class def: [`ASKED`] once known, plus [`SHARED_PACKAGE`] and [`OUTSIDE_SUPER`].
+    /// The [`NON_PUBLIC`] ones, by `state` index.
+    resolved: Mutex<HashMap<u32, Resolved>>,
+    /// Per class def: [`ASKED`] once known, plus [`SHARED_PACKAGE`], [`OUTSIDE_SUPER`] and
+    /// [`APP_SUPER_ELSEWHERE`].
     classes: Vec<AtomicU8>,
     /// One type per package (`android/view`) of the types outside the app this dex names,
     /// sorted by package.
@@ -87,7 +106,8 @@ fn package(name: &[u8]) -> &[u8] {
 
 impl Translator<'_> {
     /// [`SHARED_PACKAGE`] when class `def` has the package name of a class outside the app,
-    /// [`OUTSIDE_SUPER`] when it extends one other than `Object`.
+    /// [`OUTSIDE_SUPER`] when it extends one other than `Object`, [`APP_SUPER_ELSEWHERE`]
+    /// when it extends an app class of another package.
     fn candidate(&self, def: &ClassDef) -> u8 {
         let Some(cell) = self
             .defs
@@ -120,30 +140,32 @@ impl Translator<'_> {
         if packages.binary_search_by(|t| pkg(t).cmp(this)).is_ok() {
             bits |= SHARED_PACKAGE;
         }
-        if self.outside_superclass(def) != "Ljava/lang/Object;" {
-            bits |= OUTSIDE_SUPER;
+        let (mut dex, mut sup_def) = (self.dex_index, def);
+        // Dex forbids cycles; the bound only keeps a malformed one finite.
+        for _ in 0..64 {
+            let Some(sup) = sup_def.superclass else { break };
+            match self.app.class_of(dex, sup) {
+                Some(c) => {
+                    (dex, sup_def) = self.app.def(c);
+                    if package(type_bytes(&self.app.dexes[dex], sup_def.ty)) != this {
+                        bits |= APP_SUPER_ELSEWHERE;
+                    }
+                }
+                None => {
+                    if type_bytes(&self.app.dexes[dex], sup) != b"Ljava/lang/Object;" {
+                        bits |= OUTSIDE_SUPER;
+                    }
+                    break;
+                }
+            }
         }
         cell.store(bits, Relaxed);
         bits
     }
 
-    /// The descriptor of the first class outside the app on `def`'s superclass chain.
-    fn outside_superclass(&self, def: &ClassDef) -> String {
-        let (mut dex, mut def) = (self.dex_index, def);
-        // Dex forbids cycles; the bound only keeps a malformed one finite.
-        for _ in 0..64 {
-            let Some(sup) = def.superclass else { break };
-            match self.app.class_of(dex, sup) {
-                Some(c) => (dex, def) = self.app.def(c),
-                None => return self.app.dexes[dex].type_desc(sup).into_owned(),
-            }
-        }
-        "Ljava/lang/Object;".to_owned()
-    }
-
-    /// The class outside the app declaring the member `r` resolves to, with the member's
-    /// access flags, when it is neither public nor private. Cached per dex.
-    fn non_public(&self, r: MemberRef) -> Option<(String, u16)> {
+    /// The member `r` resolves to when a class outside the app declares it and it is neither
+    /// public nor private, or an app class declares it and it is protected. Cached per dex.
+    fn non_public(&self, r: MemberRef) -> Option<Resolved> {
         let slot = match r {
             MemberRef::Method(m) => m as usize,
             MemberRef::Field(f) => self.dex.methods.len() + f as usize,
@@ -175,7 +197,7 @@ impl Translator<'_> {
     }
 
     /// [`Self::non_public`], uncached.
-    fn resolve_non_public(&self, r: MemberRef) -> Option<(String, u16)> {
+    fn resolve_non_public(&self, r: MemberRef) -> Option<Resolved> {
         let d = self.dex;
         let (class, name, desc) = match r {
             MemberRef::Method(m) => {
@@ -197,8 +219,15 @@ impl Translator<'_> {
             for _ in 0..64 {
                 let (i, def) = self.app.def(app_class);
                 let dx = &self.app.dexes[i];
-                if declares(d, r, dx, def) {
-                    return None;
+                if let Some(flags) = declares(d, r, dx, def) {
+                    let flags = flags as u16;
+                    let protected =
+                        flags & (access::PROTECTED | access::STATIC) == access::PROTECTED;
+                    return protected.then(|| Resolved {
+                        decl: internal(&dx.type_desc(def.ty)).to_owned(),
+                        flags,
+                        app: Some(app_class),
+                    });
                 }
                 let sup = def.superclass?;
                 match self.app.class_of(i, sup) {
@@ -217,7 +246,11 @@ impl Translator<'_> {
             }
             if let Some(flags) = self.app.info.member_access(&c, &name, &desc) {
                 let open = flags & (access::PUBLIC | access::PRIVATE) == 0;
-                return open.then_some((c, flags));
+                return open.then_some(Resolved {
+                    decl: c,
+                    flags,
+                    app: None,
+                });
             }
             c = self.app.info.supers(&c)?.superclass?;
         }
@@ -230,17 +263,29 @@ impl Translator<'_> {
             .is_some_and(|t| self.is_or_extends(internal(&self.dex.type_desc(t)), target))
     }
 
+    /// Whether class `def` of this dex extends app class `of`.
+    fn app_extends(&self, def: &ClassDef, of: u32) -> bool {
+        self.app
+            .class_of(self.dex_index, def.ty)
+            .is_some_and(|c| self.app_chain_reaches(c, of))
+    }
+
     /// Whether dex type `ty` is class `of` or an app class extending it.
     fn app_subclass(&self, ty: u32, of: u32) -> bool {
         if ty == of {
             return true;
         }
-        let (Some(mut c), Some(of)) = (
+        match (
             self.app.class_of(self.dex_index, ty),
             self.app.class_of(self.dex_index, of),
-        ) else {
-            return false;
-        };
+        ) {
+            (Some(c), Some(of)) => self.app_chain_reaches(c, of),
+            _ => false,
+        }
+    }
+
+    /// Whether app class `c`'s superclass chain reaches app class `of`.
+    fn app_chain_reaches(&self, mut c: u32, of: u32) -> bool {
         for _ in 0..64 {
             match self.app.superclass(c) {
                 Some(s) if s == of => return true,
@@ -252,8 +297,9 @@ impl Translator<'_> {
     }
 }
 
-/// Whether class `def` of dex `dx` declares the member `r` of dex `d` names.
-fn declares(d: &Dex, r: MemberRef, dx: &Dex, def: &ClassDef) -> bool {
+/// The access flags of the member `r` of dex `d` names when class `def` of dex `dx` declares
+/// it.
+fn declares(d: &Dex, r: MemberRef, dx: &Dex, def: &ClassDef) -> Option<u32> {
     let ty = type_bytes;
     match r {
         MemberRef::Method(m) => {
@@ -262,7 +308,7 @@ fn declares(d: &Dex, r: MemberRef, dx: &Dex, def: &ClassDef) -> bool {
             def.direct_methods
                 .iter()
                 .chain(&def.virtual_methods)
-                .any(|o| {
+                .find(|o| {
                     let o = dx.methods[o.method as usize];
                     let q = &dx.protos[o.proto as usize];
                     dx.strings[o.name as usize] == d.strings[m.name as usize]
@@ -273,17 +319,19 @@ fn declares(d: &Dex, r: MemberRef, dx: &Dex, def: &ClassDef) -> bool {
                             .zip(&p.params)
                             .all(|(&a, &b)| ty(dx, a) == ty(d, b))
                 })
+                .map(|o| o.access)
         }
         MemberRef::Field(f) => {
             let f = d.fields[f as usize];
             def.static_fields
                 .iter()
                 .chain(&def.instance_fields)
-                .any(|o| {
+                .find(|o| {
                     let o = dx.fields[o.field as usize];
                     dx.strings[o.name as usize] == d.strings[f.name as usize]
                         && ty(dx, o.ty) == ty(d, f.ty)
                 })
+                .map(|o| o.access)
         }
     }
 }
@@ -305,18 +353,23 @@ impl Gen<'_, '_> {
             RefType::Null | RefType::UninitThis => false,
             _ => true,
         };
-        let unproven = bits & OUTSIDE_SUPER != 0 && receiver.is_some_and(foreign);
+        let unproven =
+            bits & (OUTSIDE_SUPER | APP_SUPER_ELSEWHERE) != 0 && receiver.is_some_and(foreign);
         if bits & SHARED_PACKAGE == 0 && !unproven {
             return None;
         }
-        let (decl, flags) = t.non_public(r)?;
+        let Resolved { decl, flags, app } = t.non_public(r)?;
+        let this = type_bytes(self.dex, self.def.ty);
+        if let Some(decl_class) = app {
+            let bridge = unproven
+                && package(this) != package(decl.as_bytes())
+                && t.app_extends(self.def, decl_class);
+            return bridge.then_some(decl);
+        }
         let protected = flags & access::PROTECTED != 0;
         let bridge = match protected && t.extends(self.def, &decl) {
             true => unproven,
-            false => {
-                let this = type_bytes(self.dex, self.def.ty);
-                package(this) == package(decl.as_bytes())
-            }
+            false => package(this) == package(decl.as_bytes()),
         };
         bridge.then_some(decl)
     }

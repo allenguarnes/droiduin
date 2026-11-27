@@ -29,7 +29,7 @@ import java.util.concurrent.Executor;
 
 /**
  * Platform features a desktop lacks, answered as AOSP does without them: biometrics (no
- * hardware, no screen lock), printing (no print service), DRM (no plug-ins), USB (nothing
+ * hardware, no screen lock), quick settings tiles (no status bar), printing (no print service), DRM (no plug-ins), USB (nothing
  * connected), performance hints (no HAL); and the value classes of network service
  * discovery, print, translation, content capture, frame metrics, action modes, USB devices,
  * credential requests, profiling, sync fences and accessibility windows.
@@ -57,6 +57,7 @@ public class AbsentFeaturesTest {
         values();
         moreValues();
         hintsAndNsd();
+        statusBar();
         System.out.println("ok AbsentFeaturesTest");
     }
 
@@ -334,5 +335,29 @@ public class AbsentFeaturesTest {
         T t = creator.createFromParcel(p);
         p.recycle();
         return t;
+    }
+
+    /** No status bar: a tile of the app's own is refused as AOSP does without the service. */
+    static void statusBar() {
+        android.content.Context context = new android.content.ContextWrapper(null) {
+            @Override
+            public String getPackageName() {
+                return "com.example.app";
+            }
+        };
+        android.app.StatusBarManager bar = android.app.StatusBarManager.create(context);
+        int[] got = {-1};
+        android.graphics.drawable.Icon icon =
+                android.graphics.drawable.Icon.createWithResource("com.example.app", 1);
+        bar.requestAddTileService(new android.content.ComponentName("com.example.app", "T"),
+                "tile", icon, Runnable::run, r -> got[0] = r);
+        check(got[0] == android.app.StatusBarManager.TILE_ADD_REQUEST_ERROR_NO_STATUS_BAR_SERVICE,
+                "own tile: " + got[0]);
+        bar.requestAddTileService(new android.content.ComponentName("com.other", "T"),
+                "tile", icon, Runnable::run, r -> got[0] = r);
+        check(got[0] == android.app.StatusBarManager.TILE_ADD_REQUEST_ERROR_MISMATCHED_PACKAGE,
+                "other tile: " + got[0]);
+        check(thrown(() -> bar.canLaunchCaptureContentActivityForNote(null))
+                .equals("NullPointerException"), "note needs an activity");
     }
 }

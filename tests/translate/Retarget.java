@@ -11,12 +11,18 @@ import java.nio.file.Path;
  * calls of an ancestor's constructor on a new instance or on {@code this}. The result
  * fails JVM verification, as R8's output does; ART accepts it.
  *
- * <p>usage: java Retarget.java CLASSFILE FROM TO (internal names, e.g. java/lang/Object)
+ * <p>With {@code all}, every use of class FROM names TO instead (its class constant: casts
+ * and member owners), for a FROM used nowhere else: R8's calls of an inherited protected
+ * member on a receiver typed as its declaring class, from another package.
+ *
+ * <p>usage: java Retarget.java CLASSFILE FROM TO [all] (internal names, e.g.
+ * java/lang/Object)
  */
 public class Retarget {
     public static void main(String[] args) throws IOException {
         Path path = Path.of(args[0]);
         String from = args[1], to = args[2];
+        boolean all = args.length > 3 && args[3].equals("all");
         byte[] b = Files.readAllBytes(path);
         int count = u2(b, 8);
         int[] offset = new int[count];
@@ -34,6 +40,10 @@ public class Retarget {
             }
         }
         int end = pos;
+        if (all) {
+            renameClass(path, b, offset, count, end, from, to);
+            return;
+        }
         int target = 0;
         for (int i = 1; i < count; i++) {
             if (offset[i] != 0 && b[offset[i]] == 7 && utf8(b, offset, u2(b, offset[i] + 1)).equals(to)) {
@@ -63,6 +73,33 @@ public class Retarget {
             }
         }
         if (patched == 0) throw new IOException(path + ": no constructor call on " + from);
+        b[8] = (byte) (count >> 8);
+        b[9] = (byte) count;
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(b, 0, end);
+        extra.writeTo(out);
+        out.write(b, end, b.length - end);
+        Files.write(path, out.toByteArray());
+    }
+
+    /** Points class constant FROM at a new UTF-8 constant TO. */
+    static void renameClass(Path path, byte[] b, int[] offset, int count, int end, String from, String to)
+            throws IOException {
+        int patched = 0;
+        for (int i = 1; i < offset.length; i++) {
+            int o = offset[i];
+            if (o != 0 && b[o] == 7 && utf8(b, offset, u2(b, o + 1)).equals(from)) {
+                b[o + 1] = (byte) (count >> 8);
+                b[o + 2] = (byte) count;
+                patched++;
+            }
+        }
+        if (patched == 0) throw new IOException(path + ": no class constant " + from);
+        ByteArrayOutputStream extra = new ByteArrayOutputStream();
+        DataOutputStream data = new DataOutputStream(extra);
+        data.writeByte(1);
+        data.writeUTF(to);
+        count++;
         b[8] = (byte) (count >> 8);
         b[9] = (byte) count;
         ByteArrayOutputStream out = new ByteArrayOutputStream();
