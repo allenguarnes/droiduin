@@ -15,8 +15,9 @@ import android.widget.FrameLayout;
 
 /**
  * An Activity's or dialog's window (AOSP {@code PhoneWindow}): a {@link DecorView} whose
- * background is the theme's {@code windowBackground} and whose content goes in a
- * {@code FrameLayout} ({@code android.R.id.content}). Activity windows on themes with
+ * background is the theme's {@code windowBackground}, whose Z is {@code windowElevation} and
+ * whose content goes in a {@code FrameLayout} ({@code android.R.id.content}): AOSP's
+ * {@code screen_simple} layout without a title or action bar. Activity windows on themes with
  * {@code windowActionBar} (and no {@code windowNoTitle}) get an action bar above the content
  * ({@link ToolbarActionBar}), which then owns the options menu; they have no system bar
  * decorations. Floating windows
@@ -51,6 +52,17 @@ public final class PhoneWindow extends Window {
     /** Wrapped-width windows: minimum width in portrait (minor) and landscape (major). */
     final TypedValue mMinWidthMinor = new TypedValue();
     final TypedValue mMinWidthMajor = new TypedValue();
+    /**
+     * Wrapped windows' fixed sizes ({@code windowFixedWidthMajor} etc.); null when the theme
+     * sets none (AOSP {@code generateLayout}). Read by {@link DecorView#onMeasure}.
+     */
+    TypedValue mFixedWidthMajor;
+    TypedValue mFixedWidthMinor;
+    TypedValue mFixedHeightMajor;
+    TypedValue mFixedHeightMinor;
+    /** The decor's elevation ({@code windowElevation}) and outline clipping. */
+    private float mElevation;
+    private boolean mClipToOutline;
     private android.widget.TextView mTitleView;
     private CharSequence mTitle;
     private com.android.internal.view.menu.MenuPopupHelper mOptionsPanel;
@@ -90,6 +102,16 @@ public final class PhoneWindow extends Window {
         // Any window measured AT_MOST (a wrapped width) honors these (AOSP generateLayout).
         theme.resolveAttribute(android.R.attr.windowMinWidthMinor, mMinWidthMinor, true);
         theme.resolveAttribute(android.R.attr.windowMinWidthMajor, mMinWidthMajor, true);
+        mFixedWidthMajor = themeValue(theme, "windowFixedWidthMajor");
+        mFixedWidthMinor = themeValue(theme, "windowFixedWidthMinor");
+        mFixedHeightMajor = themeValue(theme, "windowFixedHeightMajor");
+        mFixedHeightMinor = themeValue(theme, "windowFixedHeightMinor");
+        // AOSP generateLayout (top-level windows): the decor's Z and outline clipping.
+        mElevation = theme.resolveAttribute(android.R.attr.windowElevation, tv, true)
+                && tv.type == TypedValue.TYPE_DIMENSION
+                ? tv.getDimension(context.getResources().getDisplayMetrics()) : 0;
+        mClipToOutline = theme.resolveAttribute(android.R.attr.windowClipToOutline, tv, true)
+                && tv.data != 0;
         if (mIsFloating) {
             setLayout(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             if (theme.resolveAttribute(android.R.attr.windowNoTitle, tv, true) && tv.data != 0) {
@@ -176,19 +198,62 @@ public final class PhoneWindow extends Window {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             mContentParent = decor.findViewById(android.R.id.content);
             mTitleView = decor.findViewById(android.R.id.title);
-            setTitle(mTitle);
-        } else {
+            // An Activity's title reaches its window from onPostCreate (AOSP): until it sets
+            // one, the window shows the Activity's (its label).
+            showTitle(titleOrLabel());
+        } else if (!mIsFloating && hasFeature(FEATURE_ACTION_BAR)) {
             FrameLayout content = new FrameLayout(context);
             content.setId(android.R.id.content);
-            if (!mIsFloating && hasFeature(FEATURE_ACTION_BAR)) {
-                installActionBar(decor, content);
-            } else {
-                decor.addView(content, new ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            }
+            installActionBar(decor, content);
             mContentParent = content;
+        } else {
+            // AOSP generateLayout's screen_simple (a vertical LinearLayout with the action mode
+            // bar's stub and the content, whose foreground is windowContentOverlay), added as
+            // DecorView.onResourcesLoaded adds it. A non-floating window with a title and no
+            // action bar would get screen_title's title bar there; it gets this one.
+            decor.addView(mLayoutInflater.inflate(PrivateRes.id(context.getResources(),
+                    "layout", "screen_simple"), null), new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            mContentParent = decor.findViewById(android.R.id.content);
         }
+        decor.setElevation(mElevation);
+        decor.setClipToOutline(mClipToOutline);
         mDecor = decor;
+    }
+
+    /**
+     * A hidden framework attribute's value in {@code theme}, or null when the theme sets none
+     * or {@code @null}.
+     */
+    private static TypedValue themeValue(android.content.res.Resources.Theme theme,
+            String attr) {
+        final int id = PrivateRes.id(theme.getResources(), "attr", attr);
+        final TypedValue tv = new TypedValue();
+        return id != 0 && theme.resolveAttribute(id, tv, true)
+                && tv.type != TypedValue.TYPE_NULL ? tv : null;
+    }
+
+    /**
+     * AOSP: the decor's Z, and manual surface insets for it (the window's shadow room), as
+     * the window's attributes.
+     */
+    @Override
+    public void setElevation(float elevation) {
+        mElevation = elevation;
+        final WindowManager.LayoutParams attrs = getAttributes();
+        if (mDecor != null) {
+            mDecor.setElevation(elevation);
+            attrs.setSurfaceInsets(mDecor, true /*manual*/, false /*preservePrevious*/);
+        }
+        dispatchWindowAttributesChanged(attrs);
+    }
+
+    @Override
+    public void setClipToOutline(boolean clipToOutline) {
+        mClipToOutline = clipToOutline;
+        if (mDecor != null) {
+            mDecor.setClipToOutline(clipToOutline);
+        }
     }
 
     /**
@@ -512,13 +577,18 @@ public final class PhoneWindow extends Window {
         if (mActionBar != null) {
             mActionBar.setWindowTitle(title);
         }
+        showTitle(title);
+        // The toplevel or dialog showing this window takes the title too.
+        droiduin.display.Window.titleChanged(mDecor, title);
+    }
+
+    /** Shows {@code title} in a floating window's title view (hidden when empty). */
+    private void showTitle(CharSequence title) {
         if (mTitleView != null) {
             mTitleView.setText(title);
             mTitleView.setVisibility(title == null || title.length() == 0 ? View.GONE
                     : View.VISIBLE);
         }
-        // The toplevel or dialog showing this window takes the title too.
-        droiduin.display.Window.titleChanged(mDecor, title);
     }
 
     @Override

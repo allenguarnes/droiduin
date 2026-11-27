@@ -1,9 +1,29 @@
+/*
+ * Copyright (C) 2015 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// Derived from AOSP frameworks/base/core/java/com/android/internal/policy/DecorView.java @ android-15.0.0_r36
+// (onMeasure, onLayout and the floating insets of onApplyWindowInsets)
+
 package droiduin.view;
 
 import android.content.Context;
+import android.util.TypedValue;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Window;
+import android.view.WindowManager;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.widget.FrameLayout;
@@ -15,12 +35,20 @@ import android.widget.FrameLayout;
  * callback too, and context menus of views in it open through the window. There is no
  * system bar area. Legacy
  * system UI visibility flags are mirrored into the window's insets controller (light bars as
- * appearance, fullscreen/hide-navigation as hidden types), as AOSP's ViewRootImpl does. A
- * window measured {@code AT_MOST} (a wrapped width: dialogs) is at least the theme's minimum
- * width for the display's orientation (AOSP {@code DecorView.onMeasure}), floating or not.
+ * appearance, fullscreen/hide-navigation as hidden types), as AOSP's ViewRootImpl does.
+ * Measuring and layout are AOSP's: a window measured {@code AT_MOST} (wrapped: dialogs)
+ * takes the theme's fixed width and height for the orientation
+ * ({@code windowFixedWidthMinor} etc.) and is at least its minimum width
+ * ({@code windowMinWidthMinor}/{@code Major}), floating or not; a wrapped window not laid out
+ * in screen keeps clear of the system window insets (always zero here, as desktop windows
+ * have no system bars and the desktop's input method never covers them).
  */
 public final class DecorView extends FrameLayout {
     private final PhoneWindow mWindow;
+    /** System window insets a wrapped window keeps clear of (AOSP {@code mFloatingInsets}). */
+    private final android.graphics.Rect mFloatingInsets = new android.graphics.Rect();
+    private boolean mApplyFloatingVerticalInsets;
+    private boolean mApplyFloatingHorizontalInsets;
 
     DecorView(Context context, PhoneWindow window) {
         super(context);
@@ -30,6 +58,11 @@ public final class DecorView extends FrameLayout {
     /** The window's {@code WindowManager.LayoutParams} flags. */
     int windowFlags() {
         return mWindow.getAttributes().flags;
+    }
+
+    /** The window's {@code WindowManager.LayoutParams}. */
+    WindowManager.LayoutParams windowAttributes() {
+        return mWindow.getAttributes();
     }
 
     /** The window's {@code WindowManager.LayoutParams} format. */
@@ -44,28 +77,143 @@ public final class DecorView extends FrameLayout {
 
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+        final android.content.res.Resources res = getContext().getResources();
+        final android.util.DisplayMetrics metrics = res.getDisplayMetrics();
+        final boolean isPortrait = getResources().getConfiguration().orientation
+                == android.content.res.Configuration.ORIENTATION_PORTRAIT;
+
+        final int widthMode = MeasureSpec.getMode(widthMeasureSpec);
+        final int heightMode = MeasureSpec.getMode(heightMeasureSpec);
+
+        boolean fixedWidth = false;
+        mApplyFloatingHorizontalInsets = false;
+        if (widthMode == MeasureSpec.AT_MOST) {
+            final TypedValue tvw = isPortrait ? mWindow.mFixedWidthMinor
+                    : mWindow.mFixedWidthMajor;
+            if (tvw != null && tvw.type != TypedValue.TYPE_NULL) {
+                final int w;
+                if (tvw.type == TypedValue.TYPE_DIMENSION) {
+                    w = (int) tvw.getDimension(metrics);
+                } else if (tvw.type == TypedValue.TYPE_FRACTION) {
+                    w = (int) tvw.getFraction(metrics.widthPixels, metrics.widthPixels);
+                } else {
+                    w = 0;
+                }
+                final int widthSize = MeasureSpec.getSize(widthMeasureSpec);
+                if (w > 0) {
+                    widthMeasureSpec = MeasureSpec.makeMeasureSpec(
+                            Math.min(w, widthSize), MeasureSpec.EXACTLY);
+                    fixedWidth = true;
+                } else {
+                    widthMeasureSpec = MeasureSpec.makeMeasureSpec(
+                            widthSize - mFloatingInsets.left - mFloatingInsets.right,
+                            MeasureSpec.AT_MOST);
+                    mApplyFloatingHorizontalInsets = true;
+                }
+            }
+        }
+
+        mApplyFloatingVerticalInsets = false;
+        if (heightMode == MeasureSpec.AT_MOST) {
+            final TypedValue tvh = isPortrait ? mWindow.mFixedHeightMajor
+                    : mWindow.mFixedHeightMinor;
+            if (tvh != null && tvh.type != TypedValue.TYPE_NULL) {
+                final int h;
+                if (tvh.type == TypedValue.TYPE_DIMENSION) {
+                    h = (int) tvh.getDimension(metrics);
+                } else if (tvh.type == TypedValue.TYPE_FRACTION) {
+                    h = (int) tvh.getFraction(metrics.heightPixels, metrics.heightPixels);
+                } else {
+                    h = 0;
+                }
+                final int heightSize = MeasureSpec.getSize(heightMeasureSpec);
+                if (h > 0) {
+                    heightMeasureSpec = MeasureSpec.makeMeasureSpec(
+                            Math.min(h, heightSize), MeasureSpec.EXACTLY);
+                } else if ((mWindow.getAttributes().flags
+                        & WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN) == 0) {
+                    heightMeasureSpec = MeasureSpec.makeMeasureSpec(
+                            heightSize - mFloatingInsets.top - mFloatingInsets.bottom,
+                            MeasureSpec.AT_MOST);
+                    mApplyFloatingVerticalInsets = true;
+                }
+            }
+        }
+
         super.onMeasure(widthMeasureSpec, heightMeasureSpec);
-        if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.AT_MOST) {
-            return;
+
+        int width = getMeasuredWidth();
+        boolean measure = false;
+
+        widthMeasureSpec = MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY);
+
+        if (!fixedWidth && widthMode == MeasureSpec.AT_MOST) {
+            final TypedValue tv = isPortrait ? mWindow.mMinWidthMinor : mWindow.mMinWidthMajor;
+            final float availableWidth = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP,
+                    res.getConfiguration().screenWidthDp, metrics);
+            if (tv.type != TypedValue.TYPE_NULL) {
+                final int min;
+                if (tv.type == TypedValue.TYPE_DIMENSION) {
+                    min = (int) tv.getDimension(metrics);
+                } else if (tv.type == TypedValue.TYPE_FRACTION) {
+                    min = (int) tv.getFraction(availableWidth, availableWidth);
+                } else {
+                    min = 0;
+                }
+
+                if (width < min) {
+                    widthMeasureSpec = MeasureSpec.makeMeasureSpec(min, MeasureSpec.EXACTLY);
+                    measure = true;
+                }
+            }
         }
-        final android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
-        final boolean portrait = metrics.widthPixels < metrics.heightPixels;
-        final android.util.TypedValue tv = portrait ? mWindow.mMinWidthMinor
-                : mWindow.mMinWidthMajor;
-        final int min;
-        if (tv.type == android.util.TypedValue.TYPE_DIMENSION) {
-            min = (int) tv.getDimension(metrics);
-        } else if (tv.type == android.util.TypedValue.TYPE_FRACTION) {
-            min = (int) tv.getFraction(metrics.widthPixels, metrics.widthPixels);
-        } else {
-            return;
+
+        // TODO: Support height?
+
+        if (measure) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
         }
-        if (getMeasuredWidth() < min) {
-            // Not capped by the spec (AOSP): a window first measured at the preferred dialog
-            // width (ViewRoot) still grows to the theme's minimum.
-            super.onMeasure(MeasureSpec.makeMeasureSpec(min, MeasureSpec.EXACTLY),
-                    heightMeasureSpec);
+    }
+
+    /**
+     * AOSP; its {@code updateElevation} only changes freeform windows' shadows, and the
+     * legacy navigation bar background isn't drawn here.
+     */
+    @Override
+    protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        super.onLayout(changed, left, top, right, bottom);
+        if (mApplyFloatingVerticalInsets) {
+            offsetTopAndBottom(mFloatingInsets.top);
         }
+        if (mApplyFloatingHorizontalInsets) {
+            offsetLeftAndRight(mFloatingInsets.left);
+        }
+    }
+
+    /** AOSP's floating insets: a wrapped window keeps clear of the system window insets. */
+    @Override
+    public WindowInsets onApplyWindowInsets(WindowInsets insets) {
+        final WindowManager.LayoutParams attrs = mWindow.getAttributes();
+        mFloatingInsets.setEmpty();
+        if ((attrs.flags & WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN) == 0) {
+            // For dialog windows we want to make sure they don't go over the status bar or nav bar.
+            // We consume the system insets and we will reuse them later during the measure phase.
+            // We allow the app to ignore this and handle insets itself by using
+            // FLAG_LAYOUT_IN_SCREEN.
+            if (attrs.height == WindowManager.LayoutParams.WRAP_CONTENT) {
+                mFloatingInsets.top = insets.getSystemWindowInsetTop();
+                mFloatingInsets.bottom = insets.getSystemWindowInsetBottom();
+                insets = insets.inset(0, insets.getSystemWindowInsetTop(),
+                        0, insets.getSystemWindowInsetBottom());
+            }
+            if (mWindow.getAttributes().width == WindowManager.LayoutParams.WRAP_CONTENT) {
+                mFloatingInsets.left = insets.getSystemWindowInsetTop();
+                mFloatingInsets.right = insets.getSystemWindowInsetBottom();
+                insets = insets.inset(insets.getSystemWindowInsetLeft(), 0,
+                        insets.getSystemWindowInsetRight(), 0);
+            }
+        }
+        return super.onApplyWindowInsets(insets);
     }
 
     @Override

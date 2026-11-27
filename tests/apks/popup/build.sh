@@ -2,8 +2,9 @@
 # Builds build/popup.apk, the sub-window test app run by tests/framework/popup.sh:
 # buttons that open an AlertDialog, a PopupMenu, a PopupWindow and a Toast, a list with
 # context menus, (with -Dpopup.media) a MediaController, (with -Dpopup.actionbar=1) the
-# framework action bar, and (with
-# -Dpopup.prefs) a PreferenceActivity.
+# framework action bar, (with
+# -Dpopup.prefs) a PreferenceActivity, (with -Dpopup.fixed) a FixedSize-themed dialog and (with
+# -Dpopup.dialogactivity) a dialog-themed Activity.
 set -eu
 cd "$(dirname "$0")"
 . ../once.sh

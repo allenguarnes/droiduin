@@ -67,7 +67,7 @@ check() {
 }
 check "2x first layout" '^D/ViewRoot: first measure+layout 1280x720 '
 # 400 px wide, centred; its y depends on the status text's line height.
-check "button at density 2" '^D/ViewRoot:       android.widget.Button app:id/button \[440,[0-9]*\]\[840,[0-9]*\]$'
+check "button at density 2" '^D/ViewRoot:         android.widget.Button app:id/button \[440,[0-9]*\]\[840,[0-9]*\]$'
 
 size=$root/prefix/data/data/com.example.interactive/.droiduin_window
 echo "500 700 0" > "$size"

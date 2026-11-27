@@ -146,12 +146,14 @@ final class Bridge {
     }
 
     /**
-     * Opens a dialog of window {@code parent} (a subsurface of it) at {@code frame}, px in the
-     * parent; returns its id, or -1.
+     * Opens a dialog of window {@code parent} (a subsurface of it) with its content at
+     * {@code frame}, px in the parent, and {@code insets} (px) of surface around the content;
+     * returns its id, or -1.
      */
-    static int createDialog(SubWindow window, int parent, android.graphics.Rect frame) {
+    static int createDialog(SubWindow window, int parent, android.graphics.Rect frame,
+            android.graphics.Rect insets) {
         return register(nCreateDialog(parent, frame.left, frame.top, frame.width(),
-                frame.height()), window);
+                frame.height(), insets.left, insets.top, insets.right, insets.bottom), window);
     }
 
     /** Retitles an Activity's toplevel. */
@@ -226,8 +228,8 @@ final class Bridge {
     }
 
     /**
-     * Gives dialog {@code id} input over its whole surface, or none (the pointer goes to the
-     * windows below).
+     * Gives dialog {@code id} input over its content (not its insets), or none (the pointer
+     * goes to the windows below).
      */
     static void setDialogInput(int id, boolean input) {
         nSetDialogInput(id, input);
@@ -258,7 +260,7 @@ final class Bridge {
                 place[6], place[7], width, height);
     }
 
-    /** Moves and resizes a dialog to {@code frame}, px in its parent. */
+    /** Moves and resizes a dialog's content to {@code frame}, px in its parent. */
     static boolean placeDialog(int id, android.graphics.Rect frame) {
         return nPlaceDialog(id, frame.left, frame.top, frame.width(), frame.height());
     }
@@ -657,7 +659,8 @@ final class Bridge {
 
     private static native boolean nSubmit(int window, long picture);
 
-    private static native int nCreateDialog(int parent, int x, int y, int width, int height);
+    private static native int nCreateDialog(int parent, int x, int y, int width, int height,
+            int insetLeft, int insetTop, int insetRight, int insetBottom);
 
     private static native int nCreatePopup(int parent, int anchorX, int anchorY,
             int anchorWidth, int anchorHeight, int anchor, int gravity, int offsetX, int offsetY,

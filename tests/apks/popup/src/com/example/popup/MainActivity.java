@@ -49,7 +49,9 @@ import android.widget.Toast;
  * anchored to the content runs through {@link #showMediaController} and stays up; with
  * -Dpopup.media=live it is only shown, for real input. With -Dpopup.location=1 a drop-down
  * PopupWindow, a popup nested in it and one at a fixed place log their content views' screen
- * and window locations ({@link #showLocationPopups}).
+ * and window locations ({@link #showLocationPopups}). With -Dpopup.fixed=1 a dialog on the
+ * FixedSize dialog theme logs its size; with -Dpopup.dialogactivity=1 a dialog-themed
+ * {@link DialogActivity} starts over this one.
  */
 public class MainActivity extends Activity {
     private static final String TAG = "Popup";
@@ -165,6 +167,12 @@ public class MainActivity extends Activity {
         }
         if (System.getProperty("popup.wrapdialog") != null) {
             showWrapDialog();
+        }
+        if (System.getProperty("popup.fixed") != null) {
+            showFixedSizeDialog();
+        }
+        if (System.getProperty("popup.dialogactivity") != null) {
+            startActivity(new android.content.Intent(this, DialogActivity.class));
         }
         final String picker = System.getProperty("popup.picker");
         if ("date".equals(picker)) {
@@ -341,6 +349,29 @@ public class MainActivity extends Activity {
                 .create();
         dialog.show();
         Log.d(TAG, "dialog shown");
+    }
+
+    /**
+     * A dialog on the framework's (hidden) Theme.Material.Light.Dialog.FixedSize, whose fixed
+     * width (100 %, minor) and height (80 %, major) attributes size its window; logs its size.
+     */
+    private void showFixedSizeDialog() {
+        final int theme = getResources().getIdentifier("Theme.Material.Light.Dialog.FixedSize",
+                "style", "android");
+        final android.app.Dialog dialog = new android.app.Dialog(this, theme);
+        TextView text = new TextView(dialog.getContext());
+        text.setText("Fixed size");
+        dialog.setContentView(text);
+        dialog.show();
+        final View decor = dialog.getWindow().getDecorView();
+        decor.getViewTreeObserver().addOnGlobalLayoutListener(
+                new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
+                    @Override
+                    public void onGlobalLayout() {
+                        decor.getViewTreeObserver().removeOnGlobalLayoutListener(this);
+                        Log.d(TAG, "fixed dialog " + decor.getWidth() + "x" + decor.getHeight());
+                    }
+                });
     }
 
     /** A dialog with an EditText (focused), whose text OK logs, and a Spinner. */

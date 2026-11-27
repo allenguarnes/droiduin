@@ -41,6 +41,20 @@ import java.util.HashSet;
  * instead wins. Window focus is the window manager's: the app's topmost focusable window
  * has it while any of the app's surfaces has the compositor's keyboard focus.
  *
+ * <p>An Activity window whose attributes don't fill it both ways (a dialog-themed Activity:
+ * {@code windowIsFloating} wraps it) is measured the same way, against the task window's size,
+ * and placed in it as Android's window manager places a window in the task's bounds
+ * ({@code Gravity.apply} of its gravity, size and x/y, then kept inside): its root view is
+ * drawn there, over the Activity below it (its underlay, dimmed by its
+ * {@code FLAG_DIM_BEHIND}), and input reaches it in its own coordinates, so a press outside it
+ * is out of its bounds, as on Android, where a touch-modal window gets those too.
+ *
+ * <p>The root view's own render properties that hwui applies when the window's root node
+ * draws it are applied here too: its outline clip ({@code windowClipToOutline}) and its
+ * elevation shadow ({@code windowElevation}: 16 dp for Material dialogs), drawn around it into
+ * the window's surface insets (see {@code droiduin.display.SubWindow}), lit by the frame's
+ * light ({@link #beginLight}).
+ *
  * <p>An Activity window under a translucent one stays drawn: the translucent window's root
  * draws it first ({@link #setUnderlay}), in its own frames, sized as itself; the covered root
  * keeps its traversals (layout) but has no sink, and its redraws request the covering root's.
@@ -120,6 +134,21 @@ public final class ViewRoot implements ViewParent {
     private boolean mTransparentRegionRequested;
     /** The window's Activity is stopped ({@link #setWindowStopped}). */
     private boolean mStopped;
+    /**
+     * Where the root view is in this root's frames, px: 0, 0 but for a wrapped Activity
+     * window, placed in the task's window (see the class comment).
+     */
+    private int mFrameLeft;
+    private int mFrameTop;
+    /** The placement attributes a wrapped Activity window was last measured with. */
+    private int mPlacedWidth = ViewGroup.LayoutParams.MATCH_PARENT;
+    private int mPlacedHeight = ViewGroup.LayoutParams.MATCH_PARENT;
+    private int mPlacedGravity;
+    private int mPlacedX;
+    private int mPlacedY;
+    /** The root view's outline, reused each frame ({@link #drawRootOutline}). */
+    private final android.graphics.Outline mRootOutline = new android.graphics.Outline();
+    private android.graphics.Path mRootClipPath;
 
     /** A root for {@code view}, sized {@code width} x {@code height} px until told otherwise. */
     public ViewRoot(View view, int width, int height) {
@@ -207,7 +236,11 @@ public final class ViewRoot implements ViewParent {
         }
         // A sub-window whose root view is hidden shows nothing (AOSP hides its surface).
         if (mParams == null || mView.getVisibility() == View.VISIBLE) {
+            final int save = canvas.save();
+            canvas.translate(mFrameLeft, mFrameTop);
+            drawRootOutline(canvas);
             mView.draw(canvas);
+            canvas.restoreToCount(save);
         }
         if (mDimAmount > 0) {
             canvas.drawColor(Math.round(Math.min(mDimAmount, 1f) * 255) << 24);
@@ -372,7 +405,19 @@ public final class ViewRoot implements ViewParent {
      */
     public void windowAttributesChanged() {
         mAttributesChanged = true;
+        final WindowManager.LayoutParams attrs = activityAttributes();
+        if (attrs != null && (attrs.width != mPlacedWidth || attrs.height != mPlacedHeight
+                || attrs.gravity != mPlacedGravity || attrs.x != mPlacedX
+                || attrs.y != mPlacedY)) {
+            // A wrapped Activity window's size or place (Window.setLayout, setGravity).
+            requestLayout();
+        }
         scheduleTraversals();
+    }
+
+    /** An Activity window's attributes (its decor's window's); null for other windows. */
+    private WindowManager.LayoutParams activityAttributes() {
+        return mParams == null && mView instanceof DecorView d ? d.windowAttributes() : null;
     }
 
     /**
@@ -564,10 +609,53 @@ public final class ViewRoot implements ViewParent {
     private void measureHierarchy() {
         if (mParams != null) {
             measureSubWindow();
+            return;
+        }
+        final WindowManager.LayoutParams attrs = activityAttributes();
+        if (attrs != null) {
+            mPlacedWidth = attrs.width;
+            mPlacedHeight = attrs.height;
+            mPlacedGravity = attrs.gravity;
+            mPlacedX = attrs.x;
+            mPlacedY = attrs.y;
+        }
+        if (attrs != null && (attrs.width != ViewGroup.LayoutParams.MATCH_PARENT
+                || attrs.height != ViewGroup.LayoutParams.MATCH_PARENT)) {
+            measureWrapped(mWidth, mHeight, attrs);
+            placeWrapped(attrs);
         } else {
+            mFrameLeft = 0;
+            mFrameTop = 0;
             mView.measure(View.MeasureSpec.makeMeasureSpec(mWidth, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(mHeight, View.MeasureSpec.EXACTLY));
         }
+        setWindowPosition(mFrameLeft, mFrameTop);
+    }
+
+    /**
+     * Places a wrapped Activity window's measured root view in the task's window as AOSP's
+     * {@code WindowLayout.computeFrames} does: {@code Gravity.apply} (no gravity centers it),
+     * then moved inside the window ({@code Gravity.applyDisplay}).
+     */
+    private void placeWrapped(WindowManager.LayoutParams attrs) {
+        final android.graphics.Rect window = new android.graphics.Rect(0, 0, mWidth, mHeight);
+        final android.graphics.Rect frame = new android.graphics.Rect();
+        final int gravity = android.view.Gravity.getAbsoluteGravity(attrs.gravity,
+                mView.getLayoutDirection());
+        android.view.Gravity.apply(gravity, Math.min(mView.getMeasuredWidth(), mWidth),
+                Math.min(mView.getMeasuredHeight(), mHeight), window, attrs.x, attrs.y, frame);
+        android.view.Gravity.applyDisplay(gravity, window, frame);
+        mFrameLeft = frame.left;
+        mFrameTop = frame.top;
+    }
+
+    /** Where the root view is in this root's frames, px (non-zero for a wrapped Activity window). */
+    public int getFrameLeft() {
+        return mFrameLeft;
+    }
+
+    public int getFrameTop() {
+        return mFrameTop;
     }
 
     private void layoutHierarchy() {
@@ -675,26 +763,7 @@ public final class ViewRoot implements ViewParent {
                 : res.getDisplayMetrics().widthPixels;
         final int availHeight = mParentRoot != null ? mParentRoot.mHeight
                 : res.getDisplayMetrics().heightPixels;
-        final int heightSpec = rootMeasureSpec(availHeight, mParams.height);
-        boolean good = false;
-        if (mParams.width == ViewGroup.LayoutParams.WRAP_CONTENT) {
-            int base = (int) res.getDimension(PrivateRes.id(res, "dimen",
-                    "config_prefDialogWidth"));
-            if (base != 0 && availWidth > base) {
-                mView.measure(rootMeasureSpec(base, mParams.width), heightSpec);
-                if ((mView.getMeasuredWidthAndState() & View.MEASURED_STATE_TOO_SMALL) == 0) {
-                    good = true;
-                } else {
-                    base = (base + availWidth) / 2;
-                    mView.measure(rootMeasureSpec(base, mParams.width), heightSpec);
-                    good = (mView.getMeasuredWidthAndState()
-                            & View.MEASURED_STATE_TOO_SMALL) == 0;
-                }
-            }
-        }
-        if (!good) {
-            mView.measure(rootMeasureSpec(availWidth, mParams.width), heightSpec);
-        }
+        measureWrapped(availWidth, availHeight, mParams);
         final int w = mView.getMeasuredWidth();
         final int h = mView.getMeasuredHeight();
         if (w != mContentWidth || h != mContentHeight) {
@@ -709,6 +778,35 @@ public final class ViewRoot implements ViewParent {
         if (mWidth != w || mHeight != h) {
             mView.measure(View.MeasureSpec.makeMeasureSpec(mWidth, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(mHeight, View.MeasureSpec.EXACTLY));
+        }
+    }
+
+    /**
+     * Measures the root view in {@code availWidth} x {@code availHeight} px as {@code params}
+     * ask (AOSP {@code ViewRootImpl.measureHierarchy}; see {@link #measureSubWindow}).
+     */
+    private void measureWrapped(int availWidth, int availHeight,
+            WindowManager.LayoutParams params) {
+        final Resources res = mView.getResources();
+        final int heightSpec = rootMeasureSpec(availHeight, params.height);
+        boolean good = false;
+        if (params.width == ViewGroup.LayoutParams.WRAP_CONTENT) {
+            int base = (int) res.getDimension(PrivateRes.id(res, "dimen",
+                    "config_prefDialogWidth"));
+            if (base != 0 && availWidth > base) {
+                mView.measure(rootMeasureSpec(base, params.width), heightSpec);
+                if ((mView.getMeasuredWidthAndState() & View.MEASURED_STATE_TOO_SMALL) == 0) {
+                    good = true;
+                } else {
+                    base = (base + availWidth) / 2;
+                    mView.measure(rootMeasureSpec(base, params.width), heightSpec);
+                    good = (mView.getMeasuredWidthAndState()
+                            & View.MEASURED_STATE_TOO_SMALL) == 0;
+                }
+            }
+        }
+        if (!good) {
+            mView.measure(rootMeasureSpec(availWidth, params.width), heightSpec);
         }
     }
 
@@ -757,8 +855,7 @@ public final class ViewRoot implements ViewParent {
             return;
         }
         mAttachInfo.drawingTime = SystemClock.uptimeMillis();
-        droiduin.graphics.ShadowLight.beginFrame(mView.getContext(), mWidth,
-                mAttachInfo.windowTop);
+        beginLight();
         final long start = FrameStats.ENABLED ? System.nanoTime() : 0;
         final int backing = updateOpacity(sink);
         final Canvas canvas = sink.begin(mWidth, mHeight);
@@ -777,6 +874,78 @@ public final class ViewRoot implements ViewParent {
         if (FrameStats.ENABLED) {
             FrameStats.record(mid - start);
             FrameStats.submit(System.nanoTime() - mid);
+        }
+    }
+
+    /**
+     * Makes the theme's light the frame's (AOSP {@code ThreadedRenderer.setLightCenter}): x
+     * half the display's width minus the window's left on it, y the light's height minus the
+     * window's top. A Wayland client can't know where its toplevel is on the screen, so the
+     * task's window stands for the display (its size is the display size the app sees) and
+     * the window's place is its place in it ({@code windowLeft}/{@code windowTop}: a dialog's,
+     * a popup's, a wrapped Activity window's). {@code ShadowLight.beginFrame} centers the light
+     * on a window of the width given, which puts it at that x.
+     */
+    private void beginLight() {
+        final android.content.Context context = mView.getContext();
+        final int displayWidth = context.getResources().getDisplayMetrics().widthPixels;
+        droiduin.graphics.ShadowLight.beginFrame(context,
+                displayWidth - 2 * mAttachInfo.windowLeft, mAttachInfo.windowTop);
+    }
+
+    /**
+     * The root view's outline properties as the window's root render node applies them when
+     * it draws the root (hwui, {@code ThreadedRenderer.updateRootDisplayList} with Z enabled):
+     * the elevation shadow, then the outline clip, which stays on {@code canvas} for the root's
+     * drawing. This is the shadow of a dialog's decor, drawn into its surface insets.
+     */
+    private void drawRootOutline(Canvas canvas) {
+        final float z = mView.getZ();
+        final boolean clip = mView.getClipToOutline();
+        final android.view.ViewOutlineProvider provider = mView.getOutlineProvider();
+        if ((z <= 0 && !clip) || provider == null || mView.getWidth() == 0) {
+            return;
+        }
+        final android.graphics.drawable.Drawable background = mView.getBackground();
+        if (background != null && provider == android.view.ViewOutlineProvider.BACKGROUND) {
+            // The bounds View.drawBackground gives it; hwui reads the outline after the root
+            // has drawn, with them set, and so must its first frame here.
+            background.setBounds(0, 0, mView.getWidth(), mView.getHeight());
+        }
+        final android.graphics.Outline outline = mRootOutline;
+        outline.setEmpty();
+        outline.setAlpha(1f);
+        provider.getOutline(mView, outline);
+        if (outline.isEmpty()) {
+            return;
+        }
+        final float casterAlpha = mView.getAlpha() * outline.getAlpha();
+        if (z > 0 && casterAlpha > 0) {
+            final droiduin.graphics.ShadowLight light =
+                    droiduin.graphics.ShadowLight.of(mView.getContext());
+            canvas.drawShadow(outline, z, droiduin.graphics.ShadowLight.frameX(),
+                    droiduin.graphics.ShadowLight.frameY(), light.z, light.radius,
+                    droiduin.graphics.ShadowLight.scaleAlpha(mView.getOutlineAmbientShadowColor(),
+                            light.ambientAlpha * casterAlpha),
+                    droiduin.graphics.ShadowLight.scaleAlpha(mView.getOutlineSpotShadowColor(),
+                            light.spotAlpha * casterAlpha),
+                    casterAlpha < 1f);
+        }
+        if (clip && outline.canClip()) {
+            if (outline.mMode == android.graphics.Outline.MODE_PATH) {
+                canvas.clipPath(outline.mPath);
+            } else if (outline.mRadius <= 0) {
+                canvas.clipRect(outline.mRect);
+            } else {
+                if (mRootClipPath == null) {
+                    mRootClipPath = new android.graphics.Path();
+                }
+                final android.graphics.Rect r = outline.mRect;
+                mRootClipPath.rewind();
+                mRootClipPath.addRoundRect(r.left, r.top, r.right, r.bottom, outline.mRadius,
+                        outline.mRadius, android.graphics.Path.Direction.CW);
+                canvas.clipPath(mRootClipPath);
+            }
         }
     }
 
@@ -889,7 +1058,14 @@ public final class ViewRoot implements ViewParent {
             mUnbufferedGesture = false;
         }
         mAttachInfo.unbufferedDispatchRequested = false;
-        final boolean handled = mView.dispatchTouchEvent(event);
+        // A wrapped Activity window's root view is placed in the frame (window coordinates).
+        event.offsetLocation(-mFrameLeft, -mFrameTop);
+        final boolean handled;
+        try {
+            handled = mView.dispatchTouchEvent(event);
+        } finally {
+            event.offsetLocation(mFrameLeft, mFrameTop);
+        }
         if (mAttachInfo.unbufferedDispatchRequested) {
             mAttachInfo.unbufferedDispatchRequested = false;
             mUnbufferedGesture = true;
@@ -921,16 +1097,22 @@ public final class ViewRoot implements ViewParent {
             return false;
         }
         final long start = FrameStats.ENABLED ? System.nanoTime() : 0;
-        final boolean handled = mView.dispatchGenericMotionEvent(event);
+        event.offsetLocation(-mFrameLeft, -mFrameTop);
+        final boolean handled;
+        try {
+            handled = mView.dispatchGenericMotionEvent(event);
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE ->
+                        setPointerIcon(mView.onResolvePointerIcon(event, 0));
+                case MotionEvent.ACTION_HOVER_EXIT -> setPointerIcon(null);
+                default -> {
+                }
+            }
+        } finally {
+            event.offsetLocation(mFrameLeft, mFrameTop);
+        }
         if (FrameStats.ENABLED) {
             FrameStats.input(System.nanoTime() - start);
-        }
-        switch (event.getActionMasked()) {
-            case MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE ->
-                    setPointerIcon(mView.onResolvePointerIcon(event, 0));
-            case MotionEvent.ACTION_HOVER_EXIT -> setPointerIcon(null);
-            default -> {
-            }
         }
         return handled;
     }
