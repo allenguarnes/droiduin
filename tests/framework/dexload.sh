@@ -12,7 +12,8 @@
 # loader, and splices a loader in as the app loader's ClassLoader.parent that defines app
 # and plugin classes in the app's loader. The first run translates the plugin (two distinct
 # inputs: the jar, and the dex shared by the other loaders); the second finds every
-# translation in the code cache. Prints the translation and loader timings.
+# translation in the code cache, from which it removed another translator version's jars and
+# the older flat layout's. Prints the translation and loader timings.
 set -eu
 cd "$(dirname "$0")/../.."
 # Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
@@ -67,5 +68,15 @@ run() {
 }
 
 run 1 2 4
+cache=$root/data/data/com.example.dexload/code_cache/dex2class
+mkdir -p "$cache/v0" && touch "$cache/v0/0000000000000000.jar" "$cache/0000000000000000.jar"
 run 2 0 6
+left=$(ls "$cache")
+case $left in
+v[0-9]*) [ "$(echo "$left" | wc -l)" = 1 ] ;;
+*) false ;;
+esac || {
+    echo "FAIL: the code cache kept other versions' jars: $left" >&2
+    exit 1
+}
 echo "ok: dexload"

@@ -70,7 +70,7 @@ step() {
     echo "$log" >> "$t/$1.log"
     echo "$log" | grep -e '^D/Packages: ' -e '^E/Packages: ' -e '^I/droiduin: dex load' \
         | sed -e 's/ [0-9]* us$//' -e 's/ cold, .*/ cold/' -e "s|$t|<t>|" \
-            -e 's|dex2class/[0-9a-f]*\.jar|dex2class/<key>.jar|' || true
+            -e 's|dex2class/v[0-9]*/[0-9a-f]*\.jar|dex2class/<key>.jar|' || true
 }
 check() { # check <name> <want> <got>
     if [ "$2" != "$3" ]; then
