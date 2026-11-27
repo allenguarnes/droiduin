@@ -3916,6 +3916,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
 
         @Override
+        public void dispatchVisibilityAggregated(View root, boolean visible) {
+            root.dispatchVisibilityAggregated(visible);
+        }
+
+        @Override
         public ViewTreeObserver newTreeObserver() {
             return new ViewTreeObserver();
         }
@@ -5172,6 +5177,17 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
     public void onVirtualViewTranslationResponses(android.util.LongSparseArray<android.view.translation.ViewTranslationResponse> p0) {
         throw new droiduin.NotImplemented("android.view.View#onVirtualViewTranslationResponses(android.util.LongSparseArray)");
+    }
+    /**
+     * AOSP: tells this view (and a ViewGroup its visible children) whether it can be seen;
+     * dispatched when its window is hidden or shown. Returns whether this view can be.
+     */
+    boolean dispatchVisibilityAggregated(boolean isVisible) {
+        final boolean thisVisible = getVisibility() == VISIBLE;
+        if (thisVisible || !isVisible) {
+            onVisibilityAggregated(isVisible);
+        }
+        return thisVisible && isVisible;
     }
     public void onVisibilityAggregated(boolean p0) {
     }

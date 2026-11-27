@@ -160,6 +160,7 @@ public final class ViewRoot implements ViewParent {
             mAttachInfo.windowVisibility = visibility;
             if (mView.isAttachedToWindow()) {
                 mView.dispatchWindowVisibilityChanged(visibility);
+                ViewAccess.get().dispatchVisibilityAggregated(mView, visibility == View.VISIBLE);
             }
         }
     }
