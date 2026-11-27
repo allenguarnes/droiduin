@@ -10,7 +10,8 @@
 //! the caller passes a result receiver; the target's framework sends the activity's result
 //! ([`ACTIVITY_RESULT`](super::ACTIVITY_RESULT)) and the broker hands it to the receiver
 //! ([`SEND_RESULT`](super::SEND_RESULT)). If the target's process dies first, the caller gets
-//! `RESULT_CANCELED`, as on Android.
+//! `RESULT_CANCELED`, as on Android. A start from an app in the background is blocked
+//! unless an exemption applies (`background`).
 
 use std::os::fd::OwnedFd;
 
@@ -60,6 +61,12 @@ impl Broker {
         };
         let consumed: Vec<usize> = result_index.into_iter().collect();
         let result_node = self.am_node(caller.conn, frame, result_index);
+        if !self.am_may_start(caller, None, (&package, &class)) {
+            self.am_start_blocked(caller.conn, result_node, request_code);
+            let mut w = Writer::new();
+            w.int(RESULT_OK).string(Some(&package)).string(Some(&class));
+            return Some(w.data);
+        }
         let payload = self.am_payload(caller.conn, frame, at, &consumed, fds)?;
         self.am_launch_activity(
             caller,
@@ -146,6 +153,24 @@ impl Broker {
             },
             Some(env),
         );
+    }
+
+    /// A start `caller` asked for was blocked (`background`): nothing starts, as AOSP's
+    /// aborted start, and its result receiver `result_node` (not held), if any, gets
+    /// `RESULT_CANCELED` under `request_code`.
+    pub(super) fn am_start_blocked(
+        &mut self,
+        caller: Id,
+        result_node: Option<Id>,
+        request_code: i32,
+    ) {
+        let Some(node) = result_node else {
+            return;
+        };
+        let mut head = Writer::new();
+        head.int(request_code).int(RESULT_CANCELED).int(0);
+        self.am_send(caller, node, SEND_RESULT, &head.data, &[], None);
+        self.am_drop_unheld(node);
     }
 
     /// `ACTIVITY_RESULT(result, resultCode, hasData, [intent])` (one-way), from the

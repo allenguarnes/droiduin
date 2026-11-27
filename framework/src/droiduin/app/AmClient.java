@@ -71,6 +71,9 @@ public final class AmClient {
     public static final int AUTHENTICATORS = 33;
     public static final int ACCOUNT_SESSION = 34;
     static final int RELEASE_PROVIDER = 35;
+    // Background activity starts (crates/system/src/broker/am/background.rs).
+    static final int VISIBILITY = 36;
+    static final int MAY_START_ACTIVITY = 37;
 
     // Its calls to an application thread...
     static final int SCHEDULE_START_SERVICE = 1;

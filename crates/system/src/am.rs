@@ -42,6 +42,8 @@ pub const PENDING_INFO: u32 = 23;
 pub const PENDING_CANCEL: u32 = 24;
 // 25 to 34: the account manager's (`crate::accounts`).
 pub const RELEASE_PROVIDER: u32 = 35;
+pub const VISIBILITY: u32 = 36;
+pub const MAY_START_ACTIVITY: u32 = 37;
 
 /// Android's isolated uids (`Process.FIRST_ISOLATED_UID`..`LAST_ISOLATED_UID`, user 0): the
 /// broker gives one to each isolated service process it starts.

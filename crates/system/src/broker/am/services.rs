@@ -30,6 +30,8 @@ use crate::broker::{Broker, Id};
 
 /// `Context.BIND_AUTO_CREATE`.
 const BIND_AUTO_CREATE: i32 = 1;
+/// `Context.BIND_ALLOW_ACTIVITY_STARTS`.
+const BIND_ALLOW_ACTIVITY_STARTS: i32 = 0x200;
 /// How many times one binding restarts its service's process.
 const RESTARTS_MAX: u32 = 5;
 
@@ -38,7 +40,11 @@ pub(crate) struct Binding {
     pub client: Id,
     /// The client's `IServiceConnection` (held).
     connection: Id,
-    package: String,
+    /// The service's package.
+    pub package: String,
+    /// `BIND_ALLOW_ACTIVITY_STARTS`: the service may start activities while the client is
+    /// shown (`super::background`).
+    pub allow_starts: bool,
     /// The key of the service's process (`super::proc_key`).
     pub proc: String,
     component: String,
@@ -238,6 +244,7 @@ impl Broker {
             client: caller.conn,
             connection,
             package: package.clone(),
+            allow_starts: flags & BIND_ALLOW_ACTIVITY_STARTS != 0,
             proc,
             component: class.clone(),
             binder: None,

@@ -62,6 +62,10 @@ import java.util.List;
  * like the app's own, but only its own activities handle them. Focus requests may carry an
  * xdg-activation token from the desktop ({@link #offerActivationToken}): one a later launch
  * or a notification action brought, valid for {@link #TOKEN_MS}.
+ *
+ * <p>An app in the background starts nothing ({@link BackgroundStarts}, Android 10+'s
+ * background activity start restrictions): its task's window hidden past a grace period, or
+ * no task at all, with no user action and no exemption the broker knows of.
  */
 public final class ActivityTask {
     /** {@code Activity.getTaskId()}: there is one task. */
@@ -157,6 +161,7 @@ public final class ActivityTask {
             }
         });
         sCurrent = this;
+        BackgroundStarts.update(window == null || window.isVisible());
         // In use now: the background clock and setup's state file (AppThread).
         AppThread.idle();
     }
@@ -181,6 +186,7 @@ public final class ActivityTask {
      */
     void startExternal(Intent intent, String token) {
         offerActivationToken(token);
+        BackgroundStarts.userAction();
         if (mPackageManager.queryOwn(intent, PackageManager.MATCH_DEFAULT_ONLY).isEmpty()) {
             android.util.Log.w("ActivityTask", "No activity of " + mPackageName + " handles "
                     + intent);
@@ -193,6 +199,7 @@ public final class ActivityTask {
     /** A later launch without an intent: focus the window. */
     void raise(String token) {
         offerActivationToken(token);
+        BackgroundStarts.userAction();
         activate();
     }
 
@@ -278,6 +285,14 @@ public final class ActivityTask {
     }
 
     public static void startActivities(Activity caller, Intent[] intents, int requestCode) {
+        if (intents.length > 0 && intents[intents.length - 1] != null
+                && !BackgroundStarts.mayStart(intents[intents.length - 1])) {
+            // Blocked as an app in the background (BackgroundStarts): nothing starts.
+            if (requestCode >= 0 && caller != null) {
+                postResult(caller, requestCode, Activity.RESULT_CANCELED, null);
+            }
+            return;
+        }
         ActivityTask task = sCurrent;
         if (task == null) {
             // A process started in the background (for a service or provider of it).
@@ -821,6 +836,7 @@ public final class ActivityTask {
             return;
         }
         mEnded = true;
+        BackgroundStarts.update(false);
         if (removed) {
             Services.taskRemoved(mRootIntent);
         }
@@ -883,6 +899,7 @@ public final class ActivityTask {
 
     /** The window was hidden or shown again (see {@link droiduin.display.Window#isVisible}). */
     private void visibilityChanged() {
+        BackgroundStarts.update(mWindow.isVisible());
         mMain.removeCallbacks(mHide);
         mKeptForMedia = false;
         if (!mWindow.isVisible()) {

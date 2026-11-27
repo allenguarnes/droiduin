@@ -596,6 +596,9 @@ public class NotificationManager {
         if (nm != null) {
             nm.mHandler.post(() -> {
                 droiduin.app.ActivityTask.offerActivationToken(activationToken);
+                // The user's action: what it sends may start activities, as the PendingIntents
+                // Android's system sends for a notification.
+                droiduin.app.BackgroundStarts.userAction();
                 nm.invoke(key, action);
             });
         }

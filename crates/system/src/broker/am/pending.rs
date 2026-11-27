@@ -17,7 +17,8 @@
 //! summary here, extras and the rest by the receiving framework, which gets the fill-in parcel
 //! after the record's), `flagsMask`/`flagsValues` apply (grant flags excepted), and
 //! `FLAG_ONE_SHOT` cancels the record. An activity starts as the creator's start would, on the
-//! sender's display, with its result to the sender's receiver (`startIntentSenderForResult`).
+//! sender's display, with its result to the sender's receiver (`startIntentSenderForResult`),
+//! when the sender or the creator may start activities now (`background`).
 //! A broadcast or service is handed to the creator's process
 //! ([`SCHEDULE_SEND_PENDING`](super::SCHEDULE_SEND_PENDING)), started in the background when
 //! it doesn't run, which sends it as itself, so its own receivers (registered ones included)
@@ -315,6 +316,11 @@ impl Broker {
                 }
             };
             let result_node = self.am_node(caller.conn, frame, result_index);
+            if !self.am_may_start(caller, Some(&creator.package), (&target.0, &target.1)) {
+                self.am_release(payload);
+                self.am_start_blocked(caller.conn, result_node, request_code);
+                return status(RESULT_OK);
+            }
             self.am_launch_activity(
                 &creator,
                 &intent,

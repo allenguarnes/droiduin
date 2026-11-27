@@ -12,7 +12,8 @@ import android.util.Log;
 /**
  * Answers with what the system told it: tokens name the call count and the caller's uid,
  * package and pid (KEY_CALLER_UID, KEY_ANDROID_PACKAGE_NAME, KEY_CALLER_PID); adding an
- * account goes through AuthActivity (KEY_INTENT), as real authenticators do.
+ * account goes through AuthActivity (KEY_INTENT), as real authenticators do, and so does a
+ * token of type "interactive" (the user must sign in again).
  */
 final class Authenticator extends AbstractAccountAuthenticator {
     static final String TYPE = "com.example.accounts";
@@ -42,6 +43,12 @@ final class Authenticator extends AbstractAccountAuthenticator {
     @Override
     public Bundle getAuthToken(AccountAuthenticatorResponse response, Account account,
             String authTokenType, Bundle options) {
+        if ("interactive".equals(authTokenType)) {
+            Bundle b = new Bundle();
+            b.putParcelable(AccountManager.KEY_INTENT, new Intent(mContext, AuthActivity.class)
+                    .putExtra(AccountManager.KEY_ACCOUNT_AUTHENTICATOR_RESPONSE, response));
+            return b;
+        }
         int n;
         synchronized (Authenticator.class) {
             n = ++sTokens;

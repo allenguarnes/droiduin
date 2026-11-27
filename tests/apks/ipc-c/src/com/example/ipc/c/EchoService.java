@@ -2,6 +2,7 @@ package com.example.ipc.c;
 
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Binder;
@@ -37,6 +38,7 @@ public class EchoService extends Service {
     static final int LINGER = 8;
     static final int MESSENGER = 9;
     static final int ONEWAY_REPLY = 10;
+    static final int START_ACTIVITIES = 11;
     private static final java.util.HashMap<String, PendingIntent> sHeld =
             new java.util.HashMap<>();
 
@@ -116,6 +118,18 @@ public class EchoService extends Service {
                         Log.w(TAG, "one-way answer not sent", e);
                     }
                     return true;
+                case START_ACTIVITIES: {
+                    // From the background: ipc-a's activity (across apps) and its own.
+                    String via = data.readString();
+                    startActivity(new Intent().setComponent(new ComponentName(
+                            "com.example.ipc.a", "com.example.ipc.a.BrokerActivity"))
+                            .putExtra("step", "from-c-" + via)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    startActivity(new Intent(EchoService.this, ResultActivity.class)
+                            .putExtra("q", via).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    reply.writeInt(1);
+                    return true;
+                }
                 case LINGER:
                     startService(new Intent(EchoService.this, LingerService.class)
                             .putExtra("mode", data.readString()));
