@@ -52,7 +52,8 @@
 # - service-restart: ipc-c's process is killed while ipc-a is bound with BIND_AUTO_CREATE:
 #   ipc-a is disconnected, the broker restarts ipc-c, and ipc-a is connected again;
 # - a new broker: ipc-c, attached to a broker that is killed while it can't connect again,
-#   attaches to the next one when that asks it to (no start timeout);
+#   attaches to the next one when that asks it to (no start timeout); a broker whose socket
+#   is removed exits on its own, and ipc-c and ipc-a reach the next one;
 # - display: from inside the test's own cage (wl-inject), ipc-a starts ipc-c's activity;
 #   the broker, started without a display, starts ipc-c on ipc-a's (its WAYLAND_DISPLAY);
 # - restart: ipc-b registered its service and a runtime receiver; the test kills the broker
@@ -367,6 +368,26 @@ check "attach to a new broker" "D/IpcA: linger plain true" "$(step linger-plain)
 took=$(($(date +%s) - started))
 if [ "$took" -ge 30 ]; then
     echo "FAIL: ipc-c took $took s to attach to the new broker" >&2
+    fail=1
+fi
+# A broker whose socket is removed (its runtime dir cleaned up, as a test run's) exits on
+# its own, so it can't keep ipc-c from the next one, which new apps reach.
+stale=$(broker_of_prefix)
+rm "$XDG_RUNTIME_DIR"/droiduin/sys-*.sock
+for _ in $(seq 20); do
+    [ -d "/proc/$stale" ] || break
+    sleep 0.5
+done
+if [ -d "/proc/$stale" ]; then
+    echo "FAIL: droiduin-system ($stale) still runs with its socket removed" >&2
+    fail=1
+    kill "$stale"
+fi
+started=$(date +%s)
+check "after a removed socket" "D/IpcA: linger plain true" "$(step linger-plain)"
+took=$(($(date +%s) - started))
+if [ "$took" -ge 30 ]; then
+    echo "FAIL: ipc-c took $took s to reach the broker after its socket was removed" >&2
     fail=1
 fi
 # A music player: its foreground service outlives its window.

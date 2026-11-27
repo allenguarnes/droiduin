@@ -1,6 +1,8 @@
 //! The `droiduin-system` binary through `system::client`: started on demand when nothing
 //! listens (the fallback without systemd), calls between two connections, a forged HELLO,
-//! and exit once idle. `round_trips` (ignored) measures the per-call latency.
+//! exit once idle, and exit once its socket is gone (its runtime directory removed and made
+//! again: the next app's broker serves alone). `round_trips` (ignored) measures the per-call
+//! latency.
 
 use std::{
     os::fd::OwnedFd,
@@ -161,6 +163,48 @@ fn exits_when_idle() {
     let (b, _) = open(&d, 10_001, "com.a");
     drop(b);
     assert!(socket.exists());
+}
+
+/// The broker's pid, asked on `conn`.
+fn broker_pid(conn: &OwnedFd) -> u32 {
+    let stats = Header {
+        kind: protocol::STATS,
+        txn: 1,
+        ..Header::default()
+    };
+    send(conn, stats, &[], &[]);
+    let mut buf = Vec::new();
+    let mut fds = Vec::new();
+    let n = client::recv(conn, &mut buf, &mut fds).unwrap();
+    let f = Frame::parse(&buf[..n], 0).unwrap();
+    u32::from_le_bytes(f.data[20..24].try_into().unwrap())
+}
+
+#[test]
+fn exits_once_its_socket_is_gone() {
+    let d = dir("stale");
+    let (a, _) = open(&d, 10_001, "com.a");
+    let old = broker_pid(&a);
+    // The runtime directory goes and comes back, as a test run's does.
+    std::fs::remove_dir_all(d.join("droiduin")).unwrap();
+    std::fs::create_dir_all(d.join("droiduin")).unwrap();
+    // Its app sees the end of the connection (and would connect again).
+    let wait = Some(Duration::from_secs(10));
+    rustix::net::sockopt::set_socket_timeout(&a, rustix::net::sockopt::Timeout::Recv, wait)
+        .unwrap();
+    let mut buf = Vec::new();
+    let mut fds = Vec::new();
+    let err = client::recv(&a, &mut buf, &mut fds).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+    let proc = PathBuf::from(format!("/proc/{old}"));
+    let start = Instant::now();
+    while proc.exists() && start.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!proc.exists(), "the broker still runs with its socket gone");
+    // A new app gets a new broker, which serves.
+    let (b, _) = open(&d, 10_001, "com.a");
+    assert_ne!(broker_pid(&b), old);
 }
 
 #[test]
