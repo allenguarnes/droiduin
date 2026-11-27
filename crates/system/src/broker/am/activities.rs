@@ -6,7 +6,10 @@
 //! Android 12+'s App Links, else to nothing, which leaves it to the browser), checks `exported` and `android:permission`, and asks
 //! the target's process to start the activity ([`SCHEDULE_ACTIVITY`](super::SCHEDULE_ACTIVITY),
 //! starting the app in the background if needed, with the caller's display environment, which
-//! then opens its window). For a result,
+//! then opens its window). A process that runs without a display (started for a headless
+//! caller, or in the background) gets a connection to the caller's Wayland display with the
+//! start (`Broker::am_call_thread`), so its window opens there as an Android process shows an
+//! activity whenever one starts in it. For a result,
 //! the caller passes a result receiver; the target's framework sends the activity's result
 //! ([`ACTIVITY_RESULT`](super::ACTIVITY_RESULT)) and the broker hands it to the receiver
 //! ([`SEND_RESULT`](super::SEND_RESULT)). If the target's process dies first, the caller gets
@@ -142,6 +145,7 @@ impl Broker {
             }
         }
         head.string(Some(&caller.package)).string(Some(class));
+        let display = self.am_display_env(caller.conn);
         self.am_schedule_for(
             package,
             Outgoing {
@@ -149,6 +153,7 @@ impl Broker {
                 data: head.data,
                 payload: Some(payload),
                 binding: None,
+                display: display.and_then(|env| system::client::wayland_socket(&env)),
             },
             caller.conn,
         );

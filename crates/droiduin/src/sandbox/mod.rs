@@ -425,10 +425,12 @@ impl Sandbox {
             ]
             .map(|d| home.join(d)),
         );
-        let runtime = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
-        if let Some(rt) = &runtime {
-            let wayland = env::var_os("WAYLAND_DISPLAY").unwrap_or_else(|| "wayland-0".into());
-            ro.push(rt.join(wayland));
+        // Only the display the run has: none for a headless run, even in the user's runtime
+        // dir (`wayland_socket`).
+        ro.extend(system::client::wayland_socket(
+            &system::client::display_env(),
+        ));
+        if env::var_os("XDG_RUNTIME_DIR").is_some() {
             ro.extend(pipewire_socket());
         }
         ro.extend(

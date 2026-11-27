@@ -949,3 +949,87 @@ fn each_binding_is_unbound_once() {
         .collect();
     assert_eq!(unbinds, [(4, implicit)], "SCHEDULE_UNBIND_SERVICE");
 }
+
+/// A welcomed connection for `package` (uid `uid`) whose opener's display environment is
+/// `env` (`NAME=value`, NUL-separated).
+fn app_with_env(b: &mut Broker, uid: u32, package: &str, env: &str) -> App {
+    let app = raw(b);
+    let hello = Header {
+        kind: protocol::HELLO,
+        uid,
+        ..Header::default()
+    };
+    pump(b, &app, hello, &[], format!("{package}\0{env}").as_bytes());
+    assert_eq!(take(&app).0.kind, protocol::WELCOME);
+    app
+}
+
+/// `client` starts com.p's activity com.p.Show (it is visible, so the start is allowed).
+fn start_show(b: &mut Broker, client: &App) {
+    let shown = Header {
+        kind: protocol::TRANSACT,
+        code: system::am::VISIBILITY,
+        flags: protocol::FLAG_ONEWAY,
+        ..Header::default()
+    };
+    pump(b, client, shown, &[], &Data::default().int(1).0);
+    let mut summary = Data::default();
+    for s in [None, None, None, None, Some("com.p"), Some("com.p.Show")] {
+        summary = summary.string(s);
+    }
+    // Flags, no categories, no fill-in; then the Intent parcel (a stand-in int).
+    let summary = summary.int(0).int(0).int(-1).int(0);
+    // No result receiver, request code 0, the intent.
+    let mut data = Data::default().int(-1).int(0).0;
+    data.extend_from_slice(&summary.0);
+    assert_eq!(am_call(b, client, am::START_ACTIVITY, &[], &data).0, 0);
+}
+
+#[test]
+fn a_headless_process_gets_the_callers_display_with_an_activity_start() {
+    use std::os::unix::net::UnixListener;
+    // Short: a socket path must fit in sun_path.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = root
+        .canonicalize()
+        .unwrap()
+        .join("target/bt")
+        .join(std::process::id().to_string());
+    std::fs::create_dir_all(&dir).unwrap();
+    let socket = dir.join("wl");
+    let _ = std::fs::remove_file(&socket);
+    let compositor = UnixListener::bind(&socket).unwrap();
+    compositor.set_nonblocking(true).unwrap();
+    let (mut b, host, _) = host_and_client(exported(system::index::Kind::Activity, "com.p.Show"));
+    // A caller with a display: the headless host gets a connection to it, as the last entry.
+    let env = format!("WAYLAND_DISPLAY={}", socket.display());
+    let shown = app_with_env(&mut b, 10_002, "com.c", &env);
+    start_show(&mut b, &shown);
+    let (h, objects, data) = take(&host);
+    assert_eq!(h.code, 7, "SCHEDULE_ACTIVITY");
+    assert_eq!(objects.len(), 1);
+    assert_eq!(objects[0].kind, protocol::FD);
+    assert_eq!(data[data.len() - 4..], 0i32.to_le_bytes());
+    assert!(
+        compositor.accept().is_ok(),
+        "the broker connected to the caller's display"
+    );
+    // A headless caller passes none.
+    let headless = app_with_env(&mut b, 10_002, "com.c", "XDG_RUNTIME_DIR=/r");
+    start_show(&mut b, &headless);
+    let (h, objects, data) = take(&host);
+    assert_eq!(h.code, 7, "SCHEDULE_ACTIVITY");
+    assert!(objects.is_empty());
+    assert_eq!(data[data.len() - 4..], (-1i32).to_le_bytes());
+    assert!(compositor.accept().is_err());
+    // Nor does a host that has a display of its own.
+    let (mut b, _, _) = host_and_client(exported(system::index::Kind::Activity, "com.p.Show"));
+    let host = app_with_env(&mut b, 10_001, "com.p", &env);
+    attach(&mut b, &host, 2);
+    let shown = app_with_env(&mut b, 10_002, "com.c", &env);
+    start_show(&mut b, &shown);
+    let (_, objects, data) = take(&host);
+    assert!(objects.is_empty());
+    assert_eq!(data[data.len() - 4..], (-1i32).to_le_bytes());
+    let _ = std::fs::remove_dir_all(&dir);
+}

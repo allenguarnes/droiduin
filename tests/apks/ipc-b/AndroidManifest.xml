@@ -13,5 +13,6 @@
             </intent-filter>
         </activity>
         <activity android:name=".FireActivity" android:exported="true" />
+        <activity android:name=".ShowActivity" android:exported="true" />
     </application>
 </manifest>

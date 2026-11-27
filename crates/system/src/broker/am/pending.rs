@@ -339,6 +339,7 @@ impl Broker {
                     data: head.data,
                     payload: Some(payload),
                     binding: None,
+                    display: None,
                 },
                 caller.conn,
             );

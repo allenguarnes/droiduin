@@ -378,7 +378,14 @@ public final class AppThread extends Binder {
                 String cls = data.readString();
                 android.content.Intent intent = AmClient.readIntent(data, loader)
                         .setComponent(new android.content.ComponentName(pkg, cls));
-                work = () -> Launcher.startForOtherApp(intent, caller, result);
+                // The caller's display, when this process has none (a broker of an older
+                // version sends no entry).
+                android.os.ParcelFileDescriptor display = data.dataAvail() >= 4
+                        ? data.readFileDescriptor() : null;
+                work = () -> {
+                    droiduin.display.Window.offerDisplay(display);
+                    Launcher.startForOtherApp(intent, caller, result);
+                };
             }
             case AmClient.SCHEDULE_ACCOUNT_SESSION -> {
                 // Another app's account request for this app's authenticator.

@@ -38,24 +38,73 @@ final class Bridge {
 
     private Bridge() {}
 
-    /** Connects on the calling thread, which must own the prepared Looper. */
+    /**
+     * A connection to a display that droiduin-system passed with an activity start, for a
+     * process started without one ({@link #offer}); main thread only.
+     */
+    private static android.os.ParcelFileDescriptor sOffered;
+
+    /**
+     * Connects on the calling thread, which must own the prepared Looper: over the offered
+     * connection, if any, else to the display the environment names.
+     */
     static boolean connect() {
-        sConnected = nConnect(Looper.myQueue());
+        int socket = -1;
+        if (sOffered != null) {
+            socket = sOffered.detachFd();
+            sOffered = null;
+        }
+        sConnected = nConnect(Looper.myQueue(), socket);
         return sConnected;
     }
 
     /**
+     * Main thread: keeps {@code socket}, a connection droiduin-system made to the display of
+     * the app that started an activity here, for the next window when this process has no
+     * display of its own (it was started headless, for a service or provider, before any
+     * caller with a display): its windows then open there, as an Android process shows any
+     * activity that starts in it. Unused when already connected.
+     */
+    static void offer(android.os.ParcelFileDescriptor socket) {
+        if (sConnected || "1".equals(System.getProperty("droiduin.headless"))) {
+            close(socket);
+            return;
+        }
+        close(sOffered);
+        sOffered = socket;
+    }
+
+    private static void close(android.os.ParcelFileDescriptor socket) {
+        if (socket == null) {
+            return;
+        }
+        try {
+            socket.close();
+        } catch (java.io.IOException e) {
+            // Nothing to do.
+        }
+    }
+
+    /**
+     * Whether windows can open on a display: the connection is up or can be made (not a
+     * {@code droiduin.headless} run, and a display named by {@code WAYLAND_DISPLAY} or
+     * offered with an activity start).
+     */
+    static boolean hasDisplay() {
+        return sConnected || !"1".equals(System.getProperty("droiduin.headless"))
+                && (sOffered != null || System.getenv("WAYLAND_DISPLAY") != null);
+    }
+
+    /**
      * Connects (main thread) for a window opened without the task's (an overlay), unless the
-     * app runs headless ({@code droiduin.headless}, no {@code WAYLAND_DISPLAY}, a snapshot or
-     * the explorer). Whether the connection is up.
+     * app has no display ({@link #hasDisplay}), or draws for a snapshot or the explorer.
+     * Whether the connection is up.
      */
     static boolean connectForOverlay() {
         if (sConnected) {
             return true;
         }
-        if ("1".equals(System.getProperty("droiduin.headless"))
-                || System.getenv("WAYLAND_DISPLAY") == null
-                || System.getProperty("droiduin.snapshot") != null
+        if (!hasDisplay() || System.getProperty("droiduin.snapshot") != null
                 || droiduin.explore.Explorer.ENABLED) {
             return false;
         }
@@ -542,7 +591,7 @@ final class Bridge {
         Clipboard.hostChanged();
     }
 
-    private static native boolean nConnect(android.os.MessageQueue queue);
+    private static native boolean nConnect(android.os.MessageQueue queue, int socket);
 
     private static native void nDisconnect();
 

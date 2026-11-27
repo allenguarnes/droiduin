@@ -39,7 +39,9 @@ import java.io.File;
  *
  * <p>The Activity gets a Wayland window ({@link droiduin.display.Window}) unless
  * {@code -Ddroiduin.headless=1} is set or there is no {@code WAYLAND_DISPLAY}; then nothing is
- * shown, and frames are drawn only for {@code -Ddroiduin.snapshot=<png>} or the UI explorer
+ * shown, until another app with a display starts an activity here (droiduin-system passes a
+ * connection to its display with the start, {@link droiduin.display.Window#offerDisplay}),
+ * as an Android process shows whatever activity starts in it; frames are drawn only for {@code -Ddroiduin.snapshot=<png>} or the UI explorer
  * ({@code -Ddroiduin.explore}, {@link droiduin.explore.Explorer}), which starts once the first
  * Activity is up.
  */
@@ -104,7 +106,7 @@ public final class Launcher {
     private record AppState(AppAccess access, String packageName, String apkPath, File dataDir,
             ClassLoader loader, Looper mainLooper, ContextImpl.SharedResources resources,
             Application app, ApplicationPackageManager pm, String activityClass, int theme,
-            String label, boolean headless) {}
+            String label) {}
 
     private static AppState sState;
 
@@ -735,7 +737,7 @@ public final class Launcher {
         app.onCreate();
         SyncManager.appStarted(mainLooper);
         sState = new AppState(access, packageName, apkPath, dataDir, loader, mainLooper,
-                resources, app, pm, activityClass, theme, label, headless);
+                resources, app, pm, activityClass, theme, label);
         if (background) {
             Log.i(TAG, "Started in the background for another app or process");
             startLaunches(packageName, null, mainLooper);
@@ -909,7 +911,7 @@ public final class Launcher {
     private static void openTask(android.content.pm.ActivityInfo info, Intent intent,
             long remoteResult, String remoteCaller) {
         AppState st = sState;
-        droiduin.display.Window window = st.headless ? null
+        droiduin.display.Window window = !droiduin.display.Window.hasDisplay() ? null
                 : droiduin.display.Window.open(title(st.label, st.packageName, st.resources),
                         st.packageName, st.resources.get(), st.theme,
                         () -> st.resources.applicationInfo(st.packageName, st.dataDir).icon);

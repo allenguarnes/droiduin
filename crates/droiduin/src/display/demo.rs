@@ -229,7 +229,7 @@ pub fn run(args: &[String]) -> Result<()> {
     if !args.is_empty() {
         return Err("usage: droiduin demo-window".into());
     }
-    let mut display = Display::connect()?;
+    let mut display = Display::connect(None)?;
     let window = display.create_window(
         "Droiduin demo",
         "dev.droiduin.Demo",

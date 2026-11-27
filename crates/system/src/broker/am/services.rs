@@ -157,6 +157,7 @@ impl Broker {
                 data: head.data,
                 payload: Some(payload),
                 binding: None,
+                display: None,
             },
             caller.conn,
         );
@@ -193,6 +194,7 @@ impl Broker {
                 data: head.data,
                 payload: Some(payload),
                 binding: None,
+                display: None,
             },
         );
         Some(Writer::new().int(1).data.clone())
@@ -299,6 +301,7 @@ impl Broker {
                 data: head.data,
                 payload: Some(payload),
                 binding: Some(id),
+                display: None,
             },
             client,
         );
