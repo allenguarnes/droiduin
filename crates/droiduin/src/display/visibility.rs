@@ -5,10 +5,12 @@
 //!
 //! Hidden windows get no frame callbacks, so the window's own frames stop by themselves (the
 //! frame clock waits for them). A change is reported as [`Event::Visibility`] (the framework
-//! stops the window's Activities, as Android does for an app in the background), and the
-//! window's SurfaceView producers wait for frame callbacks with a long timeout instead of
-//! ticking at the display rate ([`Subsurface::set_hidden`]); TextureView producers slow down
-//! while every toplevel is hidden ([`Subsurface::set_app_hidden`]).
+//! stops the window's Activities, as Android does for an app in the background, unless the app
+//! plays media: `crate::playback`), and the window's SurfaceView producers wait for frame
+//! callbacks with a long timeout instead of ticking at the display rate
+//! ([`Subsurface::set_hidden`]); TextureView producers slow down while every toplevel is hidden
+//! ([`Subsurface::set_app_hidden`]). Stream producers (video decoders) never wait, so media
+//! kept playing in a hidden window keeps its pace.
 //!
 //! Spec: xdg-shell (`xdg_toplevel.state.suspended`), wayland.xml (`wl_surface.enter`/`leave`).
 

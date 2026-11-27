@@ -492,6 +492,8 @@ pub(crate) fn supervise(
         status: 0,
     };
     forward_signals(false);
+    // Before the first fork: every app process shares it.
+    crate::playback::share();
     let started = match isolated {
         Some(isolated) => s.start_isolated(isolated),
         None => s.start(first, Start::First, None),
@@ -506,6 +508,9 @@ pub(crate) fn supervise(
     };
     // In the new app process: the supervisor's descriptors go with `s`.
     drop(s);
+    if self::isolated().is_some() {
+        crate::playback::unshare();
+    }
     if let Err(e) = enter(self::isolated().map(|i| i.uid)) {
         eprintln!("E/droiduin: entering the sandbox failed: {e}");
         std::process::exit(1);

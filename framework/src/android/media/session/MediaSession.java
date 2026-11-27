@@ -94,6 +94,7 @@ public final class MediaSession {
         mReleased = true;
         mActive = false;
         droiduin.media.Mpris.withdraw(this);
+        droiduin.media.Playback.sessionChanged(this, true);
         notifyControllers(MediaController.Callback::onSessionDestroyed);
         synchronized (mLock) {
             mControllerCallbacks.clear();
@@ -113,6 +114,7 @@ public final class MediaSession {
         } else {
             droiduin.media.Mpris.withdraw(this);
         }
+        droiduin.media.Playback.sessionChanged(this, false);
     }
     public void setCallback(Callback p0) {
         setCallback(p0, null);
@@ -153,6 +155,7 @@ public final class MediaSession {
     public void setPlaybackState(PlaybackState p0) {
         mPlaybackState = p0;
         droiduin.media.Mpris.changed(this);
+        droiduin.media.Playback.sessionChanged(this, mReleased);
         notifyControllers(c -> c.onPlaybackStateChanged(p0));
     }
     public void setPlaybackToLocal(AudioAttributes p0) {

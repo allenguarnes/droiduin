@@ -37,9 +37,10 @@ import java.util.concurrent.atomic.AtomicReference;
  * only compares decode-and-show rates with the SurfaceView shown and scrolled out of view
  * (its surface alive, but no longer on screen, so the compositor sends it no frame callbacks).
  * With {@code -Dvideo.stop=1} (live, the test hides the window) it plays colors.mp4 looping
- * into a SurfaceView and leaves the player playing when the surface is destroyed (an app that
- * never detaches it), sets the display again when the surface comes back, and checks the
- * position moved on and the picture shows again.
+ * into a SurfaceView: while it plays, the hidden window's Activity keeps running and its
+ * surface stays; paused while hidden, the Activity stops and the surface is destroyed after
+ * the grace. It sets the display again and plays on when the surface comes back, and checks
+ * the position moved on and the picture shows again.
  */
 public class VideoActivity extends Activity {
     private static final String TAG = "Video";
@@ -50,6 +51,8 @@ public class VideoActivity extends Activity {
     private SurfaceView mSurfaceB;
     private VideoView mVideoView;
     private Handler mCallbacks;
+    /** onStop ran (the hidden window's Activity stopped). */
+    private volatile boolean mStopped;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -248,10 +251,17 @@ public class VideoActivity extends Activity {
                 + " fullRate=" + (hidden * 10 >= shown * 7));
     }
 
+    @Override
+    protected void onStop() {
+        super.onStop();
+        mStopped = true;
+    }
+
     /**
-     * A playing video whose surface is destroyed (the window hidden, the Activity stopped)
-     * and created again (shown): playback goes on without a surface, and shows again once the
-     * display is set to the new one.
+     * A playing video in a hidden window (the test turns the output off after "stop playing"):
+     * the Activity keeps running and the surface stays while it plays. Paused, the Activity
+     * stops and the surface is destroyed once the grace is over; shown again, the display is
+     * set to the new surface and playback goes on.
      */
     private void stopped() throws Exception {
         awaitSurface(mSurfaceA);
@@ -259,6 +269,7 @@ public class VideoActivity extends Activity {
         CountDownLatch back = new CountDownLatch(1);
         MediaPlayer[] player = new MediaPlayer[1];
         int[] gone = {-1};
+        long[] pausedAt = {0};
         SurfaceHolder.Callback[] callback = new SurfaceHolder.Callback[1];
         runOnUiThread(() -> {
             MediaPlayer mp = new MediaPlayer();
@@ -269,7 +280,7 @@ public class VideoActivity extends Activity {
                 @Override
                 public void surfaceCreated(SurfaceHolder holder) {
                     mp.setDisplay(holder);
-                    Log.d(TAG, "stop surfaceCreated again playing=" + mp.isPlaying());
+                    Log.d(TAG, "stop surfaceCreated again");
                     back.countDown();
                 }
 
@@ -280,7 +291,10 @@ public class VideoActivity extends Activity {
                 @Override
                 public void surfaceDestroyed(SurfaceHolder holder) {
                     gone[0] = mp.getCurrentPosition();
-                    Log.d(TAG, "stop surfaceDestroyed playing=" + mp.isPlaying());
+                    long after = SystemClock.uptimeMillis() - pausedAt[0];
+                    Log.d(TAG, "stop surfaceDestroyed after " + after + " ms");
+                    Log.d(TAG, "stop surfaceDestroyed playing=" + mp.isPlaying()
+                            + " paused=" + (pausedAt[0] > 0) + " graced=" + (after >= 3000));
                 }
             };
             mSurfaceA.getHolder().addCallback(callback[0]);
@@ -297,16 +311,34 @@ public class VideoActivity extends Activity {
         mp.start();
         waitPosition(mp, 500);
         Log.d(TAG, "stop playing " + probe(mSurfaceA));
+        // Hidden meanwhile: the audio clock (the position) runs, the Activity and surface stay.
+        long played = 0;
+        int last = mp.getCurrentPosition();
+        for (int i = 0; i < 40; i++) {
+            SystemClock.sleep(100);
+            int now = mp.getCurrentPosition();
+            played += now >= last ? now - last : now; // looping 4 s: wrapped
+            last = now;
+        }
+        Log.d(TAG, "stop hidden kept=" + !mStopped + " surface=" + (gone[0] < 0)
+                + " playing=" + mp.isPlaying() + " moved=" + (played >= 3000));
+        runOnUiThread(() -> {
+            mp.pause();
+            pausedAt[0] = SystemClock.uptimeMillis();
+            Log.d(TAG, "stop paused");
+        });
         boolean shown = back.await(30, TimeUnit.SECONDS);
+        boolean stopped = mStopped;
+        runOnUiThread(mp::start);
         SystemClock.sleep(1200);
         // Looping 4 s: count the time played since the surface went, wrapped.
         int now = mp.getCurrentPosition();
         String c = probe(mSurfaceA);
         boolean picture = c.equals("red") || c.equals("green") || c.equals("blue")
                 || c.equals("white");
-        Log.d(TAG, "stop resumed shown=" + shown + " playing=" + mp.isPlaying() + " moved="
-                + (gone[0] >= 0 && now != gone[0]) + " picture=" + picture
-                + (picture ? "" : " (" + c + ")"));
+        Log.d(TAG, "stop resumed shown=" + shown + " stopped=" + stopped + " playing="
+                + mp.isPlaying() + " moved=" + (gone[0] >= 0 && now != gone[0]) + " picture="
+                + picture + (picture ? "" : " (" + c + ")"));
         runOnUiThread(() -> {
             mSurfaceA.getHolder().removeCallback(callback[0]);
             mp.release();
