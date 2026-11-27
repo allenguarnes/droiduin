@@ -9,7 +9,8 @@ package droiduin.app;
  * microG's), who installed a package, an APK file's
  * signer certificates, and installs and uninstalls for its {@link
  * android.content.pm.PackageInstaller} and {@link Uninstaller}, which the host checks (the
- * app's "install unknown apps" access; it uninstalls only packages the app installed).
+ * app's "install unknown apps" access; it uninstalls only packages the app installed), and
+ * its own App Link states ({@link #linkStates}).
  */
 public final class InstalledPackages {
     private InstalledPackages() {}
@@ -105,7 +106,18 @@ public final class InstalledPackages {
         return error;
     }
 
+    /**
+     * Installed package {@code packageName}'s App Link states: whether the user lets it open
+     * web links (1 or 0), then each of {@code hosts}' {@code DomainVerificationUserState}
+     * state (verified against its site at install, or chosen by the user); null if unknown.
+     */
+    public static int[] linkStates(String packageName, String[] hosts) {
+        return nativeLinkStates(packageName, hosts);
+    }
+
     private static native String[] nativeVisible(String ownApk);
+
+    private static native int[] nativeLinkStates(String packageName, String[] hosts);
 
     private static native String nativeSigners(String apk);
 

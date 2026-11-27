@@ -13,7 +13,8 @@ public final class DomainVerificationUserState implements android.os.Parcelable 
                     for (int i = 0; i < n; i++) {
                         states.put(in.readString(), in.readInt());
                     }
-                    return new DomainVerificationUserState(packageName, states);
+                    return new DomainVerificationUserState(packageName, states,
+                            in.readInt() != 0);
                 }
 
                 @Override
@@ -27,10 +28,13 @@ public final class DomainVerificationUserState implements android.os.Parcelable 
 
     private final String mPackageName;
     private final java.util.Map<String, Integer> mStates;
+    private final boolean mLinkHandlingAllowed;
 
-    DomainVerificationUserState(String packageName, java.util.Map<String, Integer> states) {
+    DomainVerificationUserState(String packageName, java.util.Map<String, Integer> states,
+            boolean linkHandlingAllowed) {
         mPackageName = packageName;
         mStates = java.util.Collections.unmodifiableMap(states);
+        mLinkHandlingAllowed = linkHandlingAllowed;
     }
 
     public int describeContents() {
@@ -49,9 +53,9 @@ public final class DomainVerificationUserState implements android.os.Parcelable 
         return android.os.UserHandle.SYSTEM;
     }
 
-    /** Whether the user lets the app open links at all: the default, allowed. */
+    /** Whether the user lets the app open its links at all ("Open supported links"). */
     public boolean isLinkHandlingAllowed() {
-        return true;
+        return mLinkHandlingAllowed;
     }
 
     public void writeToParcel(android.os.Parcel p0, int p1) {
@@ -61,5 +65,6 @@ public final class DomainVerificationUserState implements android.os.Parcelable 
             p0.writeString(e.getKey());
             p0.writeInt(e.getValue());
         }
+        p0.writeInt(mLinkHandlingAllowed ? 1 : 0);
     }
 }

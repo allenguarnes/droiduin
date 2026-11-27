@@ -20,8 +20,10 @@ import java.util.List;
  * app's own manifest ({@link ApplicationPackageManager}), or hands it to the host
  * ({@link HostIntents}) or, for Android's document picker, the desktop's file chooser
  * ({@link DocumentPicker}), or for a media store request, the media provider
- * ({@link MediaProvider#runRequest}), else throws {@link ActivityNotFoundException}, as Android does;
- * the launch itself runs from the main loop, after the caller returns. Android's chooser
+ * ({@link MediaProvider#runRequest}); a web link goes to another app approved for its host
+ * (App Links, {@link RemoteActivities}) before the host's browser; else it throws
+ * {@link ActivityNotFoundException}, as Android does; the launch itself runs from the main
+ * loop, after the caller returns. Android's chooser
  * ({@code ACTION_CHOOSER}, which has no UI here) picks the host when it handles the chosen
  * intent, before the app's own filters: an app asking the user to choose wants another app (an
  * "Open in browser" chooser for a link the app's own filters take too, as NewPipe's), and can
@@ -551,6 +553,12 @@ public final class ActivityTask {
                 TtsIntents.start(intent, caller, requestCode);
                 return;
             }
+            // A web link opens in another app approved for its host (App Links: the broker
+            // decides), else in the browser.
+            if (!blocked && n == 1 && webLinkForOthers(intent)
+                    && RemoteActivities.start(caller, intent, requestCode)) {
+                return;
+            }
             if (blocked || n == 1 && HostIntents.start(intent, mPackageName)) {
                 if (requestCode >= 0 && caller != null) {
                     postResult(caller, requestCode, Activity.RESULT_CANCELED, null);
@@ -590,6 +598,20 @@ public final class ActivityTask {
                 activate();
             }
         });
+    }
+
+    /**
+     * Whether {@code intent} is a web link ({@code VIEW} of {@code http} or {@code https})
+     * that another installed app may take: implicit, or for another app's package. The
+     * broker opens one for no package only in an app verified (or chosen by the user) for
+     * its host, as Android 12+ does; one for a package in that package, as on Android.
+     */
+    private boolean webLinkForOthers(Intent intent) {
+        String scheme = intent.getScheme();
+        String pkg = intent.getPackage();
+        return intent.getComponent() == null && Intent.ACTION_VIEW.equals(intent.getAction())
+                && ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
+                && (pkg == null || !pkg.equals(HostBrowser.PACKAGE) && !pkg.equals(mPackageName));
     }
 
     /**

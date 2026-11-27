@@ -15,9 +15,11 @@ import android.util.Log;
  * on the desktop: with the desktop portal's {@code OpenURI}, else {@code xdg-open}
  * ({@code natives/host_intents.rs}; the {@code droiduin.xdg_open} property names another
  * opener, for tests). Web links resolve to the desktop's browser ({@link HostBrowser}), and
- * so do intents addressed to it. So do {@code ACTION_SENDTO mailto:} and
- * {@code ACTION_DIAL tel:}. The desktop routes it to whatever handles the scheme: the browser
- * for {@code http}, the mail program, or another installed Droiduin app (whose desktop entry
+ * so do intents addressed to it; a web link another installed app is verified for (App Links)
+ * opens in that app instead ({@link ActivityTask}, through droiduin-system), though the
+ * package manager still reports the browser for it. {@code ACTION_SENDTO mailto:} and
+ * {@code ACTION_DIAL tel:} open on the desktop too. The desktop routes it to whatever
+ * handles the scheme: the browser for {@code http}, the mail program, or another installed Droiduin app (whose desktop entry
  * claims {@code x-scheme-handler/} its schemes). {@code http}, {@code https}, {@code mailto} and {@code tel} always go; another
  * scheme only when a desktop program other than this app's own entry handles the link (asked
  * once per link without its query and fragment, of the sandbox's host process when

@@ -942,12 +942,13 @@ public final class ContextImpl extends Context {
         service(DOMAIN_VERIFICATION_SERVICE,
                 android.content.pm.verify.domain.DomainVerificationManager.class, false,
                 c -> android.content.pm.verify.domain.DomainVerificationManager.create(
-                        c.mPackageName, c::webHosts));
+                        c.mPackageName, c::webHosts, InstalledPackages::linkStates));
     }
 
     /**
      * The hosts of the app's web links: the http and https authorities of its activities'
-     * browsable VIEW filters (AOSP DomainVerificationCollector, without autoVerify).
+     * browsable, default VIEW filters, lower case (AOSP
+     * DomainVerificationCollector.collectAllWebDomains).
      */
     private java.util.Set<String> webHosts() {
         java.util.LinkedHashSet<String> hosts = new java.util.LinkedHashSet<>();
@@ -955,11 +956,13 @@ public final class ContextImpl extends Context {
             for (android.content.IntentFilter f : a.filters) {
                 if (!f.hasAction(android.content.Intent.ACTION_VIEW)
                         || !f.hasCategory(android.content.Intent.CATEGORY_BROWSABLE)
+                        || !f.hasCategory(android.content.Intent.CATEGORY_DEFAULT)
                         || !(f.hasDataScheme("http") || f.hasDataScheme("https"))) {
                     continue;
                 }
                 for (int i = 0; i < f.countDataAuthorities(); i++) {
-                    hosts.add(f.getDataAuthority(i).getHost());
+                    hosts.add(f.getDataAuthority(i).getHost()
+                            .toLowerCase(java.util.Locale.ROOT));
                 }
             }
         }

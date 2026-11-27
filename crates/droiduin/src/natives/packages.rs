@@ -4,14 +4,15 @@
 //! `PackageInstaller`, through the sandbox host when sandboxed (which checks them), else
 //! with the same checks here (`crate::install::install_for`); whether microG's package
 //! came from the hub's Components page, for its signature rule; and the package of a uid,
-//! for a provider's `getCallingPackage` in a call from another app.
+//! for a provider's `getCallingPackage` in a call from another app; and the app's own App
+//! Link states (`system::domains`), for its `DomainVerificationManager`.
 
 use std::{ffi::c_void, path::Path, ptr, sync::OnceLock};
 
 use jni::{
     JNIEnv, NativeMethod,
     objects::{JClass, JObject, JObjectArray, JString},
-    sys::{jboolean, jint, jobjectArray, jsize, jstring},
+    sys::{jboolean, jint, jintArray, jobjectArray, jsize, jstring},
 };
 use prefix::Prefix;
 
@@ -55,6 +56,11 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 install as *mut c_void,
             ),
             method("nativeUninstall", SS_S, uninstall as *mut c_void),
+            method(
+                "nativeLinkStates",
+                "(Ljava/lang/String;[Ljava/lang/String;)[I",
+                link_states as *mut c_void,
+            ),
             method(
                 "nativePackageForUid",
                 "(I)Ljava/lang/String;",
@@ -108,6 +114,48 @@ extern "system" fn visible(mut env: JNIEnv, _: JClass, apk: JString) -> jobjectA
             env.set_object_array_element(&out, i as jsize, s)?;
         }
         jni::errors::Result::Ok(out.into_raw())
+    })();
+    result.unwrap_or(ptr::null_mut())
+}
+
+/// `nativeLinkStates(package, hosts)`: whether the user lets installed `package` open web
+/// links (1 or 0), then each host's `DomainVerificationUserState.DOMAIN_STATE_*`: 2 verified,
+/// 1 chosen by the user, 0 neither.
+extern "system" fn link_states(
+    mut env: JNIEnv,
+    _: JClass,
+    package: JString,
+    hosts: JObjectArray,
+) -> jintArray {
+    use system::domains::{self, Domains};
+    let result = (|| {
+        let package = string(&mut env, &package).unwrap_or_default();
+        let mut names = Vec::new();
+        for i in 0..env.get_array_length(&hosts)? {
+            let h = JString::from(env.get_object_array_element(&hosts, i)?);
+            names.push(string(&mut env, &h).unwrap_or_default());
+        }
+        let states = Prefix::from_env()
+            .map(|p| Domains::read(&p.app_dir(&package)))
+            .unwrap_or_default();
+        let (allowed, chosen) = live_settings::with(|s| {
+            let (allowed, chosen) = s.permissions.link_handling(&package);
+            (allowed, chosen.to_vec())
+        })
+        .unwrap_or((true, Vec::new()));
+        let mut out = vec![jint::from(allowed)];
+        out.extend(
+            names
+                .iter()
+                .map(|h| match domains::approval(&states, true, &chosen, h) {
+                    domains::VERIFIED => 2,
+                    domains::SELECTED => 1,
+                    _ => 0,
+                }),
+        );
+        let array = env.new_int_array(out.len() as jsize)?;
+        env.set_int_array_region(&array, 0, &out)?;
+        jni::errors::Result::Ok(array.into_raw())
     })();
     result.unwrap_or(ptr::null_mut())
 }
