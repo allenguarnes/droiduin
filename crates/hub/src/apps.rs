@@ -1,9 +1,9 @@
 //! The Apps page: installed packages (icon, label, package, version) with a search filter,
 //! and each app's own page: its permission answers, special access (Install other apps,
-//! Full access, see `sandbox`), its language (`language`), links, kept files and folders,
-//! and its data, then a collapsed Advanced section (its memory limit, `settings::heap`).
-//! Actions run the
-//! `droiduin` CLI (launch, uninstall, install) or clear an app's data; their progress shows
+//! Full access, see `sandbox`), its language (`language`), the web links it opens
+//! (`open_by_default`), its links, kept files and folders, and its data, then a collapsed
+//! Advanced section (its memory limit, `settings::heap`). Actions run the `droiduin` CLI
+//! (launch, uninstall, install, verify-links) or clear an app's data; their progress shows
 //! in an output card. The list reloads when `packages.list` changes.
 //!
 //! Each app shows whether it runs (`running`): its Launch button reads "Launching…" until
@@ -115,6 +115,8 @@ pub struct AppsPage {
     selected: Option<String>,
     access: settings::AccessLog,
     languages: Vec<String>,
+    /// Its domains and the other apps', for its Open by default section.
+    links: crate::open_by_default::Links,
     search: Entity<InputState>,
     output: Option<Output>,
     runs: Runs,
@@ -177,6 +179,7 @@ impl AppsPage {
             selected: None,
             access: settings::AccessLog::default(),
             languages: Vec::new(),
+            links: Default::default(),
             prefix,
             search,
             output: None,
@@ -198,7 +201,35 @@ impl AppsPage {
         self.access = settings::AccessLog::load(&settings::access_log_path(&self.prefix.root))
             .unwrap_or_default();
         self.languages = crate::language::supported(&self.prefix.app_dir(package));
+        self.read_links(package);
         cx.notify();
+    }
+
+    fn read_links(&mut self, package: &str) {
+        self.links = crate::open_by_default::Links::read(&self.prefix, package, &self.packages);
+    }
+
+    /// "Check again": asks the sites of all of `package`'s domains again.
+    fn check_links(&mut self, package: &str, cx: &mut Context<Self>) {
+        if self.running() {
+            return;
+        }
+        let app_dir = self.prefix.app_dir(package);
+        if let Err(e) = crate::open_by_default::make_due(&app_dir) {
+            eprintln!("hub: {package}: marking its domains due failed: {e}");
+        }
+        eprintln!("hub: {package}: checking its links");
+        let label = self
+            .packages
+            .iter()
+            .find(|p| p.name == package)
+            .map_or(package, |p| p.label.as_str())
+            .to_owned();
+        self.run_cli(
+            format!("Checking the links of {label}…"),
+            vec!["verify-links".into(), package.to_owned()],
+            cx,
+        );
     }
 
     /// Back to the list from an app's page.
@@ -220,6 +251,9 @@ impl AppsPage {
     fn set_packages(&mut self, packages: Vec<Package>, cx: &mut Context<Self>) {
         eprintln!("hub: packages.list reloaded ({} apps)", packages.len());
         self.packages = packages;
+        if let Some(package) = self.selected.clone() {
+            self.read_links(&package);
+        }
         self.refresh_runs(cx);
         cx.notify();
     }
@@ -324,6 +358,10 @@ impl AppsPage {
                 return;
             };
             _ = this.update(cx, |p, cx| {
+                // A check of links changed the open app's domain states.
+                if let Some(package) = p.selected.clone() {
+                    p.read_links(&package);
+                }
                 if let Some(out) = &mut p.output {
                     out.outcome = outcome;
                     out.status = Some(shown.into());
@@ -717,6 +755,18 @@ impl AppsPage {
                 cx,
             ))
             .child(self.window_size.clone())
+        })
+        // Add-ons too: an add-on's activities open links.
+        .children({
+            let package = p.name.clone();
+            crate::open_by_default::section(
+                &self.prefs,
+                &p.name,
+                &self.links,
+                &self.packages,
+                cx.listener(move |this, _, _, cx| this.check_links(&package, cx)),
+                cx,
+            )
         })
         .children(crate::links::app_links(&p.name, &self.packages, cx))
         .children(documents::given(&self.prefs, &p.name, cx))
