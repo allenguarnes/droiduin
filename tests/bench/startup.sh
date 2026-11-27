@@ -10,15 +10,17 @@
 #   gpu_ms      the GPU renderer's setup (droiduin: renderer ... (init N ms)), off the
 #               first frame's path
 # Warm (default): launched until the app's AOT cache exists first (as tests/bench/memory.sh),
-# what every launch after the first sees. --cold removes the cache before each launch: the
-# first launch after an install (which already translated the app).
+# what every launch after the second sees. --cold removes the cache and the note of a first run
+# before each launch: the first launch after an install (which already translated the app),
+# which maps the framework's shared base archive (built beforehand). --second removes only the
+# cache: the launch that records it.
 #
 # Variants run interleaved, launch by launch, so a loaded machine slows them alike:
 # --variant NAME=DIR[,FRAMEWORK] (repeatable) takes droiduin and wl-inject from DIR and the
 # framework from FRAMEWORK (default target/framework); each variant installs into its own
 # prefix. Without one, the release build is variant "current".
 #
-#   tests/bench/startup.sh [--gpu] [--cold] [--runs N] [--variant NAME=DIR[,FW]]... <apk|pkg|calc>...
+#   tests/bench/startup.sh [--gpu] [--cold|--second] [--runs N] [--variant NAME=DIR[,FW]]... <apk|pkg|calc>...
 #
 # A package name runs target/apks/compat/<pkg>_*.apk (see tests/compat/survey.sh), a directory
 # (ending in /) installs its APKs together (a base APK and its splits); calc builds
@@ -31,12 +33,13 @@ while [ $# -gt 0 ]; do
     case $1 in
         --gpu) renderer=gles2; shift ;;
         --cold) cold=1; shift ;;
+        --second) cold=2; shift ;;
         --runs) runs=$2; shift 2 ;;
         --variant) variants="$variants $2"; shift 2 ;;
         *) break ;;
     esac
 done
-[ $# -gt 0 ] || { echo "usage: $0 [--gpu] [--cold] [--runs N] [--variant NAME=DIR[,FW]]... <apk|pkg|calc>..." >&2; exit 2; }
+[ $# -gt 0 ] || { echo "usage: $0 [--gpu] [--cold|--second] [--runs N] [--variant NAME=DIR[,FW]]... <apk|pkg|calc>..." >&2; exit 2; }
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 [ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
@@ -46,7 +49,8 @@ if [ -z "$variants" ]; then
 fi
 base=$PWD/target/bench/startup
 mode=warm
-[ -n "$cold" ] && mode=cold
+[ "$cold" = 1 ] && mode=cold
+[ "$cold" = 2 ] && mode=second
 
 # launch <bin> <fw> <dir> <pkg> <log>: one launch, ended once its first frame is on screen.
 launch() {
@@ -107,11 +111,18 @@ for target in "$@"; do
             grep -q "recording the AOT cache\|no AOT cache yet" "$3/warm.log" || break
         done
     }
-    [ -n "$cold" ] || each warm "$name"
+    [ "$cold" = 1 ] || each warm "$name"
+    # The shared base archive of each variant's framework (a binary without it fails here).
+    base() {
+        timeout 120 "$1/droiduin" aot-base "${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")}" \
+            "$2" > /dev/null 2>&1 || true
+    }
+    [ -z "$cold" ] || each base "$name"
     n=1
     while [ $n -le "$runs" ]; do
         one() {
             [ -z "$cold" ] || rm -f "$3/prefix/data/app/$4"/aot-*.aot
+            [ "$cold" != 1 ] || rm -f "$3/prefix/data/app/$4"/aot.first
             log=$3/$mode-$n.log
             launch "$1" "$2" "$3" "$4" "$log"
             [ -n "$cold" ] || grep -q '(AOT cache)' "$log" || echo "W: $name $5 run $n: no AOT cache" >&2
