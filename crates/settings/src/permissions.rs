@@ -35,6 +35,8 @@
 //! window = "ratio:16:9"
 //! max_heap = "2048"
 //! full_logs_until = "1800000000"
+//! open_links = "false"
+//! link_hosts = "example.com,*.example.org"
 //! ```
 //!
 //! Permissions are handled per [`Group`], AOSP's runtime permission groups
@@ -58,7 +60,10 @@
 //! user's [`WindowPresets`] ([`crate::window`]). `max_heap` is the app's memory limit in MB
 //! ([`crate::heap`]; none: [`heap::DEFAULT_MB`]), read at launch. `full_logs_until` is when the
 //! app's full logs turn themselves off (Unix seconds; [`crate::full_logs_on`]), read at
-//! launch. Quoted keys
+//! launch. `open_links` and `link_hosts` are the app's "Open by default" choices (Android's
+//! `DomainVerificationUserState`): `open_links = "false"` stops it from opening web links at
+//! all (`isLinkHandlingAllowed`), and `link_hosts` are the declared web hosts the user lets it
+//! open without verification (`DOMAIN_STATE_SELECTED`). Quoted keys
 //! starting with `/` in an app's table are the files and folders it keeps from the file
 //! chooser ([`crate::documents`]).
 //!
@@ -399,6 +404,10 @@ pub struct AppPermissions {
     pub max_heap: Option<u32>,
     /// When its full logs turn off (Unix seconds); `None`: off ([`crate::full_logs_on`]).
     pub full_logs_until: Option<u64>,
+    /// "Open supported links" is off: no web link opens in it.
+    pub links_off: bool,
+    /// The web hosts the user chose it for ("Open by default"), lower case.
+    pub link_hosts: Vec<String>,
 }
 
 /// The runtime permissions of one prefix.
@@ -487,6 +496,14 @@ impl Permissions {
             .entry(package.to_owned())
             .or_default()
             .full_logs_until = until;
+    }
+
+    /// Whether `package` may open web links ("Open supported links"), and the hosts the user
+    /// chose it for.
+    pub fn link_handling(&self, package: &str) -> (bool, &[String]) {
+        self.apps
+            .get(package)
+            .map_or((true, &[][..]), |a| (!a.links_off, &a.link_hosts[..]))
     }
 
     /// How `package`'s window may be sized: its own mode, else the default mode (which is
@@ -650,6 +667,14 @@ impl Permissions {
                             .filter(|mb| *mb != heap::DEFAULT_MB && heap::CHOICES_MB.contains(mb));
                     } else if key == "full_logs_until" {
                         app.full_logs_until = value.parse().ok();
+                    } else if key == "open_links" {
+                        app.links_off = value == "false";
+                    } else if key == "link_hosts" {
+                        app.link_hosts = value
+                            .split(',')
+                            .filter(|h| !h.is_empty())
+                            .map(str::to_ascii_lowercase)
+                            .collect();
                     } else if key == "locales" {
                         app.locales = parse_locale_tags(&value).unwrap_or_default();
                     } else if key == "locale_config" {
@@ -743,6 +768,8 @@ impl Permissions {
                 && app.window.is_none()
                 && app.max_heap.is_none()
                 && app.full_logs_until.is_none()
+                && !app.links_off
+                && app.link_hosts.is_empty()
             {
                 continue;
             }
@@ -777,6 +804,12 @@ impl Permissions {
             }
             if let Some(until) = app.full_logs_until {
                 let _ = writeln!(out, "full_logs_until = \"{until}\"");
+            }
+            if app.links_off {
+                out.push_str("open_links = \"false\"\n");
+            }
+            if !app.link_hosts.is_empty() {
+                let _ = writeln!(out, "link_hosts = \"{}\"", app.link_hosts.join(","));
             }
             for d in &app.documents {
                 push_quoted(&mut out, &d.path.to_string_lossy());
@@ -1090,6 +1123,11 @@ mod tests {
         p.apps.entry("org.x".into()).or_default().window = Some(SizeMode::Ratio(16, 9));
         p.set_max_heap("org.x", 2048);
         p.set_full_logs_until("org.x", Some(1_800_000_000));
+        p.apps.entry("org.x".into()).or_default().links_off = true;
+        p.apps
+            .entry("com.example.maps".into())
+            .or_default()
+            .link_hosts = vec!["maps.example".into(), "*.example.org".into()];
         p.persist_document(
             "org.x",
             DocumentGrant {
