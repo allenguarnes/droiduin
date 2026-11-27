@@ -222,8 +222,7 @@ impl Decor {
         }
     }
 
-    /// Takes a configure's decoration mode (`drawn`), state and capabilities.
-    /// Takes a configure: `client_mode` is its decoration mode.
+    /// Takes a configure: `client_mode` is its decoration mode, then its state and capabilities.
     pub(super) fn configure(
         &mut self,
         client_mode: bool,
