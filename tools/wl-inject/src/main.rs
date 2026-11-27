@@ -8,6 +8,10 @@
 //! wl-inject [--size WxH] [--scale S] [--renderer R] [--script FILE | --step CMD...] [--log FILE] -- APP...
 //! ```
 //!
+//! `--script -` reads steps from stdin as they arrive, for walking an app by hand (a FIFO
+//! kept open by the caller); a failing step is reported and the session goes on, until
+//! stdin ends or the app exits.
+//!
 //! cage renders with pixman (CPU) unless `--renderer` names another wlroots renderer:
 //! `gles2` or `vulkan` run cage's headless output on the GPU, so it accepts dmabufs.
 //!
@@ -36,6 +40,8 @@ struct Args {
     scale: Option<f64>,
     renderer: &'static str,
     script: String,
+    /// `--script -`: steps come from stdin as they arrive.
+    live: bool,
     log: Option<PathBuf>,
     app: Vec<String>,
 }
@@ -46,6 +52,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         scale: None,
         renderer: "pixman",
         script: String::new(),
+        live: false,
         log: None,
         app: Vec::new(),
     };
@@ -87,7 +94,11 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         if !a.script.is_empty() {
             return Err("--script and --step are exclusive".into());
         }
-        a.script = std::fs::read_to_string(&f).map_err(|e| format!("{f}: {e}"))?;
+        if f == "-" {
+            a.live = true;
+        } else {
+            a.script = std::fs::read_to_string(&f).map_err(|e| format!("{f}: {e}"))?;
+        }
     }
     if a.app.is_empty() {
         return Err(USAGE.into());
@@ -116,17 +127,52 @@ fn run() -> Result<(), String> {
     let steps = script::parse(&args.script)?;
     let cage = Cage::spawn(&args.app, args.renderer, args.log.as_deref())?;
     let mut s = Session::start(cage, args.size, args.scale)?;
+    if args.live {
+        return run_live(&mut s, args.log.as_deref());
+    }
     for line in &steps {
-        eprintln!("wl-inject: {}", line.text);
-        run_step(&mut s, &line.step, args.log.as_deref())
-            .and_then(|()| match line.step {
-                // They send nothing, and the app may be gone after them.
-                Step::WaitExit(_) | Step::WaitLog(..) => Ok(()),
-                _ => s.sync(),
-            })
-            .map_err(|e| format!("line {}: {}: {e}", line.number, line.text))?;
+        run_line(&mut s, line, args.log.as_deref())?;
     }
     Ok(())
+}
+
+fn run_line(s: &mut Session, line: &script::Line, log: Option<&Path>) -> Result<(), String> {
+    eprintln!("wl-inject: {}", line.text);
+    run_step(s, &line.step, log)
+        .and_then(|()| match line.step {
+            // They send nothing, and the app may be gone after them.
+            Step::WaitExit(_) | Step::WaitLog(..) => Ok(()),
+            _ => s.sync(),
+        })
+        .map_err(|e| format!("line {}: {}: {e}", line.number, line.text))
+}
+
+/// Runs steps from stdin as they arrive, keeping the session pumped in between.
+fn run_live(s: &mut Session, log: Option<&Path>) -> Result<(), String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    loop {
+        match rx.try_recv() {
+            Ok(text) => match script::parse(&text) {
+                Ok(lines) => {
+                    for line in &lines {
+                        if let Err(e) = run_line(s, line, log) {
+                            eprintln!("wl-inject: {e}");
+                        }
+                    }
+                }
+                Err(e) => eprintln!("wl-inject: {e}"),
+            },
+            Err(std::sync::mpsc::TryRecvError::Empty) => s.sleep(Duration::from_millis(50))?,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => return Ok(()),
+        }
+    }
 }
 
 fn run_step(s: &mut Session, step: &Step, log: Option<&Path>) -> Result<(), String> {
