@@ -41,6 +41,12 @@ public final class ContextImpl extends Context {
     private boolean mUiContext;
     /** The tag {@link #createAttributionContext} gave this context, else null. */
     private String mAttributionTag;
+    /**
+     * Preference files by name (AOSP {@code mSharedPrefsPaths}): apps look their preferences
+     * up by name on every read (Fossify's configs do), and the path took a string and two
+     * {@code File}s each time.
+     */
+    private final java.util.HashMap<String, File> mSharedPrefsPaths = new java.util.HashMap<>();
 
     ContextImpl(String packageName, String apkPath, File dataDir, ClassLoader classLoader,
             Looper mainLooper, SharedResources resources) {
@@ -207,7 +213,14 @@ public final class ContextImpl extends Context {
 
     /** {@code <data>/shared_prefs/<name>.xml}; a null name is "null", as on Android. */
     private File getSharedPreferencesPath(String name) {
-        return new File(new File(mDataDir, "shared_prefs"), name + ".xml");
+        synchronized (mSharedPrefsPaths) {
+            File file = mSharedPrefsPaths.get(name);
+            if (file == null) {
+                file = new File(new File(mDataDir, "shared_prefs"), name + ".xml");
+                mSharedPrefsPaths.put(name, file);
+            }
+            return file;
+        }
     }
 
     /**
