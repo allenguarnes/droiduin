@@ -66,8 +66,14 @@ public class Build {
     public static String getRadioVersion() {
         return null;
     }
+    /**
+     * Refused, as Android refuses every app without the privileged phone-state permission
+     * since API 29 (no app here holds it); callers catch the SecurityException and go on
+     * without a serial number.
+     */
     public static String getSerial() {
-        throw new droiduin.NotImplemented("android.os.Build#getSerial()");
+        throw new SecurityException("getSerial: The user " + android.os.Process.myUid()
+                + " does not meet the requirements to access device identifiers.");
     }
     public static class Partition {
         public static final String PARTITION_NAME_SYSTEM = "system";

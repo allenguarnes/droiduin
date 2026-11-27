@@ -72,6 +72,14 @@ public final class Display {
     public int getFlags() {
         return 0;
     }
+    /**
+     * AOSP's hidden {@code getType()} (unsupported, but reachable by apps: Google's device
+     * check calls it through JNI): a built-in display ({@code TYPE_INTERNAL}).
+     */
+    @droiduin.Internal
+    public int getType() {
+        return 1;
+    }
     public android.view.Display.HdrCapabilities getHdrCapabilities() {
         return new HdrCapabilities();
     }

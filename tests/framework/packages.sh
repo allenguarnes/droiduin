@@ -4,6 +4,8 @@
 # - platform (in the refused step): the platform package "android", a system package of the
 #   system uid with one platform certificate that matches only itself (this app is unsigned:
 #   SIGNATURE_SECOND_NOT_SIGNED);
+# - checksums (in the refused step): requestChecksums of the app's own APK gives the SHA-256
+#   and MD5 of the installed file, off the main thread, and refuses an unknown package;
 # - refused (sandboxed, no "install unknown apps" access): getPackageArchiveInfo of its
 #   plugin APK (meta-data, features, label, signers), the host refusing an install that goes
 #   around the session, and a session commit that reports STATUS_PENDING_USER_ACTION with
@@ -78,6 +80,7 @@ check() { # check <name> <want> <got>
 
 check refused "D/Packages: platform android sdk=true release=true system=true uid=1000 packageUid=1000 label=Android System
 D/Packages: platform signatures=1 same=true self=0 app=-2 byUid=-2 forUid=[android]
+D/Packages: checksums null:2:$(md5sum "$t/prefix/data/app/$pkg/base.apk" | cut -d' ' -f1) null:8:$(sha256sum "$t/prefix/data/app/$pkg/base.apk" | cut -d' ' -f1) installer=null main=false unknown=NameNotFound
 D/Packages: archive $ext 1.4.3 code=3 class=.Hello nsfw=0 features=[$pkg.extension]
 D/Packages: archive paths source=true public=true lib=null label=Packages Test: Hello icon=true
 D/Packages: archive signing scheme=one signers=1 signatures=1 same=true
