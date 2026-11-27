@@ -6,9 +6,10 @@ import java.net.UnknownHostException;
 
 /**
  * Logging to stderr, one {@code P/Tag: message} line per message line, where {@code P} is the
- * priority letter as in logcat ({@code V D I W E F}). Every priority is written, as logcat
- * stores every priority; {@link #isLoggable} reports Android's default level, {@link #INFO}
- * ({@link #DEBUG} with detailed logs on), which libraries check before debug output.
+ * priority letter as in logcat ({@code V D I W E F}); each message is also kept for the app's
+ * own {@code logcat}. Every priority is written, as logcat stores every priority;
+ * {@link #isLoggable} reports Android's default level, {@link #INFO} ({@link #DEBUG} with
+ * detailed logs on), which libraries check before debug output.
  */
 public final class Log {
     public static final int VERBOSE = 2;
@@ -136,8 +137,25 @@ public final class Log {
         } while (start < len);
         String text = out.toString();
         System.err.print(text);
+        record(priority, tag, msg);
         return text.length();
     }
+
+    /** Whether the natives that keep lines for the app's {@code logcat} are bound. */
+    private static volatile boolean sRecording = true;
+
+    /** Keeps the line for the app's own {@code logcat} ({@code droiduin.runtime.Logcat}). */
+    private static void record(int priority, String tag, String msg) {
+        if (sRecording) {
+            try {
+                nRecord(priority, tag, msg);
+            } catch (UnsatisfiedLinkError e) {
+                sRecording = false; // no natives (the class path without droiduin's)
+            }
+        }
+    }
+
+    private static native void nRecord(int priority, String tag, String msg);
 
     private static String withTrace(String msg, Throwable tr) {
         return msg + '\n' + getStackTraceString(tr);

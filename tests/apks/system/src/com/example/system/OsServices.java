@@ -126,6 +126,7 @@ final class OsServices {
                 + " readOnly=" + readOnly + " copy=" + copy.mapReadOnly().getInt(0));
         copy.close();
         absent(context);
+        logcat();
     }
 
     /** The authenticator this app declares; never bound here. */
@@ -208,12 +209,6 @@ final class OsServices {
                 (android.hardware.usb.UsbManager) context.getSystemService(Context.USB_SERVICE);
         android.nfc.NfcManager nfc =
                 (android.nfc.NfcManager) context.getSystemService(Context.NFC_SERVICE);
-        // Crash reporters attach `logcat -d` output to their reports.
-        Process logcat = Runtime.getRuntime().exec("logcat -d -t 100");
-        int logcatBytes = 0;
-        while (logcat.getInputStream().read() >= 0) {
-            logcatBytes++;
-        }
         android.view.View view = new android.view.View(context);
         android.view.ScrollCaptureTarget target = new android.view.ScrollCaptureTarget(view,
                 new android.graphics.Rect(0, 0, 10, 10), new android.graphics.Point(1, 2),
@@ -257,9 +252,55 @@ final class OsServices {
                 + android.net.sip.SipManager.newInstance(context)
                 + " identity=" + android.security.identity.IdentityCredentialStore
                         .getInstance(context)
-                + " logcat=" + logcat.waitFor() + "," + logcatBytes
                 + " scroll=" + target.getHint() + "," + target.getScrollBounds().width() + ","
                 + (target.getContainingView() == view));
+    }
+
+    /**
+     * {@code logcat} as crash reporters and log viewers run it: the process's own lines in
+     * logcat's formats, filtered by tag, level, buffer and pid; a bad option; following.
+     */
+    static void logcat() throws Exception {
+        String pid = String.valueOf(android.os.Process.myPid());
+        Log.i("SysLogcat", "first\nsecond");
+        Log.d("SysLogcat", "quiet");
+        Log.w("SysOther", "other");
+        Runtime rt = Runtime.getRuntime();
+        String brief = output(rt.exec("logcat -d -v brief SysLogcat:I *:S"))
+                .replaceAll("\\( *" + pid + "\\)", "(pid)");
+        String time = output(new ProcessBuilder("/system/bin/logcat", "-d", "-v", "time", "-t",
+                "1", "-s", "SysOther").start())
+                .replaceAll("\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d\\.\\d{3} ", "<time> ")
+                .replaceAll("\\( *" + pid + "\\)", "(pid)");
+        String otherPid = output(rt.exec(new String[] {"logcat", "-d", "--pid=1", "-s", "SysOther"}));
+        String crash = output(rt.exec("logcat -d -b crash"));
+        Process bad = rt.exec("logcat -x");
+        String badErr = readAll(bad.getErrorStream()).trim();
+        // Following: lines logged after the start arrive; -m ends it.
+        Process follow = rt.exec("logcat -v tag -m 2 SysFollow *:S");
+        Log.i("SysFollow", "a");
+        Log.e("SysFollow", "b");
+        String followed = output(follow);
+        Process forever = rt.exec("logcat SysNever:V *:S");
+        forever.destroy();
+        Log.d(MainActivity.TAG, "osServices logcat brief=" + brief + " time=" + time
+                + " otherPid=" + otherPid + " crash=" + crash + " bad=" + bad.waitFor() + ","
+                + badErr + " follow=" + followed + " destroyed=" + forever.waitFor() + ","
+                + forever.getInputStream().read());
+    }
+
+    /** A process's output, its lines joined with {@code |}, then its exit status. */
+    private static String output(Process p) throws Exception {
+        return readAll(p.getInputStream()).replace('\n', '|') + p.waitFor();
+    }
+
+    private static String readAll(java.io.InputStream in) throws Exception {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
+        for (int n; (n = in.read(buf)) >= 0; ) {
+            out.write(buf, 0, n);
+        }
+        return out.toString("UTF-8");
     }
 
     /** {@code <extra>} tags of an XML resource into a Bundle (Resources.parseBundleExtras). */

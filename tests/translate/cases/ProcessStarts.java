@@ -4,7 +4,7 @@
 // `droiduin exec-native`. Programs that are not ELF files there, here PATH lookups and a
 // shell script inside the library directory (absolute and relative to the working
 // directory), run unchanged, as do the errors; tests/framework/ndk.sh runs an executable.
-//@runtime ProcessLauncher
+//@runtime ProcessLauncher Logcat
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
