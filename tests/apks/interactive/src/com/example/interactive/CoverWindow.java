@@ -2,6 +2,7 @@ package com.example.interactive;
 
 import android.app.Activity;
 import android.text.Editable;
+import android.text.InputType;
 import android.text.TextWatcher;
 import android.util.Log;
 import android.view.Gravity;
@@ -16,7 +17,8 @@ import android.widget.FrameLayout;
  * {@code interactive.cover}: a full-size application window over the Activity, added through
  * the WindowManager as Telegram adds its photo viewer and story editor (tag {@code Cover}).
  * With the value {@code alt} it has Telegram's photo viewer attributes (type 99,
- * {@code FLAG_ALT_FOCUSABLE_IM}), else {@code FLAG_NOT_FOCUSABLE}. The window is blue with an
+ * {@code FLAG_ALT_FOCUSABLE_IM}) and its story editor's EditText setup (an input type of a bare
+ * flag, class {@code TYPE_NULL}, which still takes typed keys), else {@code FLAG_NOT_FOCUSABLE}. The window is blue with an
  * EditText across its top; the Edit button (content 20,200, 160x80) clears the flag with
  * {@code updateViewLayout} and focuses the EditText, whose text is logged; the Close view
  * (content 240,200, 160x80) removes the window on its press, before the release; the Hide
@@ -32,6 +34,9 @@ final class CoverWindow {
         root.setBackgroundColor(0xff3050a0);
         final EditText edit = new EditText(activity);
         edit.setBackgroundColor(0xffffffff);
+        if (alt) {
+            edit.setInputType(InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        }
         edit.addTextChangedListener(new TextWatcher() {
             @Override
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
