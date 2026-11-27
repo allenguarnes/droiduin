@@ -542,7 +542,7 @@ impl Broker {
                 caller.package
             );
         }
-        self.am_schedule(
+        self.am_schedule_for(
             &package,
             Outgoing {
                 code: SCHEDULE_ACCOUNT_SESSION,
@@ -550,6 +550,7 @@ impl Broker {
                 payload: Some(payload),
                 binding: None,
             },
+            caller.conn,
         );
         int_reply(RESULT_OK)
     }

@@ -150,7 +150,7 @@ impl Broker {
         self.am_grant_intent(caller, &package, &intent);
         let mut head = Writer::new();
         head.string(Some(&class));
-        self.am_schedule(
+        self.am_schedule_for(
             &proc,
             Outgoing {
                 code: SCHEDULE_START_SERVICE,
@@ -158,6 +158,7 @@ impl Broker {
                 payload: Some(payload),
                 binding: None,
             },
+            caller.conn,
         );
         let mut w = Writer::new();
         w.int(RESULT_OK).string(Some(&package)).string(Some(&class));
@@ -287,11 +288,11 @@ impl Broker {
             self.am_release(payload);
             return;
         };
-        let proc = b.proc.clone();
+        let (proc, client) = (b.proc.clone(), b.client);
         let mut head = Writer::new();
         write_id(&mut head, id);
         head.string(Some(&b.component));
-        self.am_schedule(
+        self.am_schedule_for(
             &proc,
             Outgoing {
                 code: SCHEDULE_BIND_SERVICE,
@@ -299,6 +300,7 @@ impl Broker {
                 payload: Some(payload),
                 binding: Some(id),
             },
+            client,
         );
     }
 

@@ -134,8 +134,8 @@ pub(crate) struct Broker {
     nodes: Table<Node>,
     txns: Table<Txn>,
     services: HashMap<String, Id>,
-    /// The display environment of the latest connection that had one: for apps started
-    /// for a caller without a display of its own (an app the broker started headless).
+    /// The display environment of the latest connection that had one: the default for apps
+    /// started for no connection (`am`). A headless connection's never replaces it.
     display: Vec<(String, String)>,
     /// The next connection's virtual pid ([`protocol::FIRST_VIRTUAL_PID`] and up).
     next_pid: u32,
