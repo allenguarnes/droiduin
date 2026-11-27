@@ -5,7 +5,8 @@
 #
 # Run 1 (mode 3000): Launch in the list reads "Launching…" until the app's first
 # frame, then the app runs and finishes by itself: the hub says running, then
-# stopped, and the exit record says status 0.
+# stopped (once the window is gone: the run, its prefix's first, is still writing
+# the AOT cache), and the exit record, written when it ends, says status 0.
 # Run 2 (mode crash): the app throws on start: the hub says crashed with the
 # exception, never running; its page shows why and the log's crash part.
 # Run 3 (no mode): an app started outside the hub (headless, by this script)
@@ -73,6 +74,11 @@ wait 300
 screenshot $root/stopped.png
 EOF
 run_hub clean
+i=0
+until [ -f "$data/.droiduin_exit" ] || [ $i -ge 200 ]; do
+    i=$((i + 1))
+    sleep 0.05
+done
 grep -qx 'status 0' "$data/.droiduin_exit" || fail "no clean exit recorded"
 
 echo crash > "$data/files/mode"

@@ -14,7 +14,10 @@
 //! its write side); the reply is a line of text, then end of stream.
 //!
 //! The primary writes its pid into the lock file ([`holder`] reads it back, checked against
-//! the process's open files), for a forced stop that finds the primary unresponsive.
+//! the process's open files), for a forced stop that finds the primary unresponsive. A primary
+//! that is ending (its windows gone, taking no more messages, but still holding the lock while
+//! its exit work runs) adds a second line, `ending` ([`Primary::set_ending`], read by
+//! [`ending`]), so what shows apps as running can follow what the user sees.
 
 use std::{
     fs::{self, File},
@@ -33,6 +36,8 @@ use std::{
 
 /// How long a later process waits for the primary to listen and reply.
 const WAIT: Duration = Duration::from_secs(10);
+/// The lock file's line after the pid while the primary is ending.
+const ENDING: &[u8] = b"ending\n";
 
 /// How [`claim`] went.
 pub enum Instance {
@@ -44,7 +49,9 @@ pub enum Instance {
 
 /// The primary's lock and listening socket.
 pub struct Primary {
-    _lock: File,
+    lock: File,
+    /// The length of the lock file's pid line.
+    pid_line: u64,
     listener: UnixListener,
 }
 
@@ -71,7 +78,8 @@ pub fn claim(dir: &Path, name: &str, message: &[String]) -> io::Result<Instance>
                 // Who holds it, for `holder`.
                 let mut lock = lock;
                 lock.set_len(0)?;
-                writeln!(lock, "{}", std::process::id())?;
+                let pid_line = format!("{}\n", std::process::id());
+                lock.write_all(pid_line.as_bytes())?;
                 // A socket left by a primary that ended is stale.
                 match fs::remove_file(&sock) {
                     Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
@@ -80,7 +88,8 @@ pub fn claim(dir: &Path, name: &str, message: &[String]) -> io::Result<Instance>
                 let listener = UnixListener::bind(&sock)?;
                 fs::set_permissions(&sock, fs::Permissions::from_mode(0o600))?;
                 return Ok(Instance::Primary(Primary {
-                    _lock: lock,
+                    lock,
+                    pid_line: pid_line.len() as u64,
                     listener,
                 }));
             }
@@ -108,6 +117,16 @@ pub fn running(dir: &Path, name: &str) -> bool {
         .is_ok_and(|lock| matches!(lock.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
 }
 
+/// Whether the primary holding `<dir>/<name>` says it is ending ([`Primary::set_ending`]);
+/// false when no one holds it.
+pub fn ending(dir: &Path, name: &str) -> bool {
+    let Ok(text) = fs::read(dir.join(format!("{name}.lock"))) else {
+        return false;
+    };
+    let rest = text.splitn(2, |&b| b == b'\n').nth(1).unwrap_or_default();
+    rest == ENDING && running(dir, name)
+}
+
 /// Hands `message` to the primary of `<dir>/<name>`, if one listens, and returns its reply,
 /// waiting at most `timeout` for it; never becomes the primary.
 pub fn send(dir: &Path, name: &str, message: &[String], timeout: Duration) -> io::Result<String> {
@@ -123,7 +142,8 @@ pub fn holder(dir: &Path, name: &str) -> Option<i32> {
     if !running(dir, name) {
         return None;
     }
-    let pid: i32 = fs::read_to_string(&path).ok()?.trim().parse().ok()?;
+    let text = fs::read_to_string(&path).ok()?;
+    let pid: i32 = text.lines().next()?.trim().parse().ok()?;
     let lock = fs::canonicalize(&path).ok()?;
     let has_it = fs::read_dir(format!("/proc/{pid}/fd"))
         .ok()?
@@ -155,6 +175,17 @@ fn forward_within(sock: &str, message: &[String], timeout: Duration) -> io::Resu
 }
 
 impl Primary {
+    /// Says whether this primary is ending (see the module docs): every process sharing the
+    /// lock (a forked child holds it too) writes the same file.
+    pub fn set_ending(&self, ending: bool) -> io::Result<()> {
+        use std::os::unix::fs::FileExt as _;
+        self.lock.set_len(self.pid_line)?;
+        if ending {
+            self.lock.write_all_at(ENDING, self.pid_line)?;
+        }
+        Ok(())
+    }
+
     /// Waits for the next message. A connection that sends a malformed message (not UTF-8)
     /// or not all of it within the wait of a later process is an error; the caller goes on
     /// accepting.
@@ -231,6 +262,15 @@ mod tests {
         assert!(running(&dir, "app"));
         // The holder is this process, which has the lock file open.
         assert_eq!(holder(&dir, "app"), Some(std::process::id() as i32));
+        // Ending, and back (twice: the mark is not added again), with the holder kept.
+        assert!(!ending(&dir, "app"));
+        primary.set_ending(true).unwrap();
+        primary.set_ending(true).unwrap();
+        assert!(ending(&dir, "app"));
+        assert_eq!(holder(&dir, "app"), Some(std::process::id() as i32));
+        primary.set_ending(false).unwrap();
+        assert!(!ending(&dir, "app"));
+        primary.set_ending(true).unwrap();
         let server = thread::spawn(move || {
             let request = primary.accept().unwrap();
             let got = request.message.clone();
@@ -243,6 +283,7 @@ mod tests {
             Instance::Primary(_) => panic!("second claim is a primary"),
         }
         assert_eq!(server.join().unwrap(), message);
+        assert!(!ending(&dir, "app"), "not ending once released");
         assert_eq!(holder(&dir, "app"), None, "released with the primary");
         fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }

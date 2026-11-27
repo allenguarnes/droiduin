@@ -1,7 +1,8 @@
 //! Whether each app runs: launching from the hub (until its first window is on screen or the
 //! launch ends), running (its instance lock is held, however it started: the hub, the app
-//! menu, another app; `prefix::instance`), or crashed the last time it ran, with why
-//! (`prefix::last_exit`, recorded by the run that started it).
+//! menu, another app; `prefix::instance`, unless it is ending: its windows gone, its exit
+//! work still running, as for the run that records the AOT cache), or crashed the last time
+//! it ran, with why (`prefix::last_exit`, recorded by the run that started it).
 //!
 //! The states refresh every [`REFRESH`]: per app, one lock tried and one `stat` of its exit
 //! record. A launch from the hub is watched closer, by a thread that reaps its `droiduin run`
@@ -91,7 +92,7 @@ impl Runs {
             if tracked.is_some_and(|t| t.state == State::Launching) {
                 continue;
             }
-            if self.prefix.running(package) {
+            if running(&self.prefix, package) {
                 changed |= self.set(package, State::Running);
                 continue;
             }
@@ -122,7 +123,7 @@ impl Runs {
         let state = match event {
             Launch::Shown => State::Running,
             // A launch handed to the running app, or one whose app still runs.
-            Launch::Ended(..) if self.prefix.running(package) => State::Running,
+            Launch::Ended(..) if running(&self.prefix, package) => State::Running,
             Launch::Ended(status, error) => {
                 let path = self.prefix.last_exit(package);
                 let fresh = fs::metadata(&path)
@@ -167,6 +168,11 @@ impl Runs {
         tracked.state = state;
         true
     }
+}
+
+/// Whether `package` runs as the user sees it: its process is there and not ending.
+fn running(prefix: &Prefix, package: &str) -> bool {
+    prefix.running(package) && !prefix.ending(package)
 }
 
 /// The state the exit record at `path` gives, `None` without one.

@@ -603,6 +603,15 @@ impl Supervisor<'_> {
             "I/droiduin: process {} (pid {pid}) exited with {}",
             self.names[i], self.status
         );
+        // The main process marked the app as ending (`launch::stop_serving`); other processes
+        // go on, and the supervisor takes launches again.
+        if i == 0
+            && let Some(l) = self.listener
+            && self.children.iter().any(Option::is_some)
+            && let Err(e) = l.set_ending(false)
+        {
+            eprintln!("W/droiduin: the app shows as stopped while it runs: {e}");
+        }
     }
 
     /// Handles every queued request; `Some` in a newly forked app process.
