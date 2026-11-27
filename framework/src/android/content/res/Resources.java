@@ -393,8 +393,8 @@ public class Resources {
     }
     /**
      * As AOSP: appends the loaders not added yet; their values take precedence over the APKs'.
-     * The loaders belong to this Resources' AssetManager, so other Resources sharing it (an
-     * app's activities share the application's) see them too.
+     * The loaders belong to this Resources' AssetManager; an Activity's Resources start with
+     * the application's ({@link #addLoadersOf}).
      */
     public void addLoaders(android.content.res.loader.ResourcesLoader... p0) {
         synchronized (mLoaderLock) {
@@ -413,6 +413,19 @@ public class Resources {
             for (int i = old.size(); i < next.size(); i++) {
                 next.get(i).registerOnProvidersChangedCallback(this, mLoaderCallbacks);
             }
+        }
+    }
+
+    /**
+     * Adds {@code source}'s loaders: as AOSP's {@code ContextImpl.createActivityContext}, an
+     * Activity's Resources start with the application's loaders.
+     */
+    @droiduin.Internal
+    public void addLoadersOf(Resources source) {
+        java.util.List<android.content.res.loader.ResourcesLoader> loaders =
+                source.mAssets.getLoaders();
+        if (!loaders.isEmpty()) {
+            addLoaders(loaders.toArray(new android.content.res.loader.ResourcesLoader[0]));
         }
     }
 
@@ -983,10 +996,18 @@ public class Resources {
         return mClassLoader;
     }
 
+    /**
+     * As AOSP ResourcesImpl.updateConfiguration: {@code p0}'s defined fields are merged in
+     * ({@code updateFrom}), so a partial configuration (an app's {@code new Configuration()}
+     * with only a locale) keeps night mode, font scale and the screen's fields.
+     */
     private void applyConfiguration(Configuration p0, android.util.DisplayMetrics p1) {
         synchronized (mLock) {
             if (p0 != null) {
-                mConfiguration.setTo(p0);
+                mConfiguration.updateFrom(p0);
+                if (mConfiguration.getLocales().isEmpty()) {
+                    mConfiguration.setLocales(android.os.LocaleList.getDefault());
+                }
             }
             if (p1 != null) {
                 mMetrics.setTo(p1);

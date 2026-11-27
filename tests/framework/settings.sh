@@ -4,7 +4,10 @@
 # clock. The settings test APK (Theme.DeviceDefault.DayNight) logs what it sees:
 #   1. headless snapshot: night uiMode, fontScale 1.3, system_accent1_500 equal to
 #      settings::Palette's (from the settings dump example), Settings.System.TIME_12_24,
-#      System writes allowed and Global writes denied; the snapshot's corner is dark. The
+#      System writes allowed and Global writes denied; the snapshot's corner is dark. A
+#      locale-only Resources.updateConfiguration (as YouTube sets its language) keeps night
+#      mode and font scale, UiModeManager says MODE_NIGHT_YES, and the Activity setting its
+#      own Resources to not-night (as YouTube does) leaves the application's night. The
 #      desktop's input method (droiduin.ime) as apps see it: Settings.Secure's default and
 #      enabled input method and subtype keys (read-only), InputMethodManager's lists, current
 #      info and en_US keyboard subtype, queryIntentServices(android.view.InputMethod) with
@@ -66,6 +69,8 @@ target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 \
 want="D/Settings: create night=true fontScale=1.3 locales=en-US accent1_500=$dark_accent"
 grep -q "^$want .* time_12_24=24 is24=true ui_night_mode=2$" "$log" \
     || fail "want '$want ... time_12_24=24 is24=true ui_night_mode=2'" "$log"
+grep -q '^D/Settings: partial update night=true fontScale=1.3 manager=2 activity=false app=true$' "$log" \
+    || fail "night mode lost: a locale-only Resources.updateConfiguration, or the Activity's own" "$log"
 grep -q '^D/Settings: put system=true read=7$' "$log" || fail "System put" "$log"
 grep -q '^D/Settings: put global denied$' "$log" || fail "Global put not denied" "$log"
 grep -q 'droiduin_test = "7"' "$store" || fail "System put not in the store" "$log"
@@ -117,6 +122,8 @@ wait $pid 2> /dev/null || true
 
 grep -q '^I/Launcher: Relaunching com.example.settings/.MainActivity for config changes 0x80000200$' \
     "$log" || fail "no relaunch for uiMode + assets" "$log"
+grep -q '^D/Settings: partial update night=false fontScale=1.3 manager=1 activity=false app=false$' "$log" \
+    || fail "after the change, the API's night mode is not light" "$log"
 light=$(grep '^D/Settings: create night=false' "$log")
 case $light in
     *"accent1_500=$light_accent "*"bg=#ffe"*|*"accent1_500=$light_accent "*"bg=#fff"*) ;;
