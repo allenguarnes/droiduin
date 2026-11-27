@@ -28,6 +28,14 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/provider/CloudMediaProvider.java    frameworks/base core/java/android/provider/CloudMediaProvider.java
   framework/src/android/provider/CloudMediaProviderContract.java  frameworks/base core/java/android/provider/CloudMediaProviderContract.java
   framework/src/dalvik/system/VMStack.java                  libcore dalvik/src/main/java/dalvik/system/VMStack.java
+  framework/src/android/content/AbstractThreadedSyncAdapter.java   frameworks/base core/java/android/content/AbstractThreadedSyncAdapter.java
+  framework/src/android/content/SyncResult.java                    frameworks/base core/java/android/content/SyncResult.java
+  framework/src/android/content/SyncStats.java                     frameworks/base core/java/android/content/SyncStats.java
+  framework/src/android/content/SyncInfo.java                      frameworks/base core/java/android/content/SyncInfo.java
+  framework/src/android/content/SyncAdapterType.java               frameworks/base core/java/android/content/SyncAdapterType.java
+  framework/src/android/content/PeriodicSync.java                  frameworks/base core/java/android/content/PeriodicSync.java
+  framework/src/android/content/SyncRequest.java                   frameworks/base core/java/android/content/SyncRequest.java
+  framework/src/android/content/SyncContext.java                   frameworks/base core/java/android/content/SyncContext.java
   framework/src/android/os/Looper.java                      frameworks/base core/java/android/os/Looper.java
   framework/src/android/os/Handler.java                     frameworks/base core/java/android/os/Handler.java
   framework/src/android/os/Message.java                     frameworks/base core/java/android/os/Message.java
