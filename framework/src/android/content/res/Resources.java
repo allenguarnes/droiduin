@@ -983,10 +983,18 @@ public class Resources {
         return mClassLoader;
     }
 
+    /**
+     * As AOSP ResourcesImpl.updateConfiguration: {@code p0}'s defined fields are merged in
+     * ({@code updateFrom}), so a partial configuration (an app's {@code new Configuration()}
+     * with only a locale) keeps night mode, font scale and the screen's fields.
+     */
     private void applyConfiguration(Configuration p0, android.util.DisplayMetrics p1) {
         synchronized (mLock) {
             if (p0 != null) {
-                mConfiguration.setTo(p0);
+                mConfiguration.updateFrom(p0);
+                if (mConfiguration.getLocales().isEmpty()) {
+                    mConfiguration.setLocales(android.os.LocaleList.getDefault());
+                }
             }
             if (p1 != null) {
                 mMetrics.setTo(p1);

@@ -130,8 +130,10 @@ public final class Configuration implements java.lang.Comparable<android.content
     private static final int GRAMMATICAL_GENDER_UNDEFINED = -1;
     /** Hidden in Android: the screen layout needs compatibility mode. */
     private static final int SCREENLAYOUT_COMPAT_NEEDED = 0x10000000;
+    /** As AOSP ({@code unset()}): the defaults, font scale undefined (0). */
     public Configuration() {
         setToDefaults();
+        fontScale = 0;
     }
     public Configuration(android.content.res.Configuration p0) {
         setTo(p0);
