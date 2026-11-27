@@ -93,8 +93,12 @@ use super::{
 /// Longest wait for the previous commit's frame callback, or for a buffer the compositor still
 /// holds: one 60 Hz frame and some slack.
 const FRAME_TIMEOUT: Duration = Duration::from_millis(20);
-/// The same wait in a hidden window.
+/// The same wait in a hidden window; also how often a TextureView's producer may swap while
+/// every window of the app is hidden.
 const HIDDEN_FRAME_TIMEOUT: Duration = Duration::from_secs(1);
+/// Every toplevel of the app is hidden (`visibility`): TextureView producers, whose surfaces
+/// belong to no window here, slow down too.
+static APP_HIDDEN: AtomicBool = AtomicBool::new(false);
 /// The one shown, one committed but not yet taken, and one to draw into.
 const BUFFERS: usize = 3;
 /// No presentation time set for the next frame.
@@ -387,13 +391,25 @@ impl Subsurface {
         self.hidden.store(hidden, Ordering::Release);
     }
 
-    /// The longest wait for a frame callback or a released buffer.
-    fn frame_timeout(&self) -> Duration {
-        if self.hidden.load(Ordering::Acquire) {
+    /// Every toplevel of the app is hidden, or not any more.
+    pub(super) fn set_app_hidden(hidden: bool) {
+        APP_HIDDEN.store(hidden, Ordering::Release);
+    }
+
+    /// The time between frames of a producer paced to `visible` while its frames show:
+    /// [`HIDDEN_FRAME_TIMEOUT`] while nothing shows them.
+    pub fn frame_interval(&self, visible: Duration) -> Duration {
+        if self.is_hidden() {
             HIDDEN_FRAME_TIMEOUT
         } else {
-            FRAME_TIMEOUT
+            visible
         }
+    }
+
+    /// Whether nothing shows this surface's frames: its window is hidden, or for a
+    /// TextureView's surface, every window of the app.
+    fn is_hidden(&self) -> bool {
+        self.hidden.load(Ordering::Acquire) || (self.texture && APP_HIDDEN.load(Ordering::Acquire))
     }
 
     /// Whether headless EGL swaps are paced to the display rate.
@@ -508,9 +524,13 @@ impl Subsurface {
         };
         let queue = io.queue.as_mut().expect("wl subsurface has a queue");
         match pacing {
-            Pacing::Display => wait(wl, queue, &mut io.events, self.frame_timeout(), |e| {
-                !e.frame_pending
-            })?,
+            Pacing::Display => wait(
+                wl,
+                queue,
+                &mut io.events,
+                self.frame_interval(FRAME_TIMEOUT),
+                |e| !e.frame_pending,
+            )?,
             // Only takes in the releases that have arrived.
             Pacing::Mailbox => wait(wl, queue, &mut io.events, Duration::ZERO, |_| false)?,
         }
@@ -529,9 +549,13 @@ impl Subsurface {
         };
         let free = |e: &Events| e.busy.iter().position(|b| !b);
         if free(&io.events).is_none() {
-            wait(wl, queue, &mut io.events, self.frame_timeout(), |e| {
-                free(e).is_some()
-            })?;
+            wait(
+                wl,
+                queue,
+                &mut io.events,
+                self.frame_interval(FRAME_TIMEOUT),
+                |e| free(e).is_some(),
+            )?;
         }
         let Some(i) = free(&io.events) else {
             return Ok(false);
@@ -613,9 +637,13 @@ impl Subsurface {
         });
         if paced && !self.dead.load(Ordering::Acquire) {
             let queue = io.queue.as_mut().expect("wl subsurface has a queue");
-            if let Err(e) = wait(wl, queue, &mut io.events, self.frame_timeout(), |e| {
-                !e.frame_pending
-            }) {
+            if let Err(e) = wait(
+                wl,
+                queue,
+                &mut io.events,
+                self.frame_interval(FRAME_TIMEOUT),
+                |e| !e.frame_pending,
+            ) {
                 eprintln!("W/droiduin: surface frame wait: {e}");
             }
             wl.surface.frame(&wl.qh, ());

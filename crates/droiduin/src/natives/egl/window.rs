@@ -314,7 +314,9 @@ pub(in crate::natives) fn swap(env: &mut JNIEnv, dpy: usize, surface: usize) -> 
         && plan.sub.is_paced()
         && let Some(last) = plan.last_swap
     {
-        std::thread::sleep(HEADLESS_FRAME.saturating_sub(last.elapsed()));
+        // A hidden app's TextureView: about one frame a second.
+        let frame = plan.sub.frame_interval(HEADLESS_FRAME);
+        std::thread::sleep(frame.saturating_sub(last.elapsed()));
     }
     let ok = swap();
     if let Some((dpy, config)) = plan.resize {

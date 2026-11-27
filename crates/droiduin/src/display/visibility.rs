@@ -7,7 +7,8 @@
 //! frame clock waits for them). A change is reported as [`Event::Visibility`] (the framework
 //! stops the window's Activities, as Android does for an app in the background), and the
 //! window's SurfaceView producers wait for frame callbacks with a long timeout instead of
-//! ticking at the display rate ([`Subsurface::set_hidden`]).
+//! ticking at the display rate ([`Subsurface::set_hidden`]); TextureView producers slow down
+//! while every toplevel is hidden ([`Subsurface::set_app_hidden`]).
 //!
 //! Spec: xdg-shell (`xdg_toplevel.state.suspended`), wayland.xml (`wl_surface.enter`/`leave`).
 
@@ -60,6 +61,12 @@ impl State {
                 false => eprintln!("I/droiduin: window {id}: visible"),
             }
         }
+        let all_hidden = self
+            .windows
+            .iter()
+            .flatten()
+            .all(|w| w.hidden || !matches!(w.shell, Shell::Toplevel(_)));
+        Subsurface::set_app_hidden(all_hidden);
         self.events.push_back(Event::Visibility {
             window: id,
             visible: !hidden,
