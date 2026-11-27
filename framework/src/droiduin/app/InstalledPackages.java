@@ -10,7 +10,8 @@ package droiduin.app;
  * signer certificates, and installs and uninstalls for its {@link
  * android.content.pm.PackageInstaller} and {@link Uninstaller}, which the host checks (the
  * app's "install unknown apps" access; it uninstalls only packages the app installed), and
- * its own App Link states ({@link #linkStates}).
+ * its own App Link states ({@link #linkStates}), and a package's install-time translation
+ * ({@link #installedCode}).
  */
 public final class InstalledPackages {
     private InstalledPackages() {}
@@ -115,7 +116,19 @@ public final class InstalledPackages {
         return nativeLinkStates(packageName, hosts);
     }
 
+    /**
+     * Installed package {@code apk}'s (its base APK's) install-time translation: its jar, or
+     * "" when that is not current (a translator update the package has not been translated
+     * for yet), then the file names of the shared library jars beside framework.jar it was
+     * translated with; null when it has none.
+     */
+    static String[] installedCode(String apk) {
+        return nativeInstalledCode(apk);
+    }
+
     private static native String[] nativeVisible(String ownApk);
+
+    private static native String[] nativeInstalledCode(String apk);
 
     private static native int[] nativeLinkStates(String packageName, String[] hosts);
 

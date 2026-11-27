@@ -20,7 +20,9 @@
 //!
 //! Installed apps' desktop entries are then rewritten by the installed binary
 //! (`desktop-entry`), so they pick up this version's launch options, and the apps' logs are
-//! brought in line with this version's (`app_log::tidy`).
+//! brought in line with this version's (`app_log::tidy`). microG's packages are translated
+//! again for a new translator (`translate-installed`): other apps load microG's code from
+//! that translation.
 //!
 //! The framework comes from `--framework <dir>`, else `../framework` beside this binary
 //! (`target/framework` for a cargo build). Every file is written under a temporary name and
@@ -174,6 +176,22 @@ pub fn run(args: &[String]) -> Result<()> {
         eprintln!("droiduin: media encoders were not probed: {e}");
     }
     restart_background(&prefix);
+    // Other apps load microG's code (Google's dynamite modules) from its install-time
+    // translation: redone now for a new translator, before an app waits for it.
+    for package in packages::read(&prefix.packages_list()).unwrap_or_default() {
+        if !prefix::microg::PACKAGES.contains(&package.name.as_str()) {
+            continue;
+        }
+        let translated = Command::new(&droiduin)
+            .args(["translate-installed", &package.name])
+            .status();
+        if !matches!(translated, Ok(s) if s.success()) {
+            eprintln!(
+                "droiduin: {} was not translated for this version: it is when it next runs",
+                package.name
+            );
+        }
+    }
     // Detached: apps launched meanwhile start without it.
     let base = crate::jvm::find_java_home().and_then(|java_home| {
         crate::cds::base::build_in_background(&java_home, &framework).map_err(Into::into)

@@ -170,6 +170,8 @@ fn main() {
         // Internal: `consent` starts it for a permission prompt or the account chooser.
         Some("system-dialog") => display::system_dialog::run(&args[1..]),
         Some("translate") => translate::run(&args[1..]),
+        // Internal: `setup` runs it for microG's packages.
+        Some("translate-installed") => install::translate_installed(&args[1..]),
         Some("uninstall") => install::uninstall(&args[1..]),
         // Internal: droiduin-system runs it when an app's App Link checks are due.
         Some("verify-links") => app_links::verify_due(&args[1..]),

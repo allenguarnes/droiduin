@@ -14,8 +14,10 @@
 # - install (sandboxed, with the access, twice: the second run sees the plugin from launch):
 #   the commit installs the plugin (no desktop entry), PACKAGE_ADDED arrives, the plugin is
 #   visible with its installer, found by feature among the installed packages, its class
-#   loads (from its install-time jar) through PathClassLoader and createPackageContext, and
-#   the unrelated app stays invisible; the installer is recorded in packages.list (an older
+#   loads through PathClassLoader (translated again for the app's loader, then cached: its
+#   install-time jar missed its host's class, which that loader may have) and
+#   createPackageContext (from its install-time jar all the same, as other apps load microG's
+#   code, with the shared library it uses), and the unrelated app stays invisible; the installer is recorded in packages.list (an older
 #   version's installer file in the app dir moves there on the next install);
 # - reinstall (sandboxed): in one run, the plugin uninstalled, then installed again through a
 #   session, visible with its resources (the sandbox host binds its new app dir in);
@@ -67,7 +69,8 @@ step() {
     }
     echo "$log" >> "$t/$1.log"
     echo "$log" | grep -e '^D/Packages: ' -e '^E/Packages: ' -e '^I/droiduin: dex load' \
-        | sed -e 's/ [0-9]* us$//' -e "s|$t|<t>|" || true
+        | sed -e 's/ [0-9]* us$//' -e 's/ cold, .*/ cold/' -e "s|$t|<t>|" \
+            -e 's|dex2class/v[0-9]*/[0-9a-f]*\.jar|dex2class/<key>.jar|' || true
 }
 check() { # check <name> <want> <got>
     if [ "$2" != "$3" ]; then
@@ -92,27 +95,31 @@ D/Packages: status -1 confirm=android.content.pm.action.CONFIRM_INSTALL session=
 D/Packages: status 3 after=false sessions=0" "$(step refused)"
 
 printf '[app."%s"]\ninstall_packages = "true"\n' "$pkg" >> "$t/prefix/data/system/permissions.toml"
-installed="D/Packages: canInstall=true
+# installed <cold|cached,>: the install step's lines, the PathClassLoader's translation
+# made or found.
+installed() {
+    echo "D/Packages: canInstall=true
 D/Packages: session names=[ext.apk] info=true
 D/Packages: status 0 $ext session=true
 D/Packages: event android.intent.action.PACKAGE_ADDED package:$ext
 D/Packages: installed $ext 1.4.3 label=Packages Test: Hello installer=$pkg lib=true sameSigner=true
 D/Packages: extensions [$ext:.Hello] unrelated=false
-I/droiduin: dex load <t>/prefix/data/app/$ext/classes.jar installed,
+I/droiduin: dex load <t>/prefix/data/data/$pkg/code_cache/dex2class/<key>.jar $1
 D/Packages: load hello app from the extension
 I/droiduin: dex load <t>/prefix/data/app/$ext/classes.jar installed,
-D/Packages: context $ext hello app from the extension label=Packages Test: Hello
+D/Packages: context $ext hello app from the extension label=Packages Test: Hello http=HTTP/1.1
 D/Packages: context withoutIgnoreSecurity=SecurityException unrelated=NameNotFound"
-check install "$installed" "$(step install)"
+}
+check install "$(installed cold)" "$(step install)"
 # The installer is recorded in packages.list, which every sandbox reads, not in the plugin's
 # app dir (which may not be bound in yet when the app looks).
 list="$t/prefix/data/system/packages.list"
-check "plugin files" "base.apk classes.jar classes.jar.stamp components locales signatures installer=$pkg" \
+check "plugin files" "base.apk classes.jar classes.jar.lock classes.jar.partial classes.jar.stamp components locales signatures installer=$pkg" \
     "$(ls "$t/prefix/data/app/$ext" | tr '\n' ' ')installer=$(grep "^$ext	" "$list" | cut -f7)"
 check "no desktop entry" "" "$(ls "$t/xdg-data/applications" | grep "$ext" || true)"
 check "not runnable" "droiduin: $ext: no launcher activity: it is not an app" \
     "$($d run "$ext" 2>&1 || true)"
-check "install again" "$installed" "$(step install)"
+check "install again" "$(installed cached,)" "$(step install)"
 # As an older version left it: no installer column, an installer file in the app dir. The
 # next install (here the user's, through the CLI) moves it into packages.list.
 sed -i "s/^\($ext	.*\)	$pkg\$/\1/" "$list"
@@ -244,7 +251,7 @@ D/Packages: uninstall 0 event=android.intent.action.PACKAGE_REMOVED package:$ext
     "$(DROIDUIN_NO_USERNS=1 step uninstall)"
 check "uninstalled" "" "$(grep "^$ext	" "$t/prefix/data/system/packages.list" || true)"
 
-check "install for delete" "$installed" "$(step install)"
+check "install for delete" "$(installed cached,)" "$(step install)"
 # The 420x900 output at density 1: the confirmation's Cancel at (282,500) and OK at
 # (348,500); "Not allowed"'s OK at (359,510).
 cat > "$t/delete.steps" <<STEPS

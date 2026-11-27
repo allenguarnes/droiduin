@@ -232,18 +232,57 @@ final class PackageRecord {
     /**
      * A loader of the package's code under the framework (Android's boot class path), made
      * once: {@code createPackageContext} with {@code CONTEXT_INCLUDE_CODE}. Making it may
-     * translate the package's code, seconds for microG's, so it holds a lock of its own: the
-     * record's would keep other threads from the package's manifest meanwhile (Maps' main
-     * thread waited on a {@code getPackageInfo} of microG while its Cronet loader was made).
+     * translate the package's code ({@link #newCodeLoader}), seconds for microG's, so it
+     * holds a lock of its own: the record's would keep other threads from the package's
+     * manifest meanwhile (Maps' main thread waited on a {@code getPackageInfo} of microG while
+     * its Cronet loader was made).
      */
     ClassLoader codeLoader() {
         String libs = app().nativeLibraryDir;
         synchronized (mCodeLoaderLock) {
             if (mCodeLoader == null) {
-                mCodeLoader = new dalvik.system.PathClassLoader(resources.apkPath(), libs, null);
+                mCodeLoader = newCodeLoader(libs);
             }
             return mCodeLoader;
         }
+    }
+
+    /**
+     * The package's code as Android loads it for another app: a loader of its APK under one of
+     * the shared libraries it uses (if any) under the framework, native libraries from
+     * {@code libraryDir}. An installed package's loader reads the package's install-time jar,
+     * even one that used classes it couldn't see ({@code classes.jar.partial}): the
+     * translation saw what this loader sees. So every app that loads the package's code
+     * this way (microG's: Google's client libraries do, to reach its dynamite loader) shares
+     * that one translation. Only one not yet translated for this translator version is
+     * translated here, for this app.
+     */
+    private ClassLoader newCodeLoader(String libraryDir) {
+        String apk = resources.apkPath();
+        String[] code = kind == Kind.INSTALLED ? InstalledPackages.installedCode(apk) : null;
+        if (code == null) {
+            return new dalvik.system.PathClassLoader(apk, libraryDir, null);
+        }
+        ClassLoader parent = ContextImpl.class.getClassLoader();
+        if (code.length > 1) {
+            // Beside framework.jar, as framework-res.apk is.
+            File framework = new File(System.getProperty("droiduin.framework_res", ""))
+                    .getAbsoluteFile().getParentFile();
+            java.net.URL[] jars = new java.net.URL[code.length - 1];
+            for (int i = 1; i < code.length; i++) {
+                try {
+                    jars[i - 1] = new File(framework, code[i]).toURI().toURL();
+                } catch (java.net.MalformedURLException e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+            parent = new java.net.URLClassLoader(packageName + ":libraries", jars, parent);
+        }
+        if (code[0].isEmpty()) {
+            return new dalvik.system.PathClassLoader(apk, libraryDir, parent);
+        }
+        return new AppClassLoader(packageName, new File(code[0]), new File(apk), libraryDir,
+                parent);
     }
 
     List<ManifestInfo.ActivityEntry> activities() {

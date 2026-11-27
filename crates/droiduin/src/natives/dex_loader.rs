@@ -4,11 +4,13 @@
 //!
 //! An installed package's `base.apk` loaded alone (an app loading its plugin's code) uses
 //! the package's install-time jar when that is current and was translated with every class
-//! it uses at hand (no `classes.jar.partial`, see `crate::translate::AppJar`). Otherwise the
-//! jar is cached as `<cache dir>/<key>.jar`, the key a hash of the translator version
-//! and the inputs' content (for a zip, the size and CRC-32 of each `classes*.dex`; for a
-//! bare dex or a buffer, its bytes), so a second load of the same code is a jar read.
-//! Classes the dex files do not define are looked up through the new loader's parent.
+//! it uses at hand (no `classes.jar.partial`, see `crate::translate::AppJar`), or when the
+//! package is a Droiduin component (microG: see [`installed_jar`]). Otherwise the jar is
+//! cached as `<cache dir>/v<translator version>/<key>.jar`, the key a hash of the inputs'
+//! content (for a zip, the size and CRC-32 of each `classes*.dex`; for a bare dex or a
+//! buffer, its bytes), so a second load of the same code is a jar read; the first load in a
+//! process removes other translator versions' jars. Classes the dex files do not define are
+//! looked up through the new loader's parent.
 
 use std::{
     ffi::c_void,
@@ -16,7 +18,10 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     ptr,
-    sync::atomic::{AtomicU32, Ordering::Relaxed},
+    sync::{
+        Once,
+        atomic::{AtomicU32, Ordering::Relaxed},
+    },
     time::Instant,
 };
 
@@ -165,6 +170,7 @@ fn cached_jar(
     host: impl FnOnce() -> JvmClassInfo,
 ) -> Result<PathBuf> {
     let t0 = Instant::now();
+    let dir = &version_dir(dir);
     if let [Input::File(apk)] = inputs
         && let Some(jar) = installed_jar(apk)
     {
@@ -222,18 +228,65 @@ fn cached_jar(
 
 /// The install-time jar of `apk` when it is an installed package's `base.apk` and the jar is
 /// current and complete (one translated with shared libraries is not: this loader's parents
-/// decide what it sees).
+/// decide what it sees). The package's own code loader in other apps takes a partial one too
+/// (`natives::packages`).
+///
+/// A Droiduin component's (microG's, installed by the hub's Components page) is taken
+/// whatever this loader's parent, so the apps that load its code share one translation
+/// instead of 38,000 classes and 120 MB each. Inexact, knowingly: microG's dynamite loader
+/// (`DynamiteContextFactory`) puts the calling app's classes under it, and 35 of microG's
+/// classes would translate differently seeing them: 33 of Cronet's (`org.chromium.net.impl`,
+/// `org.chromium.net.urlconnection`, which use the app's `org.chromium.net` API classes, missing
+/// at install) and volley's `BaseHttpStack` and `HttpClientStack` (translated with
+/// org.apache.http.legacy, which the app may lack). Logged once per process, to trace a
+/// Cronet problem back here. Exact per-class retranslation would need the translator to
+/// record which classes each class's translation asked about.
 fn installed_jar(apk: &Path) -> Option<PathBuf> {
-    let dir = apk
-        .parent()
-        .filter(|_| apk.file_name().is_some_and(|n| n == "base.apk"))?;
-    let jar = AppJar::check(apk, dir, &[]).ok().filter(|j| j.current)?;
-    (!jar.path.with_extension("jar.partial").exists()).then_some(jar.path)
+    let jar = AppJar::installed(apk).filter(|j| j.current)?;
+    if !jar.partial && jar.libraries.is_empty() {
+        return Some(jar.path);
+    }
+    let package = apk.parent()?.file_name()?.to_str()?;
+    let prefix = prefix::Prefix::from_env().ok()?;
+    let installer = crate::visibility::installer(&prefix, package).ok()??;
+    if installer != prefix::microg::INSTALLER {
+        return None;
+    }
+    static LOGGED: Once = Once::new();
+    LOGGED.call_once(|| {
+        eprintln!(
+            "I/droiduin: dex load {}: component {package}'s install-time jar, for loaders of any \
+             parent (its Cronet and volley classes don't see the app's own)",
+            jar.path.display()
+        )
+    });
+    Some(jar.path)
 }
 
-/// The cache key of `inputs`: a hash of the translator version and each input's content.
+/// `dir`'s subdirectory for this translator version. The first call in a process removes
+/// everything else in `dir`: other versions' jars, which no loader of this version reads.
+fn version_dir(dir: &Path) -> PathBuf {
+    let name = format!("v{TRANSLATOR_VERSION}");
+    static PRUNED: Once = Once::new();
+    PRUNED.call_once(|| {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            if entry.file_name() == name.as_str() {
+                continue;
+            }
+            let path = entry.path();
+            let _ = match entry.file_type().is_ok_and(|t| t.is_dir()) {
+                true => fs::remove_dir_all(&path),
+                false => fs::remove_file(&path),
+            };
+        }
+    });
+    dir.join(name)
+}
+
+/// The cache key of `inputs`: a hash of each input's content (the translator version names
+/// the directory, [`version_dir`]).
 fn key(inputs: &[Input]) -> Result<u64> {
-    let mut id = format!("translator={TRANSLATOR_VERSION}\n").into_bytes();
+    let mut id = Vec::new();
     for input in inputs {
         match input {
             Input::Bytes(bytes) => digest(&mut id, bytes),

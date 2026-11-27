@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds build/packages.apk and build/ext.apk with SDK build-tools only (no Gradle): the app
 # of tests/framework/packages.sh and its plugin (ext/: no launcher activity, a feature and
-# meta-data naming its one class, as a manga reader's extension has), which the app carries
+# meta-data naming its class, as a manga reader's extension has; a shared library and a host
+# class it lacks, as microG has), which the app carries
 # as assets/ext.apk. Also build/source.apk (source/), a Mihon source extension for
 # tests/compat/mihon.sh, compiled against stand-ins of the Mihon and Kotlin types it uses
 # (source/stubs/, left out of the APK: Mihon's class loader has the real ones). The plugin
@@ -16,13 +17,18 @@ bt=$sdk/build-tools/${BUILD_TOOLS:-36.0.0}
 jar=$sdk/platforms/${PLATFORM:-android-37.0}/android.jar
 out=build
 
-rm -rf "$out" && mkdir -p "$out/ext/classes" "$out/classes" "$out/assets"
+http=$sdk/platforms/${PLATFORM:-android-37.0}/optional/org.apache.http.legacy.jar
+rm -rf "$out" && mkdir -p "$out/ext/classes" "$out/ext/stubs" "$out/classes" "$out/assets"
 "$bt/aapt2" compile --dir ext/res -o "$out/ext/res.zip"
 "$bt/aapt2" link -I "$jar" --manifest ext/AndroidManifest.xml \
     --min-sdk-version 24 --target-sdk-version 35 --version-code 3 --version-name 1.4.3 \
     -o "$out/ext/ext.apk" "$out/ext/res.zip"
-javac --release 8 -Xlint:-options -cp "$jar" -d "$out/ext/classes" $(find ext/src -name '*.java')
-"$bt/d8" --lib "$jar" --min-api 24 --output "$out/ext" $(find "$out/ext/classes" -name '*.class')
+# Its host class (ext/stubs) is left out of the APK.
+javac --release 8 -Xlint:-options -cp "$jar" -d "$out/ext/stubs" $(find ext/stubs -name '*.java')
+javac --release 8 -Xlint:-options -cp "$jar:$http:$out/ext/stubs" -d "$out/ext/classes" \
+    $(find ext/src -name '*.java')
+"$bt/d8" --lib "$jar" --lib "$http" --lib "$out/ext/stubs" --min-api 24 --output "$out/ext" \
+    $(find "$out/ext/classes" -name '*.class')
 (cd "$out/ext" && zip -q ext.apk classes.dex)
 keys=../../../target/test-keys
 if [ ! -f "$keys/packages-ext.p12" ]; then
