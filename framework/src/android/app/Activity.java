@@ -882,7 +882,12 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     }
     public void onTopResumedActivityChanged(boolean p0) {
     }
-    public boolean onTouchEvent(android.view.MotionEvent p0) {
+    public boolean onTouchEvent(android.view.MotionEvent event) {
+        // AOSP: a floating window that closes on a touch outside finishes its activity.
+        if (mWindow.shouldCloseOnTouch(this, event)) {
+            finish();
+            return true;
+        }
         return false;
     }
     public boolean onTrackballEvent(android.view.MotionEvent p0) {
