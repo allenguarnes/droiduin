@@ -68,6 +68,8 @@ pub enum Event {
     },
     /// Keyboard focus changed (Android `onWindowFocusChanged`).
     Focus { window: WindowId, focused: bool },
+    /// A toplevel was hidden (suspended, or on no output) or shown again (`visibility`).
+    Visibility { window: WindowId, visible: bool },
     /// An output was added, changed or removed, or a window entered one: modes may differ.
     Outputs,
     /// Another client set the selection (clipboard); read it through a `Selection`.
@@ -106,6 +108,7 @@ impl Event {
             | Event::TouchCancel { window }
             | Event::Key { window, .. }
             | Event::Focus { window, .. }
+            | Event::Visibility { window, .. }
             | Event::TextInput { window, .. }
             | Event::Back { window }
             | Event::AppInfo { window } => Some(window),

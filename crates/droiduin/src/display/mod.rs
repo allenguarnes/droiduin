@@ -77,6 +77,7 @@ mod render;
 mod sizing;
 mod subsurface;
 mod text_input;
+mod visibility;
 mod window;
 
 use std::{
@@ -250,6 +251,12 @@ struct Win {
     floating: bool,
     /// The output the surface entered last, if it is still on it.
     output: Option<wl_output::WlOutput>,
+    /// A toplevel's `suspended` state; whether its surface ever entered an output; whether
+    /// it was last reported hidden; and its SurfaceView surfaces (`visibility`).
+    suspended: bool,
+    entered: bool,
+    hidden: bool,
+    subsurfaces: visibility::Subsurfaces,
     /// Keeps the screen awake while the surface is visible (`idle`).
     idle_inhibitor: Option<ZwpIdleInhibitorV1>,
     /// A popup's surface insets around its content, px: left, top, right, bottom.
@@ -666,6 +673,10 @@ impl Display {
             maximized: false,
             floating: false,
             output: None,
+            suspended: false,
+            entered: false,
+            hidden: false,
+            subsurfaces: Vec::new(),
             idle_inhibitor: None,
             insets: [0; 4],
             pos: (0, 0),
@@ -1124,6 +1135,7 @@ impl CompositorHandler for State {
         {
             w.output = Some(output.clone());
             self.events.push_back(Event::Outputs);
+            self.update_visibility(id);
         }
     }
 
@@ -1139,6 +1151,9 @@ impl CompositorHandler for State {
             && w.output.as_ref() == Some(output)
         {
             w.output = None;
+        }
+        if let Some(id) = self.window_of(surface) {
+            self.update_visibility(id);
         }
     }
 }
@@ -1161,10 +1176,18 @@ impl WindowHandler for State {
         let Some(id) = self.window_of(window.wl_surface()) else {
             return;
         };
+        let Some(w) = self.win_mut(id) else {
+            return;
+        };
+        w.suspended = configure
+            .state
+            .contains(smithay_client_toolkit::reexports::csd_frame::WindowState::SUSPENDED);
+        let scale_known = w.scale_known;
+        self.update_visibility(id);
         let Some(w) = self.win(id) else {
             return;
         };
-        let guess = (!w.scale_known).then(|| self.scale_guess());
+        let guess = (!scale_known).then(|| self.scale_guess());
         if w.overlay {
             self.configure_overlay(id, &configure, guess);
             return;

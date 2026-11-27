@@ -192,7 +192,7 @@ impl Session {
         };
         s.queue.roundtrip(&mut s.state).map_err(wl_err)?;
         if size.is_some() || scale.is_some() {
-            s.configure_output(size, scale)?;
+            s.configure_output(true, size, scale)?;
         }
         s.cage.release()?;
         s.wait_until("the app to map a toplevel", MAP_TIMEOUT, |st| st.mapped)?;
@@ -201,15 +201,21 @@ impl Session {
 
     /// Changes the output mode to `w`x`h` pixels; the app's window follows.
     pub fn resize(&mut self, w: i32, h: i32) -> Result<(), String> {
-        self.configure_output(Some((w, h)), None)
+        self.configure_output(true, Some((w, h)), None)
     }
 
     pub fn set_scale(&mut self, scale: f64) -> Result<(), String> {
-        self.configure_output(None, Some(scale))
+        self.configure_output(true, None, Some(scale))
+    }
+
+    /// Enables or disables the output (off: nothing on screen, no frame callbacks).
+    pub fn set_output(&mut self, on: bool) -> Result<(), String> {
+        self.configure_output(on, None, None)
     }
 
     fn configure_output(
         &mut self,
+        on: bool,
         size: Option<(i32, i32)>,
         scale: Option<f64>,
     ) -> Result<(), String> {
@@ -228,12 +234,16 @@ impl Session {
             &self.qh,
             (),
         );
-        let ch = config.enable_head(head, &self.qh, ());
-        if let Some((w, h)) = size {
-            ch.set_custom_mode(w, h, 0);
-        }
-        if let Some(scale) = scale {
-            ch.set_scale(scale);
+        if on {
+            let ch = config.enable_head(head, &self.qh, ());
+            if let Some((w, h)) = size {
+                ch.set_custom_mode(w, h, 0);
+            }
+            if let Some(scale) = scale {
+                ch.set_scale(scale);
+            }
+        } else {
+            config.disable_head(head);
         }
         config.apply();
         self.wait_until("output configuration", EVENT_TIMEOUT, |st| {

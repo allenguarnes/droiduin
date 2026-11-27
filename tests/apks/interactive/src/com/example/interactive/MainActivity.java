@@ -61,7 +61,7 @@ import android.widget.TextView;
  * {@code interactive.overlay}, the Activity starts {@link OverlayService}, which shows an
  * overlay window and finishes the Activity (tag {@code Overlay}). With
  * {@code interactive.cover}, a full-size window covers the Activity once it is shown
- * ({@link CoverWindow}).
+ * ({@link CoverWindow}). Stops and restarts are logged (tag {@code Life}).
  */
 public class MainActivity extends Activity {
     private TextView status;
@@ -760,5 +760,17 @@ public class MainActivity extends Activity {
         }
         status.setText("Typed: " + typed);
         return true;
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        Log.d("Life", "stop");
+    }
+
+    @Override
+    protected void onRestart() {
+        super.onRestart();
+        Log.d("Life", "restart");
     }
 }
