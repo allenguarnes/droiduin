@@ -1,14 +1,18 @@
 //! The "not responding" prompt in a toplevel of its own, for a window the user closed and
 //! that is hidden while its app tears down (see the parent module): made, configured and
 //! drawn on the watchdog's queue, the card centered in [`prompt::ALONE_SIZE`] or in the size
-//! the compositor gives it. Closing it is Wait.
+//! the compositor gives it. It asks for focus with an xdg-activation token
+//! ([`Watch::activate_alone`]). Closing it is Wait.
 
 use smithay_client_toolkit::reexports::protocols::{
     wp::viewporter::client::wp_viewport::WpViewport,
-    xdg::shell::client::{
-        xdg_surface::{self, XdgSurface},
-        xdg_toplevel::{self, XdgToplevel},
-        xdg_wm_base::{self, XdgWmBase},
+    xdg::{
+        activation::v1::client::xdg_activation_token_v1::{self, XdgActivationTokenV1},
+        shell::client::{
+            xdg_surface::{self, XdgSurface},
+            xdg_toplevel::{self, XdgToplevel},
+            xdg_wm_base::{self, XdgWmBase},
+        },
     },
 };
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, protocol::wl_surface::WlSurface};
@@ -68,6 +72,7 @@ impl Watch {
             .as_ref()
             .map(|v| v.get_viewport(&surface, &self.qh, ()));
         surface.commit();
+        self.activate_alone(&p.app_id);
         log_shown(window, reason);
         let old = p.shown.replace(Shown {
             window,
@@ -86,6 +91,24 @@ impl Watch {
         if let Some(s) = old {
             s.destroy(&p.windows);
         }
+    }
+
+    /// Asks for an activation token for the prompt's own toplevel, for the last button press
+    /// (the Close click, mostly): the compositor sends it, and [`XdgActivationTokenV1`]'s
+    /// `done` spends it on the prompt. Without xdg-activation, nothing happens.
+    fn activate_alone(&self, app_id: &str) {
+        let Some(activation) = &self.activation else {
+            return;
+        };
+        let token = activation.get_activation_token(&self.qh, ());
+        if let Some((serial, surface)) = &self.press {
+            token.set_serial(*serial, &self.seat);
+            token.set_surface(surface);
+        }
+        if !app_id.is_empty() {
+            token.set_app_id(app_id.to_owned());
+        }
+        token.commit();
     }
 
     /// Draws the prompt into its own toplevel (configured, or configured again), at the
@@ -164,6 +187,31 @@ impl Dispatch<XdgWmBase, ()> for Watch {
     ) {
         if let xdg_wm_base::Event::Ping { serial } = event {
             wm_base.pong(serial);
+        }
+    }
+}
+
+impl Dispatch<XdgActivationTokenV1, ()> for Watch {
+    fn event(
+        state: &mut Self,
+        token: &XdgActivationTokenV1,
+        event: xdg_activation_token_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let xdg_activation_token_v1::Event::Done { token: value } = event else {
+            return;
+        };
+        token.destroy();
+        let p = state.shared.lock();
+        // Spent on the prompt's toplevel still shown (a later one has a token of its own).
+        if let (Some(activation), Some(a)) = (
+            &state.activation,
+            p.shown.as_ref().and_then(|s| s.alone.as_ref()),
+        ) {
+            activation.activate(value, &a.surface);
+            eprintln!("I/droiduin: not-responding prompt: focus asked for (xdg-activation)");
         }
     }
 }

@@ -22,7 +22,9 @@
 //! (`alone`: the card, titled and grouped as the app), which the watchdog makes, configures
 //! and draws on its own queue: showing the closed window again would need the main thread,
 //! which may be the one that hangs, to answer its configure. A new window is raised and
-//! focused as any new window is; closing it is Wait.
+//! focused as any new window is; for compositors that don't focus new windows by
+//! themselves, it asks for focus through xdg-activation when the compositor offers it, with
+//! a token for the last button press the watchdog saw (the Close click). Closing it is Wait.
 //!
 //! The watchdog sees a click on the title bar's Close on its own pointer too, and hides the
 //! window itself (the render thread's `Hider`) unless the main thread did already: a main
@@ -57,7 +59,10 @@ use std::{
 
 use smithay_client_toolkit::reexports::protocols::{
     wp::viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
-    xdg::shell::client::xdg_wm_base::XdgWmBase,
+    xdg::{
+        activation::v1::client::xdg_activation_v1::XdgActivationV1,
+        shell::client::xdg_wm_base::XdgWmBase,
+    },
 };
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
@@ -210,17 +215,20 @@ impl Hang {
         let stop = reader::eventfd().ok()?;
         // Without xdg_wm_base (there are toplevels, so never), a hidden window gets no prompt.
         let wm_base: Option<XdgWmBase> = globals.bind(&qh, 1..=6, ()).ok();
+        let activation: Option<XdgActivationV1> = globals.bind(&qh, 1..=1, ()).ok();
         let watch = Watch {
             shared: shared.clone(),
             compositor: compositor.clone(),
             viewporter: viewporter.clone(),
             wm_base,
+            activation,
             shm,
             qh: qh.clone(),
             hider,
-            _seat: seat,
+            seat,
             pointer: None,
             focus: None,
+            press: None,
             pos: (0.0, 0.0),
             pressed_close: None,
             closing: None,
@@ -385,12 +393,15 @@ struct Watch {
     wm_base: Option<XdgWmBase>,
     shm: WlShm,
     qh: QueueHandle<Watch>,
+    activation: Option<XdgActivationV1>,
     hider: Hider,
-    _seat: WlSeat,
+    seat: WlSeat,
     pointer: Option<WlPointer>,
     /// The surface the pointer is on, and where (surface-local, logical).
     focus: Option<WlSurface>,
     pos: (f64, f64),
+    /// The last left button press: its serial and surface, for an activation token.
+    press: Option<(u32, WlSurface)>,
     /// The window whose title bar Close the left button went down on.
     pressed_close: Option<WindowId>,
     /// When the supervisor last heard that a close is pending here; `None` when none is.
@@ -796,11 +807,13 @@ impl Dispatch<WlPointer, ()> for Watch {
                 ..
             } => state.pos = (surface_x, surface_y),
             wl_pointer::Event::Button {
+                serial,
                 button: BTN_LEFT,
                 state: WEnum::Value(wl_pointer::ButtonState::Pressed),
                 ..
             } => {
                 if let Some(surface) = state.focus.clone() {
+                    state.press = Some((serial, surface.clone()));
                     state.click(&surface, state.pos);
                 }
             }
@@ -835,6 +848,7 @@ macro_rules! ignore_events {
 }
 
 ignore_events!(
+    XdgActivationV1,
     WlShm,
     WlShmPool,
     WlBuffer,
