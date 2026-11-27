@@ -70,7 +70,8 @@ import java.util.Locale;
  * only counts requests, and runs frames itself with {@link Frames#doFrame} at fixed times. Logs
  * interpolated values at known fractions, AnimatorSet ordering, inflated animators (keyframes,
  * path motion), animated vectors (a rotation, a trim, a path morph) rendered mid-animation, a
- * ripple mid-enter and after its exit, an animated selector (the framework checkbox) from
+ * patterned ripple mid-enter (soft edge), mid-exit, after its exit and focused, an animated
+ * selector (the framework checkbox) from
  * unchecked to checked, frame animations and transitions, View.animate(), view animations
  * (android.view.animation) drawn through a parent, and the frame
  * requests of an idle app. Then times 20 concurrent animators and an animated vector frame.
@@ -122,8 +123,9 @@ public class MainActivity extends Activity {
 
     /**
      * The live check (animation.sh under cage): an unchecked framework CheckBox to click and a
-     * twin checked from the start, with animations 10 times slower. Logs both positions, the
-     * click, and the frames drawn while the checkbox transition ran.
+     * twin checked from the start, with animations 10 times slower. Logs whether onDraw gets a
+     * hardware-accelerated canvas, both positions, the click, and the frames drawn while the
+     * checkbox transition ran.
      */
     private void live() {
         try {
@@ -131,7 +133,19 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
-        FrameLayout root = new FrameLayout(this);
+        // The canvas a window hands View.onDraw is hardware accelerated, as on a phone.
+        FrameLayout root = new FrameLayout(this) {
+            private boolean mLogged;
+
+            @Override
+            protected void onDraw(Canvas canvas) {
+                super.onDraw(canvas);
+                if (!mLogged) {
+                    mLogged = true;
+                    log("live onDraw accelerated=" + canvas.isHardwareAccelerated());
+                }
+            }
+        };
         root.setBackgroundColor(Color.WHITE);
         final CheckBox box = new CheckBox(this);
         final CheckBox twin = new CheckBox(this);
@@ -272,6 +286,7 @@ public class MainActivity extends Activity {
         t = vectors(t + 1000);
         t = vectorProperties(t + 1000);
         t = ripple(t + 1000);
+        t = buttonRipple(t + 1000);
         t = selectors(t + 1000);
         t = widgets(t + 1000);
         t = layoutTransitions(t + 1000);
@@ -859,6 +874,11 @@ public class MainActivity extends Activity {
 
     // ---- ripple ----
 
+    /**
+     * Android 12+'s patterned ripple on a hardware canvas (sessions start when the drawable is
+     * drawn, as on Android): its wave has a soft edge (smoothstep over half to one and a half
+     * times its radius), it fades out after the release, and focus fades in a 20% background.
+     */
     private long ripple(long t) {
         RippleDrawable r = new RippleDrawable(ColorStateList.valueOf(0xFF0000FF), null,
                 new ColorDrawable(Color.WHITE));
@@ -876,11 +896,14 @@ public class MainActivity extends Activity {
             public void unscheduleDrawable(Drawable who, Runnable what) {}
         }));
         r.setBounds(0, 0, 100, 100);
-        DisplayList dl = new DisplayList();
+        DisplayList dl = DisplayList.forWindow();
         Canvas c = dl.beginRecording(W, H);
+        log("ripple canvas accelerated=" + c.isHardwareAccelerated());
         Paint white = new Paint();
         white.setColor(Color.WHITE);
         c.drawRect(0, 0, W, H, white);
+        // Draws that only start or exit sessions go to a scratch hardware list.
+        final DisplayList scratch = DisplayList.forWindow();
         final RippleDrawable ripple = r;
         final int[] pressedState = {android.R.attr.state_enabled, android.R.attr.state_pressed};
         final int[] enabled = {android.R.attr.state_enabled};
@@ -889,65 +912,142 @@ public class MainActivity extends Activity {
             public void run() {
                 ripple.setHotspot(10, 10);
                 ripple.setState(pressedState);
+                ripple.draw(scratch.beginRecording(W, H));
+                scratch.endRecording();
             }
         });
-        frame(t + 16);
-        frame(t + 128);
+        for (long ms = 16; ms <= 224; ms += 16) {
+            frame(t + ms);
+        }
+        frame(t + 225);
         r.draw(c);
         int pressed = invalidations[0];
-        // Released at 128 ms: held until 225 ms after the press, then faded out over 150 ms.
-        inFrame(t + 128, new Runnable() {
+        // Released at 300 ms: the exit waits for the 450 ms enter, then runs 375 ms.
+        inFrame(t + 300, new Runnable() {
             @Override
             public void run() {
                 ripple.setState(enabled);
+                ripple.draw(scratch.beginRecording(W, H));
+                scratch.endRecording();
             }
         });
-        for (long ms = 144; ms <= 304; ms += 16) {
+        for (long ms = 316; ms <= 624; ms += 16) {
             frame(t + ms);
         }
-        frame(t + 316);
+        frame(t + 637);
         c.save();
         c.translate(100, 0);
         r.draw(c);
         c.restore();
-        for (long ms = 332; ms <= 800; ms += 16) {
+        for (long ms = 640; ms <= 880; ms += 16) {
             frame(t + ms);
         }
         int count = invalidations[0];
-        frame(t + 816);
-        frame(t + 832);
+        frame(t + 1000);
         c.save();
         c.translate(200, 0);
         r.draw(c);
         c.restore();
-        log("ripple invalidations pressed=" + (pressed > 0) + " after exit="
+        log("ripple invalidations pressed=" + (pressed > 1) + " after exit="
                 + (invalidations[0] - count));
-        // Focus fades a background in over 80 ms.
+        // Focus (without window focus) fades a 20% background in over 80 ms.
         r.setState(new int[] {android.R.attr.state_enabled, android.R.attr.state_focused});
-        frame(t + 900);
-        frame(t + 1000);
+        inFrame(t + 1100, new Runnable() {
+            @Override
+            public void run() {
+                ripple.draw(scratch.beginRecording(W, H));
+                scratch.endRecording();
+            }
+        });
+        // The animator starts on the next frame (1116 ms) and ends 80 ms later.
+        frame(t + 1116);
+        frame(t + 1200);
+        frame(t + 1250);
         c.save();
         c.translate(300, 0);
         r.draw(c);
         c.restore();
         r.setState(enabled);
-        frame(t + 1100);
-        frame(t + 1200);
+        frame(t + 1300);
+        frame(t + 1400);
         dl.endRecording();
         Bitmap png = render(dl, "ripple");
-        // 112 ms into the enter (50%): opaque, radius ~62 around (44, 44).
-        probe(png, "ripple mid hotspot", 12, 12);
-        probe(png, "ripple mid center", 50, 50);
-        probe(png, "ripple mid far corner", 98, 98);
-        // 300 ms: half way through the exit fade.
+        // 225 ms into the enter: progress 0.5 * fast_out_slow_in(225 / 450), the center moved
+        // most of the way from the touch (10, 10) to (50, 50): opaque around (41, 41), then a
+        // soft edge fading out towards the corner.
+        int core = png.getPixel(41, 41);
+        log("ripple mid core blue=" + (Color.blue(core) == 255) + " opaque="
+                + (Color.red(core) < 0x10));
+        int edge = png.getPixel(84, 84);
+        int corner = png.getPixel(99, 99);
+        log("ripple mid soft edge=" + (Color.red(edge) > 0x60 && Color.red(edge) < 0xE0)
+                + " corner fainter=" + (Color.red(corner) > Color.red(edge)));
+        // Distinct shades along the diagonal: a soft gradient, not a solid circle's AA edge.
+        java.util.HashSet<Integer> shades = new java.util.HashSet<>();
+        for (int d = 41; d < 100; d++) {
+            shades.add(Color.red(png.getPixel(d, d)));
+        }
+        log("ripple mid gradient shades>20=" + (shades.size() > 20));
+        // 637 ms: the exit at 0.5 + 0.5 * 187 / 375 = 0.75: fade 1 - (0.75 - 0.4) / 0.6, a wave
+        // of radius 121 around the center covering the bounds.
         int fading = png.getPixel(100 + 50, 50);
-        log("probe ripple exit 50% blue=" + (Color.blue(fading) == 255) + " red="
-                + Color.red(fading));
+        log("ripple exit fading blue=" + (Color.blue(fading) == 255) + " red~149="
+                + (Math.abs(Color.red(fading) - 149) <= 12));
         probe(png, "ripple exited center", 200 + 50, 50);
         int focused = png.getPixel(300 + 50, 50);
-        log("probe ripple focus center blue=" + (Color.blue(focused) == 255) + " red="
-                + Color.red(focused) + " (60%: ~102)");
+        log("ripple focus center blue=" + (Color.blue(focused) == 255) + " red=" + Color.red(focused)
+                + " (20%: ~204)");
         return t + 1500;
+    }
+
+    /**
+     * The Material theme's Button background (ripple > inset > rounded shape, no mask layer)
+     * pressed: the ripple is masked by the content (its alpha, through an ALPHA_8 mask shader),
+     * so it darkens the shape but not the transparent inset around it.
+     */
+    private long buttonRipple(long t) {
+        int id = getResources().getIdentifier("btn_default_material", "drawable", "android");
+        Drawable bg = new android.view.ContextThemeWrapper(this,
+                android.R.style.Theme_Material_Light).getDrawable(id);
+        bg.setBounds(0, 0, 100, 100);
+        final Drawable button = bg;
+        final DisplayList scratch = DisplayList.forWindow();
+        DisplayList dl = DisplayList.forWindow();
+        Canvas c = dl.beginRecording(W, H);
+        Paint white = new Paint();
+        white.setColor(Color.WHITE);
+        c.drawRect(0, 0, W, H, white);
+        button.setState(new int[] {android.R.attr.state_enabled});
+        button.draw(c);
+        inFrame(t, new Runnable() {
+            @Override
+            public void run() {
+                button.setHotspot(50, 50);
+                button.setState(new int[] {android.R.attr.state_enabled,
+                    android.R.attr.state_pressed});
+                button.draw(scratch.beginRecording(W, H));
+                scratch.endRecording();
+            }
+        });
+        for (long ms = 16; ms <= 304; ms += 16) {
+            frame(t + ms);
+        }
+        c.save();
+        c.translate(100, 0);
+        button.draw(c);
+        c.restore();
+        button.setState(new int[] {android.R.attr.state_enabled});
+        button.jumpToCurrentState();
+        dl.endRecording();
+        Bitmap png = render(dl, "button-ripple");
+        int normal = png.getPixel(50, 50);
+        int pressed = png.getPixel(150, 50);
+        // colorControlHighlight is black at 20%: 0xd6 * 0.8 ~ 171 under the wave.
+        log("button ripple " + bg.getClass().getSimpleName() + " normal=" + hex(normal)
+                + " pressed red~171=" + (Math.abs(Color.red(pressed) - 171) <= 8));
+        probe(png, "button ripple inset normal", 2, 50);
+        probe(png, "button ripple inset pressed", 102, 50);
+        return t + 400;
     }
 
     // ---- animated selectors ----

@@ -6,11 +6,12 @@
 # (a shape color naming a theme attribute the theme doesn't set reads as unset), the theme's
 # Material Button background (ripple > inset > shape, its padding), View background state
 # and padding, and pixel probes of everything drawn into a recording canvas, replayed to a PNG
-# in the app (Debug.renderPng) and decoded back, including the Button
-# default and pressed; and a RenderNode (transform, alpha, outline clip) drawn twice at two
-# offsets, then re-recorded alone, then discarded. Then resource-free graphics checks
+# in the app (Debug.renderPng) and decoded back, including the Button unpressed (its pressed
+# ripple is in the animation test); and a RenderNode (transform, alpha, outline clip) drawn
+# twice at two offsets, then re-recorded alone, then discarded. Then resource-free graphics checks
 # (Canvases.java): regions, xfermodes, Matrix math (SkMatrix results), a Canvas drawing into a
-# bitmap (matrix and clip across flushes, immutable bitmap rejected, asShared; batched draws, exact clips
+# bitmap (matrix and clip across flushes, immutable bitmap rejected, asShared; not hardware
+# accelerated, drawDoubleRoundRect, a draw filter clearing anti-aliasing, concat(Matrix44); batched draws, exact clips
 # across reads, a worker thread), long colors and color spaces (a long paint color, a drawn
 # shadow layer), Path.op, Path.isConvex, a gradient of long colors, text on a path, ColorMatrix (concat order, rotate, YUV, its filter's pixels); level drawables from XML (<rotate>, <clip>, <scale>, <level-list>)
 # drawn at several levels and probed (Levels.java). New Canvas/Bitmap/Paint/Path/Matrix/Color checks go in
@@ -97,7 +98,7 @@ D/Drawables: probe tiles 0,0 = ff000000
 D/Drawables: probe tiles 1,0 = ffffffff
 D/Drawables: probe tiles 1,1 = ff000000
 D/Drawables: probe button inset = ffffffff
-D/Drawables: button normal=ffd6d7d7 pressed=ffabacac darker=true
+D/Drawables: probe button normal = ffd6d7d7
 D/Drawables: rendernode valid=true accelerated=true ids distinct=true memory=true
 D/Drawables: probe node a center = ffff7f7f
 D/Drawables: probe node a outline corner = ffffffff
@@ -110,6 +111,7 @@ D/Drawables: probe node discarded b center = ffffffff
 D/Drawables: graphics region=[5,5][10,10] xfermode=true
 D/Drawables: matrix FILL=[2,0,0,0,4,0,0,0,1] START=[2,0,0,0,2,0,0,0,1] CENTER=[2,0,0,0,2,50,0,0,1] END=[2,0,0,0,2,100,0,0,1] empty=falsetrue poly2=[0,-2,0,2,0,0,0,0,1] poly3=[2,1,1,0,3,1,0,0,1] poly4=truetruefalse poly5=IllegalArgument inv=true[0.5,0,-5,0,0.25,-5,0,0,1] mapRect=true[-20.0,0.0][0.0,10.0] skew=false[0.0,0.0][20.0,10.0] sincos=[0,-1,10,1,0,0,0,0,1] vec=1.0,0.0 eq=truetrue stays=false
 D/Drawables: canvas empty=0x0 size=4x4 pixels ff0000ff ffff0000 ffff0000 ff0000ff ffffff00 ff0000ff ffffff00 small=ff0000ff immutable=IllegalState shared=true,true,false,ffff0000
+D/Drawables: canvas gaps accelerated=false doubleRoundRect=ffff0000,0,0 drawFilter aa=true filtered=false kept=true matrix44=ffff0000,0 mirrored=0,-1,20
 D/Drawables: canvas batch many=ff000000,ff0001f3 clip=ffffffff,ffffffff,ffff0000 inSave=ffffffff,ff0000ff after=ffffffff,ffffffff,ff00ff00 gen pending=true flushed=true worker=ff123456,ff123456 errors=0
 D/Drawables: colors srgb=true red=0.2 argb=ff336699 p3=Display P3,false,true p3red=ffff0000 valueOf=7 convert=Color(0.91748047, 0.20031738, 0.1385498, 1.0, Display P3) linear=0.2140 paint=ffff0000,true,true shadow=1.0,8.0,ff0000ff drawn=ffff0000,e70000ff,0 cleared=0.0
 D/Drawables: pathOp intersect=true[2.0,2.0][4.0,4.0] difference=[0.0,0.0][4.0,4.0] union=[0.0,0.0][6.0,6.0] empty=true xor=[0.0,0.0][6.0,6.0] pixels ff00ff00 0 ff00ff00
