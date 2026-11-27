@@ -379,7 +379,7 @@ public final class Services {
                 r.service = null;
                 sRecords.remove(r.info.name);
             }
-            s.onDestroy();
+            destroy(r, s);
         }
     }
 
@@ -499,10 +499,32 @@ public final class Services {
                     r.service = null;
                     sRecords.remove(r.info.name);
                 }
-                s.onDestroy();
+                destroy(r, s);
                 AppThread.idle();
             }
         });
+    }
+
+    /**
+     * Destroys service {@code s} of {@code r} (already detached from it), on the main thread:
+     * as AOSP's {@code ActiveServices.bringDownServiceLocked}, each intent still bound gets its
+     * {@code onUnbind} first (an unbind posted for it but not yet run then finds no service
+     * and does nothing), then {@code onDestroy}.
+     */
+    private static void destroy(Record r, Service s) {
+        ArrayList<Binding> bound = new ArrayList<>();
+        synchronized (sLock) {
+            for (Binding b : r.bindings) {
+                if (b.requested) {
+                    b.requested = false;
+                    bound.add(b);
+                }
+            }
+        }
+        for (Binding b : bound) {
+            s.onUnbind(b.intent);
+        }
+        s.onDestroy();
     }
 
     /** {@code startForeground}/{@code stopForeground} of {@code service}. */
