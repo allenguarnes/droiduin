@@ -68,6 +68,54 @@ final class ViewAccessibility {
                 || (description != null && description.length() > 0);
     }
 
+    /**
+     * AOSP {@code mapRectFromViewToWindowCoords(rect, true)}: {@code rect}, in {@code v}'s
+     * coordinates, mapped into its window's and clipped to each ancestor's bounds.
+     */
+    static void mapRectToWindowClipped(View v, android.graphics.RectF rect) {
+        android.graphics.Matrix matrix = v.getMatrix();
+        if (!matrix.isIdentity()) {
+            matrix.mapRect(rect);
+        }
+        rect.offset(v.mLeft, v.mTop);
+        ViewParent parent = v.mParent;
+        while (parent instanceof View) {
+            final View parentView = (View) parent;
+            rect.offset(-parentView.mScrollX, -parentView.mScrollY);
+            rect.left = Math.max(rect.left, 0);
+            rect.top = Math.max(rect.top, 0);
+            rect.right = Math.min(rect.right, parentView.getWidth());
+            rect.bottom = Math.min(rect.bottom, parentView.getHeight());
+            matrix = parentView.getMatrix();
+            if (!matrix.isIdentity()) {
+                matrix.mapRect(rect);
+            }
+            rect.offset(parentView.mLeft, parentView.mTop);
+            parent = parentView.mParent;
+        }
+    }
+
+    /**
+     * AOSP {@code View.isVisibleToUser}: attached to a visible window, it and its ancestors
+     * visible and not transparent, and not entirely clipped by its ancestors.
+     */
+    static boolean isVisibleToUser(View v) {
+        final droiduin.view.AttachInfo attachInfo = v.mAttachInfo;
+        if (attachInfo == null || attachInfo.windowVisibility != View.VISIBLE) {
+            return false;
+        }
+        Object current = v;
+        while (current instanceof View) {
+            final View view = (View) current;
+            if (view.getAlpha() <= 0 || view.getTransitionAlpha() <= 0
+                    || view.getVisibility() != View.VISIBLE) {
+                return false;
+            }
+            current = view.mParent;
+        }
+        return v.getGlobalVisibleRect(new Rect(), null);
+    }
+
     /** AOSP {@code getParentForAccessibility}: the nearest ancestor in the node tree. */
     static ViewParent parentForAccessibility(View v) {
         ViewParent parent = v.mParent;
@@ -83,12 +131,15 @@ final class ViewAccessibility {
 
     /** AOSP {@code onInitializeAccessibilityNodeInfoInternal}, without accessibility focus. */
     static void initializeNodeInfo(View v, AccessibilityNodeInfo info) {
-        final Rect bounds = new Rect(v.getLeft(), v.getTop(), v.getRight(), v.getBottom());
+        final Rect bounds = new Rect();
+        v.getDrawingRect(bounds);
         info.setBoundsInParent(bounds);
-        final int[] location = new int[2];
-        v.getLocationInWindow(location);
-        bounds.set(location[0], location[1], location[0] + v.getWidth(),
-                location[1] + v.getHeight());
+        // AOSP getBoundsInWindow(bounds, true): the part of the view its ancestors show.
+        final android.graphics.RectF position = new android.graphics.RectF(0, 0, v.getWidth(),
+                v.getHeight());
+        mapRectToWindowClipped(v, position);
+        bounds.set(Math.round(position.left), Math.round(position.top),
+                Math.round(position.right), Math.round(position.bottom));
         info.setBoundsInWindow(bounds);
         // The window's place on screen is the compositor's: screen bounds are the window's.
         info.setBoundsInScreen(bounds);
@@ -127,7 +178,7 @@ final class ViewAccessibility {
         info.setSelected(v.isSelected());
         info.setLongClickable(v.isLongClickable());
         info.setContextClickable(v.isContextClickable());
-        info.setVisibleToUser(v.isShown());
+        info.setVisibleToUser(isVisibleToUser(v));
         info.setImportantForAccessibility(v.isImportantForAccessibility());
         info.setAccessibilityDataSensitive(v.isAccessibilityDataSensitive());
         if (a != null) {

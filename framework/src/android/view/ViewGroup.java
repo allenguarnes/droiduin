@@ -2776,7 +2776,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         if (mParent == null || (mParent instanceof ViewGroup && ((ViewGroup) mParent).getClipChildren())) {
             rectIsVisible = p1.intersect(0, 0, width, height);
         }
-        if (rectIsVisible && getClipToPadding()) {
+        // AOSP CLIP_TO_PADDING_MASK: clipped to the padding only when there is some.
+        if (rectIsVisible && getClipToPadding()
+                && (mPaddingLeft | mPaddingTop | mPaddingRight | mPaddingBottom) != 0) {
             rectIsVisible = p1.intersect(mPaddingLeft, mPaddingTop,
                     width - mPaddingRight, height - mPaddingBottom);
         }

@@ -14,6 +14,12 @@ public final class AccessibilityManager {
     private static volatile boolean sEnabled;
     /** The {@link AccessibilityEvent} types listened to, while enabled. */
     private static volatile int sEventMask;
+    /**
+     * Whether the client is an assistive technology, which apps see as an enabled service
+     * ({@link #getEnabledAccessibilityServiceList}); an automation client is not, as Android's
+     * UiAutomation (uiautomator) is not.
+     */
+    private static volatile boolean sServiceListed = true;
     private final java.util.ArrayList<Object> mListeners = new java.util.ArrayList<>();
     /** State and services listeners with their handler (null: called directly). */
     private final java.util.ArrayList<Object[]> mStateListeners = new java.util.ArrayList<>();
@@ -39,6 +45,17 @@ public final class AccessibilityManager {
      */
     @droiduin.Internal
     public static void setState(boolean enabled, int eventMask) {
+        setState(enabled, eventMask, true);
+    }
+
+    /**
+     * {@link #setState(boolean, int)} for a client that is ({@code service}) an assistive
+     * technology, or an automation client that apps don't see as an enabled service (the
+     * fidelity dump, as uiautomator's UiAutomation).
+     */
+    @droiduin.Internal
+    public static void setState(boolean enabled, int eventMask, boolean service) {
+        sServiceListed = service;
         sEventMask = eventMask;
         if (sEnabled == enabled) {
             return;
@@ -136,7 +153,7 @@ public final class AccessibilityManager {
      * on Android.
      */
     public java.util.List<android.accessibilityservice.AccessibilityServiceInfo> getEnabledAccessibilityServiceList(int p0) {
-        if (!sEnabled) {
+        if (!sEnabled || !sServiceListed) {
             return java.util.Collections.emptyList();
         }
         // A fresh info per call: its fields are public and mutable.

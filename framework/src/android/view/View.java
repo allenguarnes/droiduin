@@ -5379,28 +5379,21 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return Math.max(mFrameContentVelocity, 0f);
     }
     /**
-     * This view's bounds in window coordinates, cut by every ancestor's bounds (AOSP
-     * getChildVisibleRect walk; ancestors' transforms other than translation are ignored).
+     * As AOSP: this view's bounds in window coordinates, cut by its ancestors as their
+     * {@code getChildVisibleRect} says (a group's bounds cut only when its parent clips its
+     * children, then its padding and clip bounds).
      */
     public boolean getGlobalVisibleRect(android.graphics.Rect p0, android.graphics.Point p1) {
-        int[] loc = new int[2];
-        getLocationInWindow(loc);
-        p0.set(loc[0], loc[1], loc[0] + mRight - mLeft, loc[1] + mBottom - mTop);
-        if (p1 != null) {
-            p1.set(loc[0], loc[1]);
-        }
-        if (mAttachInfo == null) {
-            return !p0.isEmpty();
-        }
-        ViewParent p = mParent;
-        while (p instanceof View v) {
-            v.getLocationInWindow(loc);
-            if (!p0.intersect(loc[0], loc[1], loc[0] + v.mRight - v.mLeft, loc[1] + v.mBottom - v.mTop)) {
-                return false;
+        final int width = mRight - mLeft;
+        final int height = mBottom - mTop;
+        if (width > 0 && height > 0) {
+            p0.set(0, 0, width, height);
+            if (p1 != null) {
+                p1.set(-mScrollX, -mScrollY);
             }
-            p = v.mParent;
+            return mParent == null || mParent.getChildVisibleRect(this, p0, p1);
         }
-        return !p0.isEmpty();
+        return false;
     }
     public final boolean getGlobalVisibleRect(android.graphics.Rect p0) {
         return getGlobalVisibleRect(p0, null);
