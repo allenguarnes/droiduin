@@ -226,11 +226,12 @@ pub(crate) fn pin_shortcut(prefix: &Prefix, package: &str, id: &str) -> io::Resu
         .as_ref()
         .map(|_| pinned_shortcuts::staged_preview(&data_dir, id));
     let app = label(prefix, package);
+    let name = safe_label(&shortcut.label, &shortcut.id);
     eprintln!("I/droiduin: asking to pin a shortcut of {package}");
     let answer = show(
         &format!("{app}: add to app menu"),
-        &format!("Add {} to your app menu?", shortcut.label),
-        &shortcut.label,
+        &format!("Add {name} to your app menu?"),
+        &name,
         &format!("A shortcut from {app}"),
         &["Add".to_owned(), "Cancel".to_owned()],
         preview.as_deref(),
@@ -416,14 +417,47 @@ fn show(
         .filter(|i| *i < options.len()))
 }
 
-/// The label of installed `package`, else its name.
+/// The label of installed `package`, else its name, as the dialogs show it
+/// ([`safe_label`]).
 fn label(prefix: &Prefix, package: &str) -> String {
-    prefix::packages::read(&prefix.packages_list())
+    let label = prefix::packages::read(&prefix.packages_list())
         .ok()
         .and_then(|all| all.into_iter().find(|p| p.name == package))
         .map(|p| p.label)
-        .filter(|l| !l.is_empty())
-        .unwrap_or_else(|| package.to_owned())
+        .unwrap_or_default();
+    safe_label(&label, package)
+}
+
+/// The longest app or shortcut label a dialog shows, in characters (AOSP ellipsizes labels
+/// in its system dialogs).
+const LABEL_MAX: usize = 50;
+
+/// An app's label as a dialog shows it, so the app can't write the dialog's text: its first
+/// line, without control and text-direction characters (which could move the rest of the
+/// sentence), trimmed and cut to [`LABEL_MAX`] (AOSP `PackageItemInfo.loadSafeLabel`);
+/// `fallback` when nothing is left.
+fn safe_label(label: &str, fallback: &str) -> String {
+    let first = label
+        .split(['\n', '\r', '\u{2028}', '\u{2029}'])
+        .next()
+        .unwrap_or("");
+    let kept: String = first
+        .chars()
+        .filter(|&c| {
+            !c.is_control()
+                && !matches!(c, '\u{200e}' | '\u{200f}' | '\u{061c}')
+                && !('\u{202a}'..='\u{202e}').contains(&c)
+                && !('\u{2066}'..='\u{2069}').contains(&c)
+        })
+        .collect();
+    let kept = kept.trim();
+    if kept.is_empty() {
+        return fallback.to_owned();
+    }
+    match kept.char_indices().nth(LABEL_MAX) {
+        Some((cut, _)) => format!("{}…", kept[..cut].trim_end()),
+        None => kept.to_owned(),
+    }
 }
 
 /// PermissionController's request messages, after "Allow <app> to ".
@@ -469,6 +503,23 @@ fn answer_label(answer: Grant) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A label that writes its own dialog: a second line, text turned around, a novel.
+    #[test]
+    fn dialogs_show_safe_labels() {
+        assert_eq!(safe_label("Notes", "a.b"), "Notes");
+        assert_eq!(
+            safe_label("Notes to access everything?\n\nAllow Files", "a.b"),
+            "Notes to access everything?"
+        );
+        assert_eq!(safe_label("\u{202e}ssecca\u{202c} ok", "a.b"), "ssecca ok");
+        assert_eq!(safe_label(" \t\u{2066}", "a.b"), "a.b");
+        let long = "x".repeat(80);
+        assert_eq!(
+            safe_label(&long, "a.b"),
+            format!("{}…", "x".repeat(LABEL_MAX))
+        );
+    }
 
     #[test]
     fn account_requests_cross_the_host_socket_whole() {

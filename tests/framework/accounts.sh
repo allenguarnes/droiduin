@@ -133,7 +133,7 @@ D/AccountsClient: heard bob true broadcasts true" \
 cat > "$t/steps" <<STEPS
 wait-log "^I/droiduin: choosing an account among 3" 60000
 wait-log "^I/SystemDialog: showing .Accounts Client: choose an account. .Choose an account.: ada, carol, bob, Add account, Cancel" 30000
-wait 500
+wait 600
 screenshot $t/chooser.png
 click $chooser_ada
 wait-log "^D/AccountsClient: picked " 30000

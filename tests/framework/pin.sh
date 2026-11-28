@@ -79,13 +79,13 @@ ln -s "$PWD/target/framework" "$DROIDUIN_ROOT/system/framework"
 # Keys: Tab moves to the first button (Add), Tab again to Cancel; Enter presses it.
 cat > "$t/steps" << 'STEPS'
 wait-log "^I/SystemDialog: showing .Intents: add to app menu. .Add Pinned one to your app menu..: Add, Cancel" 60000
-wait 300
+wait 600
 screenshot SHOT
 key Tab
 key Return
 wait-log "^D/Intents: pin result " 30000
 wait-log "^I/SystemDialog: showing .Intents: add to app menu. .Add Pinned two to your app menu..: Add, Cancel" 30000
-wait 300
+wait 600
 key Tab
 key Tab
 key Return
@@ -115,12 +115,12 @@ grep -qx "W/ShortcutManager: INSTALL_SHORTCUT ignored: the app targets API 35" "
 # The API 25 app: its broadcast counts.
 cat > "$t/steps-legacy" << 'STEPS'
 wait-log "^I/SystemDialog: showing .Intents: add to app menu. .Add Legacy one to your app menu..: Add, Cancel" 60000
-wait 300
+wait 600
 key Tab
 key Return
 wait-log "^D/Intents: legacy pinned " 30000
 wait-log "^I/SystemDialog: showing .Intents: add to app menu. .Add Pinned one to your app menu..: Add, Cancel" 30000
-wait 300
+wait 600
 key Tab
 key Return
 wait-log "^I/ShortcutManager: Shortcut pin1 pinned" 30000
