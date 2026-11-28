@@ -27,6 +27,7 @@ use jni::sys::{jboolean, jbyteArray, jint, jintArray, jlong, jobjectArray, jsize
 use jni::{JNIEnv, NativeMethod};
 
 use super::graphics::bitmap;
+pub(crate) use assets::read_shared;
 use assets::{Assets, OpenError};
 use style::{STYLE_NUM_ENTRIES, Scratch, Selected, Theme};
 use xml::XmlState;

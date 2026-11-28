@@ -1072,7 +1072,12 @@ public class MainActivity extends Activity {
                 + pm.getInstalledPackages(0).get(0).packageName + " apps="
                 + pm.getInstalledApplications(0).size() + " installer=" + installer
                 + " android=" + frameworkOk + " webview=" + other + " installs="
-                + pm.canRequestPackageInstalls());
+                + pm.canRequestPackageInstalls() + " signature="
+                + checkSelfPermission("android.permission.INSTALL_PACKAGES") + ","
+                + checkSelfPermission("android.permission.REQUEST_INSTALL_PACKAGES")
+                + " installOp=" + getSystemService(android.app.AppOpsManager.class)
+                        .checkOpNoThrow("android:request_install_packages",
+                                android.os.Process.myUid(), getPackageName()));
         // A ParcelFileDescriptor's number, a dup of it, and detaching.
         try {
             java.io.File f = new java.io.File(getCacheDir(), "pfd");

@@ -24,7 +24,8 @@
 # (AccessibilityServiceInfo through a Parcel), keyboard shortcut data (KeyboardShortcutGroup/Info) and Window.Callback
 # defaults on a Dialog, FileObserver (inotify events in the data dir, a shared watch, one
 # watcher thread), the sensor service without sensors (and its rotation math), the battery
-# service (host sysfs, values only range-checked), app ops (install-time grant), RemoteCallbackList,
+# service (host sysfs, values only range-checked), app ops (install-time grant; installing
+# packages follows the hub switch, and signature permissions are never held), RemoteCallbackList,
 # usage stats (none), ART's hidden VMRuntime by reflection (exemptions a no-op, raw
 # addresses refused), the hidden ServiceManager and Context.getThemeResId by reflection, the op package, memory callbacks and reportFullyDrawn (one line), ResolveInfo labels, icons and order, system UI visibility listeners, the uimode service (normal type, night mode from the store), UI
 # contexts, the vibrator and camera services (none), storage stats (prefix volume, app dirs),
@@ -214,7 +215,7 @@ D/System: os fd wrote=5,2 seek=0 read=ho,5 pread=lo size=7 allocated=4096 mapped
 D/System: debug heap=true,true pss=true,true cpu=true gc=true unknown=null classes=true
 D/System: tts init=-1 lang=-2 set=-2 speak=-1 voices=null rate=0 engines=0 speaking=false recognition=false
 D/System: packages label=System instant=false
-D/System: packages installed=4,com.example.system apps=4 installer=null android=android,OK webview=NameNotFound installs=false
+D/System: packages installed=4,com.example.system apps=4 installer=null android=android,OK webview=NameNotFound installs=false signature=-1,-1 installOp=3
 D/System: pfd distinct=true detachedOpen=true
 D/System: sync master=true auto=false active=false current=0 badExtra=IllegalArgument wallpaper same=true colors=null supported=false
 D/System: widgetHost ids=1,true bound=false providers=1 provider=true min=110x40 period=1800000 resize=3 category=1 configure=.MainActivity label=Widget view=2,true,0 padding=8 forPackage=0 afterDelete=0

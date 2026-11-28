@@ -2,14 +2,16 @@
 //! `crate::live_settings` keeps (the prefix's `permissions.toml`), its own answers written
 //! back (those it may store without the user), and the user's asked in Droiduin's dialog
 //! (`crate::consent`). Groups and answers cross as their `settings` keys (`location`,
-//! `private`, ...).
+//! `private`, ...). The platform's install-time permissions' protection levels come from
+//! framework-res's manifest (`crate::components::permission_defs`), read once from the copy
+//! the app's resources already have open.
 
-use std::{ffi::c_void, ptr};
+use std::{collections::HashMap, ffi::c_void, ptr, sync::OnceLock};
 
 use jni::{
     JNIEnv, NativeMethod,
     objects::{JClass, JObject, JObjectArray, JString},
-    sys::{jboolean, jdoubleArray, jobjectArray, jsize, jstring},
+    sys::{jboolean, jdoubleArray, jint, jobjectArray, jsize, jstring},
 };
 use settings::{Grant, Group};
 
@@ -70,6 +72,11 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             ),
             method("nativeStandIn", "()[D", stand_in as *mut c_void),
             method(
+                "nativeProtection",
+                "(Ljava/lang/String;Ljava/lang/String;)I",
+                protection as *mut c_void,
+            ),
+            method(
                 "nativeRecordAccess",
                 "(Ljava/lang/String;)V",
                 record_access as *mut c_void,
@@ -122,6 +129,37 @@ extern "system" fn declare(mut env: JNIEnv, _: JClass, requested: JObjectArray) 
 extern "system" fn group(mut env: JNIEnv, _: JClass, permission: JString) -> jstring {
     let g = string(&mut env, &permission).and_then(|p| Group::of(&p));
     new_string(&mut env, g.map(Group::key))
+}
+
+/// `nativeProtection(framework-res.apk, permission)`: the `android:protectionLevel` the
+/// platform's manifest gives `permission`, or -1 when the platform doesn't define it. The
+/// manifest is read on the first call (the path then given).
+extern "system" fn protection(
+    mut env: JNIEnv,
+    _: JClass,
+    framework_res: JString,
+    permission: JString,
+) -> jint {
+    static PLATFORM: OnceLock<HashMap<String, u32>> = OnceLock::new();
+    let Some(permission) = string(&mut env, &permission) else {
+        return -1;
+    };
+    let levels = PLATFORM.get_or_init(|| {
+        let Some(apk) = string(&mut env, &framework_res) else {
+            return HashMap::new();
+        };
+        let defs = crate::natives::resources::read_shared(&apk, "AndroidManifest.xml")
+            .map_err(Box::<dyn std::error::Error>::from)
+            .and_then(|axml| crate::components::permission_defs(&axml));
+        match defs {
+            Ok(defs) => defs.into_iter().map(|p| (p.name, p.protection)).collect(),
+            Err(e) => {
+                eprintln!("W/droiduin: the platform's permissions: {e}");
+                HashMap::new()
+            }
+        }
+    });
+    levels.get(&permission).map_or(-1, |&l| l as jint)
 }
 
 /// The app's stored answer for a group, or null when not asked.

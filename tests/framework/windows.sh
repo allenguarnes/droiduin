@@ -17,7 +17,9 @@
 #    fits 450x800, so no bars.
 # 3. Locked size 300x400: centered at its size (60,250).
 # 4. Overlay windows: the interactive APK's service (-Dinteractive.overlay) sees "display
-#    over other apps" granted and adds a TYPE_APPLICATION_OVERLAY window from its own context;
+#    over other apps" granted (the app op; SYSTEM_ALERT_WINDOW itself is a signature permission
+#    it doesn't hold, as on Android) and adds a TYPE_APPLICATION_OVERLAY window from its own
+#    context;
 #    it opens as a toplevel of its own (cage maximizes every parentless toplevel, so it fills
 #    the output, and the app's attributes report that size, as after a user's resize from
 #    its edges), the Activity finishes and the window stays, with the app running. Dragging
@@ -210,7 +212,7 @@ grep -qx 'D/Overlay: resized 420x900 params 420x900' "$root/overlay.log" || {
     echo "FAIL: overlay: the compositor's size never reached the app's LayoutParams" >&2
     exit 1
 }
-want='canDrawOverlays=true op=0 permission=0
+want='canDrawOverlays=true op=0 permission=-1
 window 1: overlay app_id=droiduin-com.example.interactive size 200x120 px
 shown
 activity destroyed
