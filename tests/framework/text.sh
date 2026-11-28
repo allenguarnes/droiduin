@@ -9,7 +9,7 @@ fw=target/framework
 out=target/texttest
 
 [ -f "$fw/framework.jar" ] || sh framework/build.sh
-[ -f "$fw/fonts/Roboto-Regular.ttf" ] || sh framework/fonts/build.sh
+sh framework/fonts/build.sh # fetches only the fonts not there yet
 
 rm -rf "$out" && mkdir -p "$out/classes"
 javac --release 21 -XDignore.symbol.file -nowarn -cp "$fw/framework.jar" -d "$out/classes" \

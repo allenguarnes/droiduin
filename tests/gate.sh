@@ -155,7 +155,7 @@ rust() {
 framework() {
     sh framework/build.sh &&
         { [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh; } &&
-        { [ -d target/framework/fonts ] || sh framework/fonts/build.sh; }
+        sh framework/fonts/build.sh # fetches only the fonts not there yet
 }
 side() {
     step licenses cargo deny check licenses
