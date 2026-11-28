@@ -127,7 +127,7 @@ D/Drawables: overlay same=true moved=true invalidations=2 callback=true
 D/Drawables: probe order reversed = ffff0000
 D/Drawables: probe order z = ff00ff00
 D/Drawables: order tap reversed=red z=green
-D/Drawables: probe outline clip corner = ff0000ff
+D/Drawables: probe outline clip corner = ffffffff
 D/Drawables: probe outline clip center = ff0000ff
 D/Drawables: probe pill path corner = ffffffff
 D/Drawables: probe pill path center = ffff0169
@@ -143,8 +143,8 @@ D/Drawables: probe overlay view = ff00ff00
 D/Drawables: probe overlay on view = ffff0000
 D/Drawables: probe overlay view content = ffffff00
 D/Drawables: probe overlay cleared = ff0000ff
-D/Drawables: shadow below darker=false above shaded=false far clear=true card=ffffffff gray=true
-D/Drawables: shadow colored red=false
+D/Drawables: shadow below darker=true above shaded=true far clear=true card=ffffffff gray=true
+D/Drawables: shadow colored red=true
 D/Drawables: node shadow accelerated=true outside z=ffffffff in z darker=true
 D/Drawables: effect blur spread=true far clear=true'
 if [ "$got" != "$want" ]; then
