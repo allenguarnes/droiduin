@@ -28,6 +28,10 @@
 #     examplescheme:, cctscheme:, text/plain; https:, image/* and audio/* (a string
 #     resource) reported, not registered; a non-exported activity's filter left out) with `--view %u`, its static shortcuts desktop actions (the disabled
 #     one left out, an icon rendered like app icons); uninstall removes the shortcut icon.
+#     Its file types are listed only while no other program on the desktop (a MIME database
+#     of the test's own) opens them: with a fake text editor installed, an update drops
+#     text/plain; `open-files` turns them on and off again, rewriting the entry, and never
+#     touches the desktop's defaults.
 #  3. uninstall removes the app dir, desktop entry and icons, and the data dir unless
 #     --keep-data; its permissions (answers, window mode, access log) either way. Installing
 #     it again drops an entry an older version left behind.
@@ -455,6 +459,8 @@ expect_gone "$icons_app/aot-0.aot"
     fail "list after upgrade: $("$droiduin" list)"
 
 # Handlers and shortcut actions: the intents test app's VIEW filters and static shortcuts.
+# The desktop's MIME database is the test's own, empty at first.
+export XDG_DATA_DIRS=$work/xdg-sys XDG_CONFIG_HOME=$work/config XDG_CONFIG_DIRS=$work/config-sys
 sh tests/apks/intents/build.sh > /dev/null
 out=$("$droiduin" install --framework "$fw" tests/apks/intents/build/intents.apk 2>&1) ||
     fail "install intents: $out"
@@ -490,6 +496,25 @@ Exec=$irun --shortcut \"new note\""
 if command -v desktop-file-validate > /dev/null; then
     desktop-file-validate "$ientry" || fail "desktop-file-validate intents"
 fi
+# Open supported files: on while nothing else opens text/plain.
+[ "$("$droiduin" open-files com.example.intents)" = "on
+text/plain" ] || fail "open-files: $("$droiduin" open-files com.example.intents)"
+mkdir -p "$XDG_DATA_DIRS/applications"
+printf '[Desktop Entry]\nType=Application\nName=Editor\nExec=editor %%f\nMimeType=text/plain;\n' \
+    > "$XDG_DATA_DIRS/applications/editor.desktop"
+schemes='MimeType=x-scheme-handler/cctscheme;x-scheme-handler/examplescheme;x-scheme-handler/myscheme;'
+out=$("$droiduin" install --framework "$fw" tests/apks/intents/build/intents.apk 2>&1) ||
+    fail "update intents: $out"
+grep -qx "$schemes" "$ientry" || fail "text/plain listed with an editor installed: $(grep MimeType "$ientry")"
+[ "$("$droiduin" open-files com.example.intents | head -1)" = off ] || fail "open-files default"
+"$droiduin" open-files com.example.intents on > /dev/null || fail "open-files on"
+grep -qx 'MimeType=text/plain;x-scheme-handler/cctscheme;x-scheme-handler/examplescheme;x-scheme-handler/myscheme;' \
+    "$ientry" || fail "open-files on: $(grep MimeType "$ientry")"
+grep -qx 'open_files = "true"' "$DROIDUIN_ROOT/data/system/permissions.toml" || fail "open_files not stored"
+"$droiduin" open-files com.example.intents off > /dev/null || fail "open-files off"
+grep -qx "$schemes" "$ientry" || fail "open-files off: $(grep MimeType "$ientry")"
+[ ! -e "$XDG_CONFIG_HOME/mimeapps.list" ] || fail "the desktop's defaults changed"
+unset XDG_DATA_DIRS XDG_CONFIG_HOME XDG_CONFIG_DIRS
 # The shortcut icon: the pink shape drawable, like app icons.
 probe check "$XDG_DATA_HOME/icons/hicolor/96x96/apps/droiduin-com.example.intents.shortcut.compose.png" \
     96 center 48 48 '#ffe91e63'

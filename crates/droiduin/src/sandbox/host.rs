@@ -39,6 +39,9 @@
 //!     drawn outside the sandbox (`crate::consent::pin_shortcut`), which writes its desktop
 //!     entry on Add; answers `yes` when it is pinned, else `no`;
 //!   - `pinned-shortcuts`: the ids of the app's pinned shortcuts (`crate::pinned_shortcuts`);
+//!   - `mpris-art <generation>`: the app's cached media artwork of that generation, encoded
+//!     again confined into the per-run dir, which the app can't write (`crate::mpris::host_art`);
+//!     answers its path, the one the desktop is given;
 //!   - `locales <tags>`, `locale-config [<tags>]`: the app's own languages and the ones it
 //!     says it supports (`LocaleManager`), comma-separated BCP-47 tags;
 //!   - `window <mode>`: the app's own window size mode (`settings::SizeMode`, or `default`
@@ -489,6 +492,12 @@ impl Host {
                 let data_home =
                     crate::desktop::data_home().map_err(|e| io::Error::other(e.to_string()))?;
                 Ok(crate::pinned_shortcuts::ids(&data_home, &self.package))
+            }
+            ["mpris-art", generation] => {
+                let run_dir = super::run_dir(&self.prefix.root, &self.package);
+                let path =
+                    crate::mpris::host_art(&self.prefix, &self.package, &run_dir, generation)?;
+                Ok(vec![path.to_string_lossy().into_owned()])
             }
             ["release-document", path] => {
                 settings::update_permissions(

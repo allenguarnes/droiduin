@@ -4,7 +4,10 @@
 //!
 //! An app's entry also lists the URI schemes and MIME types it handles (`MimeType=`, with
 //! `Exec` taking `--view %u`), never as the default handler (no `mimeapps.list` change), and
-//! its shortcuts as desktop actions (`Actions=`, `[Desktop Action <id>]`).
+//! its shortcuts as desktop actions (`Actions=`, `[Desktop Action <id>]`). File types are
+//! listed only while the app's "Open supported files" is on ([`opens_files`]): where the user
+//! set no default for a type, the desktop may open it with any entry that lists it, so an
+//! app doesn't become the opener of files the user already has a program for.
 //!
 //! Specs: Desktop Entry Specification 1.5 (value escaping, the `Exec` quoting rules, field
 //! codes, additional actions) and the Icon Theme Specification
@@ -55,6 +58,25 @@ pub fn named_icon_path(data_home: &Path, name: &str, size: u32) -> PathBuf {
     data_home
         .join(format!("icons/hicolor/{size}x{size}/apps"))
         .join(format!("{name}.png"))
+}
+
+/// The file types among an app's handlers (the rest are URI schemes).
+pub fn file_types(handlers: &[String]) -> impl Iterator<Item = &str> {
+    handlers
+        .iter()
+        .map(String::as_str)
+        .filter(|h| !h.starts_with("x-scheme-handler/"))
+}
+
+/// Whether `package`'s entry lists its file types ("Open supported files"): the user's
+/// `choice`, else only while no other program on the desktop opens any of them (read from
+/// its `mimeapps.list` files and desktop entries, never changed).
+pub fn opens_files(package: &str, handlers: &[String], choice: Option<bool>) -> bool {
+    choice.unwrap_or_else(|| {
+        let types: Vec<&str> = file_types(handlers).collect();
+        !prefix::mimeapps::Dirs::from_env()
+            .handles_any(&types, &prefix::mimeapps::desktop_id(package))
+    })
 }
 
 /// What a desktop entry says about an app.
