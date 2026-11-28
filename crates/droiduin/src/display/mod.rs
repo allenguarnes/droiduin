@@ -57,7 +57,9 @@
 //! Window size: a toplevel opens at the size its app's size mode, remembered size or the
 //! default preset give, and keeps the shape the app's mode or its shown activity asks for
 //! (`sizing`, set with [`Display::set_shape`]): answered configures while floating, and
-//! letterboxed content (`letterbox`) when the compositor forces a size.
+//! letterboxed content (`letterbox`) when the compositor forces a size. A toplevel can also
+//! show only part of its content ([`Display::set_crop`]): a dialog that is its task's root
+//! gets a window of its own size while the app's display keeps the window's.
 
 mod activation;
 mod backdrop;
@@ -285,8 +287,10 @@ struct Win {
     proposal: Option<sizing::Proposal>,
     negotiation: sizing::Negotiation,
     chosen: sizing::Chosen,
-    /// Where the content sits while letterboxed; `size` is then the content's.
+    /// Where the content sits while letterboxed or cropped; `size` is then the content's.
     letterbox: Option<letterbox::Letterbox>,
+    /// What part of its content a toplevel shows, and is sized to ([`Display::set_crop`]).
+    crop: Option<letterbox::Crop>,
     /// The shown activity's shape, and whether the user rotated the window.
     shape: Option<Shape>,
     rotated: bool,
@@ -428,7 +432,11 @@ impl Display {
 
     /// Opens a toplevel sized by `policy`: its app's locked size, else `remembered` (dp, when
     /// the defaults remember sizes) or the default preset. `maximized`: it was maximized when
-    /// `remembered`. It becomes drawable after its first [`Event::Configure`].
+    /// `remembered`. With `dialog` (its first activity is a dialog) it opens cropped to all
+    /// of its content ([`Self::set_crop`]): of fixed size from the first commit, so
+    /// compositors that size windows themselves (cage, tiling ones) treat it as a dialog until
+    /// the framework crops it to the dialog or shows it whole. It becomes drawable after its
+    /// first [`Event::Configure`].
     pub fn create_window(
         &mut self,
         title: &str,
@@ -436,11 +444,13 @@ impl Display {
         policy: Policy,
         remembered: Option<(u32, u32)>,
         maximized: bool,
+        dialog: bool,
     ) -> io::Result<WindowId> {
         let factor = self.state.factor;
         let lock = sizing::resolve(policy, None);
         let size_dp = sizing::initial_dp(lock, policy.defaults, remembered);
         let maximized = maximized
+            && !dialog
             && policy.defaults.remember
             && remembered.is_some()
             && !matches!(lock, sizing::Lock::Size(..));
@@ -452,8 +462,12 @@ impl Display {
         let own_bar = caption.is_some();
         // Until the compositor answers, assume the bar it was asked for.
         let bar = if own_bar { caption::BAR } else { 0 };
-        let hints = sizing::Logical::of(lock, |dp| dp_to_logical(dp, factor))
-            .hints(dp_to_logical(MIN_DP, factor));
+        let hints = if dialog {
+            (logical, logical)
+        } else {
+            sizing::Logical::of(lock, |dp| dp_to_logical(dp, factor))
+                .hints(dp_to_logical(MIN_DP, factor))
+        };
         let min = hints.0;
         let qh = self.queue.handle();
         let (surface, fractional_scale, viewport) = self.state.new_surface(&qh);
@@ -487,9 +501,15 @@ impl Display {
             w.policy = policy;
             w.lock = lock;
             w.backdrop = backdrop;
+            let all = [0, 0, logical.0, logical.1];
+            w.crop = dialog.then_some(letterbox::Crop {
+                shown: all,
+                card: all,
+            });
             if let Some(forced) = caption {
                 let mut decor = caption::Decor::new(title, forced);
                 decor.set_label(caption::menu::bar_label(policy.mode, false));
+                decor.fixed = dialog;
                 w.decor = Some(decor);
             }
         }
@@ -499,12 +519,13 @@ impl Display {
         if crate::run::verbose() {
             eprintln!(
                 "I/droiduin: window {id}: toplevel app_id={app_id} title=\"{title}\" size={}x{} \
-                 min={}x{} logical{}",
+                 min={}x{} logical{}{}",
                 logical.0,
                 logical.1,
                 min.0,
                 min.1,
-                if maximized { " maximized" } else { "" }
+                if maximized { " maximized" } else { "" },
+                if dialog { " dialog" } else { "" }
             );
         }
         if crate::run::verbose() {
@@ -534,6 +555,84 @@ impl Display {
         }
         let why = format!("{shape:?}");
         self.relock(id, notify, None, &why)
+    }
+
+    /// Shows only `rect` of toplevel `id`'s content (px: x, y, width, height), in a window of
+    /// that size the user can't resize, centered where the compositor forces a larger one: a
+    /// dialog that is its task's root, while its content, the display the app sees, keeps
+    /// its size. `card` (px, in `rect`) is the dialog itself: the window's geometry, or under
+    /// Droiduin's title bar all the window shows. `None` shows the whole content again, sized
+    /// and locked as before. The content's size doesn't change either way, so the app hears
+    /// of nothing.
+    pub fn set_crop(&mut self, id: WindowId, rect: Option<([i32; 4], [i32; 4])>) {
+        let s = &mut self.state;
+        let factor = s.factor;
+        let min = dp_to_logical(MIN_DP, factor);
+        let Some(w) = s.win_mut(id) else {
+            return;
+        };
+        if !matches!(w.shell, window::Shell::Toplevel(_)) || w.overlay {
+            return;
+        }
+        let size = w.size;
+        let scale = u64::from(size.scale_120.max(1));
+        // Logical, covering the px rect.
+        let logical = |[x, y, rw, rh]: [i32; 4]| {
+            let lo = |v: i32| (v.max(0) as u64 * u64::from(SCALE_DENOM) / scale) as u32;
+            let hi = |v: i32| (v.max(0) as u64 * u64::from(SCALE_DENOM)).div_ceil(scale) as u32;
+            let (l, t) = (lo(x), lo(y));
+            let (r, b) = (hi(x + rw.max(1)), hi(y + rh.max(1)));
+            [l, t, r.saturating_sub(l).max(1), b.saturating_sub(t).max(1)]
+        };
+        let crop = rect.map(|(shown, card)| {
+            let shown = logical(shown);
+            let mut card = logical(card);
+            // Inside the shown rect.
+            card[0] = card[0].clamp(shown[0], shown[0] + shown[2] - 1);
+            card[1] = card[1].clamp(shown[1], shown[1] + shown[3] - 1);
+            card[2] = card[2].min(shown[0] + shown[2] - card[0]);
+            card[3] = card[3].min(shown[1] + shown[3] - card[1]);
+            letterbox::Crop { shown, card }
+        });
+        if crop == w.crop {
+            return;
+        }
+        w.crop = crop;
+        if let Some(d) = &mut w.decor {
+            d.fixed = crop.is_some();
+        }
+        if crate::run::verbose() {
+            match crop {
+                Some(letterbox::Crop {
+                    shown: [x, y, cw, ch],
+                    card: [kx, ky, kw, kh],
+                }) => eprintln!(
+                    "I/droiduin: window {id}: crop {cw}x{ch} at {x},{y}, card {kw}x{kh} at \
+                     {kx},{ky} logical"
+                ),
+                None => eprintln!("I/droiduin: window {id}: crop off"),
+            }
+        }
+        let current = (size.width_logical, size.height_logical);
+        let p = w.proposal.unwrap_or(sizing::Proposal {
+            size: None,
+            forced: false,
+            resizing: false,
+            chosen: false,
+        });
+        let lock = sizing::Logical::of(w.lock, |dp| dp_to_logical(dp, factor));
+        let fit = match s.crop_rect(id) {
+            Some(rect) => sizing::crop(p, current, rect),
+            None if p.forced => sizing::fit(lock, p, current, min),
+            None => sizing::Fit::Window(lock.relock(current, min).unwrap_or(current)),
+        };
+        s.apply_hints(id);
+        s.redecorate(id);
+        s.answer(id, fit);
+        if fit.content() != current {
+            s.resize_to(id, fit.content(), size.scale_120, true);
+        }
+        self.flush_chrome();
     }
 
     /// Makes `own` toplevel `id`'s size mode (`None`: the default mode), now and as the
@@ -616,11 +715,15 @@ impl Display {
             return None;
         }
         w.lock = lock;
-        let logical = sizing::Logical::of(lock, |dp| dp_to_logical(dp, factor));
-        set_hints(window, logical.hints(min), bar);
         if crate::run::verbose() {
             eprintln!("I/droiduin: window {id}: lock {lock:?} ({why})");
         }
+        if w.crop.is_some() {
+            // The window is the dialog's size; the lock applies once it shows it all.
+            return None;
+        }
+        let logical = sizing::Logical::of(lock, |dp| dp_to_logical(dp, factor));
+        set_hints(window, logical.hints(min), bar);
         if !w.configured {
             return None;
         }
@@ -721,6 +824,7 @@ impl Display {
             negotiation: sizing::Negotiation::default(),
             chosen: sizing::Chosen::default(),
             letterbox: None,
+            crop: None,
             shape: None,
             rotated: false,
             decor: None,
@@ -1310,7 +1414,13 @@ impl State {
         }
         w.proposal = Some(proposal);
         let lock = sizing::Logical::of(w.lock, |dp| dp_to_logical(dp, factor));
-        let fit = sizing::fit(lock, proposal, current, dp_to_logical(MIN_DP, factor));
+        let fit = match self.crop_rect(id) {
+            Some(rect) => sizing::crop(proposal, current, rect),
+            None => sizing::fit(lock, proposal, current, dp_to_logical(MIN_DP, factor)),
+        };
+        let Some(w) = self.win_mut(id) else {
+            return;
+        };
         if !w.configured {
             let mode = match (configure.decoration_mode, &w.decor) {
                 (DecorationMode::Server, _) => "server",
@@ -1333,13 +1443,30 @@ impl State {
             // A starting window (or the bar) shows now, before the app's first frame.
             self.moved.push(id);
         }
-        if bar_was_assumed && let Some(w) = self.win(id) {
-            // The hints assumed the bar that was asked for.
-            let lock = sizing::Logical::of(w.lock, |dp| dp_to_logical(dp, factor));
-            if let window::Shell::Toplevel(window) = &w.shell {
-                set_hints(window, lock.hints(dp_to_logical(MIN_DP, factor)), bar);
-            }
+        if bar_was_assumed || self.win(id).is_some_and(|w| w.crop.is_some()) {
+            // The hints assumed the bar that was asked for; a cropped window's size also
+            // follows whether the bar is drawn (`crop_rect`).
+            self.apply_hints(id);
         }
+    }
+
+    /// Sets toplevel `id`'s min and max size: its crop's size, which the user can't change,
+    /// else its lock's.
+    fn apply_hints(&self, id: WindowId) {
+        let bar = self.decor(id).map_or(0, caption::Decor::bar);
+        let crop = self.crop_rect(id);
+        let Some(w) = self.win(id) else {
+            return;
+        };
+        let window::Shell::Toplevel(window) = &w.shell else {
+            return;
+        };
+        let hints = match crop {
+            Some([_, _, cw, ch]) => ((cw, ch), (cw, ch)),
+            None => sizing::Logical::of(w.lock, |dp| dp_to_logical(dp, self.factor))
+                .hints(dp_to_logical(MIN_DP, self.factor)),
+        };
+        set_hints(window, hints, bar);
     }
 }
 

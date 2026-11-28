@@ -177,7 +177,8 @@ pub(super) struct Stats {
 pub(super) struct Layout {
     /// The content's rect.
     pub content: [i32; 4],
-    /// Letterbox bars: the area around the content they fill, and their color (ARGB).
+    /// Letterbox bars: the area around the content they fill, and their color (ARGB); for a
+    /// cropped window, the part of the content shown, and transparent.
     pub bars: Option<([i32; 4], u32)>,
     /// The window has chrome (its [`Look`]): the buffer starts transparent and the chrome is
     /// drawn over the frame.
@@ -899,6 +900,10 @@ impl Ctx {
                             }
                             let [x, y, ..] = l.content;
                             canvas.save();
+                            // A cropped window's content is larger than its area.
+                            if let Some((area, _)) = l.bars {
+                                canvas.clip_rect(rect(area), None, None);
+                            }
                             canvas.clip_rect(rect(l.content), None, None);
                             canvas.clear(clear);
                             canvas.translate((x as f32, y as f32));

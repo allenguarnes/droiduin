@@ -61,6 +61,17 @@ import droiduin.view.ViewRoot;
  * limits, resizeability) may lock the window's shape: a floating window keeps it, a window
  * whose size the compositor forces is letterboxed. The configured size is the content's in
  * both cases, so the app's display size is never the bars'.
+ *
+ * <p>A dialog that is its task's root (the first root attached is a wrapped Activity window,
+ * {@link ViewRoot#isWrapped}: an app whose launcher activity is a small prompt) gets a window
+ * of its own size: the toplevel shows only the dialog and its shadow
+ * ({@link ViewRoot#getShownBounds}, with what it is drawn over, and kept as it changes), can't
+ * be resized, and has no dim since nothing is behind it; the content, the display the app
+ * sees and measures the dialog against, keeps the window's size, as a phone's screen does. Once
+ * a root that fills the window is attached (the prompt went on to the app's full window) the
+ * whole window shows again, at its usual size and under the usual sizing rules, for the rest
+ * of the task; the app's window state remembers that, and its next task opens as a full
+ * window from the start, with the prompt floating in it.
  */
 public final class Window extends Surface implements FrameSink {
     private static final String TAG = "Window";
@@ -166,6 +177,22 @@ public final class Window extends Surface implements FrameSink {
     private long mCaptionColor = -1;
     /** The root attached last has not drawn yet: its first frame sets the bar's color. */
     private boolean mCaptionPending;
+
+    /** The window may still be cropped to a dialog root: no root that fills it shown yet. */
+    private boolean mDialogRoot = true;
+    /**
+     * What the toplevel shows of the content while cropped (px), or null for all of it, and
+     * the dialog's card in it.
+     */
+    private android.graphics.Rect mCrop;
+    private final android.graphics.Rect mCard = new android.graphics.Rect();
+    /** Reused by {@link #updateCrop}, which runs every frame while cropping. */
+    private final android.graphics.Rect mNewCrop = new android.graphics.Rect();
+    private final android.graphics.Rect mNewCard = new android.graphics.Rect();
+    private final android.graphics.Rect mRootShown = new android.graphics.Rect();
+    private final android.graphics.Rect mRootCard = new android.graphics.Rect();
+    /** A dialog root of the app went on to a full window (remembered in the size file). */
+    private boolean mLedToFull;
 
     /** Size memory: the size file, the title shown, and the last floating size in dp. */
     private java.io.File mSizeFile;
@@ -283,7 +310,11 @@ public final class Window extends Surface implements FrameSink {
         int[] size = readSize(w.mSizeFile);
         w.mFloatingWidthDp = size[0];
         w.mFloatingHeightDp = size[1];
-        w.mId = Bridge.createWindow(w, title, packageName, size[0], size[1], size[2] != 0);
+        w.mLedToFull = size[3] != 0;
+        // A dialog as the first activity: the toplevel is of fixed size from the start.
+        final boolean dialog = !w.mLedToFull && isFloating(resources, theme);
+        w.mId = Bridge.createWindow(w, title, packageName, size[0], size[1], size[2] != 0,
+                dialog);
         if (w.mId < 0) {
             Bridge.disconnect();
             return null;
@@ -320,6 +351,22 @@ public final class Window extends Surface implements FrameSink {
         return w;
     }
 
+    /** Whether an activity themed {@code theme} (0: none) has a floating (dialog) window. */
+    private static boolean isFloating(Resources resources, int theme) {
+        if (theme == 0) {
+            return false;
+        }
+        try {
+            Resources.Theme t = resources.newTheme();
+            t.applyStyle(theme, true);
+            android.util.TypedValue v = new android.util.TypedValue();
+            return t.resolveAttribute(android.R.attr.windowIsFloating, v, true)
+                    && v.type == android.util.TypedValue.TYPE_INT_BOOLEAN && v.data != 0;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     /**
      * Main thread: a connection droiduin-system passed with an activity start to the caller's
      * display (null for none), for this process's next window when it has no display.
@@ -348,14 +395,17 @@ public final class Window extends Surface implements FrameSink {
     }
 
     /**
-     * The remembered size: width and height in dp and 1 if maximized, else zeros. The file
-     * holds {@code "<width> <height> <maximized 0|1>"}.
+     * The remembered size: width and height in dp and 1 if maximized, else zeros; then 1 if a
+     * dialog root went on to a full window. The file holds
+     * {@code "<width> <height> <maximized 0|1>"}, then {@code " 1"} when a dialog root went on
+     * to a full window.
      */
     private static int[] readSize(java.io.File file) {
-        int[] size = {0, 0, 0};
+        int[] size = {0, 0, 0, 0};
         try {
             String[] v = new String(java.nio.file.Files.readAllBytes(file.toPath()),
                     java.nio.charset.StandardCharsets.UTF_8).trim().split(" ");
+            size[3] = v.length > 3 && v[3].equals("1") ? 1 : 0;
             int width = Integer.parseInt(v[0]);
             int height = Integer.parseInt(v[1]);
             if (width >= MIN_SIZE_DP && height >= MIN_SIZE_DP && width <= MAX_SIZE_DP
@@ -374,13 +424,17 @@ public final class Window extends Surface implements FrameSink {
         return size;
     }
 
-    /** Remembers the last floating size (and whether the window was maximized). */
+    /**
+     * Remembers the last floating size (and whether the window was maximized), and whether a
+     * dialog root went on to a full window (with no size, 0 x 0, when it never floated).
+     */
     private void saveSize() {
-        if (mSizeFile == null || mFloatingWidthDp < MIN_SIZE_DP
-                || mFloatingHeightDp < MIN_SIZE_DP) {
+        if (mSizeFile == null || !mLedToFull && (mFloatingWidthDp < MIN_SIZE_DP
+                || mFloatingHeightDp < MIN_SIZE_DP)) {
             return;
         }
-        String text = mFloatingWidthDp + " " + mFloatingHeightDp + " " + (mMaximized ? 1 : 0);
+        String text = mFloatingWidthDp + " " + mFloatingHeightDp + " " + (mMaximized ? 1 : 0)
+                + (mLedToFull ? " 1" : "");
         try {
             java.io.File tmp = new java.io.File(mSizeFile.getPath() + ".tmp");
             java.nio.file.Files.write(tmp.toPath(),
@@ -584,6 +638,9 @@ public final class Window extends Surface implements FrameSink {
         }
         mRoot = root;
         mFinish = finish;
+        if (mDialogRoot && (mLedToFull || !root.isWrapped())) {
+            showWhole(old != null);
+        }
         if (mId >= 0) {
             String title = titleOf(root);
             if (title != null) {
@@ -603,6 +660,56 @@ public final class Window extends Surface implements FrameSink {
         if (mCloseRequested) {
             finish.run();
         }
+    }
+
+    /**
+     * A root that fills the window is shown ({@code full}: after a dialog root), or the app's
+     * dialog roots go on to one: the window shows all of its content from now on.
+     */
+    private void showWhole(boolean full) {
+        mDialogRoot = false;
+        mCrop = null;
+        if (mId >= 0) {
+            // Also when it opened cropped to all of it (Bridge.createWindow's dialog).
+            Bridge.setCrop(mId, null, null);
+        }
+        if (full && !mLedToFull) {
+            mLedToFull = true;
+            if (Log.DIAGNOSTICS) {
+                Log.i(TAG, "The dialog root went on to a full window; remembered");
+            }
+            saveSize();
+        }
+    }
+
+    /**
+     * Crops the toplevel to what the attached dialog root shows, with the dialog roots it is
+     * drawn over ({@link ViewRoot#getUnderlay}), before its frame is submitted; a root among
+     * them that fills the window ({@code Window.setLayout} to match it) ends the cropping.
+     */
+    private void updateCrop() {
+        if (mId < 0 || mRoot == null) {
+            return;
+        }
+        final android.graphics.Rect crop = mNewCrop;
+        final android.graphics.Rect card = mNewCard;
+        crop.setEmpty();
+        card.setEmpty();
+        for (ViewRoot root = mRoot; root != null; root = root.getUnderlay()) {
+            if (!root.isWrapped()) {
+                showWhole(true);
+                return;
+            }
+            root.getShownBounds(mRootShown, mRootCard);
+            crop.union(mRootShown);
+            card.union(mRootCard);
+        }
+        if (crop.isEmpty() || crop.equals(mCrop) && card.equals(mCard)) {
+            return;
+        }
+        mCrop = new android.graphics.Rect(crop);
+        mCard.set(card);
+        Bridge.setCrop(mId, crop, card);
     }
 
     /**
@@ -730,6 +837,9 @@ public final class Window extends Surface implements FrameSink {
     @Override
     public void end(Canvas canvas) {
         mList.endRecording();
+        if (mDialogRoot) {
+            updateCrop();
+        }
         if (mCaptionPending) {
             // Laid out and drawn: the color at its top edge is known.
             mCaptionPending = false;

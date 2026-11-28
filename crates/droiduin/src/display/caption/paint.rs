@@ -399,24 +399,26 @@ fn caption(canvas: &Canvas, c: &CaptionLook, pen: &Pen) {
         let p = paragraph(&c.title, TITLE_SIZE, Weight::SEMI_BOLD, fg, title_w);
         p.paint(canvas, (l.title.0, ((c.bar - p.height()) / 2.0).round()));
     }
-    // Size menu: a pill with the current mode and a chevron.
+    // Size menu: a pill with the current mode and a chevron (none on a fixed-size window).
     let (sx0, sx1) = l.size;
-    let pill = Rect::from_xywh(sx0, (c.bar - 28.0) / 2.0, sx1 - sx0, 28.0);
-    let pill_alpha = state(Part::Size).unwrap_or(if t.app_color { 0x14 } else { 0x0d });
-    canvas.draw_round_rect(pill, 8.0, 8.0, &fill(with_alpha(t.fg, pill_alpha)));
-    let mut chevron_x = pill.center_x();
-    if l.label_w > 0.0 {
-        let p = paragraph(
-            &c.size_label,
-            LABEL_SIZE,
-            Weight::MEDIUM,
-            fg,
-            l.label_w + 2.0,
-        );
-        p.paint(canvas, (sx0 + 10.0, ((c.bar - p.height()) / 2.0).round()));
-        chevron_x = sx1 - 14.0;
+    if sx1 > sx0 {
+        let pill = Rect::from_xywh(sx0, (c.bar - 28.0) / 2.0, sx1 - sx0, 28.0);
+        let pill_alpha = state(Part::Size).unwrap_or(if t.app_color { 0x14 } else { 0x0d });
+        canvas.draw_round_rect(pill, 8.0, 8.0, &fill(with_alpha(t.fg, pill_alpha)));
+        let mut chevron_x = pill.center_x();
+        if l.label_w > 0.0 {
+            let p = paragraph(
+                &c.size_label,
+                LABEL_SIZE,
+                Weight::MEDIUM,
+                fg,
+                l.label_w + 2.0,
+            );
+            p.paint(canvas, (sx0 + 10.0, ((c.bar - p.height()) / 2.0).round()));
+            chevron_x = sx1 - 14.0;
+        }
+        chevron(canvas, (chevron_x, c.bar / 2.0), fg, pen);
     }
-    chevron(canvas, (chevron_x, c.bar / 2.0), fg, pen);
     // Window buttons.
     if let Some(r) = l.min {
         button_bg(canvas, r, c.bar, state(Part::Minimize), t.fg);

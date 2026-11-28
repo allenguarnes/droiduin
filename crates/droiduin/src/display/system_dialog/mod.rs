@@ -95,6 +95,7 @@ fn show(
         },
         None,
         false,
+        false,
     )?;
     let epoll = epoll::create(epoll::CreateFlags::CLOEXEC)?;
     epoll::add(

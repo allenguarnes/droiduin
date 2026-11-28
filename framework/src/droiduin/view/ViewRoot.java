@@ -142,6 +142,9 @@ public final class ViewRoot implements ViewParent {
      */
     private int mFrameLeft;
     private int mFrameTop;
+    /** The root view's outline, for {@link #getShownBounds} (every frame of a dialog root). */
+    private android.graphics.Outline mShownOutline;
+    private final android.graphics.Rect mShownOutlineRect = new android.graphics.Rect();
     /** The placement attributes a wrapped Activity window was last measured with. */
     private int mPlacedWidth = ViewGroup.LayoutParams.MATCH_PARENT;
     private int mPlacedHeight = ViewGroup.LayoutParams.MATCH_PARENT;
@@ -718,6 +721,59 @@ public final class ViewRoot implements ViewParent {
         android.view.Gravity.applyDisplay(gravity, window, frame);
         mFrameLeft = frame.left;
         mFrameTop = frame.top;
+    }
+
+    /**
+     * Whether this is a wrapped Activity window: its attributes don't fill the task's window
+     * both ways (a dialog-themed Activity), so it is placed in it by gravity.
+     */
+    public boolean isWrapped() {
+        final WindowManager.LayoutParams attrs = activityAttributes();
+        return attrs != null && (attrs.width != ViewGroup.LayoutParams.MATCH_PARENT
+                || attrs.height != ViewGroup.LayoutParams.MATCH_PARENT);
+    }
+
+    /**
+     * What a wrapped Activity window shows in the task's window, px, kept inside it: into
+     * {@code shown}, its root view's frame with room around it for its elevation shadow (the
+     * window's surface insets, else AOSP's for its Z: twice it on every side); into
+     * {@code card}, what casts that shadow (the root view's outline: the dialog's card without
+     * its background's transparent insets), else the frame. Valid once it was laid out.
+     */
+    public void getShownBounds(android.graphics.Rect shown, android.graphics.Rect card) {
+        final WindowManager.LayoutParams attrs = activityAttributes();
+        final android.graphics.Rect insets = attrs != null && attrs.hasManualSurfaceInsets
+                ? attrs.surfaceInsets : null;
+        final int z = (int) Math.ceil(mView.getZ() * 2);
+        final int width = Math.min(mView.getMeasuredWidth(), mWidth);
+        final int height = Math.min(mView.getMeasuredHeight(), mHeight);
+        shown.set(mFrameLeft - (insets != null ? insets.left : z),
+                mFrameTop - (insets != null ? insets.top : z),
+                mFrameLeft + width + (insets != null ? insets.right : z),
+                mFrameTop + height + (insets != null ? insets.bottom : z));
+        card.set(0, 0, width, height);
+        final android.view.ViewOutlineProvider provider = mView.getOutlineProvider();
+        if (provider != null) {
+            if (mShownOutline == null) {
+                mShownOutline = new android.graphics.Outline();
+            }
+            mShownOutline.setEmpty();
+            provider.getOutline(mView, mShownOutline);
+            final android.graphics.Rect r = mShownOutlineRect;
+            if (mShownOutline.getRect(r) && !r.isEmpty() && card.contains(r)) {
+                card.set(r);
+            }
+        }
+        card.offset(mFrameLeft, mFrameTop);
+        if (!shown.intersect(0, 0, mWidth, mHeight) || !card.intersect(shown)) {
+            shown.setEmpty();
+            card.setEmpty();
+        }
+    }
+
+    /** The root drawn under this one (the Activity below a translucent one), or null. */
+    public ViewRoot getUnderlay() {
+        return mUnderlay;
     }
 
     /** Where the root view is in this root's frames, px (non-zero for a wrapped Activity window). */
