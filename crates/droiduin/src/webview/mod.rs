@@ -154,6 +154,10 @@ pub fn start(data_dir: &Path, package: &str, deliver: fn(Event)) -> Result<(), S
     if let Some(path) = bridge_path {
         command.env(bridge::ENV, path);
     }
+    // Pages get the app's fonts, as Android's WebView gets the system's.
+    if let Some(fonts) = crate::natives::graphics::text::fonts_dir() {
+        command.env("DROIDUIN_FONTS_DIR", fonts);
+    }
     // SAFETY: only an async-signal-safe fcntl between fork and exec.
     unsafe {
         command.pre_exec(move || {

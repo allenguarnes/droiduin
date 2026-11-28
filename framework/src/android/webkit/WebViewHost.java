@@ -88,6 +88,8 @@ final class WebViewHost {
     static final int SET_BLOCK_NETWORK_IMAGE = 8;
     static final int SET_BLOCK_NETWORK_LOADS = 16;
     static final int SET_MULTIPLE_WINDOWS = 32;
+    static final int SET_DARK = 64;
+    static final int SET_FORCE_DARK = 128;
     // JavaScript dialog kinds (webview::protocol::dialog).
     static final int DIALOG_ALERT = 0;
     static final int DIALOG_CONFIRM = 1;
@@ -401,7 +403,7 @@ final class WebViewHost {
     static native String nVersion();
     static native String nStart(String dataDir, String packageName);
     static native void nCreate(int view, int width, int height, float scale, int flags,
-            int[] fontSizes, String userAgent);
+            int[] fontSizes, String[] fontFamilies, String userAgent);
     static native void nResize(int view, int width, int height, float scale);
     static native void nClose(int view);
     static native void nLoadUrl(int view, String url, String headers);
@@ -409,7 +411,8 @@ final class WebViewHost {
             String baseUrl);
     static native void nNavigate(int view, int op);
     static native void nEvaluate(int view, int id, String script);
-    static native void nConfigure(int view, int flags, int[] fontSizes, String userAgent);
+    static native void nConfigure(int view, int flags, int[] fontSizes, String[] fontFamilies,
+            String userAgent);
     static native void nMouse(int view, int kind, int x, int y, int button, int clicks, int meta,
             int dx, int dy);
     static native void nKey(int view, int kind, int keyCode, int character, int meta,

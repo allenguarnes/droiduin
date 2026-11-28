@@ -9,7 +9,8 @@
 //! droiduin-webview --probe-sandbox                 (internal) see `sandbox`
 //! ```
 //!
-//! `DROIDUIN_CEF_DIR` names the CEF component directory (libcef.so, resources, locales/). The
+//! `DROIDUIN_CEF_DIR` names the CEF component directory (libcef.so, resources, locales/), and
+//! `DROIDUIN_FONTS_DIR` the bundled fonts that pages get as on Android (`fonts`). The
 //! helper is also CEF's `browser_subprocess_path`: renderer, GPU and utility processes run
 //! this binary again with `--type=...` and go straight to `cef_execute_process`. Renderers
 //! run in Chromium's sandbox when the system allows it (`sandbox`); the zygote they fork from
@@ -25,6 +26,7 @@ mod cef;
 mod cookies;
 mod devtools;
 mod diagnostics;
+mod fonts;
 mod keys;
 mod paint;
 mod renderer;
@@ -75,7 +77,11 @@ fn main() -> ExitCode {
             }
         },
         [f, fd, d, data] if f == "--fd" && d == "--data-dir" => match fd.parse() {
-            Ok(fd) => serve(fd, Path::new(data)),
+            Ok(fd) => {
+                // Still single-threaded: this sets FONTCONFIG_FILE.
+                fonts::configure(Path::new(data));
+                serve(fd, Path::new(data))
+            }
             Err(_) => usage(),
         },
         _ => usage(),
@@ -272,6 +278,9 @@ unsafe extern "C" fn on_before_command_line_processing(
             // Nor FedCM (`IdentityCredential`): with no account chooser to show, a page's
             // `navigator.credentials.get({identity})` could wait forever.
             ("disable-features", "FedCm"),
+            // No scrollbars of Chromium's own, as in Android's WebView: Chromium's classic
+            // desktop ones would take 15 px of the page's width.
+            ("hide-scrollbars", ""),
             // Nor WebAuthn (no `PublicKeyCredential`), as Android's WebView unless the app
             // opts in: see `webauthn`.
             ("disable-blink-features", "WebAuth"),

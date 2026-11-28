@@ -75,7 +75,8 @@ pub(crate) fn bundled_path(file: &str) -> Option<PathBuf> {
     Some(dir()?.join(file)).filter(|p| p.is_file())
 }
 
-fn dir() -> Option<&'static PathBuf> {
+/// The bundled fonts directory, if [`set_dir`] named one.
+pub(crate) fn dir() -> Option<&'static PathBuf> {
     // Tests use the bundled fonts when `framework/fonts/build.sh` has fetched them.
     #[cfg(test)]
     DIR.get_or_init(|| {
