@@ -11,6 +11,9 @@ name = "droiduin-system"
 path = "src/main.rs"
 
 [dependencies]
+# The platform's permissions (`permissions`): framework-res.apk's binary manifest.
+apk = { path = "../apk" }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 prefix = { path = "../prefix" }
 # The user's "Open by default" link choices (`domains`), in the permissions file.
 settings = { path = "../settings" }

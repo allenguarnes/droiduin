@@ -15,3 +15,21 @@ if [ -n "${DROIDUIN_GATE_RUN:-}" ]; then
     rm -f "$once"
     trap '[ $? -ne 0 ] || echo "$DROIDUIN_GATE_RUN $*" > "$once"' EXIT
 fi
+
+# test_key <name>: prints the path of the test signing key target/test-keys/<name>.p12
+# (PKCS12, password "droiduin"), generated on first use; under a lock, as APKs that must share a
+# signer build concurrently in a gate run.
+test_key() {
+    keys=$(cd ../../.. && pwd)/target/test-keys
+    mkdir -p "$keys"
+    (
+        flock 8
+        [ -f "$keys/$1.p12" ] || {
+            keytool -genkeypair -keystore "$keys/$1.p12.tmp" -storetype PKCS12 \
+                -storepass droiduin -alias "$1" -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Droiduin Test $1" > /dev/null 2>&1
+            mv "$keys/$1.p12.tmp" "$keys/$1.p12"
+        }
+    ) 8> "$keys/$1.lock"
+    echo "$keys/$1.p12"
+}

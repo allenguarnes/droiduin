@@ -2,18 +2,24 @@
 //! `crate::live_settings` keeps (the prefix's `permissions.toml`), its own answers written
 //! back (those it may store without the user), and the user's asked in Droiduin's dialog
 //! (`crate::consent`). Groups and answers cross as their `settings` keys (`location`,
-//! `private`, ...). The platform's install-time permissions' protection levels come from
-//! framework-res's manifest (`crate::components::permission_defs`), read once from the copy
-//! the app's resources already have open.
+//! `private`, ...). Install-time permissions are `system::permissions`' rule, as the broker
+//! decides them for other apps: the platform's protection levels from framework-res's
+//! manifest, read once from the copy the app's resources already have open, and the
+//! definitions and signers of the installed apps from the prefix.
 
-use std::{collections::HashMap, ffi::c_void, ptr, sync::OnceLock};
+use std::{ffi::c_void, ptr, sync::OnceLock};
 
 use jni::{
     JNIEnv, NativeMethod,
     objects::{JClass, JObject, JObjectArray, JString},
     sys::{jboolean, jdoubleArray, jint, jobjectArray, jsize, jstring},
 };
+use prefix::Prefix;
 use settings::{Grant, Group};
+use system::{
+    index::Index,
+    permissions::{self, Platform},
+};
 
 use crate::live_settings;
 
@@ -52,7 +58,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             ),
             method(
                 "nativeDefaultGrant",
-                "(Ljava/lang/String;)Ljava/lang/String;",
+                "(Ljava/lang/String;I)Ljava/lang/String;",
                 default_grant as *mut c_void,
             ),
             method(
@@ -72,9 +78,9 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             ),
             method("nativeStandIn", "()[D", stand_in as *mut c_void),
             method(
-                "nativeProtection",
-                "(Ljava/lang/String;Ljava/lang/String;)I",
-                protection as *mut c_void,
+                "nativeHoldsInstalled",
+                "(Ljava/lang/String;Ljava/lang/String;I)Z",
+                holds_installed as *mut c_void,
             ),
             method(
                 "nativeRecordAccess",
@@ -131,35 +137,56 @@ extern "system" fn group(mut env: JNIEnv, _: JClass, permission: JString) -> jst
     new_string(&mut env, g.map(Group::key))
 }
 
-/// `nativeProtection(framework-res.apk, permission)`: the `android:protectionLevel` the
-/// platform's manifest gives `permission`, or -1 when the platform doesn't define it. The
-/// manifest is read on the first call (the path then given).
-extern "system" fn protection(
+/// `nativeHoldsInstalled(framework-res.apk, permission, target API)`: whether the app holds
+/// install-time `permission` it requests (`system::permissions::holds`). The platform's
+/// manifest is read on the first call (the path then given); an app definition is looked up
+/// in the prefix on each call (the Java side keeps the answers).
+extern "system" fn holds_installed(
     mut env: JNIEnv,
     _: JClass,
     framework_res: JString,
     permission: JString,
-) -> jint {
-    static PLATFORM: OnceLock<HashMap<String, u32>> = OnceLock::new();
+    target_sdk: jint,
+) -> jboolean {
+    static PLATFORM: OnceLock<Platform> = OnceLock::new();
     let Some(permission) = string(&mut env, &permission) else {
-        return -1;
+        return 0;
     };
-    let levels = PLATFORM.get_or_init(|| {
+    let platform = PLATFORM.get_or_init(|| {
         let Some(apk) = string(&mut env, &framework_res) else {
-            return HashMap::new();
+            return Platform::default();
         };
-        let defs = crate::natives::resources::read_shared(&apk, "AndroidManifest.xml")
+        crate::natives::resources::read_shared(&apk, "AndroidManifest.xml")
             .map_err(Box::<dyn std::error::Error>::from)
-            .and_then(|axml| crate::components::permission_defs(&axml));
-        match defs {
-            Ok(defs) => defs.into_iter().map(|p| (p.name, p.protection)).collect(),
-            Err(e) => {
+            .and_then(|axml| Ok(Platform::from_manifest(&axml)?))
+            .unwrap_or_else(|e| {
                 eprintln!("W/droiduin: the platform's permissions: {e}");
-                HashMap::new()
-            }
-        }
+                Platform::default()
+            })
     });
-    levels.get(&permission).map_or(-1, |&l| l as jint)
+    let held = permissions::holds(platform, &permission, target_sdk as u32, || {
+        app_definition(&permission)
+    });
+    held as jboolean
+}
+
+/// The protection level of the installed app defining `permission`, and whether this app
+/// is that app or signed by its key.
+fn app_definition(permission: &str) -> Option<(u32, bool)> {
+    let prefix = Prefix::from_env().ok()?;
+    let me = live_settings::package()?;
+    let list = prefix::packages::read(&prefix.packages_list()).ok()?;
+    let mut own_signers = None;
+    list.iter().find_map(|p| {
+        let dir = prefix.app_dir(&p.name);
+        let def = Index::read(&dir)
+            .permissions
+            .into_iter()
+            .find(|d| d.name == permission)?;
+        let mine = own_signers.get_or_insert_with(|| permissions::signers(&prefix.app_dir(me)));
+        let same = p.name == me || permissions::same_signers(&permissions::signers(&dir), mine);
+        Some((def.protection, same))
+    })
 }
 
 /// The app's stored answer for a group, or null when not asked.
@@ -171,11 +198,16 @@ extern "system" fn grant(mut env: JNIEnv, _: JClass, group: JString) -> jstring 
     new_string(&mut env, answer.map(Grant::key))
 }
 
-/// The answer a new request for a group gets without asking, or null when the user is
-/// asked.
-extern "system" fn default_grant(mut env: JNIEnv, _: JClass, group: JString) -> jstring {
+/// `nativeDefaultGrant(group, target API)`: the answer the app has for a group no one
+/// answered yet (`Group::unasked_grant`), or null when the user is asked.
+extern "system" fn default_grant(
+    mut env: JNIEnv,
+    _: JClass,
+    group: JString,
+    target_sdk: jint,
+) -> jstring {
     let n = live_settings::with(|s| s.permissions.new_requests).unwrap_or_default();
-    let answer = group_arg(&mut env, &group).and_then(|g| g.default_grant(n));
+    let answer = group_arg(&mut env, &group).and_then(|g| g.unasked_grant(n, target_sdk as u32));
     new_string(&mut env, answer.map(Grant::key))
 }
 

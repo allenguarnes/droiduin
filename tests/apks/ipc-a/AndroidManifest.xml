@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.example.ipc.a">
     <uses-permission android:name="com.example.ipc.c.READ_NOTES" />
+    <!-- ipc-c's signature permission, not held: A is unsigned, ipc-c signed. -->
+    <uses-permission android:name="com.example.ipc.c.WRITE_NOTES" />
     <queries>
         <package android:name="com.example.ipc.b" />
         <package android:name="com.example.ipc.c" />

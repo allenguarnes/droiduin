@@ -6918,11 +6918,13 @@ dependencies = [
 name = "system"
 version = "0.1.0"
 dependencies = [
+ "apk",
  "dbus-lite",
  "libc",
  "prefix",
  "rustix",
  "settings",
+ "zip",
 ]
 
 [[package]]
