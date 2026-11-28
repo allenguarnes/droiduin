@@ -79,7 +79,7 @@ fn v2_signer_verified() {
     let e = block_signers(&tampered).unwrap_err().to_string();
     assert!(e.contains("content digest"), "{e}");
     let ec = block_signers(&apks.v2_ec).unwrap().unwrap();
-    assert_eq!(ec.certs, [apks.cert_c.clone()]);
+    assert_eq!(ec.certs, std::slice::from_ref(&apks.cert_c));
 }
 
 /// The attack signatures exist against: an APK claiming another signer's certificate.
