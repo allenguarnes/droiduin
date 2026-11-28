@@ -283,6 +283,14 @@ final class Bridge {
         return nPlaceDialog(id, frame.left, frame.top, frame.width(), frame.height());
     }
 
+    /**
+     * Stacks subsurface window {@code id} directly below {@code sibling}, a subsurface of the
+     * same parent; applies with the parent's next commit.
+     */
+    static void placeBelow(int id, int sibling) {
+        nPlaceBelow(id, sibling);
+    }
+
     /** See {@link KeyboardLayouts#read}: the active index, then five strings per layout. */
     static String[] keyboardLayouts() {
         return nKeyboardLayouts();
@@ -709,6 +717,8 @@ final class Bridge {
             int width, int height);
 
     private static native boolean nPlaceDialog(int id, int x, int y, int width, int height);
+
+    private static native void nPlaceBelow(int id, int sibling);
 
     private static native void nDestroy(int id);
 

@@ -36,6 +36,9 @@
 #    width and height; a dialog-themed Activity floats centered over the one below (dimmed),
 #    wrapping its content, with its window shadow, and takes clicks in its own coordinates;
 #    a dialog over a translucent Activity dims both Activities once, by its theme's amount.
+# 2e. Stacking, live: a popup on the Activity is covered by a dialog opened after it (it
+#    becomes a subsurface below the dialog), a popup of the dialog is over the dialog, and a
+#    popup on the Activity opened after the dialog is below it; pixels are probed.
 # 3. Live again with the dialog opened from onCreate: it must wait for the Activity window
 #    to be mapped (else the compositor sees no parent and maximizes it), then OK closes it.
 #    Again while a pre-draw listener holds the Activity's draws for 1.5 s (a splash screen's
@@ -463,6 +466,35 @@ target/debug/wl-inject --size 420x900 --log "$dialogact" --script "$root/steps-d
     -J-Ddroiduin.density=1 -J-Dpopup.dialogactivity=1 "$apk" ||
     fail "live dialog activity" "$dialogact"
 cat "$dialogact" >> "$log"
+
+# ---- 2e. stacking: popups and dialogs in Android's z-order ----
+# A popup on the Activity (green, 20..220 x 250..450), then a dialog (blue, 60..360 x
+# 300..600) covers it; a popup of the dialog (yellow, 80..160 x 360..440) is over the dialog;
+# a popup on the Activity opened after the dialog (magenta, 300..400 x 560..660) is below it.
+# With the dialog gone, the covered popups show where it was.
+stacking=$root/stacking.log
+cat > "$root/steps-stacking" <<STEPS
+wait-log "^D/Popup: stacking shown" 30000
+wait 300
+expect-pixel 40 270 #00ff00 6
+expect-pixel 100 320 #0000ff 6
+expect-pixel 200 440 #0000ff 6
+expect-pixel 120 400 #ffff00 6
+expect-pixel 310 580 #0000ff 6
+expect-pixel 380 640 #ff00ff 6
+key Escape
+wait-log "^D/Popup: stacking dialog dismissed"
+wait 300
+expect-pixel 100 320 #00ff00 6
+expect-pixel 120 400 #00ff00 6
+expect-pixel 310 580 #ff00ff 6
+key Escape
+wait-exit 30000
+STEPS
+target/debug/wl-inject --size 420x900 --log "$stacking" --script "$root/steps-stacking" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dpopup.stacking=1 "$apk" || fail "live stacking" "$stacking"
+cat "$stacking" >> "$log"
 
 # ---- 3. a dialog shown before the Activity window is mapped ----
 early=$root/early.log

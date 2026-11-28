@@ -558,6 +558,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             ),
             native("nReposition", "(IIIIIIIIIII)Z", reposition as *mut c_void),
             native("nPlaceDialog", "(IIIII)Z", place_dialog as *mut c_void),
+            native("nPlaceBelow", "(II)V", place_below as *mut c_void),
             native("nDestroy", "(I)V", destroy as *mut c_void),
             native("nIdleInhibit", "(IZ)V", idle_inhibit as *mut c_void),
             native("nSetOpaque", "(IZZ)V", set_opaque as *mut c_void),
@@ -1064,6 +1065,11 @@ extern "system" fn place_dialog(
     with_display(|d| d.place_dialog(id as u32, (x, y), size))
         .is_some()
         .into()
+}
+
+/// Stacks subsurface window `id` directly below its sibling `sibling`.
+extern "system" fn place_below(_: JNIEnv, _: JClass, id: jint, sibling: jint) {
+    with_display(|d| d.place_below(id as u32, sibling as u32));
 }
 
 extern "system" fn destroy(_: JNIEnv, _: JClass, id: jint) {
