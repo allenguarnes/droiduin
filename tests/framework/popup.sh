@@ -546,7 +546,7 @@ check_decor() {
 check_decor toolbar "0 DecorView 0 0 420 900" \
     "1 ActionBarOverlayLayout#decor_content_parent 0 0 420 900" \
     "2 FrameLayout#content 0 56 420 900" "2 ActionBarContainer#action_bar_container 0 0 420 56" \
-    "3 Toolbar#action_bar 0 0 420 56" "4 TextView 16 14 69 42" \
+    "3 Toolbar#action_bar 0 0 420 56" "4 TextView 16 14 68 42" \
     "3 ActionBarContextView#action_context_bar 0 0 0 0 gone" \
     "hidden showing=false container=8 content 0"
 check_decor overlay "2 FrameLayout#content 0 0 420 900" \

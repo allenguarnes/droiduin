@@ -16,7 +16,7 @@
 # (RELEASE_PACKAGE_EMOJI_FONT_VERSION; the tree's default is 2.047). Each source's license is
 # copied alongside. Files are fetched one by one through gitiles (?format=TEXT, base64), four
 # at a time, which is far smaller than the repositories' archives, and kept until removed.
-# About 68 MB.
+# About 49 MB (Noto Sans CJK 32 MB of it).
 set -eu
 cd "$(dirname "$0")/../.."
 tag=android-15.0.0_r36

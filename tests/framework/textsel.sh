@@ -123,10 +123,10 @@ check "layout" '^D/TextSel: ready selectable=\[16,80\]\[1264,134\] edit=\[16,134
 # 1. Insertion: the cursor at the end, a handle and no toolbar; a tap on the handle: Paste.
 check "tap cursor" '^D/TextSel: tap selectable=[0-9]*-[0-9]* edit=11-11$'
 no "toolbar after a tap" '^D/TextSel: tap toolbar'
-check "insertion toolbar" '^D/TextSel: handle toolbar \[Paste@174,112, Select all@242,112\]$'
+check "insertion toolbar" '^D/TextSel: handle toolbar \[Paste@177,112, Select all@244,112\]$'
 # 2. Long press: "beta", two handles, Copy Share Select all.
 check "long press word" '^D/TextSel: longpress selectable=6-10 '
-check "floating toolbar" '^D/TextSel: longpress toolbar \[Copy@95,48, Share@151,48, Select all@219,48\]$'
+check "floating toolbar" '^D/TextSel: longpress toolbar \[Copy@96,48, Share@152,48, Select all@219,48\]$'
 check "start handle" '^D/TextSel: longpress handle SelectionHandleView shown=true at \[90,134\]\[134,174\]$'
 check "end handle" '^D/TextSel: longpress handle SelectionHandleView shown=true at \[190,134\]\[234,174\]$'
 check "floating mode" '^D/TextSel: mode started type=1 com.android.internal.view.FloatingActionMode$'
