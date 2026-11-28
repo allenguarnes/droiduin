@@ -64,7 +64,9 @@
 #   it, it answers promptly, stays while ipc-a holds the provider, and exits once released;
 # - a new broker: ipc-c, attached to a broker that is killed while it can't connect again,
 #   attaches to the next one when that asks it to (no start timeout); a broker whose socket
-#   is removed exits on its own, and ipc-c and ipc-a reach the next one;
+#   is removed exits on its own, and ipc-c and ipc-a reach the next one; ipc-c in the
+#   background with a started service, its broker gone for good, stops it and exits at once
+#   (no settle time), so it can't keep the next broker from starting it;
 # - display: ipc-a, headless though it inherits a WAYLAND_DISPLAY (as a run from a desktop
 #   terminal does), starts ipc-c's activity, and ipc-c runs headless too (no WAYLAND_DISPLAY);
 #   then from inside the test's own cage (wl-inject), ipc-a starts ipc-c's activity, and the
@@ -437,6 +439,39 @@ if [ "$took" -ge 30 ]; then
     echo "FAIL: ipc-c took $took s to reach the broker after its socket was removed" >&2
     fail=1
 fi
+# An orphan: ipc-c, in the background with a service it started (Android's 60 s settle time
+# again), loses its broker for good (the runtime dir out of reach, as a test run's removed
+# under a background microG): nothing can send it work, and while it runs no other broker
+# can start ipc-c, so it stops the service and exits at once, as Android's apps die with
+# system_server.
+$d stop com.example.ipc.c > /dev/null
+printf '[droiduin]\nfull_logs_until = "%s"\n[global]\nactivity_manager_constants = "%s"\n' \
+    $(($(date +%s) + 3600)) "max_empty_time_millis=3000" > "$DROIDUIN_ROOT/data/system/settings.toml"
+rm -f "$DROIDUIN_ROOT"/log/com.example.ipc.c.log*
+check "orphan's service" "D/IpcA: linger plain true" "$(step linger-plain)"
+gone=$(broker_of_prefix)
+chmod 000 "$XDG_RUNTIME_DIR"
+kill $gone
+started=$(date +%s)
+lock="$DROIDUIN_ROOT/data/data/com.example.ipc.c/.droiduin_launch.lock"
+for _ in $(seq 60); do
+    flock -n "$lock" true && break
+    sleep 0.5
+done
+took=$(($(date +%s) - started))
+chmod 700 "$XDG_RUNTIME_DIR"
+if ! flock -n "$lock" true || [ "$took" -ge 20 ]; then
+    echo "FAIL: ipc-c, orphaned in the background, still ran $took s after its broker ended" >&2
+    fail=1
+fi
+check "orphan exits" "D/IpcC: LingerService onDestroy
+I/AppThread: No droiduin-system to work for: exiting
+W/Services: Stopping service due to app idle: com.example.ipc.c/.LingerService" \
+    "$(logged com.example.ipc.c 3 -e 'LingerService onDestroy' -e 'due to app idle' \
+        -e 'No droiduin-system')"
+printf '[droiduin]\nfull_logs_until = "%s"\n[global]\nactivity_manager_constants = "%s"\n' \
+    $(($(date +%s) + 3600)) "background_settle_time=2000,max_empty_time_millis=3000" \
+    > "$DROIDUIN_ROOT/data/system/settings.toml"
 # A music player: its foreground service outlives its window.
 timeout 300 $d run --framework target/framework -J-Ddroiduin.headless=1 com.example.ipc.a \
     --component com.example.ipc.a.BrokerActivity --extra step=player > "$t/step-player.log" 2>&1 &
