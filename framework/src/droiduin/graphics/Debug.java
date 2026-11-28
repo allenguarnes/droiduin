@@ -28,10 +28,10 @@ public final class Debug {
     public static void renderPng(DisplayList list, int width, int height, String path) {
         list.syncObjects();
         synchronized (DisplayList.HANDLE_LOCK) {
-            Frame f = list.frame();
+            Frame f = list.frame(false);
             try {
                 nRenderPng(f.buffers, f.lists, f.listCount, f.refs, f.handles, f.handleCount,
-                        f.propsBuffer(), f.propsSize(), width, height, path);
+                        f.propsBuffer(), f.propsSize(), f.sync, width, height, path);
             } finally {
                 f.release();
             }
@@ -42,10 +42,10 @@ public final class Debug {
     public static long rasterReplayNanos(DisplayList list, int width, int height, int iterations) {
         list.syncObjects();
         synchronized (DisplayList.HANDLE_LOCK) {
-            Frame f = list.frame();
+            Frame f = list.frame(false);
             try {
                 return nRasterReplayNanos(f.buffers, f.lists, f.listCount, f.refs, f.handles,
-                        f.handleCount, f.propsBuffer(), f.propsSize(), width, height,
+                        f.handleCount, f.propsBuffer(), f.propsSize(), f.sync, width, height,
                         iterations);
             } finally {
                 f.release();
@@ -68,9 +68,9 @@ public final class Debug {
 
     private static native void nRenderPng(Object[] buffers, int[] lists, int listCount,
             int[] refs, long[] handles, int handleCount, ByteBuffer props, int propsSize,
-            int width, int height, String path);
+            int[] sync, int width, int height, String path);
 
     private static native long nRasterReplayNanos(Object[] buffers, int[] lists, int listCount,
             int[] refs, long[] handles, int handleCount, ByteBuffer props, int propsSize,
-            int width, int height, int iterations);
+            int[] sync, int width, int height, int iterations);
 }

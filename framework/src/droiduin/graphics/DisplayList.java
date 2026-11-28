@@ -24,9 +24,10 @@ import java.util.function.Function;
  * table as native bitmap handles in the same call, so a frame copies no pixels. A bitmap caches
  * its index for the current recording, so drawing it again costs no lookup.
  *
- * <p>{@link RenderNode}s drawn into the list go into a node table the same way; their own lists
- * are gathered, with their properties, into one {@link Frame} when the list is handed over, so a
- * frame still crosses JNI once however many nodes it draws.
+ * <p>{@link RenderNode}s drawn into the list go into a node table the same way. Native replay
+ * keeps the nodes' lists and properties between frames; the nodes that changed since the last
+ * hand-off go with the list in one {@link Frame}, so a frame crosses JNI once and sends only
+ * what changed.
  *
  * <p>Not thread-safe: record on one thread, then hand the buffer (or the Picture) over.
  */
@@ -148,10 +149,10 @@ public final class DisplayList {
         syncObjects();
         synchronized (HANDLE_LOCK) {
             target.checkDrawable();
-            Frame f = frame();
+            Frame f = frame(false);
             try {
                 nReplayInto(f.buffers, f.lists, f.listCount, f.refs, f.handles, f.handleCount,
-                        f.propsBuffer(), f.propsSize(), target.nativeHandle());
+                        f.propsBuffer(), f.propsSize(), f.sync, target.nativeHandle());
             } finally {
                 f.release();
             }
@@ -186,13 +187,14 @@ public final class DisplayList {
     public long recordPicture() {
         syncObjects();
         synchronized (HANDLE_LOCK) {
-            Frame f = frame();
+            boolean dump = FrameDump.ON && FrameDump.due(mId);
+            Frame f = frame(dump);
             try {
-                if (FrameDump.ON && FrameDump.due(mId)) {
+                if (dump) {
                     FrameDump.write(f, mId, mWidth, mHeight);
                 }
                 return nRecordPicture(f.buffers, f.lists, f.listCount, f.refs, f.handles,
-                        f.handleCount, f.propsBuffer(), f.propsSize(), mWidth, mHeight);
+                        f.handleCount, f.propsBuffer(), f.propsSize(), f.sync, mWidth, mHeight);
             } finally {
                 f.release();
             }
@@ -226,16 +228,17 @@ public final class DisplayList {
     }
 
     /**
-     * Gathers this list and every node it draws, transitively, into its (reused) frame
-     * scratch. Call with {@link #HANDLE_LOCK} held, keep it held until the native call using
-     * the frame returns, then {@link Frame#release} it.
+     * Gathers this list and the nodes to sync ({@link Frame#build}; with {@code all}, every
+     * node it draws) into its (reused) frame scratch. Call with {@link #HANDLE_LOCK} held,
+     * keep it held until the native call using the frame returns, then {@link Frame#release}
+     * it.
      */
-    Frame frame() {
+    Frame frame(boolean all) {
         Frame f = mFrame;
         if (f == null) {
             f = mFrame = new Frame();
         }
-        f.build(this);
+        f.build(this, all);
         return f;
     }
 
@@ -424,11 +427,11 @@ public final class DisplayList {
 
     private static native long nRecordPicture(Object[] buffers, int[] lists, int listCount,
             int[] refs, long[] handles, int handleCount, ByteBuffer props, int propsSize,
-            int width, int height);
+            int[] sync, int width, int height);
 
     private static native void nFreePicture(long picture);
 
     private static native void nReplayInto(Object[] buffers, int[] lists, int listCount,
             int[] refs, long[] handles, int handleCount, ByteBuffer props, int propsSize,
-            long bitmap);
+            int[] sync, long bitmap);
 }

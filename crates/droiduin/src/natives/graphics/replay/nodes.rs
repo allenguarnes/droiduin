@@ -23,7 +23,7 @@ use skia_safe::utils::shadow_utils::{self, ShadowFlags};
 use skia_safe::{Canvas, ClipOp, Color, M44, Matrix, Path, Point, Point3, RRect, Rect};
 
 use super::reader::{Bad, R, Reader, pick, read_path};
-use super::{List, MAX_DEPTH, Replayer, Scope, op};
+use super::{Light, List, MAX_DEPTH, Replayer, Scope, op};
 
 /// hwui's `MathUtils::isZero` tolerance for Z.
 pub(super) const Z_EPSILON: f32 = 0.001;
@@ -181,11 +181,16 @@ impl Replayer {
         let mut read = || -> R<()> {
             for _ in 0..n {
                 let target = pick(list.nodes, er.i()?)?;
-                let matrix = er.matrix()?;
+                let z = node_z(frame, target);
+                if z.abs() <= Z_EPSILON {
+                    // Drawn in place, at its DRAW_RENDER_NODE: a long list's rows.
+                    er.pos += 36;
+                    continue;
+                }
                 section.push(Reordered {
                     target,
-                    z: node_z(frame, target),
-                    matrix,
+                    z,
+                    matrix: er.matrix()?,
                 });
             }
             Ok(())
@@ -256,7 +261,7 @@ impl Replayer {
         let result = if shadow {
             self.draw_node_shadow(frame, node.target, canvas)
         } else {
-            self.draw_node(frame, list, node.target, false, canvas, initial)
+            self.draw_node(frame, list, node.target, false, None, canvas, initial)
         };
         canvas.restore_to_count(save);
         result
@@ -278,18 +283,28 @@ impl Replayer {
         prologue_transforms(&mut rd, canvas)?;
         if peek(&rd) == Some(op::DRAW_SHADOW) {
             let arg = (rd.i()? as u32 >> 8) as usize;
-            draw_shadow(&mut rd, canvas, arg, true, self.light.as_ref())?;
+            draw_shadow(
+                &mut rd,
+                canvas,
+                arg,
+                true,
+                self.light.as_ref(),
+                self.frame_light.as_ref(),
+            )?;
         }
         Ok(())
     }
 
-    /// `DRAW_RENDER_NODE` of frame list `target` from `list`.
+    /// `DRAW_RENDER_NODE` of frame list `target` from `list`; `at` is where the op starts and
+    /// ends in `list` when it is one of its ops, replayed in order ([`Cull`]).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_node(
         &mut self,
         frame: &[List],
         list: &List,
         target: i32,
         z_section: bool,
+        at: Option<(usize, usize)>,
         canvas: &Canvas,
         initial: &M44,
     ) -> R<()> {
@@ -303,9 +318,10 @@ impl Replayer {
         if self.depth + 1 >= MAX_DEPTH || (bits & BACKWARDS != 0 && !projecting) {
             return Ok(());
         }
-        if !z_section && outside_clip(node.prologue, canvas) {
-            // Nothing of it shows (and it casts no shadow here): not even its prologue goes
-            // into the frame. Projection onto it still draws (hwui `forceDraw`).
+        if self.culled(node.prologue, list, at, canvas) {
+            // Nothing of it shows: not even its prologue goes into the frame, in a reorder
+            // section too (a node with a shadow there is never culled: its shadow comes
+            // before its clip). Projection onto it still draws (hwui `forceDraw`).
             return if bits & RECEIVER != 0
                 && let Some(k) = self.projection.onto(target, frame, list)
             {
@@ -477,7 +493,7 @@ impl Replayer {
             let walk_alpha = mem::replace(&mut self.alpha, outer.alpha);
             let walk_alphas = mem::replace(&mut self.alphas, mem::take(&mut outer.alphas));
             self.projection.drawing = true;
-            let result = self.draw_node(frame, &frame[k], target, false, canvas, &m);
+            let result = self.draw_node(frame, &frame[k], target, false, None, canvas, &m);
             self.projection.drawing = false;
             canvas.restore_to_count(save);
             self.end_alphas(canvas);
@@ -505,10 +521,55 @@ fn peek(rd: &Reader) -> Option<u8> {
     rd.buf.get(rd.pos).copied()
 }
 
-/// Whether a node's prologue clips it to a rect (its bounds) wholly outside `canvas`'s clip,
-/// under the transforms before that clip: the node would draw nothing.
-fn outside_clip(prologue: &[u8], canvas: &Canvas) -> bool {
-    let mut m = canvas.local_to_device_as_3x3();
+/// The canvas matrix and device clip bounds that a run of node draws culled one after another
+/// all see: a long list's off-screen children (hwui culls them as cheaply, on its render
+/// thread). Valid for the op of a list at a nesting depth that starts where the last culled
+/// one ended; any other op or list replayed in between breaks the run.
+#[derive(Default)]
+pub(super) struct Cull {
+    /// The list's ops (address), the depth and the op position the run continues at.
+    key: Option<(usize, usize, usize)>,
+    matrix: Matrix,
+    clip: Rect,
+}
+
+impl Cull {
+    /// Ends the run (a list starts replaying, a new frame).
+    pub(super) fn reset(&mut self) {
+        self.key = None;
+    }
+}
+
+impl Replayer {
+    /// Whether a node with `prologue` drawn from `list` (by its op at `at`) draws nothing on
+    /// `canvas`: [`outside_clip`].
+    fn culled(
+        &mut self,
+        prologue: &[u8],
+        list: &List,
+        at: Option<(usize, usize)>,
+        canvas: &Canvas,
+    ) -> bool {
+        let ops = list.ops.as_ptr() as usize;
+        let cull = &mut self.cull;
+        if at.is_none() || cull.key != at.map(|(start, _)| (ops, self.depth, start)) {
+            cull.matrix = canvas.local_to_device_as_3x3();
+            cull.clip = Rect::from(canvas.device_clip_bounds().unwrap_or_default());
+        }
+        let out = outside_clip(prologue, &cull.matrix, &cull.clip);
+        cull.key = at.filter(|_| out).map(|(_, end)| (ops, self.depth, end));
+        out
+    }
+}
+
+/// Whether a node's prologue clips it to a rect (its bounds) wholly outside the device `clip`,
+/// under `matrix` (the canvas's) and the prologue's transforms before that clip: the node would
+/// draw nothing. False for any other op first, such as the node's shadow, which may fall
+/// outside its bounds.
+fn outside_clip(prologue: &[u8], matrix: &Matrix, clip: &Rect) -> bool {
+    let mut m = *matrix;
+    // Leading translations (a node's position) are summed, then applied to the clip rect.
+    let mut offset = Point::default();
     let mut rd = Reader {
         buf: prologue,
         pos: 0,
@@ -522,27 +583,40 @@ fn outside_clip(prologue: &[u8], canvas: &Canvas) -> bool {
                 }
                 Some(op::TRANSLATE) => {
                     rd.i()?;
-                    let p = rd.point()?;
-                    m.pre_translate(p);
+                    offset += rd.point()?;
                 }
                 Some(op::CONCAT) => {
                     rd.i()?;
+                    m.pre_translate(mem::take(&mut offset));
                     m.pre_concat(&rd.matrix()?);
                 }
                 Some(op::CLIP_RECT) => {
                     rd.i()?;
-                    let r = rd.rect()?;
-                    if rd.i()? != 1 || m.has_perspective() {
+                    let r = rd.rect()?.with_offset(offset);
+                    // Skia's perspective test, without a call into it.
+                    if rd.i()? != 1 || m.persp_x() != 0.0 || m.persp_y() != 0.0 || m[8] != 1.0 {
                         return Ok(false);
                     }
-                    let clip = Rect::from(canvas.device_clip_bounds().unwrap_or_default());
-                    return Ok(!m.map_rect(r).0.intersects(clip));
+                    return Ok(!map_rect(&m, &r).intersects(clip));
                 }
                 _ => return Ok(false),
             }
         }
     };
     read().unwrap_or(false)
+}
+
+/// `r` mapped by `m` (no perspective) to its bounds: in Rust for a scale and translation (a
+/// view hierarchy's usual matrix), else Skia's.
+fn map_rect(m: &Matrix, r: &Rect) -> Rect {
+    if m.skew_x() != 0.0 || m.skew_y() != 0.0 {
+        return m.map_rect(r).0;
+    }
+    let (sx, sy) = (m.scale_x(), m.scale_y());
+    let (tx, ty) = (m.translate_x(), m.translate_y());
+    let (x0, x1) = (r.left * sx + tx, r.right * sx + tx);
+    let (y0, y1) = (r.top * sy + ty, r.bottom * sy + ty);
+    Rect::new(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1))
 }
 
 /// Applies the transforms a node's prologue starts with (its position, then its matrices),
@@ -622,46 +696,58 @@ pub(super) fn node_z(frame: &[List], target: i32) -> f32 {
 
 /// `DRAW_SHADOW`: the ambient and spot shadow of an outline under a light in device space, as
 /// hwui draws elevation shadows (`SkShadowUtils::DrawShadow`, analytic for round rects). The
-/// outline is at height `z` (slot 0), or for a render node's (slot 1) on the plane
-/// `z = a·x + b·y + c` (hwui's Z parameters, tilted by 3D rotations). In a kept layer being
-/// rendered, `light_map` maps the light into it. Not drawn (read only) unless `draw`.
+/// outline is at height `z` under the op's own light (slot 0), or for a render node's (slot 1)
+/// on the plane `z = a·x + b·y + c` (hwui's Z parameters, tilted by 3D rotations) under the
+/// frame's `frame_light`, which also scales the colors' alpha (none: nothing drawn). In a kept
+/// layer being rendered, `light_map` maps the light into it. Not drawn (read only) unless
+/// `draw`.
 pub(super) fn draw_shadow(
     rd: &mut Reader,
     canvas: &Canvas,
     slot: usize,
     draw: bool,
     light_map: Option<&Matrix>,
+    frame_light: Option<&Light>,
 ) -> R<()> {
-    let mut light = Point3::new(rd.f()?, rd.f()?, rd.f()?);
+    let (light, z_params, ambient, spot, transparent) = match slot {
+        0 => {
+            let light = Point3::new(rd.f()?, rd.f()?, rd.f()?);
+            let radius = rd.f()?;
+            let z = Point3::new(0.0, 0.0, rd.f()?);
+            let (ambient, spot) = (rd.i()? as u32, rd.i()? as u32);
+            (Some((light, radius)), z, ambient, spot, rd.bool()?)
+        }
+        1 => {
+            let z = Point3::new(rd.f()?, rd.f()?, rd.f()?);
+            let caster_alpha = rd.f()?;
+            let (ambient, spot) = (rd.i()? as u32, rd.i()? as u32);
+            match frame_light {
+                Some(l) => (
+                    Some((l.pos, l.radius)),
+                    z,
+                    scale_alpha(ambient, l.ambient_alpha as f32 * caster_alpha),
+                    scale_alpha(spot, l.spot_alpha as f32 * caster_alpha),
+                    caster_alpha < 1.0,
+                ),
+                None => (None, z, 0, 0, false),
+            }
+        }
+        _ => return Err(Bad),
+    };
+    let path = read_outline(rd)?;
+    let Some((mut light, light_radius)) = light.filter(|_| draw) else {
+        return Ok(());
+    };
     if let Some(m) = light_map {
         let p = m.map_point(Point::new(light.x, light.y));
         (light.x, light.y) = (p.x, p.y);
     }
-    let light_radius = rd.f()?;
-    let z_params = match slot {
-        0 => Point3::new(0.0, 0.0, rd.f()?),
-        1 => Point3::new(rd.f()?, rd.f()?, rd.f()?),
-        _ => return Err(Bad),
-    };
-    let ambient = Color::new(rd.i()? as u32);
-    let spot = Color::new(rd.i()? as u32);
-    let flags = if rd.bool()? {
+    let (ambient, spot) = (Color::new(ambient), Color::new(spot));
+    let flags = if transparent {
         ShadowFlags::TRANSPARENT_OCCLUDER
     } else {
         ShadowFlags::empty()
     };
-    let path = match rd.i()? {
-        0 => {
-            let r = rd.rect()?;
-            let radius = rd.f()?;
-            Path::rrect(RRect::new_rect_xy(r, radius, radius), None)
-        }
-        1 => read_path(rd)?,
-        _ => return Err(Bad),
-    };
-    if !draw {
-        return Ok(());
-    }
     shadow_utils::draw_shadow(
         canvas,
         &path,
@@ -673,4 +759,11 @@ pub(super) fn draw_shadow(
         flags,
     );
     Ok(())
+}
+
+/// `color` with its alpha times `alpha255` / 255, truncated (hwui `multiplyAlpha`, as the
+/// framework scaled it in float).
+pub(super) fn scale_alpha(color: u32, alpha255: f32) -> u32 {
+    let a = ((color >> 24) as f32 * alpha255 / 255.0) as u32;
+    (color & 0x00FF_FFFF) | a << 24
 }

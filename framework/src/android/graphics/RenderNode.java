@@ -2,8 +2,8 @@ package android.graphics;
 
 import droiduin.Internal;
 import droiduin.graphics.DisplayList;
+import droiduin.graphics.NodeSync;
 import droiduin.graphics.Op;
-import droiduin.graphics.ShadowLight;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 
@@ -16,7 +16,9 @@ import java.util.function.Function;
  *
  * <p>At hand-off the properties become a short op prologue (translation to the node's position,
  * its transform, clips, an alpha layer) replayed before the node's ops; see
- * {@link droiduin.graphics.Frame}. Elevation shadows are drawn when a reorder section
+ * {@link droiduin.graphics.Frame}. Native replay keeps each node's recording and prologue between
+ * frames, as hwui's render thread keeps its render nodes: a frame sends only the nodes whose
+ * recording or properties changed since the last one ({@link NodeSync}). Elevation shadows are drawn when a reorder section
  * ({@link Canvas#enableZ}) draws the node, as hwui's: under the node's transform, on its Z
  * plane (tilted by X and Y rotations), its outline cut to the clip rect. A node projecting
  * backwards ({@link #setProjectBackwards}) draws onto the nearest ancestor list that draws a
@@ -81,14 +83,15 @@ public final class RenderNode {
 
     /**
      * The prologue last written ({@link #writeProperties}), reused while no property changed
-     * ({@link #dirty}) and, for a shadow, the frame's light is the same. Not kept with a layer
-     * paint, which the app may change in place.
+     * ({@link #dirty}).
      */
     private byte[] mPrologue;
     private int mPrologueSize;
     private boolean mPrologueDirty = true;
-    private ShadowLight mPrologueLight;
-    private float mPrologueLightX, mPrologueLightY, mPrologueLightZ;
+    /** This node's slot in native replay's retained nodes ({@link NodeSync}), 0 for none yet. */
+    private int mSyncSlot;
+    /** Queued for the next frame's sync; guarded by {@link NodeSync}'s lock. */
+    private boolean mSyncQueued;
     /** hwui's static and animation matrices (a parent's static transformation, a view animation), or null. */
     private float[] mStaticMatrix;
     private float[] mAnimationMatrix;
@@ -159,8 +162,9 @@ public final class RenderNode {
                 break;
             }
         }
-        dirty(drawsReceiver != mDrawsReceiver);
+        mPrologueDirty |= drawsReceiver != mDrawsReceiver;
         mDrawsReceiver = drawsReceiver;
+        changed();
     }
 
     public boolean hasDisplayList() {
@@ -173,6 +177,7 @@ public final class RenderNode {
             mList = null;
         }
         mValid = false;
+        changed();
     }
 
     public long computeApproximateMemoryUsage() {
@@ -185,8 +190,19 @@ public final class RenderNode {
 
     /** Notes a property change ({@code changed}) for the cached prologue; returns it. */
     private boolean dirty(boolean changed) {
-        mPrologueDirty |= changed;
+        if (changed) {
+            mPrologueDirty = true;
+            changed();
+        }
         return changed;
+    }
+
+    /** Queues the node for the next frame's sync, once native replay keeps it. */
+    private void changed() {
+        // Unsynchronized pre-check; NodeSync checks again under its lock.
+        if (mSyncSlot != 0 && !mSyncQueued) {
+            NodeSync.queue(this);
+        }
     }
 
     // ---- position ----
@@ -623,7 +639,10 @@ public final class RenderNode {
         boolean c = mCompositingLayer != forceToLayer || mLayerPaint != paint;
         mCompositingLayer = forceToLayer;
         mLayerPaint = paint;
-        return dirty(c);
+        // hwui copies the paint's alpha, blend mode and color filter on every call: the same
+        // paint changed in place takes effect here too.
+        dirty(c || paint != null);
+        return c;
     }
 
     public boolean getUseCompositingLayer() {
@@ -733,6 +752,34 @@ public final class RenderNode {
         mListIndex = index;
     }
 
+    /** Whether a recording is in progress: a sync keeps the node's last complete one. */
+    @Internal
+    public boolean isRecording() {
+        return mRecordingCanvas != null;
+    }
+
+    /** {@link #mSyncSlot}. */
+    @Internal
+    public int syncSlot() {
+        return mSyncSlot;
+    }
+
+    @Internal
+    public void setSyncSlot(int slot) {
+        mSyncSlot = slot;
+    }
+
+    /** {@link #mSyncQueued}; only under {@link NodeSync}'s lock. */
+    @Internal
+    public boolean syncQueued() {
+        return mSyncQueued;
+    }
+
+    @Internal
+    public void setSyncQueued(boolean queued) {
+        mSyncQueued = queued;
+    }
+
     /**
      * Writes the ops that apply this node's properties before its recording replays (hwui
      * {@code RenderNodeDrawable}): move to its position, its transform, the bounds and clip
@@ -743,13 +790,7 @@ public final class RenderNode {
      */
     @Internal
     public void writeProperties(DisplayList p) {
-        final boolean shadow = hasShadow();
-        final ShadowLight light = shadow ? ShadowLight.frameLight() : null;
-        if (!mPrologueDirty && mPrologue != null && (!mCompositingLayer || mLayerPaint == null)
-                && (!shadow || (light == mPrologueLight
-                        && ShadowLight.frameX() == mPrologueLightX
-                        && ShadowLight.frameY() == mPrologueLightY
-                        && ShadowLight.frameZ() == mPrologueLightZ))) {
+        if (!mPrologueDirty && mPrologue != null) {
             p.ensure(mPrologueSize);
             p.bytes(mPrologue, mPrologueSize);
             return;
@@ -763,12 +804,6 @@ public final class RenderNode {
         p.buffer().get(start, mPrologue, 0, size);
         mPrologueSize = size;
         mPrologueDirty = false;
-        if (shadow) {
-            mPrologueLight = light;
-            mPrologueLightX = ShadowLight.frameX();
-            mPrologueLightY = ShadowLight.frameY();
-            mPrologueLightZ = ShadowLight.frameZ();
-        }
     }
 
     /** {@link #writeProperties}, encoded anew. */
@@ -955,14 +990,14 @@ public final class RenderNode {
     /**
      * The elevation shadow, drawn only when a reorder section draws the node (hwui
      * {@code EndReorderBarrierDrawable::drawShadow}): in the node's transformed space, under the
-     * frame's light ({@link ShadowLight#beginFrame}), its alpha scaled by the node's and the
-     * outline's. The outline is cut to the clip rect when it reaches past it; under an X or Y
-     * rotation it lies on the node's tilted Z plane.
+     * light of the frame replaying it ({@link droiduin.graphics.ShadowLight#beginWindowFrame},
+     * which also scales the colors' alpha, with the node's and the outline's alpha). The
+     * outline is cut to the clip rect when it reaches past it; under an X or Y rotation it lies
+     * on the node's tilted Z plane.
      */
     private void writeShadow(DisplayList p) {
-        ShadowLight light = ShadowLight.frameLight();
         float casterAlpha = mAlpha * mOutline.getAlpha();
-        if (light == null || casterAlpha <= 0 || mScaleX == 0 || mScaleY == 0) {
+        if (casterAlpha <= 0 || mScaleX == 0 || mScaleY == 0) {
             return;
         }
         Outline o = mOutline;
@@ -990,15 +1025,11 @@ public final class RenderNode {
                 path = null;
             }
         }
-        p.op(Op.DRAW_SHADOW, 1, path != null ? 44 : 64);
-        p.f(ShadowLight.frameX());
-        p.f(ShadowLight.frameY());
-        p.f(ShadowLight.frameZ());
-        p.f(light.radius);
+        p.op(Op.DRAW_SHADOW, 1, path != null ? 28 : 48);
         writeZPlane(p, mElevation + mTranslationZ);
-        p.i(ShadowLight.scaleAlpha(mAmbientShadowColor, light.ambientAlpha * casterAlpha));
-        p.i(ShadowLight.scaleAlpha(mSpotShadowColor, light.spotAlpha * casterAlpha));
-        p.i(casterAlpha < 1 ? 1 : 0);
+        p.f(casterAlpha);
+        p.i(mAmbientShadowColor);
+        p.i(mSpotShadowColor);
         writeOutline(p, path, o.mRect, Math.max(o.mRadius, 0));
     }
 

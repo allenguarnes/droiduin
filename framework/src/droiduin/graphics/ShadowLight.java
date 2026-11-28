@@ -90,12 +90,6 @@ public final class ShadowLight {
         return sFrameZ;
     }
 
-    /** {@code color} with its alpha times {@code alpha255} / 255 (hwui multiplyAlpha). */
-    public static int scaleAlpha(int color, float alpha255) {
-        final int a = (int) ((color >>> 24) * alpha255 / 255f);
-        return (color & 0xffffff) | a << 24;
-    }
-
     private static ShadowLight resolve(Resources res, Resources.Theme theme) {
         final float density = res.getDisplayMetrics().density;
         final TypedValue v = new TypedValue();
