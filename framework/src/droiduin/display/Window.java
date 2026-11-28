@@ -137,6 +137,8 @@ public final class Window extends Surface implements FrameSink {
     /** Frames asked for a frame that has not run yet. */
     private boolean mWanted;
     private boolean mUnpacedPosted;
+    /** {@link #mCallbackFrame} is posted. */
+    private boolean mCallbackFramePosted;
     private long mLastFrameMs;
     /**
      * When the last frame paced by the display began: one a frame callback ran, or one an early
@@ -185,6 +187,15 @@ public final class Window extends Surface implements FrameSink {
         public void run() {
             mWanted = true;
             maybeRunUnpaced();
+        }
+    };
+
+    /** The frame a frame callback started ({@link #postCallbackFrame}). */
+    private final Runnable mCallbackFrame = new Runnable() {
+        @Override
+        public void run() {
+            mCallbackFramePosted = false;
+            runFrame();
         }
     };
 
@@ -655,6 +666,8 @@ public final class Window extends Surface implements FrameSink {
             // to the dead queue.
             mHandler.removeCallbacks(mUnpacedFrame);
             mUnpacedPosted = false;
+            mHandler.removeCallbacks(mCallbackFrame);
+            mCallbackFramePosted = false;
             mWanted = false;
             saveSize();
             if (SubWindow.anyOverlayShown()) {
@@ -799,7 +812,7 @@ public final class Window extends Surface implements FrameSink {
             return;
         }
         if (fired) {
-            sDriver.runFrame();
+            sDriver.postCallbackFrame();
         } else {
             sDriver.maybeRunUnpaced();
         }
@@ -809,7 +822,7 @@ public final class Window extends Surface implements FrameSink {
 
     private void maybeRunUnpaced() {
         if (!mWanted || !mConfigured || mCallbackPending || sSubCallbacks > 0 || mUnpacedPosted
-                || mId < 0) {
+                || mCallbackFramePosted || mId < 0) {
             return;
         }
         mUnpacedPosted = true;
@@ -817,6 +830,24 @@ public final class Window extends Surface implements FrameSink {
         long floor = mVisible ? MIN_UNPACED_FRAME_MS : HIDDEN_UNPACED_FRAME_MS;
         mHandler.postAtTime(mUnpacedFrame,
                 Math.max(SystemClock.uptimeMillis(), mLastFrameMs + floor));
+    }
+
+    /**
+     * Runs the next frame for a frame callback as AOSP's Choreographer does for a vsync
+     * ({@code FrameDisplayEventReceiver.onVsync}): as an asynchronous message at the callback's
+     * time, not inline in the poll that read it, so messages queued before it run first. An
+     * Activity's first frame (its decor's attach, which posts the actions views queued before
+     * it, such as the options menu's preparation) then comes after the service connections
+     * and other work its onCreate posted.
+     */
+    private void postCallbackFrame() {
+        if (mCallbackFramePosted) {
+            return;
+        }
+        mCallbackFramePosted = true;
+        final android.os.Message msg = android.os.Message.obtain(mHandler, mCallbackFrame);
+        msg.setAsynchronous(true);
+        mHandler.sendMessageAtTime(msg, SystemClock.uptimeMillis());
     }
 
     private void runFrame() {
@@ -913,7 +944,7 @@ public final class Window extends Surface implements FrameSink {
         }
         mEarly = 0;
         mPacedNanos = now;
-        runFrame();
+        postCallbackFrame();
     }
 
     /**

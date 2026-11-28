@@ -42,7 +42,8 @@
 #    snapshot shows the bar (colorPrimary) with the up arrow, label title, subtitle, the "Add"
 #    action item and the overflow button; live, the up button reports android.R.id.home, the
 #    action item and an overflow item (popup over the overflow button) reach
-#    onOptionsItemSelected. Headless, standalone Toolbars (-Dpopup.toolbar=1) log their
+#    onOptionsItemSelected, and the menu is first prepared after a service bound in onCreate
+#    is connected. Headless, standalone Toolbars (-Dpopup.toolbar=1) log their
 #    children's bounds, the height of an empty (and an empty collapsible) toolbar, and how many
 #    ifRoom items get action buttons at 360 and 600 dp. Headless, the window decor
 #    (-Dpopup.decor=<mode>, DecorCheck): screen_toolbar's hierarchy and bounds with the
@@ -601,6 +602,11 @@ STEPS
 target/debug/wl-inject --size 420x900 --log "$bar" --script "$root/steps-actionbar" -- \
     env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
     -J-Ddroiduin.density=1 -J-Dpopup.actionbar=1 "$apk" || fail "live action bar" "$bar"
+# The Activity bound a local service in onCreate: as on Android, its first frame (where the
+# decor's queued menu preparation is posted) comes after the connection, so the menu is first
+# prepared with the service connected.
+grep -m1 '^D/Popup: options menu prepared' "$bar" | grep -q 'connected true$' ||
+    fail "menu prepared before the service connected" "$bar"
 cat "$bar" >> "$log"
 
 # ---- 5. date and time picker dialogs ----
