@@ -23,12 +23,15 @@
 #   ConnectivityManager) the app sees lo and, when the host is online, wlan0 with MAC
 #   02:00:00:00:00:00, and no host link name or MAC address; its sockets are the host's (a
 #   server on the host's loopback answers);
+# - in every run with namespaces (sandboxed or Full access), the app is told Android's paths
+#   (/storage/emulated/0, /data/user/0/<pkg>, ...), never the prefix's, and they work; shared
+#   storage has Android's standard folders (Download, DCIM, ...);
 # - Full access: nothing hidden but su, no proxy;
 # - two prefixes running the app at once: each run keeps its own per-run dir and host
 #   process, so "open with" and host requests (a setting) of each reach its own prefix;
 # - DROIDUIN_NO_USERNS=1: unsandboxed, with the warning and the hub's status file; getObbDir
 #   and the hand-built /sdcard/Android/obb/<pkg> path (through android.system.Os) still read
-#   the expansion file.
+#   the expansion file; the paths reported are the prefix's (nothing is mapped).
 # The bus socket lives in a short dir of its own in $XDG_RUNTIME_DIR (a path under the fake
 # home would pass the sun_path limit), which the sandbox hides as well; the runs use that dir
 # as their XDG_RUNTIME_DIR, so their sockets never land in the inherited one.
@@ -93,11 +96,21 @@ check() { # check <name> <want> <got>
         fail=1
     fi
 }
+# The paths the app is told where Android's are mapped, and shared storage's folders.
+d=/data/user/0/$pkg
+s=/storage/emulated/0
+android_paths="D/Sandbox: paths ext=$s extfiles=$s/Android/data/$pkg/files download=$s/Download \
+volume=$s data=$d files=$d/files cache=$d/cache codecache=$d/code_cache appdata=$d lib=$d/lib root=/data
+D/Sandbox: files write=ok native=f libs=2"
+folders="D/Sandbox: folders Alarms,Android,Audiobooks,DCIM,Documents,Download,Movies,Music,\
+Notifications,Pictures,Podcasts,Recordings,Ringtones"
 sandboxed() { # sandboxed <storage permission>
     echo "D/Sandbox: secret java=FileNotFoundException native=E2
 D/Sandbox: home java=0 native=0
 D/Sandbox: download write=ok,ok read=n,j
 D/Sandbox: extfiles write=ok native=x
+$android_paths
+$folders
 D/Sandbox: obb java=o os=o native=o others=1
 D/Sandbox: permission storage=$1
 D/Sandbox: raise camera=false
@@ -245,6 +258,8 @@ check "Full access" "D/Sandbox: secret java=s3cret native=s3cret
 D/Sandbox: home java=$home_count native=$home_count
 D/Sandbox: download write=ok,ok read=n,j
 D/Sandbox: extfiles write=ok native=x
+$android_paths
+$folders
 D/Sandbox: obb java=o os=o native=o others=1
 D/Sandbox: permission storage=granted
 D/Sandbox: raise camera=true
@@ -259,6 +274,11 @@ echo "$got" | grep -q '^D/Sandbox: secret java=s3cret' ||
 echo "$got" | grep -q '^D/Sandbox: obb java=o os=o ' ||
     { echo "FAIL: no-userns run did not read its OBB file (also by /sdcard path): $got" >&2
         fail=1; }
+# No namespaces: no Android paths to report, the prefix's stay.
+echo "$got" | grep -q "^D/Sandbox: paths ext=$root/data/media/private/$pkg .* data=$root/data/data/$pkg " ||
+    { echo "FAIL: no-userns run did not report the prefix's paths: $got" >&2; fail=1; }
+echo "$got" | grep -qx "$folders" ||
+    { echo "FAIL: no-userns run's storage lacks the standard folders: $got" >&2; fail=1; }
 grep -q '^W/droiduin: not sandboxed on this system' "$t/run-private.log" ||
     { echo "FAIL: no-userns run logged no warning" >&2; fail=1; }
 grep -q '^unavailable: ' "$root/data/system/sandbox_status" ||

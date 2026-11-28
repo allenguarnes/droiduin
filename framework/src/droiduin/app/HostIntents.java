@@ -317,7 +317,7 @@ public final class HostIntents {
             return hub;
         }
         java.io.File installed = new java.io.File(
-                android.os.Environment.getDataDirectory().getParentFile(), "bin/droiduin-hub");
+                android.os.Environment.prefixDataDirectory().getParentFile(), "bin/droiduin-hub");
         if (installed.canExecute()) {
             return installed.getPath();
         }

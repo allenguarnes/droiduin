@@ -267,8 +267,8 @@ public final class Window extends Surface implements FrameSink {
         }
         Window w = new Window(resources);
         w.mTitle = title;
-        w.mSizeFile = new java.io.File(android.os.Environment.getDataDirectory(),
-                "data/" + packageName + "/" + SIZE_FILE);
+        w.mSizeFile = new java.io.File(android.os.Environment.appDataDirectory(packageName),
+                SIZE_FILE);
         int[] size = readSize(w.mSizeFile);
         w.mFloatingWidthDp = size[0];
         w.mFloatingHeightDp = size[1];

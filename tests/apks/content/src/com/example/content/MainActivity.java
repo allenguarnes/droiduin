@@ -457,8 +457,9 @@ public class MainActivity extends Activity {
                     .equals(getExternalFilesDir(null))).append(',')
                     .append(getExternalCacheDirs()[0].equals(getExternalCacheDir())).append(',')
                     .append(getObbDirs()[0].equals(getObbDir())).append(',')
-                    .append(getExternalMediaDirs()[0].getPath()
-                            .endsWith("data/media/0/Android/media/com.example.content"));
+                    .append(getExternalMediaDirs()[0].equals(new File(
+                            Environment.getExternalStorageDirectory(),
+                            "Android/media/com.example.content")));
             openOrCreateDatabase("f.db", MODE_PRIVATE, null).close();
             sb.append(" db=").append(java.util.Arrays.asList(databaseList()).contains("f.db"))
                     .append(',').append(getDatabasePath("f.db").getPath()

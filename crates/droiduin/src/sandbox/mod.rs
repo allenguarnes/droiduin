@@ -51,7 +51,9 @@
 //! Shared storage follows the storage permission: Allow shows `data/media/0` with the
 //! mapped host folders over `Download`, `Pictures`, ...; anything else an app-only
 //! `data/media/private/<pkg>`. The app's own dirs ([`OWN_DIRS`]: `Android/data/<pkg>`,
-//! `Android/obb/<pkg>`) stay in `data/media/0` in every mode, other apps' are hidden.
+//! `Android/obb/<pkg>`) stay in `data/media/0` in every mode, other apps' are hidden. Either
+//! storage gets Android's standard folders on first use, and where the Android paths are
+//! mapped the app is told those, not the prefix's ([`paths`]).
 //!
 //! Without unprivileged user namespaces (or with `DROIDUIN_NO_USERNS=1`, for tests) the app
 //! runs on the host with a warning, the `run` process supervising its processes, the framework maps storage from properties
@@ -61,6 +63,7 @@
 mod host;
 mod mounts;
 pub(crate) mod net;
+pub(crate) mod paths;
 
 use std::{
     env, fs,
@@ -357,11 +360,21 @@ impl Sandbox {
             )
         };
         let host = |setup: &Setup| (Entered::Host, unconfined(setup));
+        if let Err(e) = paths::default_folders(&self.prefix, &self.storage().root) {
+            eprintln!("W/droiduin: shared storage folders: {e}");
+        }
         if no_userns() {
             let why = "user namespaces turned off (DROIDUIN_NO_USERNS)";
             self.status(Err(why));
             eprintln!("W/droiduin: not sandboxed on this system: {why}");
             return host(&setup);
+        }
+        // On the host too: the sandbox host resolves the app's `/data/user/0` paths.
+        if let Err(e) = paths::user_link(&self.prefix.join("data")) {
+            eprintln!(
+                "W/droiduin: {}: {e}",
+                self.prefix.join("data/user/0").display()
+            );
         }
         if self.full_access {
             let view = self.view(&setup, false);
@@ -372,10 +385,14 @@ impl Sandbox {
                 eprintln!("W/droiduin: Android paths not mapped (host root): {e}");
                 return host(&setup);
             }
+            paths::set_mapped(&self.prefix);
             return (Entered::FullAccess, unconfined(&setup));
         }
         match self.sandbox(&setup) {
-            Ok(role) => (Entered::Sandboxed, role),
+            Ok(role) => {
+                paths::set_mapped(&self.prefix);
+                (Entered::Sandboxed, role)
+            }
             Err(e) => {
                 self.status(Err(&e.to_string()));
                 eprintln!(

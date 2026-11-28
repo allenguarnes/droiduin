@@ -51,10 +51,11 @@
 //! The sandbox (`sandbox`): before any thread starts, the process enters its own user,
 //! mount and PID namespaces, where the host's personal data is hidden and `/data`, `/sdcard`,
 //! `/storage/emulated/0`, `/storage/self/primary` and `/system` come from the prefix, so
-//! apps and their native code that open those paths directly reach the prefix, as
-//! `android.os.Environment.hostPath` maps them on the Java side. Everything that needs the
-//! host (AOT cache options, native libraries, the translation's paths) is settled before. Without
-//! unprivileged user namespaces the app runs on the host with a warning.
+//! apps and their native code that open those paths directly reach the prefix, and the
+//! framework reports those paths, never the prefix's (`sandbox::paths`). Everything that needs
+//! the host (AOT cache options, native libraries, the translation's paths) is settled before.
+//! Without unprivileged user namespaces the app runs on the host with a warning, and
+//! `android.os.Environment.hostPath` maps Android paths on the Java side.
 
 use std::{
     env,
@@ -326,12 +327,6 @@ pub fn run(args: &[String]) -> Result<()> {
         "-Ddroiduin.uid={}",
         uid.unwrap_or(packages::FIRST_UID - 1)
     ));
-    // The app's native library directory (ApplicationInfo.nativeLibraryDir), where
-    // droiduin.runtime.ProcessLauncher runs bionic executables through exec-native.
-    opts.push(format!(
-        "-Ddroiduin.native_lib_dir={}",
-        data_dir.join("lib").display()
-    ));
     let mut ro = vec![framework.clone()];
     for apk in crate::apk_set::app_apks(&apk)? {
         ro.push(apk.canonicalize()?);
@@ -390,7 +385,16 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     if entered == sandbox::Entered::Host {
         opts.extend(storage_props);
+    } else {
+        // The framework reports the Android paths the view maps (`sandbox::paths`).
+        opts.push("-Ddroiduin.android_paths=1".into());
     }
+    // The app's native library directory (ApplicationInfo.nativeLibraryDir), where
+    // droiduin.runtime.ProcessLauncher runs bionic executables through exec-native.
+    opts.push(format!(
+        "-Ddroiduin.native_lib_dir={}",
+        sandbox::paths::android_path(&data_dir.join("lib")).display()
+    ));
     if entered == sandbox::Entered::Sandboxed {
         crate::natives::documents::set_mounts(document_mounts);
     }
@@ -442,7 +446,10 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut launcher_args = vec![
         manifest.package,
         activity,
-        apk.canonicalize()?.display().to_string(),
+        sandbox::paths::android_path(&apk.canonicalize()?)
+            .display()
+            .to_string(),
+        // The framework's own (host) path of the prefix: it tells the app the Android one.
         data_dir.display().to_string(),
         manifest.application.unwrap_or_default(),
         format!("0x{:08x}", manifest.theme),

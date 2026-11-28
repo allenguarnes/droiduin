@@ -104,9 +104,9 @@ D/Packages: status 0 $ext session=true
 D/Packages: event android.intent.action.PACKAGE_ADDED package:$ext
 D/Packages: installed $ext 1.4.3 label=Packages Test: Hello installer=$pkg lib=true sameSigner=true
 D/Packages: extensions [$ext:.Hello] unrelated=false
-I/droiduin: dex load <t>/prefix/data/data/$pkg/code_cache/dex2class/<key>.jar $1
+I/droiduin: dex load /data/user/0/$pkg/code_cache/dex2class/<key>.jar $1
 D/Packages: load hello app from the extension
-I/droiduin: dex load <t>/prefix/data/app/$ext/classes.jar installed,
+I/droiduin: dex load /data/app/$ext/classes.jar installed,
 D/Packages: context $ext hello app from the extension label=Packages Test: Hello http=HTTP/1.1
 D/Packages: context withoutIgnoreSecurity=SecurityException unrelated=NameNotFound"
 }

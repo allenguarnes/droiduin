@@ -76,7 +76,7 @@ final class PackageRecord {
         if (name == null) {
             return null;
         }
-        File dataDir = new File(android.os.Environment.getDataDirectory(), "data/" + name);
+        File dataDir = android.os.Environment.appDataDirectory(name);
         return new PackageRecord(name, packageName != null ? Kind.INSTALLED : Kind.ARCHIVE,
                 res, dataDir);
     }
@@ -101,7 +101,7 @@ final class PackageRecord {
     static PackageRecord browser(ContextImpl.SharedResources base) {
         return new PackageRecord(HostBrowser.PACKAGE, Kind.BROWSER,
                 base.forApk(base.frameworkResPath()),
-                new File(android.os.Environment.getDataDirectory(), "data/" + HostBrowser.PACKAGE));
+                android.os.Environment.appDataDirectory(HostBrowser.PACKAGE));
     }
 
     /**
@@ -111,8 +111,7 @@ final class PackageRecord {
     static PackageRecord inputMethod(ContextImpl.SharedResources base) {
         return new PackageRecord(HostInputMethod.PACKAGE, Kind.IME,
                 base.forApk(base.frameworkResPath()),
-                new File(android.os.Environment.getDataDirectory(),
-                        "data/" + HostInputMethod.PACKAGE));
+                android.os.Environment.appDataDirectory(HostInputMethod.PACKAGE));
     }
 
     /**

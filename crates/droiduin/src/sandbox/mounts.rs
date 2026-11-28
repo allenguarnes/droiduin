@@ -13,7 +13,8 @@
 //! - the host's `su` programs covered ([`hide_su`]), sandboxed or not;
 //! - the app's shared storage ([`Storage`]) at `<prefix>/data/media/0`, which `/sdcard`,
 //!   `/storage/emulated/0` and `/storage/self/primary` show, and `/data` and `/system` from
-//!   the prefix (as the view sees it, so other apps' data stays hidden).
+//!   the prefix (as the view sees it, so other apps' data stays hidden), with Android's
+//!   `/data/user/0` link to `/data/data`.
 //!
 //! An isolated process's view ([`isolate`]) is the app's without its data, storage and
 //! sockets.
@@ -300,7 +301,8 @@ pub(super) fn build(view: &View) -> io::Result<()> {
             false => bind_ro(&src, &dst)?,
         }
     }
-    Ok(())
+    // A sandboxed view's prefix is a tmpfs without it.
+    super::paths::user_link(&root.join("data"))
 }
 
 /// Binds another installed package's app dir `dir` (missing: nothing) at its own path in

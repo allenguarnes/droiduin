@@ -69,6 +69,26 @@ public class MainActivity extends Activity {
         Log.d(TAG, "extfiles write=" + extWrite + " native=" + nativeRead(
                 "/sdcard/Android/data/com.example.sandbox/files/ext.txt"));
 
+        // The paths the app is told: Android's, never the prefix's (which names the home).
+        android.content.pm.ApplicationInfo ai = getApplicationInfo();
+        android.os.storage.StorageVolume volume = getSystemService(
+                android.os.storage.StorageManager.class).getPrimaryStorageVolume();
+        Log.d(TAG, "paths ext=" + android.os.Environment.getExternalStorageDirectory()
+                + " extfiles=" + ext + " download=" + android.os.Environment
+                        .getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+                + " volume=" + volume.getDirectory() + " data=" + getDataDir() + " files="
+                + getFilesDir() + " cache=" + getCacheDir() + " codecache=" + getCodeCacheDir()
+                + " appdata=" + ai.dataDir + " lib=" + ai.nativeLibraryDir + " root="
+                + android.os.Environment.getDataDirectory());
+        Log.d(TAG, "files write=" + javaWrite(new File(getFilesDir(), "f.txt").getPath(), "f")
+                + " native=" + nativeRead(getFilesDir() + "/f.txt") + " libs="
+                + nativeList(ai.nativeLibraryDir));
+        String[] folders = android.os.Environment.getExternalStorageDirectory().list();
+        if (folders != null) {
+            java.util.Arrays.sort(folders);
+        }
+        Log.d(TAG, "folders " + (folders == null ? "null" : String.join(",", folders)));
+
         // An expansion file the test placed in the prefix's data/media/0, also by a path
         // built by hand (through android.system.Os, which maps Android paths); other apps'
         // OBB dirs are hidden.
