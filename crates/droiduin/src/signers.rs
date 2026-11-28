@@ -1,11 +1,13 @@
 //! An APK's signer certificates (v1 JAR signatures, or the v2/v3/v3.1 signing block) as
 //! `data/app/<pkg>/signatures` text, where the framework's PackageManager reads them.
-//! Signatures are parsed, never verified: the installed APK is trusted. Also the install-time
-//! rule for microG's reserved package names (`prefix::microg`).
+//! Signatures are verified (`apk::signing`, `apk::jar`): an APK whose signatures don't verify
+//! fails to install, so no app can claim another's certificate (its updates, its signature
+//! permissions, microG's trust in Google's apps). Also the install-time rule for microG's
+//! reserved package names (`prefix::microg`).
 
 use std::{
     fs::{self, File},
-    io::Read,
+    io::BufReader,
     path::Path,
 };
 
@@ -18,8 +20,8 @@ use crate::Result;
 /// Writes the signer certificates of `apk` to `app_dir/signatures`, one per line as
 /// `<kind> <hex DER>`: a `scheme <n>` line (1, 2 or 3), then `signer` lines (one per signer,
 /// its first certificate) and, for a v3 key rotation, `history` lines (original first). A
-/// v3.1/v3/v2 signing block wins over v1 (`META-INF/*.RSA|DSA|EC`). Nothing is verified:
-/// the installed APK is trusted. An unsigned APK gets no file.
+/// v3.1/v3/v2 signing block wins over v1 (`META-INF/*.RSA|DSA|EC`); either must verify. An
+/// unsigned APK gets no file.
 pub(crate) fn store_signers(apk: &Path, app_dir: &Path) -> Result<()> {
     let path = app_dir.join("signatures");
     let Some(out) = signers_text(apk)? else {
@@ -109,38 +111,25 @@ pub(crate) fn signer_lines(text: &str) -> Vec<&str> {
     text.lines().filter(|l| l.starts_with("signer ")).collect()
 }
 
-/// The [`store_signers`] text of `apk`, `None` when it is unsigned.
+/// The [`store_signers`] text of `apk`, `None` when it is unsigned; an error when its
+/// signatures do not verify (`apk::signing`, `apk::jar`).
 pub(crate) fn signers_text(apk: &Path) -> Result<Option<String>> {
+    let at = |e: std::io::Error| format!("{}: {e}", apk.display());
     let mut file = File::open(apk)?;
-    let signers = match apk::signing::find_signing_block(&mut file)? {
-        Some(block) => apk::signing::block_signers(&block)
-            .map_err(|e| format!("{}: APK signing block: {e}", apk.display()))?,
-        None => None,
-    };
-    let signers = match signers {
+    let signers = match apk::signing::signers(&mut file).map_err(at)? {
         Some(s) => s,
         None => {
-            let mut zip = ZipArchive::new(file)?;
-            let mut names = Vec::new();
-            for name in zip.file_names() {
-                let name = name?;
-                if name.strip_prefix("META-INF/").is_some_and(|f| {
-                    !f.contains('/') && [".RSA", ".DSA", ".EC"].iter().any(|e| f.ends_with(e))
-                }) {
-                    names.push(name.into_owned());
-                }
-            }
-            names.sort();
-            let mut certs = Vec::new();
-            for name in names {
-                let mut der = Vec::new();
-                zip.by_name(&name)?.read_to_end(&mut der)?;
-                let found = apk::signing::pkcs7_certificates(&der)
-                    .map_err(|e| format!("{}: {name}: {e}", apk.display()))?;
-                if let Some(cert) = found.first() {
-                    certs.push(cert.to_vec());
-                }
-            }
+            let mut zip = ZipArchive::new(BufReader::new(file))?;
+            let names = (0..zip.len())
+                .map(|i| Ok(zip.by_index_raw(i)?.name()?.into_owned()))
+                .collect::<Result<Vec<String>>>()?;
+            let mut read = |name: &str, out: &mut dyn std::io::Write| {
+                let mut entry = zip.by_name(name).map_err(std::io::Error::other)?;
+                crate::apk_set::copy_entry(&mut entry, out).map(drop)
+            };
+            let Some(certs) = apk::jar::signers(&names, &mut read).map_err(at)? else {
+                return Ok(None);
+            };
             apk::signing::Signers {
                 scheme: 1,
                 certs,

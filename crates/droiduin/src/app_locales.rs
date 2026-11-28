@@ -13,7 +13,6 @@
 
 use std::{
     fs,
-    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -21,7 +20,7 @@ use apk::{Config, Event, ResourceTable, XmlParser};
 
 use crate::{
     Result,
-    apk_set::app_apks,
+    apk_set::{app_apks, read_entry},
     manifest::{Manifest, string_attr},
     natives::resources::{bcp47, resource_locales},
     shortcuts::resource_string,
@@ -69,10 +68,8 @@ fn supported(base: &Path, manifest: &Manifest) -> Result<Vec<String>> {
     let mut zips = Vec::new();
     for apk in app_apks(base)? {
         let mut zip = crate::apk_set::zip(&apk)?;
-        let mut arsc = Vec::new();
         if let Ok(mut e) = zip.by_name("resources.arsc") {
-            e.read_to_end(&mut arsc)?;
-            arscs.push(arsc);
+            arscs.push(read_entry(&mut e)?);
         }
         zips.push(zip);
     }
@@ -91,8 +88,7 @@ fn supported(base: &Path, manifest: &Manifest) -> Result<Vec<String>> {
                 let Ok(mut entry) = zip.by_name(&file) else {
                     continue;
                 };
-                let mut xml = Vec::new();
-                entry.read_to_end(&mut xml)?;
+                let xml = read_entry(&mut entry)?;
                 match config_locales(&xml) {
                     Ok(tags) => return Ok(tags),
                     // As LocaleConfig's STATUS_PARSING_FAILED: fall back to the resources.

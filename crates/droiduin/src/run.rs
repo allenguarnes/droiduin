@@ -278,6 +278,12 @@ pub fn run(args: &[String]) -> Result<()> {
     let class_path = class_path(&framework, &libraries);
 
     let mut jar = AppJar::check(&apk, &app_dir, &libraries)?;
+    if !jar.current {
+        // Here, by a process of its own: the sandbox shows the app dir read-only.
+        let paths = [framework.display().to_string(), apk.display().to_string()];
+        install::cli(&["translate-app", &paths[0], &paths[1]])?;
+        jar = AppJar::check(&apk, &app_dir, &libraries)?;
+    }
     fs::create_dir_all(&app_dir)?;
     install::extract_native_libs(&apk, &app_dir)?;
     crate::components::ensure(&apk, &app_dir);
@@ -419,7 +425,7 @@ pub fn run(args: &[String]) -> Result<()> {
         crate::natives::documents::set_mounts(document_mounts);
     }
     // The app's environment and working directory (`app_env`), before anything reads them.
-    let cache = app_dir.join("host-cache");
+    let cache = app_dir.join(sandbox::APP_CACHE);
     let dirs = match entered {
         sandbox::Entered::Sandboxed => {
             prefix::set_process_root(prefix.root.clone());

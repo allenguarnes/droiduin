@@ -1,0 +1,192 @@
+//! `droiduin confine [--ro <path>]... [--rw <path>]... -- <program> [<arg>...]` (internal):
+//! runs a host-side helper that reads what an app wrote, or untrusted APK content, out of
+//! reach of the user's files, so that a bug the input hits in it can't become code running
+//! with the user's access outside the app sandbox. Its users: the creation of an app's AOT
+//! cache (`crate::cds`), which maps the training data the app's own VM wrote, and the icons
+//! an install draws from the APK's resources (`crate::install`).
+//!
+//! The program runs in new user, mount, network, IPC and PID namespaces (PID 1 of its own,
+//! with a fresh `/proc`): the homes (`/home` and `$HOME`), the prefix, `/tmp`, `/var/tmp`,
+//! `/run`, `/mnt` and `/media` are empty tmpfs mounts, `/dev` has only `null`, `zero`,
+//! `full`, `random` and `urandom`, and the only network interface is `lo`, down. The paths
+//! given are bound back at their own paths, `--ro` read-only and `--rw` writable (a path
+//! through a symlink shows what it leads to; missing ones are skipped). The mounts are
+//! sealed ([`mounts::lock`]) and the program gets `no_new_privs`. The rest of the file
+//! system stays as the host has it, which the user mostly can't write.
+//!
+//! Without user namespaces the program runs unconfined, with a warning: the app sandbox
+//! can't be built there either, so apps already run with the user's access.
+
+use std::{
+    env,
+    fs::{self, File},
+    io,
+    os::{
+        fd::AsRawFd as _,
+        unix::{fs::OpenOptionsExt as _, process::CommandExt as _},
+    },
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use super::mounts;
+use crate::{Result, USAGE};
+
+/// Hidden behind empty tmpfs mounts, besides `$HOME` and the prefix.
+const HIDDEN: [&str; 6] = ["/home", "/tmp", "/var/tmp", "/run", "/mnt", "/media"];
+/// What system libraries can live in under `/run` (NixOS), bound back read-only.
+const RUN_SYSTEM: [&str; 2] = ["/run/current-system", "/run/opengl-driver"];
+const DEV_NODES: [&str; 5] = ["null", "zero", "full", "random", "urandom"];
+
+/// A command that runs `program` confined, reading `ro` and writing `rw`; arguments added to
+/// it go to `program`.
+pub(crate) fn command(program: &Path, ro: &[PathBuf], rw: &[PathBuf]) -> io::Result<Command> {
+    let mut cmd = Command::new(crate::self_exe()?);
+    cmd.arg("confine");
+    for (flag, paths) in [("--ro", ro), ("--rw", rw)] {
+        for path in paths {
+            cmd.arg(flag).arg(path);
+        }
+    }
+    cmd.arg("--").arg(program);
+    Ok(cmd)
+}
+
+pub fn run(args: &[String]) -> Result<()> {
+    let mut binds: Vec<(PathBuf, bool)> = RUN_SYSTEM.iter().map(|p| (p.into(), false)).collect();
+    let mut rest = args;
+    let (program, program_args) = loop {
+        match rest {
+            [flag, path, more @ ..] if flag == "--ro" || flag == "--rw" => {
+                binds.push((PathBuf::from(path), flag == "--rw"));
+                rest = more;
+            }
+            [dashes, program, more @ ..] if dashes == "--" => break (program, more),
+            _ => return Err(USAGE.into()),
+        }
+    };
+    let mut cmd = Command::new(program);
+    cmd.args(program_args);
+    let unshared = match super::no_userns() {
+        true => Err(io::Error::other(
+            "user namespaces turned off (DROIDUIN_NO_USERNS)",
+        )),
+        false => mounts::unshare_user(
+            libc::CLONE_NEWNS | libc::CLONE_NEWNET | libc::CLONE_NEWPID | libc::CLONE_NEWIPC,
+        ),
+    };
+    if let Err(e) = unshared {
+        eprintln!("W/droiduin: {program} runs unconfined: {e}");
+        return Err(cmd.exec().into());
+    }
+    confine(binds).map_err(|e| format!("confining {program}: {e}"))?;
+    // SAFETY: fork(2) in a process with one thread; the child is PID 1 of the new namespace.
+    match unsafe { libc::fork() } {
+        -1 => Err(io::Error::last_os_error().into()),
+        0 => {
+            let sealed = mounts::proc(Path::new("/")).and_then(|()| mounts::lock());
+            // SAFETY: prctl(2) with integer arguments.
+            let no_new_privs = || unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) };
+            let e = match sealed {
+                Ok(()) if no_new_privs() == 0 => cmd.exec(),
+                Ok(()) => io::Error::last_os_error(),
+                Err(e) => e,
+            };
+            eprintln!("droiduin: confining {program}: {e}");
+            // SAFETY: ends the child without running the parent's exit handlers.
+            unsafe { libc::_exit(127) }
+        }
+        child => std::process::exit(wait(child)?),
+    }
+}
+
+/// Builds the view in this (new, private) mount namespace: see the module docs.
+fn confine(binds: Vec<(PathBuf, bool)>) -> io::Result<()> {
+    // Opened first: hiding covers many of them.
+    let open = |path: &Path| {
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_CLOEXEC)
+            .open(path)
+    };
+    let mut binds: Vec<(PathBuf, bool, File)> = binds
+        .into_iter()
+        .filter_map(|(path, writable)| Some((open(&path).ok()?, path, writable)))
+        .map(|(file, path, writable)| (path, writable, file))
+        .collect();
+    let nodes: Vec<(&str, File)> = DEV_NODES
+        .iter()
+        .filter_map(|n| Some((*n, open(&Path::new("/dev").join(n)).ok()?)))
+        .collect();
+
+    mounts::mount(
+        None,
+        Path::new("/"),
+        None,
+        libc::MS_REC | libc::MS_PRIVATE,
+        None,
+    )?;
+    let mut hidden: Vec<PathBuf> = HIDDEN.iter().map(PathBuf::from).collect();
+    hidden.extend(env::var_os("HOME").map(PathBuf::from));
+    hidden.extend(prefix::Prefix::from_env().map(|p| p.root));
+    let mut hidden: Vec<PathBuf> = hidden
+        .iter()
+        .filter_map(|p| fs::canonicalize(p).ok())
+        .filter(|p| p.is_dir() && p != Path::new("/"))
+        .collect();
+    hidden.sort_by_key(|p| p.components().count());
+    hidden.dedup();
+    for i in 0..hidden.len() {
+        if !hidden[..i].iter().any(|h| hidden[i].starts_with(h)) {
+            mounts::tmpfs(&hidden[i], c"mode=0755")?;
+        }
+    }
+
+    let dev = Path::new("/dev");
+    mounts::tmpfs(dev, c"mode=0755")?;
+    for (name, file) in &nodes {
+        let dst = dev.join(name);
+        File::create(&dst)?;
+        mounts::bind(&fd_path(file), &dst)?;
+    }
+    let shm = dev.join("shm");
+    fs::create_dir(&shm)?;
+    mounts::tmpfs(&shm, c"mode=1777")?;
+    std::os::unix::fs::symlink("/proc/self/fd", dev.join("fd"))?;
+
+    // Parents before children, so a child isn't covered by its parent's bind.
+    binds.sort_by_key(|(path, ..)| path.components().count());
+    for (path, writable, file) in &binds {
+        let src = fd_path(file);
+        mounts::mountpoint(&src, path)?;
+        match writable {
+            true => mounts::bind(&src, path)?,
+            false => mounts::bind_ro(&src, path)?,
+        }
+    }
+    Ok(())
+}
+
+/// The path that names what `file` (an `O_PATH` descriptor) was opened on, wherever it is.
+fn fd_path(file: &File) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
+/// Waits for `child` and returns the exit status a shell would give it.
+fn wait(child: libc::pid_t) -> io::Result<i32> {
+    let mut status = 0;
+    loop {
+        // SAFETY: waitpid(2) into a local.
+        if unsafe { libc::waitpid(child, &mut status, 0) } == child {
+            break;
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+    Ok(match libc::WIFSIGNALED(status) {
+        true => 128 + libc::WTERMSIG(status),
+        false => libc::WEXITSTATUS(status),
+    })
+}

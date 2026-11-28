@@ -13,9 +13,9 @@ macro_rules! eprintln {
 }
 
 mod a11y;
-mod app_env;
 mod accounts;
 mod apk_set;
+mod app_env;
 mod app_links;
 mod app_locales;
 mod app_log;
@@ -156,6 +156,8 @@ fn main() {
         Some("aot-cache") => cds::create(&args[1..]),
         // Internal: `setup` and `run` start it in the background.
         Some("aot-base") => cds::base::create(&args[1..]),
+        // Internal: `install` and `aot-cache` run helpers through it.
+        Some("confine") => sandbox::confine::run(&args[1..]),
         Some("clear-data") => install::clear_data(&args[1..]),
         Some("demo-window") => display::demo::run(&args[1..]),
         // Internal: the framework runs it when the app's shortcuts change.
@@ -178,6 +180,8 @@ fn main() {
         // Internal: `consent` starts it for a permission prompt or the account chooser.
         Some("system-dialog") => display::system_dialog::run(&args[1..]),
         Some("translate") => translate::run(&args[1..]),
+        // Internal: `run` runs it before the sandbox when the app's translation is stale.
+        Some("translate-app") => install::translate_app(&args[1..]),
         // Internal: `setup` runs it for microG's packages.
         Some("translate-installed") => install::translate_installed(&args[1..]),
         Some("uninstall") => install::uninstall(&args[1..]),

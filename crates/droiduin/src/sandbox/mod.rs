@@ -61,6 +61,7 @@
 //! (`droiduin.storage`, `droiduin.storage.<Folder>`), and `data/system/sandbox_status`
 //! tells the hub.
 
+pub(crate) mod confine;
 mod host;
 mod mounts;
 pub(crate) mod net;
@@ -92,6 +93,9 @@ use crate::{
 /// Dirs of shared storage where each app has one of its own (`<dir>/<pkg>`), kept in
 /// `data/media/0` whatever the storage permission, and dropped with the app.
 pub(crate) const OWN_DIRS: [&str; 2] = ["Android/data", "Android/obb"];
+
+/// The app's own cache dir in its app dir (`XDG_CACHE_HOME`: shader caches and the like).
+pub(crate) const APP_CACHE: &str = "host-cache";
 
 /// Where a sandboxed app finds the host socket.
 pub(crate) const HOST_SOCKET_ENV: &str = "DROIDUIN_HOST_SOCKET";
@@ -460,13 +464,18 @@ impl Sandbox {
         ro.extend(fs::canonicalize("/etc/resolv.conf"));
         ro.push(self.run_dir.clone());
         let mut rw = outputs;
-        rw.extend(
-            [
-                format!("data/data/{}", self.package),
-                format!("data/app/{}", self.package),
-            ]
-            .map(|d| p.join(d)),
-        );
+        rw.push(p.join("data/data").join(&self.package));
+        // The app dir read-only (`droiduin` fills it before the app starts: the APKs, their
+        // translation and signers, the component index, App Link domains, native libraries):
+        // other apps, the broker and the host trust what is there, and host processes write
+        // there. The app's VM writes only its cache dir and its AOT training data (`cds`).
+        let app_dir = p.join("data/app").join(&self.package);
+        ro.push(app_dir.clone());
+        let cache = app_dir.join(APP_CACHE);
+        if let Err(e) = fs::create_dir_all(&cache) {
+            eprintln!("W/droiduin: {}: {e}", cache.display());
+        }
+        rw.extend([cache, app_dir.join(crate::cds::TRAINING_DATA)]);
         // What read-only directories link to elsewhere (a --framework dir of symlinks, a CEF
         // version linked from a cache).
         let linked: Vec<PathBuf> = ro
@@ -691,7 +700,7 @@ impl Sandbox {
                 self.prefix
                     .join("data/app")
                     .join(&self.package)
-                    .join("host-cache"),
+                    .join(APP_CACHE),
             );
         }
         Ok(())

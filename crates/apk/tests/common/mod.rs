@@ -105,13 +105,16 @@ pub fn signed_apks() -> &'static SignedApks {
 }
 
 /// An unsigned one-file APK signed v1-only, v2-only, and v3 with a rotation from key `a`
-/// to key `b` (lineage a → b), with each key's certificate (DER) as `keytool` exports it.
+/// to key `b` (lineage a → b) with RSA keys, and v2-only with EC (P-256) key `c`, with each
+/// key's certificate (DER) as `keytool` exports it.
 pub struct SignedApks {
     pub v1: PathBuf,
     pub v2: PathBuf,
     pub v3: PathBuf,
+    pub v2_ec: PathBuf,
     pub cert_a: Vec<u8>,
     pub cert_b: Vec<u8>,
+    pub cert_c: Vec<u8>,
 }
 
 impl SignedApks {
@@ -119,7 +122,7 @@ impl SignedApks {
         let dir = work_dir().join(format!("signed-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut certs = Vec::new();
-        for k in ["a", "b"] {
+        for (k, alg) in [("a", "RSA"), ("b", "RSA"), ("c", "EC")] {
             let ks = dir.join(format!("{k}.p12"));
             run(Command::new("keytool")
                 .args([
@@ -129,7 +132,12 @@ impl SignedApks {
                     "-storepass",
                     "droiduin",
                 ])
-                .args(["-alias", k, "-keyalg", "RSA", "-keysize", "2048"])
+                .args(["-alias", k, "-keyalg", alg])
+                .args(if alg == "RSA" {
+                    ["-keysize", "2048"]
+                } else {
+                    ["-groupname", "secp256r1"]
+                })
                 .args(["-validity", "10000", "-dname"])
                 .arg(format!("CN=Droiduin Test {k}"))
                 .arg("-keystore")
@@ -161,12 +169,12 @@ impl SignedApks {
             .arg("--new-signer")
             .args(ks("b"))
             .args(pass));
-        let sign = |name: &str, scheme: u32, extra: &[std::ffi::OsString]| {
+        let sign = |name: &str, key: &str, scheme: u32, extra: &[std::ffi::OsString]| {
             let out = dir.join(name);
             let on = |v| if v == scheme { "true" } else { "false" };
             run(Command::new(&apksigner)
                 .arg("sign")
-                .args(ks("a"))
+                .args(ks(key))
                 .args(pass)
                 .args(extra)
                 .args(["--min-sdk-version", if scheme == 1 { "21" } else { "28" }])
@@ -186,13 +194,16 @@ impl SignedApks {
         next.extend(ks("b"));
         next.extend(pass.map(Into::into));
         next.extend(["--lineage".into(), lineage.into_os_string()]);
+        let cert_c = certs.pop().unwrap();
         let cert_b = certs.pop().unwrap();
         SignedApks {
-            v1: sign("v1.apk", 1, &[]),
-            v2: sign("v2.apk", 2, &[]),
-            v3: sign("v3.apk", 3, &next),
+            v1: sign("v1.apk", "a", 1, &[]),
+            v2: sign("v2.apk", "a", 2, &[]),
+            v3: sign("v3.apk", "a", 3, &next),
+            v2_ec: sign("v2-ec.apk", "c", 2, &[]),
             cert_a: certs.pop().unwrap(),
             cert_b,
+            cert_c,
         }
     }
 }

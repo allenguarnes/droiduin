@@ -212,6 +212,9 @@ version = "0.1.0"
 [[package]]
 name = "apk"
 version = "0.1.0"
+dependencies = [
+ "ring",
+]
 
 [[package]]
 name = "arbitrary"

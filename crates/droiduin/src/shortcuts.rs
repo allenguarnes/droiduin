@@ -15,16 +15,13 @@
 //!
 //! Attribute ids: AOSP `frameworks/base/core/res/res/values/public.xml`.
 
-use std::{
-    fs,
-    io::{self, Read},
-    path::Path,
-};
+use std::{fs, io, path::Path};
 
 use apk::{Config, Event, ResourceTable, Typed, XmlParser};
 
 use crate::{
     Result,
+    apk_set::read_entry,
     manifest::{self, Manifest, attr_index, attr_string, bool_attr, reference_attr, string_attr},
 };
 
@@ -128,8 +125,7 @@ pub fn static_shortcuts(apk: &Path, manifest: &Manifest) -> Result<Vec<Shortcut>
         return Ok(Vec::new());
     }
     let mut zip = crate::apk_set::zip(apk)?;
-    let mut arsc = Vec::new();
-    zip.by_name("resources.arsc")?.read_to_end(&mut arsc)?;
+    let arsc = read_entry(&mut zip.by_name("resources.arsc")?)?;
     let mut table = ResourceTable::new(&[&arsc])?;
     // Shortcut XML lives in `xml-v25` (its attributes are API 25); match as the framework's
     // `Build.VERSION.SDK_INT`.
@@ -144,8 +140,7 @@ pub fn static_shortcuts(apk: &Path, manifest: &Manifest) -> Result<Vec<Shortcut>
         )
         .into());
     };
-    let mut xml = Vec::new();
-    zip.by_name(&file)?.read_to_end(&mut xml)?;
+    let xml = read_entry(&mut zip.by_name(&file)?)?;
     parse(&xml, &table, &manifest.package)
         .map_err(|e| format!("{}: {file}: {e}", apk.display()).into())
 }

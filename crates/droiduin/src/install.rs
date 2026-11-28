@@ -45,7 +45,6 @@
 
 use std::{
     env, fs,
-    io::Read,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -64,7 +63,7 @@ use prefix::{
 
 use crate::{
     Result, USAGE,
-    apk_set::{ApkSet, SPLIT_PREFIX, app_apks},
+    apk_set::{ApkSet, SPLIT_PREFIX, app_apks, check_space, copy_entry, read_entry},
     bundle::{self, Bundle},
     desktop,
     jvm::JvmClassInfo,
@@ -337,22 +336,42 @@ pub fn translate_installed(args: &[String]) -> Result<()> {
         .into_iter()
         .find(|p| &p.name == package)
         .ok_or_else(|| format!("{package} is not installed"))?;
-    let base = PathBuf::from(&installed.apk);
-    let framework = prefix.system_framework();
-    let libraries = Manifest::read(&base)?.library_jars(&framework)?;
-    let app_dir = prefix.app_dir(package);
-    let mut jar = AppJar::check(&base, &app_dir, &libraries)?;
+    translate(
+        &prefix,
+        &prefix.system_framework(),
+        Path::new(&installed.apk),
+    )
+}
+
+/// `droiduin translate-app <framework-dir> <apk>` (internal: `run` starts it before the
+/// sandbox, which shows the app dir read-only): translates the app's code into its app dir
+/// unless current.
+pub fn translate_app(args: &[String]) -> Result<()> {
+    let [framework, apk] = args else {
+        return Err(USAGE.into());
+    };
+    translate(&Prefix::from_env()?, Path::new(framework), Path::new(apk))
+}
+
+/// Translates `apk`'s code (with its installed splits) for `framework` into its package's
+/// app dir unless current, dropping the AOT caches recorded with the old translation.
+fn translate(prefix: &Prefix, framework: &Path, apk: &Path) -> Result<()> {
+    let manifest = Manifest::read(apk)?;
+    let libraries = manifest.library_jars(framework)?;
+    let app_dir = prefix.app_dir(&manifest.package);
+    let mut jar = AppJar::check(apk, &app_dir, &libraries)?;
     if jar.current {
         return Ok(());
     }
     // Recorded with the old jar.
     crate::cds::remove_caches(&app_dir, None);
-    let class_path = crate::run::class_path(&framework, &libraries);
-    let vm = app_vm(&framework, &class_path, None, Vec::new())?;
+    let class_path = crate::run::class_path(framework, &libraries);
+    let vm = app_vm(framework, &class_path, None, Vec::new())?;
     let t0 = std::time::Instant::now();
     jar.update(&JvmClassInfo::with_vm(&vm, &class_path))?;
     println!(
-        "Translated {package} for this version ({} s)",
+        "Translated {} for this version ({} s)",
+        manifest.package,
         t0.elapsed().as_secs()
     );
     Ok(())
@@ -604,7 +623,7 @@ pub(crate) fn uninstall_for(installer: &str, package: &str) -> Result<()> {
 }
 
 /// Runs this binary with `args`; on failure, its last output line is the error.
-fn cli(args: &[&str]) -> Result<()> {
+pub(crate) fn cli(args: &[&str]) -> Result<()> {
     let out = std::process::Command::new(crate::self_exe()?)
         .args(args)
         .stdin(std::process::Stdio::null())
@@ -772,6 +791,11 @@ pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
     if names.is_empty() {
         return Ok(());
     }
+    let mut total = 0;
+    for &(a, i, _) in &names {
+        total += zips[a].by_index_raw(i)?.size();
+    }
+    check_space(app_dir, total)?;
     fs::create_dir_all(&dir)?;
     for (a, i, file) in names {
         let tmp = dir.join(format!("{file}.tmp"));
@@ -782,7 +806,7 @@ pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
             .truncate(true)
             .mode(0o755)
             .open(&tmp)?;
-        std::io::copy(&mut zips[a].by_index(i)?, &mut out)?;
+        copy_entry(&mut zips[a].by_index(i)?, &mut out)?;
         fs::rename(&tmp, dir.join(&file))?;
     }
     fs::write(&stamp_path, stamp)?;
@@ -903,9 +927,8 @@ fn export_icons(
 /// the pre-adaptive launcher icon, used when the current one cannot be drawn.
 pub(crate) fn legacy_icon(apk: &Path, ids: &[u32]) -> Result<Option<Vec<u8>>> {
     let mut zip = crate::apk_set::zip(apk)?;
-    let mut arsc = Vec::new();
-    match zip.by_name("resources.arsc") {
-        Ok(mut e) => e.read_to_end(&mut arsc)?,
+    let arsc = match zip.by_name("resources.arsc") {
+        Ok(mut e) => read_entry(&mut e)?,
         Err(_) => return Ok(None),
     };
     let table = ResourceTable::new(&[&arsc])?;
@@ -941,9 +964,7 @@ pub(crate) fn legacy_icon(apk: &Path, ids: &[u32]) -> Result<Option<Vec<u8>>> {
             }
         }
         if let Some((_, file)) = best {
-            let mut bytes = Vec::new();
-            zip.by_name(&file)?.read_to_end(&mut bytes)?;
-            return Ok(Some(bytes));
+            return Ok(Some(read_entry(&mut zip.by_name(&file)?)?));
         }
     }
     Ok(None)
