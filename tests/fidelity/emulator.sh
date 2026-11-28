@@ -4,12 +4,16 @@
 # headless, entirely under target/fidelity/ (its own SDK root, AVD home and Android user home;
 # ~/Android/Sdk and existing AVDs are never touched).
 #
-#   tests/fidelity/emulator.sh start    set up if needed, boot (from the configured snapshot)
-#   tests/fidelity/emulator.sh stop     stop the emulator this script started
-#   tests/fidelity/emulator.sh status   print the adb serial if it runs
+#   tests/fidelity/emulator.sh start [CASE]    set up if needed, boot (from the configured snapshot)
+#   tests/fidelity/emulator.sh stop [CASE]     stop the emulator this script started
+#   tests/fidelity/emulator.sh status [CASE]   print the adb serial if it runs
 #
-# Apps run on overlay displays, one per size case (see CASES), which have no status or
-# navigation bar: their whole area is the app's window, as a Droiduin window is. The first
+# One AVD per size case (CASE is WxH@dpi, default the first of env.sh's CASES), whose main
+# display has that size and density: zygote preloads the framework's drawables at the
+# device density, and preloaded drawables used at another density round differently (a
+# 320 dpi device's button insets on a 192 dpi display came out 2 px wider than on a 192 dpi
+# phone). Apps run on an overlay display of the same size and density, which has no status
+# or navigation bar: its whole area is the app's window, as a Droiduin window is. The first
 # boot configures the device (no animations, font scale 1, light mode, airplane mode, no lock
 # screen, the Material You seed Droiduin's test prefix uses) and saves the snapshot
 # "fidelity"; later boots load it read-only, so every run starts from the same state.
@@ -19,6 +23,11 @@
 set -eu
 cd "$(dirname "$0")/../.."
 . tests/fidelity/env.sh
+case=${2:-${CASES%% *}}
+case " $CASES " in *" $case "*) ;; *) echo "emulator.sh: $case is not one of $CASES" >&2; exit 2 ;; esac
+use_case "$case"
+PID_FILE=$FID/emulator-$AVD.pid
+LOG=$FID/emulator-$AVD.log
 
 sdkmanager() {
     for s in "$HOME/Android/Sdk/cmdline-tools/latest/bin/sdkmanager" "$(command -v sdkmanager || true)"; do
@@ -51,9 +60,9 @@ disk.dataPartition.size=16G
 image.sysdir.1=$IMAGE_DIR/
 tag.id=default
 PlayStore.enabled=false
-hw.lcd.width=720
-hw.lcd.height=1280
-hw.lcd.density=320
+hw.lcd.width=$(case_w "$case")
+hw.lcd.height=$(case_h "$case")
+hw.lcd.density=$(case_dpi "$case")
 hw.keyboard=yes
 hw.gpu.enabled=yes
 hw.gpu.mode=swiftshader_indirect
@@ -74,13 +83,13 @@ boot() { # boot [emulator args...]
     env -u WAYLAND_DISPLAY -u DISPLAY -u DBUS_SESSION_BUS_ADDRESS QT_QPA_PLATFORM=offscreen \
         ANDROID_SDK_ROOT="$SDK" ANDROID_HOME="$SDK" \
         "$SDK/emulator/emulator" -avd "$AVD" -port "$PORT" -no-window -no-audio -no-boot-anim \
-        -gpu swiftshader_indirect -no-metrics "$@" > "$FID/emulator.log" 2>&1 &
-    echo $! > "$FID/emulator.pid"
+        -gpu swiftshader_indirect -no-metrics "$@" > "$LOG" 2>&1 &
+    echo $! > "$PID_FILE"
     adb wait-for-device
     i=0
     until [ "$(adb shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = 1 ]; do
         i=$((i + 1))
-        [ $i -lt 300 ] || { echo "emulator.sh: no boot; see $FID/emulator.log" >&2; exit 1; }
+        [ $i -lt 300 ] || { echo "emulator.sh: no boot; see $LOG" >&2; exit 1; }
         sleep 1
     done
 }
@@ -89,10 +98,7 @@ configure() {
     adb root > /dev/null
     sleep 2
     adb wait-for-device
-    displays=
-    for c in $CASES; do
-        displays="${displays:+$displays;}$(case_w "$c")x$(case_h "$c")/$(case_dpi "$c"),own_content_only"
-    done
+    displays="$(case_w "$case")x$(case_h "$case")/$(case_dpi "$case"),own_content_only"
     # The seed Droiduin's test prefix gets (env.sh ACCENT), tonal spot like Droiduin.
     adb shell "settings put global window_animation_scale 0
         settings put global transition_animation_scale 0
@@ -138,19 +144,19 @@ case "${1:-}" in
         if running; then
             adb emu kill > /dev/null 2>&1 || true
         fi
-        if [ -f "$FID/emulator.pid" ]; then
-            pid=$(cat "$FID/emulator.pid")
+        if [ -f "$PID_FILE" ]; then
+            pid=$(cat "$PID_FILE")
             i=0
             while kill -0 "$pid" 2> /dev/null && [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done
             kill "$pid" 2> /dev/null || true
-            rm -f "$FID/emulator.pid"
+            rm -f "$PID_FILE"
         fi
         ;;
     status)
         running && echo "$SERIAL"
         ;;
     *)
-        echo "usage: tests/fidelity/emulator.sh start | stop | status" >&2
+        echo "usage: tests/fidelity/emulator.sh start | stop | status [WxH@dpi]" >&2
         exit 2
         ;;
 esac
