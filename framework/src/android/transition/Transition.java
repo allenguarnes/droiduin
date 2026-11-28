@@ -1,8 +1,8 @@
 package android.transition;
 
 public abstract class Transition implements java.lang.Cloneable {
-    // Droiduin: transitions are recorded, never played. Views change at once (as when a
-    // transition is skipped on Android), so listeners are kept but never called.
+    // Droiduin: transitions play with no animation, as on Android with animations off: the
+    // views change at once, and the listeners hear the start, then the end ({@link #play}).
     private long mDuration = -1;
     private long mStartDelay = -1;
     private android.animation.TimeInterpolator mInterpolator;
@@ -245,6 +245,38 @@ public abstract class Transition implements java.lang.Cloneable {
         mStartDelay = p0;
         return this;
     }
+    /**
+     * Plays the transition with no animation, as AOSP's {@code runAnimators} with none to run:
+     * {@code start()}, then {@code end()}, each telling the listeners. {@code started} and
+     * {@code ended} run after them: the set this one is in hears it (AOSP's
+     * {@code TransitionSetListener}, added after the app's listeners).
+     */
+    void play(Runnable started, Runnable ended) {
+        notifyListeners(true);
+        if (started != null) {
+            started.run();
+        }
+        notifyListeners(false);
+        if (ended != null) {
+            ended.run();
+        }
+    }
+
+    final void notifyListeners(boolean start) {
+        if (mListeners == null) {
+            return;
+        }
+        // A copy: listeners may remove themselves (AOSP clones the list too).
+        for (Object o : mListeners.toArray()) {
+            TransitionListener l = (TransitionListener) o;
+            if (start) {
+                l.onTransitionStart(this);
+            } else {
+                l.onTransitionEnd(this);
+            }
+        }
+    }
+
     public abstract static class EpicenterCallback {
         public EpicenterCallback() {
         }
