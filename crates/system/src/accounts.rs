@@ -2,8 +2,9 @@
 //! in `src/broker/am/accounts`; `android.accounts.AccountManager` and
 //! `framework/src/droiduin/app/AmClient.java` mirror the codes), and the host's own client for
 //! what it does as the system (uid 1000): list every account and remove one (Droiduin Hub,
-//! through `droiduin accounts`), and the account chooser's calls for an app (its trusted
-//! process, `droiduin system-dialog`). Only trusted host code opens a system connection.
+//! through `droiduin accounts`), and the account chooser's and the "grant credentials"
+//! prompt's calls for an app (its trusted process, `droiduin system-dialog`). Only trusted
+//! host code opens a system connection.
 
 use std::{io, os::fd::OwnedFd};
 
@@ -26,6 +27,9 @@ pub const ACCOUNT_SESSION: u32 = 34;
 // system's alone.
 pub const ACCOUNTS_CHOOSABLE: u32 = 38;
 pub const ACCOUNT_CHOSEN: u32 = 39;
+// The "grant credentials" prompt's (AOSP `GrantCredentialsPermissionActivity`): the system's
+// alone.
+pub const ACCOUNT_GRANT: u32 = 40;
 
 /// Every account, as (type, name), in the order they were added; `conn` is a system
 /// connection.
@@ -51,6 +55,27 @@ pub fn chosen(conn: &OwnedFd, package: &str, kind: &str, name: &str) -> io::Resu
         .string(Some(name))
         .string(Some(kind));
     let reply = call(conn, ACCOUNT_CHOSEN, &w.data)?;
+    Ok(Reader::new(&reply).int() == Some(1))
+}
+
+/// The user let `package` have account `name`'s (type `kind`) tokens of type `token_type`
+/// (`commit`), or with `commit` false, whether such a grant would apply (the account exists
+/// and the package sees it); `conn` is a system connection.
+pub fn grant(
+    conn: &OwnedFd,
+    package: &str,
+    kind: &str,
+    name: &str,
+    token_type: &str,
+    commit: bool,
+) -> io::Result<bool> {
+    let mut w = Writer::new();
+    w.string(Some(package))
+        .string(Some(name))
+        .string(Some(kind))
+        .string(Some(token_type))
+        .int(i32::from(commit));
+    let reply = call(conn, ACCOUNT_GRANT, &w.data)?;
     Ok(Reader::new(&reply).int() == Some(1))
 }
 

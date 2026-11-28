@@ -18,7 +18,11 @@
 //! previous <name>
 //! data <key> <value>
 //! visible <package> <visibility>
+//! grant <uid> <tokenType>
 //! ```
+//!
+//! A `grant` is the user's answer to Android's "grant credentials" prompt: that uid may get
+//! the account's tokens of that type (AOSP's `grants` table).
 //!
 //! Secrets (a keyring item's value, or a section of the fallback file): `password <p>` and
 //! `token <tokenType> <token>` lines.
@@ -42,6 +46,8 @@ pub(crate) struct Account {
     pub previous_name: Option<String>,
     pub user_data: Vec<(String, String)>,
     pub visibility: Vec<(String, i32)>,
+    /// The uids the user let have tokens of a type, as (uid, token type).
+    pub grants: Vec<(u32, String)>,
     pub password: Option<String>,
     pub tokens: Vec<(String, String)>,
 }
@@ -72,6 +78,13 @@ impl Account {
             .iter()
             .find(|(p, _)| p == package)
             .map(|(_, v)| *v)
+    }
+
+    /// Whether the user let `uid` have this account's tokens of type `token_type`.
+    pub fn granted(&self, uid: u32, token_type: &str) -> bool {
+        self.grants
+            .iter()
+            .any(|(u, t)| *u == uid && t == token_type)
     }
 
     /// The secrets as text (empty: none).
@@ -313,6 +326,9 @@ impl Store {
             for (p, v) in &a.visibility {
                 line(&mut text, &["visible", p, &v.to_string()]);
             }
+            for (uid, t) in &a.grants {
+                line(&mut text, &["grant", &uid.to_string(), t]);
+            }
         }
         let r = private_dir(dir)
             .and_then(|()| keyring::write_private(&dir.join("accounts"), text.as_bytes()));
@@ -370,6 +386,11 @@ fn read(path: &Path) -> Vec<Account> {
                     a.visibility.push((p.clone(), v));
                 }
             }
+            [k, uid, t] if k == "grant" => {
+                if let (Some(a), Ok(uid)) = (out.last_mut(), uid.parse()) {
+                    a.grants.push((uid, t.clone()));
+                }
+            }
             _ => {}
         }
     }
@@ -395,6 +416,7 @@ mod tests {
         assert!(s.update("t", "ada\tx", |a| {
             set(&mut a.tokens, "scope", Some("tok"));
             a.visibility.push(("com.x".into(), 1));
+            a.grants.push((10_002, "scope".into()));
             (true, true)
         }));
         assert!(s.rename("t", "ada\tx", "bob"));
@@ -405,6 +427,7 @@ mod tests {
         assert_eq!(b.token("scope"), Some("tok"));
         assert_eq!(b.data("k"), Some("v"));
         assert_eq!(b.visibility("com.x"), Some(1));
+        assert!(b.granted(10_002, "scope") && !b.granted(10_003, "scope"));
         // Secrets never land in the metadata file.
         let meta = fs::read_to_string(dir.join("accounts")).unwrap();
         assert!(!meta.contains("secret") && !meta.contains("tok"));

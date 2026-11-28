@@ -35,6 +35,10 @@
 //!   - `account-added <type> <name>`: the account the app added after the user chose "Add
 //!     account" there (`crate::consent::account_added`); answers `yes` when it became
 //!     visible to the app, else `no`;
+//!   - `grant-credentials <type> <name> <tokenType>`: the "grant credentials" prompt, drawn
+//!     outside the sandbox (`crate::consent::grant_credentials`), which has the system let
+//!     the app have the account's tokens of that type on Allow; answers `yes` when granted,
+//!     else `no`;
 //!   - `pin-shortcut <id>`: the dialog asking to add the app's shortcut to the app menu,
 //!     drawn outside the sandbox (`crate::consent::pin_shortcut`), which writes its desktop
 //!     entry on Add; answers `yes` when it is pinned, else `no`;
@@ -483,6 +487,16 @@ impl Host {
             ["account-added", kind, name] => {
                 let made = crate::consent::account_added(&self.prefix, &self.package, kind, name)?;
                 Ok(vec![if made { "yes" } else { "no" }.to_owned()])
+            }
+            ["grant-credentials", kind, name, token_type] => {
+                let granted = crate::consent::grant_credentials(
+                    &self.prefix,
+                    &self.package,
+                    kind,
+                    name,
+                    token_type,
+                )?;
+                Ok(vec![if granted { "yes" } else { "no" }.to_owned()])
             }
             ["pin-shortcut", id] => {
                 let pinned = crate::consent::pin_shortcut(&self.prefix, &self.package, id)?;

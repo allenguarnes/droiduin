@@ -80,7 +80,7 @@ use std::{
 
 use prefix::Prefix;
 use system::accounts::{
-    ACCOUNT_ADD, ACCOUNT_CHOSEN, ACCOUNT_READ, ACCOUNT_REMOVE, ACCOUNT_RENAME, ACCOUNT_SESSION,
+    ACCOUNT_ADD, ACCOUNT_CHOSEN, ACCOUNT_GRANT, ACCOUNT_READ, ACCOUNT_REMOVE, ACCOUNT_RENAME, ACCOUNT_SESSION,
     ACCOUNT_VISIBILITIES, ACCOUNT_WRITE, ACCOUNTS_CHOOSABLE, ACCOUNTS_GET, AUTHENTICATORS,
     TOKEN_INVALIDATE,
 };
@@ -401,6 +401,7 @@ impl Broker {
             ACCOUNT_SESSION => self.am_account_session(&caller, frame, &mut r, fds),
             ACCOUNTS_CHOOSABLE => self.am_accounts_choosable(&caller, &mut r),
             ACCOUNT_CHOSEN => self.am_account_chosen(&caller, &mut r),
+            ACCOUNT_GRANT => self.am_account_grant(&caller, &mut r),
             background::VISIBILITY => self.am_visibility(&caller, &mut r),
             background::MAY_START_ACTIVITY => self.am_may_start_activity(&caller, &mut r),
             _ => None,

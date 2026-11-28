@@ -1,7 +1,9 @@
 //! The user's consent to what an app may not decide alone, asked by Droiduin outside the app,
 //! as Android asks in its system UI, PermissionController and launcher, never in the app's
-//! process: the runtime permission prompt, the account chooser, and adding a shortcut to the
-//! app menu (`requestPinShortcut`, which Android's launcher confirms). A dialog process of
+//! process: the runtime permission prompt, the account chooser, the "grant credentials"
+//! prompt (an app getting auth tokens of an account another app's authenticator owns), and
+//! adding a shortcut to the app menu (`requestPinShortcut`, which Android's launcher
+//! confirms). A dialog process of
 //! its own draws them (`droiduin system-dialog`, `display::system_dialog`); the code here
 //! asks, then acts on the answer: it stores the grant in the prefix's `permissions.toml`, has
 //! droiduin-system make the picked account visible to the app, speaking as the system
@@ -9,7 +11,7 @@
 //! shortcut's desktop entry (`crate::pinned_shortcuts`).
 //!
 //! For a sandboxed app the sandbox host runs this (its `ask`, `choose-account`,
-//! `account-added` and `pin-shortcut` requests), outside the sandbox: the app reaches neither the dialog's
+//! `account-added`, `grant-credentials` and `pin-shortcut` requests), outside the sandbox: the app reaches neither the dialog's
 //! process, the broker's socket nor the permission store, so only the user answers. An app on
 //! the host (Full access, or no user namespaces) runs it in its own process: it has no
 //! boundary to keep, since it could write the prefix itself.
@@ -197,6 +199,50 @@ pub(crate) fn account_added(
     }
     let conn = crate::broker::open_system(prefix)?;
     system::accounts::chosen(&conn, package, kind, name)
+}
+
+/// Asks the user whether `package` may have account `name`'s (type `kind`) auth tokens of
+/// `token_type` (AOSP `GrantCredentialsPermissionActivity`), when the account exists and the
+/// package sees it, and has the system record the grant on Allow. Whether it is granted.
+pub(crate) fn grant_credentials(
+    prefix: &Prefix,
+    package: &str,
+    kind: &str,
+    name: &str,
+    token_type: &str,
+) -> io::Result<bool> {
+    let conn = crate::broker::open_system(prefix)?;
+    // The app names the account: nothing shows for one it doesn't see.
+    if !system::accounts::grant(&conn, package, kind, name, token_type, false)? {
+        return Ok(false);
+    }
+    let app = label(prefix, package);
+    let account = safe_label(name, kind);
+    let token = safe_label(token_type, "");
+    eprintln!("I/droiduin: asking to grant {package} an account's tokens");
+    let answer = show(
+        &format!("{app}: account access"),
+        &format!("Allow {app} to access your account {account} ({token})?"),
+        &account,
+        "Only if you trust the app with this account.",
+        &["Allow".to_owned(), "Don't allow".to_owned()],
+        None,
+    )?;
+    if answer != Some(0) {
+        return Ok(false);
+    }
+    system::accounts::grant(&conn, package, kind, name, token_type, true)
+}
+
+/// The app's side of [`grant_credentials`].
+pub(crate) fn grant(kind: &str, name: &str, token_type: &str) -> io::Result<bool> {
+    if crate::sandbox::host_socket().is_some() {
+        let request = ["grant-credentials", kind, name, token_type];
+        let values = crate::sandbox::request_values(&request, true)?;
+        return Ok(values.first().is_some_and(|v| v == "yes"));
+    }
+    let (prefix, package) = own()?;
+    grant_credentials(&prefix, package, kind, name, token_type)
 }
 
 /// Asks the user whether to add `package`'s shortcut `id` to the app menu (Android's

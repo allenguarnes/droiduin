@@ -1,5 +1,6 @@
 //! Natives of `droiduin.app.AccountChooser`: Android's account chooser, shown by Droiduin
-//! outside the app (`crate::consent`), which also makes the user's pick visible to the app.
+//! outside the app (`crate::consent`), which also makes the user's pick visible to the app;
+//! and the "grant credentials" prompt, which lets the app have an account's tokens.
 
 use std::{ffi::c_void, ptr};
 
@@ -34,6 +35,11 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 name: "nativeAdded".into(),
                 sig: "(Ljava/lang/String;Ljava/lang/String;)Z".into(),
                 fn_ptr: added as *mut c_void,
+            },
+            NativeMethod {
+                name: "nativeGrantCredentials".into(),
+                sig: "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z".into(),
+                fn_ptr: grant_credentials as *mut c_void,
             },
         ],
     )
@@ -113,6 +119,31 @@ extern "system" fn added(mut env: JNIEnv, _: JClass, kind: JString, name: JStrin
         Ok(made) => made.into(),
         Err(e) => {
             eprintln!("W/droiduin: account chooser: {e}");
+            0
+        }
+    }
+}
+
+/// `nativeGrantCredentials(type, name, tokenType)`: the "grant credentials" prompt, blocking
+/// until the user answers; whether the app may now have the tokens.
+extern "system" fn grant_credentials(
+    mut env: JNIEnv,
+    _: JClass,
+    kind: JString,
+    name: JString,
+    token_type: JString,
+) -> jboolean {
+    let (Some(kind), Some(name), Some(token_type)) = (
+        string(&mut env, &kind),
+        string(&mut env, &name),
+        string(&mut env, &token_type),
+    ) else {
+        return 0;
+    };
+    match consent::grant(&kind, &name, &token_type) {
+        Ok(granted) => granted.into(),
+        Err(e) => {
+            eprintln!("W/droiduin: grant credentials: {e}");
             0
         }
     }

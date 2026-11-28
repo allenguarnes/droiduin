@@ -88,6 +88,12 @@ public class AccountManager {
     private static final int IS_CREDENTIALS_UPDATE_SUGGESTED = 7;
     /** ACCOUNT_SESSION's reply when the broker had the token cached. */
     private static final int RESULT_CACHED = 1;
+    /**
+     * ACCOUNT_SESSION's reply when the user must first let the app have the token (AOSP's
+     * GrantCredentialsPermissionActivity: Droiduin asks outside the app,
+     * droiduin.app.AccountChooser#grantCredentials).
+     */
+    private static final int RESULT_GRANT = 2;
 
     private final android.content.Context mContext;
     private final java.util.ArrayList<Listener> mListeners = new java.util.ArrayList<>();
@@ -709,6 +715,8 @@ public class AccountManager {
         private T mResult;
         private Exception mError;
         private boolean mCancelled;
+        /** The user was asked to grant the token once already. */
+        private boolean mAsked;
 
         Task(android.app.Activity activity, AccountManagerCallback<T> callback, Handler handler,
                 java.util.function.Function<Bundle, T> convert) {
@@ -762,6 +770,8 @@ public class AccountManager {
                     b.putString(KEY_AUTHTOKEN, token);
                     set(mConvert.apply(b));
                 }
+                case RESULT_GRANT -> askGrant(method, type, name, tokenType, strings, flags,
+                        options);
                 case AmClient.RESULT_DENIED -> throw new SecurityException("uid "
                         + android.os.Process.myUid() + " cannot do that with accounts of type: "
                         + type);
@@ -770,6 +780,28 @@ public class AccountManager {
                         : "no authenticator for type " + type));
             }
             return this;
+        }
+
+        /**
+         * Off the calling thread: asks the user whether the app may have the token, then asks
+         * the broker again; a refusal cancels the request, as AOSP's activity does.
+         */
+        private void askGrant(int method, String type, String name, String tokenType,
+                String[] strings, int flags, Bundle options) {
+            if (mAsked) {
+                fail(new AuthenticatorException("the token was not granted"));
+                return;
+            }
+            mAsked = true;
+            Thread asking = new Thread(() -> {
+                if (droiduin.app.AccountChooser.grantCredentials(type, name, tokenType)) {
+                    start(method, type, name, tokenType, strings, flags, options);
+                } else {
+                    fail(new OperationCanceledException("canceled"));
+                }
+            }, "GrantCredentials");
+            asking.setDaemon(true);
+            asking.start();
         }
 
         @Override

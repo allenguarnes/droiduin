@@ -20,6 +20,11 @@
 #   or remove it; adds one through the authenticator, whose KEY_INTENT activity the client
 #   starts across apps and which adds bob visible to the client: the result carries the
 #   caller uid the authenticator was given (the client's, from the broker);
+# - getAuthToken of another app's authenticator (no customTokens, another signer): Droiduin's
+#   "grant credentials" dialog (droiduin system-dialog, outside the client's sandbox) asks
+#   first, once per token type of the account (AOSP GrantCredentialsPermissionActivity); the
+#   user allows each (in a headless cage, tools/wl-inject), and later requests of a granted
+#   type don't ask again;
 # - getAuthToken: the authenticator gets the client's real uid, package and pid even though
 #   the client put forged KEY_CALLER_UID/KEY_ANDROID_PACKAGE_NAME into its options; the token
 #   is cached (no second call) until invalidated; a token the user must sign in for comes
@@ -101,7 +106,29 @@ run() {
     }
 }
 
-run setup com.example.accounts.auth
+# The authenticator's setup, then the client, in one headless cage (tools/wl-inject): one
+# runtime dir, so one broker serves both (each runtime dir has its own, and a broker keeps
+# the account store it read: one started before the client's accounts would list them stale).
+# The client's tokens: the user allows each token type once (Tab, Enter: Allow).
+: > "$t/steps-client"
+for type in scope interactive consent-retry consent-activity; do
+    cat >> "$t/steps-client" <<STEPS
+wait-log "^I/SystemDialog: showing .Accounts Client: account access. .Allow Accounts Client to access your account bob .$type...: Allow, Don.t allow" 180000
+wait 600
+key Tab
+key Return
+STEPS
+done
+echo "wait-exit 120000" >> "$t/steps-client"
+target/debug/wl-inject --size 480x800 --log "$t/client.log" --script "$t/steps-client" -- \
+    sh -c "$d run --framework target/framework -J-Ddroiduin.headless=1 com.example.accounts.auth \
+        > '$t/setup.log' 2>&1 && exec $d run --framework target/framework -J-Ddroiduin.density=1 \
+        com.example.accounts.client" || {
+    echo "FAIL: setup and client: wl-inject failed; app logs:" >&2
+    cat "$t/setup.log" >&2 || true
+    grep -v '\[INFO\]' "$t/client.log" >&2 || true
+    exit 1
+}
 check setup "D/AccountsAuth: reflection keyStoreSpi true sCache true
 D/AccountsAuth: added true again false foreign type false
 D/AccountsAuth: password secret data v token cached-ada
@@ -112,7 +139,7 @@ D/AccountsAuth: in-app added carol accounts 2
 D/AccountsAuth: in-app consent 3 result -1 retry true" \
     "$(grep -e '^D/AccountsAuth: ' -e '^E/' "$t/setup.log")"
 
-run client com.example.accounts.client
+check "grant dialogs, one per token type" 4 "$(grep -c '^I/SystemDialog: showing .Accounts Client: account access' "$t/client.log")"
 check client "D/AccountsClient: visible before 0 all 0
 D/AccountsClient: password denied
 D/AccountsClient: remove denied
