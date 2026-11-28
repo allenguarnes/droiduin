@@ -1407,39 +1407,9 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
     @Override
     public int getVerticalScrollbarWidth() {
         if (mFastScroll != null && mFastScroll.isEnabled()) {
-            return Math.max(viewVerticalScrollbarWidth(), mFastScroll.getWidth());
+            return Math.max(super.getVerticalScrollbarWidth(), mFastScroll.getWidth());
         }
-        return viewVerticalScrollbarWidth();
-    }
-
-    /**
-     * Droiduin: whether View's scroll bar getters are implemented. They throw
-     * droiduin.NotImplemented until View's scroll bars are ported (no scroll bar: width 0,
-     * default position); remove this and call them directly once they are.
-     */
-    private static boolean sViewScrollBars = true;
-
-    private int viewVerticalScrollbarWidth() {
-        if (sViewScrollBars) {
-            try {
-                return super.getVerticalScrollbarWidth();
-            } catch (droiduin.NotImplemented e) {
-                sViewScrollBars = false;
-            }
-        }
-        return 0;
-    }
-
-    @Override
-    public int getVerticalScrollbarPosition() {
-        if (sViewScrollBars) {
-            try {
-                return super.getVerticalScrollbarPosition();
-            } catch (droiduin.NotImplemented e) {
-                sViewScrollBars = false;
-            }
-        }
-        return SCROLLBAR_POSITION_DEFAULT;
+        return super.getVerticalScrollbarWidth();
     }
 
     /**
@@ -2186,9 +2156,6 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
      */
     @Override
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
-        if (changed) {
-            onFrameChanged();
-        }
         super.onLayout(changed, l, t, r, b);
 
         mInLayout = true;
@@ -2212,18 +2179,21 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
         mInLayout = false;
     }
 
-    /**
-     * AOSP's {@code setFrame} override (hidden in View): run from {@link #onLayout} when the
-     * frame changed, right after View set it.
-     */
-    private void onFrameChanged() {
-        // Reposition the popup when the frame has changed. This includes
-        // translating the widget, not just changing its dimension. The
-        // filter popup needs to follow the widget.
-        final boolean visible = getWindowVisibility() == View.VISIBLE;
-        if (mFiltered && visible && mPopup != null && mPopup.isShowing()) {
-            positionPopup();
+    @Override
+    protected boolean setFrame(int left, int top, int right, int bottom) {
+        final boolean changed = super.setFrame(left, top, right, bottom);
+
+        if (changed) {
+            // Reposition the popup when the frame has changed. This includes
+            // translating the widget, not just changing its dimension. The
+            // filter popup needs to follow the widget.
+            final boolean visible = getWindowVisibility() == View.VISIBLE;
+            if (mFiltered && visible && mPopup != null && mPopup.isShowing()) {
+                positionPopup();
+            }
         }
+
+        return changed;
     }
 
     /**

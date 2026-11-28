@@ -1,7 +1,7 @@
 package droiduin.graphics;
 
 /**
- * Op codes of a {@link DisplayList}; must match {@code natives/graphics/replay.rs}. Words after the
+ * Op codes of a {@link DisplayList}; must match {@code natives/graphics/replay/mod.rs}. Words after the
  * header are 4-byte ints (i) or floats (f). "slot" is the header arg.
  *
  * <pre>
@@ -35,14 +35,18 @@ package droiduin.graphics;
  * DRAW_IMAGE_LATTICE  i object, i nx, i ny, f dst l t r b, i[nx] xDivs, i[ny] yDivs (nine-patch
  *                     stretch pairs, as Skia's lattice); slot = paint slot + 1, 0 for none
  * DRAW_RENDER_NODE    i node: index into the list's node table; replays that node's current
- *                     recording after its property prologue (see {@link Frame}); slot 1 when
+ *                     recording after its property prologue, as native replay keeps them
+ *                     (see {@link Frame}); slot 1 when
  *                     drawn in a reorder section (Canvas.enableZ)
  * DRAW_SHADOW         f lightX lightY lightZ lightRadius (device px) z, i ambientArgb, i spotArgb,
  *                     i transparentOccluder, i kind: 0 round rect (f l t r b radius), 1 path
  *                     (path); Skia's ambient + spot shadow of that outline. Slot 1 (a render
- *                     node's prologue): drawn only when the node is drawn in a reorder section,
- *                     and z is three floats a b c, the plane z = a*x + b*y + c (hwui's Z
- *                     parameters)
+ *                     node's prologue): f a b c, the plane z = a*x + b*y + c (hwui's Z
+ *                     parameters), f casterAlpha, i ambientColor, i spotColor, then the
+ *                     outline as above; drawn only when the node is drawn in a reorder
+ *                     section, under the light of the frame replaying it (none: not drawn),
+ *                     whose ambient and spot alpha times casterAlpha scale the colors' alpha,
+ *                     transparent occluder when casterAlpha &lt; 1
  * SAVE_LAYER_EFFECT   f l t r b, i alpha, i blendMode + 1 (0 src-over), colorFilter, effect;
  *                     a layer composited with that alpha, mode and filter through the
  *                     effect's image filter

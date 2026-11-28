@@ -10,8 +10,9 @@ use jni::objects::{JByteBuffer, JClass, JIntArray, JLongArray, JObjectArray, JSt
 use jni::sys::jint;
 use skia_safe::{Color, Image, Picture, PictureRecorder, Rect, png_encoder, surfaces};
 
-use super::replay::{List, Target, replay_frame};
-use super::{FrameArgs, IAE, throw, with_frame};
+use super::frame::{FrameArgs, with_frame};
+use super::replay::{Light, List, Target, replay_frame};
+use super::{IAE, throw};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) extern "system" fn dump_frame<'l>(
@@ -25,6 +26,7 @@ pub(super) extern "system" fn dump_frame<'l>(
     handle_count: jint,
     props: JByteBuffer<'l>,
     props_size: jint,
+    sync: JIntArray<'l>,
     width: jint,
     height: jint,
     prefix: JString<'l>,
@@ -38,11 +40,14 @@ pub(super) extern "system" fn dump_frame<'l>(
         handle_count,
         props,
         props_size,
+        sync,
     };
     let Ok(prefix) = env.get_string(&prefix).map(String::from) else {
         return;
     };
-    let picture = match with_frame(&mut env, &frame, |lists| record(lists, width, height)) {
+    let picture = match with_frame(&mut env, &frame, |lists, light| {
+        record(lists, light, width, height)
+    }) {
         Ok(Ok(p)) => p,
         Ok(Err(e)) | Err(Some(e)) => return throw(&mut env, IAE, &e),
         Err(None) => return,
@@ -53,7 +58,12 @@ pub(super) extern "system" fn dump_frame<'l>(
 }
 
 /// Replays `lists` into a picture, its bitmaps drawn from PNG-encoded copies.
-fn record(lists: &[List], width: i32, height: i32) -> Result<Picture, String> {
+fn record(
+    lists: &[List],
+    light: Option<Light>,
+    width: i32,
+    height: i32,
+) -> Result<Picture, String> {
     let encoded: Vec<Vec<Option<Image>>> = lists
         .iter()
         .map(|l| {
@@ -70,7 +80,7 @@ fn record(lists: &[List], width: i32, height: i32) -> Result<Picture, String> {
         .collect();
     let mut rec = PictureRecorder::new();
     let canvas = rec.begin_recording(Rect::from_wh(width as f32, height as f32), false);
-    replay_frame(&lists, canvas, Target::Dump).map_err(|e| e.to_string())?;
+    replay_frame(&lists, canvas, Target::Dump, light).map_err(|e| e.to_string())?;
     rec.finish_recording_as_picture(None)
         .ok_or_else(|| "picture recording failed".to_owned())
 }

@@ -92,7 +92,7 @@ public final class FrameDump {
             Files.write(new File(prefix + ".txt").toPath(),
                     describe(f, width, height).getBytes(StandardCharsets.UTF_8));
             nDumpFrame(f.buffers, f.lists, f.listCount, f.refs, f.handles, f.handleCount,
-                    f.propsBuffer(), f.propsSize(), width, height, prefix);
+                    f.propsBuffer(), f.propsSize(), f.sync, width, height, prefix);
             Log.i(TAG, "wrote " + prefix + ".{skp,png,txt}");
         } catch (IOException | RuntimeException e) {
             Log.w(TAG, "frame dump failed", e);
@@ -100,18 +100,23 @@ public final class FrameDump {
     }
 
     /**
-     * The frame's lists: per frame list, its id, recording version, op bytes, bitmaps and the
-     * frame lists it draws (its node table), then its render node's properties.
+     * The frame's lists: per list (by slot), its id, recording version, op bytes, bitmaps and
+     * the slots it draws (its node table), then its render node's properties.
      */
     private static String describe(Frame f, int width, int height) {
         StringBuilder sb = new StringBuilder(256 * f.listCount);
         sb.append("# ").append(width).append('x').append(height)
-                .append(" px; frame list 0 is the window's root. draws: frame lists of the"
-                        + " list's render nodes (0: one drawing nothing)\n");
+                .append(" px; slot 0 is the window's root. draws: slots of the list's render"
+                        + " nodes\n");
         for (int k = 0; k < f.listCount; k++) {
             int o = k * Frame.STRIDE;
             DisplayList l = f.listAt(k);
-            sb.append("list ").append(k).append(" id=").append(l.id())
+            sb.append("list ").append(f.lists[o + 10]);
+            if (l == null) {
+                sb.append(" draws nothing\n");
+                continue;
+            }
+            sb.append(" id=").append(l.id())
                     .append(" version=").append(l.version())
                     .append(" opBytes=").append(f.lists[o])
                     .append(" bitmaps=").append(f.lists[o + 2])
@@ -132,5 +137,5 @@ public final class FrameDump {
 
     private static native void nDumpFrame(Object[] buffers, int[] lists, int listCount,
             int[] refs, long[] handles, int handleCount, ByteBuffer props, int propsSize,
-            int width, int height, String prefix);
+            int[] sync, int width, int height, String prefix);
 }

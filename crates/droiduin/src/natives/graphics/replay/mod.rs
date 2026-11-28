@@ -17,7 +17,8 @@
 //!
 //! `DRAW_SHADOW` is a view's or render node's elevation shadow: `SkShadowUtils::DrawShadow`
 //! with the light in device space, as hwui's `EndReorderBarrierDrawable::drawShadow`. A node's
-//! shadow (in its prologue) is drawn only when the node is drawn in a reorder section.
+//! shadow (in its prologue) is drawn only when the node is drawn in a reorder section, under
+//! the frame's [`Light`].
 //!
 //! `REORDER_BEGIN` / `REORDER_END` bound a reorder section (`Canvas.enableZ`), drawn as hwui's
 //! reorder barriers: the end op lists the section's nodes with their recorded matrices; nodes
@@ -62,12 +63,13 @@ use skia_safe::canvas::{PointMode, SaveLayerRec, SrcRectConstraint, lattice::Lat
 use skia_safe::vertices::{Builder as VerticesBuilder, BuilderFlags, VertexMode};
 use skia_safe::{
     BlendMode, BlurStyle, Canvas, ClipOp, Color, Color4f, ColorType, FilterMode, Font, Image,
-    ImageFilter, M44, Matrix, Paint, PaintStyle, Point, RRect, Rect, TileMode, image_filters,
+    ImageFilter, M44, Matrix, Paint, PaintStyle, Point, Point3, RRect, Rect, TileMode,
+    image_filters,
 };
 
 use super::text::{self, Style};
 pub(crate) use layers::stats as layer_stats;
-use nodes::{Projection, Reordered, Z_EPSILON, draw_shadow, node_z, skip_projection};
+use nodes::{Cull, Projection, Reordered, Z_EPSILON, draw_shadow, node_z, skip_projection};
 use paint::{
     BLEND_MODES, STRIKE_THRU_TEXT_FLAG, Slot, UNDERLINE_TEXT_FLAG, read_color_filter, read_effect,
     sampling,
@@ -147,6 +149,17 @@ impl fmt::Display for Malformed {
     }
 }
 
+/// The light render nodes' shadows are cast from (`droiduin.graphics.ShadowLight`'s frame
+/// light): its position and radius in device px, and the ambient and spot shadow alpha
+/// (0..255) that scale the nodes' shadow colors.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Light {
+    pub pos: Point3,
+    pub radius: f32,
+    pub ambient_alpha: i32,
+    pub spot_alpha: i32,
+}
+
 /// One list of a frame.
 #[derive(Clone, Copy)]
 pub(crate) struct List<'a> {
@@ -206,6 +219,8 @@ struct Replayer {
     layers: layers::Layers,
     /// While a kept layer renders: the frame's device px to the layer's (shadow lights).
     light: Option<Matrix>,
+    /// The frame's light; render nodes cast no shadows without one.
+    frame_light: Option<Light>,
     /// The `MODULATE_ALPHA` multiplier of draws' paints, and the open multipliers: the save
     /// count each was set at (it ends when the canvas restores below) and the one before.
     alpha: f32,
@@ -216,6 +231,8 @@ struct Replayer {
     dumping: bool,
     /// The frame's backward projections.
     projection: Projection,
+    /// Off-screen nodes culled in a row.
+    cull: Cull,
 }
 
 impl Default for Replayer {
@@ -235,11 +252,13 @@ impl Default for Replayer {
             layer: None,
             layers: layers::Layers::default(),
             light: None,
+            frame_light: None,
             alpha: 1.0,
             alphas: Vec::new(),
             software: false,
             dumping: false,
             projection: Projection::default(),
+            cull: Cull::default(),
         }
     }
 }
@@ -265,17 +284,19 @@ pub(crate) fn replay(
         id: 0,
         version: 0,
     };
-    replay_frame(&[list], canvas, target)
+    replay_frame(&[list], canvas, target, None)
 }
 
-/// Replays the root list of `frame` (and the nodes it draws) into `canvas`. The list's save
-/// count 1 and identity matrix map to the canvas state on entry, which is restored on return,
-/// success or not. A malformed nested list fails the root op that draws it. One frame of the
-/// root list's kept layers ([`layers`]), except for a dump.
+/// Replays the root list of `frame` (and the nodes it draws) into `canvas`, render nodes'
+/// shadows under `light`. The list's save count 1 and identity matrix map to the canvas state
+/// on entry, which is restored on return, success or not. A malformed nested list fails the
+/// root op that draws it. One frame of the root list's kept layers ([`layers`]), except for a
+/// dump.
 pub(crate) fn replay_frame(
     frame: &[List],
     canvas: &Canvas,
     target: Target,
+    light: Option<Light>,
 ) -> Result<(), Malformed> {
     let Some(root) = frame.first() else {
         return Ok(());
@@ -286,11 +307,13 @@ pub(crate) fn replay_frame(
         r.in_prologue = false;
         r.layer = None;
         r.light = None;
+        r.frame_light = light;
         r.alpha = 1.0;
         r.alphas.clear();
         r.software = target == Target::Bitmap;
         r.dumping = target == Target::Dump;
         r.projection.prepare(frame);
+        r.cull.reset();
         if !r.dumping {
             r.layers.begin(root.id);
         }
@@ -308,6 +331,7 @@ impl Replayer {
     /// Replays `list` at the current depth (fresh paint slots); `Err` is the failing op's offset.
     fn run(&mut self, frame: &[List], list: &List, canvas: &Canvas) -> Result<(), usize> {
         self.scopes[self.depth].in_section = false;
+        self.cull.reset();
         let base = canvas.save();
         let initial = canvas.local_to_device();
         let mut rd = Reader {
@@ -731,7 +755,8 @@ impl Replayer {
                     && self.scopes[self.depth].in_section
                     && node_z(frame, target).abs() > Z_EPSILON)
                 {
-                    self.draw_node(frame, list, target, arg == 1, canvas, initial)?;
+                    let at = Some((rd.pos - 8, rd.pos));
+                    self.draw_node(frame, list, target, arg == 1, at, canvas, initial)?;
                 }
             }
             op::REORDER_BEGIN => self.reorder_begin(rd, frame, list, canvas, initial)?,
@@ -750,6 +775,7 @@ impl Replayer {
                 arg,
                 arg == 0 || self.z_section,
                 self.light.as_ref(),
+                self.frame_light.as_ref(),
             )?,
             op::PROJECTION => skip_projection(rd)?,
             op::SAVE_LAYER_EFFECT => {

@@ -14,8 +14,8 @@
 //!
 //! A layer is keyed by its node's list id and holds a signature of its content: the versions
 //! (one per recording) and sizes of the node's list and, transitively, the lists of the nodes it
-//! draws, those nodes' property prologues and Z, and the unique ids of every list's bitmaps (a
-//! bitmap's image changes with its pixels). The layer's own prologue (its transform, alpha and
+//! draws, those nodes' property prologues and Z, the unique ids of every list's bitmaps (a
+//! bitmap's image changes with its pixels), and the frame's light (their shadows'). The layer's own prologue (its transform, alpha and
 //! paint) is not part of it. Content that changes every frame is not kept: a layer whose
 //! signature changed is drawn in place through a `saveLayer`, as without caching, and only a
 //! signature seen again on the next frame renders the kept image.
@@ -44,7 +44,7 @@ use skia_safe::{
 };
 
 use super::reader::R;
-use super::{List, MAX_DEPTH, Replayer};
+use super::{Light, List, MAX_DEPTH, Replayer};
 
 /// Bytes of kept images (4 per pixel) before the least recently drawn are dropped. Also the
 /// floor of Skia's resource cache, where the raster backend keeps rendered hardware layers.
@@ -181,7 +181,7 @@ impl Replayer {
             && h <= MAX_SIDE
             && (w as usize * h as usize * 4) <= BUDGET / 2
         {
-            match signature(frame, target, &mut self.layers.stack) {
+            match signature(frame, target, self.frame_light, &mut self.layers.stack) {
                 Some(signature) => self.layers.plan(node.id, signature, (w, h), layer.software),
                 None => Plan::InPlace,
             }
@@ -369,8 +369,20 @@ fn init_raster_budget() {
 
 /// The content signature of frame list `target`'s layer (see the module docs); `None` when it
 /// draws more than [`MAX_SIGNED`] lists.
-fn signature(frame: &[List], target: usize, stack: &mut Vec<(usize, usize)>) -> Option<u64> {
+fn signature(
+    frame: &[List],
+    target: usize,
+    light: Option<Light>,
+    stack: &mut Vec<(usize, usize)>,
+) -> Option<u64> {
     let mut h = Mix(0);
+    // Shadows of the nodes inside are drawn under the frame's light.
+    if let Some(l) = light {
+        for v in [l.pos.x, l.pos.y, l.pos.z, l.radius] {
+            h.word(u64::from(v.to_bits()));
+        }
+        h.word(u64::from(l.ambient_alpha as u32) | u64::from(l.spot_alpha as u32) << 32);
+    }
     stack.clear();
     stack.push((target, 0));
     let mut read = 0;

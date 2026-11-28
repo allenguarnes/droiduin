@@ -54,12 +54,18 @@ public class MainActivity extends Activity {
                     Canvases.run();
                     Levels.check(getResources());
                     ViewDrawing.check(MainActivity.this,
-                            System.getProperty("drawables.out").replace(".png", ""));
-                    time();
+                            System.getProperty("drawables.out").replace(".png", ""), () -> {
+                                try {
+                                    time();
+                                } catch (Exception e) {
+                                    Log.e(TAG, "failed", e);
+                                }
+                                finish();
+                            });
                 } catch (Exception e) {
                     Log.e(TAG, "failed", e);
+                    finish();
                 }
-                finish();
             }
         });
     }

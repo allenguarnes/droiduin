@@ -614,6 +614,24 @@ pub(super) extern "system" fn free<'l>(_: JNIEnv<'l>, _: JClass<'l>, h: jlong) {
     unsafe { release(h) }
 }
 
+/// Another count of handle `h`'s bitmap (`None` for 0), for a render node's list replay keeps
+/// between frames: as hwui's display lists, it keeps drawing the pixels after the app
+/// recycles the bitmap, until the node records again.
+///
+/// # Safety
+/// As [`from_handle`].
+pub(crate) unsafe fn keep(h: jlong) -> Option<Arc<NativeBitmap>> {
+    (h != 0).then(|| {
+        let p = h as *const NativeBitmap;
+        // SAFETY: per the contract, `p` came from `Arc::into_raw` and its count is still held;
+        // the new count is owned by the returned `Arc`.
+        unsafe {
+            Arc::increment_strong_count(p);
+            Arc::from_raw(p)
+        }
+    })
+}
+
 /// Drops the Java count of handle `h` (0 is ignored).
 ///
 /// # Safety

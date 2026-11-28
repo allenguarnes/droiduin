@@ -272,17 +272,12 @@ fn draws_node_shadows_only_in_reorder_sections() {
     let node = Ops::default();
     let mut prologue = Ops::default();
     prologue.op(op::TRANSLATE, 0).f(8.0).f(16.0);
-    // Slot 1: the Z plane's parameters, z = 0x + 0y + 8.
+    // Slot 1: the Z plane's parameters, z = 0x + 0y + 8, a half transparent caster.
+    prologue.op(op::DRAW_SHADOW, 1).f(0.0).f(0.0).f(8.0).f(0.5);
     prologue
-        .op(op::DRAW_SHADOW, 1)
-        .f(32.0)
-        .f(-64.0)
-        .f(200.0)
-        .f(100.0)
-        .f(0.0)
-        .f(0.0)
-        .f(8.0);
-    prologue.i(0x40000000).i(0x80000000u32 as i32).i(1).i(0);
+        .i(0x80000000u32 as i32)
+        .i(0xFF000000u32 as i32)
+        .i(0);
     prologue.f(0.0).f(0.0).f(16.0).f(16.0).f(0.0);
     let none = Ops::default();
     let (root_refs, node_refs) = ([1], []);
@@ -295,6 +290,21 @@ fn draws_node_shadows_only_in_reorder_sections() {
     let red = |x: usize, y: usize| px[y * 64 + x] >> 16 & 0xff;
     assert_eq!(red(16, 34), 0xff, "no shadow outside a reorder section");
     assert!(red(48, 34) < 0xff, "shadow in a reorder section");
+    // Without a frame light, render nodes cast no shadow.
+    let (r, px) = render_frame_lit(&frame, None);
+    assert_eq!(r, Ok(()));
+    assert_eq!(px[34 * 64 + 48] >> 16 & 0xff, 0xff, "no light, no shadow");
+}
+
+#[test]
+fn node_shadow_alpha_scales_as_the_framework() {
+    // hwui multiplyAlpha in float, truncated: 0x80 * (255 * 0.5) / 255 = 64.
+    assert_eq!(
+        super::nodes::scale_alpha(0x8012_3456, 255.0 * 0.5),
+        0x4012_3456
+    );
+    assert_eq!(super::nodes::scale_alpha(0xFF00_0000, 10.0), 0x0A00_0000);
+    assert_eq!(super::nodes::scale_alpha(0x1000_0000, 0.0), 0);
 }
 
 #[test]
@@ -395,9 +405,26 @@ fn replays_effect_layers() {
     assert!(render(&deep.0).0.is_err());
 }
 
+/// The frame light of [`render_frame`]: full ambient and spot alpha, so shadow colors keep the
+/// alpha they were recorded with.
+const LIGHT: Light = Light {
+    pos: Point3 {
+        x: 32.0,
+        y: -64.0,
+        z: 200.0,
+    },
+    radius: 100.0,
+    ambient_alpha: 255,
+    spot_alpha: 255,
+};
+
 fn render_frame(frame: &[List]) -> (Result<(), Malformed>, Vec<u32>) {
+    render_frame_lit(frame, Some(LIGHT))
+}
+
+fn render_frame_lit(frame: &[List], light: Option<Light>) -> (Result<(), Malformed>, Vec<u32>) {
     let mut s = surfaces::raster_n32_premul((64, 64)).unwrap();
-    let r = replay_frame(frame, s.canvas(), Target::Window);
+    let r = replay_frame(frame, s.canvas(), Target::Window, light);
     assert_eq!(s.canvas().save_count(), 1, "replay must restore the canvas");
     let pm = s.peek_pixels().unwrap();
     let px = (0..64 * 64)
@@ -1005,9 +1032,8 @@ fn caster_pair(za: f32, zb: f32) -> u32 {
     let prologue = |x: f32, z: f32| {
         let mut p = Ops::default();
         p.op(op::TRANSLATE, 0).f(x).f(16.0);
-        p.op(op::DRAW_SHADOW, 1).f(32.0).f(-64.0).f(200.0).f(100.0);
-        p.f(0.0).f(0.0).f(z);
-        p.i(0x40000000).i(0x80000000u32 as i32).i(0).i(0);
+        p.op(op::DRAW_SHADOW, 1).f(0.0).f(0.0).f(z).f(1.0);
+        p.i(0x40000000).i(0x80000000u32 as i32).i(0);
         p.f(0.0).f(0.0).f(16.0).f(16.0).f(0.0);
         p
     };
@@ -1104,4 +1130,42 @@ fn projects_backwards_onto_the_ancestor_background() {
     let (res, px) = render_frame(&frame);
     assert_eq!(res, Ok(()));
     assert_eq!(px[12 * 64 + 30], 0xFFFFFFFF);
+}
+
+#[test]
+fn culls_off_screen_nodes_in_a_section_and_draws_the_next() {
+    // Root: an open section drawing a node off the canvas (x 100), the same node twice under
+    // it, then, after a translate, on screen; then the off-screen node and a green one at 20.
+    // The culled run keeps the matrix it saw, and a translate between ends it.
+    let mut root = Ops::default();
+    root.op(op::REORDER_BEGIN, 0).i(-1);
+    root.op(op::DRAW_RENDER_NODE, 1).i(0);
+    root.op(op::DRAW_RENDER_NODE, 1).i(0);
+    root.op(op::TRANSLATE, 0).f(-100.0).f(0.0);
+    root.op(op::DRAW_RENDER_NODE, 1).i(0);
+    root.op(op::TRANSLATE, 0).f(100.0).f(0.0);
+    root.op(op::DRAW_RENDER_NODE, 1).i(0);
+    root.op(op::DRAW_RENDER_NODE, 1).i(1);
+    let mut red = Ops::default();
+    red.op(op::DRAW_COLOR, 0).i(0xFFFF0000u32 as i32).i(3);
+    let mut green = Ops::default();
+    green.op(op::DRAW_COLOR, 0).i(0xFF00FF00u32 as i32).i(3);
+    let at = |x: f32| {
+        let mut p = Ops::default();
+        p.op(op::TRANSLATE, 0).f(x).f(0.0);
+        p.op(op::CLIP_RECT, 0).f(0.0).f(0.0).f(16.0).f(16.0).i(1);
+        p
+    };
+    let (far, near) = (at(100.0), at(20.0));
+    let (root_refs, leaf, none) = ([1, 2], [], Ops::default());
+    let frame = [
+        list(&root, &root_refs, &none),
+        list(&red, &leaf, &far),
+        list(&green, &leaf, &near),
+    ];
+    let (r, px) = render_frame(&frame);
+    assert_eq!(r, Ok(()));
+    assert_eq!(px[8 * 64 + 8], 0xFFFF0000, "red, once translated on screen");
+    assert_eq!(px[8 * 64 + 28], 0xFF00FF00, "green after the culled red");
+    assert_eq!(px[8 * 64 + 40], 0, "nothing else");
 }

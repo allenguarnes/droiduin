@@ -1105,26 +1105,12 @@ public class ImageView extends View {
         return result;
     }
 
-    /**
-     * AOSP: sets the frame and fits the drawable to it. Subclasses reach it through
-     * {@code super.setFrame}; View's own layout does not call it (View's setFrame is private
-     * here), so {@link #layout} fits the drawable instead.
-     */
+    @Override
     protected boolean setFrame(int l, int t, int r, int b) {
-        final boolean changed = getLeft() != l || getTop() != t || getRight() != r
-                || getBottom() != b;
-        setLeftTopRightBottom(l, t, r, b);
+        final boolean changed = super.setFrame(l, t, r, b);
         mHaveFrame = true;
         configureBounds();
         return changed;
-    }
-
-    // AOSP configures the drawable bounds in setFrame(), which View keeps private.
-    @Override
-    public void layout(int l, int t, int r, int b) {
-        super.layout(l, t, r, b);
-        mHaveFrame = true;
-        configureBounds();
     }
 
     private void configureBounds() {
