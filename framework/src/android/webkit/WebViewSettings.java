@@ -19,7 +19,7 @@ final class WebViewSettings extends WebSettings {
     private final boolean mLegacyDarkMode;
     private boolean mEnableSmoothTransition = false;
     private boolean mAllowContentAccess = true;
-    private boolean mAllowFileAccess = false;
+    private boolean mAllowFileAccess;
     private boolean mAllowFileAccessFromFileURLs = false;
     private boolean mAllowUniversalAccessFromFileURLs = false;
     private boolean mBlockNetworkImage = false;
@@ -76,6 +76,9 @@ final class WebViewSettings extends WebSettings {
         android.content.pm.ApplicationInfo info = context.getApplicationInfo();
         mLegacyDarkMode = info != null
                 && info.targetSdkVersion < android.os.Build.VERSION_CODES.TIRAMISU;
+        // Android's default: file access for apps targeting Android 10 or lower only.
+        mAllowFileAccess = info != null
+                && info.targetSdkVersion < android.os.Build.VERSION_CODES.R;
         mTextZoom = (int) (context.getResources().getConfiguration().fontScale * 100);
     }
 
@@ -87,6 +90,7 @@ final class WebViewSettings extends WebSettings {
                 | (mBlockNetworkImage ? WebViewHost.SET_BLOCK_NETWORK_IMAGE : 0)
                 | (mBlockNetworkLoads ? WebViewHost.SET_BLOCK_NETWORK_LOADS : 0)
                 | (mSupportMultipleWindows ? WebViewHost.SET_MULTIPLE_WINDOWS : 0)
+                | (mAllowFileAccess ? WebViewHost.SET_ALLOW_FILE_ACCESS : 0)
                 | darkFlags();
     }
 
@@ -393,7 +397,11 @@ final class WebViewSettings extends WebSettings {
 
     @Override
     public synchronized void setAllowFileAccess(boolean p0) {
+        if (mAllowFileAccess == p0) {
+            return;
+        }
         mAllowFileAccess = p0;
+        mChanged.run();
     }
 
     @Override

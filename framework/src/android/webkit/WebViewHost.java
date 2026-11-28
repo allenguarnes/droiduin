@@ -90,6 +90,7 @@ final class WebViewHost {
     static final int SET_MULTIPLE_WINDOWS = 32;
     static final int SET_DARK = 64;
     static final int SET_FORCE_DARK = 128;
+    static final int SET_ALLOW_FILE_ACCESS = 256;
     // JavaScript dialog kinds (webview::protocol::dialog).
     static final int DIALOG_ALERT = 0;
     static final int DIALOG_CONFIRM = 1;

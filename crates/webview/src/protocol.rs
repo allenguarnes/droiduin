@@ -254,6 +254,9 @@ pub mod settings {
     pub const DARK: u32 = 64;
     /// Pages are darkened algorithmically (`setAlgorithmicDarkeningAllowed`, `setForceDark`).
     pub const FORCE_DARK: u32 = 128;
+    /// `setAllowFileAccess`: `file:` URLs other than the APK's assets and resources load
+    /// (Android's default for apps targeting Android 10 or lower only).
+    pub const ALLOW_FILE_ACCESS: u32 = 256;
 }
 
 impl Wire for Settings {
