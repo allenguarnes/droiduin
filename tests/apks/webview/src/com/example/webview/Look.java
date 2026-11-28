@@ -86,16 +86,25 @@ final class Look {
         Log.d(TAG, "look " + line);
     }
 
+    /** The sample's unrounded advance (measureText rounds up to whole pixels, as Android's). */
+    private static float advance(Paint paint) {
+        return paint.getRunAdvance(SAMPLE, 0, SAMPLE.length(), 0, SAMPLE.length(), false,
+                SAMPLE.length());
+    }
+
     void start() {
-        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
+        // Chromium lays out with the fonts' linear (unhinted, unrounded) advances, as a paint
+        // with LINEAR_TEXT_FLAG measures; a default paint rounds each advance to whole pixels.
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG
+                | Paint.LINEAR_TEXT_FLAG);
         paint.setTextSize(16);
         paint.setTypeface(Typeface.SANS_SERIF);
-        log("android sans " + String.format("%.2f", paint.measureText(SAMPLE)));
+        log("android sans " + String.format("%.2f", advance(paint)));
         paint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
-        log("android bold " + String.format("%.2f", paint.measureText(SAMPLE)));
+        log("android bold " + String.format("%.2f", advance(paint)));
         paint.setTextSize(13);
         paint.setTypeface(Typeface.MONOSPACE);
-        log("android mono " + String.format("%.2f", paint.measureText(SAMPLE)));
+        log("android mono " + String.format("%.2f", advance(paint)));
         log("ua " + WebSettings.getDefaultUserAgent(activity));
 
         LinearLayout column = new LinearLayout(activity);
