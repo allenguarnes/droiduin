@@ -186,11 +186,9 @@ impl Broker {
         // Polled before this round's new ones were added.
         let ready: Vec<bool> = fds.map(|f| f.revents != 0).collect();
         let now = Instant::now();
-        let mut i = 0;
         let pending = std::mem::take(&mut self.pending);
-        for p in pending {
+        for (i, p) in pending.into_iter().enumerate() {
             let ready = ready.get(i).copied().unwrap_or(false);
-            i += 1;
             if ready {
                 p.finish();
             } else if p.deadline().is_some_and(|d| now >= d) {
