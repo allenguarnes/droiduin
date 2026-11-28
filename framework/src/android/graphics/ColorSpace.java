@@ -14,7 +14,8 @@
  * limitations under the License.
  */
 // Derived from AOSP frameworks/base/graphics/java/android/graphics/ColorSpace.java @ android-15.0.0_r36
-// (native SkColorSpace objects removed; flagged OK_LAB and DISPLAY_BT2020 always on).
+// (native SkColorSpace objects replaced by Rgb.nativeForm; flagged OK_LAB and DISPLAY_BT2020
+// always on).
 
 package android.graphics;
 
@@ -1938,6 +1939,20 @@ public abstract class ColorSpace {
      * @param xyY The xyY value to convert to XYZ, cannot be null, length must be 2
      * @return A new float array of length 3 containing XYZ values
      */
+    /**
+     * The transform adapted to the D50 white point, as AOSP hands it to native code (its Rgb
+     * constructor's {@code nativeCreate}).
+     */
+    private static float[] adaptToIlluminantD50(float[] origWhitePoint, float[] origTransform) {
+        float[] desired = ILLUMINANT_D50;
+        if (compare(origWhitePoint, desired)) return origTransform;
+
+        float[] xyz = xyYToXyz(desired);
+        float[] adaptationTransform = chromaticAdaptation(Adaptation.BRADFORD.mTransform,
+                    xyYToXyz(origWhitePoint), xyz);
+        return mul3x3(adaptationTransform, origTransform);
+    }
+
     private static float[] xyYToXyz(float[] xyY) {
         return new float[] { xyY[0] / xyY[1], 1.0f, (1 - xyY[0] - xyY[1]) / xyY[1] };
     }
@@ -3235,6 +3250,28 @@ public abstract class ColorSpace {
          */
         public DoubleUnaryOperator getEotf() {
             return mClampedEotf;
+        }
+
+        /**
+         * What AOSP's constructor passes {@code nativeCreate} for an SkColorSpace: the transfer
+         * parameters {@code a..g}, then the D50-adapted transform (column-major); null when the
+         * transfer functions are not parametric (AOSP's {@code getNativeInstance} throws then).
+         */
+        float[] nativeForm() {
+            if (mTransferParameters == null) {
+                return null;
+            }
+            TransferParameters t = mTransferParameters;
+            float[] v = new float[16];
+            v[0] = (float) t.a;
+            v[1] = (float) t.b;
+            v[2] = (float) t.c;
+            v[3] = (float) t.d;
+            v[4] = (float) t.e;
+            v[5] = (float) t.f;
+            v[6] = (float) t.g;
+            System.arraycopy(adaptToIlluminantD50(mWhitePoint, mTransform), 0, v, 7, 9);
+            return v;
         }
 
         /**

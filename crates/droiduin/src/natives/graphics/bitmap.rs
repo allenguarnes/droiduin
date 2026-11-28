@@ -5,6 +5,11 @@
 //! (AOSP `Bitmap::reconfigure`), which is how a decode writes into an existing bitmap
 //! (`BitmapFactory.Options.inBitmap`).
 //!
+//! Color spaces follow AOSP: a decode keeps the image's embedded ICC space (or
+//! `inPreferredColorSpace`, converting into it), as `SkAndroidCodec::computeOutputColorSpace`,
+//! and pixels are tagged with it. Drawing converts a tagged bitmap into sRGB, the space every
+//! surface here is in, as hwui draws into its sRGB surfaces; `getPixel(s)` read sRGB too.
+//!
 //! A handle is an `Arc<NativeBitmap>` pointer (`Arc::into_raw`); each Java `Bitmap` owns one
 //! strong count and drops it in `nFree` (recycle or cleaner). Replay never copies pixels per
 //! frame: [`NativeBitmap::image`] hands out a shared `SkImage` over the pixels, rebuilt only
@@ -14,18 +19,18 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use jni::JNIEnv;
-use jni::objects::{JByteArray, JByteBuffer, JClass, JIntArray};
+use jni::objects::{JByteArray, JByteBuffer, JClass, JFloatArray, JIntArray};
 use jni::sys::{jboolean, jbyteArray, jint, jlong};
 use skia_safe::codec::codecs::Decoder;
 use skia_safe::codec::{
     bmp_decoder, gif_decoder, ico_decoder, jpeg_decoder, png_decoder, wbmp_decoder, webp_decoder,
 };
 use skia_safe::{
-    AlphaType, Bitmap, Codec, Color, ColorType, Data, EncodedImageFormat, FilterMode, IRect, ISize,
-    Image, ImageInfo, MipmapMode, SamplingOptions, images,
+    AlphaType, Bitmap, Codec, Color, ColorSpace, ColorType, Data, EncodedImageFormat, FilterMode,
+    IRect, ISize, Image, ImageInfo, MipmapMode, SamplingOptions, images,
 };
 
-use super::ninepatch;
+use super::{color_space, ninepatch};
 
 /// `Bitmap.Config` ordinal to Skia color type (AOSP order: ALPHA_8, RGB_565, ARGB_4444,
 /// ARGB_8888, RGBA_F16, HARDWARE, RGBA_1010102). HARDWARE bitmaps are plain N32 here.
@@ -110,11 +115,18 @@ impl NativeBitmap {
     }
 
     /// The image replay draws: shares the pixels of an immutable bitmap; a mutable one is
-    /// snapshotted once per mutation.
+    /// snapshotted once per mutation. A bitmap in another color space than sRGB is converted
+    /// to sRGB here, once, as hwui's draw into an sRGB surface converts it.
     pub fn image(&self) -> Option<Image> {
         let mut p = self.lock();
         if p.image.is_none() {
-            p.image = images::raster_from_bitmap(&p.bitmap);
+            let image = images::raster_from_bitmap(&p.bitmap);
+            p.image = match p.bitmap.color_space() {
+                Some(_) => image.and_then(|i| {
+                    i.make_color_space(None, ColorSpace::new_srgb(), Default::default())
+                }),
+                None => image,
+            };
         }
         p.image.clone()
     }
@@ -230,6 +242,8 @@ pub(crate) struct Decoded {
     pub origin: i32,
     /// `Bitmap.Config` ordinal of the pixels.
     pub config: i32,
+    /// The pixels' color space (`None` for sRGB): Java's `outColorSpace`.
+    pub color_space: Option<ColorSpace>,
     /// New pixels; `None` for a bounds-only decode and for one into an existing bitmap.
     pub bitmap: Option<Arc<NativeBitmap>>,
 }
@@ -284,7 +298,7 @@ pub(crate) fn codec(data: &[u8]) -> Option<Codec<'static>> {
 }
 
 /// What a decode asks for (`BitmapFactory.Options`).
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Request {
     /// `inSampleSize`; below 1 is 1.
     pub sample: i32,
@@ -296,6 +310,8 @@ pub(crate) struct Request {
     /// `inPreferredConfig` is RGB_565: an opaque image without a nine-patch chunk decodes to
     /// it, as AOSP. Anything else is N32.
     pub rgb565: bool,
+    /// `inPreferredColorSpace`; without it the image's own space (sRGB if it has none).
+    pub color_space: Option<ColorSpace>,
 }
 
 /// AOSP's decoded size for `inSampleSize`: `SkAndroidCodec::getSampledDimensions` (JPEG
@@ -364,12 +380,22 @@ pub(crate) fn decode(data: &[u8], req: &Request, reuse: Option<&NativeBitmap>) -
     } else {
         (ARGB_8888, ColorType::N32)
     };
+    // AOSP `SkAndroidCodec::computeOutputColorSpace`: the preferred space, else the encoded
+    // one (an ICC profile Skia can't represent as a space reads as none here: sRGB). The codec
+    // converts into `target`; the pixels keep it as their tag, none for sRGB.
+    let target = req
+        .color_space
+        .clone()
+        .or_else(|| codec.info().color_space())
+        .unwrap_or_else(ColorSpace::new_srgb);
+    let cs = color_space::normalized(Some(target.clone()));
     let mut decoded = Decoded {
         width: scaled.width,
         height: scaled.height,
         opaque,
         origin: codec.origin() as i32,
         config,
+        color_space: cs,
         bitmap: None,
     };
     if req.bounds_only {
@@ -389,7 +415,7 @@ pub(crate) fn decode(data: &[u8], req: &Request, reuse: Option<&NativeBitmap>) -
     } else {
         dims
     };
-    let info = ImageInfo::new(scaled, color_type, alpha, None);
+    let info = ImageInfo::new(scaled, color_type, alpha, target);
     let chunk = chunk.map(|mut c| {
         if scale != 1.0 || sample != 1 {
             c.scale(scale / sample as f32);
@@ -406,13 +432,15 @@ pub(crate) fn decode(data: &[u8], req: &Request, reuse: Option<&NativeBitmap>) -
             p.reconfigure(&old);
             return None;
         }
+        p.bitmap.set_color_space(decoded.color_space.clone());
         p.chunk = chunk;
         p.bitmap.notify_pixels_changed();
     } else {
-        let bitmap = alloc(&info)?;
+        let mut bitmap = alloc(&info)?;
         if !fill(&mut codec, decode_dims, &bitmap) {
             return None;
         }
+        bitmap.set_color_space(decoded.color_space.clone());
         decoded.bitmap = Some(Arc::new(NativeBitmap::new(bitmap, chunk, !req.mutable)));
     }
     Some(decoded)
@@ -437,7 +465,7 @@ fn fill(codec: &mut Codec, decode_dims: ISize, dst: &Bitmap) -> bool {
             return direct;
         }
     }
-    let tmp_info = ImageInfo::new_n32(decode_dims, info.alpha_type(), None);
+    let tmp_info = ImageInfo::new_n32(decode_dims, info.alpha_type(), info.color_space());
     let Some(tmp) = alloc(&tmp_info) else {
         return false;
     };
@@ -499,6 +527,7 @@ pub(crate) fn decode_shared(
         let p = b.lock();
         let (width, height) = (p.bitmap.width(), p.bitmap.height());
         let opaque = p.bitmap.alpha_type() == AlphaType::Opaque;
+        let color_space = p.bitmap.color_space();
         drop(p);
         return Some(Decoded {
             width,
@@ -506,6 +535,7 @@ pub(crate) fn decode_shared(
             opaque,
             origin: 1,
             config: ARGB_8888,
+            color_space,
             bitmap: Some(b),
         });
     }
@@ -575,7 +605,10 @@ pub(super) extern "system" fn reconfigure<'l>(
 ) -> jboolean {
     // SAFETY: Java passes its live handle.
     let mut p = unsafe { from_handle(h) }.lock();
-    let ok = p.reconfigure(&config_info(width, height, config, has_alpha != 0));
+    // The color space stays, as AOSP's `Bitmap_reconfigure`.
+    let info =
+        config_info(width, height, config, has_alpha != 0).with_color_space(p.bitmap.color_space());
+    let ok = p.reconfigure(&info);
     p.bitmap.notify_pixels_changed();
     jboolean::from(ok)
 }
@@ -657,7 +690,11 @@ pub(super) extern "system" fn copy<'l>(
     // SAFETY: Java passes its live handle.
     let src = unsafe { from_handle(h) };
     let p = src.lock();
-    let info = ImageInfo::new_n32((width, height), p.bitmap.alpha_type(), None);
+    let info = ImageInfo::new_n32(
+        (width, height),
+        p.bitmap.alpha_type(),
+        p.bitmap.color_space(),
+    );
     let Some(dst) = alloc(&info) else {
         return 0;
     };
@@ -676,6 +713,35 @@ pub(super) extern "system" fn copy<'l>(
     Arc::into_raw(Arc::new(NativeBitmap::new(dst, None, false))) as jlong
 }
 
+/// `Bitmap.nColorSpace(h, out)`: `[kind, float form]` of the pixels' color space (see
+/// [`color_space::write`]).
+pub(super) extern "system" fn get_color_space<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    out: JFloatArray<'l>,
+) {
+    // SAFETY: Java passes its live handle.
+    let cs = unsafe { from_handle(h) }.lock().bitmap.color_space();
+    color_space::write(&mut env, cs.as_ref(), &out);
+}
+
+/// `Bitmap.nSetColorSpace(h, cs)`: tags the pixels with `cs` (Java's float form; null for
+/// sRGB) without changing them, as AOSP `Bitmap::setColorSpace`.
+pub(super) extern "system" fn set_color_space<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    cs: JFloatArray<'l>,
+) {
+    let cs = color_space::normalized(color_space::read(&mut env, &cs));
+    // SAFETY: Java passes its live handle.
+    let b = unsafe { from_handle(h) };
+    let mut p = b.lock();
+    p.image = None;
+    p.bitmap.set_color_space(cs);
+}
+
 pub(super) extern "system" fn get_pixel<'l>(
     _: JNIEnv<'l>,
     _: JClass<'l>,
@@ -684,7 +750,16 @@ pub(super) extern "system" fn get_pixel<'l>(
     y: jint,
 ) -> jint {
     // SAFETY: Java passes its live handle and checks the coordinates.
-    let c = unsafe { from_handle(h) }.lock().bitmap.get_color((x, y));
+    let p = unsafe { from_handle(h) }.lock();
+    if p.bitmap.color_space().is_some() {
+        // Converted to sRGB, as AOSP's `Bitmap_getPixel`.
+        let mut px = [0i32];
+        p.bitmap
+            .pixmap()
+            .read_pixels(&argb_info(1, 1), &mut px, 4, (x, y));
+        return px[0];
+    }
+    let c = p.bitmap.get_color((x, y));
     (u32::from(c.a()) << 24 | u32::from(c.r()) << 16 | u32::from(c.g()) << 8 | u32::from(c.b()))
         as jint
 }
@@ -707,13 +782,13 @@ pub(super) extern "system" fn erase<'l>(_: JNIEnv<'l>, _: JClass<'l>, h: jlong, 
     unsafe { from_handle(h) }.mutate(|b| b.erase_color(Color::new(color as u32)));
 }
 
-/// Unpremultiplied ARGB ints, as `getPixel`, little-endian BGRA in memory.
+/// Unpremultiplied sRGB ARGB ints, as `getPixel`, little-endian BGRA in memory.
 fn argb_info(width: i32, height: i32) -> ImageInfo {
     ImageInfo::new(
         (width, height),
         ColorType::BGRA8888,
         AlphaType::Unpremul,
-        None,
+        ColorSpace::new_srgb(),
     )
 }
 
@@ -966,8 +1041,10 @@ pub(super) extern "system" fn decode_byte_array<'l>(
     bounds_only: jboolean,
     mutable: jboolean,
     rgb565: jboolean,
+    color_space: JFloatArray<'l>,
     reuse: jlong,
     out: JIntArray<'l>,
+    out_color_space: JFloatArray<'l>,
 ) -> jlong {
     // SAFETY: Java retained `reuse` for this call.
     let reused = unsafe { retained(reuse) };
@@ -990,10 +1067,14 @@ pub(super) extern "system" fn decode_byte_array<'l>(
         bounds_only: bounds_only != 0,
         mutable: mutable != 0,
         rgb565: rgb565 != 0,
+        color_space: color_space::read(&mut env, &color_space),
     };
     // AOSP sizes the image without looking at the bitmap to reuse.
     let target = reused.as_deref().filter(|_| !req.bounds_only);
     let decoded = decode(bytes, &req, target);
+    if let Some(d) = &decoded {
+        color_space::write(&mut env, d.color_space.as_ref(), &out_color_space);
+    }
     hand_over_reused(&mut env, decoded, target.map(|b| (b, reuse)), &out)
 }
 

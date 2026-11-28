@@ -28,8 +28,9 @@ import droiduin.graphics.DisplayList;
  * replay draws the native image with no pixel copy.
  *
  * <p>Only N32 (ARGB_8888) pixels come from decoding; {@code createBitmap} honors ALPHA_8,
- * RGB_565, ARGB_4444, RGBA_F16 and RGBA_1010102 natively (HARDWARE is plain ARGB_8888). Color
- * spaces are recorded and reported, never applied to the pixels (they draw as sRGB). No bitmap
+ * RGB_565, ARGB_4444, RGBA_F16 and RGBA_1010102 natively (HARDWARE is plain ARGB_8888). The
+ * pixels carry their color space natively, as AOSP's: a decode keeps the image's ICC space,
+ * {@link #setColorSpace} retags, drawing converts to sRGB and {@link #getPixel} reads sRGB. No bitmap
  * is backed by a {@link android.hardware.HardwareBuffer}: {@link #getHardwareBuffer} throws, and
  * {@link #wrapHardwareBuffer} copies the buffer's pixels. Gainmaps are kept, never applied.
  */
@@ -465,8 +466,58 @@ public final class Bitmap implements android.os.Parcelable {
         Bitmap b = create(display, width, height, config, hasAlpha);
         if (config != Config.ALPHA_8) {
             b.mColorSpace = corrected(colorSpace, config);
+            b.tagPixels(b.mColorSpace);
         }
         return b;
+    }
+
+    /**
+     * Tags the native pixels with {@code cs}, unchanged (AOSP {@code Bitmap::setColorSpace});
+     * IllegalArgumentException for a space without parametric transfer functions, as AOSP's
+     * {@code getNativeInstance}.
+     */
+    private void tagPixels(ColorSpace cs) {
+        float[] form = ((ColorSpace.Rgb) cs).nativeForm();
+        if (form == null) {
+            throw new IllegalArgumentException("ColorSpace must use an ICC parametric transfer "
+                    + "function! used " + cs);
+        }
+        // Draws still pending into or from these pixels see them as they were.
+        syncForWrite();
+        synchronized (DisplayList.HANDLE_LOCK) {
+            if (mReleaser.handle != 0) {
+                nSetColorSpace(mReleaser.handle, form);
+            }
+        }
+    }
+
+    /**
+     * A native color space report ({@code [kind, float form]}: 1 sRGB, 2 linear sRGB, 3 the
+     * numbers) as a Java space, as AOSP's {@code GraphicsJNI::getColorSpace}: a named space
+     * when one matches, else an "Unknown" one; null for ALPHA_8 or numbers Java refuses.
+     */
+    static ColorSpace fromNative(float[] v, Config config) {
+        if (config == Config.ALPHA_8) {
+            return null;
+        }
+        switch ((int) v[0]) {
+            case 1:
+                return corrected(ColorSpace.get(ColorSpace.Named.SRGB), config);
+            case 2:
+                return corrected(ColorSpace.get(ColorSpace.Named.LINEAR_SRGB), config);
+            default:
+                break;
+        }
+        float[] xyz = java.util.Arrays.copyOfRange(v, 8, 17);
+        ColorSpace.Rgb.TransferParameters params;
+        try {
+            params = new ColorSpace.Rgb.TransferParameters(v[1], v[2], v[3], v[4], v[5], v[6],
+                    v[7]);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+        ColorSpace match = ColorSpace.match(xyz, params);
+        return match != null ? match : new ColorSpace.Rgb("Unknown", xyz, params);
     }
 
     /** As hwui: an F16 bitmap's sRGB-family space is its extended (unclamped) variant. */
@@ -932,6 +983,12 @@ public final class Bitmap implements android.os.Parcelable {
 
     private static native long nCopy(long handle, int width, int height, boolean filter);
 
+    /** Writes {@code [kind, float form]} of the pixels' color space (see {@link #fromNative}). */
+    private static native void nColorSpace(long handle, float[] out);
+
+    /** Tags the pixels with {@code form} ({@code ColorSpace.Rgb.nativeForm}). */
+    private static native void nSetColorSpace(long handle, float[] form);
+
     private static native int nGetPixel(long handle, int x, int y);
 
     private static native void nSetPixel(long handle, int x, int y, int color);
@@ -1163,7 +1220,12 @@ public final class Bitmap implements android.os.Parcelable {
             return null;
         }
         if (mColorSpace == null) {
-            mColorSpace = corrected(ColorSpace.get(ColorSpace.Named.SRGB), mConfig);
+            float[] v = new float[17];
+            synchronized (DisplayList.HANDLE_LOCK) {
+                checkRecycled("getColorSpace called on a recycled bitmap");
+                nColorSpace(mReleaser.handle, v);
+            }
+            mColorSpace = fromNative(v, mConfig);
         }
         return mColorSpace;
     }
@@ -1250,6 +1312,7 @@ public final class Bitmap implements android.os.Parcelable {
                         + "Bitmap in the desired ColorSpace and draw this Bitmap into it.");
             }
         }
+        tagPixels(newCs);
         mColorSpace = newCs;
     }
     public void setConfig(android.graphics.Bitmap.Config p0) {
