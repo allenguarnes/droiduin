@@ -30,7 +30,9 @@
 //!
 //! When a permission changes, the app's connections are updated live; a camera taken back
 //! ends the camera connections. The host's connection and the app's are checked to reach the
-//! same daemon (its cookie) before any permission is set.
+//! same daemon (its cookie) before any permission is set, and before the hand-over the
+//! connection lists what it sees itself: anything beyond what the permissions allow, or any
+//! failure on the way, and the app gets no connection.
 //!
 //! Spec: <https://docs.pipewire.org/page_access.html>.
 
@@ -290,14 +292,31 @@ struct Managed {
 struct Pending {
     token: u64,
     kind: Kind,
-    fd: OwnedFd,
+    /// Taken when the connection goes to the app.
+    fd: Option<OwnedFd>,
     reply: mpsc::Sender<io::Result<OwnedFd>>,
     core: pw::core::CoreRc,
     _listener: pw::core::Listener,
     /// The daemon's cookie, as the connection sees it.
     cookie: Rc<Cell<Option<u32>>>,
-    /// The sync on the manager that, once done, has the client's permissions set.
-    settled: Option<i32>,
+    stage: Stage,
+    /// The connection's own registry and what it shows, for the check.
+    view: Option<(pw::registry::RegistryRc, pw::registry::Listener)>,
+    shown: Rc<RefCell<Vec<u32>>>,
+}
+
+/// Where a pending connection is, each stage a round trip.
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    /// Its `hello`, synced on the connection.
+    Hello(i32),
+    /// Client `.0`, synced on the host's connection: its registry has announced the client,
+    /// which PipeWire binds only then.
+    Known(u32, i32),
+    /// Client `.0`'s permissions, set and synced on the host's connection.
+    Restricted(u32, i32),
+    /// What client `.0` sees, listed and synced on the connection itself.
+    Checked(u32, i32),
 }
 
 struct State {
@@ -311,6 +330,9 @@ struct State {
     objects: RefCell<Objects>,
     managed: RefCell<HashMap<u32, Managed>>,
     pending: RefCell<Vec<Pending>>,
+    retired: RefCell<Vec<Pending>>,
+    /// Fires [`State::finish`].
+    finish: std::cell::OnceCell<pw::loop_::TimerSource<'static>>,
     next_token: Cell<u64>,
     dead: Arc<AtomicBool>,
     listeners: RefCell<Vec<Box<dyn std::any::Any>>>,
@@ -337,6 +359,8 @@ impl State {
             objects: RefCell::default(),
             managed: RefCell::default(),
             pending: RefCell::default(),
+            retired: RefCell::default(),
+            finish: std::cell::OnceCell::new(),
             next_token: Cell::new(0),
             dead,
             listeners: RefCell::default(),
@@ -376,6 +400,17 @@ impl State {
                 }
             })
             .register();
+        // The loop runs for the thread's life, so the timer may borrow it for good.
+        let lp: &'static pw::main_loop::MainLoopRc = Box::leak(Box::new(mainloop.clone()));
+        let timer = lp.loop_().add_timer({
+            let weak = weak.clone();
+            move |_| {
+                if let Some(state) = weak.upgrade() {
+                    state.finish();
+                }
+            }
+        });
+        let _ = state.finish.set(timer);
         let registry_listener = state
             .registry
             .add_listener_local()
@@ -437,60 +472,155 @@ impl State {
             })
             .done(move |id, done| {
                 if id == pw::core::PW_ID_CORE
-                    && done.seq() == seq
                     && let Some(state) = weak.upgrade()
                 {
-                    state.synced(token);
+                    state.answered(token, done.seq());
                 }
             })
             .register();
         self.pending.borrow_mut().push(Pending {
             token,
             kind,
-            fd,
+            fd: Some(fd),
             reply,
             core,
             _listener: listener,
             cookie,
-            settled: None,
+            stage: Stage::Hello(seq),
+            view: None,
+            shown: Rc::default(),
         });
         Ok(())
     }
 
-    /// Pending connection `token` answered its `hello`: its client gets its permissions.
-    fn synced(self: &Rc<Self>, token: u64) {
+    /// Pending connection `token`'s sync `seq` is done: after its `hello`, its client gets
+    /// its permissions; after the check, it goes to the app if it shows nothing more than
+    /// they allow. Any failure refuses it: the app never gets a connection the host could not
+    /// restrict.
+    fn answered(self: &Rc<Self>, token: u64, seq: i32) {
         let mut pending = self.pending.borrow_mut();
         let Some(i) = pending.iter().position(|p| p.token == token) else {
             return;
         };
-        let p = &pending[i];
-        let same = p.cookie.get().is_some() && p.cookie.get() == self.cookie.get();
-        let result = match client_id(&p.core) {
-            _ if !same => Err(io::Error::other(
-                "the connection is not to the daemon the host restricts",
-            )),
-            None => Err(io::Error::other("PipeWire gave the connection no client")),
-            Some(id) => self.manage(p.kind, id).map_err(io::Error::other),
+        let p = &mut pending[i];
+        let result = match p.stage {
+            Stage::Hello(s) if s == seq => self.restrict_new(p),
+            Stage::Checked(me, s) if s == seq => match self.leak(p.kind, me, &p.shown) {
+                None => {
+                    let p = pending.remove(i);
+                    self.retire(p);
+                    return;
+                }
+                Some(id) => Err(io::Error::other(format!(
+                    "the connection still shows object {id}"
+                ))),
+            },
+            _ => return,
         };
-        match result.and_then(|()| self.core.sync(0).map_err(io::Error::other)) {
-            Ok(settled) => pending[i].settled = Some(settled.seq()),
+        if let Err(e) = result {
+            let p = pending.remove(i);
+            eprintln!(
+                "W/droiduin: PipeWire: no connection for {}: {e}",
+                self.package
+            );
+            let _ = p.reply.send(Err(e));
+            self.retire(Pending { fd: None, ..p });
+        }
+    }
+
+    /// Gives the client behind `p` its permissions, on the same daemon only.
+    fn restrict_new(self: &Rc<Self>, p: &mut Pending) -> io::Result<()> {
+        if p.cookie.get().is_none() || p.cookie.get() != self.cookie.get() {
+            return Err(io::Error::other(
+                "the connection is not to the daemon the host restricts",
+            ));
+        }
+        let me = client_id(&p.core)
+            .ok_or_else(|| io::Error::other("PipeWire gave the connection no client"))?;
+        let seq = self.core.sync(0).map_err(io::Error::other)?.seq();
+        p.stage = Stage::Known(me, seq);
+        Ok(())
+    }
+
+    /// The host's sync `seq` is done: a client it has seen gets its permissions; one whose
+    /// permissions it set lists what it sees.
+    fn settled(self: &Rc<Self>, seq: i32) {
+        let mut pending = self.pending.borrow_mut();
+        let Some(i) = pending.iter().position(
+            |p| matches!(p.stage, Stage::Known(_, s) | Stage::Restricted(_, s) if s == seq),
+        ) else {
+            return;
+        };
+        let p = &mut pending[i];
+        if let Stage::Known(me, _) = p.stage {
+            let restricted = self
+                .manage(p.kind, me)
+                .and_then(|()| self.core.sync(0))
+                .map(|seq| p.stage = Stage::Restricted(me, seq.seq()));
+            if let Err(e) = restricted {
+                let p = pending.remove(i);
+                let _ = p.reply.send(Err(io::Error::other(e)));
+                self.retire(Pending { fd: None, ..p });
+            }
+            return;
+        }
+        let Stage::Restricted(me, _) = p.stage else {
+            return;
+        };
+        let listed = p.core.get_registry_rc().and_then(|registry| {
+            let shown = p.shown.clone();
+            let listener = registry
+                .add_listener_local()
+                .global(move |g| shown.borrow_mut().push(g.id))
+                .register();
+            let seq = p.core.sync(0)?.seq();
+            Ok((registry, listener, seq))
+        });
+        match listed {
+            Ok((registry, listener, seq)) => {
+                p.view = Some((registry, listener));
+                p.stage = Stage::Checked(me, seq);
+            }
             Err(e) => {
                 let p = pending.remove(i);
-                let _ = p.reply.send(Err(e));
+                let _ = p.reply.send(Err(io::Error::other(e)));
+                self.retire(Pending { fd: None, ..p });
             }
         }
     }
 
-    /// The manager's sync `seq` is done: a connection whose permissions it set goes to the app.
-    fn settled(&self, seq: i32) {
-        let mut pending = self.pending.borrow_mut();
-        let Some(i) = pending.iter().position(|p| p.settled == Some(seq)) else {
-            return;
-        };
-        let p = pending.remove(i);
-        // The host's use of the connection ends here; the app's `hello` starts it again.
-        drop(p.core);
-        let _ = p.reply.send(Ok(p.fd));
+    /// Ends the host's use of `p`'s connection, then (still holding its fd, when it passed)
+    /// hands it to the app, from a timer: a core destroyed from within its own or another
+    /// core's event stopped the loop's dispatching under load (no event reached the host after
+    /// a hand-over), and a core kept past the hand-over would read the app's messages.
+    fn retire(&self, p: Pending) {
+        self.retired.borrow_mut().push(p);
+        if let Some(timer) = self.finish.get() {
+            let _ = timer.update_timer(Some(Duration::from_nanos(1)), None);
+        }
+    }
+
+    /// Closes the host's side of the retired connections and hands over those that passed.
+    fn finish(&self) {
+        let retired = std::mem::take(&mut *self.retired.borrow_mut());
+        for mut p in retired {
+            let fd = p.fd.take();
+            let reply = p.reply.clone();
+            // The app's `hello` starts the connection again.
+            drop(p);
+            if let Some(fd) = fd {
+                let _ = reply.send(Ok(fd));
+            }
+        }
+    }
+
+    /// An object client `me` sees though it may not, if any.
+    fn leak(&self, kind: Kind, me: u32, shown: &RefCell<Vec<u32>>) -> Option<u32> {
+        let objects = self.objects.borrow();
+        let policy = self.policy.get();
+        shown.borrow().iter().copied().find(|&id| {
+            id != pw::core::PW_ID_CORE && permission(kind, policy, me, id, &objects).is_empty()
+        })
     }
 
     /// Binds app client `id` and gives it its permissions.

@@ -95,7 +95,7 @@ mkdir -p "$root/wp-config/wireplumber" "$root/wp-state"
 private env XDG_CONFIG_HOME="$root/wp-config" XDG_STATE_HOME="$root/wp-state" \
     wireplumber -p policy > "$root/wireplumber.log" 2>&1 &
 pids="$pids $!"
-for _ in $(seq 100); do
+for _ in $(seq 300); do
     private timeout 2 pw-metadata -n default 2> /dev/null | grep -q default.audio.sink && break
     sleep 0.1
 done

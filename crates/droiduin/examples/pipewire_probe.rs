@@ -92,16 +92,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let context = pw::context::ContextRc::new(&mainloop, None)?;
     let core = context.connect_fd_rc(fd, None)?;
     let errors: Rc<RefCell<Vec<u32>>> = Rc::default();
+    // The sync the listing waits for; set once done.
+    let want: Rc<Cell<Option<i32>>> = Rc::default();
+    let synced = Rc::new(Cell::new(false));
     let _core_listener = core
         .add_listener_local()
         .error({
             let errors = errors.clone();
             move |id, _, _, _| errors.borrow_mut().push(id)
         })
+        .done({
+            let (want, synced) = (want.clone(), synced.clone());
+            let mainloop = mainloop.clone();
+            move |_, seq| {
+                if want.get() == Some(seq.seq()) {
+                    synced.set(true);
+                    mainloop.quit();
+                }
+            }
+        })
         .register();
 
     let registry = core.get_registry_rc()?;
-    let seen: Rc<RefCell<Vec<(u32, String, Option<String>)>>> = Rc::default();
+    let seen: Rc<RefCell<Vec<Seen>>> = Rc::default();
     let _registry_listener = registry
         .add_listener_local()
         .global({
@@ -122,7 +135,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         })
         .register();
-    run_for(&mainloop, Duration::from_millis(300));
+    // A round trip: the daemon has sent every object the connection sees.
+    want.set(Some(core.sync(0)?.seq()));
+    while !synced.get() {
+        mainloop.run();
+    }
     let mut names: Vec<String> = seen
         .borrow()
         .iter()
@@ -277,6 +294,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// An object the connection shows: id, type (and factory name), `media.class`.
+type Seen = (u32, String, Option<String>);
+
+/// A stream and its listener.
+type Probe = (pw::stream::StreamRc, pw::stream::StreamListener<Rc<Heard>>);
+
 /// A stream of `category` in `direction` (autoconnected), counting into `heard`.
 fn stream(
     core: &pw::core::CoreRc,
@@ -284,8 +307,7 @@ fn stream(
     extra: &[(&str, &str)],
     direction: spa::utils::Direction,
     heard: &Rc<Heard>,
-) -> Result<(pw::stream::StreamRc, pw::stream::StreamListener<Rc<Heard>>), Box<dyn std::error::Error>>
-{
+) -> Result<Probe, Box<dyn std::error::Error>> {
     let mut props = properties! {
         *pw::keys::MEDIA_TYPE => "Audio",
         *pw::keys::MEDIA_CATEGORY => category,
@@ -307,7 +329,7 @@ fn stream(
             if output {
                 // A loud square wave.
                 let n = data.data().map_or(0, |d| {
-                    for (i, b) in d.chunks_exact_mut(4).enumerate() {
+                    for (i, b) in d.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                         let v: f32 = if i / 64 % 2 == 0 { 0.5 } else { -0.5 };
                         b.copy_from_slice(&v.to_le_bytes());
                     }
@@ -321,12 +343,12 @@ fn stream(
             let (offset, size) = (data.chunk().offset() as usize, data.chunk().size() as usize);
             if let Some(d) = data.data() {
                 let end = (offset + size).min(d.len());
-                let samples = d[offset.min(end)..end].chunks_exact(4);
+                let samples = d[offset.min(end)..end].as_chunks::<4>().0;
                 heard
                     .frames
                     .set(heard.frames.get() + samples.len() as u64 / 2);
                 for s in samples {
-                    let v = f32::from_le_bytes([s[0], s[1], s[2], s[3]]).abs();
+                    let v = f32::from_le_bytes(*s).abs();
                     if v > heard.peak.get() {
                         heard.peak.set(v);
                     }
