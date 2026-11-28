@@ -3,8 +3,9 @@
 //! frame releases ([`View::release`]) and resource requests (`resource`), which take
 //! the view's locks.
 //!
-//! Settings: JavaScript, the user agent (with Android's client hints, `user_agent`) and the
-//! default font sizes change live (DevTools overrides); DOM storage is applied by the
+//! Settings: JavaScript, the user agent (with Android's client hints, `user_agent`), the
+//! default font sizes and families, and the app theme's color scheme and algorithmic
+//! darkening change live (DevTools overrides); DOM storage is applied by the
 //! renderer at each new page (`renderer`), and the network blocks by `resource` at each
 //! request; images and the minimum font sizes apply from
 //! creation only (Chromium fixes them per browser). Browsers are created with DOM storage on
@@ -252,7 +253,7 @@ impl View {
         };
         let state = |on: bool| if on { STATE_ENABLED } else { STATE_DISABLED };
         let size = |px: u32| px.min(i32::MAX as u32) as i32;
-        let browser_settings = cef_browser_settings_t {
+        let mut browser_settings = cef_browser_settings_t {
             size: size_of::<cef_browser_settings_t>(),
             windowless_frame_rate: 60,
             javascript: state(settings.has(settings::JAVASCRIPT)),
@@ -265,6 +266,19 @@ impl View {
             background_color: 0xffff_ffff,
             ..Default::default()
         };
+        let f = &settings.font_families;
+        let b = &mut browser_settings;
+        let families = [
+            (&mut b.standard_font_family, &f.standard),
+            (&mut b.fixed_font_family, &f.fixed),
+            (&mut b.serif_font_family, &f.serif),
+            (&mut b.sans_serif_font_family, &f.sans_serif),
+            (&mut b.cursive_font_family, &f.cursive),
+            (&mut b.fantasy_font_family, &f.fantasy),
+        ];
+        for (field, family) in families {
+            cef::set_string(field, family);
+        }
         // Tells the renderers hosting this browser which view it is and its bridge key
         // (`renderer`; why only they get it: `webview::bridge`).
         // SAFETY: returns a new dictionary; create_browser takes its reference.
@@ -292,6 +306,17 @@ impl View {
                 std::ptr::null_mut(),
             )
         };
+        let b = &mut browser_settings;
+        for field in [
+            &mut b.standard_font_family,
+            &mut b.fixed_font_family,
+            &mut b.serif_font_family,
+            &mut b.sans_serif_font_family,
+            &mut b.cursive_font_family,
+            &mut b.fantasy_font_family,
+        ] {
+            cef::clear_string(field);
+        }
         if ok == 0 {
             eprintln!("webview: creating the browser for view {id} failed");
         }
@@ -450,6 +475,19 @@ impl View {
                             settings.default_fixed_font_size,
                         )
                     })));
+                }
+                if old.font_families != settings.font_families {
+                    self.hold(Some(self.devtools_call(|id| {
+                        devtools::set_font_families(id, &settings.font_families)
+                    })));
+                }
+                const SCHEME: u32 = settings::DARK | settings::FORCE_DARK;
+                if old.flags & SCHEME != settings.flags & SCHEME {
+                    let sessions = self.frame_sessions.lock().unwrap().clone();
+                    for session in &sessions {
+                        self.apply_color_scheme(settings.flags, Some(session));
+                    }
+                    self.hold(Some(self.apply_color_scheme(settings.flags, None)));
                 }
             }
             Request::ClearCache { .. } => {
@@ -654,14 +692,29 @@ impl View {
         }))
     }
 
+    /// Sets `prefers-color-scheme` and algorithmic darkening as the [`settings::DARK`] and
+    /// [`settings::FORCE_DARK`] bits of `flags` say, for the page or the frame of DevTools
+    /// session `session`; the color scheme's call id. Android's WebView (`AwDarkMode`) follows
+    /// the app's theme, never the desktop's.
+    fn apply_color_scheme(&self, flags: u32, session: Option<&str>) -> i32 {
+        let dark = flags & settings::DARK != 0;
+        let force = flags & settings::FORCE_DARK != 0;
+        self.devtools_call_in(session, |id| devtools::set_auto_dark_mode(id, force));
+        self.devtools_call_in(session, |id| devtools::set_color_scheme(id, dark || force))
+    }
+
     /// DevTools attached a new target of the page (see `devtools::auto_attach`), which waits
     /// to start: a cross-site frame first gets what the page has (the user agent, no
     /// `window.chrome`) and attaches its own subframes.
     fn attached(&self, session: String, frame: bool) {
         let s = Some(&session[..]);
         if frame {
-            let user_agent = self.settings.lock().unwrap().user_agent.clone();
+            let (user_agent, flags) = {
+                let settings = self.settings.lock().unwrap();
+                (settings.user_agent.clone(), settings.flags)
+            };
             self.apply_user_agent_to(&user_agent, s);
+            self.apply_color_scheme(flags, s);
             self.devtools_call_in(s, devtools::enable_page);
             self.devtools_call_in(s, devtools::remove_window_chrome);
             self.devtools_call_in(s, devtools::auto_attach);

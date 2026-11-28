@@ -203,6 +203,34 @@ pub struct Settings {
     pub minimum_logical_font_size: u32,
     /// Empty for Chromium's default.
     pub user_agent: String,
+    /// The generic families' font family names, as `WebSettings` sets them.
+    pub font_families: FontFamilies,
+}
+
+/// `WebSettings`' font family names (Android's defaults: `sans-serif`, `monospace`, `serif`,
+/// `sans-serif`, `cursive`, `fantasy`), which the helper's font configuration resolves to the
+/// bundled fonts as Android does (see the helper's `fonts`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FontFamilies {
+    pub standard: String,
+    pub fixed: String,
+    pub serif: String,
+    pub sans_serif: String,
+    pub cursive: String,
+    pub fantasy: String,
+}
+
+impl Default for FontFamilies {
+    fn default() -> Self {
+        FontFamilies {
+            standard: "sans-serif".into(),
+            fixed: "monospace".into(),
+            serif: "serif".into(),
+            sans_serif: "sans-serif".into(),
+            cursive: "cursive".into(),
+            fantasy: "fantasy".into(),
+        }
+    }
 }
 
 impl Settings {
@@ -222,6 +250,10 @@ pub mod settings {
     /// `supportMultipleWindows`: new-window requests go to the app ([`super::Event::CreateWindow`])
     /// instead of loading in the view.
     pub const MULTIPLE_WINDOWS: u32 = 32;
+    /// The app's theme is dark (`isLightTheme` false): pages get `prefers-color-scheme: dark`.
+    pub const DARK: u32 = 64;
+    /// Pages are darkened algorithmically (`setAlgorithmicDarkeningAllowed`, `setForceDark`).
+    pub const FORCE_DARK: u32 = 128;
 }
 
 impl Wire for Settings {
@@ -232,6 +264,17 @@ impl Wire for Settings {
         self.minimum_font_size.put(out);
         self.minimum_logical_font_size.put(out);
         self.user_agent.put(out);
+        let f = &self.font_families;
+        for family in [
+            &f.standard,
+            &f.fixed,
+            &f.serif,
+            &f.sans_serif,
+            &f.cursive,
+            &f.fantasy,
+        ] {
+            family.put(out);
+        }
     }
     fn get(r: &mut Reader<'_>) -> io::Result<Self> {
         Ok(Settings {
@@ -241,6 +284,14 @@ impl Wire for Settings {
             minimum_font_size: u32::get(r)?,
             minimum_logical_font_size: u32::get(r)?,
             user_agent: String::get(r)?,
+            font_families: FontFamilies {
+                standard: String::get(r)?,
+                fixed: String::get(r)?,
+                serif: String::get(r)?,
+                sans_serif: String::get(r)?,
+                cursive: String::get(r)?,
+                fantasy: String::get(r)?,
+            },
         })
     }
 }
@@ -606,6 +657,10 @@ mod tests {
             minimum_font_size: 8,
             minimum_logical_font_size: 6,
             user_agent: "UA ü".into(),
+            font_families: FontFamilies {
+                fantasy: "Impact".into(),
+                ..Default::default()
+            },
         }
     }
 

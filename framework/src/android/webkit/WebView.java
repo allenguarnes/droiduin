@@ -60,7 +60,7 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         super(p0, p1, p2, p3);
         WebViewHost.attach(p0);
         mId = WebViewHost.register(this);
-        mSettings = new WebViewSettings(this::onSettingsChanged);
+        mSettings = new WebViewSettings(this::onSettingsChanged, p0);
         android.content.pm.ApplicationInfo info = p0.getApplicationInfo();
         mBridge = new JavascriptBridge(info != null ? info.targetSdkVersion : 17);
         mDensity = p0.getResources().getDisplayMetrics().density;
@@ -804,7 +804,8 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         mCreated = true;
         mLoadStarted = System.nanoTime();
         WebViewHost.nCreate(mId, Math.max(1, getWidth()), Math.max(1, getHeight()), mDensity,
-                mSettings.hostFlags(), mSettings.hostFontSizes(), mSettings.getUserAgentString());
+                mSettings.hostFlags(), mSettings.hostFontSizes(), mSettings.hostFontFamilies(),
+                mSettings.getUserAgentString());
         if (mPaused) {
             WebViewHost.nPause(mId, true);
         }
@@ -845,8 +846,15 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     private void onSettingsChanged() {
         if (mCreated) {
             WebViewHost.nConfigure(mId, mSettings.hostFlags(), mSettings.hostFontSizes(),
-                    mSettings.getUserAgentString());
+                    mSettings.hostFontFamilies(), mSettings.getUserAgentString());
         }
+    }
+
+    @Override
+    protected void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // The theme's light or dark may have changed (night mode): see WebViewSettings.
+        onSettingsChanged();
     }
 
     @Override

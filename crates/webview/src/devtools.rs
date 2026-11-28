@@ -1,7 +1,8 @@
 //! The DevTools protocol messages the helper sends to a browser (through CEF's
 //! `send_dev_tools_message`, in the browser process, so no renderer-side code is needed):
 //! `Runtime.evaluate` for `evaluateJavascript`, overrides for settings that change after
-//! creation (`Emulation`, `Page.setFontSizes`), what makes a page see Android's WebView (the
+//! creation (`Emulation`, `Page.setFontSizes`, `Page.setFontFamilies`), the app theme's color
+//! scheme and algorithmic darkening, what makes a page see Android's WebView (the
 //! user agent's client hints, no `window.chrome`, in cross-site frames too through
 //! auto-attached sessions), and what CEF's C API lacks: clearing the
 //! cache, the session history and an origin's storage, freezing pages (`pauseTimers`), the
@@ -9,6 +10,8 @@
 //! and same-document navigations (`Page.navigatedWithinDocument`). Plus the little JSON
 //! this takes: string escaping, finding the evaluated value in a method result, and the
 //! printed PDF's base64.
+
+use webview::protocol::FontFamilies;
 
 use crate::user_agent::ClientHints;
 
@@ -31,6 +34,49 @@ pub fn set_script_execution_disabled(id: i32, disabled: bool) -> String {
 pub fn set_font_sizes(id: i32, standard: u32, fixed: u32) -> String {
     format!(
         "{{\"id\":{id},\"method\":\"Page.setFontSizes\",\"params\":{{\"fontSizes\":{{\"standard\":{standard},\"fixed\":{fixed}}}}}}}"
+    )
+}
+
+/// The generic families' font family names (`WebSettings.set*FontFamily`).
+pub fn set_font_families(id: i32, f: &FontFamilies) -> String {
+    let mut out = format!(
+        "{{\"id\":{id},\"method\":\"Page.setFontFamilies\",\"params\":{{\"fontFamilies\":{{"
+    );
+    for (i, (name, family)) in [
+        ("standard", &f.standard),
+        ("fixed", &f.fixed),
+        ("serif", &f.serif),
+        ("sansSerif", &f.sans_serif),
+        ("cursive", &f.cursive),
+        ("fantasy", &f.fantasy),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('"');
+        out.push_str(name);
+        out.push_str("\":");
+        quote(family, &mut out);
+    }
+    out.push_str("}}}");
+    out
+}
+
+/// `prefers-color-scheme` as the app's theme decides on Android (`AwDarkMode`).
+pub fn set_color_scheme(id: i32, dark: bool) -> String {
+    let scheme = if dark { "dark" } else { "light" };
+    format!(
+        "{{\"id\":{id},\"method\":\"Emulation.setEmulatedMedia\",\"params\":{{\"features\":[{{\"name\":\"prefers-color-scheme\",\"value\":\"{scheme}\"}}]}}}}"
+    )
+}
+
+/// Algorithmic darkening of the page (Blink's force dark, Android's `force_dark_mode_enabled`).
+pub fn set_auto_dark_mode(id: i32, enabled: bool) -> String {
+    format!(
+        "{{\"id\":{id},\"method\":\"Emulation.setAutoDarkModeOverride\",\"params\":{{\"enabled\":{enabled}}}}}"
     )
 }
 
@@ -362,6 +408,18 @@ mod tests {
         assert_eq!(
             set_font_sizes(1, 16, 13),
             r#"{"id":1,"method":"Page.setFontSizes","params":{"fontSizes":{"standard":16,"fixed":13}}}"#
+        );
+        assert_eq!(
+            set_font_families(1, &FontFamilies::default()),
+            r#"{"id":1,"method":"Page.setFontFamilies","params":{"fontFamilies":{"standard":"sans-serif","fixed":"monospace","serif":"serif","sansSerif":"sans-serif","cursive":"cursive","fantasy":"fantasy"}}}"#
+        );
+        assert_eq!(
+            set_color_scheme(2, true),
+            r#"{"id":2,"method":"Emulation.setEmulatedMedia","params":{"features":[{"name":"prefers-color-scheme","value":"dark"}]}}"#
+        );
+        assert_eq!(
+            set_auto_dark_mode(3, false),
+            r#"{"id":3,"method":"Emulation.setAutoDarkModeOverride","params":{"enabled":false}}"#
         );
         assert_eq!(
             set_lifecycle_state(2, true),

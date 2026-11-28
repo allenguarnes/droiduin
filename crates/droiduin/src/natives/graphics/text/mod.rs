@@ -22,7 +22,7 @@ use jni::sys::{jboolean, jbyteArray, jfloat, jint};
 use jni::{JNIEnv, NativeMethod};
 use skia_safe::{Data, PathBuilder, Point, Rect};
 
-pub(crate) use fonts::{FontKey, font, set_dir};
+pub(crate) use fonts::{FontKey, dir as fonts_dir, font, set_dir};
 pub(crate) use shape::{Style, shape};
 
 #[cfg(test)]

@@ -60,6 +60,7 @@ import java.util.Collections;
  * sign-in flow across two sites: a new window, a cross-site POST redirect setting a cookie,
  * credential API probes, a cross-site frame and an unknown scheme. {@code webtest.mode=cookies}
  * ({@link Cookies}) checks that {@code CookieManager} calls apply in call order.
+ * {@code webtest.mode=look} ({@link Look}) reports how an unstyled page looks.
  *
  * <p>{@code webtest.mode=scroll} shows a 20000 px tall page filling the window; 2 s after its
  * first scroll it logs where it rests ({@code scroll rest <scrollY>}), so a touchpad swipe's
@@ -285,6 +286,10 @@ public class MainActivity extends Activity {
         }
         if ("identity".equals(System.getProperty("webtest.mode"))) {
             new Identity(this, System.getProperty("webtest.tls")).start();
+            return;
+        }
+        if ("look".equals(System.getProperty("webtest.mode"))) {
+            new Look(this).start();
             return;
         }
         if ("signin".equals(System.getProperty("webtest.mode"))) {

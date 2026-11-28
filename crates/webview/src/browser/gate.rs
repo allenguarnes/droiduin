@@ -1,6 +1,6 @@
 //! When a view's requests wait, so that every page starts with the view's overrides (the user
-//! agent and client hints, no `window.chrome`, script and font settings), which only DevTools
-//! sets.
+//! agent and client hints, no `window.chrome`, the color scheme, script and font settings),
+//! which only DevTools sets.
 //!
 //! Chromium holds a page's DevTools messages to the renderer from the start of a navigation
 //! until it has committed (`DevToolsSession::SuspendSendingMessagesToAgent` from
@@ -156,9 +156,13 @@ impl View {
     /// The browser has been created (`on_after_created`; UI thread): sends the page's
     /// overrides, which requests wait for with the first document.
     pub(super) fn created(self: &Arc<Self>) {
-        let user_agent = self.settings.lock().unwrap().user_agent.clone();
+        let (user_agent, flags) = {
+            let settings = self.settings.lock().unwrap();
+            (settings.user_agent.clone(), settings.flags)
+        };
         let mut calls = Vec::new();
         calls.extend(self.apply_user_agent(&user_agent));
+        calls.push(self.apply_color_scheme(flags, None));
         calls.push(self.devtools_call(devtools::enable_page));
         self.devtools_call(devtools::remove_window_chrome);
         self.devtools_call(devtools::auto_attach);

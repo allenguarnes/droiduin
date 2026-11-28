@@ -23,13 +23,13 @@ use crate::webview::{
     frames::{self, Taken},
 };
 use ::webview::protocol::{
-    BridgeReply, BridgeRequest, Event, JsObject, JsValue, Request, Settings,
+    BridgeReply, BridgeRequest, Event, FontFamilies, JsObject, JsValue, Request, Settings,
 };
 use jni::{
     JNIEnv, JavaVM, NativeMethod,
     objects::{
-        GlobalRef, JByteArray, JClass, JIntArray, JMethodID, JObject, JStaticMethodID, JString,
-        JValue,
+        GlobalRef, JByteArray, JClass, JIntArray, JMethodID, JObject, JObjectArray,
+        JStaticMethodID, JString, JValue,
     },
     signature::{Primitive, ReturnType},
     sys::{jboolean, jfloat, jint, jlong, jstring, jvalue},
@@ -64,7 +64,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             ),
             native(
                 "nCreate",
-                "(IIIFI[ILjava/lang/String;)V",
+                "(IIIFI[I[Ljava/lang/String;Ljava/lang/String;)V",
                 create as *mut c_void,
             ),
             native("nResize", "(IIIF)V", resize as *mut c_void),
@@ -87,7 +87,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             ),
             native(
                 "nConfigure",
-                "(II[ILjava/lang/String;)V",
+                "(II[I[Ljava/lang/String;Ljava/lang/String;)V",
                 configure as *mut c_void,
             ),
             native("nMouse", "(IIIIIIIII)V", mouse as *mut c_void),
@@ -199,8 +199,15 @@ extern "system" fn start(
 }
 
 /// Settings from `WebViewHost`'s form: [`::webview::protocol::settings`] flags, the font
-/// sizes (default, fixed, minimum, minimum logical) and the user agent.
-fn settings(env: &mut JNIEnv, flags: jint, fonts: &JIntArray, user_agent: &JString) -> Settings {
+/// sizes (default, fixed, minimum, minimum logical), the font families (standard, fixed,
+/// serif, sans-serif, cursive, fantasy) and the user agent.
+fn settings(
+    env: &mut JNIEnv,
+    flags: jint,
+    fonts: &JIntArray,
+    families: &JObjectArray,
+    user_agent: &JString,
+) -> Settings {
     let mut sizes = [16, 13, 8, 8];
     if !fonts.is_null() {
         _ = env.get_int_array_region(fonts, 0, &mut sizes);
@@ -213,7 +220,33 @@ fn settings(env: &mut JNIEnv, flags: jint, fonts: &JIntArray, user_agent: &JStri
         minimum_font_size: size(2),
         minimum_logical_font_size: size(3),
         user_agent: string(env, user_agent),
+        font_families: font_families(env, families),
     }
+}
+
+/// The families of `WebViewHost`'s array; Android's default for any missing.
+fn font_families(env: &mut JNIEnv, families: &JObjectArray) -> FontFamilies {
+    let mut f = FontFamilies::default();
+    if families.is_null() {
+        return f;
+    }
+    let fields = [
+        &mut f.standard,
+        &mut f.fixed,
+        &mut f.serif,
+        &mut f.sans_serif,
+        &mut f.cursive,
+        &mut f.fantasy,
+    ];
+    for (i, field) in fields.into_iter().enumerate() {
+        if let Ok(family) = env.get_object_array_element(families, i as i32) {
+            let family = string(env, &JString::from(family));
+            if !family.is_empty() {
+                *field = family;
+            }
+        }
+    }
+    f
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -226,9 +259,10 @@ extern "system" fn create(
     scale: jfloat,
     flags: jint,
     fonts: JIntArray,
+    families: JObjectArray,
     user_agent: JString,
 ) {
-    let settings = settings(&mut env, flags, &fonts, &user_agent);
+    let settings = settings(&mut env, flags, &fonts, &families, &user_agent);
     // Without a key (no randomness) the view's pages get no injected objects.
     let bridge_key = webview::bridge_keys()
         .issue(view as u32)
@@ -329,9 +363,10 @@ extern "system" fn configure(
     view: jint,
     flags: jint,
     fonts: JIntArray,
+    families: JObjectArray,
     user_agent: JString,
 ) {
-    let settings = settings(&mut env, flags, &fonts, &user_agent);
+    let settings = settings(&mut env, flags, &fonts, &families, &user_agent);
     webview::send(&Request::Configure {
         view: view as u32,
         settings,
@@ -1254,6 +1289,8 @@ mod tests {
             ("SET_BLOCK_NETWORK_IMAGE", settings::BLOCK_NETWORK_IMAGE),
             ("SET_BLOCK_NETWORK_LOADS", settings::BLOCK_NETWORK_LOADS),
             ("SET_MULTIPLE_WINDOWS", settings::MULTIPLE_WINDOWS),
+            ("SET_DARK", settings::DARK),
+            ("SET_FORCE_DARK", settings::FORCE_DARK),
             ("DIALOG_ALERT", u32::from(dialog::ALERT)),
             ("DIALOG_CONFIRM", u32::from(dialog::CONFIRM)),
             ("DIALOG_PROMPT", u32::from(dialog::PROMPT)),

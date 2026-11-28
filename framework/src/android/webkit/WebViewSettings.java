@@ -2,13 +2,21 @@ package android.webkit;
 
 /**
  * The {@link WebSettings} of one WebView: every setting is kept, with Android's defaults.
- * JavaScript, DOM storage, the user agent, image loading, network blocking and the font sizes
- * reach Chromium, at creation and when changed (what Chromium cannot change live, from the
- * next page or only at creation: see the helper's {@code browser}); the others are accepted
- * and only reported back.
+ * JavaScript, DOM storage, the user agent, image loading, network blocking, the font sizes and
+ * families, and the color scheme reach Chromium, at creation and when changed (what Chromium
+ * cannot change live, from the next page or only at creation: see the helper's
+ * {@code browser}); the others are accepted and only reported back.
+ *
+ * <p>As Android's WebView ({@code AwSettings}, {@code AwDarkMode}): the text zoom starts at the
+ * system font scale; pages see {@code prefers-color-scheme: dark} when the WebView's theme is
+ * dark ({@code isLightTheme} false), and are darkened algorithmically when the app allows it
+ * there ({@link #setAlgorithmicDarkeningAllowed}, apps targeting API 33+) or, for older apps,
+ * with {@link #setForceDark} {@code FORCE_DARK_ON}.
  */
 final class WebViewSettings extends WebSettings {
     private final Runnable mChanged;
+    private final android.content.Context mContext;
+    private final boolean mLegacyDarkMode;
     private boolean mEnableSmoothTransition = false;
     private boolean mAllowContentAccess = true;
     private boolean mAllowFileAccess = false;
@@ -48,7 +56,7 @@ final class WebViewSettings extends WebSettings {
     private boolean mSavePassword = false;
     private String mSerifFontFamily = "serif";
     private String mStandardFontFamily = "sans-serif";
-    private int mTextZoom = 100;
+    private int mTextZoom;
     private boolean mUseWideViewPort = false;
     private String mUserAgentString = null;
     private String mGeolocationDatabasePath = null;
@@ -58,19 +66,100 @@ final class WebViewSettings extends WebSettings {
     private boolean mSupportMultipleWindows = false;
     private boolean mSupportZoom = true;
 
-    /** {@code changed} runs after a setting Chromium uses changes (see {@link #hostFlags}). */
-    WebViewSettings(Runnable changed) {
+    /**
+     * {@code changed} runs after a setting Chromium uses changes (see {@link #hostFlags});
+     * {@code context} is the WebView's, whose theme decides the color scheme.
+     */
+    WebViewSettings(Runnable changed, android.content.Context context) {
         mChanged = changed;
+        mContext = context;
+        android.content.pm.ApplicationInfo info = context.getApplicationInfo();
+        mLegacyDarkMode = info != null
+                && info.targetSdkVersion < android.os.Build.VERSION_CODES.TIRAMISU;
+        mTextZoom = (int) (context.getResources().getConfiguration().fontScale * 100);
     }
 
-    /** The boolean settings Chromium uses, as {@code WebViewHost.SET_*} flags. */
+    /** The settings Chromium uses, as {@code WebViewHost.SET_*} flags. */
     synchronized int hostFlags() {
         return (mJavaScriptEnabled ? WebViewHost.SET_JAVASCRIPT : 0)
                 | (mDomStorageEnabled ? WebViewHost.SET_DOM_STORAGE : 0)
                 | (mLoadsImagesAutomatically ? WebViewHost.SET_LOAD_IMAGES : 0)
                 | (mBlockNetworkImage ? WebViewHost.SET_BLOCK_NETWORK_IMAGE : 0)
                 | (mBlockNetworkLoads ? WebViewHost.SET_BLOCK_NETWORK_LOADS : 0)
-                | (mSupportMultipleWindows ? WebViewHost.SET_MULTIPLE_WINDOWS : 0);
+                | (mSupportMultipleWindows ? WebViewHost.SET_MULTIPLE_WINDOWS : 0)
+                | darkFlags();
+    }
+
+    /**
+     * {@code SET_DARK} and {@code SET_FORCE_DARK} as {@code AwDarkMode} decides them, from the
+     * theme as it is now (the WebView sends its settings again when its configuration changes).
+     */
+    private int darkFlags() {
+        boolean darkTheme = isDarkTheme();
+        if (mLegacyDarkMode) {
+            switch (getForceDark()) {
+                case FORCE_DARK_ON:
+                    return WebViewHost.SET_DARK | WebViewHost.SET_FORCE_DARK;
+                case FORCE_DARK_AUTO:
+                    return darkTheme ? WebViewHost.SET_DARK : 0;
+                default:
+                    return 0;
+            }
+        }
+        if (!darkTheme) {
+            return 0;
+        }
+        return WebViewHost.SET_DARK
+                | (isAlgorithmicDarkeningAllowed() ? WebViewHost.SET_FORCE_DARK : 0);
+    }
+
+    /** The context's theme sets {@code isLightTheme} false (Chromium's {@code DarkModeHelper}). */
+    private boolean isDarkTheme() {
+        android.content.res.TypedArray a = mContext.getTheme()
+                .obtainStyledAttributes(new int[] {android.R.attr.isLightTheme});
+        try {
+            return a.hasValue(0) && !a.getBoolean(0, true);
+        } finally {
+            a.recycle();
+        }
+    }
+
+    /** Standard, fixed, serif, sans-serif, cursive and fantasy font families. */
+    synchronized String[] hostFontFamilies() {
+        return new String[] {mStandardFontFamily, mFixedFontFamily, mSerifFontFamily,
+                mSansSerifFontFamily, mCursiveFontFamily, mFantasyFontFamily};
+    }
+
+    @Override
+    public void setAlgorithmicDarkeningAllowed(boolean p0) {
+        synchronized (this) {
+            if (isAlgorithmicDarkeningAllowed() == p0) {
+                return;
+            }
+            super.setAlgorithmicDarkeningAllowed(p0);
+        }
+        mChanged.run();
+    }
+
+    @Override
+    @Deprecated
+    public void setForceDark(int p0) {
+        synchronized (this) {
+            if (getForceDark() == p0) {
+                return;
+            }
+            super.setForceDark(p0);
+        }
+        mChanged.run();
+    }
+
+    /** Sets a font family field through {@code set}, if {@code family} is a change. */
+    private void setFamily(String old, String family, java.util.function.Consumer<String> set) {
+        if (family == null || family.equals(old)) {
+            return;
+        }
+        set.accept(family);
+        mChanged.run();
     }
 
     /** Default, default fixed, minimum and minimum logical font sizes. */
@@ -349,7 +438,7 @@ final class WebViewSettings extends WebSettings {
 
     @Override
     public synchronized void setCursiveFontFamily(String p0) {
-        mCursiveFontFamily = p0;
+        setFamily(mCursiveFontFamily, p0, f -> mCursiveFontFamily = f);
     }
 
     @Override
@@ -420,12 +509,12 @@ final class WebViewSettings extends WebSettings {
 
     @Override
     public synchronized void setFantasyFontFamily(String p0) {
-        mFantasyFontFamily = p0;
+        setFamily(mFantasyFontFamily, p0, f -> mFantasyFontFamily = f);
     }
 
     @Override
     public synchronized void setFixedFontFamily(String p0) {
-        mFixedFontFamily = p0;
+        setFamily(mFixedFontFamily, p0, f -> mFixedFontFamily = f);
     }
 
     @Override
@@ -535,7 +624,7 @@ final class WebViewSettings extends WebSettings {
 
     @Override
     public synchronized void setSansSerifFontFamily(String p0) {
-        mSansSerifFontFamily = p0;
+        setFamily(mSansSerifFontFamily, p0, f -> mSansSerifFontFamily = f);
     }
 
     @Override
@@ -552,12 +641,12 @@ final class WebViewSettings extends WebSettings {
 
     @Override
     public synchronized void setSerifFontFamily(String p0) {
-        mSerifFontFamily = p0;
+        setFamily(mSerifFontFamily, p0, f -> mSerifFontFamily = f);
     }
 
     @Override
     public synchronized void setStandardFontFamily(String p0) {
-        mStandardFontFamily = p0;
+        setFamily(mStandardFontFamily, p0, f -> mStandardFontFamily = f);
     }
 
     @Override

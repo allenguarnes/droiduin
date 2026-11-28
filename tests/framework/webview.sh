@@ -35,6 +35,8 @@
 #    The sweep run covers find in page, JavaScript dialogs, WebStorage, postWebMessage, zoom,
 #    hit testing, postUrl, the session history, HTTP authentication and a certificate error
 #    (a second server, over TLS with a self-signed certificate).
+#    The look run checks how an unstyled page looks at density 2 (fonts, sizes, device
+#    pixel ratio, viewport, scrollbars, the theme's color scheme and darkening).
 #    The identity run checks what a page on that TLS server sees of the WebView (Android
 #    WebView's user agent and client hints from the first request on, X-Requested-With, no
 #    window.chrome, no extensions)
@@ -735,6 +737,49 @@ if grep '^I/WebView: view ' "$log" | grep -q -e ' image ' -e ' script ' -e ' sty
     fail "a successful subresource was logged" "$log"
 fi
 echo "ok: webview identity (Android user agent and client hints, X-Requested-With, no window.chrome or extensions, HttpOnly cookie, same-document navigations, subresource log)"
+
+# How a page without styles of its own looks (MainActivity.Look), as in Android's WebView at
+# the same density (2: CSS px = dp): Android's WebSettings defaults; the generic families
+# resolve to the bundled fonts as Android's do (sans-serif, the default, and its alias Arial
+# to Roboto at Android's own text widths, regular and bold; monospace, <pre>'s 13 px, to
+# Droid Sans Mono), devicePixelRatio is the density from the first script on, a
+# viewport-less page is as wide as the view, scrollbars take no width, the background is
+# white; a WebView with a dark theme gets prefers-color-scheme: dark and, with algorithmic
+# darkening allowed, a darkened page (Blink's #121212 for white).
+log=$root/look.log
+cat > "$root/steps" <<'EOF'
+wait-log "^D/WebTest: look done$" 60000
+wait 500
+expect-pixel 1200 400 #ffffff 0
+expect-pixel 1200 700 #121212 4
+screenshot target/framework-tests/webview/look.png
+key Escape
+wait-exit 15000
+EOF
+DROIDUIN_AUDIO=null target/debug/wl-inject --log "$log" --script "$root/steps" -- \
+    env DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" DROIDUIN_DENSITY_FACTOR=2 \
+    target/debug/droiduin run --framework target/framework -J-Dwebtest.mode=look "$apk" ||
+    fail "wl-inject failed (look)" "$log"
+check "$log" "WebSettings defaults" '^D/WebTest: look settings standard=sans-serif sans=sans-serif serif=serif fixed=monospace cursive=cursive fantasy=fantasy size=16 fixedSize=13 min=8 minLogical=8 textZoom=100 wideViewPort=false overview=false algorithmicDarkening=false$'
+# width <id>: the page's width of the sample in family <id>; android <name>: Android's.
+width() { sed -n "s/^D.WebTest: look font $1 .* width=//p" "$log"; }
+android() { sed -n "s/^D.WebTest: look android $1 //p" "$log"; }
+# same <what> <page width> <Android width>: within 0.1 px.
+same() {
+    awk -v a="$2" -v b="$3" 'BEGIN { d = a - b; exit !(a != "" && b != "" && d < 0.1 && d > -0.1) }' ||
+        fail "$1: the page's text is $2 px wide, Android's $3 px" "$log"
+}
+for id in standard sans arial; do same "$id (Roboto)" "$(width $id)" "$(android sans)"; done
+same "bold (Roboto)" "$(width bold)" "$(android bold)"
+for id in mono pre; do same "$id (Droid Sans Mono)" "$(width $id)" "$(android mono)"; done
+[ "$(width serif)" != "$(width sans)" ] || fail "serif text is set in the sans-serif font" "$log"
+check "$log" "default size" '^D/WebTest: look font standard family=sans-serif size=16px weight=400 '
+check "$log" "<pre>" '^D/WebTest: look font pre family=monospace size=13px weight=400 '
+check "$log" "devicePixelRatio from the start" '^D/WebTest: look early dpr 2$'
+check "$log" "viewport and scrollbars" '^D/WebTest: look dpr 2 inner 640x260 client 640 scrollbar 0 '
+check "$log" "light theme" '^D/WebTest: look background rgba(0, 0, 0, 0) color rgb(0, 0, 0) dark false$'
+check "$log" "dark theme" '^D/WebTest: look dark scheme true$'
+echo "ok: webview look (WebSettings defaults, Android's fonts, devicePixelRatio, viewport, no scrollbar width, the theme's color scheme, algorithmic darkening)"
 
 # A sign-in flow (MainActivity.SignIn) set up as Aurora Store sets up Google's, across two
 # sites (127.0.0.1 over TLS, localhost): no credential or permission API leaves a page waiting
