@@ -102,16 +102,21 @@ pub fn install(args: &[String]) -> Result<()> {
         (None, Some(i)) => &i.apks,
         (None, None) => unreachable!(),
     };
-    let set = ApkSet::read(&prefix, apks)?;
-    check_abis(&set)?;
+    // Errors name the files given, not their copies.
+    let shown = |e: Box<dyn std::error::Error>| match &incoming {
+        Some(i) => i.shown(e),
+        None => e,
+    };
+    let set = ApkSet::read(&prefix, apks).map_err(shown)?;
+    check_abis(&set).map_err(shown)?;
     let manifest = &set.manifest;
     let package = &manifest.package;
     let libraries = manifest.library_jars(&framework)?;
 
-    check_reserved(package, installer, &set.base)?;
+    check_reserved(package, installer, &set.base).map_err(shown)?;
     crate::components::check_authorities(&prefix, package, installer, &set.base)?;
     let app_dir = prefix.app_dir(package);
-    check_same_signers(&set.base, &app_dir, installer.is_some())?;
+    check_same_signers(&set.base, &app_dir, installer.is_some()).map_err(shown)?;
     if installer.is_some() {
         // Nor to an older version, which may have a hole the update fixed
         // (`INSTALL_FAILED_VERSION_DOWNGRADE`); the user may still choose one.
@@ -250,9 +255,20 @@ pub fn install(args: &[String]) -> Result<()> {
 struct Incoming {
     dir: PathBuf,
     apks: Vec<String>,
+    /// The files given, in order.
+    given: Vec<String>,
 }
 
 impl Incoming {
+    /// `e` with the copies' paths replaced by the files given.
+    fn shown(&self, e: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
+        let mut text = e.to_string();
+        for (copy, given) in self.apks.iter().zip(&self.given) {
+            text = text.replace(copy.as_str(), given);
+        }
+        text.into()
+    }
+
     fn copy(prefix: &Prefix, apks: &[String]) -> Result<Incoming> {
         let dir = prefix
             .root
@@ -263,6 +279,7 @@ impl Incoming {
         let mut incoming = Incoming {
             dir,
             apks: Vec::new(),
+            given: apks.to_vec(),
         };
         let sizes = apks
             .iter()
