@@ -2235,18 +2235,26 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         return false;
     }
 
+    /** AOSP: the visible children in the node tree, ordered by location on screen. */
     @Override
     public void addChildrenForAccessibility(java.util.ArrayList<View> outChildren) {
-        for (int i = 0; i < mChildrenCount; i++) {
-            final View child = mChildren[i];
+        if (getAccessibilityNodeProvider() != null) {
+            return;
+        }
+        for (View child : ViewLocationHolder.sortedChildren(this)) {
             if ((child.mViewFlags & F_VISIBILITY_MASK) == VISIBLE) {
-                if (child.isImportantForAccessibility()) {
+                if (child.includeForAccessibility()) {
                     outChildren.add(child);
                 } else {
                     child.addChildrenForAccessibility(outChildren);
                 }
             }
         }
+    }
+
+    @Override
+    public CharSequence getAccessibilityClassName() {
+        return ViewGroup.class.getName();
     }
 
     /** AOSP (targetSdk 30+): every child gets the insets unless this view consumed them. */

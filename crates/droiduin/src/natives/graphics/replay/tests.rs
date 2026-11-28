@@ -1,6 +1,6 @@
 use super::paint::MAX_EFFECT_DEPTH;
 use super::*;
-use skia_safe::surfaces;
+use skia_safe::{Vector, surfaces};
 
 /// Builds op buffers the way `DisplayList` does.
 #[derive(Default)]
@@ -164,6 +164,73 @@ fn clips_to_an_anti_aliased_round_rect() {
     // On the arc's 45 degree point (16 - 16/sqrt 2 = 4.7 from each edge): partial coverage.
     let edge = px(4, 4);
     assert!(edge > 0 && edge < 0xFF, "{edge:02x}");
+}
+
+/// A path record (`Path.write`): winding fill, `verbs`, then `coords`.
+fn path_record(verbs: &[u8], coords: &[f32]) -> Vec<u8> {
+    let mut o = Ops::default();
+    o.i(0).i(verbs.len() as i32).i(coords.len() as i32);
+    o.0.extend(verbs);
+    o.0.resize(o.0.len() + (4 - verbs.len() % 4) % 4, 0);
+    for &c in coords {
+        o.f(c);
+    }
+    o.0
+}
+
+#[test]
+fn round_rect_and_oval_paths_keep_their_shape() {
+    // Path.addRoundRect(10, 20, 110, 70, radii 8/4 (top left) and 6 elsewhere, CW) and
+    // Path.addOval(0, 0, 40, 20, CCW), lowered as SkPath::addRRect/addOval build them: Skia
+    // must see them as a round rect and an oval (clipPath → clipRRect), as Android's SkPath.
+    let w = std::f32::consts::FRAC_1_SQRT_2;
+    let rrect = path_record(
+        &[0, 1, 3, 1, 3, 1, 3, 1, 3, 5],
+        &[
+            18.0, 20.0, 104.0, 20.0, 110.0, 20.0, 110.0, 26.0, w, 110.0, 64.0, 110.0, 70.0, 104.0,
+            70.0, w, 16.0, 70.0, 10.0, 70.0, 10.0, 64.0, w, 10.0, 24.0, 10.0, 20.0, 18.0, 20.0, w,
+        ],
+    );
+    let path = read_one_path(&rrect).unwrap();
+    let rr = path.is_rrect().expect("a round rect");
+    assert_eq!(*rr.rect(), Rect::new(10.0, 20.0, 110.0, 70.0));
+    assert_eq!(
+        rr.radii(skia_safe::rrect::Corner::UpperLeft),
+        Vector::new(8.0, 4.0)
+    );
+    assert_eq!(
+        rr.radii(skia_safe::rrect::Corner::LowerRight),
+        Vector::new(6.0, 6.0)
+    );
+    // Rebuilt as SkPath::addRRect(CW) starts: on the left edge above the lower left corner.
+    assert_eq!(path.points()[0], Point::new(10.0, 64.0));
+    let oval = path_record(
+        &[0, 3, 3, 3, 3, 5],
+        &[
+            40.0, 10.0, 40.0, 0.0, 20.0, 0.0, w, 0.0, 0.0, 0.0, 10.0, w, 0.0, 20.0, 20.0, 20.0, w,
+            40.0, 20.0, 40.0, 10.0, w,
+        ],
+    );
+    let path = read_one_path(&oval).unwrap();
+    assert_eq!(path.is_oval(), Some(Rect::new(0.0, 0.0, 40.0, 20.0)));
+    // SkPath::addOval(CCW): from the right middle up to the top middle.
+    assert_eq!(path.points()[0], Point::new(40.0, 10.0));
+    assert_eq!(path.points()[2], Point::new(20.0, 0.0));
+    // The same verbs with the last corner's control point off the corner stay a plain path.
+    let mut cut = rrect.clone();
+    let at = cut.len() - 4 * 4;
+    cut[at..at + 4].copy_from_slice(&22.0f32.to_le_bytes());
+    let path = read_one_path(&cut).unwrap();
+    assert!(path.is_rrect().is_none() && path.is_oval().is_none());
+    // Eight lines (an octagon) fit the verb count but are no round rect.
+    let octagon = path_record(
+        &[0, 1, 1, 1, 1, 1, 1, 1, 1, 5],
+        &[
+            1.0, 0.0, 2.0, 0.0, 3.0, 1.0, 3.0, 2.0, 2.0, 3.0, 1.0, 3.0, 0.0, 2.0, 0.0, 1.0, 1.0,
+            0.0,
+        ],
+    );
+    assert!(read_one_path(&octagon).unwrap().is_rrect().is_none());
 }
 
 fn halves() -> Image {

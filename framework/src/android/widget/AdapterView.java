@@ -1166,6 +1166,8 @@ public abstract class AdapterView<T extends Adapter> extends ViewGroup {
         }
     }
 
-
-
+    @Override
+    public CharSequence getAccessibilityClassName() {
+        return AdapterView.class.getName();
+    }
 }

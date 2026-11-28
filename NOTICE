@@ -351,6 +351,7 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/dalvik/system/ZipPathValidator.java         libcore dalvik/src/main/java/dalvik/system/ZipPathValidator.java
   framework/src/com/android/internal/os/SafeZipPathValidatorCallback.java  frameworks/base core/java/com/android/internal/os/SafeZipPathValidatorCallback.java
   framework/src/android/net/nsd/NsdManager.java             packages/modules/Connectivity framework-t/src/android/net/nsd/NsdManager.java
+  framework/src/android/view/ViewLocationHolder.java       frameworks/base core/java/android/view/ViewGroup.java (ViewLocationHolder)
   framework/src/android/widget/{Editor,EditorTouchState,SelectionActionModeHelper}.java  frameworks/base core/java/android/widget/ (Editor: cursor, selection and insertion)
   framework/src/android/text/method/WordIterator.java       frameworks/base core/java/android/text/method/WordIterator.java
   framework/src/com/android/internal/view/{FloatingActionMode,StandaloneActionMode}.java  frameworks/base core/java/com/android/internal/view/

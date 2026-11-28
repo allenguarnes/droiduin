@@ -5841,6 +5841,19 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public boolean isHorizontalScrollBarEnabled() {
         return mHorizontalScrollBar;
     }
+    /**
+     * Hidden AOSP {@code includeForAccessibility()}: whether this view is a node of the
+     * accessibility tree: important for accessibility, or any view when the request asks for
+     * views not important for accessibility too ({@code uiautomator dump}, not compressed).
+     */
+    @droiduin.Internal
+    public boolean includeForAccessibility() {
+        if (mAttachInfo == null) {
+            return false;
+        }
+        return mAttachInfo.includeNotImportantViews || isImportantForAccessibility();
+    }
+
     public boolean isImportantForAccessibility() {
         return ViewAccessibility.isImportant(this);
     }

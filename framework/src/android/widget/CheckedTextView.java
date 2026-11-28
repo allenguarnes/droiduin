@@ -548,6 +548,8 @@ public class CheckedTextView extends TextView implements Checkable {
         requestLayout();
     }
 
-
-
+    @Override
+    public CharSequence getAccessibilityClassName() {
+        return CheckedTextView.class.getName();
+    }
 }
