@@ -107,22 +107,25 @@ public class Compare {
                     + "(?: #\\w+(?: (\\S+?))?)?(?:[ }].*)?$");
 
     /**
-     * The activity's tree: Droiduin's file has one per window (the first is the activity);
-     * Android's one per activity on the display (the last visible one is on top).
+     * The top activity's tree: Droiduin's file has one per window, bottom to top (the topmost
+     * activity window, {@code type=1}, is the one Android dumps; files without types: the
+     * first); Android's one per activity on the display (the last visible one is on top).
      */
     static V parseViews(Path file) throws IOException {
         if (!Files.exists(file)) return null;
+        List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
+        int start = -1;
+        for (int i = 0; i < lines.size(); i++) {
+            String l = lines.get(i);
+            if (l.startsWith("Window ") && (start < 0 || l.endsWith(" type=1"))) start = i;
+        }
+        boolean windows = start >= 0;
         V root = null;
         V shown = null;
         ArrayList<V> stack = new ArrayList<>();
         ArrayList<Integer> indents = new ArrayList<>();
-        boolean windows = false;
-        for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
-            if (line.startsWith("Window ")) {
-                if (windows) break;
-                windows = true;
-                continue;
-            }
+        for (String line : lines.subList(windows ? start + 1 : 0, lines.size())) {
+            if (line.startsWith("Window ")) break;
             Matcher m = VIEW.matcher(line);
             if (!m.matches()) continue;
             int indent = m.group(1).length();

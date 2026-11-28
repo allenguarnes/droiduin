@@ -7,6 +7,7 @@ import android.os.Looper;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.view.WindowManagerGlobal;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -37,11 +38,14 @@ import java.util.concurrent.FutureTask;
  * {@code dumpsys activity top} ("View Hierarchy"): one line per view, indented two spaces per
  * level, {@code class{hash V.E...... ........ left,top-right,bottom #id pkg:id/name}} with
  * the bounds relative to the parent and {@code V}, {@code I} or {@code G} for the visibility.
- * Each window starts with a {@code Window x,y WxH} line (its offset on the screen).</li>
+ * Each window starts with a {@code Window x,y WxH type=N} line (its offset on the screen and
+ * its {@link WindowManager.LayoutParams#type}: activities are {@code TYPE_BASE_APPLICATION}).</li>
  * <li>{@code <name>.a11y.xml}: the accessibility nodes in the format of {@code uiautomator
  * dump} (not compressed: the node tree built with views not important for accessibility too,
  * so every view, children in the node tree's order by location; Compose semantics through the
- * views' {@link AccessibilityNodeProvider}), skipping nodes not visible to the user.</li>
+ * views' {@link AccessibilityNodeProvider}), skipping nodes not visible to the user and
+ * windows that can't take focus (toasts, tooltips, non-focusable popups): {@code uiautomator
+ * dump} has the active window only.</li>
  * </ul>
  * Accessibility is turned on for the dump, as {@code uiautomator} does on Android, so Compose
  * builds its semantics. Then the request file is deleted and {@code I/UiDump: wrote <name>}
@@ -153,12 +157,18 @@ public final class UiDump {
             }
             mPackage = root.getContext().getPackageName();
             root.getLocationOnScreen(loc);
+            WindowManager.LayoutParams lp = root.getLayoutParams() instanceof
+                    WindowManager.LayoutParams p ? p : null;
+            int type = lp != null ? lp.type : WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
+            boolean focusable = lp == null
+                    || (lp.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0;
             mViews.append("Window ").append(loc[0]).append(',').append(loc[1]).append(' ')
-                    .append(root.getWidth()).append('x').append(root.getHeight()).append('\n');
+                    .append(root.getWidth()).append('x').append(root.getHeight())
+                    .append(" type=").append(type).append('\n');
             views(root, 1, root.getResources());
             AttachInfo attachInfo = root.getParent() instanceof ViewRoot vr
                     ? vr.attachInfo() : null;
-            if (root.isShown() && attachInfo != null) {
+            if (root.isShown() && attachInfo != null && focusable) {
                 // Accessibility bounds of a sub-window come out relative to the window, not
                 // the screen: shift them by the window's offset, so the dump says where nodes
                 // are (logged, as it is a difference from Android).

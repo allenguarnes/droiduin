@@ -251,6 +251,16 @@ step_lines() {
 # px <dp>: at the current case's density.
 px() { awk -v v="$1" -v d="$dpi" 'BEGIN { printf "%d", v * d / 160 + 0.5 }'; }
 
+# a11y_dump <file>: uiautomator's dump of the screen, or no file when it fails (it waits for the
+# app to go idle, which an app updating every second, such as a clock, never does). The old
+# dump goes first: it is another app's.
+a11y_dump() {
+    rm -f "$1"
+    adb shell "rm -f /data/local/tmp/fid.xml; uiautomator dump /data/local/tmp/fid.xml" > /dev/null 2>&1 || true
+    adb exec-out cat /data/local/tmp/fid.xml > "$1.tmp" 2> /dev/null || true
+    if grep -q '^<?xml' "$1.tmp" 2> /dev/null; then mv "$1.tmp" "$1"; else rm -f "$1.tmp"; fi
+}
+
 android_side() { # android_side <out>
     out=$1
     display=$(adb shell cmd display get-displays | sed -n 's/^Display id \([0-9]*\): DisplayInfo{"Overlay #1".*/\1/p')
@@ -329,8 +339,7 @@ android_side() { # android_side <out>
             wait) sleep "$(awk -v v="$1" 'BEGIN { print v / 1000 }')" ;;
             tap) adb shell input -d "$display" tap "$(px "$1")" "$(px "$2")" ;;
             tap-id | tap-text)
-                adb shell uiautomator dump /data/local/tmp/fid.xml > /dev/null 2>&1 || true
-                adb exec-out cat /data/local/tmp/fid.xml > "$out/find.xml"
+                a11y_dump "$out/find.xml"
                 xy=$(java tests/fidelity/Compare.java find "$out/find.xml" "${cmd#tap-}" "$rest") &&
                     adb shell input -d "$display" tap $xy ;;
             swipe) adb shell input -d "$display" swipe "$(px "$1")" "$(px "$2")" "$(px "$3")" "$(px "$4")" "${5:-300}" ;;
@@ -343,8 +352,7 @@ android_side() { # android_side <out>
                     on && /View Hierarchy:/ { v = 1; next }
                     on && v && /^      / { print; next }
                     v { v = 0 }' > "$out/$1.android.views.txt"
-                adb shell uiautomator dump /data/local/tmp/fid.xml > /dev/null 2>&1 || true
-                adb exec-out cat /data/local/tmp/fid.xml > "$out/$1.android.a11y.xml" 2> /dev/null || true
+                a11y_dump "$out/$1.android.a11y.xml"
                 ;;
             *) echo "unknown step: $cmd" >&2 ;;
         esac
