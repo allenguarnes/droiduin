@@ -108,7 +108,10 @@ public final class Mpris {
         }
         sArt = art;
         if (art != null) {
-            artDir = new java.io.File(session.context().getCacheDir(), "mpris").getPath();
+            // The desktop reads the file: the host path of the app's cache, not the path the
+            // app sees (/data/user/0/<pkg>).
+            artDir = new java.io.File(android.os.Environment.prefixDataDirectory(),
+                    "data/" + session.context().getPackageName() + "/cache/mpris").getPath();
             artUri = null;
         } else if (artUri != null && !(artUri.startsWith("file:") || artUri.startsWith("http:")
                 || artUri.startsWith("https:"))) {
