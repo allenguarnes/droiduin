@@ -1021,6 +1021,9 @@ public final class Window extends Surface implements FrameSink {
             m.heightPixels = height;
             mResources.updateConfiguration(
                     AppResources.windowConfiguration(mResources.getConfiguration(), m), m);
+            // AOSP ResourcesManager.applyConfigurationToResources: the system's too.
+            Resources.updateSystemConfiguration(mResources.getConfiguration(),
+                    mResources.getDisplayMetrics());
             if (mRoot != null && mConfigurationCallback != null) {
                 mConfigurationCallback.run();
             }
