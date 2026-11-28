@@ -358,6 +358,7 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/graphics/text/LineBreaker.java      frameworks/base graphics/java/android/graphics/text/LineBreaker.java; frameworks/minikin libs/minikin/ GreedyLineBreaker.cpp, OptimalLineBreaker.cpp, LineBreakerUtil.h, MeasuredText.cpp, Hyphenator.cpp; frameworks/base libs/hwui/jni/text/AndroidLineBreakerHelper.h
   crates/droiduin/src/natives/graphics/text/word_breaker.rs frameworks/minikin libs/minikin/ WordBreaker.cpp, LineBreakerUtil.h, Locale.cpp, LocaleListCache.cpp
   crates/droiduin/src/natives/graphics/text/hyphenator.rs   frameworks/minikin rust/hyphenator.rs, libs/minikin/HyphenatorMap.cpp, LineBreakerUtil.cpp; frameworks/base core/jni/android_text_Hyphenator.cpp
+  framework/src/android/content/res/StringBlock.java       frameworks/base core/java/android/content/res/StringBlock.java (applyStyles)
   framework/src/android/widget/{Editor,EditorTouchState,SelectionActionModeHelper}.java  frameworks/base core/java/android/widget/ (Editor: cursor, selection and insertion)
   framework/src/android/text/method/WordIterator.java       frameworks/base core/java/android/text/method/WordIterator.java
   framework/src/com/android/internal/view/{FloatingActionMode,StandaloneActionMode}.java  frameworks/base core/java/com/android/internal/view/
