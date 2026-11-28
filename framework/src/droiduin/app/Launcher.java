@@ -373,11 +373,11 @@ public final class Launcher {
      */
     void applySettings(boolean assets) {
         android.content.res.Resources res = mResources.get();
-        res.updateConfiguration(droiduin.res.AppResources.configuration(res.getDisplayMetrics()),
-                null);
+        android.content.res.Configuration system =
+                droiduin.res.AppResources.configuration(res.getDisplayMetrics());
+        res.updateConfiguration(system, null);
         // AOSP ResourcesManager.applyConfigurationToResources: the system's too.
-        android.content.res.Resources.updateSystemConfiguration(res.getConfiguration(),
-                res.getDisplayMetrics());
+        android.content.res.Resources.updateSystemConfiguration(system, res.getDisplayMetrics());
         onConfigurationChanged(assets ? android.content.pm.ActivityInfo.CONFIG_ASSETS_PATHS : 0);
     }
 

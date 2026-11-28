@@ -67,10 +67,15 @@ public final class AppResources {
 
     private static final String SPLIT_PREFIX = "split_";
 
-    /** framework-res alone ({@code Resources.getSystem()}) with these metrics and config. */
-    public static Resources loadSystem(String frameworkResPath, DisplayMetrics metrics,
-            Configuration config) throws IOException {
-        return new Resources(AssetManager.openApks(frameworkResPath), metrics, config);
+    /**
+     * framework-res alone ({@code Resources.getSystem()}) with these metrics and the system's
+     * configuration for them ({@link #configuration}: never what the app set on its own
+     * Resources, such as a locale of its choosing).
+     */
+    public static Resources loadSystem(String frameworkResPath, DisplayMetrics metrics)
+            throws IOException {
+        return new Resources(AssetManager.openApks(frameworkResPath), metrics,
+                configuration(metrics));
     }
 
     /**
