@@ -174,6 +174,8 @@ fn main() {
         Some("microg") => microg::run(&args[1..]),
         // Internal: the sandbox host runs it when an app's encoder cache is stale.
         Some("media-codecs") => ffmpeg::encoder_cache::run(&args[1..]),
+        // Internal: the hub's "Open supported files".
+        Some("open-files") => install::open_files(&args[1..]),
         Some("pinned-shortcuts") => pinned_shortcuts::run(&args[1..]),
         // Internal: run confined for images an app hands the host.
         Some("reencode-png") => icons::reencode_main(&args[1..]),

@@ -125,6 +125,8 @@ pub struct AppsPage {
     languages: Vec<String>,
     /// Its domains and the other apps', for its Open by default section.
     links: crate::open_by_default::Links,
+    /// The file types it opens, for its "Open supported files".
+    files: crate::open_by_default::Files,
     /// Its shortcuts in the app menu.
     pinned: Vec<crate::pinned_shortcuts::Pinned>,
     search: Entity<InputState>,
@@ -198,6 +200,7 @@ impl AppsPage {
             access: settings::AccessLog::default(),
             languages: Vec::new(),
             links: Default::default(),
+            files: Default::default(),
             pinned: Vec::new(),
             prefix,
             search,
@@ -260,6 +263,7 @@ impl AppsPage {
             .unwrap_or_default();
         self.languages = crate::language::supported(&self.prefix.app_dir(package));
         self.read_links(package);
+        self.files = crate::open_by_default::Files::read(package, None);
         self.pinned = crate::pinned_shortcuts::read(package);
         cx.notify();
     }
@@ -1156,13 +1160,19 @@ impl AppsPage {
         })
         // Add-ons too: an add-on's activities open links.
         .children({
-            let package = p.name.clone();
+            let (package, owned) = (p.name.clone(), p.name.clone());
             crate::open_by_default::section(
                 &self.prefs,
                 &p.name,
                 &self.links,
+                &self.files,
                 &self.packages,
                 cx.listener(move |this, _, _, cx| this.check_links(&package, cx)),
+                cx.listener(move |this, on: &bool, _, cx| {
+                    eprintln!("hub: {owned} open supported files = {on}");
+                    this.files = crate::open_by_default::Files::read(&owned, Some(*on));
+                    cx.notify();
+                }),
                 cx,
             )
         })

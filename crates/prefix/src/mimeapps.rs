@@ -128,20 +128,35 @@ impl Dirs {
     /// The first program that opens `mime` and that `takes` accepts, as [`Dirs::has_handler`]
     /// looks: defaults and associations in lookup order, then the entries claiming it.
     pub fn handler(&self, mime: &str, takes: impl Fn(&str) -> bool) -> Option<String> {
-        let associated = self.lists().iter().find_map(|list| {
+        self.associated(mime, &takes)
+            .or_else(|| self.entry_claiming(&[mime], &takes))
+    }
+
+    /// Whether a program other than desktop file id `except` opens any of `mimes`, as
+    /// [`Dirs::has_handler`] looks, reading the installed entries once.
+    pub fn handles_any(&self, mimes: &[&str], except: &str) -> bool {
+        let takes = |id: &str| id != except;
+        mimes.iter().any(|m| self.associated(m, &takes).is_some())
+            || self.entry_claiming(mimes, &takes).is_some()
+    }
+
+    /// The first installed program that mimeapps.list makes the default for `mime` or
+    /// associates with it, and that `takes` accepts, in lookup order.
+    fn associated(&self, mime: &str, takes: &impl Fn(&str) -> bool) -> Option<String> {
+        self.lists().iter().find_map(|list| {
             let text = fs::read_to_string(list).ok()?;
             ["Default Applications", "Added Associations"]
                 .into_iter()
                 .flat_map(|group| listed(&text, group, mime).collect::<Vec<_>>())
                 .find(|id| self.entry(id).is_some() && takes(id))
                 .map(str::to_owned)
-        });
-        associated.or_else(|| self.entry_claiming(mime, &takes))
+        })
     }
 
-    /// An installed entry that `takes` accepts and lists `mime` in its `MimeType=`: each
-    /// desktop file id once, the first data directory's (a `Hidden=true` one hides the id).
-    fn entry_claiming(&self, mime: &str, takes: &impl Fn(&str) -> bool) -> Option<String> {
+    /// An installed entry that `takes` accepts and lists one of `mimes` in its `MimeType=`:
+    /// each desktop file id once, the first data directory's (a `Hidden=true` one hides the
+    /// id).
+    fn entry_claiming(&self, mimes: &[&str], takes: &impl Fn(&str) -> bool) -> Option<String> {
         let mut seen = HashSet::new();
         let mut stack: Vec<(PathBuf, String)> = std::iter::once(&self.data_home)
             .chain(&self.data_dirs)
@@ -170,7 +185,7 @@ impl Dirs {
                     continue;
                 };
                 if entry_value(&text, "Hidden") != Some("true")
-                    && entry_types(&text).any(|t| t == mime)
+                    && entry_types(&text).any(|t| mimes.contains(&t))
                     && takes(&id)
                 {
                     return Some(id);
@@ -456,5 +471,8 @@ mod tests {
             Some("self.desktop")
         );
         assert_eq!(dirs.app_exec("plain.desktop"), None);
+        assert!(dirs.handles_any(&["text/html", MIME], "self.desktop"));
+        assert!(!dirs.handles_any(&["text/html", "text/plain"], "self.desktop"));
+        assert!(dirs.handles_any(&["text/plain"], "other.desktop"));
     }
 }

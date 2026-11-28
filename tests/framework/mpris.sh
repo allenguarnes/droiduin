@@ -142,6 +142,13 @@ expect trackid "$meta" 'string "mpris:trackid" variant object path "/org/droidui
 art=$(echo "$meta" | sed -n 's/.*"mpris:artUrl" variant string "file:\/\/\([^"]*\)".*/\1/p')
 [ -n "$art" ] && [ -s "$art" ] || fail "art file missing: $meta"
 expect art-png "$(head -c 4 "$art" | od -An -c | tr -d ' ')" 'PNG'
+# Sandboxed, the shell gets the host's re-encoded copy, outside anything the app can write,
+# and the app's own cached PNG is gone.
+if ! grep -q 'not sandboxed on this system' "$root/app.log"; then
+    case $art in *"/$root/prefix/"*) fail "art is in the app's files: $art" ;; esac
+    staged=$root/prefix/data/data/com.example.mediasession/cache/mpris
+    [ -z "$(ls -A "$staged" 2> /dev/null)" ] || fail "app's art left: $(ls "$staged")"
+fi
 caps=$(send --dest=$name /org/mpris/MediaPlayer2 org.freedesktop.DBus.Properties.GetAll \
     string:org.mpris.MediaPlayer2.Player | tr -s ' \n' ' ')
 expect CanPause "$caps" 'string "CanPause" variant boolean true'

@@ -11,6 +11,11 @@
 //! snapshots, and turns player method calls into [`Command`]s for the framework. The name
 //! goes with the connection when the process exits.
 //!
+//! The desktop shell decodes the artwork file it is given. In the sandbox that is never a
+//! file the app can write: the app's cached PNG is decoded and encoded again in a confined
+//! process by its sandbox host, once per artwork ([`host_art`]), into the per-run dir; and a
+//! `file:` art URL of the app's own is dropped.
+//!
 //! Spec: <https://specifications.freedesktop.org/mpris-spec/latest/>.
 
 use std::{
@@ -229,6 +234,13 @@ fn update(
     };
     if let Some((_, path)) = &exported.art {
         snapshot.art_url = Some(file_url(path));
+    } else if crate::sandbox::host_socket().is_some()
+        && snapshot
+            .art_url
+            .as_deref()
+            .is_some_and(|u| u.starts_with("file:"))
+    {
+        snapshot.art_url = None;
     }
     let previous = std::mem::replace(&mut exported.snapshot, snapshot);
     let now = now_ms();
@@ -283,7 +295,8 @@ fn withdraw(conn: &mut Connection, exported: &mut Exported) -> io::Result<()> {
     }
 }
 
-/// Writes the art as `art-<generation>.png` in its directory.
+/// Writes the art as `art-<generation>.png` in its directory; in the sandbox, the file the
+/// desktop gets is the host's copy of it ([`host_art`]), and this one goes.
 fn cache_art(art: &Art) -> io::Result<PathBuf> {
     use skia_safe::{AlphaType, ColorType, Data, EncodedImageFormat, ImageInfo, images};
     let height = art.argb.len() as i32 / art.width.max(1);
@@ -301,6 +314,45 @@ fn cache_art(art: &Art) -> io::Result<PathBuf> {
     fs::create_dir_all(&art.dir)?;
     let path = art.dir.join(format!("art-{}.png", art.generation));
     fs::File::create(&path)?.write_all(png.as_bytes())?;
+    if crate::sandbox::host_socket().is_none() {
+        return Ok(path);
+    }
+    let copy = crate::sandbox::request_values(&["mpris-art", &art.generation.to_string()], false);
+    let _ = fs::remove_file(&path);
+    copy?
+        .into_iter()
+        .next()
+        .map(PathBuf::from)
+        .ok_or_else(|| io::Error::other("no artwork path"))
+}
+
+/// `mpris-art <generation>` of the sandbox host: the app's `art-<generation>.png` (where
+/// [`cache_art`] writes it, `cache/mpris` in its data dir), decoded and encoded again in a
+/// confined process (`icons::reencode`) into `mpris/` of the per-run dir `run_dir`, which
+/// the app can't write, in place of the previous one. The path of that copy.
+pub(crate) fn host_art(
+    prefix: &prefix::Prefix,
+    package: &str,
+    run_dir: &Path,
+    generation: &str,
+) -> io::Result<PathBuf> {
+    let generation: u32 = generation
+        .parse()
+        .map_err(|_| io::Error::other("bad artwork generation"))?;
+    let data_dir = prefix.data_dir(package);
+    let own = data_dir.canonicalize()?;
+    let staged = data_dir.join(format!("cache/mpris/art-{generation}.png"));
+    let png = crate::pinned_shortcuts::own_png(&own, &staged)
+        .and_then(|png| crate::icons::reencode(&[png]))
+        .and_then(|mut pngs| pngs.pop())
+        .ok_or_else(|| io::Error::other("artwork is not a PNG of the app's own"))?;
+    let dir = run_dir.join("mpris");
+    fs::create_dir_all(&dir)?;
+    for e in fs::read_dir(&dir)?.flatten() {
+        let _ = fs::remove_file(e.path());
+    }
+    let path = dir.join(format!("art-{generation}.png"));
+    fs::write(&path, png)?;
     Ok(path)
 }
 

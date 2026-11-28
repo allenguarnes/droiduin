@@ -12,6 +12,13 @@
 //!
 //! Spec: AOSP `packages/apps/Settings/src/com/android/settings/applications/intentpicker/`
 //! (`AppLaunchSettings`, `SupportedLinkWrapper`).
+//!
+//! It also has the app's "Open supported files" switch: whether its desktop entry lists the
+//! file types it opens, so the desktop can offer it for them (`droiduin open-files`, which
+//! keeps the choice in `permissions.toml`; unset, it is on only while no other program on
+//! the desktop opens any of them).
+
+use std::process::{Command, Stdio};
 
 use gpui::{App, ClickEvent, Entity, ParentElement as _, SharedString, Window};
 use gpui_component::{
@@ -47,6 +54,55 @@ impl Links {
                 .map(|p| (p.name.clone(), Domains::read(&prefix.app_dir(&p.name))))
                 .collect(),
         }
+    }
+}
+
+/// The file types the open app opens and whether its desktop entry lists them, read when
+/// its page opens and after a change.
+#[derive(Debug, Default, PartialEq)]
+pub struct Files {
+    on: bool,
+    types: Vec<String>,
+}
+
+impl Files {
+    /// `package`'s, from `droiduin open-files`, which with `set` stores the user's choice and
+    /// rewrites the entry first; none when it fails.
+    pub fn read(package: &str, set: Option<bool>) -> Files {
+        let mut cmd = Command::new(crate::paths::droiduin());
+        cmd.args(["open-files", package]);
+        if let Some(on) = set {
+            cmd.arg(if on { "on" } else { "off" });
+        }
+        match cmd.stdin(Stdio::null()).stderr(Stdio::null()).output() {
+            Ok(out) if out.status.success() => Files::parse(&String::from_utf8_lossy(&out.stdout)),
+            Ok(out) => {
+                eprintln!("hub: {package}: open files: {}", out.status);
+                Files::default()
+            }
+            Err(e) => {
+                eprintln!("hub: {package}: open files: {e}");
+                Files::default()
+            }
+        }
+    }
+
+    fn parse(text: &str) -> Files {
+        let mut lines = text.lines();
+        Files {
+            on: lines.next() == Some("on"),
+            types: lines.filter(|l| !l.is_empty()).map(str::to_owned).collect(),
+        }
+    }
+
+    /// The types for a row's description: the first few, then how many more.
+    fn shown(&self) -> String {
+        const SHOWN: usize = 4;
+        let mut text = self.types[..self.types.len().min(SHOWN)].join(", ");
+        if self.types.len() > SHOWN {
+            text.push_str(&format!(" and {} more", self.types.len() - SHOWN));
+        }
+        text
     }
 }
 
@@ -115,18 +171,57 @@ fn note(h: &Host, label: impl Fn(&str) -> String) -> String {
     }
 }
 
-/// `package`'s Open by default section; nothing when it declares no web domains.
-/// `on_check` runs "Check again".
+/// `package`'s "Open supported files" row; nothing when it opens no file types. `on_change`
+/// runs when the switch changes.
+fn files_row(
+    package: &str,
+    files: &Files,
+    on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+) -> Option<Row> {
+    if files.types.is_empty() {
+        return None;
+    }
+    const OPEN: &str = "Open supported files";
+    let description = match files.on {
+        true => format!(
+            "Your desktop can offer it for {}; files still open in the app you choose there.",
+            files.shown()
+        ),
+        false => format!("Your desktop doesn't offer it for {}.", files.shown()),
+    };
+    Some(
+        Row::new(OPEN).description(description).control(
+            Switch::new(SharedString::from(format!("open-files-{package}")))
+                .checked(files.on)
+                .accessibility_label(OPEN)
+                .on_click(on_change),
+        ),
+    )
+}
+
+/// `package`'s Open by default section; nothing when it declares no web domains and opens
+/// no file types. `on_check` runs "Check again", `on_files` changes "Open supported files".
+#[allow(clippy::too_many_arguments)]
 pub fn section(
     prefs: &Entity<Prefs>,
     package: &str,
     links: &Links,
+    files: &Files,
     packages: &[Package],
     on_check: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_files: impl Fn(&bool, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> Option<gpui::Div> {
+    let files_row = files_row(package, files, on_files);
     if links.own.entries.is_empty() {
-        return None;
+        return files_row.map(|row| {
+            ui::section(
+                "Open by default",
+                "Files from your desktop's file manager and other programs.",
+                cx,
+            )
+            .child(Card::new().child(row))
+        });
     }
     const OPEN: &str = "Open supported links";
     let perms = prefs.read(cx).permissions();
@@ -199,7 +294,13 @@ pub fn section(
              you can also choose it for a domain no app is verified for.",
             cx,
         )
-        .child(Card::new().child(switch).children(rows).child(check)),
+        .child(
+            Card::new()
+                .child(switch)
+                .children(rows)
+                .child(check)
+                .children(files_row),
+        ),
     )
 }
 
@@ -281,6 +382,17 @@ mod tests {
             "Not verified: the site hasn't answered yet."
         );
         assert!(note(&got[3], label).ends_with("Opens in OLD, verified for it."));
+    }
+
+    #[test]
+    fn files_parse_and_show() {
+        assert_eq!(Files::parse(""), Files::default());
+        let files = Files::parse("on\na/1\na/2\na/3\na/4\na/5\na/6\n");
+        assert!(files.on);
+        assert_eq!(files.shown(), "a/1, a/2, a/3, a/4 and 2 more");
+        let files = Files::parse("off\ntext/plain\n");
+        assert!(!files.on);
+        assert_eq!(files.shown(), "text/plain");
     }
 
     #[test]

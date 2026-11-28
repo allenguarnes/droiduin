@@ -37,6 +37,7 @@
 //! full_logs_until = "1800000000"
 //! open_links = "false"
 //! link_hosts = "example.com,*.example.org"
+//! open_files = "false"
 //! ```
 //!
 //! Permissions are handled per [`Group`], AOSP's runtime permission groups
@@ -63,7 +64,9 @@
 //! launch. `open_links` and `link_hosts` are the app's "Open by default" choices (Android's
 //! `DomainVerificationUserState`): `open_links = "false"` stops it from opening web links at
 //! all (`isLinkHandlingAllowed`), and `link_hosts` are the declared web hosts the user lets it
-//! open without verification (`DOMAIN_STATE_SELECTED`). Quoted keys
+//! open without verification (`DOMAIN_STATE_SELECTED`). `open_files` is its "Open supported
+//! files" switch: whether its desktop entry lists the file types it opens; unset, `droiduin`
+//! decides from the desktop's other handlers when it writes the entry. Quoted keys
 //! starting with `/` in an app's table are the files and folders it keeps from the file
 //! chooser ([`crate::documents`]).
 //!
@@ -420,6 +423,9 @@ pub struct AppPermissions {
     pub links_off: bool,
     /// The web hosts the user chose it for ("Open by default"), lower case.
     pub link_hosts: Vec<String>,
+    /// "Open supported files": its desktop entry lists the file types it opens. `None`: the
+    /// user hasn't chosen (`droiduin` decides).
+    pub open_files: Option<bool>,
 }
 
 /// The runtime permissions of one prefix.
@@ -521,6 +527,16 @@ impl Permissions {
     /// Turns `package`'s "Open supported links" on or off.
     pub fn set_open_links(&mut self, package: &str, on: bool) {
         self.apps.entry(package.to_owned()).or_default().links_off = !on;
+    }
+
+    /// `package`'s "Open supported files" choice, if the user made one.
+    pub fn open_files(&self, package: &str) -> Option<bool> {
+        self.apps.get(package).and_then(|a| a.open_files)
+    }
+
+    /// Sets `package`'s "Open supported files".
+    pub fn set_open_files(&mut self, package: &str, on: bool) {
+        self.apps.entry(package.to_owned()).or_default().open_files = Some(on);
     }
 
     /// Chooses `package` for web links of `host` (lower case), or no longer. A host is
@@ -709,6 +725,8 @@ impl Permissions {
                         app.full_logs_until = value.parse().ok();
                     } else if key == "open_links" {
                         app.links_off = value == "false";
+                    } else if key == "open_files" {
+                        app.open_files = Some(value == "true");
                     } else if key == "link_hosts" {
                         app.link_hosts = value
                             .split(',')
@@ -810,6 +828,7 @@ impl Permissions {
                 && app.full_logs_until.is_none()
                 && !app.links_off
                 && app.link_hosts.is_empty()
+                && app.open_files.is_none()
             {
                 continue;
             }
@@ -850,6 +869,9 @@ impl Permissions {
             }
             if !app.link_hosts.is_empty() {
                 let _ = writeln!(out, "link_hosts = \"{}\"", app.link_hosts.join(","));
+            }
+            if let Some(on) = app.open_files {
+                let _ = writeln!(out, "open_files = \"{on}\"");
             }
             for d in &app.documents {
                 push_quoted(&mut out, &d.path.to_string_lossy());
@@ -1441,6 +1463,10 @@ mod tests {
         assert_eq!(p.link_handling("b"), (false, &["x.example".to_owned()][..]));
         p.set_open_links("b", true);
         assert!(p.link_handling("b").0);
+        assert_eq!(p.open_files("b"), None);
+        p.set_open_files("b", false);
+        let again = Permissions::parse(&p.format());
+        assert_eq!(again.open_files("b"), Some(false));
     }
 
     #[test]

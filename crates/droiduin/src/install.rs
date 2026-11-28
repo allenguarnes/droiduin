@@ -39,6 +39,9 @@
 //! shortcuts change) rewrites an installed app's desktop entry, if it has one, and the
 //! entries of its pinned shortcuts (`crate::pinned_shortcuts`).
 //!
+//! `droiduin open-files <pkg> [on|off]` (internal: the hub) shows or sets whether the app's
+//! desktop entry lists the file types it opens (`desktop::opens_files`).
+//!
 //! `droiduin translate-installed <pkg>` (internal: `setup` runs it for microG's packages)
 //! translates an installed package's code again unless current, as an install does: other
 //! apps load microG's code (Google's dynamite modules) from that one translation, so a
@@ -338,6 +341,18 @@ fn entry_text(
     base: &Path,
 ) -> Result<String> {
     let package = &manifest.package;
+    let choice = settings::Permissions::load(&settings::permissions_path(&prefix.root))
+        .unwrap_or_default()
+        .open_files(package);
+    let handlers: Vec<String> = match desktop::opens_files(package, &manifest.handlers, choice) {
+        true => manifest.handlers.clone(),
+        false => manifest
+            .handlers
+            .iter()
+            .filter(|h| h.starts_with("x-scheme-handler/"))
+            .cloned()
+            .collect(),
+    };
     let mut exec = desktop::launcher(&crate::self_exe()?)?;
     exec.extend(["run".to_owned(), "--log".to_owned(), package.clone()]);
     let found = shortcuts::all(base, manifest, &prefix.data_dir(package));
@@ -365,7 +380,7 @@ fn entry_text(
         label,
         exec: &exec,
         category: manifest.category,
-        handlers: &manifest.handlers,
+        handlers: &handlers,
         actions: &actions,
     }
     .format())
@@ -400,6 +415,40 @@ pub fn desktop_entry(args: &[String]) -> Result<()> {
         desktop::write_entry(&path, &text)?;
     }
     crate::pinned_shortcuts::sync(&data_home, package, &prefix.data_dir(package))
+}
+
+/// `droiduin open-files <pkg> [on|off]` (internal: the hub's "Open supported files"): prints
+/// whether the app's desktop entry lists its file types (`on` or `off`), then the types, one
+/// per line; with `on` or `off`, stores the user's choice first and rewrites the entry.
+pub fn open_files(args: &[String]) -> Result<()> {
+    let (package, set) = match args {
+        [p] => (p, None),
+        [p, on] if on == "on" => (p, Some(true)),
+        [p, off] if off == "off" => (p, Some(false)),
+        _ => return Err(USAGE.into()),
+    };
+    if !manifest::is_valid_package(package) {
+        return Err(format!("invalid package name {package:?}").into());
+    }
+    let prefix = Prefix::from_env()?;
+    let installed = packages::read(&prefix.packages_list())?
+        .into_iter()
+        .find(|p| &p.name == package)
+        .ok_or_else(|| format!("{package} is not installed"))?;
+    let permissions = settings::permissions_path(&prefix.root);
+    if let Some(on) = set {
+        settings::update_permissions(&permissions, |p| p.set_open_files(package, on))?;
+        desktop_entry(std::slice::from_ref(package))?;
+        desktop::refresh(&desktop::data_home()?);
+    }
+    let manifest = Manifest::read(Path::new(&installed.apk))?;
+    let choice = settings::Permissions::load(&permissions)?.open_files(package);
+    let on = desktop::opens_files(package, &manifest.handlers, choice);
+    println!("{}", if on { "on" } else { "off" });
+    for t in desktop::file_types(&manifest.handlers) {
+        println!("{t}");
+    }
+    Ok(())
 }
 
 /// `droiduin translate-installed <package>`: see the module doc.
