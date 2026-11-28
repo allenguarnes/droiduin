@@ -6,8 +6,9 @@ import android.graphics.Rect;
 /**
  * Text measured per style run: each run's advances come from its paint as one directional run
  * ({@code Paint.getTextRunAdvances}), a cluster's advance on its first char; a replacement run
- * puts its whole width on its first char. Hyphenation and line-break settings are kept but not
- * used, and no layout is cached: {@code Canvas.drawTextRun} reshapes (from its cache).
+ * puts its whole width on its first char. The runs' line-break settings and whether to
+ * hyphenate are kept for {@link LineBreaker}; no layout is cached: {@code Canvas.drawTextRun}
+ * reshapes (from its cache).
  */
 public class MeasuredText {
     private final char[] mChars;
@@ -15,12 +16,39 @@ public class MeasuredText {
     /** Per run: its end offset and paint (null for a replacement run). */
     private final int[] mRunEnds;
     private final Paint[] mRunPaints;
+    /** Each run's line break style and word style {@code << 4} ({@link LineBreaker}). */
+    private final int[] mRunConfigs;
+    private final boolean mComputeHyphenation;
 
-    private MeasuredText(char[] chars, float[] widths, int[] runEnds, Paint[] runPaints) {
+    private MeasuredText(char[] chars, float[] widths, int[] runEnds, Paint[] runPaints,
+            int[] runConfigs, boolean computeHyphenation) {
         mChars = chars;
         mWidths = widths;
         mRunEnds = runEnds;
         mRunPaints = runPaints;
+        mRunConfigs = runConfigs;
+        mComputeHyphenation = computeHyphenation;
+    }
+
+    float[] widths() {
+        return mWidths;
+    }
+
+    int[] runEnds() {
+        return mRunEnds;
+    }
+
+    /** Each run's paint, null for a replacement run. */
+    Paint[] runPaints() {
+        return mRunPaints;
+    }
+
+    int[] runConfigs() {
+        return mRunConfigs;
+    }
+
+    boolean computesHyphenation() {
+        return mComputeHyphenation;
     }
 
     /** The measured characters; for {@code Canvas.drawTextRun}. */
@@ -117,7 +145,9 @@ public class MeasuredText {
         private final float[] mWidths;
         private int[] mRunEnds = new int[4];
         private Paint[] mRunPaints = new Paint[4];
+        private int[] mRunConfigs = new int[4];
         private int mRuns;
+        private boolean mComputeHyphenation;
         private int mOffset;
         private boolean mBuilt;
 
@@ -133,6 +163,10 @@ public class MeasuredText {
         }
 
         private void append(Paint paint, int length) {
+            append(paint, null, length);
+        }
+
+        private void append(Paint paint, LineBreakConfig config, int length) {
             if (mBuilt) {
                 throw new IllegalStateException("Builder can not be reused.");
             }
@@ -142,9 +176,12 @@ public class MeasuredText {
             if (mRuns == mRunEnds.length) {
                 mRunEnds = java.util.Arrays.copyOf(mRunEnds, mRuns * 2);
                 mRunPaints = java.util.Arrays.copyOf(mRunPaints, mRuns * 2);
+                mRunConfigs = java.util.Arrays.copyOf(mRunConfigs, mRuns * 2);
             }
             mOffset += length;
             mRunEnds[mRuns] = mOffset;
+            mRunConfigs[mRuns] = LineBreakConfig.getResolvedLineBreakStyle(config)
+                    | LineBreakConfig.getResolvedLineBreakWordStyle(config) << 4;
             mRunPaints[mRuns++] = paint == null ? null : new Paint(paint);
         }
 
@@ -158,7 +195,11 @@ public class MeasuredText {
 
         public Builder appendStyleRun(Paint paint, LineBreakConfig lineBreakConfig, int length,
                 boolean isRtl) {
-            return appendStyleRun(paint, length, isRtl);
+            java.util.Objects.requireNonNull(paint, "paint cannot be null");
+            int start = mOffset;
+            append(paint, lineBreakConfig, length);
+            paint.getTextRunAdvances(mText, start, length, start, length, isRtl, mWidths, start);
+            return this;
         }
 
         public Builder appendReplacementRun(Paint paint, int length, float width) {
@@ -174,6 +215,7 @@ public class MeasuredText {
 
         @Deprecated
         public Builder setComputeHyphenation(boolean computeHyphenation) {
+            mComputeHyphenation = computeHyphenation;
             return this;
         }
 
@@ -181,6 +223,7 @@ public class MeasuredText {
             if (mode < HYPHENATION_MODE_NONE || mode > HYPHENATION_MODE_FAST) {
                 throw new IllegalArgumentException("Unknown hyphenation mode: " + mode);
             }
+            mComputeHyphenation = mode != HYPHENATION_MODE_NONE;
             return this;
         }
 
@@ -197,7 +240,8 @@ public class MeasuredText {
             }
             mBuilt = true;
             return new MeasuredText(mText, mWidths, java.util.Arrays.copyOf(mRunEnds, mRuns),
-                    java.util.Arrays.copyOf(mRunPaints, mRuns));
+                    java.util.Arrays.copyOf(mRunPaints, mRuns),
+                    java.util.Arrays.copyOf(mRunConfigs, mRuns), mComputeHyphenation);
         }
     }
 }

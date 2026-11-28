@@ -523,6 +523,15 @@ public class Paint {
         return mHinting == HINTING_OFF ? mFlags | LINEAR_TEXT_FLAG : mFlags;
     }
 
+    /**
+     * The native id of this paint's text style extras (features, locales, word spacing), for
+     * the line breaker's locale.
+     */
+    @droiduin.Internal
+    public int textStyleId() {
+        return textStyle();
+    }
+
     /** The native id of the text style extras, computed on first use after a change. */
     private int textStyle() {
         if (mFeatures < 0) {

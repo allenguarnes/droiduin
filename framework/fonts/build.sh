@@ -17,6 +17,14 @@
 # copied alongside. Files are fetched one by one through gitiles (?format=TEXT, base64), four
 # at a time, which is far smaller than the repositories' archives, and kept until removed.
 # About 49 MB (Noto Sans CJK 32 MB of it).
+#
+# Also the hyphenation patterns Android ships in /system/usr/hyphen-data, into
+# $out/hyphen-data/: external/hyphenation-patterns' TeX-format sources (hyph-*.pat.txt,
+# .chr.txt, .hyp.txt) compiled to minikin's binary .hyb files by minikin's
+# tools/mk_hyb_file.py (needs python3; without it hyphenation only breaks at soft hyphens),
+# each with its license (hyph-*.lic.txt). Only the permissively licensed patterns (MIT, BSD,
+# Unicode, Unlicense and similar); the LGPL and MPL ones (hu, hy, lv, ru, sv) are left out.
+# About 1.6 MB.
 set -eu
 cd "$(dirname "$0")/../.."
 tag=android-15.0.0_r36
@@ -194,7 +202,7 @@ N notoserifyezidi/NotoSerifYezidi-VF.ttf NotoSerifYezidi-VF.ttf
 '
 
 mkdir -p "$out"
-fetch() { # project path name
+fetch() { # project path name (fails at once if path does not exist)
     [ -s "$out/$3" ] && return 0
     case $1 in
         N) project=platform/external/noto-fonts ;;
@@ -202,8 +210,11 @@ fetch() { # project path name
         *) project=$1 ;;
     esac
     i=0
-    until curl -sSfL --retry 5 -o "$out/$3.b64" \
-        "https://android.googlesource.com/$project/+/refs/tags/$tag/$2?format=TEXT"; do
+    until code=$(curl -sSL --retry 5 -o "$out/$3.b64" -w '%{http_code}' \
+        "https://android.googlesource.com/$project/+/refs/tags/$tag/$2?format=TEXT") \
+        && [ "$code" = 200 ]; do
+        # Not there: no use retrying.
+        [ "$code" = 404 ] && { rm -f "$out/$3.b64"; return 1; }
         i=$((i + 1))
         [ $i -lt 5 ] || { echo "fonts: could not fetch $2" >&2; return 1; }
         sleep $((i * 5))
@@ -223,4 +234,85 @@ missing=$(echo "$files" | while read -r project path name; do
     [ -z "$project" ] || [ -s "$out/$name" ] || echo "$name"
 done)
 [ -z "$missing" ] || { echo "fonts: missing" $missing >&2; exit 1; }
+
+# Hyphenation patterns: locale and its directory in platform/external/hyphenation-patterns.
+patterns='
+af rekenaar/af
+as TeX/as
+be TeX/be
+bg TeX/bg
+bn TeX/bn
+cs tensojka/cs
+cu TeX/cu
+cy TeX/cy
+da TeX/da
+de-1901 TeX/de
+de-1996 TeX/de
+de-ch-1901 TeX/de
+el TeX/el
+en-gb TeX/en-GB
+en-us TeX/en-US
+es TeX/es
+et TeX/et
+eu TeX/eu
+fr TeX/fr
+ga TeX/ga
+gl TeX/gl
+gu TeX/gu
+hi TeX/hi
+hr TeX/hr
+it TeX/it
+ka TeX/ka
+kn TeX/kn
+la TeX/la
+lt TeX/lt
+ml TeX/ml
+mn-cyrl TeX/mn
+mr TeX/mr
+mul-ethi TeX/am
+nb TeX/nb
+nl OpenTaal/nl
+nn TeX/nn
+or TeX/or
+pa TeX/pa
+pl TeX/pl
+pt TeX/pt
+sk TeX/sk
+sl TeX/sl
+ta TeX/ta
+te TeX/te
+tk TeX/tk
+uk TeX/uk
+und-ethi TeX/Ethi
+'
+hyph=$out/hyphen-data
+src=target/framework/hyphen-src
+if ! command -v python3 > /dev/null; then
+    echo "fonts: no python3, hyphenation patterns left out" >&2
+else
+    mkdir -p "$hyph" "$src"
+    fetch platform/frameworks/minikin tools/mk_hyb_file.py ../hyphen-src/mk_hyb_file.py
+    echo "$patterns" | while read -r loc dir; do
+        [ -n "$loc" ] || continue
+        [ -s "$hyph/hyph-$loc.hyb" ] && [ -s "$hyph/hyph-$loc.lic.txt" ] && continue
+        (
+            p=platform/external/hyphenation-patterns
+            for ext in pat chr lic; do
+                fetch $p "$dir/hyph-$loc.$ext.txt" "../hyphen-src/hyph-$loc.$ext.txt" || exit 1
+            done
+            # Not every locale has exceptions.
+            fetch $p "$dir/hyph-$loc.hyp.txt" "../hyphen-src/hyph-$loc.hyp.txt" 2> /dev/null \
+                || : > "$src/hyph-$loc.hyp.txt"
+            python3 -I "$src/mk_hyb_file.py" "$src/hyph-$loc.pat.txt" "$hyph/hyph-$loc.hyb.tmp" \
+                && mv "$hyph/hyph-$loc.hyb.tmp" "$hyph/hyph-$loc.hyb" \
+                && cp "$src/hyph-$loc.lic.txt" "$hyph/"
+        ) &
+        while [ "$(jobs -p | wc -l)" -ge 4 ]; do sleep 0.2; done
+    done
+    wait
+    missing=$(echo "$patterns" | while read -r loc dir; do
+        [ -z "$loc" ] || [ -s "$hyph/hyph-$loc.hyb" ] || echo "$loc"
+    done)
+    [ -z "$missing" ] || { echo "fonts: hyphenation patterns missing for" $missing >&2; exit 1; }
+fi
 echo "$out: $(ls "$out" | wc -l) files, $(du -sh "$out" | cut -f1)"

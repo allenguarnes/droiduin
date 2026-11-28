@@ -206,7 +206,18 @@ public abstract class Layout {
         int es = getEllipsisStart(line);
         tl.set(mPaint, mText, start, end, getParagraphDirection(line), getLineDirections(line),
                 hasTab, hasTab ? tabStops(start, end) : null, es, es + getEllipsisCount(line));
+        tl.setHyphenEdits(getStartHyphenEdit(line), getEndHyphenEdit(line));
         return tl;
+    }
+
+    /** The hyphen edit at the start of {@code line} (a {@code Paint.START_HYPHEN_EDIT_*}). */
+    int getStartHyphenEdit(int line) {
+        return Paint.START_HYPHEN_EDIT_NO_EDIT;
+    }
+
+    /** The hyphen edit at the end of {@code line} (a {@code Paint.END_HYPHEN_EDIT_*}). */
+    int getEndHyphenEdit(int line) {
+        return Paint.END_HYPHEN_EDIT_NO_EDIT;
     }
 
     /** The paragraph's {@link TabStopSpan} stops, null for the default ones. */
@@ -225,6 +236,8 @@ public abstract class Layout {
      */
     private boolean isStyledLine(int line) {
         return mSpannedText || getLineContainsTab(line)
+                || getStartHyphenEdit(line) != Paint.START_HYPHEN_EDIT_NO_EDIT
+                || getEndHyphenEdit(line) != Paint.END_HYPHEN_EDIT_NO_EDIT
                 || mPaint.getLetterSpacing() != 0
                         && getLineDirections(line) != DIRS_ALL_LEFT_TO_RIGHT;
     }
@@ -1015,6 +1028,7 @@ public abstract class Layout {
             int es = getEllipsisStart(lineNum);
             tl.set(paint, sp, start, end, dir, getLineDirections(lineNum), hasTab,
                     hasTab ? tabStops : null, es, es + getEllipsisCount(lineNum));
+            tl.setHyphenEdits(getStartHyphenEdit(lineNum), getEndHyphenEdit(lineNum));
             tl.draw(canvas, x, ltop, lbaseline, lbottom);
         }
         TextLine.recycle(tl);
@@ -1535,7 +1549,6 @@ public abstract class Layout {
      * the last being {@code end - start}. Returns the count, or minus the count needed when
      * {@code out} is too small.
      */
-    static native int nLineBreaks(char[] text, int start, int end, int[] out);
 
     /**
      * Bidi levels of the paragraph {@code text[start, end)} into {@code levels}; {@code dir} is
@@ -1584,6 +1597,11 @@ public abstract class Layout {
                 mStops = stops;
             }
             mNumStops = ns;
+        }
+
+        /** The stops (sorted), or null for none. */
+        float[] stops() {
+            return mNumStops == 0 ? null : java.util.Arrays.copyOf(mStops, mNumStops);
         }
 
         float nextTab(float h) {

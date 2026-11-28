@@ -1,5 +1,6 @@
 //! Text natives: typefaces ([`fonts`]), shaped measurement for `android.graphics.Paint`
-//! ([`shape`]), and the ICU line breaking and bidi `android.text` layouts use ([`icu`]).
+//! ([`shape`]), and for `android.text` layouts minikin's word breaker ([`word_breaker`]) and
+//! hyphenator ([`hyphenator`]) and ICU's bidi levels ([`icu`]).
 //!
 //! Measurement and replay share one shaping path and its per-thread cache, so `measureText`
 //! and `drawText` agree exactly and a string measured during layout draws without reshaping.
@@ -9,9 +10,11 @@
 mod fallback;
 mod families;
 pub(crate) mod fonts;
+mod hyphenator;
 mod icu;
 mod shape;
 pub(crate) mod system;
+mod word_breaker;
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -19,7 +22,7 @@ use std::ffi::c_void;
 use jni::objects::{
     JByteArray, JCharArray, JClass, JFloatArray, JIntArray, JObject, JString, ReleaseMode,
 };
-use jni::sys::{jboolean, jbyteArray, jfloat, jint};
+use jni::sys::{jboolean, jbyteArray, jfloat, jint, jlong};
 use jni::{JNIEnv, NativeMethod};
 use skia_safe::{Data, PathBuilder, Point, Rect};
 
@@ -34,6 +37,9 @@ use super::{IAE, throw};
 thread_local! {
     static UNITS: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
     static SCRATCH: RefCell<(Vec<i32>, Vec<u8>)> = const { RefCell::new((Vec::new(), Vec::new())) };
+    #[allow(clippy::type_complexity)]
+    static BREAKS: RefCell<(Vec<word_breaker::Break>, Vec<u32>, Vec<word_breaker::Run>, Vec<i32>)> =
+        const { RefCell::new((Vec::new(), Vec::new(), Vec::new(), Vec::new())) };
 }
 
 /// Binds `Paint`'s text natives, `Typeface.nCreate`/`nCreateFromData` and the `android.text.Layout` natives.
@@ -91,12 +97,13 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         ],
     )?;
     env.register_native_methods(
-        "android/text/Layout",
+        "android/graphics/text/LineBreaker",
         &[
-            m!("nLineBreaks", "([CII[I)I", line_breaks),
-            m!("nBidi", "([CIII[B)I", bidi),
+            m!("nWordBreaks", "([CIII[III[I[I)J", word_breaks),
+            m!("nHyphenate", "([CIII[B)Z", hyphenate),
         ],
-    )
+    )?;
+    env.register_native_methods("android/text/Layout", &[m!("nBidi", "([CIII[B)I", bidi)])
 }
 
 /// Reads the `droiduin.fonts` system property, the bundled fonts directory.
@@ -644,29 +651,99 @@ extern "system" fn typeface_from_data<'l>(
     }
 }
 
-/// `Layout.nLineBreaks`: writes the line break opportunities of `text[start..end)` (offsets
-/// relative to `start`, the last being `end - start`) into `out` and returns their count, or
-/// `-count` if `out` is too small.
-extern "system" fn line_breaks<'l>(
+/// `LineBreaker.nWordBreaks`: the line break opportunities of the paragraph `text[start..end)` from
+/// `from` (paragraph-relative) with minikin's word breaker. `runs` holds `run_count` runs of 3
+/// ints: end (paragraph-relative), the paint's text style id (its locales) and options
+/// (`LineBreakConfig` line break style, word style `<< 4`, `1 << 8` to hyphenate its words).
+/// `flags`: 1 resolves auto word styles to phrase, 2 computes hyphenation points, 4 the words'
+/// ranges. Writes 3 ints per break into `out` (offset, `| 1 << 31` inside an e-mail address or
+/// URL; the word's start and end, or 0) and `offset << 4 | type` per hyphenation point into `hyphens`; their
+/// capacities must be `3 * (len + 1)` and `len`. Returns the break count, the hyphenation
+/// point count `<< 32` and `1 << 62` if an auto word style asks for a retry with phrases; 0
+/// with an exception pending on bad arguments.
+#[allow(clippy::too_many_arguments)]
+extern "system" fn word_breaks<'l>(
     mut env: JNIEnv<'l>,
     _: JClass<'l>,
     text: JCharArray<'l>,
     start: jint,
     end: jint,
+    from: jint,
+    runs: JIntArray<'l>,
+    run_count: jint,
+    flags: jint,
     out: JIntArray<'l>,
-) -> jint {
+    hyphens: JIntArray<'l>,
+) -> jlong {
+    let Ok(count) = usize::try_from(run_count) else {
+        throw(&mut env, IAE, "run count");
+        return 0;
+    };
+    let mut raw = vec![0; count * 3];
+    if env.get_int_array_region(&runs, 0, &mut raw).is_err() {
+        return 0;
+    }
     with_units(&mut env, &text, start, end - start, |env, units| {
-        SCRATCH.with_borrow_mut(|(breaks, _)| {
-            breaks.clear();
-            icu::line_breaks(units, breaks);
-            let n = breaks.len() as jint;
-            let cap = env.get_array_length(&out).ok()?;
-            if n > cap {
-                return Some(-n);
+        BREAKS.with_borrow_mut(|(breaks, points, run_list, flat)| {
+            run_list.clear();
+            run_list.extend(raw.as_chunks::<3>().0.iter().map(|r| word_breaker::Run {
+                end: r[0].max(0) as usize,
+                extras: r[1],
+                style: (r[2] & 0xF) as u8,
+                word: ((r[2] >> 4) & 0xF) as u8,
+                hyphenate: r[2] & (1 << 8) != 0,
+            }));
+            let want_hyphens = flags & 2 != 0;
+            let retry = word_breaker::word_breaks(
+                units,
+                from.max(0) as usize,
+                run_list,
+                flags & 1 != 0,
+                flags & 4 != 0,
+                breaks,
+                want_hyphens.then_some(&mut *points),
+            );
+            flat.clear();
+            flat.extend(breaks.iter().flat_map(|b| {
+                let bad = if b.bad { i32::MIN } else { 0 };
+                [
+                    b.offset as i32 | bad,
+                    b.word_start as i32,
+                    b.word_end as i32,
+                ]
+            }));
+            env.set_int_array_region(&out, 0, flat).ok()?;
+            if want_hyphens && !points.is_empty() {
+                // SAFETY: u32 and i32 have the same layout.
+                let signed = unsafe { &*(points.as_slice() as *const [u32] as *const [i32]) };
+                env.set_int_array_region(&hyphens, 0, signed).ok()?;
             }
-            env.set_int_array_region(&out, 0, breaks).ok()?;
-            Some(n)
+            let hyphen_count = if want_hyphens { points.len() } else { 0 };
+            let n = breaks.len() as jlong | (hyphen_count as jlong) << 32;
+            Some(if retry { n | 1 << 62 } else { n })
         })
+    })
+    .unwrap_or(0)
+}
+
+/// `LineBreaker.nHyphenate`: the hyphenation of the word `text[start..end)` with the
+/// hyphenator of the paint text style `text_style`'s first locale, one minikin
+/// `HyphenationType` per char into `out`; returns whether any is a break.
+extern "system" fn hyphenate<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    text: JCharArray<'l>,
+    start: jint,
+    end: jint,
+    text_style: jint,
+    out: JByteArray<'l>,
+) -> jboolean {
+    with_units(&mut env, &text, start, end - start, |env, units| {
+        let mut types = Vec::new();
+        word_breaker::hyphenate(units, text_style, &mut types);
+        let bytes: Vec<i8> = types.iter().map(|&t| t as i8).collect();
+        env.set_byte_array_region(&out, 0, &bytes).ok()?;
+        Some(bytes.iter().any(|&t| t != 0) as jboolean)
     })
     .unwrap_or(0)
 }

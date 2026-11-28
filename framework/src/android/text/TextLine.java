@@ -39,7 +39,9 @@ import android.text.style.ReplacementSpan;
  * {@link Paint#TEXT_RUN_FLAG_RIGHT_EDGE}, so letter spacing leaves out the half spacing outside
  * the line, as in AOSP. {@link #metrics(FontMetricsInt, RectF, boolean)} also gives the line's
  * drawing bounds, from each piece's glyph bounds ({@code useBoundsForWidth} layouts).
- * Justification and hyphen edits are not supported.
+ * A line's hyphen edits ({@link #setHyphenEdits}) apply to the pieces at its logical start
+ * and end, shaped together with the text there, as AOSP's paint hyphen edits do. Justification
+ * is not supported.
  */
 final class TextLine {
     private static final char TAB_CHAR = '\t';
@@ -59,6 +61,17 @@ final class TextLine {
     // ignored.
     private int mEllipsisStart;
     private int mEllipsisEnd;
+    private int mStartHyphenEdit;
+    private int mEndHyphenEdit;
+    /**
+     * The piece being handled with hyphen edits applied: {@link #mEditBuf} holds the edits'
+     * text around the piece's chars, {@link #mEditPrefix} chars before them; -1 when the
+     * piece has no edits.
+     */
+    private int mEditLen = -1;
+    private int mEditPrefix;
+    private int mEditStart;
+    private char[] mEditBuf;
 
     private final TextPaint mWorkPaint = new TextPaint();
     private final TextPaint mActivePaint = new TextPaint();
@@ -162,6 +175,55 @@ final class TextLine {
         mTabs = tabStops;
         mEllipsisStart = ellipsisStart != ellipsisEnd ? ellipsisStart : 0;
         mEllipsisEnd = ellipsisStart != ellipsisEnd ? ellipsisEnd : 0;
+        mStartHyphenEdit = Paint.START_HYPHEN_EDIT_NO_EDIT;
+        mEndHyphenEdit = Paint.END_HYPHEN_EDIT_NO_EDIT;
+    }
+
+    /**
+     * The line's hyphen edits (AOSP sets them on the line's paint): {@code start} inserts a
+     * hyphen or ZWJ before the line's first piece, {@code end} adds a hyphen after (or in place
+     * of the last char of) its last.
+     */
+    void setHyphenEdits(int start, int end) {
+        mStartHyphenEdit = start;
+        mEndHyphenEdit = end;
+    }
+
+    /**
+     * Fills {@link #mEditBuf} with {@code [start, end)} and the edits that apply to it (the
+     * start edit at the line start, the end edit at the line end); false if none does.
+     */
+    private boolean applyHyphenEdits(int start, int end) {
+        int startEdit = start == 0 ? mStartHyphenEdit : Paint.START_HYPHEN_EDIT_NO_EDIT;
+        int endEdit = end == mLen ? mEndHyphenEdit : Paint.END_HYPHEN_EDIT_NO_EDIT;
+        if (startEdit == Paint.START_HYPHEN_EDIT_NO_EDIT
+                && endEdit == Paint.END_HYPHEN_EDIT_NO_EDIT) {
+            return false;
+        }
+        String before = android.graphics.text.LineBreaker.hyphenString(startEdit,
+                Paint.END_HYPHEN_EDIT_NO_EDIT);
+        String after = android.graphics.text.LineBreaker.hyphenString(
+                Paint.START_HYPHEN_EDIT_NO_EDIT, endEdit);
+        int keep = endEdit == Paint.END_HYPHEN_EDIT_REPLACE_WITH_HYPHEN ? end - start - 1
+                : end - start;
+        int n = before.length() + keep + after.length();
+        if (mEditBuf == null || mEditBuf.length < n) {
+            mEditBuf = new char[Math.max(n, 32)];
+        }
+        before.getChars(0, before.length(), mEditBuf, 0);
+        for (int i = 0; i < keep; i++) {
+            mEditBuf[before.length() + i] = charAt(start + i);
+        }
+        after.getChars(0, after.length(), mEditBuf, before.length() + keep);
+        mEditPrefix = before.length();
+        mEditStart = start;
+        mEditLen = n;
+        return true;
+    }
+
+    /** The index in {@link #mEditBuf} of line offset {@code offset} (the piece end: all). */
+    private int editIndex(int offset, int end) {
+        return offset >= end ? mEditLen : Math.min(mEditPrefix + offset - mEditStart, mEditLen);
     }
 
     private char charAt(int i) {
@@ -436,6 +498,14 @@ final class TextLine {
 
     private float getRunAdvance(TextPaint wp, int start, int end, boolean runIsRtl,
             int offset, RectF drawingBounds) {
+        if (mEditLen >= 0) {
+            int o = editIndex(offset, end);
+            if (drawingBounds != null) {
+                return wp.getRunCharacterAdvance(mEditBuf, 0, mEditLen, 0, mEditLen, runIsRtl,
+                        o, null, 0, drawingBounds, null);
+            }
+            return wp.getRunAdvance(mEditBuf, 0, mEditLen, 0, mEditLen, runIsRtl, o);
+        }
         if (drawingBounds != null) {
             if (mCharsValid) {
                 return wp.getRunCharacterAdvance(mChars, start, end, start, end, runIsRtl,
@@ -469,6 +539,19 @@ final class TextLine {
         }
         final int edges = Paint.TEXT_RUN_FLAG_LEFT_EDGE | Paint.TEXT_RUN_FLAG_RIGHT_EDGE;
         wp.setFlags(wp.getFlags() & ~edges | runFlag & edges);
+        boolean edited = applyHyphenEdits(start, end);
+        try {
+            return handleTextPiece(wp, start, end, runIsRtl, c, x, top, y, bottom, drawBounds,
+                    needWidth || edited, offset, numDecorations);
+        } finally {
+            mEditLen = -1;
+        }
+    }
+
+    /** {@link #handleText} past the metrics and run flags, with any hyphen edits applied. */
+    private float handleTextPiece(TextPaint wp, int start, int end, boolean runIsRtl, Canvas c,
+            float x, int top, int y, int bottom, RectF drawBounds, boolean needWidth,
+            int offset, int numDecorations) {
         float totalWidth = 0;
         if (needWidth || (c != null && (wp.bgColor != 0 || numDecorations != 0 || runIsRtl))) {
             if (drawBounds != null && mTmpRectForPaintAPI == null) {
@@ -752,7 +835,9 @@ final class TextLine {
 
     private void drawTextRun(Canvas c, TextPaint wp, int start, int end, boolean runIsRtl,
             float x, int y) {
-        if (mCharsValid) {
+        if (mEditLen >= 0) {
+            c.drawTextRun(mEditBuf, 0, mEditLen, 0, mEditLen, x, y, runIsRtl, wp);
+        } else if (mCharsValid) {
             c.drawTextRun(mChars, start, end - start, start, end - start, x, y, runIsRtl, wp);
         } else {
             int delta = mStart;

@@ -149,6 +149,16 @@ public class DynamicLayout extends Layout {
     }
 
     @Override
+    int getStartHyphenEdit(int line) {
+        return layout().getStartHyphenEdit(line);
+    }
+
+    @Override
+    int getEndHyphenEdit(int line) {
+        return layout().getEndHyphenEdit(line);
+    }
+
+    @Override
     public int getParagraphDirection(int line) {
         return layout().getParagraphDirection(line);
     }
