@@ -23,6 +23,7 @@ import android.content.res.TypedArray;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
+import android.graphics.DashPathEffect;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -45,8 +46,7 @@ import org.xmlpull.v1.XmlPullParserException;
 /**
  * A shape ({@code <shape>}): rectangle (with uniform or per-corner radii), oval, line or ring,
  * filled with a solid color (state list) or a linear, radial or sweep gradient, with an
- * optional stroke. Dashed strokes are drawn for lines and square-cornered rectangles; other
- * shapes draw dashed strokes solid (path effects are not recorded yet).
+ * optional stroke, dashed through a {@link DashPathEffect} on the stroke paint as AOSP.
  */
 public class GradientDrawable extends Drawable {
     public static final int RECTANGLE = 0;
@@ -126,9 +126,6 @@ public class GradientDrawable extends Drawable {
     private boolean mGradientIsDirty;
     private boolean mMutated;
     private Path mRingPath;
-    /** Dash segments (x0 y0 x1 y1 each) and the pattern phase carried between edges. */
-    private float[] mDashPoints;
-    private float mDashPhase;
 
     public GradientDrawable() {
         this(new GradientState(Orientation.TOP_BOTTOM, null), null);
@@ -158,10 +155,16 @@ public class GradientDrawable extends Drawable {
             ensureStrokePaint().setStrokeWidth(state.mStrokeWidth);
             mStrokePaint.setColor(state.mStrokeColors != null
                     ? state.mStrokeColors.getColorForState(getState(), 0) : 0);
+            mStrokePaint.setPathEffect(dashEffect(state.mStrokeDashWidth, state.mStrokeDashGap));
         }
         mTintFilter = updateTintFilter(mTintFilter, state.mTint, state.mTintMode);
         mGradientIsDirty = true;
         mPathIsDirty = true;
+    }
+
+    /** The stroke's dashes ({@code null} for a solid stroke), as AOSP's setStrokeInternal. */
+    private static DashPathEffect dashEffect(float dashWidth, float dashGap) {
+        return dashWidth > 0 ? new DashPathEffect(new float[] {dashWidth, dashGap}, 0) : null;
     }
 
     private Paint ensureStrokePaint() {
@@ -236,11 +239,7 @@ public class GradientDrawable extends Drawable {
                         canvas.drawRect(r, mFillPaint);
                     }
                     if (haveStroke) {
-                        if (st.mStrokeDashWidth > 0) {
-                            drawDashedRect(canvas, r);
-                        } else {
-                            canvas.drawRect(r, mStrokePaint);
-                        }
+                        canvas.drawRect(r, mStrokePaint);
                     }
                 }
                 break;
@@ -253,12 +252,7 @@ public class GradientDrawable extends Drawable {
             case LINE:
                 if (haveStroke) {
                     float y = r.centerY();
-                    if (st.mStrokeDashWidth > 0) {
-                        int n = dashes(r.left, y, r.right, y, 0, 0);
-                        canvas.drawLines(mDashPoints, 0, n, mStrokePaint);
-                    } else {
-                        canvas.drawLine(r.left, y, r.right, y, mStrokePaint);
-                    }
+                    canvas.drawLine(r.left, y, r.right, y, mStrokePaint);
                 }
                 break;
             case RING:
@@ -277,51 +271,6 @@ public class GradientDrawable extends Drawable {
                 mStrokePaint.setAlpha(prevStrokeAlpha);
             }
         }
-    }
-
-    /**
-     * Appends dash segments of the line {@code (x0, y0) -> (x1, y1)} to {@link #mDashPoints}
-     * from float index {@code n}, starting {@code phase} pixels into the pattern; returns the
-     * new float count. The phase at the line's end is left in {@link #mDashPhase}.
-     */
-    private int dashes(float x0, float y0, float x1, float y1, int n, float phase) {
-        final GradientState st = mGradientState;
-        final float on = st.mStrokeDashWidth;
-        final float period = on + Math.max(0, st.mStrokeDashGap);
-        final float len = (float) Math.hypot(x1 - x0, y1 - y0);
-        if (len <= 0 || period <= 0) {
-            mDashPhase = phase;
-            return n;
-        }
-        final float ux = (x1 - x0) / len;
-        final float uy = (y1 - y0) / len;
-        float t = -phase;
-        while (t < len) {
-            float a = Math.max(t, 0);
-            float b = Math.min(t + on, len);
-            if (b > a) {
-                if (mDashPoints == null || mDashPoints.length < n + 4) {
-                    mDashPoints = java.util.Arrays.copyOf(
-                            mDashPoints == null ? new float[0] : mDashPoints,
-                            Math.max(64, (n + 4) * 2));
-                }
-                mDashPoints[n++] = x0 + ux * a;
-                mDashPoints[n++] = y0 + uy * a;
-                mDashPoints[n++] = x0 + ux * b;
-                mDashPoints[n++] = y0 + uy * b;
-            }
-            t += period;
-        }
-        mDashPhase = (len + phase) % period;
-        return n;
-    }
-
-    private void drawDashedRect(Canvas canvas, RectF r) {
-        int n = dashes(r.left, r.top, r.right, r.top, 0, 0);
-        n = dashes(r.right, r.top, r.right, r.bottom, n, mDashPhase);
-        n = dashes(r.right, r.bottom, r.left, r.bottom, n, mDashPhase);
-        n = dashes(r.left, r.bottom, r.left, r.top, n, mDashPhase);
-        canvas.drawLines(mDashPoints, 0, n, mStrokePaint);
     }
 
     private void buildPathIfDirty() {
@@ -578,6 +527,7 @@ public class GradientDrawable extends Drawable {
         Paint p = ensureStrokePaint();
         p.setStrokeWidth(width);
         p.setColor(colorStateList != null ? colorStateList.getColorForState(getState(), 0) : 0);
+        p.setPathEffect(dashEffect(dashWidth, dashGap));
         mGradientIsDirty = true;
         invalidateSelf();
     }

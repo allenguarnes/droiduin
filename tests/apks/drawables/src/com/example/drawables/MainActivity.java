@@ -122,6 +122,14 @@ public class MainActivity extends Activity {
         Log.d(TAG, "rounded " + rounded.getClass().getSimpleName() + " padding " + pad);
         rounded.setBounds(40, 0, 120, 80);
         rounded.draw(c);
+        // A dashed stroke on rounded corners: AOSP strokes through a DashPathEffect, so every
+        // shape is dashed, not only lines and square rectangles.
+        android.graphics.drawable.GradientDrawable dashed =
+                new android.graphics.drawable.GradientDrawable();
+        dashed.setCornerRadius(10);
+        dashed.setStroke(4, 0xFF0000FF, 8, 8);
+        dashed.setBounds(250, 50, 330, 90);
+        dashed.draw(c);
 
         // A theme attribute the theme doesn't set reads as unset, as AOSP's extractThemeAttrs.
         Drawable unset = getDrawable(R.drawable.unset_attr);
@@ -277,6 +285,14 @@ public class MainActivity extends Activity {
         probe(png, "rounded corner", 41, 1);
         probe(png, "rounded stroke", 41, 40);
         probe(png, "rounded fill", 80, 40);
+        int dashes = 0;
+        boolean on = false;
+        for (int x = 262; x < 318; x++) {
+            boolean blue = png.getPixel(x, 51) == 0xFF0000FF;
+            dashes += blue && !on ? 1 : 0;
+            on = blue;
+        }
+        Log.d(TAG, "dashed rounded stroke dashes on the top edge=" + dashes);
         probe(png, "selector normal", 140, 10);
         probe(png, "selector pressed", 170, 10);
         probe(png, "layers edge", 191, 1);
