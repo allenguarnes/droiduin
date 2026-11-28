@@ -2275,6 +2275,15 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         for (int i = 0; i < mChildrenCount; i++) mChildren[i].dispatchSystemUiVisibilityChanged(visible);
     }
 
+    @Deprecated
+    @Override
+    public void dispatchWindowSystemUiVisiblityChanged(int visible) {
+        super.dispatchWindowSystemUiVisiblityChanged(visible);
+        for (int i = 0; i < mChildrenCount; i++) {
+            mChildren[i].dispatchWindowSystemUiVisiblityChanged(visible);
+        }
+    }
+
     /** AOSP: insets-animation events reach the subtree unless this view's callback stops them. */
     @Override
     public void dispatchWindowInsetsAnimationPrepare(WindowInsetsAnimation animation) {
@@ -2365,7 +2374,11 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         }
     }
 
+    /** As AOSP: passed up to the window's root, which collects its views' attributes again. */
     public void recomputeViewAttributes(android.view.View child) {
+        if (mAttachInfo != null && !mAttachInfo.recomputeGlobalAttributes && mParent != null) {
+            mParent.recomputeViewAttributes(this);
+        }
     }
 
     /** As AOSP: passed up to the window's root (a SurfaceView asks for its hole). */

@@ -24,6 +24,10 @@ import android.widget.FrameLayout;
  *     container=<visibility> content <top>";</li>
  * <li>{@code optout}: the same theme opting out of edge-to-edge enforcement
  *     ({@code windowOptOutEdgeToEdgeEnforcement}): the content below the bar;</li>
+ * <li>{@code stable}: the opted-out theme with {@code SYSTEM_UI_FLAG_LAYOUT_STABLE} on the
+ *     decor (as androidx's {@code WindowCompat.setDecorFitsSystemWindows(false)} sets it): the
+ *     window reports the flag ("decor stable window=<flags>") and the content lays out under
+ *     the bar;</li>
  * <li>{@code overlay}: the same with FEATURE_ACTION_BAR_OVERLAY (the content under the bar);
  *     </li>
  * <li>{@code title}: Theme.Light, a title and no action bar: screen_title's title bar;</li>
@@ -41,7 +45,7 @@ final class DecorCheck {
     static void theme(Activity activity, String mode) {
         if (mode.equals("title")) {
             activity.setTheme(android.R.style.Theme_Light);
-        } else if (mode.equals("optout")) {
+        } else if (mode.equals("optout") || mode.equals("stable")) {
             activity.setTheme(R.style.DecorOptOut);
         } else {
             activity.setTheme(android.R.style.Theme_DeviceDefault_Light);
@@ -66,6 +70,9 @@ final class DecorCheck {
         activity.setTitle("Decor");
         activity.setContentView(content);
         final View decor = activity.getWindow().getDecorView();
+        if (mode.equals("stable")) {
+            decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+        }
         content.getViewTreeObserver().addOnGlobalLayoutListener(
                 new ViewTreeObserver.OnGlobalLayoutListener() {
                     @Override
@@ -79,6 +86,9 @@ final class DecorCheck {
                             return;
                         }
                         log(decor, 0);
+                        if (mode.equals("stable")) {
+                            Log.d(TAG, "decor stable window=" + child.getWindowSystemUiVisibility());
+                        }
                         if (!mode.equals("toolbar")) {
                             activity.finish();
                             return;

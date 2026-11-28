@@ -25,6 +25,16 @@ public final class AttachInfo {
      * {@link PhoneWindow} for its decor; other windows have no listener).
      */
     public boolean contentFitsSystemWindows;
+    /**
+     * AOSP {@code mSystemUiVisibility}: the system UI flags the window's visible views ask
+     * for, less {@link #disabledSystemUiVisibility}, plus those the window's flags imply
+     * ({@code View.getWindowSystemUiVisibility}); collected by {@link ViewRoot}.
+     */
+    public int systemUiVisibility;
+    /** AOSP {@code mDisabledSystemUiVisibility} ({@code View.setDisabledSystemUiVisibility}). */
+    public int disabledSystemUiVisibility;
+    /** A view's attributes changed: the next traversal collects them again. */
+    public boolean recomputeGlobalAttributes;
     public boolean hasWindowFocus;
     public boolean inTouchMode = true;
     /** {@code SystemClock.uptimeMillis()} at the start of the current draw. */

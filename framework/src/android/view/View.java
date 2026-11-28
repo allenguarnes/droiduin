@@ -607,7 +607,6 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private boolean mApplyingInsets;
     private boolean mFittingSystemWindows;
     private int mSystemUiVisibility;
-    private int mDisabledSystemUiVisibility;
     private OnSystemUiVisibilityChangeListener mOnSystemUiVisibilityChangeListener;
     private int mOverScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS;
     private int mTransientStateCount;
@@ -3423,6 +3422,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             mRunQueue.executeActions(info.handler);
             mRunQueue = null;
         }
+        // AOSP performCollectViewAttributes: the window takes the view's system UI flags.
+        if ((visibility & F_VISIBILITY_MASK) == VISIBLE) {
+            info.systemUiVisibility |= mSystemUiVisibility;
+        }
         onAttachedToWindow();
         ListenerInfo li = mListenerInfo;
         if (li != null && li.mOnAttachStateChangeListeners != null) {
@@ -5093,7 +5096,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
                 ? mWindowInsetsAnimationCallback.onStart(p0, p1) : p1;
     }
     @Deprecated public void dispatchWindowSystemUiVisiblityChanged(int p0) {
-        throw new droiduin.NotImplemented("android.view.View#dispatchWindowSystemUiVisiblityChanged(int)");
+        onWindowSystemUiVisibilityChanged(p0);
     }
     public void dispatchWindowVisibilityChanged(int p0) {
         onWindowVisibilityChanged(p0);
@@ -5684,9 +5687,12 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         // The decor view answers with its window's controller (AOSP asks the ViewRootImpl).
         return mParent instanceof View parent ? parent.getWindowInsetsController() : null;
     }
+    /**
+     * As AOSP: the system UI flags the window's visible views ask for, without the ones it
+     * disables, plus those its translucent bar flags imply (collected by the window's root).
+     */
     @Deprecated public int getWindowSystemUiVisibility() {
-        // A desktop window has no system bars to hide.
-        return 0;
+        return mAttachInfo != null ? mAttachInfo.systemUiVisibility : 0;
     }
     public android.os.IBinder getWindowToken() {
         return mAttachInfo != null ? mAttachInfo.windowToken : null;
@@ -5787,10 +5793,18 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mAttachInfo != null && mAttachInfo.contentFitsSystemWindows;
     }
 
-    /** Hidden AOSP: system UI flags the window disables; stored only (no system bars). */
+    /**
+     * Hidden AOSP: system UI flags the window disables ({@link #getWindowSystemUiVisibility}
+     * leaves them out).
+     */
     @droiduin.Internal
     public void setDisabledSystemUiVisibility(int flags) {
-        mDisabledSystemUiVisibility = flags;
+        if (mAttachInfo != null && mAttachInfo.disabledSystemUiVisibility != flags) {
+            mAttachInfo.disabledSystemUiVisibility = flags;
+            if (mParent != null) {
+                mParent.recomputeViewAttributes(this);
+            }
+        }
     }
     @Deprecated public boolean isDrawingCacheEnabled() {
         return mDrawingCacheEnabled;
@@ -7044,7 +7058,14 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         mGestureExclusion.set(p0);
     }
     @Deprecated public void setSystemUiVisibility(int p0) {
-        mSystemUiVisibility = p0;
+        if (p0 != mSystemUiVisibility) {
+            mSystemUiVisibility = p0;
+            // As AOSP: the window collects its views' flags again.
+            if (mParent != null && mAttachInfo != null
+                    && !mAttachInfo.recomputeGlobalAttributes) {
+                mParent.recomputeViewAttributes(this);
+            }
+        }
     }
     public void setTextAlignment(int p0) {
         if (mTextAlignment != p0) {

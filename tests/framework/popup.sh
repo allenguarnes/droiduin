@@ -524,14 +524,15 @@ done
 # with the ActionBarContainer (56 dp, actionBarSize) holding the Toolbar and the gone
 # ActionBarContextView. The app targets SDK 35, so edge-to-edge enforcement keeps the decor
 # from fitting system windows and the content lays out under the bar, as on Android 15;
-# a theme opting out (windowOptOutEdgeToEdgeEnforcement) gets it below the bar.
+# a theme opting out (windowOptOutEdgeToEdgeEnforcement) gets it below the bar, unless a view
+# asks for SYSTEM_UI_FLAG_LAYOUT_STABLE (256), which the window then reports to every view.
 # ActionBar.hide() animates the container away, then it is gone. FEATURE_ACTION_BAR_OVERLAY
 # lays the content under the bar, which keeps its elevation shadow. Theme.Light (a title, no action bar) gets
 # screen_title: the action mode stub, the 25 dp title bar (windowTitleSize, gray title_bar
 # background whose padding insets the title) and the content. A FrameLayout takes its
 # fill-gravity foreground's padding (10, 20, 30, 40) as AOSP's does: its single match_parent
 # child is measured inside the view's own padding and placed at the foreground's.
-for mode in toolbar optout overlay title foreground; do
+for mode in toolbar optout stable overlay title foreground; do
     DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
         -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 -J-Dpopup.decor=$mode \
         $(case $mode in overlay|title) echo "-J-Ddroiduin.snapshot=$PWD/$root/decor-$mode.png" ;; esac) \
@@ -553,6 +554,7 @@ check_decor toolbar "0 DecorView 0 0 420 900" \
     "hidden showing=false container=8 content 0"
 check_decor optout "2 FrameLayout#content 0 56 420 900" \
     "2 ActionBarContainer#action_bar_container 0 0 420 56"
+check_decor stable "2 FrameLayout#content 0 0 420 900" "stable window=256"
 check_decor overlay "2 FrameLayout#content 0 0 420 900" \
     "2 ActionBarContainer#action_bar_container 0 0 420 56" "3 Toolbar#action_bar 0 0 420 56"
 check_decor title "1 LinearLayout 0 0 420 900" "2 ViewStub#action_mode_bar_stub 0 0 0 0 gone" \

@@ -122,6 +122,8 @@ public final class ViewRoot implements ViewParent {
     private ArrayList<View> mLayoutRequesters;
     /** The window keeps the screen on, as last told to the sink. */
     private boolean mKeepScreenOn;
+    /** The system UI flags the views last heard (AOSP {@code params.subtreeSystemUiVisibility}). */
+    private int mSubtreeSystemUiVisibility;
     /** A view's keep-screen-on or visibility, or the window flags, changed since. */
     private boolean mAttributesChanged = true;
     /** The root view's visibility the window manager last heard of. */
@@ -464,6 +466,44 @@ public final class ViewRoot implements ViewParent {
         return false;
     }
 
+    /**
+     * AOSP {@code collectViewAttributes}: the system UI flags the visible views ask for, less
+     * the disabled ones, plus those the window's translucent bar flags imply; the views hear
+     * of a change ({@code onWindowSystemUiVisibilityChanged}).
+     */
+    private void collectViewAttributes() {
+        mAttachInfo.recomputeGlobalAttributes = false;
+        final int flags = mParams != null ? mParams.flags
+                : mView instanceof DecorView d ? d.windowFlags() : 0;
+        int vis = systemUiVisibility(mView) & ~mAttachInfo.disabledSystemUiVisibility;
+        // AOSP getImpliedSystemUiVisibility: translucent decor flags imply a stable layout.
+        if ((flags & WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS) != 0) {
+            vis |= View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN;
+        }
+        if ((flags & WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION) != 0) {
+            vis |= View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+        }
+        mAttachInfo.systemUiVisibility = vis;
+        if (vis != mSubtreeSystemUiVisibility) {
+            mSubtreeSystemUiVisibility = vis;
+            mView.dispatchWindowSystemUiVisiblityChanged(vis);
+        }
+    }
+
+    private static int systemUiVisibility(View view) {
+        if (view.getVisibility() != View.VISIBLE) {
+            return 0;
+        }
+        int vis = view.getSystemUiVisibility();
+        if (view instanceof ViewGroup group) {
+            for (int i = 0, n = group.getChildCount(); i < n; i++) {
+                vis |= systemUiVisibility(group.getChildAt(i));
+            }
+        }
+        return vis;
+    }
+
     private void setKeepScreenOn(boolean on) {
         if (on != mKeepScreenOn) {
             mKeepScreenOn = on;
@@ -552,6 +592,10 @@ public final class ViewRoot implements ViewParent {
             ViewAccess.get().dispatchOnWindowAttachedChange(mAttachInfo.treeObserver, true);
             mLayoutRequested = true;
         }
+        if (first || mAttachInfo.recomputeGlobalAttributes) {
+            // AOSP collects them as views attach, so the first measure sees them.
+            collectViewAttributes();
+        }
         dispatchWindowVisibility();
         if (mApplyInsetsRequested) {
             // AOSP dispatchApplyInsets: a desktop window has no bars, so the insets are zero.
@@ -586,6 +630,7 @@ public final class ViewRoot implements ViewParent {
         if (mAttributesChanged) {
             mAttributesChanged = false;
             setKeepScreenOn(keepsScreenOn());
+            collectViewAttributes();
             final int visibility = mView.getVisibility();
             if (visibility != mViewVisibility) {
                 mViewVisibility = visibility;
@@ -1527,6 +1572,10 @@ public final class ViewRoot implements ViewParent {
 
     @Override
     public void recomputeViewAttributes(View child) {
+        if (child == mView) {
+            mAttachInfo.recomputeGlobalAttributes = true;
+            scheduleTraversals();
+        }
     }
 
     @Override
