@@ -68,11 +68,30 @@ pub(crate) struct Grant {
 }
 
 impl Grant {
+    /// Whether it gives `uid` `mode` on `uri`: its URI, or for a prefix grant a URI below it
+    /// by whole path segments (AOSP `Uri.isPathPrefixMatch`: `a/files` never covers
+    /// `a/files2`), with no dot segment that would lead back out once the provider resolves
+    /// it.
     fn covers(&self, uid: u32, uri: &str, mode: u32) -> bool {
-        self.uid == uid
-            && self.mode & mode == mode
-            && (self.uri == uri || (self.prefix && uri.starts_with(&self.uri)))
+        if self.uid != uid || self.mode & mode != mode {
+            return false;
+        }
+        if self.uri == uri {
+            return true;
+        }
+        let Some(rest) = uri.strip_prefix(self.uri.as_str()).filter(|_| self.prefix) else {
+            return false;
+        };
+        let whole = self.uri.ends_with('/') || rest.starts_with(['/', '?', '#']);
+        let path = rest.split(['?', '#']).next().unwrap_or("");
+        whole && !path.split('/').any(is_dot_segment)
     }
+}
+
+/// `.` or `..`, also percent-encoded (providers decode path segments).
+fn is_dot_segment(segment: &str) -> bool {
+    let s = segment.to_ascii_lowercase().replace("%2e", ".");
+    s == "." || s == ".."
 }
 
 impl Broker {
@@ -401,10 +420,19 @@ impl Broker {
         let owner = packages
             .provider(authority)
             .is_some_and(|(p, c)| p.name == caller.package && c.flags & GRANT_URIS != 0);
-        if !owner && !self.am_has_grant(caller.uid, uri, access) {
+        let prefix = mode & GRANT_PREFIX != 0;
+        // A holder passes on only what it holds: a prefix grant only from a prefix grant (an
+        // exact one would widen to everything below the URI).
+        let has = |uid| {
+            self.am
+                .grants
+                .iter()
+                .any(|g| g.covers(uid, uri, access) && (g.prefix || !prefix))
+        };
+        if !owner && !has(caller.uid) {
             return false;
         }
-        if self.am_has_grant(target, uri, access) {
+        if has(target) {
             return true;
         }
         if self.am.grants.len() >= GRANTS_MAX {
@@ -414,7 +442,7 @@ impl Broker {
             uid: target,
             uri: uri.to_owned(),
             mode: access,
-            prefix: mode & GRANT_PREFIX != 0,
+            prefix,
         });
         true
     }
@@ -446,6 +474,20 @@ mod tests {
         assert!(g.covers(10001, "content://a/files/x", GRANT_READ));
         assert!(!g.covers(10001, "content://a/files/x", GRANT_WRITE));
         assert!(!g.covers(10002, "content://a/files/x", GRANT_READ));
+        // Whole segments only, and nothing that leads back out.
+        assert!(!g.covers(10001, "content://a/files/../secret", GRANT_READ));
+        assert!(!g.covers(10001, "content://a/files/x/%2E%2e/y", GRANT_READ));
+        let dir = Grant {
+            uri: "content://a/files".into(),
+            ..g
+        };
+        assert!(dir.covers(10001, "content://a/files/x", GRANT_READ));
+        assert!(dir.covers(10001, "content://a/files?q", GRANT_READ));
+        assert!(!dir.covers(10001, "content://a/files2/x", GRANT_READ));
+        let g = Grant {
+            uri: "content://a/files/".into(),
+            ..dir
+        };
         let exact = Grant { prefix: false, ..g };
         assert!(!exact.covers(10001, "content://a/files/x", GRANT_READ));
         assert!(exact.covers(10001, "content://a/files/", GRANT_READ));

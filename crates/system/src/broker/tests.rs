@@ -1120,3 +1120,60 @@ fn a_private_get_accounts_lists_no_accounts() {
         0
     );
 }
+
+/// A client holding an exact URI grant re-grants it to itself with the prefix flag, which
+/// would open everything below the URI; and asks below a prefix grant with `..`.
+#[test]
+fn a_grant_never_widens() {
+    use system::index::{ENABLED, GRANT_URIS, Kind};
+    let provider = system::index::Component {
+        flags: ENABLED | GRANT_URIS,
+        authorities: vec!["com.p.notes".into()],
+        ..exported(Kind::Provider, "com.p.Notes")
+    };
+    let (mut b, host, client) = host_and_client(provider);
+    let grant = |to: &str, uri: &str, mode: i32| {
+        Data::default()
+            .string(Some(to))
+            .string(Some(uri))
+            .int(mode)
+            .0
+    };
+    let may_read = |b: &mut Broker, uri: &str| {
+        let check = Data::default().int(10_002).string(Some(uri)).int(0);
+        am_call(b, &host, am::CHECK_PROVIDER, &[], &check.0).0 == 0
+    };
+    let (read, prefix) = (1, 0x80);
+    let note = "content://com.p.notes/n/1";
+    assert_eq!(
+        am_call(
+            &mut b,
+            &host,
+            am::GRANT_URI,
+            &[],
+            &grant("com.c", note, read)
+        )
+        .0,
+        0
+    );
+    let widen = grant("com.c", note, read | prefix);
+    assert_ne!(am_call(&mut b, &client, am::GRANT_URI, &[], &widen).0, 0);
+    assert!(may_read(&mut b, note));
+    assert!(!may_read(&mut b, "content://com.p.notes/n/1/2"));
+    // The provider's own prefix grant covers what is below, by whole segments.
+    let dir = "content://com.p.notes/n/2";
+    assert_eq!(
+        am_call(
+            &mut b,
+            &host,
+            am::GRANT_URI,
+            &[],
+            &grant("com.c", dir, read | prefix)
+        )
+        .0,
+        0
+    );
+    assert!(may_read(&mut b, "content://com.p.notes/n/2/a"));
+    assert!(!may_read(&mut b, "content://com.p.notes/n/20"));
+    assert!(!may_read(&mut b, "content://com.p.notes/n/2/../1x"));
+}
