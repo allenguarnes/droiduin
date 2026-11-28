@@ -63,7 +63,8 @@ import javax.imageio.stream.ImageOutputStream;
  * regions, the extra Canvas draws (vertices, bitmap mesh, region, double round rect, positioned
  * text, int[] bitmaps, shader clips), Paint text and fill paths, Bitmap pixels, configs, color
  * spaces and parceling, the 3D Camera, Movie, glyph-level text (TextRunShaper, drawGlyphs,
- * MeasuredText), AnimatedImageDrawable, ImageDecoder EXIF orientation, PdfDocument and
+ * MeasuredText), AnimatedImageDrawable, ImageDecoder EXIF orientation, decoded color spaces
+ * (a Display P3 PNG, display-p3.png from regen-fixtures.py), PdfDocument and
  * PdfRenderer, BitmapRegionDecoder regions and samples, YuvImage NV21 to JPEG,
  * ColorStateListDrawable, Gainmap,
  * LightingColorFilter and HardwareBuffer's unsupported-device answers.
@@ -82,6 +83,7 @@ public class GraphicsApiTest {
         glyphs();
         animatedImage();
         exifOrientation();
+        decodedColorSpaces();
         pdf();
         pdfRenderer();
         regionDecoder();
@@ -576,6 +578,91 @@ public class GraphicsApiTest {
         check("animated stop", !ad.isRunning() && events[1] == 2);
         Bitmap still2 = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(gif)));
         check("decodeBitmap of animated GIF", still2.getPixel(4, 4) == Color.RED);
+    }
+
+    /** Whether {@code px} is opaque {@code (r, g, b)} within 2 levels. */
+    static boolean rgbNear(int px, int r, int g, int b) {
+        return Color.alpha(px) == 255 && Math.abs(Color.red(px) - r) <= 2
+                && Math.abs(Color.green(px) - g) <= 2 && Math.abs(Color.blue(px) - b) <= 2;
+    }
+
+    /** The first pixel's stored bytes (RGBA order) as an int, as {@code rgbNear} reads it. */
+    static int stored(Bitmap bm) {
+        java.nio.ByteBuffer raw = java.nio.ByteBuffer.allocate(bm.getByteCount());
+        bm.copyPixelsToBuffer(raw);
+        return Color.argb(raw.get(3) & 0xFF, raw.get(0) & 0xFF, raw.get(1) & 0xFF,
+                raw.get(2) & 0xFF);
+    }
+
+    /**
+     * A PNG of Display P3 (200, 100, 50) with its ICC profile, as AOSP decodes it: the pixels
+     * stay in P3 (the embedded space; {@code outColorSpace} and {@code getColorSpace} say so),
+     * {@code getPixel} and drawing into an sRGB bitmap convert to sRGB (littleCMS gives
+     * (215, 93, 31)); {@code inPreferredColorSpace} sRGB converts the pixels themselves;
+     * ImageDecoder reports the header's space and converts into a target space; a bitmap
+     * created in P3 is erased with sRGB colors converted; setColorSpace only retags.
+     */
+    static void decodedColorSpaces() throws Exception {
+        byte[] png = java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(
+                System.getProperty("graphics.fixtures"), "display-p3.png"));
+        ColorSpace p3 = ColorSpace.get(ColorSpace.Named.DISPLAY_P3);
+        ColorSpace srgb = ColorSpace.get(ColorSpace.Named.SRGB);
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        Bitmap bm = BitmapFactory.decodeByteArray(png, 0, png.length, o);
+        int px = bm.getPixel(0, 0);
+        int raw = stored(bm);
+        check("decode keeps Display P3: " + bm.getColorSpace() + " out " + o.outColorSpace
+                + " pixel " + Integer.toHexString(px) + " stored " + Integer.toHexString(raw),
+                bm.getColorSpace() == p3 && o.outColorSpace == p3 && rgbNear(px, 215, 93, 31)
+                && rgbNear(raw, 200, 100, 50));
+
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(png, 0, png.length, bounds);
+        check("bounds report the color space " + bounds.outColorSpace, bounds.outColorSpace == p3);
+
+        Bitmap drawn = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888);
+        new Canvas(drawn).drawBitmap(bm, 0, 0, null);
+        check("a P3 bitmap draws as sRGB " + Integer.toHexString(drawn.getPixel(4, 4)),
+                rgbNear(drawn.getPixel(4, 4), 215, 93, 31));
+
+        BitmapFactory.Options toSrgb = new BitmapFactory.Options();
+        toSrgb.inPreferredColorSpace = srgb;
+        Bitmap converted = BitmapFactory.decodeByteArray(png, 0, png.length, toSrgb);
+        check("inPreferredColorSpace sRGB converts " + converted.getColorSpace() + " stored "
+                + Integer.toHexString(stored(converted)), converted.getColorSpace() == srgb
+                && toSrgb.outColorSpace == srgb && rgbNear(stored(converted), 215, 93, 31));
+        boolean lab = false;
+        try {
+            BitmapFactory.Options bad = new BitmapFactory.Options();
+            bad.inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.CIE_LAB);
+            BitmapFactory.decodeByteArray(png, 0, png.length, bad);
+        } catch (IllegalArgumentException e) {
+            lab = true;
+        }
+        check("inPreferredColorSpace Lab throws", lab);
+
+        ColorSpace adobe = ColorSpace.get(ColorSpace.Named.ADOBE_RGB);
+        ColorSpace[] header = new ColorSpace[1];
+        Bitmap decoded = ImageDecoder.decodeBitmap(
+                ImageDecoder.createSource(java.nio.ByteBuffer.wrap(png)), (d, info, src) -> {
+                    header[0] = info.getColorSpace();
+                    d.setTargetColorSpace(adobe);
+                });
+        check("ImageDecoder header " + header[0] + ", target " + decoded.getColorSpace() + " "
+                + Integer.toHexString(decoded.getPixel(0, 0)), header[0] == p3
+                && decoded.getColorSpace() == adobe && rgbNear(decoded.getPixel(0, 0), 215, 93, 31));
+
+        Bitmap made = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888, true, p3);
+        made.eraseColor(Color.rgb(215, 93, 31));
+        check("created in P3 " + Integer.toHexString(stored(made)),
+                made.getColorSpace() == p3 && rgbNear(stored(made), 200, 100, 50)
+                && rgbNear(made.getPixel(0, 0), 215, 93, 31));
+        Bitmap retag = converted.copy(Bitmap.Config.ARGB_8888, true);
+        retag.setColorSpace(p3);
+        check("setColorSpace retags " + Integer.toHexString(retag.getPixel(0, 0)),
+                retag.getColorSpace() == p3 && rgbNear(stored(retag), 215, 93, 31)
+                && !rgbNear(retag.getPixel(0, 0), 215, 93, 31));
     }
 
     /**

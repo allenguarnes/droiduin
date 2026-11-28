@@ -141,6 +141,31 @@ fn round_trip() {
 }
 
 /// A 4x4 image: left half red, right half blue.
+#[test]
+fn clips_to_an_anti_aliased_round_rect() {
+    // A render node's round-rect outline clip (hwui `clipOutline`): the corner is cut, its
+    // arc edge partly covered, the inside kept.
+    let mut o = Ops::default();
+    o.op(op::DRAW_COLOR, 0).i(0xFFFFFFFFu32 as i32).i(3);
+    o.op(op::SAVE, 0);
+    o.op(op::CLIP_RRECT, 0)
+        .f(0.0)
+        .f(0.0)
+        .f(64.0)
+        .f(64.0)
+        .f(16.0);
+    o.op(op::DRAW_COLOR, 0).i(0xFF000000u32 as i32).i(3);
+    o.op(op::RESTORE, 0);
+    let (r, pixels) = render(&o.0);
+    assert_eq!(r, Ok(()));
+    let px = |x: usize, y: usize| pixels[y * 64 + x] & 0xFF;
+    assert_eq!(px(0, 0), 0xFF, "corner outside the arc");
+    assert_eq!(px(32, 32), 0, "inside");
+    // On the arc's 45 degree point (16 - 16/sqrt 2 = 4.7 from each edge): partial coverage.
+    let edge = px(4, 4);
+    assert!(edge > 0 && edge < 0xFF, "{edge:02x}");
+}
+
 fn halves() -> Image {
     let mut s = surfaces::raster_n32_premul((4, 4)).unwrap();
     s.canvas().clear(Color::RED);

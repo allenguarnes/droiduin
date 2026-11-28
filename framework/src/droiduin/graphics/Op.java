@@ -16,6 +16,8 @@ package droiduin.graphics;
  * CONCAT_44           f[16] (Matrix44: row-major, as SkM44::RowMajor)
  * CLIP_RECT           f l t r b, i clipOp (0 difference, 1 intersect)
  * CLIP_PATH           i clipOp, path
+ * CLIP_RRECT          f l t r b radius; intersects an anti-aliased round rect, as hwui clips
+ *                     a render node to a round-rect outline (SkCanvas::clipRRect)
  * DRAW_COLOR          i argb, i blendMode
  * DRAW_PAINT          -
  * DRAW_RECT / DRAW_OVAL       f l t r b
@@ -158,6 +160,7 @@ public final class Op {
     public static final int MODULATE_ALPHA = 37;
     public static final int CONCAT_44 = 38;
     public static final int PROJECTION = 39;
+    public static final int CLIP_RRECT = 40;
 
     public static final int VERB_MOVE = 0;
     public static final int VERB_LINE = 1;

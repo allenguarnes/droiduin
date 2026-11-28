@@ -78,6 +78,7 @@ D/Drawables: probe only_mdpi outside = ffffffff
 D/Drawables: probe rounded corner = ffffffff
 D/Drawables: probe rounded stroke = ff0000ff
 D/Drawables: probe rounded fill = ff00ff00
+D/Drawables: dashed rounded stroke dashes on the top edge=4
 D/Drawables: probe selector normal = ff0000ff
 D/Drawables: probe selector pressed = ffff0000
 D/Drawables: probe layers edge = ffff0000

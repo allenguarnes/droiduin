@@ -30,7 +30,7 @@ import java.util.function.Function;
  */
 public final class RenderNode {
     private static final AtomicLong sIds = new AtomicLong();
-    /** Builds outline clip paths at hand-off, which runs under {@link DisplayList#HANDLE_LOCK}. */
+    /** Builds round-rect outline paths for shadows, under {@link DisplayList#HANDLE_LOCK}. */
     private static final Path sOutlinePath = new Path();
     /** The clip rect as a path, and the shadow outline cut to it; same lock. */
     private static final Path sClipPath = new Path();
@@ -843,20 +843,25 @@ public final class RenderNode {
         }
         Outline o = mOutline;
         if (mClipToOutline && o != null && !o.isEmpty()) {
-            Path path;
+            // hwui RenderNodeDrawable's clipOutline: a round rect is clipped as one,
+            // anti-aliased (Skia's analytic round-rect clip, not a path's on the GPU), a
+            // plain rect without anti-aliasing, a path as an anti-aliased path.
             if (o.mMode == Outline.MODE_PATH) {
-                path = o.mPath;
-            } else {
-                path = sOutlinePath;
-                path.rewind();
+                p.op(Op.CLIP_PATH, 0, 4);
+                p.i(1);
+                o.mPath.write(p);
+            } else if (o.mRadius > 0) {
                 Rect r = o.mRect;
-                float radius = Math.max(o.mRadius, 0);
-                path.addRoundRect(r.left, r.top, r.right, r.bottom, radius, radius,
-                        Path.Direction.CW);
+                p.op(Op.CLIP_RRECT, 0, 20);
+                p.f(r.left);
+                p.f(r.top);
+                p.f(r.right);
+                p.f(r.bottom);
+                p.f(o.mRadius);
+            } else {
+                Rect r = o.mRect;
+                clipRect(p, r.left, r.top, r.right, r.bottom);
             }
-            p.op(Op.CLIP_PATH, 0, 4);
-            p.i(1);
-            path.write(p);
         }
         if (mCompositingLayer) {
             // Isolates the node's drawing even without a paint (Compose's offscreen strategy):

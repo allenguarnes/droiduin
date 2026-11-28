@@ -14,6 +14,7 @@
 //! `Box<skia_safe::Picture>` pointer; whoever takes ownership frees it (`nFreePicture`).
 
 pub(crate) mod bitmap;
+mod color_space;
 mod dump;
 mod frame;
 mod movie;
@@ -124,6 +125,8 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             m!("nRetain", "(J)V", bitmap::retain),
             m!("nReconfigure", "(JIIIZ)Z", bitmap::reconfigure),
             m!("nCopy", "(JIIZ)J", bitmap::copy),
+            m!("nColorSpace", "(J[F)V", bitmap::get_color_space),
+            m!("nSetColorSpace", "(J[F)V", bitmap::set_color_space),
             m!("nGetPixel", "(JII)I", bitmap::get_pixel),
             m!("nSetPixel", "(JIII)V", bitmap::set_pixel),
             m!("nGetPixels", "(J[IIIIIII)V", bitmap::get_pixels),
@@ -213,7 +216,11 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     )?;
     env.register_native_methods(
         "android/graphics/BitmapFactory",
-        &[m!("nDecode", "([BIIIIIZZZJ[I)J", bitmap::decode_byte_array)],
+        &[m!(
+            "nDecode",
+            "([BIIIIIZZZ[FJ[I[F)J",
+            bitmap::decode_byte_array
+        )],
     )?;
     env.register_native_methods(
         "android/graphics/BitmapRegionDecoder",

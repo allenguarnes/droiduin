@@ -31,7 +31,10 @@ import android.util.TypedValue;
  * A mutable {@code inBitmap} is decoded into as AOSP: its allocation is laid out again at the
  * decoded size and config, and it is returned; a decode that fails with one set, or whose
  * pixels don't fit it, throws. Shared resource decodes ignore it. {@code inPreferredConfig} RGB_565
- * applies to opaque images; other configs and color spaces are ignored (ARGB_8888).
+ * applies to opaque images; other configs are ignored (ARGB_8888). Color spaces follow AOSP: the
+ * pixels stay in the image's embedded ICC space (sRGB without one) unless
+ * {@code inPreferredColorSpace} names another, which they are converted into; {@code outColorSpace}
+ * reports it.
  */
 public class BitmapFactory {
     public BitmapFactory() {
@@ -76,8 +79,9 @@ public class BitmapFactory {
         if (opts == null) {
             opts = new Options();
         }
-        if (opts.inSampleSize > 1) {
-            // Sampled pixels are not the shared ones: decode the file's bytes, as AOSP.
+        if (opts.inSampleSize > 1 || opts.inPreferredColorSpace != null) {
+            // Sampled or converted pixels are not the shared ones: decode the file's bytes, as
+            // AOSP.
             try (java.io.InputStream is = res.openRawResource(id, value)) {
                 return decodeResourceStream(res, value, is, null, opts);
             } catch (Resources.NotFoundException | java.io.IOException e) {
@@ -98,6 +102,7 @@ public class BitmapFactory {
         opts.outHeight = info[1];
         opts.outConfig = Bitmap.Config.ARGB_8888;
         Bitmap bitmap = Bitmap.fromDecode(h, info, false, Bitmap.DENSITY_NONE);
+        opts.outColorSpace = bitmap.getColorSpace();
         if (opts.inJustDecodeBounds) {
             bitmap.recycle();
             return null;
@@ -159,6 +164,7 @@ public class BitmapFactory {
             Options opts) {
         validate(opts);
         int[] info = new int[6];
+        float[] colorSpace = new float[17];
         boolean bounds = opts != null && opts.inJustDecodeBounds;
         boolean mutable = opts != null && opts.inMutable;
         // AOSP decodes into a mutable inBitmap and returns it; an immutable one is ignored.
@@ -169,17 +175,22 @@ public class BitmapFactory {
         long h = nDecode(data, offset, length, opts != null ? opts.inSampleSize : 1,
                 scales ? opts.inDensity : 0, scales ? opts.inTargetDensity : 0, bounds,
                 reuse != null || mutable,
-                opts != null && opts.inPreferredConfig == Bitmap.Config.RGB_565, retained, info);
+                opts != null && opts.inPreferredConfig == Bitmap.Config.RGB_565,
+                opts != null && opts.inPreferredColorSpace != null
+                        ? ((ColorSpace.Rgb) opts.inPreferredColorSpace).nativeForm() : null,
+                retained, info, colorSpace);
         if (opts != null) {
             opts.outMimeType = mimeType(data, offset, length);
             if (opts.outMimeType != null) {
                 opts.outWidth = info[0];
                 opts.outHeight = info[1];
                 opts.outConfig = Bitmap.Config.values()[info[5]];
+                opts.outColorSpace = Bitmap.fromNative(colorSpace, opts.outConfig);
                 opts.origin = info[4];
             } else {
                 opts.outWidth = -1;
                 opts.outHeight = -1;
+                opts.outColorSpace = null;
             }
         }
         if (h == 0) {
@@ -198,7 +209,7 @@ public class BitmapFactory {
                 opts);
     }
 
-    /** AOSP {@code Options.validate}, without its color space checks. */
+    /** AOSP {@code Options.validate}. */
     private static void validate(Options opts) {
         if (opts == null) {
             return;
@@ -215,6 +226,20 @@ public class BitmapFactory {
         if (opts.inMutable && opts.inPreferredConfig == Bitmap.Config.HARDWARE) {
             throw new IllegalArgumentException("Bitmaps with Config.HARDWARE cannot be "
                     + "decoded into - they are immutable");
+        }
+        if (opts.inPreferredColorSpace != null) {
+            if (!(opts.inPreferredColorSpace instanceof ColorSpace.Rgb)) {
+                throw new IllegalArgumentException("The destination color space must use the "
+                        + "RGB color model");
+            }
+            if (!opts.inPreferredColorSpace.equals(ColorSpace.get(ColorSpace.Named.BT2020_HLG))
+                    && !opts.inPreferredColorSpace.equals(
+                        ColorSpace.get(ColorSpace.Named.BT2020_PQ))
+                    && ((ColorSpace.Rgb) opts.inPreferredColorSpace)
+                        .getTransferParameters() == null) {
+                throw new IllegalArgumentException("The destination color space must use an "
+                        + "ICC parametric transfer function");
+            }
         }
     }
 
@@ -316,8 +341,11 @@ public class BitmapFactory {
      * {@code [width, height, opaque, nine-patch chunk length, EXIF origin, config ordinal]}.
      * {@code reuse} is a handle from {@code Bitmap.retainForDecode} or 0: the pixels then go
      * into that bitmap's allocation and {@code reuse} is returned, or 0 if they don't fit.
+     * {@code colorSpace} is the preferred space's {@code ColorSpace.Rgb.nativeForm} or null;
+     * {@code outColorSpace} (17 floats) gets the decoded space for {@code Bitmap.fromNative}.
      */
     private static native long nDecode(byte[] data, int offset, int length, int sample,
             int inDensity, int targetDensity, boolean boundsOnly, boolean mutable,
-            boolean rgb565, long reuse, int[] outInfo);
+            boolean rgb565, float[] colorSpace, long reuse, int[] outInfo,
+            float[] outColorSpace);
 }

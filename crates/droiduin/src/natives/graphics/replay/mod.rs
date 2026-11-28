@@ -123,6 +123,7 @@ mod op {
     pub const MODULATE_ALPHA: u8 = 37;
     pub const CONCAT_44: u8 = 38;
     pub const PROJECTION: u8 = 39;
+    pub const CLIP_RRECT: u8 = 40;
 }
 
 /// What a frame is replayed for.
@@ -514,6 +515,17 @@ impl Replayer {
             op::CLIP_PATH => {
                 let op = clip_op(rd)?;
                 canvas.clip_path(&read_path(rd)?, op, true);
+            }
+            op::CLIP_RRECT => {
+                // hwui's outline clip (`clipOutline`): Skia's anti-aliased round-rect clip,
+                // analytic on the GPU, where a path clip of the same shape is not.
+                let r = rd.rect()?;
+                let radius = rd.f()?;
+                canvas.clip_rrect(
+                    RRect::new_rect_xy(r, radius, radius),
+                    ClipOp::Intersect,
+                    true,
+                );
             }
             op::CLIP_SHADER => {
                 let op = clip_op(rd)?;

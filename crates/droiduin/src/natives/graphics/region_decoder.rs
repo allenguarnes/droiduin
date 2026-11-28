@@ -18,7 +18,8 @@ use jni::objects::{JByteArray, JClass, JIntArray};
 use jni::sys::{jboolean, jint, jlong};
 use skia_safe::codec::{Options, Result as CodecResult, ScanlineOrder};
 use skia_safe::{
-    AlphaType, Bitmap, Codec, Contains, Data, EncodedImageFormat, IRect, ISize, ImageInfo,
+    AlphaType, Bitmap, Codec, ColorSpace, Contains, Data, EncodedImageFormat, IRect, ISize,
+    ImageInfo,
 };
 
 use super::bitmap::{
@@ -76,6 +77,7 @@ pub(super) extern "system" fn decode_region<'l>(
         opaque,
         origin: 1,
         config: ARGB_8888,
+        color_space: None,
         bitmap: bitmap.map(|b| std::sync::Arc::new(NativeBitmap::new(b, None, mutable == 0))),
     });
     hand_over_reused(
@@ -127,6 +129,12 @@ fn region(
     decode(&mut bitmap).then_some((Some(bitmap), opaque))
 }
 
+/// What the codec decodes to: sRGB, so an image with an ICC profile is converted into the
+/// untagged (sRGB) output, which draws as AOSP's region decode in the image's own space does.
+fn decode_info(size: ISize, alpha: AlphaType) -> ImageInfo {
+    ImageInfo::new_n32(size, alpha, ColorSpace::new_srgb())
+}
+
 /// WebP: decodes the subset at about the output's scale in one call. libwebp crops at even
 /// coordinates only, so an odd edge widens the subset by a pixel, sampled away after.
 fn webp(codec: &mut Codec, rect: IRect, alpha: AlphaType, dst: &mut Bitmap) -> bool {
@@ -141,10 +149,10 @@ fn webp(codec: &mut Codec, rect: IRect, alpha: AlphaType, dst: &mut Bitmap) -> b
         ..Options::default()
     };
     if subset == rect {
-        return decode_into(codec, &ImageInfo::new_n32(size, alpha, None), dst, &options);
+        return decode_into(codec, &decode_info(size, alpha), dst, &options);
     }
     let mut tmp = Bitmap::new();
-    if !tmp.try_alloc_pixels_info(&ImageInfo::new_n32(size, alpha, None), None)
+    if !tmp.try_alloc_pixels_info(&decode_info(size, alpha), None)
         || !decode_into(codec, &tmp.info().clone(), &mut tmp, &options)
     {
         return false;
@@ -186,7 +194,7 @@ fn scanlines(codec: &mut Codec, rect: IRect, alpha: AlphaType, dst: &mut Bitmap)
         subset: Some(IRect::new(left, 0, right, native.height)),
         ..Options::default()
     };
-    let info = ImageInfo::new_n32(native, alpha, None);
+    let info = decode_info(native, alpha);
     if codec.start_scanline_decode(&info, &options) != CodecResult::Success
         || codec.scanline_order() != ScanlineOrder::TopDown
     {
@@ -234,7 +242,7 @@ fn whole(codec: &mut Codec, rect: IRect, alpha: AlphaType, dst: &mut Bitmap) -> 
     let out = dst.dimensions();
     let native = native_size(codec, rect, out);
     let mut tmp = Bitmap::new();
-    if !tmp.try_alloc_pixels_info(&ImageInfo::new_n32(native, alpha, None), None)
+    if !tmp.try_alloc_pixels_info(&decode_info(native, alpha), None)
         || !decode_into(codec, &tmp.info().clone(), &mut tmp, &Options::default())
     {
         return false;

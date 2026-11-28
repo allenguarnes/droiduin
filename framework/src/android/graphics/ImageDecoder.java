@@ -45,9 +45,10 @@ import java.util.concurrent.Callable;
  * allocator gives plain ARGB_8888 pixels (as {@link Bitmap} treats HARDWARE). The EXIF
  * orientation (JPEG, WebP, PNG) is applied as AOSP's: sizes are those of the oriented image.
  * {@code decodeDrawable} gives an {@link AnimatedImageDrawable} for a GIF or WebP of more than
- * one frame, a bitmap drawable otherwise. Target color spaces, unpremultiplied pixels, alpha
- * masks and partial images are not honored; a scaled, cropped, oriented or post-processed
- * bitmap stays mutable.
+ * one frame, a bitmap drawable otherwise. Color spaces follow AOSP: the image's embedded one
+ * (sRGB without one), or the target color space the pixels are converted into. Unpremultiplied
+ * pixels, alpha masks and partial images are not honored; a scaled, cropped, oriented or
+ * post-processed bitmap stays mutable.
  */
 public final class ImageDecoder implements AutoCloseable {
     public static final int ALLOCATOR_DEFAULT = 0;
@@ -265,8 +266,9 @@ public final class ImageDecoder implements AutoCloseable {
             return mDecoder.isAnimated();
         }
 
+        /** The space the pixels decode to without a target: the image's own (AOSP). */
         public ColorSpace getColorSpace() {
-            return ColorSpace.get(ColorSpace.Named.SRGB);
+            return mDecoder.mColorSpace;
         }
     }
 
@@ -308,6 +310,8 @@ public final class ImageDecoder implements AutoCloseable {
     private final int mWidth;
     private final int mHeight;
     private final String mMimeType;
+    /** The image's color space (its ICC profile's, sRGB without one). */
+    private final ColorSpace mColorSpace;
     /** EXIF orientation, 1..8 (1 = as stored); {@link #mWidth}/{@link #mHeight} are oriented. */
     private final int mOrigin;
     /** Whether the image has more than one frame; null until asked. */
@@ -346,6 +350,7 @@ public final class ImageDecoder implements AutoCloseable {
         mDesiredWidth = mWidth;
         mDesiredHeight = mHeight;
         mMimeType = bounds.outMimeType;
+        mColorSpace = bounds.outColorSpace;
     }
 
     public static boolean isMimeTypeSupported(String mimeType) {
@@ -719,6 +724,7 @@ public final class ImageDecoder implements AutoCloseable {
             opts.inMutable = false;
         }
         opts.inSampleSize = sample;
+        opts.inPreferredColorSpace = mDesiredColorSpace;
         Bitmap bm = BitmapFactory.decodeByteArray(mData, mOffset, mLength, opts);
         if (bm == null) {
             DecodeException e = new DecodeException(DecodeException.SOURCE_INCOMPLETE,
