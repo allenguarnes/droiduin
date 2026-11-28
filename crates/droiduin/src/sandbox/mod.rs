@@ -16,9 +16,10 @@
 //!   namespace (and shows it in the view's `/sys`), and becomes the supervisor of
 //!   the app's processes (`crate::supervisor`), which never pivots and is not dumpable (an
 //!   app process could otherwise trace it, and it still sees the host).
-//! - each app process (the main one is PID 2): pivots into the view, seals it, becomes
-//!   dumpable again, leaves the terminal's session, sets no-new-privileges, closes inherited
-//!   directory descriptors, and returns to `run` to start its VM.
+//! - each app process (the main one is PID 2): pivots into the view (working dir `/`), seals
+//!   it, becomes dumpable again, leaves the terminal's session, sets no-new-privileges,
+//!   closes inherited directory descriptors, drops its capabilities, and returns to `run` to
+//!   start its VM.
 //! - an isolated service's process (`android:isolatedProcess`; PID 1 of PID, network and IPC
 //!   namespaces of its own, `crate::supervisor`) first gets its broker connection from the
 //!   host process (`binder <uid>`, the isolated uid droiduin-system gave it), then does what
@@ -121,8 +122,14 @@ pub(crate) enum Entered {
 
 /// What `run` adds to the view.
 pub(crate) struct Setup<'a> {
-    /// Host paths the process reads (framework, JDK, APK, ...).
+    /// Host paths the process reads (framework, APK, ...).
     pub ro: Vec<PathBuf>,
+    /// The JDK and the framework dir the VM runs, shown at Android's paths
+    /// ([`paths::JDK`], [`paths::FRAMEWORK`]).
+    pub jdk: &'a Path,
+    pub framework: &'a Path,
+    /// The app's Android user name (`u0_a<n>`), which `/etc/passwd` gives its uid.
+    pub user: &'a str,
     /// App dirs of the installed packages the app sees (`crate::visibility`), bound in
     /// read-only.
     pub packages: Vec<PathBuf>,
@@ -369,6 +376,13 @@ impl Sandbox {
             eprintln!("W/droiduin: not sandboxed on this system: {why}");
             return host(&setup);
         }
+        // The framework, when another dir, is bound on it (`elsewhere`).
+        if let Err(e) = fs::create_dir_all(self.prefix.join("system/framework")) {
+            eprintln!(
+                "W/droiduin: {}: {e}",
+                self.prefix.join("system/framework").display()
+            );
+        }
         // On the host too: the sandbox host resolves the app's `/data/user/0` paths.
         if let Err(e) = paths::user_link(&self.prefix.join("data")) {
             eprintln!(
@@ -380,7 +394,7 @@ impl Sandbox {
             let view = self.view(&setup, false);
             let result = mounts::unshare_user(libc::CLONE_NEWNS)
                 .and_then(|()| mounts::build(&view))
-                .and_then(|()| mounts::pivot(&view.root, &cwd()));
+                .and_then(|()| mounts::pivot(&view.root));
             if let Err(e) = result {
                 eprintln!("W/droiduin: Android paths not mapped (host root): {e}");
                 return host(&setup);
@@ -430,18 +444,6 @@ impl Sandbox {
         {
             ro.push(dir.to_owned());
         }
-        ro.extend(
-            [
-                ".local/share/fonts",
-                ".fonts",
-                ".config/fontconfig",
-                ".local/share/icons",
-                ".icons",
-                ".config/kdeglobals",
-                ".config/kcmfonts",
-            ]
-            .map(|d| home.join(d)),
-        );
         // Only the display the run has: none for a headless run, even in the user's runtime
         // dir (`wayland_socket`).
         ro.extend(system::client::wayland_socket(
@@ -482,10 +484,11 @@ impl Sandbox {
                 .collect();
             list.extend(canonical);
         }
-        let mut hide: Vec<PathBuf> = ["/mnt", "/media", "/run/media", "/var/tmp", "/run"]
+        // All of /home: its entries name the machine's users.
+        let mut hide: Vec<PathBuf> = ["/home", "/mnt", "/media", "/run/media", "/var/tmp", "/run"]
             .map(PathBuf::from)
             .into();
-        hide.push(home.canonicalize().unwrap_or(home));
+        hide.push(home.canonicalize().unwrap_or(home.clone()));
         hide.push(p.clone());
         mounts::View {
             root: p.join(".root"),
@@ -500,7 +503,73 @@ impl Sandbox {
                 false => Vec::new(),
             },
             storage: self.storage(),
+            elsewhere: self.elsewhere(setup, sandboxed, &home),
+            unlisted: match sandboxed {
+                true => vec![PathBuf::from("/home")],
+                false => Vec::new(),
+            },
         }
+    }
+
+    /// What the view shows at other paths than the host's ([`mounts::View::elsewhere`]):
+    /// the VM's JDK and framework at Android's paths, and, sandboxed, the desktop's
+    /// settings files and the user's fonts and icons under a neutral home
+    /// (`app_env::SANDBOX_HOME`), where the app's XDG dirs point, and the app's
+    /// `/etc/passwd` and `/etc/group`, which name its uid as Android does.
+    fn elsewhere(&self, setup: &Setup, sandboxed: bool, home: &Path) -> Vec<(PathBuf, PathBuf)> {
+        let mut binds = vec![(setup.jdk.to_owned(), PathBuf::from(paths::JDK))];
+        let own = self.prefix.join("system/framework");
+        let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_owned());
+        if canonical(setup.framework) != canonical(&own) {
+            binds.push((setup.framework.to_owned(), PathBuf::from(paths::FRAMEWORK)));
+        }
+        if !sandboxed {
+            return binds;
+        }
+        let xdg = |var: &str, rel: &str| {
+            env::var_os(var)
+                .filter(|v| !v.is_empty())
+                .map_or_else(|| home.join(rel), PathBuf::from)
+        };
+        let (config, data) = (
+            xdg("XDG_CONFIG_HOME", ".config"),
+            xdg("XDG_DATA_HOME", ".local/share"),
+        );
+        let neutral = Path::new(crate::app_env::SANDBOX_HOME);
+        let (to_config, to_data) = (neutral.join(".config"), neutral.join(".local/share"));
+        for name in ["fontconfig", "kdeglobals", "kcmfonts"] {
+            binds.push((config.join(name), to_config.join(name)));
+        }
+        for name in ["fonts", "icons"] {
+            // The legacy `~/.fonts` and `~/.icons` where the XDG dirs are missing.
+            let src = match data.join(name) {
+                d if d.exists() => d,
+                _ => home.join(format!(".{name}")),
+            };
+            binds.push((src, to_data.join(name)));
+        }
+        for name in ["passwd", "group"] {
+            binds.push((self.run_dir.join(name), Path::new("/etc").join(name)));
+        }
+        binds
+    }
+
+    /// Writes the app's `/etc/passwd` and `/etc/group` into the per-run dir: its uid and gid
+    /// named `user`, as Android's bionic names an app's (`u0_a<n>`), home `/`.
+    fn write_accounts(&self, user: &str) -> io::Result<()> {
+        // SAFETY: getuid/getgid cannot fail.
+        let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+        let nobody = "nobody:x:65534:65534:nobody:/:/system/bin/sh\n";
+        fs::write(
+            self.run_dir.join("passwd"),
+            format!(
+                "root:x:0:0:root:/:/system/bin/sh\n{user}:x:{uid}:{gid}::/:/system/bin/sh\n{nobody}"
+            ),
+        )?;
+        fs::write(
+            self.run_dir.join("group"),
+            format!("root:x:0:\n{user}:x:{gid}:\nnobody:x:65534:\n"),
+        )
     }
 
     /// See the module docs. Returns in app processes only.
@@ -512,6 +581,7 @@ impl Sandbox {
         // there later (settings, the media codec cache) show inside.
         fs::create_dir_all(self.prefix.join("data/system"))?;
         self.prepare_run_dir()?;
+        self.write_accounts(setup.user)?;
         self.start_host(setup)?;
         mounts::unshare_user(libc::CLONE_NEWNS | libc::CLONE_NEWPID)?;
         mounts::build(&view)?;
@@ -519,7 +589,6 @@ impl Sandbox {
             bind_doc(&view.root, &doc.src, &doc.dst, doc.write)?;
         }
         let (broker, app) = net::channel()?.unzip();
-        let cwd = cwd();
         // SAFETY: fork(2) in a single-threaded process.
         let init = unsafe { libc::fork() };
         if init < 0 {
@@ -528,7 +597,7 @@ impl Sandbox {
         if init == 0 {
             drop(broker);
             let isolated = self.isolated_view();
-            return Ok(run_init(&view.root, &cwd, setup, app, &isolated));
+            return Ok(run_init(&view.root, setup, app, &isolated));
         }
         drop(app);
         self.status(Ok(()));
@@ -752,7 +821,6 @@ impl Sandbox {
 /// only.
 fn run_init(
     root: &Path,
-    cwd: &Path,
     setup: &Setup,
     net: Option<OwnedFd>,
     isolated: &mounts::IsolatedView,
@@ -777,19 +845,19 @@ fn run_init(
         Isolation::Namespaces,
         setup.listener,
         |uid| match uid {
-            Some(uid) => enter_isolated(root, cwd, uid, isolated),
-            None => enter_app(root, cwd),
+            Some(uid) => enter_isolated(root, uid, isolated),
+            None => enter_app(root),
         },
     )
 }
 
 /// An app process: see the module docs.
-fn enter_app(root: &Path, cwd: &Path) -> io::Result<()> {
+fn enter_app(root: &Path) -> io::Result<()> {
     // SAFETY: unshare(2) of the mount namespace; single-threaded.
     if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    mounts::pivot(root, cwd)?;
+    mounts::pivot(root)?;
     // Dumpable again only now that the process sees nothing but the view (sealing it writes
     // the process's own uid map, which needs it).
     // SAFETY: prctl(2) with integer arguments.
@@ -802,16 +870,11 @@ fn enter_app(root: &Path, cwd: &Path) -> io::Result<()> {
     }
     net::enter()?;
     close_dir_fds();
-    Ok(())
+    drop_capabilities()
 }
 
 /// An isolated process (isolated uid `uid`): see the module docs.
-fn enter_isolated(
-    root: &Path,
-    cwd: &Path,
-    uid: u32,
-    view: &mounts::IsolatedView,
-) -> io::Result<()> {
+fn enter_isolated(root: &Path, uid: u32, view: &mounts::IsolatedView) -> io::Result<()> {
     // Before the host socket is out of sight.
     let binder = request_fd(&["binder", &uid.to_string()])?;
     crate::natives::binder::set_isolated(binder);
@@ -829,7 +892,7 @@ fn enter_isolated(
     mounts::isolate(root, view)?;
     // Its own PID namespace's: the app's processes are not in it.
     mounts::proc(root)?;
-    mounts::pivot(root, cwd)?;
+    mounts::pivot(root)?;
     // SAFETY: prctl(2) with integer arguments.
     unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 1) };
     mounts::lock()?;
@@ -840,7 +903,40 @@ fn enter_isolated(
     }
     net::leave();
     close_dir_fds();
-    Ok(())
+    drop_capabilities()
+}
+
+/// Drops every capability the process holds in its user namespace (all of them, as the
+/// namespace's creator), as an Android app process has none: they would let it pass file
+/// permissions in the view (list the unlisted `/home`, `mounts::View::unlisted`).
+fn drop_capabilities() -> io::Result<()> {
+    #[repr(C)]
+    struct Header {
+        version: u32,
+        pid: libc::c_int,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Data {
+        effective: u32,
+        permitted: u32,
+        inheritable: u32,
+    }
+    // _LINUX_CAPABILITY_VERSION_3: two `Data`, for capabilities 0-31 and 32-63.
+    let header = Header {
+        version: 0x2008_0522,
+        pid: 0,
+    };
+    let none = [Data {
+        effective: 0,
+        permitted: 0,
+        inheritable: 0,
+    }; 2];
+    // SAFETY: capset(2) of this process with a version 3 header and two data structs.
+    match unsafe { libc::syscall(libc::SYS_capset, &header, none.as_ptr()) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
 }
 
 /// Closes inherited descriptors of directories: one opened on the host's tree would lead
@@ -905,10 +1001,6 @@ fn bind_doc(root: &Path, src: &Path, dst: &Path, write: bool) -> io::Result<()> 
 fn cstr(p: &Path) -> std::ffi::CString {
     use std::os::unix::ffi::OsStrExt as _;
     std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap_or_default()
-}
-
-fn cwd() -> PathBuf {
-    env::current_dir().unwrap_or_else(|_| "/".into())
 }
 
 fn no_userns() -> bool {

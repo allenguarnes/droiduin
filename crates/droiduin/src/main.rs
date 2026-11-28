@@ -13,6 +13,7 @@ macro_rules! eprintln {
 }
 
 mod a11y;
+mod app_env;
 mod accounts;
 mod apk_set;
 mod app_links;
@@ -51,6 +52,7 @@ mod open_uri;
 mod pipewire_loop;
 mod playback;
 mod print;
+mod proc_view;
 mod redact;
 mod run;
 mod sandbox;

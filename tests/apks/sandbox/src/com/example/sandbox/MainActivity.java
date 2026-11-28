@@ -20,7 +20,11 @@ import java.nio.charset.StandardCharsets;
  * and finishes then; when that intent has a {@code mark} extra, it first writes it to the
  * system setting {@code sandbox_mark} (a request to the sandbox's host process). With the
  * {@code net} extra (a port on the host's loopback where a test server answers) it only
- * probes the network interfaces it can see, by every path an app has, and the network.
+ * probes the network interfaces it can see, by every path an app has, and the network. With
+ * the {@code leaks} extra it only logs (tag Leaks) what could name the host's user: its
+ * environment, system properties, working directory, mounts and memory map (read from Java
+ * and from native code), its own and the {@code android} package's paths, its class
+ * loader, {@code /etc/passwd} and {@code /home}.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Sandbox";
@@ -43,6 +47,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (getIntent().getStringExtra("leaks") != null) {
+            leaks();
+            finish();
+            return;
+        }
         String net = getIntent().getStringExtra("net");
         if (net != null) {
             netProbes(Integer.parseInt(net));
@@ -283,6 +292,72 @@ public class MainActivity extends Activity {
         } catch (java.io.IOException | InterruptedException e) {
             return e.toString();
         }
+    }
+
+    /** Logs what the app sees that could name the host's user (see the class docs). */
+    private void leaks() {
+        String tag = "Leaks";
+        for (java.util.Map.Entry<String, String> e : new java.util.TreeMap<>(System.getenv())
+                .entrySet()) {
+            Log.d(tag, "env " + e.getKey() + "=" + e.getValue());
+        }
+        java.util.Properties props = System.getProperties();
+        for (String name : new java.util.TreeSet<>(props.stringPropertyNames())) {
+            Log.d(tag, "prop " + name + "=" + props.getProperty(name));
+        }
+        try {
+            Log.d(tag, "cwd " + new File(".").getCanonicalPath());
+        } catch (Exception e) {
+            Log.d(tag, "cwd " + e);
+        }
+        for (String file : new String[] {"/proc/self/mountinfo", "/proc/self/mounts",
+                "/proc/self/maps", "/proc/self/environ", "/etc/passwd"}) {
+            try {
+                for (String line : java.nio.file.Files.readAllLines(java.nio.file.Paths.get(file),
+                        StandardCharsets.ISO_8859_1)) {
+                    Log.d(tag, "java " + file + " " + line.replace('\0', ' '));
+                }
+            } catch (Exception e) {
+                Log.d(tag, "java " + file + " " + e);
+            }
+        }
+        try (java.io.BufferedReader in = new java.io.BufferedReader(
+                new java.io.FileReader("/proc/self/maps"))) {
+            for (String line; (line = in.readLine()) != null; ) {
+                Log.d(tag, "stream /proc/self/maps " + line);
+            }
+        } catch (Exception e) {
+            Log.d(tag, "stream /proc/self/maps " + e);
+        }
+        for (String file : new String[] {"/proc/self/mountinfo", "/proc/self/maps"}) {
+            for (String line : nativeRead(file).split("\n")) {
+                Log.d(tag, "native " + file + " " + line);
+            }
+        }
+        android.content.pm.ApplicationInfo ai = getApplicationInfo();
+        Log.d(tag, "app source=" + ai.sourceDir + " public=" + ai.publicSourceDir + " data="
+                + ai.dataDir + " lib=" + ai.nativeLibraryDir + " code=" + getPackageCodePath());
+        try {
+            android.content.pm.ApplicationInfo android = getPackageManager()
+                    .getApplicationInfo("android", 0);
+            Log.d(tag, "android source=" + android.sourceDir + " public="
+                    + android.publicSourceDir);
+        } catch (Exception e) {
+            Log.d(tag, "android " + e);
+        }
+        Log.d(tag, "loader " + getClassLoader());
+        try {
+            Object domain = Class.class.getMethod("getProtectionDomain").invoke(getClass());
+            Object source = domain.getClass().getMethod("getCodeSource").invoke(domain);
+            Object location = source == null ? null
+                    : source.getClass().getMethod("getLocation").invoke(source);
+            Log.d(tag, "code source " + location);
+        } catch (Exception e) {
+            Log.d(tag, "code source " + e);
+        }
+        String[] home = new File("/home").list();
+        Log.d(tag, "home " + (home == null ? "null" : String.join(",", home)));
+        Log.d(tag, "done");
     }
 
     private static String javaRead(String path) {

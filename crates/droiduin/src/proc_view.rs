@@ -1,0 +1,274 @@
+//! The app's view of its own `/proc` files that name host paths: its memory map
+//! (`maps`, `smaps`) and its mounts (`mountinfo`, `mounts`), as Java code
+//! (`crate::natives::jdk_files`) and native code (`crate::ndk::shim::procfs`) read them.
+//!
+//! The map keeps every mapping's range, protection and offset, and the path only where an
+//! Android process could name it: files under `/data`, `/system` and the other Android
+//! roots, memfds, and the kernel's `[stack]`, `[heap]`, `[vdso]`, `[anon:...]` labels. The
+//! host's files lose theirs: the `droiduin` executable and the host's libraries (which live
+//! under the user's home in a development checkout), and glibc's `libc.so.6`, which app
+//! protection and hooking libraries would otherwise take for bionic's `libc.so` (see
+//! `crate::ndk::shim::procfs`). The VM's JDK and framework show at the Android paths the
+//! sandbox binds them at (`/apex/com.android.art`, `/system/framework`).
+//!
+//! The mounts keep only those at `/` and under the Android roots (`/data`, `/system`,
+//! `/apex`, `/storage`, `/proc`, `/dev`, ...; not `/mnt`, where the host's own mounts lie
+//! under the sandbox's empty one), each with `/` as the root of its mount: a bind
+//! mount's root is its source's path in its file system, which names the prefix in the
+//! user's home. Host paths the sandbox binds back at their own place (the prefix, the
+//! display's sockets, `/usr`) are left out.
+//!
+//! Each view is a copy made when the file is opened (a memfd), sealed in time.
+
+use std::{
+    ffi::c_int,
+    fs,
+    io::Write as _,
+    os::fd::{FromRawFd as _, IntoRawFd as _},
+    path::Path,
+};
+
+/// A file of this process the view covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum File {
+    /// `maps` or `smaps`.
+    Map,
+    MountInfo,
+    Mounts,
+}
+
+/// Which file the view covers `path` is: one of this process's (`/proc/self/...`,
+/// `/proc/thread-self/...`, `/proc/<pid>/...`, and `/proc/mounts`).
+pub(crate) fn own_file(path: &[u8]) -> Option<File> {
+    if path == b"/proc/mounts" {
+        return Some(File::Mounts);
+    }
+    let rest = path.strip_prefix(b"/proc/")?;
+    let slash = rest.iter().position(|&b| b == b'/')?;
+    let (who, name) = (&rest[..slash], &rest[slash + 1..]);
+    let own =
+        who == b"self" || who == b"thread-self" || who == std::process::id().to_string().as_bytes();
+    if !own {
+        return None;
+    }
+    match name {
+        b"maps" | b"smaps" => Some(File::Map),
+        b"mountinfo" => Some(File::MountInfo),
+        b"mounts" => Some(File::Mounts),
+        _ => None,
+    }
+}
+
+/// A descriptor on a copy of the view of `path` (which [`own_file`] took for `file`),
+/// positioned at its start; `None` when it cannot be made (the caller then opens the
+/// kernel's file).
+pub(crate) fn open(path: &Path, file: File, cloexec: bool) -> Option<c_int> {
+    let text = view(file, &fs::read(path).ok()?);
+    let flags = if cloexec { libc::MFD_CLOEXEC } else { 0 };
+    // SAFETY: memfd_create with a static name; the descriptor is ours until returned.
+    let fd = unsafe { libc::memfd_create(c"proc".as_ptr(), flags) };
+    if fd < 0 {
+        return None;
+    }
+    // SAFETY: `fd` is the descriptor just created.
+    let mut out = unsafe { fs::File::from_raw_fd(fd) };
+    out.write_all(&text).ok()?;
+    let fd = out.into_raw_fd();
+    // SAFETY: rewinding our descriptor.
+    unsafe { libc::lseek(fd, 0, libc::SEEK_SET) };
+    Some(fd)
+}
+
+/// The view of `file`'s content `text`.
+fn view(file: File, text: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    for line in text.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
+        let kept = match file {
+            File::Map => Some(map_line(line).to_vec()),
+            File::MountInfo => mountinfo_line(line),
+            File::Mounts => mounts_line(line).then(|| line.to_vec()),
+        };
+        if let Some(kept) = kept {
+            out.extend_from_slice(&kept);
+            out.push(b'\n');
+        }
+    }
+    out
+}
+
+/// The roots of the paths an Android process's map names.
+const ANDROID_ROOTS: [&[u8]; 10] = [
+    b"/data/",
+    b"/system/",
+    b"/system_ext/",
+    b"/apex/",
+    b"/vendor/",
+    b"/product/",
+    b"/odm/",
+    b"/dev/",
+    b"/storage/",
+    b"/sdcard/",
+];
+
+/// One line of the map: unchanged, or without the path of a host file.
+fn map_line(line: &[u8]) -> &[u8] {
+    // "start-end perms offset dev inode" and then, after padding, the path.
+    let mut fields = 0;
+    let mut i = 0;
+    while fields < 5 && i < line.len() {
+        while i < line.len() && line[i] != b' ' {
+            i += 1;
+        }
+        fields += 1;
+        if fields < 5 {
+            while i < line.len() && line[i] == b' ' {
+                i += 1;
+            }
+        }
+    }
+    let end = i;
+    while i < line.len() && line[i] == b' ' {
+        i += 1;
+    }
+    let path = &line[i..];
+    let host = path.first() == Some(&b'/')
+        && !path.starts_with(b"/memfd:")
+        && !ANDROID_ROOTS.iter().any(|r| path.starts_with(r));
+    if host { &line[..end] } else { line }
+}
+
+/// Mount points an Android process's mounts list: `/` and these, and what lies under them.
+const MOUNT_ROOTS: [&[u8]; 12] = [
+    b"/data",
+    b"/system",
+    b"/system_ext",
+    b"/apex",
+    b"/vendor",
+    b"/product",
+    b"/odm",
+    b"/dev",
+    b"/storage",
+    b"/sdcard",
+    b"/proc",
+    b"/sys",
+];
+
+fn android_mount(point: &[u8]) -> bool {
+    point == b"/"
+        || MOUNT_ROOTS.iter().any(|r| {
+            point
+                .strip_prefix(*r)
+                .is_some_and(|rest| rest.is_empty() || rest[0] == b'/')
+        })
+}
+
+/// One line of `mountinfo` (`id parent dev root point options ... - type source super`):
+/// `None` for a mount the view leaves out, else the line with its root as `/`.
+fn mountinfo_line(line: &[u8]) -> Option<Vec<u8>> {
+    let fields: Vec<&[u8]> = line.split(|&b| b == b' ').collect();
+    let (root, point) = (fields.get(3)?, fields.get(4)?);
+    if !android_mount(point) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(line.len());
+    for (i, field) in fields.iter().enumerate() {
+        if i > 0 {
+            out.push(b' ');
+        }
+        match i == 3 && root.first() == Some(&b'/') {
+            true => out.push(b'/'),
+            false => out.extend_from_slice(field),
+        }
+    }
+    Some(out)
+}
+
+/// Whether the view keeps a line of `mounts` (`source point type options 0 0`).
+fn mounts_line(line: &[u8]) -> bool {
+    line.split(|&b| b == b' ').nth(1).is_some_and(android_mount)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(file: File, text: &str) -> Vec<String> {
+        String::from_utf8(view(file, text.as_bytes()))
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn host_files_lose_their_path_and_android_ones_keep_it() {
+        let maps = "\
+55d0a000-55d0b000 r-xp 00001000 00:24 9 /usr/bin/droiduin
+7f00a000-7f00b000 r--p 00000000 00:24 14419545                   /usr/lib/libc.so.6
+7f00c000-7f00d000 r-xp 00000000 00:24 92412975                   /data/app/a.b/lib/libnesec.so
+7f00e000-7f00f000 rw-p 00000000 00:00 0                          [stack]
+7f010000-7f011000 rw-s 00000000 00:01 1024                       /memfd:jit (deleted)
+7f012000-7f013000 rw-p 00000000 00:00 0
+Size:                  4 kB
+";
+        let lines = lines(File::Map, maps);
+        assert_eq!(lines[0], "55d0a000-55d0b000 r-xp 00001000 00:24 9");
+        assert_eq!(lines[1], "7f00a000-7f00b000 r--p 00000000 00:24 14419545");
+        assert!(lines[2].ends_with("/data/app/a.b/lib/libnesec.so"));
+        assert!(lines[3].ends_with("[stack]"));
+        assert!(lines[4].ends_with("/memfd:jit (deleted)"));
+        assert_eq!(lines[5], "7f012000-7f013000 rw-p 00000000 00:00 0");
+        assert_eq!(lines[6], "Size:                  4 kB");
+        assert_eq!(lines.len(), 7);
+    }
+
+    #[test]
+    fn mounts_keep_android_points_with_their_roots_hidden() {
+        let info = "\
+1 0 0:50 / / rw - tmpfs tmpfs rw
+2 1 0:36 /@home/u/.droiduin/data /data rw,noatime - btrfs /dev/sda2 rw,subvol=/@home
+3 1 0:36 /@home/u/.droiduin/data/app/a.b /home/u/.droiduin/data/app/a.b rw - btrfs /dev/sda2 rw
+4 1 0:36 /@/usr /usr ro - btrfs /dev/sda2 rw
+5 1 0:7 net:[4026533263] /proc/x rw - nsfs nsfs rw
+6 1 0:36 /@home/u/.jdks/jdk /apex/com.android.art ro - btrfs /dev/sda2 rw
+7 1 0:36 / /datax rw - tmpfs tmpfs rw
+";
+        assert_eq!(
+            lines(File::MountInfo, info),
+            [
+                "1 0 0:50 / / rw - tmpfs tmpfs rw",
+                "2 1 0:36 / /data rw,noatime - btrfs /dev/sda2 rw,subvol=/@home",
+                "5 1 0:7 net:[4026533263] /proc/x rw - nsfs nsfs rw",
+                "6 1 0:36 / /apex/com.android.art ro - btrfs /dev/sda2 rw",
+            ]
+        );
+        let mounts = "\
+tmpfs / tmpfs rw 0 0
+/dev/sda2 /home/u/.droiduin/data btrfs rw 0 0
+/dev/sda2 /system/framework btrfs ro 0 0
+";
+        assert_eq!(
+            lines(File::Mounts, mounts),
+            [
+                "tmpfs / tmpfs rw 0 0",
+                "/dev/sda2 /system/framework btrfs ro 0 0"
+            ]
+        );
+    }
+
+    #[test]
+    fn only_this_process_files_are_viewed() {
+        assert_eq!(own_file(b"/proc/self/maps"), Some(File::Map));
+        assert_eq!(own_file(b"/proc/self/smaps"), Some(File::Map));
+        assert_eq!(
+            own_file(b"/proc/thread-self/mountinfo"),
+            Some(File::MountInfo)
+        );
+        assert_eq!(own_file(b"/proc/mounts"), Some(File::Mounts));
+        let pid = format!("/proc/{}/mounts", std::process::id());
+        assert_eq!(own_file(pid.as_bytes()), Some(File::Mounts));
+        assert_eq!(own_file(b"/proc/1/maps"), None);
+        assert_eq!(own_file(b"/proc/self/status"), None);
+        assert_eq!(own_file(b"/data/proc/self/maps"), None);
+    }
+}

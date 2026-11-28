@@ -22,6 +22,7 @@ mod geoclue;
 mod gl;
 pub(crate) mod graphics;
 mod host_intents;
+mod jdk_files;
 mod logcat;
 mod mapping;
 mod message_queue;
@@ -73,6 +74,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     gl::register(env)?;
     graphics::register(env)?;
     host_intents::register(env)?;
+    jdk_files::register(env)?;
     logcat::register(env)?;
     message_queue::register(env)?;
     mpris::register(env)?;

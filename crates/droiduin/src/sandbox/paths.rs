@@ -6,6 +6,9 @@
 //! `/data/app/<pkg>/base.apk`, shared storage `/storage/emulated/0` ([`android_path`]).
 //! Without namespaces nothing is mapped and the host paths stay.
 //!
+//! The VM runs the JDK and the framework where the view shows them, at Android's paths
+//! ([`JDK`], [`FRAMEWORK`]): its `java.home`, class path and memory map name those.
+//!
 //! Shared storage gets Android's standard folders once, as MediaProvider makes them when a
 //! volume first attaches ([`default_folders`]).
 
@@ -15,6 +18,11 @@ use std::{
     path::{Path, PathBuf},
     sync::OnceLock,
 };
+
+/// Where the view shows the VM's JDK: Android's ART module, Android's `java.home`.
+pub(crate) const JDK: &str = "/apex/com.android.art";
+/// Where the view shows the framework dir (`framework.jar`, `framework-res.apk`, ...).
+pub(crate) const FRAMEWORK: &str = "/system/framework";
 
 /// The prefix (canonical) whose Android paths this process sees, once they are mapped.
 static MAPPED: OnceLock<PathBuf> = OnceLock::new();
