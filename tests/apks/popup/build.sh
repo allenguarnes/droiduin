@@ -4,7 +4,8 @@
 # context menus, (with -Dpopup.media) a MediaController, (with -Dpopup.actionbar=1) the
 # framework action bar, (with
 # -Dpopup.prefs) a PreferenceActivity, (with -Dpopup.fixed) a FixedSize-themed dialog and (with
-# -Dpopup.dialogactivity) a dialog-themed Activity.
+# -Dpopup.dialogactivity) a dialog-themed Activity and (with -Dpopup.translucent) a translucent
+# Activity showing a dialog.
 set -eu
 cd "$(dirname "$0")"
 . ../once.sh

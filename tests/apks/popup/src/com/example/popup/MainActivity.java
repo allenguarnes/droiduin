@@ -52,7 +52,8 @@ import android.widget.Toast;
  * PopupWindow, a popup nested in it and one at a fixed place log their content views' screen
  * and window locations ({@link #showLocationPopups}). With -Dpopup.fixed=1 a dialog on the
  * FixedSize dialog theme logs its size; with -Dpopup.dialogactivity=1 a dialog-themed
- * {@link DialogActivity} starts over this one.
+ * {@link DialogActivity} starts over this one, with -Dpopup.translucent=1 a
+ * {@link TranslucentActivity} showing a dialog.
  */
 public class MainActivity extends Activity {
     private static final String TAG = "Popup";
@@ -186,6 +187,9 @@ public class MainActivity extends Activity {
         }
         if (System.getProperty("popup.dialogactivity") != null) {
             startActivity(new android.content.Intent(this, DialogActivity.class));
+        }
+        if (System.getProperty("popup.translucent") != null) {
+            startActivity(new android.content.Intent(this, TranslucentActivity.class));
         }
         final String picker = System.getProperty("popup.picker");
         if ("date".equals(picker)) {

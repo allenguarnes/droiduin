@@ -32,7 +32,8 @@
 #    the visible display frame is in screen coordinates in every window.
 # 2d. Window sizes, headless and live: a FixedSize-themed dialog takes the theme's fixed
 #    width and height; a dialog-themed Activity floats centered over the one below (dimmed),
-#    wrapping its content, with its window shadow, and takes clicks in its own coordinates.
+#    wrapping its content, with its window shadow, and takes clicks in its own coordinates;
+#    a dialog over a translucent Activity dims both Activities once, by its theme's amount.
 # 3. Live again with the dialog opened from onCreate: it must wait for the Activity window
 #    to be mapped (else the compositor sees no parent and maximizes it), then OK closes it.
 #    Again while a pre-draw listener holds the Activity's draws for 1.5 s (a splash screen's
@@ -423,6 +424,17 @@ got=$(grep '^D/Popup: dialog activity [0-9]' "$root/dialog-activity.log" | sed '
 java "$root/Probe.java" "$root/dialog-activity.png" 1 1 "#646464" 4 300 400 "#ffffff" 4 \
     92 425 "#212121" 40 210 510 "#515151" 3 210 530 "#5b5b5b" 3 ||
     fail "dialog activity snapshot" "$root/dialog-activity.log"
+# Headless: a translucent Activity over the main one shows a dialog whose theme dims by 0.32
+# (as Material 3's dialogs do): the main Activity shows through both, dimmed once by the
+# theme's amount (#fafafa to #aaaaaa), not once per Activity window below the dialog.
+DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 -J-Dpopup.translucent=1 \
+    -J-Ddroiduin.snapshot="$PWD/$root/translucent.png" "$apk" \
+    > "$root/translucent.log" 2>&1 || fail "headless translucent dialog" "$root/translucent.log"
+grep -q '^D/Popup: translucent dialog shown$' "$root/translucent.log" ||
+    fail "translucent dialog shown" "$root/translucent.log"
+java "$root/Probe.java" "$root/translucent.png" 1 1 "#aaaaaa" 3 ||
+    fail "translucent dialog dim" "$root/translucent.log"
 # Live: the same window; a click on its button reaches it (input in its own coordinates),
 # Escape (Back) finishes it and the main Activity shows undimmed.
 dialogact=$root/dialog-activity-live.log

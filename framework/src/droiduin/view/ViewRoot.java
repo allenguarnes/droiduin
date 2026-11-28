@@ -248,9 +248,20 @@ public final class ViewRoot implements ViewParent {
      * this one.
      */
     public void drawContent(Canvas canvas) {
+        drawContent(canvas, true);
+    }
+
+    /**
+     * {@link #drawContent(Canvas)}; {@code dim} false leaves the scrim to the root drawing this
+     * one as its underlay. AOSP's dim layer darkens the windows below it once, as one
+     * composite: when this root is dimmed, the dimming window is above its underlay too, so
+     * the underlay must not draw a scrim of its own (a translucent Activity over another,
+     * showing a dialog, would dim the one below twice).
+     */
+    private void drawContent(Canvas canvas, boolean dim) {
         if (mUnderlay != null) {
             mUnderlay.mAttachInfo.drawingTime = SystemClock.uptimeMillis();
-            mUnderlay.drawContent(canvas);
+            mUnderlay.drawContent(canvas, dim && mDimAmount <= 0);
         }
         // A sub-window whose root view is hidden shows nothing (AOSP hides its surface).
         if (mParams == null || mView.getVisibility() == View.VISIBLE) {
@@ -259,7 +270,7 @@ public final class ViewRoot implements ViewParent {
             ViewAccess.get().drawRoot(mView, canvas);
             canvas.restoreToCount(save);
         }
-        if (mDimAmount > 0) {
+        if (dim && mDimAmount > 0) {
             canvas.drawColor(Math.round(Math.min(mDimAmount, 1f) * 255) << 24);
         }
     }
