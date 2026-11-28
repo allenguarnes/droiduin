@@ -1,80 +1,132 @@
+/*
+ * Copyright (C) 2020 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// Derived from AOSP frameworks/base/core/java/android/widget/Toast.java and
+// services/core/java/com/android/server/notification/NotificationManagerService.java @ android-15.0.0_r36
+
 package android.widget;
 
 import android.content.Context;
 import android.content.res.Resources;
-import android.graphics.PixelFormat;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
-import android.view.Gravity;
-import android.view.LayoutInflater;
+import android.util.Log;
 import android.view.View;
-import android.view.WindowManager;
 
 import droiduin.view.PrivateRes;
 
 import java.util.ArrayList;
 
 /**
- * A short message shown above the app for a moment ({@code LENGTH_SHORT} 2 s,
- * {@code LENGTH_LONG} 3.5 s, as Android's notification manager times them). Text toasts use
- * framework-res {@code transient_notification}; the toast is a {@code TYPE_TOAST} window,
- * which the window manager shows as a native popup without grab or input near the bottom of
- * the Activity window. Toasts queue: one shows at a time, in {@link #show} order.
+ * A short message shown above the app for a moment.
+ *
+ * <p>Who draws it follows AOSP: for apps targeting API 30 and up, a text toast
+ * ({@link #makeText} without {@link #setView}) is drawn as SystemUI draws it
+ * ({@link SystemUIToast}: rounded, with the app's icon, its own placement and animations;
+ * the app's gravity and margins are ignored). Custom views, and text toasts of apps
+ * targeting API 29 or lower (framework-res {@code transient_notification}, in the app's
+ * theme), are drawn by the app at its gravity, offsets and margins ({@link ToastPresenter}).
+ *
+ * <p>Queueing and timing are {@code NotificationManagerService}'s: one toast shows at a
+ * time, in {@link #show} order; at most 5 wait per app (more are dropped); a toast shows
+ * for {@code LENGTH_SHORT} 2 s or {@code LENGTH_LONG} 3.5 s, plus 333 ms for a text toast's
+ * in animation and 250 ms after a text toast's out animation. Showing a toast that is
+ * already queued only updates its duration. Background rate limits and blocked
+ * background custom toasts don't apply: an app with windows counts as in the foreground.
  */
 public class Toast {
+    private static final String TAG = "Toast";
+
     public static final int LENGTH_LONG = 1;
     public static final int LENGTH_SHORT = 0;
 
-    private static final long SHORT_DURATION_MS = 2000;
-    private static final long LONG_DURATION_MS = 3500;
+    // NotificationManagerService
+    private static final int MAX_PACKAGE_TOASTS = 5;
+    private static final int LONG_DELAY = 3500;
+    private static final int SHORT_DELAY = 2000;
+    /** The out animation of the text toast before ({@code ToastDefaultAnimation}). */
+    private static final int TEXT_OUT_DELAY = 250;
+    /** The in animation of a text toast ({@code ToastDefaultAnimation}). */
+    private static final int TEXT_IN_DELAY = 333;
 
-    /** Shown or waiting toasts; the first one is on screen. */
+    /**
+     * NotificationManagerService's queue, on the main thread: the first one is the current
+     * toast, shown if {@link #sCurrentShown}.
+     */
     private static final ArrayList<Toast> sQueue = new ArrayList<>();
+    private static boolean sCurrentShown;
+    private static Handler sMain;
 
     private final Context mContext;
-    private final Handler mHandler = new Handler(Looper.getMainLooper());
+    private final Handler mHandler;
     private final ArrayList<Callback> mCallbacks = new ArrayList<>();
-    private final WindowManager.LayoutParams mParams = new WindowManager.LayoutParams();
-    private View mView;
-    private TextView mTextView;
+    private View mNextView;
+    private CharSequence mText;
     private int mDuration;
-    private boolean mShowing;
-    private WindowManager mWindowManager;
+    // TN's placement of app-drawn toasts
+    private int mGravity;
+    private int mX;
+    private int mY;
+    private float mHorizontalMargin;
+    private float mVerticalMargin;
 
-    private final Runnable mHide = new Runnable() {
+    // The queued record (NMS ToastRecord): what show() enqueued.
+    private CharSequence mRecordText;
+    private View mRecordView;
+    private int mRecordDuration;
+    /** The app-drawn toast's presenter while it is shown (TN's {@code mPresenter}). */
+    private ToastPresenter mPresenter;
+
+    private final Runnable mDurationReached = new Runnable() {
         @Override
         public void run() {
-            hide();
+            final int index = sQueue.indexOf(Toast.this);
+            if (index >= 0) {
+                cancelLocked(index);
+            }
         }
     };
 
     public Toast(android.content.Context context) {
         mContext = context;
+        final Looper looper = Looper.myLooper();
+        mHandler = new Handler(looper != null ? looper : Looper.getMainLooper());
         final Resources res = context.getResources();
-        mParams.height = WindowManager.LayoutParams.WRAP_CONTENT;
-        mParams.width = WindowManager.LayoutParams.WRAP_CONTENT;
-        mParams.format = PixelFormat.TRANSLUCENT;
-        mParams.type = WindowManager.LayoutParams.TYPE_TOAST;
-        mParams.setTitle("Toast");
-        mParams.flags = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-                | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-        final int gravity = PrivateRes.id(res, "integer", "config_toastDefaultGravity");
-        mParams.gravity = gravity != 0 ? res.getInteger(gravity)
-                : Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        final int y = PrivateRes.id(res, "dimen", "toast_y_offset");
-        mParams.y = y != 0 ? res.getDimensionPixelSize(y) : 0;
+        mY = res.getDimensionPixelSize(PrivateRes.id(res, "dimen", "toast_y_offset"));
+        mGravity = res.getInteger(PrivateRes.id(res, "integer", "config_toastDefaultGravity"));
+    }
+
+    /** AOSP {@code CHANGE_TEXT_TOASTS_IN_THE_SYSTEM}: enabled after API 29. */
+    private boolean textToastsInSystem() {
+        return mContext.getApplicationInfo().targetSdkVersion > Build.VERSION_CODES.Q;
+    }
+
+    private boolean isSystemRenderedTextToast() {
+        return textToastsInSystem() && mNextView == null;
     }
 
     public static android.widget.Toast makeText(android.content.Context context, CharSequence text, int duration) {
-        final Toast toast = new Toast(context);
-        final View view = LayoutInflater.from(context).inflate(
-                PrivateRes.id(context.getResources(), "layout", "transient_notification"), null);
-        toast.mView = view;
-        toast.mTextView = view.findViewById(android.R.id.message);
-        toast.mTextView.setText(text);
-        toast.mDuration = duration;
-        return toast;
+        final Toast result = new Toast(context);
+        if (result.textToastsInSystem()) {
+            result.mText = text;
+        } else {
+            result.mNextView = ToastPresenter.getTextToastView(context, text);
+        }
+        result.mDuration = duration;
+        return result;
     }
 
     public static android.widget.Toast makeText(android.content.Context context, int resId, int duration) throws android.content.res.Resources.NotFoundException {
@@ -82,69 +134,191 @@ public class Toast {
     }
 
     public void show() {
-        if (mView == null) {
+        if (textToastsInSystem()) {
+            if (mNextView == null && mText == null) {
+                throw new IllegalStateException("You must either set a text or a view");
+            }
+        } else if (mNextView == null) {
             throw new RuntimeException("setView must have been called");
         }
-        if (sQueue.contains(this)) {
-            return;
+        final CharSequence text = mNextView == null ? mText : null;
+        final View view = mNextView;
+        final int duration = mDuration;
+        onMain(new Runnable() {
+            @Override
+            public void run() {
+                enqueue(text, view, duration);
+            }
+        });
+    }
+
+    /** NMS {@code enqueueToast}/{@code enqueueTextToast}. */
+    private void enqueue(CharSequence text, View view, int duration) {
+        int index = sQueue.indexOf(this);
+        if (index >= 0) {
+            // Already queued: updated in place, not moved to the end of the queue.
+            mRecordDuration = duration;
+            if (view != null) {
+                mRecordView = view;
+            }
+        } else {
+            if (sQueue.size() >= MAX_PACKAGE_TOASTS) {
+                Log.e(TAG, "Package has already queued " + sQueue.size()
+                        + " toasts. Not showing more. Package=" + mContext.getPackageName());
+                return;
+            }
+            mRecordText = text;
+            mRecordView = view;
+            mRecordDuration = duration;
+            sQueue.add(this);
+            index = sQueue.size() - 1;
         }
-        sQueue.add(this);
-        if (sQueue.size() == 1) {
-            display();
+        if (index == 0) {
+            showNextLocked(false);
         }
     }
 
     public void cancel() {
-        if (mShowing) {
-            mHandler.removeCallbacks(mHide);
-            hide();
+        onMain(new Runnable() {
+            @Override
+            public void run() {
+                final int index = sQueue.indexOf(Toast.this);
+                if (index >= 0) {
+                    cancelLocked(index);
+                }
+            }
+        });
+    }
+
+    private static void onMain(Runnable r) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            r.run();
         } else {
-            sQueue.remove(this);
+            main().post(r);
         }
     }
 
-    private void display() {
-        mWindowManager = (WindowManager) mContext.getSystemService(Context.WINDOW_SERVICE);
-        if (mWindowManager == null) {
-            mWindowManager = new android.view.WindowManagerImpl(mContext);
+    private static Handler main() {
+        if (sMain == null) {
+            sMain = new Handler(Looper.getMainLooper());
         }
-        if (mView.getParent() != null) {
-            mWindowManager.removeViewImmediate(mView);
-        }
-        mWindowManager.addView(mView, mParams);
-        mShowing = true;
-        for (Callback cb : new ArrayList<>(mCallbacks)) {
-            cb.onToastShown();
-        }
-        mHandler.postDelayed(mHide, mDuration == LENGTH_LONG ? LONG_DURATION_MS
-                : SHORT_DURATION_MS);
+        return sMain;
     }
 
-    private void hide() {
-        if (mShowing) {
-            mShowing = false;
-            if (mView.getParent() != null) {
-                mWindowManager.removeViewImmediate(mView);
-            }
-            for (Callback cb : new ArrayList<>(mCallbacks)) {
-                cb.onToastHidden();
-            }
+    /** NMS {@code showNextToastLocked}. */
+    private static void showNextLocked(boolean lastToastWasText) {
+        if (sCurrentShown || sQueue.isEmpty()) {
+            return;
         }
-        sQueue.remove(this);
+        final Toast record = sQueue.get(0);
+        record.showRecord();
+        sCurrentShown = true;
+        int delay = record.mRecordDuration == LENGTH_LONG ? LONG_DELAY : SHORT_DELAY;
+        if (lastToastWasText) {
+            delay += TEXT_OUT_DELAY;
+        }
+        if (record.isTextRecord()) {
+            delay += TEXT_IN_DELAY;
+        }
+        main().removeCallbacks(record.mDurationReached);
+        main().postDelayed(record.mDurationReached, delay);
+    }
+
+    /** NMS {@code cancelToastLocked}. */
+    private static void cancelLocked(int index) {
+        final Toast record = sQueue.get(index);
+        main().removeCallbacks(record.mDurationReached);
+        record.hideRecord();
+        if (index == 0) {
+            sCurrentShown = false;
+        }
+        sQueue.remove(index);
         if (!sQueue.isEmpty()) {
-            sQueue.get(0).display();
+            showNextLocked(record.isTextRecord());
+        }
+    }
+
+    private boolean isTextRecord() {
+        return mRecordView == null;
+    }
+
+    /** ToastRecord {@code show}: SystemUI's text toast, or TN shows the app's view. */
+    private void showRecord() {
+        if (isTextRecord()) {
+            SystemUIToast.show(this, mContext, mRecordText);
+            return;
+        }
+        if (mPresenter != null) {
+            mPresenter.hide(null);
+        }
+        mPresenter = new ToastPresenter(mContext);
+        mPresenter.show(mRecordView, mGravity, mX, mY, mHorizontalMargin, mVerticalMargin,
+                shownCallback());
+    }
+
+    /** ToastRecord {@code hide}. */
+    private void hideRecord() {
+        if (isTextRecord()) {
+            SystemUIToast.hide(this);
+        } else if (mPresenter != null) {
+            mPresenter.hide(hiddenCallback());
+            mPresenter = null;
+        }
+    }
+
+    /** Posts {@link Callback#onToastShown} to this toast's looper (AOSP CallbackBinder). */
+    Runnable shownCallback() {
+        return new Runnable() {
+            @Override
+            public void run() {
+                mHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        for (Callback cb : callbacks()) {
+                            cb.onToastShown();
+                        }
+                    }
+                });
+            }
+        };
+    }
+
+    /** Posts {@link Callback#onToastHidden} to this toast's looper (AOSP CallbackBinder). */
+    Runnable hiddenCallback() {
+        return new Runnable() {
+            @Override
+            public void run() {
+                mHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        for (Callback cb : callbacks()) {
+                            cb.onToastHidden();
+                        }
+                    }
+                });
+            }
+        };
+    }
+
+    private ArrayList<Callback> callbacks() {
+        synchronized (mCallbacks) {
+            return new ArrayList<>(mCallbacks);
         }
     }
 
     public void addCallback(android.widget.Toast.Callback callback) {
         if (callback == null) {
-            throw new NullPointerException("callback");
+            throw new NullPointerException("Callback can't be null");
         }
-        mCallbacks.add(callback);
+        synchronized (mCallbacks) {
+            mCallbacks.add(callback);
+        }
     }
 
     public void removeCallback(android.widget.Toast.Callback callback) {
-        mCallbacks.remove(callback);
+        synchronized (mCallbacks) {
+            mCallbacks.remove(callback);
+        }
     }
 
     public int getDuration() {
@@ -156,43 +330,69 @@ public class Toast {
     }
 
     public int getGravity() {
-        return mParams.gravity;
+        if (isSystemRenderedTextToast()) {
+            Log.e(TAG, "getGravity() shouldn't be called on text toasts, the result may not reflect"
+                    + " actual values.");
+        }
+        return mGravity;
     }
 
     public void setGravity(int gravity, int xOffset, int yOffset) {
-        mParams.gravity = gravity;
-        mParams.x = xOffset;
-        mParams.y = yOffset;
+        if (isSystemRenderedTextToast()) {
+            Log.e(TAG, "setGravity() shouldn't be called on text toasts, the values won't be used");
+        }
+        mGravity = gravity;
+        mX = xOffset;
+        mY = yOffset;
     }
 
     public float getHorizontalMargin() {
-        return mParams.horizontalMargin;
+        if (isSystemRenderedTextToast()) {
+            Log.e(TAG, "getHorizontalMargin() shouldn't be called on text toasts, the result may "
+                    + "not reflect actual values.");
+        }
+        return mHorizontalMargin;
     }
 
     public float getVerticalMargin() {
-        return mParams.verticalMargin;
+        if (isSystemRenderedTextToast()) {
+            Log.e(TAG, "getVerticalMargin() shouldn't be called on text toasts, the result may not"
+                    + " reflect actual values.");
+        }
+        return mVerticalMargin;
     }
 
     public void setMargin(float horizontalMargin, float verticalMargin) {
-        mParams.horizontalMargin = horizontalMargin;
-        mParams.verticalMargin = verticalMargin;
+        if (isSystemRenderedTextToast()) {
+            Log.e(TAG, "setMargin() shouldn't be called on text toasts, the values won't be used");
+        }
+        mHorizontalMargin = horizontalMargin;
+        mVerticalMargin = verticalMargin;
     }
 
     public int getXOffset() {
-        return mParams.x;
+        if (isSystemRenderedTextToast()) {
+            Log.e(TAG, "getXOffset() shouldn't be called on text toasts, the result may not reflect"
+                    + " actual values.");
+        }
+        return mX;
     }
 
     public int getYOffset() {
-        return mParams.y;
+        if (isSystemRenderedTextToast()) {
+            Log.e(TAG, "getYOffset() shouldn't be called on text toasts, the result may not reflect"
+                    + " actual values.");
+        }
+        return mY;
     }
 
+    /** The custom view; null for a text toast of an app targeting API 30 or later. */
     @Deprecated public android.view.View getView() {
-        return mTextView != null ? null : mView;
+        return mNextView;
     }
 
     @Deprecated public void setView(android.view.View view) {
-        mView = view;
-        mTextView = null;
+        mNextView = view;
     }
 
     public void setText(int resId) {
@@ -200,10 +400,23 @@ public class Toast {
     }
 
     public void setText(CharSequence s) {
-        if (mTextView == null) {
-            throw new RuntimeException("This Toast was not created with Toast.makeText()");
+        if (textToastsInSystem()) {
+            if (mNextView != null) {
+                throw new IllegalStateException(
+                        "Text provided for custom toast, remove previous setView() calls if you "
+                                + "want a text toast instead.");
+            }
+            mText = s;
+        } else {
+            if (mNextView == null) {
+                throw new RuntimeException("This Toast was not created with Toast.makeText()");
+            }
+            final TextView tv = mNextView.findViewById(android.R.id.message);
+            if (tv == null) {
+                throw new RuntimeException("This Toast was not created with Toast.makeText()");
+            }
+            tv.setText(s);
         }
-        mTextView.setText(s);
     }
 
     public abstract static class Callback {

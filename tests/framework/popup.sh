@@ -17,7 +17,9 @@
 #    long-press on a list row opens its context menu at the pointer, an item is picked
 #    (AdapterContextMenuInfo of the row), then another row's menu is dismissed by Escape; a
 #    right click on the Toast button opens its context menu (and doesn't click it); the
-#    Toast (shown through the application context) appears near the bottom and goes away after LENGTH_SHORT (2 s); a long-press on
+#    Toast (shown through the application context; the app targets API 35, so it is drawn as
+#    SystemUI draws it: a pill with the app's icon) appears near the bottom and goes away
+#    after LENGTH_SHORT (2 s, plus its 333 ms in and 250 ms out animations); a long-press on
 #    Popup opens an elevated (16 dp), non-focusable PopupWindow at the top: its shadow is
 #    drawn around it (surface insets), and a click on the shadow reaches the Menu button
 #    below; a click dismisses it and opens a full-window dialog that takes no input
@@ -145,7 +147,8 @@ java "$root/Probe.java" "$root/dialog-headless.png" 60 380 "#ffffff" 4 55 400 "#
 # x 24, y 240; half-transparent green, #2e7d32 at alpha 0x80 over #fafafa, with 16 dp rounded
 # corners showing the Activity behind) opens below the Popup button. The list's rows Two and Three are at y 416 and 466; a
 # long-press opens the context menu at the pointer (header, then Edit at y 488 and Delete at
-# 536). The toast's text is centered near the bottom (y 830). The shadow popup (white, 200x80 dp)
+# 536). The toast is centered near the bottom (y 830): the app's icon, then its text
+# (#1a1b20, system_on_surface_light) from x 172. The shadow popup (white, 200x80 dp)
 # is at x 24, y 20, over the Dialog button; the Menu button is visible from y 110.
 cat > "$root/steps" <<STEPS
 wait-log "^I/Window: First frame on screen" 30000
@@ -262,8 +265,8 @@ click 124 292
 wait-log "^D/Popup: toast shown"
 wait 500
 screenshot $root/toast.png
-expect-pixel 157 830 #212121 40
-wait-log "^D/Popup: toast hidden" 4000
+expect-pixel 183 830 #1a1b20 40
+wait-log "^D/Popup: toast hidden" 5000
 wait 300
 expect-pixel 156 830 #fafafa 4
 down 124 212
@@ -932,9 +935,10 @@ if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log"; then
     exit 1
 fi
 [ "$(grep -c '^D/Popup: toast shown' "$log")" = 1 ] || fail "right click clicked the button" "$log"
-# LENGTH_SHORT is 2 s; allow for the frame and log latency.
+# LENGTH_SHORT is 2 s, plus 333 ms for the in animation; onToastHidden comes after the
+# 250 ms out animation (2583 ms on Android). Allow for the frame and log latency.
 shown=$(sed -n 's/^D\/Popup: toast hidden after \([0-9]*\) ms$/\1/p' "$log")
-[ "$shown" -ge 1900 ] && [ "$shown" -le 2600 ] || fail "toast shown for $shown ms" "$log"
+[ "$shown" -ge 2500 ] && [ "$shown" -le 3200 ] || fail "toast shown for $shown ms" "$log"
 echo "ok: popup (headless dialog snapshot; dialog centered/dim/OK/Escape/outside click, dialog typing and Spinner popup, menu item/Escape, popup outside" \
     "click, context menu item/Escape, right-click context menu, toast ${shown} ms; media controller headless/live; popup screen locations headless/live; FixedSize dialog size, dialog-themed activity window headless/live; dialog from onCreate; action bar; window decor layouts" \
     "snapshot, up/action/overflow item; date picker day/month/year, time picker clock and text input; wrapped dialog 320 dp;" \

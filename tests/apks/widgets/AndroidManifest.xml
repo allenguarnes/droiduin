@@ -29,5 +29,6 @@
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
         <activity android:name=".DrawingActivity" android:exported="true" android:label="Drawing"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <activity android:name=".ToastActivity" android:exported="true" android:label="Toast" />
     </application>
 </manifest>

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds build/widgets.apk with SDK build-tools only (no Gradle): the kitchen sink of the
 # standard widget set that tests/fidelity compares against the reference emulator (text
-# styles, buttons and inputs, bars and menus, dialogs, lists, layouts, drawables and
+# styles, buttons and inputs, bars and menus, dialogs, toasts, lists, layouts, drawables and
 # elevation, light and dark Material/DeviceDefault themes). Plain android.* only, so it runs
 # unchanged on a real device. Unsigned.
 set -eu

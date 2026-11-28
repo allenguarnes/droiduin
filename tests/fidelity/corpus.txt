@@ -13,6 +13,7 @@ widgets+dialog-dd
 widgets+list
 widgets+layouts
 widgets+drawing
+widgets+toast
 hello
 calc
 scroll
