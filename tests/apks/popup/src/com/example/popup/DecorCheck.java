@@ -18,9 +18,12 @@ import android.widget.FrameLayout;
  * down to the content, after the first layout:
  * <ul>
  * <li>{@code toolbar}: Theme.DeviceDefault.Light, whose action bar gets screen_toolbar
- *     (ActionBarOverlayLayout, the content under the ActionBarContainer and its Toolbar);
- *     then {@code ActionBar.hide()}, and after its animation "decor hidden showing=<b>
+ *     (ActionBarOverlayLayout, the ActionBarContainer and its Toolbar over the content, which
+ *     edge-to-edge enforcement at targetSdk 35 lays out under the bar); then
+ *     {@code ActionBar.hide()}, and after its animation "decor hidden showing=<b>
  *     container=<visibility> content <top>";</li>
+ * <li>{@code optout}: the same theme opting out of edge-to-edge enforcement
+ *     ({@code windowOptOutEdgeToEdgeEnforcement}): the content below the bar;</li>
  * <li>{@code overlay}: the same with FEATURE_ACTION_BAR_OVERLAY (the content under the bar);
  *     </li>
  * <li>{@code title}: Theme.Light, a title and no action bar: screen_title's title bar;</li>
@@ -38,6 +41,8 @@ final class DecorCheck {
     static void theme(Activity activity, String mode) {
         if (mode.equals("title")) {
             activity.setTheme(android.R.style.Theme_Light);
+        } else if (mode.equals("optout")) {
+            activity.setTheme(R.style.DecorOptOut);
         } else {
             activity.setTheme(android.R.style.Theme_DeviceDefault_Light);
         }

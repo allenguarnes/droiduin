@@ -380,14 +380,17 @@ public abstract class Window {
     public abstract void setContentView(android.view.View p0);
     public abstract void setContentView(android.view.View p0, android.view.ViewGroup.LayoutParams p1);
     public abstract void setDecorCaptionShade(int p0);
-    /**
-     * Stored only: system-bar insets are always zero here (no bars inside our window), so
-     * fitting them or not lays out the same.
-     */
-    private boolean mDecorFitsSystemWindows = true;
-
+    /** As AOSP: the base window ignores it ({@code droiduin.view.PhoneWindow} keeps it). */
     @Deprecated public void setDecorFitsSystemWindows(boolean decorFitsSystemWindows) {
-        mDecorFitsSystemWindows = decorFitsSystemWindows;
+    }
+
+    /**
+     * Hidden AOSP: whether the framework fits the window's content to its insets
+     * ({@link #setDecorFitsSystemWindows}).
+     */
+    @droiduin.Internal
+    public boolean decorFitsSystemWindows() {
+        return false;
     }
     /** As AOSP: the format the window has unless the app sets one ({@link #setFormat}). */
     protected void setDefaultWindowFormat(int p0) {

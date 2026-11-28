@@ -19,6 +19,12 @@ public final class AttachInfo {
     public final KeyEvent.DispatcherState keyDispatchState = new KeyEvent.DispatcherState();
     /** The window's display: its size and density follow the window's metrics. */
     public final android.view.Display display;
+    /**
+     * AOSP {@code mContentOnApplyWindowInsetsListener != null}: the window's decor fits
+     * system windows, so the framework fits its content to the insets (set by
+     * {@link PhoneWindow} for its decor; other windows have no listener).
+     */
+    public boolean contentFitsSystemWindows;
     public boolean hasWindowFocus;
     public boolean inTouchMode = true;
     /** {@code SystemClock.uptimeMillis()} at the start of the current draw. */

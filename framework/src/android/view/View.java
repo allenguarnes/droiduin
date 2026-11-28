@@ -5779,12 +5779,12 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
 
     /**
-     * Hidden AOSP: whether the window has a listener fitting the content to its insets (no
-     * window here has one).
+     * Hidden AOSP: whether the window has a listener fitting the content to its insets: the
+     * default one of a window whose decor fits system windows ({@code PhoneWindow}).
      */
     @droiduin.Internal
     public boolean hasContentOnApplyWindowInsetsListener() {
-        return false;
+        return mAttachInfo != null && mAttachInfo.contentFitsSystemWindows;
     }
 
     /** Hidden AOSP: system UI flags the window disables; stored only (no system bars). */

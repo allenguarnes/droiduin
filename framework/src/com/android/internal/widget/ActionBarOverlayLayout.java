@@ -338,9 +338,7 @@ public class ActionBarOverlayLayout extends ViewGroup implements DecorContentPar
         final int vis = getWindowSystemUiVisibility();
         final boolean stable = (vis & SYSTEM_UI_FLAG_LAYOUT_STABLE) != 0;
         final boolean layoutIntoSystemInsets = (vis & SYSTEM_UI_LAYOUT_FLAGS) != 0;
-        // AOSP: whether the window has a content insets listener (the default one while the
-        // decor fits system windows). View has none here; system window insets are zero.
-        mDecorFitsSystemWindows = true;
+        mDecorFitsSystemWindows = hasContentOnApplyWindowInsetsListener();
 
         // Only extend action bar into system insets area if the app doesn't fit system insets.
         mActionBarExtendsIntoSystemInsets =

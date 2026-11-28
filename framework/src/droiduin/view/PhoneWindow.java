@@ -51,6 +51,13 @@ public final class PhoneWindow extends Window {
     private int mVolumeControlStream = -1;
     private final BackDispatcher mBackDispatcher;
     private boolean mIsFloating;
+    /** AOSP: whether the framework fits the content to the window's insets. */
+    private boolean mDecorFitsSystemWindows = true;
+    /**
+     * AOSP {@code mEdgeToEdgeEnforced}: an app targeting Android 15 or later lays out edge to
+     * edge, so its decor never fits system windows ({@link #setDecorFitsSystemWindows}).
+     */
+    private boolean mEdgeToEdgeEnforced;
     /** The theme's {@code colorBackground} as an opaque color, else black ({@link #backing}). */
     private int mBacking = 0xff000000;
     /** Wrapped-width windows: minimum width in portrait (minor) and landscape (major). */
@@ -138,6 +145,16 @@ public final class PhoneWindow extends Window {
         mFixedWidthMinor = themeValue(theme, "windowFixedWidthMinor");
         mFixedHeightMajor = themeValue(theme, "windowFixedHeightMajor");
         mFixedHeightMinor = themeValue(theme, "windowFixedHeightMinor");
+        // AOSP generateLayout: edge-to-edge enforcement (targetSdk 35 and up, unless the theme
+        // opts out) stops the decor fitting system windows. With the framework action bar the
+        // content then lays out under the bar (ActionBarOverlayLayout), as on Android 15.
+        mEdgeToEdgeEnforced = !(theme.resolveAttribute(
+                android.R.attr.windowOptOutEdgeToEdgeEnforcement, tv, true) && tv.data != 0)
+                && context.getApplicationInfo().targetSdkVersion
+                        >= android.os.Build.VERSION_CODES.VANILLA_ICE_CREAM;
+        if (mEdgeToEdgeEnforced) {
+            mDecorFitsSystemWindows = false;
+        }
         // AOSP generateLayout (top-level windows): the decor's Z and outline clipping.
         mElevation = theme.resolveAttribute(android.R.attr.windowElevation, tv, true)
                 && tv.type == TypedValue.TYPE_DIMENSION
@@ -751,6 +768,31 @@ public final class PhoneWindow extends Window {
     public void setTranslucent(boolean translucent) {
         setDefaultWindowFormat(translucent ? android.graphics.PixelFormat.TRANSLUCENT
                 : android.graphics.PixelFormat.OPAQUE);
+    }
+
+    @Override
+    public void setDecorFitsSystemWindows(boolean decorFitsSystemWindows) {
+        if (mEdgeToEdgeEnforced) {
+            return;
+        }
+        mDecorFitsSystemWindows = decorFitsSystemWindows;
+        applyDecorFitsSystemWindows();
+    }
+
+    @Override
+    public boolean decorFitsSystemWindows() {
+        return mDecorFitsSystemWindows;
+    }
+
+    private void applyDecorFitsSystemWindows() {
+        if (mDecor != null && mDecor.getParent() instanceof ViewRoot root) {
+            root.setContentFitsSystemWindows(mDecorFitsSystemWindows);
+        }
+    }
+
+    /** AOSP {@code onViewRootImplSet}: the decor was added to {@code root}. */
+    void onViewRootSet(ViewRoot root) {
+        root.setContentFitsSystemWindows(mDecorFitsSystemWindows);
     }
 
     /** Also applies the flags the root reads itself ({@code FLAG_KEEP_SCREEN_ON}). */

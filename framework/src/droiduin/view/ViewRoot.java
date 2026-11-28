@@ -169,6 +169,9 @@ public final class ViewRoot implements ViewParent {
     /** Adds the view to the window: it becomes this root's child and the first frame is scheduled. */
     public void attach() {
         ViewAccess.get().assignParent(mView, this);
+        if (mView instanceof DecorView decor) {
+            decor.window().onViewRootSet(this);
+        }
         mAdded = true;
         synchronized (sAttached) {
             sAttached.add(this);
@@ -1533,6 +1536,19 @@ public final class ViewRoot implements ViewParent {
 
     @Override
     public void requestDisallowInterceptTouchEvent(boolean disallowIntercept) {
+    }
+
+    /**
+     * AOSP {@code setOnContentApplyWindowInsetsListener}: whether the framework fits the
+     * window's content to its insets ({@link AttachInfo#contentFitsSystemWindows}).
+     */
+    void setContentFitsSystemWindows(boolean fits) {
+        mAttachInfo.contentFitsSystemWindows = fits;
+        // System windows will be fitted on first traversal, so no reason to request additional
+        // (possibly getting executed after the first traversal).
+        if (!mFirst) {
+            requestFitSystemWindows();
+        }
     }
 
     @Override
