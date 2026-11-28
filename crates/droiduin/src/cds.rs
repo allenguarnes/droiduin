@@ -425,7 +425,7 @@ const CREATION_WAIT: Duration = Duration::from_secs(10);
 /// Training data older than this is not a creation in progress ([`AotCache::creating`]).
 const CREATION_FRESH: Duration = Duration::from_secs(60);
 
-/// `aot.lock`, unlocked when dropped. Closing it would not be enough: a process forked
+/// A lock file (`aot.lock`, the base archive's `aot-base.lock`), unlocked when dropped. Closing it would not be enough: a process forked
 /// meanwhile (another thread spawning one) shares the lock through its copy of the file
 /// descriptor until it execs, so a launch or [`busy`] would see a run or creation that has
 /// ended.
@@ -433,7 +433,11 @@ struct AotLock(File);
 
 impl AotLock {
     fn open(app_dir: &Path) -> std::io::Result<AotLock> {
-        File::create(app_dir.join("aot.lock")).map(AotLock)
+        Self::create(&app_dir.join("aot.lock"))
+    }
+
+    fn create(path: &Path) -> std::io::Result<AotLock> {
+        File::create(path).map(AotLock)
     }
 }
 

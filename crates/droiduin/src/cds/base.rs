@@ -108,14 +108,16 @@ impl Base {
 
     /// Whether a build holds the lock.
     fn building(&self) -> bool {
-        File::open(self.file("aot-base.lock")).is_ok_and(|lock| lock.try_lock().is_err())
+        File::open(self.file("aot-base.lock"))
+            .map(super::AotLock)
+            .is_ok_and(|lock| lock.0.try_lock().is_err())
     }
 
     /// Builds the archive, unless it is there, another build runs, or the last one failed
     /// for these files.
     fn build(&self) -> Result<()> {
-        let lock = File::create(self.file("aot-base.lock"))?;
-        if lock.try_lock().is_err() {
+        let lock = super::AotLock::create(&self.file("aot-base.lock"))?;
+        if lock.0.try_lock().is_err() {
             return Ok(());
         }
         let path = self
