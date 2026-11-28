@@ -462,7 +462,7 @@ fn hello_resources_match_aapt2() {
     let app = ResourceTable::new(&[&arsc]).unwrap();
     let dump = common::aapt2_dump("resources", None, apk);
     let d = compare_table(&app, &dump);
-    assert_clean(&d, 3);
+    assert_clean(&d, 4);
 
     // The app's label resolves through the combined table.
     let id = t

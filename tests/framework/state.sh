@@ -35,6 +35,8 @@ log=$root/app.log
 # The Button is 200x56 dp at the top left in both layouts.
 cat > "$root/steps" <<'STEPS'
 wait-log "^D/State: create saved=false" 30000
+# Input reaches the window once it is on screen (frames are posted as vsync messages).
+wait-log "^I/Window: First frame on screen" 30000
 click 100 28
 wait-log "^D/State: click 1$"
 click 100 28
