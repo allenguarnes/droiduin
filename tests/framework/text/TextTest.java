@@ -1374,6 +1374,19 @@ public class TextTest {
                 .setUseBoundsForWidth(true).build();
         check("breaking: overhangs with useBoundsForWidth (" + breaks(b) + ")",
                 breaks(b).equals("12 22 28 36 40"));
+        // A line ending in Arabic fits its desired width with useBoundsForWidth: its bounds
+        // are measured with the Arabic run right to left, not as wider unjoined glyphs.
+        String scripts = "Ελληνικά Кириллица 中文 日本語 한국어 العربية";
+        TextPaint sp = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        sp.setTextSize(28);
+        int fit = (int) Math.ceil(Layout.getDesiredWidthWithLimit(scripts, 0, scripts.length(),
+                sp, TextDirectionHeuristics.FIRSTSTRONG_LTR, Float.MAX_VALUE, true));
+        StaticLayout sl = StaticLayout.Builder.obtain(scripts, 0, scripts.length(), sp, fit)
+                .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR)
+                .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY)
+                .setUseBoundsForWidth(true).build();
+        check("breaking: a line ending in Arabic fits its desired width " + fit + " ("
+                + breaks(sl) + ")", sl.getLineCount() == 1);
     }
 
     static void check(String what, boolean ok) {
