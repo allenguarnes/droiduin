@@ -771,7 +771,8 @@ impl Sandbox {
     /// Gives the app a Wayland socket of its own with a security context
     /// (`system::security_context`) and points this process's `WAYLAND_DISPLAY` at it; nothing
     /// for a run without a display or a compositor without the protocol (the app then gets
-    /// the desktop's socket, and the hub says so: `display_status`). Returns the context and
+    /// the desktop's socket, and the hub says so: `display_status`), and no display at all
+    /// where the compositor has it but making the context failed. Returns the context and
     /// the desktop's `WAYLAND_DISPLAY`.
     fn restrict_display(&self) -> Option<(system::security_context::Context, std::ffi::OsString)> {
         let display = system::client::wayland_socket(&system::client::display_env())?;
@@ -781,7 +782,9 @@ impl Sandbox {
         // SAFETY: getpid cannot fail.
         let instance = unsafe { libc::getpid() }.to_string();
         let restricted = system::security_context::restrict(&display, &socket, &app_id, &instance);
-        self.display_status(matches!(restricted, Ok(Some(_))));
+        if let Ok(context) = &restricted {
+            self.display_status(context.is_some());
+        }
         match restricted {
             Ok(Some(context)) => {
                 // SAFETY: the process is single-threaded here (no other thread reads the
@@ -797,8 +800,11 @@ impl Sandbox {
                 None
             }
             Err(e) => {
-                eprintln!("W/droiduin: no Wayland security context: {e}");
+                // The compositor has them: never its own socket instead.
+                eprintln!("E/droiduin: no display for the app: no Wayland security context: {e}");
                 let _ = fs::remove_file(&socket);
+                // SAFETY: the process is single-threaded here.
+                unsafe { env::remove_var("WAYLAND_DISPLAY") };
                 None
             }
         }

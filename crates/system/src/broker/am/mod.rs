@@ -80,9 +80,9 @@ use std::{
 
 use prefix::Prefix;
 use system::accounts::{
-    ACCOUNT_ADD, ACCOUNT_CHOSEN, ACCOUNT_GRANT, ACCOUNT_READ, ACCOUNT_REMOVE, ACCOUNT_RENAME, ACCOUNT_SESSION,
-    ACCOUNT_VISIBILITIES, ACCOUNT_WRITE, ACCOUNTS_CHOOSABLE, ACCOUNTS_GET, AUTHENTICATORS,
-    TOKEN_INVALIDATE,
+    ACCOUNT_ADD, ACCOUNT_CHOSEN, ACCOUNT_GRANT, ACCOUNT_READ, ACCOUNT_REMOVE, ACCOUNT_RENAME,
+    ACCOUNT_SESSION, ACCOUNT_VISIBILITIES, ACCOUNT_WRITE, ACCOUNTS_CHOOSABLE, ACCOUNTS_GET,
+    AUTHENTICATORS, TOKEN_INVALIDATE,
 };
 use system::am::{FIRST_ISOLATED_UID, LAST_ISOLATED_UID, is_isolated};
 use system::parcel;
@@ -239,9 +239,9 @@ pub(crate) struct Am {
     link_checks: HashMap<String, Instant>,
     /// Each connection's process as its framework reported it (`background`).
     shown: HashMap<Id, background::Shown>,
-    /// The security contexts display connections are made through, per display socket and
-    /// package, kept while the broker runs (`None`: the compositor has none).
-    displays: HashMap<(PathBuf, String), Option<system::security_context::Context>>,
+    /// How display connections are made, per display socket and package, kept while the
+    /// broker runs (their security contexts with them).
+    displays: HashMap<(PathBuf, String), Display>,
 }
 
 impl Am {
@@ -1107,31 +1107,50 @@ impl Broker {
     /// A new connection for app `package` to the Wayland compositor at `socket`: through a
     /// security context of the package's (`system::security_context`), made the first time
     /// and kept, so the app gets none of the compositor's privileged globals; straight to
-    /// `socket` where the compositor has no security contexts.
+    /// `socket` where the compositor has no security contexts; none (an error) where it has
+    /// them but making one failed.
     fn am_display_connection(
         &mut self,
         socket: &std::path::Path,
         package: &str,
     ) -> std::io::Result<OwnedFd> {
         let count = self.am.displays.len();
-        let context = self
+        let display = self
             .am
             .displays
             .entry((socket.to_owned(), package.to_owned()))
             .or_insert_with(|| security_context(socket, package, count));
-        display_connection(context.as_ref().map_or(socket, |c| c.socket.as_path()))
+        match display {
+            Display::Restricted(context) => display_connection(&context.socket),
+            Display::Unrestricted => display_connection(socket),
+            Display::Refused => Err(std::io::Error::other(
+                "no security context could be made for it",
+            )),
+        }
     }
+}
+
+/// How the broker connects an app to a display (`Broker::am_display_connection`).
+enum Display {
+    /// Through this security context.
+    Restricted(system::security_context::Context),
+    /// Straight: the compositor has no security contexts.
+    Unrestricted,
+    /// Not at all: the compositor has security contexts, but making one failed.
+    Refused,
 }
 
 /// A security context for `package` on the display at `socket` (the `n`th the broker makes),
 /// its socket in the runtime dir's `droiduin/display`, which no sandbox shows.
-fn security_context(
-    socket: &std::path::Path,
-    package: &str,
-    n: usize,
-) -> Option<system::security_context::Context> {
+fn security_context(socket: &std::path::Path, package: &str, n: usize) -> Display {
     use std::os::unix::fs::DirBuilderExt as _;
-    let dir = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("droiduin/display");
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        // SAFETY: getuid cannot fail.
+        .unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("droiduin-{}", unsafe { libc::getuid() }))
+        });
+    let dir = base.join("droiduin/display");
     let made = std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -1144,10 +1163,17 @@ fn security_context(
         system::security_context::restrict(socket, &path, &app_id, "droiduin-system")
     });
     match restricted {
-        Ok(context) => context,
+        Ok(Some(context)) => Display::Restricted(context),
+        Ok(None) => {
+            eprintln!(
+                "W/droiduin-system: the compositor has no security contexts: {package} reaches \
+                 all of its features"
+            );
+            Display::Unrestricted
+        }
         Err(e) => {
-            eprintln!("W/droiduin-system: no security context for {package}'s display: {e}");
-            None
+            eprintln!("E/droiduin-system: no display for {package}: no security context: {e}");
+            Display::Refused
         }
     }
 }

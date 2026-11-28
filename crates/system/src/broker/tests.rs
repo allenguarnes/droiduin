@@ -989,6 +989,84 @@ fn start_show(b: &mut Broker, client: &App) {
 }
 
 #[test]
+fn a_display_that_never_answers_gives_no_connection() {
+    use std::os::unix::net::UnixListener;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = root
+        .canonicalize()
+        .unwrap()
+        .join("target/bt")
+        .join(format!("{}-mute", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let socket = dir.join("wl");
+    let _ = std::fs::remove_file(&socket);
+    // Connections queue on it, but nothing ever answers them.
+    let _compositor = UnixListener::bind(&socket).unwrap();
+    let (mut b, host, _) = host_and_client(exported(system::index::Kind::Activity, "com.p.Show"));
+    let env = format!("WAYLAND_DISPLAY={}", socket.display());
+    let shown = app_with_env(&mut b, 10_002, "com.c", &env);
+    let t0 = std::time::Instant::now();
+    start_show(&mut b, &shown);
+    let (h, objects, data) = take(&host);
+    // The broker waited a bounded time, then gave the process no display, not the
+    // compositor's own socket.
+    assert!(t0.elapsed() < system::security_context::TIMEOUT * 3);
+    assert_eq!(h.code, 7, "SCHEDULE_ACTIVITY");
+    assert!(objects.is_empty());
+    assert_eq!(data[data.len() - 4..], (-1i32).to_le_bytes());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A compositor without globals for the first client of `listener` (non-blocking): answers
+/// its `wl_display.sync` (after its `get_registry`) and waits for it to leave.
+fn answer_no_globals(listener: std::os::unix::net::UnixListener) -> std::thread::JoinHandle<()> {
+    use std::io::{Read as _, Write as _};
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut client = loop {
+            match listener.accept() {
+                Ok((c, _)) => break c,
+                Err(_) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(5))
+                }
+                Err(e) => panic!("no client: {e}"),
+            }
+        };
+        client
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        let mut got = Vec::new();
+        let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        // Messages: object id, size << 16 | opcode, then the arguments.
+        let callback = 'found: loop {
+            let mut buf = [0u8; 256];
+            let n = client.read(&mut buf).unwrap();
+            assert!(n > 0, "the client left before its round trip");
+            got.extend_from_slice(&buf[..n]);
+            let mut at = 0;
+            while got.len() >= at + 8 {
+                let size = (word(&got, at + 4) >> 16) as usize;
+                if got.len() < at + size {
+                    break;
+                }
+                if word(&got, at) == 1 && word(&got, at + 4) & 0xffff == 0 {
+                    break 'found word(&got, at + 8);
+                }
+                at += size;
+            }
+        };
+        let mut reply = Vec::new();
+        // wl_callback.done(0), then wl_display.delete_id(callback).
+        for w in [callback, 12 << 16, 0, 1, (12 << 16) | 1, callback] {
+            reply.extend_from_slice(&u32::to_le_bytes(w));
+        }
+        client.write_all(&reply).unwrap();
+        let mut rest = Vec::new();
+        let _ = client.read_to_end(&mut rest);
+    })
+}
+
+#[test]
 fn a_headless_process_gets_the_callers_display_with_an_activity_start() {
     use std::os::unix::net::UnixListener;
     // Short: a socket path must fit in sun_path.
@@ -1005,9 +1083,12 @@ fn a_headless_process_gets_the_callers_display_with_an_activity_start() {
     compositor.set_nonblocking(true).unwrap();
     let (mut b, host, _) = host_and_client(exported(system::index::Kind::Activity, "com.p.Show"));
     // A caller with a display: the headless host gets a connection to it, as the last entry.
+    // The broker first asks the compositor for security contexts: this one has none.
     let env = format!("WAYLAND_DISPLAY={}", socket.display());
     let shown = app_with_env(&mut b, 10_002, "com.c", &env);
+    let answering = answer_no_globals(compositor.try_clone().unwrap());
     start_show(&mut b, &shown);
+    answering.join().unwrap();
     let (h, objects, data) = take(&host);
     assert_eq!(h.code, 7, "SCHEDULE_ACTIVITY");
     assert_eq!(objects.len(), 1);

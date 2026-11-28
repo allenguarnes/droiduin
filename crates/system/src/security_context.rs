@@ -11,23 +11,25 @@
 //! the view), and the broker keeps one per package and display for the connections it hands
 //! to an app started without a display. Where the compositor lacks the protocol (cage, older
 //! GNOME, which offers no privileged globals to begin with) the app gets the desktop's
-//! socket, as before.
+//! socket, as before; where it has it but making the context fails (or the compositor
+//! doesn't answer within [`TIMEOUT`]), the app gets no display at all, never the desktop's
+//! socket.
 //!
 //! Spec: staging/security-context/security-context-v1.xml.
 
 use std::{
     io,
     os::{
-        fd::{AsFd as _, FromRawFd as _, OwnedFd},
+        fd::{AsFd as _, AsRawFd as _, FromRawFd as _, OwnedFd},
         unix::net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use wayland_client::{
-    Connection, Dispatch, Proxy, QueueHandle, delegate_noop,
-    globals::{GlobalListContents, registry_queue_init},
-    protocol::wl_registry::WlRegistry,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop,
+    protocol::{wl_callback::WlCallback, wl_registry::WlRegistry},
 };
 use wayland_protocols::wp::security_context::v1::client::{
     wp_security_context_manager_v1::WpSecurityContextManagerV1,
@@ -37,6 +39,10 @@ use wayland_protocols::wp::security_context::v1::client::{
 /// The engine name the compositor is told.
 const ENGINE: &str = "Droiduin";
 
+/// How long the compositor has to answer each round trip: a caller (the broker's one
+/// thread) never waits on it for good.
+pub const TIMEOUT: Duration = Duration::from_secs(1);
+
 /// A security context's socket, listened on by the compositor while this is alive.
 pub struct Context {
     pub socket: PathBuf,
@@ -45,17 +51,42 @@ pub struct Context {
     _close: OwnedFd,
 }
 
-struct State;
+/// The registry's globals of the manager's interface, and whether a round trip is done.
+#[derive(Default)]
+struct State {
+    manager: Option<u32>,
+    done: bool,
+}
 
-impl Dispatch<WlRegistry, GlobalListContents> for State {
+impl Dispatch<WlRegistry, ()> for State {
     fn event(
-        _: &mut State,
+        state: &mut State,
         _: &WlRegistry,
-        _: <WlRegistry as Proxy>::Event,
-        _: &GlobalListContents,
+        event: <WlRegistry as Proxy>::Event,
+        _: &(),
         _: &Connection,
         _: &QueueHandle<State>,
     ) {
+        if let wayland_client::protocol::wl_registry::Event::Global {
+            name, interface, ..
+        } = event
+            && interface == WpSecurityContextManagerV1::interface().name
+        {
+            state.manager = Some(name);
+        }
+    }
+}
+
+impl Dispatch<WlCallback, ()> for State {
+    fn event(
+        state: &mut State,
+        _: &WlCallback,
+        _: <WlCallback as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<State>,
+    ) {
+        state.done = true;
     }
 }
 
@@ -64,7 +95,8 @@ delegate_noop!(State: ignore WpSecurityContextV1);
 
 /// Makes `socket` (a new path) a security-context socket of the compositor at `display` for
 /// the app whose desktop id is `app_id`, instance `instance`. `None` when the compositor has
-/// no `wp_security_context_manager_v1`.
+/// no `wp_security_context_manager_v1`; an error when making it failed or the compositor
+/// didn't answer within [`TIMEOUT`].
 pub fn restrict(
     display: &Path,
     socket: &Path,
@@ -72,11 +104,15 @@ pub fn restrict(
     instance: &str,
 ) -> io::Result<Option<Context>> {
     let conn = Connection::from_socket(UnixStream::connect(display)?).map_err(io::Error::other)?;
-    let (globals, mut queue) = registry_queue_init::<State>(&conn).map_err(io::Error::other)?;
+    let mut queue = conn.new_event_queue();
     let qh = queue.handle();
-    let Ok(manager) = globals.bind::<WpSecurityContextManagerV1, _, _>(&qh, 1..=1, ()) else {
+    let mut state = State::default();
+    let registry = conn.display().get_registry(&qh, ());
+    roundtrip(&conn, &mut queue, &mut state)?;
+    let Some(name) = state.manager else {
         return Ok(None);
     };
+    let manager: WpSecurityContextManagerV1 = registry.bind(name, 1, &qh, ());
     let listener = UnixListener::bind(socket)?;
     let mut fds = [0; 2];
     // SAFETY: pipe2(2) into a two-int array.
@@ -93,9 +129,57 @@ pub fn restrict(
     context.destroy();
     manager.destroy();
     // Any protocol error (a nested context, a refused id) surfaces here.
-    queue.roundtrip(&mut State).map_err(io::Error::other)?;
+    roundtrip(&conn, &mut queue, &mut state)?;
     Ok(Some(Context {
         socket: socket.to_owned(),
         _close: write,
     }))
+}
+
+/// A `wl_display.sync` round trip, waiting at most [`TIMEOUT`] for the compositor.
+fn roundtrip(
+    conn: &Connection,
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+) -> io::Result<()> {
+    let deadline = Instant::now() + TIMEOUT;
+    state.done = false;
+    conn.display().sync(&queue.handle(), ());
+    loop {
+        queue.dispatch_pending(state).map_err(io::Error::other)?;
+        if state.done {
+            return Ok(());
+        }
+        conn.flush().map_err(io::Error::other)?;
+        let Some(guard) = queue.prepare_read() else {
+            continue;
+        };
+        let left = deadline.saturating_duration_since(Instant::now());
+        let mut fd = libc::pollfd {
+            fd: guard.connection_fd().as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: poll(2) on one live pollfd.
+        let ready = unsafe { libc::poll(&mut fd, 1, left.as_millis() as libc::c_int) };
+        if ready == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the compositor did not answer",
+            ));
+        }
+        if ready < 0 {
+            let e = io::Error::last_os_error();
+            if e.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(e);
+        }
+        match guard.read() {
+            Ok(_) => {}
+            Err(wayland_client::backend::WaylandError::Io(e))
+                if e.kind() == io::ErrorKind::WouldBlock => {}
+            Err(e) => return Err(io::Error::other(e)),
+        }
+    }
 }
