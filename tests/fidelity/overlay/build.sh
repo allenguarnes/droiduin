@@ -11,6 +11,8 @@
 # (REF_FRAMEWORK_RES_APK, pulled from the device); what it can't carry is listed in
 # target/fidelity/overlay/report.txt. The overlay is signed with AOSP's public platform test
 # key, which the emulator's test-keys image trusts for overlays of the platform package.
+# It also carries Droiduin's device overlay (framework/res/overlay), as framework/res/build.sh
+# applies it to Droiduin's framework-res.
 #
 # Downloads (once, under target/aosp/ and target/fidelity/keys/): core/res at both tags, as
 # framework/res/build.sh does, and the platform test key.
@@ -49,6 +51,14 @@ rm -rf "$OUT"
 mkdir -p "$OUT/flat"
 "$BT/aapt2" dump resources "$REF" > "$OUT/ref-resources.txt"
 python3 -I tests/fidelity/overlay/gen.py "$R1/res" "$R36/res" "$OUT/ref-resources.txt" "$OUT/res" "$OUT/report.txt"
+# Droiduin's device overlay too (framework/res/overlay: no status or navigation bar), so apps
+# that read the bar heights by name see the same values on both sides. r1 and r36 agree on
+# those names, so gen.py never writes them.
+for f in framework/res/overlay/*/*.xml; do
+    q=$(basename "$(dirname "$f")")
+    mkdir -p "$OUT/res/$q"
+    cp "$f" "$OUT/res/$q/droiduin_device_$(basename "$f")"
+done
 cat > "$OUT/AndroidManifest.xml" << 'EOF'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="droiduin.fidelity.r36" android:versionCode="1">

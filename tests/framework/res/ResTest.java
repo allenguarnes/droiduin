@@ -84,6 +84,13 @@ public class ResTest {
         check("getIdentifier(full)", res.getIdentifier("com.example.hello:string/hello", null, null), hello);
         check("getIdentifier(@type/entry)", res.getIdentifier("@string/hello", null, "com.example.hello"), hello);
         check("getIdentifier(missing)", res.getIdentifier("nope", "string", "com.example.hello"), 0);
+        // Droiduin's device overlay: a window has no status or navigation bar, so the heights
+        // apps read by name (Instagram offsets its header by the status bar's) are zero.
+        for (String bar : new String[] {"status_bar_height", "navigation_bar_height"}) {
+            int id = res.getIdentifier(bar, "dimen", "android");
+            check("getIdentifier(" + bar + ") found", id != 0, true);
+            check(bar, res.getDimensionPixelSize(id), 0);
+        }
         check("getString", res.getString(hello), args[2]);
         check("getText", res.getText(hello), args[2]);
         check("getText(plain) is a String", res.getText(hello) instanceof String, true);
