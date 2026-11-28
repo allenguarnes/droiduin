@@ -355,11 +355,14 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/widget/ToastPresenter.java          frameworks/base core/java/android/widget/ToastPresenter.java
   framework/src/android/widget/SystemUIToast.java           frameworks/base packages/SystemUI/src/com/android/systemui/toast/ (SystemUIToast, ToastUI, ToastDefaultAnimation)
   framework/src/android/widget/Toast.java                   frameworks/base core/java/android/widget/Toast.java; services/core/java/com/android/server/notification/NotificationManagerService.java (toast queue)
+  framework/src/android/graphics/text/LineBreaker.java      frameworks/base graphics/java/android/graphics/text/LineBreaker.java; frameworks/minikin libs/minikin/ GreedyLineBreaker.cpp, OptimalLineBreaker.cpp, LineBreakerUtil.h, MeasuredText.cpp, Hyphenator.cpp; frameworks/base libs/hwui/jni/text/AndroidLineBreakerHelper.h
+  crates/droiduin/src/natives/graphics/text/word_breaker.rs frameworks/minikin libs/minikin/ WordBreaker.cpp, LineBreakerUtil.h, Locale.cpp, LocaleListCache.cpp
+  crates/droiduin/src/natives/graphics/text/hyphenator.rs   frameworks/minikin rust/hyphenator.rs, libs/minikin/HyphenatorMap.cpp, LineBreakerUtil.cpp; frameworks/base core/jni/android_text_Hyphenator.cpp
   framework/src/android/widget/{Editor,EditorTouchState,SelectionActionModeHelper}.java  frameworks/base core/java/android/widget/ (Editor: cursor, selection and insertion)
   framework/src/android/text/method/WordIterator.java       frameworks/base core/java/android/text/method/WordIterator.java
   framework/src/com/android/internal/view/{FloatingActionMode,StandaloneActionMode}.java  frameworks/base core/java/com/android/internal/view/
   framework/src/com/android/internal/widget/floatingtoolbar/{FloatingToolbar,LocalFloatingToolbarPopup}.java  frameworks/base core/java/com/android/internal/widget/floatingtoolbar/
-  framework/src/android/text/StaticLayout.java              frameworks/base core/java/android/text/StaticLayout.java (generate, out); frameworks/minikin libs/minikin/OptimalLineBreaker.cpp, LineBreakerUtil.h (scoring)
+  framework/src/android/text/StaticLayout.java              frameworks/base core/java/android/text/StaticLayout.java (generate, out)
   framework/src/android/text/AndroidCharacter.java          frameworks/base core/java/android/text/AndroidCharacter.java
   framework/src/android/widget/VideoView.java               frameworks/base core/java/android/widget/VideoView.java
   framework/src/android/net/nsd/NsdServiceInfo.java         packages/modules/Connectivity framework-t/src/android/net/nsd/NsdServiceInfo.java
@@ -375,6 +378,13 @@ from external/google-fonts, and Noto Serif, the Noto script fonts, Noto Sans CJK
 Symbols and Noto Color Emoji (OFL-1.1; the emoji also under the Unicode license) from
 external/noto-fonts. Their NOTICE and LICENSE files are fetched alongside them and must ship
 with any distribution that includes the fonts.
+
+Hyphenation patterns fetched at build time by framework/fonts/build.sh (not committed) come from
+AOSP's external/hyphenation-patterns at android-15.0.0_r36, compiled with Minikin's
+tools/mk_hyb_file.py (Apache-2.0): MIT (most TeX patterns, af, cs), BSD (nl, pt), the Unicode
+license (en-gb, eu, hr), the Unlicense (gl) and other permissive notices (en-us, nb, nn, und-ethi,
+mul-ethi). Each pattern's license file is fetched alongside it and must ship with it. The LGPL and
+MPL patterns (hu, hy, lv, ru, sv) are not bundled.
 
 crates/droiduin/src/natives/graphics/text/families.rs is generated from AOSP's fonts.xml; its
 spacing and itemization rules follow Minikin (frameworks/minikin LayoutCore.cpp, Layout.cpp,

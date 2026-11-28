@@ -132,6 +132,7 @@ Droiduin doesn't have release packages yet. Building from source is the way to i
 - **JDK 25** or newer, with `javac` and `java` on your `PATH`. Droiduin runs apps on the JDK that `JAVA_HOME` names, else the one of `java` on your `PATH`; apps started from the app menu look it up the same way, so set it for your whole desktop session, not only in a terminal.
 - **Rust**, stable, through [rustup](https://rustup.rs).
 - **Android SDK build-tools 36.0.0**, for the `aapt2` tool that builds Android's system resources. The build looks in `~/Android/Sdk/build-tools/36.0.0/`; set `ANDROID_HOME` (or `AAPT2`) if yours is elsewhere. You can get it with Android Studio or the command-line `sdkmanager "build-tools;36.0.0"`.
+- **Python 3**, to compile Android's hyphenation patterns at build time (without it, text hyphenates only at soft hyphens).
 - Optional: **FFmpeg** 7 or newer (libavcodec 61, 62 or 63) for audio and video, **libfdk-aac** 2 or newer for xHE-AAC audio (used by Instagram reels; most desktops have it as a PipeWire dependency), and **PipeWire** for sound.
 
 ### Build and install
@@ -144,7 +145,7 @@ From a clone of this repository:
 
 It builds Droiduin, installs it into `~/.droiduin`, and adds Droiduin Hub to your app menu. Add `~/.droiduin/bin` to your `PATH` to use the `droiduin` command.
 
-The first build downloads Android's API files, resources and fonts from `android.googlesource.com` and caches them, so it needs a network connection.
+The first build downloads Android's API files, resources, fonts and hyphenation patterns from `android.googlesource.com` and caches them, so it needs a network connection.
 
 To update, pull the latest changes and run `./install.sh` again. It replaces the old installation in place; your installed apps and their data stay.
 
@@ -187,7 +188,7 @@ Created and maintained by [Allen Guarnes](https://github.com/allenguarnes).
 
 Droiduin stands on the work of these projects:
 
-- **[Android Open Source Project](https://source.android.com):** the Android API that Droiduin implements, the framework classes it ports, its system resources, and its fonts (Roboto, Droid Sans Mono, and the Noto fonts for serif, other scripts and emoji).
+- **[Android Open Source Project](https://source.android.com):** the Android API that Droiduin implements, the framework classes it ports, its system resources, its fonts (Roboto, Droid Sans Mono, and the Noto fonts for serif, other scripts and emoji), and its hyphenation patterns.
 - **[OpenJDK](https://openjdk.org):** the Java runtime every app runs on.
 - **[Skia](https://skia.org)**, through [rust-skia](https://github.com/rust-skia/rust-skia): all drawing and text.
 - **[Chromium Embedded Framework](https://bitbucket.org/chromiumembedded/cef):** the engine behind `WebView`.
