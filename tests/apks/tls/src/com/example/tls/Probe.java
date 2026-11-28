@@ -6,6 +6,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
@@ -28,7 +29,10 @@ import javax.net.ssl.X509TrustManager;
  * ({@code android.net.ssl.SSLSockets} with {@code SSLParameters}, OkHttp 4/5's Android 10
  * path), Conscrypt's hidden socket methods (OkHttp 3's {@code AndroidPlatform}, looked up as
  * its {@code OptionalMethod} does: public methods of the socket's class), HttpsURLConnection,
- * and OkHttp itself (each version in a class loader of its own). One line per stack.
+ * and OkHttp itself (each version in a class loader of its own). One line per stack. Then the
+ * same server over plain {@code http:} through HttpURLConnection and each OkHttp: the app
+ * targets API 35 and has no network security config, so cleartext traffic is not permitted
+ * and the stacks that honor the policy refuse before connecting.
  */
 public final class Probe {
     /** Where the probe's lines go. */
@@ -95,10 +99,31 @@ public final class Probe {
                 failed(e.getKey(), x);
             }
         }
+        try {
+            HttpURLConnection c = (HttpURLConnection) new URL(cleartextUrl()).openConnection();
+            out.line("httpurlconnection cleartext code=" + c.getResponseCode());
+        } catch (Exception e) {
+            failed("httpurlconnection cleartext", e);
+        }
+        for (Map.Entry<String, ClassLoader> e : okhttp.entrySet()) {
+            try {
+                Method fetch = e.getValue().loadClass("com.example.tls.okhttp.Runner").getMethod(
+                        "fetch", String.class, javax.net.ssl.SSLSocketFactory.class,
+                        X509TrustManager.class);
+                out.line(e.getKey() + " cleartext "
+                        + fetch.invoke(null, cleartextUrl(), tls.getSocketFactory(), trust));
+            } catch (Exception x) {
+                failed(e.getKey() + " cleartext", x);
+            }
+        }
     }
 
     private String url() {
         return "https://" + host + ":" + port + "/";
+    }
+
+    private String cleartextUrl() {
+        return "http://" + host + ":" + port + "/";
     }
 
     private SSLSocket socket() throws Exception {

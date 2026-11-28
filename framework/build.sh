@@ -81,6 +81,11 @@ javac --release 21 -XDstringConcat=inline -encoding UTF-8 -implicit:none -Xmaxer
     -d "$out/classes" "@$out/sources.txt"
 # shellcheck disable=SC2086
 (IFS=$nl; cargo run -q -p apigen --release -- check framework/src "$out/classes" $files)
+# The http: handler that checks the cleartext traffic policy (droiduin.security.http.Handler)
+# extends the JDK's internal handler: compiled on its own, without --release, which can't see
+# JDK internals, for the JDK droiduin requires.
+javac -encoding UTF-8 -implicit:none --add-exports java.base/sun.net.www.protocol.http=ALL-UNNAMED \
+    -cp "$out/classes" -d "$out/classes" $(find framework/jdk-http/src -name '*.java')
 # Service registrations (e.g. the lenient charset name provider) ship in the jar as-is.
 cp -R framework/src/META-INF "$out/classes/"
 jar --create --file "$out/framework.jar" -C "$out/classes" .

@@ -10,7 +10,9 @@
     <!-- Signature permissions a third-party app requests but never holds (packages line). -->
     <uses-permission android:name="android.permission.INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <application android:label="System">
+    <!-- DownloadManager fetches from a local http: server: cleartext, which an app targeting
+         API 28+ must permit itself. -->
+    <application android:label="System" android:usesCleartextTraffic="true">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

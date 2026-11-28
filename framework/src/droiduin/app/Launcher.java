@@ -739,6 +739,8 @@ public final class Launcher {
                 new ContextImpl(packageName, apkPath, dataDir, loader, mainLooper, resources);
         initZipPathValidatorCallback(
                 resources.applicationInfo(packageName, dataDir).targetSdkVersion);
+        // AOSP handleBindApplication: the network security config, before the app's code.
+        android.security.net.config.NetworkSecurityConfigProvider.install(appContext);
         Application app = applicationClass == null ? new Application()
                 : (Application) loader.loadClass(applicationClass).getDeclaredConstructor()
                         .newInstance();

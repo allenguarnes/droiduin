@@ -24,7 +24,8 @@ import android.text.TextUtils;
  * arrays and {@code Html} use: numbers parse as decimal, octal ({@code 0}) or hex ({@code 0x},
  * {@code #}). Unlike AOSP, {@link #convertValueToInt} parses through {@code long}, so a hex
  * value past {@code Integer.MAX_VALUE} (an ARGB color such as {@code #ff000000}) wraps to its
- * int bits instead of throwing.
+ * int bits instead of throwing. Also the element walking the network security config parser
+ * uses ({@link #beginDocument}, {@link #nextElementWithin}, {@link #skipCurrentTag}).
  */
 public final class XmlUtils {
     private XmlUtils() {}
@@ -111,6 +112,46 @@ public final class XmlUtils {
             base = 16;
         }
         return (int) Long.parseLong(value.substring(index), base);
+    }
+
+    /**
+     * Moves to the document's first element and checks it is {@code firstElementName}
+     * (AOSP {@code beginDocument}).
+     */
+    public static void beginDocument(org.xmlpull.v1.XmlPullParser parser,
+            String firstElementName)
+            throws org.xmlpull.v1.XmlPullParserException, java.io.IOException {
+        int type;
+        while ((type = parser.next()) != org.xmlpull.v1.XmlPullParser.START_TAG
+                && type != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+        }
+        if (type != org.xmlpull.v1.XmlPullParser.START_TAG) {
+            throw new org.xmlpull.v1.XmlPullParserException("No start tag found");
+        }
+        if (!parser.getName().equals(firstElementName)) {
+            throw new org.xmlpull.v1.XmlPullParserException("Unexpected start tag: found "
+                    + parser.getName() + ", expected " + firstElementName);
+        }
+    }
+
+    /**
+     * Moves to the next element inside the one at {@code outerDepth}; false at its end (AOSP
+     * {@code nextElementWithin}).
+     */
+    public static boolean nextElementWithin(org.xmlpull.v1.XmlPullParser parser, int outerDepth)
+            throws org.xmlpull.v1.XmlPullParserException, java.io.IOException {
+        for (;;) {
+            int type = parser.next();
+            if (type == org.xmlpull.v1.XmlPullParser.END_DOCUMENT
+                    || (type == org.xmlpull.v1.XmlPullParser.END_TAG
+                            && parser.getDepth() == outerDepth)) {
+                return false;
+            }
+            if (type == org.xmlpull.v1.XmlPullParser.START_TAG
+                    && parser.getDepth() == outerDepth + 1) {
+                return true;
+            }
+        }
     }
 
     /** Skips the rest of the current element, its children included, to its end tag. */

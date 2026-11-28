@@ -113,6 +113,7 @@ public final class ManifestInfo {
                 | ApplicationInfo.FLAG_INSTALLED;
         info.minSdkVersion = 1;
         info.targetSdkVersion = 0; // set from <uses-sdk>; 0 if absent, as Android reads it
+        Boolean cleartext = null;
         try (XmlResourceParser p = res.getAssets().openXmlResourceParser("AndroidManifest.xml")) {
             int type;
             while ((type = p.next()) != XmlPullParser.END_DOCUMENT) {
@@ -121,7 +122,7 @@ public final class ManifestInfo {
                 }
                 switch (p.getName()) {
                     case "uses-sdk" -> usesSdk(p, info);
-                    case "application" -> application(p, info);
+                    case "application" -> cleartext = application(p, info);
                     default -> { }
                 }
             }
@@ -131,6 +132,9 @@ public final class ManifestInfo {
         if (info.targetSdkVersion == 0) {
             info.targetSdkVersion = info.minSdkVersion;
         }
+        // usesCleartextTraffic defaults to true below API 28 (AOSP ParsingPackageUtils).
+        flag(info, ApplicationInfo.FLAG_USES_CLEARTEXT_TRAFFIC, cleartext != null ? cleartext
+                : info.targetSdkVersion < android.os.Build.VERSION_CODES.P);
         return info;
     }
 
@@ -270,7 +274,9 @@ public final class ManifestInfo {
         }
     }
 
-    private static void application(XmlResourceParser p, ApplicationInfo info) {
+    /** Reads {@code <application>}; returns its {@code usesCleartextTraffic}, null if absent. */
+    private static Boolean application(XmlResourceParser p, ApplicationInfo info) {
+        Boolean cleartext = null;
         for (int i = 0; i < p.getAttributeCount(); i++) {
             switch (p.getAttributeNameResource(i)) {
                 case android.R.attr.name -> info.className = className(info.packageName,
@@ -295,9 +301,14 @@ public final class ManifestInfo {
                         p.getAttributeBooleanValue(i, true));
                 case android.R.attr.localeConfig ->
                         info.localeConfigRes = p.getAttributeResourceValue(i, 0);
+                case android.R.attr.networkSecurityConfig ->
+                        info.networkSecurityConfigRes = p.getAttributeResourceValue(i, 0);
+                case android.R.attr.usesCleartextTraffic ->
+                        cleartext = p.getAttributeBooleanValue(i, true);
                 default -> { }
             }
         }
+        return cleartext;
     }
 
     /** A {@code <provider>}, {@code <service>} or {@code <receiver>} and its intent filters. */

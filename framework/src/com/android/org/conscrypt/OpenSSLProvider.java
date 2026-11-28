@@ -7,8 +7,6 @@ import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
 import java.security.Provider;
 import java.security.SecureRandom;
-import java.security.cert.CertificateException;
-import java.security.cert.X509Certificate;
 import java.util.List;
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.SSLContext;
@@ -32,7 +30,11 @@ import javax.net.ssl.X509TrustManager;
  * SunJSSE ({@code META-INF/droiduin/java.security}), so {@code SSLContext.getInstance("TLS")}
  * and the default context are this provider's, as on Android: their socket factories are
  * {@link OpenSSLSocketFactoryImpl}s, whose sockets are Conscrypt's {@link OpenSSLSocketImpl}
- * (the classes and hidden methods OkHttp 3 and 4 look for). Engines are SunJSSE's.
+ * (the classes and hidden methods OkHttp 3 and 4 look for). Engines are SunJSSE's. The default
+ * context is a JDK TLS context initialized with the default trust managers, as Conscrypt's
+ * {@code DefaultSSLContextImpl}: in an app, those of its network security config
+ * ({@code android.security.net.config.NetworkSecurityConfigProvider}), not the JDK's own
+ * trust store; it can't be initialized again.
  */
 public final class OpenSSLProvider extends Provider {
     /** Made by the JDK's provider list. */
@@ -50,7 +52,17 @@ public final class OpenSSLProvider extends Provider {
             @Override
             public Object newInstance(Object constructorParameter)
                     throws NoSuchAlgorithmException {
-                return new Spi(jdkContext(protocol));
+                if (!protocol.equals("Default")) {
+                    return new Spi(jdkContext(protocol));
+                }
+                Spi spi = new Spi(jdkContext("TLS"));
+                try {
+                    spi.engineInit(null, null, null);
+                } catch (KeyManagementException e) {
+                    throw new NoSuchAlgorithmException(e);
+                }
+                spi.isDefault = true;
+                return spi;
             }
         });
     }
@@ -76,52 +88,12 @@ public final class OpenSSLProvider extends Provider {
         }
     }
 
-    /**
-     * The default context's trust manager, which the JDK made for itself: the default one,
-     * made when first used (only a library that reads it does), so the CA certificates are
-     * not read twice for every process that opens a connection.
-     */
-    private static final class DefaultTrust implements X509TrustManager {
-        private X509TrustManager trust;
-
-        private synchronized X509TrustManager trust() {
-            if (trust == null) {
-                try {
-                    for (TrustManager t : defaultTrustManagers()) {
-                        if (t instanceof X509TrustManager x) {
-                            trust = x;
-                            break;
-                        }
-                    }
-                } catch (KeyManagementException e) {
-                    throw new IllegalStateException(e);
-                }
-            }
-            return trust;
-        }
-
-        @Override
-        public void checkClientTrusted(X509Certificate[] chain, String authType)
-                throws CertificateException {
-            trust().checkClientTrusted(chain, authType);
-        }
-
-        @Override
-        public void checkServerTrusted(X509Certificate[] chain, String authType)
-                throws CertificateException {
-            trust().checkServerTrusted(chain, authType);
-        }
-
-        @Override
-        public X509Certificate[] getAcceptedIssuers() {
-            return trust().getAcceptedIssuers();
-        }
-    }
-
     private static final class Spi extends SSLContextSpi {
         private final SSLContext jdk;
-        /** The context's trust manager, from init (none for the default context). */
+        /** The context's trust manager, from init. */
         private X509TrustManager trust;
+        /** The default context, initialized when made. */
+        private boolean isDefault;
         private SSLSocketFactory factory;
 
         Spi(SSLContext jdk) {
@@ -131,6 +103,9 @@ public final class OpenSSLProvider extends Provider {
         @Override
         protected synchronized void engineInit(KeyManager[] km, TrustManager[] tm,
                 SecureRandom random) throws KeyManagementException {
+            if (isDefault) {
+                throw new KeyManagementException("Do not init() the default SSLContext ");
+            }
             // The JDK makes the default trust managers for null itself; made here instead, the
             // context's one is known (and the CA certificates are read once).
             if (tm == null) {
@@ -152,7 +127,7 @@ public final class OpenSSLProvider extends Provider {
             if (factory == null) {
                 SSLSocketFactory sockets = jdk.getSocketFactory();
                 factory = new OpenSSLSocketFactoryImpl(sockets,
-                        new SSLParametersImpl(trust != null ? trust : new DefaultTrust()));
+                        new SSLParametersImpl(trust));
             }
             return factory;
         }

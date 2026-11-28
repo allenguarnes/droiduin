@@ -12,6 +12,10 @@
 #    they fail on a Dalvik VM without Conscrypt's SSLParametersImpl), 4.2.2 (AndroidPlatform
 #    through StandardAndroidSocketAdapter: Conscrypt's socket and factory classes), 4.12.0
 #    and 5.3.2 (Android10Platform).
+# Then plain http: to the same port: the app targets API 35 without a network security config,
+# so cleartext traffic is not permitted, and HttpURLConnection and OkHttp 3 to 5 (which ask
+# NetworkSecurityPolicy) refuse before connecting, with Android's message. OkHttp 2 has no such
+# check (on Android neither): it is the only one whose request reaches the server.
 # The server logs each connection's ALPN result and server name. Runs headless with no
 # display, a bus that doesn't exist and a runtime dir of its own. Skips when OkHttp can't be
 # fetched (tests/apks/tls/build.sh, offline) or without openssl.
@@ -92,7 +96,8 @@ until grep -q '^D/Tls: done$' "$work/app.log" 2> /dev/null; do
     kill -0 "$app" 2> /dev/null || fail "the app exited before the probe finished"
     sleep 0.1
 done
-got=$(sed -n 's/^D\/Tls: //p' "$work/app.log")
+got=$(sed -n '/^D\/Tls: okhttp-2[.0-9]* cleartext /d; s/^D\/Tls: //p' "$work/app.log")
+refused='failed java.net.UnknownServiceException: CLEARTEXT communication to localhost not permitted by network security policy'
 want="context provider=AndroidOpenSSL socket=com.android.org.conscrypt.PlatformSocket
 sslsockets supported=true protocol=h2 keying=16
 conscrypt methods=setUseSessionTickets,setHostname,setAlpnProtocols,getAlpnSelectedProtocol protocol=h2
@@ -104,6 +109,13 @@ okhttp-3.14.9 platform=Android10Platform protocol=h2 body=proto=h2
 okhttp-4.2.2 platform=AndroidPlatform protocol=h2 body=proto=h2
 okhttp-4.12.0 platform=Android10Platform protocol=h2 body=proto=h2
 okhttp-5.3.2 platform=Android10Platform protocol=h2 body=proto=h2
+httpurlconnection cleartext $refused
+okhttp-3.12.0 cleartext $refused
+okhttp-3.12.13 cleartext $refused
+okhttp-3.14.9 cleartext $refused
+okhttp-4.2.2 cleartext $refused
+okhttp-4.12.0 cleartext $refused
+okhttp-5.3.2 cleartext $refused
 done"
 if [ "$got" != "$want" ]; then
     printf '%s\n' "$want" > "$work/want"
@@ -117,4 +129,6 @@ fi
 [ "$(grep -c ' alpn=h2$' "$work/server.log")" = 9 ] || fail "h2 connections"
 [ "$(grep -c ' alpn=-$' "$work/server.log")" = 1 ] || fail "connections without ALPN"
 [ "$(grep -c '^tls sni=localhost alpn=h2$' "$work/server.log")" -ge 4 ] || fail "server names"
-echo "ok: tls (h2 through ALPN on the platform TLS: SSLSockets, Conscrypt's hidden methods, OkHttp 2.7.5/3.12.0/3.12.13/3.14.9/4.2.2/4.12.0/5.3.2; HttpsURLConnection HTTP/1.1)"
+# One cleartext request reached it: OkHttp 2's.
+[ "$(grep -c '^tls error .*HTTP_REQUEST' "$work/server.log")" = 1 ] || fail "cleartext requests"
+echo "ok: tls (h2 through ALPN on the platform TLS: SSLSockets, Conscrypt's hidden methods, OkHttp 2.7.5/3.12.0/3.12.13/3.14.9/4.2.2/4.12.0/5.3.2; HttpsURLConnection HTTP/1.1; cleartext refused by policy)"

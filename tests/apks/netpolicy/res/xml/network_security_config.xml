@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- build.sh puts the test CA's pin and a pin no certificate has in place of PIN_CA and
+     PIN_WRONG. Cleartext is permitted to localhost only (targetSdk 35: not by default), the
+     test CA is trusted besides the system's, localhost is pinned to the test CA and
+     127.0.0.1 to a key it doesn't use. -->
+<network-security-config>
+    <base-config>
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/test_ca" />
+        </trust-anchors>
+    </base-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain>localhost</domain>
+        <pin-set>
+            <pin digest="SHA-256">PIN_CA</pin>
+        </pin-set>
+    </domain-config>
+    <domain-config>
+        <domain>127.0.0.1</domain>
+        <pin-set>
+            <pin digest="SHA-256">PIN_WRONG</pin>
+        </pin-set>
+    </domain-config>
+</network-security-config>
