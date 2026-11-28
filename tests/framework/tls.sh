@@ -84,6 +84,9 @@ until [ -s "$work/port" ]; do
     [ $i -le 100 ] || fail "no TLS server"
     sleep 0.1
 done
+# The app reaches the test's server as another app's (the host's own are out of its reach).
+. tests/framework/app-server.sh
+app_server "$(cat "$work/port")"
 
 timeout 300 target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 \
     tests/apks/tls/build/tls.apk --action com.example.tls.PROBE --extra host=localhost --extra "port=$(cat "$work/port")" \

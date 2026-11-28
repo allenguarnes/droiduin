@@ -1,26 +1,53 @@
 //! The app processes' seccomp filter and the broker's answers to its notifications.
 //!
-//! The filter notifies the broker of `socket()` for `AF_INET`/`AF_INET6` and of `ioctl()`
-//! with a network device request number (`0x8910..0x89df`: `SIOCGIFNAME` to the bridge and
-//! VLAN requests, `0x89f0..0x89ff`: device-private, `0x8b00..0x8bff`: wireless extensions);
-//! everything else runs as is. Syscalls of another ABI (x32, or 32-bit `int 0x80` on
-//! x86-64) fail with `ENOSYS`, so they can't go around it.
+//! The filter ([`filter`]) lets most syscalls run as they are. Syscalls of another ABI (x32,
+//! or 32-bit `int 0x80` on x86-64) fail with `ENOSYS`, so they can't go around it. Then:
+//! - `socket()`: `AF_UNIX` runs; `AF_NETLINK` runs for the routing, uevent and generic
+//!   families only (netfilter, xfrm, audit, sock_diag, crypto, ... fail with `EACCES`, as
+//!   Android's policy refuses them); `AF_INET`/`AF_INET6` go to the broker; every other
+//!   family (packet, `AF_ALG`, vsock, Bluetooth, ...) fails with `EAFNOSUPPORT`.
+//!   `socketpair()` runs for `AF_UNIX` only.
+//! - `connect()` and `listen()` go to the broker, and `ioctl()` with a network device
+//!   request number (`0x8910..0x89df`: `SIOCGIFNAME` to the bridge and VLAN requests,
+//!   `0x89f0..0x89ff`: device-private, `0x8b00..0x8bff`: wireless extensions).
+//! - Sends with `MSG_FASTOPEN` (a TCP connection made by `sendto`/`sendmsg`, past
+//!   `connect()`) fail with `EOPNOTSUPP`, as where TCP Fast Open is off; `io_uring` (whose
+//!   operations no seccomp filter sees) fails with `ENOSYS`, as Android's app policy does.
 //!
-//! - `socket()`: the broker makes the socket in its own (the host's) network namespace and
-//!   adds it to the app process (`SECCOMP_IOCTL_NOTIF_ADDFD`), `SOCK_CLOEXEC` as asked.
-//! - `ioctl()`: on an IPv4/IPv6 socket (one the broker made, so the host's), the request is
-//!   answered from the app's namespace: the interface reads (`SIOCGIFCONF`, `SIOCGIFFLAGS`,
+//! The broker's answers:
+//! - `socket()`: with the INTERNET permission, an IPv4 or IPv6 stream (TCP), datagram (UDP)
+//!   or ping socket made in the broker's (the host's) network namespace and added to the app
+//!   process (`SECCOMP_IOCTL_NOTIF_ADDFD`), `SOCK_CLOEXEC` as asked; raw sockets fail with
+//!   `EPERM` and other protocols (SCTP, MPTCP, UDP-Lite) with `EPROTONOSUPPORT`. Without
+//!   it, `EACCES`, as Android refuses an app outside the inet group; but a UDP socket in the
+//!   app's own namespace, which reaches nothing (the JDK reads interfaces through one).
+//! - `connect()`: always made by the broker on the app's socket (`pidfd_getfd`) with its
+//!   own copy of the address, never let through, so the app can't swap the socket or the
+//!   address between the broker's check and the kernel's call ([`super::connect`]).
+//! - `listen()`: records an IPv4/IPv6 socket as one an app listens on
+//!   ([`super::host_local::Listeners`]), then runs.
+//! - `ioctl()`: answered from the app's namespace whatever the socket (the host's for one
+//!   the broker made): the interface reads (`SIOCGIFCONF`, `SIOCGIFFLAGS`,
 //!   `SIOCGIFHWADDR`, ...) run on the broker's socket there, their `struct ifreq`/`ifconf`
 //!   copied from and back to the app's memory; requests whose argument points further
 //!   (ethtool, MII, wireless, device-private) fail with `EOPNOTSUPP`, and changes with
-//!   `EPERM`, as an app gets on Android. On any other descriptor (a Unix or netlink socket,
-//!   already in the app's namespace, or no socket) the kernel runs the request itself.
+//!   `EPERM`, as an app gets on Android; on a descriptor that is no socket, `ENOTTY`.
 //!
-//! Specs: seccomp(2), seccomp_unotify(2), netdevice(7), include/uapi/linux/sockios.h.
+//! Processes the broker doesn't serve (an isolated process, in a namespace of its own, or
+//! any app process where the kernel lacks seccomp user notification) get the same filter
+//! with IPv4/IPv6 sockets made by the kernel ([`Mode::Local`]).
+//!
+//! Specs: seccomp(2), seccomp_unotify(2), netdevice(7), netlink(7), tcp(7),
+//! include/uapi/linux/sockios.h.
 
 use std::{
     io,
     os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd},
+};
+
+use super::{
+    connect::{self, Pending},
+    host_local::{HostLocal, Listeners},
 };
 
 /// The `AUDIT_ARCH_*` of the syscalls the filter checks.
@@ -34,6 +61,17 @@ pub(super) const ARCH: Option<u32> = if cfg!(target_arch = "x86_64") {
 
 /// x86-64's x32 ABI bit in syscall numbers.
 const X32: u32 = 0x4000_0000;
+
+// include/linux/socket.h
+const MSG_FASTOPEN: u32 = 0x2000_0000;
+
+/// The netlink families an app may open (in its own namespace): routing (`getifaddrs`,
+/// Chromium's network watcher), uevents (udev monitors) and generic netlink.
+const NETLINK_ALLOWED: [u32; 3] = [
+    libc::NETLINK_ROUTE as u32,
+    libc::NETLINK_KOBJECT_UEVENT as u32,
+    libc::NETLINK_GENERIC as u32,
+];
 
 // include/uapi/linux/sockios.h
 const SIOCGIFNAME: u32 = 0x8910;
@@ -64,114 +102,194 @@ const IFREQ_SIZE: usize = 40;
 /// The most interface records a `SIOCGIFCONF` answer holds.
 const IFCONF_MAX: usize = 256 * IFREQ_SIZE;
 
+/// Who makes an app process's IPv4/IPv6 sockets.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Mode {
+    /// The broker, which the filter notifies.
+    Brokered,
+    /// The kernel, in the process's own namespace; `false`: none (no INTERNET permission).
+    Local { inet: bool },
+}
+
 /// Installs the filter on this process (no-new-privileges set, single-threaded); its
-/// notification listener.
-pub(super) fn install() -> io::Result<OwnedFd> {
-    let mut program = filter(ARCH.unwrap_or(0));
+/// notification listener when brokered.
+pub(super) fn install(mode: Mode) -> io::Result<Option<OwnedFd>> {
+    let mut program = filter(ARCH.unwrap_or(0), mode);
     let prog = libc::sock_fprog {
         len: program.len() as u16,
         filter: program.as_mut_ptr(),
+    };
+    let flags = match mode {
+        Mode::Brokered => libc::SECCOMP_FILTER_FLAG_NEW_LISTENER,
+        Mode::Local { .. } => 0,
     };
     // SAFETY: seccomp(2) with a program that outlives the call.
     let fd = unsafe {
         libc::syscall(
             libc::SYS_seccomp,
             libc::SECCOMP_SET_MODE_FILTER,
-            libc::SECCOMP_FILTER_FLAG_NEW_LISTENER,
+            flags,
             &prog,
         )
     };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: the listener is a new descriptor nothing else owns.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
+    Ok((mode == Mode::Brokered).then(|| {
+        // SAFETY: the listener is a new descriptor nothing else owns.
+        unsafe { OwnedFd::from_raw_fd(fd as RawFd) }
+    }))
+}
+
+/// A jump's target in [`Program`]: the next instruction or a label.
+#[derive(Clone, Copy)]
+enum To {
+    Next,
+    L(&'static str),
+}
+
+/// A classic BPF program with labelled jump targets, resolved by [`Program::finish`].
+struct Program {
+    code: Vec<libc::sock_filter>,
+    jumps: Vec<(usize, To, To)>,
+    labels: Vec<(&'static str, usize)>,
+}
+
+impl Program {
+    fn load(&mut self, at: u32) {
+        self.code.push(libc::sock_filter {
+            code: (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16,
+            jt: 0,
+            jf: 0,
+            k: at,
+        });
+    }
+
+    fn jump(&mut self, op: u32, k: u32, yes: To, no: To) {
+        self.jumps.push((self.code.len(), yes, no));
+        self.code.push(libc::sock_filter {
+            code: (libc::BPF_JMP | op | libc::BPF_K) as u16,
+            jt: 0,
+            jf: 0,
+            k,
+        });
+    }
+
+    fn ret(&mut self, k: u32) {
+        self.code.push(libc::sock_filter {
+            code: (libc::BPF_RET | libc::BPF_K) as u16,
+            jt: 0,
+            jf: 0,
+            k,
+        });
+    }
+
+    fn label(&mut self, name: &'static str) {
+        self.labels.push((name, self.code.len()));
+    }
+
+    fn finish(mut self) -> Vec<libc::sock_filter> {
+        for &(at, yes, no) in &self.jumps {
+            let offset = |to: To| match to {
+                To::Next => 0,
+                To::L(name) => {
+                    let (_, target) = self.labels.iter().find(|(l, _)| *l == name).unwrap();
+                    u8::try_from(target - at - 1).expect("a jump within 255 instructions")
+                }
+            };
+            self.code[at].jt = offset(yes);
+            self.code[at].jf = offset(no);
+        }
+        self.code
+    }
 }
 
 /// The filter program (see the module docs).
-fn filter(arch: u32) -> Vec<libc::sock_filter> {
+fn filter(arch: u32, mode: Mode) -> Vec<libc::sock_filter> {
+    use To::{L, Next};
     // Offsets in `struct seccomp_data`; the low half of a 64-bit argument (little-endian).
     const NR: u32 = 0;
     const ARCH_AT: u32 = 4;
-    const ARG0: u32 = 16;
-    const ARG1: u32 = 24;
-    // Where the returns are.
-    const ALLOW: usize = 16;
-    const NOTIFY: usize = 17;
-    const ENOSYS: usize = 18;
-    let load = |at| libc::sock_filter {
-        code: (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16,
-        jt: 0,
-        jf: 0,
-        k: at,
+    let arg = |n: u32| 16 + 8 * n;
+    let (eq, set, ge) = (libc::BPF_JEQ, libc::BPF_JSET, libc::BPF_JGE);
+    let mut p = Program {
+        code: Vec::with_capacity(64),
+        jumps: Vec::new(),
+        labels: Vec::new(),
     };
-    let ret = |k| libc::sock_filter {
-        code: (libc::BPF_RET | libc::BPF_K) as u16,
-        jt: 0,
-        jf: 0,
-        k,
+    let (inet, brokered) = match mode {
+        Mode::Brokered => (L("notify"), L("notify")),
+        Mode::Local { inet: true } => (L("allow"), L("allow")),
+        Mode::Local { inet: false } => (L("eacces"), L("allow")),
     };
-    let mut p: Vec<libc::sock_filter> = Vec::with_capacity(ENOSYS + 1);
-    // A jump at the next index to absolute `yes`/`no` (`None`: the next instruction).
-    let jump =
-        |p: &mut Vec<libc::sock_filter>, op: u32, k: u32, yes: Option<usize>, no: Option<usize>| {
-            let at = p.len() + 1;
-            let to = |t: Option<usize>| t.map_or(0, |t: usize| (t - at) as u8);
-            p.push(libc::sock_filter {
-                code: (libc::BPF_JMP | op | libc::BPF_K) as u16,
-                jt: to(yes),
-                jf: to(no),
-                k,
-            });
+    p.load(ARCH_AT);
+    p.jump(eq, arch, Next, L("enosys"));
+    p.load(NR);
+    p.jump(set, X32, L("enosys"), Next);
+    p.jump(eq, libc::SYS_socket as u32, L("socket"), Next);
+    p.jump(eq, libc::SYS_socketpair as u32, L("socketpair"), Next);
+    p.jump(eq, libc::SYS_connect as u32, brokered, Next);
+    p.jump(eq, libc::SYS_listen as u32, brokered, Next);
+    p.jump(eq, libc::SYS_ioctl as u32, L("ioctl"), Next);
+    p.jump(eq, libc::SYS_sendto as u32, L("flags3"), Next);
+    p.jump(eq, libc::SYS_sendmmsg as u32, L("flags3"), Next);
+    p.jump(eq, libc::SYS_sendmsg as u32, L("flags2"), Next);
+    p.jump(eq, libc::SYS_io_uring_setup as u32, L("enosys"), Next);
+    p.jump(eq, libc::SYS_io_uring_enter as u32, L("enosys"), Next);
+    p.jump(
+        eq,
+        libc::SYS_io_uring_register as u32,
+        L("enosys"),
+        L("allow"),
+    );
+    // socket(domain, type, protocol)
+    p.label("socket");
+    p.load(arg(0));
+    p.jump(eq, libc::AF_UNIX as u32, L("allow"), Next);
+    p.jump(eq, libc::AF_INET as u32, inet, Next);
+    p.jump(eq, libc::AF_INET6 as u32, inet, Next);
+    p.jump(eq, libc::AF_NETLINK as u32, Next, L("eafnosupport"));
+    p.load(arg(2));
+    for (i, family) in NETLINK_ALLOWED.into_iter().enumerate() {
+        let no = match i == NETLINK_ALLOWED.len() - 1 {
+            true => L("eacces"),
+            false => Next,
         };
-    p.push(load(ARCH_AT));
-    jump(&mut p, libc::BPF_JEQ, arch, None, Some(ENOSYS));
-    p.push(load(NR));
-    jump(&mut p, libc::BPF_JSET, X32, Some(ENOSYS), None);
-    // socket(domain, ...): IPv4 and IPv6 go to the broker.
-    jump(
-        &mut p,
-        libc::BPF_JEQ,
-        libc::SYS_socket as u32,
-        None,
-        Some(8),
-    );
-    p.push(load(ARG0));
-    jump(
-        &mut p,
-        libc::BPF_JEQ,
-        libc::AF_INET as u32,
-        Some(NOTIFY),
-        None,
-    );
-    jump(
-        &mut p,
-        libc::BPF_JEQ,
-        libc::AF_INET6 as u32,
-        Some(NOTIFY),
-        Some(ALLOW),
-    );
+        p.jump(eq, family, L("allow"), no);
+    }
+    p.label("socketpair");
+    p.load(arg(0));
+    p.jump(eq, libc::AF_UNIX as u32, L("allow"), L("eafnosupport"));
+    // sendto(.., flags, ..), sendmmsg(.., flags) / sendmsg(.., flags)
+    p.label("flags3");
+    p.load(arg(3));
+    p.jump(set, MSG_FASTOPEN, L("eopnotsupp"), L("allow"));
+    p.label("flags2");
+    p.load(arg(2));
+    p.jump(set, MSG_FASTOPEN, L("eopnotsupp"), L("allow"));
     // ioctl(fd, request, ...): network device requests go to the broker.
-    jump(
-        &mut p,
-        libc::BPF_JEQ,
-        libc::SYS_ioctl as u32,
-        None,
-        Some(ALLOW),
-    );
-    p.push(load(ARG1));
-    jump(&mut p, libc::BPF_JGE, SIOCGIFNAME, None, Some(ALLOW));
-    jump(&mut p, libc::BPF_JGE, 0x8c00, Some(ALLOW), None);
-    jump(&mut p, libc::BPF_JGE, 0x8b00, Some(NOTIFY), None);
-    jump(&mut p, libc::BPF_JGE, 0x8a00, Some(ALLOW), None);
-    jump(&mut p, libc::BPF_JGE, 0x89f0, Some(NOTIFY), None);
+    p.label("ioctl");
+    p.load(arg(1));
+    p.jump(ge, SIOCGIFNAME, Next, L("allow"));
+    p.jump(ge, 0x8c00, L("allow"), Next);
+    p.jump(ge, 0x8b00, brokered, Next);
+    p.jump(ge, 0x8a00, L("allow"), Next);
+    p.jump(ge, 0x89f0, brokered, Next);
     // 0x89e0..0x89ef are the protocols' own requests.
-    jump(&mut p, libc::BPF_JGE, 0x89e0, Some(ALLOW), Some(NOTIFY));
-    debug_assert_eq!(p.len(), ALLOW);
-    p.push(ret(libc::SECCOMP_RET_ALLOW));
-    p.push(ret(libc::SECCOMP_RET_USER_NOTIF));
-    p.push(ret(libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32));
-    p
+    p.jump(ge, 0x89e0, L("allow"), brokered);
+    let errno = |e: i32| libc::SECCOMP_RET_ERRNO | e as u32;
+    for (label, ret) in [
+        ("allow", libc::SECCOMP_RET_ALLOW),
+        ("notify", libc::SECCOMP_RET_USER_NOTIF),
+        ("enosys", errno(libc::ENOSYS)),
+        ("eacces", errno(libc::EACCES)),
+        ("eafnosupport", errno(libc::EAFNOSUPPORT)),
+        ("eopnotsupp", errno(libc::EOPNOTSUPP)),
+    ] {
+        p.label(label);
+        p.ret(ret);
+    }
+    p.finish()
 }
 
 /// The broker's sockets in the app's namespace, which answer interface ioctls.
@@ -180,8 +298,18 @@ pub(super) struct Sockets {
     pub inet6: OwnedFd,
 }
 
-/// Receives and answers one notification from `listener`.
-pub(super) fn answer(listener: &OwnedFd, sockets: &Sockets) -> io::Result<()> {
+/// What the broker answers notifications with.
+pub(super) struct Context<'a> {
+    pub sockets: &'a Sockets,
+    /// Whether the app holds the INTERNET permission.
+    pub internet: bool,
+    pub local: &'a HostLocal,
+    pub listeners: &'a mut Listeners,
+}
+
+/// Receives and answers one notification from `listener`; a connection still being made
+/// when the answer waits for it.
+pub(super) fn answer(listener: &OwnedFd, cx: &mut Context) -> io::Result<Option<Pending>> {
     // SAFETY: zeroed plain-data structs, as SECCOMP_IOCTL_NOTIF_RECV requires.
     let mut req: libc::seccomp_notif = unsafe { std::mem::zeroed() };
     // SAFETY: the ioctl fills `req`.
@@ -196,20 +324,31 @@ pub(super) fn answer(listener: &OwnedFd, sockets: &Sockets) -> io::Result<()> {
         let e = io::Error::last_os_error();
         // The process left the syscall (a signal, or it died).
         return match e.raw_os_error() {
-            Some(libc::ENOENT | libc::EINTR) => Ok(()),
+            Some(libc::ENOENT | libc::EINTR) => Ok(None),
             _ => Err(e),
         };
     }
+    let result = match req.data.nr as libc::c_long {
+        libc::SYS_socket => socket(listener, &req, cx.internet),
+        libc::SYS_ioctl => ioctl(listener, &req, cx.sockets),
+        libc::SYS_listen => listen(&req, cx.listeners),
+        libc::SYS_connect => match connect::connect(listener, &req, cx.local, cx.listeners) {
+            connect::Step::Done(outcome) => outcome,
+            connect::Step::Wait(pending) => return Ok(Some(pending)),
+        },
+        _ => Err(libc::ENOSYS),
+    };
+    respond(listener, req.id, result);
+    Ok(None)
+}
+
+/// Answers notification `id` on `listener`.
+pub(super) fn respond(listener: &OwnedFd, id: u64, result: Outcome) {
     let mut resp = libc::seccomp_notif_resp {
-        id: req.id,
+        id,
         val: 0,
         error: 0,
         flags: 0,
-    };
-    let result = match req.data.nr as libc::c_long {
-        libc::SYS_socket => socket(listener, &req),
-        libc::SYS_ioctl => ioctl(listener, &req, sockets),
-        _ => Err(libc::ENOSYS),
     };
     match result {
         Ok(Some(val)) => resp.val = val,
@@ -218,22 +357,41 @@ pub(super) fn answer(listener: &OwnedFd, sockets: &Sockets) -> io::Result<()> {
     }
     // SAFETY: SECCOMP_IOCTL_NOTIF_SEND reads `resp`; ENOENT (the process left) is fine.
     unsafe { libc::ioctl(listener.as_raw_fd(), libc::SECCOMP_IOCTL_NOTIF_SEND, &resp) };
-    Ok(())
 }
 
 /// What a notification's syscall returns: a value, `None` to let the kernel run it, or an
 /// errno.
-type Outcome = Result<Option<i64>, i32>;
+pub(super) type Outcome = Result<Option<i64>, i32>;
 
-fn errno() -> i32 {
+pub(super) fn errno() -> i32 {
     io::Error::last_os_error()
         .raw_os_error()
         .unwrap_or(libc::EIO)
 }
 
-/// `socket(domain, type, protocol)` made here and added to the process.
-fn socket(listener: &OwnedFd, req: &libc::seccomp_notif) -> Outcome {
+/// `socket(domain, type, protocol)` made here and added to the process (see the module
+/// docs).
+fn socket(listener: &OwnedFd, req: &libc::seccomp_notif, internet: bool) -> Outcome {
     let [domain, kind, protocol, ..] = req.data.args.map(|a| a as libc::c_int);
+    let base = kind & 0xf; // SOCK_TYPE_MASK
+    let icmp = match domain {
+        libc::AF_INET => libc::IPPROTO_ICMP,
+        _ => libc::IPPROTO_ICMPV6,
+    };
+    let allowed = match base {
+        libc::SOCK_STREAM => [0, libc::IPPROTO_TCP].contains(&protocol),
+        libc::SOCK_DGRAM => [0, libc::IPPROTO_UDP, icmp].contains(&protocol),
+        libc::SOCK_RAW => return Err(libc::EPERM),
+        _ => return Err(libc::ESOCKTNOSUPPORT),
+    };
+    if !internet {
+        // Made by the kernel in the app's namespace, where it reaches nothing.
+        let udp = base == libc::SOCK_DGRAM && [0, libc::IPPROTO_UDP].contains(&protocol);
+        return if udp { Ok(None) } else { Err(libc::EACCES) };
+    }
+    if !allowed {
+        return Err(libc::EPROTONOSUPPORT);
+    }
     // SAFETY: socket(2) with integer arguments; the result is checked.
     let fd = unsafe { libc::socket(domain, kind | libc::SOCK_CLOEXEC, protocol) };
     if fd < 0 {
@@ -241,14 +399,26 @@ fn socket(listener: &OwnedFd, req: &libc::seccomp_notif) -> Outcome {
     }
     // SAFETY: a new descriptor nothing else owns; closed when this returns.
     let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    add_fd(listener, req.id, &fd, kind & libc::SOCK_CLOEXEC != 0, None)
+}
+
+/// Adds `fd` to the notifying process (at `at` when given, replacing what is there); its
+/// number there.
+pub(super) fn add_fd(
+    listener: &OwnedFd,
+    id: u64,
+    fd: &OwnedFd,
+    cloexec: bool,
+    at: Option<RawFd>,
+) -> Outcome {
     let add = libc::seccomp_notif_addfd {
-        id: req.id,
-        flags: 0,
+        id,
+        flags: at.map_or(0, |_| libc::SECCOMP_ADDFD_FLAG_SETFD as u32),
         srcfd: fd.as_raw_fd() as u32,
-        newfd: 0,
-        newfd_flags: match kind & libc::SOCK_CLOEXEC {
-            0 => 0,
-            _ => libc::O_CLOEXEC as u32,
+        newfd: at.unwrap_or(0) as u32,
+        newfd_flags: match cloexec {
+            false => 0,
+            true => libc::O_CLOEXEC as u32,
         },
     };
     // SAFETY: SECCOMP_IOCTL_NOTIF_ADDFD reads `add`; it returns the process's new fd.
@@ -260,36 +430,52 @@ fn socket(listener: &OwnedFd, req: &libc::seccomp_notif) -> Outcome {
     }
 }
 
+/// `listen(fd, backlog)`: records an IPv4/IPv6 socket as an app's listener, then runs.
+fn listen(req: &libc::seccomp_notif, listeners: &mut Listeners) -> Outcome {
+    if let Ok(theirs) = their_fd(req, req.data.args[0] as RawFd)
+        && matches!(domain(&theirs), Some(libc::AF_INET | libc::AF_INET6))
+        && let Some(cookie) = cookie(&theirs)
+    {
+        listeners.add(cookie);
+    }
+    // Swapping the descriptor meanwhile only records another socket of the app's own.
+    Ok(None)
+}
+
+/// The notifying process's descriptor `fd`, duplicated here (`EBADF` when it has none).
+pub(super) fn their_fd(req: &libc::seccomp_notif, fd: RawFd) -> Result<OwnedFd, i32> {
+    let Some(pidfd) = process_fd(req.pid as libc::pid_t) else {
+        return Err(libc::ESRCH);
+    };
+    // SAFETY: pidfd_getfd(2) with integer arguments; the result is checked.
+    let theirs = unsafe { libc::syscall(libc::SYS_pidfd_getfd, pidfd.as_raw_fd(), fd, 0) };
+    if theirs < 0 {
+        return Err(match errno() {
+            libc::EBADF => libc::EBADF,
+            _ => libc::EPERM,
+        });
+    }
+    // SAFETY: a new descriptor nothing else owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(theirs as RawFd) })
+}
+
 /// An `ioctl` with a network device request (see the module docs).
 fn ioctl(listener: &OwnedFd, req: &libc::seccomp_notif, sockets: &Sockets) -> Outcome {
     let [fd, request, arg, ..] = req.data.args;
-    // The notifying thread's id (process_vm_* take any thread's).
-    let pid = req.pid as libc::pid_t;
-    let Some(pidfd) = process_fd(pid) else {
-        return Err(libc::ESRCH);
-    };
     // The ids are the notifying thread's only while its notification is pending.
     if !valid(listener, req.id) {
         return Err(libc::ESRCH);
     }
-    // SAFETY: pidfd_getfd(2) with integer arguments; the result is checked.
-    let theirs = unsafe { libc::syscall(libc::SYS_pidfd_getfd, pidfd.as_raw_fd(), fd as i32, 0) };
-    if theirs < 0 {
-        // No such descriptor: the kernel says so.
-        return match errno() {
-            libc::EBADF => Ok(None),
-            _ => Err(libc::EPERM),
-        };
-    }
-    // SAFETY: a new descriptor nothing else owns.
-    let theirs = unsafe { OwnedFd::from_raw_fd(theirs as RawFd) };
+    let theirs = their_fd(req, fd as RawFd)?;
     let ours = match domain(&theirs) {
-        Some(libc::AF_INET) => &sockets.inet,
         Some(libc::AF_INET6) => &sockets.inet6,
-        _ => return Ok(None),
+        Some(_) => &sockets.inet,
+        None => return Err(libc::ENOTTY),
     };
     let request = request as u32;
-    let memory = Memory { pid };
+    let memory = Memory {
+        pid: req.pid as libc::pid_t,
+    };
     let ret = match request {
         SIOCGIFCONF => ifconf(ours, &memory, arg),
         r if IFREQ_READS.contains(&r) => ifreq(ours, &memory, r, arg),
@@ -319,7 +505,7 @@ fn process_fd(tid: libc::pid_t) -> Option<OwnedFd> {
     })
 }
 
-fn valid(listener: &OwnedFd, id: u64) -> bool {
+pub(super) fn valid(listener: &OwnedFd, id: u64) -> bool {
     // SAFETY: SECCOMP_IOCTL_NOTIF_ID_VALID reads the id.
     unsafe {
         libc::ioctl(
@@ -330,30 +516,52 @@ fn valid(listener: &OwnedFd, id: u64) -> bool {
     }
 }
 
-/// The socket's address family, `None` for no socket.
-fn domain(fd: &OwnedFd) -> Option<libc::c_int> {
-    let mut domain: libc::c_int = 0;
+/// An integer socket option of `fd` (`None` for no socket).
+pub(super) fn sockopt(fd: &OwnedFd, level: libc::c_int, name: libc::c_int) -> Option<libc::c_int> {
+    let mut value: libc::c_int = 0;
     let mut len = size_of::<libc::c_int>() as libc::socklen_t;
     // SAFETY: getsockopt(2) into an int of the given size.
     let r = unsafe {
         libc::getsockopt(
             fd.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_DOMAIN,
-            (&raw mut domain).cast(),
+            level,
+            name,
+            (&raw mut value).cast(),
             &mut len,
         )
     };
-    (r == 0).then_some(domain)
+    (r == 0).then_some(value)
+}
+
+/// The socket's address family, `None` for no socket.
+pub(super) fn domain(fd: &OwnedFd) -> Option<libc::c_int> {
+    sockopt(fd, libc::SOL_SOCKET, libc::SO_DOMAIN)
+}
+
+/// The socket's cookie (`SO_COOKIE`).
+fn cookie(fd: &OwnedFd) -> Option<u64> {
+    let mut cookie = 0u64;
+    let mut len = size_of::<u64>() as libc::socklen_t;
+    // SAFETY: getsockopt(2) into a u64 of the given size.
+    let r = unsafe {
+        libc::getsockopt(
+            fd.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_COOKIE,
+            (&raw mut cookie).cast(),
+            &mut len,
+        )
+    };
+    (r == 0).then_some(cookie)
 }
 
 /// The notifying process's memory.
-struct Memory {
-    pid: libc::pid_t,
+pub(super) struct Memory {
+    pub pid: libc::pid_t,
 }
 
 impl Memory {
-    fn read(&self, at: u64, buf: &mut [u8]) -> Result<(), i32> {
+    pub(super) fn read(&self, at: u64, buf: &mut [u8]) -> Result<(), i32> {
         let local = libc::iovec {
             iov_base: buf.as_mut_ptr().cast(),
             iov_len: buf.len(),
@@ -440,12 +648,11 @@ mod tests {
     const ARCH_X86_64: u32 = 0xc000_003e;
 
     /// Runs the classic BPF `program` (the instructions the filter uses) on a syscall.
-    fn run(program: &[libc::sock_filter], arch: u32, nr: u32, args: [u64; 2]) -> u32 {
+    fn run(program: &[libc::sock_filter], arch: u32, nr: u32, args: [u64; 4]) -> u32 {
         let word = |at: u32| match at {
             0 => nr,
             4 => arch,
-            16 => args[0] as u32,
-            24 => args[1] as u32,
+            16 | 24 | 32 | 40 => args[(at as usize - 16) / 8] as u32,
             _ => panic!("load at {at}"),
         };
         let (mut pc, mut acc) = (0, 0);
@@ -470,17 +677,65 @@ mod tests {
 
     #[test]
     fn filter_decisions() {
-        let p = filter(ARCH_X86_64);
+        let p = filter(ARCH_X86_64, Mode::Brokered);
         let notify = libc::SECCOMP_RET_USER_NOTIF;
         let allow = libc::SECCOMP_RET_ALLOW;
-        let enosys = libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32;
+        let errno = |e: i32| libc::SECCOMP_RET_ERRNO | e as u32;
         let socket = libc::SYS_socket as u32;
         let ioctl = libc::SYS_ioctl as u32;
-        let syscall = |nr, a0: i64, a1: u64| run(&p, ARCH_X86_64, nr, [a0 as u64, a1]);
+        let syscall = |nr, a0: i64, a1: u64| run(&p, ARCH_X86_64, nr, [a0 as u64, a1, 0, 0]);
         assert_eq!(syscall(socket, libc::AF_INET as i64, 0), notify);
         assert_eq!(syscall(socket, libc::AF_INET6 as i64, 0), notify);
         assert_eq!(syscall(socket, libc::AF_UNIX as i64, 0), allow);
-        assert_eq!(syscall(socket, libc::AF_NETLINK as i64, 0), allow);
+        for family in [
+            libc::AF_PACKET,
+            libc::AF_ALG,
+            libc::AF_VSOCK,
+            libc::AF_BLUETOOTH,
+        ] {
+            assert_eq!(syscall(socket, family as i64, 3), errno(libc::EAFNOSUPPORT));
+        }
+        let netlink = |protocol: i32| run(&p, ARCH_X86_64, socket, [16, 3, protocol as u64, 0]);
+        for protocol in NETLINK_ALLOWED {
+            assert_eq!(netlink(protocol as i32), allow);
+        }
+        for protocol in [
+            libc::NETLINK_NETFILTER,
+            libc::NETLINK_XFRM,
+            libc::NETLINK_SOCK_DIAG,
+            libc::NETLINK_AUDIT,
+            libc::NETLINK_CRYPTO,
+        ] {
+            assert_eq!(netlink(protocol), errno(libc::EACCES), "{protocol}");
+        }
+        let pair = libc::SYS_socketpair as u32;
+        assert_eq!(syscall(pair, libc::AF_UNIX as i64, 1), allow);
+        assert_eq!(
+            syscall(pair, libc::AF_VSOCK as i64, 1),
+            errno(libc::EAFNOSUPPORT)
+        );
+        assert_eq!(syscall(libc::SYS_connect as u32, 3, 0), notify);
+        assert_eq!(syscall(libc::SYS_listen as u32, 3, 0), notify);
+        let fastopen = MSG_FASTOPEN as u64;
+        let send = |nr: libc::c_long, args| run(&p, ARCH_X86_64, nr as u32, args);
+        assert_eq!(
+            send(libc::SYS_sendto, [3, 0, 1, fastopen]),
+            errno(libc::EOPNOTSUPP)
+        );
+        assert_eq!(send(libc::SYS_sendto, [3, 0, 1, 0x4000]), allow);
+        assert_eq!(
+            send(libc::SYS_sendmmsg, [3, 0, 1, fastopen]),
+            errno(libc::EOPNOTSUPP)
+        );
+        assert_eq!(
+            send(libc::SYS_sendmsg, [3, 0, fastopen, 0]),
+            errno(libc::EOPNOTSUPP)
+        );
+        assert_eq!(send(libc::SYS_sendmsg, [3, 0, 0x40, 0]), allow);
+        assert_eq!(
+            syscall(libc::SYS_io_uring_setup as u32, 8, 0),
+            errno(libc::ENOSYS)
+        );
         for request in [
             SIOCGIFCONF,
             SIOCGIFNAME,
@@ -499,7 +754,29 @@ mod tests {
         assert_eq!(syscall(ioctl, 3, 0x1_0000_8912), notify);
         assert_eq!(syscall(libc::SYS_read as u32, 0, 0), allow);
         // Another ABI: x32 numbers, or i386's.
-        assert_eq!(syscall(socket | X32, libc::AF_INET as i64, 0), enosys);
-        assert_eq!(run(&p, 0x4000_0003, 359, [2, 0]), enosys);
+        assert_eq!(
+            syscall(socket | X32, libc::AF_INET as i64, 0),
+            errno(libc::ENOSYS)
+        );
+        assert_eq!(run(&p, 0x4000_0003, 359, [2, 0, 0, 0]), errno(libc::ENOSYS));
+    }
+
+    #[test]
+    fn local_filter_decisions() {
+        let socket = libc::SYS_socket as u32;
+        let allow = libc::SECCOMP_RET_ALLOW;
+        let eacces = libc::SECCOMP_RET_ERRNO | libc::EACCES as u32;
+        for (inet, want) in [(true, allow), (false, eacces)] {
+            let p = filter(ARCH_X86_64, Mode::Local { inet });
+            let call = |nr, args| run(&p, ARCH_X86_64, nr, args);
+            assert_eq!(call(socket, [libc::AF_INET as u64, 1, 0, 0]), want);
+            assert_eq!(call(socket, [libc::AF_INET6 as u64, 2, 0, 0]), want);
+            assert_eq!(
+                call(socket, [libc::AF_VSOCK as u64, 1, 0, 0]),
+                libc::SECCOMP_RET_ERRNO | libc::EAFNOSUPPORT as u32
+            );
+            assert_eq!(call(libc::SYS_connect as u32, [3, 0, 16, 0]), allow);
+            assert_eq!(call(libc::SYS_ioctl as u32, [3, 0x8912, 0, 0]), allow);
+        }
     }
 }

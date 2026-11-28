@@ -358,7 +358,8 @@ fi
 # the offline state arrives at registration as the initial sticky broadcast), a
 # Wi-Fi-only request left unsatisfied); a second address (link properties); the link down
 # (lost). sysfs is mounted again so it shows only the namespace's links (so no Wi-Fi), IPv6
-# is off (no link-local address appearing late) and resolv.conf is a fixture. The app sees
+# is off (no link-local address appearing late) and resolv.conf is a fixture, whose search
+# domain the sandboxed app doesn't see (its resolv.conf has none: they name the user's networks). The app sees
 # the link as wlan0 (its sandbox mirrors the default link under that name).
 printf 'nameserver 10.9.0.53\nsearch test.example\n' > "$root/resolv.conf"
 net=$root/network.log
@@ -398,10 +399,10 @@ D/System: net ready sticky=android.net.conn.CONNECTIVITY_CHANGE
 D/System: net broadcast connected=false type=9 none=true initial=true
 D/System: net available 100 active=true type=ETHERNET metered=false
 D/System: net caps 100 ethernet=true wifi=false vpn=false internet=true notVpn=true notMetered=true
-D/System: net link 100 wlan0 addrs=[10.9.0.2/24] dns=[/10.9.0.53] domains=test.example mtu=1500 same=true
+D/System: net link 100 wlan0 addrs=[10.9.0.2/24] dns=[/10.9.0.53] domains=null mtu=1500 same=true
 D/System: net blocked 100 false
 D/System: net broadcast connected=true type=9 none=false initial=false
-D/System: net link 100 wlan0 addrs=[10.9.0.3/24, 10.9.0.2/24] dns=[/10.9.0.53] domains=test.example mtu=1500 same=true
+D/System: net link 100 wlan0 addrs=[10.9.0.3/24, 10.9.0.2/24] dns=[/10.9.0.53] domains=null mtu=1500 same=true
 D/System: net lost 100 active=null caps=null ethernet=false
 D/System: net broadcast connected=false type=9 none=true initial=false'
 got=$(grep '^D/System: net' "$net" || true)

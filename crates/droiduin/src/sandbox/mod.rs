@@ -42,7 +42,10 @@
 //! folder.
 //!
 //! The app's network interfaces are its own ([`net`]): `lo` and a `wlan0` mirroring the
-//! host's default link, while its sockets are made on the host by `run`'s broker.
+//! host's default link, while its sockets are made on the host by `run`'s broker, which keeps
+//! the host's own services out of reach. Its host name is Android's (`localhost`, in a UTS
+//! namespace of its own), and its `/etc/hosts`, `/etc/hostname` and resolv.conf name neither
+//! the machine nor its networks' search domains.
 //!
 //! The per-run dir and the attach socket are keyed by prefix and package, so runs of one
 //! package from two prefixes (a test run beside the desktop's app) keep their own sockets and
@@ -145,6 +148,8 @@ pub(crate) struct Setup<'a> {
     pub isolated: Option<Isolated>,
     /// The launch socket, which the supervisor serves while no main process runs.
     pub listener: Option<&'a prefix::instance::Primary>,
+    /// Whether the app holds the INTERNET permission (its IPv4/IPv6 sockets, `net`).
+    pub internet: bool,
 }
 
 /// One app's sandbox, from its permissions at launch.
@@ -183,6 +188,19 @@ fn run_dir(prefix: &Path, package: &str) -> PathBuf {
     key.push(0);
     key.extend_from_slice(package.as_bytes());
     base.join(format!("{:012x}", crate::jvm::fnv1a(&key) >> 16))
+}
+
+/// Where the network brokers of every run of the user's record the sockets sandboxed apps
+/// listen on (`net`): `/run/user/<uid>/droiduin-listening`, one place whatever a run's
+/// runtime dir (a test's, a headless compositor's), else beside the per-run dirs. No
+/// sandboxed app sees it.
+fn listening_dir() -> PathBuf {
+    // SAFETY: getuid cannot fail.
+    let user = PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() }));
+    match user.is_dir() {
+        true => user.join("droiduin-listening"),
+        false => run_dir(Path::new("/"), "").with_file_name("listening"),
+    }
 }
 
 /// The socket of `package`'s waiting `run` from `prefix`, which binds files into its sandbox:
@@ -452,12 +470,12 @@ impl Sandbox {
         if env::var_os("XDG_RUNTIME_DIR").is_some() {
             ro.extend(pipewire_socket());
         }
-        ro.extend(
-            ["systemd/resolve", "udev", "opengl-driver", "current-system"]
-                .map(|d| Path::new("/run").join(d)),
-        );
-        // The resolver configuration often lives under /run (NetworkManager, resolvconf).
-        ro.extend(fs::canonicalize("/etc/resolv.conf"));
+        ro.extend(["udev", "opengl-driver", "current-system"].map(|d| Path::new("/run").join(d)));
+        // systemd-resolved's resolver socket (nss-resolve), for apps that may use the
+        // network; not its directory, whose resolv.conf files name the search domains.
+        if setup.internet {
+            ro.push(PathBuf::from("/run/systemd/resolve/io.systemd.Resolve"));
+        }
         ro.push(self.run_dir.clone());
         let mut rw = outputs;
         rw.extend(
@@ -551,7 +569,35 @@ impl Sandbox {
         for name in ["passwd", "group"] {
             binds.push((self.run_dir.join(name), Path::new("/etc").join(name)));
         }
+        // The resolver configuration (often under /run: systemd-resolved, NetworkManager)
+        // without the host's search domains, and Android's hosts and host name, which
+        // don't name the machine (`write_network_files`).
+        if let Ok(resolv) = fs::canonicalize("/etc/resolv.conf") {
+            binds.push((self.run_dir.join("resolv.conf"), resolv));
+        }
+        for name in ["hosts", "hostname"] {
+            let at = Path::new("/etc").join(name);
+            if at.exists() {
+                binds.push((self.run_dir.join(name), at));
+            }
+        }
         binds
+    }
+
+    /// Writes the app's resolv.conf (the host's without search domains, kept current by
+    /// the network broker), `/etc/hosts` (Android's) and `/etc/hostname` into the per-run
+    /// dir.
+    fn write_network_files(&self) -> io::Result<()> {
+        let host = fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
+        fs::write(
+            self.run_dir.join("resolv.conf"),
+            net::app_resolv_conf(&host),
+        )?;
+        fs::write(
+            self.run_dir.join("hosts"),
+            "127.0.0.1       localhost\n::1             ip6-localhost\n",
+        )?;
+        fs::write(self.run_dir.join("hostname"), "localhost\n")
     }
 
     /// Writes the app's `/etc/passwd` and `/etc/group` into the per-run dir: its uid and gid
@@ -582,8 +628,14 @@ impl Sandbox {
         fs::create_dir_all(self.prefix.join("data/system"))?;
         self.prepare_run_dir()?;
         self.write_accounts(setup.user)?;
+        self.write_network_files()?;
         self.start_host(setup)?;
-        mounts::unshare_user(libc::CLONE_NEWNS | libc::CLONE_NEWPID)?;
+        mounts::unshare_user(libc::CLONE_NEWNS | libc::CLONE_NEWPID | libc::CLONE_NEWUTS)?;
+        // Android's host name, not the machine's.
+        // SAFETY: sethostname(2) with a buffer of the given length.
+        if unsafe { libc::sethostname(c"localhost".as_ptr(), 9) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
         mounts::build(&view)?;
         for doc in &self.docs {
             bind_doc(&view.root, &doc.src, &doc.dst, doc.write)?;
@@ -604,7 +656,15 @@ impl Sandbox {
         if crate::run::verbose() {
             eprintln!("I/droiduin: sandboxed in {} us", t0.elapsed().as_micros());
         }
-        self.wait(init, &view.root, broker.map(net::Broker::new))
+        let broker = broker.map(|channel| {
+            net::Broker::new(
+                channel,
+                setup.internet,
+                self.run_dir.join("resolv.conf"),
+                listening_dir(),
+            )
+        });
+        self.wait(init, &view.root, broker)
     }
 
     /// What an isolated process of the app does not see (see the module docs).
@@ -846,13 +906,13 @@ fn run_init(
         setup.listener,
         |uid| match uid {
             Some(uid) => enter_isolated(root, uid, isolated),
-            None => enter_app(root),
+            None => enter_app(root, setup.internet),
         },
     )
 }
 
-/// An app process: see the module docs.
-fn enter_app(root: &Path) -> io::Result<()> {
+/// An app process (`internet`: holding the INTERNET permission): see the module docs.
+fn enter_app(root: &Path, internet: bool) -> io::Result<()> {
     // SAFETY: unshare(2) of the mount namespace; single-threaded.
     if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {
         return Err(io::Error::last_os_error());
@@ -868,7 +928,7 @@ fn enter_app(root: &Path) -> io::Result<()> {
         libc::setsid();
         libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
     }
-    net::enter()?;
+    net::enter(internet)?;
     close_dir_fds();
     drop_capabilities()
 }
@@ -901,7 +961,7 @@ fn enter_isolated(root: &Path, uid: u32, view: &mounts::IsolatedView) -> io::Res
         libc::setsid();
         libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
     }
-    net::leave();
+    net::leave()?;
     close_dir_fds();
     drop_capabilities()
 }

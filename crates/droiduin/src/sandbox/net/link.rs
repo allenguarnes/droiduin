@@ -112,6 +112,20 @@ fn link_local(a: &Address) -> bool {
     a.family == libc::AF_INET6 as u8 && a.bytes[0] == 0xfe && a.bytes[1] & 0xc0 == 0x80
 }
 
+/// Every address of the host's links (read in the host's namespace).
+pub(super) fn host_addresses() -> io::Result<Vec<std::net::IpAddr>> {
+    let socket = Socket::open(libc::NETLINK_ROUTE, 0)?;
+    let all = addresses(&socket)?;
+    Ok(all
+        .into_iter()
+        .filter_map(|(_, a)| match a.bytes.len() {
+            4 => Some(<[u8; 4]>::try_from(a.bytes).ok()?.into()),
+            16 => Some(<[u8; 16]>::try_from(a.bytes).ok()?.into()),
+            _ => None,
+        })
+        .collect())
+}
+
 /// Every address on `socket`'s namespace, with its link's index.
 fn addresses(socket: &Socket) -> io::Result<Vec<(u32, Address)>> {
     let request = Msg::new(

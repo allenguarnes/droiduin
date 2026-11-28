@@ -180,6 +180,10 @@ if [ -z "${DROIDUIN_GATE_RT:-}" ]; then
     export XDG_RUNTIME_DIR
     trap 'rm -rf "$XDG_RUNTIME_DIR"' EXIT
 fi
+# The apps reach the fake as another app's server (the namespace's own services are out of
+# their reach).
+. tests/framework/app-server.sh
+app_server 443
 fw=$PWD/target/framework
 d=target/debug/droiduin
 fail=0
