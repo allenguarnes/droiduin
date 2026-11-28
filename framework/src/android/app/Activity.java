@@ -746,7 +746,13 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     }
     public void onPictureInPictureUiStateChanged(android.app.PictureInPictureUiState p0) {
     }
+    /** AOSP: the title reaches the window only now, after the app's onCreate. */
     protected void onPostCreate(android.os.Bundle savedInstanceState) {
+        if (!isChild()) {
+            mTitleReady = true;
+            onTitleChanged(getTitle(), getTitleColor());
+        }
+
         mCalled = true;
     }
     public void onPostCreate(android.os.Bundle savedInstanceState, android.os.PersistableBundle persistentState) {
@@ -874,10 +880,18 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         dispatch(STOPPED, null);
         mCalled = true;
     }
-    protected void onTitleChanged(CharSequence p0, int p1) {
-        mWindow.setTitle(p0);
-        if (mActionBar != null) {
-            mActionBar.setWindowTitle(p0);
+    protected void onTitleChanged(CharSequence title, int color) {
+        if (mTitleReady) {
+            final android.view.Window win = getWindow();
+            if (win != null) {
+                win.setTitle(title);
+                if (color != 0) {
+                    win.setTitleColor(color);
+                }
+            }
+            if (mActionBar != null) {
+                mActionBar.setWindowTitle(title);
+            }
         }
     }
     public void onTopResumedActivityChanged(boolean p0) {
@@ -1065,7 +1079,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
                     + "android:windowActionBar to false in your theme to use a Toolbar instead.");
         }
         mActionBar = p0 == null ? null : new com.android.internal.app.ToolbarActionBar(p0,
-                mWindow.titleOrLabel(), this);
+                getTitle(), this);
     }
     public void setAllowCrossUidActivitySwitchFromBelow(boolean p0) {
         throw new droiduin.NotImplemented("android.app.Activity#setAllowCrossUidActivitySwitchFromBelow(boolean)");
@@ -1529,6 +1543,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     private static final int FIRST_FRAGMENT_REQUEST = 0x7f000000;
     private static final int FRAGMENT_REQUESTS = 0x10000;
     private CharSequence mTitle;
+    /** AOSP: whether {@link #onPostCreate} has run, before which titles stay off the window. */
+    private boolean mTitleReady = false;
     /**
      * {@link #overrideActivityTransition} per type (open, close) and the last
      * {@link #overridePendingTransition}, each {enter, exit, background}; nothing animates
