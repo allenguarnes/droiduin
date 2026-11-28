@@ -2275,6 +2275,15 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         for (int i = 0; i < mChildrenCount; i++) mChildren[i].dispatchSystemUiVisibilityChanged(visible);
     }
 
+    @Deprecated
+    @Override
+    public void dispatchWindowSystemUiVisiblityChanged(int visible) {
+        super.dispatchWindowSystemUiVisiblityChanged(visible);
+        for (int i = 0; i < mChildrenCount; i++) {
+            mChildren[i].dispatchWindowSystemUiVisiblityChanged(visible);
+        }
+    }
+
     /** AOSP: insets-animation events reach the subtree unless this view's callback stops them. */
     @Override
     public void dispatchWindowInsetsAnimationPrepare(WindowInsetsAnimation animation) {
@@ -2365,7 +2374,11 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         }
     }
 
+    /** As AOSP: passed up to the window's root, which collects its views' attributes again. */
     public void recomputeViewAttributes(android.view.View child) {
+        if (mAttachInfo != null && !mAttachInfo.recomputeGlobalAttributes && mParent != null) {
+            mParent.recomputeViewAttributes(this);
+        }
     }
 
     /** As AOSP: passed up to the window's root (a SurfaceView asks for its hole). */
@@ -2763,7 +2776,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         if (mParent == null || (mParent instanceof ViewGroup && ((ViewGroup) mParent).getClipChildren())) {
             rectIsVisible = p1.intersect(0, 0, width, height);
         }
-        if (rectIsVisible && getClipToPadding()) {
+        // AOSP CLIP_TO_PADDING_MASK: clipped to the padding only when there is some.
+        if (rectIsVisible && getClipToPadding()
+                && (mPaddingLeft | mPaddingTop | mPaddingRight | mPaddingBottom) != 0) {
             rectIsVisible = p1.intersect(mPaddingLeft, mPaddingTop,
                     width - mPaddingRight, height - mPaddingBottom);
         }

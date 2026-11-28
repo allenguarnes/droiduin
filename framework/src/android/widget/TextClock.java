@@ -9,7 +9,8 @@ import java.util.TimeZone;
 /**
  * A TextView showing the current time (AOSP {@code TextClock}): {@code format24Hour} when
  * {@link android.text.format.DateFormat#is24HourFormat} says so, else {@code format12Hour},
- * each falling back to the other and then to the defaults, as AOSP. While attached it ticks on
+ * each falling back to the other and then to the locale's best pattern, as AOSP; formats the
+ * app leaves unset start as the locale's best {@code Hm} and {@code hm} patterns. While attached it ticks on
  * the main looper at the next whole minute, or second when the format shows seconds. Time zone
  * changes from the host are not watched; {@link #setTimeZone} and {@link #refreshTime} are.
  */
@@ -61,8 +62,26 @@ public class TextClock extends TextView {
         } finally {
             a.recycle();
         }
+        init();
+    }
+
+    private void init() {
+        if (mFormat12 == null) {
+            mFormat12 = getBestDateTimePattern("hm");
+        }
+        if (mFormat24 == null) {
+            mFormat24 = getBestDateTimePattern("Hm");
+        }
         createTime(mTimeZone);
         chooseFormat();
+    }
+
+    /** As AOSP: ICU's best pattern for the configuration's locale ("HH:mm" in en-US). */
+    private String getBestDateTimePattern(String skeleton) {
+        android.icu.text.DateTimePatternGenerator dtpg =
+                android.icu.text.DateTimePatternGenerator.getInstance(
+                        getContext().getResources().getConfiguration().locale);
+        return dtpg.getBestPattern(skeleton);
     }
 
     private void createTime(String timeZone) {
@@ -111,8 +130,8 @@ public class TextClock extends TextView {
     /** The format for the current 12/24-hour mode, falling back as AOSP's {@code abc}. */
     private void chooseFormat() {
         final CharSequence format = is24HourModeEnabled()
-                ? first(mFormat24, mFormat12, DEFAULT_FORMAT_24_HOUR)
-                : first(mFormat12, mFormat24, DEFAULT_FORMAT_12_HOUR);
+                ? first(mFormat24, mFormat12, getBestDateTimePattern("Hm"))
+                : first(mFormat12, mFormat24, getBestDateTimePattern("hm"));
         mFormat = format;
         mHasSeconds = hasSeconds(format);
         if (mAttached) {

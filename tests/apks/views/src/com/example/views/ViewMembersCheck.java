@@ -34,7 +34,11 @@ import android.widget.TextView;
  * sensitivity, scroll bar drawables and the root surface control (none),
  * invalidation reaching each ancestor's onDescendantInvalidated (Compose's AndroidView
  * holders re-record their layer there), WindowManagerGlobal's mViews swapped for a spy, and
- * a disappearing view moved into an overlay.
+ * a disappearing view moved into an overlay, padding in RTL compatibility mode (the app
+ * doesn't declare supportsRtl: explicit left/right padding beats start/end), and accessibility
+ * node bounds clipped to the ancestors, with a view they hide entirely not visible to the user
+ * (and one inside an empty group whose parent doesn't clip its children, as Compose's
+ * AndroidView holders are, visible), and a TextView's node text as displayed (all caps).
  * One log line each.
  */
 final class ViewMembersCheck {
@@ -66,6 +70,62 @@ final class ViewMembersCheck {
         descendantInvalidated(a);
         rootViewsSpy(a);
         overlayMove(a);
+        rtlPadding(a);
+        clippedNodes(a);
+        transformedNodeText(a);
+    }
+
+    private static void transformedNodeText(MainActivity a) {
+        android.widget.Button b = new android.widget.Button(a);
+        b.setText("Cancel");
+        b.setAllCaps(true);
+        Log.d(TAG, "nodeText " + b.createAccessibilityNodeInfo().getText() + " own="
+                + b.getText());
+    }
+
+    private static void clippedNodes(MainActivity a) {
+        ViewGroup content = a.findViewById(android.R.id.content);
+        FrameLayout frame = new FrameLayout(a);
+        View half = new View(a);
+        View out = new View(a);
+        frame.addView(half);
+        frame.addView(out);
+        content.addView(frame);
+        frame.layout(0, 0, 100, 100);
+        half.layout(0, 80, 100, 180);
+        out.layout(0, 150, 100, 250);
+        android.graphics.Rect f = new android.graphics.Rect();
+        android.graphics.Rect h = new android.graphics.Rect();
+        frame.createAccessibilityNodeInfo().getBoundsInScreen(f);
+        android.view.accessibility.AccessibilityNodeInfo halfInfo =
+                half.createAccessibilityNodeInfo();
+        halfInfo.getBoundsInScreen(h);
+        // An empty group under a parent that doesn't clip its children cuts nothing (AOSP
+        // getChildVisibleRect).
+        FrameLayout noClip = new FrameLayout(a);
+        noClip.setClipChildren(false);
+        FrameLayout empty = new FrameLayout(a);
+        View held = new View(a);
+        empty.addView(held);
+        noClip.addView(empty);
+        content.addView(noClip);
+        noClip.layout(0, 0, 100, 100);
+        empty.layout(0, 0, 0, 0);
+        held.layout(0, 0, 50, 50);
+        Log.d(TAG, "clippedNodes half=" + (h.top - f.top) + "-" + (h.bottom - f.top) + ","
+                + halfInfo.isVisibleToUser() + " out="
+                + out.createAccessibilityNodeInfo().isVisibleToUser() + " unclipped="
+                + held.createAccessibilityNodeInfo().isVisibleToUser());
+        content.removeView(frame);
+        content.removeView(noClip);
+    }
+
+    private static void rtlPadding(MainActivity a) {
+        View root = a.getLayoutInflater().inflate(R.layout.rtl_padding, null);
+        View both = root.findViewById(R.id.pad_both);
+        View start = root.findViewById(R.id.pad_start);
+        Log.d(TAG, "rtlPadding left=" + both.getPaddingLeft() + "," + both.getPaddingRight()
+                + " start=" + start.getPaddingLeft() + "," + start.getPaddingRight());
     }
 
     private static void windowId(MainActivity a) {

@@ -235,8 +235,23 @@ public class ActionBarOverlayLayout extends ViewGroup implements DecorContentPar
     }
 
     public void setShowingForActionMode(boolean showing) {
-        // AOSP forces the status bar shown here while an action mode shows with stable,
-        // fullscreen layout (setDisabledSystemUiVisibility); windows have no status bar here.
+        if (showing) {
+            // Here's a fun hack: if the status bar is currently being hidden,
+            // and the application has asked for stable content insets, then
+            // we will end up with the action mode action bar being shown
+            // without the status bar, but moved below where the status bar
+            // would be.  Not nice.  Trying to have this be positioned
+            // correctly is not easy (basically we need yet *another* content
+            // inset from the window manager to know where to put it), so
+            // instead we will just temporarily force the status bar to be shown.
+            if ((getWindowSystemUiVisibility() & (SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | SYSTEM_UI_FLAG_LAYOUT_STABLE))
+                    == (SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | SYSTEM_UI_FLAG_LAYOUT_STABLE)) {
+                setDisabledSystemUiVisibility(SYSTEM_UI_FLAG_FULLSCREEN);
+            }
+        } else {
+            setDisabledSystemUiVisibility(0);
+        }
     }
 
     @Override
@@ -338,9 +353,7 @@ public class ActionBarOverlayLayout extends ViewGroup implements DecorContentPar
         final int vis = getWindowSystemUiVisibility();
         final boolean stable = (vis & SYSTEM_UI_FLAG_LAYOUT_STABLE) != 0;
         final boolean layoutIntoSystemInsets = (vis & SYSTEM_UI_LAYOUT_FLAGS) != 0;
-        // AOSP: whether the window has a content insets listener (the default one while the
-        // decor fits system windows). View has none here; system window insets are zero.
-        mDecorFitsSystemWindows = true;
+        mDecorFitsSystemWindows = hasContentOnApplyWindowInsetsListener();
 
         // Only extend action bar into system insets area if the app doesn't fit system insets.
         mActionBarExtendsIntoSystemInsets =

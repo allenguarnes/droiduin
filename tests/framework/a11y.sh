@@ -112,7 +112,7 @@ echo "$tree" > "$root/views/tree.txt"
 expect app "$tree" '^application "A11y Test" '
 expect frame "$tree" '^  frame "A11y Test" \[active,enabled,showing\]'
 expect heading "$tree" 'heading "Accessibility test"'
-expect button "$tree" 'push button "Press me" \[enabled,focusable,showing\]'
+expect button "$tree" 'push button "PRESS ME" \[enabled,focusable,showing\]'
 expect checkbox "$tree" 'check box "Wi-Fi" \[enabled,focusable,showing,checkable\]'
 expect entry "$tree" 'entry "Your name" \[editable,enabled,focusable,'
 expect image "$tree" 'image "Logo"'
@@ -121,7 +121,7 @@ expect list "$tree" '^    list ""'
 expect row "$tree" '^      list item "Row 0" \[enabled,showing\]'
 query=$(echo "$tree" | tail -1)
 
-expect click "$("$probe" do 'push button' 'Press me' click)" 'done=true'
+expect click "$("$probe" do 'push button' 'PRESS ME' click)" 'done=true'
 wait_for "$log" '^D/A11yTest: clicked$'
 wait_for "$log" '^D/A11yTest: services droiduin/at-spi spoken=true touch=false$'
 

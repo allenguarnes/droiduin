@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The content below the action bar, which tests/framework/textsel.sh's coordinates
+         assume: opting out of Android 15's edge-to-edge enforcement (targetSdk 35), which
+         lays the content under the framework action bar. -->
+    <style name="TextSel" parent="@android:style/Theme.Material.Light">
+        <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
+    </style>
+</resources>

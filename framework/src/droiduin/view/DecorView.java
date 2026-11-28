@@ -88,6 +88,11 @@ public final class DecorView extends FrameLayout {
         mWindow = window;
     }
 
+    /** The window this is the decor of. */
+    PhoneWindow window() {
+        return mWindow;
+    }
+
     /** The window's {@code WindowManager.LayoutParams} flags. */
     int windowFlags() {
         return mWindow.getAttributes().flags;

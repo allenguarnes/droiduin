@@ -97,7 +97,10 @@ public final class UiDump {
                     onMain(new Runnable() {
                         @Override
                         public void run() {
-                            AccessibilityManager.setState(true, 0);
+                            // As uiautomator's UiAutomation: accessibility on, but no
+                            // enabled service for apps to see (Compose hides its
+                            // AndroidView holders from one).
+                            AccessibilityManager.setState(true, 0, false);
                         }
                     });
                     Thread.sleep(A11Y_SETTLE_MS);
@@ -209,7 +212,7 @@ public final class UiDump {
             int k = 0;
             for (int i = 0, count = g.getChildCount(); i < count; i++) {
                 View c = g.getChildAt(i);
-                if (c.isShown()) {
+                if (visibleToUser(c)) {
                     view(c, k++);
                 }
             }
@@ -225,7 +228,7 @@ public final class UiDump {
             long id = n.getChildNodeId(i);
             if ((int) id != self) {
                 View c = findByAccessibilityId(host, (int) id);
-                if (c != null && c.isShown()) {
+                if (c != null && visibleToUser(c)) {
                     view(c, k++);
                 }
                 continue;
@@ -239,6 +242,18 @@ public final class UiDump {
             children(host, p, c, depth + 1);
             mNodes.append("</node>");
         }
+    }
+
+    /**
+     * As uiautomator's dump, which skips a child whose node is not visible to the user (hidden,
+     * transparent, or scrolled or clipped out of sight).
+     */
+    private static boolean visibleToUser(View v) {
+        if (!v.isShown()) {
+            return false;
+        }
+        AccessibilityNodeInfo n = v.createAccessibilityNodeInfo();
+        return n != null && n.isVisibleToUser();
     }
 
     private static View findByAccessibilityId(View v, int id) {

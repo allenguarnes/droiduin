@@ -521,15 +521,18 @@ for want in "toolbar full 420x56" "toolbar full ImageButton 0 0 56 56" \
 done
 # The window decor as AOSP's PhoneWindow builds it (DecorCheck, headless, 420x900 at density
 # 1). Theme.DeviceDefault.Light's action bar gets screen_toolbar: an ActionBarOverlayLayout
-# with the content under the ActionBarContainer (56 dp, actionBarSize) holding the Toolbar and
-# the gone ActionBarContextView; ActionBar.hide() animates the container away, then it is
-# gone and the content fills the window. FEATURE_ACTION_BAR_OVERLAY lays the content under
-# the bar, which keeps its elevation shadow. Theme.Light (a title, no action bar) gets
+# with the ActionBarContainer (56 dp, actionBarSize) holding the Toolbar and the gone
+# ActionBarContextView. The app targets SDK 35, so edge-to-edge enforcement keeps the decor
+# from fitting system windows and the content lays out under the bar, as on Android 15;
+# a theme opting out (windowOptOutEdgeToEdgeEnforcement) gets it below the bar, unless a view
+# asks for SYSTEM_UI_FLAG_LAYOUT_STABLE (256), which the window then reports to every view.
+# ActionBar.hide() animates the container away, then it is gone. FEATURE_ACTION_BAR_OVERLAY
+# lays the content under the bar, which keeps its elevation shadow. Theme.Light (a title, no action bar) gets
 # screen_title: the action mode stub, the 25 dp title bar (windowTitleSize, gray title_bar
 # background whose padding insets the title) and the content. A FrameLayout takes its
 # fill-gravity foreground's padding (10, 20, 30, 40) as AOSP's does: its single match_parent
 # child is measured inside the view's own padding and placed at the foreground's.
-for mode in toolbar overlay title foreground; do
+for mode in toolbar optout stable overlay title foreground; do
     DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
         -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 -J-Dpopup.decor=$mode \
         $(case $mode in overlay|title) echo "-J-Ddroiduin.snapshot=$PWD/$root/decor-$mode.png" ;; esac) \
@@ -545,15 +548,18 @@ check_decor() {
 }
 check_decor toolbar "0 DecorView 0 0 420 900" \
     "1 ActionBarOverlayLayout#decor_content_parent 0 0 420 900" \
-    "2 FrameLayout#content 0 56 420 900" "2 ActionBarContainer#action_bar_container 0 0 420 56" \
+    "2 FrameLayout#content 0 0 420 900" "2 ActionBarContainer#action_bar_container 0 0 420 56" \
     "3 Toolbar#action_bar 0 0 420 56" "4 TextView 16 14 68 42" \
     "3 ActionBarContextView#action_context_bar 0 0 0 0 gone" \
     "hidden showing=false container=8 content 0"
+check_decor optout "2 FrameLayout#content 0 56 420 900" \
+    "2 ActionBarContainer#action_bar_container 0 0 420 56"
+check_decor stable "2 FrameLayout#content 0 0 420 900" "stable window=256"
 check_decor overlay "2 FrameLayout#content 0 0 420 900" \
     "2 ActionBarContainer#action_bar_container 0 0 420 56" "3 Toolbar#action_bar 0 0 420 56"
 check_decor title "1 LinearLayout 0 0 420 900" "2 ViewStub#action_mode_bar_stub 0 0 0 0 gone" \
     "2 FrameLayout 0 0 420 25" "3 TextView#title 6 1 414 23" "2 FrameLayout#content 0 25 420 900"
-check_decor foreground "foreground child 10 20 430 864"
+check_decor foreground "foreground child 10 20 430 920"
 # Overlay: the bar's surface, its shadow over the content, the title's D; screen_title: the
 # gray title bar, its white title text, the white content.
 java "$root/Probe.java" "$root/decor-overlay.png" 300 30 "#f1f0f7" 2 300 58 "#e7e6ec" 3 \

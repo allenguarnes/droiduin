@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ViewMembersCheck.rtlPadding: the app doesn't declare supportsRtl (RTL compatibility mode),
+     so an explicit paddingLeft/Right beats paddingStart/End; start/end fill the missing sides. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content">
+    <View android:id="@+id/pad_both" android:layout_width="10dp" android:layout_height="10dp"
+        android:paddingLeft="4dp" android:paddingStart="6dp" android:paddingEnd="5dp" />
+    <View android:id="@+id/pad_start" android:layout_width="10dp" android:layout_height="10dp"
+        android:padding="1dp" android:paddingStart="6dp" />
+</LinearLayout>
