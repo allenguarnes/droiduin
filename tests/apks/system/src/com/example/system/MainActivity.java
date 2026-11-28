@@ -2449,7 +2449,9 @@ public class MainActivity extends Activity {
     private void clock() {
         TextClock clock = new TextClock(this);
         StringBuilder sb = new StringBuilder("clock defaults=");
-        sb.append(clock.getFormat12Hour()).append(',').append(clock.getFormat24Hour())
+        // The locale's best hm and Hm patterns (ICU's, its narrow no-break space shown as _).
+        sb.append(clock.getFormat12Hour().toString().replace('\u202f', '_')).append(',')
+                .append(clock.getFormat24Hour())
                 .append(" default=").append(clock.getText().length() == 0);
         clock.setTimeZone("UTC");
         clock.setFormat12Hour("'k:'k A");
