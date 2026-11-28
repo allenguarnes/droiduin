@@ -94,6 +94,14 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         if (HostInputMethod.PACKAGE.equals(packageName)) {
             return inputMethod();
         }
+        // The app this process runs, asked of another package's context (microG's maps code
+        // in the app): Android answers by the process's uid, which always sees its own app.
+        android.app.Application process = android.app.ActivityThread.currentApplication();
+        if (process != null && packageName.equals(process.getPackageName())
+                && process.getPackageManager() instanceof ApplicationPackageManager pm
+                && pm != this) {
+            return pm.record(packageName);
+        }
         return record(packageName, InstalledPackages.visible(app().sourceDir).get(packageName));
     }
 

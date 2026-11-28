@@ -331,7 +331,9 @@ public abstract class ContentResolver {
             }
         }
         if (SCHEME_FILE.equals(scheme)) {
-            return new android.content.res.AssetFileDescriptor(openFileDescriptor(p0, p1, p2), 0, -1);
+            android.os.ParcelFileDescriptor pfd = android.os.ParcelFileDescriptor.open(
+                    new java.io.File(p0.getPath()), android.os.ParcelFileDescriptor.parseMode(p1));
+            return new android.content.res.AssetFileDescriptor(pfd, 0, -1);
         }
         if ("r".equals(p1)) {
             return openTypedAssetFileDescriptor(p0, "*/*", null, p2);
@@ -345,14 +347,20 @@ public abstract class ContentResolver {
         return openFileDescriptor(p0, p1, null);
     }
     public final android.os.ParcelFileDescriptor openFileDescriptor(android.net.Uri p0, String p1, android.os.CancellationSignal p2) throws java.io.FileNotFoundException {
-        java.util.Objects.requireNonNull(p0, "uri");
-        java.util.Objects.requireNonNull(p1, "mode");
-        String scheme = p0.getScheme();
-        if (SCHEME_FILE.equals(scheme)) {
-            return android.os.ParcelFileDescriptor.open(new java.io.File(p0.getPath()),
-                    android.os.ParcelFileDescriptor.parseMode(p1));
+        // AOSP: through openAssetFileDescriptor, so a provider's openAssetFile (or, for "r",
+        // openTypedAssetFile) override serves it; only a whole file can be returned.
+        android.content.res.AssetFileDescriptor afd = openAssetFileDescriptor(p0, p1, p2);
+        if (afd == null) {
+            return null;
         }
-        return fileProvider(p0).openFile(p0, p1, p2);
+        if (afd.getDeclaredLength() < 0) {
+            return afd.getParcelFileDescriptor();
+        }
+        try {
+            afd.close();
+        } catch (java.io.IOException e) {
+        }
+        throw new java.io.FileNotFoundException("Not a whole file");
     }
     public final java.io.InputStream openInputStream(android.net.Uri p0) throws java.io.FileNotFoundException {
         java.util.Objects.requireNonNull(p0, "uri");
@@ -369,15 +377,23 @@ public abstract class ContentResolver {
         if (SCHEME_FILE.equals(scheme)) {
             return new java.io.FileInputStream(p0.getPath());
         }
-        android.os.ParcelFileDescriptor fd = openFileDescriptor(p0, "r", null);
-        return fd != null ? new android.os.ParcelFileDescriptor.AutoCloseInputStream(fd) : null;
+        android.content.res.AssetFileDescriptor fd = openAssetFileDescriptor(p0, "r", null);
+        try {
+            return fd != null ? fd.createInputStream() : null;
+        } catch (java.io.IOException e) {
+            throw new java.io.FileNotFoundException("Unable to create stream");
+        }
     }
     public final java.io.OutputStream openOutputStream(android.net.Uri p0) throws java.io.FileNotFoundException {
         return openOutputStream(p0, "w");
     }
     public final java.io.OutputStream openOutputStream(android.net.Uri p0, String p1) throws java.io.FileNotFoundException {
-        android.os.ParcelFileDescriptor fd = openFileDescriptor(p0, p1, null);
-        return fd != null ? new android.os.ParcelFileDescriptor.AutoCloseOutputStream(fd) : null;
+        android.content.res.AssetFileDescriptor fd = openAssetFileDescriptor(p0, p1, null);
+        try {
+            return fd != null ? fd.createOutputStream() : null;
+        } catch (java.io.IOException e) {
+            throw new java.io.FileNotFoundException("Unable to create stream");
+        }
     }
     public final android.content.res.AssetFileDescriptor openTypedAssetFile(android.net.Uri p0, String p1, android.os.Bundle p2, android.os.CancellationSignal p3) throws java.io.FileNotFoundException {
         return openTypedAssetFileDescriptor(p0, p1, p2, p3);

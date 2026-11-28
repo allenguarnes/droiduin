@@ -16,7 +16,8 @@
 # answers (no picture-in-picture, bubbles or voice interaction; immersive mode, per-Activity
 # preferences, splash screen, state dump, trackball), and Second started through an
 # IntentSender for a result (delivered before onResume), then by a fragment for a result
-# (delivered to the fragment only), a createPendingResult intent sent (its result delivered
+# (delivered to the fragment only; a dialog shown meanwhile is stopped with the Activity, its
+# window visibility GONE, and visible again after), a createPendingResult intent sent (its result delivered
 # with the send's code, one-shot), and sun.misc.BASE64Encoder/Decoder (renamed by the
 # translator; lines as libcore's); then Main finishes and starts Second at once, and Second still starts (a trampoline).
 # Then a live phase in a headless cage (wl-inject): a click on Main starts Second in the same
@@ -231,10 +232,12 @@ onActivityResult 9 -1 answer
 onResume
 onPause
 onStop
+stopped dialog window=8
 onRestart
 onStart
 fragment result 3 -1 answer
 onResume
+restarted dialog window=0
 pending same=true activity=false
 onPause
 onActivityResult 5 42 pending

@@ -1,7 +1,7 @@
 package android.transition;
 
 public class TransitionSet extends android.transition.Transition {
-    // Droiduin: recorded, never played (see Transition).
+    // Droiduin: played with no animation (see Transition).
     private java.util.ArrayList<Transition> mTransitions = new java.util.ArrayList<>();
     private int mOrdering = ORDERING_TOGETHER;
 
@@ -56,6 +56,41 @@ public class TransitionSet extends android.transition.Transition {
             clone.mTransitions.add(t.clone());
         }
         return clone;
+    }
+    /**
+     * AOSP {@code TransitionSet.runAnimators} with nothing to animate: each child in order, the
+     * set starting with its first child's start and ending with its last child's end; an
+     * empty set starts and ends at once.
+     */
+    @Override
+    void play(final Runnable started, final Runnable ended) {
+        final Object[] children = mTransitions.toArray();
+        if (children.length == 0) {
+            super.play(started, ended);
+            return;
+        }
+        final int[] left = {children.length};
+        final boolean[] begun = {false};
+        Runnable childStarted = () -> {
+            if (!begun[0]) {
+                begun[0] = true;
+                notifyListeners(true);
+                if (started != null) {
+                    started.run();
+                }
+            }
+        };
+        Runnable childEnded = () -> {
+            if (--left[0] == 0) {
+                notifyListeners(false);
+                if (ended != null) {
+                    ended.run();
+                }
+            }
+        };
+        for (Object c : children) {
+            ((Transition) c).play(childStarted, childEnded);
+        }
     }
     public int getOrdering() {
         return mOrdering;

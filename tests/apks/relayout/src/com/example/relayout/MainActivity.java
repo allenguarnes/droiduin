@@ -6,6 +6,13 @@ import android.graphics.Color;
 import android.os.Bundle;
 import android.os.Handler;
 import android.util.Log;
+import android.transition.ChangeBounds;
+import android.transition.Fade;
+import android.transition.Transition;
+import android.transition.TransitionListenerAdapter;
+import android.transition.TransitionManager;
+import android.transition.TransitionSet;
+import android.view.Choreographer;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewTreeObserver;
@@ -26,7 +33,10 @@ import android.widget.LinearLayout;
  * second pass), which shows in a later frame;
  * <li>then: row's layout request is left pending ({@code forceLayout}, so its ancestors
  * are not laid out again) and the fab is laid out again from its own request, adding item2;
- * item2's request stops at row, and must still get laid out.
+ * item2's request stops at row, and must still get laid out;
+ * <li>then: a GONE view (late, 50x30) is shown and a runnable posted on it, which must see it
+ * laid out;
+ * <li>last: a transition begun on the group, which plays on the next pre-draw.
  * </ul>
  * Logs one line per check (tag Relayout), then finishes.
  */
@@ -61,6 +71,9 @@ public class MainActivity extends Activity {
         };
         fab.setBackgroundColor(Color.BLUE);
         group.addView(fab, new FrameLayout.LayoutParams(60, 60, Gravity.BOTTOM | Gravity.END));
+        final View late = new View(this);
+        late.setVisibility(View.GONE);
+        group.addView(late, new FrameLayout.LayoutParams(50, 30, Gravity.CENTER));
         setContentView(group);
 
         final Item item1 = new Item(this, 40, 80);
@@ -86,12 +99,82 @@ public class MainActivity extends Activity {
                             public void run() {
                                 Log.d(TAG, "later item1=" + item1.getWidth() + " item2="
                                         + item2.getWidth() + " laidOut=" + item2.isLaidOut());
-                                finish();
+                                // Right after a frame (the next one a frame period away):
+                                // shown, then a post, which runs after the layout that shows
+                                // it (the scheduled traversal's sync barrier), as Material's
+                                // SearchBar expects when it animates from the view's bounds.
+                                Choreographer.getInstance().postFrameCallback(
+                                        t -> mHandler.post(() -> {
+                                            late.setVisibility(View.VISIBLE);
+                                            late.post(() -> {
+                                                Log.d(TAG, "posted after show late="
+                                                        + late.getWidth() + "x"
+                                                        + late.getHeight());
+                                                transition(group, late);
+                                            });
+                                        }));
                             }
                         }, 600);
                         return true;
                     }
                 });
+    }
+
+    /**
+     * A transition begun on the laid-out group plays on its next pre-draw, after the change it
+     * covers is laid out: its listeners hear each child start and end in order, the set
+     * starting with its first child and ending with its last (as with animations off); a
+     * second begin while it is pending is ignored. Then finishes.
+     */
+    private void transition(FrameLayout group, final View late) {
+        final StringBuilder order = new StringBuilder();
+        TransitionSet set = new TransitionSet();
+        Fade fade = new Fade();
+        ChangeBounds bounds = new ChangeBounds();
+        fade.addListener(new Heard("fade", order, late, null));
+        bounds.addListener(new Heard("bounds", order, late, null));
+        set.addTransition(fade).addTransition(bounds);
+        set.addListener(new Heard("set", order, late, new Runnable() {
+            @Override
+            public void run() {
+                Log.d(TAG, "transition " + order);
+                finish();
+            }
+        }));
+        TransitionManager.beginDelayedTransition(group, set);
+        Fade ignored = new Fade();
+        ignored.addListener(new Heard("ignored", order, late, null));
+        TransitionManager.beginDelayedTransition(group, ignored);
+        late.setLayoutParams(new FrameLayout.LayoutParams(70, 30, Gravity.CENTER));
+        order.append("begun");
+    }
+
+    /** Records a transition's start and end (with late's width at the end) in order. */
+    static final class Heard extends TransitionListenerAdapter {
+        private final String mName;
+        private final StringBuilder mOrder;
+        private final View mLate;
+        private final Runnable mEnded;
+
+        Heard(String name, StringBuilder order, View late, Runnable ended) {
+            mName = name;
+            mOrder = order;
+            mLate = late;
+            mEnded = ended;
+        }
+
+        @Override
+        public void onTransitionStart(Transition transition) {
+            mOrder.append(' ').append(mName).append(":start");
+        }
+
+        @Override
+        public void onTransitionEnd(Transition transition) {
+            mOrder.append(' ').append(mName).append(":end=").append(mLate.getWidth());
+            if (mEnded != null) {
+                mEnded.run();
+            }
+        }
     }
 
     /** A menu item {@code width} wide that grows to {@code grown} when first laid out. */
