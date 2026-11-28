@@ -31,6 +31,15 @@
 //! install only with `--installer droiduin-component` (the hub's Components page) and
 //! microG's signing certificate ([`crate::signers::check_reserved`]).
 //!
+//! An app's install ([`install_for`]) needs its "install unknown apps" access, the user's
+//! master switch; then a first install by that app, or one over a package another installer
+//! installed, asks the user once every check passed (`crate::consent::install_app`: the
+//! package's label and icon, drawn confined from the private copy, `crate::icons::preview`,
+//! and the installer's name), as Android confirms an app's `PackageInstaller` session, while
+//! an update of a package the app installed stays silent (Android 12+
+//! `USER_ACTION_NOT_REQUIRED`). What the user is shown is the private copy, which is what gets
+//! installed.
+//!
 //! An installed package's app dir is bound into the sandbox of every running app that sees it
 //! ([`show_to_running_apps`]): a sandbox gets the app dirs of the packages it sees at launch,
 //! and a long-running app (microG) reads a caller's signers from its APK.
@@ -126,12 +135,23 @@ pub fn install(args: &[String]) -> Result<()> {
         let installed = packages::read(&prefix.packages_list())?
             .into_iter()
             .find(|p| &p.name == package);
-        if let Some(p) = installed.filter(|p| p.version_code > manifest.version_code) {
+        if let Some(p) = installed
+            .as_ref()
+            .filter(|p| p.version_code > manifest.version_code)
+        {
             return Err(format!(
                 "{package}: version {} is older than the installed {} (downgrade)",
                 manifest.version_code, p.version_code
             )
             .into());
+        }
+        // The Hub's Components page installs microG's packages, never an app.
+        let update = installed.is_some_and(|p| p.installer.as_deref() == installer);
+        if let Some(installer) = installer.filter(|i| *i != prefix::microg::INSTALLER)
+            && !update
+            && !ask_user(&prefix, &framework, installer, &set, incoming.as_ref())?
+        {
+            return Err(format!("the user cancelled installing {package}").into());
         }
     }
     // A first install builds the app dir under a temporary name and renames it into place
@@ -672,6 +692,35 @@ pub(crate) fn install_for(installer: &str, apks: &[PathBuf]) -> Result<String> {
     args.extend(apks.iter().map(String::as_str));
     cli(&args)?;
     Ok(package)
+}
+
+/// Asks the user whether app `installer` may install `set` (in `incoming`'s dir, or a
+/// bundle's), with its label and icon drawn confined from the private copy.
+fn ask_user(
+    prefix: &Prefix,
+    framework: &Path,
+    installer: &str,
+    set: &ApkSet,
+    incoming: Option<&Incoming>,
+) -> Result<bool> {
+    let dir = match incoming {
+        Some(i) => i.dir.clone(),
+        None => set.base.parent().ok_or("no dir of the APK")?.to_owned(),
+    };
+    let stage = dir.join(".preview");
+    let (label, icon) = crate::icons::preview(framework, &set.base, &stage).unwrap_or_else(|e| {
+        eprintln!("W/droiduin: {}: no preview: {e}", set.manifest.package);
+        (String::new(), None)
+    });
+    let allowed = crate::consent::install_app(
+        prefix,
+        installer,
+        &set.manifest.package,
+        &label,
+        icon.as_deref(),
+    );
+    let _ = fs::remove_dir_all(&stage);
+    Ok(allowed?)
 }
 
 /// Uninstalls `package` for app `installer`, which must be the one that installed it.

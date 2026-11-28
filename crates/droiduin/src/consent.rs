@@ -1,9 +1,9 @@
 //! The user's consent to what an app may not decide alone, asked by Droiduin outside the app,
 //! as Android asks in its system UI, PermissionController and launcher, never in the app's
 //! process: the runtime permission prompt, the account chooser, the "grant credentials"
-//! prompt (an app getting auth tokens of an account another app's authenticator owns), and
-//! adding a shortcut to the app menu (`requestPinShortcut`, which Android's launcher
-//! confirms). A dialog process of
+//! prompt (an app getting auth tokens of an account another app's authenticator owns), an
+//! app installing another (Android's install confirmation), and adding a shortcut to the app
+//! menu (`requestPinShortcut`, which Android's launcher confirms). A dialog process of
 //! its own draws them (`droiduin system-dialog`, `display::system_dialog`); the code here
 //! asks, then acts on the answer: it stores the grant in the prefix's `permissions.toml`, has
 //! droiduin-system make the picked account visible to the app, speaking as the system
@@ -23,6 +23,7 @@
 
 use std::{
     fs, io,
+    path::Path,
     process::{Command, Stdio},
     sync::Mutex,
 };
@@ -232,6 +233,30 @@ pub(crate) fn grant_credentials(
         return Ok(false);
     }
     system::accounts::grant(&conn, package, kind, name, token_type, true)
+}
+
+/// Asks the user whether app `installer` may install `package` (Android's
+/// `PackageInstallerActivity`), showing its label, its launcher icon (`icon`, a PNG drawn by
+/// `crate::icons::preview`) and who installs it. Whether the user chose Install.
+pub(crate) fn install_app(
+    prefix: &Prefix,
+    installer: &str,
+    package: &str,
+    label: &str,
+    icon: Option<&Path>,
+) -> io::Result<bool> {
+    let name = safe_label(label, package);
+    let from = self::label(prefix, installer);
+    eprintln!("I/droiduin: asking to install {package} for {installer}");
+    let answer = show(
+        &format!("{from}: install app"),
+        &format!("Do you want to install {name}?"),
+        &name,
+        &format!("{package}, from {from}"),
+        &["Install".to_owned(), "Cancel".to_owned()],
+        icon,
+    )?;
+    Ok(answer == Some(0))
 }
 
 /// The app's side of [`grant_credentials`].

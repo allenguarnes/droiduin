@@ -12,20 +12,24 @@
 #   around the session, and a session commit that reports STATUS_PENDING_USER_ACTION with
 #   the confirmation intent, then STATUS_FAILURE_ABORTED once the app abandons it;
 # - install (sandboxed, with the access, twice: the second run sees the plugin from launch):
-#   the commit installs the plugin (no desktop entry), PACKAGE_ADDED arrives, the plugin is
+#   the first commit asks the user (Droiduin's install dialog, outside the sandbox, in a
+#   headless cage through tools/wl-inject: the plugin's name, from the app) and installs the
+#   plugin once allowed (no desktop entry), the second, an update of the plugin the app
+#   installed, installs without asking (headless: no dialog could show); PACKAGE_ADDED arrives, the plugin is
 #   visible with its installer, found by feature among the installed packages, its class
 #   loads through PathClassLoader (translated again for the app's loader, then cached: its
 #   install-time jar missed its host's class, which that loader may have) and
 #   createPackageContext (whose package manager finds the app it runs in; from its install-time jar all the same, as other apps load microG's
 #   code, with the shared library it uses), and the unrelated app stays invisible; the installer is recorded in packages.list (an older
 #   version's installer file in the app dir moves there on the next install);
-# - reinstall (sandboxed): in one run, the plugin uninstalled, then installed again through a
-#   session, visible with its resources (the sandbox host binds its new app dir in);
+# - reinstall (sandboxed, in a cage): in one run, the plugin uninstalled, then installed again
+#   through a session (a first install again: the user allows it), visible with its resources (the sandbox host binds its new app dir in);
 # - abis: a session of the split app with native code for arm64-v8a only reports
 #   STATUS_FAILURE_INCOMPATIBLE (INSTALL_FAILED_NO_MATCHING_ABIS), as the CLI refuses it;
 # - split APKs (tests/apks/packages/split): `install` refuses sets that don't belong together
 #   (no base, two bases, a split twice, another version code, another signer); a session of
-#   the base and its splits installs them, and the app reads a string only its xxhdpi split
+#   the base and its splits installs them (over the base alone, which the app installed: an
+#   update, so the user isn't asked), and the app reads a string only its xxhdpi split
 #   has, sees its German split's locale and runs its feature split's code; the same through
 #   the CLI with splits added to an installed base, and a base alone dropping them; the
 #   installing app gets the split app's launch intent, and starting it launches that app;
@@ -82,6 +86,30 @@ check() { # check <name> <want> <got>
     fi
 }
 
+# allowed_step <name>: step <name> in a headless cage (tools/wl-inject), where the user
+# allows the one install the app asks for (Tab, Enter: Install).
+allowed_step() {
+    cat > "$t/steps-$1" <<'STEPS'
+wait-log "^I/SystemDialog: showing .* install app. .Do you want to install " 120000
+wait 600
+key Tab
+key Return
+wait-exit 120000
+STEPS
+    target/debug/wl-inject --size 480x800 --log "$t/$1.ui.log" --script "$t/steps-$1" -- \
+        $d run --framework target/framework "$pkg" --component "$pkg.MainActivity" \
+        --extra "step=$1" > "$t/$1.wl.log" 2>&1 || {
+        echo "FAIL: $1: wl-inject failed:" >&2
+        cat "$t/$1.wl.log" >&2
+        grep -v '\[INFO\]' "$t/$1.ui.log" >&2 || true
+        exit 1
+    }
+    cat "$t/$1.ui.log" >> "$t/$1.log"
+    grep -e '^D/Packages: ' -e '^E/Packages: ' -e '^I/droiduin: dex load' "$t/$1.ui.log" \
+        | sed -e 's/ [0-9]* us$//' -e 's/ cold, .*/ cold/' -e "s|$t|<t>|" \
+            -e 's|dex2class/v[0-9]*/[0-9a-f]*\.jar|dex2class/<key>.jar|' || true
+}
+
 check refused "D/Packages: platform android sdk=true release=true system=true uid=1000 packageUid=1000 label=Android System
 D/Packages: platform signatures=1 same=true self=0 app=-2 byUid=-2 forUid=[android, droiduin.browser, droiduin.ime]
 D/Packages: checksums null:2:$(md5sum "$t/prefix/data/app/$pkg/base.apk" | cut -d' ' -f1) null:8:$(sha256sum "$t/prefix/data/app/$pkg/base.apk" | cut -d' ' -f1) installer=null main=false unknown=NameNotFound
@@ -110,7 +138,9 @@ I/droiduin: dex load /data/app/$ext/classes.jar installed,
 D/Packages: context $ext hello app from the extension label=Packages Test: Hello http=HTTP/1.1 host=com.example.packages
 D/Packages: context withoutIgnoreSecurity=SecurityException unrelated=NameNotFound"
 }
-check install "$(installed cold)" "$(step install)"
+check install "$(installed cold)" "$(allowed_step install)"
+check "install dialog" 'I/SystemDialog: showing "Packages: install app" (Do you want to install Packages Test: Hello?): Install, Cancel' \
+    "$(grep '^I/SystemDialog: showing' "$t/install.ui.log")"
 # The installer is recorded in packages.list, which every sandbox reads, not in the plugin's
 # app dir (which may not be bound in yet when the app looks).
 list="$t/prefix/data/system/packages.list"
@@ -132,7 +162,7 @@ D/Packages: reinstall uninstall 0 after=false
 D/Packages: session names=[ext.apk] info=true
 D/Packages: reinstall status 0 INSTALL_SUCCEEDED
 D/Packages: reinstall installed 1.4.3 label=Packages Test: Hello res=Packages Test: Hello class=.Hello" \
-    "$(step reinstall)"
+    "$(allowed_step reinstall)"
 check "reinstall: bound in" "" "$(grep -e 'not bound in' -e 'not shown to' -e FATAL \
     "$t/reinstall.log" || true)"
 no_abi="native code for arm64-v8a only, not x86_64 (this device's ABI): look for an x86_64 or universal download"
@@ -161,7 +191,10 @@ refuse "arm64-v8a only" "$no_abi" "$s/base.apk" "$b/abi/split_config.arm64_v8a.a
 check "split refused: nothing installed" "" "$(ls "$t/prefix/data/app" | grep split || true)"
 
 # A session of the base and its splits; the app then reads a string only its xxhdpi split
-# has, sees its German split's locale and runs its feature split's code.
+# has, sees its German split's locale and runs its feature split's code. The base alone is
+# there already, installed by the app (as an earlier session would have): the session is an
+# update, which doesn't ask the user.
+$d install --installer "$pkg" --framework target/framework "$s/base.apk" > /dev/null 2>&1
 check "split session" "D/Packages: split session names=[base.apk, split_config.de.apk, split_config.xxhdpi.apk, split_feature.apk]
 D/Packages: split status 0 $split INSTALL_SUCCEEDED
 D/Packages: split installed 2.0 splits=[config.de, config.xxhdpi, feature] sources=3
@@ -251,7 +284,7 @@ D/Packages: uninstall 0 event=android.intent.action.PACKAGE_REMOVED package:$ext
     "$(DROIDUIN_NO_USERNS=1 step uninstall)"
 check "uninstalled" "" "$(grep "^$ext	" "$t/prefix/data/system/packages.list" || true)"
 
-check "install for delete" "$(installed cached,)" "$(step install)"
+check "install for delete" "$(installed cached,)" "$(allowed_step install)"
 # The 420x900 output at density 1: the confirmation's Cancel at (282,500) and OK at
 # (348,500); "Not allowed"'s OK at (359,510).
 cat > "$t/delete.steps" <<STEPS
