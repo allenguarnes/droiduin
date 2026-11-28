@@ -93,7 +93,16 @@ pub fn install(args: &[String]) -> Result<()> {
         }
         _ => None,
     };
-    let set = ApkSet::read(&prefix, bundle.as_ref().map_or(rest, |b| &b.apks))?;
+    let incoming = match bundle {
+        Some(_) => None,
+        None => Some(Incoming::copy(&prefix, rest)?),
+    };
+    let apks = match (&bundle, &incoming) {
+        (Some(b), _) => &b.apks,
+        (None, Some(i)) => &i.apks,
+        (None, None) => unreachable!(),
+    };
+    let set = ApkSet::read(&prefix, apks)?;
     check_abis(&set)?;
     let manifest = &set.manifest;
     let package = &manifest.package;
@@ -102,8 +111,8 @@ pub fn install(args: &[String]) -> Result<()> {
     check_reserved(package, installer, &set.base)?;
     crate::components::check_authorities(&prefix, package, installer, &set.base)?;
     let app_dir = prefix.app_dir(package);
+    check_same_signers(&set.base, &app_dir, installer.is_some())?;
     if installer.is_some() {
-        check_same_signers(&set.base, &app_dir)?;
         // Nor to an older version, which may have a hole the update fixed
         // (`INSTALL_FAILED_VERSION_DOWNGRADE`); the user may still choose one.
         let installed = packages::read(&prefix.packages_list())?
@@ -231,6 +240,51 @@ pub fn install(args: &[String]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The APKs given to `install`, copied first into a dir of the prefix no app can reach (a
+/// sandbox's `data/app` holds only the app's own and visible packages' dirs). Everything after
+/// reads the copy, so whoever can write the file given (the installing app, an app with
+/// storage access) can't swap it once its signatures are checked. (A bundle's APKs are
+/// extracted to such a dir already.) The dir goes when this is dropped.
+struct Incoming {
+    dir: PathBuf,
+    apks: Vec<String>,
+}
+
+impl Incoming {
+    fn copy(prefix: &Prefix, apks: &[String]) -> Result<Incoming> {
+        let dir = prefix
+            .root
+            .join("data/app")
+            .join(format!(".incoming-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir)?;
+        let mut incoming = Incoming {
+            dir,
+            apks: Vec::new(),
+        };
+        let sizes = apks
+            .iter()
+            .map(|a| Ok(fs::metadata(a)?.len()))
+            .collect::<Result<Vec<u64>>>()?;
+        check_space(&incoming.dir, sizes.iter().sum())?;
+        for (i, apk) in apks.iter().enumerate() {
+            // Its own name, for messages, in a dir of its own.
+            let name = Path::new(apk).file_name().ok_or("not an APK file")?;
+            let to = incoming.dir.join(i.to_string()).join(name);
+            fs::create_dir(to.parent().unwrap())?;
+            fs::copy(apk, &to)?;
+            incoming.apks.push(to.display().to_string());
+        }
+        Ok(incoming)
+    }
+}
+
+impl Drop for Incoming {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
 }
 
 /// Binds installed `package`'s app dir into the sandbox of each running app that sees it

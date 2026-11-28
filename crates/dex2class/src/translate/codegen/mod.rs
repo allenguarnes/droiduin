@@ -108,6 +108,21 @@ pub(crate) fn method_code(
     };
     let insns = decode(&code.insns).map_err(|e| fail(None, e))?;
     dex.check_refs(&insns).map_err(|e| fail(None, e))?;
+    // The parameters (and receiver) are types and fit the registers that hold them, as
+    // ART's verifier demands: the slots below are assigned from them.
+    let params = &dex.protos[dex.methods[method.method as usize].proto as usize].params;
+    let cats: Vec<u8> = params
+        .iter()
+        .map(|&t| cat_of_desc(&dex.type_desc(t)))
+        .collect();
+    let wide = cats.iter().map(|&c| width(c)).sum::<u16>()
+        + u16::from(method.access & access::STATIC == 0);
+    if cats.contains(&0) || wide > code.ins || code.ins > code.registers {
+        return Err(fail(
+            None,
+            Error("parameters are no types or do not fit the registers".into()),
+        ));
+    }
     let types = infer(dex, def.ty, method, &insns)?;
     let clinit = access::STATIC | access::CONSTRUCTOR;
     let body = Body {

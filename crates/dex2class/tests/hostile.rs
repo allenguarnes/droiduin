@@ -60,3 +60,24 @@ fn operands_past_the_tables_do_not_panic() {
     }
     assert!(tried > 0);
 }
+
+/// A parameter type whose descriptor is mangled (`va/lang/Integer;`) fails its method: the
+/// fixture as fuzzing changed it (byte offset, new value).
+#[test]
+fn parameters_of_no_type_do_not_panic() {
+    let mut bytes = include_bytes!("fixtures/lambda.dex").to_vec();
+    for (at, value) in [
+        (1088, 0),
+        (1089, 0),
+        (1090, 141),
+        (1091, 7),
+        (1610, 102),
+        (1646, 255),
+        (1647, 255),
+        (1648, 255),
+        (1649, 255),
+    ] {
+        bytes[at] = value;
+    }
+    failures(Dex::parse(&bytes).unwrap());
+}

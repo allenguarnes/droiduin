@@ -38,18 +38,30 @@ pub(crate) fn store_signers(apk: &Path, app_dir: &Path) -> Result<()> {
 }
 
 /// Refuses to replace the package installed in `app_dir` with `apk` when its signer
-/// certificates differ (Android's `INSTALL_FAILED_UPDATE_INCOMPATIBLE`): an app installing
-/// packages must not take over another app's data with code of its own.
-pub(crate) fn check_same_signers(apk: &Path, app_dir: &Path) -> Result<()> {
-    let Ok(installed) = fs::read_to_string(app_dir.join("signatures")) else {
-        return match app_dir.join("base.apk").exists() {
-            true => Err("the installed package is unsigned: it can't be replaced".into()),
-            false => Ok(()),
-        };
-    };
-    match signers_text(apk)? {
-        Some(new) if may_replace(&installed, &new) => Ok(()),
-        _ => Err("signatures do not match the installed package (update incompatible)".into()),
+/// certificates differ (Android's `INSTALL_FAILED_UPDATE_INCOMPATIBLE`), whoever installs it:
+/// a look-alike APK of the same package name must not take over the app's data with code of
+/// its own. Changing signers takes an uninstall. An unsigned build may replace an unsigned one
+/// (a developer's own), unless an app installs it (`by_app`): an app's installs never replace
+/// an unsigned package.
+pub(crate) fn check_same_signers(apk: &Path, app_dir: &Path, by_app: bool) -> Result<()> {
+    if !app_dir.join("base.apk").exists() {
+        return Ok(());
+    }
+    let installed = fs::read_to_string(app_dir.join("signatures")).unwrap_or_default();
+    let new = signers_text(apk)?;
+    let unsigned = signer_lines(&installed).is_empty();
+    match (unsigned, new) {
+        (true, None) if !by_app => Ok(()),
+        (true, _) if by_app => {
+            Err("the installed package is unsigned: it can't be replaced".into())
+        }
+        (false, Some(new)) if may_replace(&installed, &new) => Ok(()),
+        _ => Err(format!(
+            "{}: signed differently than the installed package (update incompatible): \
+             uninstall it first to install this one",
+            apk.display()
+        )
+        .into()),
     }
 }
 
@@ -194,6 +206,39 @@ mod tests {
             "signer aa\nsigner cc\n",
             "signer bb\nhistory aa\n"
         ));
+    }
+
+    /// A look-alike of an installed app, whoever installs it, never replaces it; an unsigned
+    /// build replaces an unsigned one only when the user installs it.
+    #[test]
+    fn updates_keep_the_installed_signer() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/droiduin-tests/signers-{}",
+            std::process::id()
+        ));
+        let app_dir = dir.join("app");
+        fs::create_dir_all(&app_dir).unwrap();
+        let apk = dir.join("unsigned.apk");
+        let mut w = zip::ZipWriter::new(File::create(&apk).unwrap());
+        w.start_file(
+            "AndroidManifest.xml",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        w.finish().unwrap();
+        // Nothing installed: anything goes.
+        assert!(check_same_signers(&apk, &app_dir, true).is_ok());
+        fs::write(app_dir.join("base.apk"), "").unwrap();
+        assert!(check_same_signers(&apk, &app_dir, false).is_ok());
+        assert!(check_same_signers(&apk, &app_dir, true).is_err());
+        fs::write(app_dir.join("signatures"), "scheme 2\nsigner aa\n").unwrap();
+        for by_app in [false, true] {
+            let e = check_same_signers(&apk, &app_dir, by_app)
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("update incompatible"), "{e}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
