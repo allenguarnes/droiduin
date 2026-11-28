@@ -1,14 +1,13 @@
-//! ICU line breaking (UAX #14) and bidi levels (UAX #9) for `android.text` layouts, the work
-//! AOSP hands to minikin and ICU, the Unicode emoji properties (UTS #51) font fallback
-//! picks the emoji font by, and the script and control-character properties minikin's letter
-//! spacing and shaping language follow.
+//! ICU for `android.text` layouts, the work AOSP hands to minikin and ICU: line break
+//! iterators (UAX #14, by locale and its line-break options) the word breaker drives, bidi
+//! levels (UAX #9), locale tags with their likely subtags, the Unicode emoji properties
+//! (UTS #51) font fallback and the word breaker follow, and the script, category, line-break
+//! class and joining-type properties of letter spacing, shaping, word edges and hyphenation.
 //!
 //! Calls the ICU C API that Skia's prebuilt `skunicode_icu` links statically (unrenamed
-//! symbols, the same ICU SkShaper and SkParagraph use), so there is no second ICU. The line
-//! break iterator is opened once per thread and re-pointed at each text.
+//! symbols, the same ICU SkShaper and SkParagraph use), so there is no second ICU.
 
-use std::cell::Cell;
-use std::ffi::c_char;
+use std::ffi::{CStr, CString, c_char};
 
 #[repr(C)]
 struct UBreakIterator {
@@ -33,6 +32,36 @@ unsafe extern "C" {
     ) -> *mut UBreakIterator;
     fn ubrk_setText(bi: *mut UBreakIterator, text: *const u16, len: i32, status: *mut i32);
     fn ubrk_next(bi: *mut UBreakIterator) -> i32;
+    fn ubrk_following(bi: *mut UBreakIterator, offset: i32) -> i32;
+    fn ubrk_isBoundary(bi: *mut UBreakIterator, offset: i32) -> i8;
+    fn ubrk_close(bi: *mut UBreakIterator);
+    fn uloc_forLanguageTag(
+        tag: *const c_char,
+        locale_id: *mut c_char,
+        capacity: i32,
+        parsed_len: *mut i32,
+        status: *mut i32,
+    ) -> i32;
+    fn uloc_canonicalize(
+        locale_id: *const c_char,
+        name: *mut c_char,
+        capacity: i32,
+        status: *mut i32,
+    ) -> i32;
+    fn uloc_addLikelySubtags(
+        locale_id: *const c_char,
+        out: *mut c_char,
+        capacity: i32,
+        status: *mut i32,
+    ) -> i32;
+    fn uloc_toLanguageTag(
+        locale_id: *const c_char,
+        tag: *mut c_char,
+        capacity: i32,
+        strict: i8,
+        status: *mut i32,
+    ) -> i32;
+    fn u_getIntPropertyValue(c: i32, which: i32) -> i32;
     fn ubidi_open() -> *mut UBiDi;
     fn ubidi_setPara(
         bidi: *mut UBiDi,
@@ -55,7 +84,11 @@ unsafe extern "C" {
 // ICU `UProperty` values (uchar.h).
 const UCHAR_EMOJI: i32 = 57;
 const UCHAR_EMOJI_PRESENTATION: i32 = 58;
+const UCHAR_EMOJI_MODIFIER: i32 = 59;
+const UCHAR_EMOJI_MODIFIER_BASE: i32 = 60;
 const UCHAR_EXTENDED_PICTOGRAPHIC: i32 = 64;
+const UCHAR_JOINING_TYPE: i32 = 0x1007;
+const UCHAR_LINE_BREAK: i32 = 0x1008;
 
 /// Whether `c` has `property`.
 fn has(c: char, property: i32) -> bool {
@@ -78,6 +111,17 @@ pub(crate) fn is_pictographic(c: char) -> bool {
     has(c, UCHAR_EXTENDED_PICTOGRAPHIC)
 }
 
+/// UTS #51 `Emoji_Modifier`: the skin tone modifiers.
+pub(crate) fn is_emoji_modifier(c: char) -> bool {
+    has(c, UCHAR_EMOJI_MODIFIER)
+}
+
+/// UTS #51 `Emoji_Modifier_Base`, plus the two characters Emoji 4.0 took out of it that
+/// minikin keeps (handshake, wrestlers: fonts and text still treat them as bases).
+pub(crate) fn is_emoji_modifier_base(c: char) -> bool {
+    matches!(c, '\u{1F91D}' | '\u{1F93C}') || has(c, UCHAR_EMOJI_MODIFIER_BASE)
+}
+
 /// ICU's `u_iscntrl`: Cc, Cf, Zl and Zp characters (minikin skips them in letter spacing).
 pub(crate) fn is_control(c: char) -> bool {
     // SAFETY: a pure lookup in ICU's compiled-in property tables.
@@ -89,6 +133,26 @@ pub(crate) fn is_mark(c: char) -> bool {
     // U_NON_SPACING_MARK, U_ENCLOSING_MARK, U_COMBINING_SPACING_MARK.
     // SAFETY: a pure lookup in ICU's compiled-in property tables.
     matches!(unsafe { u_charType(c as i32) }, 6..=8)
+}
+
+/// `c`'s general category, ICU's `UCharCategory` (12 `Zs`, 15 `Cc`, 19..=23, 28 and 29 the
+/// punctuation categories).
+pub(crate) fn category(c: char) -> u8 {
+    // SAFETY: a pure lookup in ICU's compiled-in property tables.
+    unsafe { u_charType(c as i32) as u8 }
+}
+
+/// `c`'s UAX #14 line break class, ICU's `ULineBreak`.
+pub(crate) fn line_break_class(c: char) -> i32 {
+    // SAFETY: a pure lookup in ICU's compiled-in property tables.
+    unsafe { u_getIntPropertyValue(c as i32, UCHAR_LINE_BREAK) }
+}
+
+/// `c`'s Arabic joining type, ICU's `UJoiningType` (0 non-joining, 1 join causing, 2 dual,
+/// 3 left, 4 right, 5 transparent).
+pub(crate) fn joining_type(c: char) -> u8 {
+    // SAFETY: a pure lookup in ICU's compiled-in property tables.
+    unsafe { u_getIntPropertyValue(c as i32, UCHAR_JOINING_TYPE) as u8 }
 }
 
 /// The ISO 15924 code of `c`'s script (`Zyyy` common, `Zinh` inherited, `Zzzz` unknown).
@@ -111,49 +175,115 @@ fn failed(status: i32) -> bool {
     status > 0
 }
 
-thread_local! {
-    // ponytail: one iterator per thread, never closed (threads that lay out text live long).
-    static LINE: Cell<*mut UBreakIterator> = const { Cell::new(std::ptr::null_mut()) };
+/// An ICU line break iterator, closed on drop.
+pub(crate) struct LineIter(*mut UBreakIterator);
+
+impl LineIter {
+    /// A line break iterator for the ICU locale id `locale` (keywords such as `@lb=loose`
+    /// pick the rule variant); `None` if ICU failed.
+    pub(crate) fn open(locale: &CStr) -> Option<Self> {
+        let mut status = 0;
+        // SAFETY: ICU copies what it needs of the NUL-terminated locale id; no text yet.
+        let bi = unsafe { ubrk_open(UBRK_LINE, locale.as_ptr(), std::ptr::null(), 0, &mut status) };
+        if failed(status) || bi.is_null() {
+            if !bi.is_null() {
+                // SAFETY: opened above and not used again.
+                unsafe { ubrk_close(bi) };
+            }
+            return None;
+        }
+        Some(Self(bi))
+    }
+
+    /// Points the iterator at `text`, which must stay alive and unchanged while it is used
+    /// (until the next `set_text`).
+    ///
+    /// # Safety
+    /// ICU keeps `text`'s pointer: callers must not move or free the buffer, nor call
+    /// [`Self::following`], [`Self::next`] or [`Self::is_boundary`] after it is gone.
+    pub(crate) unsafe fn set_text(&mut self, text: &[u16]) -> bool {
+        let Ok(len) = i32::try_from(text.len()) else {
+            return false;
+        };
+        let mut status = 0;
+        // SAFETY: the iterator is open; the caller keeps `text` alive while it is in use.
+        unsafe { ubrk_setText(self.0, text.as_ptr(), len, &mut status) };
+        !failed(status)
+    }
+
+    /// The first boundary after `offset`, or -1 (`UBRK_DONE`).
+    pub(crate) fn following(&mut self, offset: i32) -> i32 {
+        // SAFETY: the iterator is open and its text alive (`set_text`'s contract).
+        unsafe { ubrk_following(self.0, offset) }
+    }
+
+    /// The boundary after the current one, or -1 (`UBRK_DONE`).
+    pub(crate) fn next(&mut self) -> i32 {
+        // SAFETY: as for `following`.
+        let b = unsafe { ubrk_next(self.0) };
+        if b == UBRK_DONE { -1 } else { b }
+    }
+
+    /// Whether `offset` is a boundary (also moves the iterator there or after it).
+    pub(crate) fn is_boundary(&mut self, offset: i32) -> bool {
+        // SAFETY: as for `following`.
+        unsafe { ubrk_isBoundary(self.0, offset) != 0 }
+    }
 }
 
-/// Appends to `out` every offset in `(0, text.len()]` where a line may break (the line before
-/// it ends there). Returns `false` if ICU failed, with `out` holding only `text.len()`.
-pub(crate) fn line_breaks(text: &[u16], out: &mut Vec<i32>) -> bool {
-    let Ok(len) = i32::try_from(text.len()) else {
-        return false;
-    };
-    let ok = LINE.with(|line| {
-        let mut status = 0;
-        let mut bi = line.get();
-        // SAFETY: `bi` is null or an iterator this thread opened; ICU reads `text[..len]` only
-        // during the calls below, while the slice is borrowed.
-        unsafe {
-            if bi.is_null() {
-                bi = ubrk_open(UBRK_LINE, c"en".as_ptr(), text.as_ptr(), len, &mut status);
-                if failed(status) || bi.is_null() {
-                    return false;
-                }
-                line.set(bi);
-            } else {
-                ubrk_setText(bi, text.as_ptr(), len, &mut status);
-                if failed(status) {
-                    return false;
-                }
-            }
-            loop {
-                let b = ubrk_next(bi);
-                if b == UBRK_DONE {
-                    break;
-                }
-                out.push(b);
-            }
-        }
-        true
-    });
-    if !ok || out.last() != Some(&len) {
-        out.push(len);
+impl Drop for LineIter {
+    fn drop(&mut self) {
+        // SAFETY: opened by `open`, closed once.
+        unsafe { ubrk_close(self.0) };
     }
-    ok
+}
+
+/// The ICU locale id of the BCP 47 `tag` (`ja-JP-u-lb-loose` gives `ja_JP@lb=loose`).
+pub(crate) fn locale_id(tag: &str) -> Option<CString> {
+    let tag = CString::new(tag).ok()?;
+    let mut buf = [0 as c_char; 160];
+    let mut status = 0;
+    // SAFETY: ICU writes at most `buf.len()` bytes; the tag is NUL-terminated.
+    let n = unsafe {
+        uloc_forLanguageTag(
+            tag.as_ptr(),
+            buf.as_mut_ptr(),
+            buf.len() as i32,
+            std::ptr::null_mut(),
+            &mut status,
+        )
+    };
+    terminated(&buf, n, status).map(CString::from)
+}
+
+/// The BCP 47 tag of `tag` canonicalized with its likely subtags added (`en-US` gives
+/// `en-Latn-US`, `ja` gives `ja-Jpan-JP`), as minikin's locale list cache resolves paint
+/// locales; `None` if ICU fails.
+pub(crate) fn likely_tag(tag: &str) -> Option<String> {
+    let id = locale_id(tag)?;
+    let mut canon = [0 as c_char; 160];
+    let mut likely = [0 as c_char; 160];
+    let mut out = [0 as c_char; 160];
+    let mut status = 0;
+    // SAFETY: each call reads a NUL-terminated id and writes at most its buffer's length.
+    unsafe {
+        let n = uloc_canonicalize(id.as_ptr(), canon.as_mut_ptr(), 160, &mut status);
+        let canon = terminated(&canon, n, status)?;
+        let n = uloc_addLikelySubtags(canon.as_ptr(), likely.as_mut_ptr(), 160, &mut status);
+        let likely = terminated(&likely, n, status)?;
+        let n = uloc_toLanguageTag(likely.as_ptr(), out.as_mut_ptr(), 160, 0, &mut status);
+        Some(terminated(&out, n, status)?.to_str().ok()?.to_owned())
+    }
+}
+
+/// `buf` as a C string if ICU succeeded and NUL-terminated `n` bytes into it.
+fn terminated(buf: &[c_char], n: i32, status: i32) -> Option<&CStr> {
+    // U_STRING_NOT_TERMINATED_WARNING (-124) means the result filled the buffer.
+    if failed(status) || status == -124 || n < 0 || n as usize >= buf.len() {
+        return None;
+    }
+    // SAFETY: `c_char` and `u8` have the same layout; ICU wrote a NUL at `n`.
+    CStr::from_bytes_until_nul(unsafe { &*(buf as *const [c_char] as *const [u8]) }).ok()
 }
 
 /// Resolves bidi levels of a paragraph into `levels` (one per unit). `para` is the paragraph
@@ -198,15 +328,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn line_break_opportunities() {
+    fn line_break_iterator() {
         let text: Vec<u16> = "Hello world, again\nnext".encode_utf16().collect();
-        let mut out = Vec::new();
-        assert!(line_breaks(&text, &mut out));
+        let mut it = LineIter::open(c"en").unwrap();
+        // SAFETY: `text` outlives the iterator's use below.
+        assert!(unsafe { it.set_text(&text) });
         // After "Hello ", "world, ", "again\n" and at the end.
-        assert_eq!(out, vec![6, 13, 19, 23]);
-        out.clear();
-        assert!(line_breaks(&[], &mut out));
-        assert_eq!(out, vec![0]);
+        assert_eq!(it.following(0), 6);
+        assert_eq!(
+            [it.next(), it.next(), it.next(), it.next()],
+            [13, 19, 23, -1]
+        );
+        assert!(it.is_boundary(13) && !it.is_boundary(14));
+    }
+
+    #[test]
+    fn locale_tags() {
+        assert_eq!(likely_tag("en-US").as_deref(), Some("en-Latn-US"));
+        assert_eq!(likely_tag("ja").as_deref(), Some("ja-Jpan-JP"));
+        assert_eq!(likely_tag("de-DE-1901").as_deref(), Some("de-Latn-DE-1901"));
+        assert_eq!(
+            locale_id("ja-JP-u-lb-loose").unwrap().as_c_str(),
+            c"ja_JP@lb=loose"
+        );
+    }
+
+    #[test]
+    fn line_break_properties() {
+        // ULineBreak: OP 20, QU 23; UCharCategory: Zs 12, Po 23.
+        assert_eq!(line_break_class('('), 20);
+        assert_eq!(line_break_class('"'), 23);
+        assert_eq!((category(' '), category('.')), (12, 23));
+        assert_eq!(joining_type('\u{0628}'), 2);
+        assert!(is_emoji_modifier('\u{1F3FB}') && is_emoji_modifier_base('\u{1F44D}'));
     }
 
     #[test]

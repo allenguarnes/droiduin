@@ -1,8 +1,10 @@
 package android.graphics.text;
 
 /**
- * Line-break style, word style and hyphenation for text layout (value object). Our line
- * breaker uses the JDK's break iterator, so the values are kept but do not change breaks.
+ * Line-break style, word style and hyphenation for text layout (value object), which
+ * {@link LineBreaker} breaks by: the styles pick ICU's line break rules (loose, normal,
+ * strict, phrases) and hyphenation can be turned off per run. Unspecified styles resolve as
+ * AOSP's do: auto for apps targeting Android 15, else none.
  */
 public final class LineBreakConfig implements android.os.Parcelable {
     public static final android.os.Parcelable.Creator<android.graphics.text.LineBreakConfig> CREATOR = null;
@@ -45,6 +47,40 @@ public final class LineBreakConfig implements android.os.Parcelable {
     }
     public void writeToParcel(android.os.Parcel p0, int p1) {
         throw new droiduin.NotImplemented("android.graphics.text.LineBreakConfig#writeToParcel(android.os.Parcel,int)");
+    }
+
+    /**
+     * AOSP: the line break style {@code config} resolves to (auto for apps targeting Android
+     * 15 or later, or no app, when unspecified).
+     */
+    @droiduin.Internal
+    public static int getResolvedLineBreakStyle(LineBreakConfig config) {
+        int defaultStyle = targetsVanillaIceCream() ? LINE_BREAK_STYLE_AUTO
+                : LINE_BREAK_STYLE_NONE;
+        return config == null || config.mLineBreakStyle == LINE_BREAK_STYLE_UNSPECIFIED
+                ? defaultStyle : config.mLineBreakStyle;
+    }
+
+    /** AOSP: the line break word style {@code config} resolves to. */
+    @droiduin.Internal
+    public static int getResolvedLineBreakWordStyle(LineBreakConfig config) {
+        int defaultStyle = targetsVanillaIceCream() ? LINE_BREAK_WORD_STYLE_AUTO
+                : LINE_BREAK_WORD_STYLE_NONE;
+        return config == null || config.mLineBreakWordStyle == LINE_BREAK_WORD_STYLE_UNSPECIFIED
+                ? defaultStyle : config.mLineBreakWordStyle;
+    }
+
+    /** AOSP: hyphenation is enabled unless {@code config} disables it. */
+    @droiduin.Internal
+    public static int getResolvedHyphenation(LineBreakConfig config) {
+        return config == null || config.mHyphenation == HYPHENATION_UNSPECIFIED
+                ? HYPHENATION_ENABLED : config.mHyphenation;
+    }
+
+    private static boolean targetsVanillaIceCream() {
+        android.app.Application app = android.app.ActivityThread.currentApplication();
+        return app == null || app.getApplicationInfo().targetSdkVersion
+                >= android.os.Build.VERSION_CODES.VANILLA_ICE_CREAM;
     }
 
     @Override

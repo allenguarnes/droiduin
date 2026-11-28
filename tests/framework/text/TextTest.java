@@ -45,6 +45,7 @@ public class TextTest {
         android();
         androidLineWidths();
         androidBoundsForWidth();
+        androidLineBreaking();
         androidFakeBold(new File(args[0], "fakebold.png"));
         shaping();
         layouts();
@@ -1297,6 +1298,64 @@ public class TextTest {
         check("getRangeForRect " + java.util.Arrays.toString(range) + " "
                 + java.util.Arrays.toString(all), range != null && range[0] == 2 && range[1] == 4
                 && all != null && all[0] == 2 && all[1] == 4 && none == null);
+    }
+
+    /** The line starts after the first, and the end, of {@code l}. */
+    static String breaks(Layout l) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < l.getLineCount(); i++) {
+            b.append(i == 0 ? "" : " ").append(l.getLineEnd(i));
+        }
+        return b.toString();
+    }
+
+    /**
+     * Line breaks as the API 35 emulator breaks them (its StaticLayout at 42 px, en-US): URLs
+     * and e-mail addresses by the Chicago Manual of Style, no breaks after hyphens without
+     * hyphenation, hyphenated German with the inserted hyphen in the line width, overhangs
+     * with useBoundsForWidth.
+     */
+    static void androidLineBreaking() {
+        TextPaint p = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        p.setTextSize(42);
+        p.setTextLocale(java.util.Locale.US);
+        String url = "Changelog: https://github.com/dessalines/rank-my-favs/blob/main/RELEASES.md";
+        StaticLayout u = StaticLayout.Builder.obtain(url, 0, url.length(), p, 420).build();
+        check("breaking: URL by the Chicago Manual (" + breaks(u) + ")",
+                breaks(u).equals("11 29 48 63 75"));
+        String mail = "Write to firstname.lastname@subdomain.example.org or call support@ex.com now.";
+        StaticLayout m = StaticLayout.Builder.obtain(mail, 0, mail.length(), p, 350)
+                .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY).build();
+        check("breaking: e-mail, high quality (" + breaks(m) + ")",
+                breaks(m).equals("18 31 45 58 73 77"));
+        String hyph = "A well-known state-of-the-art self-explanatory co-operative approach works.";
+        StaticLayout h = StaticLayout.Builder.obtain(hyph, 0, hyph.length(), p, 260).build();
+        check("breaking: no break after hyphens without hyphenation (" + breaks(h) + ")",
+                breaks(h).equals("13 27 30 43 47 60 69 75"));
+        StaticLayout hn = StaticLayout.Builder.obtain(hyph, 0, hyph.length(), p, 260)
+                .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NORMAL).build();
+        check("breaking: after hyphens with hyphenation (" + breaks(hn) + ")",
+                breaks(hn).equals("13 26 30 35 47 60 69 75"));
+        String de = "Die Donaudampfschifffahrtsgesellschaft veröffentlichte "
+                + "Informationsveranstaltungen über Rechtsschutzversicherungsgesellschaften und "
+                + "Kraftfahrzeughaftpflichtversicherung.";
+        TextPaint dp = new TextPaint(p);
+        dp.setTextLocale(java.util.Locale.GERMANY);
+        StaticLayout d = StaticLayout.Builder.obtain(de, 0, de.length(), dp, 320)
+                .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY)
+                .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NORMAL).build();
+        check("breaking: German hyphenation (" + breaks(d) + ")",
+                breaks(d).equals("9 20 32 44 60 72 88 100 115 132 145 161 169"));
+        check("breaking: the hyphen counts in the line width (" + d.getLineWidth(1) + ")",
+                d.getLineWidth(1) == 242);
+        TextPaint it = new TextPaint(p);
+        it.setTypeface(Typeface.create(Typeface.SERIF, Typeface.ITALIC));
+        it.setTextSize(60);
+        String ital = "fluffy jiff ffff wolf fjord half of jiff";
+        StaticLayout b = StaticLayout.Builder.obtain(ital, 0, ital.length(), it, 260)
+                .setUseBoundsForWidth(true).build();
+        check("breaking: overhangs with useBoundsForWidth (" + breaks(b) + ")",
+                breaks(b).equals("12 22 28 36 40"));
     }
 
     static void check(String what, boolean ok) {

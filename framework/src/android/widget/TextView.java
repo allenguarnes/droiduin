@@ -173,6 +173,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
             android.R.attr.scrollHorizontally,
             android.R.attr.useBoundsForWidth,
             android.R.attr.cursorVisible,
+            android.R.attr.digits,
         };
         TEXT_VIEW_ATTRS = java.util.Arrays.copyOf(APPEARANCE_ATTRS, AP_COUNT + own.length);
         System.arraycopy(own, 0, TEXT_VIEW_ATTRS, AP_COUNT, own.length);
@@ -236,6 +237,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private static final int A_SCROLL_HORIZONTALLY = AP_COUNT + 56;
     private static final int A_USE_BOUNDS_FOR_WIDTH = AP_COUNT + 57;
     private static final int A_CURSOR_VISIBLE = AP_COUNT + 58;
+    private static final int A_DIGITS = AP_COUNT + 59;
     /** Content width of a horizontally scrolling line when auto-sizing (AOSP). */
     static final int VERY_WIDE = 1024 * 1024;
     private static final android.text.InputFilter[] NO_FILTERS = new android.text.InputFilter[0];
@@ -398,6 +400,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         CharSequence hint = null;
         Drawable left = null, top = null, right = null, bottom = null, start = null, end = null;
         int inputType = -1;
+        CharSequence digits = null;
         int ellipsize = ELLIPSIZE_NOT_SET;
         boolean singleLine = false;
         int maxlength = -1;
@@ -505,6 +508,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
                     break;
                 case A_INPUT_TYPE:
                     inputType = a.getInt(attr, android.text.InputType.TYPE_NULL);
+                    break;
+                case A_DIGITS:
+                    digits = a.getText(attr);
                     break;
                 case A_DRAWABLE_TOP:
                     top = a.getDrawable(attr);
@@ -634,15 +640,14 @@ public class TextView extends android.view.View implements android.view.ViewTree
         if (left != null || top != null || right != null || bottom != null) {
             setCompoundDrawablesWithIntrinsicBounds(left, top, right, bottom);
         }
-        // AOSP: a text input type makes the TextView editable; one line unless multi-line.
-        if (inputType > 0) {
-            if ((inputType & android.text.InputType.TYPE_MASK_CLASS)
-                    == android.text.InputType.TYPE_CLASS_TEXT) {
-                singleLine = (inputType & (android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                        | android.text.InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE)) == 0;
-            } else {
-                singleLine = true;
-            }
+        // AOSP: an input type makes the TextView editable and overrides singleLine (one line
+        // unless a multi-line text class); with android:digits the input type only reaches the
+        // IME and singleLine stays as set.
+        if (inputType > 0 && digits == null) {
+            singleLine = (inputType & (android.text.InputType.TYPE_MASK_CLASS
+                    | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE))
+                    != (android.text.InputType.TYPE_CLASS_TEXT
+                    | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         }
         if (singleLine) {
             applySingleLine(true);
@@ -693,7 +698,11 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 new android.text.InputFilter.LengthFilter(maxlength)
             };
         }
-        if (inputType > 0) {
+        if (digits != null) {
+            // AOSP: the digits listener; the input type (text if none) goes to the IME only.
+            mKeyListener = android.text.method.DigitsKeyListener.getInstance(digits.toString());
+            mInputType = inputType > 0 ? inputType : android.text.InputType.TYPE_CLASS_TEXT;
+        } else if (inputType > 0) {
             setInputType(inputType);
         } else if (getDefaultEditable()) {
             mKeyListener = android.text.method.TextKeyListener.getInstance();
@@ -2116,6 +2125,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
                         .setUseLineSpacingFromFallbacks(isFallbackLineSpacingForStaticLayout())
                         .setBreakStrategy(mBreakStrategy)
                         .setHyphenationFrequency(mHyphenationFrequency)
+                        .setLineBreakConfig(lineBreakConfig())
                         .setJustificationMode(mJustificationMode)
                         .setMaxLines(mMaxMode == LINES ? mMaximum : Integer.MAX_VALUE)
                         .setUseBoundsForWidth(mUseBoundsForWidth);
@@ -2152,6 +2162,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
                     .setUseLineSpacingFromFallbacks(isFallbackLineSpacingForStaticLayout())
                     .setBreakStrategy(mBreakStrategy)
                     .setHyphenationFrequency(mHyphenationFrequency)
+                    .setLineBreakConfig(lineBreakConfig())
                     .setJustificationMode(mJustificationMode)
                     .setUseBoundsForWidth(mUseBoundsForWidth)
                     .setEllipsize(getKeyListener() == null ? effectiveEllipsize : null)
@@ -2192,6 +2203,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
                     .setUseLineSpacingFromFallbacks(isFallbackLineSpacingForStaticLayout())
                     .setBreakStrategy(mBreakStrategy)
                     .setHyphenationFrequency(mHyphenationFrequency)
+                    .setLineBreakConfig(lineBreakConfig())
                     .setJustificationMode(mJustificationMode)
                     .setMaxLines(mMaxMode == LINES ? mMaximum : Integer.MAX_VALUE)
                     .setUseBoundsForWidth(mUseBoundsForWidth);
@@ -3936,12 +3948,16 @@ public class TextView extends android.view.View implements android.view.ViewTree
     public android.os.LocaleList getTextLocales() {
         return mTextLocales != null ? mTextLocales : android.os.LocaleList.getDefault();
     }
+    /** AOSP's {@code LineBreakConfig.getLineBreakConfig} of the line break and word styles. */
+    private android.graphics.text.LineBreakConfig lineBreakConfig() {
+        return new android.graphics.text.LineBreakConfig.Builder()
+                .setLineBreakStyle(mLineBreakStyle)
+                .setLineBreakWordStyle(mLineBreakWordStyle).build();
+    }
     /** AOSP: a copy of the paint with the line breaking, direction and hyphenation. */
     public android.text.PrecomputedText.Params getTextMetricsParams() {
         return new android.text.PrecomputedText.Params.Builder(new TextPaint(paint()))
-                .setLineBreakConfig(new android.graphics.text.LineBreakConfig.Builder()
-                        .setLineBreakStyle(mLineBreakStyle)
-                        .setLineBreakWordStyle(mLineBreakWordStyle).build())
+                .setLineBreakConfig(lineBreakConfig())
                 .setTextDirection(getTextDirectionHeuristic())
                 .setBreakStrategy(mBreakStrategy)
                 .setHyphenationFrequency(mHyphenationFrequency)

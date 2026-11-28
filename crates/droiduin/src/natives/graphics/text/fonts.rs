@@ -791,15 +791,18 @@ pub(crate) fn font(key: FontKey) -> Option<Font> {
 /// Sets `font`'s hinting as Android's Skia hints its face: normal hinting with FreeType's
 /// autohinter off (`FT_LOAD_NO_AUTOHINT`), so TrueType fonts without hinting bytecode (Roboto
 /// and most of `fonts.xml`) draw unhinted, as `None` draws them here (the host's Skia would
-/// autohint them), while bytecode-hinted and CFF fonts hint natively, as `Normal` does. Hinted
-/// advances are rounded after shaping ([`hinted_advance`]).
+/// autohint them), while bytecode-hinted and CFF fonts hint natively, as `Normal` does. A
+/// TrueType font with only a control value program (`prep`, no `fpgm`: Google Sans Flex,
+/// Roboto Flex) has no glyph hinting either; hinting it here would change its advances, which
+/// Android keeps (measured against the emulator). Hinted advances are rounded after shaping
+/// ([`hinted_advance`]).
 pub(crate) fn set_hinting(font: &mut Font) {
     let tf = font.typeface();
     let has = |tag: &[u8; 4]| {
         tf.get_table_size(u32::from_be_bytes(*tag))
             .is_some_and(|n| n > 0)
     };
-    let native = has(b"fpgm") || has(b"prep") || has(b"CFF ") || has(b"CFF2");
+    let native = has(b"fpgm") || has(b"CFF ") || has(b"CFF2");
     font.set_hinting(if native {
         FontHinting::Normal
     } else {
