@@ -1587,6 +1587,11 @@ public final class ViewRoot implements ViewParent {
     public void requestDisallowInterceptTouchEvent(boolean disallowIntercept) {
     }
 
+    /** The state the window's views share (AOSP {@code View.AttachInfo}). */
+    public AttachInfo attachInfo() {
+        return mAttachInfo;
+    }
+
     /**
      * AOSP {@code setOnContentApplyWindowInsetsListener}: whether the framework fits the
      * window's content to its insets ({@link AttachInfo#contentFitsSystemWindows}).

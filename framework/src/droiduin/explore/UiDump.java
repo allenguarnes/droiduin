@@ -12,6 +12,7 @@ import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeProvider;
 
+import droiduin.view.AttachInfo;
 import droiduin.view.ViewRoot;
 
 import java.io.IOException;
@@ -20,6 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.FutureTask;
 
@@ -37,8 +39,9 @@ import java.util.concurrent.FutureTask;
  * the bounds relative to the parent and {@code V}, {@code I} or {@code G} for the visibility.
  * Each window starts with a {@code Window x,y WxH} line (its offset on the screen).</li>
  * <li>{@code <name>.a11y.xml}: the accessibility nodes in the format of {@code uiautomator
- * dump} (not compressed: views not important for accessibility too, Compose semantics through
- * the views' {@link AccessibilityNodeProvider}), skipping nodes not visible to the user.</li>
+ * dump} (not compressed: the node tree built with views not important for accessibility too,
+ * so every view, children in the node tree's order by location; Compose semantics through the
+ * views' {@link AccessibilityNodeProvider}), skipping nodes not visible to the user.</li>
  * </ul>
  * Accessibility is turned on for the dump, as {@code uiautomator} does on Android, so Compose
  * builds its semantics. Then the request file is deleted and {@code I/UiDump: wrote <name>}
@@ -153,7 +156,9 @@ public final class UiDump {
             mViews.append("Window ").append(loc[0]).append(',').append(loc[1]).append(' ')
                     .append(root.getWidth()).append('x').append(root.getHeight()).append('\n');
             views(root, 1, root.getResources());
-            if (root.isShown()) {
+            AttachInfo attachInfo = root.getParent() instanceof ViewRoot vr
+                    ? vr.attachInfo() : null;
+            if (root.isShown() && attachInfo != null) {
                 // Accessibility bounds of a sub-window come out relative to the window, not
                 // the screen: shift them by the window's offset, so the dump says where nodes
                 // are (logged, as it is a difference from Android).
@@ -168,7 +173,13 @@ public final class UiDump {
                                 + ": accessibility bounds shifted by " + mOffsetX + "," + mOffsetY);
                     }
                 }
-                view(root, 0);
+                // As uiautomator's UiAutomation (FLAG_INCLUDE_NOT_IMPORTANT_VIEWS).
+                attachInfo.includeNotImportantViews = true;
+                try {
+                    view(root, 0);
+                } finally {
+                    attachInfo.includeNotImportantViews = false;
+                }
             }
         }
         mNodes.append("</hierarchy>");
@@ -198,7 +209,11 @@ public final class UiDump {
         }
     }
 
-    /** A view's node, then its children: its provider's virtual nodes, or its child views. */
+    /**
+     * A view's node, then its children: its provider's virtual nodes, or its node children
+     * ({@link View#addChildrenForAccessibility}). As uiautomator's dump, a node's index is its
+     * place among all its parent's node children, skipped ones included.
+     */
     private void view(View v, int index) {
         AccessibilityNodeInfo n = v.createAccessibilityNodeInfo();
         if (n == null) {
@@ -208,12 +223,13 @@ public final class UiDump {
         AccessibilityNodeProvider p = v.getAccessibilityNodeProvider();
         if (p != null) {
             children(v, p, n, 0);
-        } else if (v instanceof ViewGroup g) {
-            int k = 0;
-            for (int i = 0, count = g.getChildCount(); i < count; i++) {
-                View c = g.getChildAt(i);
+        } else {
+            ArrayList<View> children = new ArrayList<>();
+            v.addChildrenForAccessibility(children);
+            for (int i = 0, count = children.size(); i < count; i++) {
+                View c = children.get(i);
                 if (visibleToUser(c)) {
-                    view(c, k++);
+                    view(c, i);
                 }
             }
         }
@@ -223,13 +239,12 @@ public final class UiDump {
     private void children(View host, AccessibilityNodeProvider p, AccessibilityNodeInfo n,
             int depth) {
         int self = host.getAccessibilityViewId();
-        int k = 0;
         for (int i = 0, count = n.getChildCount(); i < count; i++) {
             long id = n.getChildNodeId(i);
             if ((int) id != self) {
                 View c = findByAccessibilityId(host, (int) id);
                 if (c != null && visibleToUser(c)) {
-                    view(c, k++);
+                    view(c, i);
                 }
                 continue;
             }
@@ -238,7 +253,7 @@ public final class UiDump {
             if (c == null || !c.isVisibleToUser()) {
                 continue;
             }
-            open(c, k++);
+            open(c, i);
             children(host, p, c, depth + 1);
             mNodes.append("</node>");
         }

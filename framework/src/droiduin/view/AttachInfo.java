@@ -33,6 +33,12 @@ public final class AttachInfo {
     public int systemUiVisibility;
     /** AOSP {@code mDisabledSystemUiVisibility} ({@code View.setDisabledSystemUiVisibility}). */
     public int disabledSystemUiVisibility;
+    /**
+     * AOSP {@code mAccessibilityFetchFlags} with
+     * {@code FLAG_SERVICE_REQUESTS_INCLUDE_NOT_IMPORTANT_VIEWS}: the node tree being built has
+     * every view, not only those important for accessibility ({@code View.includeForAccessibility}).
+     */
+    public boolean includeNotImportantViews;
     /** A view's attributes changed: the next traversal collects them again. */
     public boolean recomputeGlobalAttributes;
     public boolean hasWindowFocus;

@@ -1868,4 +1868,9 @@ public class RelativeLayout extends ViewGroup {
              */
         }
     }
+
+    @Override
+    public CharSequence getAccessibilityClassName() {
+        return RelativeLayout.class.getName();
+    }
 }
