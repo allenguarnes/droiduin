@@ -20,7 +20,9 @@
 # - opens microG's Self-Check in a headless cage (tools/wl-inject) and reads its results from
 #   the view dump: signature spoofing, both packages installed with the right signature,
 #   the permissions it asks for, battery optimizations (the legacy Services Framework,
-#   GsfProxy, isn't part of the release and is reported missing, as on a phone without it);
+#   GsfProxy, isn't part of the release and is reported missing, as on a phone without it;
+#   the work profile check fails as for a microG installed as a user app on a phone without a
+#   work profile: INTERACT_ACROSS_USERS is a signature permission it doesn't hold);
 # - a client app (tests/apks/gmsclient, targeting API 35 with no <queries>, as Instagram:
 #   droiduin-system sees microG's packages as force-queryable system packages) speaking
 #   Google Play services' binder protocol binds microG's Clearcut logger service (which
@@ -247,7 +249,7 @@ Permission to android.permission.POST_NOTIFICATIONS: checked
 Permission to android.permission.READ_PHONE_STATE: checked
 Permission to android.permission.RECEIVE_SMS: checked
 Permission to android.permission.SYSTEM_ALERT_WINDOW: checked
-Permission to interact with work profile: checked
+Permission to interact with work profile: unchecked
 Battery optimizations ignored: checked" "$results"
 
 # A Gservices value, as check-in would store it, in microG's database (its schema, version 3,

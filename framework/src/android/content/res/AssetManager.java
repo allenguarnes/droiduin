@@ -36,8 +36,8 @@ public final class AssetManager implements java.lang.AutoCloseable {
     /** The ResourcesLoaders whose tables take precedence over the APKs ({@link #setLoaders}). */
     private java.util.List<android.content.res.loader.ResourcesLoader> mLoaders =
             java.util.List.of();
-    /** Decoded global-pool strings, per cookie, filled on demand. */
-    private final String[][] mStrings;
+    /** Decoded (and styled) global-pool strings, per cookie, filled on demand. */
+    private final CharSequence[][] mStrings;
 
     AssetManager() {
         throw new UnsupportedOperationException("use AssetManager.openApks");
@@ -45,7 +45,7 @@ public final class AssetManager implements java.lang.AutoCloseable {
 
     private AssetManager(long object, int apkCount) {
         mObject = object;
-        mStrings = new String[apkCount + 1][];
+        mStrings = new CharSequence[apkCount + 1][];
     }
 
     /**
@@ -173,15 +173,37 @@ public final class AssetManager implements java.lang.AutoCloseable {
                 ? getPooledStringForCookie(v[2], v[1]) : null;
     }
 
-    /** String {@code id} of the global pool of the APK with {@code cookie}. */
+    /**
+     * String {@code id} of the global pool of the APK with {@code cookie}: a
+     * {@link android.text.SpannedString} when the pool styles it (AOSP
+     * {@code StringBlock.getSequence}, {@link StringBlock#applyStyles}), else a String.
+     */
     CharSequence getPooledStringForCookie(int cookie, int id) {
         if (cookie <= 0 || cookie >= mStrings.length || id < 0) {
             return null;
         }
         synchronized (mLock) {
-            String[] cache = mStrings[cookie];
+            CharSequence[] cache = mStrings[cookie];
+            if (cache != null && id < cache.length && cache[id] != null) {
+                return cache[id];
+            }
+            final String str = nativeGetPooledString(handle(), cookie, id);
+            if (str == null) {
+                return null;
+            }
+            CharSequence res = str;
+            final int[] style = nativeGetPooledStringStyle(handle(), cookie, id);
+            if (style != null) {
+                // Tags are strings of the same pool, never styled themselves.
+                res = StringBlock.applyStyles(str, style,
+                        tag -> nativeGetPooledString(handle(), cookie, tag));
+                if (res == null) {
+                    return null;
+                }
+            }
+            cache = mStrings[cookie];
             if (cache == null) {
-                cache = mStrings[cookie] = new String[256];
+                cache = mStrings[cookie] = new CharSequence[256];
             }
             if (id >= cache.length) {
                 int n = cache.length;
@@ -190,11 +212,7 @@ public final class AssetManager implements java.lang.AutoCloseable {
                 }
                 cache = mStrings[cookie] = java.util.Arrays.copyOf(cache, n);
             }
-            String s = cache[id];
-            if (s == null) {
-                s = cache[id] = nativeGetPooledString(handle(), cookie, id);
-            }
-            return s;
+            return cache[id] = res;
         }
     }
 
@@ -476,6 +494,7 @@ public final class AssetManager implements java.lang.AutoCloseable {
             boolean resolve,
             int[] outValue);
     private static native String nativeGetPooledString(long ptr, int cookie, int index);
+    private static native int[] nativeGetPooledStringStyle(long ptr, int cookie, int index);
     private static native String nativeGetResourceName(long ptr, int resId, int part);
     private static native int nativeGetIdentifier(long ptr, String fullName);
     private static native int[] nativeGetResourceArray(long ptr, int resId);

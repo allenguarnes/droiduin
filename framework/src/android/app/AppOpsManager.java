@@ -648,11 +648,25 @@ public class AppOpsManager {
         if (op.permission() == null) {
             return op.defaultMode();
         }
+        if (op.kind() == APP_OP) {
+            // An app op permission is a signature one the app never holds; the op is the
+            // access. Droiduin gives every app that asks the special accesses (all files,
+            // exact alarms, overlays, system settings...), except installing packages, which
+            // follows the user's "Install other apps" switch (canRequestPackageInstalls).
+            if (!droiduin.app.Permissions.requested(op.permission())) {
+                return op.defaultMode();
+            }
+            if (op.code() == OP_REQUEST_INSTALL_PACKAGES) {
+                return mContext.getPackageManager().canRequestPackageInstalls()
+                        ? MODE_ALLOWED : op.defaultMode();
+            }
+            return MODE_ALLOWED;
+        }
         if (mContext.checkSelfPermission(op.permission())
                 == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             return MODE_ALLOWED;
         }
-        return op.kind() == APP_OP ? op.defaultMode() : MODE_IGNORED;
+        return MODE_IGNORED;
     }
 
     /** The throwing variants: SecurityException for {@link #MODE_ERRORED}, as AOSP. */

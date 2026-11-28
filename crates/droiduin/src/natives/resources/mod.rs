@@ -27,6 +27,7 @@ use jni::sys::{jboolean, jbyteArray, jint, jintArray, jlong, jobjectArray, jsize
 use jni::{JNIEnv, NativeMethod};
 
 use super::graphics::bitmap;
+pub(crate) use assets::read_shared;
 use assets::{Assets, OpenError};
 use style::{STYLE_NUM_ENTRIES, Scratch, Selected, Theme};
 use xml::XmlState;
@@ -87,6 +88,11 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 "nativeGetPooledString",
                 "(JII)Ljava/lang/String;",
                 get_pooled_string
+            ),
+            m!(
+                "nativeGetPooledStringStyle",
+                "(JII)[I",
+                get_pooled_string_style
             ),
             m!(
                 "nativeGetResourceName",
@@ -389,6 +395,45 @@ extern "system" fn get_pooled_string(
         .and_then(|c| tables.table().string_pool(c))
         .and_then(|p| p.get(index as u32).ok());
     s.map_or(ptr::null_mut(), |s| new_string(&env, s))
+}
+
+/// The style spans of string `index` of the global pool of the APK with `cookie`, as AOSP's
+/// `StringBlock.nativeGetStyle`: flat `[tag, first, last]` triples (the tag a string index of
+/// the same pool, the range inclusive UTF-16 chars); null when it has none.
+extern "system" fn get_pooled_string_style(
+    env: JNIEnv,
+    _: JClass,
+    h: jlong,
+    cookie: jint,
+    index: jint,
+) -> jintArray {
+    // SAFETY: Java passes its live AssetManager handle.
+    let tables = unsafe { assets(h) }.tables();
+    let Some(spans) = u16::try_from(cookie - 1)
+        .ok()
+        .and_then(|c| tables.table().string_pool(c))
+        .and_then(|p| p.spans(index as u32).ok())
+    else {
+        return ptr::null_mut();
+    };
+    let mut flat = Vec::new();
+    for span in spans {
+        let Ok(span) = span else {
+            return ptr::null_mut();
+        };
+        flat.extend([span.name, span.first_char, span.last_char].map(|v| v as jint));
+    }
+    drop(tables);
+    if flat.is_empty() {
+        return ptr::null_mut();
+    }
+    let Ok(arr) = env.new_int_array(flat.len() as jsize) else {
+        return ptr::null_mut();
+    };
+    if env.set_int_array_region(&arr, 0, &flat).is_err() {
+        return ptr::null_mut();
+    }
+    arr.into_raw()
 }
 
 /// Part of the name of `resid`: 0 `package:type/entry`, 1 package, 2 type, 3 entry.

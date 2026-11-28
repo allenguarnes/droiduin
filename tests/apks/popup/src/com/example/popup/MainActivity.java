@@ -42,7 +42,8 @@ import android.widget.Toast;
  * check), and the four buttons throw when clicked before onCreate's background work is done:
  * a thread computing for 500 ms, then posting its result, as an app loads its database. With -Dpopup.actionbar=1 the Activity runs on Theme.Material.Light, whose window
  * decor has the framework action bar: the label as title, a subtitle, the up button and an
- * options menu with one action item and two overflow items. With -Dpopup.picker=date or =time
+ * options menu with one action item and two overflow items; it binds {@link BoundService}
+ * in onCreate and logs the connection and each menu preparation. With -Dpopup.picker=date or =time
  * a DatePickerDialog (on 2025-03-14) or a 12-hour TimePickerDialog (at 9:30) opens from
  * onCreate; the date or time OK delivers is logged. With -Dpopup.prefs=probe or =live it
  * starts {@link PrefsActivity} instead and finishes. With -Dpopup.toolbar=1 it runs
@@ -52,7 +53,8 @@ import android.widget.Toast;
  * PopupWindow, a popup nested in it and one at a fixed place log their content views' screen
  * and window locations ({@link #showLocationPopups}). With -Dpopup.fixed=1 a dialog on the
  * FixedSize dialog theme logs its size; with -Dpopup.dialogactivity=1 a dialog-themed
- * {@link DialogActivity} starts over this one.
+ * {@link DialogActivity} starts over this one, with -Dpopup.translucent=1 a
+ * {@link TranslucentActivity} showing a dialog.
  */
 public class MainActivity extends Activity {
     private static final String TAG = "Popup";
@@ -61,6 +63,8 @@ public class MainActivity extends Activity {
     /** The full-window dialog that takes no input, while shown. */
     private android.app.Dialog mNoInput;
     private long mToastShownAt;
+    /** The action bar mode's service is connected. */
+    private boolean mServiceConnected;
     /** False while the -Dpopup.crash=1 background work runs. */
     private boolean mLoaded = true;
 
@@ -75,6 +79,23 @@ public class MainActivity extends Activity {
             DecorCheck.theme(this, decor);
         }
         super.onCreate(savedInstanceState);
+        if (actionBar) {
+            // As apps that build their content once a service of theirs is connected (Ghost
+            // Commander): the menu is first prepared after the connection, as on Android.
+            bindService(new android.content.Intent(this, BoundService.class),
+                    new android.content.ServiceConnection() {
+                        @Override
+                        public void onServiceConnected(android.content.ComponentName name,
+                                android.os.IBinder service) {
+                            mServiceConnected = true;
+                            Log.d(TAG, "service connected");
+                        }
+
+                        @Override
+                        public void onServiceDisconnected(android.content.ComponentName name) {
+                        }
+                    }, BIND_AUTO_CREATE);
+        }
         if (decor != null) {
             DecorCheck.run(this, decor);
             return;
@@ -187,6 +208,9 @@ public class MainActivity extends Activity {
         if (System.getProperty("popup.dialogactivity") != null) {
             startActivity(new android.content.Intent(this, DialogActivity.class));
         }
+        if (System.getProperty("popup.translucent") != null) {
+            startActivity(new android.content.Intent(this, TranslucentActivity.class));
+        }
         final String picker = System.getProperty("popup.picker");
         if ("date".equals(picker)) {
             showDatePicker();
@@ -293,6 +317,12 @@ public class MainActivity extends Activity {
         getMenuInflater().inflate(R.menu.options, menu);
         Log.d(TAG, "options menu created");
         return true;
+    }
+
+    @Override
+    public boolean onPrepareOptionsMenu(Menu menu) {
+        Log.d(TAG, "options menu prepared, service connected " + mServiceConnected);
+        return super.onPrepareOptionsMenu(menu);
     }
 
     @Override

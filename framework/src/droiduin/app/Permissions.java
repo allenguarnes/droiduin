@@ -13,7 +13,12 @@ import java.util.Set;
  * in the hub.
  *
  * <p>A permission the manifest does not declare is denied. A declared one outside every group
- * (a normal permission) is granted. A grouped one is granted when the group's answer is
+ * is an install-time one: granted when it is normal (or the app's own, or unknown), denied
+ * when the platform's manifest makes it a signature or internal one (INSTALL_PACKAGES,
+ * SYSTEM_ALERT_WINDOW...), which Android grants only to apps signed with the platform key or
+ * preinstalled ({@link #isInstallGranted}); "pre23" ones are granted to apps targeting API 22
+ * or lower, as there. Droiduin's special accesses (all-files, exact alarms, overlays...) are
+ * app ops, not these permissions ({@code AppOpsManager}). A grouped one is granted when the group's answer is
  * {@code allow} (real data) or {@code private} (granted, but stand-in data: the stand-in place
  * for location, empty providers for contacts and the like, silence from the microphone, a
  * stand-in camera showing a placeholder). A group not asked yet takes the answer of the "new
@@ -127,10 +132,50 @@ public final class Permissions {
             return PackageManager.PERMISSION_DENIED;
         }
         String group = group(permission);
-        if (group == null || isGranted(answer(group, targetSdk))) {
+        if (group == null ? isInstallGranted(permission, targetSdk)
+                : isGranted(answer(group, targetSdk))) {
             return PackageManager.PERMISSION_GRANTED;
         }
         return PackageManager.PERMISSION_DENIED;
+    }
+
+    /** Whether the manifest requests {@code permission}. */
+    public static boolean requested(String permission) {
+        return sRequested.get().contains(permission);
+    }
+
+    /**
+     * Whether an app that requests install-time {@code permission} holds it: AOSP
+     * {@code PermissionManagerServiceImpl.restorePermissionState} for a third-party app, which
+     * gets normal permissions and no signature or internal ones (an appop flag grants nothing
+     * either) unless pre23 and the app targets API 22 or lower.
+     */
+    private static boolean isInstallGranted(String permission, int targetSdk) {
+        final int level = platformProtection(permission);
+        if (level < 0) {
+            return true; // the app's own, another app's, or unknown to the platform
+        }
+        final int base = level & android.content.pm.PermissionInfo.PROTECTION_MASK_BASE;
+        if (base != android.content.pm.PermissionInfo.PROTECTION_SIGNATURE
+                && base != android.content.pm.PermissionInfo.PROTECTION_SIGNATURE_OR_SYSTEM
+                && base != android.content.pm.PermissionInfo.PROTECTION_INTERNAL) {
+            return true;
+        }
+        return (level & android.content.pm.PermissionInfo.PROTECTION_FLAG_PRE23) != 0
+                && targetSdk < android.os.Build.VERSION_CODES.M;
+    }
+
+    /**
+     * The protection level framework-res's manifest gives {@code permission} (its
+     * {@code <permission>} elements); -1 when the platform doesn't define it, or without
+     * natives.
+     */
+    private static int platformProtection(String permission) {
+        try {
+            return nativeProtection(System.getProperty("droiduin.framework_res"), permission);
+        } catch (UnsatisfiedLinkError e) {
+            return -1;
+        }
     }
 
     /** Whether the app sees stand-in data for {@code group} (Allow privately). */
@@ -294,4 +339,6 @@ public final class Permissions {
     private static native double[] nativeStandIn();
 
     private static native void nativeRecordAccess(String group);
+
+    private static native int nativeProtection(String frameworkRes, String permission);
 }

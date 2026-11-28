@@ -115,6 +115,28 @@ pub(crate) fn read(apk: &Path) -> Result<Index> {
     Ok(index)
 }
 
+/// The `<permission>` elements of binary manifest `axml` alone (the platform's, for
+/// `droiduin.app.Permissions`).
+pub(crate) fn permission_defs(axml: &[u8]) -> Result<Vec<PermissionDef>> {
+    let mut p = XmlParser::new(axml)?;
+    let mut defs = Vec::new();
+    loop {
+        match p.next()? {
+            Event::EndDocument => return Ok(defs),
+            Event::StartTag if p.depth() == 2 && p.name()?.is_some_and(|n| n == "permission") => {
+                if let Some(name) = string_attr(&p, ATTR_NAME, "name")? {
+                    let protection = int_attr(&p, ATTR_PROTECTION_LEVEL, "protectionLevel")?;
+                    defs.push(PermissionDef {
+                        name,
+                        protection: protection.unwrap_or(0) as u32,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The `<account-authenticator>` of XML resource `id`; `None` without an account type.
 fn authenticator(
     zip: &mut crate::apk_set::Zip,

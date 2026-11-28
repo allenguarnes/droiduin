@@ -300,6 +300,12 @@ fn list_dir<'a>(names: &'a [Box<str>], dir: &str, out: &mut Vec<&'a str>) {
     }
 }
 
+/// The bytes of file `path` in the APK at `apk`, through the copy this process's
+/// AssetManagers already have open (no second read of its central directory).
+pub(crate) fn read_shared(apk: &str, path: &str) -> Result<Arc<[u8]>, String> {
+    Apk::shared(apk)?.read(path)
+}
+
 /// Every APK opened in this process, by path, while some AssetManager uses it.
 static OPEN: LazyLock<Mutex<HashMap<Arc<str>, Weak<Apk>>>> = LazyLock::new(Default::default);
 

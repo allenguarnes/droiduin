@@ -4,4 +4,14 @@
     <style name="DecorOptOut" parent="@android:style/Theme.DeviceDefault.Light">
         <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
     </style>
+    <!-- TranslucentActivity: a see-through Activity whose dialogs dim by 0.32, as Material 3's
+         dialog theme overlays set it (the platform's alert dialogs dim by 0.6). -->
+    <style name="Translucent" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:alertDialogTheme">@style/LightDimDialog</item>
+    </style>
+    <style name="LightDimDialog" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:backgroundDimAmount">0.32</item>
+    </style>
 </resources>

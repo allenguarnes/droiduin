@@ -33,6 +33,33 @@ public class ResTest {
         }
     }
 
+    /** {@code text}'s spans by start: class, range and what they carry. */
+    static String spans(CharSequence text) {
+        if (!(text instanceof android.text.Spanned sp)) {
+            return "not spanned: " + text.getClass().getName();
+        }
+        Object[] all = sp.getSpans(0, sp.length(), Object.class);
+        Arrays.sort(all, (a, b) -> sp.getSpanStart(a) - sp.getSpanStart(b));
+        StringBuilder out = new StringBuilder();
+        for (Object o : all) {
+            if (out.length() > 0) {
+                out.append(", ");
+            }
+            out.append(o.getClass().getSimpleName()).append(' ').append(sp.getSpanStart(o))
+                    .append('-').append(sp.getSpanEnd(o));
+            if (o instanceof android.text.Annotation a) {
+                out.append(' ').append(a.getKey()).append('=').append(a.getValue());
+            } else if (o instanceof android.text.style.StyleSpan s) {
+                out.append(' ').append(s.getStyle());
+            } else if (o instanceof android.text.style.URLSpan u) {
+                out.append(' ').append(u.getURL());
+            } else if (o instanceof android.text.style.ForegroundColorSpan f) {
+                out.append(' ').append(Integer.toHexString(f.getForegroundColor()));
+            }
+        }
+        return out.toString();
+    }
+
     static String hex(int v) {
         return "0x" + Integer.toHexString(v);
     }
@@ -59,6 +86,13 @@ public class ResTest {
         check("getIdentifier(missing)", res.getIdentifier("nope", "string", "com.example.hello"), 0);
         check("getString", res.getString(hello), args[2]);
         check("getText", res.getText(hello), args[2]);
+        check("getText(plain) is a String", res.getText(hello) instanceof String, true);
+        // A styled string comes back spanned, as AOSP's StringBlock.applyStyles makes it.
+        int styled = res.getIdentifier("styled", "string", "com.example.hello");
+        check("getString(styled)", res.getString(styled), "Tap here or bold u link red");
+        check("getText(styled) spans", spans(res.getText(styled)),
+                "Annotation 4-8 style=link, StyleSpan 12-16 1, UnderlineSpan 17-18,"
+                + " URLSpan 19-23 https://example.com, ForegroundColorSpan 24-27 ffff0000");
         check("getResourceName", res.getResourceName(hello), "com.example.hello:string/hello");
         check("getResourcePackageName", res.getResourcePackageName(hello), "com.example.hello");
         check("getResourceTypeName", res.getResourceTypeName(hello), "string");
