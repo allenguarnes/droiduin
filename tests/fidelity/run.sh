@@ -1,7 +1,8 @@
 #!/bin/sh
 # Visual fidelity against a reference Android 15 emulator (opt-in, not part of the gate).
 #
-#   tests/fidelity/run.sh [--case WxH@dpi]... [--side android|droiduin|both|compare] APP... | all
+#   tests/fidelity/run.sh [--case WxH@dpi]... [--side android|droiduin|both|compare]
+#                         [--renderer raster|vulkan|gl] APP... | all
 #
 # Runs each app on the reference emulator (tests/fidelity/emulator.sh, started if needed) and
 # on Droiduin (under tools/wl-inject's headless cage, a test prefix under target/, in a network
@@ -30,19 +31,31 @@
 # change, --side droiduin); compare only compares the snapshots taken before.
 # DROIDUIN_FIDELITY_PREFIX names another Droiduin test prefix (under target/), for running
 # several Droiduin sides at once.
+#
+# --renderer picks Droiduin's renderer (default raster: Skia on the CPU into wl_shm, as cage
+# renders with pixman and takes no dmabufs). vulkan and gl run cage's headless output on its
+# GLES renderer, which takes dmabufs, so Droiduin presents with its GPU renderer
+# (DROIDUIN_RENDERER); the run fails if Droiduin fell back to another one. (Not cage's Vulkan
+# renderer: it blends translucent surfaces in linear light, so shadows around popups and
+# dialogs come out lighter than SurfaceFlinger or pixman show them.) Their reports go to
+# target/fidelity/report-<renderer>/; with --side droiduin or compare, the Android snapshots
+# come from target/fidelity/report/ when the renderer's report has none.
 set -eu
 cd "$(dirname "$0")/../.."
 . tests/fidelity/env.sh
 INPUT=${DROIDUIN_FIDELITY_INPUT:-$PWD/target/fidelity-input}
 REPORT=$FID/report
-mkdir -p "$REPORT"
 cases=
 side=both
+renderer=raster
 apps=
 while [ $# -gt 0 ]; do
     case $1 in
         --case) cases="$cases $2"; shift 2 ;;
         --side) side=$2; shift 2 ;;
+        --renderer)
+            case $2 in raster | vulkan | gl) renderer=$2 ;; *) echo "bad --renderer $2 (raster, vulkan or gl)" >&2; exit 2 ;; esac
+            shift 2 ;;
         -h | --help) sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
         all)
             apps="$apps $(grep -v '^#' tests/fidelity/corpus.txt | tr '\n' ' ')"
@@ -61,6 +74,14 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$apps" ] || { sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2; exit 2; }
 cases=${cases:-$CASES}
+# The Android snapshots for a GPU renderer's report, when it has none of its own.
+ANDROID_REPORT=$REPORT
+[ "$renderer" = raster ] || REPORT=$FID/report-$renderer
+mkdir -p "$REPORT"
+# cage's renderer: pixman takes no dmabufs (Droiduin presents with raster); GLES takes them,
+# for either GPU renderer, and blends in sRGB as SurfaceFlinger does.
+cage_renderer=pixman
+[ "$renderer" = raster ] || cage_renderer=gles2
 
 export JAVA_HOME=${JAVA_HOME:-$HOME/.jdks/temurin-25}
 export PATH="$JAVA_HOME/bin:$PATH"
@@ -310,9 +331,10 @@ droiduin_side() { # droiduin_side <out>
     env -u WAYLAND_DISPLAY -u DISPLAY DROIDUIN_HOST=none DROIDUIN_ROOT="$prefix" \
         XDG_DATA_HOME="$FID/xdg-data" XDG_RUNTIME_DIR="$rt" \
         DBUS_SESSION_BUS_ADDRESS="unix:path=$rt/bus" DROIDUIN_DENSITY_FACTOR="$density" \
-        DROIDUIN_VERBOSE=1 \
+        DROIDUIN_VERBOSE=1 DROIDUIN_RENDERER="$renderer" \
         unshare --user --map-current-user --net \
-        target/debug/wl-inject --size "${w}x${h}" --log "$out/droiduin.log" --script - -- \
+        target/debug/wl-inject --size "${w}x${h}" --renderer "$cage_renderer" \
+        --log "$out/droiduin.log" --script - -- \
         target/debug/droiduin run --framework target/framework -J-Ddroiduin.ui_dump="$dump" \
         "$pkg" ${activity:+--component "$activity"} < "$fifo" > "$out/wl-inject.log" 2>&1 &
     inject=$!
@@ -369,6 +391,16 @@ droiduin_side() { # droiduin_side <out>
         mv "$f" "$out/${b%%.*}.droiduin.${b#*.}"
     done
     [ $rc = 0 ] || { echo "droiduin run failed ($rc), see $out/wl-inject.log and $out/droiduin.log" >&2; return 1; }
+    # A GPU renderer that failed hands over to the next one: then the snapshots aren't its.
+    # (Failures once cage has gone, at the end, don't count.)
+    if [ "$renderer" != raster ]; then
+        kind=Vulkan; [ "$renderer" = gl ] && kind=Gl
+        if ! grep -q "^droiduin: renderer $kind on" "$out/droiduin.log" ||
+            sed '/Wayland connection lost/q' "$out/droiduin.log" | grep -q '^droiduin: render failed'; then
+            echo "droiduin did not present with $renderer, see $out/droiduin.log" >&2
+            return 1
+        fi
+    fi
 }
 
 built=
@@ -391,6 +423,11 @@ for app in $apps; do
         if [ "$side" = both ] || [ "$side" = droiduin ]; then
             rm -f "$out"/*.droiduin.*
             droiduin_side "$out" || ok=
+        fi
+        if [ "$REPORT" != "$ANDROID_REPORT" ] && ! ls "$out"/*.android.png > /dev/null 2>&1; then
+            for f in "$ANDROID_REPORT/$c/$name"/*.android.*; do
+                [ -f "$f" ] && cp "$f" "$out/"
+            done
         fi
         for s in "$out"/*.android.png; do
             [ -f "$s" ] || continue
