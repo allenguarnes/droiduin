@@ -39,6 +39,13 @@ public final class AppIcon {
     /** Margin around adaptive and monogram icons, as a fraction of the size (desktop icons
      * keep a 4/48 keyline margin; legacy bitmaps bring their own). */
     private static final float MARGIN = 4f / 48;
+    /**
+     * The desktop icons' shape (user, 2026-11-28): a rounded square with corners of a quarter
+     * of its side, as desktop icons and the monogram are; apps themselves see the system's
+     * {@code config_icon_mask}.
+     */
+    private static final String DESKTOP_MASK = "M25,0 L75,0 A25,25 0 0 1 100,25 L100,75"
+            + " A25,25 0 0 1 75,100 L25,100 A25,25 0 0 1 0,75 L0,25 A25,25 0 0 1 25,0 Z";
     /** Material 600 tones, white text readable on each. */
     private static final int[] MONOGRAM_COLORS = {
         0xFFE53935, 0xFFD81B60, 0xFF8E24AA, 0xFF5E35B1, 0xFF3949AB, 0xFF1E88E5, 0xFF039BE5,
@@ -91,7 +98,11 @@ public final class AppIcon {
                 source = "monogram";
                 drawMonogram(canvas, size, resolved, packageName);
             } else {
-                int margin = d instanceof AdaptiveIconDrawable ? Math.round(size * MARGIN) : 0;
+                int margin = 0;
+                if (d instanceof AdaptiveIconDrawable adaptive) {
+                    adaptive.setMaskPathData(DESKTOP_MASK);
+                    margin = Math.round(size * MARGIN);
+                }
                 d.setBounds(margin, margin, size - margin, size - margin);
                 d.draw(canvas);
             }

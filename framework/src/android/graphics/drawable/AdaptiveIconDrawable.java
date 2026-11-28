@@ -108,6 +108,8 @@ public class AdaptiveIconDrawable extends Drawable implements Drawable.Callback 
      * Scaled mask based on the view bounds.
      */
     private final Path mMask;
+    /** The mask in {@link #MASK_SIZE} units: {@link #sMask}, or the desktop's (Droiduin). */
+    private Path mBaseMask;
     private final Path mMaskScaleOnly;
     private final Matrix mMaskMatrix;
     private final Region mTransparentRegion;
@@ -152,6 +154,7 @@ public class AdaptiveIconDrawable extends Drawable implements Drawable.Callback 
     AdaptiveIconDrawable(LayerState state, Resources res) {
         mLayerState = createConstantState(state, res);
         sMask = PathParser.createPathFromPathData(iconMask());
+        mBaseMask = sMask;
         mMask = new Path(sMask);
         mMaskScaleOnly = new Path(mMask);
         mMaskMatrix = new Matrix();
@@ -353,13 +356,27 @@ public class AdaptiveIconDrawable extends Drawable implements Drawable.Callback 
         }
     }
 
+    /**
+     * Droiduin: masks this icon with {@code pathData} ({@link #MASK_SIZE} units) instead of
+     * {@code config_icon_mask}, for the icons it draws for the desktop (apps see the system
+     * mask). Call before {@link #setBounds}.
+     */
+    @droiduin.Internal
+    public void setMaskPathData(String pathData) {
+        mBaseMask = PathParser.createPathFromPathData(pathData);
+        Rect b = getBounds();
+        if (!b.isEmpty()) {
+            updateMaskBoundsInternal(b);
+        }
+    }
+
     private void updateMaskBoundsInternal(Rect b) {
         // reset everything that depends on the view bounds
         mMaskMatrix.setScale(b.width() / MASK_SIZE, b.height() / MASK_SIZE);
-        sMask.transform(mMaskMatrix, mMaskScaleOnly);
+        mBaseMask.transform(mMaskMatrix, mMaskScaleOnly);
 
         mMaskMatrix.postTranslate(b.left, b.top);
-        sMask.transform(mMaskMatrix, mMask);
+        mBaseMask.transform(mMaskMatrix, mMask);
 
         if (mLayersBitmap == null || mLayersBitmap.getWidth() != b.width()
                 || mLayersBitmap.getHeight() != b.height()) {
