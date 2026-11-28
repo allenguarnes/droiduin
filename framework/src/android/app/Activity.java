@@ -1728,7 +1728,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     /** AOSP performRestart: onRestart, then onStart through performStart. */
     final void performRestart() {
         if (mViewRoot != null) {
-            mViewRoot.setWindowStopped(false); // AOSP: WindowManagerGlobal.setStoppedState
+            android.view.WindowManagerGlobal.getInstance().setStoppedState(mViewRoot, false);
         }
         mCalled = false;
         onRestart();
@@ -1797,8 +1797,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     final void performStop() {
         dispatch(PRE_STOPPED, null);
         if (mViewRoot != null) {
-            // AOSP: WindowManagerGlobal.setStoppedState before onStop; SurfaceViews' surfaces go.
-            mViewRoot.setWindowStopped(true);
+            // AOSP: WindowManagerGlobal.setStoppedState before onStop; SurfaceViews' surfaces go,
+            // and the Activity's dialogs and popups are hidden with it.
+            android.view.WindowManagerGlobal.getInstance().setStoppedState(mViewRoot, true);
         }
         if (mLoadersStarted) {
             mLoadersStarted = false;

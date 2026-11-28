@@ -72,6 +72,8 @@ public final class WindowManagerGlobal {
         /** Null for Activity windows, whose surface the launcher attaches. */
         SubWindow surface;
         boolean removing;
+        /** Stopped with the Activity it is on ({@link #setStoppedState}). */
+        boolean stopped;
 
         Record(View view, ViewRoot root, WindowManager.LayoutParams params) {
             this.view = view;
@@ -97,7 +99,7 @@ public final class WindowManagerGlobal {
 
         /** Whether its root view is shown (AOSP hides the surface of a window that isn't). */
         boolean shown() {
-            return !removing && view.getVisibility() == View.VISIBLE;
+            return !removing && !stopped && view.getVisibility() == View.VISIBLE;
         }
 
         /** AOSP {@code WindowState.canReceiveKeys}: focusable and shown. */
@@ -164,6 +166,11 @@ public final class WindowManagerGlobal {
                 parentRoot != null ? parentRoot.getHeight() : metrics.heightPixels);
         final Record r = new Record(view, root, wparams);
         r.parent = parent;
+        // On a stopped Activity (or a window stopped with it): hidden until it starts again.
+        r.stopped = parent != null && (parent.stopped || parentRoot.isWindowStopped());
+        if (r.stopped) {
+            root.setWindowStopped(true);
+        }
         if (parent == null && parentWindow != null && !overlay) {
             r.pendingParent = parentWindow;
         }
@@ -308,6 +315,29 @@ public final class WindowManagerGlobal {
                 dimmers.add(r);
             }
         }
+    }
+
+    /**
+     * AOSP {@code setStoppedState}: {@code root}'s Activity stopped or started again, and with
+     * it every window on top of it (its dialogs and popups, which carry its token), and theirs.
+     * A stopped window shows nothing and takes neither focus nor touches, as AOSP hides the
+     * surfaces of an app token that isn't visible; its root is stopped too
+     * ({@link ViewRoot#setWindowStopped}).
+     */
+    public void setStoppedState(ViewRoot root, boolean stopped) {
+        root.setWindowStopped(stopped);
+        for (Object o : mWindows.toArray()) {
+            Record r = (Record) o;
+            if (r.parent != null && r.parent.root == root && r.stopped != stopped) {
+                r.stopped = stopped;
+                setStoppedState(r.root, stopped);
+                if (r.surface != null) {
+                    r.surface.setTouchable(r.touchable());
+                }
+            }
+        }
+        updateWindowFocus();
+        updateDim();
     }
 
     /**

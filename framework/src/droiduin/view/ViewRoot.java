@@ -220,9 +220,18 @@ public final class ViewRoot implements ViewParent {
         mStopped = stopped;
         if (stopped) {
             dispatchWindowVisibility();
+            if (mParams != null) {
+                // A sub-window shows nothing while stopped (AOSP hides its surface).
+                invalidate();
+            }
         } else {
             scheduleTraversals();
         }
+    }
+
+    /** Whether the window is stopped ({@link #setWindowStopped}). */
+    public boolean isWindowStopped() {
+        return mStopped;
     }
 
     /** Tells the tree the window's visibility when it changed ({@link #setWindowStopped}). */
@@ -288,8 +297,9 @@ public final class ViewRoot implements ViewParent {
             mUnderlay.mAttachInfo.drawingTime = SystemClock.uptimeMillis();
             mUnderlay.drawContent(canvas, dim && mDimAmount <= 0);
         }
-        // A sub-window whose root view is hidden shows nothing (AOSP hides its surface).
-        if (mParams == null || mView.getVisibility() == View.VISIBLE) {
+        // A sub-window whose root view is hidden, or that is stopped with its Activity, shows
+        // nothing (AOSP hides its surface).
+        if (mParams == null || (mView.getVisibility() == View.VISIBLE && !mStopped)) {
             final int save = canvas.save();
             canvas.translate(mFrameLeft, mFrameTop);
             ViewAccess.get().drawRoot(mView, canvas);

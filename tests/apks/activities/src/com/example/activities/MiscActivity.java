@@ -45,6 +45,18 @@ public class MiscActivity extends LoggingActivity {
     /** The dialogs this instance created, by id. */
     final android.util.SparseArray<Dialog> mDialogs = new android.util.SparseArray<>();
 
+    /** A dialog shown while Second runs for a result. */
+    private Dialog mStopDialog;
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (mStopDialog != null) {
+            log("stopped dialog window="
+                    + mStopDialog.getWindow().getDecorView().getWindowVisibility());
+        }
+    }
+
     @Override
     int color() {
         return 0xff30c060;
@@ -102,7 +114,10 @@ public class MiscActivity extends LoggingActivity {
                 modes();
                 break;
             case 2: {
-                // Back from Second, started through an IntentSender for a result.
+                // Back from Second, started through an IntentSender for a result. A dialog
+                // shown meanwhile is stopped with this Activity (window visibility GONE).
+                mStopDialog = new Dialog(this);
+                mStopDialog.show();
                 Asker asker = new Asker();
                 getFragmentManager().beginTransaction().add(asker, "asker").commitNow();
                 asker.startActivityForResult(new android.content.Intent(this,
@@ -111,6 +126,10 @@ public class MiscActivity extends LoggingActivity {
             }
             case 3: {
                 // Back from Second, its result delivered to the fragment.
+                log("restarted dialog window="
+                        + mStopDialog.getWindow().getDecorView().getWindowVisibility());
+                mStopDialog.dismiss();
+                mStopDialog = null;
                 sPending = createPendingResult(5,
                         new android.content.Intent().putExtra("a", "pending"),
                         android.app.PendingIntent.FLAG_ONE_SHOT);
