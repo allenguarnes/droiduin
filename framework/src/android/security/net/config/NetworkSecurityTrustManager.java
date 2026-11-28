@@ -41,9 +41,12 @@ import javax.net.ssl.X509ExtendedTrustManager;
  * <p>Where Android delegates path validation to Conscrypt's {@code TrustManagerImpl}, this one
  * delegates it to the JDK's PKIX trust manager over the config's anchors (through
  * {@code droiduin.security.TrustProvider}, which takes Android's key exchange names), which
- * also checks the endpoint and algorithm constraints the handshake asks for. The trusted chain
- * the pins are checked against is the presented chain up to the first certificate that is an
- * anchor, or that an anchor issued (with that anchor), as {@code TrustManagerImpl} builds it.
+ * also checks the endpoint and algorithm constraints the handshake asks for. The pins are
+ * checked against chains built from the leaf as {@code TrustManagerImpl}'s
+ * {@code checkTrustedRecursive} does: each certificate's issuer a presented certificate or an
+ * anchor whose key verifies its signature, ending at an anchor; pinning passes when one such
+ * chain holds a pinned key. (Walking the presented list in order instead would let a server
+ * add the pinned intermediate beside an unrelated chain the validator accepted.)
  */
 public class NetworkSecurityTrustManager extends X509ExtendedTrustManager {
     private final X509ExtendedTrustManager mDelegate;
@@ -131,9 +134,7 @@ public class NetworkSecurityTrustManager extends X509ExtendedTrustManager {
             String host) throws CertificateException {
         checkAnchors();
         mDelegate.checkServerTrusted(certs, authType);
-        List<X509Certificate> trustedChain = trustedChain(certs);
-        checkPins(trustedChain);
-        return trustedChain;
+        return pinnedChain(certs);
     }
 
     /** No anchors trusts nothing (the JDK's validator can't be made without any). */
@@ -148,27 +149,81 @@ public class NetworkSecurityTrustManager extends X509ExtendedTrustManager {
         if (pinSet.pins.isEmpty() || System.currentTimeMillis() > pinSet.expirationTime) {
             return;
         }
-        checkPins(trustedChain(certs));
+        pinnedChain(certs);
     }
 
-    /** The validated chain, leaf first, ending in its trust anchor's certificate. */
-    private List<X509Certificate> trustedChain(X509Certificate[] certs)
+    /** The most chains {@link #trustedChains} builds, and their longest. */
+    private static final int MAX_CHAINS = 16;
+    private static final int MAX_LENGTH = 10;
+
+    /**
+     * The first trusted chain (see the class docs) that passes the pins (the first one when
+     * nothing is pinned).
+     */
+    private List<X509Certificate> pinnedChain(X509Certificate[] certs)
             throws CertificateException {
-        List<X509Certificate> chain = new ArrayList<>(certs.length + 1);
-        for (X509Certificate cert : certs) {
-            TrustAnchor anchor = mNetworkSecurityConfig.findTrustAnchorBySubjectAndPublicKey(cert);
-            if (anchor != null) {
-                chain.add(anchor.certificate);
-                return chain;
-            }
-            chain.add(cert);
-            anchor = mNetworkSecurityConfig.findTrustAnchorByIssuerAndSignature(cert);
-            if (anchor != null) {
-                chain.add(anchor.certificate);
-                return chain;
+        List<List<X509Certificate>> chains = new ArrayList<>();
+        List<X509Certificate> chain = new ArrayList<>();
+        if (certs.length > 0) {
+            chain.add(certs[0]);
+            trustedChains(chain, certs, chains);
+        }
+        if (chains.isEmpty()) {
+            throw new CertificateException("Trust anchor for certification path not found.");
+        }
+        CertificateException failed = null;
+        for (List<X509Certificate> candidate : chains) {
+            try {
+                checkPins(candidate);
+                return candidate;
+            } catch (CertificateException e) {
+                failed = e;
             }
         }
-        throw new CertificateException("Trust anchor for certification path not found.");
+        throw failed;
+    }
+
+    /**
+     * Adds to {@code chains} every trusted chain that continues {@code chain} (leaf first):
+     * ending at its last certificate when that is an anchor, or at the anchor that issued it,
+     * or going on through a presented certificate whose key verifies its signature.
+     */
+    private void trustedChains(List<X509Certificate> chain, X509Certificate[] certs,
+            List<List<X509Certificate>> chains) {
+        if (chains.size() >= MAX_CHAINS) {
+            return;
+        }
+        X509Certificate cert = chain.get(chain.size() - 1);
+        TrustAnchor anchor = mNetworkSecurityConfig.findTrustAnchorBySubjectAndPublicKey(cert);
+        if (anchor != null) {
+            List<X509Certificate> found = new ArrayList<>(chain);
+            found.set(found.size() - 1, anchor.certificate);
+            chains.add(found);
+            return;
+        }
+        anchor = mNetworkSecurityConfig.findTrustAnchorByIssuerAndSignature(cert);
+        if (anchor != null) {
+            List<X509Certificate> found = new ArrayList<>(chain);
+            found.add(anchor.certificate);
+            chains.add(found);
+        }
+        if (chain.size() >= MAX_LENGTH) {
+            return;
+        }
+        for (X509Certificate next : certs) {
+            if (chain.contains(next)
+                    || !next.getSubjectX500Principal().equals(cert.getIssuerX500Principal())) {
+                continue;
+            }
+            try {
+                cert.verify(next.getPublicKey());
+            } catch (GeneralSecurityException e) {
+                continue;
+            }
+            chain.add(next);
+            trustedChains(chain, certs, chains);
+            chain.remove(chain.size() - 1);
+        }
     }
 
     private void checkPins(List<X509Certificate> chain) throws CertificateException {
