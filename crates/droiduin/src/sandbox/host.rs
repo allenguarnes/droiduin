@@ -793,9 +793,8 @@ impl Host {
 /// Whether the app may store `answer` for `group` itself, without the user (who answers in
 /// the dialog, [`crate::consent`]), its stored answer being `current`: an answer that grants
 /// no more than it holds (Allow, then Allow privately, then denials), never undoing a
-/// denial for good; or, for a group not answered yet, the one it gets without being asked:
-/// the "new requests" default's, else (when the user is asked) an old app's, as Android
-/// grants apps targeting API 22 or lower at install, and notifications below API 33.
+/// denial for good; or, for a group not answered yet, the one it gets without being asked
+/// (`Group::unasked_grant`).
 fn may_store(
     group: Group,
     current: Option<Grant>,
@@ -817,12 +816,7 @@ fn may_store(
     if current.is_some() {
         return false;
     }
-    let legacy = match group {
-        Group::Notifications if target_sdk < 33 => Some(Grant::Allow),
-        _ if target_sdk <= 22 => Some(Grant::Private),
-        _ => None,
-    };
-    group.default_grant(default).or(legacy) == Some(answer)
+    group.unasked_grant(default, target_sdk) == Some(answer)
 }
 
 fn now_ms() -> u64 {

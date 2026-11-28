@@ -187,7 +187,9 @@ public class MainActivity extends Activity {
             }, new android.content.IntentFilter("com.example.ipc.b.HELLO"),
                     android.content.Context.RECEIVER_EXPORTED);
             Log.d(TAG, "ready uid in app range "
-                    + (Process.myUid() > 10000 && Process.myUid() <= 19999));
+                    + (Process.myUid() > 10000 && Process.myUid() <= 19999) + " permissions "
+                    + checkSelfPermission("com.example.ipc.c.WRITE_NOTES") + ","
+                    + checkSelfPermission("android.permission.INSTALL_PACKAGES"));
         } catch (ReflectiveOperationException e) {
             Log.e(TAG, "no ServiceManager.addService", e);
             finish();

@@ -10,6 +10,10 @@
 #   pid looked up among B's own processes, where it must not be found, sandboxed too, where
 #   every app's main process has the same pid; then getPackagesForUid); A can't register a
 #   service under B's name (forged HELLOs are crates/system's tests);
+# - install-time permissions agree between an app's own check and droiduin-system's check of
+#   its uid: B (signed with ipc-c's key) holds ipc-c's signature permission, A (unsigned) does
+#   not, and neither holds the platform's signature permission INSTALL_PACKAGES they request;
+#   B's own check (its ready line) and A's check of B's uid give the same answers;
 # - 50 one-way calls arrive in order;
 # - nested calls: B calls A's callback while A waits, three deep, and every callback runs on
 #   A's waiting thread (holding its lock);
@@ -161,6 +165,7 @@ D/IpcA: add 5
 D/IpcA: uid caller is mine true, distinct from b true, app range true
 D/IpcA: caller package com.example.ipc.a
 D/IpcA: b uid names com.example.ipc.b true
+D/IpcA: permissions -1,-1 b 0,-1
 D/IpcA: squat refused true
 D/IpcA: posted in order 50
 D/IpcA: nested 6 on the waiting thread true
@@ -178,6 +183,8 @@ D/IpcA: death notice true alive false
 D/IpcA: dead call DeadObjectException"
 
 start_b sandboxed
+check "b's own permissions" "D/IpcB: ready uid in app range true permissions 0,-1" \
+    "$(grep '^D/IpcB: ready' "$t/b-sandboxed.log")"
 run_a sandboxed
 check sandboxed "$want" "$(grep -e '^D/IpcA: ' -e '^E/IpcA: ' "$t/a-sandboxed.log" | grep -v '^D/IpcA: broker ')"
 start_b host

@@ -102,6 +102,11 @@ public class MainActivity extends Activity {
         log("caller package " + ipc.callerPackage());
         log("b uid names " + getPackageManager().getNameForUid(bUid) + " "
                 + (getPackageManager().getPackageUid("com.example.ipc.b", 0) == bUid));
+        // Install-time permissions: A's own check, and B's uid as droiduin-system decides.
+        String write = "com.example.ipc.c.WRITE_NOTES";
+        String install = "android.permission.INSTALL_PACKAGES";
+        log("permissions " + checkSelfPermission(write) + "," + checkSelfPermission(install)
+                + " b " + checkPermission(write, 0, bUid) + "," + checkPermission(install, 0, bUid));
         // A can't register under B's name: names are <own package>/<name>.
         serviceManager("addService", String.class, IBinder.class).invoke(null, NAME, new Binder());
         log("squat refused " + (IIpc.Stub.asInterface((IBinder) get.invoke(null, NAME)).myUid() == bUid));

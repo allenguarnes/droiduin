@@ -282,6 +282,18 @@ impl Group {
             NewRequests::AllowPrivately => Some(Grant::Private),
         }
     }
+
+    /// The answer an app targeting `target_sdk` has for the group before anyone asked:
+    /// `default`'s ([`Group::default_grant`]), else, when the user would be asked, an old
+    /// app's, as Android grants apps targeting API 22 or lower at install, and notifications
+    /// below API 33. `None` while the user is still to be asked.
+    pub fn unasked_grant(self, default: NewRequests, target_sdk: u32) -> Option<Grant> {
+        self.default_grant(default).or(match self {
+            Group::Notifications if target_sdk < 33 => Some(Grant::Allow),
+            _ if target_sdk <= 22 => Some(Grant::Private),
+            _ => None,
+        })
+    }
 }
 
 /// An app's answer for one group.
@@ -1366,6 +1378,20 @@ mod tests {
             assert!(g.choices().contains(&default), "{g:?}");
         }
         assert_eq!(Group::Camera.default_grant(NewRequests::Ask), None);
+        // Old apps got theirs without asking; the default's answer comes first.
+        let ask = NewRequests::Ask;
+        assert_eq!(Group::Camera.unasked_grant(ask, 23), None);
+        assert_eq!(Group::Camera.unasked_grant(ask, 22), Some(Grant::Private));
+        assert_eq!(
+            Group::Notifications.unasked_grant(ask, 32),
+            Some(Grant::Allow)
+        );
+        assert_eq!(Group::Notifications.unasked_grant(ask, 33), None);
+        let deny = NewRequests::Deny;
+        assert_eq!(
+            Group::Camera.unasked_grant(deny, 22),
+            Some(Grant::DenyFixed)
+        );
     }
 
     #[test]

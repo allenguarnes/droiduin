@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.example.ipc.b">
+    <!-- ipc-c's signature permission, held (same signer), and a platform signature one, not
+         held: B's own check and A's check of B's uid agree (tests/framework/ipc.sh). -->
+    <uses-permission android:name="com.example.ipc.c.WRITE_NOTES" />
+    <uses-permission android:name="android.permission.INSTALL_PACKAGES" />
     <queries>
         <package android:name="com.example.ipc.a" />
         <package android:name="com.example.ipc.c" />

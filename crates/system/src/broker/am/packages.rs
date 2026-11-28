@@ -3,30 +3,26 @@
 //! install), read on first use and again whenever `packages.list` changes (every install
 //! and uninstall rewrites it), so the broker never watches files or polls.
 //!
-//! Also the permission model: whether a uid holds a permission, and whether one package
-//! sees another (Android 11 package visibility, `system::visibility`); and which app a web
-//! link opens in (App Links, `system::domains`).
+//! Also the permission model: whether a uid holds a permission (the user's answers for
+//! runtime ones, `system::permissions` for the rest, with the platform's protection levels
+//! read from framework-res once needed), and whether one package sees another (Android 11
+//! package visibility, `system::visibility`); and which app a web link opens in (App Links,
+//! `system::domains`).
 
-use std::{
-    collections::HashMap,
-    fs,
-    path::{Path, PathBuf},
-    time::SystemTime,
-};
+use std::{collections::HashMap, fs, path::PathBuf, sync::OnceLock, time::SystemTime};
 
 use prefix::{Prefix, packages};
+use settings::{Grant, Group};
 use system::{
     domains::{self, Domains},
     index::{Component, Index, Kind},
     intent::Intent,
+    permissions::{self, Platform},
     visibility::{self, Viewer},
 };
 
-/// `PermissionInfo.PROTECTION_MASK_BASE` and its values.
-const PROTECTION_MASK_BASE: u32 = 0xf;
-const PROTECTION_DANGEROUS: u32 = 1;
-const PROTECTION_SIGNATURE: u32 = 2;
-const PROTECTION_SIGNATURE_OR_SYSTEM: u32 = 3;
+use super::FRAMEWORK_ENV;
+
 /// `Process.SYSTEM_UID`: the broker's own calls.
 pub(crate) const SYSTEM_UID: u32 = 1000;
 
@@ -37,7 +33,7 @@ pub(crate) struct Package {
     /// When it was last installed (`packages.list`).
     install_time_ms: u64,
     pub index: Index,
-    /// The `signer` lines of `signatures`: equal sets mean the same signing key.
+    /// Its signing key (`system::permissions::signers`).
     signers: Vec<String>,
 }
 
@@ -62,6 +58,8 @@ pub(crate) struct Packages {
     stamp: Option<SystemTime>,
     all: Vec<Package>,
     by_name: HashMap<String, usize>,
+    /// The platform's permissions, read on the first check that needs them.
+    platform: OnceLock<Platform>,
 }
 
 impl Packages {
@@ -76,6 +74,7 @@ impl Packages {
             stamp: None,
             all: Vec::new(),
             by_name: HashMap::new(),
+            platform: OnceLock::new(),
         }
     }
 
@@ -110,7 +109,7 @@ impl Packages {
             self.by_name.insert(p.name.clone(), self.all.len());
             self.all.push(Package {
                 index: Index::read(&dir),
-                signers: signers(&dir),
+                signers: permissions::signers(&dir),
                 installer: p.installer,
                 install_time_ms: p.install_time_ms,
                 uid,
@@ -155,7 +154,7 @@ impl Packages {
 
     /// Whether two packages are signed by the same key.
     pub fn same_signers(&self, a: &Package, b: &Package) -> bool {
-        !a.signers.is_empty() && a.signers == b.signers
+        permissions::same_signers(&a.signers, &b.signers)
     }
 
     /// The enabled provider with `authority`, and its package.
@@ -262,10 +261,11 @@ impl Packages {
         (chosen, due)
     }
 
-    /// Whether `uid` holds `permission` (none needed: yes). The system and a package's own
-    /// uid hold everything of theirs; otherwise the package must request it, and a
-    /// signature permission also needs the definer's signers. Permissions no package
-    /// defines are the platform's: held when requested.
+    /// Whether `uid` holds `permission` (none needed: yes), as that app's own check says
+    /// (`droiduin.app.Permissions`). The system and a package's own uid hold everything of
+    /// theirs; otherwise the package must request it, and then holds a runtime one when the
+    /// user's answer for its group grants it (or would without asking), any other as
+    /// `system::permissions` decides.
     pub fn holds(&self, uid: u32, permission: Option<&str>, owner: Option<&str>) -> bool {
         let Some(permission) = permission else {
             return true;
@@ -282,22 +282,43 @@ impl Packages {
         if !caller.index.uses.iter().any(|u| u == permission) {
             return false;
         }
-        let defined = self.all.iter().find_map(|p| {
-            let d = p.index.permissions.iter().find(|d| d.name == permission)?;
-            Some((p, d.protection))
-        });
-        match defined {
-            None => permission.starts_with("android."),
-            Some((definer, protection)) => match protection & PROTECTION_MASK_BASE {
-                PROTECTION_SIGNATURE | PROTECTION_SIGNATURE_OR_SYSTEM => {
-                    !definer.signers.is_empty() && definer.signers == caller.signers
-                }
-                // ponytail: app-defined dangerous permissions are held once requested: there is
-                // no runtime grant for them yet.
-                PROTECTION_DANGEROUS => true,
-                _ => true,
-            },
+        let target_sdk = caller.index.target_sdk;
+        if let Some(group) = Group::of(permission) {
+            let user = self
+                .prefix
+                .as_ref()
+                .and_then(|p| {
+                    settings::Permissions::load(&settings::permissions_path(&p.root)).ok()
+                })
+                .unwrap_or_default();
+            return user
+                .grant(&caller.name, group)
+                .or_else(|| group.unasked_grant(user.new_requests, target_sdk))
+                .is_some_and(Grant::is_granted);
         }
+        permissions::holds(self.platform(), permission, target_sdk, || {
+            self.all.iter().find_map(|p| {
+                let d = p.index.permissions.iter().find(|d| d.name == permission)?;
+                Some((
+                    d.protection,
+                    p.name == caller.name || self.same_signers(p, caller),
+                ))
+            })
+        })
+    }
+
+    /// The platform's permissions, from the framework the broker's apps run with
+    /// (`DROIDUIN_FRAMEWORK`, else the prefix's); none without a prefix.
+    fn platform(&self) -> &Platform {
+        self.platform.get_or_init(|| {
+            let Some(prefix) = &self.prefix else {
+                return Platform::default();
+            };
+            let framework = std::env::var_os(FRAMEWORK_ENV)
+                .filter(|f| !f.is_empty())
+                .map_or_else(|| prefix.system_framework(), PathBuf::from);
+            Platform::read(&framework)
+        })
     }
 
     /// Whether package `from` sees package `to` (`system::visibility`).
@@ -317,24 +338,15 @@ impl Packages {
     }
 }
 
-/// `dir/signatures`' signer lines, sorted.
-fn signers(dir: &Path) -> Vec<String> {
-    let mut out: Vec<String> = fs::read_to_string(dir.join("signatures"))
-        .unwrap_or_default()
-        .lines()
-        .filter(|l| l.starts_with("signer "))
-        .map(str::to_owned)
-        .collect();
-    out.sort();
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use prefix::microg;
     use system::index::PermissionDef;
 
     use super::*;
+
+    /// `PermissionInfo.PROTECTION_SIGNATURE`.
+    const SIGNATURE: u32 = 2;
 
     #[test]
     fn permissions() {
@@ -346,7 +358,7 @@ mod tests {
                 },
                 PermissionDef {
                     name: "d.SIG".into(),
-                    protection: PROTECTION_SIGNATURE,
+                    protection: SIGNATURE,
                 },
             ],
             ..Index::default()
@@ -375,6 +387,50 @@ mod tests {
         assert!(p.holds(10004, Some("d.SIG"), Some("none")));
         assert!(p.holds(SYSTEM_UID, Some("d.SIG"), None));
         assert!(!p.holds(4242, Some("d.NORMAL"), None));
+    }
+
+    /// The rule is `system::permissions`'; this checks the platform's table and the target
+    /// API reach it, and that runtime permissions take the user's answers.
+    #[test]
+    fn platform_and_runtime_permissions() {
+        let uses = |target_sdk| Index {
+            target_sdk,
+            uses: vec![
+                "android.permission.INTERNET".into(),
+                "android.permission.INSTALL_PACKAGES".into(),
+                "android.permission.WRITE_SETTINGS".into(),
+                "android.permission.CAMERA".into(),
+                "android.permission.X".into(),
+            ],
+            ..Index::default()
+        };
+        let p = Packages::of(vec![
+            Package::of("new", 10001, uses(35), &["signer k1"]),
+            Package::of("old", 10002, uses(22), &["signer k1"]),
+        ]);
+        // Without the platform's table, platform-looking names count as normal ones.
+        assert!(p.holds(10001, Some("android.permission.X"), None));
+        let p = Packages::of(p.all);
+        p.platform
+            .set(
+                [
+                    ("android.permission.INTERNET".into(), 0),
+                    ("android.permission.INSTALL_PACKAGES".into(), SIGNATURE),
+                    ("android.permission.WRITE_SETTINGS".into(), SIGNATURE | 0x80),
+                    ("android.permission.CAMERA".into(), 1),
+                ]
+                .into_iter()
+                .collect(),
+            )
+            .unwrap();
+        assert!(p.holds(10001, Some("android.permission.INTERNET"), None));
+        assert!(!p.holds(10001, Some("android.permission.INSTALL_PACKAGES"), None));
+        assert!(!p.holds(10002, Some("android.permission.INSTALL_PACKAGES"), None));
+        assert!(!p.holds(10001, Some("android.permission.WRITE_SETTINGS"), None));
+        assert!(p.holds(10002, Some("android.permission.WRITE_SETTINGS"), None));
+        assert!(!p.holds(10001, Some("android.permission.X"), None));
+        // Not answered yet: the default "new requests" answer (Allow privately) grants it.
+        assert!(p.holds(10001, Some("android.permission.CAMERA"), None));
     }
 
     /// The rule itself is `system::visibility`'s; this checks what the broker feeds it.
