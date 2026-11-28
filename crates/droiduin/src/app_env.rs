@@ -35,8 +35,6 @@ const PATH: &str = "/product/bin:/apex/com.android.runtime/bin:/apex/com.android
 
 /// Variables kept from the launcher's environment.
 const KEPT: [&str; 24] = [
-    "WAYLAND_DISPLAY",
-    "WAYLAND_SOCKET",
     "DISPLAY",
     "XDG_RUNTIME_DIR",
     "XDG_ACTIVATION_TOKEN",
@@ -57,15 +55,22 @@ const KEPT: [&str; 24] = [
     "PULSE_SERVER",
     "XCURSOR_THEME",
     "XCURSOR_SIZE",
+    "LD_LIBRARY_PATH",
+    "LD_PRELOAD",
     "RUST_BACKTRACE",
     "RUST_LOG",
 ];
 
-/// Prefixes of variables kept from the launcher's environment: Droiduin's own, locale
-/// categories, keyboard defaults and the GPU drivers' (Mesa, NVIDIA, the GL, EGL and Vulkan
-/// loaders), which `gpu_driver` and the user may set.
-const KEPT_PREFIXES: [&str; 13] = [
+/// Prefixes of variables kept from the launcher's environment: Droiduin's own, Wayland's
+/// (the display, `WAYLAND_DEBUG`), locale
+/// categories, keyboard defaults and the GPU and video drivers' (Mesa, NVIDIA, the GL, EGL
+/// and Vulkan loaders, VA-API, VDPAU, CUDA), which `gpu_driver` and the user may set. They
+/// decide which encoders open, so the media codec cache's key
+/// (`crate::ffmpeg::encoder_cache`) reads some, and must read them alike here and in the
+/// host's probe.
+const KEPT_PREFIXES: [&str; 19] = [
     "DROIDUIN_",
+    "WAYLAND_",
     "ANDROID_",
     "LC_",
     "XKB_",
@@ -77,7 +82,12 @@ const KEPT_PREFIXES: [&str; 13] = [
     "__EGL_",
     "VK_",
     "LIBGL_",
+    "EGL_",
+    "GBM_",
     "DRI_",
+    "LIBVA_",
+    "VDPAU_",
+    "CUDA_",
 ];
 
 /// Droiduin's variables that name host paths of the launcher's: not the app's to see.

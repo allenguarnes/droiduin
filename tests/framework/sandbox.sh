@@ -318,7 +318,11 @@ D/Sandbox: dbus allowed=reply refused=error:org.freedesktop.DBus.Error.ServiceUn
 DROIDUIN_NO_USERNS=1 leak_run "$t/run-leaks-host.log"
 leaks unsandboxed "$(grep -e '^D/Leaks: env ' -e '^D/Leaks: cwd ' -e '^D/Leaks: prop user\.' \
     -e '^D/Leaks: [a-z]* /proc/self/m' "$t/run-leaks-host.log" |
-    grep -v -e '^D/Leaks: env DROIDUIN_ROOT=' -e '^D/Leaks: env XDG_[A-Z]*_HOME=')"
+    grep -v -e '^D/Leaks: env DROIDUIN_ROOT=' -e '^D/Leaks: env XDG_[A-Z]*_HOME=' \
+        -e '^D/Leaks: env DBUS_SESSION_BUS_ADDRESS=' -e '^D/Leaks: env XDG_RUNTIME_DIR=' \
+        -e '^D/Leaks: env WAYLAND_DISPLAY=')"
+# (The bus, runtime dir and display are kept as given: on a desktop they are under /run/user,
+# here the test's own under target/.)
 grep -qx 'D/Leaks: cwd /' "$t/run-leaks-host.log" ||
     { echo "FAIL: unsandboxed leak probe: the working dir is not /" >&2; fail=1; }
 
