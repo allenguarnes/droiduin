@@ -2,8 +2,9 @@
 //! `FontCollection::itemize` decides on Android (AOSP `frameworks/minikin/libs/minikin/
 //! FontCollection.cpp`, `data/fonts/fonts.xml`), split into runs SkShaper shapes one by one.
 //!
-//! The requested font draws every character it has. Emoji (UTS #51) go to the host's emoji
-//! font ([`system::emoji_face`], NotoColorEmoji in `fonts.xml`):
+//! The requested font draws every character it has. Emoji (UTS #51) go to the emoji fonts
+//! ([`system::emoji_faces`]: NotoColorEmoji, then NotoColorEmojiFlags, as `fonts.xml` lists
+//! them), the first that has the character:
 //! - emoji presentation: `Emoji_Presentation` characters, any emoji followed by VS16 (U+FE0F),
 //!   and emoji sequences (ZWJ, skin-tone modifiers, keycaps, flags, tag sequences) go there
 //!   before the requested font, each sequence whole, so the font's ligature draws it as one
@@ -15,29 +16,35 @@
 //!   emoji out).
 //! - VS15 (U+FE0E) asks for text presentation: the emoji font is skipped.
 //!
-//! Everything else falls back per character through fontconfig as Skia's `FontMgrRunIterator`
-//! does (keep the current fallback font while it covers the text), with the answers cached per
-//! thread by character and style, so a repeated miss costs no query. Characters that need no
-//! glyph of their own (joiners, selectors, bidi controls) stay in the run they are in.
+//! Everything else keeps the current fallback font while it covers the text, else takes the
+//! bundled `fonts.xml` fallback chain's font for it ([`families::fallback`]: by the text's
+//! locales, so Han follows ja/ko/zh), synthesized to the requested style as minikin's
+//! `FontFakery` does, and only when no bundled font has it, fontconfig's. Answers are cached per
+//! thread by character, style and locales, so a repeated miss costs no lookup. Characters that
+//! need no glyph of their own (joiners, selectors, bidi controls) stay in the run they are in.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use skia_safe::font_style::{Slant, Weight, Width};
 use skia_safe::{Font, FontStyle, Typeface};
 
 use super::fonts::{self, FontKey};
-use super::icu;
-use super::system;
+use super::{families, icu, system};
 
 /// Fallback answers kept per thread before the cache starts over.
 const CACHE_LIMIT: usize = 4096;
 
-/// A fallback query: character, weight, width, slant.
-type Query = (u32, i32, i32, u8);
+/// A fallback query: character, weight, italic, and the locales (by address: they are
+/// interned).
+type Query = (u32, i32, bool, usize);
+
+/// A fallback face and the synthesis it needs: fake bold, fake italic.
+type Fallback = (Typeface, bool, bool);
 
 thread_local! {
-    /// fontconfig's fallback face per query; `None` for no face.
-    static FALLBACK: RefCell<HashMap<Query, Option<Typeface>>> = RefCell::new(HashMap::new());
+    /// The fallback face per query; `None` for no face.
+    static FALLBACK: RefCell<HashMap<Query, Option<Fallback>>> = RefCell::new(HashMap::new());
 }
 
 const VS15: char = '\u{FE0E}';
@@ -49,16 +56,25 @@ const KEYCAP: char = '\u{20E3}';
 #[derive(Clone, Copy, PartialEq)]
 enum Source {
     Requested,
-    Emoji,
+    /// An emoji font, by index.
+    Emoji(usize),
     /// The current fallback font, by face id.
     Fallback(u32),
 }
 
 /// Splits `text` into font runs, appended to `out` as (end byte offset, font), adjacent runs
-/// of the same face merged. `font` is `key`'s font, the requested one.
-pub(super) fn itemize(text: &str, key: FontKey, font: &Font, out: &mut Vec<(usize, Font)>) {
-    // The emoji font at `key`'s size, looked up on the first emoji.
-    let mut emoji: Option<Option<Font>> = None;
+/// of the same face merged. `font` is `key`'s font, the requested one; `locales` the text's.
+pub(super) fn itemize(
+    text: &str,
+    key: FontKey,
+    font: &Font,
+    locales: &[Box<str>],
+    out: &mut Vec<(usize, Font)>,
+) {
+    // The emoji fonts at `key`'s size, looked up on the first emoji.
+    let mut emoji: Option<Vec<Font>> = None;
+    // The requested style, looked up on the first character the font lacks.
+    let mut style = None;
     // The last fallback font, kept while it covers the text.
     let mut current: Option<(u32, Font)> = None;
     // The run being built: its source and font.
@@ -70,10 +86,15 @@ pub(super) fn itemize(text: &str, key: FontKey, font: &Font, out: &mut Vec<(usiz
         let c = rest.chars().next().unwrap_or_default();
         let (len, seq) = cluster(rest);
 
+        let mut pick = |current: &mut _| {
+            let style =
+                || *style.get_or_insert_with(|| fonts::style(key.typeface).unwrap_or((400, false)));
+            pick(c, font, style, locales, current)
+        };
         let chosen = if needs_no_glyph(c) {
             None
         } else if !may_be_emoji(c) {
-            Some(pick(c, font, &mut current))
+            Some(pick(&mut current))
         } else {
             let selector = rest[c.len_utf8()..len].chars().next();
             let text_style = selector == Some(VS15);
@@ -81,11 +102,11 @@ pub(super) fn itemize(text: &str, key: FontKey, font: &Font, out: &mut Vec<(usiz
                 !text_style && (seq || selector == Some(VS16) || icu::is_emoji_presentation(c));
             let has = |f: &Font| f.unichar_to_glyph(c as i32) != 0;
             let to_emoji = (presentation || (!text_style && !has(font)))
-                && emoji_font(&mut emoji, key).is_some_and(has);
-            Some(if to_emoji {
-                Source::Emoji
-            } else {
-                pick(c, font, &mut current)
+                .then(|| emoji_fonts(&mut emoji, key).iter().position(has))
+                .flatten();
+            Some(match to_emoji {
+                Some(i) => Source::Emoji(i),
+                None => pick(&mut current),
             })
         };
 
@@ -97,7 +118,10 @@ pub(super) fn itemize(text: &str, key: FontKey, font: &Font, out: &mut Vec<(usiz
         if run.as_ref().is_none_or(|r| r.0 != source) {
             let f = match source {
                 Source::Requested => font.clone(),
-                Source::Emoji => emoji.clone().flatten().unwrap_or_else(|| font.clone()),
+                Source::Emoji(i) => emoji
+                    .as_ref()
+                    .and_then(|e| e.get(i).cloned())
+                    .unwrap_or_else(|| font.clone()),
                 Source::Fallback(_) => current
                     .as_ref()
                     .map_or_else(|| font.clone(), |c| c.1.clone()),
@@ -113,22 +137,31 @@ pub(super) fn itemize(text: &str, key: FontKey, font: &Font, out: &mut Vec<(usiz
     }
 }
 
-/// The emoji font at `key`'s size, from `slot` or looked up into it.
-fn emoji_font(slot: &mut Option<Option<Font>>, key: FontKey) -> Option<&Font> {
+/// The emoji fonts at `key`'s size, from `slot` or looked up into it.
+fn emoji_fonts(slot: &mut Option<Vec<Font>>, key: FontKey) -> &[Font] {
     slot.get_or_insert_with(|| {
-        let id = system::emoji_face()?;
-        fonts::font(FontKey {
-            typeface: id,
-            ..key
-        })
+        system::emoji_faces()
+            .iter()
+            .filter_map(|&id| {
+                fonts::font(FontKey {
+                    typeface: id,
+                    ..key
+                })
+            })
+            .collect()
     })
-    .as_ref()
 }
 
-/// The font for non-emoji `c` (or an emoji not sent to the emoji font): the requested font if
-/// it has it, else the current fallback font if that has it, else fontconfig's (cached, and
-/// made current), else the requested font.
-fn pick(c: char, font: &Font, current: &mut Option<(u32, Font)>) -> Source {
+/// The font for non-emoji `c` (or an emoji not sent to an emoji font): the requested font if
+/// it has it, else the current fallback font if that has it, else the fallback chain's (cached,
+/// and made current) synthesized to `style` (weight, italic), else the requested font.
+fn pick(
+    c: char,
+    font: &Font,
+    style: impl FnOnce() -> (i32, bool),
+    locales: &[Box<str>],
+    current: &mut Option<(u32, Font)>,
+) -> Source {
     let u = c as i32;
     if font.unichar_to_glyph(u) != 0 {
         return Source::Requested;
@@ -138,24 +171,27 @@ fn pick(c: char, font: &Font, current: &mut Option<(u32, Font)>) -> Source {
     {
         return Source::Fallback(*id);
     }
-    let Some(tf) = fallback_face(c, font.typeface().font_style()) else {
+    let Some((tf, fake_bold, fake_italic)) = fallback_face(c, style(), locales) else {
         return Source::Requested;
     };
     let id = tf.unique_id();
     let mut f = font.clone();
     f.set_typeface(tf);
+    fonts::set_hinting(&mut f);
+    if fake_bold {
+        f.set_embolden(true);
+    }
+    if fake_italic {
+        f.set_skew_x(f.skew_x() + fonts::FAKE_ITALIC_SKEW);
+    }
     *current = Some((id, f));
     Source::Fallback(id)
 }
 
-/// fontconfig's face for `c` at `style`, cached per thread.
-fn fallback_face(c: char, style: FontStyle) -> Option<Typeface> {
-    let key = (
-        c as u32,
-        *style.weight(),
-        *style.width(),
-        style.slant() as u8,
-    );
+/// The fallback face for `c` in `style` (weight, italic) with `locales`, cached per thread: the
+/// bundled chain's, else fontconfig's.
+fn fallback_face(c: char, style: (i32, bool), locales: &[Box<str>]) -> Option<Fallback> {
+    let key = (c as u32, style.0, style.1, locales.as_ptr() as usize);
     FALLBACK.with_borrow_mut(|cache| {
         if let Some(tf) = cache.get(&key) {
             return tf.clone();
@@ -163,9 +199,23 @@ fn fallback_face(c: char, style: FontStyle) -> Option<Typeface> {
         if cache.len() >= CACHE_LIMIT {
             cache.clear();
         }
-        let tf = fonts::mgr().match_family_style_character("", style, &[], c as i32);
-        cache.insert(key, tf.clone());
-        tf
+        let (weight, italic) = style;
+        let found = match families::fallback(c, weight, italic, locales) {
+            Some((tf, w, i)) => Some((tf, weight >= 600 && weight - w >= 200, italic && !i)),
+            None => {
+                let slant = if italic {
+                    Slant::Italic
+                } else {
+                    Slant::Upright
+                };
+                let style = FontStyle::new(Weight::from(weight), Width::NORMAL, slant);
+                fonts::mgr()
+                    .match_family_style_character("", style, &[], c as i32)
+                    .map(|tf| (tf, false, false))
+            }
+        };
+        cache.insert(key, found.clone());
+        found
     })
 }
 

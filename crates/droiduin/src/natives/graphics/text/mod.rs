@@ -7,6 +7,7 @@
 //! into a reused per-thread buffer.
 
 mod fallback;
+mod families;
 pub(crate) mod fonts;
 mod icu;
 mod shape;
@@ -58,7 +59,11 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             m!("nExtent", "([CIIIIFFFIFI[F)Z", extent),
             m!("nTextPath", "([CIIIIFFFIFIFF)[B", text_path),
             m!("nMetrics", "(IFFFI[F)V", metrics),
-            m!("nFeatures", "(Ljava/lang/String;)I", features),
+            m!(
+                "nTextStyle",
+                "(Ljava/lang/String;Ljava/lang/String;F)I",
+                text_style
+            ),
             m!("nVariation", "(I[I[F)I", variation),
             m!("nGlyphs", "([CIIIIFFFIFI)[I", glyphs),
         ],
@@ -251,6 +256,7 @@ extern "system" fn break_text<'l>(
     n as jint
 }
 
+/// `out[0..4]`: the ink bounds of the shaped run; `out[4]`: its cluster count.
 #[allow(clippy::too_many_arguments)]
 extern "system" fn bounds<'l>(
     mut env: JNIEnv<'l>,
@@ -276,11 +282,13 @@ extern "system" fn bounds<'l>(
     };
     let r = s.ink_bounds();
     let r = if r.is_empty() { Rect::default() } else { r };
-    let _ = env.set_float_array_region(&out, 0, &[r.left, r.top, r.right, r.bottom]);
+    let clusters = s.cluster_start.iter().filter(|&&c| c).count() as f32;
+    let _ = env.set_float_array_region(&out, 0, &[r.left, r.top, r.right, r.bottom, clusters]);
 }
 
 /// `out[0..2]`: the lowest ascent and the highest descent over every font the shaped run
-/// uses, fallback fonts included (minikin's font extent). False when the run has no glyphs.
+/// uses at the layout size, fallback fonts included (minikin's font extent). False when the run
+/// has no glyphs.
 extern "system" fn extent<'l>(
     mut env: JNIEnv<'l>,
     _: JClass<'l>,
@@ -303,15 +311,9 @@ extern "system" fn extent<'l>(
     let Some(s) = shaped(&mut env, &text, start, count, st) else {
         return 0;
     };
-    let (mut ascent, mut descent) = (f32::INFINITY, f32::NEG_INFINITY);
-    for r in &s.runs {
-        let (_, m) = r.font.metrics();
-        ascent = ascent.min(m.ascent);
-        descent = descent.max(m.descent);
-    }
-    if s.runs.is_empty() {
+    let Some((ascent, descent)) = s.extent() else {
         return 0;
-    }
+    };
     let _ = env.set_float_array_region(&out, 0, &[ascent, descent]);
     1
 }
@@ -344,12 +346,8 @@ extern "system" fn glyphs<'l>(
     };
     let n = s.glyphs.len();
     let mut out: Vec<jint> = Vec::with_capacity(5 + 2 * s.runs.len() + 4 * n);
-    let (mut ascent, mut descent) = (0f32, 0f32);
-    for r in &s.runs {
-        let (_, m) = r.font.metrics();
-        ascent = ascent.min(m.ascent);
-        descent = descent.max(m.descent);
-    }
+    let (ascent, descent) = s.extent().unwrap_or_default();
+    let (ascent, descent) = (ascent.min(0.0), descent.max(0.0));
     let bits = |f: f32| f.to_bits() as jint;
     out.extend([
         n as jint,
@@ -563,14 +561,23 @@ extern "system" fn variation<'l>(
         .unwrap_or(-1)
 }
 
-extern "system" fn features<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, settings: JString<'l>) -> jint {
-    if settings.is_null() {
-        return 0;
-    }
-    match env.get_string(&settings) {
-        Ok(s) => shape::features_id(&String::from(s)),
-        Err(_) => 0,
-    }
+/// `Paint.nTextStyle`: the id of the text style extras (`font-feature-settings`, comma-separated
+/// locale tags, word spacing in px; [`shape::extras_id`]), 0 for none. Null strings are empty.
+extern "system" fn text_style<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    features: JString<'l>,
+    locales: JString<'l>,
+    word_spacing: jfloat,
+) -> jint {
+    let mut read = |s: &JString| -> String {
+        if s.is_null() {
+            return String::new();
+        }
+        env.get_string(s).map(String::from).unwrap_or_default()
+    };
+    let (features, locales) = (read(&features), read(&locales));
+    shape::extras_id(&features, &locales, word_spacing)
 }
 
 extern "system" fn typeface_create<'l>(

@@ -3,18 +3,18 @@
 //! `frameworks/base/graphics/java/android/graphics/fonts/SystemFonts.java` builds it from
 //! `fonts.xml`.
 //!
-//! On Droiduin those are the bundled fonts ([`fonts`]: Roboto at every `fonts.xml` weight and
-//! slant, normal and condensed, and Droid Sans Mono) plus the host files fontconfig picks for
-//! the other `fonts.xml` families (`serif`, and the named fonts behind `casual`, `cursive`, ...
-//! when the host has them) and for the scripts `fonts.xml` lists fallbacks for (CJK per locale,
-//! Arabic, Hebrew, Indic, ...), each tagged with that fallback's locale, and the color emoji
-//! font shaping falls back to ([`emoji_face`]). Never every
-//! host font: apps see a standard set, as on a device (the full host list is a fingerprint and
-//! can be thousands of files).
+//! On Droiduin those are the bundled fonts: Roboto at every `fonts.xml` weight and slant,
+//! normal and condensed, Droid Sans Mono, and the other named families and the whole fallback
+//! chain ([`families`]), each fallback tagged with its `fonts.xml` locales. Without the bundled
+//! fallback fonts, the host files fontconfig picks stand in for the named families (`serif`, and
+//! the named fonts behind `casual`, `cursive`, ... when the host has them), for the scripts
+//! `fonts.xml` lists fallbacks for (CJK per locale, Arabic, Hebrew, Indic, ...) and for the
+//! color emoji font ([`emoji_faces`]). Never every host font: apps see a standard set, as on a
+//! device (the full host list is a fingerprint and can be thousands of files).
 //!
 //! fontconfig is called directly (`dlopen`, the library Skia already loaded): Skia's
 //! fontconfig faces don't expose their file, which `Font.getFile` needs. The set is built once
-//! per process, on first use (~70 fontconfig matches).
+//! per process, on first use (opening every bundled face, or ~70 fontconfig matches).
 //!
 //! The NDK's `AFontMatcher_match` picks from the same set ([`match_run`]), as Minikin's
 //! itemization picks a font for the first run of a text: the family's font when it covers the
@@ -27,7 +27,7 @@ use std::sync::OnceLock;
 
 use libloading::Library;
 
-use super::fonts;
+use super::{families, fonts};
 
 /// A font of the set: a table face id, the `fonts.xml` family it stands for (none for a
 /// fallback font), and the `fonts.xml` locale of its fallback family.
@@ -67,17 +67,27 @@ const FALLBACKS: [(&str, &str, u32); 25] = [
     ("ko", "ko", 0xAC00),
 ];
 
-/// The host's emoji font as a table face id, found once per process: fontconfig's color emoji
-/// font (`emoji:color=true`, as `fonts.xml` lists NotoColorEmoji), else the best match of the
-/// `emoji` generic family; either must cover U+1F600.
-pub(crate) fn emoji_face() -> Option<i32> {
-    static FACE: OnceLock<Option<i32>> = OnceLock::new();
-    *FACE.get_or_init(|| {
-        let fc = Fc::get()?;
-        let m = ["emoji:color=true:charset=1f600", "emoji:charset=1f600"]
-            .into_iter()
-            .find_map(|q| fc.find(q, Some(0x1F600)))?;
-        fonts::file_face(&m.file, m.index, None)
+/// The color emoji fonts as table face ids, in fallback order, found once per process: the
+/// bundled NotoColorEmoji and NotoColorEmojiFlags, else fontconfig's color emoji font
+/// (`emoji:color=true`), else the best match of the `emoji` generic family covering U+1F600.
+pub(crate) fn emoji_faces() -> &'static [i32] {
+    static FACES: OnceLock<Vec<i32>> = OnceLock::new();
+    FACES.get_or_init(|| {
+        let bundled: Vec<i32> = families::emoji()
+            .filter_map(|def| fonts::file_face(&fonts::bundled_path(def.file)?, def.index, None))
+            .collect();
+        if !bundled.is_empty() {
+            return bundled;
+        }
+        (|| {
+            let fc = Fc::get()?;
+            let m = ["emoji:color=true:charset=1f600", "emoji:charset=1f600"]
+                .into_iter()
+                .find_map(|q| fc.find(q, Some(0x1F600)))?;
+            fonts::file_face(&m.file, m.index, None)
+        })()
+        .into_iter()
+        .collect()
     })
 }
 
@@ -99,6 +109,28 @@ fn build() -> Vec<SystemFont> {
         }
     }
     bundled &= push_bundled(&mut set, "monospace", 400, false);
+    if bundled && families::bundled() {
+        // The rest of fonts.xml, in order; a variable file once per weight it serves.
+        let mut seen: Vec<(&str, u32, i32, bool)> = Vec::new();
+        for (family, langs, defs) in families::all() {
+            for def in defs {
+                let key = (def.file, def.index, def.weight, def.italic);
+                if seen.contains(&key) {
+                    continue;
+                }
+                seen.push(key);
+                let style = Some((def.weight, def.italic));
+                let Some(path) = fonts::bundled_path(def.file) else {
+                    continue;
+                };
+                if let Some(id) = fonts::file_face(&path, def.index, style) {
+                    let locale = (!langs.is_empty()).then_some(langs);
+                    set.push(SystemFont { id, family, locale });
+                }
+            }
+        }
+        return set;
+    }
     let Some(fc) = Fc::get() else {
         return set;
     };
@@ -155,7 +187,7 @@ fn build() -> Vec<SystemFont> {
             }
         }
     }
-    if let Some(id) = emoji_face() {
+    for &id in emoji_faces() {
         set.push(SystemFont {
             id,
             family: None,
@@ -278,7 +310,10 @@ fn fallback(
     for tag in locales.split(',').map(str::trim).filter(|t| !t.is_empty()) {
         let found = closest(
             fallbacks()
-                .filter(|f| f.locale.is_some_and(|l| same_language(l, tag)))
+                .filter(|f| {
+                    f.locale
+                        .is_some_and(|l| l.split(',').any(|l| families::same_language(l, tag)))
+                })
                 .filter(covering),
             weight,
             italic,
@@ -289,29 +324,6 @@ fn fallback(
     }
     closest(fallbacks().filter(covering), weight, italic)
         .or_else(|| closest(set.iter().filter(covering), weight, italic))
-}
-
-/// Whether a font's `fonts.xml` locale serves language tag `tag`: same language, and for
-/// Chinese the same script (Traditional for Taiwan, Hong Kong and Macau).
-fn same_language(locale: &str, tag: &str) -> bool {
-    let lang = |t: &str| {
-        t.split(['-', '_'])
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase()
-    };
-    if lang(locale) != lang(tag) {
-        return false;
-    }
-    if lang(tag) != "zh" {
-        return true;
-    }
-    let traditional = |t: &str| {
-        t.split(['-', '_'])
-            .skip(1)
-            .any(|s| ["hant", "tw", "hk", "mo"].contains(&s.to_ascii_lowercase().as_str()))
-    };
-    traditional(locale) == traditional(tag)
 }
 
 /// The font of `fonts` closest to `weight`/`italic` (slant first, then weight).

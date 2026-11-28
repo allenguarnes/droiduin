@@ -2,11 +2,12 @@
 //!
 //! Family names map as in AOSP `frameworks/base/data/fonts/fonts.xml`: `sans-serif` and its
 //! aliases go to the variable Roboto at the exact requested weight and slant (`wdth` 100, or 75
-//! for `sans-serif-condensed`), `monospace` to Droid Sans Mono, and `serif` (Noto Serif is OFL,
-//! so not bundled) and unknown families to the system font manager (fontconfig). The bundled
-//! files load from the directory [`set_dir`] names (`target/framework/fonts`, the
-//! `droiduin.fonts` property); without it every family comes from fontconfig. Scripts the face
-//! lacks fall back to fontconfig at shaping time (`fallback`).
+//! for `sans-serif-condensed`), `monospace` to Droid Sans Mono, `serif` and the other named
+//! families (`serif-monospace`, `casual`, `cursive`, ... and their aliases) to their bundled
+//! `fonts.xml` fonts ([`families`]), and unknown families to the system font manager
+//! (fontconfig). The bundled files load from the directory [`set_dir`] names
+//! (`target/framework/fonts`, the `droiduin.fonts` property); without them every family comes
+//! from fontconfig. Characters the face lacks fall back at shaping time (`fallback`).
 //!
 //! Font files an app loads (`Typeface.createFromAsset`, `Font.Builder`, ...) become faces of
 //! their own ([`typeface_from_data`]), once per file: loading the same bytes again reuses the
@@ -36,17 +37,25 @@ use skia_safe::{
     Data, Font, FontArguments, FontHinting, FontMgr, FontStyle, FourByteTag, Typeface,
 };
 
+use super::families::{self, FontDef};
+
 // android.graphics.Paint flags that change glyphs or metrics.
 pub(super) const ANTI_ALIAS: i32 = 1;
 pub(super) const FAKE_BOLD: i32 = 32;
 const LINEAR_TEXT: i32 = 64;
-const FONT_FLAGS: i32 = ANTI_ALIAS | FAKE_BOLD | LINEAR_TEXT;
+const SUBPIXEL_TEXT: i32 = 128;
+const EMBEDDED_BITMAP_TEXT: i32 = 1024;
+const FONT_FLAGS: i32 = ANTI_ALIAS | FAKE_BOLD | LINEAR_TEXT | SUBPIXEL_TEXT | EMBEDDED_BITMAP_TEXT;
 
 /// Font cache entries per thread; a UI uses a few text styles at a time.
 const FONT_CACHE: usize = 8;
 
+/// Android's Skia emboldens fake bold outlines by size / 34 (`SK_OUTLINE_EMBOLDEN_DIVISOR` in
+/// AOSP's build; the host's Skia uses 24).
+pub(crate) const EMBOLDEN_DIVISOR: f32 = 34.0;
+
 /// Skew of a synthesized italic (Skia's and minikin's fake italic).
-const FAKE_ITALIC_SKEW: f32 = -0.25;
+pub(super) const FAKE_ITALIC_SKEW: f32 = -0.25;
 
 static DIR: OnceLock<PathBuf> = OnceLock::new();
 
@@ -59,6 +68,11 @@ pub(crate) fn set_dir(dir: PathBuf) {
     if DIR.set(dir).is_ok() {
         std::thread::spawn(|| drop(table()));
     }
+}
+
+/// The path of bundled font file `file`, if it is there.
+pub(crate) fn bundled_path(file: &str) -> Option<PathBuf> {
+    Some(dir()?.join(file)).filter(|p| p.is_file())
 }
 
 fn dir() -> Option<&'static PathBuf> {
@@ -173,12 +187,14 @@ enum Family<'a> {
         width: f32,
     },
     Mono,
+    /// A bundled `fonts.xml` family.
+    Bundled(&'static [FontDef]),
     /// A fontconfig family name.
     System(&'a str),
 }
 
-/// `fonts.xml` families of one named font (AOSP ships it, Droiduin doesn't): that font when the
-/// host has it, else the default (Roboto).
+/// `fonts.xml` families of one named font, as fontconfig names them, for when the bundled fonts
+/// are missing: that font when the host has it, else the default (Roboto).
 pub(super) const NAMED: [(&str, &str); 5] = [
     ("casual", "Coming Soon"),
     ("cursive", "Dancing Script"),
@@ -192,6 +208,7 @@ pub(super) const NAMED: [(&str, &str); 5] = [
 fn family(name: &str) -> Family<'_> {
     const SANS: &[&str] = &["sans-serif", "arial", "helvetica", "tahoma", "verdana"];
     const MONO: &[&str] = &["monospace", "sans-serif-monospace", "monaco"];
+    const SERIF_MONO: &[&str] = &["serif-monospace", "courier", "courier new"];
     const SERIF: &[&str] = &[
         "serif",
         "serif-bold",
@@ -211,12 +228,22 @@ fn family(name: &str) -> Family<'_> {
         Family::Sans { width: 75.0 }
     } else if is(MONO) {
         Family::Mono
-    } else if is(SERIF) {
-        Family::System("serif")
-    } else if let Some((_, font)) = NAMED.iter().find(|f| f.0.eq_ignore_ascii_case(name)) {
-        Family::System(font)
     } else {
-        Family::System(name)
+        let name = if is(SERIF) {
+            "serif"
+        } else if is(SERIF_MONO) {
+            "serif-monospace"
+        } else {
+            name
+        };
+        match families::named(name) {
+            Some(fonts) if families::bundled() => Family::Bundled(fonts),
+            _ if name == "serif" => Family::System("serif"),
+            _ => match NAMED.iter().find(|f| f.0.eq_ignore_ascii_case(name)) {
+                Some((_, font)) => Family::System(font),
+                None => Family::System(name),
+            },
+        }
     }
 }
 
@@ -304,6 +331,18 @@ impl Table {
         let (typeface, file) = match family(name) {
             Family::Sans { width } => (roboto(width), bundled("Roboto-Regular.ttf")),
             Family::Mono => (self.mono.clone(), bundled("DroidSansMono.ttf")),
+            Family::Bundled(fonts) => {
+                // The family's closest font, synthesized as minikin does for the rest.
+                let def = families::closest(fonts, weight, italic);
+                return Some(Face {
+                    weight,
+                    italic,
+                    typeface: families::open(def)?,
+                    fake_bold: weight >= 600 && weight - def.weight >= 200,
+                    fake_italic: italic && !def.italic,
+                    file: bundled_path(def.file),
+                });
+            }
             Family::System(query) => {
                 let slant = if italic {
                     Slant::Italic
@@ -636,6 +675,13 @@ pub(crate) fn face_info(id: i32) -> Option<FaceInfo> {
     })
 }
 
+/// The style table entry `id` stands for (weight, italic), synthesis included.
+pub(crate) fn style(id: i32) -> Option<(i32, bool)> {
+    let t = table();
+    let f = t.faces.get(usize::try_from(id).ok()?)?;
+    Some((f.weight, f.italic))
+}
+
 /// The Skia face of table entry `id`.
 pub(crate) fn typeface(id: i32) -> Option<Typeface> {
     Some(
@@ -711,15 +757,14 @@ pub(crate) fn font(key: FontKey) -> Option<Font> {
             .set_skew_x(skew)
             .set_embolden(key.flags & FAKE_BOLD != 0 || fake_bold)
             .set_linear_metrics(key.flags & LINEAR_TEXT != 0)
-            // Fractional advances and positions, as Android measures (SkShaper rounds a
-            // non-subpixel font's advances); slight hinting is y-only, so it keeps them.
-            .set_subpixel(true)
-            .set_hinting(FontHinting::Slight)
+            .set_subpixel(key.flags & SUBPIXEL_TEXT != 0)
+            .set_embedded_bitmaps(key.flags & EMBEDDED_BITMAP_TEXT != 0)
             .set_edging(if key.flags & ANTI_ALIAS != 0 {
                 Edging::AntiAlias
             } else {
                 Edging::Alias
             });
+        set_hinting(&mut f);
         if fonts.len() < FONT_CACHE {
             fonts.push((key, f.clone()));
         } else {
@@ -727,6 +772,134 @@ pub(crate) fn font(key: FontKey) -> Option<Font> {
             *next = (*next + 1) % FONT_CACHE;
         }
         Some(f)
+    })
+}
+
+/// Sets `font`'s hinting as Android's Skia hints its face: normal hinting with FreeType's
+/// autohinter off (`FT_LOAD_NO_AUTOHINT`), so TrueType fonts without hinting bytecode (Roboto
+/// and most of `fonts.xml`) draw unhinted, as `None` draws them here (the host's Skia would
+/// autohint them), while bytecode-hinted and CFF fonts hint natively, as `Normal` does. Hinted
+/// advances are rounded after shaping ([`hinted_advance`]).
+pub(crate) fn set_hinting(font: &mut Font) {
+    let tf = font.typeface();
+    let has = |tag: &[u8; 4]| {
+        tf.get_table_size(u32::from_be_bytes(*tag))
+            .is_some_and(|n| n > 0)
+    };
+    let native = has(b"fpgm") || has(b"prep") || has(b"CFF ") || has(b"CFF2");
+    font.set_hinting(if native {
+        FontHinting::Normal
+    } else {
+        FontHinting::None
+    });
+}
+
+/// The size text lays out at (hwui's `MinikinUtils::prepareMinikinPaint`): the paint's size for
+/// linear text, else truncated to whole pixels. Shaping, kerning, letter spacing, glyph bounds
+/// and the font extent use it; drawing and font metrics use the paint's own size.
+pub(crate) fn layout_size(key: &FontKey) -> f32 {
+    if key.flags & LINEAR_TEXT != 0 {
+        key.size
+    } else {
+        key.size.trunc()
+    }
+}
+
+/// Unhinted glyph widths per font state, per thread: a Skia width lookup costs a strike lookup
+/// per call, and shaping asks for every run. Entries hold the widths found so far by glyph id
+/// (NaN for not yet).
+struct Widths {
+    /// Typeface id and the bits of size, scale X and embolden.
+    key: (u32, u32, u32, bool),
+    widths: Vec<f32>,
+}
+
+/// Fonts whose widths are kept per thread.
+const WIDTHS_CACHE: usize = 8;
+
+thread_local! {
+    static WIDTHS: RefCell<(Vec<Widths>, usize)> = const { RefCell::new((Vec::new(), 0)) };
+}
+
+/// `font`'s widths of `glyphs` into `out`, as `Font::get_widths` gives them, from the
+/// per-thread cache where known.
+pub(crate) fn widths(font: &Font, glyphs: &[skia_safe::GlyphId], out: &mut [f32]) {
+    let key = (
+        font.typeface().unique_id(),
+        font.size().to_bits(),
+        font.scale_x().to_bits(),
+        font.is_embolden(),
+    );
+    WIDTHS.with_borrow_mut(|(cache, next)| {
+        let i = match cache.iter().position(|w| w.key == key) {
+            Some(i) => i,
+            None => {
+                let entry = Widths {
+                    key,
+                    widths: Vec::new(),
+                };
+                if cache.len() < WIDTHS_CACHE {
+                    cache.push(entry);
+                    cache.len() - 1
+                } else {
+                    let i = *next;
+                    cache[i] = entry;
+                    *next = (i + 1) % WIDTHS_CACHE;
+                    i
+                }
+            }
+        };
+        let table = &mut cache[i].widths;
+        let mut missing = false;
+        for (o, &g) in out.iter_mut().zip(glyphs) {
+            *o = table.get(g as usize).copied().unwrap_or(f32::NAN);
+            missing |= o.is_nan();
+        }
+        if missing {
+            font.get_widths(glyphs, out);
+            let max = glyphs.iter().copied().max().unwrap_or(0) as usize;
+            if table.len() <= max {
+                table.resize(max + 1, f32::NAN);
+            }
+            for (&g, &w) in glyphs.iter().zip(out.iter()) {
+                table[g as usize] = w;
+            }
+        }
+    });
+}
+
+/// Whether `font`'s advances are hinted on Android (normal hinting, as a paint has unless it
+/// sets linear text or `HINTING_OFF`): whole pixels, [`hinted_advance`] of the unhinted ones.
+/// Color bitmap fonts (emoji) keep HarfBuzz's own advances, as minikin takes them.
+pub(crate) fn hints(font: &Font) -> bool {
+    !font.is_linear_metrics() && !is_color_bitmap(&font.typeface())
+}
+
+/// FreeType's hinted advance from an unhinted `width` at a whole-pixel size: the 26.6 value
+/// rounded to whole pixels (`FT_PIX_ROUND`), so 18.5 px becomes 19. Android's fonts carry no
+/// hinting bytecode, so this is all hinting changes.
+pub(crate) fn hinted_advance(width: f32) -> f32 {
+    ((width * 64.0).round() + 32.0).div_euclid(64.0).max(0.0)
+}
+
+/// Whether `typeface` has color bitmap glyphs (a `CBDT` table, as minikin checks), remembered
+/// per thread: shaping asks for every run, and a table lookup goes through FreeType.
+fn is_color_bitmap(typeface: &Typeface) -> bool {
+    thread_local! {
+        static SEEN: RefCell<Vec<(u32, bool)>> = const { RefCell::new(Vec::new()) };
+    }
+    let id = typeface.unique_id();
+    SEEN.with_borrow_mut(|seen| {
+        if let Some(&(_, c)) = seen.iter().find(|s| s.0 == id) {
+            return c;
+        }
+        let tag = u32::from_be_bytes(*b"CBDT");
+        let c = typeface.get_table_size(tag).is_some_and(|n| n > 0);
+        if seen.len() >= 64 {
+            seen.clear();
+        }
+        seen.push((id, c));
+        c
     })
 }
 
@@ -745,9 +918,16 @@ pub(super) mod tests {
         assert_eq!(family("Arial"), Family::Sans { width: 100.0 });
         assert_eq!(family("sans-serif-condensed"), Family::Sans { width: 75.0 });
         assert_eq!(family("monospace"), Family::Mono);
-        assert_eq!(family("georgia"), Family::System("serif"));
         assert_eq!(family("Cantarell"), Family::System("Cantarell"));
-        assert_eq!(family("casual"), Family::System("Coming Soon"));
+        if families::bundled() {
+            let named = |n| Family::Bundled(families::named(n).unwrap());
+            assert_eq!(family("georgia"), named("serif"));
+            assert_eq!(family("casual"), named("casual"));
+            assert_eq!(family("Courier New"), named("serif-monospace"));
+        } else {
+            assert_eq!(family("georgia"), Family::System("serif"));
+            assert_eq!(family("casual"), Family::System("Coming Soon"));
+        }
     }
 
     #[test]
@@ -783,6 +963,29 @@ pub(super) mod tests {
             Some(condensed)
         );
         assert_eq!(typeface_id("sans-serif", 700, false), Some(1));
+        // Roboto's bold is a variable instance at wght 700: not synthesized on top.
+        assert!(!table().faces[1].fake_bold);
+        assert_eq!(hinted_advance(18.497), 19.0);
+        assert_eq!(hinted_advance(18.49), 18.0);
+        // 'n' (1131 units) at 19 px: 671.53 / 64 px rounds up, as on Android.
+        let key = FontKey {
+            typeface: 0,
+            size: 19.2,
+            scale_x: 1.0,
+            skew_x: 0.0,
+            flags: ANTI_ALIAS,
+        };
+        let f = font(FontKey {
+            size: layout_size(&key),
+            ..key
+        })
+        .unwrap();
+        assert!(hints(&f));
+        let n = f.unichar_to_glyph('n' as i32);
+        let mut w = [0.0];
+        f.get_widths(&[n], &mut w);
+        assert_eq!(hinted_advance(w[0]), 11.0);
+        assert_eq!(hinted_advance(0.2), 0.0);
         // Mono has no bold face: synthesized.
         let mono_bold = typeface_id("monospace", 700, false).unwrap();
         assert!(table().faces[mono_bold as usize].fake_bold);

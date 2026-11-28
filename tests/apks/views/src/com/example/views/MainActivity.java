@@ -322,7 +322,8 @@ public class MainActivity extends Activity {
         int px = lines.getLineHeight();
         lines.setLineHeight(android.util.TypedValue.COMPLEX_UNIT_DIP, 30);
         int dip = lines.getLineHeight();
-        // Letter spacing in ems reaches the paint: 0.5 em at 20 px adds 10 px per letter.
+        // Letter spacing in ems reaches the paint: 0.5 em at 20 px adds 10 px per letter,
+        // less the half spacing outside the first and last (measureText measures a line).
         float plain = lines.getPaint().measureText("abc");
         lines.setLetterSpacing(0.5f);
         long spaced = Math.round(lines.getPaint().measureText("abc") - plain);

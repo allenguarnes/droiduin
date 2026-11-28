@@ -127,11 +127,12 @@ public class Probe {
     }
 }
 EOF
-# The dialog card (white) is centered: x 26..393, y 368..532; its title at (51,393). The
+# The dialog card (white) is centered: x 26..393, y 368..532; its title's "T" stem at
+# (55,400) (the bar above it is unhinted, as Android draws Roboto, so it spans two rows). The
 # Activity around it is dimmed by the theme's 0.6 (#fafafa to #646464). The card casts its
 # window's 16 dp elevation shadow (darker below it), inside the window's 16 dp inset (y to
 # 548) and past it, in the surface insets (y 552).
-java "$root/Probe.java" "$root/dialog-headless.png" 60 380 "#ffffff" 4 51 393 "#212121" 40 \
+java "$root/Probe.java" "$root/dialog-headless.png" 60 380 "#ffffff" 4 55 400 "#212121" 40 \
     300 600 "#646464" 4 210 540 "#525252" 3 210 552 "#595959" 2 ||
     fail "headless dialog snapshot" "$root/headless.log"
 
@@ -155,7 +156,7 @@ wait-log "^D/Popup: dialog shown"
 wait 1000
 screenshot $root/dialog.png
 expect-pixel 60 380 #ffffff 4
-expect-pixel 51 393 #212121 40
+expect-pixel 55 400 #212121 40
 # Centered in the window (card x 26..393) with its elevation shadow at its sides and below
 # it, also in the dialog surface's insets (below y 548), and the dim covers the window's
 # corners.
@@ -236,7 +237,7 @@ up
 wait-log "^D/Popup: context menu for 1"
 wait 500
 screenshot $root/context.png
-expect-pixel 120 487 #212121 40
+expect-pixel 120 493 #212121 40
 click 140 536
 wait-log "^D/Popup: context Delete position=1 id=1 target=Two"
 wait-log "^D/Popup: context menu closed"
@@ -261,7 +262,7 @@ click 124 292
 wait-log "^D/Popup: toast shown"
 wait 500
 screenshot $root/toast.png
-expect-pixel 156 830 #212121 40
+expect-pixel 157 830 #212121 40
 wait-log "^D/Popup: toast hidden" 4000
 wait 300
 expect-pixel 156 830 #fafafa 4
@@ -498,7 +499,7 @@ DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framew
 # inset, the subtitle under it, ADD (the action item's text appearance is all caps, as on
 # Android; the first D's stem), overflow dots.
 java "$root/Probe.java" "$root/actionbar-headless.png" 300 40 "#f5f5f5" 1 300 70 "#fafafa" 1 \
-    28 27 "#202020" 40 74 18 "#202020" 40 83 42 "#626262" 40 353 27 "#202020" 40 \
+    28 27 "#202020" 40 74 18 "#202020" 40 83 42 "#626262" 40 352 27 "#202020" 40 \
     397 21 "#202020" 40 || fail "headless action bar snapshot" "$root/actionbar.log"
 # Standalone Toolbars (ToolbarCheck), bounds as AOSP's Toolbar and ActionMenuView lay them out
 # at 420 dp: the 56 dp navigation button, the title and subtitle block at the 72 dp inset and
@@ -510,7 +511,7 @@ DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framew
     -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 -J-Dpopup.toolbar=1 "$apk" \
     > "$root/toolbar.log" 2>&1 || fail "headless toolbar run" "$root/toolbar.log"
 for want in "toolbar full 420x56" "toolbar full ImageButton 0 0 56 56" \
-    "toolbar full TextView\[Title\] 72 4 112 32" "toolbar full TextView\[Subtitle\] 72 32 127 54" \
+    "toolbar full TextView\[Title\] 72 4 112 32" "toolbar full TextView\[Subtitle\] 72 32 126 54" \
     "toolbar full ActionMenuView 284 0 420 56" \
     "toolbar full menu/ActionMenuItemView\[One\] 284 4 332 52" \
     "toolbar full menu/ActionMenuItemView\[Two\] 332 4 380 52" \
@@ -545,7 +546,7 @@ check_decor() {
 check_decor toolbar "0 DecorView 0 0 420 900" \
     "1 ActionBarOverlayLayout#decor_content_parent 0 0 420 900" \
     "2 FrameLayout#content 0 56 420 900" "2 ActionBarContainer#action_bar_container 0 0 420 56" \
-    "3 Toolbar#action_bar 0 0 420 56" "4 TextView 16 14 69 42" \
+    "3 Toolbar#action_bar 0 0 420 56" "4 TextView 16 14 68 42" \
     "3 ActionBarContextView#action_context_bar 0 0 0 0 gone" \
     "hidden showing=false container=8 content 0"
 check_decor overlay "2 FrameLayout#content 0 0 420 900" \
@@ -747,13 +748,13 @@ java "$root/Probe.java" "$root/prefs-headless.png" 300 40 "#f5f5f5" 1 382 122 "#
 cat > "$root/steps-prefs" <<STEPS
 wait-log "^I/Window: First frame on screen" 30000
 wait 500
-expect-pixel 30 73 #212121 40
+expect-pixel 25 73 #212121 40
 click 100 83
 wait-log "^D/Prefs: fragment from=header"
 wait 800
 screenshot $root/prefs-fragment.png
 expect-pixel 382 122 #008577 4
-expect-pixel 20 190 #535353 40
+expect-pixel 18 193 #535353 40
 expect-pixel 376 357 #ececec 4
 click 100 128
 wait-log "^D/Prefs: click sync"
@@ -803,7 +804,7 @@ expect-pixel 395 357 #008275 4
 key Escape
 wait-log "^D/Prefs: back headers=false"
 wait 1000
-expect-pixel 30 73 #212121 40
+expect-pixel 25 73 #212121 40
 key Escape
 wait-log "^D/Prefs: back headers=true"
 wait-exit 30000

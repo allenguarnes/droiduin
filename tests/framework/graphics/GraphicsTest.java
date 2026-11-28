@@ -407,7 +407,8 @@ public class GraphicsTest {
                 && p.getFontSpacing() == fm.descent - fm.ascent + fm.leading
                 && p.getFontSpacing() > 25);
         p.setLetterSpacing(0.1f);
-        check("letter spacing", Math.abs(p.measureText("Hi") - hi - 2 * 0.1f * 30) < 0.01f);
+        // Two letters' spacing, less the halves outside the line (measureText measures one).
+        check("letter spacing", Math.abs(p.measureText("Hi") - hi - 0.1f * 30) < 0.01f);
         p.setLetterSpacing(0);
         Typeface bold = Typeface.create(Typeface.DEFAULT, Typeface.BOLD);
         check("typeface identity", bold == Typeface.DEFAULT_BOLD && bold.isBold()

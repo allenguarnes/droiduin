@@ -1,6 +1,7 @@
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.text.BoringLayout;
 import android.text.Layout;
@@ -41,6 +42,7 @@ public class TextTest {
 
     public static void main(String[] args) throws Exception {
         roboto();
+        android();
         shaping();
         layouts();
         dynamicLayout();
@@ -64,12 +66,19 @@ public class TextTest {
     }
 
     static void roboto() {
+        // As on Android: text lays out at the size truncated to whole pixels (20) with each
+        // advance rounded; linear text keeps the exact size (1 px per 100 units).
         Paint p = new Paint();
-        p.setTextSize(20.48f); // 1 px per 100 units
+        p.setTextSize(20.48f);
         check("Roboto H advance " + p.measureText("H"),
-                Math.abs(p.measureText("H") - ROBOTO_H / 100) < 0.02f);
+                p.measureText("H") == Math.round(ROBOTO_H * 20 / 2048));
         check("Roboto o advance " + p.measureText("o"),
-                Math.abs(p.measureText("o") - ROBOTO_O / 100) < 0.02f);
+                p.measureText("o") == Math.round(ROBOTO_O * 20 / 2048));
+        Paint linear = new Paint(p);
+        linear.setLinearText(true);
+        float[] lw = new float[1];
+        linear.getTextWidths("H", lw);
+        check("Roboto linear H advance " + lw[0], Math.abs(lw[0] - ROBOTO_H / 100) < 0.02f);
         p.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
         check("sans-serif is the default", p.measureText("Ho") == new Paint() {{
             setTextSize(20.48f);
@@ -81,6 +90,10 @@ public class TextTest {
         Paint medium = new Paint(p);
         medium.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         String s = "Hamburgefonstiv";
+        // Large enough that whole-pixel advances keep the weights apart.
+        for (Paint q : new Paint[] {p, bold, condensed, medium}) {
+            q.setTextSize(48);
+        }
         float regular = p.measureText(s);
         check("bold wider", bold.measureText(s) > regular);
         check("medium between", medium.measureText(s) > regular
@@ -91,6 +104,55 @@ public class TextTest {
         check("monospace widths equal", mono.measureText("iiii") == mono.measureText("WWWW"));
     }
 
+    /**
+     * Values an Android 15 (API 35) emulator measures for the same paints: 12 sp at 420 dpi
+     * (31.5 px), 16 sp at 192 dpi (19.2 px), 12 and 14 sp at 192 dpi with letter spacing.
+     */
+    static void android() {
+        String s = "Settings and privacy";
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setTextSize(31.5f);
+        Rect r = new Rect();
+        p.getTextBounds(s, 0, s.length(), r);
+        check("android: measureText " + p.measureText(s) + ", bounds " + r.toShortString(),
+                p.measureText(s) == 278 && r.equals(new Rect(1, -24, 278, 7)));
+        float[] w = new float[12];
+        p.getTextWidths("Hello, World", w);
+        check("android: widths, kerned W " + w[7], w[0] == 22 && w[1] == 16 && w[6] == 8
+                && Math.abs(w[7] - 27.531f) < 0.002f && w[11] == 17);
+        Paint.FontMetricsInt fm = p.getFontMetricsInt();
+        check("android: font metrics int", fm.top == -34 && fm.ascent == -29
+                && fm.descent == 8 && fm.bottom == 9);
+        Paint bold = new Paint(p);
+        bold.setTypeface(Typeface.DEFAULT_BOLD);
+        check("android: bold " + bold.measureText(s), bold.measureText(s) == 283);
+        Paint serif = new Paint(p);
+        serif.setTypeface(Typeface.SERIF);
+        check("android: serif " + serif.measureText(s), serif.measureText(s) == 301);
+        Paint fake = new Paint(p);
+        fake.setFakeBoldText(true);
+        fake.getTextBounds(s, 0, s.length(), r);
+        check("android: fake bold " + fake.measureText(s) + ", bounds " + r.toShortString(),
+                fake.measureText(s) == 278 && r.equals(new Rect(1, -25, 279, 7)));
+        Paint spaced = new Paint(p);
+        spaced.setLetterSpacing(0.05f);
+        check("android: letter spaced " + spaced.measureText(s), spaced.measureText(s) == 308);
+        Paint ja = new Paint(p);
+        ja.setTextLocale(java.util.Locale.JAPAN);
+        String han = "\u4e2d\u6587\u6f22\u5b57\u65e5\u672c\u8a9e";
+        check("android: Han " + ja.measureText(han), ja.measureText(han) == 217);
+        Paint small = new Paint(Paint.ANTI_ALIAS_FLAG);
+        small.setTextSize(19.2f);
+        check("android: 19.2 px " + small.measureText(s), small.measureText(s) == 172);
+        // minikin's summing order decides where the ceiling lands.
+        small.setLetterSpacing(0.05f);
+        small.setTextSize(14.4f);
+        float a = small.measureText("iiiii lllll");
+        small.setTextSize(16.8f);
+        float b = small.measureText("iiiii lllll");
+        check("android: spaced ceilings " + a + ", " + b, a == 41 && b == 52);
+    }
+
     static void shaping() {
         Paint p = new Paint();
         p.setTextSize(40);
@@ -98,7 +160,10 @@ public class TextTest {
         check("kerning: AV " + av + " < A+V " + (a + v), av < a + v - 0.5f);
         float[] w = new float[2];
         p.getTextWidths("AV", w);
-        check("widths sum to the kerned advance", Math.abs(w[0] + w[1] - av) < 0.01f);
+        // measureText rounds the advance up to whole pixels (AOSP).
+        float avRun = p.getRunAdvance("AV", 0, 2, 0, 2, false, 2);
+        check("widths sum to the kerned advance",
+                Math.abs(w[0] + w[1] - avRun) < 0.01f && av == (float) Math.ceil(avRun));
 
         // Font feature settings: turning kerning off restores A+V.
         Paint nokern = new Paint(p);
@@ -108,10 +173,14 @@ public class TextTest {
         check("feature settings round-trip",
                 "\"kern\" 0".equals(nokern.getFontFeatureSettings()));
 
-        // Letter spacing: 0.1 em per cluster.
+        // Letter spacing: 0.1 em per cluster; measureText measures a whole line, without the
+        // half spacing outside the first and last letter (minikin's line edges).
         Paint spaced = new Paint(p);
         spaced.setLetterSpacing(0.1f);
-        check("letter spacing", Math.abs(spaced.measureText("AV") - (av + 2 * 4)) < 0.6f);
+        check("letter spacing " + spaced.measureText("AV"),
+                spaced.measureText("AV") == (float) Math.ceil(avRun + 4)
+                        && Math.abs(spaced.getRunAdvance("AV", 0, 2, 0, 2, false, 2)
+                                - (avRun + 2 * 4)) < 0.01f);
 
         // Bidi: a Hebrew run's first logical char is on the right.
         String he = "\u05E9\u05D5\u05D5\u05D5"; // shin, vav x3

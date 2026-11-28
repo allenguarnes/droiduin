@@ -119,8 +119,10 @@ expect-pixel 120 880 #eeedf4 6
 expect-pixel 185 847 #dce2f9 6
 expect-pixel 190 647 #55699a 12
 click 209 647
-wait 3000
-expect-pixel 209 606 #dce2f9 12
+# The game is generated first (a progress dialog, window 1), then the quick tour opens.
+wait-log "^I/droiduin: window 2: dialog" 30000
+wait 1500
+expect-pixel 180 606 #dce2f9 12
 click 209 606
 wait 1500
 screenshot $d/game.png
@@ -155,7 +157,7 @@ wait 1500
 type Abc
 wait 1000
 screenshot $d/typed.png
-expect-pixel 101 462 #1a1b20 40
+expect-pixel 100 462 #1a1b20 40
 expect-pixel 130 462 #e8e7ef 8
 click 248 538
 wait 1500
