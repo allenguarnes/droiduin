@@ -1749,8 +1749,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
     public void onPopulateAccessibilityEventInternal(
             android.view.accessibility.AccessibilityEvent event) {
         super.onPopulateAccessibilityEventInternal(event);
+        // AOSP getTextForAccessibility: the displayed (transformed) text, e.g. all caps.
         if (!isPasswordForAccessibility() && mText.length() > 0) {
-            event.getText().add(mText);
+            event.getText().add(transformedText());
         }
     }
 
@@ -1762,7 +1763,9 @@ public class TextView extends android.view.View implements android.view.ViewTree
         final boolean editable = mText instanceof android.text.Editable;
         info.setPassword(isPasswordForAccessibility());
         final boolean showingHint = mText.length() == 0 && mHint != null && mHint.length() > 0;
-        info.setText(showingHint ? mHint : mText);
+        // AOSP getTextForAccessibility: the hint, else the displayed (transformed) text: an
+        // all-caps button reads "CANCEL", a password its dots.
+        info.setText(showingHint ? mHint : transformedText());
         info.setHintText(mHint);
         info.setShowingHintText(showingHint);
         if (editable) {

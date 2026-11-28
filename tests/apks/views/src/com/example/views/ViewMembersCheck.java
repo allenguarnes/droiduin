@@ -38,7 +38,7 @@ import android.widget.TextView;
  * doesn't declare supportsRtl: explicit left/right padding beats start/end), and accessibility
  * node bounds clipped to the ancestors, with a view they hide entirely not visible to the user
  * (and one inside an empty group whose parent doesn't clip its children, as Compose's
- * AndroidView holders are, visible).
+ * AndroidView holders are, visible), and a TextView's node text as displayed (all caps).
  * One log line each.
  */
 final class ViewMembersCheck {
@@ -72,6 +72,15 @@ final class ViewMembersCheck {
         overlayMove(a);
         rtlPadding(a);
         clippedNodes(a);
+        transformedNodeText(a);
+    }
+
+    private static void transformedNodeText(MainActivity a) {
+        android.widget.Button b = new android.widget.Button(a);
+        b.setText("Cancel");
+        b.setAllCaps(true);
+        Log.d(TAG, "nodeText " + b.createAccessibilityNodeInfo().getText() + " own="
+                + b.getText());
     }
 
     private static void clippedNodes(MainActivity a) {
