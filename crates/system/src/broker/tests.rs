@@ -1148,6 +1148,17 @@ fn auth_tokens_need_the_users_grant() {
             .int(commit)
     };
     assert_eq!(get_token(&mut b, "scope"), 2, "RESULT_GRANT");
+    // The authenticator's own package never needs one.
+    let p = app(&mut b, 10_001, "com.p");
+    let own = Data::default()
+        .int(1)
+        .string(Some("t"))
+        .string(Some("ada"))
+        .string(Some("scope"))
+        .int(0)
+        .int(0);
+    let (status, _) = am_call(&mut b, &p, system::accounts::ACCOUNT_SESSION, &[], &own.0);
+    assert_eq!(status, 1, "RESULT_CACHED");
     // The app can't grant itself; a check changes nothing.
     let mine = grant("scope", 1);
     assert_eq!(

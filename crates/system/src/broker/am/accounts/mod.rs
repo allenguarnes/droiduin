@@ -120,8 +120,8 @@ fn manages(packages: &Packages, kind: &str, uid: u32) -> bool {
 }
 
 /// AOSP `permissionIsGranted`: whether `caller` may have account `a`'s tokens of type
-/// `token_type` without asking the user: the system, a package signed by the key of `owner`
-/// (the authenticator's package), or one the user let have them.
+/// `token_type` without asking the user: the system, `owner` (the authenticator's package)
+/// or a package signed by its key, or one the user let have them.
 fn token_granted(
     packages: &Packages,
     a: &Account,
@@ -131,10 +131,12 @@ fn token_granted(
 ) -> bool {
     caller.uid == SYSTEM_UID
         || a.granted(caller.uid, token_type)
-        || matches!(
-            (packages.get(&caller.package), packages.get(owner)),
-            (Some(c), Some(o)) if c.uid == caller.uid && packages.same_signers(c, o)
-        )
+        || packages.get(owner).is_some_and(|o| {
+            o.uid == caller.uid
+                || packages
+                    .get(&caller.package)
+                    .is_some_and(|c| c.uid == caller.uid && packages.same_signers(c, o))
+        })
 }
 
 /// AOSP `resolveAccountVisibility`: account `a`'s visibility for `package` (`uid`).
