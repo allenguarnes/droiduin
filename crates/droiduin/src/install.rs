@@ -783,14 +783,47 @@ pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Makes `data_dir/lib` a symlink to `lib`, unless something is there already.
+/// Makes `data_dir/lib` a symlink to `lib`, unless something else is there already. The link
+/// is relative (`../../app/<pkg>/lib`), so it leads to the same dir on the host and at the
+/// app's Android paths (`/data/user/0/<pkg>/lib`, `crate::sandbox::paths`); an absolute link
+/// to `lib`, as earlier versions made, is replaced.
 pub(crate) fn link_lib_dir(lib: &Path, data_dir: &Path) -> Result<()> {
     let link = data_dir.join("lib");
-    if lib.is_dir() && fs::symlink_metadata(&link).is_err() {
-        fs::create_dir_all(data_dir)?;
-        std::os::unix::fs::symlink(lib, &link)?;
+    if !lib.is_dir() {
+        return Ok(());
+    }
+    let target = relative_to(data_dir, lib);
+    match fs::read_link(&link) {
+        Ok(old) if old == target => {}
+        Ok(old) if old == lib => {
+            let tmp = data_dir.join(".lib.new");
+            let _ = fs::remove_file(&tmp);
+            std::os::unix::fs::symlink(&target, &tmp)?;
+            fs::rename(&tmp, &link)?;
+        }
+        Ok(_) => {}
+        Err(_) if fs::symlink_metadata(&link).is_ok() => {}
+        Err(_) => {
+            fs::create_dir_all(data_dir)?;
+            std::os::unix::fs::symlink(&target, &link)?;
+        }
     }
     Ok(())
+}
+
+/// `to` relative to directory `from`, both absolute, through their deepest common ancestor
+/// below `/`; `to` itself when they share none.
+fn relative_to(from: &Path, to: &Path) -> PathBuf {
+    let Some(common) = from
+        .ancestors()
+        .find(|a| a.parent().is_some() && to.starts_with(a))
+    else {
+        return to.to_owned();
+    };
+    let ups = from.components().count() - common.components().count();
+    let mut rel: PathBuf = std::iter::repeat_n("..", ups).collect();
+    rel.push(to.strip_prefix(common).unwrap_or(to));
+    rel
 }
 
 fn remove_dir(dir: &Path) -> Result<()> {
@@ -913,6 +946,16 @@ pub(crate) fn legacy_icon(apk: &Path, ids: &[u32]) -> Result<Option<Vec<u8>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lib_links_are_relative() {
+        let rel = |a: &str, b: &str| relative_to(Path::new(a), Path::new(b));
+        assert_eq!(
+            rel("/p/data/data/a.b", "/p/data/app/a.b/lib"),
+            Path::new("../../app/a.b/lib")
+        );
+        assert_eq!(rel("/x/y", "/z/lib"), Path::new("/z/lib"));
+    }
 
     #[test]
     fn native_abis_counts_libraries_only() {

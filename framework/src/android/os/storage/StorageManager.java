@@ -1,8 +1,9 @@
 package android.os.storage;
 
 /**
- * The prefix's storage: one volume, the primary external storage ({@code data/media/0},
- * emulated on the internal storage, never removed), and the internal storage
+ * The prefix's storage: one volume, the primary external storage
+ * ({@code /storage/emulated/0}, backed by the prefix's {@code data/media}, emulated on the
+ * internal storage, never removed), and the internal storage
  * ({@link #UUID_DEFAULT}) holding every path of the prefix. Space figures come from the host
  * filesystem the prefix lives on. OBBs are not supported.
  */
@@ -110,8 +111,9 @@ public class StorageManager {
     public java.util.List<android.os.storage.StorageVolume> getStorageVolumesIncludingSharedProfiles() {
         return getStorageVolumes();
     }
+    /** The internal storage's for paths under {@code /data} and in the external storage. */
     public java.util.UUID getUuidForPath(java.io.File p0) throws java.io.IOException {
-        if (!p0.getCanonicalFile().toPath().startsWith(
+        if (!android.os.Environment.isExternal(p0) && !p0.getCanonicalFile().toPath().startsWith(
                 android.os.Environment.getDataDirectory().getCanonicalFile().toPath())) {
             throw new java.io.FileNotFoundException("Failed to find a storage device for " + p0);
         }

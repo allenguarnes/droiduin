@@ -17,6 +17,12 @@ import java.io.File;
  * {@link #hostPath} follow. The app's own dirs ({@code Android/data/<pkg>},
  * {@code Android/obb/<pkg>}) stay in {@code data/media/0} in every mode, as the sandbox keeps
  * them ({@link #appStorageDir}).
+ *
+ * <p>Where the launcher mapped Android's paths ({@code droiduin.android_paths}: sandboxed or
+ * Full access) every method reports them, as Android does ({@code /data},
+ * {@code /storage/emulated/0}, {@code /system}, the app's {@code /data/user/0/<pkg>}), never
+ * the prefix's host paths, which name the user's home: the files are the same there. The
+ * framework's own host paths come from {@link #prefixDataDirectory}.
  */
 public class Environment {
     public static String DIRECTORY_ALARMS = "Alarms";
@@ -49,6 +55,12 @@ public class Environment {
     /** The app's package; set with {@link #sDataDirectory}. */
     private static volatile String sPackageName;
 
+    /** Whether the launcher mapped Android's paths (see the class docs). */
+    private static final boolean ANDROID_PATHS =
+            "1".equals(System.getProperty("droiduin.android_paths"));
+    /** Android's primary external storage, where {@link #ANDROID_PATHS} shows it. */
+    private static final File EMULATED = new File("/storage/emulated/0");
+
     /**
      * Dirs of shared storage where each app has one of its own ({@code <dir>/<pkg>}), kept in
      * {@code data/media/0} whatever the storage permission (the sandbox's {@code OWN_DIRS}).
@@ -75,9 +87,28 @@ public class Environment {
      */
     @droiduin.Internal
     public static File appStorageDir(String dir, String packageName) {
-        File storage = java.util.Arrays.asList(OWN_DIRS).contains(dir)
+        File storage = !ANDROID_PATHS && java.util.Arrays.asList(OWN_DIRS).contains(dir)
                 ? new File(data(), "media/0") : getExternalStorageDirectory();
         return new File(storage, dir + "/" + packageName);
+    }
+
+    /**
+     * The prefix's {@code data/} directory on the host, for the framework's own use (what it
+     * hands to host programs); never for the app, which gets {@link #getDataDirectory}.
+     */
+    @droiduin.Internal
+    public static File prefixDataDirectory() {
+        return data();
+    }
+
+    /**
+     * App {@code packageName}'s data directory as the app sees it: {@code /data/user/0/<pkg>}
+     * with Android's paths (as Android reports it), else in the prefix.
+     */
+    @droiduin.Internal
+    public static File appDataDirectory(String packageName) {
+        return ANDROID_PATHS ? new File("/data/user/0/" + packageName)
+                : new File(data(), "data/" + packageName);
     }
 
     private static File data() {
@@ -88,7 +119,6 @@ public class Environment {
         return d;
     }
 
-    /** {@code path} with {@code ..}/{@code .} removed, for containment checks. */
     /** Android path prefixes and the prefix directories they map to ({@link #hostPath}). */
     private static final String[] ANDROID_ROOTS = {
         "/storage/emulated/0", "/storage/self/primary", "/sdcard", "/mnt/sdcard", "/data",
@@ -100,14 +130,14 @@ public class Environment {
      * directory, the primary external storage ({@code /storage/emulated/0}, {@code /sdcard})
      * the prefix's {@code data/media/0} (or the folders and storage the launcher's properties
      * name, see the class docs; the app's own dirs, {@link #appStorageDir}) and
-     * {@code /system} its system directory. Other paths,
-     * and paths already inside the prefix, are returned as they are.
+     * {@code /system} its system directory. Other paths, paths already inside the prefix,
+     * and every path where the launcher mapped Android's paths are returned as they are.
      */
     @droiduin.Internal
     public static File hostPath(String path) {
         File file = new File(path);
         File root = data().getParentFile();
-        if (!file.isAbsolute() || isUnder(file, root)) {
+        if (ANDROID_PATHS || !file.isAbsolute() || isUnder(file, root)) {
             return file;
         }
         String norm = file.toPath().normalize().toString();
@@ -163,19 +193,22 @@ public class Environment {
     }
 
     public static java.io.File getDataDirectory() {
-        return data();
+        return ANDROID_PATHS ? new File("/data") : data();
     }
     public static java.io.File getDownloadCacheDirectory() {
-        return new File(data(), "cache");
+        return new File(getDataDirectory(), "cache");
     }
     public static java.io.File getExternalStorageDirectory() {
+        if (ANDROID_PATHS) {
+            return EMULATED;
+        }
         String storage = System.getProperty("droiduin.storage");
         File dir = storage != null ? new File(storage) : new File(data(), "media/0");
         dir.mkdirs();
         return dir;
     }
     public static java.io.File getExternalStoragePublicDirectory(String p0) {
-        String mapped = mappedFolder(p0);
+        String mapped = ANDROID_PATHS ? null : mappedFolder(p0);
         return mapped != null ? new File(mapped) : new File(getExternalStorageDirectory(), p0);
     }
 
@@ -188,13 +221,13 @@ public class Environment {
         return MEDIA_MOUNTED;
     }
     public static String getExternalStorageState(java.io.File p0) {
-        return isUnder(p0, getExternalStorageDirectory()) ? MEDIA_MOUNTED : MEDIA_UNKNOWN;
+        return isExternal(p0) ? MEDIA_MOUNTED : MEDIA_UNKNOWN;
     }
     public static java.io.File getRootDirectory() {
-        return new File(data().getParentFile(), "system");
+        return ANDROID_PATHS ? new File("/system") : new File(data().getParentFile(), "system");
     }
     public static java.io.File getStorageDirectory() {
-        throw new droiduin.NotImplemented("android.os.Environment#getStorageDirectory()");
+        return new File("/storage");
     }
     @Deprecated public static String getStorageState(java.io.File p0) {
         return getExternalStorageState(p0);
@@ -228,8 +261,27 @@ public class Environment {
         return false;
     }
 
+    /**
+     * Whether {@code path} is in the primary external storage: under the dir that backs it,
+     * or with Android's paths, any of its names ({@code /sdcard}, {@code /storage/self/primary}).
+     */
+    @droiduin.Internal
+    public static boolean isExternal(File path) {
+        if (isUnder(path, getExternalStorageDirectory())) {
+            return true;
+        }
+        if (ANDROID_PATHS) {
+            for (String alias : new String[] {"/storage/self/primary", "/sdcard"}) {
+                if (isUnder(path, new File(alias))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private static void requireExternal(File path) {
-        if (!isUnder(path, getExternalStorageDirectory())) {
+        if (!isExternal(path)) {
             throw new IllegalArgumentException("Failed to find storage device at " + path);
         }
     }

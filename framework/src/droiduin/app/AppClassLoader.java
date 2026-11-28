@@ -17,8 +17,8 @@ import java.io.File;
  */
 public final class AppClassLoader extends dalvik.system.PathClassLoader {
     public AppClassLoader(String packageName, File jar, File apk, ClassLoader parent) {
-        this(packageName, jar, apk, new File(android.os.Environment.getDataDirectory(),
-                "data/" + packageName + "/lib").getPath(), parent);
+        this(packageName, jar, apk, new File(
+                android.os.Environment.appDataDirectory(packageName), "lib").getPath(), parent);
     }
 
     /** Another package's loader, its native libraries in {@code libraryDir}. */

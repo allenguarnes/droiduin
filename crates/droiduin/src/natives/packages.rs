@@ -90,7 +90,7 @@ fn new_string(env: &mut JNIEnv, s: Option<&str>) -> jstring {
         .map_or(ptr::null_mut(), |s| s.into_raw())
 }
 
-/// `nativeVisible(own apk)`: name, APK path and uid (empty when it has none yet) of each
+/// `nativeVisible(own apk)`: name, APK path (as the app sees it) and uid (empty when it has none yet) of each
 /// package the app sees, flattened.
 extern "system" fn visible(mut env: JNIEnv, _: JClass, apk: JString) -> jobjectArray {
     // The app's package, from its manifest, read once: it does not change while the app runs.
@@ -110,10 +110,19 @@ extern "system" fn visible(mut env: JNIEnv, _: JClass, apk: JString) -> jobjectA
         .iter()
         .map(|p| p.uid.map(|u| u.to_string()).unwrap_or_default())
         .collect();
+    // As the app sees them (`/data/app/<pkg>/base.apk`).
+    let apks: Vec<String> = found
+        .iter()
+        .map(|p| {
+            let apk = sandbox::paths::android_path(Path::new(&p.apk));
+            apk.to_string_lossy().into_owned()
+        })
+        .collect();
     let flat: Vec<&str> = found
         .iter()
         .zip(&uids)
-        .flat_map(|(p, uid)| [p.name.as_str(), p.apk.as_str(), uid.as_str()])
+        .zip(&apks)
+        .flat_map(|((p, uid), apk)| [p.name.as_str(), apk.as_str(), uid.as_str()])
         .collect();
     string_array(&mut env, &flat)
 }

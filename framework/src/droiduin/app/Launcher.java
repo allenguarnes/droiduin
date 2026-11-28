@@ -686,10 +686,11 @@ public final class Launcher {
         final String packageName = args[0];
         final String activityClass = args[1];
         final String apkPath = args[2];
-        final File dataDir = new File(args[3]);
-        // dataDir is <prefix>/data/data/<package>.
-        android.os.Environment.setDataDirectory(dataDir.getAbsoluteFile().getParentFile()
-                .getParentFile(), packageName);
+        // args[3] is <prefix>/data/data/<package> on the host; the app is told the path it
+        // sees (/data/user/0/<package> where the launcher mapped Android's paths).
+        android.os.Environment.setDataDirectory(new File(args[3]).getAbsoluteFile()
+                .getParentFile().getParentFile(), packageName);
+        final File dataDir = android.os.Environment.appDataDirectory(packageName);
         listSecurityProviders(dataDir);
         final String applicationClass = args[4].isEmpty() ? null : args[4];
         final int theme = Integer.decode(args[5]);
