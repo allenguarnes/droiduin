@@ -260,7 +260,7 @@ impl Backend for Gl {
                     SurfaceOrigin::BottomLeft,
                     ColorType::RGBA8888,
                     None,
-                    None,
+                    Some(&crate::natives::graphics::surface_props()),
                 )
                 .ok_or_else(|| io::Error::other("gl: Skia rejected the window framebuffer"))?;
                 slot.insert(s)

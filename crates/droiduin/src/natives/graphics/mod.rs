@@ -4,7 +4,8 @@
 //! breaking), bitmaps ([`bitmap`]), `Movie` and `AnimatedImageDrawable` frames ([`movie`]), `Path.op`/`isConvex` and
 //! `Paint.getFillPath` ([`pathops`]), `Region` path scan conversion ([`region`]),
 //! `PdfDocument` ([`pdf`]), `PdfRenderer` ([`pdf_renderer`]), AGSL runtime effects ([`runtime_effect`])
-//! and frame dumps ([`dump`]).
+//! and frame dumps ([`dump`]). Every surface app content draws into carries Android's
+//! [`surface_props`].
 //!
 //! Drawing makes no JNI call per op: `Canvas` records into a direct `ByteBuffer`, and one call
 //! per frame ([`record_picture`]) replays it ([`replay`]). The call carries a
@@ -32,10 +33,26 @@ use std::time::Instant;
 use jni::objects::{JByteBuffer, JClass, JIntArray, JLongArray, JObjectArray, JString};
 use jni::sys::{jint, jlong};
 use jni::{JNIEnv, NativeMethod};
-use skia_safe::{Color, Picture, PictureRecorder, Rect, surfaces};
+use skia_safe::{
+    Color, Picture, PictureRecorder, PixelGeometry, Rect, SurfaceProps, SurfacePropsFlags, surfaces,
+};
 
 use frame::{FrameArgs, with_frame};
 use replay::{Target, layer_stats as layer_counters, replay, replay_frame};
+
+/// The surface properties hwui draws with: no flags, unknown pixel geometry (grayscale text
+/// anti-aliasing), and the text contrast and gamma Android builds Skia with
+/// (`SK_GAMMA_CONTRAST 0.0`, `SK_GAMMA_EXPONENT 1.4` in external/skia's generated
+/// android/include/config/SkUserConfig.h). Skia's own defaults (contrast 0.5, sRGB gamma) draw
+/// dark text's anti-aliased edges up to 15 levels lighter than Android's.
+pub(crate) fn surface_props() -> SurfaceProps {
+    SurfaceProps::new_with_text_properties(
+        SurfacePropsFlags::empty(),
+        PixelGeometry::Unknown,
+        0.0,
+        1.4,
+    )
+}
 
 const PAINT: &str = "android/graphics/Paint";
 const IAE: &str = "java/lang/IllegalArgumentException";
@@ -424,7 +441,8 @@ extern "system" fn render_png<'l>(
     let Ok(path) = env.get_string(&path).map(String::from) else {
         return;
     };
-    let Some(mut surface) = surfaces::raster_n32_premul((width, height)) else {
+    let info = skia_safe::ImageInfo::new_n32_premul((width, height), None);
+    let Some(mut surface) = surfaces::raster(&info, None, Some(&surface_props())) else {
         return throw(&mut env, IAE, "bad surface size");
     };
     if let Err(e) = replay_args(&mut env, &frame, surface.canvas(), Target::Window) {
@@ -478,7 +496,8 @@ extern "system" fn raster_replay_nanos<'l>(
         props_size,
         sync,
     };
-    let Some(mut surface) = surfaces::raster_n32_premul((width, height)) else {
+    let info = skia_safe::ImageInfo::new_n32_premul((width, height), None);
+    let Some(mut surface) = surfaces::raster(&info, None, Some(&surface_props())) else {
         throw(&mut env, IAE, "bad surface size");
         return 0;
     };

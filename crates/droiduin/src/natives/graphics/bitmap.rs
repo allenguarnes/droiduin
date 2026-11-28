@@ -122,7 +122,9 @@ impl NativeBitmap {
     /// Runs `f` on a raster canvas over the pixels, as a mutation; `None` if the pixels cannot
     /// be drawn into.
     pub fn draw<R>(&self, f: impl FnOnce(&skia_safe::Canvas) -> R) -> Option<R> {
-        self.mutate(|bitmap| skia_safe::Canvas::from_bitmap(bitmap, None).map(|c| f(&c)))
+        self.mutate(|bitmap| {
+            skia_safe::Canvas::from_bitmap(bitmap, Some(&super::surface_props())).map(|c| f(&c))
+        })
     }
 
     /// Makes `image`, of the bitmap's size with its pixels kept elsewhere (a WebView frame in
@@ -836,7 +838,7 @@ pub(super) extern "system" fn copy_pixels_from<'l>(
     // SAFETY: Java passes its live handle.
     unsafe { from_handle(h) }.mutate(|b| {
         let (info, row) = raw_info(b);
-        if let Some(canvas) = skia_safe::Canvas::from_bitmap(b, None) {
+        if let Some(canvas) = skia_safe::Canvas::from_bitmap(b, Some(&super::surface_props())) {
             let _ = canvas.write_pixels(&info, &buf, row, (0, 0));
         }
     });
@@ -879,7 +881,7 @@ pub(super) extern "system" fn write_direct<'l>(
     // SAFETY: Java passes its live handle.
     unsafe { from_handle(h) }.mutate(|b| {
         let (info, row) = raw_info(b);
-        if let Some(canvas) = skia_safe::Canvas::from_bitmap(b, None) {
+        if let Some(canvas) = skia_safe::Canvas::from_bitmap(b, Some(&super::surface_props())) {
             let _ = canvas.write_pixels(&info, buf, row, (0, 0));
         }
     });

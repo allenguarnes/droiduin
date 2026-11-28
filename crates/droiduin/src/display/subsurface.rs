@@ -67,6 +67,8 @@ use std::{
 };
 
 use skia_safe::{AlphaType, ColorType, Contains, IRect, ISize, ImageInfo, Picture, surfaces};
+
+use crate::natives::graphics::surface_props;
 use smithay_client_toolkit::{
     compositor::Region, reexports::protocols::wp::viewporter::client::wp_viewport::WpViewport,
 };
@@ -737,7 +739,8 @@ fn draw(pixels: &mut [u8], size: (i32, i32), picture: &Picture, dirty: Option<IR
         None,
     );
     let row_bytes = size.0 as usize * 4;
-    let Some(mut surface) = surfaces::wrap_pixels(&info, pixels, row_bytes, None) else {
+    let Some(mut surface) = surfaces::wrap_pixels(&info, pixels, row_bytes, Some(&surface_props()))
+    else {
         return;
     };
     let canvas = surface.canvas();

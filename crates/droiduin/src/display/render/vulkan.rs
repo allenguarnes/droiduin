@@ -504,7 +504,7 @@ impl Window {
                 SurfaceOrigin::TopLeft,
                 color_type,
                 None,
-                None,
+                Some(&crate::natives::graphics::surface_props()),
             )
             .ok_or_else(|| io::Error::other("vulkan: Skia rejected swapchain image"))?;
             self.images.push(Image {

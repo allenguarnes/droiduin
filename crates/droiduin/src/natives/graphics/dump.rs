@@ -101,8 +101,12 @@ fn embeddable(image: &Image) -> Option<Image> {
 fn write(picture: &Picture, width: i32, height: i32, prefix: &str) -> Result<(), String> {
     let skp = format!("{prefix}.skp");
     std::fs::write(&skp, picture.serialize().as_bytes()).map_err(|e| format!("{skp}: {e}"))?;
-    let mut surface =
-        surfaces::raster_n32_premul((width, height)).ok_or("bad surface size".to_owned())?;
+    let mut surface = surfaces::raster(
+        &skia_safe::ImageInfo::new_n32_premul((width, height), None),
+        None,
+        Some(&super::surface_props()),
+    )
+    .ok_or("bad surface size".to_owned())?;
     surface.canvas().clear(Color::TRANSPARENT);
     surface.canvas().draw_picture(picture, None, None);
     let png = png_encoder::encode_image(None, &surface.image_snapshot(), &Default::default())
