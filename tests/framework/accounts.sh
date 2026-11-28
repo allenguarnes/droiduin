@@ -106,10 +106,12 @@ run() {
     }
 }
 
-# The authenticator's setup, then the client, in one headless cage (tools/wl-inject): one
-# runtime dir, so one broker serves both (each runtime dir has its own, and a broker keeps
-# the account store it read: one started before the client's accounts would list them stale).
-# The client's tokens: the user allows each token type once (Tab, Enter: Allow).
+run setup com.example.accounts.auth
+
+# The client, in a headless cage (tools/wl-inject): a runtime dir of its own, so a second
+# broker serves the prefix beside the first; each builds on the store as the other wrote it
+# (`droiduin accounts` below lists the client's account, whichever broker answers). The client's
+# tokens: the user allows each token type once (Tab, Enter: Allow).
 : > "$t/steps-client"
 for type in scope interactive consent-retry consent-activity; do
     cat >> "$t/steps-client" <<STEPS
@@ -121,11 +123,8 @@ STEPS
 done
 echo "wait-exit 120000" >> "$t/steps-client"
 target/debug/wl-inject --size 480x800 --log "$t/client.log" --script "$t/steps-client" -- \
-    sh -c "$d run --framework target/framework -J-Ddroiduin.headless=1 com.example.accounts.auth \
-        > '$t/setup.log' 2>&1 && exec $d run --framework target/framework -J-Ddroiduin.density=1 \
-        com.example.accounts.client" || {
-    echo "FAIL: setup and client: wl-inject failed; app logs:" >&2
-    cat "$t/setup.log" >&2 || true
+    $d run --framework target/framework -J-Ddroiduin.density=1 com.example.accounts.client || {
+    echo "FAIL: client: wl-inject failed; app log:" >&2
     grep -v '\[INFO\]' "$t/client.log" >&2 || true
     exit 1
 }

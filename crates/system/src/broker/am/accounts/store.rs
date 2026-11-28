@@ -2,8 +2,11 @@
 //! accounts (type and name, in the order they were added) with their previous name, user
 //! data and per-package visibility in `data/system_ce/0/accounts` (0600 text, rewritten
 //! through a rename on every change), and their secrets (password, cached auth tokens) in
-//! the keyring ([`Keyring`]; its fallback file beside it). Read on first use; the broker is
-//! its only writer.
+//! the keyring ([`Keyring`]; its fallback file beside it). Read on first use, and again
+//! whenever the file is no longer the one this store last read or wrote: two brokers can serve
+//! one prefix (apps started with different runtime dirs, a test's cage beside the desktop),
+//! and each must build on what the other wrote rather than overwrite it. Every change rewrites
+//! the file, secrets-only ones too, so the other broker notices those as well.
 //!
 //! Never in `data/system`, which every app's sandbox sees (the settings and the package
 //! list are read there): the directory is the prefix's alone, as AOSP's `system_ce`. A
@@ -187,6 +190,19 @@ pub(crate) struct Store {
     /// Opened once there is an account (listing an empty store never touches D-Bus).
     keyring: Option<Keyring>,
     accounts: Vec<Account>,
+    /// The accounts file as this store last read or wrote it.
+    stamp: Option<Stamp>,
+}
+
+/// What tells one version of the accounts file from another: each write is a new file
+/// (written beside it, then renamed over it), so a new inode.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    dev: u64,
+    ino: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+    len: u64,
 }
 
 impl Store {
@@ -197,7 +213,21 @@ impl Store {
             loaded: false,
             keyring: None,
             accounts: Vec::new(),
+            stamp: None,
         }
+    }
+
+    /// The accounts file's current stamp; `None` when there is none.
+    fn file_stamp(&self) -> Option<Stamp> {
+        use std::os::unix::fs::MetadataExt as _;
+        let m = fs::metadata(self.dir.as_ref()?.join("accounts")).ok()?;
+        Some(Stamp {
+            dev: m.dev(),
+            ino: m.ino(),
+            mtime: m.mtime(),
+            mtime_nsec: m.mtime_nsec(),
+            len: m.len(),
+        })
     }
 
     /// The accounts, read on first use.
@@ -255,7 +285,8 @@ impl Store {
             return false;
         };
         let (meta, secrets) = change(&mut self.accounts[i]);
-        if meta {
+        // Secrets alone too: another broker of the prefix sees the file change.
+        if meta || secrets {
             self.save();
         }
         if secrets {
@@ -284,15 +315,25 @@ impl Store {
         true
     }
 
+    /// Reads the store, unless this store read or wrote the file as it is now.
     fn load(&mut self) {
-        if self.loaded {
+        let stamp = self.file_stamp();
+        if self.loaded && stamp == self.stamp {
             return;
         }
         self.loaded = true;
+        self.stamp = stamp;
         if let Some(dir) = &self.dir {
             self.accounts = read(&dir.join("accounts"));
         }
-        if !self.accounts.is_empty() {
+        // The secrets as the keyring has them now (another broker may have written some).
+        if let Some(keyring) = &mut self.keyring {
+            for ((kind, name), text) in keyring.load() {
+                if let Some(a) = self.accounts.iter_mut().find(|a| a.is(&kind, &name)) {
+                    a.set_secrets(&text);
+                }
+            }
+        } else if !self.accounts.is_empty() {
             self.open_keyring();
         }
     }
@@ -311,7 +352,7 @@ impl Store {
         self.keyring.as_mut().expect("opened")
     }
 
-    fn save(&self) {
+    fn save(&mut self) {
         let Some(dir) = &self.dir else { return };
         let mut text = String::from(MAGIC);
         text.push('\n');
@@ -335,6 +376,7 @@ impl Store {
         if let Err(e) = r {
             eprintln!("W/droiduin-system: accounts not stored: {e}");
         }
+        self.stamp = self.file_stamp();
     }
 
     fn save_secrets(&mut self, i: usize) {
@@ -433,6 +475,52 @@ mod tests {
         assert!(!meta.contains("secret") && !meta.contains("tok"));
         assert!(again.remove("t", "bob"));
         assert!(Store::new(Some(dir.clone()), "/p".into()).all().is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Two brokers serving one prefix: each builds on the other's changes, never overwrites
+    /// them with the store it read first.
+    #[test]
+    fn two_stores_of_one_prefix_see_each_others_changes() {
+        let dir = std::env::temp_dir().join(format!("droiduin-accounts-2-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        // SAFETY: tests of this module are the only ones reading it.
+        unsafe { std::env::set_var("DROIDUIN_KEYRING", "file") };
+        let mut a = Store::new(Some(dir.clone()), "/p".into());
+        let mut b = Store::new(Some(dir.clone()), "/p".into());
+        assert!(a.add(Account::new("t", "ada")));
+        assert!(b.all().len() == 1 && b.add(Account::new("t", "bob")));
+        assert!(a.add(Account::new("t", "carol")));
+        let names =
+            |s: &mut Store| -> Vec<String> { s.all().iter().map(|a| a.name.clone()).collect() };
+        assert_eq!(names(&mut b), ["ada", "bob", "carol"]);
+        // A secret alone (a cached token) reaches the other, and its next write keeps it.
+        assert!(a.update("t", "ada", |a| {
+            set(&mut a.tokens, "scope", Some("tok"));
+            (false, true)
+        }));
+        assert_eq!(
+            b.find("t", "ada").and_then(|a| a.token("scope")),
+            Some("tok")
+        );
+        assert!(b.update("t", "bob", |a| {
+            a.password = Some("pw".into());
+            (false, true)
+        }));
+        let mut fresh = Store::new(Some(dir.clone()), "/p".into());
+        assert_eq!(
+            fresh.find("t", "ada").and_then(|a| a.token("scope")),
+            Some("tok")
+        );
+        assert_eq!(
+            fresh
+                .find("t", "bob")
+                .and_then(|a| a.password.clone())
+                .as_deref(),
+            Some("pw")
+        );
+        assert!(b.remove("t", "carol"));
+        assert_eq!(names(&mut a), ["ada", "bob"]);
         fs::remove_dir_all(&dir).unwrap();
     }
 
