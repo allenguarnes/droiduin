@@ -711,21 +711,33 @@ pub(crate) fn uninstall_for(installer: &str, package: &str) -> Result<()> {
     cli(&["uninstall", package])
 }
 
-/// Runs this binary with `args`; on failure, its last output line is the error.
+/// Runs this binary with `args`; on failure, its last output line is the error. The lines of
+/// a system dialog it shows (an install asking the user) reach this process's log as they come.
 pub(crate) fn cli(args: &[&str]) -> Result<()> {
-    let out = std::process::Command::new(crate::self_exe()?)
+    use std::io::BufRead as _;
+    let mut child = std::process::Command::new(crate::self_exe()?)
         .args(args)
         .stdin(std::process::Stdio::null())
-        .output()?;
-    if out.status.success() {
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    let mut last = String::new();
+    if let Some(err) = child.stderr.take() {
+        for line in std::io::BufReader::new(err)
+            .lines()
+            .map_while(std::io::Result::ok)
+        {
+            if line.starts_with("I/SystemDialog") || line.starts_with("W/SystemDialog") {
+                eprintln!("{line}");
+            }
+            if !line.trim().is_empty() {
+                last = line;
+            }
+        }
+    }
+    if child.wait()?.success() {
         return Ok(());
     }
-    let text = String::from_utf8_lossy(&out.stderr);
-    let last = text
-        .lines()
-        .rev()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("");
     Err(format!(
         "droiduin {}: {}",
         args[0],

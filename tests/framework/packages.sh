@@ -192,9 +192,11 @@ check "split refused: nothing installed" "" "$(ls "$t/prefix/data/app" | grep sp
 
 # A session of the base and its splits; the app then reads a string only its xxhdpi split
 # has, sees its German split's locale and runs its feature split's code. The base alone is
-# there already, installed by the app (as an earlier session would have): the session is an
-# update, which doesn't ask the user.
-$d install --installer "$pkg" --framework target/framework "$s/base.apk" > /dev/null 2>&1
+# there already, recorded as installed by the app (as an earlier session would have left it):
+# the session is an update, which doesn't ask the user.
+$d install --framework target/framework "$s/base.apk" > /dev/null 2>&1
+awk -F '\t' -v OFS='\t' -v p="$split" -v i="$pkg" '$1 == p { $7 = i } 1' "$list" > "$list.new"
+mv "$list.new" "$list"
 check "split session" "D/Packages: split session names=[base.apk, split_config.de.apk, split_config.xxhdpi.apk, split_feature.apk]
 D/Packages: split status 0 $split INSTALL_SUCCEEDED
 D/Packages: split installed 2.0 splits=[config.de, config.xxhdpi, feature] sources=3
