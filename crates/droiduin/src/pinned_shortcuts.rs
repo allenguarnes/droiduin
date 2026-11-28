@@ -14,7 +14,8 @@
 //! Staged icons are taken only as PNG files of the app's own (no symlink out of its data dir).
 //!
 //! `droiduin pinned-shortcuts <pkg> [remove <id>]` lists them (id, label and icon name,
-//! tab-separated; one per line) or removes one (the hub's app page). Uninstalling the app removes them all.
+//! tab-separated; one per line) or removes one (the hub's app page). Uninstalling the app,
+//! or clearing its data, removes them all.
 
 use std::{
     fs,

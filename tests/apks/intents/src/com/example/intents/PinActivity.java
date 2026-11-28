@@ -18,8 +18,9 @@ import java.util.List;
 /**
  * Pinned shortcuts (singleTop), by the extra {@code step}: {@code pin} asks to pin pin1 (an
  * icon resource) with a result intent; its result ({@code result}) logs the pinned ids, sends
- * the legacy INSTALL_SHORTCUT broadcast (a bitmap icon), waits until that one is pinned, then
- * asks to pin pin2 (no icon); {@code update} renames pin1 and gives it a bitmap icon,
+ * the legacy INSTALL_SHORTCUT broadcast (ignored at this target API) and asks to pin pin2 (no
+ * icon); {@code legacy} (build/legacy.apk, target API 25) sends the broadcast (a bitmap icon),
+ * waits until it is pinned, then asks to pin pin1; {@code update} renames pin1 and gives it a bitmap icon,
  * {@code disable} disables it.
  */
 public class PinActivity extends Activity {
@@ -54,12 +55,14 @@ public class PinActivity extends Activity {
             }
             case "result": {
                 Log.d(TAG, "pin result pinned " + ids(sm.getPinnedShortcuts()));
-                Intent legacy = new Intent("com.android.launcher.action.INSTALL_SHORTCUT")
-                        .putExtra(Intent.EXTRA_SHORTCUT_INTENT, new Intent(this,
-                                ViewActivity.class).setData(Uri.parse("myscheme://legacy")))
-                        .putExtra(Intent.EXTRA_SHORTCUT_NAME, "Legacy one")
-                        .putExtra(Intent.EXTRA_SHORTCUT_ICON, bitmap(0xff43a047));
-                sendBroadcast(legacy);
+                // Ignored: this app targets API 35.
+                sendBroadcast(legacy());
+                ShortcutInfo pin2 = shortcut("pin2", "Pinned two").build();
+                Log.d(TAG, "pin2 requested " + sm.requestPinShortcut(pin2, null));
+                break;
+            }
+            case "legacy": {
+                sendBroadcast(legacy());
                 new Thread(new Runnable() {
                     @Override
                     public void run() {
@@ -67,8 +70,8 @@ public class PinActivity extends Activity {
                             String pinned = ids(sm.getPinnedShortcuts());
                             if (pinned.contains("legacy-")) {
                                 Log.d(TAG, "legacy pinned " + pinned);
-                                ShortcutInfo pin2 = shortcut("pin2", "Pinned two").build();
-                                Log.d(TAG, "pin2 requested " + sm.requestPinShortcut(pin2, null));
+                                ShortcutInfo pin1 = shortcut("pin1", "Pinned one").build();
+                                Log.d(TAG, "pin1 requested " + sm.requestPinShortcut(pin1, null));
                                 return;
                             }
                             try {
@@ -97,6 +100,15 @@ public class PinActivity extends Activity {
             default:
                 Log.d(TAG, "pin step " + step);
         }
+    }
+
+    /** The legacy INSTALL_SHORTCUT broadcast, with a bitmap icon. */
+    private Intent legacy() {
+        return new Intent("com.android.launcher.action.INSTALL_SHORTCUT")
+                .putExtra(Intent.EXTRA_SHORTCUT_INTENT, new Intent(this, ViewActivity.class)
+                        .setData(Uri.parse("myscheme://legacy")))
+                .putExtra(Intent.EXTRA_SHORTCUT_NAME, "Legacy one")
+                .putExtra(Intent.EXTRA_SHORTCUT_ICON, bitmap(0xff43a047));
     }
 
     private ShortcutInfo.Builder shortcut(String id, String label) {

@@ -640,6 +640,8 @@ pub fn clear_data(args: &[String]) -> Result<()> {
         return Err(format!("{package}: not installed").into());
     }
     prefix.clear_data(package)?;
+    // Its pinned shortcuts go with its data, as Android's ShortcutService drops them.
+    crate::pinned_shortcuts::remove_all(&desktop::data_home()?, package)?;
     settings::reset_app(&settings::permissions_path(&prefix.root), package)?;
     println!("Cleared data of {package}");
     Ok(())

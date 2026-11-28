@@ -97,9 +97,15 @@ public final class PinnedShortcuts {
      * The legacy {@code INSTALL_SHORTCUT} broadcast ({@code EXTRA_SHORTCUT_INTENT}, its
      * {@code _NAME} and its {@code _ICON} bitmap or {@code _ICON_RESOURCE}) as a pin request,
      * its intent's action {@code VIEW} when unset (as Launcher3). Its id is derived from the
-     * intent, so the same shortcut asked again is the same one.
+     * intent, so the same shortcut asked again is the same one. Ignored from apps targeting
+     * API 26 or higher, as on Android 8+ (the broadcast became private to the launcher).
      */
     public static void installLegacy(Context context, Intent broadcast) {
+        int api = context.getApplicationInfo().targetSdkVersion;
+        if (api >= 26) {
+            Log.w(TAG, "INSTALL_SHORTCUT ignored: the app targets API " + api);
+            return;
+        }
         Intent target = broadcast.getParcelableExtra(Intent.EXTRA_SHORTCUT_INTENT);
         CharSequence name = broadcast.getCharSequenceExtra(Intent.EXTRA_SHORTCUT_NAME);
         if (target == null || name == null || name.length() == 0) {
