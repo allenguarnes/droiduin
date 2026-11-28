@@ -15,8 +15,16 @@
 # phone). Apps run on an overlay display of the same size and density, which has no status
 # or navigation bar: its whole area is the app's window, as a Droiduin window is. The first
 # boot configures the device (no animations, font scale 1, light mode, airplane mode, no lock
-# screen, the Material You seed Droiduin's test prefix uses) and saves the snapshot
-# "fidelity"; later boots load it read-only, so every run starts from the same state.
+# screen, the Material You seed Droiduin's test prefix uses), installs the r36 framework
+# overlay and saves the snapshot "fidelity"; later boots load it read-only, so every run starts
+# from the same state.
+#
+# The overlay (tests/fidelity/overlay/build.sh) gives the image's framework (android-15.0.0_r1,
+# as in every API 35 emulator image) the resource values of Droiduin's (r36, as on current
+# phones): Material 3 surface colors in the DeviceDefault themes, the tooltip style, a few
+# layouts. It is enabled at the lowest priority, under the Material You palette SystemUI
+# applies. When the overlay's sources change, the next start rebuilds it and re-saves the
+# snapshot with it.
 #
 # Needs KVM and the Android command-line tools (sdkmanager) in ~/Android/Sdk/cmdline-tools or
 # on PATH. The first setup downloads about 2 GB.
@@ -121,6 +129,26 @@ configure() {
     sleep 10
 }
 
+OVERLAY=droiduin.fidelity.r36
+OVERLAY_APK=$FID/overlay/r36-overlay.apk
+
+# Builds the overlay against the device's framework-res when its sources changed; prints its hash.
+overlay_build() {
+    if [ ! -f "$OVERLAY_APK" ] || [ tests/fidelity/overlay/gen.py -nt "$OVERLAY_APK" ] \
+        || [ tests/fidelity/overlay/build.sh -nt "$OVERLAY_APK" ]; then
+        adb pull /system/framework/framework-res.apk "$FID/framework-res-r1.apk" > /dev/null
+        sh tests/fidelity/overlay/build.sh "$FID/framework-res-r1.apk" > "$FID/overlay-build.log" 2>&1 ||
+            { echo "emulator.sh: overlay build failed; see $FID/overlay-build.log" >&2; exit 1; }
+    fi
+    sha256sum < "$OVERLAY_APK" | cut -d' ' -f1
+}
+
+overlay_install() {
+    adb install -r --no-incremental "$OVERLAY_APK" > /dev/null
+    adb shell "cmd overlay enable --user 0 $OVERLAY && cmd overlay set-priority $OVERLAY lowest" > /dev/null
+    sleep 5
+}
+
 case "${1:-}" in
     start)
         if running; then
@@ -132,11 +160,19 @@ case "${1:-}" in
             adb root > /dev/null 2>&1 || true
             sleep 2
             adb wait-for-device
+            sum=$(overlay_build)
+            if [ "$(cat "$FID/snapshot-ready-$AVD")" != "$sum" ]; then
+                overlay_install
+                adb emu avd snapshot save fidelity > /dev/null
+                echo "$sum" > "$FID/snapshot-ready-$AVD"
+            fi
         else
             boot -no-snapshot-load
             configure
+            sum=$(overlay_build)
+            overlay_install
             adb emu avd snapshot save fidelity > /dev/null
-            touch "$FID/snapshot-ready-$AVD"
+            echo "$sum" > "$FID/snapshot-ready-$AVD"
         fi
         echo "$SERIAL"
         ;;
