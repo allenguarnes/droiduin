@@ -189,6 +189,10 @@ impl Crop {
     /// The source rect for a buffer of `size`, in wl_fixed units, inside the buffer.
     fn source(&self, size: (i32, i32)) -> Option<[i32; 4]> {
         let ([x, y, w, h], (rw, rh)) = self.part?;
+        // An empty buffer (a surface not sized yet) has no source to cut: show it whole.
+        if size.0 <= 0 || size.1 <= 0 {
+            return None;
+        }
         // In whole wl_fixed steps, at least one, kept inside the buffer: rounding never puts it
         // past the buffer's edge (a protocol error).
         let axis = |v: i32, len: i32, full: i32, buffer: i32| {
@@ -1025,6 +1029,18 @@ impl Display {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crop_of_an_empty_buffer_is_none() {
+        let crop = Crop {
+            part: Some(([0, 0, 10, 10], (20, 20))),
+            buffer: None,
+            sent: None,
+        };
+        assert_eq!(crop.source((0, 0)), None);
+        assert_eq!(crop.source((20, 0)), None);
+        assert!(crop.source((20, 20)).is_some());
+    }
 
     fn crop(part: [i32; 4], rect: (i32, i32)) -> Crop {
         Crop {
