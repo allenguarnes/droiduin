@@ -119,6 +119,30 @@ impl Entry<'_> {
     }
 }
 
+/// The entry of a shortcut the user pinned (`crate::pinned_shortcuts`): named and drawn as
+/// the shortcut, its windows the app's (`StartupWMClass`), hidden from menus (`NoDisplay`)
+/// while `hidden` (the app disabled it).
+pub fn shortcut_entry(
+    package: &str,
+    label: &str,
+    exec: &[String],
+    icon: &str,
+    hidden: bool,
+) -> String {
+    let mut out = String::from("[Desktop Entry]\nType=Application\nVersion=1.5\nName=");
+    escape_value(label, &mut out);
+    out.push_str("\nExec=");
+    exec_value(exec, &mut out);
+    out.push_str(&format!(
+        "\nIcon={icon}\nStartupWMClass={}\nTerminal=false\n",
+        app_id(package)
+    ));
+    if hidden {
+        out.push_str("NoDisplay=true\n");
+    }
+    out
+}
+
 /// A `;`-terminated list value, its items escaped (`;` as `\;`). Ends the line.
 fn list_value<'a>(items: impl Iterator<Item = &'a str>, out: &mut String) {
     for item in items {
@@ -424,6 +448,22 @@ mod tests {
              \n[Desktop Action new-20note]\nName=New; note\n\
              Exec=droiduin run --shortcut \"new note\"\n\
              Icon=droiduin-a.b.shortcut.new-20note\n"
+        );
+    }
+
+    #[test]
+    fn formats_a_pinned_shortcut_entry() {
+        let exec = [
+            "droiduin".to_owned(),
+            "--shortcut".to_owned(),
+            "a b".to_owned(),
+        ];
+        let text = shortcut_entry("a.b", "Pin", &exec, "droiduin-a.b.shortcut.p", true);
+        assert_eq!(
+            text,
+            "[Desktop Entry]\nType=Application\nVersion=1.5\nName=Pin\n\
+             Exec=droiduin --shortcut \"a b\"\nIcon=droiduin-a.b.shortcut.p\n\
+             StartupWMClass=droiduin-a.b\nTerminal=false\nNoDisplay=true\n"
         );
     }
 

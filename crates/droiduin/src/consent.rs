@@ -1,13 +1,15 @@
 //! The user's consent to what an app may not decide alone, asked by Droiduin outside the app,
-//! as Android asks in its system UI and PermissionController, never in the app's process:
-//! the runtime permission prompt and the account chooser. A dialog process of its own draws
-//! them (`droiduin system-dialog`, `display::system_dialog`); the code here asks, then acts on
-//! the answer: it stores the grant in the prefix's `permissions.toml`, or has droiduin-system
-//! make the picked account visible to the app, speaking as the system
-//! (`system::accounts::chosen`, which the broker takes from the system alone).
+//! as Android asks in its system UI, PermissionController and launcher, never in the app's
+//! process: the runtime permission prompt, the account chooser, and adding a shortcut to the
+//! app menu (`requestPinShortcut`, which Android's launcher confirms). A dialog process of
+//! its own draws them (`droiduin system-dialog`, `display::system_dialog`); the code here
+//! asks, then acts on the answer: it stores the grant in the prefix's `permissions.toml`, has
+//! droiduin-system make the picked account visible to the app, speaking as the system
+//! (`system::accounts::chosen`, which the broker takes from the system alone), or writes the
+//! shortcut's desktop entry (`crate::pinned_shortcuts`).
 //!
-//! For a sandboxed app the sandbox host runs this (its `ask`, `choose-account` and
-//! `account-added` requests), outside the sandbox: the app reaches neither the dialog's
+//! For a sandboxed app the sandbox host runs this (its `ask`, `choose-account`,
+//! `account-added` and `pin-shortcut` requests), outside the sandbox: the app reaches neither the dialog's
 //! process, the broker's socket nor the permission store, so only the user answers. An app on
 //! the host (Full access, or no user namespaces) runs it in its own process: it has no
 //! boundary to keep, since it could write the prefix itself.
@@ -25,6 +27,8 @@ use std::{
 
 use prefix::Prefix;
 use settings::{Grant, Group, Permissions};
+
+use crate::{desktop, pinned_shortcuts, shortcuts::Store};
 
 /// One dialog at a time per process: an app asking again waits for the user's answer.
 static DIALOG: Mutex<()> = Mutex::new(());
@@ -94,6 +98,7 @@ pub(crate) fn ask_permission(
         &app,
         hint,
         &options,
+        None,
     )?
     .and_then(|i| choices.get(i).copied()) else {
         return Ok(None);
@@ -154,6 +159,7 @@ pub(crate) fn choose_account(
         "",
         &format!("For {app}"),
         &options,
+        None,
     )?;
     Ok(match picked {
         Some(i) if i < offered.len() => {
@@ -191,6 +197,72 @@ pub(crate) fn account_added(
     }
     let conn = crate::broker::open_system(prefix)?;
     system::accounts::chosen(&conn, package, kind, name)
+}
+
+/// Asks the user whether to add `package`'s shortcut `id` to the app menu (Android's
+/// launcher confirming `requestPinShortcut`), showing it as the app's store has it (its
+/// pinned record's label, the icons the framework staged), and adds it on Add. One pinned
+/// already is updated without asking, as Android answers it at once. Whether it is pinned.
+pub(crate) fn pin_shortcut(prefix: &Prefix, package: &str, id: &str) -> io::Result<bool> {
+    let data_home = desktop::data_home().map_err(|e| io::Error::other(e.to_string()))?;
+    let data_dir = prefix.data_dir(package);
+    if pinned_shortcuts::ids(&data_home, package)
+        .iter()
+        .any(|p| p == id)
+    {
+        // The request may bring a new label or icon.
+        pinned_shortcuts::sync(&data_home, package, &data_dir)
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        return Ok(true);
+    }
+    let store = Store::read(&data_dir).map_err(|e| io::Error::other(e.to_string()))?;
+    let shortcut = store
+        .pinned
+        .into_iter()
+        .find(|s| s.id == id)
+        .ok_or_else(|| io::Error::other("no such shortcut to pin"))?;
+    let icons = pinned_shortcuts::staged_icons(&data_dir, id);
+    let preview = icons
+        .as_ref()
+        .map(|_| pinned_shortcuts::staged_preview(&data_dir, id));
+    let app = label(prefix, package);
+    eprintln!("I/droiduin: asking to pin a shortcut of {package}");
+    let answer = show(
+        &format!("{app}: add to app menu"),
+        &format!("Add {} to your app menu?", shortcut.label),
+        &shortcut.label,
+        &format!("A shortcut from {app}"),
+        &["Add".to_owned(), "Cancel".to_owned()],
+        preview.as_deref(),
+    );
+    let added = matches!(answer, Ok(Some(0)));
+    if added {
+        pinned_shortcuts::write(&data_home, package, &shortcut, false, icons.as_deref())
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        desktop::refresh(&data_home);
+    }
+    pinned_shortcuts::remove_staged(&data_dir, id);
+    answer.map(|_| added)
+}
+
+/// The app's side of [`pin_shortcut`].
+pub(crate) fn request_pin(id: &str) -> io::Result<bool> {
+    if crate::sandbox::host_socket().is_some() {
+        let values = crate::sandbox::request_values(&["pin-shortcut", id], true)?;
+        return Ok(values.first().is_some_and(|v| v == "yes"));
+    }
+    let (prefix, package) = own()?;
+    pin_shortcut(&prefix, package, id)
+}
+
+/// The ids of the app's pinned shortcuts.
+pub(crate) fn pinned() -> io::Result<Vec<String>> {
+    if crate::sandbox::host_socket().is_some() {
+        return crate::sandbox::request_values(&["pinned-shortcuts"], false);
+    }
+    let (_, package) = own()?;
+    let data_home = desktop::data_home().map_err(|e| io::Error::other(e.to_string()))?;
+    Ok(pinned_shortcuts::ids(&data_home, package))
 }
 
 /// The app's side of [`choose_account`]: through the sandbox host when sandboxed.
@@ -308,13 +380,14 @@ impl Choice {
 }
 
 /// Starts `droiduin system-dialog` and waits for the user: the index of the option picked,
-/// `None` when dismissed.
+/// `None` when dismissed. `icon`: a PNG shown above the message.
 fn show(
     title: &str,
     message: &str,
     emphasis: &str,
     hint: &str,
     options: &[String],
+    icon: Option<&std::path::Path>,
 ) -> io::Result<Option<usize>> {
     let _one = DIALOG.lock().unwrap_or_else(|e| e.into_inner());
     let mut dialog = Command::new(crate::self_exe()?);
@@ -322,8 +395,11 @@ fn show(
     if let Ok(prefix) = prefix::Prefix::from_env() {
         dialog.env("DROIDUIN_ROOT", prefix.root);
     }
+    dialog.arg("system-dialog");
+    if let Some(icon) = icon {
+        dialog.arg("--icon").arg(icon);
+    }
     let out = dialog
-        .arg("system-dialog")
         .args([title, message, emphasis, hint])
         .args(options)
         .stdin(Stdio::null())

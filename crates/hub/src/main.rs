@@ -48,6 +48,7 @@ mod monitor;
 mod open_by_default;
 mod packages;
 mod paths;
+mod pinned_shortcuts;
 mod play_services;
 mod preferences;
 mod prefs;

@@ -66,6 +66,9 @@
                 <data android:sspPattern="example.net/?show=*" />
             </intent-filter>
         </activity>
+        <!-- Pinned shortcuts (tests/framework/pin.sh). -->
+        <activity android:name=".PinActivity" android:launchMode="singleTop"
+            android:exported="true" />
         <!-- Not exported: its filter is no desktop handler. -->
         <activity android:name=".HiddenActivity" android:exported="false">
             <intent-filter>
