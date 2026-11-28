@@ -4,7 +4,7 @@
 //! filter, shadow layer, path effect and mask filter (blur). Also render effect records (`RenderEffect.write`),
 //! the image filter of `SAVE_LAYER_EFFECT` layers.
 
-use skia_safe::gradient::{Colors, Gradient, Interpolation, shaders};
+use skia_safe::gradient::{Colors, Gradient, Interpolation, interpolation::InPremul, shaders};
 use skia_safe::image_filters;
 use skia_safe::path_1d_path_effect;
 use skia_safe::runtime_effect::{ChildPtr, ChildType, RuntimeShaderBuilder, uniform};
@@ -342,9 +342,15 @@ impl Replayer {
             return Err(Bad);
         }
         let pos = has_pos.then_some(self.floats.as_slice());
+        // Premultiplied, as hwui's Shader.cpp makes every gradient
+        // (kInterpolateColorsInPremul_Flag): a fade from Color.TRANSPARENT (transparent black)
+        // to an opaque color has no dark middle.
         let g2 = Gradient::new(
             Colors::new(&self.colors, pos, tile, None),
-            Interpolation::default(),
+            Interpolation {
+                in_premul: InPremul::Yes,
+                ..Interpolation::default()
+            },
         );
         let m = matrix.as_ref();
         Ok(match kind {

@@ -37,7 +37,7 @@ import java.nio.file.Files;
 import javax.imageio.ImageIO;
 
 /**
- * Records shapes, a path, a gradient, clipped content and text through android.graphics.Canvas,
+ * Records shapes, a path, gradients, clipped content and text through android.graphics.Canvas,
  * renders the list to a PNG through the debug entry, and probes pixels at known coordinates.
  * Also checks Picture recording and replay, Java-side canvas state, text measurement and
  * ImageDecoder, and prints timings.
@@ -81,6 +81,12 @@ public class GraphicsTest {
         grad.setShader(new LinearGradient(0, 0, 100, 0, Color.RED, Color.BLUE,
                 Shader.TileMode.CLAMP));
         c.drawRect(0, 170, 100, 200, grad);
+        // A fade from Color.TRANSPARENT (transparent black) to white over white: colors
+        // interpolate premultiplied, as hwui makes gradients, so no gray middle.
+        Paint fade = new Paint();
+        fade.setShader(new LinearGradient(0, 0, 200, 0, Color.TRANSPARENT, Color.WHITE,
+                Shader.TileMode.CLAMP));
+        c.drawRect(0, 0, 200, 6, fade);
 
         int saved = c.save();
         check("save returns previous count", saved == 1 && c.getSaveCount() == 2);
@@ -130,6 +136,9 @@ public class GraphicsTest {
         probe(img, 110, 180, Color.WHITE, "clipped rect left of clip");
         probe(img, 180, 180, Color.WHITE, "clipped rect right of clip");
         probe(img, 187, 87, Color.YELLOW, "color filter");
+        int fadeMid = img.getRGB(100, 3);
+        check("premultiplied fade " + hex(fadeMid), Color.red(fadeMid) > 245
+                && Color.green(fadeMid) > 245 && Color.blue(fadeMid) > 245);
         int left = img.getRGB(2, 185), right = img.getRGB(97, 185);
         check("gradient red to blue " + hex(left) + " " + hex(right),
                 Color.red(left) > 200 && Color.blue(left) < 50
