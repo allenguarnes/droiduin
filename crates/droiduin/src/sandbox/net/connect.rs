@@ -89,7 +89,7 @@ pub(super) fn connect(
     local: &HostLocal,
     listeners: &Listeners,
 ) -> Step {
-    match prepare(req, local, listeners) {
+    match prepare(listener, req, local, listeners) {
         Ok(Prepared::Inet(socket, address)) => start(listener, req.id, socket, &address),
         // `_file` keeps a resolved Unix socket file open for the call.
         Ok(Prepared::Other(socket, address, _file)) => Step::Done(plain(&socket, &address)),
@@ -106,6 +106,7 @@ enum Prepared {
 }
 
 fn prepare(
+    listener: &OwnedFd,
     req: &libc::seccomp_notif,
     local: &HostLocal,
     listeners: &Listeners,
@@ -115,7 +116,7 @@ fn prepare(
     if len > MAX_ADDRESS {
         return Err(libc::EINVAL);
     }
-    let socket = seccomp::their_fd(req, fd as RawFd)?;
+    let socket = seccomp::their_fd(listener, req, fd as RawFd)?;
     let Some(domain) = seccomp::domain(&socket) else {
         return Err(libc::ENOTSOCK);
     };
@@ -124,6 +125,10 @@ fn prepare(
         pid: req.pid as libc::pid_t,
     };
     memory.read(at, &mut address)?;
+    // What was read is the notifying thread's only if it still waits.
+    if !seccomp::valid(listener, req.id) {
+        return Err(libc::ESRCH);
+    }
     match domain {
         libc::AF_INET | libc::AF_INET6 => {
             let kind = seccomp::sockopt(&socket, libc::SOL_SOCKET, libc::SO_TYPE).unwrap_or(0);
@@ -134,7 +139,7 @@ fn prepare(
             let Some(path) = unix_path(&address) else {
                 return Ok(Prepared::Other(socket, address, None));
             };
-            let (address, file) = resolve(req, &path)?;
+            let (address, file) = resolve(listener, req, &path)?;
             Ok(Prepared::Other(socket, address, Some(file)))
         }
         _ => Ok(Prepared::Other(socket, address, None)),
@@ -256,12 +261,16 @@ fn unix_path(address: &[u8]) -> Option<Vec<u8>> {
 
 /// The socket file at `path` as process `pid` sees it, and a `sockaddr_un` naming it
 /// through that descriptor.
-fn resolve(req: &libc::seccomp_notif, path: &[u8]) -> Result<(Vec<u8>, OwnedFd), i32> {
+fn resolve(
+    listener: &OwnedFd,
+    req: &libc::seccomp_notif,
+    path: &[u8],
+) -> Result<(Vec<u8>, OwnedFd), i32> {
     let file = match own_fd(path) {
         // One of the process's own descriptors (a directory, or the socket file itself),
         // then what lies beneath it.
         Some((fd, rest)) => {
-            let theirs = seccomp::their_fd(req, fd)?;
+            let theirs = seccomp::their_fd(listener, req, fd)?;
             match rest.is_empty() {
                 true => theirs,
                 false => open_path(
@@ -283,6 +292,10 @@ fn resolve(req: &libc::seccomp_notif, path: &[u8]) -> Result<(Vec<u8>, OwnedFd),
                 libc::O_DIRECTORY,
                 0,
             )?;
+            // The pid's root, opened while the notification (so that process) is there.
+            if !seccomp::valid(listener, req.id) {
+                return Err(libc::ESRCH);
+            }
             open_path(
                 dir.as_raw_fd(),
                 path,

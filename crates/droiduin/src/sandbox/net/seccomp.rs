@@ -331,7 +331,7 @@ pub(super) fn answer(listener: &OwnedFd, cx: &mut Context) -> io::Result<Option<
     let result = match req.data.nr as libc::c_long {
         libc::SYS_socket => socket(listener, &req, cx.internet),
         libc::SYS_ioctl => ioctl(listener, &req, cx.sockets),
-        libc::SYS_listen => listen(&req, cx.listeners),
+        libc::SYS_listen => listen(listener, &req, cx.listeners),
         libc::SYS_connect => match connect::connect(listener, &req, cx.local, cx.listeners) {
             connect::Step::Done(outcome) => outcome,
             connect::Step::Wait(pending) => return Ok(Some(pending)),
@@ -431,8 +431,8 @@ pub(super) fn add_fd(
 }
 
 /// `listen(fd, backlog)`: records an IPv4/IPv6 socket as an app's listener, then runs.
-fn listen(req: &libc::seccomp_notif, listeners: &mut Listeners) -> Outcome {
-    if let Ok(theirs) = their_fd(req, req.data.args[0] as RawFd)
+fn listen(listener: &OwnedFd, req: &libc::seccomp_notif, listeners: &mut Listeners) -> Outcome {
+    if let Ok(theirs) = their_fd(listener, req, req.data.args[0] as RawFd)
         && matches!(domain(&theirs), Some(libc::AF_INET | libc::AF_INET6))
         && let Some(cookie) = cookie(&theirs)
     {
@@ -443,10 +443,19 @@ fn listen(req: &libc::seccomp_notif, listeners: &mut Listeners) -> Outcome {
 }
 
 /// The notifying process's descriptor `fd`, duplicated here (`EBADF` when it has none).
-pub(super) fn their_fd(req: &libc::seccomp_notif, fd: RawFd) -> Result<OwnedFd, i32> {
+/// Its pid names it only while the notification is pending, which is checked once the pidfd
+/// holds the process.
+pub(super) fn their_fd(
+    listener: &OwnedFd,
+    req: &libc::seccomp_notif,
+    fd: RawFd,
+) -> Result<OwnedFd, i32> {
     let Some(pidfd) = process_fd(req.pid as libc::pid_t) else {
         return Err(libc::ESRCH);
     };
+    if !valid(listener, req.id) {
+        return Err(libc::ESRCH);
+    }
     // SAFETY: pidfd_getfd(2) with integer arguments; the result is checked.
     let theirs = unsafe { libc::syscall(libc::SYS_pidfd_getfd, pidfd.as_raw_fd(), fd, 0) };
     if theirs < 0 {
@@ -462,11 +471,7 @@ pub(super) fn their_fd(req: &libc::seccomp_notif, fd: RawFd) -> Result<OwnedFd, 
 /// An `ioctl` with a network device request (see the module docs).
 fn ioctl(listener: &OwnedFd, req: &libc::seccomp_notif, sockets: &Sockets) -> Outcome {
     let [fd, request, arg, ..] = req.data.args;
-    // The ids are the notifying thread's only while its notification is pending.
-    if !valid(listener, req.id) {
-        return Err(libc::ESRCH);
-    }
-    let theirs = their_fd(req, fd as RawFd)?;
+    let theirs = their_fd(listener, req, fd as RawFd)?;
     let ours = match domain(&theirs) {
         Some(libc::AF_INET6) => &sockets.inet6,
         Some(_) => &sockets.inet,
