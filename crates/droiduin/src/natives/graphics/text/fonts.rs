@@ -50,9 +50,21 @@ const FONT_FLAGS: i32 = ANTI_ALIAS | FAKE_BOLD | LINEAR_TEXT | SUBPIXEL_TEXT | E
 /// Font cache entries per thread; a UI uses a few text styles at a time.
 const FONT_CACHE: usize = 8;
 
-/// Android's Skia emboldens fake bold outlines by size / 34 (`SK_OUTLINE_EMBOLDEN_DIVISOR` in
-/// AOSP's build; the host's Skia uses 24).
-pub(crate) const EMBOLDEN_DIVISOR: f32 = 34.0;
+/// How much Android's fake bold grows glyph outlines at `size`, in pixels. Android's Skia
+/// (`SK_USE_FREETYPE_EMBOLDEN`) emboldens with FreeType's `FT_Outline_Embolden` at strength
+/// `FT_MulFix(units_per_EM, y_scale) / SK_OUTLINE_EMBOLDEN_DIVISOR` in 26.6 fixed point, the
+/// divisor 34 for the Android framework (the host's Skia strokes instead, by a size-interpolated
+/// width). `FT_Outline_EmboldenXY` moves every edge out by half the strength and the outline
+/// half the strength right and up: the glyph grows by the strength rightwards and upwards, its
+/// left and bottom edges in place.
+pub(crate) fn embolden_strength(size: f32) -> f32 {
+    const SK_OUTLINE_EMBOLDEN_DIVISOR: i64 = 34;
+    // Skia's FreeType `setupSize` sets the char height SkScalarToFDot6(size) (truncated) at 72
+    // dpi; FreeType's y_scale is FT_DivFix(height, units_per_EM), and FT_MulFix(units_per_EM,
+    // y_scale) gives the height back exactly (the rounding error stays under half a unit).
+    let height = (size * 64.0) as i64;
+    (height / SK_OUTLINE_EMBOLDEN_DIVISOR) as f32 / 64.0
+}
 
 /// Skew of a synthesized italic (Skia's and minikin's fake italic).
 pub(super) const FAKE_ITALIC_SKEW: f32 = -0.25;
