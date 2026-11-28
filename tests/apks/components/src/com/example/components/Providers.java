@@ -94,6 +94,15 @@ final class Providers {
             return "vnd.android.cursor.dir/vnd.example.name";
         }
 
+        /** Blobs through openAssetFile alone, no openFile (as Google Keep's provider). */
+        @Override
+        public android.content.res.AssetFileDescriptor openAssetFile(Uri uri, String mode)
+                throws FileNotFoundException {
+            File file = new File(getContext().getFilesDir(), "blob-" + uri.getLastPathSegment());
+            return new android.content.res.AssetFileDescriptor(
+                    ParcelFileDescriptor.open(file, ParcelFileDescriptor.parseMode(mode)), 0, -1);
+        }
+
         @Override
         public Bundle call(String method, String arg, Bundle extras) {
             Bundle out = new Bundle();

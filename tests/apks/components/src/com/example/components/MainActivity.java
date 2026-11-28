@@ -169,6 +169,11 @@ public class MainActivity extends Activity {
                     + fd.getStatSize();
         }
         String viaStream = readLine(cr.openInputStream(shared));
+        Uri blob = Uri.parse("content://com.example.components.data/blob/1");
+        try (java.io.OutputStream out = cr.openOutputStream(blob)) {
+            out.write("blob text\n".getBytes("UTF-8"));
+        }
+        String viaAsset = readLine(cr.openInputStream(blob));
         String missing;
         try {
             cr.openInputStream(Uri.parse("content://nobody/x"));
@@ -177,7 +182,7 @@ public class MainActivity extends Activity {
             missing = "FileNotFound";
         }
         Log.d(TAG, "streams file=" + viaFile + " res=" + viaRes + " fd=" + viaFd
-                + " provider=" + viaStream + " type=" + cr.getType(shared)
+                + " provider=" + viaStream + " assetOnly=" + viaAsset + " type=" + cr.getType(shared)
                 + " unknown=" + missing);
     }
 
