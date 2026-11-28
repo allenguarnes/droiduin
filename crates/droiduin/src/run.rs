@@ -375,6 +375,10 @@ pub fn run(args: &[String]) -> Result<()> {
         first: first.unwrap_or(0),
         isolated: isolated.filter(|_| background),
         listener: Some(&primary),
+        internet: manifest
+            .permissions
+            .iter()
+            .any(|p| p == "android.permission.INTERNET"),
     });
     if role.index != 0 || !role.fresh {
         cds.not_recording();

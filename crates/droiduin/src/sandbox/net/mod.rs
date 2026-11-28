@@ -13,9 +13,15 @@
 //!   routes. The [`broker`] keeps it current.
 //! - Each app process installs a seccomp filter ([`seccomp`]) whose notifications the
 //!   broker answers: an IPv4 or IPv6 `socket()` is made by the broker, in the host's
-//!   namespace, and handed in, so connections, listening sockets, multicast, the host's
-//!   loopback and its routing (VPNs) work as before; interface ioctls (`SIOCGIFCONF`, ...)
-//!   on such a socket are answered from the app's namespace.
+//!   namespace, and handed in (with the INTERNET permission only, as on Android), so
+//!   connections, listening sockets, multicast and the host's routing (VPNs) work as
+//!   before; interface ioctls (`SIOCGIFCONF`, ...) are answered from the app's namespace.
+//!   The broker makes every `connect()` itself ([`connect`]) and keeps the host's own
+//!   services (its loopback and addresses) out of reach but its DNS and the servers of
+//!   sandboxed apps ([`host_local`]), as a phone's loopback holds only its apps. Socket
+//!   families an app has no business with (packet, vsock, `AF_ALG`, netfilter and xfrm
+//!   netlink, ...) are refused, and so are io_uring and TCP Fast Open, which would connect
+//!   past `connect()`.
 //! - The framework's own view of the host network (`android.net.HostNetwork`'s natives)
 //!   asks the broker ([`query`], [`watch`]).
 //!
@@ -25,11 +31,15 @@
 //! for the ioctls), and owns the user namespace that owns the app's network namespace (so it
 //! may configure that). Without the kernel features (seccomp user notification with
 //! `SECCOMP_IOCTL_NOTIF_ADDFD`, Linux 5.9) the app shares the host's namespace, as with Full
-//! access.
+//! access; the filter then still refuses the socket families, and IPv4/IPv6 sockets without
+//! the INTERNET permission. Isolated processes (no network of their own) get that filter
+//! too.
 //!
 //! Specs: network_namespaces(7), seccomp_unotify(2), netdevice(7), rtnetlink(7).
 
 mod broker;
+mod connect;
+mod host_local;
 mod link;
 mod seccomp;
 
@@ -51,6 +61,7 @@ use rustix::net::{
 pub(crate) const APP_LINK: &str = "wlan0";
 
 pub(super) use broker::Broker;
+pub(super) use host_local::app_resolv_conf;
 
 /// The most descriptors one message carries.
 const MAX_FDS: usize = 3;
@@ -147,21 +158,32 @@ fn sysfs(root: &Path) -> io::Result<()> {
 /// This app process's question socket (see [`query`]).
 static QUESTIONS: OnceLock<Mutex<OwnedFd>> = OnceLock::new();
 
-/// An isolated process (it has no network): lets go of the channel to the broker, which
-/// would make sockets on the host for it.
-pub(super) fn leave() {
+/// An isolated process (it has no network; after no-new-privileges): lets go of the
+/// channel to the broker, which would make sockets on the host for it, and installs the
+/// filter for sockets of its own namespace.
+pub(super) fn leave() -> io::Result<()> {
     if let Some(channel) = CHANNEL.get() {
         crate::supervisor::close_in_place(channel.as_raw_fd());
     }
+    if seccomp::ARCH.is_some() {
+        seccomp::install(seccomp::Mode::Local { inet: true })?;
+    }
+    Ok(())
 }
 
 /// An app process (after no-new-privileges): installs the filter and hands its listener and
-/// a question socket to the broker. Nothing when PID 1 made no namespace.
-pub(super) fn enter() -> io::Result<()> {
+/// a question socket to the broker. When PID 1 made no namespace, the filter with sockets
+/// the kernel makes (none without the INTERNET permission, `internet`).
+pub(super) fn enter(internet: bool) -> io::Result<()> {
     let Some(channel) = CHANNEL.get() else {
+        if seccomp::ARCH.is_some() {
+            seccomp::install(seccomp::Mode::Local { inet: internet })?;
+        }
         return Ok(());
     };
-    let listener = seccomp::install()?;
+    let Some(listener) = seccomp::install(seccomp::Mode::Brokered)? else {
+        return Err(io::Error::other("no seccomp listener"));
+    };
     let (mine, theirs) = seqpacket()?;
     send(channel, b"app", &[listener.as_fd(), theirs.as_fd()])?;
     let _ = QUESTIONS.set(Mutex::new(mine));

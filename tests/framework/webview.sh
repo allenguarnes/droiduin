@@ -426,6 +426,10 @@ until [ -s "$root/port" ] && [ -s "$root/tls-port" ]; do
 done
 server=http://127.0.0.1:$(cat "$root/port")/
 tls=https://127.0.0.1:$(cat "$root/tls-port")/
+# The apps reach the test's servers as other apps' (the host's own are out of their reach).
+. tests/framework/app-server.sh
+app_server "$(cat "$root/port")"
+app_server "$(cat "$root/tls-port")"
 
 # descendants <pid>: every process below <pid>, as "pid ppid".
 descendants() {

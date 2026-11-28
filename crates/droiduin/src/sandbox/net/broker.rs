@@ -9,10 +9,16 @@
 //! each app process with its seccomp listener and its question socket. On a question
 //! socket: `watch` with a descriptor to write to after each change, or a question for
 //! `natives::network::answer`.
+//!
+//! It also keeps the app's resolver configuration (a copy of the host's without its search
+//! domains, `host_local::app_resolv_conf`) and what [`super::host_local`] knows of the host
+//! current after each change, and answers blocking `connect()`s once their connection is made
+//! ([`Pending`]).
 
 use std::{
-    io,
+    fs, io,
     os::fd::{AsRawFd as _, OwnedFd},
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -21,8 +27,10 @@ use rustix::net::{SendFlags, send as send_now};
 use crate::natives::network::{self, netlink::Subscription};
 
 use super::{
+    connect::Pending,
+    host_local::{self, HostLocal, Listeners},
     link::{self, HostLink, Mirror},
-    seccomp::{self, Sockets},
+    seccomp::{self, Context, Sockets},
 };
 
 /// How long a burst of host changes may pause and still count as one change.
@@ -42,10 +50,25 @@ pub(in crate::sandbox) struct Broker {
     listeners: Vec<OwnedFd>,
     questions: Vec<OwnedFd>,
     watches: Vec<OwnedFd>,
+    /// Whether the app holds the INTERNET permission.
+    internet: bool,
+    local: HostLocal,
+    apps: Listeners,
+    /// Blocking `connect()`s whose connection is being made.
+    pending: Vec<Pending>,
+    /// The app's resolv.conf (bound over the view's), kept a copy of the host's.
+    resolv: PathBuf,
 }
 
 impl Broker {
-    pub(in crate::sandbox) fn new(channel: OwnedFd) -> Broker {
+    /// A broker for an app with the INTERNET permission or not, whose resolv.conf is
+    /// `resolv`, recording apps' listeners in `apps`.
+    pub(in crate::sandbox) fn new(
+        channel: OwnedFd,
+        internet: bool,
+        resolv: PathBuf,
+        apps: PathBuf,
+    ) -> Broker {
         Broker {
             channel: Some(channel),
             sockets: None,
@@ -56,6 +79,11 @@ impl Broker {
             listeners: Vec::new(),
             questions: Vec::new(),
             watches: Vec::new(),
+            internet,
+            local: HostLocal::read(),
+            apps: Listeners::new(apps),
+            pending: Vec::new(),
+            resolv,
         }
     }
 
@@ -65,14 +93,25 @@ impl Broker {
         fds.extend(self.changes.as_ref().map(|c| pollfd(c.fd())));
         fds.extend(self.listeners.iter().map(pollfd));
         fds.extend(self.questions.iter().map(pollfd));
+        fds.extend(self.pending.iter().map(|p| libc::pollfd {
+            fd: p.socket().as_raw_fd(),
+            events: libc::POLLOUT,
+            revents: 0,
+        }));
         fds
     }
 
-    /// The poll timeout (ms, -1 for none): when a burst of host changes is over.
+    /// The poll timeout (ms, -1 for none): when a burst of host changes is over, or a
+    /// pending connection times out.
     pub(in crate::sandbox) fn timeout(&self) -> i32 {
-        self.settle.map_or(-1, |at| {
-            at.saturating_duration_since(Instant::now()).as_millis() as i32 + 1
-        })
+        let deadlines = self.pending.iter().filter_map(Pending::deadline);
+        self.settle
+            .into_iter()
+            .chain(deadlines)
+            .min()
+            .map_or(-1, |at| {
+                at.saturating_duration_since(Instant::now()).as_millis() as i32 + 1
+            })
     }
 
     /// Handles what `fds` (from [`Broker::poll_fds`], polled) report.
@@ -104,12 +143,24 @@ impl Broker {
         for (i, revents) in listeners.into_iter().enumerate() {
             if revents & libc::POLLIN != 0 {
                 let answered = match &self.sockets {
-                    Some(sockets) => seccomp::answer(&self.listeners[i], sockets),
+                    Some(sockets) => seccomp::answer(
+                        &self.listeners[i],
+                        &mut Context {
+                            sockets,
+                            internet: self.internet,
+                            local: &self.local,
+                            listeners: &mut self.apps,
+                        },
+                    ),
                     None => Err(io::Error::other("no app namespace")),
                 };
-                if let Err(e) = answered {
-                    eprintln!("W/droiduin: network broker: {e}");
-                    gone.push(i);
+                match answered {
+                    Ok(Some(pending)) => self.pending.push(pending),
+                    Ok(None) => {}
+                    Err(e) => {
+                        eprintln!("W/droiduin: network broker: {e}");
+                        gone.push(i);
+                    }
                 }
             } else if revents != 0 {
                 gone.push(i);
@@ -118,7 +169,11 @@ impl Broker {
         for i in gone.into_iter().rev() {
             self.listeners.remove(i);
         }
-        let questions: Vec<i16> = fds.take(self.questions.len()).map(|f| f.revents).collect();
+        let questions: Vec<i16> = fds
+            .by_ref()
+            .take(self.questions.len())
+            .map(|f| f.revents)
+            .collect();
         let mut gone = Vec::new();
         for (i, revents) in questions.into_iter().enumerate() {
             if revents != 0 && !self.question(i) {
@@ -127,6 +182,22 @@ impl Broker {
         }
         for i in gone.into_iter().rev() {
             self.questions.remove(i);
+        }
+        // Polled before this round's new ones were added.
+        let ready: Vec<bool> = fds.map(|f| f.revents != 0).collect();
+        let now = Instant::now();
+        let mut i = 0;
+        let pending = std::mem::take(&mut self.pending);
+        for p in pending {
+            let ready = ready.get(i).copied().unwrap_or(false);
+            i += 1;
+            if ready {
+                p.finish();
+            } else if p.deadline().is_some_and(|d| now >= d) {
+                p.expire();
+            } else if p.waiting() {
+                self.pending.push(p);
+            }
         }
     }
 
@@ -160,7 +231,10 @@ impl Broker {
                     self.questions.push(questions);
                 }
             }
-            b"" => return false,
+            b"" => {
+                self.apps.clear();
+                return false;
+            }
             _ => eprintln!("W/droiduin: network broker: unexpected message"),
         }
         true
@@ -177,8 +251,17 @@ impl Broker {
         Ok(())
     }
 
-    /// Reads the host's default link, mirrors it, and tells the watches.
+    /// Reads the host's default link, mirrors it, and tells the watches; brings the app's
+    /// resolver configuration and the host's addresses up to date.
     fn refresh(&mut self) {
+        self.local.refresh();
+        let conf = host_local::app_resolv_conf(
+            &fs::read_to_string("/etc/resolv.conf").unwrap_or_default(),
+        );
+        // Written in place: the view binds this very file.
+        if fs::read_to_string(&self.resolv).is_ok_and(|old| old != conf) {
+            let _ = fs::write(&self.resolv, conf);
+        }
         let host = link::host_default();
         if let Some(mirror) = &mut self.mirror
             && host != self.host

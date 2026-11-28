@@ -91,6 +91,10 @@ until [ -s "$work/https-port" ] && grep -q ' port [0-9]' "$work/http.log"; do
 done
 http_port=$(sed -n 's/.* port \([0-9]*\) .*/\1/p' "$work/http.log" | head -n 1)
 https_port=$(cat "$work/https-port")
+# The app reaches the test's servers as other apps' (the host's own are out of its reach).
+. tests/framework/app-server.sh
+app_server "$http_port"
+app_server "$https_port"
 
 # probe <apk> <log>: runs the probe headless until it logs "done"; its lines in $got.
 probe() {

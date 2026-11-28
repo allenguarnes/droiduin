@@ -3,8 +3,10 @@
 //! - responses the app serves instead of the network: the page `loadDataWithBaseURL` put at
 //!   its base URL, and `file:///android_asset/` and `file:///android_res/` URLs, which name
 //!   files in the APK (asked from the app with [`Event::AssetRequest`]);
-//! - refused network requests: all of them without the renderer sandbox (`sandbox`), and
-//!   those `blockNetworkLoads`/`blockNetworkImage` block. They get a 403 page saying why and a
+//! - refused requests: other `file:` URLs unless the app allows file access
+//!   (`setAllowFileAccess`, off by default from targetSdk 30 as on Android); network requests
+//!   without the renderer sandbox (`sandbox`), and those `blockNetworkLoads`/
+//!   `blockNetworkImage` block. They get a 403 page saying why and a
 //!   line in the app's log (`diagnostics`); a refused main-frame navigation is reported to
 //!   the app as a load error;
 //! - the extra headers `loadUrl` gave, or the body `postUrl` gave (the navigation then is a
@@ -102,10 +104,19 @@ fn is_network(url: &str) -> bool {
         .any(|n| scheme.eq_ignore_ascii_case(n))
 }
 
-/// Why a network request must not go out, if it must not: no sandbox, or the view's
-/// settings (`flags`) block it.
+/// True for `file:` URLs.
+fn is_file(url: &str) -> bool {
+    url.split_once(':')
+        .is_some_and(|(s, _)| s.eq_ignore_ascii_case("file"))
+}
+
+/// Why a request (not of the APK's assets) must not go out, if it must not: a `file:` URL
+/// while the app doesn't allow file access, or a network one with no sandbox, or that the
+/// view's settings (`flags`) block.
 fn refusal(url: &str, flags: u32, image: bool) -> Option<&'static str> {
-    if !is_network(url) {
+    if is_file(url) && flags & settings::ALLOW_FILE_ACCESS == 0 {
+        Some("the app doesn't allow file access (setAllowFileAccess)")
+    } else if !is_network(url) {
         None
     } else if !sandbox::remote_allowed() {
         Some(
@@ -605,14 +616,11 @@ mod tests {
                 .unwrap()
                 .contains("sandbox")
         );
-        assert_eq!(
-            refusal(
-                "file:///android_asset/a",
-                settings::BLOCK_NETWORK_LOADS,
-                true
-            ),
-            None
-        );
+        // Files only where the app allows file access (the APK's assets never get here).
+        let file = "FILE:///data/user/0/a/files/x.html";
+        assert!(refusal(file, 0, false).unwrap().contains("file access"));
+        assert_eq!(refusal(file, settings::ALLOW_FILE_ACCESS, false), None);
+        assert_eq!(refusal("content://a/b", 0, false), None);
         let mut html = String::new();
         escape("<a href=\"x\">&", &mut html);
         assert_eq!(html, "&lt;a href=&quot;x&quot;&gt;&amp;");

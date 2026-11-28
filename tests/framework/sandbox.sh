@@ -22,8 +22,9 @@
 #   main thread, getifaddrs,
 #   if_nameindex, SIOCGIFCONF, rtnetlink, /sys/class/net, /proc/net, /proc/sys/net,
 #   ConnectivityManager) the app sees lo and, when the host is online, wlan0 with MAC
-#   02:00:00:00:00:00, and no host link name or MAC address; its sockets are the host's (a
-#   server on the host's loopback answers);
+#   02:00:00:00:00:00, and no host link name or MAC address; without the INTERNET permission
+#   it gets no TCP socket, so a server on the host's loopback stays out of reach (the
+#   network rules themselves: tests/framework/netescape.sh);
 # - in every run with namespaces (sandboxed or Full access), the app is told Android's paths
 #   (/storage/emulated/0, /data/user/0/<pkg>, ...), never the prefix's, and they work; shared
 #   storage has Android's standard folders (Download, DCIM, ...);
@@ -228,7 +229,7 @@ D/Sandbox: net /proc/net/arp=
 D/Sandbox: net /proc/net/ipv6_route=$l
 D/Sandbox: net /proc/net/igmp=$l
 D/Sandbox: net LinkProperties=$link
-D/Sandbox: net loopback=hello" "$got"
+D/Sandbox: net loopback=BindException" "$got"
 kill $server
 
 for answer in private deny; do
