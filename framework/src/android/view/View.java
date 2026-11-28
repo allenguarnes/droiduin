@@ -1079,7 +1079,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
 
         // AOSP precedence: padding, then paddingHorizontal/Vertical, then the single sides;
-        // paddingStart/End win over left/right (LTR).
+        // paddingStart/End win over left/right (LTR), except that in RTL compatibility mode
+        // (an app not declaring supportsRtl) an explicit paddingLeft/Right wins.
+        final boolean leftPaddingDefined = leftPadding >= 0;
+        final boolean rightPaddingDefined = rightPadding >= 0;
         if (padding >= 0) {
             leftPadding = topPadding = rightPadding = bottomPadding = padding;
         } else {
@@ -1092,12 +1095,13 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
         mUserPaddingStart = startPadding;
         mUserPaddingEnd = endPadding;
+        final boolean compat = isRtlCompatibilityMode();
         internalSetPadding(
-                startPadding != UNDEFINED_PADDING ? startPadding
-                        : leftPadding >= 0 ? leftPadding : mPaddingLeft,
+                startPadding != UNDEFINED_PADDING && !(compat && leftPaddingDefined)
+                        ? startPadding : leftPadding >= 0 ? leftPadding : mPaddingLeft,
                 topPadding >= 0 ? topPadding : mPaddingTop,
-                endPadding != UNDEFINED_PADDING ? endPadding
-                        : rightPadding >= 0 ? rightPadding : mPaddingRight,
+                endPadding != UNDEFINED_PADDING && !(compat && rightPaddingDefined)
+                        ? endPadding : rightPadding >= 0 ? rightPadding : mPaddingRight,
                 bottomPadding >= 0 ? bottomPadding : mPaddingBottom);
         if (scrollX != 0 || scrollY != 0) {
             scrollTo(scrollX, scrollY);
@@ -1496,6 +1500,16 @@ public class View implements android.view.accessibility.AccessibilityEventSource
 
     public void setLayoutDirection(int layoutDirection) {
         // Only LTR is supported.
+    }
+
+    /**
+     * AOSP: RTL compatibility mode, for an app whose manifest doesn't declare
+     * {@code supportsRtl}: explicit left/right padding beats start/end.
+     */
+    private boolean isRtlCompatibilityMode() {
+        final android.content.pm.ApplicationInfo info = mContext.getApplicationInfo();
+        return info != null
+                && (info.flags & android.content.pm.ApplicationInfo.FLAG_SUPPORTS_RTL) == 0;
     }
 
     public boolean isLayoutDirectionResolved() {

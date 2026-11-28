@@ -34,7 +34,8 @@ import android.widget.TextView;
  * sensitivity, scroll bar drawables and the root surface control (none),
  * invalidation reaching each ancestor's onDescendantInvalidated (Compose's AndroidView
  * holders re-record their layer there), WindowManagerGlobal's mViews swapped for a spy, and
- * a disappearing view moved into an overlay.
+ * a disappearing view moved into an overlay, and padding in RTL compatibility mode (the app
+ * doesn't declare supportsRtl: explicit left/right padding beats start/end).
  * One log line each.
  */
 final class ViewMembersCheck {
@@ -66,6 +67,15 @@ final class ViewMembersCheck {
         descendantInvalidated(a);
         rootViewsSpy(a);
         overlayMove(a);
+        rtlPadding(a);
+    }
+
+    private static void rtlPadding(MainActivity a) {
+        View root = a.getLayoutInflater().inflate(R.layout.rtl_padding, null);
+        View both = root.findViewById(R.id.pad_both);
+        View start = root.findViewById(R.id.pad_start);
+        Log.d(TAG, "rtlPadding left=" + both.getPaddingLeft() + "," + both.getPaddingRight()
+                + " start=" + start.getPaddingLeft() + "," + start.getPaddingRight());
     }
 
     private static void windowId(MainActivity a) {

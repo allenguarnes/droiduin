@@ -42,7 +42,8 @@
 # WindowManagerGlobal.mViews swapped for a list that hears a dialog come and go (Curtains),
 # ImageView.setFrame from a subclass, a KeyEvent through a Parcel, invalidation passed up
 # through onDescendantInvalidated, a view still animating out of its parent moved into an
-# overlay: attached again as AOSP does, with no "already attached" warning), the draw path
+# overlay: attached again as AOSP does, with no "already attached" warning; padding in RTL
+# compatibility mode: explicit left/right beat start/end, which fill missing sides), the draw path
 # (a Button's state list animator: 2 dp resting elevation, 4 dp more while pressed; a
 # ScrollView's scroll bar shown after a scroll, and the theme's fade timing; through the
 # window's render nodes, a background projecting past its view's and parent's clip onto the
@@ -214,6 +215,7 @@ D/Views: windowSurface dirty=true covered=true sensitive=false,true,1 thumb=true
 D/Views: descendantInvalidated heard=true,true innerDirty=true
 D/Views: rootViews windows=true heard= +DecorView -DecorView
 D/Views: overlayMove attached=2 detached=0 now=true moved=true
+D/Views: rtlPadding left=8,10 start=12,2
 D/Views: textAppearance button weight=500 bold=false caps=true shown=OK boldCaps weight=700 bold=true caps=true direct weight=400 bold=false caps=false
 D/Views: textMaxLines lines=4,4 height=true,true maxLines=2 maxHeight=-1
 D/Views: textHint taller=true height=true lines=1
