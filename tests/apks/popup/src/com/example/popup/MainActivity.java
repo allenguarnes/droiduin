@@ -54,7 +54,8 @@ import android.widget.Toast;
  * and window locations ({@link #showLocationPopups}). With -Dpopup.fixed=1 a dialog on the
  * FixedSize dialog theme logs its size; with -Dpopup.dialogactivity=1 a dialog-themed
  * {@link DialogActivity} starts over this one, with -Dpopup.translucent=1 a
- * {@link TranslucentActivity} showing a dialog.
+ * {@link TranslucentActivity} showing a dialog. With -Dpopup.stacking=1 windows open in an
+ * order that tests their stacking ({@link #showStacking}).
  */
 public class MainActivity extends Activity {
     private static final String TAG = "Popup";
@@ -191,6 +192,9 @@ public class MainActivity extends Activity {
         }
         if (System.getProperty("popup.location") != null) {
             showLocationPopups();
+        }
+        if (System.getProperty("popup.stacking") != null) {
+            showStacking();
         }
         if (System.getProperty("popup.media") != null) {
             showMediaController("live".equals(System.getProperty("popup.media")));
@@ -750,6 +754,76 @@ public class MainActivity extends Activity {
                 }, 300);
             }
         });
+    }
+
+    /**
+     * Stacking as Android's window manager does it: a green PopupWindow on the Activity
+     * (200x200 at 20,250), then a blue 300x300 dialog without dim, centered (60,300), which
+     * covers it; then a yellow 80x80 PopupWindow dropped below a view in the dialog (at
+     * 80,360), over the dialog; then a magenta 100x100 PopupWindow on the Activity at
+     * 300,560, below the dialog. Dismissing the dialog dismisses the yellow popup; Escape then
+     * finishes.
+     */
+    private void showStacking() {
+        final View content = findViewById(android.R.id.content);
+        content.post(new Runnable() {
+            @Override
+            public void run() {
+                final PopupWindow under = colorPopup(Color.GREEN, 200, 200);
+                under.showAtLocation(content, Gravity.TOP | Gravity.LEFT, 20, 250);
+                content.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        showStackingDialog(content);
+                    }
+                }, 300);
+            }
+        });
+    }
+
+    private void showStackingDialog(final View content) {
+        final android.app.Dialog dialog = new android.app.Dialog(this);
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        final android.widget.FrameLayout frame = new android.widget.FrameLayout(this);
+        final View anchor = new View(this);
+        frame.addView(anchor, new android.widget.FrameLayout.LayoutParams(40, 40));
+        ((android.widget.FrameLayout.LayoutParams) anchor.getLayoutParams()).leftMargin = 20;
+        ((android.widget.FrameLayout.LayoutParams) anchor.getLayoutParams()).topMargin = 20;
+        dialog.setContentView(frame);
+        final android.view.Window window = dialog.getWindow();
+        window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.BLUE));
+        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        window.setElevation(0);
+        final PopupWindow over = colorPopup(Color.YELLOW, 80, 80);
+        dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(DialogInterface d) {
+                over.dismiss();
+                Log.d(TAG, "stacking dialog dismissed");
+            }
+        });
+        dialog.show();
+        window.setLayout(300, 300);
+        content.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                over.showAsDropDown(anchor);
+                colorPopup(Color.MAGENTA, 100, 100)
+                        .showAtLocation(content, Gravity.TOP | Gravity.LEFT, 300, 560);
+                content.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        Log.d(TAG, "stacking shown");
+                    }
+                }, 300);
+            }
+        }, 300);
+    }
+
+    private PopupWindow colorPopup(int color, int width, int height) {
+        final PopupWindow popup = new PopupWindow(new View(this), width, height, false);
+        popup.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(color));
+        return popup;
     }
 
     private static void logMediaLocation(View mc, View anchor) {

@@ -86,6 +86,12 @@ public class ApplicationInfo extends android.content.pm.PackageItemInfo implemen
      */
     @droiduin.Internal
     public int localeConfigRes;
+    /**
+     * AOSP's hidden field: the {@code <application android:networkSecurityConfig>} XML
+     * resource, 0 if none ({@code android.security.net.config.ManifestConfigSource}).
+     */
+    @droiduin.Internal
+    public int networkSecurityConfigRes;
     public String permission;
     public String processName;
     public String publicSourceDir;
@@ -123,6 +129,7 @@ public class ApplicationInfo extends android.content.pm.PackageItemInfo implemen
         nativeLibraryDir = p0.nativeLibraryDir;
         primaryCpuAbi = p0.primaryCpuAbi;
         localeConfigRes = p0.localeConfigRes;
+        networkSecurityConfigRes = p0.networkSecurityConfigRes;
         permission = p0.permission;
         processName = p0.processName;
         publicSourceDir = p0.publicSourceDir;

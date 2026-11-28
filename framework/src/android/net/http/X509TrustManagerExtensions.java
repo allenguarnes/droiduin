@@ -6,11 +6,14 @@ import java.util.Arrays;
 import java.util.List;
 import javax.net.ssl.X509TrustManager;
 
+import android.security.net.config.RootTrustManager;
+
 /**
- * Chain checks over any host trust manager: the trust manager validates the chain, then the
- * trusted chain (leaf first, ending at the trust anchor) is rebuilt from the given
- * certificates and the trust manager's accepted issuers. There is no user certificate store
- * and no per-host network security configuration.
+ * Chain checks with a trust manager. The app's default one (its network security config's
+ * {@link RootTrustManager}) does them per host itself, as on Android. Over any other, the
+ * trust manager validates the chain, then the trusted chain (leaf first, ending at the trust
+ * anchor) is rebuilt from the given certificates and the trust manager's accepted issuers.
+ * There is no user certificate store.
  */
 public class X509TrustManagerExtensions {
     private final X509TrustManager tm;
@@ -27,6 +30,9 @@ public class X509TrustManagerExtensions {
      * any key that signs a handshake has.
      */
     public java.util.List<java.security.cert.X509Certificate> checkServerTrusted(java.security.cert.X509Certificate[] p0, String p1, String p2) throws java.security.cert.CertificateException {
+        if (tm instanceof RootTrustManager root) {
+            return root.checkServerTrusted(p0, p1, p2);
+        }
         tm.checkServerTrusted(p0, "UNKNOWN");
         return trustedChain(p0);
     }
@@ -34,7 +40,7 @@ public class X509TrustManagerExtensions {
         return checkServerTrusted(p0, p3, p4);
     }
     public boolean isSameTrustConfiguration(String p0, String p1) {
-        return true;
+        return !(tm instanceof RootTrustManager root) || root.isSameTrustConfiguration(p0, p1);
     }
     public boolean isUserAddedCertificate(java.security.cert.X509Certificate p0) {
         return false;

@@ -816,6 +816,9 @@ pub(crate) fn app_vm(
         ),
         // Bundled fonts (framework/fonts/build.sh); without them text uses the system fonts.
         format!("-Ddroiduin.fonts={}", framework.join("fonts").display()),
+        // http: URLs use droiduin.security.http.Handler, which honors the app's cleartext
+        // traffic policy; the JDK loads it at the first http: URL (see export_http_internals).
+        "-Djava.protocol.handler.pkgs=droiduin.security".to_owned(),
     ];
     all.extend(VM_FLAGS.iter().map(|f| f.to_string()));
     all.extend(opts);
@@ -824,7 +827,9 @@ pub(crate) fn app_vm(
         None => jvm::find_libjvm()?,
     };
     let vm = jvm::create_vm(&lib, &all)?;
-    open_java_base(&mut vm.get_env()?)?;
+    let mut env = vm.get_env()?;
+    open_java_base(&mut env)?;
+    export_http_internals(&mut env)?;
     Ok(vm)
 }
 
@@ -884,6 +889,57 @@ fn open_java_base(env: &mut JNIEnv) -> Result<()> {
             }
             env.delete_local_ref(name)?;
         }
+        Ok(())
+    })?;
+    Ok(())
+}
+
+/// Exports the JDK's `sun.net.www.protocol.http` to the framework's module only (the system
+/// class loader's unnamed module; apps' class loaders stay without it): the framework's
+/// `http:` handler extends the JDK's handler and connection classes to check the app's
+/// cleartext traffic policy before connecting (`framework/jdk-http`). Through JNI as
+/// [`open_java_base`], whose calls already made the method's path ready: microseconds.
+fn export_http_internals(env: &mut JNIEnv) -> Result<()> {
+    use jni::{
+        signature::{Primitive, ReturnType},
+        sys::jvalue,
+    };
+    env.with_local_frame(8, |env| -> jni::errors::Result<()> {
+        let object = env.find_class("java/lang/Object")?;
+        let base = env
+            .call_method(&object, "getModule", "()Ljava/lang/Module;", &[])?
+            .l()?;
+        let loader = env
+            .call_static_method(
+                "java/lang/ClassLoader",
+                "getSystemClassLoader",
+                "()Ljava/lang/ClassLoader;",
+                &[],
+            )?
+            .l()?;
+        let framework = env
+            .call_method(&loader, "getUnnamedModule", "()Ljava/lang/Module;", &[])?
+            .l()?;
+        let name = env.new_string("sun.net.www.protocol.http")?;
+        let export = env.get_method_id(
+            "java/lang/Module",
+            "implAddExports",
+            "(Ljava/lang/String;Ljava/lang/Module;)V",
+        )?;
+        // SAFETY: `export` is Module's (String, Module)void method and `base` a Module.
+        unsafe {
+            env.call_method_unchecked(
+                &base,
+                export,
+                ReturnType::Primitive(Primitive::Void),
+                &[
+                    jvalue { l: name.as_raw() },
+                    jvalue {
+                        l: framework.as_raw(),
+                    },
+                ],
+            )
+        }?;
         Ok(())
     })?;
     Ok(())

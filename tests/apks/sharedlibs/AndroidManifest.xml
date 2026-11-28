@@ -3,7 +3,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="PACKAGE">
     <uses-permission android:name="android.permission.INTERNET" />
-    <application android:label="Shared libraries">
+    <!-- The probes fetch from a local http: server: cleartext, which an app targeting API 28+
+         must permit itself. -->
+    <application android:label="Shared libraries" android:usesCleartextTraffic="true">
         LIBRARIES
         <activity android:name="com.example.sharedlibs.MainActivity" android:exported="true">
             <intent-filter>

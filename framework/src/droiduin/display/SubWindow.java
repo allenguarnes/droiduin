@@ -55,6 +55,15 @@ import java.util.ArrayList;
  * insets. No opaque region is set (the content may have rounded or translucent edges).
  * Overlays get no insets.
  *
+ * <p>A popup's {@code xdg_popup} stacks above everything in its toplevel, which is Android's
+ * order only while no later window covers it: Android stacks a sub-window just above its
+ * parent window, below an application window (a dialog) opened later or opened on a window
+ * above its parent's ({@code WindowManagerGlobal} decides, {@link #setStacking}). A popup so
+ * covered is a subsurface of its parent window as a dialog is (opened again as one when it
+ * becomes covered, and so are the windows on top of it), placed below the covering dialog
+ * among the parent's subsurfaces; it keeps its frame, gets no grab (the dialog above it has
+ * the focus) and stays a subsurface until it closes.
+ *
  * <p>The compositor closing a popup (popup_done) runs the close action the window manager
  * supplies (an outside touch); losing the connection closes every window (Back for a dialog).
  *
@@ -114,6 +123,10 @@ public final class SubWindow extends Surface {
     private static final long OPEN_RETRY_MS = 16;
     private WindowManager.LayoutParams mParams;
     private int mId = -1;
+    /** The surface is a subsurface: a dialog's, or a covered popup's ({@link #setStacking}). */
+    private boolean mSubsurface;
+    /** The sibling subsurface this one goes directly below; null for on top. */
+    private SubWindow mBelow;
     private boolean mConfigured;
     private boolean mDrawnUnconfigured;
     private boolean mCallbackPending;
@@ -152,6 +165,7 @@ public final class SubWindow extends Surface {
         mOnClose = onClose;
         mX = params.x;
         mY = params.y;
+        mSubsurface = kind == DIALOG;
     }
 
     /** Makes this the root's frame sink; the surface opens after its first measure. */
@@ -205,13 +219,64 @@ public final class SubWindow extends Surface {
      */
     public void setTouchable(boolean touchable) {
         mTouchable = touchable;
-        if (mKind == DIALOG && mId >= 0 && mInputOn != touchable) {
+        if (mSubsurface && mId >= 0 && mInputOn != touchable) {
             mInputOn = touchable;
             if (!touchable && mInput.pressed()) {
                 mInput.cancel(mRoot);
             }
             Bridge.setDialogInput(mId, touchable);
         }
+    }
+
+    /**
+     * The window manager's stacking for a popup: {@code covered} when a later window is above
+     * it in Android's order (see the class comment), then {@code below} is the sibling (a
+     * subsurface of the same parent) it goes directly below, or null.
+     */
+    public void setStacking(boolean covered, SubWindow below) {
+        if (mKind != POPUP || mClosed || (!covered && !mSubsurface)) {
+            return;
+        }
+        mBelow = below;
+        if (!mSubsurface) {
+            mSubsurface = true;
+            if (mId >= 0) {
+                // The windows on top of it are re-opened on the new surface (opened()).
+                closeTree();
+                if (mWidth > 0) {
+                    open();
+                    mRoot.invalidate();
+                }
+            }
+        } else {
+            restack();
+        }
+    }
+
+    /** Puts the subsurface below {@link #mBelow} (parent state: the parent commits it). */
+    private void restack() {
+        if (mSubsurface && mId >= 0 && mBelow != null && mBelow.mId >= 0
+                && mBelow.mParent == mParent) {
+            Bridge.placeBelow(mId, mBelow.mId);
+            mParent.invalidate();
+        }
+    }
+
+    /**
+     * Closes the surface and those of the windows on top of it (destroying a native window
+     * destroys its children), to be opened again.
+     */
+    private void closeTree() {
+        for (int i = 0; i < sOpen.size(); i++) {
+            final SubWindow w = sOpen.get(i);
+            if (w.mParent == mRoot && w.mId >= 0) {
+                w.closeTree();
+            }
+        }
+        closeSurface();
+        mapped = false;
+        mConfigured = false;
+        mDrawnUnconfigured = false;
     }
 
     /** Whether this is an overlay window, a desktop window of its own. */
@@ -412,7 +477,7 @@ public final class SubWindow extends Surface {
             }
         } else if (old.equals(mFrame)) {
             return;
-        } else if (mKind == DIALOG) {
+        } else if (mSubsurface) {
             Bridge.placeDialog(mId, mFrame);
             mParent.invalidate(); // commits the new position
         } else {
@@ -491,13 +556,14 @@ public final class SubWindow extends Surface {
             return;
         }
         final int flags = mParams.flags;
-        if (mKind == DIALOG) {
+        if (mSubsurface) {
             mId = Bridge.createDialog(this, parentId, mFrame, mInsets);
             mInputOn = true;
             if (mId >= 0 && !mTouchable) {
                 mInputOn = false;
                 Bridge.setDialogInput(mId, false);
             }
+            restack();
             mParent.invalidate(); // a new subsurface shows with the parent's next commit
         } else {
             final boolean touchable =
@@ -621,7 +687,7 @@ public final class SubWindow extends Surface {
             overlayGone();
             return;
         }
-        if (mKind != DIALOG && mId >= 0) {
+        if (!mSubsurface && mId >= 0) {
             // The compositor dismissed the popup: its surface is unmapped for good.
             mClosed = true;
             Bridge.destroy(mId);

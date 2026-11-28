@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The network security config probe of tests/framework/netpolicy.sh: MainActivity connects
+     to local HTTP and HTTPS servers and logs what its network security config let through.
+     build.sh also builds a variant without the config that sets usesCleartextTraffic. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.netpolicy">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application android:label="Net policy"
+        android:networkSecurityConfig="@xml/network_security_config">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="com.example.netpolicy.PROBE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

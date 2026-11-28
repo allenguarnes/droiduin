@@ -43,6 +43,14 @@ import java.util.ArrayList;
  * {@code dimAmount}: each such window draws a black scrim over its own frame, which is the
  * dim layer's effect without a surface of its own. A window resized re-measures and re-places
  * the windows on top of it.
+ *
+ * <p>Stacking follows AOSP's z-order within the task ({@code WindowToken}'s comparator and
+ * {@code WindowState}'s sub-layers): application windows (the Activity's, dialogs) stack in
+ * the order they were added, and each one's sub-windows (popups, panels) sit just above it,
+ * below every later application window. A popup covered that way by a dialog can't stay an
+ * {@code xdg_popup}, which the compositor shows above everything in the toplevel:
+ * {@link #updateStacking} makes it a subsurface below that dialog
+ * ({@link SubWindow#setStacking}).
  */
 @droiduin.Internal
 public final class WindowManagerGlobal {
@@ -154,6 +162,7 @@ public final class WindowManagerGlobal {
             mViews.add(view);
             r.root.attach();
             adoptPending(r);
+            updateStacking();
             updateWindowFocus();
             updateDim();
             return;
@@ -201,6 +210,7 @@ public final class WindowManagerGlobal {
         r.surface.setTouchable(r.touchable());
         r.surface.attach();
         root.attach();
+        updateStacking();
         updateWindowFocus();
         updateDim();
     }
@@ -295,6 +305,65 @@ public final class WindowManagerGlobal {
         }
         updateWindowFocus();
         updateDim();
+    }
+
+    /**
+     * Tells each popup whether a later application window covers it in AOSP's order (see the
+     * class comment): one of the same desktop window, not on top of the popup itself, added
+     * after the application window the popup belongs to; and below which of its siblings it
+     * goes then: the lowest such window with the same parent.
+     */
+    private void updateStacking() {
+        for (int i = 0, n = mWindows.size(); i < n; i++) {
+            final Record p = mWindows.get(i);
+            if (p.surface == null || p.removing || !isSubWindowType(p.params.type)) {
+                continue;
+            }
+            final int base = mWindows.indexOf(applicationWindow(p));
+            boolean covered = false;
+            Record below = null;
+            for (int j = base + 1; j < n; j++) {
+                final Record q = mWindows.get(j);
+                if (q.removing || q.surface == null || isSubWindowType(q.params.type)
+                        || q.overlay() != p.overlay() || isOnTopOf(q, p)) {
+                    continue;
+                }
+                final int type = q.params.type;
+                if (type < WindowManager.LayoutParams.FIRST_APPLICATION_WINDOW
+                        || type > WindowManager.LayoutParams.LAST_APPLICATION_WINDOW) {
+                    continue; // toasts and system windows are popups above everything
+                }
+                covered = true;
+                if (q.parent == p.parent) {
+                    below = q;
+                    break;
+                }
+            }
+            p.surface.setStacking(covered, below != null ? below.surface : null);
+        }
+    }
+
+    private static boolean isSubWindowType(int type) {
+        return type >= WindowManager.LayoutParams.FIRST_SUB_WINDOW
+                && type <= WindowManager.LayoutParams.LAST_SUB_WINDOW;
+    }
+
+    /** The application window a sub-window belongs to: its nearest non-sub-window parent. */
+    private static Record applicationWindow(Record r) {
+        while (r.parent != null && isSubWindowType(r.params.type)) {
+            r = r.parent;
+        }
+        return r;
+    }
+
+    /** Whether {@code q} is on top of {@code p}: {@code p} is one of its parents. */
+    private static boolean isOnTopOf(Record q, Record p) {
+        for (Record r = q.parent; r != null; r = r.parent) {
+            if (r == p) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** AOSP's dim layer: below the topmost dimming window, every window is dimmed by it. */

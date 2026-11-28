@@ -9,10 +9,12 @@
 //!   decorations, no taskbar entry, it moves with the parent, and the compositor never
 //!   configures it, so its size is the one the client asks for. Position and stacking are
 //!   parent state: they apply with the parent's next commit (the framework redraws the parent
-//!   after placing a dialog). A later dialog stacks above earlier ones, and a dialog of a
-//!   dialog is a subsurface of that dialog. Keyboard and text-input focus stay on the
-//!   toplevel's surface; the framework routes keys to the topmost focusable window, and the
-//!   text input maps an editor in a dialog to its toplevel ([`State::surface_root`]).
+//!   after placing a dialog). A later dialog stacks above earlier ones unless restacked
+//!   ([`Display::place_below`]), and a dialog of a dialog is a subsurface of that dialog.
+//!   The framework also opens a popup that a later dialog covers as a dialog, below that
+//!   dialog, as Android stacks it. Keyboard and text-input focus stay on the toplevel's
+//!   surface; the framework routes keys to the topmost focusable window, and the text input
+//!   maps an editor in a dialog to its toplevel ([`State::surface_root`]).
 //! - **Popup:** an `xdg_popup` placed by an `xdg_positioner` relative to the parent's window
 //!   geometry ([`Placement`]), with constraint adjustment (slide, then resize) so it stays on
 //!   screen. A popup needs an `xdg_surface` parent, which a dialog is not: a popup of a dialog
@@ -286,6 +288,25 @@ impl Display {
             self.set_dialog_input(id, true)?;
         }
         self.state.resize(id, logical, scale_120);
+        Ok(())
+    }
+
+    /// Stacks dialog `id` directly below `sibling`, a dialog of the same parent (a popup
+    /// covered by a later dialog is a dialog here). Parent state: applies with the parent's
+    /// next commit.
+    pub fn place_below(&mut self, id: WindowId, sibling: WindowId) -> io::Result<()> {
+        let s = &self.state;
+        let (Some(w), Some(other)) = (s.win(id), s.win(sibling)) else {
+            return Err(io::Error::other("no such window"));
+        };
+        let (Shell::Dialog { role, .. }, Shell::Dialog { surface, .. }) = (&w.shell, &other.shell)
+        else {
+            return Err(io::Error::other("not a dialog"));
+        };
+        if w.parent != other.parent || id == sibling {
+            return Err(io::Error::other("not siblings"));
+        }
+        role.place_below(surface);
         Ok(())
     }
 
