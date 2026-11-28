@@ -49,6 +49,7 @@ mod mpris;
 mod natives;
 mod ndk;
 mod open_uri;
+mod pinned_shortcuts;
 mod pipewire_loop;
 mod playback;
 mod print;
@@ -91,6 +92,7 @@ const USAGE: &str = "usage:
   droiduin install [--framework <dir>] [--vm <libjvm.so>] [-J<vm-option>]... <app.apk> [<split.apk>...] | <bundle>
   droiduin list
   droiduin microg device-check [on | off]
+  droiduin pinned-shortcuts <package> [remove <id>]
   droiduin run [--log] [--verbose] [--background [--process <name>]] [--framework <dir>] [--vm <libjvm.so>]
       [-J<vm-option>]... <package|app.apk>
       [--action <A>] [--data <uri|path>] [--type <mime>] [--component <class>]
@@ -117,6 +119,9 @@ microg device-check turns microG's Google device check on or off, or prints whic
 microG downloads and runs Google's device-checking code (DroidGuard, SafetyNet) and registers
 this computer with Google as a device (check-in). microG makes the change itself (its setup
 service, started through droiduin-system).
+
+pinned-shortcuts lists the shortcuts of an app the user added to the app menu (id, label and
+icon name, tab-separated; one per line), or removes one.
 
 stop ends a running app and all its processes, even one that hangs (SIGTERM, then SIGKILL
 after 2 s); the hub then shows it as stopped, not crashed.
@@ -164,6 +169,7 @@ fn main() {
         Some("microg") => microg::run(&args[1..]),
         // Internal: the sandbox host runs it when an app's encoder cache is stale.
         Some("media-codecs") => ffmpeg::encoder_cache::run(&args[1..]),
+        Some("pinned-shortcuts") => pinned_shortcuts::run(&args[1..]),
         Some("run") => run::run(&args[1..]),
         // Internal: `run` starts it for a sandboxed app.
         Some("sandbox-host") => sandbox::host_main(&args[1..]),

@@ -8,8 +8,10 @@
 //!   (`droiduin desktop-entry <pkg>`).
 //!
 //! The store is text: one record per line, tab-separated fields with `\\`, `\t` and `\n`
-//! escaped: `dynamic <id> <short label> <intent args>...` (as `launch::Intent` has them), and
-//! `disabled <id>` for shortcuts the app disabled (static ones included). Order is the app's.
+//! escaped: `dynamic <id> <short label> <intent args>...` (as `launch::Intent` has them),
+//! `pinned <id> <short label> <intent args>...` for shortcuts the app asked to pin (desktop
+//! entries of their own once the user accepts, see `pinned_shortcuts`), and `disabled <id>`
+//! for shortcuts the app disabled (static ones included). Order is the app's.
 //!
 //! Attribute ids: AOSP `frameworks/base/core/res/res/values/public.xml`.
 
@@ -54,19 +56,31 @@ pub struct Shortcut {
 /// The shortcuts to show: the enabled static ones the app did not disable, then its
 /// dynamic ones.
 pub fn all(apk: &Path, manifest: &Manifest, data_dir: &Path) -> Result<Vec<Shortcut>> {
-    let (dynamic, disabled) = read_store(data_dir)?;
+    let store = Store::read(data_dir)?;
     let mut out = static_shortcuts(apk, manifest)?;
-    out.retain(|s| !disabled.contains(&s.id) && !dynamic.iter().any(|d| d.id == s.id));
-    out.extend(dynamic);
+    out.retain(|s| !store.disabled.contains(&s.id) && !store.dynamic.iter().any(|d| d.id == s.id));
+    out.extend(store.dynamic);
     Ok(out)
 }
 
-/// The intent args of shortcut `id` (`run --shortcut`).
+/// The intent args of shortcut `id` (`run --shortcut`): an enabled static or dynamic one, or
+/// one the app pinned and did not disable.
 pub fn intent(apk: &Path, data_dir: &Path, id: &str) -> Result<Vec<String>> {
     let manifest = Manifest::read(apk)?;
-    all(apk, &manifest, data_dir)?
+    let found = all(apk, &manifest, data_dir)?
         .into_iter()
-        .find(|s| s.id == id)
+        .find(|s| s.id == id);
+    let found = match found {
+        Some(s) => Some(s),
+        None => {
+            let store = Store::read(data_dir)?;
+            match store.disabled.iter().any(|d| d == id) {
+                true => None,
+                false => store.pinned.into_iter().find(|s| s.id == id),
+            }
+        }
+    };
+    found
         .map(|s| s.args)
         .ok_or_else(|| format!("{}: no enabled shortcut {id:?}", manifest.package).into())
 }
@@ -85,7 +99,25 @@ pub fn action_id(id: &str) -> String {
     out
 }
 
-/// Icon theme name of a static shortcut's icon.
+/// The shortcut id [`action_id`] made `action` into; `None` for anything it never makes.
+pub fn id_from_action(action: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(action.len());
+    let mut bytes = action.bytes();
+    while let Some(b) = bytes.next() {
+        match b {
+            b'-' => {
+                let hex = [bytes.next()?, bytes.next()?];
+                out.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
+            }
+            b if b.is_ascii_alphanumeric() => out.push(b),
+            _ => return None,
+        }
+    }
+    let id = String::from_utf8(out).ok()?;
+    (action_id(&id) == action).then_some(id)
+}
+
+/// Icon theme name of a shortcut's icon (a static shortcut's action, a pinned shortcut).
 pub fn icon_name(package: &str, id: &str) -> String {
     format!("droiduin-{package}.shortcut.{}", action_id(id))
 }
@@ -233,34 +265,48 @@ pub(crate) fn resource_string(table: &ResourceTable, id: u32) -> Result<Option<S
         .and_then(|s| s.as_str().map(str::to_owned)))
 }
 
-/// The dynamic shortcuts and the disabled ids in the app's store (none without one).
-fn read_store(data_dir: &Path) -> Result<(Vec<Shortcut>, Vec<String>)> {
-    let text = match fs::read_to_string(data_dir.join(STORE)) {
-        Ok(t) => t,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
-        Err(e) => return Err(e.into()),
-    };
-    let (mut dynamic, mut disabled) = (Vec::new(), Vec::new());
-    for line in text.lines() {
-        let mut fields = line.split('\t').map(unescape);
-        match (fields.next().as_deref(), fields.next()) {
-            (Some("dynamic"), Some(id)) => {
-                let label = fields.next().unwrap_or_default();
-                dynamic.push(Shortcut {
-                    id,
-                    label,
-                    icon: 0,
-                    args: fields.collect(),
-                });
-            }
-            (Some("disabled"), Some(id)) => disabled.push(id),
-            _ => {}
-        }
-    }
-    Ok((dynamic, disabled))
+/// What the app's store holds (nothing without one).
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Store {
+    pub dynamic: Vec<Shortcut>,
+    pub pinned: Vec<Shortcut>,
+    pub disabled: Vec<String>,
 }
 
-fn unescape(field: &str) -> String {
+impl Store {
+    pub(crate) fn read(data_dir: &Path) -> Result<Store> {
+        let text = match fs::read_to_string(data_dir.join(STORE)) {
+            Ok(t) => t,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Store::default()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut store = Store::default();
+        for line in text.lines() {
+            let mut fields = line.split('\t').map(unescape);
+            let kind = fields.next();
+            let Some(id) = fields.next() else { continue };
+            let list = match kind.as_deref() {
+                Some("dynamic") => &mut store.dynamic,
+                Some("pinned") => &mut store.pinned,
+                Some("disabled") => {
+                    store.disabled.push(id);
+                    continue;
+                }
+                _ => continue,
+            };
+            let label = fields.next().unwrap_or_default();
+            list.push(Shortcut {
+                id,
+                label,
+                icon: 0,
+                args: fields.collect(),
+            });
+        }
+        Ok(store)
+    }
+}
+
+pub(crate) fn unescape(field: &str) -> String {
     let mut out = String::with_capacity(field.len());
     let mut chars = field.chars();
     while let Some(c) = chars.next() {
@@ -287,6 +333,13 @@ mod tests {
         assert_eq!(action_id("compose"), "compose");
         assert_eq!(action_id("new-note_1"), "new-2Dnote-5F1");
         assert_ne!(action_id("a-b"), action_id("a_b"));
+        for id in ["compose", "new-note_1", "ü ß", ""] {
+            assert_eq!(id_from_action(&action_id(id)).as_deref(), Some(id));
+        }
+        // Lower-case hex and stray characters are never made.
+        assert_eq!(id_from_action("a-2d"), None);
+        assert_eq!(id_from_action("a.b"), None);
+        assert_eq!(id_from_action("a-2"), None);
     }
 
     #[test]
@@ -296,12 +349,13 @@ mod tests {
         fs::write(
             dir.join(STORE),
             "dynamic\td1\tTab\\there\t--action\tandroid.intent.action.VIEW\t--data\tx:\\\\y\n\
+             pinned\tp1\tPin\t--action\tA\n\
              disabled\ts2\n",
         )
         .unwrap();
-        let (dynamic, disabled) = read_store(&dir).unwrap();
+        let store = Store::read(&dir).unwrap();
         assert_eq!(
-            dynamic,
+            store.dynamic,
             [Shortcut {
                 id: "d1".into(),
                 label: "Tab\there".into(),
@@ -314,8 +368,17 @@ mod tests {
                 ],
             }]
         );
-        assert_eq!(disabled, ["s2"]);
+        assert_eq!(
+            store.pinned,
+            [Shortcut {
+                id: "p1".into(),
+                label: "Pin".into(),
+                icon: 0,
+                args: vec!["--action".into(), "A".into()],
+            }]
+        );
+        assert_eq!(store.disabled, ["s2"]);
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(read_store(&dir).unwrap(), Default::default());
+        assert_eq!(Store::read(&dir).unwrap(), Store::default());
     }
 }

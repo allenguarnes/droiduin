@@ -34,6 +34,8 @@ public final class ShortcutInfo implements android.os.Parcelable {
     private final int mExcludedSurfaces;
     private final boolean mLongLived;
     private final boolean mDynamic;
+    private final boolean mPinned;
+    private final boolean mEnabled;
     private final long mLastChangedTimestamp;
 
     private ShortcutInfo(Builder b) {
@@ -52,32 +54,58 @@ public final class ShortcutInfo implements android.os.Parcelable {
         mExcludedSurfaces = b.mExcludedSurfaces;
         mLongLived = b.mLongLived;
         mDynamic = false;
+        mPinned = false;
+        mEnabled = true;
         mLastChangedTimestamp = 0;
     }
 
-    /** A copy as the manager keeps it: dynamic, changed at {@code timestamp}. */
-    private ShortcutInfo(ShortcutInfo s, boolean dynamic, long timestamp) {
+    /**
+     * A copy as the manager keeps it: {@code s} with the fields {@code update} sets (AOSP
+     * {@code ShortcutInfo.copyNonNullFieldsFrom}; none when null), dynamic, pinned and enabled
+     * as given, changed at {@code timestamp}.
+     */
+    private ShortcutInfo(ShortcutInfo s, ShortcutInfo update, boolean dynamic, boolean pinned,
+            boolean enabled, long timestamp) {
+        ShortcutInfo u = update != null ? update : s;
         mId = s.mId;
         mPackageName = s.mPackageName;
-        mActivity = s.mActivity;
-        mIcon = s.mIcon;
-        mShortLabel = s.mShortLabel;
-        mLongLabel = s.mLongLabel;
-        mDisabledMessage = s.mDisabledMessage;
-        mCategories = s.mCategories;
-        mIntents = s.mIntents;
-        mRank = s.mRank;
-        mExtras = s.mExtras;
-        mLocusId = s.mLocusId;
-        mExcludedSurfaces = s.mExcludedSurfaces;
-        mLongLived = s.mLongLived;
+        mActivity = u.mActivity != null ? u.mActivity : s.mActivity;
+        mIcon = u.mIcon != null ? u.mIcon : s.mIcon;
+        mShortLabel = u.mShortLabel != null ? u.mShortLabel : s.mShortLabel;
+        mLongLabel = u.mLongLabel != null ? u.mLongLabel : s.mLongLabel;
+        mDisabledMessage = u.mDisabledMessage != null ? u.mDisabledMessage : s.mDisabledMessage;
+        mCategories = u.mCategories != null ? u.mCategories : s.mCategories;
+        mIntents = u.mIntents != null ? u.mIntents : s.mIntents;
+        mRank = u.mRank != Integer.MAX_VALUE ? u.mRank : s.mRank;
+        mExtras = u.mExtras != null ? u.mExtras : s.mExtras;
+        mLocusId = u.mLocusId != null ? u.mLocusId : s.mLocusId;
+        mExcludedSurfaces = s.mExcludedSurfaces | u.mExcludedSurfaces;
+        mLongLived = s.mLongLived || u.mLongLived;
         mDynamic = dynamic;
+        mPinned = pinned;
+        mEnabled = enabled;
         mLastChangedTimestamp = timestamp;
     }
 
     /** The copy {@link ShortcutManager} stores and returns for a dynamic shortcut. */
     ShortcutInfo asDynamic(long timestamp) {
-        return new ShortcutInfo(this, true, timestamp);
+        return new ShortcutInfo(this, null, true, false, true, timestamp);
+    }
+
+    /** This shortcut with the fields {@code update} sets. */
+    ShortcutInfo updatedWith(ShortcutInfo update, long timestamp) {
+        return new ShortcutInfo(this, update, mDynamic, mPinned, mEnabled, timestamp);
+    }
+
+    /** The copy {@link ShortcutManager} returns: dynamic, pinned and enabled as given. */
+    ShortcutInfo withState(boolean dynamic, boolean pinned, boolean enabled) {
+        return new ShortcutInfo(this, null, dynamic, pinned, enabled, mLastChangedTimestamp);
+    }
+
+    /** The icon (AOSP's hidden {@code getIcon}). */
+    @droiduin.Internal
+    public android.graphics.drawable.Icon getIcon() {
+        return mIcon;
     }
 
     public static android.content.pm.ShortcutInfo createFromGenericDocument(android.content.Context p0, android.app.appsearch.GenericDocument p1) {
@@ -183,7 +211,7 @@ public final class ShortcutInfo implements android.os.Parcelable {
     }
 
     public boolean isEnabled() {
-        return true;
+        return mEnabled;
     }
 
     public boolean isExcludedFromSurfaces(int surface) {
@@ -195,7 +223,7 @@ public final class ShortcutInfo implements android.os.Parcelable {
     }
 
     public boolean isPinned() {
-        return false;
+        return mPinned;
     }
 
     /** Whether the shortcut has the fields a dynamic one needs (AOSP enforceMandatoryFields). */
@@ -220,7 +248,8 @@ public final class ShortcutInfo implements android.os.Parcelable {
     @Override
     public String toString() {
         return "ShortcutInfo {id=" + mId + ", packageName=" + mPackageName + ", shortLabel="
-                + mShortLabel + (mDynamic ? ", dynamic" : "") + "}";
+                + mShortLabel + (mDynamic ? ", dynamic" : "") + (mPinned ? ", pinned" : "")
+                + (mEnabled ? "" : ", disabled") + "}";
     }
 
     private static android.content.Intent[] cloneIntents(android.content.Intent[] intents) {

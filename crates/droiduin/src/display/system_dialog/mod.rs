@@ -1,11 +1,13 @@
-//! `droiduin system-dialog <title> <message> <emphasis> <hint> <option>...` (internal): a
-//! dialog of Droiduin's own, in a process and window of its own, for what Android asks in its
-//! system UI rather than in the app (the runtime permission prompt, the account chooser):
+//! `droiduin system-dialog [--icon <png>] <title> <message> <emphasis> <hint> <option>...`
+//! (internal): a dialog of Droiduin's own, in a process and window of its own, for what
+//! Android asks in its system UI rather than in the app (the runtime permission prompt, the
+//! account chooser, the launcher's confirmation of a pinned shortcut):
 //! the app's code never runs here, so it can't answer for the user. `crate::consent` starts
 //! it outside the app's sandbox and acts on the answer.
 //!
 //! The window (`title`, the Hub's app id, so the desktop shows it as Droiduin's) is a fixed
-//! size, as a dialog: tiling compositors float it and cage centers it. It shows `message`
+//! size, as a dialog: tiling compositors float it and cage centers it. It shows the icon
+//! (a PNG file; none when it can't be read), `message`
 //! (its `emphasis` in bold; empty for none), `hint` under it (empty for none) and one button
 //! per option, stacked ([`look`]). A click or a tap on a button, or Enter on the one Tab and
 //! the arrow keys moved to, prints that option's index on stdout and ends the process;
@@ -33,6 +35,10 @@ const KEY_UP: u32 = 103;
 const KEY_DOWN: u32 = 108;
 
 pub(crate) fn run(args: &[String]) -> Result<()> {
+    let (icon, args) = match args {
+        [flag, path, rest @ ..] if flag == "--icon" => (look::icon(path), rest),
+        _ => (None, args),
+    };
     let [title, message, emphasis, hint, options @ ..] = args else {
         return Err(crate::USAGE.into());
     };
@@ -40,6 +46,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         return Err(crate::USAGE.into());
     }
     let dialog = look::Dialog {
+        icon,
         message: message.clone(),
         emphasis: emphasis.clone(),
         hint: hint.clone(),

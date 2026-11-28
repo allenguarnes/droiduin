@@ -35,6 +35,7 @@ mod notifications;
 mod os;
 mod packages;
 mod permissions;
+mod pinned_shortcuts;
 mod playback;
 mod print;
 mod processes;
@@ -85,6 +86,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     packages::register(env)?;
     permissions::register(env)?;
     account_chooser::register(env)?;
+    pinned_shortcuts::register(env)?;
     playback::register(env)?;
     print::register(env)?;
     processes::register(env)?;

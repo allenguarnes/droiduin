@@ -125,6 +125,8 @@ pub struct AppsPage {
     languages: Vec<String>,
     /// Its domains and the other apps', for its Open by default section.
     links: crate::open_by_default::Links,
+    /// Its shortcuts in the app menu.
+    pinned: Vec<crate::pinned_shortcuts::Pinned>,
     search: Entity<InputState>,
     output: Option<Output>,
     runs: Runs,
@@ -196,6 +198,7 @@ impl AppsPage {
             access: settings::AccessLog::default(),
             languages: Vec::new(),
             links: Default::default(),
+            pinned: Vec::new(),
             prefix,
             search,
             output: None,
@@ -257,7 +260,28 @@ impl AppsPage {
             .unwrap_or_default();
         self.languages = crate::language::supported(&self.prefix.app_dir(package));
         self.read_links(package);
+        self.pinned = crate::pinned_shortcuts::read(package);
         cx.notify();
+    }
+
+    /// The Remove of `package`'s pinned shortcut `shortcut`.
+    fn unpin(
+        &mut self,
+        package: &str,
+        shortcut: &crate::pinned_shortcuts::Pinned,
+        cx: &mut Context<Self>,
+    ) {
+        eprintln!("hub: {package}: removing a pinned shortcut");
+        self.run_cli(
+            format!("Removing {} from your app menu…", shortcut.label),
+            vec![
+                "pinned-shortcuts".into(),
+                package.to_owned(),
+                "remove".into(),
+                shortcut.id.clone(),
+            ],
+            cx,
+        );
     }
 
     fn read_links(&mut self, package: &str) {
@@ -422,9 +446,11 @@ impl AppsPage {
                 return;
             };
             _ = this.update(cx, |p, cx| {
-                // A check of links changed the open app's domain states.
+                // A check of links changed the open app's domain states; a Remove its
+                // pinned shortcuts.
                 if let Some(package) = p.selected.clone() {
                     p.read_links(&package);
+                    p.pinned = crate::pinned_shortcuts::read(&package);
                 }
                 if let Some(out) = &mut p.output {
                     out.outcome = outcome;
@@ -1142,6 +1168,19 @@ impl AppsPage {
         })
         .children(crate::links::app_links(&p.name, &self.packages, cx))
         .children(documents::given(&self.prefs, &p.name, cx))
+        .children({
+            let rows = self
+                .pinned
+                .iter()
+                .map(|shortcut| {
+                    let (package, owned) = (p.name.clone(), shortcut.clone());
+                    let remove =
+                        cx.listener(move |this, _, _, cx| this.unpin(&package, &owned, cx));
+                    (shortcut.clone(), remove)
+                })
+                .collect();
+            crate::pinned_shortcuts::section(rows, cx)
+        })
         .child(
             ui::section(
                 "Storage and data",

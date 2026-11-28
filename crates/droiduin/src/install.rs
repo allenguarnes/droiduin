@@ -35,7 +35,8 @@
 //! and a long-running app (microG) reads a caller's signers from its APK.
 //!
 //! `droiduin desktop-entry <pkg>` (internal: the framework runs it when the app's dynamic
-//! shortcuts change) rewrites an installed app's desktop entry, if it has one.
+//! shortcuts change) rewrites an installed app's desktop entry, if it has one, and the
+//! entries of its pinned shortcuts (`crate::pinned_shortcuts`).
 //!
 //! `droiduin translate-installed <pkg>` (internal: `setup` runs it for microG's packages)
 //! translates an installed package's code again unless current, as an install does: other
@@ -322,7 +323,7 @@ pub fn desktop_entry(args: &[String]) -> Result<()> {
     if fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
         desktop::write_entry(&path, &text)?;
     }
-    Ok(())
+    crate::pinned_shortcuts::sync(&data_home, package, &prefix.data_dir(package))
 }
 
 /// `droiduin translate-installed <package>`: see the module doc.
@@ -503,7 +504,9 @@ pub fn uninstall(args: &[String]) -> Result<()> {
     if !listed && !app_dir.exists() {
         return Err(format!("{package}: not installed").into());
     }
-    desktop::uninstall(&desktop::data_home()?, package)?;
+    let data_home = desktop::data_home()?;
+    crate::pinned_shortcuts::remove_all(&data_home, package)?;
+    desktop::uninstall(&data_home, package)?;
     remove_dir(&app_dir)?;
     // Its logs go even when its data stays: they tell what it did.
     prefix::logs::remove(&prefix.log_file(package))?;

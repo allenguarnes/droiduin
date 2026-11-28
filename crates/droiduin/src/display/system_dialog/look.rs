@@ -1,18 +1,20 @@
 //! The system dialog's look, after Android's permission dialog (PermissionController's
-//! GrantPermissionsActivity as of Android 12+): a card with a centered message (the app's
-//! name in bold), an optional hint under it, and one full-width tonal button per option,
+//! GrantPermissionsActivity as of Android 12+): a card with an optional icon on top, a
+//! centered message (the app's name in bold), an optional hint under it, and one full-width tonal button per option,
 //! stacked, in the system's Material You colors and night mode. The card is the whole window.
 //!
 //! Everything is in dp; [`draw`] paints at the window's density.
 
 use skia_safe::{
-    Canvas, Color, Paint, PaintStyle, RRect, Rect, font_style::Weight, textlayout::TextAlign,
+    Canvas, Color, Data, Image, Paint, PaintStyle, RRect, Rect, SamplingOptions,
+    font_style::Weight, textlayout::TextAlign,
 };
 
 use crate::display::caption::paint;
 
 /// What the dialog says and offers.
 pub(super) struct Dialog {
+    pub icon: Option<Image>,
     pub message: String,
     /// A part of `message` set in bold (the app's name); may be empty.
     pub emphasis: String,
@@ -23,6 +25,8 @@ pub(super) struct Dialog {
 /// Where everything is, in dp, in a window [`WIDTH`] wide.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Layout {
+    /// The icon's square, when the dialog has one.
+    pub icon: Option<Rect>,
     pub message_top: f32,
     pub hint_top: f32,
     pub buttons: Vec<Rect>,
@@ -42,6 +46,9 @@ pub(super) struct State {
 pub(super) const WIDTH: f32 = 320.0;
 const PAD: f32 = 24.0;
 const PAD_BOTTOM: f32 = 18.0;
+/// The icon's size, and the gap under it.
+const ICON: f32 = 48.0;
+const ICON_GAP: f32 = 16.0;
 const MESSAGE_SIZE: f32 = 20.0;
 const HINT_SIZE: f32 = 14.0;
 const HINT_GAP: f32 = 8.0;
@@ -134,7 +141,11 @@ impl Dialog {
 
     /// The layout: the message's and the hint's height decide where the buttons go.
     pub(super) fn layout(&self) -> Layout {
-        let message_top = PAD;
+        let icon = self
+            .icon
+            .as_ref()
+            .map(|_| Rect::from_xywh((WIDTH - ICON) / 2.0, PAD, ICON, ICON));
+        let message_top = icon.map_or(PAD, |r| r.bottom + ICON_GAP);
         let mut y = message_top + self.message(0xff_00_00_00).height().ceil();
         let hint_top = y + HINT_GAP;
         if let Some(h) = self.hint(0xff_00_00_00) {
@@ -150,12 +161,19 @@ impl Dialog {
             y += BUTTON_H;
         }
         Layout {
+            icon,
             message_top,
             hint_top,
             buttons,
             height: (y + PAD_BOTTOM).ceil(),
         }
     }
+}
+
+/// The PNG at `path` to show as the dialog's icon; `None` when it can't be read.
+pub(super) fn icon(path: &str) -> Option<Image> {
+    let bytes = std::fs::read(path).ok()?;
+    Image::from_encoded(Data::new_copy(&bytes))
 }
 
 impl Layout {
@@ -171,6 +189,17 @@ impl Layout {
 pub(super) fn draw(canvas: &Canvas, dialog: &Dialog, l: &Layout, state: State, dark: bool) {
     let c = Colors::new(dark);
     canvas.clear(Color::new(c.surface));
+    if let (Some(image), Some(r)) = (&dialog.icon, l.icon) {
+        let mut p = Paint::default();
+        p.set_anti_alias(true);
+        canvas.draw_image_rect_with_sampling_options(
+            image,
+            None,
+            r,
+            SamplingOptions::new(skia_safe::FilterMode::Linear, skia_safe::MipmapMode::Linear),
+            &p,
+        );
+    }
     dialog
         .message(c.on_surface)
         .paint(canvas, (PAD, l.message_top));
@@ -222,6 +251,7 @@ mod tests {
 
     fn dialog(options: &[&str]) -> Dialog {
         Dialog {
+            icon: None,
             message: "Allow App to record audio?".into(),
             emphasis: "App".into(),
             hint: "Allow privately: the app gets empty stand-in data, never yours.".into(),
@@ -234,6 +264,8 @@ mod tests {
         let d = dialog(&["Allow", "Allow privately", "Don’t allow"]);
         let l = d.layout();
         assert_eq!(l.buttons.len(), 3);
+        assert_eq!(l.icon, None);
+        assert_eq!(l.message_top, PAD);
         assert!(l.hint_top > l.message_top);
         assert!(l.buttons[0].top >= l.hint_top + HINT_SIZE);
         for pair in l.buttons.windows(2) {

@@ -65,7 +65,7 @@ public class LauncherApps {
                 : null;
     }
     public android.content.pm.LauncherApps.PinItemRequest getPinItemRequest(android.content.Intent p0) {
-        throw new droiduin.NotImplemented("android.content.pm.LauncherApps#getPinItemRequest(android.content.Intent)");
+        return p0.getParcelableExtra(EXTRA_PIN_ITEM_REQUEST);
     }
     public java.util.List<java.lang.String> getPreInstalledSystemPackages(android.os.UserHandle p0) {
         throw new droiduin.NotImplemented("android.content.pm.LauncherApps#getPreInstalledSystemPackages(android.os.UserHandle)");
@@ -196,35 +196,42 @@ public class LauncherApps {
         public void onUserConfigChanged(android.content.pm.LauncherUserInfo p0) {
         }
     }
+    /**
+     * A pin request as the app gets it from {@link ShortcutManager#createShortcutResultIntent}.
+     * Only the launcher may accept one (AOSP's caller check); Droiduin's launcher is its own
+     * dialog ({@link ShortcutManager#requestPinShortcut}), so {@link #accept} always refuses.
+     */
     public static final class PinItemRequest implements android.os.Parcelable {
         public static final android.os.Parcelable.Creator<android.content.pm.LauncherApps.PinItemRequest> CREATOR = null;
         public static final int REQUEST_TYPE_APPWIDGET = 2;
         public static final int REQUEST_TYPE_SHORTCUT = 1;
-        PinItemRequest() {
+        private final android.content.pm.ShortcutInfo mShortcut;
+        PinItemRequest(android.content.pm.ShortcutInfo shortcut) {
+            mShortcut = shortcut;
         }
-        public boolean accept(android.os.Bundle p0) {
-            throw new droiduin.NotImplemented("android.content.pm.LauncherApps.PinItemRequest#accept(android.os.Bundle)");
+        public boolean accept(android.os.Bundle options) {
+            throw new SecurityException("Calling uid mismatch");
         }
         public boolean accept() {
-            throw new droiduin.NotImplemented("android.content.pm.LauncherApps.PinItemRequest#accept()");
+            return accept(null);
         }
         public int describeContents() {
-            throw new droiduin.NotImplemented("android.content.pm.LauncherApps.PinItemRequest#describeContents()");
+            return 0;
         }
-        public android.appwidget.AppWidgetProviderInfo getAppWidgetProviderInfo(android.content.Context p0) {
-            throw new droiduin.NotImplemented("android.content.pm.LauncherApps.PinItemRequest#getAppWidgetProviderInfo(android.content.Context)");
+        public android.appwidget.AppWidgetProviderInfo getAppWidgetProviderInfo(android.content.Context context) {
+            return null;
         }
         public android.os.Bundle getExtras() {
-            throw new droiduin.NotImplemented("android.content.pm.LauncherApps.PinItemRequest#getExtras()");
+            return null;
         }
         public int getRequestType() {
-            throw new droiduin.NotImplemented("android.content.pm.LauncherApps.PinItemRequest#getRequestType()");
+            return REQUEST_TYPE_SHORTCUT;
         }
         public android.content.pm.ShortcutInfo getShortcutInfo() {
-            throw new droiduin.NotImplemented("android.content.pm.LauncherApps.PinItemRequest#getShortcutInfo()");
+            return mShortcut;
         }
         public boolean isValid() {
-            throw new droiduin.NotImplemented("android.content.pm.LauncherApps.PinItemRequest#isValid()");
+            return true;
         }
         public void writeToParcel(android.os.Parcel p0, int p1) {
             throw new droiduin.NotImplemented("android.content.pm.LauncherApps.PinItemRequest#writeToParcel(android.os.Parcel,int)");

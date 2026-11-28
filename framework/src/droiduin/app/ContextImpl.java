@@ -1220,6 +1220,10 @@ public final class ContextImpl extends Context {
 
     @Override
     public void sendBroadcast(android.content.Intent p0, String p1) {
+        // The launcher's receiver: Droiduin's dialog asks to pin it (PinnedShortcuts).
+        if (PinnedShortcuts.ACTION_INSTALL_SHORTCUT.equals(p0.getAction())) {
+            PinnedShortcuts.installLegacy(this, p0);
+        }
         Broadcasts.send(p0);
         if (RemoteBroadcasts.mayBeRemote(p0, getPackageName())) {
             RemoteBroadcasts.send(p0, p1);

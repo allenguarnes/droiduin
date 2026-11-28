@@ -1,7 +1,9 @@
 #!/bin/sh
 # Builds build/intents.apk, the launch-intent and desktop-integration test app run by
-# tests/framework/intents.sh and installed by tests/framework/install.sh: a launcher activity
-# with static shortcuts (res/xml-v25/shortcuts.xml) that publishes dynamic ones on request, and a
+# tests/framework/intents.sh and tests/framework/pin.sh and installed by
+# tests/framework/install.sh: a launcher activity with static shortcuts
+# (res/xml-v25/shortcuts.xml) that publishes dynamic ones on request, PinActivity that pins
+# shortcuts, and a
 # singleTop ViewActivity whose VIEW filters (myscheme:, examplescheme://own,
 # cctscheme://cct.com.example.intents, text/plain, https:, image/*) become desktop handlers or
 # are skipped. Also build/other.apk, another app (com.example.other, the same code) taking

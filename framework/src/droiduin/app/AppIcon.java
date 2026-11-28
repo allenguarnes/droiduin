@@ -9,6 +9,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.AdaptiveIconDrawable;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.Icon;
 import android.util.DisplayMetrics;
 import android.util.Log;
 
@@ -23,7 +24,8 @@ import java.util.Set;
 
 /**
  * Renders an app's launcher icon to PNG files for the desktop, headless, at install time
- * ({@code droiduin install} calls {@link #export}).
+ * ({@code droiduin install} calls {@link #export}), and the icons of shortcuts the app pins
+ * ({@link #exportIcon}).
  *
  * <p>Each size renders from resources configured for the density at which a 48dp icon is that
  * many pixels, so the matching density variant is chosen. The icon is the manifest's
@@ -86,17 +88,15 @@ public final class AppIcon {
                     skipped.append("; legacy: undecodable");
                 }
             }
-            Canvas canvas = list.beginRecording(size, size);
             if (d == null) {
                 source = "monogram";
+                Canvas canvas = list.beginRecording(size, size);
                 drawMonogram(canvas, size, resolved, packageName);
+                list.endRecording();
+                Debug.renderPng(list, size, size, paths[i]);
             } else {
-                int margin = d instanceof AdaptiveIconDrawable ? Math.round(size * MARGIN) : 0;
-                d.setBounds(margin, margin, size - margin, size - margin);
-                d.draw(canvas);
+                render(list, d, size, paths[i]);
             }
-            list.endRecording();
-            Debug.renderPng(list, size, size, paths[i]);
             sources.add(skipped.length() == 0 ? source
                     : source + " (" + skipped.substring(2) + ")");
         }
@@ -109,6 +109,46 @@ public final class AppIcon {
             Log.i(TAG, packageName + ": " + source);
         }
         return new String[] {resolved, source};
+    }
+
+    /**
+     * Writes a shortcut's {@code icon} at each of {@code sizes} (pixels) to the matching
+     * {@code paths} entry, drawn as launcher icons are: an icon resource of the app's own from
+     * resources configured for each size's density, others as {@link Icon#loadDrawable} gives
+     * them. Whether it could be drawn.
+     */
+    public static boolean exportIcon(android.content.Context context, Icon icon, int[] sizes,
+            String[] paths) throws IOException {
+        boolean own = icon.getType() == Icon.TYPE_RESOURCE
+                && context.getPackageName().equals(icon.getResPackage());
+        String frameworkRes = System.getProperty("droiduin.framework_res");
+        DisplayList list = new DisplayList();
+        for (int i = 0; i < sizes.length; i++) {
+            Drawable d;
+            if (own) {
+                Resources res = AppResources.load(context.getApplicationInfo().sourceDir,
+                        frameworkRes, metrics(sizes[i]));
+                d = load(res, icon.getResId(), "icon", new StringBuilder());
+            } else {
+                d = icon.loadDrawable(context);
+            }
+            if (d == null) {
+                return false;
+            }
+            render(list, d, sizes[i], paths[i]);
+        }
+        return true;
+    }
+
+    /** Draws {@code d} as a {@code size} px icon to the PNG at {@code path}. */
+    private static void render(DisplayList list, Drawable d, int size, String path)
+            throws IOException {
+        Canvas canvas = list.beginRecording(size, size);
+        int margin = d instanceof AdaptiveIconDrawable ? Math.round(size * MARGIN) : 0;
+        d.setBounds(margin, margin, size - margin, size - margin);
+        d.draw(canvas);
+        list.endRecording();
+        Debug.renderPng(list, size, size, path);
     }
 
     /** Drawable {@code id}, or null (with the reason appended to {@code skipped}). */

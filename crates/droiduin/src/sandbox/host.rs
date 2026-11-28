@@ -34,6 +34,10 @@
 //!   - `account-added <type> <name>`: the account the app added after the user chose "Add
 //!     account" there (`crate::consent::account_added`); answers `yes` when it became
 //!     visible to the app, else `no`;
+//!   - `pin-shortcut <id>`: the dialog asking to add the app's shortcut to the app menu,
+//!     drawn outside the sandbox (`crate::consent::pin_shortcut`), which writes its desktop
+//!     entry on Add; answers `yes` when it is pinned, else `no`;
+//!   - `pinned-shortcuts`: the ids of the app's pinned shortcuts (`crate::pinned_shortcuts`);
 //!   - `locales <tags>`, `locale-config [<tags>]`: the app's own languages and the ones it
 //!     says it supports (`LocaleManager`), comma-separated BCP-47 tags;
 //!   - `window <mode>`: the app's own window size mode (`settings::SizeMode`, or `default`
@@ -475,6 +479,15 @@ impl Host {
             ["account-added", kind, name] => {
                 let made = crate::consent::account_added(&self.prefix, &self.package, kind, name)?;
                 Ok(vec![if made { "yes" } else { "no" }.to_owned()])
+            }
+            ["pin-shortcut", id] => {
+                let pinned = crate::consent::pin_shortcut(&self.prefix, &self.package, id)?;
+                Ok(vec![if pinned { "yes" } else { "no" }.to_owned()])
+            }
+            ["pinned-shortcuts"] => {
+                let data_home =
+                    crate::desktop::data_home().map_err(|e| io::Error::other(e.to_string()))?;
+                Ok(crate::pinned_shortcuts::ids(&data_home, &self.package))
             }
             ["release-document", path] => {
                 settings::update_permissions(
