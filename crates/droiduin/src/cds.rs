@@ -198,13 +198,13 @@ impl AotCache {
             return mapped(path, "");
         }
         fs::create_dir_all(&self.app_dir)?;
-        let lock = File::create(self.file("aot.lock"))?;
-        let mut locked = lock.try_lock().is_ok();
+        let lock = AotLock::open(&self.app_dir)?;
+        let mut locked = lock.0.try_lock().is_ok();
         let mut waited = String::new();
         if !locked && path.is_some() && self.creating() {
             // Waiting a little beats a whole run without the cache.
             let t0 = Instant::now();
-            locked = wait_for_lock(&lock, wait);
+            locked = wait_for_lock(&lock.0, wait);
             waited = format!(", waited {} ms for it", t0.elapsed().as_millis());
             if let Some(path) = usable() {
                 return mapped(path, &waited);
@@ -293,8 +293,8 @@ impl AotCache {
     /// Waits for the recording run to exit, then creates the cache from its training data
     /// (module docs).
     fn create(&self, headless: bool) -> Result<()> {
-        let lock = File::create(self.file("aot.lock"))?;
-        lock.lock()?;
+        let lock = AotLock::open(&self.app_dir)?;
+        lock.0.lock()?;
         let config = self.file("aot.aotconf");
         let written = |file: &Path| fs::metadata(file).is_ok_and(|m| m.len() > 0);
         if !written(&config) || !written(&self.file("aot.recorded")) {
@@ -425,6 +425,24 @@ const CREATION_WAIT: Duration = Duration::from_secs(10);
 /// Training data older than this is not a creation in progress ([`AotCache::creating`]).
 const CREATION_FRESH: Duration = Duration::from_secs(60);
 
+/// `aot.lock`, unlocked when dropped. Closing it would not be enough: a process forked
+/// meanwhile (another thread spawning one) shares the lock through its copy of the file
+/// descriptor until it execs, so a launch or [`busy`] would see a run or creation that has
+/// ended.
+struct AotLock(File);
+
+impl AotLock {
+    fn open(app_dir: &Path) -> std::io::Result<AotLock> {
+        File::create(app_dir.join("aot.lock")).map(AotLock)
+    }
+}
+
+impl Drop for AotLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Waits up to `bound` to take `lock`; whether it did.
 fn wait_for_lock(lock: &File, bound: Duration) -> bool {
     let t0 = Instant::now();
@@ -458,7 +476,10 @@ const RECORDING: &str = "recording the AOT cache";
 /// Whether a run of the app in `app_dir` that records its cache is going on, or its creation:
 /// the lock is held.
 pub(crate) fn busy(app_dir: &Path) -> bool {
-    File::open(app_dir.join("aot.lock")).is_ok_and(|lock| lock.try_lock().is_err())
+    File::open(app_dir.join("aot.lock")).is_ok_and(|file| {
+        let lock = AotLock(file);
+        lock.0.try_lock().is_err()
+    })
 }
 
 /// Deletes the AOT caches in `app_dir` but `keep`, and the CDS archive of earlier versions
