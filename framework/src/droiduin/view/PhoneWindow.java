@@ -274,7 +274,7 @@ public final class PhoneWindow extends Window {
             }
             mDecorContentParent.setWindowCallback(getCallback());
             if (mDecorContentParent.getTitle() == null) {
-                mDecorContentParent.setWindowTitle(titleOrLabel());
+                mDecorContentParent.setWindowTitle(mTitle);
             }
             final int localFeatures = getLocalFeatures();
             for (int i = 0; i < FEATURE_MAX; i++) {
@@ -320,9 +320,7 @@ public final class PhoneWindow extends Window {
                     }
                     mTitleView = null;
                 } else {
-                    // An Activity's title reaches its window from onPostCreate (AOSP): until
-                    // it sets one, the window shows the Activity's (its label).
-                    showTitle(titleOrLabel());
+                    showTitle(mTitle);
                 }
             }
         }
@@ -404,12 +402,6 @@ public final class PhoneWindow extends Window {
         if (mDecor != null) {
             mDecor.setClipToOutline(clipToOutline);
         }
-    }
-
-    /** The window's title, else its Activity's (its label until it sets one, as AOSP). */
-    public CharSequence titleOrLabel() {
-        return mTitle == null && getContext() instanceof android.app.Activity activity
-                ? activity.getTitle() : mTitle;
     }
 
     /** The decor's action bar, installing the decor first (AOSP initWindowDecorActionBar). */
@@ -737,6 +729,9 @@ public final class PhoneWindow extends Window {
     @Override
     @Deprecated
     public void setTitleColor(int textColor) {
+        if (mTitleView != null) {
+            mTitleView.setTextColor(textColor);
+        }
     }
 
     @Override
