@@ -42,6 +42,9 @@ import android.text.style.TabStopSpan;
  * {@code getSize}), a line takes the font metrics of the runs on it, {@link LineHeightSpan}s
  * adjust them, and leading margins narrow the paragraph. Tabs advance to the next tab stop,
  * placed from the paragraph start while breaking (minikin places them per line).
+ *
+ * <p>A line's extent is measured as {@link Layout} measures it (each line's own letter spacing
+ * edges, drawing bounds with {@code useBoundsForWidth}) on first use and kept.
  */
 public class StaticLayout extends Layout {
     // Line table columns.
@@ -71,7 +74,10 @@ public class StaticLayout extends Layout {
     private static final int DEFAULT_MAX_LINE_HEIGHT = -1;
     private int[] mLines = new int[COLUMNS * 4];
     private Directions[] mLineDirections = new Directions[2];
+    /** Each line's {@link #lineExtent}, NaN until measured. */
     private float[] mLineWidths = new float[2];
+    /** {@link #computeDrawingBoundingBox}, computed on first use. */
+    private android.graphics.RectF mDrawingBounds;
 
     @Deprecated
     public StaticLayout(CharSequence source, TextPaint paint, int width, Layout.Alignment align,
@@ -112,6 +118,8 @@ public class StaticLayout extends Layout {
         mFallbackLineSpacing = b.mFallbackLineSpacing;
         mLeftIndents = b.mLeftIndents;
         mRightIndents = b.mRightIndents;
+        mUseBoundsForWidth = b.mUseBoundsForWidth;
+        mShiftDrawingOffsetForStartOverhang = b.mShiftDrawingOffsetForStartOverhang;
         generate(b);
         if (getText() instanceof Ellipsizer e) {
             e.mLayout = this;
@@ -770,7 +778,7 @@ public class StaticLayout extends Layout {
             bottom = cfm.bottom;
         }
         mLineDirections[j] = dirs;
-        mLineWidths[j] = hasTab ? -1 : lineWidth; // tab lines: measured with stops
+        mLineWidths[j] = Float.NaN;
         mLines[off + ELLIPSIS_START] = 0;
         mLines[off + ELLIPSIS_COUNT] = 0;
 
@@ -788,7 +796,7 @@ public class StaticLayout extends Layout {
                             && ellipsize == TextUtils.TruncateAt.END);
             if (doEllipsis) {
                 calculateEllipsis(j, end - start, widths, widthsStart, lineWidth,
-                        b.mEllipsizedWidth - getTotalInsets(j), ellipsisWidth, ellipsize, dirs,
+                        b.mEllipsizedWidth - getTotalInsets(j), ellipsisWidth, ellipsize,
                         forceEllipsis);
             }
         }
@@ -855,7 +863,7 @@ public class StaticLayout extends Layout {
      */
     private void calculateEllipsis(int line, int len, float[] widths, int widthsStart,
             float textWidth, float avail, float ellipsisWidth, TextUtils.TruncateAt where,
-            Directions dirs, boolean forceEllipsis) {
+            boolean forceEllipsis) {
         if (textWidth <= avail && !forceEllipsis) {
             // Everything fits!
             return;
@@ -866,19 +874,6 @@ public class StaticLayout extends Layout {
         int off = line * COLUMNS;
         mLines[off + ELLIPSIS_START] = e[0];
         mLines[off + ELLIPSIS_COUNT] = e[1];
-        if (e[1] > 0) {
-            // The visible width is now the kept text plus the ellipsis.
-            float kept = 0;
-            for (int i = 0; i < len; i++) {
-                if (i < e[0] || i >= e[0] + e[1]) {
-                    kept += widths[widthsStart + i];
-                }
-            }
-            mLineWidths[line] = kept + ellipsisWidth;
-            if (!(dirs == DIRS_ALL_LEFT_TO_RIGHT || dirs == DIRS_ALL_RIGHT_TO_LEFT)) {
-                mLineWidths[line] = -1; // mixed runs: measure the replaced text
-            }
-        }
     }
 
     private float getTotalInsets(int line) {
@@ -945,10 +940,23 @@ public class StaticLayout extends Layout {
 
     // ---- line table ----
 
+    /** The line's extent as {@link Layout} measures it, kept: drawing aligns lines by it. */
     @Override
     float lineExtent(int line) {
         float w = mLineWidths[line];
-        return w >= 0 ? w : super.lineExtent(line);
+        if (Float.isNaN(w)) {
+            w = mLineWidths[line] = super.lineExtent(line);
+        }
+        return w;
+    }
+
+    @Override
+    public android.graphics.RectF computeDrawingBoundingBox() {
+        // Cache the drawing bounds result because it does not change after created.
+        if (mDrawingBounds == null) {
+            mDrawingBounds = super.computeDrawingBoundingBox();
+        }
+        return mDrawingBounds;
     }
 
     @Override
@@ -1047,6 +1055,8 @@ public class StaticLayout extends Layout {
         int mJustificationMode = JUSTIFICATION_MODE_NONE;
         int[] mLeftIndents;
         int[] mRightIndents;
+        boolean mUseBoundsForWidth;
+        boolean mShiftDrawingOffsetForStartOverhang;
 
         Builder() {}
 
@@ -1149,10 +1159,17 @@ public class StaticLayout extends Layout {
         }
 
         public Builder setShiftDrawingOffsetForStartOverhang(boolean shift) {
+            mShiftDrawingOffsetForStartOverhang = shift;
             return this;
         }
 
+        /**
+         * Line widths and alignment use the glyphs' drawing bounds where they reach past the
+         * advances. ponytail: line breaking still fits advances (minikin also breaks before an
+         * overhang that would cross the width).
+         */
         public Builder setUseBoundsForWidth(boolean useBoundsForWidth) {
+            mUseBoundsForWidth = useBoundsForWidth;
             return this;
         }
     }

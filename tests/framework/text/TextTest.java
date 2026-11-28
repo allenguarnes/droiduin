@@ -43,6 +43,9 @@ public class TextTest {
     public static void main(String[] args) throws Exception {
         roboto();
         android();
+        androidLineWidths();
+        androidBoundsForWidth();
+        androidFakeBold(new File(args[0], "fakebold.png"));
         shaping();
         layouts();
         dynamicLayout();
@@ -151,6 +154,127 @@ public class TextTest {
         small.setTextSize(16.8f);
         float b = small.measureText("iiiii lllll");
         check("android: spaced ceilings " + a + ", " + b, a == 41 && b == 52);
+    }
+
+    /**
+     * Layout line widths an Android 15 emulator reports at 31.5 px: getLineWidth keeps trailing
+     * spaces, getLineMax drops them except on the last line, and each line drops the letter
+     * spacing outside its edges.
+     */
+    static void androidLineWidths() {
+        TextPaint p = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        p.setTextSize(31.5f);
+        StaticLayout one = layout("Hello world   ", p, 1000);
+        check("android: last line keeps trailing spaces " + one.getLineWidth(0) + ", "
+                + one.getLineMax(0), one.getLineWidth(0) == 181 && one.getLineMax(0) == 181);
+        StaticLayout two = layout("Hello world   foo bar baz", p, 260);
+        check("android: getLineWidth with trailing spaces " + two.getLineWidth(0) + ", max "
+                + two.getLineMax(0), two.getLineCount() == 2 && two.getLineEnd(0) == 18
+                && two.getLineWidth(0) == 236 && two.getLineMax(0) == 228
+                && two.getLineWidth(1) == 102);
+        TextPaint spaced = new TextPaint(p);
+        spaced.setLetterSpacing(0.1f);
+        StaticLayout s = layout("Hello world foo bar baz qux", spaced, 300);
+        check("android: letter-spaced lines " + s.getLineMax(0) + ", last " + s.getLineMax(1)
+                + " (" + s.getLineWidth(0) + ")", s.getLineCount() == 2
+                && Math.abs(s.getLineMax(0) - 255.4f) < 0.01f && s.getLineMax(1) == 191
+                && Math.abs(s.getLineWidth(0) - 266.5f) < 0.01f);
+        StaticLayout hello = layout("Hello", spaced, 1000);
+        check("android: letter-spaced last line " + hello.getLineWidth(0) + ", desired "
+                + Layout.getDesiredWidth("Hello", spaced),
+                Math.abs(hello.getLineWidth(0) - 84.4f) < 0.01f
+                && Math.abs(Layout.getDesiredWidth("Hello", spaced) - 84.4f) < 0.01f);
+    }
+
+    /**
+     * useBoundsForWidth (on for targetSdk 35): widths cover glyphs overhanging their advances,
+     * as an Android 15 emulator reports for 48 px serif and Roboto italics.
+     */
+    static void androidBoundsForWidth() {
+        TextPaint it = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        it.setTextSize(48);
+        it.setTypeface(Typeface.create(Typeface.SERIF, Typeface.ITALIC));
+        StaticLayout adv = layout("f", it, 1000);
+        StaticLayout bounds = StaticLayout.Builder.obtain("f", 0, 1, it, 1000)
+                .setUseBoundsForWidth(true).build();
+        android.graphics.RectF box = bounds.computeDrawingBoundingBox();
+        check("android: bounds for width, italic f " + adv.getLineWidth(0) + " -> "
+                + bounds.getLineWidth(0) + ", box " + box.toShortString(),
+                adv.getLineWidth(0) == 15 && bounds.getLineWidth(0) == 31
+                && bounds.getLineMax(0) == 31
+                && box.equals(new android.graphics.RectF(-7, 14, 24, 63)));
+        BoringLayout.Metrics m = BoringLayout.isBoring("f", it,
+                TextDirectionHeuristics.FIRSTSTRONG_LTR, false, null);
+        check("android: boring drawing box " + m.width + " "
+                + m.getDrawingBoundingBox().toShortString(), m.width == 15
+                && m.getDrawingBoundingBox().equals(new android.graphics.RectF(-7, -37, 24, 12)));
+        StaticLayout wrap = StaticLayout.Builder.obtain("half of jiff wolf fjord", 0, 23, it, 300)
+                .setUseBoundsForWidth(true).build();
+        check("android: bounds for width, wrapped " + wrap.getLineMax(0) + ", "
+                + wrap.getLineWidth(0) + ", " + wrap.getLineMax(1), wrap.getLineCount() == 2
+                && wrap.getLineMax(0) == 222 && wrap.getLineWidth(0) == 225
+                && wrap.getLineMax(1) == 216);
+        float desired = Layout.getDesiredWidthWithLimit("jff", 0, 3, it,
+                TextDirectionHeuristics.FIRSTSTRONG_LTR, Float.MAX_VALUE, true);
+        TextPaint roboto = new TextPaint(it);
+        roboto.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.ITALIC));
+        StaticLayout r = StaticLayout.Builder.obtain("f", 0, 1, roboto, 1000)
+                .setUseBoundsForWidth(true).build();
+        check("android: bounds for width, desired jff " + desired + ", Roboto italic f "
+                + r.getLineWidth(0), desired == 60 && r.getLineWidth(0) == 20);
+    }
+
+    /**
+     * Fake bold as Android's FreeType embolden draws it (size / 34 wider, rightwards and up):
+     * the "l" stem's left edge, its ink across a row, and the ink box of "lHo", as an Android
+     * 15 emulator draws them.
+     */
+    static void androidFakeBold(File out) throws Exception {
+        // size, left ink column and coverage sum of the stem row, ink box (l, t, r, b).
+        float[][] android = {
+            {31.5f, 12, 3.639f, 12, 12, 57, 37},
+            {48, 13, 5.588f, 13, 19, 82, 57},
+        };
+        for (float[] a : android) {
+            float size = a[0];
+            int w = (int) (size * 4) + 20, h = (int) (size * 1.6f) + 10;
+            DisplayList dl = new DisplayList();
+            Canvas c = dl.beginRecording(w, h);
+            c.drawColor(Color.WHITE);
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setTextSize(size);
+            p.setColor(Color.BLACK);
+            p.setFakeBoldText(true);
+            int base = (int) (size * 1.2f);
+            c.drawText("lHo", 10, base, p);
+            dl.endRecording();
+            Debug.renderPng(dl, w, h, out.getPath());
+            BufferedImage img = ImageIO.read(out);
+            int y = base - (int) (size * 0.25f);
+            int x0 = 0;
+            while ((img.getRGB(x0, y) & 0xFF) == 0xFF) {
+                x0++;
+            }
+            float stem = 0;
+            for (int x = x0; (img.getRGB(x, y) & 0xFF) != 0xFF; x++) {
+                stem += (255 - (img.getRGB(x, y) & 0xFF)) / 255f;
+            }
+            int l = w, t = h, r = -1, b = -1;
+            for (int yy = 0; yy < h; yy++) {
+                for (int xx = 0; xx < w; xx++) {
+                    if ((img.getRGB(xx, yy) & 0xFF) != 0xFF) {
+                        l = Math.min(l, xx);
+                        r = Math.max(r, xx);
+                        t = Math.min(t, yy);
+                        b = Math.max(b, yy);
+                    }
+                }
+            }
+            check("android: fake bold " + size + " px stem at " + x0 + ", " + stem + " px, ink "
+                    + l + "," + t + "," + r + "," + b, x0 == a[1]
+                    && Math.abs(stem - a[2]) < 0.15f
+                    && l == a[3] && t == a[4] && r == a[5] && b == a[6]);
+        }
     }
 
     static void shaping() {
@@ -464,8 +588,9 @@ public class TextTest {
         StaticLayout l = StaticLayout.Builder.obtain(t, 0, t.length(), p, w).build();
         check("2 lines: " + l.getLineCount(), l.getLineCount() == 2);
         check("break after bbb", l.getLineStart(1) == 8 && l.getLineEnd(1) == 11);
-        check("line width excludes trailing space",
-                Math.abs(l.getLineWidth(0) - p.measureText("aaa bbb")) < 0.01f);
+        check("line max excludes the trailing space, line width keeps it",
+                Math.abs(l.getLineMax(0) - p.measureText("aaa bbb")) < 0.01f
+                && Math.abs(l.getLineWidth(0) - p.measureText("aaa bbb ")) < 0.01f);
         check("line for offset/vertical", l.getLineForOffset(9) == 1
                 && l.getLineForVertical(l.getLineTop(1) + 1) == 1
                 && l.getLineForVertical(-5) == 0);
@@ -992,6 +1117,26 @@ public class TextTest {
         System.out.printf("drawText replay (recordPicture, cached shaping): %.0f ns/op%n",
                 tp0 / 500.0 / ops);
         System.out.printf("drawText raster replay 1080x2400: %.0f ns/op%n",
+                Debug.rasterReplayNanos(dl, 1080, 2400, 50) / (double) ops);
+        // The same lines in fake bold (drawn stroked, glyph by glyph placed).
+        dp.setFakeBoldText(true);
+        Canvas bc = dl.beginRecording(1080, 2400);
+        for (int i = 0; i < ops; i++) {
+            bc.drawText(lines[i], 20, 40 + i * 46, dp);
+        }
+        dl.endRecording();
+        tp0 = 0;
+        for (int f = 0; f < 600; f++) {
+            long t0 = System.nanoTime();
+            long pic = dl.recordPicture();
+            if (f >= 100) {
+                tp0 += System.nanoTime() - t0;
+            }
+            DisplayList.freePicture(pic);
+        }
+        System.out.printf("fake bold drawText replay (recordPicture): %.0f ns/op%n",
+                tp0 / 500.0 / ops);
+        System.out.printf("fake bold drawText raster replay 1080x2400: %.0f ns/op%n",
                 Debug.rasterReplayNanos(dl, 1080, 2400, 50) / (double) ops);
     }
 

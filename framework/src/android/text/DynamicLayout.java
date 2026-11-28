@@ -72,6 +72,8 @@ public class DynamicLayout extends Layout {
         mJustificationMode = b.mJustificationMode;
         mIncludePad = b.mIncludePad;
         mFallbackLineSpacing = b.mFallbackLineSpacing;
+        mUseBoundsForWidth = b.mUseBoundsForWidth;
+        mShiftDrawingOffsetForStartOverhang = b.mShiftDrawingOffsetForStartOverhang;
         mBuilder = StaticLayout.Builder.obtain(mDisplay, 0, mDisplay.length(), b.mPaint, b.mWidth)
                 .setAlignment(b.mAlignment).setTextDirection(b.mTextDir)
                 .setLineSpacing(b.mSpacingAdd, b.mSpacingMult).setIncludePad(b.mIncludePad)

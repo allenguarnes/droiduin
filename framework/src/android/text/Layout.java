@@ -22,6 +22,7 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.text.method.TextKeyListener;
 import android.text.style.AlignmentSpan;
 import android.text.style.LeadingMarginSpan;
@@ -32,10 +33,16 @@ import android.text.style.TabStopSpan;
 /**
  * Base of laid-out text: line metrics come from the subclass, and this class answers geometry
  * queries and draws. A plain line is drawn as its bidi runs in visual order, each shaped and drawn
- * with {@link Canvas#drawTextRun}; trailing whitespace takes no room. Lines of {@link Spanned}
- * text and lines with tabs go through {@link TextLine} (styled runs, replacements, tab stops),
- * with paragraph styles applied here as AOSP does: alignment, leading margins (drawn first),
- * tab stops and line backgrounds.
+ * with {@link Canvas#drawTextRun}; trailing whitespace takes no room except on the last line
+ * (AOSP's {@link #getLineVisibleEnd}). Lines of {@link Spanned} text and lines with tabs go
+ * through {@link TextLine} (styled runs, replacements, tab stops), with paragraph styles
+ * applied here as AOSP does: alignment, leading margins (drawn first),
+ * tab stops and line backgrounds; so do lines whose bidi runs need their own letter spacing
+ * edges ({@link TextLine#calculateRunFlag}).
+ *
+ * <p>Line extents follow AOSP: {@link #getLineMax} leaves out trailing whitespace,
+ * {@link #getLineWidth} keeps it, both measured through {@link TextLine} (line-edge letter
+ * spacing) and, with {@code useBoundsForWidth}, widened to the glyphs' drawing bounds.
  *
  * <p>Line directions use AOSP's encoding: pairs of (start relative to the line, length |
  * level {@code << RUN_LEVEL_SHIFT}) in visual order.
@@ -98,6 +105,8 @@ public abstract class Layout {
     boolean mFallbackLineSpacing;
     int[] mLeftIndents;
     int[] mRightIndents;
+    boolean mUseBoundsForWidth;
+    boolean mShiftDrawingOffsetForStartOverhang;
 
     protected Layout(CharSequence text, TextPaint paint, int width, Alignment align,
             float spacingMult, float spacingAdd) {
@@ -161,31 +170,29 @@ public abstract class Layout {
     public abstract int getEllipsisCount(int line);
 
     /**
-     * Width of {@code line} from its start to its visible end (no trailing whitespace), with
-     * any ellipsis; measured from the line's runs unless a subclass knows it.
+     * The unsigned extent of {@code line} without trailing whitespace or leading margin, with
+     * any ellipsis (AOSP {@code getLineExtent(line, false)}); subclasses that know it override.
      */
     float lineExtent(int line) {
-        int start = getLineStart(line);
-        int end = getLineVisibleEnd(line);
-        if (end <= start) {
-            return 0;
+        return Math.abs(getLineExtent(line, false));
+    }
+
+    /**
+     * The signed extent of {@code line} without its leading margin; {@code full} keeps the
+     * trailing whitespace (AOSP {@code getLineExtent(int, boolean)}).
+     */
+    private float getLineExtent(int line, boolean full) {
+        final int start = getLineStart(line);
+        final int end = full ? getLineEnd(line) : getLineVisibleEnd(line);
+        final Directions directions = getLineDirections(line);
+        // Returned directions can actually be null
+        if (directions == null) {
+            return 0f;
         }
-        if (mSpannedText || getLineContainsTab(line)) {
-            TextLine tl = obtainLine(line, start, end);
-            float w = Math.abs(tl.metrics(null));
-            TextLine.recycle(tl);
-            return w;
-        }
-        int[] dirs = getLineDirections(line).mDirections;
-        float w = 0;
-        for (int i = 0; i < dirs.length; i += 2) {
-            int s = start + dirs[i];
-            int e = Math.min(s + (dirs[i + 1] & RUN_LENGTH_MASK), end);
-            if (s < e) {
-                w += runWidth(s, e, (dirs[i + 1] & RUN_RTL_FLAG) != 0);
-            }
-        }
-        return w;
+        final TextLine tl = obtainLine(line, start, end);
+        final float width = tl.metrics(null, null, mUseBoundsForWidth);
+        TextLine.recycle(tl);
+        return width;
     }
 
     private float runWidth(int start, int end, boolean rtl) {
@@ -211,9 +218,15 @@ public abstract class Layout {
         return tabs.length > 0 ? new TabStops(TAB_INCREMENT, tabs) : null;
     }
 
-    /** Whether {@code line} is drawn by {@link TextLine} rather than the plain run loop. */
+    /**
+     * Whether {@code line} is drawn and measured by {@link TextLine} rather than the plain run
+     * loop: spans, tabs, or letter spacing on a line that isn't one left-to-right run (each bidi
+     * run then has its own letter spacing edges).
+     */
     private boolean isStyledLine(int line) {
-        return mSpannedText || getLineContainsTab(line);
+        return mSpannedText || getLineContainsTab(line)
+                || mPaint.getLetterSpacing() != 0
+                        && getLineDirections(line) != DIRS_ALL_LEFT_TO_RIGHT;
     }
 
     // ---- simple getters ----
@@ -328,11 +341,11 @@ public abstract class Layout {
     }
 
     public boolean getUseBoundsForWidth() {
-        return false;
+        return mUseBoundsForWidth;
     }
 
     public boolean getShiftDrawingOffsetForStartOverhang() {
-        return false;
+        return mShiftDrawingOffsetForStartOverhang;
     }
 
     protected final boolean isSpanned() {
@@ -380,10 +393,18 @@ public abstract class Layout {
         return getLineBaseline(line);
     }
 
-    /** The end of {@code line} without trailing whitespace or its line feed. */
+    /**
+     * The end of {@code line} without trailing whitespace or its line feed; the last line keeps
+     * its trailing whitespace (AOSP).
+     */
     public int getLineVisibleEnd(int line) {
         int start = getLineStart(line);
         int end = getLineStart(line + 1);
+        // Historically, trailing spaces at the last line is counted as visible. However, this
+        // doesn't work well for justification.
+        if (line == getLineCount() - 1) {
+            return end;
+        }
         CharSequence text = mText;
         for (; end > start; end--) {
             char ch = text.charAt(end - 1);
@@ -404,13 +425,22 @@ public abstract class Layout {
                 || ch == 0x205F || ch == 0x3000;
     }
 
-    /** The leading margin plus the line's visible text width. */
-    public float getLineWidth(int line) {
+    /**
+     * Gets the unsigned horizontal extent of the specified line, including
+     * leading margin indent, but excluding trailing whitespace.
+     */
+    public float getLineMax(int line) {
         return getParagraphLeadingMargin(line) + lineExtent(line);
     }
 
-    public float getLineMax(int line) {
-        return getParagraphLeadingMargin(line) + lineExtent(line);
+    /**
+     * Gets the unsigned horizontal extent of the specified line, including
+     * leading margin indent and trailing whitespace.
+     */
+    public float getLineWidth(int line) {
+        float margin = getParagraphLeadingMargin(line);
+        float signedExtent = getLineExtent(line, true);
+        return margin + (signedExtent >= 0 ? signedExtent : -signedExtent);
     }
 
     /** Left edge of the line's visible text, per alignment, margins and paragraph direction. */
@@ -670,33 +700,23 @@ public abstract class Layout {
 
     /** The widest paragraph of {@code source[start, end)}, unwrapped. */
     public static float getDesiredWidth(CharSequence source, int start, int end, TextPaint paint) {
-        float need = 0;
-        boolean styled = source instanceof Spanned;
-        for (int i = start; i <= end; i++) {
-            int next = indexOf(source, '\n', i, end);
-            need = Math.max(need, styled || indexOf(source, '\t', i, next) < next
-                    ? measurePara(paint, source, i, next) : paint.measureText(source, i, next));
-            i = next;
-        }
-        return need;
+        return getDesiredWidthWithLimit(source, start, end, paint,
+                TextDirectionHeuristics.FIRSTSTRONG_LTR, Float.MAX_VALUE, false);
     }
 
     /**
      * AOSP's hidden {@code getDesiredWidthWithLimit}: the widest paragraph, or
-     * {@code upperLimit} once one is wider. ponytail: {@code useBoundsForWidth} needs glyph
-     * drawing bounds from the paint (TextLine.metrics with bounds); widths are advances.
+     * {@code upperLimit} once one is wider.
      */
     @droiduin.Internal
     public static float getDesiredWidthWithLimit(CharSequence source, int start, int end,
             TextPaint paint, TextDirectionHeuristic textDir, float upperLimit,
             boolean useBoundsForWidth) {
         float need = 0;
-        boolean styled = source instanceof Spanned;
         for (int i = start, next; i <= end; i = next + 1) {
             next = indexOf(source, '\n', i, end);
             // note, omits trailing paragraph char
-            float w = styled || indexOf(source, '\t', i, next) < next
-                    ? measurePara(paint, source, i, next) : paint.measureText(source, i, next);
+            float w = measurePara(paint, source, i, next, textDir, useBoundsForWidth);
             if (w > upperLimit) {
                 return upperLimit;
             }
@@ -707,27 +727,54 @@ public abstract class Layout {
         return need;
     }
 
-    /** Width of one styled paragraph with its first-line leading margin (AOSP measurePara). */
-    private static float measurePara(TextPaint paint, CharSequence text, int start, int end) {
-        int margin = 0;
+    /**
+     * Width of one paragraph with its first-line leading margin, through {@link TextLine} with
+     * its bidi runs (AOSP measurePara).
+     */
+    private static float measurePara(TextPaint paint, CharSequence text, int start, int end,
+            TextDirectionHeuristic textDir, boolean useBoundsForWidth) {
+        final int len = end - start;
+        final char[] chars = new char[len];
+        TextUtils.getChars(text, start, end, chars, 0);
+        final int icuDir = TextDirectionHeuristics.icuLevel(textDir, chars, 0, len);
+        int paraLevel = icuDir == 1 || icuDir == 0xFF ? 1 : 0;
+        Directions directions = paraLevel == 0 ? DIRS_ALL_LEFT_TO_RIGHT : DIRS_ALL_RIGHT_TO_LEFT;
+        if (paraLevel == 1 || StaticLayout.couldAffectRtl(chars, len)) {
+            byte[] levels = new byte[len];
+            int level = nBidi(chars, 0, len, icuDir, levels);
+            if (level >= 0) {
+                paraLevel = level;
+                directions = directions(text, start, levels, 0, len, paraLevel);
+            }
+        }
+        boolean hasTabs = false;
         TabStops tabStops = null;
-        boolean hasTabs = indexOf(text, '\t', start, end) < end;
+        // leading margins should be taken into account when measuring a paragraph
+        int margin = 0;
         if (text instanceof Spanned spanned) {
             for (LeadingMarginSpan lms : getParagraphSpans(spanned, start, end,
                     LeadingMarginSpan.class)) {
                 margin += lms.getLeadingMargin(true);
             }
-            if (hasTabs) {
-                TabStopSpan[] tabs = getParagraphSpans(spanned, start, end, TabStopSpan.class);
-                if (tabs.length > 0) {
-                    tabStops = new TabStops(TAB_INCREMENT, tabs);
+        }
+        for (int i = 0; i < len; ++i) {
+            if (chars[i] == '\t') {
+                hasTabs = true;
+                if (text instanceof Spanned spanned) {
+                    int spanEnd = spanned.nextSpanTransition(start, end, TabStopSpan.class);
+                    TabStopSpan[] spans = getParagraphSpans(spanned, start, spanEnd,
+                            TabStopSpan.class);
+                    if (spans.length > 0) {
+                        tabStops = new TabStops(TAB_INCREMENT, spans);
+                    }
                 }
+                break;
             }
         }
         TextLine tl = TextLine.obtain();
-        tl.set(paint, text, start, end, DIR_LEFT_TO_RIGHT, DIRS_ALL_LEFT_TO_RIGHT, hasTabs,
-                tabStops, 0, 0);
-        float w = margin + Math.abs(tl.metrics(null));
+        tl.set(paint, text, start, end, paraLevel == 1 ? DIR_RIGHT_TO_LEFT : DIR_LEFT_TO_RIGHT,
+                directions, hasTabs, tabStops, 0, 0);
+        float w = margin + Math.abs(tl.metrics(null, null, useBoundsForWidth));
         TextLine.recycle(tl);
         return w;
     }
@@ -753,26 +800,45 @@ public abstract class Layout {
 
     public void draw(Canvas canvas, android.graphics.Path highlight, Paint highlightPaint,
             int cursorOffsetVertical) {
-        if (mSpannedText) {
-            drawBackground(canvas);
-        }
-        if (highlight != null && highlightPaint != null) {
-            canvas.translate(0, cursorOffsetVertical);
-            canvas.drawPath(highlight, highlightPaint);
-            canvas.translate(0, -cursorOffsetVertical);
-        }
-        drawText(canvas);
+        draw(canvas, null, null, highlight, highlightPaint, cursorOffsetVertical);
     }
 
+    /**
+     * Draws the line backgrounds, highlights (moved down by {@code cursorOffsetVertical}),
+     * selection and text, as AOSP's {@code drawWithoutText} and {@code drawText}; with
+     * {@code useBoundsForWidth} and {@code shiftDrawingOffsetForStartOverhang}, moved right by
+     * any start overhang.
+     */
     public void draw(Canvas canvas, java.util.List<android.graphics.Path> highlightPaths,
             java.util.List<Paint> highlightPaints, android.graphics.Path selectionPath,
             Paint selectionPaint, int cursorOffsetVertical) {
+        float leftShift = 0;
+        if (mUseBoundsForWidth && mShiftDrawingOffsetForStartOverhang) {
+            RectF drawingRect = computeDrawingBoundingBox();
+            if (drawingRect.left < 0) {
+                leftShift = -drawingRect.left;
+                canvas.translate(leftShift, 0);
+            }
+        }
+        if (mSpannedText) {
+            drawBackground(canvas);
+        }
+        canvas.translate(0, cursorOffsetVertical);
         if (highlightPaths != null && highlightPaints != null) {
             for (int i = 0; i < highlightPaths.size(); i++) {
                 canvas.drawPath(highlightPaths.get(i), highlightPaints.get(i));
             }
         }
-        draw(canvas, selectionPath, selectionPaint, cursorOffsetVertical);
+        if (selectionPath != null && selectionPaint != null) {
+            canvas.drawPath(selectionPath, selectionPaint);
+        }
+        canvas.translate(0, -cursorOffsetVertical);
+        drawText(canvas);
+        if (leftShift != 0) {
+            // Manually translate back to the original position because of b/324498002, using
+            // save/restore disappears the toggle switch drawables.
+            canvas.translate(-leftShift, 0);
+        }
     }
 
     /** Draws the {@link LineBackgroundSpan}s of every line, across the full layout width. */
@@ -826,7 +892,7 @@ public abstract class Layout {
             }
             float x = getLineLeft(line);
             int baseline = getLineBaseline(line);
-            if (getLineContainsTab(line)) {
+            if (isStyledLine(line)) {
                 TextLine tl = obtainLine(line, start, end);
                 boolean rtl = getParagraphDirection(line) == DIR_RIGHT_TO_LEFT;
                 tl.draw(canvas, rtl ? x + lineExtent(line) : x, getLineTop(line), baseline,
@@ -1363,10 +1429,59 @@ public abstract class Layout {
         }
     }
 
-    // Not implemented yet.
-    public android.graphics.RectF computeDrawingBoundingBox() {
-        throw new droiduin.NotImplemented("android.text.Layout#computeDrawingBoundingBox()");
+    /**
+     * The bounding box of the glyphs drawn (AOSP): may reach outside the line box, as italic
+     * overhangs do.
+     */
+    public RectF computeDrawingBoundingBox() {
+        float left = 0;
+        float right = 0;
+        float top = 0;
+        float bottom = 0;
+        TextLine tl = TextLine.obtain();
+        RectF rectF = new RectF();
+        for (int line = 0; line < getLineCount(); ++line) {
+            final int start = getLineStart(line);
+            final int end = getLineVisibleEnd(line);
+            final boolean hasTabs = getLineContainsTab(line);
+            final Directions directions = getLineDirections(line);
+            // Returned directions can actually be null
+            if (directions == null) {
+                continue;
+            }
+            final int dir = getParagraphDirection(line);
+            final int es = getEllipsisStart(line);
+            tl.set(mPaint, mText, start, end, dir, directions, hasTabs,
+                    hasTabs ? tabStops(start, end) : null, es, es + getEllipsisCount(line));
+            // As AOSP: the bounds accumulate over the lines.
+            tl.metrics(null, rectF, false);
+
+            float lineLeft = rectF.left;
+            float lineRight = rectF.right;
+            float lineTop = rectF.top + getLineBaseline(line);
+            float lineBottom = rectF.bottom + getLineBaseline(line);
+            if (getParagraphDirection(line) == Layout.DIR_RIGHT_TO_LEFT) {
+                lineLeft += getWidth();
+                lineRight += getWidth();
+            }
+
+            if (line == 0) {
+                left = lineLeft;
+                right = lineRight;
+                top = lineTop;
+                bottom = lineBottom;
+            } else {
+                left = Math.min(left, lineLeft);
+                right = Math.max(right, lineRight);
+                top = Math.min(top, lineTop);
+                bottom = Math.max(bottom, lineBottom);
+            }
+        }
+        TextLine.recycle(tl);
+        return new RectF(left, top, right, bottom);
     }
+
+    // Not implemented yet.
     public void fillCharacterBounds(int p0, int p1, float[] p2, int p3) {
         throw new droiduin.NotImplemented("android.text.Layout#fillCharacterBounds(int,int,float[],int)");
     }
@@ -1586,6 +1701,7 @@ public abstract class Layout {
         }
 
         public Builder setShiftDrawingOffsetForStartOverhang(boolean shift) {
+            mB.setShiftDrawingOffsetForStartOverhang(shift);
             return this;
         }
 
@@ -1595,6 +1711,7 @@ public abstract class Layout {
         }
 
         public Builder setUseBoundsForWidth(boolean useBoundsForWidth) {
+            mB.setUseBoundsForWidth(useBoundsForWidth);
             return this;
         }
     }

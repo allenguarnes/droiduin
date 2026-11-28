@@ -21,6 +21,7 @@ package android.text;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Paint.FontMetricsInt;
+import android.graphics.RectF;
 import android.text.style.CharacterStyle;
 import android.text.style.MetricAffectingSpan;
 import android.text.style.ReplacementSpan;
@@ -36,7 +37,9 @@ import android.text.style.ReplacementSpan;
  * sets are reused, so a line without decorations allocates nothing once warm. Pieces at the
  * line's left or right edge carry {@link Paint#TEXT_RUN_FLAG_LEFT_EDGE} /
  * {@link Paint#TEXT_RUN_FLAG_RIGHT_EDGE}, so letter spacing leaves out the half spacing outside
- * the line, as in AOSP. Justification and hyphen edits are not supported.
+ * the line, as in AOSP. {@link #metrics(FontMetricsInt, RectF, boolean)} also gives the line's
+ * drawing bounds, from each piece's glyph bounds ({@code useBoundsForWidth} layouts).
+ * Justification and hyphen edits are not supported.
  */
 final class TextLine {
     private static final char TAB_CHAR = '\t';
@@ -70,6 +73,10 @@ final class TextLine {
     /** Decorations of the active piece: the first {@link #mDecorationCount} are in use. */
     private DecorationInfo[] mDecorations = new DecorationInfo[0];
     private int mDecorationCount;
+
+    /** Scratch for {@link #metrics(FontMetricsInt, RectF, boolean)} and a piece's bounds. */
+    private RectF mTmpRectForMeasure;
+    private RectF mTmpRectForPaintAPI;
 
     private static final TextLine[] sCached = new TextLine[3];
 
@@ -217,7 +224,41 @@ final class TextLine {
 
     /** The signed width of the line; {@code fmi} (may be null) is widened to its metrics. */
     float metrics(FontMetricsInt fmi) {
-        return measure(mLen, false, fmi);
+        return measure(mLen, false, fmi, null);
+    }
+
+    /**
+     * The signed width of the line (AOSP {@code metrics}); {@code fmi} (may be null) is widened
+     * to its metrics and {@code drawBounds} (may be null) receives its drawing bounds. With
+     * {@code returnDrawWidth}, the width also covers the drawing bounds (glyphs overhanging
+     * the advances, as italics do).
+     */
+    float metrics(FontMetricsInt fmi, RectF drawBounds, boolean returnDrawWidth) {
+        if (returnDrawWidth) {
+            if (drawBounds == null) {
+                if (mTmpRectForMeasure == null) {
+                    mTmpRectForMeasure = new RectF();
+                }
+                drawBounds = mTmpRectForMeasure;
+            }
+            drawBounds.setEmpty();
+            float w = measure(mLen, false, fmi, drawBounds);
+            float boundsWidth;
+            if (w >= 0) {
+                boundsWidth = Math.max(drawBounds.right, w) - Math.min(0, drawBounds.left);
+            } else {
+                boundsWidth = Math.max(drawBounds.right, 0) - Math.min(w, drawBounds.left);
+            }
+            if (Math.abs(w) > boundsWidth) {
+                return w;
+            } else {
+                // bounds width is always positive but output of measure is signed width.
+                // To be able to use bounds width as signed width, use the sign of the width.
+                return Math.signum(w) * boundsWidth;
+            }
+        } else {
+            return measure(mLen, false, fmi, drawBounds);
+        }
     }
 
     /**
@@ -226,6 +267,14 @@ final class TextLine {
      * ends there.
      */
     float measure(int offset, boolean trailing, FontMetricsInt fmi) {
+        return measure(offset, trailing, fmi, null);
+    }
+
+    /**
+     * {@link #measure(int, boolean, FontMetricsInt)}, unioning the drawing bounds into
+     * {@code drawBounds} (may be null).
+     */
+    private float measure(int offset, boolean trailing, FontMetricsInt fmi, RectF drawBounds) {
         if (offset > mLen) {
             throw new IndexOutOfBoundsException(
                     "offset(" + offset + ") should be less than line limit(" + mLen + ")");
@@ -250,13 +299,15 @@ final class TextLine {
                     final boolean targetIsInThisSegment = target >= segStart && target < j;
                     final boolean sameDirection = (mDir == Layout.DIR_RIGHT_TO_LEFT) == runIsRtl;
                     if (targetIsInThisSegment && sameDirection) {
-                        return h + measureRun(segStart, offset, j, runIsRtl, fmi, runFlag);
+                        return h + measureRun(segStart, offset, j, runIsRtl, fmi, drawBounds, h,
+                                runFlag);
                     }
                     final float segmentWidth = measureRun(segStart, j, j, runIsRtl, fmi,
-                            runFlag);
+                            drawBounds, h, runFlag);
                     h += sameDirection ? segmentWidth : -segmentWidth;
                     if (targetIsInThisSegment) {
-                        return h + measureRun(segStart, offset, j, runIsRtl, null, runFlag);
+                        return h + measureRun(segStart, offset, j, runIsRtl, null, null, h,
+                                runFlag);
                     }
                     if (j != runLimit) { // a tab
                         if (offset == j) {
@@ -278,19 +329,29 @@ final class TextLine {
     private float drawRun(Canvas c, int start, int limit, boolean runIsRtl, float x, int top,
             int y, int bottom, boolean needWidth, int runFlag) {
         if ((mDir == Layout.DIR_LEFT_TO_RIGHT) == runIsRtl) {
-            float w = -measureRun(start, limit, limit, runIsRtl, null, runFlag);
-            handleRun(start, limit, limit, runIsRtl, c, x + w, top, y, bottom, null, false,
+            float w = -measureRun(start, limit, limit, runIsRtl, null, null, 0, runFlag);
+            handleRun(start, limit, limit, runIsRtl, c, x + w, top, y, bottom, null, null, false,
                     runFlag);
             return w;
         }
-        return handleRun(start, limit, limit, runIsRtl, c, x, top, y, bottom, null, needWidth,
-                runFlag);
+        return handleRun(start, limit, limit, runIsRtl, c, x, top, y, bottom, null, null,
+                needWidth, runFlag);
     }
 
-    /** The signed width of {@code [start, offset)} of the run {@code [start, limit)}. */
+    /**
+     * The signed width of {@code [start, offset)} of the run {@code [start, limit)};
+     * {@code drawBounds} (may be null) receives the run's drawing bounds with the run at
+     * {@code x}.
+     */
     private float measureRun(int start, int offset, int limit, boolean runIsRtl,
-            FontMetricsInt fmi, int runFlag) {
-        return handleRun(start, offset, limit, runIsRtl, null, 0, 0, 0, 0, fmi, true, runFlag);
+            FontMetricsInt fmi, RectF drawBounds, float x, int runFlag) {
+        if (drawBounds != null && (mDir == Layout.DIR_LEFT_TO_RIGHT) == runIsRtl) {
+            float w = -measureRun(start, offset, limit, runIsRtl, null, null, 0, runFlag);
+            return handleRun(start, offset, limit, runIsRtl, null, x + w, 0, 0, 0, fmi,
+                    drawBounds, true, runFlag);
+        }
+        return handleRun(start, offset, limit, runIsRtl, null, x, 0, 0, 0, fmi, drawBounds,
+                true, runFlag);
     }
 
     /**
@@ -374,7 +435,16 @@ final class TextLine {
     }
 
     private float getRunAdvance(TextPaint wp, int start, int end, boolean runIsRtl,
-            int offset) {
+            int offset, RectF drawingBounds) {
+        if (drawingBounds != null) {
+            if (mCharsValid) {
+                return wp.getRunCharacterAdvance(mChars, start, end, start, end, runIsRtl,
+                        offset, null, 0, drawingBounds, null);
+            }
+            final int delta = mStart;
+            return wp.getRunCharacterAdvance(mText, delta + start, delta + end, delta + start,
+                    delta + end, runIsRtl, delta + offset, null, 0, drawingBounds, null);
+        }
         if (mCharsValid) {
             return wp.getRunAdvance(mChars, start, end, start, end, runIsRtl, offset);
         }
@@ -389,8 +459,8 @@ final class TextLine {
      * {@code needWidth}; {@code offset} is where measuring stops.
      */
     private float handleText(TextPaint wp, int start, int end, boolean runIsRtl, Canvas c,
-            float x, int top, int y, int bottom, FontMetricsInt fmi, boolean needWidth,
-            int offset, int numDecorations, int runFlag) {
+            float x, int top, int y, int bottom, FontMetricsInt fmi, RectF drawBounds,
+            boolean needWidth, int offset, int numDecorations, int runFlag) {
         if (fmi != null) {
             expandMetricsFromPaint(fmi, wp);
         }
@@ -401,7 +471,19 @@ final class TextLine {
         wp.setFlags(wp.getFlags() & ~edges | runFlag & edges);
         float totalWidth = 0;
         if (needWidth || (c != null && (wp.bgColor != 0 || numDecorations != 0 || runIsRtl))) {
-            totalWidth = getRunAdvance(wp, start, end, runIsRtl, offset);
+            if (drawBounds != null && mTmpRectForPaintAPI == null) {
+                mTmpRectForPaintAPI = new RectF();
+            }
+            totalWidth = getRunAdvance(wp, start, end, runIsRtl, offset,
+                    drawBounds == null ? null : mTmpRectForPaintAPI);
+            if (drawBounds != null) {
+                if (runIsRtl) {
+                    mTmpRectForPaintAPI.offset(x - totalWidth, 0);
+                } else {
+                    mTmpRectForPaintAPI.offset(x, 0);
+                }
+                drawBounds.union(mTmpRectForPaintAPI);
+            }
         }
         final float leftX, rightX;
         if (runIsRtl) {
@@ -427,9 +509,9 @@ final class TextLine {
                 final int decorationStart = Math.max(info.start, start);
                 final int decorationEnd = Math.min(info.end, offset);
                 float decorationStartAdvance =
-                        getRunAdvance(wp, start, end, runIsRtl, decorationStart);
+                        getRunAdvance(wp, start, end, runIsRtl, decorationStart, null);
                 float decorationEndAdvance =
-                        getRunAdvance(wp, start, end, runIsRtl, decorationEnd);
+                        getRunAdvance(wp, start, end, runIsRtl, decorationEnd, null);
                 final float decorationXLeft, decorationXRight;
                 if (runIsRtl) {
                     decorationXLeft = rightX - decorationEndAdvance;
@@ -548,8 +630,8 @@ final class TextLine {
      * {@code needWidth}.
      */
     private float handleRun(int start, int measureLimit, int limit, boolean runIsRtl, Canvas c,
-            float x, int top, int y, int bottom, FontMetricsInt fmi, boolean needWidth,
-            int runFlag) {
+            float x, int top, int y, int bottom, FontMetricsInt fmi, RectF drawBounds,
+            boolean needWidth, int runFlag) {
         if (measureLimit < start || measureLimit > limit) {
             throw new IndexOutOfBoundsException("measureLimit (" + measureLimit + ") is out of "
                     + "start (" + start + ") and limit (" + limit + ") bounds");
@@ -560,6 +642,14 @@ final class TextLine {
             wp.set(mPaint);
             if (fmi != null) {
                 expandMetricsFromPaint(fmi, wp);
+            }
+            if (drawBounds != null) {
+                if (fmi == null) {
+                    FontMetricsInt tmpFmi = new FontMetricsInt();
+                    expandMetricsFromPaint(tmpFmi, wp);
+                    fmi = tmpFmi;
+                }
+                drawBounds.union(0f, fmi.top, 0f, fmi.bottom);
             }
             return 0f;
         }
@@ -576,8 +666,8 @@ final class TextLine {
         if (!needsSpanMeasurement) {
             final TextPaint wp = mWorkPaint;
             wp.set(mPaint);
-            return handleText(wp, start, limit, runIsRtl, c, x, top, y, bottom, fmi, needWidth,
-                    measureLimit, 0, runFlag);
+            return handleText(wp, start, limit, runIsRtl, c, x, top, y, bottom, fmi, drawBounds,
+                    needWidth, measureLimit, 0, runFlag);
         }
 
         // Shaping takes context up to metric boundaries, while drawing changes paint at
@@ -638,7 +728,7 @@ final class TextLine {
                 } else if (!equalAttributes(wp, activePaint)) {
                     // A different style: flush the active piece and start a new one.
                     x += handleText(activePaint, activeStart, activeEnd, runIsRtl, c, x, top, y,
-                            bottom, fmi, needWidth || activeEnd < measureLimit,
+                            bottom, fmi, drawBounds, needWidth || activeEnd < measureLimit,
                             Math.min(activeEnd, mlimit), mDecorationCount,
                             resolveRunFlagForSubSequence(runFlag, runIsRtl, start, measureLimit,
                                     activeStart, activeEnd));
@@ -652,7 +742,8 @@ final class TextLine {
                 }
             }
             x += handleText(activePaint, activeStart, activeEnd, runIsRtl, c, x, top, y, bottom,
-                    fmi, needWidth || activeEnd < measureLimit, Math.min(activeEnd, mlimit),
+                    fmi, drawBounds, needWidth || activeEnd < measureLimit,
+                    Math.min(activeEnd, mlimit),
                     mDecorationCount, resolveRunFlagForSubSequence(runFlag, runIsRtl, start,
                             measureLimit, activeStart, activeEnd));
         }

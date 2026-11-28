@@ -2166,12 +2166,16 @@ public class TextView extends android.view.View implements android.view.ViewTree
             if (boring != null) {
                 if (boring.width <= wantWidth
                         && (effectiveEllipsize == null || boring.width <= ellipsisWidth)) {
-                    result = BoringLayout.make(transformed, paint, wantWidth, alignment,
-                            mSpacingMult, mSpacingAdd, boring, mIncludePad, null, wantWidth);
+                    result = new BoringLayout(transformed, paint, wantWidth, alignment,
+                            mSpacingMult, mSpacingAdd, mIncludePad,
+                            isFallbackLineSpacingForBoringLayout(), wantWidth, null, boring,
+                            mUseBoundsForWidth, mShiftDrawingOffsetForStartOverhang, null);
                 } else if (shouldEllipsize && boring.width <= wantWidth) {
-                    result = BoringLayout.make(transformed, paint, wantWidth, alignment,
-                            mSpacingMult, mSpacingAdd, boring, mIncludePad, effectiveEllipsize,
-                            ellipsisWidth);
+                    result = new BoringLayout(transformed, paint, wantWidth, alignment,
+                            mSpacingMult, mSpacingAdd, mIncludePad,
+                            isFallbackLineSpacingForBoringLayout(), ellipsisWidth,
+                            effectiveEllipsize, boring, mUseBoundsForWidth,
+                            mShiftDrawingOffsetForStartOverhang, null);
                 }
             }
         }
@@ -2197,7 +2201,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return result;
     }
 
-    private static int desired(Layout layout) {
+    private static int desired(Layout layout, boolean useBoundsForWidth) {
         int n = layout.getLineCount();
         CharSequence text = layout.getText();
         float max = 0;
@@ -2213,6 +2217,10 @@ public class TextView extends android.view.View implements android.view.ViewTree
 
         for (int i = 0; i < n; i++) {
             max = Math.max(max, layout.getLineMax(i));
+        }
+
+        if (useBoundsForWidth) {
+            max = Math.max(max, layout.computeDrawingBoundingBox().width());
         }
 
         return (int) Math.ceil(max);
@@ -2245,7 +2253,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
             width = widthSize;
         } else {
             if (mLayout != null && mEllipsize == null) {
-                des = desired(mLayout);
+                des = desired(mLayout, mUseBoundsForWidth);
             }
 
             if (des < 0) {
@@ -2266,7 +2274,14 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 }
                 width = des;
             } else {
-                width = boring.width;
+                if (mUseBoundsForWidth) {
+                    android.graphics.RectF bbox = boring.getDrawingBoundingBox();
+                    float rightMax = Math.max(bbox.right, boring.width);
+                    float leftMin = Math.min(bbox.left, 0);
+                    width = Math.max(boring.width, (int) Math.ceil(rightMax - leftMin));
+                } else {
+                    width = boring.width;
+                }
             }
 
             for (int i = 1; i < 4; i += 2) {
@@ -2280,7 +2295,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 int hintWidth;
 
                 if (mHintLayout != null && mEllipsize == null) {
-                    hintDes = desired(mHintLayout);
+                    hintDes = desired(mHintLayout, mUseBoundsForWidth);
                 }
 
                 if (hintDes < 0) {
