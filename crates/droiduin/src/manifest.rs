@@ -7,15 +7,13 @@
 //! Attribute ids are from AOSP `frameworks/base/core/res/res/values/public.xml`; an
 //! attribute is found by id first, then by name in the android namespace.
 
-use std::{
-    io::Read,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use apk::{Event, ResourceTable, Typed, XmlParser};
 
 use crate::{
     Result,
+    apk_set::read_entry,
     links::{LinkFilter, PathMatcher},
 };
 
@@ -59,6 +57,29 @@ const META_SHORTCUTS: &str = "android.app.shortcuts";
 /// Web links stay with the user's browser: browser-like apps claim them, and an Android app
 /// should not compete for them.
 const WEB_SCHEMES: [&str; 2] = ["http", "https"];
+/// MIME types an app never claims on the desktop: web pages (the browser's), folders (the
+/// file manager's), and what the desktop runs or installs (programs, scripts, desktop
+/// entries, packages). A desktop with no default for a type picks a handler itself,
+/// preferring the user's own entries (an app's), so claiming one could put an app in
+/// charge of it unasked, and these are the ones that matter most.
+const RESERVED_TYPES: [&str; 16] = [
+    "text/html",
+    "application/xhtml+xml",
+    "inode/directory",
+    "application/x-desktop",
+    "application/x-executable",
+    "application/x-pie-executable",
+    "application/x-sharedlib",
+    "application/x-shellscript",
+    "text/x-shellscript",
+    "application/x-ms-dos-executable",
+    "application/x-msdownload",
+    "application/vnd.microsoft.portable-executable",
+    "application/x-msi",
+    "application/vnd.flatpak.ref",
+    "application/x-rpm",
+    "application/vnd.debian.binary-package",
+];
 /// The shared library Android kept on the boot class path for apps targeting API < 28.
 const APACHE_HTTP: &str = "org.apache.http.legacy";
 const APACHE_HTTP_BOOT_BEFORE_SDK: i64 = 28;
@@ -182,8 +203,7 @@ impl Manifest {
         let mut entry = zip
             .by_name("AndroidManifest.xml")
             .map_err(|e| format!("{}: AndroidManifest.xml: {e}", apk.display()))?;
-        let mut axml = Vec::with_capacity(entry.size() as usize);
-        entry.read_to_end(&mut axml)?;
+        let axml = read_entry(&mut entry)?;
         drop(entry);
         Manifest::parse(&axml, &mut string_resolver(&mut zip))
             .map_err(|e| format!("{}: AndroidManifest.xml: {e}", apk.display()).into())
@@ -415,13 +435,19 @@ impl Manifest {
 /// `file://` URI (with its MIME type) or a URI of the handled scheme (without one), so: MIME
 /// types for filters that take `file:` data (no scheme, or `file`), and
 /// `x-scheme-handler/<scheme>` for filters without MIME types. Web schemes are never claimed
-/// (see [`WEB_SCHEMES`]); `file` and `content` are no scheme handlers; wildcard types
-/// (`image/*`) are not in the desktop's MIME database, so they are skipped too.
+/// (see [`WEB_SCHEMES`]), nor [`RESERVED_TYPES`]; `file` and `content` are no scheme
+/// handlers; wildcard types (`image/*`) are not in the desktop's MIME database, so they are
+/// skipped too, as is anything that is no plain type or scheme name.
 fn filter_handlers(filter: &Filter, out: &mut Vec<String>, skipped: &mut Vec<String>) {
+    let plain = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"+-./_".contains(&b))
+    };
     let takes_files = filter.schemes.is_empty() || filter.schemes.iter().any(|s| s == "file");
     if takes_files {
         for t in &filter.types {
-            if t.contains('*') || !t.contains('/') {
+            if !plain(t) || t.matches('/').count() != 1 || RESERVED_TYPES.contains(&t.as_str()) {
                 skipped.push(t.clone());
             } else {
                 out.push(t.clone());
@@ -432,7 +458,7 @@ fn filter_handlers(filter: &Filter, out: &mut Vec<String>, skipped: &mut Vec<Str
         return;
     }
     for scheme in &filter.schemes {
-        if WEB_SCHEMES.contains(&scheme.as_str()) {
+        if WEB_SCHEMES.contains(&scheme.as_str()) || !plain(scheme) || scheme.contains('/') {
             skipped.push(scheme.clone());
         } else if !matches!(scheme.as_str(), "file" | "content") {
             out.push(format!("x-scheme-handler/{scheme}"));
@@ -505,10 +531,10 @@ pub(crate) fn string_resolver(
         let arsc = match &mut arsc {
             Some(bytes) => bytes,
             None => {
-                let mut bytes = Vec::new();
-                if let Ok(mut e) = zip.by_name("resources.arsc") {
-                    e.read_to_end(&mut bytes)?;
-                }
+                let bytes = match zip.by_name("resources.arsc") {
+                    Ok(mut e) => read_entry(&mut e)?,
+                    Err(_) => Vec::new(),
+                };
                 arsc.insert(bytes)
             }
         };
@@ -645,7 +671,21 @@ mod tests {
             (none.clone(), none.clone())
         );
         // A scheme with a type needs a typed intent, which scheme launches lack.
-        assert_eq!(handlers(&["geo"], &["text/plain"]), (none.clone(), none));
+        assert_eq!(
+            handlers(&["geo"], &["text/plain"]),
+            (none.clone(), none.clone())
+        );
+        // Web pages, folders and programs stay the desktop's; odd names are no handlers.
+        assert_eq!(
+            handlers(
+                &[],
+                &["text/html", "inode/directory", "application/x-desktop"]
+            )
+            .0,
+            none
+        );
+        assert_eq!(handlers(&["a;b", "c\nd", "e f"], &[]).0, none);
+        assert_eq!(handlers(&[], &["text/plain;x", "a/b/c"]).0, none);
     }
 
     #[test]

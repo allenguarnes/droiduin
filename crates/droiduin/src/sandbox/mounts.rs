@@ -93,7 +93,7 @@ fn check(r: libc::c_int, what: impl FnOnce() -> String) -> io::Result<()> {
     }
 }
 
-fn mount(
+pub(super) fn mount(
     src: Option<&Path>,
     dst: &Path,
     fstype: Option<&CStr>,
@@ -114,13 +114,13 @@ fn mount(
     check(r, || format!("mount {}", dst.display()))
 }
 
-fn bind(src: &Path, dst: &Path) -> io::Result<()> {
+pub(super) fn bind(src: &Path, dst: &Path) -> io::Result<()> {
     mount(Some(src), dst, None, libc::MS_BIND | libc::MS_REC, None)
 }
 
 /// Binds `src` at `dst` read-only, keeping the flags the source mount has (a user
 /// namespace may not drop `nosuid`, `nodev`, `noexec` or the atime flags of a mount it got).
-fn bind_ro(src: &Path, dst: &Path) -> io::Result<()> {
+pub(super) fn bind_ro(src: &Path, dst: &Path) -> io::Result<()> {
     bind(src, dst)?;
     // SAFETY: statvfs(2) into a zeroed struct of the right type.
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
@@ -144,7 +144,7 @@ fn bind_ro(src: &Path, dst: &Path) -> io::Result<()> {
     mount(None, dst, None, flags, None)
 }
 
-fn tmpfs(dst: &Path, mode: &CStr) -> io::Result<()> {
+pub(super) fn tmpfs(dst: &Path, mode: &CStr) -> io::Result<()> {
     mount(
         Some(Path::new("tmpfs")),
         dst,
@@ -155,7 +155,7 @@ fn tmpfs(dst: &Path, mode: &CStr) -> io::Result<()> {
 }
 
 /// Creates `dst` (a directory, or an empty file when `src` is not one) to mount on.
-fn mountpoint(src: &Path, dst: &Path) -> io::Result<()> {
+pub(super) fn mountpoint(src: &Path, dst: &Path) -> io::Result<()> {
     if src.is_dir() {
         fs::create_dir_all(dst)
     } else {
@@ -354,7 +354,7 @@ pub(super) fn bind_package(root: &Path, dir: &Path) -> io::Result<()> {
     unsafe { libc::umount2(c(&dst).as_ptr(), libc::MNT_DETACH) };
     fs::create_dir_all(&dst)?;
     bind_ro(dir, &dst)?;
-    let cache = dst.join("host-cache");
+    let cache = dst.join(super::APP_CACHE);
     if cache.is_dir() {
         tmpfs(&cache, c"mode=0755")?;
     }

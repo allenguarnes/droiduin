@@ -1,20 +1,22 @@
-//! Signer certificates of an APK, read without verifying anything.
-//!
-//! - APK Signature Scheme v2/v3/v3.1: the "APK Sig Block 42" just before the zip central
-//!   directory ([`find_signing_block`]), whose v3.1, v3 or v2 value lists signers; each
-//!   signer's signed data holds its X.509 certificates, the v3 ones also a proof-of-rotation
-//!   lineage ([`block_signers`]).
-//! - v1 JAR signing: the PKCS#7 `SignedData` in `META-INF/*.RSA|DSA|EC`, whose
-//!   certificates [`pkcs7_certificates`] returns.
+//! The verified signers of an APK signed with APK Signature Scheme v2, v3 or v3.1: the
+//! "APK Sig Block 42" just before the zip central directory, whose v3.1, v3 or v2 value lists
+//! signers ([`signers`]). The signer it picks must verify as Android verifies it: one of its
+//! signatures (the strongest algorithm we support) over its signed data with its public key,
+//! which must be its first certificate's; the content digest of that algorithm over the
+//! APK's zip sections (entries, central directory, end record pointing at the block); for
+//! v3, a proof-of-rotation lineage whose every certificate signed the next, ending at the
+//! signer's. Anything else is an error: an APK whose block claims a signer it can't prove
+//! has no signers to trust. v1 JAR signatures are verified in [`crate::jar`].
 //!
 //! Every certificate is returned as its DER bytes, as Android's `Signature` holds it.
 //! References: <https://source.android.com/docs/security/features/apksigning/v2>, `v3`,
-//! and AOSP `tools/apksig` (`ApkSigningBlockUtils`, `V3SchemeConstants`,
-//! `SigningCertificateLineage`); RFC 2315 (PKCS#7) and X.690 (DER).
+//! and AOSP `tools/apksig` (`ApkSigningBlockUtils`, `ApkSignatureSchemeV2Verifier`,
+//! `V3SchemeVerifier`, `SigningCertificateLineage`, `SignatureAlgorithm`); RFC 5280 (X.509)
+//! and X.690 (DER).
 
 use std::io::{self, Read, Seek, SeekFrom};
 
-use crate::{Error, Result};
+use ring::{digest, signature};
 
 const V2_ID: u32 = 0x7109_871a;
 const V3_ID: u32 = 0xf053_68c0;
@@ -24,11 +26,13 @@ const PROOF_OF_ROTATION_ID: u32 = 0x3ba0_6f8c;
 const MAGIC: &[u8; 16] = b"APK Sig Block 42";
 /// The platform whose signer a v3 block with several SDK ranges resolves to.
 const PLATFORM_SDK: u32 = 35;
+/// Content digests are made of chunks of this size.
+const CHUNK: usize = 1 << 20;
 
-/// The signers an APK Signature Scheme block names.
+/// The signers an APK Signature Scheme block names, verified.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signers {
-    /// 2 or 3 (v3.1 reports 3, as Android does).
+    /// 2 or 3 (v3.1 reports 3, as Android does); 1 for JAR signatures.
     pub scheme: u32,
     /// Each signer's certificate (the first of its chain), DER.
     pub certs: Vec<Vec<u8>>,
@@ -36,10 +40,22 @@ pub struct Signers {
     pub history: Vec<Vec<u8>>,
 }
 
-/// The APK Signing Block (pairs region, without the size fields and magic) that sits
-/// before `apk`'s zip central directory, if it has one.
-pub fn find_signing_block<R: Read + Seek>(apk: &mut R) -> io::Result<Option<Vec<u8>>> {
-    let invalid = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_owned());
+pub(crate) fn invalid_data(what: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, what.to_owned())
+}
+
+/// Where an APK's zip ends: its end of central directory record (EOCD), the central
+/// directory, and the signing block before it, if any.
+struct Layout {
+    eocd_offset: u64,
+    eocd: Vec<u8>,
+    cd_offset: u64,
+    /// The block's offset in the file and its pairs region (without the size fields and
+    /// magic).
+    block: Option<(u64, Vec<u8>)>,
+}
+
+fn layout<R: Read + Seek>(apk: &mut R) -> io::Result<Layout> {
     // End of central directory: 22 bytes plus a comment of up to 65535.
     let len = apk.seek(SeekFrom::End(0))?;
     let tail_len = len.min(22 + 0xffff);
@@ -52,39 +68,63 @@ pub fn find_signing_block<R: Read + Seek>(apk: &mut R) -> io::Result<Option<Vec<
             tail[i..i + 4] == [0x50, 0x4b, 0x05, 0x06]
                 && u16::from_le_bytes([tail[i + 20], tail[i + 21]]) as usize == tail.len() - i - 22
         })
-        .ok_or_else(|| invalid("no zip end of central directory"))?;
-    let cd_offset = u32::from_le_bytes(tail[eocd + 16..eocd + 20].try_into().unwrap()) as u64;
-    if cd_offset < 32 {
-        return Ok(None);
+        .ok_or_else(|| invalid_data("no zip end of central directory"))?;
+    let eocd_offset = len - tail_len + eocd as u64;
+    let word = |at: usize| u32::from_le_bytes(tail[eocd + at..eocd + at + 4].try_into().unwrap());
+    let (cd_size, cd_offset) = (word(12) as u64, word(16) as u64);
+    let mut out = Layout {
+        eocd_offset,
+        eocd: tail[eocd..].to_vec(),
+        cd_offset,
+        block: None,
+    };
+    if cd_offset < 32 || cd_offset > eocd_offset {
+        return Ok(out);
     }
     // Footer: u64 block size, then the magic.
     apk.seek(SeekFrom::Start(cd_offset - 24))?;
     let mut footer = [0; 24];
     apk.read_exact(&mut footer)?;
     if &footer[8..] != MAGIC {
-        return Ok(None);
+        return Ok(out);
+    }
+    // Signed: nothing may sit between the central directory and its end record.
+    if cd_offset + cd_size != eocd_offset {
+        return Err(invalid_data(
+            "zip central directory does not end at its end record",
+        ));
     }
     let size = u64::from_le_bytes(footer[..8].try_into().unwrap());
     // The size counts everything after the leading size field: pairs, size, magic.
     if size < 24 || size > cd_offset - 8 {
-        return Err(invalid("APK signing block size out of range"));
+        return Err(invalid_data("APK signing block size out of range"));
     }
-    apk.seek(SeekFrom::Start(cd_offset - size))?;
+    let start = cd_offset - size - 8;
+    apk.seek(SeekFrom::Start(start))?;
+    let mut leading = [0; 8];
+    apk.read_exact(&mut leading)?;
+    if u64::from_le_bytes(leading) != size {
+        return Err(invalid_data("APK signing block sizes differ"));
+    }
     let mut pairs = vec![0; (size - 24) as usize];
     apk.read_exact(&mut pairs)?;
-    Ok(Some(pairs))
+    out.block = Some((start, pairs));
+    Ok(out)
 }
 
-/// The signers of a signing block's pairs region: those of v3.1 if it has a signer for
-/// [`PLATFORM_SDK`], else v3, else v2; `None` without any of them.
-pub fn block_signers(pairs: &[u8]) -> Result<Option<Signers>> {
+/// The verified signers of `apk`'s signing block: those of v3.1 if it has a signer for
+/// [`PLATFORM_SDK`], else v3, else v2; `None` without a block or any of them. An error when
+/// they don't verify.
+pub fn signers<R: Read + Seek>(apk: &mut R) -> io::Result<Option<Signers>> {
+    let layout = layout(apk)?;
+    let Some((block_offset, pairs)) = &layout.block else {
+        return Ok(None);
+    };
     let (mut v2, mut v3, mut v31) = (None, None, None);
-    let mut r = Reader::new(pairs, 0);
+    let mut r = Reader::new(pairs);
     while !r.is_empty() {
-        let len = r.u64()?;
-        let start = r.offset();
-        let pair = r.take(usize::try_from(len).map_err(|_| Error::new("pair too long", start))?)?;
-        let mut pair = Reader::new(pair, start);
+        let len = usize::try_from(r.u64()?).map_err(|_| invalid_data("pair too long"))?;
+        let mut pair = Reader::new(r.take(len)?);
         match pair.u32()? {
             V2_ID => v2 = Some(pair),
             V3_ID => v3 = Some(pair),
@@ -92,104 +132,357 @@ pub fn block_signers(pairs: &[u8]) -> Result<Option<Signers>> {
             _ => {}
         }
     }
-    if let Some(v31) = v31
-        && let Some(signers) = v3_signers(v31)?
-    {
-        return Ok(Some(signers));
-    }
-    if let Some(v3) = v3
-        && let Some(signers) = v3_signers(v3)?
-    {
-        return Ok(Some(signers));
-    }
-    let Some(mut v2) = v2 else { return Ok(None) };
-    let mut certs = Vec::new();
-    let mut list = v2.prefixed()?;
-    while !list.is_empty() {
-        let mut signer = list.prefixed()?;
-        let mut signed = signer.prefixed()?;
-        let _digests = signed.prefixed()?;
-        certs.push(first_cert(signed.prefixed()?)?);
-    }
-    Ok(Some(Signers {
-        scheme: 2,
-        certs,
-        history: Vec::new(),
-    }))
-}
-
-/// The v3 (or v3.1) signer whose SDK range holds [`PLATFORM_SDK`] (else the one with the
-/// highest range): its certificate and lineage.
-fn v3_signers(mut value: Reader) -> Result<Option<Signers>> {
-    let mut best: Option<(bool, u32, Reader)> = None;
-    let mut list = value.prefixed()?;
-    while !list.is_empty() {
-        let mut signer = list.prefixed()?;
-        let signed = signer.prefixed()?;
-        let (min, max) = (signer.u32()?, signer.u32()?);
-        let fits = (min..=max).contains(&PLATFORM_SDK);
-        if best.as_ref().is_none_or(|&(f, m, _)| (fits, max) > (f, m)) {
-            best = Some((fits, max, signed));
-        }
-    }
-    let Some((_, _, mut signed)) = best else {
-        return Ok(None);
+    let chosen = match (v31.map(v3_signer).transpose()?.flatten(), v3) {
+        (Some(signer), _) => Some((3, vec![signer])),
+        (None, Some(v3)) => v3_signer(v3)?.map(|s| (3, vec![s])),
+        (None, None) => None,
     };
-    let _digests = signed.prefixed()?;
-    let cert = first_cert(signed.prefixed()?)?;
-    let (_min, _max) = (signed.u32()?, signed.u32()?);
+    let (scheme, signers) = match (chosen, v2) {
+        (Some(chosen), _) => chosen,
+        (None, Some(v2)) => (2, v2_signers(v2)?),
+        (None, None) => return Ok(None),
+    };
+    if signers.is_empty() {
+        return Err(invalid_data("APK signing block without signers"));
+    }
+    let mut certs = Vec::new();
     let mut history = Vec::new();
-    let mut attrs = signed.prefixed()?;
-    while !attrs.is_empty() {
-        let mut attr = attrs.prefixed()?;
-        if attr.u32()? == PROOF_OF_ROTATION_ID {
-            history = lineage(attr)?;
+    let mut digests: Vec<(&'static digest::Algorithm, &[u8])> = Vec::new();
+    for signer in &signers {
+        let (alg, digest) = signer.verify()?;
+        if !digests.iter().any(|(a, d)| *a == alg && *d == digest) {
+            digests.push((alg, digest));
+        }
+        certs.push(signer.cert.to_vec());
+        if let Some(lineage) = signer.lineage {
+            history = verified_lineage(lineage, signer.cert)?;
+        }
+    }
+    for (alg, expected) in digests {
+        if content_digest(apk, &layout, *block_offset, alg)? != expected {
+            return Err(invalid_data(
+                "APK content digest does not match its signature",
+            ));
         }
     }
     Ok(Some(Signers {
-        scheme: 3,
-        certs: vec![cert],
+        scheme,
+        certs,
         history,
     }))
 }
 
-/// `SigningCertificateLineage`: a version, then nodes of (signed data (certificate,
-/// algorithm), flags, algorithm, signature), original first.
-fn lineage(mut r: Reader) -> Result<Vec<Vec<u8>>> {
+/// One signer of a v2/v3 block, parsed, not yet verified.
+struct Signer<'a> {
+    /// The signed data, as signed.
+    signed: &'a [u8],
+    /// (algorithm, content digest) pairs in it.
+    digests: Vec<(u32, &'a [u8])>,
+    cert: &'a [u8],
+    /// v3: the proof-of-rotation attribute's value.
+    lineage: Option<&'a [u8]>,
+    /// (algorithm, signature) pairs.
+    signatures: Vec<(u32, &'a [u8])>,
+    public_key: &'a [u8],
+}
+
+impl<'a> Signer<'a> {
+    /// `signer` of a v2 (`v3 == false`) or v3 block.
+    fn parse(mut signer: Reader<'a>, v3: bool) -> io::Result<(Signer<'a>, (u32, u32))> {
+        let signed_bytes = signer.prefixed()?;
+        let mut signed = Reader::new(signed_bytes.data);
+        let mut digests = Vec::new();
+        let mut list = signed.prefixed()?;
+        while !list.is_empty() {
+            let mut d = list.prefixed()?;
+            digests.push((d.u32()?, d.prefixed()?.data));
+        }
+        let mut certs = signed.prefixed()?;
+        if certs.is_empty() {
+            return Err(invalid_data("signer without certificates"));
+        }
+        let cert = certs.prefixed()?.data;
+        let mut range = (0, u32::MAX);
+        let mut lineage = None;
+        if v3 {
+            let signed_range = (signed.u32()?, signed.u32()?);
+            let mut attrs = signed.prefixed()?;
+            while !attrs.is_empty() {
+                let mut attr = attrs.prefixed()?;
+                if attr.u32()? == PROOF_OF_ROTATION_ID {
+                    lineage = Some(attr.rest());
+                }
+            }
+            range = (signer.u32()?, signer.u32()?);
+            if range != signed_range {
+                return Err(invalid_data(
+                    "v3 signer's SDK range differs from its signed one",
+                ));
+            }
+        }
+        let mut signatures = Vec::new();
+        let mut list = signer.prefixed()?;
+        while !list.is_empty() {
+            let mut s = list.prefixed()?;
+            signatures.push((s.u32()?, s.prefixed()?.data));
+        }
+        let public_key = signer.prefixed()?.data;
+        let parsed = Signer {
+            signed: signed_bytes.data,
+            digests,
+            cert,
+            lineage,
+            signatures,
+            public_key,
+        };
+        Ok((parsed, range))
+    }
+
+    /// Checks the strongest supported signature and that the key is the certificate's;
+    /// returns the content digest the signature vouches for, with its algorithm.
+    fn verify(&self) -> io::Result<(&'static digest::Algorithm, &'a [u8])> {
+        let (id, sig) = self
+            .signatures
+            .iter()
+            .filter_map(|&(id, sig)| Some((rank(id)?, id, sig)))
+            .max_by_key(|&(rank, ..)| rank)
+            .map(|(_, id, sig)| (id, sig))
+            .ok_or_else(|| invalid_data("no supported APK signature algorithm"))?;
+        let ids: Vec<u32> = self.signatures.iter().map(|s| s.0).collect();
+        let digest_ids: Vec<u32> = self.digests.iter().map(|d| d.0).collect();
+        if ids != digest_ids {
+            return Err(invalid_data(
+                "APK signatures and digests name different algorithms",
+            ));
+        }
+        if cert_public_key(self.cert)? != self.public_key {
+            return Err(invalid_data("APK signer's key is not its certificate's"));
+        }
+        let (scheme, content) = scheme(id).unwrap_or_else(|| unreachable!("ranked"));
+        verify(self.public_key, scheme, self.signed, sig)?;
+        let digest = self.digests.iter().find(|d| d.0 == id).unwrap().1;
+        Ok((content, digest))
+    }
+}
+
+/// A v2 block's signers.
+fn v2_signers(mut value: Reader) -> io::Result<Vec<Signer>> {
+    let mut signers = Vec::new();
+    let mut list = value.prefixed()?;
+    while !list.is_empty() {
+        signers.push(Signer::parse(list.prefixed()?, false)?.0);
+    }
+    Ok(signers)
+}
+
+/// The v3 (or v3.1) signer whose SDK range holds [`PLATFORM_SDK`] (else the one with the
+/// highest range).
+fn v3_signer(mut value: Reader) -> io::Result<Option<Signer>> {
+    let mut best: Option<(bool, u32, Signer)> = None;
+    let mut list = value.prefixed()?;
+    while !list.is_empty() {
+        let (signer, (min, max)) = Signer::parse(list.prefixed()?, true)?;
+        let fits = (min..=max).contains(&PLATFORM_SDK);
+        if best.as_ref().is_none_or(|&(f, m, _)| (fits, max) > (f, m)) {
+            best = Some((fits, max, signer));
+        }
+    }
+    Ok(best.map(|(.., signer)| signer))
+}
+
+/// `SigningCertificateLineage`: a version, then nodes of (signed data (certificate, the
+/// algorithm the node before signed it with), flags, the algorithm this node's key signs the
+/// next with, signature by the node before), original first. Its last certificate must be
+/// `signer`'s. Returns the certificates.
+fn verified_lineage(lineage: &[u8], signer: &[u8]) -> io::Result<Vec<Vec<u8>>> {
+    let mut r = Reader::new(lineage);
     let _version = r.u32()?;
-    let mut certs = Vec::new();
+    let mut certs: Vec<Vec<u8>> = Vec::new();
+    let mut previous: Option<(&[u8], u32)> = None;
     while !r.is_empty() {
         let mut node = r.prefixed()?;
-        let mut signed = node.prefixed()?;
-        certs.push(signed.prefixed()?.rest().to_vec());
+        let signed_bytes = node.prefixed()?.data;
+        let (_flags, next_id, sig) = (node.u32()?, node.u32()?, node.prefixed()?.data);
+        let mut signed = Reader::new(signed_bytes);
+        let cert = signed.prefixed()?.data;
+        let signed_id = signed.u32()?;
+        if let Some((parent, id)) = previous {
+            if signed_id != id {
+                return Err(invalid_data("lineage node signed with another algorithm"));
+            }
+            let (scheme, _) = scheme(id).ok_or_else(|| invalid_data("lineage algorithm"))?;
+            verify(cert_public_key(parent)?, scheme, signed_bytes, sig)?;
+        }
+        previous = Some((cert, next_id));
+        certs.push(cert.to_vec());
+    }
+    if certs.last().map(Vec::as_slice) != Some(signer) {
+        return Err(invalid_data("lineage does not end at the signer"));
     }
     Ok(certs)
 }
 
-/// The first certificate of a length-prefixed certificate sequence.
-fn first_cert(mut certs: Reader) -> Result<Vec<u8>> {
-    let at = certs.offset();
-    if certs.is_empty() {
-        return Err(Error::new("signer without certificates", at));
+/// How strongly Android ranks signature algorithm `id` among those we can verify (higher
+/// wins): SHA-512 before SHA-256, then PKCS#1 before PSS before ECDSA as `apksig` orders
+/// them; `None` for those we can't (DSA, ECDSA with SHA-512, verity digests).
+fn rank(id: u32) -> Option<u8> {
+    Some(match id {
+        0x0104 => 6,
+        0x0102 => 5,
+        0x0103 => 3,
+        0x0101 => 2,
+        0x0201 => 1,
+        _ => return None,
+    })
+}
+
+/// The signature scheme and content digest of algorithm `id`.
+fn scheme(id: u32) -> Option<(Scheme, &'static digest::Algorithm)> {
+    Some(match id {
+        0x0101 => (
+            Scheme::RsaPss(&signature::RSA_PSS_2048_8192_SHA256),
+            &digest::SHA256,
+        ),
+        0x0102 => (
+            Scheme::RsaPss(&signature::RSA_PSS_2048_8192_SHA512),
+            &digest::SHA512,
+        ),
+        0x0103 => (
+            Scheme::Rsa(&signature::RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY),
+            &digest::SHA256,
+        ),
+        0x0104 => (
+            Scheme::Rsa(&signature::RSA_PKCS1_1024_8192_SHA512_FOR_LEGACY_USE_ONLY),
+            &digest::SHA512,
+        ),
+        0x0201 => (Scheme::EcdsaSha256, &digest::SHA256),
+        _ => return None,
+    })
+}
+
+/// A signature algorithm, as far as the key decides the rest.
+#[derive(Clone, Copy)]
+pub(crate) enum Scheme {
+    Rsa(&'static signature::RsaParameters),
+    RsaPss(&'static signature::RsaParameters),
+    EcdsaSha256,
+    EcdsaSha384,
+}
+
+pub(crate) const RSA_ENCRYPTION: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
+const EC_PUBLIC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+const P256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+const P384: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x22];
+
+/// Verifies `sig` over `message` with SubjectPublicKeyInfo `spki` (DER) under `scheme`.
+pub(crate) fn verify(spki: &[u8], scheme: Scheme, message: &[u8], sig: &[u8]) -> io::Result<()> {
+    let bad = || invalid_data("malformed public key");
+    let mut top = Der::new(spki);
+    let mut info = top.expect(SEQUENCE)?;
+    let mut alg = info.expect(SEQUENCE)?;
+    let oid = alg.expect_element(OID)?.data;
+    let param = alg.next().ok().map(|e| e.data);
+    let key = info.expect_element(BIT_STRING)?.data;
+    let key = key.strip_prefix(&[0]).ok_or_else(bad)?;
+    let alg: &dyn signature::VerificationAlgorithm = match (scheme, oid, param) {
+        (Scheme::Rsa(p) | Scheme::RsaPss(p), RSA_ENCRYPTION, _) => p,
+        (Scheme::EcdsaSha256, EC_PUBLIC_KEY, Some(P256)) => &signature::ECDSA_P256_SHA256_ASN1,
+        (Scheme::EcdsaSha256, EC_PUBLIC_KEY, Some(P384)) => &signature::ECDSA_P384_SHA256_ASN1,
+        (Scheme::EcdsaSha384, EC_PUBLIC_KEY, Some(P256)) => &signature::ECDSA_P256_SHA384_ASN1,
+        (Scheme::EcdsaSha384, EC_PUBLIC_KEY, Some(P384)) => &signature::ECDSA_P384_SHA384_ASN1,
+        _ => return Err(invalid_data("unsupported signing key")),
+    };
+    signature::UnparsedPublicKey::new(alg, key)
+        .verify(message, sig)
+        .map_err(|_| invalid_data("signature does not verify"))
+}
+
+/// The digest Android signs of `apk`: the chunked digest of its zip entries (up to the
+/// signing block), central directory, and end record with the directory's offset set to
+/// the block's.
+fn content_digest<R: Read + Seek>(
+    apk: &mut R,
+    layout: &Layout,
+    block_offset: u64,
+    alg: &'static digest::Algorithm,
+) -> io::Result<Vec<u8>> {
+    let mut eocd = layout.eocd.clone();
+    eocd[16..20].copy_from_slice(
+        &u32::try_from(block_offset)
+            .map_err(|_| invalid_data("APK too large"))?
+            .to_le_bytes(),
+    );
+    let mut chunks = Vec::new();
+    let mut count = 0u32;
+    let mut buf = vec![0; CHUNK];
+    let mut chunk = |data: &[u8], chunks: &mut Vec<u8>| {
+        let mut ctx = digest::Context::new(alg);
+        ctx.update(&[0xa5]);
+        ctx.update(&(data.len() as u32).to_le_bytes());
+        ctx.update(data);
+        chunks.extend_from_slice(ctx.finish().as_ref());
+        count += 1;
+    };
+    for (start, end) in [(0, block_offset), (layout.cd_offset, layout.eocd_offset)] {
+        apk.seek(SeekFrom::Start(start))?;
+        let mut left = end - start;
+        while left > 0 {
+            let n = left.min(CHUNK as u64) as usize;
+            apk.read_exact(&mut buf[..n])?;
+            chunk(&buf[..n], &mut chunks);
+            left -= n as u64;
+        }
     }
-    Ok(certs.prefixed()?.rest().to_vec())
+    chunk(&eocd, &mut chunks);
+    let mut top = digest::Context::new(alg);
+    top.update(&[0x5a]);
+    top.update(&count.to_le_bytes());
+    top.update(&chunks);
+    Ok(top.finish().as_ref().to_vec())
+}
+
+/// The SubjectPublicKeyInfo (DER) of X.509 certificate `cert`.
+pub(crate) fn cert_public_key(cert: &[u8]) -> io::Result<&[u8]> {
+    Ok(tbs_fields(cert)?.spki)
+}
+
+/// What a certificate's `TBSCertificate` says that we use.
+pub(crate) struct TbsFields<'a> {
+    /// The serial number's contents and the issuer name's encoding.
+    pub serial: &'a [u8],
+    pub issuer: &'a [u8],
+    pub spki: &'a [u8],
+}
+
+pub(crate) fn tbs_fields(cert: &[u8]) -> io::Result<TbsFields<'_>> {
+    let mut top = Der::new(cert);
+    let mut certificate = top.expect(SEQUENCE)?;
+    let mut tbs = certificate.expect(SEQUENCE)?;
+    if tbs.peek_tag() == Some(CONTEXT_0) {
+        tbs.next()?;
+    }
+    let serial = tbs.expect_element(INTEGER)?.data;
+    let _signature = tbs.next()?;
+    let issuer = tbs.next()?.whole;
+    let _validity = tbs.next()?;
+    let _subject = tbs.next()?;
+    let spki = tbs.expect_element(SEQUENCE)?.whole;
+    Ok(TbsFields {
+        serial,
+        issuer,
+        spki,
+    })
 }
 
 /// Little-endian cursor over the signing block's length-prefixed records.
 struct Reader<'a> {
     data: &'a [u8],
     pos: usize,
-    /// Offset of `data` in the block, for errors.
-    base: usize,
 }
 
 impl<'a> Reader<'a> {
-    fn new(data: &'a [u8], base: usize) -> Self {
-        Reader { data, pos: 0, base }
-    }
-
-    fn offset(&self) -> usize {
-        self.base + self.pos
+    fn new(data: &'a [u8]) -> Self {
+        Reader { data, pos: 0 }
     }
 
     fn is_empty(&self) -> bool {
@@ -200,118 +493,96 @@ impl<'a> Reader<'a> {
         &self.data[self.pos..]
     }
 
-    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        let at = self.offset();
+    fn take(&mut self, n: usize) -> io::Result<&'a [u8]> {
         let end = self
             .pos
             .checked_add(n)
             .filter(|&e| e <= self.data.len())
-            .ok_or(Error::new("APK signing block record past its end", at))?;
+            .ok_or_else(|| invalid_data("APK signing block record past its end"))?;
         let out = &self.data[self.pos..end];
         self.pos = end;
         Ok(out)
     }
 
-    fn u32(&mut self) -> Result<u32> {
+    fn u32(&mut self) -> io::Result<u32> {
         Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
     }
 
-    fn u64(&mut self) -> Result<u64> {
+    fn u64(&mut self) -> io::Result<u64> {
         Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
     }
 
     /// A u32-length-prefixed record.
-    fn prefixed(&mut self) -> Result<Reader<'a>> {
+    fn prefixed(&mut self) -> io::Result<Reader<'a>> {
         let len = self.u32()? as usize;
-        let base = self.offset();
-        Ok(Reader::new(self.take(len)?, base))
+        Ok(Reader::new(self.take(len)?))
     }
 }
 
-/// The certificates (DER, in order) of a PKCS#7 `ContentInfo` holding `SignedData`, as in a
-/// v1-signed APK's `META-INF/*.RSA`, `*.DSA` or `*.EC`.
-pub fn pkcs7_certificates(der: &[u8]) -> Result<Vec<&[u8]>> {
-    const SEQUENCE: u8 = 0x30;
-    const OID: u8 = 0x06;
-    const CONTEXT_0: u8 = 0xa0;
-    // 1.2.840.113549.1.7.2
-    const SIGNED_DATA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02];
-
-    let mut top = Der::new(der, 0);
-    let mut content_info = top.expect(SEQUENCE)?;
-    let oid_at = content_info.pos;
-    if content_info.expect(OID)?.data != SIGNED_DATA {
-        return Err(Error::new("PKCS#7 content is not SignedData", oid_at));
-    }
-    let mut explicit = content_info.expect(CONTEXT_0)?;
-    let mut signed = explicit.expect(SEQUENCE)?;
-    let _version = signed.next()?;
-    let _digest_algorithms = signed.next()?;
-    let _content = signed.next()?;
-    let mut certs = Vec::new();
-    if !signed.is_empty() && signed.peek_tag() == Some(CONTEXT_0) {
-        let mut set = signed.expect(CONTEXT_0)?;
-        while !set.is_empty() {
-            certs.push(set.next()?.whole);
-        }
-    }
-    Ok(certs)
-}
+pub(crate) const INTEGER: u8 = 0x02;
+pub(crate) const BIT_STRING: u8 = 0x03;
+pub(crate) const OCTET_STRING: u8 = 0x04;
+pub(crate) const OID: u8 = 0x06;
+pub(crate) const SEQUENCE: u8 = 0x30;
+pub(crate) const SET: u8 = 0x31;
+pub(crate) const CONTEXT_0: u8 = 0xa0;
 
 /// One DER element: its tag, its contents and the whole encoding.
-struct Element<'a> {
-    tag: u8,
-    data: &'a [u8],
-    whole: &'a [u8],
+pub(crate) struct Element<'a> {
+    pub tag: u8,
+    pub data: &'a [u8],
+    pub whole: &'a [u8],
 }
 
 /// Cursor over a sequence of DER elements (definite lengths only, as DER requires).
-struct Der<'a> {
+pub(crate) struct Der<'a> {
     data: &'a [u8],
     pos: usize,
-    base: usize,
 }
 
 impl<'a> Der<'a> {
-    fn new(data: &'a [u8], base: usize) -> Self {
-        Der { data, pos: 0, base }
+    pub fn new(data: &'a [u8]) -> Self {
+        Der { data, pos: 0 }
     }
 
-    fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.pos >= self.data.len()
     }
 
-    fn peek_tag(&self) -> Option<u8> {
+    pub fn peek_tag(&self) -> Option<u8> {
         self.data.get(self.pos).copied()
     }
 
-    fn next(&mut self) -> Result<Element<'a>> {
+    pub fn next(&mut self) -> io::Result<Element<'a>> {
         let start = self.pos;
-        let err = |what| Error::new(what, self.base + start);
         let d = self.data;
-        let tag = *d.get(start).ok_or(err("DER element past its end"))?;
+        let tag = *d
+            .get(start)
+            .ok_or_else(|| invalid_data("DER element past its end"))?;
         if tag & 0x1f == 0x1f {
-            return Err(err("DER high tag numbers unsupported"));
+            return Err(invalid_data("DER high tag numbers unsupported"));
         }
-        let first = *d.get(start + 1).ok_or(err("DER length past its end"))?;
+        let first = *d
+            .get(start + 1)
+            .ok_or_else(|| invalid_data("DER length past its end"))?;
         let (len, header) = match first {
             0..=0x7f => (first as usize, 2),
-            0x80 => return Err(err("DER indefinite length")),
+            0x80 => return Err(invalid_data("DER indefinite length")),
             _ => {
                 let n = (first & 0x7f) as usize;
                 if n > 4 {
-                    return Err(err("DER length too long"));
+                    return Err(invalid_data("DER length too long"));
                 }
                 let bytes = d
                     .get(start + 2..start + 2 + n)
-                    .ok_or(err("DER length past its end"))?;
+                    .ok_or_else(|| invalid_data("DER length past its end"))?;
                 (bytes.iter().fold(0, |acc, &b| acc << 8 | b as usize), 2 + n)
             }
         };
         let end = start
             .checked_add(header + len)
             .filter(|&e| e <= d.len())
-            .ok_or(err("DER element past its end"))?;
+            .ok_or_else(|| invalid_data("DER element past its end"))?;
         self.pos = end;
         Ok(Element {
             tag,
@@ -320,15 +591,18 @@ impl<'a> Der<'a> {
         })
     }
 
-    /// The next element, which must have `tag`, as a cursor over its contents.
-    fn expect(&mut self, tag: u8) -> Result<Der<'a>> {
-        let start = self.base + self.pos;
+    /// The next element, which must have `tag`.
+    pub fn expect_element(&mut self, tag: u8) -> io::Result<Element<'a>> {
         let e = self.next()?;
         if e.tag != tag {
-            return Err(Error::new("unexpected DER tag", start));
+            return Err(invalid_data("unexpected DER tag"));
         }
-        let header = e.whole.len() - e.data.len();
-        Ok(Der::new(e.data, start + header))
+        Ok(e)
+    }
+
+    /// The next element, which must have `tag`, as a cursor over its contents.
+    pub fn expect(&mut self, tag: u8) -> io::Result<Der<'a>> {
+        Ok(Der::new(self.expect_element(tag)?.data))
     }
 }
 
@@ -336,114 +610,28 @@ impl<'a> Der<'a> {
 mod tests {
     use super::*;
 
-    fn prefixed(parts: &[&[u8]]) -> Vec<u8> {
-        let body: Vec<u8> = parts.concat();
-        let mut out = (body.len() as u32).to_le_bytes().to_vec();
-        out.extend(body);
-        out
-    }
-
-    fn pair(id: u32, value: &[u8]) -> Vec<u8> {
-        let mut out = ((value.len() + 4) as u64).to_le_bytes().to_vec();
-        out.extend(id.to_le_bytes());
-        out.extend(value);
-        out
-    }
-
-    fn v2_value(certs: &[&[u8]]) -> Vec<u8> {
-        let certs: Vec<Vec<u8>> = certs.iter().map(|c| prefixed(&[c])).collect();
-        let certs: Vec<&[u8]> = certs.iter().map(Vec::as_slice).collect();
-        let signed = prefixed(&[&prefixed(&[]), &prefixed(&certs), &prefixed(&[])]);
-        let signer = prefixed(&[&signed, &prefixed(&[]), &prefixed(&[b"key"])]);
-        prefixed(&[&signer])
-    }
-
-    fn v3_signer(cert: &[u8], min: u32, max: u32, attrs: &[u8]) -> Vec<u8> {
-        let range = [min.to_le_bytes(), max.to_le_bytes()].concat();
-        let signed = prefixed(&[
-            &prefixed(&[]),
-            &prefixed(&[&prefixed(&[cert])]),
-            &range,
-            &prefixed(&[attrs]),
-        ]);
-        prefixed(&[&signed, &range, &prefixed(&[]), &prefixed(&[b"key"])])
-    }
-
     #[test]
-    fn v2_signers() {
-        let block = [
-            pair(0x42, b"padding"),
-            pair(V2_ID, &v2_value(&[b"c1", b"c2"])),
-        ]
-        .concat();
-        let s = block_signers(&block).unwrap().unwrap();
-        assert_eq!(s.scheme, 2);
-        assert_eq!(s.certs, [b"c1".to_vec()]);
-        assert!(s.history.is_empty());
-    }
-
-    #[test]
-    fn v3_wins_with_lineage() {
-        let node = |c: &[u8]| {
-            prefixed(&[
-                &prefixed(&[&prefixed(&[c]), &1u32.to_le_bytes()]),
-                &0u32.to_le_bytes(),
-                &1u32.to_le_bytes(),
-                &prefixed(&[b"sig"]),
-            ])
-        };
-        let lineage = [1u32.to_le_bytes().to_vec(), node(b"old"), node(b"new")].concat();
-        let attr = prefixed(&[&PROOF_OF_ROTATION_ID.to_le_bytes(), &lineage]);
-        let v3 = prefixed(&[
-            &v3_signer(b"low", 24, 27, &[]),
-            &v3_signer(b"new", 28, 0x7fff_ffff, &attr),
-        ]);
-        let block = [pair(V2_ID, &v2_value(&[b"v2"])), pair(V3_ID, &v3)].concat();
-        let s = block_signers(&block).unwrap().unwrap();
-        assert_eq!(s.scheme, 3);
-        assert_eq!(s.certs, [b"new".to_vec()]);
-        assert_eq!(s.history, [b"old".to_vec(), b"new".to_vec()]);
-    }
-
-    #[test]
-    fn truncated_block_is_an_error() {
-        let mut block = pair(V2_ID, &v2_value(&[b"c1"]));
-        block.truncate(block.len() - 3);
-        assert!(block_signers(&block).is_err());
-        assert_eq!(block_signers(&pair(0x42, b"x")).unwrap(), None);
-    }
-
-    #[test]
-    fn pkcs7_certificates_in_order() {
-        fn tlv(tag: u8, body: &[u8]) -> Vec<u8> {
-            let mut out = vec![tag];
-            if body.len() < 0x80 {
-                out.push(body.len() as u8);
-            } else {
-                out.extend([0x82, (body.len() >> 8) as u8, body.len() as u8]);
-            }
-            out.extend(body);
-            out
+    fn signature_ranks_prefer_sha512_then_pkcs1() {
+        assert!(rank(0x0104) > rank(0x0102) && rank(0x0102) > rank(0x0103));
+        assert!(rank(0x0103) > rank(0x0101) && rank(0x0101) > rank(0x0201));
+        for unsupported in [0x0202, 0x0301, 0x0421, 0x0423, 0] {
+            assert_eq!(rank(unsupported), None);
         }
-        let cert1 = tlv(0x30, &[7; 200]);
-        let cert2 = tlv(0x30, &[8; 3]);
-        let signed = tlv(
-            0x30,
-            &[
-                tlv(0x02, &[1]),
-                tlv(0x31, &[]),
-                tlv(0x30, &[]),
-                tlv(0xa0, &[cert1.clone(), cert2.clone()].concat()),
-                tlv(0x31, &[]),
-            ]
-            .concat(),
+        for id in [0x0101, 0x0102, 0x0103, 0x0104, 0x0201] {
+            assert!(scheme(id).is_some());
+        }
+    }
+
+    #[test]
+    fn truncated_records_are_errors() {
+        let mut r = Reader::new(&[5, 0, 0, 0, 1, 2]);
+        assert!(r.prefixed().is_err());
+        assert!(
+            Der::new(&[0x30, 0x84, 0xff, 0xff, 0xff, 0xff])
+                .next()
+                .is_err()
         );
-        let oid = tlv(
-            0x06,
-            &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02],
-        );
-        let der = tlv(0x30, &[oid, tlv(0xa0, &signed)].concat());
-        assert_eq!(pkcs7_certificates(&der).unwrap(), [&cert1[..], &cert2[..]]);
-        assert!(pkcs7_certificates(&der[..der.len() - 1]).is_err());
+        assert!(Der::new(&[0x30, 0x80]).next().is_err());
+        assert!(tbs_fields(&[0x30, 0x03, 0x30, 0x01, 0x02]).is_err());
     }
 }

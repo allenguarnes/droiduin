@@ -21,7 +21,7 @@ pub(crate) fn constant_names(dex: &Dex, def: &ClassDef) -> HashMap<String, Strin
     });
     let Some(Ok(insns)) = clinit
         .and_then(|m| m.code.as_ref())
-        .map(|c| decode(&c.insns))
+        .map(|c| decode(&c.insns).and_then(|i| dex.check_refs(&i).map(|()| i)))
     else {
         return names;
     };

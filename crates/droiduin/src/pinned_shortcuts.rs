@@ -69,9 +69,16 @@ fn is_pinned_entry(path: &Path) -> bool {
     })
 }
 
-/// The icons the framework staged for shortcut `id`, one per `desktop::ICON_SIZES`; `None`
-/// when one is missing or not a PNG file of the app's own.
+/// The icons the framework staged for shortcut `id`, one per `desktop::ICON_SIZES`, encoded
+/// again (`icons::reencode`): the app's PNGs are never decoded outside its sandbox but in a
+/// confined process. `None` when one is missing, not a PNG file of the app's own, or does not
+/// decode.
 pub(crate) fn staged_icons(data_dir: &Path, id: &str) -> Option<Vec<Vec<u8>>> {
+    crate::icons::reencode(&staged_pngs(data_dir, id)?)
+}
+
+/// The staged files of [`staged_icons`], as the app wrote them.
+fn staged_pngs(data_dir: &Path, id: &str) -> Option<Vec<Vec<u8>>> {
     let own = data_dir.canonicalize().ok()?;
     let dir = staged_dir(data_dir, id);
     desktop::ICON_SIZES
@@ -80,9 +87,10 @@ pub(crate) fn staged_icons(data_dir: &Path, id: &str) -> Option<Vec<Vec<u8>>> {
         .collect()
 }
 
-/// The staged icon of shortcut `id` the dialog shows: the 192 px one.
-pub(crate) fn staged_preview(data_dir: &Path, id: &str) -> PathBuf {
-    staged_dir(data_dir, id).join("192.png")
+/// Of [`staged_icons`], the one the dialog shows: the 192 px one.
+pub(crate) fn preview(icons: &[Vec<u8>]) -> Option<&[u8]> {
+    let i = desktop::ICON_SIZES.iter().position(|&s| s == 192)?;
+    icons.get(i).map(Vec::as_slice)
 }
 
 /// Forgets the icons staged for shortcut `id`.
@@ -101,7 +109,7 @@ fn staged_dir(data_dir: &Path, id: &str) -> PathBuf {
 
 /// The PNG at `path` when it is a regular file in `own` once open (no symlink, nor a dir on
 /// the way swapped for one meanwhile).
-fn own_png(own: &Path, path: &Path) -> Option<Vec<u8>> {
+pub(crate) fn own_png(own: &Path, path: &Path) -> Option<Vec<u8>> {
     let file = fs::File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -282,7 +290,7 @@ mod tests {
     }
 
     #[test]
-    fn takes_staged_icons_only_as_own_png_files() {
+    fn takes_staged_pngs_only_as_own_png_files() {
         let data = dir("staged");
         let staged = staged_dir(&data, "s");
         fs::create_dir_all(&staged).unwrap();
@@ -290,16 +298,16 @@ mod tests {
         for size in desktop::ICON_SIZES {
             fs::write(staged.join(format!("{size}.png")), &png).unwrap();
         }
-        assert_eq!(staged_icons(&data, "s"), Some(vec![png.clone(); 4]));
+        assert_eq!(staged_pngs(&data, "s"), Some(vec![png.clone(); 4]));
         // A symlink to a file outside the data dir, or not a PNG: none.
         let outside = dir("outside");
         fs::write(outside.join("x.png"), &png).unwrap();
         fs::remove_file(staged.join("48.png")).unwrap();
         std::os::unix::fs::symlink(outside.join("x.png"), staged.join("48.png")).unwrap();
-        assert_eq!(staged_icons(&data, "s"), None);
+        assert_eq!(staged_pngs(&data, "s"), None);
         fs::remove_file(staged.join("48.png")).unwrap();
         fs::write(staged.join("48.png"), b"GIF89a").unwrap();
-        assert_eq!(staged_icons(&data, "s"), None);
+        assert_eq!(staged_pngs(&data, "s"), None);
         remove_staged(&data, "s");
         assert!(!staged.exists());
         fs::remove_dir_all(&data).unwrap();

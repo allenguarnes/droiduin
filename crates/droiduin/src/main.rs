@@ -13,9 +13,9 @@ macro_rules! eprintln {
 }
 
 mod a11y;
-mod app_env;
 mod accounts;
 mod apk_set;
+mod app_env;
 mod app_links;
 mod app_locales;
 mod app_log;
@@ -36,6 +36,7 @@ mod exec;
 mod ffmpeg;
 mod file_chooser;
 mod geoclue;
+mod icons;
 mod inspect;
 mod install;
 mod jvm;
@@ -156,11 +157,15 @@ fn main() {
         Some("aot-cache") => cds::create(&args[1..]),
         // Internal: `setup` and `run` start it in the background.
         Some("aot-base") => cds::base::create(&args[1..]),
+        // Internal: `install` and `aot-cache` run helpers through it.
+        Some("confine") => sandbox::confine::run(&args[1..]),
         Some("clear-data") => install::clear_data(&args[1..]),
         Some("demo-window") => display::demo::run(&args[1..]),
         // Internal: the framework runs it when the app's shortcuts change.
         Some("desktop-entry") => install::desktop_entry(&args[1..]),
         Some("exec") => exec::run(&args[1..]),
+        // Internal: `install` runs it, confined.
+        Some("export-icons") => icons::export(&args[1..]),
         Some("exec-native") => ndk::exec::run(&args[1..]),
         // Internal: the hub's install prompt.
         Some("inspect") => inspect::run(&args[1..]),
@@ -170,6 +175,8 @@ fn main() {
         // Internal: the sandbox host runs it when an app's encoder cache is stale.
         Some("media-codecs") => ffmpeg::encoder_cache::run(&args[1..]),
         Some("pinned-shortcuts") => pinned_shortcuts::run(&args[1..]),
+        // Internal: run confined for images an app hands the host.
+        Some("reencode-png") => icons::reencode_main(&args[1..]),
         Some("run") => run::run(&args[1..]),
         // Internal: `run` starts it for a sandboxed app.
         Some("sandbox-host") => sandbox::host_main(&args[1..]),
@@ -178,6 +185,8 @@ fn main() {
         // Internal: `consent` starts it for a permission prompt or the account chooser.
         Some("system-dialog") => display::system_dialog::run(&args[1..]),
         Some("translate") => translate::run(&args[1..]),
+        // Internal: `run` runs it before the sandbox when the app's translation is stale.
+        Some("translate-app") => install::translate_app(&args[1..]),
         // Internal: `setup` runs it for microG's packages.
         Some("translate-installed") => install::translate_installed(&args[1..]),
         Some("uninstall") => install::uninstall(&args[1..]),

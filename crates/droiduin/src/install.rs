@@ -1,7 +1,8 @@
 //! `droiduin install|uninstall|list|clear-data`: installed apps in the prefix and on the desktop.
 //!
-//! Installing copies the APK to `data/app/<pkg>/base.apk`, translates it there (in the one
-//! JVM of the process, which then also renders the icons through the framework), creates
+//! Installing copies the APK to `data/app/<pkg>/base.apk` (its signatures verified, see
+//! `crate::signers`), translates it there, renders the icons through the framework in a
+//! confined process of their own (`crate::icons`), creates
 //! `data/data/<pkg>/`, records the package in `data/system/packages.list`, and writes the
 //! desktop entry and icons (see `desktop`). The APK's native libraries for our ABI are
 //! extracted to `data/app/<pkg>/lib/`, which `data/data/<pkg>/lib` links to (as on Android,
@@ -10,7 +11,7 @@
 //! package again upgrades it in place: its data dir is kept, and the translation and AOT
 //! cache are redone if the dex changed.
 //! The APK's signer certificates go to `data/app/<pkg>/signatures` ([`crate::signers::store_signers`]), where
-//! the framework's PackageManager reads them; signatures are parsed, never verified. The
+//! the framework's PackageManager reads them. The
 //! languages the app supports go to `data/app/<pkg>/locales` (`crate::app_locales`), for
 //! the hub. The App Link domains of its `autoVerify` web filters are verified against their
 //! sites (`crate::app_links`) into `data/app/<pkg>/domains`, without holding the install up
@@ -45,18 +46,11 @@
 
 use std::{
     env, fs,
-    io::Read,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use apk::{ResourceTable, Typed};
-use jni::{
-    JNIEnv,
-    objects::{JObject, JObjectArray, JString, JValue},
-    sys::jsize,
-};
 use prefix::{
     Prefix,
     packages::{self, Package},
@@ -64,19 +58,17 @@ use prefix::{
 
 use crate::{
     Result, USAGE,
-    apk_set::{ApkSet, SPLIT_PREFIX, app_apks},
+    apk_set::{ApkSet, SPLIT_PREFIX, app_apks, check_space, copy_entry},
     bundle::{self, Bundle},
     desktop,
     jvm::JvmClassInfo,
     manifest::{self, Manifest},
-    natives,
     run::{VmArgs, app_vm},
     shortcuts,
     signers::{check_reserved, check_same_signers, store_signers},
     translate::AppJar,
 };
 
-const ICON_CLASS: &str = "droiduin/app/AppIcon";
 /// The framework dir `run` uses, for the installs its app makes ([`install_for`]); set by
 /// `run` for its processes (the sandbox host among them), never by the app.
 pub(crate) const FRAMEWORK_ENV: &str = "DROIDUIN_FRAMEWORK";
@@ -101,17 +93,43 @@ pub fn install(args: &[String]) -> Result<()> {
         }
         _ => None,
     };
-    let set = ApkSet::read(&prefix, bundle.as_ref().map_or(rest, |b| &b.apks))?;
-    check_abis(&set)?;
+    let incoming = match bundle {
+        Some(_) => None,
+        None => Some(Incoming::copy(&prefix, rest)?),
+    };
+    let apks = match (&bundle, &incoming) {
+        (Some(b), _) => &b.apks,
+        (None, Some(i)) => &i.apks,
+        (None, None) => unreachable!(),
+    };
+    // Errors name the files given, not their copies.
+    let shown = |e: Box<dyn std::error::Error>| match &incoming {
+        Some(i) => i.shown(e),
+        None => e,
+    };
+    let set = ApkSet::read(&prefix, apks).map_err(shown)?;
+    check_abis(&set).map_err(shown)?;
     let manifest = &set.manifest;
     let package = &manifest.package;
     let libraries = manifest.library_jars(&framework)?;
 
-    check_reserved(package, installer, &set.base)?;
+    check_reserved(package, installer, &set.base).map_err(shown)?;
     crate::components::check_authorities(&prefix, package, installer, &set.base)?;
     let app_dir = prefix.app_dir(package);
+    check_same_signers(&set.base, &app_dir, installer.is_some()).map_err(shown)?;
     if installer.is_some() {
-        check_same_signers(&set.base, &app_dir)?;
+        // Nor to an older version, which may have a hole the update fixed
+        // (`INSTALL_FAILED_VERSION_DOWNGRADE`); the user may still choose one.
+        let installed = packages::read(&prefix.packages_list())?
+            .into_iter()
+            .find(|p| &p.name == package);
+        if let Some(p) = installed.filter(|p| p.version_code > manifest.version_code) {
+            return Err(format!(
+                "{package}: version {} is older than the installed {} (downgrade)",
+                manifest.version_code, p.version_code
+            )
+            .into());
+        }
     }
     // A first install builds the app dir under a temporary name and renames it into place
     // at the end, so a failure (say, a dex that does not translate) leaves nothing behind.
@@ -229,6 +247,63 @@ pub fn install(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// The APKs given to `install`, copied first into a dir of the prefix no app can reach (a
+/// sandbox's `data/app` holds only the app's own and visible packages' dirs). Everything after
+/// reads the copy, so whoever can write the file given (the installing app, an app with
+/// storage access) can't swap it once its signatures are checked. (A bundle's APKs are
+/// extracted to such a dir already.) The dir goes when this is dropped.
+struct Incoming {
+    dir: PathBuf,
+    apks: Vec<String>,
+    /// The files given, in order.
+    given: Vec<String>,
+}
+
+impl Incoming {
+    /// `e` with the copies' paths replaced by the files given.
+    fn shown(&self, e: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
+        let mut text = e.to_string();
+        for (copy, given) in self.apks.iter().zip(&self.given) {
+            text = text.replace(copy.as_str(), given);
+        }
+        text.into()
+    }
+
+    fn copy(prefix: &Prefix, apks: &[String]) -> Result<Incoming> {
+        let dir = prefix
+            .root
+            .join("data/app")
+            .join(format!(".incoming-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir)?;
+        let mut incoming = Incoming {
+            dir,
+            apks: Vec::new(),
+            given: apks.to_vec(),
+        };
+        let sizes = apks
+            .iter()
+            .map(|a| Ok(fs::metadata(a)?.len()))
+            .collect::<Result<Vec<u64>>>()?;
+        check_space(&incoming.dir, sizes.iter().sum())?;
+        for (i, apk) in apks.iter().enumerate() {
+            // Its own name, for messages, in a dir of its own.
+            let name = Path::new(apk).file_name().ok_or("not an APK file")?;
+            let to = incoming.dir.join(i.to_string()).join(name);
+            fs::create_dir(to.parent().unwrap())?;
+            fs::copy(apk, &to)?;
+            incoming.apks.push(to.display().to_string());
+        }
+        Ok(incoming)
+    }
+}
+
+impl Drop for Incoming {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
 /// Binds installed `package`'s app dir into the sandbox of each running app that sees it
 /// (again where it was: the bind is replaced; nothing for apps not running or not sandboxed). An app that doesn't get it sees the
 /// package without its APK's contents (signers, resources) until its next launch.
@@ -337,22 +412,42 @@ pub fn translate_installed(args: &[String]) -> Result<()> {
         .into_iter()
         .find(|p| &p.name == package)
         .ok_or_else(|| format!("{package} is not installed"))?;
-    let base = PathBuf::from(&installed.apk);
-    let framework = prefix.system_framework();
-    let libraries = Manifest::read(&base)?.library_jars(&framework)?;
-    let app_dir = prefix.app_dir(package);
-    let mut jar = AppJar::check(&base, &app_dir, &libraries)?;
+    translate(
+        &prefix,
+        &prefix.system_framework(),
+        Path::new(&installed.apk),
+    )
+}
+
+/// `droiduin translate-app <framework-dir> <apk>` (internal: `run` starts it before the
+/// sandbox, which shows the app dir read-only): translates the app's code into its app dir
+/// unless current.
+pub fn translate_app(args: &[String]) -> Result<()> {
+    let [framework, apk] = args else {
+        return Err(USAGE.into());
+    };
+    translate(&Prefix::from_env()?, Path::new(framework), Path::new(apk))
+}
+
+/// Translates `apk`'s code (with its installed splits) for `framework` into its package's
+/// app dir unless current, dropping the AOT caches recorded with the old translation.
+fn translate(prefix: &Prefix, framework: &Path, apk: &Path) -> Result<()> {
+    let manifest = Manifest::read(apk)?;
+    let libraries = manifest.library_jars(framework)?;
+    let app_dir = prefix.app_dir(&manifest.package);
+    let mut jar = AppJar::check(apk, &app_dir, &libraries)?;
     if jar.current {
         return Ok(());
     }
     // Recorded with the old jar.
     crate::cds::remove_caches(&app_dir, None);
-    let class_path = crate::run::class_path(&framework, &libraries);
-    let vm = app_vm(&framework, &class_path, None, Vec::new())?;
+    let class_path = crate::run::class_path(framework, &libraries);
+    let vm = app_vm(framework, &class_path, None, Vec::new())?;
     let t0 = std::time::Instant::now();
     jar.update(&JvmClassInfo::with_vm(&vm, &class_path))?;
     println!(
-        "Translated {package} for this version ({} s)",
+        "Translated {} for this version ({} s)",
+        manifest.package,
         t0.elapsed().as_secs()
     );
     Ok(())
@@ -411,35 +506,7 @@ fn install_files(
     )?;
     jar.update(&JvmClassInfo::with_vm(&vm, &class_path))?;
 
-    let data_home = desktop::data_home()?;
-    // A package that is not an app gets no icons: only its label is resolved.
-    let sizes: &[u32] = match manifest.activity {
-        Some(_) => &desktop::ICON_SIZES,
-        None => &[],
-    };
-    let icons: Vec<PathBuf> = sizes
-        .iter()
-        .map(|&s| desktop::icon_path(&data_home, package, s))
-        .collect();
-    for icon in &icons {
-        fs::create_dir_all(icon.parent().unwrap())?;
-    }
-    let legacy = legacy_icon(&base, &[manifest.icon, manifest.round_icon])
-        .unwrap_or_else(|e| {
-            eprintln!("droiduin: {}: no legacy icon: {e}", base.display());
-            None
-        })
-        .unwrap_or_default();
-    let mut env = vm.get_env()?;
-    let looks = Icon {
-        package,
-        label: &manifest.label,
-        icon: manifest.icon,
-        round_icon: manifest.round_icon,
-    };
-    let done = export_icons(&mut env, &looks, &base, &legacy, sizes, &icons)?;
-    export_shortcut_icons(&mut env, manifest, &base, &data_home);
-    Ok(done)
+    crate::icons::render(framework, app_dir, manifest, &desktop::data_home()?)
 }
 
 /// Copies `apk` to `to` (through a temporary file), unless it is that file.
@@ -450,40 +517,6 @@ fn copy_apk(apk: &Path, to: &Path) -> Result<()> {
         fs::rename(&tmp, to)?;
     }
     Ok(())
-}
-
-/// Renders the icons of the static shortcuts like app icons (see [`shortcuts::icon_name`]),
-/// into the app icons' directories. A shortcut whose icon fails keeps its action, without an icon.
-fn export_shortcut_icons(env: &mut JNIEnv, manifest: &Manifest, apk: &Path, data_home: &Path) {
-    let found = shortcuts::static_shortcuts(apk, manifest).unwrap_or_else(|e| {
-        eprintln!("W/droiduin: {}: no shortcuts: {e}", manifest.package);
-        Vec::new()
-    });
-    for s in found.iter().filter(|s| s.icon != 0) {
-        let name = shortcuts::icon_name(&manifest.package, &s.id);
-        let paths: Vec<PathBuf> = desktop::ICON_SIZES
-            .iter()
-            .map(|&size| desktop::named_icon_path(data_home, &name, size))
-            .collect();
-        let looks = Icon {
-            package: &manifest.package,
-            label: &s.label,
-            icon: s.icon,
-            round_icon: 0,
-        };
-        if let Err(e) = export_icons(env, &looks, apk, &[], &desktop::ICON_SIZES, &paths) {
-            eprintln!("W/droiduin: shortcut {}: no icon: {e}", s.id);
-        }
-    }
-}
-
-/// What `AppIcon.export` draws: an app's launcher icon or a shortcut's icon.
-struct Icon<'a> {
-    package: &'a str,
-    /// As `Launcher` takes labels: `@0x<id>`, else literal text.
-    label: &'a str,
-    icon: u32,
-    round_icon: u32,
 }
 
 pub fn uninstall(args: &[String]) -> Result<()> {
@@ -604,7 +637,7 @@ pub(crate) fn uninstall_for(installer: &str, package: &str) -> Result<()> {
 }
 
 /// Runs this binary with `args`; on failure, its last output line is the error.
-fn cli(args: &[&str]) -> Result<()> {
+pub(crate) fn cli(args: &[&str]) -> Result<()> {
     let out = std::process::Command::new(crate::self_exe()?)
         .args(args)
         .stdin(std::process::Stdio::null())
@@ -772,6 +805,11 @@ pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
     if names.is_empty() {
         return Ok(());
     }
+    let mut total = 0;
+    for &(a, i, _) in &names {
+        total += zips[a].by_index_raw(i)?.size();
+    }
+    check_space(app_dir, total)?;
     fs::create_dir_all(&dir)?;
     for (a, i, file) in names {
         let tmp = dir.join(format!("{file}.tmp"));
@@ -782,7 +820,7 @@ pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
             .truncate(true)
             .mode(0o755)
             .open(&tmp)?;
-        std::io::copy(&mut zips[a].by_index(i)?, &mut out)?;
+        copy_entry(&mut zips[a].by_index(i)?, &mut out)?;
         fs::rename(&tmp, dir.join(&file))?;
     }
     fs::write(&stamp_path, stamp)?;
@@ -839,114 +877,6 @@ fn remove_dir(dir: &Path) -> Result<()> {
         }
         _ => Ok(()),
     }
-}
-
-/// Calls `droiduin.app.AppIcon.export`, which writes the icon PNGs to `icons` (one per
-/// `sizes` entry; none only resolves the label). Returns the resolved label and which icon
-/// it drew.
-fn export_icons(
-    env: &mut JNIEnv,
-    looks: &Icon,
-    apk: &Path,
-    legacy: &[u8],
-    sizes: &[u32],
-    icons: &[PathBuf],
-) -> Result<(String, String)> {
-    let result = (|| -> jni::errors::Result<(String, String)> {
-        natives::register(env)?;
-        let package = JObject::from(env.new_string(looks.package)?);
-        let apk = JObject::from(env.new_string(apk.display().to_string())?);
-        let label = JObject::from(env.new_string(looks.label)?);
-        let legacy = JObject::from(env.byte_array_from_slice(legacy)?);
-        let sizes_vec: Vec<i32> = sizes.iter().map(|&s| s as i32).collect();
-        let sizes = env.new_int_array(icons.len() as jsize)?;
-        env.set_int_array_region(&sizes, 0, &sizes_vec)?;
-        let paths =
-            env.new_object_array(icons.len() as jsize, "java/lang/String", JObject::null())?;
-        for (i, path) in icons.iter().enumerate() {
-            let s = env.new_string(path.display().to_string())?;
-            env.set_object_array_element(&paths, i as jsize, s)?;
-        }
-        let out = env
-            .call_static_method(
-                ICON_CLASS,
-                "export",
-                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;II[B[I[Ljava/lang/String;)\
-                 [Ljava/lang/String;",
-                &[
-                    JValue::Object(&package),
-                    JValue::Object(&apk),
-                    JValue::Object(&label),
-                    JValue::Int(looks.icon as i32),
-                    JValue::Int(looks.round_icon as i32),
-                    JValue::Object(&legacy),
-                    JValue::Object(&sizes),
-                    JValue::Object(&paths),
-                ],
-            )?
-            .l()?;
-        let out = JObjectArray::from(out);
-        let mut get = |i| -> jni::errors::Result<String> {
-            let s = JString::from(env.get_object_array_element(&out, i)?);
-            Ok(env.get_string(&s)?.into())
-        };
-        Ok((get(0)?, get(1)?))
-    })();
-    if env.exception_check()? {
-        env.exception_describe()?;
-        return Err("rendering the icons failed".into());
-    }
-    Ok(result?)
-}
-
-/// The highest-density bitmap (PNG, WebP or JPEG) variant of the first of `ids` that has one:
-/// the pre-adaptive launcher icon, used when the current one cannot be drawn.
-pub(crate) fn legacy_icon(apk: &Path, ids: &[u32]) -> Result<Option<Vec<u8>>> {
-    let mut zip = crate::apk_set::zip(apk)?;
-    let mut arsc = Vec::new();
-    match zip.by_name("resources.arsc") {
-        Ok(mut e) => e.read_to_end(&mut arsc)?,
-        Err(_) => return Ok(None),
-    };
-    let table = ResourceTable::new(&[&arsc])?;
-    for &id in ids.iter().filter(|&&id| id != 0) {
-        let mut best: Option<(u32, String)> = None;
-        for entry in table.candidates(id) {
-            let entry = entry?;
-            let Some(value) = entry.value() else { continue };
-            if !matches!(value.typed(), Typed::String(_)) {
-                continue;
-            }
-            let Some(file) = entry
-                .string(value)?
-                .and_then(|s| s.as_str().map(str::to_owned))
-            else {
-                continue;
-            };
-            let lower = file.to_ascii_lowercase();
-            if ![".png", ".webp", ".jpg", ".jpeg"]
-                .iter()
-                .any(|ext| lower.ends_with(ext))
-            {
-                continue;
-            }
-            // Unset density counts as mdpi; nodpi (0xffff) and anydpi rank lowest.
-            let density = match entry.config().density {
-                0 => 160,
-                0xfffe | 0xffff => 1,
-                d => d as u32,
-            };
-            if best.as_ref().is_none_or(|(d, _)| density > *d) {
-                best = Some((density, file));
-            }
-        }
-        if let Some((_, file)) = best {
-            let mut bytes = Vec::new();
-            zip.by_name(&file)?.read_to_end(&mut bytes)?;
-            return Ok(Some(bytes));
-        }
-    }
-    Ok(None)
 }
 
 #[cfg(test)]

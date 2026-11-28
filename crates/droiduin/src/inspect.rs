@@ -12,7 +12,7 @@
 //!   for other ABIs only, or signers other than the installed package's (Android refuses
 //!   such an update, `INSTALL_FAILED_UPDATE_INCOMPATIBLE`; see [`signers_differ`]);
 //! - `icon <file>` when `--icon` is given and the APK has a bitmap launcher icon
-//!   (`install::legacy_icon`), written to `<file>` (an adaptive icon needs the framework to
+//!   (`icons::legacy_icon`), written to `<file>` (an adaptive icon needs the framework to
 //!   draw, which only `install` starts).
 //!
 //! An unreadable or malformed file fails as `install` would, with its error.
@@ -25,9 +25,10 @@ use crate::{
     Result, USAGE,
     apk_set::ApkSet,
     bundle::{self, Bundle},
-    install::{check_abis, legacy_icon},
+    icons::legacy_icon,
+    install::check_abis,
     manifest::string_resolver,
-    signers::{check_reserved, signer_lines, signers_text},
+    signers::{check_reserved, check_same_signers},
 };
 
 pub fn run(args: &[String]) -> Result<()> {
@@ -88,19 +89,10 @@ pub fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Whether `apk`'s signers differ from those of the package installed in `app_dir` (its
-/// `signatures`; none for an unsigned one), or can't be read. Unlike
-/// `signers::check_same_signers` (an app's own installs, which never replace an unsigned
-/// package), an unsigned build may replace an unsigned one, as `install` lets it.
+/// Whether installing `apk` over the package installed in `app_dir` would be refused for
+/// its signers (`signers::check_same_signers`, as `install` checks it), or they can't be read.
 fn signers_differ(apk: &Path, app_dir: &Path) -> bool {
-    if !app_dir.join("base.apk").exists() {
-        return false;
-    }
-    let installed = fs::read_to_string(app_dir.join("signatures")).unwrap_or_default();
-    match signers_text(apk) {
-        Ok(new) => signer_lines(&new.unwrap_or_default()) != signer_lines(&installed),
-        Err(_) => true,
-    }
+    check_same_signers(apk, app_dir, false).is_err()
 }
 
 /// The manifest's label (`@0x<id>` for a string resource, else the text itself) as text;

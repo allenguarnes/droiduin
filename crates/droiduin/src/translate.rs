@@ -359,9 +359,7 @@ pub(crate) fn read_dexes(path: &Path) -> Result<Vec<Dex>> {
     dex_names(&zip)
         .iter()
         .map(|name| {
-            let mut entry = zip.by_name(name)?;
-            let mut data = Vec::with_capacity(entry.size() as usize);
-            entry.read_to_end(&mut data)?;
+            let data = crate::apk_set::read_entry(&mut zip.by_name(name)?)?;
             Ok(Dex::parse(&data).map_err(|e| format!("{name}: {e}"))?)
         })
         .collect()

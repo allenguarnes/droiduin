@@ -78,12 +78,15 @@ use std::{
 
 use prefix::Prefix;
 
-use crate::{Result, USAGE, jvm, run::VM_FLAGS};
+use crate::{Result, USAGE, jvm, run::VM_FLAGS, sandbox::confine};
 
 pub(crate) mod base;
 
 /// Prefix of the cache's file name, `aot-<id>.aot`.
 const CACHE_PREFIX: &str = "aot-";
+
+/// The training data of a recording run, written by its VM (see the module docs).
+pub(crate) const TRAINING_DATA: &str = "aot.aotconf";
 
 /// What an app's cache depends on: see the module docs.
 pub(crate) struct AotCache {
@@ -137,12 +140,14 @@ impl AotCache {
     }
 
     /// Whether the cache is being created: the training data of a run that exited lately is
-    /// there. A lock held without it is a recording run's, and older data means a stuck
-    /// creation: neither is waited for.
+    /// there. A lock held without it (or with the empty file a recording run starts with) is
+    /// a recording run's, and older data means a stuck creation: neither is waited for.
     fn creating(&self) -> bool {
-        fs::metadata(self.file("aot.aotconf"))
-            .and_then(|m| m.modified())
-            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age < CREATION_FRESH))
+        fs::metadata(self.file(TRAINING_DATA)).is_ok_and(|m| {
+            m.len() > 0
+                && m.modified()
+                    .is_ok_and(|t| t.elapsed().is_ok_and(|age| age < CREATION_FRESH))
+        })
     }
 
     /// `aot-<id>.aot` for the files as they are now; `None` when one cannot be identified.
@@ -229,9 +234,14 @@ impl AotCache {
             opts.map_base(base);
             return Ok(opts);
         }
-        let config = self.file("aot.aotconf");
-        // An older run's training data (it was never turned into a cache).
+        let config = self.file(TRAINING_DATA);
+        // An older run's training data (it was never turned into a cache) goes. The file is
+        // there, empty, before the VM writes it: the sandbox shows the app dir read-only but
+        // for this file.
         let _ = fs::remove_file(&config);
+        if let Err(e) = File::create_new(&config) {
+            eprintln!("W/droiduin: AOT cache: {}: {e}", config.display());
+        }
         let started = File::create(self.file("aot.recorded"))
             .and_then(|recorded| self.create_in_background(headless).map(|()| recorded));
         let recorded = match started {
@@ -295,7 +305,7 @@ impl AotCache {
     fn create(&self, headless: bool) -> Result<()> {
         let lock = AotLock::open(&self.app_dir)?;
         lock.0.lock()?;
-        let config = self.file("aot.aotconf");
+        let config = self.file(TRAINING_DATA);
         let written = |file: &Path| fs::metadata(file).is_ok_and(|m| m.len() > 0);
         if !written(&config) || !written(&self.file("aot.recorded")) {
             // The recording process ended without the VM's exit work or during it (killed,
@@ -313,7 +323,12 @@ impl AotCache {
         let t0 = Instant::now();
         // SAFETY: plain libc call; lowers this process's priority, which java inherits.
         unsafe { libc::nice(10) };
-        let status = Command::new(self.java_home.join("bin/java"))
+        // Confined (`sandbox::confine`): the training data is the app's VM's, which the app
+        // can write, and HotSpot maps it as metadata it trusts.
+        let mut ro = vec![self.java_home.clone()];
+        ro.extend(env::split_paths(&self.class_path).filter(|p| !p.starts_with(&self.app_dir)));
+        let java = self.java_home.join("bin/java");
+        let status = confine::command(&java, &ro, std::slice::from_ref(&self.app_dir))?
             .env_remove("JDK_JAVA_OPTIONS")
             .arg("-XX:AOTMode=create")
             .arg(format!("-XX:AOTConfiguration={}", config.display()))

@@ -252,10 +252,11 @@ run_calc 'recording the AOT cache'
 wait_cache
 expect_gone "$cache" "$app/app.jsa" "$DROIDUIN_ROOT/data/dalvik-cache"
 # A launch while the cache is being created waits for it: here a creation that holds the lock
-# for a second with the training data there, then puts the cache in place and deletes it.
+# for a second with the training data there (not empty: a recording run starts with an empty
+# file), then puts the cache in place and deletes it.
 cache=$caches
 mv "$cache" "$cache.held"
-: > "$app/aot.aotconf"
+echo x > "$app/aot.aotconf"
 flock "$app/aot.lock" sh -c "sleep 1; mv '$cache.held' '$cache'; rm '$app/aot.aotconf'" &
 held=$!
 sleep 0.2

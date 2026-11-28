@@ -1,8 +1,10 @@
 [package]
 name = "apk"
-description = "Android binary XML (AXML) and resource table (resources.arsc) parsers, and APK signer certificates"
+description = "Android binary XML (AXML) and resource table (resources.arsc) parsers, and APK signers, verified"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
+# Signature verification (RSA, ECDSA) and digests: already in the build through ureq's rustls.
+ring = { version = "0.17.14", default-features = false, features = ["alloc"] }

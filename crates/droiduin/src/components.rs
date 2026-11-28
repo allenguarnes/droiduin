@@ -15,7 +15,7 @@
 //! `permission`; the process to the application's, else the package. Spec: AOSP
 //! `ParsingPackageUtils` and `ComponentParseUtils`.
 
-use std::{io::Read as _, path::Path};
+use std::path::Path;
 
 use apk::{Event, ResourceTable, Typed, XmlParser};
 use system::{
@@ -25,6 +25,7 @@ use system::{
 
 use crate::{
     Result,
+    apk_set::read_entry,
     manifest::{
         ATTR_EXPORTED, ATTR_HOST, ATTR_MIME_TYPE, ATTR_NAME, ATTR_PATH, ATTR_PATH_PATTERN,
         ATTR_PATH_PREFIX, ATTR_PATH_SUFFIX, ATTR_PORT, ATTR_PROCESS, ATTR_SCHEME,
@@ -144,17 +145,14 @@ fn conflict<'a>(
 /// `apk`'s component index.
 pub(crate) fn read(apk: &Path) -> Result<Index> {
     let mut zip = crate::apk_set::zip(apk)?;
-    let mut entry = zip.by_name("AndroidManifest.xml")?;
-    let mut axml = Vec::with_capacity(entry.size() as usize);
-    entry.read_to_end(&mut axml)?;
-    drop(entry);
+    let axml = read_entry(&mut zip.by_name("AndroidManifest.xml")?)?;
     let (mut index, authenticators) = parse(&axml, &mut crate::manifest::string_resolver(&mut zip))
         .map_err(|e| format!("{}: AndroidManifest.xml: {e}", apk.display()))?;
     if !authenticators.is_empty() {
-        let mut arsc = Vec::new();
-        if let Ok(mut e) = zip.by_name("resources.arsc") {
-            e.read_to_end(&mut arsc)?;
-        }
+        let arsc = match zip.by_name("resources.arsc") {
+            Ok(mut e) => read_entry(&mut e)?,
+            Err(_) => Vec::new(),
+        };
         let table = ResourceTable::new(&[&arsc])?;
         for (i, id) in authenticators {
             match authenticator(&mut zip, &table, id) {
@@ -183,8 +181,7 @@ fn authenticator(
             e.string(v).ok().flatten().map(|s| s.to_string())
         })
         .ok_or("no XML file")?;
-    let mut xml = Vec::new();
-    zip.by_name(&file)?.read_to_end(&mut xml)?;
+    let xml = read_entry(&mut zip.by_name(&file)?)?;
     let mut p = XmlParser::new(&xml)?;
     loop {
         match p.next()? {

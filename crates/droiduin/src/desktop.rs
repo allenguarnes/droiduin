@@ -171,7 +171,8 @@ fn categories(category: i32) -> Option<&'static str> {
     })
 }
 
-/// A string value: `\s`-free, but backslash, newline, tab and CR escaped.
+/// A string value: `\s`-free, but backslash, newline, tab and CR escaped, and other control
+/// characters (which an app's label may hold; a NUL ends a line for some parsers) dropped.
 fn escape_value(s: &str, out: &mut String) {
     for c in s.chars() {
         match c {
@@ -179,6 +180,7 @@ fn escape_value(s: &str, out: &mut String) {
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
             '\r' => out.push_str("\\r"),
+            c if c.is_control() => {}
             c => out.push(c),
         }
     }
@@ -401,14 +403,19 @@ mod tests {
         ];
         let entry = Entry {
             package: "a.b",
-            label: "Two\nlines \\ ok",
+            label: "Two\nlines \\ ok\0\u{1b}\r\nExec=evil",
             exec: &exec,
             category: None,
             handlers: &[],
             actions: &[],
         };
         let text = entry.format();
-        assert!(text.contains("Name=Two\\nlines \\\\ ok\n"), "{text}");
+        // An app's label stays one line of the Name key: no key of its own.
+        assert!(
+            text.contains("Name=Two\\nlines \\\\ ok\\r\\nExec=evil\n"),
+            "{text}"
+        );
+        assert!(!text.lines().any(|l| l.starts_with("Exec=evil")));
         // Quoted: `"DROIDUIN_ROOT=/a b/\$x"`, then backslashes doubled as a string value.
         assert!(
             text.contains("Exec=env \"DROIDUIN_ROOT=/a b/\\\\$x\" /p/100%%/droiduin\n"),

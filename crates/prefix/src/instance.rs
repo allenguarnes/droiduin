@@ -25,7 +25,7 @@ use std::{
     os::{
         fd::AsRawFd,
         unix::{
-            fs::PermissionsExt,
+            fs::{OpenOptionsExt, PermissionsExt},
             net::{UnixListener, UnixStream},
         },
     },
@@ -66,10 +66,12 @@ pub fn claim(dir: &Path, name: &str, message: &[String]) -> io::Result<Instance>
     fs::create_dir_all(dir)?;
     let dir_fd = File::open(dir)?;
     let sock = format!("/proc/self/fd/{}/{name}.sock", dir_fd.as_raw_fd());
+    // Never through a link the app left there (its data dir is its own to write).
     let lock = File::options()
         .create(true)
         .truncate(false)
         .write(true)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(dir.join(format!("{name}.lock")))?;
     let deadline = Instant::now() + WAIT;
     loop {

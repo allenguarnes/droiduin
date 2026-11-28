@@ -29,7 +29,11 @@ use std::{
 use prefix::Prefix;
 use zip::ZipArchive;
 
-use crate::{Result, device::ABI};
+use crate::{
+    Result,
+    apk_set::{copy_entry, copy_exact},
+    device::ABI,
+};
 
 /// Android's ABIs. Split names spell them with `_` for `-` (`config.arm64_v8a`).
 const ABIS: [&str; 8] = [
@@ -97,8 +101,15 @@ impl Bundle {
             apks: Vec::new(),
             obbs,
         };
+        let sizes = chosen
+            .iter()
+            .chain(bundle.obbs.iter().map(|(i, _)| i))
+            .map(|&i| Ok(zip.by_index_raw(i)?.size()))
+            .collect::<Result<Vec<u64>>>()?;
+        crate::apk_set::check_space(&bundle.dir, sizes.iter().sum())?;
         for i in chosen {
             let mut entry = zip.by_index(i)?;
+            let size = entry.size();
             let name = &names[i];
             // `select` took `.apk` names; the file name alone, so nothing lands outside `dir`.
             let file = name.rsplit('/').next().unwrap_or(name);
@@ -117,7 +128,7 @@ impl Bundle {
             }
             let mut out = File::create(&to)?;
             std::io::Write::write_all(&mut out, &magic)?;
-            std::io::copy(&mut entry, &mut out)?;
+            copy_exact(&mut entry, size.saturating_sub(n as u64), &mut out)?;
             bundle.apks.push(to.display().to_string());
         }
         Ok(bundle)
@@ -134,7 +145,7 @@ impl Bundle {
         for (i, file) in &self.obbs {
             let to = obb_dir.join(file);
             let tmp = obb_dir.join(format!("{file}.tmp"));
-            std::io::copy(&mut zip.by_index(*i)?, &mut File::create(&tmp)?)?;
+            copy_entry(&mut zip.by_index(*i)?, &mut File::create(&tmp)?)?;
             fs::rename(&tmp, &to)?;
             names.push(file.clone());
         }
