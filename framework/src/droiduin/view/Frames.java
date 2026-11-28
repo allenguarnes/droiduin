@@ -144,7 +144,7 @@ public final class Frames {
         if (due <= now) {
             scheduleFrame(now);
         } else {
-            mHandler.sendMessageAtTime(mHandler.obtainMessage(MSG_REQUEST_FRAME), due);
+            mHandler.sendMessageAtTime(asynchronous(MSG_REQUEST_FRAME), due);
         }
     }
 
@@ -169,9 +169,18 @@ public final class Frames {
         } else {
             long next = (mLastFrameTimeNanos + FALLBACK_FRAME_NANOS - System.nanoTime())
                     / 1_000_000;
-            mHandler.sendMessageAtTime(mHandler.obtainMessage(MSG_DO_FRAME),
-                    now + Math.max(0, next));
+            mHandler.sendMessageAtTime(asynchronous(MSG_DO_FRAME), now + Math.max(0, next));
         }
+    }
+
+    /**
+     * A frame message, asynchronous as Choreographer's are: a scheduled traversal's sync
+     * barrier holds the thread's other messages back until the frame has run.
+     */
+    private Message asynchronous(int what) {
+        Message msg = mHandler.obtainMessage(what);
+        msg.setAsynchronous(true);
+        return msg;
     }
 
     private boolean hasDue(long now) {

@@ -6,6 +6,7 @@ import android.graphics.Color;
 import android.os.Bundle;
 import android.os.Handler;
 import android.util.Log;
+import android.view.Choreographer;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewTreeObserver;
@@ -26,7 +27,9 @@ import android.widget.LinearLayout;
  * second pass), which shows in a later frame;
  * <li>then: row's layout request is left pending ({@code forceLayout}, so its ancestors
  * are not laid out again) and the fab is laid out again from its own request, adding item2;
- * item2's request stops at row, and must still get laid out.
+ * item2's request stops at row, and must still get laid out;
+ * <li>last: a GONE view (late, 50x30) is shown and a runnable posted on it, which must see it
+ * laid out.
  * </ul>
  * Logs one line per check (tag Relayout), then finishes.
  */
@@ -61,6 +64,9 @@ public class MainActivity extends Activity {
         };
         fab.setBackgroundColor(Color.BLUE);
         group.addView(fab, new FrameLayout.LayoutParams(60, 60, Gravity.BOTTOM | Gravity.END));
+        final View late = new View(this);
+        late.setVisibility(View.GONE);
+        group.addView(late, new FrameLayout.LayoutParams(50, 30, Gravity.CENTER));
         setContentView(group);
 
         final Item item1 = new Item(this, 40, 80);
@@ -86,7 +92,20 @@ public class MainActivity extends Activity {
                             public void run() {
                                 Log.d(TAG, "later item1=" + item1.getWidth() + " item2="
                                         + item2.getWidth() + " laidOut=" + item2.isLaidOut());
-                                finish();
+                                // Right after a frame (the next one a frame period away):
+                                // shown, then a post, which runs after the layout that shows
+                                // it (the scheduled traversal's sync barrier), as Material's
+                                // SearchBar expects when it animates from the view's bounds.
+                                Choreographer.getInstance().postFrameCallback(
+                                        t -> mHandler.post(() -> {
+                                            late.setVisibility(View.VISIBLE);
+                                            late.post(() -> {
+                                                Log.d(TAG, "posted after show late="
+                                                        + late.getWidth() + "x"
+                                                        + late.getHeight());
+                                                finish();
+                                            });
+                                        }));
                             }
                         }, 600);
                         return true;

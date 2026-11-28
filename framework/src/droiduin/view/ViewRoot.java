@@ -4,6 +4,7 @@ import android.content.res.Resources;
 import android.graphics.Canvas;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Message;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.KeyEvent;
@@ -86,7 +87,30 @@ public final class ViewRoot implements ViewParent {
         @Override
         public void run() {
             mTraversalScheduled = false;
+            removeTraversalBarrier();
             performTraversals();
+        }
+    };
+    /**
+     * Longest a scheduled traversal holds back the thread's other messages
+     * ({@link #mTraversalBarrier}). Android's vsync always comes; Wayland frame callbacks may
+     * not (a hidden window's), and then posted work runs before the traversal, as it would
+     * with no barrier.
+     */
+    private static final long TRAVERSAL_BARRIER_MAX_MS = 100;
+    /**
+     * AOSP {@code mTraversalBarrier}: while a traversal is scheduled, a sync barrier holds the
+     * thread's ordinary messages back until it has run (frames are asynchronous messages), so
+     * a {@code View.post} after a change runs after the layout it causes (Material's SearchBar
+     * reads the expanded view's bounds so); valid while {@link #mBarrierPosted}.
+     */
+    private int mTraversalBarrier;
+    private boolean mBarrierPosted;
+    private final Handler mBarrierHandler = new Handler(Looper.myLooper());
+    private final Runnable mReleaseTraversalBarrier = new Runnable() {
+        @Override
+        public void run() {
+            removeTraversalBarrier();
         }
     };
     private FrameSink mSink;
@@ -220,6 +244,7 @@ public final class ViewRoot implements ViewParent {
         }
         mFrames.remove(Frames.CALLBACK_TRAVERSAL, mTraversalRunnable, null);
         mTraversalScheduled = false;
+        removeTraversalBarrier();
         // AOSP: whether the tree is attached, not whether a traversal finished; a window
         // removed during its first traversal is attached already.
         if (mView.isAttachedToWindow()) {
@@ -588,7 +613,20 @@ public final class ViewRoot implements ViewParent {
     private void scheduleTraversals() {
         if (!mTraversalScheduled && mAdded) {
             mTraversalScheduled = true;
+            mTraversalBarrier = Looper.myQueue().postSyncBarrier();
+            mBarrierPosted = true;
+            Message release = Message.obtain(mBarrierHandler, mReleaseTraversalBarrier);
+            release.setAsynchronous(true);
+            mBarrierHandler.sendMessageDelayed(release, TRAVERSAL_BARRIER_MAX_MS);
             mFrames.post(Frames.CALLBACK_TRAVERSAL, mTraversalRunnable, null, 0);
+        }
+    }
+
+    private void removeTraversalBarrier() {
+        if (mBarrierPosted) {
+            mBarrierPosted = false;
+            Looper.myQueue().removeSyncBarrier(mTraversalBarrier);
+            mBarrierHandler.removeCallbacks(mReleaseTraversalBarrier);
         }
     }
 

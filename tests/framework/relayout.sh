@@ -6,7 +6,9 @@
 # - a request during that second pass is laid out in a later frame, not lost;
 # - a request that stops at an ancestor whose own request is still pending (forceLayout,
 #   its ancestors not laid out again) still gets laid out: the flags up from each requester
-#   are cleared first, so the request reaches the root.
+#   are cleared first, so the request reaches the root;
+# - a View.post after a change that requests layout (a GONE view shown) runs after that
+#   layout, held back by the scheduled traversal's sync barrier as on Android.
 set -eu
 cd "$(dirname "$0")/../.."
 case ${XDG_DATA_HOME:-} in "$PWD"/target/*) ;; *) export XDG_DATA_HOME="$PWD/target/framework-tests/xdg" ;; esac
@@ -29,7 +31,8 @@ log=$(DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/
 }
 got=$(echo "$log" | grep '^D/Relayout: ' || true)
 want='D/Relayout: first draw item1=40 laidOut=true
-D/Relayout: later item1=80 item2=40 laidOut=true'
+D/Relayout: later item1=80 item2=40 laidOut=true
+D/Relayout: posted after show late=50x30'
 if [ "$got" != "$want" ]; then
     echo "FAIL: app log differs" >&2
     printf '%s\n' "$want" > "$root/want.txt"

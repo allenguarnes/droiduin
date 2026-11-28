@@ -828,8 +828,17 @@ public final class Window extends Surface implements FrameSink {
         mUnpacedPosted = true;
         // ponytail: frames that draw nothing get no callback, so they are paced by this floor.
         long floor = mVisible ? MIN_UNPACED_FRAME_MS : HIDDEN_UNPACED_FRAME_MS;
-        mHandler.postAtTime(mUnpacedFrame,
-                Math.max(SystemClock.uptimeMillis(), mLastFrameMs + floor));
+        postUnpacedFrame(Math.max(SystemClock.uptimeMillis(), mLastFrameMs + floor));
+    }
+
+    /**
+     * Posts {@link #mUnpacedFrame} for {@code uptimeMillis}, asynchronous as a vsync is on
+     * Android, so a scheduled traversal's sync barrier doesn't hold the frame back.
+     */
+    private void postUnpacedFrame(long uptimeMillis) {
+        final android.os.Message msg = android.os.Message.obtain(mHandler, mUnpacedFrame);
+        msg.setAsynchronous(true);
+        mHandler.sendMessageAtTime(msg, uptimeMillis);
     }
 
     /**
@@ -937,7 +946,7 @@ public final class Window extends Surface implements FrameSink {
             if (!mUnpacedPosted) {
                 mUnpacedPosted = true;
                 mDeferred = true;
-                mHandler.postAtTime(mUnpacedFrame, SystemClock.uptimeMillis()
+                postUnpacedFrame(SystemClock.uptimeMillis()
                         + Math.max(1, (mPacedNanos + period - now) / 1_000_000));
             }
             return;
