@@ -70,7 +70,6 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 "(Ljava/lang/String;Ljava/lang/String;F)I",
                 text_style
             ),
-            m!("nVariation", "(I[I[F)I", variation),
             m!("nGlyphs", "([CIIIIFFFIFI)[I", glyphs),
         ],
     )?;
@@ -79,6 +78,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         &[
             m!("nCreate", "(Ljava/lang/String;IZ)I", typeface_create),
             m!("nCreateFromData", "([BI[I[FII[I)I", typeface_from_data),
+            m!("nVariation", "(I[I[F)I", variation),
         ],
     )?;
     env.register_native_methods(
@@ -548,7 +548,7 @@ extern "system" fn metrics<'l>(
     );
 }
 
-/// `Paint.nVariation`: the typeface id of `typeface` at the variation axes `tags`/`values`
+/// `Typeface.nVariation`: the typeface id of `typeface` at the variation axes `tags`/`values`
 /// ([`fonts::variation_id`]), or -1 when the face has none of them.
 extern "system" fn variation<'l>(
     env: JNIEnv<'l>,

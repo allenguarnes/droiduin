@@ -18,7 +18,8 @@
 //! A face missing the requested weight or slant is synthesized as minikin does: fake bold when
 //! the request is at least 600 and 200 heavier than the face, fake italic as a skew.
 //!
-//! A paint's font variation settings select a derived face ([`variation_id`]): the base face
+//! A typeface at other variation axes (`Typeface.createFromTypefaceWithVariation`, what a paint's
+//! font variation settings give) is a derived face ([`variation_id`]): the base face
 //! with those axes changed, a table entry of its own.
 //!
 //! Typefaces live in a process-wide table indexed by the id `android.graphics.Typeface` keeps.

@@ -7,7 +7,8 @@ package android.graphics;
  * files, {@code Font}s), whose family name is {@code "\0"} and their native face ids. Each file
  * loads once per source (cached as AOSP's dynamic typeface cache). Rust keeps the typefaces in a table;
  * {@link #mId} indexes it, and one Java object exists per id, so typefaces compare by identity as
- * in Android.
+ * in Android. A typeface at other variation axes ({@link #createFromTypefaceWithVariation}, what
+ * {@link Paint#setFontVariationSettings} gives a paint) is a face of its own.
  */
 public class Typeface {
     public static final int NORMAL = 0;
@@ -128,7 +129,12 @@ public class Typeface {
     }
 
     private static synchronized Typeface get(String family, int base, int weight, boolean italic) {
-        int id = nCreate(family, weight, italic);
+        return intern(nCreate(family, weight, italic), family, base, weight, italic);
+    }
+
+    /** The one object of native face {@code id}, created with these fields if there is none. */
+    private static synchronized Typeface intern(int id, String family, int base, int weight,
+            boolean italic) {
         if (id >= sById.length) {
             sById = java.util.Arrays.copyOf(sById, Math.max(id + 1, sById.length * 2));
         }
@@ -145,20 +151,49 @@ public class Typeface {
      * {@code Font.ofFace}): the existing object for that id, else one of its own family.
      */
     @droiduin.Internal
-    public static synchronized Typeface ofFace(int id, int weight, boolean italic) {
-        if (id >= sById.length) {
-            sById = java.util.Arrays.copyOf(sById, Math.max(id + 1, sById.length * 2));
+    public static Typeface ofFace(int id, int weight, boolean italic) {
+        return intern(id, "\0" + id, weight, weight, italic);
+    }
+
+    /**
+     * AOSP's hidden {@code createFromTypefaceWithVariation} (without the per-root cache flag,
+     * off in Android 15): {@code family} (DEFAULT for null) with variation {@code axes} changed
+     * over its own, keeping its style. Axes the font lacks are dropped; null when none remain
+     * (AOSP's {@code Paint} checks {@code isSupportedAxes} first), {@code family} itself for no
+     * axes. One object per derived face (AOSP makes a new one per call), which the native table
+     * shares.
+     */
+    static Typeface createFromTypefaceWithVariation(Typeface family,
+            android.graphics.fonts.FontVariationAxis[] axes) {
+        final Typeface base = family == null ? DEFAULT : family;
+        if (axes.length == 0) {
+            return base;
         }
-        Typeface t = sById[id];
-        if (t == null) {
-            t = new Typeface(id, "\0" + id, weight, weight, italic);
-            sById[id] = t;
+        final int[] tags = new int[axes.length];
+        final float[] values = new float[axes.length];
+        for (int i = 0; i < axes.length; i++) {
+            tags[i] = tag(axes[i]);
+            values[i] = axes[i].getStyleValue();
         }
-        return t;
+        final int id = nVariation(base.mId, tags, values);
+        return id < 0 ? null
+                : intern(id, "\0" + id, base.mBaseWeight, base.mWeight, base.mItalic);
+    }
+
+    /** The OpenType tag of {@code axis} as an int (AOSP's hidden {@code getOpenTypeTagValue}). */
+    private static int tag(android.graphics.fonts.FontVariationAxis axis) {
+        final String t = axis.getTag();
+        return t.charAt(0) << 24 | t.charAt(1) << 16 | t.charAt(2) << 8 | t.charAt(3);
     }
 
     /** Matches {@code family} at {@code weight}/{@code italic}; returns its table index. */
     private static native int nCreate(String family, int weight, boolean italic);
+
+    /**
+     * The table index of face {@code typeface} at the variation axes {@code tags}/{@code values}
+     * it has (a face of its own, shared by later requests), or -1 when it has none of them.
+     */
+    private static native int nVariation(int typeface, int[] tags, float[] values);
 
     /** Loaded typefaces by source and style, as AOSP's {@code sDynamicTypefaceCache}. */
     private static final java.util.HashMap<String, Typeface> sDynamic = new java.util.HashMap<>();
@@ -174,8 +209,7 @@ public class Typeface {
         int[] tags = new int[n];
         float[] values = new float[n];
         for (int i = 0; i < n; i++) {
-            String t = axes[i].getTag();
-            tags[i] = t.charAt(0) << 24 | t.charAt(1) << 16 | t.charAt(2) << 8 | t.charAt(3);
+            tags[i] = tag(axes[i]);
             values[i] = axes[i].getStyleValue();
         }
         int[] style = new int[2];

@@ -365,8 +365,10 @@ public class TextTest {
     }
 
     /**
-     * Font variation settings: Roboto's weight axis widens measured and drawn text; axes the
-     * typeface lacks are refused, malformed settings throw, clearing restores the face.
+     * Font variation settings: Roboto's weight axis widens measured and drawn text, the paint's
+     * typeface becomes the varied one (which Compose reads back), and settings stack over it;
+     * axes the typeface lacks are refused, malformed settings throw; clearing keeps the varied
+     * typeface, as on Android 15 (measured on the emulator), until another is set.
      */
     static void fontVariations(File out) throws Exception {
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -376,6 +378,19 @@ public class TextTest {
         check("wght accepted", p.setFontVariationSettings("'wght' 900"));
         float heavy = p.measureText(s);
         check("wght 900 wider: " + regular + " -> " + heavy, heavy > regular + 2);
+        Typeface varied = p.getTypeface();
+        check("varied typeface", varied != null && varied != Typeface.DEFAULT
+                && varied.getWeight() == 400);
+        Paint reader = new Paint(Paint.ANTI_ALIAS_FLAG);
+        reader.setTextSize(40);
+        reader.setTypeface(varied);
+        check("varied typeface measures heavy", reader.measureText(s) == heavy);
+        reader.setFontVariationSettings("'wdth' 75");
+        Paint both = new Paint(Paint.ANTI_ALIAS_FLAG);
+        both.setTextSize(40);
+        both.setFontVariationSettings("'wght' 900, 'wdth' 75");
+        check("settings stack: " + reader.measureText(s) + " == " + both.measureText(s),
+                reader.measureText(s) == both.measureText(s) && reader.measureText(s) < heavy);
         check("copy keeps variation", new Paint(p).measureText(s) == heavy);
         check("unknown axis refused", !p.setFontVariationSettings("'zzzz' 1")
                 && "'wght' 900".equals(p.getFontVariationSettings()));
@@ -395,7 +410,10 @@ public class TextTest {
         p.setColor(Color.BLACK);
         c.drawText(s, 10, 50, p);
         p.setFontVariationSettings(null);
-        check("cleared", p.measureText(s) == regular);
+        check("cleared keeps the axes", p.measureText(s) == heavy
+                && p.getFontVariationSettings() == null);
+        p.setTypeface(Typeface.DEFAULT);
+        check("default again", p.measureText(s) == regular);
         c.drawText(s, 10, 110, p);
         dl.endRecording();
         Debug.renderPng(dl, 300, 120, out.getPath());

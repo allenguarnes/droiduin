@@ -90,11 +90,8 @@ public class Paint {
     private char[] mChars;
     private float[] mMetrics;
     private float[] mAdvances;
+    /** As AOSP: the settings last applied, whose typeface {@link #mTypeface} then became. */
     private String mFontVariationSettings;
-    /** The typeface {@link #mVariationTf} applies the variation settings to. */
-    private Typeface mVariationBase;
-    /** The native face of the settings over {@link #mVariationBase}; -1 for none. */
-    private int mVariationTf = -1;
     private int mHinting;
     private PathEffect mPathEffect;
     private MaskFilter mMaskFilter;
@@ -144,8 +141,6 @@ public class Paint {
         mBlendMode = null;
         mXfermode = null;
         mFontVariationSettings = null;
-        mVariationBase = null;
-        mVariationTf = -1;
         mHinting = HINTING_ON;
         mPathEffect = null;
         mMaskFilter = null;
@@ -186,8 +181,6 @@ public class Paint {
         mBlendMode = src.mBlendMode;
         mXfermode = src.mXfermode;
         mFontVariationSettings = src.mFontVariationSettings;
-        mVariationBase = src.mVariationBase;
-        mVariationTf = src.mVariationTf;
         mHinting = src.mHinting;
         mPathEffect = src.mPathEffect;
         mMaskFilter = src.mMaskFilter;
@@ -801,35 +794,9 @@ public class Paint {
         return m != null ? m : (mMetrics = new float[9]);
     }
 
-    /** The native face: the typeface, at the font variation settings' axes if any. */
+    /** The native face of the typeface. */
     private int tf() {
-        final Typeface t = mTypeface != null ? mTypeface : Typeface.DEFAULT;
-        if (mFontVariationSettings == null) {
-            return t.mId;
-        }
-        if (mVariationBase != t) {
-            mVariationBase = t;
-            mVariationTf = variation(t, mFontVariationSettings);
-        }
-        return mVariationTf >= 0 ? mVariationTf : t.mId;
-    }
-
-    /**
-     * The native face of {@code typeface} at the axes of {@code settings} it has; -1 if it has
-     * none of them. IllegalArgumentException for malformed settings (as AOSP).
-     */
-    private static int variation(Typeface typeface, String settings) {
-        final android.graphics.fonts.FontVariationAxis[] axes =
-                android.graphics.fonts.FontVariationAxis.fromFontVariationSettings(settings);
-        final int[] tags = new int[axes.length];
-        final float[] values = new float[axes.length];
-        for (int i = 0; i < axes.length; i++) {
-            final String tag = axes[i].getTag();
-            tags[i] = tag.charAt(0) << 24 | tag.charAt(1) << 16 | tag.charAt(2) << 8
-                    | tag.charAt(3);
-            values[i] = axes[i].getStyleValue();
-        }
-        return nVariation(typeface.mId, tags, values);
+        return (mTypeface != null ? mTypeface : Typeface.DEFAULT).mId;
     }
 
     /** {@code text[start, end)} copied into a reused scratch array from index 0. */
@@ -969,7 +936,6 @@ public class Paint {
             int flags, float[] out);
 
     /** The face id of {@code typeface} at the variation axes; -1 if it has none of them. */
-    private static native int nVariation(int typeface, int[] tags, float[] values);
 
     /** Interns a font feature settings string; returns its id (0 if it has no features). */
     private static native int nTextStyle(String features, String locales, float wordSpacing);
@@ -1334,6 +1300,14 @@ public class Paint {
      * values); false, changing nothing, when the typeface has none of the axes (AOSP). A later
      * typeface gets the same settings.
      */
+    /**
+     * As AOSP (without the font variation store of later releases): the paint's typeface becomes
+     * the current one at the axes of {@code p0} it has ({@code
+     * Typeface.createFromTypefaceWithVariation}), which callers read back with {@link
+     * #getTypeface} (Compose applies a font's variation settings this way); false, and nothing
+     * changes, when it has none of them. Null or empty settings keep the typeface (its axes
+     * stay). The same settings again change nothing, even over another typeface.
+     */
     public boolean setFontVariationSettings(String p0) {
         final String settings = p0 == null || p0.isEmpty() ? null : p0;
         if (java.util.Objects.equals(settings, mFontVariationSettings)) {
@@ -1341,20 +1315,17 @@ public class Paint {
         }
         if (settings == null) {
             mFontVariationSettings = null;
-            mVariationBase = null;
-            mVariationTf = -1;
-            mVersion++;
+            setTypeface(Typeface.createFromTypefaceWithVariation(mTypeface,
+                    new android.graphics.fonts.FontVariationAxis[0]));
             return true;
         }
-        final Typeface t = mTypeface != null ? mTypeface : Typeface.DEFAULT;
-        final int id = variation(t, settings);
-        if (id < 0) {
+        final Typeface varied = Typeface.createFromTypefaceWithVariation(mTypeface,
+                android.graphics.fonts.FontVariationAxis.fromFontVariationSettings(settings));
+        if (varied == null) {
             return false;
         }
         mFontVariationSettings = settings;
-        mVariationBase = t;
-        mVariationTf = id;
-        mVersion++;
+        setTypeface(varied);
         return true;
     }
     public void setHinting(int p0) {
