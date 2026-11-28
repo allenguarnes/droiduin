@@ -86,6 +86,61 @@ pub(crate) fn ensure(apk: &Path, app_dir: &Path) {
     }
 }
 
+/// Refuses to install `apk` as `package` when a provider authority it declares is another
+/// installed package's, as AOSP's `INSTALL_FAILED_CONFLICTING_PROVIDER`: the other app's
+/// clients would otherwise depend on which one the broker picks (the first registration,
+/// `system::permissions::registration_rank`), and an app installed first could take the
+/// queries meant for another. microG's packages from the hub (`installer`) are exempt: they
+/// win their authorities, as Android's system image does.
+pub(crate) fn check_authorities(
+    prefix: &prefix::Prefix,
+    package: &str,
+    installer: Option<&str>,
+    apk: &Path,
+) -> Result<()> {
+    if installer == Some(prefix::microg::INSTALLER) {
+        return Ok(());
+    }
+    let mine = read(apk)?;
+    if authorities(&mine).next().is_none() {
+        return Ok(());
+    }
+    let installed = prefix::packages::read(&prefix.packages_list())?;
+    let others = installed
+        .iter()
+        .filter(|p| p.name != package)
+        .map(|p| (p.name.as_str(), Index::read(&prefix.app_dir(&p.name))));
+    match conflict(&mine, others) {
+        Some((authority, owner)) => Err(format!(
+            "{package}: provider authority {authority} belongs to {owner}, installed already"
+        )
+        .into()),
+        None => Ok(()),
+    }
+}
+
+/// The provider authorities `index` declares.
+fn authorities(index: &Index) -> impl Iterator<Item = &str> {
+    index
+        .components
+        .iter()
+        .filter(|c| c.kind == Kind::Provider)
+        .flat_map(|c| c.authorities.iter().map(String::as_str))
+}
+
+/// The first authority of `mine` that a package of `others` declares, and that package.
+fn conflict<'a>(
+    mine: &Index,
+    others: impl Iterator<Item = (&'a str, Index)>,
+) -> Option<(String, &'a str)> {
+    for (name, index) in others {
+        if let Some(a) = authorities(&index).find(|a| authorities(mine).any(|m| m == *a)) {
+            return Some((a.to_owned(), name));
+        }
+    }
+    None
+}
+
 /// `apk`'s component index.
 pub(crate) fn read(apk: &Path) -> Result<Index> {
     let mut zip = crate::apk_set::zip(apk)?;
@@ -423,4 +478,44 @@ fn read_data(p: &XmlParser, resolve: &mut Resolve, f: &mut Filter) -> Result<()>
         f.types.push(t.to_ascii_lowercase());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use system::index::{Component, ENABLED, EXPORTED};
+
+    use super::*;
+
+    fn providers(authorities: &[&str]) -> Index {
+        Index {
+            components: vec![Component {
+                kind: Kind::Provider,
+                name: "P".into(),
+                flags: ENABLED | EXPORTED,
+                permission: None,
+                process: String::new(),
+                filters: Vec::new(),
+                authorities: authorities.iter().map(|a| (*a).to_owned()).collect(),
+                read_permission: None,
+                write_permission: None,
+                authenticator: None,
+            }],
+            ..Index::default()
+        }
+    }
+
+    #[test]
+    fn another_packages_authority_is_a_conflict() {
+        let others = || {
+            [
+                ("a.b", providers(&["a.b.files"])),
+                ("c.d", providers(&["c.d.x", "shared"])),
+            ]
+            .into_iter()
+        };
+        let mine = providers(&["mine", "shared"]);
+        assert_eq!(conflict(&mine, others()), Some(("shared".into(), "c.d")));
+        assert_eq!(conflict(&providers(&["mine"]), others()), None);
+        assert_eq!(conflict(&Index::default(), others()), None);
+    }
 }
