@@ -1,0 +1,154 @@
+//! What each process of a sandboxed app does to enter the sandbox (see the module docs of
+//! `super`): PID 1 of its namespace ([`run_init`]), which supervises the app's processes,
+//! an app process ([`enter_app`]) and an isolated service's process ([`enter_isolated`]),
+//! the last steps (descriptors, capabilities, the syscall filter) of both.
+
+use std::{env, fs, io, os::fd::OwnedFd, path::Path};
+
+use super::{HOST_SOCKET_ENV, PROXIED, Setup, mounts, net, request_fd, syscalls};
+use crate::supervisor::{self, Isolation, Role};
+
+/// PID 1 of the app's namespace: see the module docs; `net` is its end of the network
+/// broker's channel, `isolated` what isolated processes don't see. Returns in app processes
+/// only.
+pub(super) fn run_init(
+    root: &Path,
+    setup: &Setup,
+    net: Option<OwnedFd>,
+    isolated: &mounts::IsolatedView,
+) -> Role {
+    // SAFETY: prctl(2) with integer arguments.
+    unsafe {
+        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+        libc::prctl(libc::PR_SET_DUMPABLE, 0);
+    }
+    let entered = mounts::proc(root).and_then(|()| match net {
+        Some(channel) => net::init(root, channel),
+        None => Ok(()),
+    });
+    if let Err(e) = entered {
+        eprintln!("E/droiduin: entering the sandbox failed: {e}");
+        std::process::exit(1);
+    }
+    supervisor::supervise(
+        setup.processes,
+        setup.first,
+        setup.isolated.clone(),
+        Isolation::Namespaces,
+        setup.listener,
+        |uid| match uid {
+            Some(uid) => enter_isolated(root, uid, isolated),
+            None => enter_app(root, setup.internet),
+        },
+    )
+}
+
+/// An app process (`internet`: holding the INTERNET permission): see the module docs.
+fn enter_app(root: &Path, internet: bool) -> io::Result<()> {
+    // SAFETY: unshare(2) of the mount namespace; single-threaded.
+    if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    mounts::pivot(root)?;
+    // Dumpable again only now that the process sees nothing but the view (sealing it writes
+    // the process's own uid map, which needs it).
+    // SAFETY: prctl(2) with integer arguments.
+    unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 1) };
+    mounts::lock()?;
+    // SAFETY: setsid(2) and prctl(2) take no pointers.
+    unsafe {
+        libc::setsid();
+        libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+    }
+    net::enter(internet)?;
+    close_dir_fds();
+    drop_capabilities()?;
+    syscalls::install()
+}
+
+/// An isolated process (isolated uid `uid`): see the module docs.
+fn enter_isolated(root: &Path, uid: u32, view: &mounts::IsolatedView) -> io::Result<()> {
+    // Before the host socket is out of sight.
+    let binder = request_fd(&["binder", &uid.to_string()])?;
+    crate::natives::binder::set_isolated(binder);
+    // SAFETY: the process is single-threaded here (no other thread reads the environment).
+    unsafe {
+        env::remove_var(HOST_SOCKET_ENV);
+        for (var, ..) in PROXIED {
+            env::remove_var(var);
+        }
+    }
+    // SAFETY: unshare(2) of the mount namespace; single-threaded.
+    if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    mounts::isolate(root, view)?;
+    // Its own PID namespace's: the app's processes are not in it.
+    mounts::proc(root)?;
+    mounts::pivot(root)?;
+    // SAFETY: prctl(2) with integer arguments.
+    unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 1) };
+    mounts::lock()?;
+    // SAFETY: setsid(2) and prctl(2) take no pointers.
+    unsafe {
+        libc::setsid();
+        libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+    }
+    net::leave()?;
+    close_dir_fds();
+    drop_capabilities()?;
+    syscalls::install()
+}
+
+/// Drops every capability the process holds in its user namespace (all of them, as the
+/// namespace's creator), as an Android app process has none: they would let it pass file
+/// permissions in the view (list the unlisted `/home`, `mounts::View::unlisted`).
+fn drop_capabilities() -> io::Result<()> {
+    #[repr(C)]
+    struct Header {
+        version: u32,
+        pid: libc::c_int,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Data {
+        effective: u32,
+        permitted: u32,
+        inheritable: u32,
+    }
+    // _LINUX_CAPABILITY_VERSION_3: two `Data`, for capabilities 0-31 and 32-63.
+    let header = Header {
+        version: 0x2008_0522,
+        pid: 0,
+    };
+    let none = [Data {
+        effective: 0,
+        permitted: 0,
+        inheritable: 0,
+    }; 2];
+    // SAFETY: capset(2) of this process with a version 3 header and two data structs.
+    match unsafe { libc::syscall(libc::SYS_capset, &header, none.as_ptr()) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// Closes inherited descriptors of directories: one opened on the host's tree would lead
+/// out of the view.
+fn close_dir_fds() {
+    let fds: Vec<i32> = fs::read_dir("/proc/self/fd")
+        .map(|d| {
+            d.flatten()
+                .filter_map(|e| e.file_name().to_str()?.parse().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    for fd in fds.into_iter().filter(|&fd| fd > 2) {
+        // SAFETY: fstat(2) into a zeroed stat; a closed fd just fails.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(fd, &mut st) } == 0 && st.st_mode & libc::S_IFMT == libc::S_IFDIR {
+            // SAFETY: closing a descriptor nothing in this process uses yet.
+            unsafe { libc::close(fd) };
+        }
+    }
+}

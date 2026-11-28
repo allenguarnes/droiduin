@@ -25,6 +25,8 @@
 //! - `aot.first`: the `<id>` whose first run mapped the shared base archive instead of
 //!   recording, so the next launch records.
 //! - `aot.log`: the last creation's output.
+//! - `aot-new/`: where the creation, confined (`crate::sandbox::confine`), writes the cache
+//!   before it is moved into place; the creation reads the rest of the app dir only.
 //!
 //! Lifecycle: a launch maps the cache when it exists. The first launch without it (for this
 //! `<id>`: a new install, an update of the app, the framework or the JDK) maps the shared
@@ -84,6 +86,9 @@ pub(crate) mod base;
 
 /// Prefix of the cache's file name, `aot-<id>.aot`.
 const CACHE_PREFIX: &str = "aot-";
+
+/// Where the creation writes the cache, in the app dir (see [`AotCache::create`]).
+const CREATION_DIR: &str = "aot-new";
 
 /// The training data of a recording run, written by its VM (see the module docs).
 pub(crate) const TRAINING_DATA: &str = "aot.aotconf";
@@ -319,16 +324,22 @@ impl AotCache {
         let path = self
             .path()
             .ok_or("cannot identify the JDK or the class path")?;
-        let tmp = path.with_extension("aot.tmp");
+        // Made in a dir of its own, the only one the creation writes, and moved into place
+        // only as a regular file: a creation the training data took over could otherwise
+        // write the rest of the app dir (its signers, its component index).
+        let out = self.file(CREATION_DIR);
+        let _ = fs::remove_dir_all(&out);
+        fs::create_dir(&out)?;
+        let tmp = out.join(path.file_name().unwrap_or_default());
         let t0 = Instant::now();
         // SAFETY: plain libc call; lowers this process's priority, which java inherits.
         unsafe { libc::nice(10) };
         // Confined (`sandbox::confine`): the training data is the app's VM's, which the app
         // can write, and HotSpot maps it as metadata it trusts.
-        let mut ro = vec![self.java_home.clone()];
+        let mut ro = vec![self.java_home.clone(), self.app_dir.clone()];
         ro.extend(env::split_paths(&self.class_path).filter(|p| !p.starts_with(&self.app_dir)));
         let java = self.java_home.join("bin/java");
-        let status = confine::command(&java, &ro, std::slice::from_ref(&self.app_dir))?
+        let status = confine::command(&java, &ro, std::slice::from_ref(&out))?
             .env_remove("JDK_JAVA_OPTIONS")
             .arg("-XX:AOTMode=create")
             .arg(format!("-XX:AOTConfiguration={}", config.display()))
@@ -340,9 +351,10 @@ impl AotCache {
             .status();
         let _ = fs::remove_file(&config);
         let _ = fs::remove_file(self.file("aot.recorded"));
-        let created = status.as_ref().is_ok_and(|s| s.success()) && tmp.is_file();
+        let regular = fs::symlink_metadata(&tmp).is_ok_and(|m| m.file_type().is_file());
+        let created = status.as_ref().is_ok_and(|s| s.success()) && regular;
         if !created || self.path().as_ref() != Some(&path) {
-            let _ = fs::remove_file(&tmp);
+            let _ = fs::remove_dir_all(&out);
             if !created {
                 let name = path.file_name().unwrap_or_default();
                 fs::write(self.file("aot.failed"), name.as_encoded_bytes())?;
@@ -351,6 +363,7 @@ impl AotCache {
             return Err("the JDK, class path or app changed during the creation".into());
         }
         fs::rename(&tmp, &path)?;
+        let _ = fs::remove_dir_all(&out);
         match headless {
             true => fs::write(self.file("aot.headless"), "")?,
             false => drop(fs::remove_file(self.file("aot.headless"))),
