@@ -238,7 +238,11 @@ impl Replayer {
         let outer_software = self.software;
         self.software |= software;
         let result = if software {
-            match surfaces::raster_n32_premul((w, h)) {
+            match surfaces::raster(
+                &skia_safe::ImageInfo::new_n32_premul((w, h), None),
+                None,
+                Some(&crate::natives::graphics::surface_props()),
+            ) {
                 Some(mut surface) => self
                     .run_nested(frame, node, surface.canvas())
                     .map(|()| surface.image_snapshot()),
@@ -260,7 +264,7 @@ impl Replayer {
                     BitDepth::U8,
                     // Required; untagged colors and bitmaps are sRGB, so nothing converts.
                     ColorSpace::new_srgb(),
-                    None,
+                    crate::natives::graphics::surface_props(),
                 )
                 .ok_or(super::reader::Bad)
             })

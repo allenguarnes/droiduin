@@ -20,6 +20,7 @@ use smithay_client_toolkit::shm::{
 use wayland_client::protocol::{wl_shm, wl_surface::WlSurface};
 
 use super::Backend;
+use crate::natives::graphics::surface_props;
 
 /// The raster [`Backend`]: one [`Swapchain`] per window.
 pub(super) struct Raster {
@@ -244,7 +245,7 @@ fn wrap(pool: &mut SlotPool, buffer: &Buffer, size: ISize) -> io::Result<Surface
     let info = ImageInfo::new(size, ColorType::BGRA8888, AlphaType::Premul, None);
     // Works for held buffers too (needed by `rewrap`); we only draw into free ones.
     let pixels = pool.raw_data_mut(&buffer.slot());
-    let borrowed = surfaces::wrap_pixels(&info, pixels, None, None)
+    let borrowed = surfaces::wrap_pixels(&info, pixels, None, Some(&surface_props()))
         .ok_or_else(|| io::Error::other("skia rejected shm buffer"))?;
     // SAFETY: the surface points into the pool's mmap, which stays valid until the pool is
     // resized (`acquire` rewraps on any `len` change) or dropped (slots drop first, see
