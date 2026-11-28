@@ -136,7 +136,7 @@ OVERLAY_APK=$FID/overlay/r36-overlay.apk
 overlay_build() {
     if [ ! -f "$OVERLAY_APK" ] || [ tests/fidelity/overlay/gen.py -nt "$OVERLAY_APK" ] \
         || [ tests/fidelity/overlay/build.sh -nt "$OVERLAY_APK" ]; then
-        adb pull /system/framework/framework-res.apk "$FID/framework-res-r1.apk" > /dev/null
+        adb pull -q /system/framework/framework-res.apk "$FID/framework-res-r1.apk" > /dev/null
         sh tests/fidelity/overlay/build.sh "$FID/framework-res-r1.apk" > "$FID/overlay-build.log" 2>&1 ||
             { echo "emulator.sh: overlay build failed; see $FID/overlay-build.log" >&2; exit 1; }
     fi

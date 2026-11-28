@@ -21,8 +21,10 @@ or `?androidprv:attr/name` for private attrs, private XML attributes in the prv 
 r1 doesn't have becomes a resource of the overlay's own, defined as in r36 (and so on for
 what that references); attrs among them are set by the overlay's theme styles as in r36.
 Style items and XML attributes for attrs r1 doesn't define, which nothing carried reads,
-are dropped (r1's code doesn't read them either), as is an XML file that still references
-something neither side can provide (r1's file stays). REPORT lists each.
+are dropped (r1's code doesn't read them either). A file stays r1's when it references
+something neither side can provide, an own attr no style sets, or an own file that stays
+r1's, and a layout does when it uses a view class no r1 layout uses (r1's code may lack it:
+r36's notification templates include a NotificationCloseButton). REPORT lists each.
 """
 
 import os
@@ -150,8 +152,9 @@ def load_files(res):
 
 
 class Overlay:
-    def __init__(self, ref, r36_values, r36_files, r36_attrs):
+    def __init__(self, ref, r36_values, r36_files, r36_attrs, r1_view_tags):
         self.ref = ref
+        self.view_tags = r1_view_tags
         self.values = r36_values
         self.files = r36_files
         self.attrs = r36_attrs
@@ -162,8 +165,8 @@ class Overlay:
         self.pending = []  # (style element out, attr, value, where): attr r1 lacks
         self.dropped = {}  # reason -> [where]
         self.local_ids = set()
-        self.attr_uses = set()  # own attrs the file being rewritten reads
-        self.file_attrs = {}  # (dir, file name) -> own attrs it reads
+        self.uses = set()  # own resources the file being rewritten references
+        self.file_uses = {}  # (dir, file name) -> own resources it references
         self.themed = set()  # own attrs some style sets
 
     def drop(self, reason, where):
@@ -200,8 +203,8 @@ class Overlay:
             self.local_ids.add(name)
             return f"@+id/{name}"
         r = self.ref_to(t, name)
-        if r is not None and sigil == "?" and ("attr", name) in self.local:
-            self.attr_uses.add(name)
+        if (t, name) in self.local:
+            self.uses.add((t, name))
         return None if r is None else sigil + r
 
     def style_parent(self, el):
@@ -246,7 +249,12 @@ class Overlay:
     def xml_file(self, src, where):
         """A rewritten XML file, or None if it references something defined nowhere."""
         tree = ET.parse(src)
-        self.attr_uses = set()
+        self.uses = set()
+        if where.startswith("layout"):
+            new = {el.tag for el in tree.getroot().iter()} - self.view_tags
+            if new:
+                self.drop(f"whole file kept as r1's: views r1's layouts never use ({', '.join(sorted(new))})", where)
+                return None
         for el in tree.getroot().iter():
             for k in list(el.attrib):
                 v = el.attrib.pop(k)
@@ -278,7 +286,7 @@ class Overlay:
             out = self.xml_file(src, f"{d}/{base}") if src.endswith(".xml") else src
             if out is not None:
                 self.files_out[(d, base)] = out
-                self.file_attrs[(d, base)] = self.attr_uses
+                self.file_uses[(d, base)] = self.uses
 
     def close(self):
         """Adds the overlay's own resources and the style items for its own attrs."""
@@ -311,11 +319,19 @@ class Overlay:
                 break
         for _, attr, _, where in self.pending:
             self.drop(f"style item {attr}: attr not in r1, read by nothing carried", where)
-        for key, attrs in self.file_attrs.items():
-            unset = attrs - self.themed
-            if unset:
+        # A file stays only if every own resource it references does (an own attr: if a style
+        # sets it); dropping one can drop others.
+        while True:
+            produced = {(d.split("-")[0], f.split(".")[0]) for d, f in self.files_out}
+            have = {("attr", a) for a in self.themed} | {
+                k for k in self.local if k[0] != "attr" and (k not in self.files or k in produced)}
+            bad = [k for k, uses in self.file_uses.items() if k in self.files_out and uses - have]
+            if not bad:
+                break
+            for key in bad:
                 del self.files_out[key]
-                self.drop(f"whole file kept as r1's: reads {', '.join(sorted(unset))}, which no style sets on r1", "/".join(key))
+                missing = ", ".join(sorted(f"{t}/{n}" for t, n in self.file_uses[key] - have))
+                self.drop(f"whole file kept as r1's: needs {missing}, which r1 can't have", "/".join(key))
 
     def write(self, out_res):
         for d, els in self.values_out.items():
@@ -340,7 +356,14 @@ class Overlay:
 def main():
     r1_res, r36_res, ref_dump, out_res, report = sys.argv[1:6]
     r36v, r36f = load_values(r36_res), load_files(r36_res)
-    ov = Overlay(load_ref(ref_dump), r36v, r36f, load_attrs(r36_res))
+    r1_view_tags = {
+        el.tag
+        for paths in load_files(r1_res).values()
+        for d, path in paths.items()
+        if d.startswith("layout")
+        for el in ET.parse(path).getroot().iter()
+    }
+    ov = Overlay(load_ref(ref_dump), r36v, r36f, load_attrs(r36_res), r1_view_tags)
     ET.register_namespace("android", ANDROID_NS)
     ET.register_namespace("androidprv", PRV_NS)
 
