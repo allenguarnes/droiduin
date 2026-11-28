@@ -335,7 +335,8 @@ if [ $code -ne 10 ] || [ "$got" != "$want" ]; then
     exit 1
 fi
 
-# Process.killProcess(myPid()) ends the process at once, as SIGKILL does (status 137). Before
+# Process.killProcess(myPid()) ends the process at once, as SIGKILL does (status 137), and,
+# the app's own choice, the app's exit is clean (0): Android shows no crash for it. Before
 # that, the run reads back the component state the first run set (kept across runs).
 set +e
 kill=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
@@ -343,8 +344,10 @@ kill=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framewor
 code=$?
 set -e
 got=$(echo "$kill" | grep '^D/System: ')
-if [ $code -ne 137 ] || [ "$got" != 'D/System: killing myself stored=1' ]; then
-    echo "FAIL: killProcess: exit $code (want 137), log:" >&2
+if [ $code -ne 0 ] || [ "$got" != 'D/System: killing myself stored=1' ] ||
+    ! echo "$kill" | grep -q '^I/droiduin: process com.example.system (pid [0-9]*) exited with 137$' ||
+    ! grep -qx 'status 0' "$root/data/data/com.example.system/.droiduin_exit"; then
+    echo "FAIL: killProcess: exit $code (want 0, the process 137), log:" >&2
     echo "$kill" >&2
     exit 1
 fi
@@ -453,8 +456,8 @@ set +e
 wait $app
 code=$?
 set -e
-if [ $code -ne 137 ] || ! grep -q '^I/Permissions: Device identity changed; stopping the app$' "$out"; then
-    echo "FAIL: identity change: exit $code (want 137), log:" >&2
+if [ $code -ne 0 ] || ! grep -q '^I/Permissions: Device identity changed; stopping the app$' "$out"; then
+    echo "FAIL: identity change: exit $code (want 0: the app ends itself, no crash), log:" >&2
     cat "$out" >&2
     exit 1
 fi

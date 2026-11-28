@@ -11,7 +11,9 @@ import java.io.IOException;
 /**
  * Ends as {@code files/mode} in its data dir says, for the hub's launch states test:
  * {@code crash} throws on start; {@code hang} blocks its main thread for good half a second
- * after starting (logging {@code D/Exits: hanging}); a number of milliseconds finishes after
+ * after starting (logging {@code D/Exits: hanging}); {@code kill} kills its own process
+ * ({@code Process.killProcess(myPid())}, as apps' Exit buttons do) once it shows; a number of
+ * milliseconds finishes after
  * that long (a clean exit); without the file it stays up. It first logs a debug and a warning
  * line with fake credentials in them, for the log tests (tests/framework/install.sh).
  */
@@ -33,6 +35,9 @@ public class MainActivity extends Activity {
                 android.util.Log.d("Exits", "hanging");
                 android.os.SystemClock.sleep(Long.MAX_VALUE);
             }, 500);
+        } else if (mode.equals("kill")) {
+            new Handler(getMainLooper()).postDelayed(
+                    () -> android.os.Process.killProcess(android.os.Process.myPid()), 1500);
         } else if (!mode.isEmpty()) {
             new Handler(getMainLooper()).postDelayed(this::finish, Long.parseLong(mode));
         }

@@ -154,7 +154,9 @@ fi
 status=0
 out=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
     -J-Ddroiduin.headless=1 -J-Dndk.exit=1 tests/apks/ndk/build/ndk.apk 2>&1) || status=$?
-if [ "$status" != 3 ] || ! echo "$out" | grep -qxF 'D/Ndk: exit handler arg 7 env 0' ||
+# The app's own System.exit(3): the process's status, but the app's exit is clean (0).
+if [ "$status" != 0 ] || ! echo "$out" | grep -q '^I/droiduin: process .* exited with 3$' ||
+    ! echo "$out" | grep -qxF 'D/Ndk: exit handler arg 7 env 0' ||
     ! echo "$out" | grep -qxF 'D/Ndk: virtual thread 0'; then
     echo "FAIL: exit handler at System.exit: status $status, output:" >&2
     echo "$out" >&2

@@ -32,7 +32,9 @@ import java.util.concurrent.atomic.AtomicLong;
  * every call in flight fails and every proxy dies, as on Android when its system server
  * dies; the connection is then opened again (soon, backing off if the broker keeps ending)
  * and what this process had registered is registered again
- * ({@link ServiceManager#reregister}, {@code droiduin.app.AmClient.reconnected}).
+ * ({@link ServiceManager#reregister}, {@code droiduin.app.AmClient.reconnected}). When it
+ * can't be opened again, {@code droiduin.app.AmClient.unreachable} lets the process go once
+ * idle.
  */
 final class BinderTransport {
     // crates/system/src/protocol.rs
@@ -189,8 +191,11 @@ final class BinderTransport {
             try {
                 Thread.sleep(delay);
                 get();
-            } catch (InterruptedException | RemoteException e) {
+            } catch (InterruptedException e) {
+                // Not asked to.
+            } catch (RemoteException e) {
                 android.util.Log.w("Binder", "Not connected to droiduin-system again: " + e);
+                droiduin.app.AmClient.unreachable();
             }
         }, "Binder:reconnect");
         t.setDaemon(true);
