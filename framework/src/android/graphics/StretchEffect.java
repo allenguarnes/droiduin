@@ -25,6 +25,7 @@ package android.graphics;
  * ({@link #renderEffect}) over the node.
  */
 final class StretchEffect {
+    /** hwui's stretch shader without its {@code main}, which {@link #shader} adds. */
     private static final String STRETCH_SHADER = """
             uniform shader uContentTexture;
 
@@ -102,86 +103,47 @@ final class StretchEffect {
                 float stretchIntensity = (-overscroll) * posBasedVariation;
                 return viewportDimension - (distanceStretched - (offsetPos / (1. + stretchIntensity)));
             }
+            """;
 
-            // Prefer usage of return values over out parameters as it enables
-            // SKSL to properly inline method calls and works around potential GPU
-            // driver issues on Wembly. See b/182566543 for details
-            float computeOverscroll(
-                float inPos,
-                float overscroll,
-                float uStretchAffectedDist,
-                float uInverseStretchAffectedDist,
-                float distanceStretched,
-                float distanceDiff,
-                float interpolationStrength,
-                float viewportDimension
-            ) {
-              if (overscroll > 0) {
-                if (inPos <= uStretchAffectedDist) {
-                    return computeOverscrollStart(
-                      inPos,
-                      overscroll,
-                      uStretchAffectedDist,
-                      uInverseStretchAffectedDist,
-                      distanceStretched,
-                      interpolationStrength
-                    );
-                } else {
-                    return distanceDiff + inPos;
+    /**
+     * hwui's {@code computeOverscroll} for one axis ({@code X} or {@code Y}), whose overscroll
+     * has the sign {@code sign}. hwui branches on the overscroll's sign in the shader; Skia's
+     * raster pipeline runs both sides of every branch under masks, which made a stretched list
+     * cost about 20 ms per frame on the CPU. The sign is the same for every pixel, so it picks
+     * the shader here instead, and the per-pixel choice is a select: each pixel gets the result
+     * of the same arithmetic as in hwui's shader.
+     */
+    private static String axis(char a, int sign) {
+        String in = a == 'X' ? "inU" : "inV";
+        String dim = a == 'X' ? "viewportWidth" : "viewportHeight";
+        if (sign > 0) {
+            return in + " <= uStretchAffectedDist" + a + " ? computeOverscrollStart(" + in
+                    + ", uOverscroll" + a + ", uStretchAffectedDist" + a
+                    + ", uInverseDistanceStretched" + a + ", uDistanceStretched" + a
+                    + ", uInterpolationStrength) : uDistDiff" + a + " + " + in;
+        }
+        if (sign < 0) {
+            String reverse = "(" + dim + " - uStretchAffectedDist" + a + ")";
+            return in + " >= " + reverse + " ? computeOverscrollEnd(" + in + ", uOverscroll" + a
+                    + ", " + reverse + ", uStretchAffectedDist" + a
+                    + ", uInverseDistanceStretched" + a + ", uDistanceStretched" + a
+                    + ", uInterpolationStrength, " + dim + ") : -uDistDiff" + a + " + " + in;
+        }
+        return in;
+    }
+
+    /** The shader for overscrolls of signs {@code signX} and {@code signY}. */
+    private static String shader(int signX, int signY) {
+        return STRETCH_SHADER + """
+                vec4 main(vec2 coord) {
+                    float inU = coord.x + uScrollX;
+                    float inV = coord.y + uScrollY;
+                    float outU = %s;
+                    float outV = %s;
+                    return uContentTexture.eval(vec2(outU, outV));
                 }
-              } else if (overscroll < 0) {
-                float stretchAffectedDist = viewportDimension - uStretchAffectedDist;
-                if (inPos >= stretchAffectedDist) {
-                    return computeOverscrollEnd(
-                      inPos,
-                      overscroll,
-                      stretchAffectedDist,
-                      uStretchAffectedDist,
-                      uInverseStretchAffectedDist,
-                      distanceStretched,
-                      interpolationStrength,
-                      viewportDimension
-                    );
-                } else {
-                    return -distanceDiff + inPos;
-                }
-              } else {
-                return inPos;
-              }
-            }
-
-            vec4 main(vec2 coord) {
-                float inU = coord.x;
-                float inV = coord.y;
-                float outU;
-                float outV;
-
-                inU += uScrollX;
-                inV += uScrollY;
-                outU = computeOverscroll(
-                    inU,
-                    uOverscrollX,
-                    uStretchAffectedDistX,
-                    uInverseDistanceStretchedX,
-                    uDistanceStretchedX,
-                    uDistDiffX,
-                    uInterpolationStrength,
-                    viewportWidth
-                );
-                outV = computeOverscroll(
-                    inV,
-                    uOverscrollY,
-                    uStretchAffectedDistY,
-                    uInverseDistanceStretchedY,
-                    uDistanceStretchedY,
-                    uDistDiffY,
-                    uInterpolationStrength,
-                    viewportHeight
-                );
-                coord.x = outU;
-                coord.y = outV;
-                return uContentTexture.eval(coord);
-            }""";
+                """.formatted(axis('X', signX), axis('Y', signY));
+    }
 
     private static final float INTERPOLATION_STRENGTH_VALUE = 0.7f;
     private static final String CONTENT_TEXTURE = "uContentTexture";
@@ -194,13 +156,18 @@ final class StretchEffect {
     // cut-off.
     private static final float NON_ZERO_EPSILON = 0.00004f;
 
-    /** Compiled once, on the first stretch shown. */
-    private static RuntimeShader sShader;
+    /** By the signs of the overscrolls, X major ({@link #sign}); each compiled on first use. */
+    private static final RuntimeShader[] sShaders = new RuntimeShader[9];
 
     private float mStretchDirectionX;
     private float mStretchDirectionY;
     private float mMaxStretchAmountX;
     private float mMaxStretchAmountY;
+
+    /** -1, 0 or 1 as the stretch shader's {@code overscroll < 0} and {@code > 0} hold. */
+    private static int sign(float overscroll) {
+        return overscroll > 0 ? 1 : overscroll < 0 ? -1 : 0;
+    }
 
     private static boolean isZero(float value) {
         return Math.abs(value) <= NON_ZERO_EPSILON;
@@ -251,9 +218,11 @@ final class StretchEffect {
         float diffX = distanceStretchedX - width;
         float diffY = distanceStretchedY - height;
 
-        RuntimeShader s = sShader;
+        int signX = sign(normOverScrollDistX), signY = sign(normOverScrollDistY);
+        int variant = (signX + 1) * 3 + signY + 1;
+        RuntimeShader s = sShaders[variant];
         if (s == null) {
-            s = sShader = new RuntimeShader(STRETCH_SHADER);
+            s = sShaders[variant] = new RuntimeShader(shader(signX, signY));
         }
         s.setFloatUniform("uInterpolationStrength", INTERPOLATION_STRENGTH_VALUE);
         s.setFloatUniform("uStretchAffectedDistX", width);
