@@ -148,6 +148,7 @@ impl Broker {
         }
         let payload = self.am_payload(caller.conn, frame, at, &[], fds)?;
         self.am_grant_intent(caller, &package, &intent);
+        self.am.packages.interacted(&package, &caller.package);
         let mut head = Writer::new();
         head.string(Some(&class));
         self.am_schedule_for(
@@ -242,6 +243,7 @@ impl Broker {
         };
         self.am_hold(connection);
         self.am_grant_intent(caller, &package, &intent);
+        self.am.packages.interacted(&package, &caller.package);
         let restart = (flags & BIND_AUTO_CREATE != 0).then(|| self.am_copy(&payload));
         let id = self.am.bindings.insert(Binding {
             client: caller.conn,

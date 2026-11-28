@@ -8,7 +8,12 @@
 //! `QUERY_ALL_PACKAGES`. Otherwise it sees the packages its `<queries>` names, those with a
 //! component matching one of its `<queries><intent>`s or a provider with one of its
 //! `<queries><provider>` authorities, those it installed and the one that installed it
-//! (the installer in `packages.list`), and the force-queryable system packages.
+//! (the installer in `packages.list`), the force-queryable system packages, and the packages
+//! that interacted with it: started or bound one of its services, used one of its providers,
+//! or started one of its activities (AOSP `AppsFilterImpl.grantImplicitAccess`, from the
+//! activity manager's calls). The broker records those in the prefix's `queryable` file
+//! ([`interacted`], [`record`]), one `<recipient>\t<visible>` line each, and starts it anew
+//! when it starts, as a reboot forgets Android's.
 //!
 //! Force-queryable follows AOSP `AppsFilterImpl.addPackageInternal`: a system package whose
 //! manifest says `<application android:forceQueryable="true">` is visible to every app (as
@@ -19,9 +24,14 @@
 //!
 //! Spec: <https://developer.android.com/training/package-visibility>; AOSP
 //! `AppsFilterImpl.shouldFilterApplication` and `AppsFilterUtils.canQueryViaComponents`. Not
-//! here: packages that interact with the app (a bound service's client, a provider's caller).
+//! here: interactions the activity manager doesn't see (an input method's client, URI grants).
 
-use std::borrow::Borrow;
+use std::{
+    borrow::Borrow,
+    fs,
+    io::{self, Write as _},
+    path::Path,
+};
 
 use prefix::microg;
 
@@ -40,6 +50,27 @@ pub struct Viewer<'a> {
     /// Who installed it (`packages.list`).
     pub installer: Option<&'a str>,
     pub index: &'a Index,
+    /// The packages that interacted with it ([`interacted`]).
+    pub interacted: &'a [String],
+}
+
+/// The packages that interacted with `recipient`, from the `queryable` file at `path`.
+pub fn interacted(path: &Path, recipient: &str) -> Vec<String> {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    text.lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter(|(r, _)| *r == recipient)
+        .map(|(_, v)| v.to_owned())
+        .collect()
+}
+
+/// Records in the `queryable` file at `path` that `visible` interacted with `recipient`.
+pub fn record(path: &Path, recipient: &str, visible: &str) -> io::Result<()> {
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?
+        .write_all(format!("{recipient}\t{visible}\n").as_bytes())
 }
 
 /// Whether `from` sees package `to`, installed by `installer`, whose index `index` gives
@@ -55,6 +86,7 @@ pub fn sees<I: Borrow<Index>>(
         || (q.target_sdk != 0 && q.target_sdk < FILTERED_FROM_SDK)
         || q.uses.iter().any(|u| u == QUERY_ALL_PACKAGES)
         || q.queries.iter().any(|p| p == to)
+        || from.interacted.iter().any(|p| p == to)
         || installer == Some(from.name)
         || from.installer == Some(to)
     {
@@ -106,6 +138,7 @@ mod tests {
             name: APP,
             installer: None,
             index,
+            interacted: &[],
         }
     }
 
@@ -184,6 +217,23 @@ mod tests {
             Some("com.example.store"),
             never
         ));
+        // A package that bound or started one of its components.
+        let caller = ["com.example.caller".to_owned()];
+        v.interacted = &caller;
+        assert!(sees(&v, "com.example.caller", None, never));
+        assert!(!sees(&v, "com.example.unrelated", None, never));
+    }
+
+    #[test]
+    fn interactions_are_recorded_per_recipient() {
+        let dir = std::env::temp_dir().join(format!("droiduin-queryable-{}", std::process::id()));
+        let _ = fs::remove_file(&dir);
+        record(&dir, "a", "b").unwrap();
+        record(&dir, "c", "d").unwrap();
+        record(&dir, "a", "e").unwrap();
+        assert_eq!(interacted(&dir, "a"), ["b", "e"]);
+        assert!(interacted(&dir, "b").is_empty());
+        fs::remove_file(&dir).unwrap();
     }
 
     #[test]

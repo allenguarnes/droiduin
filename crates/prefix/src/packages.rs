@@ -150,7 +150,8 @@ fn parse(text: &str) -> Vec<Package> {
         .collect()
 }
 
-fn format(packages: &[Package]) -> String {
+/// `packages` in the registry's format.
+pub fn format(packages: &[Package]) -> String {
     let mut out = String::new();
     for p in packages {
         let fields = [

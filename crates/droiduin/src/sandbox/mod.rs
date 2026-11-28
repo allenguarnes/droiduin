@@ -5,7 +5,8 @@
 //! - `droiduin sandbox-host` ([`host`]), started first and outside everything: it owns the
 //!   real bus connections behind the D-Bus filter (`crate::dbus_proxy`), and does on the
 //!   app's behalf, checked, the few things that need the host: writing settings and
-//!   permission answers (the prefix's `data/system` is read-only inside), desktop entries,
+//!   permission answers (the prefix's `data/system` is the app's own read-only view inside,
+//!   [`system_view`], which the host keeps current), desktop entries,
 //!   opening a URI or the hub. It stops the app when a permission the sandbox was built
 //!   from is taken back.
 //! - the `run` process itself, which enters a new user, mount and PID namespace, builds the
@@ -69,6 +70,7 @@ mod host;
 mod mounts;
 pub(crate) mod net;
 pub(crate) mod paths;
+mod system_view;
 
 use std::{
     env, fs,
@@ -137,9 +139,6 @@ pub(crate) struct Setup<'a> {
     pub framework: &'a Path,
     /// The app's Android user name (`u0_a<n>`), which `/etc/passwd` gives its uid.
     pub user: &'a str,
-    /// App dirs of the installed packages the app sees (`crate::visibility`), bound in
-    /// read-only.
-    pub packages: Vec<PathBuf>,
     /// The VM options, for the host's openers (`droiduin.xdg_open`, `droiduin.hub`,
     /// `droiduin.desktop_settings`) and paths they name.
     pub vm_opts: &'a [String],
@@ -258,7 +257,7 @@ const PACKAGE: &str = "pkg:";
 /// Asks the waiting `run` of sandboxed `package` from `prefix` to bind the app dir of
 /// installed package `other` in, read-only, at its own path (it became visible to the app).
 /// Nothing to do when no sandboxed run answers.
-pub(crate) fn attach_package(prefix: &Path, package: &str, other: &str) -> io::Result<()> {
+fn attach_package(prefix: &Path, package: &str, other: &str) -> io::Result<()> {
     match send(
         &attach_socket(prefix, package),
         &[format!("{PACKAGE}{other}")],
@@ -413,7 +412,7 @@ impl Sandbox {
             );
         }
         if self.full_access {
-            let view = self.view(&setup, false);
+            let view = self.view(&setup, false, Vec::new());
             let result = mounts::unshare_user(libc::CLONE_NEWNS)
                 .and_then(|()| mounts::build(&view))
                 .and_then(|()| mounts::pivot(&view.root));
@@ -440,7 +439,9 @@ impl Sandbox {
         }
     }
 
-    fn view(&self, setup: &Setup, sandboxed: bool) -> mounts::View {
+    /// The view; sandboxed, `packages` are the app dirs of the packages the app sees, bound in
+    /// read-only.
+    fn view(&self, setup: &Setup, sandboxed: bool, packages: Vec<PathBuf>) -> mounts::View {
         let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
         let p = &self.prefix;
         let mut ro = setup.ro.clone();
@@ -460,7 +461,7 @@ impl Sandbox {
                 outputs.push(dir.to_owned());
             }
         }
-        ro.extend(["system", "bin", "components/cef", "data/system"].map(|d| p.join(d)));
+        ro.extend(["system", "bin", "components/cef"].map(|d| p.join(d)));
         if let Ok(exe) = env::current_exe()
             && let Some(dir) = exe.parent()
         {
@@ -525,10 +526,8 @@ impl Sandbox {
             ro,
             rw,
             shared: sandboxed.then(|| self.run_dir.join("docs")),
-            packages: match sandboxed {
-                true => setup.packages.clone(),
-                false => Vec::new(),
-            },
+            packages,
+            system: sandboxed.then(|| system_view::dir(&self.run_dir)),
             storage: self.storage(),
             elsewhere: self.elsewhere(setup, sandboxed, &home),
             unlisted: match sandboxed {
@@ -630,12 +629,14 @@ impl Sandbox {
     /// See the module docs. Returns in app processes only.
     fn sandbox(&self, setup: &Setup) -> io::Result<Role> {
         let t0 = std::time::Instant::now();
-        let view = self.view(setup, true);
-        fs::create_dir_all(&view.root)?;
-        // Bound read-only even when missing (a new prefix), so files the host process writes
-        // there later (settings, the media codec cache) show inside.
-        fs::create_dir_all(self.prefix.join("data/system"))?;
         self.prepare_run_dir()?;
+        let prefix = Prefix {
+            root: self.prefix.clone(),
+        };
+        let seen = system_view::write(&prefix, &self.package, &system_view::dir(&self.run_dir))?;
+        let packages = seen.iter().map(|p| prefix.app_dir(&p.name)).collect();
+        let view = self.view(setup, true, packages);
+        fs::create_dir_all(&view.root)?;
         self.write_accounts(setup.user)?;
         self.write_network_files()?;
         self.start_host(setup)?;

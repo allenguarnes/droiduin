@@ -36,7 +36,8 @@ use crate::broker::{Broker, Id, Refusal};
 const GRANT_READ: u32 = 1;
 const GRANT_WRITE: u32 = 2;
 const GRANT_PREFIX: u32 = 0x80;
-/// Most grants the broker keeps (the oldest go first).
+/// Most grants the broker keeps from one granting uid (its oldest go first), so no app can
+/// push out the grants other apps made.
 const GRANTS_MAX: usize = 4096;
 
 /// A client waiting for a provider's binder.
@@ -62,6 +63,8 @@ pub(crate) struct Ref {
 /// A URI permission one uid has.
 pub(crate) struct Grant {
     uid: u32,
+    /// The uid that granted it (AOSP `UriPermission.sourceUid`).
+    source: u32,
     uri: String,
     mode: u32,
     prefix: bool,
@@ -126,6 +129,7 @@ impl Broker {
                 return self.am_provider_status(caller, txn, RESULT_DENIED);
             }
         }
+        self.am.packages.interacted(&package, &caller.package);
         let cached = self.am.procs.get(&proc).and_then(|p| {
             p.conn?;
             p.providers.get(&authority).copied()
@@ -435,15 +439,16 @@ impl Broker {
         if has(target) {
             return true;
         }
-        if self.am.grants.len() >= GRANTS_MAX {
-            self.am.grants.remove(0);
-        }
-        self.am.grants.push(Grant {
-            uid: target,
-            uri: uri.to_owned(),
-            mode: access,
-            prefix,
-        });
+        push(
+            &mut self.am.grants,
+            Grant {
+                uid: target,
+                source: caller.uid,
+                uri: uri.to_owned(),
+                mode: access,
+                prefix,
+            },
+        );
         true
     }
 
@@ -459,14 +464,47 @@ impl Broker {
     }
 }
 
+/// Adds `grant`, first dropping its granter's oldest when that one has [`GRANTS_MAX`].
+fn push(grants: &mut Vec<Grant>, grant: Grant) {
+    let mut from_source = grants
+        .iter()
+        .enumerate()
+        .filter(|(_, g)| g.source == grant.source);
+    if let Some((oldest, _)) = from_source.next()
+        && from_source.count() + 1 >= GRANTS_MAX
+    {
+        grants.remove(oldest);
+    }
+    grants.push(grant);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn a_granter_at_its_cap_drops_only_its_own_oldest_grant() {
+        let grant = |source, n: usize| Grant {
+            uid: 10_003,
+            source,
+            uri: format!("content://a/{n}"),
+            mode: GRANT_READ,
+            prefix: false,
+        };
+        let mut grants = vec![grant(10_001, 0)];
+        for n in 0..GRANTS_MAX + 5 {
+            push(&mut grants, grant(10_002, n));
+        }
+        assert_eq!(grants.len(), GRANTS_MAX + 1);
+        assert_eq!(grants[0].source, 10_001, "another app's grant stays");
+        assert_eq!(grants[1].uri, "content://a/5");
+    }
+
+    #[test]
     fn grants_cover_their_uris() {
         let g = Grant {
             uid: 10001,
+            source: 10002,
             uri: "content://a/files/".into(),
             mode: GRANT_READ,
             prefix: true,

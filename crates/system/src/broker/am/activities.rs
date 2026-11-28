@@ -142,6 +142,7 @@ impl Broker {
         request_code: i32,
     ) {
         self.am_grant_intent(caller, package, intent);
+        self.am.packages.interacted(package, &caller.package);
         // The activity's process, as the app's own starts choose it.
         let packages = &self.am.packages;
         let key = packages

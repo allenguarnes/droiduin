@@ -51,26 +51,7 @@ pub(crate) fn render(
     let _ = fs::remove_dir_all(&stage);
     fs::create_dir(&stage)?;
     let result = (|| {
-        let exe = crate::self_exe()?;
-        let mut ro = vec![
-            jvm::find_java_home()?,
-            app_dir.to_owned(),
-            exe.parent().ok_or("no dir of this binary")?.to_owned(),
-        ];
-        ro.extend(with_link_targets(framework));
-        let out = confine::command(&exe, &ro, std::slice::from_ref(&stage))?
-            .arg("export-icons")
-            .arg(framework)
-            .arg(&apk)
-            .arg(&stage)
-            .stdin(Stdio::null())
-            .stderr(Stdio::inherit())
-            .output()?;
-        if !out.status.success() {
-            return Err(format!("rendering the icons failed ({})", out.status).into());
-        }
-        let [label, source]: [String; 2] =
-            serde_json::from_slice(&out.stdout).map_err(|e| format!("rendering the icons: {e}"))?;
+        let (label, source) = draw(framework, &apk, &stage)?;
         let take = |staged: &str, to: PathBuf| -> Result<()> {
             let png = own_png(&stage, &stage.join(staged))
                 .ok_or_else(|| format!("{staged}: no PNG drawn"))?;
@@ -101,6 +82,53 @@ pub(crate) fn render(
     })();
     let _ = fs::remove_dir_all(&stage);
     result
+}
+
+/// Draws `apk`'s icons into `stage` (an empty dir) in a confined `export-icons` that reads
+/// only the JDK, `framework`, this binary and `apk`'s dir; returns the resolved label and
+/// which icon was drawn.
+fn draw(framework: &Path, apk: &Path, stage: &Path) -> Result<(String, String)> {
+    let exe = crate::self_exe()?;
+    let mut ro = vec![
+        jvm::find_java_home()?,
+        apk.parent().ok_or("no dir of the APK")?.to_owned(),
+        exe.parent().ok_or("no dir of this binary")?.to_owned(),
+    ];
+    ro.extend(with_link_targets(framework));
+    let out = confine::command(&exe, &ro, &[stage.to_owned()])?
+        .arg("export-icons")
+        .arg(framework)
+        .arg(apk)
+        .arg(stage)
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()?;
+    if !out.status.success() {
+        return Err(format!("rendering the icons failed ({})", out.status).into());
+    }
+    let [label, source]: [String; 2] =
+        serde_json::from_slice(&out.stdout).map_err(|e| format!("rendering the icons: {e}"))?;
+    Ok((label, source))
+}
+
+/// For the install prompt (`crate::consent::install_app`): `apk`'s resolved label and its
+/// launcher icon as a PNG file in `stage` (none for a package that is no app), drawn as an
+/// install draws them ([`draw`]), from the APK before it is installed.
+pub(crate) fn preview(
+    framework: &Path,
+    apk: &Path,
+    stage: &Path,
+) -> Result<(String, Option<PathBuf>)> {
+    let _ = fs::remove_dir_all(stage);
+    fs::create_dir_all(stage)?;
+    let (label, _) = draw(framework, apk, stage)?;
+    let largest = desktop::ICON_SIZES.iter().max().copied().unwrap_or(256);
+    let icon = own_png(stage, &stage.join(icon_file(largest))).and_then(|png| {
+        let path = stage.join("icon.png");
+        fs::write(&path, png).ok()?;
+        Some(path)
+    });
+    Ok((label, icon))
 }
 
 /// `dir` and, for each symlink in it (a `--framework` dir of links), what it leads to.

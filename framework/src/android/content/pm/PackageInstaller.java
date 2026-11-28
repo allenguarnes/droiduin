@@ -25,8 +25,11 @@ import java.io.IOException;
  * the app's "Install other apps" switch on in the hub, the commit reports
  * {@link #STATUS_PENDING_USER_ACTION} with a confirmation intent (which opens that page)
  * and waits up to ten minutes for it, then installs or reports
- * {@link #STATUS_FAILURE_ABORTED}. The switch is the user's consent: there is no
- * per-install confirmation. A session may hold a base APK and its splits (or splits of an
+ * {@link #STATUS_FAILURE_ABORTED}. The switch is the master switch: a first install by the
+ * app (or one over a package another installer installed) also asks the user, outside the
+ * app (its name, icon and this app's name), and Cancel reports
+ * {@link #STATUS_FAILURE_ABORTED}; an update of a package the app installed doesn't ask, as
+ * Android 12+ allows without user action. A session may hold a base APK and its splits (or splits of an
  * installed package of the same version); one whose native code is for other ABIs only
  * reports {@link #STATUS_FAILURE_INCOMPATIBLE} ({@code INSTALL_FAILED_NO_MATCHING_ABIS}), as
  * on Android. Multi-package, staged and archive sessions are not
@@ -207,6 +210,7 @@ public class PackageInstaller {
         if (error != null) {
             int code = error.contains("signatures do not match") ? STATUS_FAILURE_CONFLICT
                     : error.contains("may not install") ? STATUS_FAILURE_BLOCKED
+                    : error.contains("the user cancelled") ? STATUS_FAILURE_ABORTED
                     : error.contains("(this device's ABI)") ? STATUS_FAILURE_INCOMPATIBLE
                     : STATUS_FAILURE;
             if (code == STATUS_FAILURE_INCOMPATIBLE) {

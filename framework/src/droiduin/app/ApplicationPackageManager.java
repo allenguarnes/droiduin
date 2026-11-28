@@ -921,7 +921,10 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
                 return new String[] {name};
             }
         }
-        return null;
+        // A caller the app has just come to see (it bound a service of the app's), which the
+        // list above may not show yet.
+        String caller = InstalledPackages.packageForUid(p0);
+        return caller != null ? new String[] {caller} : null;
     }
 
     /** The visible packages granted any of the permissions ({@link #checkPermission}). */

@@ -26,7 +26,7 @@ import java.util.Arrays;
  * ({@link AccountManager#addAccount} from the caller's activity, so the authenticator's own
  * screens show), and the account added becomes visible to the caller.
  */
-final class AccountChooser {
+public final class AccountChooser {
     private static final String TAG = "AccountChooser";
     /** The component {@link AccountManager#newChooseAccountIntent} names. */
     private static final String CLASS = "android.accounts.ChooseTypeAndAccountActivity";
@@ -123,6 +123,20 @@ final class AccountChooser {
                 }, null);
     }
 
+    /**
+     * Android's "grant credentials" prompt (AOSP {@code GrantCredentialsPermissionActivity}),
+     * shown outside the app, waiting for the user: whether the user let the app have account
+     * {@code name}'s (type {@code type}) tokens of {@code tokenType}, which the system then
+     * records.
+     */
+    public static boolean grantCredentials(String type, String name, String tokenType) {
+        try {
+            return nativeGrantCredentials(type, name, tokenType != null ? tokenType : "");
+        } catch (UnsatisfiedLinkError e) {
+            return false;
+        }
+    }
+
     /** Makes the account the user added visible to the app; whether it did. */
     private static boolean added(Account a) {
         try {
@@ -148,4 +162,7 @@ final class AccountChooser {
             String[] accounts);
 
     private static native boolean nativeAdded(String type, String name);
+
+    private static native boolean nativeGrantCredentials(String type, String name,
+            String tokenType);
 }

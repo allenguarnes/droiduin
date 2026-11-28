@@ -35,7 +35,7 @@ pub(crate) mod network;
 mod notifications;
 mod os;
 mod packages;
-mod permissions;
+pub(crate) mod permissions;
 mod pinned_shortcuts;
 mod playback;
 mod print;

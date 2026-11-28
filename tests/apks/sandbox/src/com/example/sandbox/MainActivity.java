@@ -24,7 +24,9 @@ import java.nio.charset.StandardCharsets;
  * the {@code leaks} extra it only logs (tag Leaks) what could name the host's user: its
  * environment, system properties, working directory, mounts and memory map (read from Java
  * and from native code), its own and the {@code android} package's paths, its class
- * loader, {@code /etc/passwd} and {@code /home}.
+ * loader, {@code /etc/passwd} and {@code /home}; and what {@code /data/system} tells it of
+ * other apps: its files, the packages {@code packages.list} names and the apps
+ * {@code permissions.toml} has tables for.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Sandbox";
@@ -297,6 +299,25 @@ public class MainActivity extends Activity {
     /** Logs what the app sees that could name the host's user (see the class docs). */
     private void leaks() {
         String tag = "Leaks";
+        String[] system = new File("/data/system").list();
+        if (system != null) {
+            java.util.Arrays.sort(system);
+            Log.d(tag, "system ls " + String.join(",", system));
+        }
+        for (String file : new String[] {"packages.list", "permissions.toml"}) {
+            try {
+                for (String line : java.nio.file.Files.readAllLines(
+                        java.nio.file.Paths.get("/data/system", file))) {
+                    if (file.equals("packages.list")) {
+                        Log.d(tag, "system package " + line.split("\t")[0]);
+                    } else if (line.startsWith("[app.")) {
+                        Log.d(tag, "system grants " + line);
+                    }
+                }
+            } catch (Exception e) {
+                Log.d(tag, "system " + file + " " + e);
+            }
+        }
         for (java.util.Map.Entry<String, String> e : new java.util.TreeMap<>(System.getenv())
                 .entrySet()) {
             Log.d(tag, "env " + e.getKey() + "=" + e.getValue());

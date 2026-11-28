@@ -821,8 +821,11 @@ fn publish_provider(b: &mut Broker, host: &App, schedule: &[u8]) {
 #[test]
 fn provider_references_keep_the_providers_process() {
     let (mut b, host, client) = provider_apps();
+    assert!(!b.am.sees("com.p", "com.c"));
     // The first ask goes to the provider's process, which publishes it; the client gets it.
     get_provider(&mut b, &client);
+    // The provider's package sees its caller from now on (AOSP grantImplicitAccess).
+    assert!(b.am.sees("com.p", "com.c"));
     let (h, _, data) = take(&host);
     assert_eq!(h.code, 6, "SCHEDULE_GET_PROVIDER");
     publish_provider(&mut b, &host, &data);
@@ -1099,6 +1102,85 @@ fn only_the_system_speaks_for_the_account_chooser() {
         &other.0,
     );
     assert_eq!(n, 0);
+}
+
+/// Another app's `getAuthToken` for an authenticator without `customTokens` gets the cached
+/// token only after the user let it have that token type (the system records the grant).
+#[test]
+fn auth_tokens_need_the_users_grant() {
+    use system::index::{Authenticator, Index, Kind};
+    let mut b = broker();
+    let authenticator = system::index::Component {
+        authenticator: Some(Authenticator {
+            account_type: "t".into(),
+            label: 0,
+            icon: 0,
+            small_icon: 0,
+            preferences: 0,
+            custom_tokens: false,
+        }),
+        ..exported(Kind::Service, "com.p.Auth")
+    };
+    let p = Index {
+        components: vec![authenticator],
+        ..Index::default()
+    };
+    b.am.install(vec![
+        ("com.p", 10_001, p),
+        ("com.c", 10_002, Index::default()),
+    ]);
+    b.add_account_with_token(("t", "ada"), ("scope", "tok"), "com.c");
+    let c = app(&mut b, 10_002, "com.c");
+    let sys = app(&mut b, 1000, "android");
+    let get_token = |b: &mut Broker, token_type: &str| {
+        let session = Data::default()
+            .int(1)
+            .string(Some("t"))
+            .string(Some("ada"))
+            .string(Some(token_type))
+            .int(0)
+            .int(0);
+        am_call(b, &c, system::accounts::ACCOUNT_SESSION, &[], &session.0).0
+    };
+    let grant = |token_type: &str, commit: i32| {
+        Data::default()
+            .string(Some("com.c"))
+            .string(Some("ada"))
+            .string(Some("t"))
+            .string(Some(token_type))
+            .int(commit)
+    };
+    assert_eq!(get_token(&mut b, "scope"), 2, "RESULT_GRANT");
+    // The authenticator's own package never needs one.
+    let p = app(&mut b, 10_001, "com.p");
+    let own = Data::default()
+        .int(1)
+        .string(Some("t"))
+        .string(Some("ada"))
+        .string(Some("scope"))
+        .int(0)
+        .int(0);
+    let (status, _) = am_call(&mut b, &p, system::accounts::ACCOUNT_SESSION, &[], &own.0);
+    assert_eq!(status, 1, "RESULT_CACHED");
+    // The app can't grant itself; a check changes nothing.
+    let mine = grant("scope", 1);
+    assert_eq!(
+        am_call(&mut b, &c, system::accounts::ACCOUNT_GRANT, &[], &mine.0).0,
+        0
+    );
+    let check = grant("scope", 0);
+    assert_eq!(
+        am_call(&mut b, &sys, system::accounts::ACCOUNT_GRANT, &[], &check.0).0,
+        1
+    );
+    assert_eq!(get_token(&mut b, "scope"), 2);
+    assert_eq!(
+        am_call(&mut b, &sys, system::accounts::ACCOUNT_GRANT, &[], &mine.0).0,
+        1
+    );
+    assert_eq!(get_token(&mut b, "scope"), 1, "RESULT_CACHED");
+    // Per token type.
+    assert_eq!(get_token(&mut b, "other"), 2);
 }
 
 /// A malicious app targeting API 25 with `GET_ACCOUNTS`, which the default "Allow privately"

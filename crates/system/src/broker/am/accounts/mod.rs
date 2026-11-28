@@ -27,6 +27,14 @@
 //! `KEY_CALLER_PID` and answers the caller's response binder directly. The authenticator's
 //! own framework then caches a returned token (it owns the type).
 //!
+//! An auth token of an authenticator without `customTokens` goes only to a caller the user
+//! let have that token type of that account (AOSP `permissionIsGranted`), unless it is the
+//! system or signed by the authenticator's key: any other caller gets [`RESULT_GRANT`], and
+//! its framework has the user asked outside the app (AOSP's
+//! `GrantCredentialsPermissionActivity`, here `crates/droiduin/src/consent.rs`), whose Allow
+//! the system records (`ACCOUNT_GRANT`, per uid, account and token type) before the caller
+//! asks again.
+//!
 //! Every change of the accounts is broadcast as `LOGIN_ACCOUNTS_CHANGED_ACTION` (a removal
 //! also as `ACTION_ACCOUNT_REMOVED` with the account's name and type), sent by the system.
 
@@ -64,6 +72,8 @@ const IS_CREDENTIALS_UPDATE_SUGGESTED: i32 = 7;
 
 /// `ACCOUNT_SESSION` reply status: a cached token follows.
 const RESULT_CACHED: i32 = 1;
+/// `ACCOUNT_SESSION` reply status: the user must first let the caller have the token.
+const RESULT_GRANT: i32 = 2;
 
 // `AccountManager.VISIBILITY_*` and the legacy keys.
 const VISIBILITY_UNDEFINED: i32 = 0;
@@ -107,6 +117,26 @@ fn owner(packages: &Packages, kind: &str) -> Option<(String, u32, String, bool)>
 /// Whether `uid` owns account type `kind` or is the system.
 fn manages(packages: &Packages, kind: &str, uid: u32) -> bool {
     uid == SYSTEM_UID || owner(packages, kind).is_some_and(|(_, owner_uid, ..)| owner_uid == uid)
+}
+
+/// AOSP `permissionIsGranted`: whether `caller` may have account `a`'s tokens of type
+/// `token_type` without asking the user: the system, `owner` (the authenticator's package)
+/// or a package signed by its key, or one the user let have them.
+fn token_granted(
+    packages: &Packages,
+    a: &Account,
+    owner: &str,
+    caller: &Caller,
+    token_type: &str,
+) -> bool {
+    caller.uid == SYSTEM_UID
+        || a.granted(caller.uid, token_type)
+        || packages.get(owner).is_some_and(|o| {
+            o.uid == caller.uid
+                || packages
+                    .get(&caller.package)
+                    .is_some_and(|c| c.uid == caller.uid && packages.same_signers(c, o))
+        })
 }
 
 /// AOSP `resolveAccountVisibility`: account `a`'s visibility for `package` (`uid`).
@@ -496,8 +526,36 @@ impl Broker {
         int_reply(1)
     }
 
+    /// `ACCOUNT_GRANT(package, name, type, tokenType, commit)` (the system only): the user let
+    /// `package` have the account's tokens of `tokenType` in the "grant credentials" prompt
+    /// (AOSP `grantAppPermission`); with `commit` 0 nothing changes. 1 when the account exists
+    /// and the package sees it.
+    pub(super) fn am_account_grant(&mut self, caller: &Caller, r: &mut Reader) -> Option<Vec<u8>> {
+        let package = r.string()??;
+        let name = r.string()??;
+        let kind = r.string()??;
+        let token_type = r.string()??;
+        let commit = r.int()? != 0;
+        let Some(uid) = self.chooser_target(caller, &package) else {
+            return int_reply(0);
+        };
+        let Some(a) = self.accounts_store().find(&kind, &name).cloned() else {
+            return int_reply(0);
+        };
+        if !visible(&self.am.packages, &a, &package, uid) {
+            return int_reply(0);
+        }
+        if commit && !a.granted(uid, &token_type) {
+            self.accounts_store().update(&kind, &name, |a| {
+                a.grants.push((uid, token_type));
+                (true, false)
+            });
+        }
+        int_reply(1)
+    }
+
     /// The uid of installed `package` when `caller` is the system, which alone speaks for the
-    /// account chooser.
+    /// account chooser and the "grant credentials" prompt.
     fn chooser_target(&self, caller: &Caller, package: &str) -> Option<u32> {
         if caller.uid != SYSTEM_UID {
             eprintln!(
@@ -591,6 +649,13 @@ impl Broker {
                 if !sees && !(custom && method == GET_AUTH_TOKEN) {
                     return int_reply(RESULT_NOT_FOUND);
                 }
+                let token = token_type.as_deref().unwrap_or_default();
+                if method == GET_AUTH_TOKEN
+                    && !custom
+                    && !token_granted(&self.am.packages, &a, &package, caller, token)
+                {
+                    return int_reply(RESULT_GRANT);
+                }
                 if method == GET_AUTH_TOKEN
                     && !custom
                     && let Some(token) = token_type.as_deref().and_then(|t| a.token(t))
@@ -656,5 +721,19 @@ impl Broker {
     /// Adds account `name` of type `kind`, with no authenticator and no secrets (tests).
     pub(crate) fn add_account(&mut self, kind: &str, name: &str) {
         self.accounts_store().add(Account::new(kind, name));
+    }
+
+    /// Adds account `name` of type `kind` with a cached `token` of `token_type`, visible to
+    /// `package` (tests).
+    pub(crate) fn add_account_with_token(
+        &mut self,
+        (kind, name): (&str, &str),
+        (token_type, token): (&str, &str),
+        package: &str,
+    ) {
+        let mut a = Account::new(kind, name);
+        a.tokens.push((token_type.into(), token.into()));
+        a.visibility.push((package.into(), VISIBILITY_VISIBLE));
+        self.accounts_store().add(a);
     }
 }

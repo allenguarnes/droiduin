@@ -31,9 +31,19 @@
 //! install only with `--installer droiduin-component` (the hub's Components page) and
 //! microG's signing certificate ([`crate::signers::check_reserved`]).
 //!
+//! An app's install ([`install_for`]) needs its "install unknown apps" access, the user's
+//! master switch; then a first install by that app, or one over a package another installer
+//! installed, asks the user once every check passed (`crate::consent::install_app`: the
+//! package's label and icon, drawn confined from the private copy, `crate::icons::preview`,
+//! and the installer's name), as Android confirms an app's `PackageInstaller` session, while
+//! an update of a package the app installed stays silent (Android 12+
+//! `USER_ACTION_NOT_REQUIRED`). What the user is shown is the private copy, which is what gets
+//! installed.
+//!
 //! An installed package's app dir is bound into the sandbox of every running app that sees it
-//! ([`show_to_running_apps`]): a sandbox gets the app dirs of the packages it sees at launch,
-//! and a long-running app (microG) reads a caller's signers from its APK.
+//! by that app's sandbox host, which watches `packages.list` (`crate::sandbox`): a sandbox gets
+//! the app dirs of the packages it sees at launch, and a long-running app (microG) reads a
+//! caller's signers from its APK.
 //!
 //! `droiduin desktop-entry <pkg>` (internal: the framework runs it when the app's dynamic
 //! shortcuts change) rewrites an installed app's desktop entry, if it has one, and the
@@ -126,12 +136,23 @@ pub fn install(args: &[String]) -> Result<()> {
         let installed = packages::read(&prefix.packages_list())?
             .into_iter()
             .find(|p| &p.name == package);
-        if let Some(p) = installed.filter(|p| p.version_code > manifest.version_code) {
+        if let Some(p) = installed
+            .as_ref()
+            .filter(|p| p.version_code > manifest.version_code)
+        {
             return Err(format!(
                 "{package}: version {} is older than the installed {} (downgrade)",
                 manifest.version_code, p.version_code
             )
             .into());
+        }
+        // The Hub's Components page installs microG's packages, never an app.
+        let update = installed.is_some_and(|p| p.installer.as_deref() == installer);
+        if let Some(installer) = installer.filter(|i| *i != prefix::microg::INSTALLER)
+            && !update
+            && !ask_user(&prefix, &framework, installer, &set, incoming.as_ref())?
+        {
+            return Err(format!("the user cancelled installing {package}").into());
         }
     }
     // A first install builds the app dir under a temporary name and renames it into place
@@ -212,7 +233,6 @@ pub fn install(args: &[String]) -> Result<()> {
         first
     })?;
     remove_installer_file(&app_dir)?;
-    show_to_running_apps(&prefix, package);
     // After the install is in place: the sites get a few seconds; checks still out are
     // retried later.
     crate::app_links::verify_installed(package, &app_dir)?;
@@ -304,29 +324,6 @@ impl Incoming {
 impl Drop for Incoming {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
-    }
-}
-
-/// Binds installed `package`'s app dir into the sandbox of each running app that sees it
-/// (again where it was: the bind is replaced; nothing for apps not running or not sandboxed). An app that doesn't get it sees the
-/// package without its APK's contents (signers, resources) until its next launch.
-fn show_to_running_apps(prefix: &Prefix, package: &str) {
-    let installed = match packages::read(&prefix.packages_list()) {
-        Ok(installed) => installed,
-        Err(e) => {
-            eprintln!("W/droiduin: {package} not shown to running apps: {e}");
-            return;
-        }
-    };
-    for viewer in installed.iter().filter(|p| p.name != package) {
-        let sees = crate::visibility::visible(prefix, &viewer.name)
-            .is_ok_and(|seen| seen.iter().any(|p| p.name == package));
-        if !sees {
-            continue;
-        }
-        if let Err(e) = crate::sandbox::attach_package(&prefix.root, &viewer.name, package) {
-            eprintln!("W/droiduin: {package} not shown to {}: {e}", viewer.name);
-        }
     }
 }
 
@@ -674,6 +671,35 @@ pub(crate) fn install_for(installer: &str, apks: &[PathBuf]) -> Result<String> {
     Ok(package)
 }
 
+/// Asks the user whether app `installer` may install `set` (in `incoming`'s dir, or a
+/// bundle's), with its label and icon drawn confined from the private copy.
+fn ask_user(
+    prefix: &Prefix,
+    framework: &Path,
+    installer: &str,
+    set: &ApkSet,
+    incoming: Option<&Incoming>,
+) -> Result<bool> {
+    let dir = match incoming {
+        Some(i) => i.dir.clone(),
+        None => set.base.parent().ok_or("no dir of the APK")?.to_owned(),
+    };
+    let stage = dir.join(".preview");
+    let (label, icon) = crate::icons::preview(framework, &set.base, &stage).unwrap_or_else(|e| {
+        eprintln!("W/droiduin: {}: no preview: {e}", set.manifest.package);
+        (String::new(), None)
+    });
+    let allowed = crate::consent::install_app(
+        prefix,
+        installer,
+        &set.manifest.package,
+        &label,
+        icon.as_deref(),
+    );
+    let _ = fs::remove_dir_all(&stage);
+    Ok(allowed?)
+}
+
 /// Uninstalls `package` for app `installer`, which must be the one that installed it.
 pub(crate) fn uninstall_for(installer: &str, package: &str) -> Result<()> {
     let prefix = Prefix::from_env()?;
@@ -685,21 +711,33 @@ pub(crate) fn uninstall_for(installer: &str, package: &str) -> Result<()> {
     cli(&["uninstall", package])
 }
 
-/// Runs this binary with `args`; on failure, its last output line is the error.
+/// Runs this binary with `args`; on failure, its last output line is the error. The lines of
+/// a system dialog it shows (an install asking the user) reach this process's log as they come.
 pub(crate) fn cli(args: &[&str]) -> Result<()> {
-    let out = std::process::Command::new(crate::self_exe()?)
+    use std::io::BufRead as _;
+    let mut child = std::process::Command::new(crate::self_exe()?)
         .args(args)
         .stdin(std::process::Stdio::null())
-        .output()?;
-    if out.status.success() {
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    let mut last = String::new();
+    if let Some(err) = child.stderr.take() {
+        for line in std::io::BufReader::new(err)
+            .lines()
+            .map_while(std::io::Result::ok)
+        {
+            if line.starts_with("I/SystemDialog") || line.starts_with("W/SystemDialog") {
+                eprintln!("{line}");
+            }
+            if !line.trim().is_empty() {
+                last = line;
+            }
+        }
+    }
+    if child.wait()?.success() {
         return Ok(());
     }
-    let text = String::from_utf8_lossy(&out.stderr);
-    let last = text
-        .lines()
-        .rev()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("");
     Err(format!(
         "droiduin {}: {}",
         args[0],

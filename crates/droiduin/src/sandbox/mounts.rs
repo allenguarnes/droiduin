@@ -9,7 +9,8 @@
 //!   `/proc` (mounted from inside the app's PID namespace), and [`View::ro`]/[`View::rw`]
 //!   bound back at their own paths; the prefix's `data/app` is a shared tmpfs holding the
 //!   app's own app dir and, read-only, those of the packages it sees ([`View::packages`],
-//!   [`bind_package`]), so packages it installs later can be bound in from outside;
+//!   [`bind_package`]), so packages it installs later can be bound in from outside; the
+//!   prefix's `data/system` shows the app's own view of it ([`View::system`]);
 //! - the host's `su` programs covered ([`hide_su`]), sandboxed or not;
 //! - the app's shared storage ([`Storage`]) at `<prefix>/data/media/0`, which `/sdcard`,
 //!   `/storage/emulated/0` and `/storage/self/primary` show, and `/data` and `/system` from
@@ -69,6 +70,9 @@ pub(super) struct View {
     pub shared: Option<PathBuf>,
     /// App dirs of other installed packages the app sees (sandboxed only).
     pub packages: Vec<PathBuf>,
+    /// Shown read-only at the prefix's `data/system` (sandboxed only): the app's view of it
+    /// (`super::system_view`).
+    pub system: Option<PathBuf>,
     pub storage: Storage,
     /// Host paths bound read-only at another path in the view (missing ones are skipped),
     /// after the Android roots: the VM's JDK and framework at Android's paths, the desktop's
@@ -280,6 +284,11 @@ pub(super) fn build(view: &View) -> io::Result<()> {
                 true => bind(path, &dst)?,
                 false => bind_ro(path, &dst)?,
             }
+        }
+        if let Some(system) = &view.system {
+            let dst = at(root, &view.prefix.join("data/system"));
+            fs::create_dir_all(&dst)?;
+            bind_ro(system, &dst)?;
         }
     }
     for dir in &view.packages {

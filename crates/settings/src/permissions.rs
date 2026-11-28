@@ -754,7 +754,8 @@ impl Permissions {
         out
     }
 
-    fn format(&self) -> String {
+    /// The file's text.
+    pub fn format(&self) -> String {
         let mut out = String::from("# Droiduin runtime permissions. The hub edits this file.\n");
         let _ = write!(
             out,
