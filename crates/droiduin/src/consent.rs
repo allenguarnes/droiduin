@@ -317,7 +317,12 @@ fn show(
     options: &[String],
 ) -> io::Result<Option<usize>> {
     let _one = DIALOG.lock().unwrap_or_else(|e| e.into_inner());
-    let out = Command::new(crate::self_exe()?)
+    let mut dialog = Command::new(crate::self_exe()?);
+    // A sandboxed app's environment names no prefix (`app_env`): the dialog's settings.
+    if let Ok(prefix) = prefix::Prefix::from_env() {
+        dialog.env("DROIDUIN_ROOT", prefix.root);
+    }
+    let out = dialog
         .arg("system-dialog")
         .args([title, message, emphasis, hint])
         .args(options)

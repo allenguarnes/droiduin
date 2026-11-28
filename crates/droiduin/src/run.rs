@@ -73,7 +73,7 @@ use prefix::{
 };
 
 use crate::{
-    Result, USAGE, cds, exec, install, jvm,
+    Result, USAGE, app_env, cds, exec, install, jvm,
     jvm::JvmClassInfo,
     launch, links, live_settings,
     manifest::{self, Manifest},
@@ -194,6 +194,8 @@ pub fn run(args: &[String]) -> Result<()> {
             }
         }
     }
+    // The process works from `/` (see `sandbox`): a relative path must be resolved now.
+    apk = apk.canonicalize()?;
     set_verbose(detailed || crate::app_log::full_for(&prefix.root, &manifest.package));
     let activity = match (manifest.activity.clone(), background) {
         (Some(activity), _) => activity,
@@ -288,6 +290,10 @@ pub fn run(args: &[String]) -> Result<()> {
             .to_owned(),
         None => jvm::find_java_home()?,
     };
+    let libjvm = match &vm_args.lib {
+        Some(lib) => lib.clone(),
+        None => jvm::find_libjvm()?,
+    };
     // Before the cache, which would otherwise record for a JDK that cannot run the app.
     jvm::check_version(&java_home)?;
     // Ahead of the command line's options, so a `-J-Xmx` there wins; it shapes the cache.
@@ -331,7 +337,6 @@ pub fn run(args: &[String]) -> Result<()> {
     for apk in crate::apk_set::app_apks(&apk)? {
         ro.push(apk.canonicalize()?);
     }
-    ro.push(java_home);
     let storage_props = sandbox.storage_props();
     let packages = crate::visibility::visible(&prefix, &manifest.package)
         .unwrap_or_default()
@@ -355,8 +360,14 @@ pub fn run(args: &[String]) -> Result<()> {
     // main one to pass the work on. (A running app gets the start as a launch message.)
     let named = process.filter(|_| background);
     let first = named.and_then(|name| processes.iter().position(|p| *p == name));
+    let user = android_user(uid.unwrap_or(packages::FIRST_UID - 1));
+    // On the host: inside, `/etc/passwd` names the app (`sandbox`).
+    let hidden = app_env::Hidden::capture(&prefix.root);
     let (entered, role) = sandbox.enter(sandbox::Setup {
         ro,
+        jdk: &java_home,
+        framework: &framework,
+        user: &user,
         packages,
         vm_opts: &vm_args.opts,
         headless,
@@ -369,8 +380,17 @@ pub fn run(args: &[String]) -> Result<()> {
         cds.not_recording();
     }
     supervisor::set_recording(cds.records());
-    opts.splice(0..0, cds.opts);
+    let in_vm = VmPaths {
+        mapped: entered != sandbox::Entered::Host,
+        java_home: &java_home,
+        framework: &framework,
+    };
+    opts.splice(0..0, cds.opts.iter().map(|o| in_vm.option(o)));
     let primary = process_setup(role, primary, &processes, &mut opts, &mut intent)?;
+    // Android's: an empty home, and the name bionic gives the app's (or isolated) uid.
+    let vm_uid = supervisor::isolated().map_or(uid.unwrap_or(packages::FIRST_UID - 1), |i| i.uid);
+    opts.push("-Duser.home=".to_owned());
+    opts.push(format!("-Duser.name={}", android_user(vm_uid)));
     // An isolated process has no window, and a sandboxed one got its connection already.
     let headless = headless || role.start == Start::Isolated;
     if let Some(i) = supervisor::isolated()
@@ -398,6 +418,17 @@ pub fn run(args: &[String]) -> Result<()> {
     if entered == sandbox::Entered::Sandboxed {
         crate::natives::documents::set_mounts(document_mounts);
     }
+    // The app's environment and working directory (`app_env`), before anything reads them.
+    let cache = app_dir.join("host-cache");
+    let dirs = match entered {
+        sandbox::Entered::Sandboxed => {
+            prefix::set_process_root(prefix.root.clone());
+            app_env::Dirs::sandboxed(sandbox::paths::android_path(&cache))
+        }
+        _ => app_env::Dirs::host(&prefix.root, cache),
+    };
+    app_env::apply(&dirs, &hidden);
+    env::set_current_dir("/")?;
     // Before any driver loads, in this process and its helpers.
     // SAFETY: the process is single-threaded here (no other thread reads the environment).
     if let Some(gpu) = unsafe { gpu_driver::select() }
@@ -412,7 +443,14 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     opts.extend(vm_args.opts);
     let t0 = Instant::now();
-    let vm = app_vm(&framework, &class_path, vm_args.lib.as_deref(), opts)?;
+    let libraries: Vec<PathBuf> = libraries.iter().map(|l| in_vm.path(l)).collect();
+    let class_path = self::class_path(&in_vm.path(&framework), &libraries);
+    let vm = app_vm(
+        &in_vm.path(&framework),
+        &class_path,
+        Some(&in_vm.path(&libjvm)),
+        opts,
+    )?;
     let t_vm = t0.elapsed();
 
     let t0 = Instant::now();
@@ -454,7 +492,7 @@ pub fn run(args: &[String]) -> Result<()> {
         manifest.application.unwrap_or_default(),
         format!("0x{:08x}", manifest.theme),
         manifest.label,
-        jar.path.display().to_string(),
+        in_vm.path(&jar.path).display().to_string(),
     ];
     launcher_args.extend(intent.args);
     let launcher_args: Vec<&String> = launcher_args.iter().collect();
@@ -465,6 +503,51 @@ pub fn run(args: &[String]) -> Result<()> {
     live_settings::attach_vm(env.get_java_vm()?);
     exec::run_main(&mut env, LAUNCHER_CLASS, &launcher_args)?;
     exit_vm(&mut env)
+}
+
+/// The paths the app's VM uses for host paths (see `sandbox::paths`): where the sandbox maps
+/// Android's paths, the JDK and framework dir at Android's (`sandbox::paths::JDK`,
+/// `FRAMEWORK`) and the prefix's at theirs; without namespaces the host paths themselves.
+struct VmPaths<'a> {
+    mapped: bool,
+    java_home: &'a Path,
+    framework: &'a Path,
+}
+
+impl VmPaths<'_> {
+    fn path(&self, host: &Path) -> PathBuf {
+        if !self.mapped {
+            return host.to_owned();
+        }
+        if let Ok(rest) = host.strip_prefix(self.framework) {
+            return Path::new(sandbox::paths::FRAMEWORK).join(rest);
+        }
+        if let Ok(rest) = host.strip_prefix(self.java_home) {
+            return Path::new(sandbox::paths::JDK).join(rest);
+        }
+        sandbox::paths::android_path(host)
+    }
+
+    /// VM option `opt` with the path it names, if any (`-XX:AOTCache=<path>`), mapped.
+    fn option(&self, opt: &str) -> String {
+        match opt.split_once('=') {
+            Some((name, value)) if value.starts_with('/') => {
+                format!("{name}={}", self.path(Path::new(value)).display())
+            }
+            _ => opt.to_owned(),
+        }
+    }
+}
+
+/// The name Android's bionic gives `uid` (`AID_APP_START` 10000 on: `u<user>_a<n>`;
+/// isolated ones, `AID_ISOLATED_START` 90000 on: `u<user>_i<n>`), which `user.name` and the
+/// sandbox's `/etc/passwd` report.
+fn android_user(uid: u32) -> String {
+    let (user, app) = (uid / 100_000, uid % 100_000);
+    match app {
+        90_000.. => format!("u{user}_i{}", app - 90_000),
+        _ => format!("u{user}_a{}", app.saturating_sub(10_000)),
+    }
 }
 
 /// Caps the C library's malloc arenas at 8 for this process and the app processes it forks
@@ -817,6 +900,14 @@ fn exit_vm(env: &mut JNIEnv) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uids_have_android_names() {
+        assert_eq!(android_user(10_000), "u0_a0");
+        assert_eq!(android_user(10_123), "u0_a123");
+        assert_eq!(android_user(99_001), "u0_i9001");
+        assert_eq!(android_user(1_010_005), "u10_a5");
+    }
 
     #[test]
     fn memory_limit_is_the_default_unless_raised() {

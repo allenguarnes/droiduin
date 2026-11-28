@@ -99,9 +99,12 @@ pub fn create_vm(lib: &Path, opts: &[String]) -> Result<JavaVM> {
     ));
     let create: libloading::Symbol<CreateJavaVm> = unsafe { lib.get(b"JNI_CreateJavaVM\0")? };
 
-    let opts = opts
-        .iter()
-        .map(|o| CString::new(o.as_str()))
+    // Binding the JDK's own file natives again (`natives::jdk_files`) is intended: no warning
+    // for each. The command line's options come after, so a `-Xlog` there still decides.
+    let opts = ["-Xlog:jni+resolve=off"]
+        .into_iter()
+        .chain(opts.iter().map(String::as_str))
+        .map(CString::new)
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let mut raw_opts: Vec<JavaVMOption> = opts
         .iter()

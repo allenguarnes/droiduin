@@ -14,7 +14,9 @@
 //! - the app's shared storage ([`Storage`]) at `<prefix>/data/media/0`, which `/sdcard`,
 //!   `/storage/emulated/0` and `/storage/self/primary` show, and `/data` and `/system` from
 //!   the prefix (as the view sees it, so other apps' data stays hidden), with Android's
-//!   `/data/user/0` link to `/data/data`.
+//!   `/data/user/0` link to `/data/data`;
+//! - [`View::elsewhere`]: host paths shown at other paths, such as the JDK at
+//!   `/apex/com.android.art`.
 //!
 //! An isolated process's view ([`isolate`]) is the app's without its data, storage and
 //! sockets.
@@ -68,6 +70,14 @@ pub(super) struct View {
     /// App dirs of other installed packages the app sees (sandboxed only).
     pub packages: Vec<PathBuf>,
     pub storage: Storage,
+    /// Host paths bound read-only at another path in the view (missing ones are skipped),
+    /// after the Android roots: the VM's JDK and framework at Android's paths, the desktop's
+    /// settings under a neutral home, the app's `/etc/passwd`.
+    pub elsewhere: Vec<(PathBuf, PathBuf)>,
+    /// Hidden directories made traversable only (mode 0111) and read-only once everything
+    /// under them is bound: their entries (`/home`'s: the users' names) can't be listed, as
+    /// an Android app can't list `/data`.
+    pub unlisted: Vec<PathBuf>,
 }
 
 fn c(path: &Path) -> CString {
@@ -302,7 +312,30 @@ pub(super) fn build(view: &View) -> io::Result<()> {
         }
     }
     // A sandboxed view's prefix is a tmpfs without it.
-    super::paths::user_link(&root.join("data"))
+    super::paths::user_link(&root.join("data"))?;
+    for (src, dst) in &view.elsewhere {
+        if src.exists() {
+            let dst = at(root, dst);
+            mountpoint(src, &dst)?;
+            bind_ro(src, &dst)?;
+        }
+    }
+    for dir in &view.unlisted {
+        let dst = at(root, dir);
+        if dst.is_dir() {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&dst, fs::Permissions::from_mode(0o111))?;
+            let flags = libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY;
+            mount(
+                None,
+                &dst,
+                None,
+                flags | libc::MS_NOSUID | libc::MS_NODEV,
+                None,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// Binds another installed package's app dir `dir` (missing: nothing) at its own path in
@@ -463,9 +496,9 @@ pub(super) fn proc(root: &Path) -> io::Result<()> {
     )
 }
 
-/// Makes `root` the root of the current mount namespace and detaches the old one; then
-/// goes back to `cwd` if the view has it, else `/`.
-pub(super) fn pivot(root: &Path, cwd: &Path) -> io::Result<()> {
+/// Makes `root` the root of the current mount namespace and detaches the old one; the
+/// working directory is then `/`, as an Android app process's is.
+pub(super) fn pivot(root: &Path) -> io::Result<()> {
     std::env::set_current_dir(root)?;
     // SAFETY: pivot_root(".", ".") stacks the old root under the new one; it is detached next.
     let pivoted = check(
@@ -473,7 +506,7 @@ pub(super) fn pivot(root: &Path, cwd: &Path) -> io::Result<()> {
         || "pivot_root".into(),
     );
     if pivoted.is_err() {
-        std::env::set_current_dir(cwd)?;
+        std::env::set_current_dir("/")?;
         return pivoted;
     }
     // SAFETY: umount2(2) on the old root stacked at ".".
@@ -485,7 +518,7 @@ pub(super) fn pivot(root: &Path, cwd: &Path) -> io::Result<()> {
     // view covers it already.
     // SAFETY: as above; failure (nothing mounted there) is fine.
     unsafe { libc::umount2(c(root).as_ptr(), libc::MNT_DETACH) };
-    std::env::set_current_dir(cwd).or_else(|_| std::env::set_current_dir("/"))
+    std::env::set_current_dir("/")
 }
 
 /// Seals the current mounts (see the module docs). Single-threaded callers only.

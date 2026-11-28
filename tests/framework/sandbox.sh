@@ -4,7 +4,8 @@
 # a secret file, an "open with" document and the socket of a private D-Bus bus
 # (tests/hub/bus.conf: no service activation) with a fake notifications service on it, and
 # a fake XDG user-dirs whose Download folder lies under target/. Per storage permission:
-# - Allow: Java and native code can't read the secret or list the home; /sdcard/Download is
+# - Allow: Java and native code can't read the secret or see the home (none of /home is
+#   there but the paths the view binds, and /home can't be listed); /sdcard/Download is
 #   the mapped host folder (files land there); getExternalFilesDir works; getObbDir reads an
 #   expansion file in data/media/0 and other apps' OBB dirs are hidden; the opened file
 #   reaches the app, also when the app already runs; su fails at once, run from Java
@@ -29,6 +30,13 @@
 # - Full access: nothing hidden but su, no proxy;
 # - two prefixes running the app at once: each run keeps its own per-run dir and host
 #   process, so "open with" and host requests (a setting) of each reach its own prefix;
+# - nothing names the host's user (an installed copy of the app, its Leaks probe): in a
+#   sandboxed run its environment, system properties (Android's user.home, user.name, user.dir
+#   and java.home), working directory, mounts and memory map (read from Java and native code),
+#   its own and the android package's paths, its class loader, /etc/passwd and /home hold
+#   none of the user's name, home, the test's home or the prefix; unsandboxed, its
+#   environment (but DROIDUIN_ROOT and the XDG dirs), working directory, user properties,
+#   mounts and map don't;
 # - DROIDUIN_NO_USERNS=1: unsandboxed, with the warning and the hub's status file; getObbDir
 #   and the hand-built /sdcard/Android/obb/<pkg> path (through android.system.Os) still read
 #   the expansion file; the paths reported are the prefix's (nothing is mapped).
@@ -67,6 +75,8 @@ fake=$!
 for _ in $(seq 50); do grep -q ready "$t/fake.log" 2>/dev/null && break; sleep 0.1; done
 
 root=$t/prefix
+user=$(id -un)
+real_home=$(getent passwd "$(id -u)" | cut -d: -f6)
 export HOME="$t/home" XDG_DATA_HOME="$t/xdg-data" DROIDUIN_ROOT="$root" XDG_RUNTIME_DIR="$rt"
 export DROIDUIN_NOTIFICATIONS_BUS="unix:path=$bus"
 unset XDG_CONFIG_HOME
@@ -106,7 +116,7 @@ folders="D/Sandbox: folders Alarms,Android,Audiobooks,DCIM,Documents,Download,Mo
 Notifications,Pictures,Podcasts,Recordings,Ringtones"
 sandboxed() { # sandboxed <storage permission>
     echo "D/Sandbox: secret java=FileNotFoundException native=E2
-D/Sandbox: home java=0 native=0
+D/Sandbox: home java=null native=E2
 D/Sandbox: download write=ok,ok read=n,j
 D/Sandbox: extfiles write=ok native=x
 $android_paths
@@ -132,6 +142,42 @@ grep -q '^GetCapabilities' "$t/fake.log" ||
 grep -q 'sandboxed in' "$t/run-allow.log" || { echo "FAIL: no sandbox log line" >&2; fail=1; }
 [ "$(cat "$root/data/system/sandbox_status")" = ok ] ||
     { echo "FAIL: sandbox_status is not ok" >&2; fail=1; }
+
+# What could name the host's user, from an installed copy (the APK's own path is the test's).
+target/debug/droiduin install --framework target/framework "$apk" > "$t/install.log" 2>&1 ||
+    { echo "FAIL: install:" >&2; cat "$t/install.log" >&2; exit 1; }
+leak_run() { # leak_run <log>: the Leaks probe
+    target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 "$pkg" \
+        --component .MainActivity --extra leaks=1 > "$1" 2>&1 ||
+        { echo "FAIL: leak probe exited nonzero:" >&2; cat "$1" >&2; fail=1; }
+    grep -qx 'D/Leaks: done' "$1" || { echo "FAIL: leak probe did not finish" >&2; fail=1; }
+}
+leaks() { # leaks <what> <lines>: fails for each of them that names the user
+    for word in "/$user/" "/$user:" "$user:x:" "$real_home" "$HOME" "$root" "$PWD"; do
+        found=$(printf '%s\n' "$2" | grep -F -- "$word" | head -3)
+        [ -z "$found" ] ||
+            { echo "FAIL: $1: names $word:" >&2; printf '%s\n' "$found" >&2; fail=1; }
+    done
+}
+leak_run "$t/run-leaks.log"
+leaks sandboxed "$(grep '^D/Leaks: ' "$t/run-leaks.log")"
+for want in 'cwd /' 'prop user.home=' 'prop user.dir=/' 'prop java.home=/apex/com.android.art' \
+    'prop java.class.path=/system/framework/framework.jar' \
+    'android source=/system/framework/framework-res.apk public=/system/framework/framework-res.apk' \
+    'home null'; do
+    grep -qxF "D/Leaks: $want" "$t/run-leaks.log" ||
+        { echo "FAIL: sandboxed leak probe: no \"$want\"" >&2; fail=1; }
+done
+for want in 'prop user\.name=u0_a[0-9]*' 'app source=/data/app/com\.example\.sandbox/base\.apk .*' \
+    'stream /proc/self/maps .* /apex/com\.android\.art/lib/server/libjvm\.so' \
+    'native /proc/self/maps .* /data/app/com\.example\.sandbox/.*' \
+    'java /proc/self/mountinfo .* / /data .*' 'java /proc/self/mounts .* /system/framework .*' \
+    'java /etc/passwd u0_a[0-9]*:x:.*'; do
+    grep -qx "D/Leaks: $want" "$t/run-leaks.log" ||
+        { echo "FAIL: sandboxed leak probe: no line like \"$want\"" >&2; fail=1; }
+done
+grep -q '^D/Leaks: java /proc/self/environ .*[^ ]' "$t/run-leaks.log" &&
+    { echo "FAIL: /proc/self/environ still holds the launcher's environment" >&2; fail=1; }
 
 # Network interfaces, with a server on the host's loopback that greets each connection.
 python3 -c '
@@ -267,6 +313,14 @@ D/Sandbox: su exec=missing sh=failed
 D/Sandbox: opened file java=opened-doc native=opened-doc
 D/Sandbox: dbus allowed=reply refused=error:org.freedesktop.DBus.Error.ServiceUnknown direct=reply" \
     "$got"
+
+# Unsandboxed, what can be cleaned without namespaces.
+DROIDUIN_NO_USERNS=1 leak_run "$t/run-leaks-host.log"
+leaks unsandboxed "$(grep -e '^D/Leaks: env ' -e '^D/Leaks: cwd ' -e '^D/Leaks: prop user\.' \
+    -e '^D/Leaks: [a-z]* /proc/self/m' "$t/run-leaks-host.log" |
+    grep -v -e '^D/Leaks: env DROIDUIN_ROOT=' -e '^D/Leaks: env XDG_[A-Z]*_HOME=')"
+grep -qx 'D/Leaks: cwd /' "$t/run-leaks-host.log" ||
+    { echo "FAIL: unsandboxed leak probe: the working dir is not /" >&2; fail=1; }
 
 got=$(DROIDUIN_NO_USERNS=1 run_app private)
 echo "$got" | grep -q '^D/Sandbox: secret java=s3cret' ||

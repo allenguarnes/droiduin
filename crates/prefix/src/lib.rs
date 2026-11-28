@@ -32,7 +32,18 @@ pub mod packages;
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
+
+/// This process's prefix when set by [`set_process_root`].
+static PROCESS_ROOT: OnceLock<PathBuf> = OnceLock::new();
+
+/// Makes `root` this process's prefix for [`Prefix::from_env`], whatever its environment
+/// says: a sandboxed app process, whose environment names no host path, knows its prefix
+/// this way. The first call wins.
+pub fn set_process_root(root: PathBuf) {
+    let _ = PROCESS_ROOT.set(root);
+}
 
 /// `instance` name of an app's running instance, in its data dir: held while any of the
 /// app's processes runs.
@@ -44,8 +55,12 @@ pub struct Prefix {
 }
 
 impl Prefix {
-    /// `$DROIDUIN_ROOT`, else `~/.droiduin`, made absolute.
+    /// The process's prefix ([`set_process_root`]), else `$DROIDUIN_ROOT`, else
+    /// `~/.droiduin`, made absolute.
     pub fn from_env() -> io::Result<Prefix> {
+        if let Some(root) = PROCESS_ROOT.get() {
+            return Ok(Prefix { root: root.clone() });
+        }
         let root = match env::var_os("DROIDUIN_ROOT").filter(|r| !r.is_empty()) {
             Some(root) => PathBuf::from(root),
             None => {
