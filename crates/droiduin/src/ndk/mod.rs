@@ -69,13 +69,15 @@
 //! `JNI_OnLoad` runs with the real `JavaVM*`. It runs from a native method of a trampoline
 //! class defined into the app's class loader, so `FindClass` in `JNI_OnLoad` sees the app's
 //! classes, as Android's `FindClass` does there. ART-only member names those libraries look
-//! up (`FileDescriptor.descriptor`) resolve through [`jni_env`]'s patched function table.
+//! up (`FileDescriptor.descriptor`) resolve through [`jni_env`]'s patched function table,
+//! which also finds `allocateDirect`'s array-backed buffers ([`pinned_buffers`]).
 
 mod elf;
 pub(crate) mod exec;
 pub(crate) mod jni_env;
 pub(crate) mod jni_names;
 mod library;
+pub(crate) mod pinned_buffers;
 #[cfg(test)]
 mod scan;
 pub(crate) mod shim;

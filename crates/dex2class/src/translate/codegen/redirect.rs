@@ -36,6 +36,11 @@
 //!   curve's parameters, and Conscrypt (Google Play services' provider installer puts it
 //!   first) throws an unchecked exception for binary curves the JDK does not expect, which
 //!   leaves every later JDK TLS connection of the process failing.
+//! - **Direct byte buffers** (`ByteBuffer.allocateDirect`, and `isDirect()` on every
+//!   `java.nio` buffer class) call `DirectBuffers`: Android's direct buffers are also
+//!   array-backed (Google Maps copies Cronet's responses out with `array()`), so the
+//!   stand-in makes a heap buffer over a pinned array that native code finds as direct, and
+//!   reports those buffers and the ones derived from them as direct.
 //!
 //! Some JDK classes are also swapped where an app creates one ([`new_class`]): `new` and the
 //! constructor call name a subclass of it in `droiduin.runtime` with libcore's behavior.
@@ -73,6 +78,7 @@ pub(super) fn call(kind: InvokeKind, owner: &str, name: &str, desc: &str) -> Opt
     match kind {
         InvokeKind::Static => match owner {
             "java/security/Security" => table(SECURITY_PROVIDERS, INSERT_PROVIDER, name, desc),
+            "java/nio/ByteBuffer" => table(DIRECT_BUFFERS, ALLOCATE_DIRECT, name, desc),
             _ => native_load(owner, name, desc, false).or_else(|| bypass(owner, name, desc)),
         },
         InvokeKind::Virtual => match owner {
@@ -85,6 +91,15 @@ pub(super) fn call(kind: InvokeKind, owner: &str, name: &str, desc: &str) -> Opt
             "java/net/URLConnection" => table(URL_CONNECTIONS, SET_DO_OUTPUT, name, desc),
             "java/lang/Class" => table(CLASS_LOADERS, CLASS_METHODS, name, desc),
             "java/lang/ClassLoader" => table(CLASS_LOADERS, GET_PARENT, name, desc),
+            "java/nio/Buffer"
+            | "java/nio/ByteBuffer"
+            | "java/nio/MappedByteBuffer"
+            | "java/nio/CharBuffer"
+            | "java/nio/ShortBuffer"
+            | "java/nio/IntBuffer"
+            | "java/nio/LongBuffer"
+            | "java/nio/FloatBuffer"
+            | "java/nio/DoubleBuffer" => table(DIRECT_BUFFERS, IS_DIRECT, name, desc),
             _ if owner.starts_with("dalvik/system/") && owner.ends_with("ClassLoader") => {
                 table(CLASS_LOADERS, GET_PARENT, name, desc)
             }
@@ -161,6 +176,8 @@ const THREAD_POOLS: &str = "droiduin/runtime/ThreadPools";
 const SECURITY_PROVIDERS: &str = "droiduin/runtime/SecurityProviders";
 /// The stand-in for hidden-API bypass libraries.
 const BYPASS: &str = "droiduin/runtime/HiddenApiBypass";
+/// The class that makes direct buffers array-backed as Android's are.
+const DIRECT_BUFFERS: &str = "droiduin/runtime/DirectBuffers";
 
 /// `System.loadLibrary`/`load` (static) or `Runtime.loadLibrary`/`load` (`runtime`).
 fn native_load(owner: &str, name: &str, desc: &str, runtime: bool) -> Option<Redirect> {
@@ -211,6 +228,14 @@ const INSERT_PROVIDER: Table = &[(
     "(Ljava/security/Provider;I)I",
     "(Ljava/security/Provider;I)I",
 )];
+
+const ALLOCATE_DIRECT: Table = &[(
+    "allocateDirect",
+    "(I)Ljava/nio/ByteBuffer;",
+    "(I)Ljava/nio/ByteBuffer;",
+)];
+
+const IS_DIRECT: Table = &[("isDirect", "()Z", "(Ljava/nio/Buffer;)Z")];
 
 const SET_DO_OUTPUT: Table = &[("setDoOutput", "(Z)V", "(Ljava/net/URLConnection;Z)V")];
 
@@ -472,6 +497,29 @@ mod tests {
         );
         // A call naming an app class as owner is not matched (no hierarchy here).
         assert_eq!(call(v, "com/example/Loader", "getParent", parent), None);
+    }
+
+    #[test]
+    fn direct_buffers_go_through_the_stand_in() {
+        let bb = "java/nio/ByteBuffer";
+        let alloc = "(I)Ljava/nio/ByteBuffer;";
+        assert_eq!(
+            call(InvokeKind::Static, bb, "allocateDirect", alloc),
+            to(DIRECT_BUFFERS, alloc)
+        );
+        assert_eq!(call(InvokeKind::Static, bb, "allocate", alloc), None);
+        let is_direct = to(DIRECT_BUFFERS, "(Ljava/nio/Buffer;)Z");
+        for owner in ["java/nio/Buffer", bb, "java/nio/FloatBuffer"] {
+            assert_eq!(
+                call(InvokeKind::Virtual, owner, "isDirect", "()Z"),
+                is_direct
+            );
+        }
+        assert_eq!(call(InvokeKind::Virtual, bb, "isReadOnly", "()Z"), None);
+        assert_eq!(
+            call(InvokeKind::Virtual, "com/example/Buf", "isDirect", "()Z"),
+            None
+        );
     }
 
     #[test]

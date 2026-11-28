@@ -1074,6 +1074,39 @@ bool AImageDecoder_isAnimated(AImageDecoder *d);
 // AImageDecoder on an encoded 4x2 image in a direct buffer, its left half one color and its
 // right half another: the header, a full decode (RGBA bytes), a buffer too small, then scaled
 // to 2x1 and cropped to its right pixel.
+// ByteBuffer.allocateDirect's buffers are direct and array-backed on Android: written here
+// through GetDirectBufferAddress (the buffer, a slice, a float view; from another thread, as
+// Cronet writes responses), then read in Java through array(). `first` is the address of the
+// first call: after collections in between, the buffer has not moved.
+static void *direct_first;
+struct DirectWrite { unsigned char *bytes, *slice; float *floats; };
+static void *direct_write(void *arg) {
+    DirectWrite *w = (DirectWrite *)arg;
+    for (int i = 0; i < 4; i++) w->bytes[i] = (unsigned char)(i + 1);
+    w->slice[0] = 9;
+    w->floats[1] = 2.5f;
+    return 0;
+}
+extern "C" jstring Java_com_example_ndk_MainActivity_directBuffer(JNIEnv *env, jclass, jobject buf, jobject slice, jobject floats, jobject heap) {
+    auto address = fn<void *(*)(JNIEnv *, jobject)>(env, 230);
+    auto capacity = fn<long (*)(JNIEnv *, jobject)>(env, 231);
+    unsigned char *p = (unsigned char *)address(env, buf);
+    if (!p) return NewStringUTF(env, "no address");
+    bool again = direct_first != 0;
+    if (!again) direct_first = p;
+    DirectWrite w = {p, (unsigned char *)address(env, slice), (float *)address(env, floats)};
+    pthread_t th;
+    pthread_create(&th, 0, direct_write, &w);
+    pthread_join(th, 0);
+    char out[200];
+    snprintf(out, sizeof out, "aligned %d capacity %ld %ld %ld slice +%ld floats +%ld heap %s %ld%s",
+             (int)((unsigned long)p % 8 == 0), capacity(env, buf), capacity(env, slice),
+             capacity(env, floats), (long)(w.slice - p), (long)((unsigned char *)w.floats - p),
+             address(env, heap) ? "address" : "null", capacity(env, heap),
+             again ? (p == direct_first ? " unmoved" : " moved") : "");
+    return NewStringUTF(env, out);
+}
+
 extern "C" jstring Java_com_example_ndk_MainActivity_imageDecoder(JNIEnv *env, jclass, jobject buf, jint len) {
     void *data = fn<void *(*)(JNIEnv *, jobject)>(env, 230)(env, buf); // GetDirectBufferAddress
     AImageDecoder *d = 0;

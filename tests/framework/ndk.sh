@@ -12,7 +12,9 @@
 # does (raw clone, every signal reset to SIG_DFL by raw syscall: the hook still works, a real
 # fault still kills the child), HotSpot's deoptimization traps (SIGILL in JIT code, hundreds
 # while a MutableCallSite is retargeted) never reaching the app's own SIGILL handler,
-# AAssetManager_open, AndroidBitmap pixels written natively and read in Java, a Java
+# AAssetManager_open, ByteBuffer.allocateDirect's buffer (direct and array-backed as on ART:
+# written natively through GetDirectBufferAddress from another thread, via a slice and a
+# float view, read through array(), its address unchanged across collections), AndroidBitmap pixels written natively and read in Java, a Java
 # HardwareBuffer written natively through AHardwareBuffer_lock and read back through
 # Bitmap.wrapHardwareBuffer, a native YUV AHardwareBuffer's planes and its Java object,
 # AHardwareBuffers as EGLImages on a surfaceless GLES 3 context (cleared through a texture FBO
@@ -97,6 +99,7 @@ D/Ndk: media configure 0 start 0 decoded 320 bytes eos 1 format 8000,1 changed 1
 D/Ndk: media async name 0 c2.droiduin.g711.alaw.decoder set 0 configure 0 start 0 wait 0 decoded 320 eos 1 formats 1 key latency
 D/Ndk: fonts match Roboto-Regular.ttf weight 700 italic 0 run 3 readable 1 system 1
 D/Ndk: image decoder bad -9 create 0 4x2 image/png format 1 stride 16 decode 0 112233ff 445566ff short -5 scale 0 crop 0 decode 0 445566ff animated 0
+D/Ndk: direct buffer aligned 1 capacity 64 56 16 slice +8 floats +0 heap null -1 | aligned 1 capacity 64 56 16 slice +8 floats +0 heap null -1 unmoved | direct true true true true heap false array true length 64 offset true bytes 1234 slice 9 9 8 float 2.5 get 3
 D/Ndk: bionic cleanup 13 net 0 bad -1 errno 9 image -10002 surface null delay 0
 D/Ndk: Critical initialized
 D/Ndk: critical 7654321

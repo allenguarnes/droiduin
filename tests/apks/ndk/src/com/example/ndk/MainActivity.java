@@ -97,6 +97,42 @@ public class MainActivity extends Activity {
     /** AImageDecoder on {@code length} bytes of an encoded image in a direct buffer. */
     static native String imageDecoder(java.nio.ByteBuffer image, int length);
 
+    /** Writes allocateDirect's buffer natively (see ndktest.cpp); reports what it saw. */
+    static native String directBuffer(java.nio.ByteBuffer buffer, java.nio.ByteBuffer slice,
+            java.nio.FloatBuffer floats, java.nio.ByteBuffer heap);
+
+    /**
+     * ByteBuffer.allocateDirect as on Android: direct and array-backed, the array holding what
+     * native code wrote through GetDirectBufferAddress, the address kept across collections.
+     */
+    static String directBuffers() {
+        java.nio.ByteBuffer buffer = java.nio.ByteBuffer.allocateDirect(64);
+        buffer.position(8);
+        java.nio.ByteBuffer slice = buffer.slice();
+        buffer.position(0);
+        java.nio.FloatBuffer floats = buffer.duplicate()
+                .order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer();
+        java.nio.ByteBuffer heap = java.nio.ByteBuffer.wrap(new byte[4]);
+        String first = directBuffer(buffer, slice, floats, heap);
+        for (int i = 0; i < 3; i++) {
+            byte[][] garbage = new byte[64][];
+            for (int j = 0; j < garbage.length; j++) {
+                garbage[j] = new byte[16 << 10];
+            }
+            System.gc();
+        }
+        String again = directBuffer(buffer, slice, floats, heap);
+        byte[] array = buffer.array();
+        int off = buffer.arrayOffset();
+        return first + " | " + again + " | direct " + buffer.isDirect() + " " + slice.isDirect()
+                + " " + floats.isDirect() + " " + buffer.asReadOnlyBuffer().isDirect()
+                + " heap " + heap.isDirect() + " array " + buffer.hasArray() + " length "
+                + array.length + " offset " + (off >= 0 && off < 8) + " bytes " + array[off]
+                + array[off + 1] + array[off + 2] + array[off + 3] + " slice "
+                + slice.get(0) + " " + array[off + 8] + " " + (slice.arrayOffset() - off)
+                + " float " + floats.get(1) + " get " + buffer.get(2);
+    }
+
     /** AFontMatcher_match and ASystemFontIterator. */
     static native String fonts();
 
@@ -251,6 +287,7 @@ public class MainActivity extends Activity {
         java.nio.ByteBuffer image = java.nio.ByteBuffer.allocateDirect(png.size());
         image.put(png.toByteArray());
         Log.d(TAG, "image decoder " + imageDecoder(image, png.size()));
+        Log.d(TAG, "direct buffer " + directBuffers());
         Log.d(TAG, "bionic " + bionicExtras());
         Log.d(TAG, "critical " + Critical.mix(1, 2, 3, 4.0, 5, 6, 7));
         Log.d(TAG, "sles " + sles());

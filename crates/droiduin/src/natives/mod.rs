@@ -13,6 +13,7 @@ mod clipboard;
 mod codec;
 mod debug;
 mod dex_loader;
+mod direct_buffers;
 pub(crate) mod display;
 pub(crate) mod documents;
 mod egl;
@@ -67,6 +68,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     debug::register(env)?;
     native_stats::register(env)?;
     dex_loader::register(env)?;
+    direct_buffers::register(env)?;
     display::register(env)?;
     documents::register(env)?;
     egl::register(env)?;
