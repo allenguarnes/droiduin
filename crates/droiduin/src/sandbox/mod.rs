@@ -31,9 +31,11 @@
 //!   is Android's boundary: the app's files and components are reached only through the
 //!   binder it was bound with. Without a sandbox it is only a process of its own.
 //!
-//! The view hides the home, `/mnt`, `/media`, `/run` (but the Wayland and PipeWire sockets
-//! and the resolver), `/tmp`, `/var/tmp`, the prefix (but this app's dirs) and most of
-//! `/dev`. The per-run dir ([`run_dir`]) holds the proxy sockets, which the bus environment
+//! The view hides the home, `/mnt`, `/media`, `/run` (but the Wayland socket and the
+//! resolver), `/tmp`, `/var/tmp`, the prefix (but this app's dirs) and most of `/dev` (no
+//! sound devices). Audio and cameras come only through PipeWire connections the host process
+//! restricts to what the app's permissions allow ([`pipewire`]); the daemon's own socket and
+//! PulseAudio's stay hidden. The per-run dir ([`run_dir`]) holds the proxy sockets, which the bus environment
 //! variables point at, the host socket (`DROIDUIN_HOST_SOCKET`), and `docs/<n>/<name>`:
 //! "open with" files, each bound in alone, with the intent's URI rewritten to it (Flatpak's
 //! document portal does the same). Files and folders the app gets from the desktop's file
@@ -70,6 +72,7 @@ mod host;
 mod mounts;
 pub(crate) mod net;
 pub(crate) mod paths;
+mod pipewire;
 mod system_view;
 
 use std::{
@@ -472,9 +475,6 @@ impl Sandbox {
         ro.extend(system::client::wayland_socket(
             &system::client::display_env(),
         ));
-        if env::var_os("XDG_RUNTIME_DIR").is_some() {
-            ro.extend(pipewire_socket());
-        }
         ro.extend(["udev", "opengl-driver", "current-system"].map(|d| Path::new("/run").join(d)));
         // systemd-resolved's resolver socket (nss-resolve), for apps that may use the
         // network; not its directory, whose resolv.conf files name the search domains.
@@ -1078,9 +1078,9 @@ fn no_userns() -> bool {
 }
 
 /// The PipeWire daemon's socket, as libpipewire finds it (`PIPEWIRE_RUNTIME_DIR`, else
-/// `XDG_RUNTIME_DIR`, and `PIPEWIRE_REMOTE`, else `pipewire-0`). The sandbox binds it in as
-/// it is at launch; a daemon that restarted later is reached through the host (`pipewire`).
-pub(crate) fn pipewire_socket() -> Option<PathBuf> {
+/// `XDG_RUNTIME_DIR`, and `PIPEWIRE_REMOTE`, else `pipewire-0`). Never in the sandbox: the
+/// app's connections come from the host (`pipewire`), restricted (see [`pipewire`]).
+fn pipewire_socket() -> Option<PathBuf> {
     let dir = env::var_os("PIPEWIRE_RUNTIME_DIR").or_else(|| env::var_os("XDG_RUNTIME_DIR"))?;
     let remote = env::var_os("PIPEWIRE_REMOTE").unwrap_or_else(|| "pipewire-0".into());
     Some(Path::new(&dir).join(remote))

@@ -160,15 +160,16 @@ impl Output {
 
 /// Connects to the daemon, with a listener that notices when the connection dies.
 fn connect(audio: &Rc<Audio>) -> Result<Connection, pw::Error> {
-    let core = match audio.context.connect_rc(None) {
-        Ok(core) => core,
-        // A sandbox has the socket of the daemon that ran at launch; a restarted daemon's is
-        // reached through the host.
-        Err(e) if crate::sandbox::host_socket().is_some() => {
-            let fd = crate::sandbox::request_fd(&["pipewire"]).map_err(|_| e)?;
-            audio.context.connect_fd_rc(fd, None)?
-        }
-        Err(e) => return Err(e),
+    // A sandbox has no PipeWire socket: its host hands out connections restricted to what the
+    // app's permissions allow.
+    let core = if crate::sandbox::host_socket().is_some() {
+        let fd = crate::sandbox::request_fd(&["pipewire"]).map_err(|e| {
+            eprintln!("W/droiduin: audio: no PipeWire connection from the sandbox host: {e}");
+            pw::Error::CreationFailed
+        })?;
+        audio.context.connect_fd_rc(fd, None)?
+    } else {
+        audio.context.connect_rc(None)?
     };
     let weak = Rc::downgrade(audio);
     let listener = core

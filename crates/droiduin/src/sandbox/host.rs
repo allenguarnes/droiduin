@@ -69,13 +69,14 @@
 //!   - `camera-present` (answers `yes` or `no`): whether the PC has a camera (the camera
 //!     portal's `IsCameraPresent`);
 //!   - `camera`: when the app's camera answer is Allow, asks the camera portal for access
-//!     and answers `ok` with the PipeWire remote's fd (`crate::camera::portal`);
+//!     and answers `ok` with the PipeWire remote's fd (`crate::camera::portal`), restricted
+//!     to the cameras (`super::pipewire`);
 //!   - `speech`: answers `ok` with a connection to the prefix's `droiduin-speech` helper,
 //!     started here (outside the sandbox, so it can reach the desktop's speech service and
 //!     serve every app) when none runs (`speech::connect`);
-//!   - `pipewire`: answers `ok` with a new connection to the PipeWire daemon's socket, for
-//!     the app's audio to reconnect after the daemon restarted (the socket bound into the
-//!     sandbox at launch is the old daemon's);
+//!   - `pipewire`: answers `ok` with a new connection to the PipeWire daemon, restricted to
+//!     playing the app's own streams and, while the microphone is Allow, recording
+//!     (`super::pipewire`): the app's only way to PipeWire;
 //!   - `binder [<uid>]`: answers `ok` with a connection to the `droiduin-system` broker opened
 //!     for the app's package and uid (`crate::broker`): Binder calls to other apps; with an
 //!     isolated uid, for the app's isolated process the supervisor starts with it (the
@@ -102,7 +103,8 @@
 //!   binds in the app dirs of packages the app comes to see (installed, or interacting with
 //!   it) through `run` (`super::attach_package`).
 //! - Watches the permissions: when storage or location stops being Allow, or the folder
-//!   mapping changes while storage is Allow, it signals `run` (SIGUSR1), which ends the app.
+//!   mapping changes while storage is Allow, it signals `run` (SIGUSR1), which ends the app;
+//!   the microphone and camera answers reach the app's PipeWire connections at once.
 
 use std::{
     collections::HashMap,
@@ -129,7 +131,7 @@ use settings::{
     UserDirs,
 };
 
-use super::PROXIED;
+use super::{PROXIED, pipewire};
 use crate::{
     Result, USAGE, dbus_proxy, file_chooser, links,
     open_uri::{self, detach},
@@ -219,6 +221,8 @@ struct Host {
     /// The packages the app's view shows, with their install times (a reinstall's new app dir
     /// is bound in again).
     shown: Mutex<HashMap<String, u64>>,
+    /// Restricts the app's PipeWire connections; started on the first one.
+    pipewire: Mutex<Option<pipewire::Gate>>,
 }
 
 pub(crate) fn run(args: &[String]) -> Result<()> {
@@ -272,10 +276,12 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         props,
         picked: Mutex::new(Vec::new()),
         shown: Mutex::new(shown),
+        pipewire: Mutex::new(None),
     });
     watch_system(host.clone())
         .inspect_err(|e| eprintln!("W/droiduin: sandbox host: no data/system watch: {e}"))
         .ok();
+    let watching = host.clone();
     if let Some(listener) = host_fd {
         thread::Builder::new()
             .name("sandbox-host".into())
@@ -285,6 +291,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     let _watcher = settings::watch(
         &permissions_path.with_file_name("settings.toml"),
         move |snapshot| {
+            watching.set_pipewire_policy(&snapshot.permissions);
             if opened.narrowed_by(&Opened::of(
                 &snapshot.permissions,
                 &package,
@@ -410,7 +417,10 @@ fn serve(listener: UnixListener, host: Arc<Host>) {
                 let answer = super::pipewire_socket()
                     .ok_or_else(|| io::Error::other("no PipeWire runtime dir"))
                     .and_then(std::os::unix::net::UnixStream::connect)
-                    .map(OwnedFd::from);
+                    .and_then(|socket| host.restricted(pipewire::Kind::Audio, socket.into()));
+                if let Err(e) = &answer {
+                    eprintln!("W/droiduin: sandbox host refused PipeWire: {e}");
+                }
                 let _ = super::answer_fd(&stream, answer);
                 return;
             }
@@ -497,7 +507,39 @@ impl Host {
                 "the camera is not allowed",
             ));
         }
-        crate::camera::portal::open_remote_on_bus()
+        let remote = crate::camera::portal::open_remote_on_bus()?;
+        self.restricted(pipewire::Kind::Camera, remote)
+    }
+
+    /// What PipeWire may reach for the app, of `permissions`.
+    fn pipewire_policy(&self, permissions: &Permissions) -> pipewire::Policy {
+        let allowed = |g| permissions.grant(&self.package, g) == Some(Grant::Allow);
+        pipewire::Policy {
+            microphone: allowed(Group::Microphone),
+            camera: allowed(Group::Camera),
+        }
+    }
+
+    fn set_pipewire_policy(&self, permissions: &Permissions) {
+        let policy = self.pipewire_policy(permissions);
+        if let Some(gate) = &*self.pipewire.lock().unwrap_or_else(|e| e.into_inner()) {
+            gate.set_policy(policy);
+        }
+    }
+
+    /// The PipeWire connection on `fd`, restricted to `kind` and the app's permissions.
+    fn restricted(&self, kind: pipewire::Kind, fd: OwnedFd) -> io::Result<OwnedFd> {
+        let mut gate = self.pipewire.lock().unwrap_or_else(|e| e.into_inner());
+        if gate.as_ref().is_none_or(pipewire::Gate::is_dead) {
+            let path = settings::permissions_path(&self.prefix.root);
+            let permissions = Permissions::load(&path).map_err(io::Error::other)?;
+            let policy = self.pipewire_policy(&permissions);
+            *gate = Some(pipewire::Gate::start(&self.package, policy).map_err(io::Error::other)?);
+        }
+        gate.as_ref().map_or_else(
+            || Err(io::Error::other("no PipeWire gate")),
+            |g| g.open(kind, fd),
+        )
     }
 
     fn prop(&self, name: &str) -> Option<&str> {
@@ -1030,6 +1072,7 @@ mod tests {
             props: Vec::new(),
             picked: Mutex::new(Vec::new()),
             shown: Mutex::new(HashMap::new()),
+            pipewire: Mutex::new(None),
         };
         for ns in ["secure", "global", "droiduin"] {
             let e = host.put(ns, "tts_default_synth", Some("a.b")).unwrap_err();
@@ -1087,6 +1130,7 @@ mod tests {
             props: Vec::new(),
             picked: Mutex::new(Vec::new()),
             shown: Mutex::new(HashMap::new()),
+            pipewire: Mutex::new(None),
         };
         // As the sandboxed app names them, and as the host does.
         assert!(
