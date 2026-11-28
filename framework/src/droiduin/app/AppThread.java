@@ -59,6 +59,15 @@ import java.io.IOException;
  * them. Android also exempts apps on the battery-optimization allowlist; here that report is
  * a stand-in every app gets, so no app is exempt.
  *
+ * <p>Orphaned: a process that attached (or was asked to) and now has no broker to work for
+ * (its broker ended and none can be reached, or the broker did not take it). Nothing can send
+ * it work, and while it runs no other broker can start the package ({@code droiduin run}
+ * hands the start to it): Android's apps die with system_server. So it does not wait for the settle or
+ * idle times: unless the user sees it (an activity task, a foreground service), its started
+ * services are stopped and it exits at once. A test's runtime dir removed under a background
+ * microG left it holding its package this way, and the next broker's start of microG, and
+ * Maps waiting on microG's providers, never finished.
+ *
  * <p>For {@code droiduin setup}, every process (attached or not) keeps
  * {@code <data dir>/.droiduin_state.<process index>} saying whether it is in use (an activity
  * task or a foreground service: "foreground") or not ("background"); setup stops the app's
@@ -79,6 +88,8 @@ public final class AppThread extends Binder {
     private static final Object sLock = new Object();
     private static AppThread sInstance;
     private static boolean sAttached;
+    /** The process has no broker to work for (see the class doc); guarded by sLock. */
+    private static boolean sOrphaned;
     private static Handler sMain;
     /** Manifest receivers running for other apps (main thread). */
     private static int sReceivers;
@@ -113,6 +124,7 @@ public final class AppThread extends Binder {
             p.writeString(Processes.isMainProcess() ? null : Processes.name());
             sAttached = AmClient.callInt(AmClient.ATTACH, p, AmClient.RESULT_FAILED)
                     == AmClient.RESULT_OK;
+            sOrphaned = !sAttached;
             if (!sAttached) {
                 Log.w(TAG, "droiduin-system did not take this process");
             } else if (Log.DIAGNOSTICS) {
@@ -123,15 +135,32 @@ public final class AppThread extends Binder {
         return sAttached;
     }
 
-    /** Attaches again on a new connection to droiduin-system, if it was attached. */
+    /**
+     * Attaches again on a new connection to droiduin-system, if it was attached (or asked to:
+     * an orphaned process has work again).
+     */
     static void reattach() {
         synchronized (sLock) {
-            if (!sAttached) {
+            if (!sAttached && !sOrphaned) {
                 return;
             }
             sAttached = false;
         }
         attach();
+    }
+
+    /**
+     * The connection to droiduin-system ended and could not be opened again (any thread): an
+     * attached process is orphaned (see the class doc).
+     */
+    static void unreachable() {
+        synchronized (sLock) {
+            if (sAttached) {
+                sAttached = false;
+                sOrphaned = true;
+            }
+        }
+        idle();
     }
 
     /** Whether the process hosts components for others (it then outlives its task). */
@@ -143,15 +172,18 @@ public final class AppThread extends Binder {
 
     /**
      * Something that keeps the process running started or ended (any thread): the background
-     * clock and the state file follow, and an attached process checks whether it is idle soon.
+     * clock and the state file follow, and an attached (or orphaned) process checks whether it
+     * is idle soon.
      */
     static void idle() {
         boolean inUse = inUse();
         backgroundSince(inUse || RemoteServices.hosting());
         AppThread t;
+        boolean orphaned;
         boolean write;
         synchronized (sLock) {
-            t = sAttached ? sInstance : null;
+            orphaned = sOrphaned;
+            t = sAttached || orphaned ? sInstance : null;
             write = sStateWritten == null || sStateWritten != inUse;
             sStateWritten = inUse;
         }
@@ -159,14 +191,20 @@ public final class AppThread extends Binder {
             writeState(inUse);
         }
         if (t != null && sMain != null) {
-            if (sIdleReported) {
+            if (sIdleReported && !orphaned) {
                 sMain.post(sBusyCheck);
             }
             sMain.removeCallbacks(t.mIdleCheck);
             // An isolated process goes as soon as its service is unbound, as on Android.
-            sMain.postDelayed(t.mIdleCheck, Processes.isIsolated() ? 0
+            sMain.postDelayed(t.mIdleCheck, orphaned || Processes.isIsolated() ? 0
                     : Processes.isMainProcess() ? IDLE_MS
                     : constant("max_empty_time_millis", EMPTY_MS));
+        }
+    }
+
+    private static boolean orphaned() {
+        synchronized (sLock) {
+            return sOrphaned;
         }
     }
 
@@ -250,13 +288,17 @@ public final class AppThread extends Binder {
     /**
      * Main thread: stops the started services once the process has been in the background for
      * the settle time (see the class doc), then exits if nothing runs and the broker agrees.
+     * An orphaned process has no settle time and no broker to ask.
      */
     private void idleCheck() {
         long since = backgroundSince(inUse() || RemoteServices.hosting());
         boolean busy = sReceivers != 0 || AccountSessions.running();
-        if (since != 0 && !busy && Services.anyStarted() && restrictedInBackground()) {
-            long left = since + constant("background_settle_time", BACKGROUND_SETTLE_MS)
-                    - SystemClock.uptimeMillis();
+        boolean orphaned = orphaned();
+        if (since != 0 && !busy && Services.anyStarted()
+                && (orphaned || restrictedInBackground())) {
+            long left = orphaned ? 0
+                    : since + constant("background_settle_time", BACKGROUND_SETTLE_MS)
+                            - SystemClock.uptimeMillis();
             if (left > 0) {
                 sMain.removeCallbacks(mIdleCheck);
                 sMain.postDelayed(mIdleCheck, left);
@@ -268,6 +310,12 @@ public final class AppThread extends Binder {
             return;
         }
         if (!nothingRuns()) {
+            return;
+        }
+        if (orphaned) {
+            Log.i(TAG, "No droiduin-system to work for: exiting");
+            exiting();
+            Looper.getMainLooper().quitSafely();
             return;
         }
         Parcel p = Parcel.obtain();

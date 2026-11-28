@@ -121,12 +121,13 @@ public final class AmClient {
 
     /**
      * The connection to droiduin-system ended and could not be opened again (any thread):
-     * the bindings the old broker held go, and an attached process exits once idle, as
-     * nothing can send it work; a later broker starts it again, or asks it to attach.
+     * the bindings the old broker held go, and an attached process is orphaned: it exits
+     * unless the user sees it, as nothing can send it work (AppThread); a later broker starts
+     * it again, or asks it to attach.
      */
     public static void unreachable() {
         RemoteServices.dropHosted();
-        AppThread.idle();
+        AppThread.unreachable();
     }
 
     /** Whether the calling binder transaction comes from the activity manager. */
