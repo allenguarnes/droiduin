@@ -428,20 +428,13 @@ fn copy_file(src: &Path, dst: &Path) -> Result<PathBuf> {
     Ok(dst.to_owned())
 }
 
-/// Replaces the directory `dst` with a copy of the files directly in `src` (built in
+/// Replaces the directory `dst` with a copy of `src` and its subdirectories (built in
 /// `<dst>.tmp`, then swapped in by two renames, the old one moved aside to `<dst>.old` and
 /// removed after: `dst` is missing only between the renames). Returns `dst`.
 fn copy_dir(src: &Path, dst: &Path) -> Result<PathBuf> {
     let tmp = tmp_path(dst);
     remove_dir(&tmp)?;
-    fs::create_dir(&tmp)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        // ponytail: flat directories only (fonts/ is); recurse if one ever nests.
-        if entry.file_type()?.is_file() {
-            fs::copy(entry.path(), tmp.join(entry.file_name()))?;
-        }
-    }
+    copy_tree(src, &tmp)?;
     let mut old = dst.as_os_str().to_owned();
     old.push(".old");
     let old = PathBuf::from(old);
@@ -453,6 +446,22 @@ fn copy_dir(src: &Path, dst: &Path) -> Result<PathBuf> {
     fs::rename(&tmp, dst)?;
     remove_dir(&old)?;
     Ok(dst.to_owned())
+}
+
+/// Copies the files and subdirectories of `src` into the new directory `dst` (fonts/ has
+/// hyphen-data/).
+fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
+    fs::create_dir(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_file() {
+            fs::copy(entry.path(), dst.join(entry.file_name()))?;
+        } else if kind.is_dir() {
+            copy_tree(&entry.path(), &dst.join(entry.file_name()))?;
+        }
+    }
+    Ok(())
 }
 
 fn tmp_path(path: &Path) -> PathBuf {
