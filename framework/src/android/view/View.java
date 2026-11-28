@@ -1758,7 +1758,18 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
     }
 
-    private boolean setFrame(int left, int top, int right, int bottom) {
+    /**
+     * Hidden AOSP: assigns the view's frame (from {@link #layout} and
+     * {@link #setLeftTopRightBottom}); returns whether it changed. Widgets override it to react
+     * to their new bounds (TextView, ImageView, AbsListView).
+     */
+    @droiduin.Internal
+    protected boolean setFrame(int left, int top, int right, int bottom) {
+        return assignFrame(left, top, right, bottom);
+    }
+
+    /** {@link #setFrame} without subclasses' overrides: setLeft and its siblings. */
+    private boolean assignFrame(int left, int top, int right, int bottom) {
         boolean changed = false;
         if (mLeft != left || mRight != right || mTop != top || mBottom != bottom) {
             changed = true;
@@ -1831,19 +1842,19 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
 
     public final void setLeft(int left) {
-        setFrame(left, mTop, mRight, mBottom);
+        assignFrame(left, mTop, mRight, mBottom);
     }
 
     public final void setTop(int top) {
-        setFrame(mLeft, top, mRight, mBottom);
+        assignFrame(mLeft, top, mRight, mBottom);
     }
 
     public final void setRight(int right) {
-        setFrame(mLeft, mTop, right, mBottom);
+        assignFrame(mLeft, mTop, right, mBottom);
     }
 
     public final void setBottom(int bottom) {
-        setFrame(mLeft, mTop, mRight, bottom);
+        assignFrame(mLeft, mTop, mRight, bottom);
     }
 
     public void offsetLeftAndRight(int offset) {

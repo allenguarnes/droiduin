@@ -4121,8 +4121,14 @@ public class TextView extends android.view.View implements android.view.ViewTree
         }
         return valid;
     }
-    protected boolean setFrame(int p0, int p1, int p2, int p3) {
-        throw new droiduin.NotImplemented("android.widget.TextView#setFrame(int,int,int,int)");
+    /**
+     * AOSP's override, which also moves the editor's error popup and restarts a marquee
+     * stopped by a relayout: here the error shows as a tooltip and a marquee does not scroll,
+     * so neither has anything to update.
+     */
+    @Override
+    protected boolean setFrame(int l, int t, int r, int b) {
+        return super.setFrame(l, t, r, b);
     }
     public void setFreezesText(boolean p0) {
         mFreezesText = p0;
