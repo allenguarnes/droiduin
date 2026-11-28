@@ -214,7 +214,7 @@ Apps run sandboxed in tests too: a path an app reads or writes outside the prefi
 | `DROIDUIN_VERBOSE=1` | full logs: Droiduin's own diagnostic lines, and every line in `run --log` files (what `run --verbose` sets for the app, the framework and the WebView helper). End-to-end tests that check those lines export it |
 | `DROIDUIN_HOST=none` | ignore the host desktop's settings (theme, fonts, accent) |
 | `DROIDUIN_AUDIO=null` | silent audio sink |
-| `DROIDUIN_KEYRING=file` | account secrets in the prefix's 0600 file (`data/system/accounts.secrets`), never the desktop's Secret Service |
+| `DROIDUIN_KEYRING=file` | account secrets in the prefix's 0600 file (`data/system_ce/0/accounts.secrets`, outside every app's view), never the desktop's Secret Service |
 | `DROIDUIN_KEYRING_BUS=<address>` | the bus to look for a Secret Service on instead of the session bus (tests: a private bus with a fake one) |
 | `DROIDUIN_RENDERER=vulkan\|gl\|raster` | force a renderer |
 | `VK_LOADER_DRIVERS_SELECT`, `__EGL_VENDOR_LIBRARY_FILENAMES` | droiduin and the hub set them at start to the drivers of the GPUs present (`crates/gpu-driver`), unless you already steer driver choice (any of these, `VK_ICD_FILENAMES`, `VK_DRIVER_FILES`, `VK_LOADER_DRIVERS_DISABLE`, `__EGL_VENDOR_LIBRARY_DIRS`, PRIME offload such as `DRI_PRIME` or `__NV_PRIME_RENDER_OFFLOAD`): then they leave the loaders alone |
