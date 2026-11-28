@@ -782,6 +782,24 @@ public class Resources {
     private static Resources sSystem;
     private static java.util.function.Supplier<Resources> sSystemLoader;
 
+    /**
+     * AOSP's hidden method (without its CompatibilityInfo): the system Resources, when loaded,
+     * take the new global configuration and display metrics. ResourcesManager calls it with
+     * every configuration it applies, so {@link #getSystem} follows the display's density,
+     * as apps sizing bitmaps from it rely on.
+     */
+    @droiduin.Internal
+    public static void updateSystemConfiguration(Configuration config,
+            android.util.DisplayMetrics metrics) {
+        final Resources system;
+        synchronized (Resources.class) {
+            system = sSystem;
+        }
+        if (system != null) {
+            system.updateConfiguration(config, metrics);
+        }
+    }
+
     /** How {@link #getSystem} loads the framework-only resources on first use. */
     @droiduin.Internal
     public static void setSystemLoader(java.util.function.Supplier<Resources> loader) {

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Droiduin's device overlay (see values/dimens.xml): no navigation bar in large windows
+     either. -->
+<resources>
+    <dimen name="navigation_bar_height_portrait">0dp</dimen>
+</resources>

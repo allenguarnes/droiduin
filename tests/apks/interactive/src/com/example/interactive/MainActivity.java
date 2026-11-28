@@ -79,6 +79,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // The system Resources follow the display's density, as the app's do: apps size
+        // bitmaps with one and draw them with the other (Instagram's icons).
+        Log.d("Density", "app=" + getResources().getDisplayMetrics().density + " system="
+                + android.content.res.Resources.getSystem().getDisplayMetrics().density);
         setContentView(R.layout.activity_main);
         status = (TextView) findViewById(R.id.status);
         findViewById(R.id.button).setOnClickListener(new View.OnClickListener() {

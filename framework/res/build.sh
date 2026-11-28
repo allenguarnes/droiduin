@@ -8,6 +8,11 @@
 # from res/values/public-final.xml and public-staging.xml, which aapt2 honors
 # when linking (<public> and <staging-public-group> entries).
 #
+# framework/res/overlay is Droiduin's device overlay, applied as a product's
+# static overlay (PRODUCT_PACKAGE_OVERLAYS) is: its values replace AOSP's
+# (aapt2 link -R), e.g. zero status and navigation bar heights, as a desktop
+# window has neither bar.
+#
 # Environment: AAPT2 (default: $ANDROID_HOME/build-tools/36.0.0/aapt2, with
 # ANDROID_HOME defaulting to ~/Android/Sdk), JOBS (default: nproc).
 
@@ -75,7 +80,8 @@ for f in AndroidManifest.xml res/values/public-final.xml res/values/public-stagi
 done
 
 rm -rf "$WORK"
-mkdir -p "$WORK/flat-res" "$WORK/flat-zip" "$WORK/remote" "$WORK/zip-res/raw" "$WORK/zip-res/values"
+mkdir -p "$WORK/flat-res" "$WORK/flat-zip" "$WORK/flat-overlay" "$WORK/remote" "$WORK/zip-res/raw" \
+    "$WORK/zip-res/values"
 
 # ---------------------------------------------------- remote color resources
 # Android.bp builds res/raw/remote_views_color_resources.arsc from
@@ -105,8 +111,11 @@ compile() { # <res dir> <flat dir>
 }
 compile "$SRC/res" "$WORK/flat-res"
 compile "$WORK/zip-res" "$WORK/flat-zip"
+compile "$ROOT/framework/res/overlay" "$WORK/flat-overlay"
 
 find "$WORK/flat-res" "$WORK/flat-zip" -name '*.flat' | sort >"$WORK/inputs.txt"
+# The device overlay, last: -R gives its values precedence over the inputs'.
+OVERLAYS=$(find "$WORK/flat-overlay" -name '*.flat' | sort | sed 's/^/-R /' | paste -sd' ' -)
 
 # ---------------------------------------------------------------- link
 # Flags from Android.bp (framework-res aaptflags) plus the module-level ones:
@@ -114,7 +123,8 @@ find "$WORK/flat-res" "$WORK/flat-zip" -name '*.flat' | sort >"$WORK/inputs.txt"
 #   --private-symbols ...    non-public symbols belong to com.android.internal.R
 #                            (affects only R.java, which is not generated here)
 #   --no-auto-version        the platform itself needs no style/layout versioning
-#   --auto-add-overlay       as in Android.bp (no overlays are passed here)
+#   --auto-add-overlay       as in Android.bp
+#   -R                       the device overlay (see above)
 #   --enable-sparse-encoding sparse type chunks, as on device
 #   --feature-flags          FEATURE_FLAGS plus the manifest flags (see above)
 #   --min/target-sdk-version, --version-code/-name: platform SDK values
@@ -143,7 +153,8 @@ mkdir -p "$OUT_DIR"
     --min-sdk-version "$SDK_INT" --target-sdk-version "$SDK_INT" \
     --version-code "$SDK_INT" --version-name "$SDK_NAME" \
     -A "$SRC/assets" \
-    "@$WORK/inputs.txt" ||
+    "@$WORK/inputs.txt" \
+    $OVERLAYS ||
     die "aapt2 link failed"
 mv "$OUT.tmp" "$OUT"
 echo "wrote $OUT"
