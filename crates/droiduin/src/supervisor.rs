@@ -23,6 +23,11 @@
 //! that records the app's AOT cache ([`recording`]) gets [`RECORDING_GRACE`] instead: its VM
 //! writes the training data as it exits, and killed during that, the app gets no cache.
 //!
+//! [`EXITING`] says that a process ends itself (`Process.killProcess(myPid())`, the app's
+//! own `System.exit`), with its pid: Android shows no crash for that, so its exit counts as
+//! status 0 for the app's, though the process's line still logs its own status. Kills by
+//! anything else (a stop, the Force quit, the OOM killer) keep theirs.
+//!
 //! [`CLOSING`] keeps that Force quit within reach when the process that should answer it
 //! freezes whole (stopped, ptrace-suspended, its prompt thread blocked): while a close the
 //! user asked for is unanswered, the process's prompt thread (`display::hang`) sends one
@@ -90,6 +95,8 @@ pub(crate) const STOP: u16 = u16::MAX - 1;
 pub(crate) const CLOSING: u16 = u16::MAX - 2;
 /// Header of a request for an isolated process.
 pub(crate) const ISOLATED: u16 = u16::MAX - 3;
+/// Header of an ending-itself notice.
+pub(crate) const EXITING: u16 = u16::MAX - 4;
 /// Longest isolated process name.
 const ISOLATED_NAME_MAX: usize = 512;
 /// How long a stop waits for the app's processes to end on SIGTERM before killing them.
@@ -247,6 +254,13 @@ pub(crate) fn stop(now: bool) -> io::Result<()> {
     send_on(&channel()?.control, &msg, 0)
 }
 
+/// Tells the supervisor that this process is ending itself (see [`EXITING`]).
+pub(crate) fn exiting() -> io::Result<()> {
+    let mut msg = EXITING.to_le_bytes().to_vec();
+    msg.extend_from_slice(&(std::process::id() as i32).to_le_bytes());
+    send_on(&channel()?.control, &msg, 0)
+}
+
 /// Where the supervisor notes that the recording process's VM exited (see [`recording`]).
 static RECORDED: OnceLock<fs::File> = OnceLock::new();
 
@@ -371,6 +385,7 @@ enum Request<'a> {
     Signal { pid: i32, sig: i32 },
     Stop { now: bool },
     Closing { pid: i32, pending: bool },
+    Exiting { pid: i32 },
     Isolated(Isolated),
 }
 
@@ -394,6 +409,14 @@ fn parse(msg: &[u8], count: usize) -> Result<Request<'_>, &'static str> {
                 pending: pending == 1,
             }),
             _ => Err("bad closing request"),
+        };
+    }
+    if header == EXITING {
+        return match *body {
+            [a, b, c, d] => Ok(Request::Exiting {
+                pid: i32::from_le_bytes([a, b, c, d]),
+            }),
+            _ => Err("bad exiting request"),
         };
     }
     if header == ISOLATED {
@@ -444,6 +467,8 @@ struct Child {
     closing: Option<Instant>,
     /// It records the AOT cache (see [`recording`]).
     recording: bool,
+    /// It said it ends itself (see [`EXITING`]).
+    exiting: bool,
 }
 
 struct Supervisor<'a> {
@@ -595,6 +620,7 @@ impl Supervisor<'_> {
         };
         let child = self.children[i].take();
         TARGETS[i].store(0, Ordering::Relaxed);
+        let exiting = child.as_ref().is_some_and(|c| c.exiting);
         // Killed, its VM wrote no training data, or part of it.
         if child.is_some_and(|c| c.recording)
             && libc::WIFEXITED(status)
@@ -603,11 +629,15 @@ impl Supervisor<'_> {
         {
             eprintln!("W/droiduin: AOT cache: recording not noted: {e}");
         }
-        self.status = exit_code(status);
+        let code = exit_code(status);
         eprintln!(
-            "I/droiduin: process {} (pid {pid}) exited with {}",
-            self.names[i], self.status
+            "I/droiduin: process {} (pid {pid}) exited with {code}",
+            self.names[i]
         );
+        // A termination signal also runs the VM's exit (and with it the notice) where no
+        // handler of ours takes it (`NativeLoader`): that stays the signal's status.
+        let stopped = matches!(code - 128, libc::SIGHUP | libc::SIGINT | libc::SIGTERM);
+        self.status = if exiting && !stopped { 0 } else { code };
         // The main process marked the app as ending (`launch::stop_serving`); other processes
         // go on, and the supervisor takes launches again.
         if i == 0
@@ -647,6 +677,11 @@ impl Supervisor<'_> {
                 Ok(Request::Closing { pid, pending }) => {
                     if let Some(c) = self.children.iter_mut().flatten().find(|c| c.pid == pid) {
                         c.closing = pending.then(|| Instant::now() + CLOSING_SILENCE);
+                    }
+                }
+                Ok(Request::Exiting { pid }) => {
+                    if let Some(c) = self.children.iter_mut().flatten().find(|c| c.pid == pid) {
+                        c.exiting = true;
                     }
                 }
                 Ok(Request::Deliver { index, envelope }) => {
@@ -892,6 +927,7 @@ impl Supervisor<'_> {
             inbox: ours,
             closing: None,
             recording,
+            exiting: false,
         });
         eprintln!("I/droiduin: process {name} started (pid {pid})");
         None
@@ -1179,6 +1215,18 @@ mod tests {
         assert_eq!(
             parse(&request(CLOSING, &body[..4]), 1),
             Err("bad closing request")
+        );
+    }
+
+    #[test]
+    fn checks_exiting_requests() {
+        assert_eq!(
+            parse(&request(EXITING, &7i32.to_le_bytes()), 1),
+            Ok(Request::Exiting { pid: 7 })
+        );
+        assert_eq!(
+            parse(&request(EXITING, &[7]), 1),
+            Err("bad exiting request")
         );
     }
 

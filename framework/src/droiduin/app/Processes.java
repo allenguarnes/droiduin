@@ -70,6 +70,13 @@ public final class Processes {
     /** Reads the process list and this process's place in it; returns this process's name. */
     static String init(String packageName) {
         sPackage = packageName;
+        // The VM exits without end(): the app called System.exit (the explorer's own exits
+        // keep their status, which tell its driver what happened).
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            if (!sEnding && !droiduin.explore.Explorer.ENABLED) {
+                exiting();
+            }
+        }, "exiting"));
         String names = System.getProperty("droiduin.processes");
         sNames = names == null || names.isEmpty() ? new String[] {packageName}
                 : names.split(",");
@@ -219,6 +226,7 @@ public final class Processes {
      */
     @droiduin.Internal
     public static void end(int status) {
+        sEnding = true;
         SharedPreferencesImpl.waitToFinish();
         System.out.flush();
         System.err.flush();
@@ -226,6 +234,19 @@ public final class Processes {
             nEnd(status);
             Runtime.getRuntime().halt(status);
         }
+    }
+
+    /** Set once {@link #end} runs: the VM's exit is then not the app's own. */
+    private static volatile boolean sEnding;
+
+    /**
+     * The app ends this process itself ({@code Process.killProcess(myPid())}, its own
+     * {@code System.exit}): tells the supervisor first, so the app's exit counts as clean, as
+     * Android shows no crash for it.
+     */
+    @droiduin.Internal
+    public static void exiting() {
+        nExiting();
     }
 
     private static int sRegistered;
@@ -431,6 +452,8 @@ public final class Processes {
     private static native boolean nSignal(int pid, int signal);
 
     private static native boolean nStartIsolated(int uid, String name);
+
+    private static native void nExiting();
 
     private static native void nEnd(int status);
 }
