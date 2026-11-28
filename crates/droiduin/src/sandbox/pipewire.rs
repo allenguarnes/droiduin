@@ -528,13 +528,9 @@ impl State {
         }
     }
 
-    /// Gives the client behind `p` its permissions, on the same daemon only.
+    /// Learns the client behind `p`, then waits for a round trip on the host's own connection,
+    /// after which the host knows its daemon's cookie (see [`Self::settled`]).
     fn restrict_new(self: &Rc<Self>, p: &mut Pending) -> io::Result<()> {
-        if p.cookie.get().is_none() || p.cookie.get() != self.cookie.get() {
-            return Err(io::Error::other(
-                "the connection is not to the daemon the host restricts",
-            ));
-        }
         let me = client_id(&p.core)
             .ok_or_else(|| io::Error::other("PipeWire gave the connection no client"))?;
         let seq = self.core.sync(0).map_err(io::Error::other)?.seq();
@@ -553,6 +549,22 @@ impl State {
         };
         let p = &mut pending[i];
         if let Stage::Known(me, _) = p.stage {
+            // The daemon sends the host its info before answering any later sync, so the
+            // host's cookie is known here, whichever socket the loop read first. Permissions
+            // go only to a client of the same daemon.
+            if p.cookie.get().is_none() || p.cookie.get() != self.cookie.get() {
+                let p = pending.remove(i);
+                eprintln!(
+                    "W/droiduin: PipeWire: no connection for {}: the connection is not to the \
+                     daemon the host restricts",
+                    self.package
+                );
+                let _ = p.reply.send(Err(io::Error::other(
+                    "the connection is not to the daemon the host restricts",
+                )));
+                self.retire(Pending { fd: None, ..p });
+                return;
+            }
             let restricted = self
                 .manage(p.kind, me)
                 .and_then(|()| self.core.sync(0))
