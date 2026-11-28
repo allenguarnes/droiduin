@@ -13,7 +13,8 @@
 //! client set the clipboard. Toplevels take the app's package and get its desktop file id as
 //! `app_id`, and are sized by the app's size mode and the window defaults (from the
 //! permissions file, `crate::live_settings`); `nSetShape` locks a toplevel to the shape of
-//! the activity it shows. `nSetTitle` retitles them, `nActivate` asks for focus, `nMinimize` minimizes them, and `nOutput` reads the
+//! the activity it shows, and `nSetCrop` shows only part of a toplevel's content in a window of
+//! that size (a dialog that is its task's root). `nSetTitle` retitles them, `nActivate` asks for focus, `nMinimize` minimizes them, and `nOutput` reads the
 //! modes of the output a window is on (`onOutputs` when outputs change). `nIdleInhibit` keeps
 //! the screen awake while a window is visible; `nSetOpaque` marks a window opaque. `nSetTextInput` names the editor an input
 //! method serves (`zwp_text_input_v3`), whose edits come back through `onTextInput`.
@@ -506,10 +507,11 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             native("nDisconnect", "()V", disconnect as *mut c_void),
             native(
                 "nCreateWindow",
-                "(Ljava/lang/String;Ljava/lang/String;IIZ)I",
+                "(Ljava/lang/String;Ljava/lang/String;IIZZ)I",
                 create_window as *mut c_void,
             ),
             native("nSetShape", "(IIFFZZ)[I", set_shape as *mut c_void),
+            native("nSetCrop", "(IIIIIIIII)V", set_crop as *mut c_void),
             native(
                 "nSetTitle",
                 "(ILjava/lang/String;)V",
@@ -702,7 +704,9 @@ extern "system" fn disconnect(_: JNIEnv, _: JClass) {
 
 /// A toplevel for `package` (its `app_id` is the package's desktop file id), sized by the
 /// package's size mode and the window defaults: `width_dp` x `height_dp` is its remembered
-/// size (0 x 0: none), `maximized` whether it was maximized then.
+/// size (0 x 0: none), `maximized` whether it was maximized then; `dialog`: its first activity
+/// is a dialog, which it opens cropped to (`Display::create_window`).
+#[allow(clippy::too_many_arguments)] // JNI: one parameter per Java argument
 extern "system" fn create_window(
     mut env: JNIEnv,
     _: JClass,
@@ -711,6 +715,7 @@ extern "system" fn create_window(
     width_dp: jint,
     height_dp: jint,
     maximized: jboolean,
+    dialog: jboolean,
 ) -> jint {
     let (Ok(title), Ok(package)) = (env.get_string(&title), env.get_string(&package)) else {
         return -1;
@@ -725,8 +730,15 @@ extern "system" fn create_window(
     .unwrap_or_default();
     let remembered = (width_dp > 0 && height_dp > 0).then_some((width_dp as u32, height_dp as u32));
     with_display(|d| {
-        d.create_window(&title, &app_id, policy, remembered, maximized != 0)
-            .map(|id| id as jint)
+        d.create_window(
+            &title,
+            &app_id,
+            policy,
+            remembered,
+            maximized != 0,
+            dialog != 0,
+        )
+        .map(|id| id as jint)
     })
     .unwrap_or(-1)
 }
@@ -764,6 +776,33 @@ extern "system" fn set_shape(
         return std::ptr::null_mut();
     }
     array.into_raw()
+}
+
+/// Shows only `x`, `y`, `width` x `height` px of toplevel `id`'s content, in a window of that
+/// size, the dialog's card at `card_*` in it; a width or height of 0 shows all of it again.
+#[allow(clippy::too_many_arguments)] // JNI: one parameter per Java argument
+extern "system" fn set_crop(
+    _: JNIEnv,
+    _: JClass,
+    id: jint,
+    x: jint,
+    y: jint,
+    width: jint,
+    height: jint,
+    card_x: jint,
+    card_y: jint,
+    card_width: jint,
+    card_height: jint,
+) {
+    let rect = (width > 0 && height > 0).then_some((
+        [x, y, width, height],
+        [card_x, card_y, card_width, card_height],
+    ));
+    CONN.with_borrow_mut(|c| {
+        if let Some(c) = c.as_mut() {
+            c.display.set_crop(id as u32, rect);
+        }
+    });
 }
 
 extern "system" fn set_title(mut env: JNIEnv, _: JClass, id: jint, title: JString) {

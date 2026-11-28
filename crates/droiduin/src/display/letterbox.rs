@@ -10,6 +10,10 @@
 //! positioners and the text-input cursor rectangle (through `window::surface_root` and
 //! `xdg_parent`). The offset includes the window's own title bar and shadow room when it has
 //! them (`caption`): the content area starts below the bar.
+//!
+//! A cropped window (`crop`) is the other way round: its content is larger than its surface,
+//! which shows one rect of it (a dialog that is its task's root), so its offset is negative
+//! and nothing is drawn around it.
 
 use super::{State, WindowId, WindowSize, caption::px_rect, render::Layout, sizing::Fit};
 
@@ -22,28 +26,43 @@ const LIGHT: u32 = 0xff_c8_c8_c8;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Letterbox {
     pub outer: (u32, u32),
-    pub offset: (u32, u32),
+    pub offset: (i32, i32),
+    /// The bars' color (ARGB); transparent for a cropped window.
     pub color: u32,
 }
 
 impl Letterbox {
     /// The letterbox of `fit`, or none.
     pub(super) fn of(fit: Fit) -> Option<Letterbox> {
-        let Fit::Letterbox { outer, .. } = fit else {
-            return None;
-        };
-        let night =
-            crate::live_settings::with(|s| s.effective.night_mode == settings::NightMode::Dark)
+        let color = match fit {
+            Fit::Window(_) => return None,
+            Fit::Crop { .. } => 0,
+            Fit::Letterbox { .. } => {
+                let night = crate::live_settings::with(|s| {
+                    s.effective.night_mode == settings::NightMode::Dark
+                })
                 .unwrap_or(false);
+                if night { DARK } else { LIGHT }
+            }
+        };
         Some(Letterbox {
-            outer,
+            outer: fit.outer(),
             offset: fit.offset(),
-            color: if night { DARK } else { LIGHT },
+            color,
         })
     }
 }
 
-fn offset_px((x, y): (u32, u32), size: WindowSize) -> (i32, i32) {
+/// What a cropped toplevel shows of its content (`Display::set_crop`), logical rects (x, y,
+/// width, height) in the content: all of it it shows (a dialog with room for its shadow), and
+/// the dialog's card in that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Crop {
+    pub shown: [u32; 4],
+    pub card: [u32; 4],
+}
+
+fn offset_px((x, y): (i32, i32), size: WindowSize) -> (i32, i32) {
     (
         size.to_px(x as f64).round() as i32,
         size.to_px(y as f64).round() as i32,
@@ -51,16 +70,46 @@ fn offset_px((x, y): (u32, u32), size: WindowSize) -> (i32, i32) {
 }
 
 impl State {
+    /// The part of toplevel `id`'s content it shows while cropped: the dialog's card alone
+    /// under Droiduin's title bar, whose window shadow stands for the dialog's, else the card
+    /// with its shadow room.
+    pub(super) fn crop_rect(&self, id: WindowId) -> Option<[u32; 4]> {
+        let c = self.win(id)?.crop?;
+        Some(if self.decor(id).is_some() {
+            c.card
+        } else {
+            c.shown
+        })
+    }
+
+    /// Where the dialog's card is in toplevel `id`'s surface while it is cropped without
+    /// Droiduin's title bar and shown at its own size: its window geometry and input region,
+    /// so the desktop's decorations and placement go by the card and the pointer goes through
+    /// the shadow.
+    pub(super) fn crop_geometry(&self, id: WindowId) -> Option<[u32; 4]> {
+        let w = self.win(id)?;
+        let c = w.crop?;
+        if self.decor(id).is_some()
+            || w.letterbox
+                .is_some_and(|l| l.outer != (c.shown[2], c.shown[3]))
+        {
+            return None;
+        }
+        Some([
+            c.card[0] - c.shown[0],
+            c.card[1] - c.shown[1],
+            c.card[2],
+            c.card[3],
+        ])
+    }
+
     /// Takes `fit` as toplevel `id`'s answer (its size follows with `resize_to`):
     /// its letterbox, logged when it changes.
     pub(super) fn answer(&mut self, id: WindowId, fit: Fit) {
         let Some(w) = self.win_mut(id) else {
             return;
         };
-        w.negotiation.answered(match fit {
-            Fit::Window(size) => size,
-            Fit::Letterbox { outer, .. } => outer,
-        });
+        w.negotiation.answered(fit.outer());
         let letterbox = Letterbox::of(fit);
         if letterbox == w.letterbox {
             return;
@@ -83,7 +132,11 @@ impl State {
         }
         // The opaque region covers the bars too.
         self.apply_opaque_region(id);
-        if self.decor(id).is_some() || self.win(id).is_some_and(|w| w.applied_geometry.is_some()) {
+        if self.decor(id).is_some()
+            || self
+                .win(id)
+                .is_some_and(|w| w.applied_geometry.is_some() || w.crop.is_some())
+        {
             self.apply_frame(id);
             self.redecorate(id);
         }
@@ -126,12 +179,11 @@ impl State {
         ))
     }
 
-    /// The content's offset in window `id`'s surface, px (0 unless letterboxed or decorated).
+    /// The content's offset in window `id`'s surface, px (0 unless letterboxed, cropped or
+    /// decorated).
     pub(super) fn content_offset_px(&self, id: WindowId) -> (i32, i32) {
-        let (x, y) = self.content_offset_logical(id);
-        self.win(id).map_or((0, 0), |w| {
-            offset_px((x.max(0) as u32, y.max(0) as u32), w.size)
-        })
+        let offset = self.content_offset_logical(id);
+        self.win(id).map_or((0, 0), |w| offset_px(offset, w.size))
     }
 
     /// The content's offset in window `id`'s surface, logical.
@@ -141,7 +193,7 @@ impl State {
             .win(id)
             .and_then(|w| w.letterbox)
             .map_or((0, 0), |l| l.offset);
-        ((ax + lx) as i32, (ay + ly) as i32)
+        (ax as i32 + lx, ay as i32 + ly)
     }
 
     /// A surface-local logical position on window `id` in content px, and whether it is on

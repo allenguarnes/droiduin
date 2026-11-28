@@ -24,6 +24,10 @@
 //! the shadow's inner band resizes it with the matching cursor. Keyboard focus never goes to
 //! the bar.
 //!
+//! A window of fixed size (a dialog that is its task's root, `crop`) gets a compact bar: no
+//! size menu, no maximize button, no resize band, and a double click doesn't maximize it, as
+//! a desktop dialog's title bar.
+//!
 //! Spec: xdg-shell (`move`, `resize`, `show_window_menu`, `set_minimized`, `set_maximized`,
 //! `set_window_geometry`, `wm_capabilities`), xdg-decoration-unstable-v1.
 
@@ -91,9 +95,10 @@ pub(in crate::display) struct BarLayout {
 }
 
 impl BarLayout {
-    /// The bar of a window `width` wide whose size menu label is `label_w` wide, with
-    /// minimize and maximize buttons when the compositor supports them.
-    pub(super) fn new(width: f32, label_w: f32, min: bool, max: bool) -> BarLayout {
+    /// The bar of a window `width` wide whose size menu label is `label_w` wide (no size
+    /// menu unless `size`), with minimize and maximize buttons when the compositor supports
+    /// them.
+    pub(super) fn new(width: f32, label_w: f32, size: bool, min: bool, max: bool) -> BarLayout {
         let back = (END, END + SLOT);
         let close = (width - END - SLOT, width - END);
         let mut right = close.0;
@@ -106,6 +111,17 @@ impl BarLayout {
         let max = slot(max);
         let min = slot(min);
         let title_x = back.1 + 8.0;
+        if !size {
+            return BarLayout {
+                back,
+                title: (title_x, (right - 8.0).max(title_x)),
+                size: (right, right),
+                label_w: 0.0,
+                min,
+                max,
+                close,
+            };
+        }
         let with_label = |label_w: f32| {
             let pill = if label_w > 0.0 { label_w + 36.0 } else { 28.0 };
             (right - 8.0 - pill, right - 8.0)
@@ -165,6 +181,8 @@ pub(super) struct Decor {
     forced: bool,
     /// Neither maximized, fullscreen nor tiled: shadow, rounded corners, resize band.
     floating: bool,
+    /// The window has a fixed size: a compact bar and no resize band.
+    pub fixed: bool,
     fullscreen: bool,
     maximized: bool,
     activated: bool,
@@ -189,6 +207,7 @@ impl Decor {
             drawn: false,
             forced,
             floating: true,
+            fixed: false,
             fullscreen: false,
             maximized: false,
             activated: false,
@@ -253,8 +272,9 @@ impl Decor {
         BarLayout::new(
             width as f32,
             self.label_w,
+            !self.fixed,
             self.caps.contains(WindowManagerCapabilities::MINIMIZE),
-            self.caps.contains(WindowManagerCapabilities::MAXIMIZE),
+            !self.fixed && self.caps.contains(WindowManagerCapabilities::MAXIMIZE),
         )
     }
 
@@ -272,6 +292,7 @@ impl Decor {
             };
         }
         if self.insets() == [0; 4]
+            || self.fixed
             || x < gx - RESIZE
             || x >= gx + gw + RESIZE
             || y < gy - RESIZE
@@ -377,6 +398,9 @@ impl State {
 
     /// Window `id`'s geometry in its surface: x, y, width, height (logical).
     pub(super) fn geometry(&self, id: WindowId) -> Option<[u32; 4]> {
+        if let Some(g) = self.crop_geometry(id) {
+            return Some(g);
+        }
         let w = self.win(id)?;
         let (area_w, area_h) = w
             .letterbox
@@ -405,6 +429,7 @@ impl State {
         let Some(g) = self.geometry(id) else {
             return;
         };
+        let cropped = self.crop_geometry(id).is_some();
         let Some(w) = self.win_mut(id) else {
             return;
         };
@@ -425,6 +450,10 @@ impl State {
             Ok(region) if floating => {
                 let r = RESIZE as i32;
                 region.add(x - r, y - r, gw + 2 * r, gh + 2 * r);
+                surface.set_input_region(Some(region.wl_region()));
+            }
+            Ok(region) if cropped => {
+                region.add(x, y, gw, gh);
                 surface.set_input_region(Some(region.wl_region()));
             }
             _ => surface.set_input_region(None),
@@ -697,6 +726,9 @@ impl State {
     }
 
     fn toggle_maximized(&mut self, id: WindowId) {
+        if self.decor(id).is_some_and(|d| d.fixed) {
+            return;
+        }
         let maximized = self.decor(id).is_some_and(|d| d.maximized);
         let Some(w) = self.toplevel(id) else {
             return;
@@ -771,7 +803,7 @@ mod tests {
 
     #[test]
     fn bar_layout_keeps_buttons_and_shrinks_the_title() {
-        let l = BarLayout::new(420.0, 60.0, true, true);
+        let l = BarLayout::new(420.0, 60.0, true, true, true);
         assert_eq!(l.back, (4.0, 40.0));
         assert_eq!(l.close, (380.0, 416.0));
         assert_eq!(l.max, Some((344.0, 380.0)));
@@ -784,10 +816,19 @@ mod tests {
         assert_eq!(l.hit(320.0), Part::Minimize);
         assert_eq!(l.hit(400.0), Part::Close);
         // Narrow: the size menu keeps only its chevron; no minimize without the capability.
-        let l = BarLayout::new(220.0, 60.0, false, true);
+        let l = BarLayout::new(220.0, 60.0, true, false, true);
         assert_eq!(l.label_w, 0.0);
         assert_eq!(l.min, None);
         assert_eq!(l.size.1 - l.size.0, 28.0);
+    }
+
+    #[test]
+    fn a_fixed_size_bar_has_no_size_menu() {
+        let l = BarLayout::new(353.0, 60.0, false, true, false);
+        assert_eq!((l.size.1 - l.size.0, l.label_w, l.max), (0.0, 0.0, None));
+        assert_eq!(l.min, Some((277.0, 313.0)));
+        assert_eq!(l.title, (48.0, 269.0));
+        assert_eq!(l.hit(260.0), Part::Title);
     }
 
     fn decor(floating: bool) -> Decor {

@@ -127,12 +127,14 @@ final class Bridge {
      * Opens a toplevel for {@code window} of app {@code packageName} (its {@code app_id} is
      * the app's desktop file id), sized by the app's size mode and the window defaults the
      * Hub sets: {@code widthDp} x {@code heightDp} is its remembered size (0 x 0: none),
-     * {@code maximized} whether it was maximized then. Returns its id, or -1.
+     * {@code maximized} whether it was maximized then. With {@code dialog} (its first
+     * activity is a dialog) it opens of fixed size, cropped to all of its content
+     * ({@link #setCrop}). Returns its id, or -1.
      */
     static int createWindow(Window window, String title, String packageName, int widthDp,
-            int heightDp, boolean maximized) {
-        return register(nCreateWindow(title, packageName, widthDp, heightDp, maximized),
-                window);
+            int heightDp, boolean maximized, boolean dialog) {
+        return register(nCreateWindow(title, packageName, widthDp, heightDp, maximized,
+                dialog), window);
     }
 
     /**
@@ -143,6 +145,22 @@ final class Bridge {
     static int[] setShape(int id, int orientation, float minAspect, float maxAspect,
             boolean resizeable, boolean notify) {
         return nSetShape(id, orientation, minAspect, maxAspect, resizeable, notify);
+    }
+
+    /**
+     * Shows only {@code rect} (px in its content) of toplevel {@code id}, in a window of that
+     * size the user can't resize, while the content keeps its size; {@code card} (in
+     * {@code rect}) is what the window's geometry is, or with Droiduin's title bar, all that
+     * it shows. Null shows all of it again. A dialog that is its task's root gets a window of
+     * its own size this way.
+     */
+    static void setCrop(int id, android.graphics.Rect rect, android.graphics.Rect card) {
+        if (rect == null) {
+            nSetCrop(id, 0, 0, 0, 0, 0, 0, 0, 0);
+        } else {
+            nSetCrop(id, rect.left, rect.top, rect.width(), rect.height(), card.left,
+                    card.top, card.width(), card.height());
+        }
     }
 
     /**
@@ -641,10 +659,13 @@ final class Bridge {
     private static native void nDisconnect();
 
     private static native int nCreateWindow(String title, String packageName, int widthDp,
-            int heightDp, boolean maximized);
+            int heightDp, boolean maximized, boolean dialog);
 
     private static native int[] nSetShape(int id, int orientation, float minAspect,
             float maxAspect, boolean resizeable, boolean notify);
+
+    private static native void nSetCrop(int id, int x, int y, int width, int height,
+            int cardX, int cardY, int cardWidth, int cardHeight);
 
     private static native void nSetTitle(int id, String title);
 

@@ -244,6 +244,7 @@ pub fn run(args: &[String]) -> Result<()> {
         },
         None,
         false,
+        false,
     )?;
     debug_assert_eq!(window, WIN);
 

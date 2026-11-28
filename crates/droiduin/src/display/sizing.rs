@@ -305,24 +305,60 @@ pub(super) enum Fit {
         outer: (u32, u32),
         content: (u32, u32),
     },
+    /// The window takes `outer` and shows only `rect` (x, y, width, height) of a larger
+    /// `content`, centered: a dialog that is its task's root ([`crop`]).
+    Crop {
+        outer: (u32, u32),
+        content: (u32, u32),
+        rect: [u32; 4],
+    },
 }
 
 impl Fit {
-    /// The content's offset in the window.
-    pub(super) fn offset(self) -> (u32, u32) {
+    /// The content's offset in the window (negative when cropped).
+    pub(super) fn offset(self) -> (i32, i32) {
+        let centered = |outer: u32, inner: u32| (outer as i32 - inner as i32) / 2;
         match self {
             Fit::Window(_) => (0, 0),
             Fit::Letterbox { outer, content } => {
-                ((outer.0 - content.0) / 2, (outer.1 - content.1) / 2)
+                (centered(outer.0, content.0), centered(outer.1, content.1))
             }
+            Fit::Crop { outer, rect, .. } => (
+                centered(outer.0, rect[2]) - rect[0] as i32,
+                centered(outer.1, rect[3]) - rect[1] as i32,
+            ),
         }
     }
 
     pub(super) fn content(self) -> (u32, u32) {
         match self {
             Fit::Window(size) => size,
-            Fit::Letterbox { content, .. } => content,
+            Fit::Letterbox { content, .. } | Fit::Crop { content, .. } => content,
         }
+    }
+
+    /// The window's own size.
+    pub(super) fn outer(self) -> (u32, u32) {
+        match self {
+            Fit::Window(size) => size,
+            Fit::Letterbox { outer, .. } | Fit::Crop { outer, .. } => outer,
+        }
+    }
+}
+
+/// The answer of a window showing only `rect` of its `content` (a dialog that is its task's
+/// root) to `p`: the window is the rect's size, unless the compositor forces another, where
+/// the rect is centered. The content, the display the app sees, keeps its size whatever the
+/// window's: the dialog is measured against it as on a phone.
+pub(super) fn crop(p: Proposal, content: (u32, u32), rect: [u32; 4]) -> Fit {
+    let outer = match p.size {
+        Some(size) if p.forced => size,
+        _ => (rect[2].max(1), rect[3].max(1)),
+    };
+    Fit::Crop {
+        outer,
+        content,
+        rect,
     }
 }
 
@@ -728,6 +764,24 @@ mod tests {
             .content(),
             (300, 500)
         );
+    }
+
+    #[test]
+    fn a_cropped_window_is_its_rect_unless_forced() {
+        let rect = [40, 300, 353, 168];
+        let fit = crop(floating(Some((450, 800))), (450, 800), rect);
+        assert_eq!(fit.outer(), (353, 168));
+        assert_eq!(fit.content(), (450, 800));
+        assert_eq!(fit.offset(), (-40, -300));
+        assert_eq!(crop(floating(None), (450, 800), rect).outer(), (353, 168));
+        // A forced size centers the rect in it.
+        let held = Proposal {
+            forced: true,
+            ..floating(Some((600, 1000)))
+        };
+        let fit = crop(held, (450, 800), rect);
+        assert_eq!(fit.outer(), (600, 1000));
+        assert_eq!(fit.offset(), (123 - 40, 416 - 300));
     }
 
     #[test]
