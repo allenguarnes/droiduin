@@ -363,10 +363,19 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/provider/SearchRecentSuggestions.java frameworks/base core/java/android/provider/SearchRecentSuggestions.java
   framework/src/android/content/SearchRecentSuggestionsProvider.java frameworks/base core/java/android/content/SearchRecentSuggestionsProvider.java
 
-Fonts fetched at build time by framework/fonts/build.sh (not committed) are AOSP's
-Roboto (Apache-2.0, external/roboto-fonts) and Droid Sans Mono (Apache-2.0,
-frameworks/base/data/fonts); their NOTICE files are fetched alongside them and must
-ship with any distribution that includes the fonts.
+Fonts fetched at build time by framework/fonts/build.sh (not committed) are the font files
+AOSP's frameworks/base/data/fonts/fonts.xml names at android-15.0.0_r36: Roboto (Apache-2.0,
+external/roboto-fonts), Droid Sans Mono (Apache-2.0, frameworks/base/data/fonts), Cutive Mono,
+Dancing Script, Carrois Gothic SC and Source Sans Pro (OFL-1.1) and Coming Soon (Apache-2.0)
+from external/google-fonts, and Noto Serif, the Noto script fonts, Noto Sans CJK, Noto Sans
+Symbols and Noto Color Emoji (OFL-1.1; the emoji also under the Unicode license) from
+external/noto-fonts. Their NOTICE and LICENSE files are fetched alongside them and must ship
+with any distribution that includes the fonts.
+
+crates/droiduin/src/natives/graphics/text/families.rs is generated from AOSP's fonts.xml; its
+spacing and itemization rules follow Minikin (frameworks/minikin LayoutCore.cpp, Layout.cpp,
+FontFeatureUtils.cpp, LetterSpacingUtils.h), reimplemented in Rust. Paint.RunInfo and
+TextLine's run flags are derived from AOSP's Paint.java and TextLine.java.
 
 The droiduin binary includes data bundled by hayro (PDF rendering): the standard PDF fonts
 from Foxit, distributed with PDFium (BSD-3-Clause, Copyright 2014 PDFium Authors), and

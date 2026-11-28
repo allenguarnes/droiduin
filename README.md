@@ -187,7 +187,7 @@ Created and maintained by [Allen Guarnes](https://github.com/allenguarnes).
 
 Droiduin stands on the work of these projects:
 
-- **[Android Open Source Project](https://source.android.com):** the Android API that Droiduin implements, the framework classes it ports, its system resources, and the Roboto and Droid Sans Mono fonts.
+- **[Android Open Source Project](https://source.android.com):** the Android API that Droiduin implements, the framework classes it ports, its system resources, and its fonts (Roboto, Droid Sans Mono, and the Noto fonts for serif, other scripts and emoji).
 - **[OpenJDK](https://openjdk.org):** the Java runtime every app runs on.
 - **[Skia](https://skia.org)**, through [rust-skia](https://github.com/rust-skia/rust-skia): all drawing and text.
 - **[Chromium Embedded Framework](https://bitbucket.org/chromiumembedded/cef):** the engine behind `WebView`.
