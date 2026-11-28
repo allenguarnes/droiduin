@@ -109,6 +109,16 @@ pub(crate) struct Shaped {
     /// `adjustBoundsLetterSpacingEdge`: half the letter spacing).
     right_trim: f32,
     blob: OnceCell<Option<TextBlob>>,
+    /// Replay's blob of the fake-bold runs, built on first draw (`replay::fake_bold`).
+    pub bold_blob: RefCell<Option<BoldBlob>>,
+}
+
+/// The fake-bold runs of a [`Shaped`] placed for one fractional device origin (glyph origins
+/// round to whole device pixels), and the strength they embolden by.
+pub(crate) struct BoldBlob {
+    pub frac: Point,
+    pub blob: TextBlob,
+    pub strength: f32,
 }
 
 impl Shaped {
@@ -512,6 +522,7 @@ impl Shaping {
                 0.0
             },
             blob: OnceCell::new(),
+            bold_blob: RefCell::new(None),
         })
     }
 }

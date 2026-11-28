@@ -590,17 +590,17 @@ impl Replayer {
                     _ => 0.0,
                 };
                 let at = origin + Point::new(dx, 0.0);
-                if let Some(blob) = shaped.blob() {
+                let blob = shaped.blob();
+                let bold = shaped.runs.iter().any(|r| r.font.is_embolden());
+                if blob.is_some() || bold {
                     self.looped(canvas, slot, |p| {
-                        canvas.draw_text_blob(blob, at, p);
-                    });
-                }
-                for r in shaped.runs.iter().filter(|r| r.font.is_embolden()) {
-                    let (glyphs, pos) =
-                        (&shaped.glyphs[r.start..r.end], &shaped.pos[r.start..r.end]);
-                    self.looped(canvas, slot, |p| {
-                        let scratch = &mut self.bold_pos.borrow_mut();
-                        fake_bold::draw(canvas, glyphs, pos, at, &r.font, p, scratch);
+                        if let Some(blob) = blob {
+                            canvas.draw_text_blob(blob, at, p);
+                        }
+                        if bold {
+                            let scratch = &mut self.bold_pos.borrow_mut();
+                            fake_bold::draw_shaped(canvas, &shaped, at, p, scratch);
+                        }
                     });
                 }
                 if slot.decorations != 0 {
