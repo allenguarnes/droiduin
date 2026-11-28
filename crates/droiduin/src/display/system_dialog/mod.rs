@@ -13,15 +13,26 @@
 //! the arrow keys moved to, prints that option's index on stdout and ends the process;
 //! Escape or closing the window ends it with nothing printed. Without a display it prints
 //! nothing either.
+//!
+//! Buttons take no press, tap or key until [`ARM_DELAY`] after the dialog is first drawn:
+//! an app can make the dialog appear under the pointer while the user clicks in its own
+//! window (a double click, a game), so the click meant for the app would answer it.
 
 mod look;
 
-use std::{io::Write as _, mem::MaybeUninit};
+use std::{
+    io::Write as _,
+    mem::MaybeUninit,
+    time::{Duration, Instant},
+};
 
 use rustix::event::epoll;
 
 use super::{Display, Event, PointerKind, TouchKind, WindowSize};
 use crate::{Result, live_settings};
+
+/// How long after it is first drawn the dialog starts taking answers (see the module docs).
+const ARM_DELAY: Duration = Duration::from_millis(400);
 
 /// The Hub's app id: the desktop shows the dialog with Droiduin's name and icon.
 const APP_ID: &str = "droiduin-hub";
@@ -116,12 +127,15 @@ fn show(
     let mut current: Option<WindowSize> = None;
     let mut dirty = false;
     let mut shown = false;
+    // When answers count from (`ARM_DELAY` after the first frame).
+    let mut armed_at: Option<Instant> = None;
     let n = dialog.options.len();
     loop {
         display.drain_wake();
         display.dispatch_pending()?;
         while let Some(event) = display.next_event() {
             let before = state;
+            let armed = armed(armed_at, Instant::now());
             let dp = |x: f32, y: f32| {
                 let d = current.map_or(1.0, |s| s.density);
                 (x / d, y / d)
@@ -143,7 +157,9 @@ fn show(
                                 ..state
                             }
                         }
-                        PointerKind::Down { button: BTN_LEFT } => state.pressed = at,
+                        PointerKind::Down { button: BTN_LEFT } => {
+                            state.pressed = at.filter(|_| armed)
+                        }
                         PointerKind::Up { button: BTN_LEFT }
                             if at.is_some() && at == state.pressed.take() =>
                         {
@@ -155,7 +171,7 @@ fn show(
                 Event::Touch { x, y, kind, .. } => {
                     let at = layout.hit(dp(x, y));
                     match kind {
-                        TouchKind::Down => state.pressed = at,
+                        TouchKind::Down => state.pressed = at.filter(|_| armed),
                         TouchKind::Up if at.is_some() && at == state.pressed.take() => {
                             return Ok(at);
                         }
@@ -173,7 +189,7 @@ fn show(
                     KEY_TAB if modifiers.shift => state.focus = Some(step(state.focus, n, false)),
                     KEY_TAB | KEY_DOWN => state.focus = Some(step(state.focus, n, true)),
                     KEY_UP => state.focus = Some(step(state.focus, n, false)),
-                    KEY_ENTER | KEY_KPENTER | KEY_SPACE if state.focus.is_some() => {
+                    KEY_ENTER | KEY_KPENTER | KEY_SPACE if armed && state.focus.is_some() => {
                         return Ok(state.focus);
                     }
                     _ => {}
@@ -192,6 +208,7 @@ fn show(
             dirty = false;
             if !shown {
                 shown = true;
+                armed_at = Some(Instant::now() + ARM_DELAY);
                 eprintln!(
                     "I/SystemDialog: showing \"{title}\" ({}): {}",
                     dialog.message,
@@ -202,6 +219,11 @@ fn show(
         display.flush()?;
         epoll::wait(&epoll, &mut ready, None)?;
     }
+}
+
+/// Whether the dialog takes answers at `now`, armed at `armed_at` (none before it is drawn).
+fn armed(armed_at: Option<Instant>, now: Instant) -> bool {
+    armed_at.is_some_and(|t| now >= t)
 }
 
 /// The option after (`forward`) or before `focus` among `n`, wrapping; the first or the last
@@ -218,6 +240,14 @@ fn step(focus: Option<usize>, n: usize, forward: bool) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn answers_count_only_once_armed() {
+        let now = Instant::now();
+        assert!(!armed(None, now));
+        assert!(!armed(Some(now + ARM_DELAY), now));
+        assert!(armed(Some(now), now + Duration::from_millis(1)));
+    }
 
     #[test]
     fn keyboard_focus_wraps_around_the_options() {

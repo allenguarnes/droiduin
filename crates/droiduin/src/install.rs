@@ -108,6 +108,7 @@ pub fn install(args: &[String]) -> Result<()> {
     let libraries = manifest.library_jars(&framework)?;
 
     check_reserved(package, installer, &set.base)?;
+    crate::components::check_authorities(&prefix, package, installer, &set.base)?;
     let app_dir = prefix.app_dir(package);
     if installer.is_some() {
         check_same_signers(&set.base, &app_dir)?;

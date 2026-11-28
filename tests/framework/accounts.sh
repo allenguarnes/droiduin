@@ -39,8 +39,9 @@
 #   AOSP's chooser), and "Add account"; a click on ada returns it and makes it visible to the
 #   client. The chooser's broker calls, made by the client itself, are refused (nothing
 #   offered, ada stays hidden);
-# - the store: metadata in data/system/accounts (0600, no secrets), secrets in
-#   data/system/accounts.secrets (0600);
+# - the store: metadata in data/system_ce/0/accounts (0600, no secrets; never in
+#   data/system, which sandboxes see), secrets in
+#   data/system_ce/0/accounts.secrets (0600);
 # - droiduin accounts (the hub's view) lists all three and removes carol as the system;
 # - the owner removes bob through the authenticator (removal allowed) and ada explicitly
 #   (carol is gone already).
@@ -132,7 +133,7 @@ D/AccountsClient: heard bob true broadcasts true" \
 cat > "$t/steps" <<STEPS
 wait-log "^I/droiduin: choosing an account among 3" 60000
 wait-log "^I/SystemDialog: showing .Accounts Client: choose an account. .Choose an account.: ada, carol, bob, Add account, Cancel" 30000
-wait 500
+wait 600
 screenshot $t/chooser.png
 click $chooser_ada
 wait-log "^D/AccountsClient: picked " 30000
@@ -157,8 +158,12 @@ check "authenticator activity starts (bob's add only)" 1 "$(authlog | grep -c 'A
 check "sign-in notification" "I/AccountSessions: Sign-in notification for an account of com.example.accounts (asked by com.example.accounts.client)" \
     "$(authlog | grep -o 'I/AccountSessions: Sign-in notification.*')"
 
-sys="$DROIDUIN_ROOT/data/system"
+sys="$DROIDUIN_ROOT/data/system_ce/0"
 check "store modes" "600 600" "$(stat -c %a "$sys/accounts" "$sys/accounts.secrets" | tr '\n' ' ' | sed 's/ $//')"
+if ls "$DROIDUIN_ROOT/data/system" | grep -q accounts; then
+    echo "FAIL: account files in data/system, which every sandbox sees" >&2
+    fail=1
+fi
 if grep -q -e secret -e 'tok[0-9]' "$sys/accounts"; then
     echo "FAIL: secrets in the account metadata file" >&2
     fail=1

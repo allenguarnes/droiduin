@@ -2,7 +2,8 @@
 //! package's activity, the result back to the caller, and who owns a binder.
 //!
 //! The broker resolves the intent (explicit; or implicit, `CATEGORY_DEFAULT` filters, the
-//! highest priority first: no chooser; a web link only to an app approved for its host, as
+//! highest priority first, an app's above 0 counting as 0 (`Packages::resolve`), exported
+//! ones only for a caller targeting Android 14: no chooser; a web link only to an app approved for its host, as
 //! Android 12+'s App Links, else to nothing, which leaves it to the browser), checks `exported` and `android:permission`, and asks
 //! the target's process to start the activity ([`SCHEDULE_ACTIVITY`](super::SCHEDULE_ACTIVITY),
 //! starting the app in the background if needed, with the caller's display environment, which
@@ -34,6 +35,8 @@ use crate::broker::{Broker, Id, Refusal};
 
 /// `Activity.RESULT_CANCELED`.
 const RESULT_CANCELED: i32 = 0;
+/// `Build.VERSION_CODES.UPSIDE_DOWN_CAKE` (Android 14).
+const SDK_U: u32 = 34;
 
 /// Where an activity's result goes.
 pub(crate) struct ResultTo {
@@ -99,7 +102,16 @@ impl Broker {
     ) -> Result<(String, String), i32> {
         let packages = &self.am.packages;
         let implicit = intent.component.is_none();
-        let found = packages.resolve(Kind::Activity, intent, implicit, None);
+        let mut found = packages.resolve(Kind::Activity, intent, implicit, None);
+        // Android 14: an implicit intent of an app targeting it reaches exported activities
+        // only, its own too, so another app can't steer one of its PendingIntents (sent as
+        // it) to an activity it keeps to itself.
+        let sdk = packages
+            .get(&caller.package)
+            .map_or(0, |p| p.index.target_sdk);
+        if implicit && sdk >= SDK_U {
+            found.retain(|(_, c)| c.exported());
+        }
         let (target, due) = match domains::web_host(intent) {
             Some(host) => packages.approved(&found, &host),
             None => (found.first().copied(), Vec::new()),

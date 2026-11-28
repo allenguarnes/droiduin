@@ -19,7 +19,8 @@
 //!   - `hub <page>`: the hub at a page (`droiduin.hub`, else the prefix's, else `PATH`'s);
 //!   - `settings <program> <module>`: the desktop's settings app (`systemsettings`,
 //!     `gnome-control-center` or `droiduin.desktop_settings`);
-//!   - `put <ns> <key> <value>`, `remove <ns> <key>`: an Android setting (not Droiduin's own);
+//!   - `put <ns> <key> <value>`, `remove <ns> <key>`: an Android setting of the System
+//!     namespace, the only one apps write;
 //!   - `declare <group>...`, `grant <group> <answer>`, `access <group>`: the app's
 //!     permissions. The app may store, without the user, only an answer that grants no more
 //!     than it holds ([`may_store`]): taking a grant back, or the answer the "new requests"
@@ -781,14 +782,17 @@ impl Host {
         }
     }
 
+    /// An app's `Settings.System` write. Only System: Global and Secure are the system's
+    /// (`WRITE_SECURE_SETTINGS`, which no app holds; the framework refuses them too), and
+    /// hold what decides for every app, such as the text-to-speech engine that hears what
+    /// they speak.
     fn put(&self, ns: &str, key: &str, value: Option<&str>) -> io::Result<()> {
-        let ns = Namespace::ALL
-            .into_iter()
-            .find(|n| n.name() == ns && *n != Namespace::Droiduin)
+        let ns = Some(Namespace::System)
+            .filter(|n| n.name() == ns)
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    "not an Android settings namespace",
+                    "not a settings namespace apps write (System)",
                 )
             })?;
         let path = settings::store_path(&self.prefix.root);
@@ -859,6 +863,32 @@ fn openable(uri: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Native code skipping the framework's `SecurityException`: a Secure write (the
+    /// text-to-speech engine every app's speech goes to) is refused, a System one stored.
+    #[test]
+    fn apps_write_system_settings_only() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/host-settings")
+            .join(std::process::id().to_string());
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("data/system")).unwrap();
+        let host = Host {
+            package: "a.b".into(),
+            prefix: Prefix { root: root.clone() },
+            props: Vec::new(),
+            picked: Mutex::new(Vec::new()),
+        };
+        for ns in ["secure", "global", "droiduin"] {
+            let e = host.put(ns, "tts_default_synth", Some("a.b")).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        }
+        host.put("system", "screen_brightness", Some("9")).unwrap();
+        let store = Store::load(&settings::store_path(&root)).unwrap();
+        assert_eq!(store.get(Namespace::Secure, "tts_default_synth"), None);
+        assert_eq!(store.get(Namespace::System, "screen_brightness"), Some("9"));
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn opens_any_scheme_but_local_data_and_scripts() {

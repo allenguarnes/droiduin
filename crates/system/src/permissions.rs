@@ -6,7 +6,8 @@
 //!
 //! What a permission grants depends on its definer: the platform (framework-res's
 //! `<permission>` elements, [`Platform`]), which wins over any app's redefinition, else the
-//! installed app defining it (its component index). As AOSP
+//! installed app defining it (its component index): the app whose component it guards, when
+//! that one defines it, else the first registration ([`registration_rank`]). As AOSP
 //! `PermissionManagerServiceImpl.restorePermissionState` and
 //! `shouldGrantPermissionBySignature` for an app that is neither the platform's nor
 //! preinstalled: normal (and dangerous app-defined) permissions are granted; signature ones
@@ -147,6 +148,19 @@ fn pre23(level: u32, target_sdk: u32) -> bool {
     level & PROTECTION_FLAG_PRE23 != 0 && target_sdk < M
 }
 
+/// Where installed packages register one name (a permission, an account type, a provider
+/// authority), the order their registrations take effect in, first wins (sort by this key):
+/// microG's packages the hub installed first, as Android's system image wins over any app
+/// (`prefix::microg`), then by uid, which a package keeps from its first install, so the
+/// first installed wins (AOSP keeps the first registration) and an update doesn't hand the
+/// name to an app installed meanwhile. Never by package name: an app could pick its name to
+/// come first.
+pub fn registration_rank(package: &str, installer: Option<&str>, uid: u32) -> (bool, u32) {
+    let microg =
+        prefix::microg::is_reserved(package) && installer == Some(prefix::microg::INSTALLER);
+    (!microg, uid)
+}
+
 /// The signer certificate lines (`signer <hex DER>`) of the package installed in
 /// `app_dir`, sorted: equal non-empty sets mean the same signing key.
 pub fn signers(app_dir: &Path) -> Vec<String> {
@@ -241,6 +255,21 @@ mod tests {
         let none = Platform::default();
         assert!(holds(&none, "android.permission.X", 35, || None));
         assert!(!holds(&none, "undefined.Y", 35, || None));
+    }
+
+    #[test]
+    fn registrations_go_by_first_install_with_microg_first() {
+        let gms = prefix::microg::PACKAGES[0];
+        let mut all = [
+            ("a.squatter", None, 10_005),
+            ("z.first", None, 10_001),
+            (gms, Some(prefix::microg::INSTALLER), 10_009),
+            // microG's name from anywhere else is no system package.
+            (gms, Some("a.store"), 10_000),
+        ];
+        all.sort_by_key(|&(p, i, uid)| registration_rank(p, i, uid));
+        let order: Vec<u32> = all.iter().map(|p| p.2).collect();
+        assert_eq!(order, [10_009, 10_000, 10_001, 10_005]);
     }
 
     #[test]

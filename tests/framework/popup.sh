@@ -955,13 +955,13 @@ cat > "$root/steps-permission" <<STEPS
 wait-log "^I/Window: First frame on screen" 30000
 wait-log "^I/Permissions: Asking for location: allow, private, deny"
 wait-log "^I/SystemDialog: showing .com.example.popup: permission. .Allow com.example.popup to access this device’s location..: Allow, Allow privately, Don’t allow"
-wait 500
+wait 600
 screenshot $root/permission-location.png
 expect-pixel 60 300 #f2f0f7 6
 click 209 515
 wait-log "^I/Permissions: Asking for camera: allow, private, deny"
 wait-log "^I/SystemDialog: showing .com.example.popup: permission. .Allow com.example.popup to take pictures and record video..: Allow, Allow privately, Don’t allow"
-wait 500
+wait 600
 screenshot $root/permission-camera.png
 click 209 569
 wait-log "^D/Popup: permissions 7"

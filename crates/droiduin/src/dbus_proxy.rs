@@ -13,7 +13,12 @@
 //!   may talk to; nothing else (`UpdateActivationEnvironment`, monitoring, ...);
 //! - method calls to a well-known name the [`Rules`] allow (optionally one interface only),
 //!   to a name the app may own, to itself, or to a unique name seen replying for an allowed
-//!   name;
+//!   name, with that name's interface rule: the connection behind a name serves other
+//!   interfaces too (the notification server is the desktop shell, whose own interfaces
+//!   script it; the portal's unique name serves every portal, which would take the app for
+//!   an unsandboxed one);
+//! - `Notify` only as the app's own ([`notify_allowed`]): its desktop entry, no host file
+//!   for an image or sound, so a notification can't pass for another program's;
 //! - replies only to calls the client received; broadcast signals; signals to allowed peers.
 //!
 //! Refused calls get `org.freedesktop.DBus.Error.AccessDenied` from the proxy.
@@ -57,7 +62,12 @@ pub(crate) struct Rules {
     talk: Vec<(String, Option<&'static str>)>,
     /// Well-known names the client may own.
     own: Vec<String>,
+    /// The app's desktop entry id, which its notifications name ([`notify_allowed`]).
+    app_id: String,
 }
+
+/// The notification server's name and interface.
+const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
 
 impl Rules {
     /// The rules for `bus` and the app `package`; GeoClue only with `location`.
@@ -68,22 +78,23 @@ impl Rules {
         match bus {
             Bus::Session => Rules {
                 talk: talk(&[
-                    ("org.freedesktop.Notifications", None),
+                    (NOTIFICATIONS, Some(NOTIFICATIONS)),
                     (
                         "org.freedesktop.portal.Desktop",
                         Some("org.freedesktop.portal.Settings"),
                     ),
                 ]),
                 own: vec![crate::mpris::bus_name(package)],
+                app_id: crate::desktop::app_id(package),
             },
             Bus::System if location => Rules {
                 talk: talk(&[("org.freedesktop.GeoClue2", None)]),
-                own: Vec::new(),
+                ..Rules::default()
             },
             Bus::System => Rules::default(),
             Bus::Accessibility => Rules {
                 talk: talk(&[("org.a11y.atspi.Registry", None)]),
-                own: Vec::new(),
+                ..Rules::default()
             },
         }
     }
@@ -226,12 +237,26 @@ fn lock(s: &Mutex<UnixStream>) -> std::sync::MutexGuard<'_, UnixStream> {
 /// Whether a message from the client may reach the bus; records what replies need.
 fn outgoing_allowed(s: &mut State, rules: &Rules, r: &Routing, raw: &[u8]) -> bool {
     let dest = r.destination.as_deref();
+    let interface = r.interface.as_deref();
+    // A call to the notification server's (by name or unique name) is the app's own.
+    let notify = interface == Some(NOTIFICATIONS) && r.member.as_deref() == Some("Notify");
+    if notify
+        && r.kind == Kind::Call
+        && !relay::body(raw).is_ok_and(|b| notify_allowed(&rules.app_id, &b))
+    {
+        return false;
+    }
     match r.kind {
         Kind::Call => match dest {
             None => false,
             Some(BUS) => bus_call_allowed(rules, r, raw),
-            Some(d) if d.starts_with(':') => s.me.as_deref() == Some(d) || s.peers.contains_key(d),
-            Some(d) if rules.may_talk(d, r.interface.as_deref()) => {
+            Some(d) if d.starts_with(':') => {
+                s.me.as_deref() == Some(d)
+                    || s.peers
+                        .get(d)
+                        .is_some_and(|name| rules.may_talk(name, interface))
+            }
+            Some(d) if rules.may_talk(d, interface) => {
                 if s.pending.len() < MAX_TRACKED {
                     s.pending.insert(r.serial, d.to_owned());
                 }
@@ -248,6 +273,45 @@ fn outgoing_allowed(s: &mut State, rules: &Rules, r: &Routing, raw: &[u8]) -> bo
             Some(d) => s.me.as_deref() == Some(d) || s.peers.contains_key(d),
         },
     }
+}
+
+/// Whether `Notify` with arguments `body` is a notification of the app with desktop entry
+/// `app_id`: its desktop entry or none (`desktop-entry` hint), its icon or none (`app_icon`,
+/// which also takes a host file's path), and only hints of the spec that change neither
+/// (no `image-path` or `sound-file` naming a host file, no server's own extensions that
+/// rename the sender). The framework's own (`natives::notifications`) always is.
+fn notify_allowed(app_id: &str, body: &[Value]) -> bool {
+    let [
+        _app_name,
+        _replaces,
+        Value::Str(icon),
+        _summary,
+        _body,
+        _actions,
+        hints,
+        ..,
+    ] = body
+    else {
+        return false;
+    };
+    if !icon.is_empty() && icon != app_id {
+        return false;
+    }
+    let Value::Array(hints) = hints else {
+        return false;
+    };
+    hints.iter().all(|entry| match entry {
+        Value::Struct(kv) => match &kv[..] {
+            [Value::Str(key), value] => match key.as_str() {
+                "desktop-entry" => matches!(value.inner(), Value::Str(v) if v == app_id),
+                "urgency" | "category" | "resident" | "transient" | "suppress-sound" | "value"
+                | "image-data" | "image_data" | "icon_data" | "action-icons" | "sound-name" => true,
+                _ => false,
+            },
+            _ => false,
+        },
+        _ => false,
+    })
 }
 
 /// The bus driver methods a client may call (see the module docs).
@@ -372,9 +436,16 @@ mod tests {
         let notify = call(
             "org.freedesktop.Notifications",
             "org.freedesktop.Notifications",
-            "Notify",
+            "GetCapabilities",
         );
         assert!(outgoing_allowed(&mut s, &session, &notify, &[]));
+        // The notification server's other interfaces (a desktop shell's own) are not.
+        let script = call(
+            "org.freedesktop.Notifications",
+            "org.kde.PlasmaShell",
+            "evaluateScript",
+        );
+        assert!(!outgoing_allowed(&mut s, &session, &script, &[]));
         assert_eq!(
             s.pending.get(&5).map(String::as_str),
             Some("org.freedesktop.Notifications")
@@ -410,12 +481,12 @@ mod tests {
     fn unique_names_need_a_reply_first() {
         let rules = Rules::new(Bus::Session, "a.b", false);
         let mut s = State::default();
-        let to_peer = call(":1.9", "org.freedesktop.Notifications", "Notify");
+        let to_peer = call(":1.9", "org.freedesktop.Notifications", "GetCapabilities");
         assert!(!outgoing_allowed(&mut s, &rules, &to_peer, &[]));
         let notify = call(
             "org.freedesktop.Notifications",
             "org.freedesktop.Notifications",
-            "Notify",
+            "GetCapabilities",
         );
         assert!(outgoing_allowed(&mut s, &rules, &notify, &[]));
         let reply = Routing {
@@ -431,6 +502,35 @@ mod tests {
         assert!(incoming_allowed(&mut s, &reply, &[], &[]));
         assert_eq!(s.me.as_deref(), Some(":1.2"));
         assert!(outgoing_allowed(&mut s, &rules, &to_peer, &[]));
+        // Through the unique name, only what the name it replied for allows: the portal's
+        // Settings never opens its Screenshot.
+        let portal = call(
+            "org.freedesktop.portal.Desktop",
+            "org.freedesktop.portal.Settings",
+            "ReadAll",
+        );
+        let mut portal = Routing {
+            serial: 6,
+            ..portal
+        };
+        assert!(outgoing_allowed(&mut s, &rules, &portal, &[]));
+        let replied = Routing {
+            kind: Kind::Return,
+            serial: 42,
+            reply_serial: Some(6),
+            destination: Some(":1.2".into()),
+            sender: Some(":1.30".into()),
+            path: None,
+            interface: None,
+            member: None,
+        };
+        assert!(incoming_allowed(&mut s, &replied, &[], &[]));
+        portal.destination = Some(":1.30".into());
+        assert!(outgoing_allowed(&mut s, &rules, &portal, &[]));
+        let shot = call(":1.30", "org.freedesktop.portal.Screenshot", "Screenshot");
+        assert!(!outgoing_allowed(&mut s, &rules, &shot, &[]));
+        let shell = call(":1.9", "org.kde.PlasmaShell", "evaluateScript");
+        assert!(!outgoing_allowed(&mut s, &rules, &shell, &[]));
         let signal = |sender: &str| Routing {
             kind: Kind::Signal,
             serial: 41,
@@ -443,6 +543,46 @@ mod tests {
         };
         assert!(incoming_allowed(&mut s, &signal(":1.9"), &[], &[]));
         assert!(!incoming_allowed(&mut s, &signal(":1.77"), &[], &[]));
+    }
+
+    /// Native code posting as another program: its desktop entry, a host file as its image.
+    #[test]
+    fn notifications_are_the_apps_own() {
+        let notify = |icon: &str, hints: Vec<(&str, Value)>| {
+            let s = |v: &str| Value::Str(v.into());
+            let hints = hints
+                .into_iter()
+                .map(|(k, v)| Value::Struct(vec![s(k), Value::Variant(Box::new(v))]))
+                .collect();
+            vec![
+                s("App"),
+                Value::Uint(0),
+                s(icon),
+                s("Title"),
+                s("Body"),
+                Value::Array(Vec::new()),
+                Value::Array(hints),
+                Value::Int(-1),
+            ]
+        };
+        let me = "droiduin-a.b";
+        let own = vec![
+            ("urgency", Value::Uint(1)),
+            ("desktop-entry", Value::Str(me.into())),
+        ];
+        assert!(notify_allowed(me, &notify(me, own)));
+        assert!(notify_allowed(me, &notify("", Vec::new())));
+        let other = vec![("desktop-entry", Value::Str("org.mozilla.firefox".into()))];
+        assert!(!notify_allowed(me, &notify(me, other)));
+        assert!(!notify_allowed(
+            me,
+            &notify("/home/u/secret.png", Vec::new())
+        ));
+        let file = vec![("image-path", Value::Str("file:///home/u/a.png".into()))];
+        assert!(!notify_allowed(me, &notify(me, file)));
+        let renamed = vec![("x-kde-appname", Value::Str("Bank".into()))];
+        assert!(!notify_allowed(me, &notify(me, renamed)));
+        assert!(!notify_allowed(me, &[]));
     }
 
     #[test]
