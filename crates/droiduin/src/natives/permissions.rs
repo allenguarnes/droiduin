@@ -175,7 +175,11 @@ extern "system" fn holds_installed(
 fn app_definition(permission: &str) -> Option<(u32, bool)> {
     let prefix = Prefix::from_env().ok()?;
     let me = live_settings::package()?;
-    let list = prefix::packages::read(&prefix.packages_list()).ok()?;
+    let mut list = prefix::packages::read(&prefix.packages_list()).ok()?;
+    // The broker's order (`Packages::holds`), so both answer alike.
+    list.sort_by_key(|p| {
+        permissions::registration_rank(&p.name, p.installer.as_deref(), p.uid.unwrap_or(u32::MAX))
+    });
     let mut own_signers = None;
     list.iter().find_map(|p| {
         let dir = prefix.app_dir(&p.name);

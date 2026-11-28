@@ -1,8 +1,14 @@
 //! The account store, as AOSP's `AccountManagerService` databases keep it for one user:
 //! accounts (type and name, in the order they were added) with their previous name, user
-//! data and per-package visibility in `data/system/accounts` (0600 text, rewritten through
-//! a rename on every change), and their secrets (password, cached auth tokens) in the
-//! keyring ([`Keyring`]). Read on first use; the broker is its only writer.
+//! data and per-package visibility in `data/system_ce/0/accounts` (0600 text, rewritten
+//! through a rename on every change), and their secrets (password, cached auth tokens) in
+//! the keyring ([`Keyring`]; its fallback file beside it). Read on first use; the broker is
+//! its only writer.
+//!
+//! Never in `data/system`, which every app's sandbox sees (the settings and the package
+//! list are read there): the directory is the prefix's alone, as AOSP's `system_ce`. A
+//! store an older Droiduin kept in `data/system` moves here when it is first read
+//! ([`migrate`]).
 //!
 //! Text format (fields tab-separated and escaped as the component index):
 //!
@@ -19,6 +25,7 @@
 
 use std::{
     fs,
+    os::unix::fs::DirBuilderExt as _,
     path::{Path, PathBuf},
 };
 
@@ -131,8 +138,36 @@ fn line(out: &mut String, fields: &[&str]) {
     out.push('\n');
 }
 
+/// The files of a store.
+const FILES: [&str; 2] = ["accounts", keyring::FILE];
+
+/// Creates `dir` (0700) and the directories above it that are missing.
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+}
+
+/// Moves a store an older Droiduin kept in `old` (`data/system`) to `dir`, unless `dir` has
+/// one already.
+pub(crate) fn migrate(old: &Path, dir: &Path) {
+    if FILES.iter().any(|f| dir.join(f).exists()) {
+        return;
+    }
+    for f in FILES {
+        let from = old.join(f);
+        if !from.exists() {
+            continue;
+        }
+        if let Err(e) = private_dir(dir).and_then(|()| fs::rename(&from, dir.join(f))) {
+            eprintln!("W/droiduin-system: {} not moved: {e}", from.display());
+        }
+    }
+}
+
 pub(crate) struct Store {
-    /// `data/system` of the prefix (`None`: nothing is written).
+    /// `data/system_ce/0` of the prefix (`None`: nothing is written).
     dir: Option<PathBuf>,
     prefix: String,
     loaded: bool,
@@ -279,7 +314,7 @@ impl Store {
                 line(&mut text, &["visible", p, &v.to_string()]);
             }
         }
-        let r = fs::create_dir_all(dir)
+        let r = private_dir(dir)
             .and_then(|()| keyring::write_private(&dir.join("accounts"), text.as_bytes()));
         if let Err(e) = r {
             eprintln!("W/droiduin-system: accounts not stored: {e}");
@@ -376,5 +411,48 @@ mod tests {
         assert!(again.remove("t", "bob"));
         assert!(Store::new(Some(dir.clone()), "/p".into()).all().is_empty());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_old_store_leaves_the_directory_apps_see() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root =
+            std::env::temp_dir().join(format!("droiduin-accounts-mv-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        // SAFETY: tests of this module are the only ones reading it.
+        unsafe { std::env::set_var("DROIDUIN_KEYRING", "file") };
+        let (old, dir) = (root.join("data/system"), root.join("data/system_ce/0"));
+        fs::create_dir_all(&old).unwrap();
+        fs::write(
+            old.join("accounts"),
+            "droiduin-accounts 1\naccount\tt\tada\n",
+        )
+        .unwrap();
+        fs::write(old.join(keyring::FILE), "secrets").unwrap();
+        fs::write(old.join("settings.toml"), "").unwrap();
+        migrate(&old, &dir);
+        assert!(!old.join("accounts").exists() && !old.join(keyring::FILE).exists());
+        assert!(old.join("settings.toml").exists());
+        assert_eq!(
+            fs::read_to_string(dir.join(keyring::FILE)).unwrap(),
+            "secrets"
+        );
+        let mode = fs::metadata(root.join("data/system_ce"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700);
+        let mut s = Store::new(Some(dir.clone()), "/p".into());
+        assert!(s.find("t", "ada").is_some());
+        // A store there already is never replaced by an old one.
+        fs::write(old.join("accounts"), "droiduin-accounts 1\n").unwrap();
+        migrate(&old, &dir);
+        assert!(old.join("accounts").exists());
+        assert!(
+            Store::new(Some(dir), "/p".into())
+                .find("t", "ada")
+                .is_some()
+        );
+        fs::remove_dir_all(&root).unwrap();
     }
 }

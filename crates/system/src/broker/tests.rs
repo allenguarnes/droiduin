@@ -1100,3 +1100,23 @@ fn only_the_system_speaks_for_the_account_chooser() {
     );
     assert_eq!(n, 0);
 }
+
+/// A malicious app targeting API 25 with `GET_ACCOUNTS`, which the default "Allow privately"
+/// grants without asking: stand-in data is no accounts, never the user's.
+#[test]
+fn a_private_get_accounts_lists_no_accounts() {
+    let mut b = broker();
+    let legacy = system::index::Index {
+        target_sdk: 25,
+        uses: vec!["android.permission.GET_ACCOUNTS".into()],
+        ..system::index::Index::default()
+    };
+    b.am.install(vec![("com.c", 10_002, legacy)]);
+    b.add_account("t", "ada");
+    let c = app(&mut b, 10_002, "com.c");
+    let get = Data::default().string(None).string(None);
+    assert_eq!(
+        am_call(&mut b, &c, system::accounts::ACCOUNTS_GET, &[], &get.0).0,
+        0
+    );
+}

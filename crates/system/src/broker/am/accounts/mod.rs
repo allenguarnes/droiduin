@@ -3,12 +3,14 @@
 //! One store per user ([`store`]), secrets in the desktop keyring ([`keyring`]).
 //!
 //! Who may do what follows AOSP: an account type belongs to the package whose service is its
-//! authenticator (`system::index::Authenticator`, the first installed); only that package
-//! adds and removes accounts explicitly, reads and writes passwords, user data, cached
-//! tokens and visibility. Other apps see an account when it is visible to them (Android 8
-//! visibility: explicit per package, else legacy rules: same signer as the authenticator,
-//! `GET_ACCOUNTS` before API 26, or `GET_ACCOUNTS_PRIVILEGED`), and anyone may invalidate a
-//! token. The account chooser offers an app the accounts it sees and those the user may make
+//! authenticator (`system::index::Authenticator`, the first registration:
+//! `system::permissions::registration_rank`, so microG's for Google's types); only that
+//! package adds and removes accounts explicitly, reads and writes passwords, user data,
+//! cached tokens and visibility. Other apps see an account when it is visible to them
+//! (Android 8 visibility: explicit per package, else legacy rules: same signer as the
+//! authenticator, `GET_ACCOUNTS` allowed with real data, not privately, before API 26, or
+//! `GET_ACCOUNTS_PRIVILEGED`), and anyone may invalidate a token. The account chooser offers
+//! an app the accounts it sees and those the user may make
 //! visible to it, and the user's pick makes one visible, as AOSP's system chooser: both calls
 //! are the system's alone (uid 1000), naming the app, since the chooser is drawn by a trusted
 //! process outside the app (`droiduin system-dialog`, which the app's sandbox host or its own
@@ -78,6 +80,9 @@ const SDK_O: u32 = 26;
 pub(crate) const LOGIN_ACCOUNTS_CHANGED: &str = "android.accounts.LOGIN_ACCOUNTS_CHANGED";
 pub(crate) const ACCOUNT_REMOVED: &str = "android.accounts.action.ACCOUNT_REMOVED";
 
+/// The account store's directory in the prefix (`store`'s module docs).
+const STORE_DIR: &str = "data/system_ce/0";
+
 /// Most strings in one list of a request (features, user data, visibility).
 const LIST_MAX: i32 = 1024;
 
@@ -118,7 +123,8 @@ fn visibility(packages: &Packages, a: &Account, package: &str, uid: u32) -> i32 
         .is_some_and(|(c, o)| packages.same_signers(c, o));
     let pre_o = caller.is_some_and(|c| c.index.target_sdk < SDK_O);
     let legacy = signer_match
-        || (pre_o && packages.holds(uid, Some(GET_ACCOUNTS), None))
+        // Allow privately is stand-in data: no accounts (contacts offer nothing else).
+        || (pre_o && packages.holds_real(uid, GET_ACCOUNTS))
         || packages.holds(uid, Some(GET_ACCOUNTS_PRIVILEGED), None);
     let (key, default) = match legacy {
         true => (KEY_LEGACY_VISIBLE, VISIBILITY_USER_MANAGED_VISIBLE),
@@ -177,14 +183,16 @@ fn int_reply(v: i32) -> Option<Vec<u8>> {
 impl Broker {
     fn accounts_store(&mut self) -> &mut Store {
         let prefix = self.am.packages.prefix();
-        let dir = prefix.map(|p| p.root.join("data/system"));
         let root = prefix
             .map(|p| p.root.display().to_string())
             .unwrap_or_default();
-        self.am
-            .accounts
-            .store
-            .get_or_insert_with(|| Store::new(dir, root))
+        let dirs = prefix.map(|p| (p.root.join("data/system"), p.root.join(STORE_DIR)));
+        self.am.accounts.store.get_or_insert_with(|| {
+            if let Some((old, dir)) = &dirs {
+                store::migrate(old, dir);
+            }
+            Store::new(dirs.map(|(_, dir)| dir), root)
+        })
     }
 
     /// The account `(kind, name)` read from `r`, if it exists and `caller` sees it.

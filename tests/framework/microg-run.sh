@@ -290,7 +290,7 @@ check sign-in "D/SignIn: com.google.android.gms recent=true enabled=true google=
 D/SignIn: com.android.vending recent=true enabled=true google=true
 D/SignIn: added droiduin.test@example.com com.google
 D/SignIn: visible 0" "$(echo "$signin" | grep '^D/SignIn: ' || true)"
-sys=$t/prefix/data/system
+sys=$t/prefix/data/system_ce/0
 check "account store" "account	com.google	droiduin.test@example.com" \
     "$(grep '^account' "$sys/accounts" 2> /dev/null || true)"
 if ! grep -q "$(printf 'password\taas_et/droiduin-fake-master-token')" "$sys/accounts.secrets"; then

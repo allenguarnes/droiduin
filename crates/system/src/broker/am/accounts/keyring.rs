@@ -39,6 +39,9 @@ const FILE_MAGIC: &str = "droiduin-account-secrets 1";
 /// An account's key: its type and name.
 pub(crate) type Key = (String, String);
 
+/// The fallback file's name, beside the account store.
+pub(crate) const FILE: &str = "accounts.secrets";
+
 pub(crate) enum Keyring {
     Service(Box<Service>),
     /// The fallback file (0600).
@@ -53,7 +56,7 @@ impl Keyring {
         let Some(dir) = dir else {
             return Keyring::Memory;
         };
-        let file = dir.join("accounts.secrets");
+        let file = dir.join(FILE);
         if std::env::var("DROIDUIN_KEYRING").is_ok_and(|k| k == "file") {
             return Keyring::File(file);
         }

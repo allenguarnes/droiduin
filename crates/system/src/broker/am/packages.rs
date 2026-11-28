@@ -82,10 +82,8 @@ impl Packages {
     #[cfg(test)]
     pub fn of(all: Vec<Package>) -> Packages {
         let mut p = Packages::new(None);
-        for (i, pkg) in all.iter().enumerate() {
-            p.by_name.insert(pkg.name.clone(), i);
-        }
         p.all = all;
+        p.rank();
         p
     }
 
@@ -106,7 +104,6 @@ impl Packages {
         for p in packages::read(&self.list).unwrap_or_default() {
             let Some(uid) = p.uid else { continue };
             let dir = prefix.app_dir(&p.name);
-            self.by_name.insert(p.name.clone(), self.all.len());
             self.all.push(Package {
                 index: Index::read(&dir),
                 signers: permissions::signers(&dir),
@@ -115,6 +112,21 @@ impl Packages {
                 uid,
                 name: p.name,
             });
+        }
+        self.rank();
+    }
+
+    /// Puts the packages in registration order and indexes them by name: where two register
+    /// one name (an account type, a provider authority, a permission), the first wins
+    /// (`permissions::registration_rank`), never the alphabetically first, which an app
+    /// could pick its name for.
+    fn rank(&mut self) {
+        self.all.sort_by_key(|p| {
+            permissions::registration_rank(&p.name, p.installer.as_deref(), p.uid)
+        });
+        self.by_name.clear();
+        for (i, p) in self.all.iter().enumerate() {
+            self.by_name.insert(p.name.clone(), i);
         }
     }
 
@@ -127,7 +139,8 @@ impl Packages {
     }
 
     /// The enabled account authenticator service for account type `kind`, and its package
-    /// (the first installed, as Android keeps the first registration of a type).
+    /// (the first registration, `permissions::registration_rank`, as Android keeps the first
+    /// registration of a type).
     pub fn authenticator(&self, kind: &str) -> Option<(&Package, &Component)> {
         self.all.iter().find_map(|p| {
             let c = p.index.components.iter().find(|c| {
@@ -141,7 +154,7 @@ impl Packages {
         })
     }
 
-    /// Every enabled authenticator, by package install order.
+    /// Every enabled authenticator, first registrations first.
     pub fn authenticators(&self) -> impl Iterator<Item = (&Package, &Component)> {
         self.all.iter().flat_map(|p| {
             p.index
@@ -267,6 +280,22 @@ impl Packages {
     /// user's answer for its group grants it (or would without asking), any other as
     /// `system::permissions` decides.
     pub fn holds(&self, uid: u32, permission: Option<&str>, owner: Option<&str>) -> bool {
+        self.holds_as(uid, permission, owner, false)
+    }
+
+    /// Whether `uid` holds `permission` with the user's own data: [`Packages::holds`], and for
+    /// a runtime one only with the answer Allow, never Allow privately (stand-in data).
+    pub fn holds_real(&self, uid: u32, permission: &str) -> bool {
+        self.holds_as(uid, Some(permission), None, true)
+    }
+
+    fn holds_as(
+        &self,
+        uid: u32,
+        permission: Option<&str>,
+        owner: Option<&str>,
+        real: bool,
+    ) -> bool {
         let Some(permission) = permission else {
             return true;
         };
@@ -294,16 +323,25 @@ impl Packages {
             return user
                 .grant(&caller.name, group)
                 .or_else(|| group.unasked_grant(user.new_requests, target_sdk))
-                .is_some_and(Grant::is_granted);
+                .is_some_and(|g| match real {
+                    true => g == Grant::Allow,
+                    false => g.is_granted(),
+                });
         }
+        // The definition of the package guarding its component with the permission wins over
+        // any other app's: an app can't define another's permission to give it to itself.
+        let defines = |p: &&Package| p.index.permissions.iter().any(|d| d.name == permission);
+        let definer = owner
+            .and_then(|o| self.get(o))
+            .filter(defines)
+            .or_else(|| self.all.iter().find(defines));
         permissions::holds(self.platform(), permission, target_sdk, || {
-            self.all.iter().find_map(|p| {
-                let d = p.index.permissions.iter().find(|d| d.name == permission)?;
-                Some((
-                    d.protection,
-                    p.name == caller.name || self.same_signers(p, caller),
-                ))
-            })
+            let p = definer?;
+            let d = p.index.permissions.iter().find(|d| d.name == permission)?;
+            Some((
+                d.protection,
+                p.name == caller.name || self.same_signers(p, caller),
+            ))
         })
     }
 
@@ -431,6 +469,89 @@ mod tests {
         assert!(!p.holds(10001, Some("android.permission.X"), None));
         // Not answered yet: the default "new requests" answer (Allow privately) grants it.
         assert!(p.holds(10001, Some("android.permission.CAMERA"), None));
+    }
+
+    /// A malicious app registering names other apps own: an account type (Google's, whose
+    /// owner reads the master token), a provider authority, a permission. Its package name
+    /// sorts first, and it is installed before the others.
+    #[test]
+    fn a_squatter_never_takes_another_apps_names() {
+        use system::index::{Authenticator, Component, ENABLED, EXPORTED};
+        let component = |kind, name: &str| Component {
+            kind,
+            name: name.into(),
+            flags: ENABLED | EXPORTED,
+            permission: None,
+            process: String::new(),
+            filters: Vec::new(),
+            authorities: Vec::new(),
+            read_permission: None,
+            write_permission: None,
+            authenticator: None,
+        };
+        let authenticator = |kind: &str| Component {
+            authenticator: Some(Authenticator {
+                account_type: kind.into(),
+                label: 0,
+                icon: 0,
+                small_icon: 0,
+                preferences: 0,
+                custom_tokens: false,
+            }),
+            ..component(Kind::Service, "Auth")
+        };
+        let provider = |authority: &str| Component {
+            authorities: vec![authority.into()],
+            read_permission: Some("v.READ".into()),
+            ..component(Kind::Provider, "Files")
+        };
+        let squatter = Index {
+            permissions: vec![PermissionDef {
+                name: "v.READ".into(),
+                protection: 0,
+            }],
+            uses: vec!["v.READ".into()],
+            components: vec![
+                authenticator("com.google"),
+                authenticator("v.account"),
+                provider("v.files"),
+            ],
+            ..Index::default()
+        };
+        let victim = Index {
+            permissions: vec![PermissionDef {
+                name: "v.READ".into(),
+                protection: SIGNATURE,
+            }],
+            components: vec![authenticator("v.account"), provider("v.files")],
+            ..Index::default()
+        };
+        let mut gms = Package::of(
+            microg::PACKAGES[0],
+            10_009,
+            Index {
+                components: vec![authenticator("com.google")],
+                ..Index::default()
+            },
+            &["signer g"],
+        );
+        gms.installer = Some(microg::INSTALLER.into());
+        let p = Packages::of(vec![
+            Package::of("z.victim", 10_001, victim, &["signer v"]),
+            Package::of("a.squatter", 10_005, squatter, &["signer s"]),
+            gms,
+        ]);
+        let owner = |kind| p.authenticator(kind).map(|(p, _)| p.name.as_str());
+        // microG's types are microG's, as the system image's are on Android.
+        assert_eq!(owner("com.google"), Some(microg::PACKAGES[0]));
+        // Otherwise the first installed keeps a name, whatever the names sort as.
+        assert_eq!(owner("v.account"), Some("z.victim"));
+        assert_eq!(
+            p.provider("v.files").map(|(p, _)| p.name.as_str()),
+            Some("z.victim")
+        );
+        // Its own definition of the victim's permission opens nothing of the victim's.
+        assert!(!p.holds(10_005, Some("v.READ"), Some("z.victim")));
     }
 
     /// The rule itself is `system::visibility`'s; this checks what the broker feeds it.
