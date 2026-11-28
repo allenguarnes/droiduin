@@ -12,7 +12,7 @@ use std::{
     os::fd::RawFd,
     path::Path,
     ptr,
-    sync::{Mutex, Once},
+    sync::{Mutex, OnceLock},
     time::Instant,
 };
 
@@ -164,20 +164,23 @@ fn throw_link_error(env: &mut JNIEnv, msg: &str) {
     let _ = env.throw_new("java/lang/UnsatisfiedLinkError", msg);
 }
 
-/// Makes HotSpot's JNI behave as ART's (`ndk::jni_env`) before the first app library loads:
-/// only app native code depends on it. Not at startup, where its JVMTI env and safepoint
-/// took 6-7 ms of every launch (calc, release), apps without NDK libraries included.
-fn art_jni(env: &JNIEnv) {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
+/// Makes HotSpot's JNI behave as ART's (`ndk::jni_env`) before the first app library loads
+/// or the first array-backed direct buffer is made (`super::direct_buffers`): only app native
+/// code and those buffers depend on it. Not at startup, where its JVMTI env and safepoint
+/// took 6-7 ms of every launch (calc, release), apps without NDK libraries included. Whether
+/// it is installed.
+pub(super) fn art_jni(env: &JNIEnv) -> bool {
+    static INSTALLED: OnceLock<bool> = OnceLock::new();
+    *INSTALLED.get_or_init(|| {
         let installed = env
             .get_java_vm()
             .map_err(|e| e.to_string())
             .and_then(|vm| ndk::jni_env::install(vm.get_java_vm_pointer()));
-        if let Err(e) = installed {
+        if let Err(e) = &installed {
             eprintln!("W/droiduin: ART JNI names unavailable: {e}");
         }
-    });
+        installed.is_ok()
+    })
 }
 
 /// `NativeLoader.nLoad`: loads `path`, binds the `Java_` functions of every library it

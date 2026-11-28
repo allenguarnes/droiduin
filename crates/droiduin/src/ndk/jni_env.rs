@@ -23,7 +23,10 @@
 //!   `NativeLoader.isCriticalNative` looks up. Every native, `Java_*` functions included, is
 //!   bound through `RegisterNatives` (`natives/ndk.rs`).
 //!
-//! [`install`] makes HotSpot's JNI do all three.
+//! - `GetDirectBufferAddress`/`GetDirectBufferCapacity` answer for `allocateDirect`'s buffers,
+//!   which are direct and array-backed on ART ([`super::pinned_buffers`]).
+//!
+//! [`install`] makes HotSpot's JNI do all four.
 //!
 //! # Design
 //!
@@ -47,8 +50,8 @@
 //! class (or a subclass), so code that already uses HotSpot's names sees no change. When
 //! the HotSpot name fails too, the original `NoSuchFieldError` is thrown again.
 //!
-//! `GetFieldID`, `FindClass` and `RegisterNatives` are patched: every mapped member is an
-//! instance field. The
+//! `GetFieldID`, `FindClass`, `RegisterNatives` and the two direct buffer functions are
+//! patched: every mapped member is an instance field. The
 //! `FindClass` path costs three JVMTI queries for the caller's loader and a `Class.forName`
 //! call (a few microseconds; apps cache the classes they find). Members left unmapped on
 //! purpose:
@@ -227,9 +230,12 @@ pub(crate) fn install(vm: *mut JavaVM) -> Result<(), String> {
                     (*table).GetFieldID = Some(get_field_id);
                     (*table).FindClass = Some(find_class_art);
                     (*table).RegisterNatives = Some(register_natives);
-                    match set_table(env, table) {
-                        0 => Ok(()),
-                        e => Err(format!("SetJNIFunctionTable failed ({e})")),
+                    match super::pinned_buffers::patch(&mut *table) {
+                        Ok(()) => match set_table(env, table) {
+                            0 => Ok(()),
+                            e => Err(format!("SetJNIFunctionTable failed ({e})")),
+                        },
+                        Err(e) => Err(e),
                     }
                 }
                 _ => Err("no GetFieldID, FindClass or RegisterNatives".into()),
