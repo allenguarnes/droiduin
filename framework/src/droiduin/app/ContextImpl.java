@@ -108,14 +108,14 @@ public final class ContextImpl extends Context {
 
         /**
          * framework-res alone, for {@code Resources.getSystem()}; loaded on each call, with the
-         * app's current global configuration and metrics (the window's density, not the
-         * launch default), which {@code Resources.updateSystemConfiguration} then keeps current.
+         * app's current metrics (the window's density, not the launch default) and the system
+         * configuration for them, which {@code Resources.updateSystemConfiguration} then keeps
+         * current.
          */
         android.content.res.Resources loadSystem() {
-            android.content.res.Resources app = get();
             try {
                 return droiduin.res.AppResources.loadSystem(mFrameworkResPath,
-                        app.getDisplayMetrics(), app.getConfiguration());
+                        get().getDisplayMetrics());
             } catch (java.io.IOException e) {
                 throw new IllegalStateException("loading " + mFrameworkResPath, e);
             }
