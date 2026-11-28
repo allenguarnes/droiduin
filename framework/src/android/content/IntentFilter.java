@@ -20,9 +20,9 @@ package android.content;
 
 public class IntentFilter implements android.os.Parcelable {
     // Droiduin: actions, categories, schemes, authorities, paths, MIME types and priority, with
-    // AOSP's matching rules. Scheme-specific parts, relative filter groups, Parcel and XML are
-    // not implemented (their members throw droiduin.NotImplemented), so a filter never has
-    // them.
+    // AOSP's matching rules and parcel layout. Scheme-specific parts, relative filter groups
+    // and XML are not implemented (their members throw droiduin.NotImplemented), so a filter
+    // never has them.
     private int mPriority;
     private final java.util.ArrayList<String> mActions;
     private java.util.ArrayList<String> mCategories;
@@ -33,7 +33,18 @@ public class IntentFilter implements android.os.Parcelable {
     private java.util.ArrayList<android.os.PatternMatcher> mDataSchemeSpecificParts;
     private boolean mHasPartialTypes;
 
-    public static final android.os.Parcelable.Creator<android.content.IntentFilter> CREATOR = null;
+    public static final android.os.Parcelable.Creator<android.content.IntentFilter> CREATOR =
+            new android.os.Parcelable.Creator<android.content.IntentFilter>() {
+                @Override
+                public IntentFilter createFromParcel(android.os.Parcel source) {
+                    return new IntentFilter(source);
+                }
+
+                @Override
+                public IntentFilter[] newArray(int size) {
+                    return new IntentFilter[size];
+                }
+            };
     public static final int MATCH_ADJUSTMENT_MASK = 65535;
     public static final int MATCH_ADJUSTMENT_NORMAL = 32768;
     public static final int MATCH_CATEGORY_EMPTY = 1048576;
@@ -380,8 +391,119 @@ public class IntentFilter implements android.os.Parcelable {
     public final java.util.Iterator<java.lang.String> typesIterator() {
         return mDataTypes != null ? mDataTypes.iterator() : null;
     }
+    /**
+     * AOSP's layout. The filter keeps one list of MIME types (AOSP's static and dynamic types
+     * alike: added types are both) and none of the hidden extras (MIME groups, auto-verify,
+     * instant app visibility, order, extras), written as AOSP writes them unset.
+     */
     public final void writeToParcel(android.os.Parcel p0, int p1) {
-        throw new droiduin.NotImplemented("android.content.IntentFilter#writeToParcel(android.os.Parcel,int)");
+        p0.writeStringArray(mActions.toArray(new String[mActions.size()]));
+        writeOptionalList(p0, mCategories);
+        writeOptionalList(p0, mDataSchemes);
+        writeOptionalList(p0, mDataTypes); // static types
+        writeOptionalList(p0, mDataTypes);
+        p0.writeInt(0); // MIME groups
+        writeMatchers(p0, mDataSchemeSpecificParts, p1);
+        if (mDataAuthorities != null) {
+            p0.writeInt(mDataAuthorities.size());
+            for (AuthorityEntry e : mDataAuthorities) {
+                e.writeToParcel(p0);
+            }
+        } else {
+            p0.writeInt(0);
+        }
+        writeMatchers(p0, mDataPaths, p1);
+        p0.writeInt(mPriority);
+        p0.writeInt(mHasPartialTypes ? 1 : 0); // static partial types
+        p0.writeInt(0); // dynamic partial types
+        p0.writeInt(0); // auto-verify
+        p0.writeInt(0); // instant app visibility
+        p0.writeInt(0); // order
+        p0.writeInt(0); // extras
+        p0.writeInt(0); // relative filter groups
+    }
+
+    /** AOSP {@code IntentFilter(Parcel)}. */
+    private IntentFilter(android.os.Parcel source) {
+        mActions = new java.util.ArrayList<>();
+        for (String action : source.createStringArray()) {
+            if (!mActions.contains(action)) {
+                mActions.add(action);
+            }
+        }
+        mCategories = readOptionalList(source);
+        mDataSchemes = readOptionalList(source);
+        java.util.ArrayList<String> staticTypes = readOptionalList(source);
+        mDataTypes = readOptionalList(source);
+        if (mDataTypes == null) {
+            mDataTypes = staticTypes;
+        }
+        readOptionalList(source); // MIME groups
+        mDataSchemeSpecificParts = readMatchers(source);
+        int n = source.readInt();
+        if (n > 0) {
+            mDataAuthorities = new java.util.ArrayList<>(n);
+            for (int i = 0; i < n; i++) {
+                mDataAuthorities.add(new AuthorityEntry(source));
+            }
+        }
+        mDataPaths = readMatchers(source);
+        mPriority = source.readInt();
+        mHasPartialTypes = source.readInt() > 0;
+        mHasPartialTypes |= source.readInt() > 0;
+        source.readInt(); // auto-verify
+        source.readInt(); // instant app visibility
+        source.readInt(); // order
+        if (source.readInt() != 0) {
+            android.os.PersistableBundle.CREATOR.createFromParcel(source); // extras
+        }
+        n = source.readInt();
+        if (n > 0) {
+            throw new IllegalArgumentException("IntentFilter: relative filter groups");
+        }
+    }
+
+    private static void writeOptionalList(android.os.Parcel dest, java.util.List<String> list) {
+        if (list != null) {
+            dest.writeInt(1);
+            dest.writeStringList(list);
+        } else {
+            dest.writeInt(0);
+        }
+    }
+
+    private static java.util.ArrayList<String> readOptionalList(android.os.Parcel source) {
+        if (source.readInt() == 0) {
+            return null;
+        }
+        java.util.ArrayList<String> list = new java.util.ArrayList<>();
+        source.readStringList(list);
+        return list;
+    }
+
+    private static void writeMatchers(android.os.Parcel dest,
+            java.util.List<android.os.PatternMatcher> list, int flags) {
+        if (list == null) {
+            dest.writeInt(0);
+            return;
+        }
+        dest.writeInt(list.size());
+        for (android.os.PatternMatcher m : list) {
+            m.writeToParcel(dest, flags);
+        }
+    }
+
+    private static java.util.ArrayList<android.os.PatternMatcher> readMatchers(
+            android.os.Parcel source) {
+        int n = source.readInt();
+        if (n <= 0) {
+            return null;
+        }
+        java.util.ArrayList<android.os.PatternMatcher> list = new java.util.ArrayList<>(n);
+        for (int i = 0; i < n; i++) {
+            list.add(new android.os.PatternMatcher(source));
+        }
+        return list;
     }
     public void writeToXml(org.xmlpull.v1.XmlSerializer p0) throws java.io.IOException {
         throw new droiduin.NotImplemented("android.content.IntentFilter#writeToXml(org.xmlpull.v1.XmlSerializer)");
@@ -396,6 +518,20 @@ public class IntentFilter implements android.os.Parcelable {
             mWild = p0.length() > 0 && p0.charAt(0) == '*';
             mHost = mWild ? p0.substring(1).intern() : p0;
             mPort = p1 != null ? Integer.parseInt(p1) : -1;
+        }
+
+        AuthorityEntry(android.os.Parcel src) {
+            mOrigHost = src.readString();
+            mHost = src.readString();
+            mWild = src.readInt() != 0;
+            mPort = src.readInt();
+        }
+
+        void writeToParcel(android.os.Parcel dest) {
+            dest.writeString(mOrigHost);
+            dest.writeString(mHost);
+            dest.writeInt(mWild ? 1 : 0);
+            dest.writeInt(mPort);
         }
         public String getHost() {
             return mOrigHost;

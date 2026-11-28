@@ -148,6 +148,37 @@ public class ParcelTest {
         } catch (java.io.IOException e) {
             throw new AssertionError(e);
         }
+
+        // IntentFilter through a parcel (Google's Wearable API sends listener filters so).
+        android.content.IntentFilter f = new android.content.IntentFilter("a.b.ACTION");
+        f.addAction("a.b.OTHER");
+        f.addCategory("c.d.CAT");
+        f.addDataScheme("wear");
+        f.addDataAuthority("*.example.com", "8080");
+        f.addDataPath("/x/", android.os.PatternMatcher.PATTERN_PREFIX);
+        try {
+            f.addDataType("text/*");
+        } catch (android.content.IntentFilter.MalformedMimeTypeException e) {
+            throw new AssertionError(e);
+        }
+        f.setPriority(7);
+        Parcel fp = Parcel.obtain();
+        f.writeToParcel(fp, 0);
+        fp.setDataPosition(0);
+        android.content.IntentFilter g = android.content.IntentFilter.CREATOR.createFromParcel(fp);
+        check(fp.dataAvail() == 0, "filter parcel read whole");
+        fp.recycle();
+        android.content.Intent hit = new android.content.Intent("a.b.OTHER")
+                .addCategory("c.d.CAT")
+                .setDataAndType(android.net.Uri.parse("wear://w.example.com:8080/x/y"), "text/plain");
+        check(g.countActions() == 2 && g.getPriority() == 7 && g.countCategories() == 1
+                && g.getDataAuthority(0).getHost().equals("*.example.com")
+                && g.getDataAuthority(0).getPort() == 8080
+                && g.getDataPath(0).getPath().equals("/x/") && g.hasDataType("text/plain"),
+                "filter parcel fields");
+        check(g.match(null, hit, false, "t") >= 0
+                && g.match(null, hit.setAction("a.b.NONE"), false, "t") < 0,
+                "filter parcel matching");
         System.out.println("ok: ParcelTest");
     }
 }
