@@ -1316,7 +1316,10 @@ public class MainActivity extends Activity {
                         "scene_text", "layout", getPackageName()), this) == scene));
     }
 
-    /** A Toolbar and the decor action bar. */
+    /**
+     * A Toolbar and the decor action bar. Read during onCreate, the bar has no title yet: as on
+     * AOSP, the window gets the activity's title in onPostCreate.
+     */
     private void toolbar() {
         Toolbar toolbar = new Toolbar(this);
         toolbar.setTitle("T");

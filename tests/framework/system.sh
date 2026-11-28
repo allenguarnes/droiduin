@@ -173,7 +173,7 @@ D/System: lru keys=[a, d] size=4 created=CX miss=null removed=33 keys=[] evict:b
 D/System: atomicFile pending=true,false committed=one,false failed=one,false backup=bak base=state.json modified=true true deleted=false missing=FileNotFound
 D/System: strict lax=true old=true relaxed=true back=true vm=true
 D/System: clock defaults=h:mm_a,HH:mm default=true zone=UTC text=true
-D/System: toolbar T/S menu=2 setActionBar=IllegalState bar=System,true
+D/System: toolbar T/S menu=2 setActionBar=IllegalState bar=null,true
 D/System: display id=0 default=true displays=1 presentation=0 rotation=0 rate=60.0 modes=1 mode=1,true,true real=true cutout=null hdr=false,0 current=true max=true
 D/System: settings started=7/7 resolve=true
 D/System: ringtones default=content://settings/system/alarm_alert type=2 isDefault=true,false actual=true playing=true stopped=true missing=false title=sound silent=null
