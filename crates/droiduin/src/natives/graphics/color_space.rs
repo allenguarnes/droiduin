@@ -67,8 +67,8 @@ pub(super) fn to_floats(cs: Option<&ColorSpace>, out: &mut [f32; FLOATS]) -> i32
         return SRGB;
     };
     let mut f = [0f32; FLOATS];
-    for (x, b) in f.iter_mut().zip(tail.chunks_exact(4)) {
-        *x = f32::from_ne_bytes([b[0], b[1], b[2], b[3]]);
+    for (x, b) in f.iter_mut().zip(tail.as_chunks::<4>().0) {
+        *x = f32::from_ne_bytes(*b);
     }
     // Skia's g a b c d e f to Java's a b c d e f g; row-major to column-major.
     out[..6].copy_from_slice(&f[1..7]);
