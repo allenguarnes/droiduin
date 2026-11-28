@@ -174,9 +174,11 @@ fi
 
 # ---- per app ----------------------------------------------------------------------------
 
-# resolve <app>: sets name, apks (base first), steps
+# resolve <app>: sets name, apks (base first), steps, activity (a step file's activity line, or
+# the launcher activity when launcher=1)
 resolve() {
     name=$(echo "$1" | tr '/' '-')
+    launcher=
     case $1 in
         *+*)
             # A page of an app: its own steps file (APP+PAGE.steps), usually an activity line.
@@ -186,6 +188,7 @@ resolve() {
             [ -f "$steps" ] || { echo "$1: no $steps" >&2; return 1; }
             if head -1 "$steps" | grep -q '^activity '; then
                 activity=$(head -1 "$steps" | cut -d' ' -f2)
+                launcher=
             fi
             return 0 ;;
     esac
@@ -218,10 +221,12 @@ resolve() {
     badging=$("$BT/aapt2" dump badging "$base" 2> /dev/null)
     pkg=$(echo "$badging" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
     activity=$(echo "$badging" | sed -n "s/^launchable-activity: name='\([^']*\)'.*/\1/p" | head -1)
+    launcher=1
     steps=tests/fidelity/steps/$name.steps
     [ -f "$steps" ] || steps=
     if [ -n "$steps" ] && head -1 "$steps" | grep -q '^activity '; then
         activity=$(head -1 "$steps" | cut -d' ' -f2)
+        launcher=
     fi
     # No activity: a launcher <activity-alias> (aapt2 leaves those out); each side resolves it.
     [ -n "$pkg" ] || { echo "$1: no package" >&2; return 1; }
@@ -279,8 +284,12 @@ android_side() { # android_side <out>
     if [ -z "$activity" ]; then
         component=$(adb shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER "$pkg" | tail -1 | tr -d '\r')
     fi
-    # adb shell joins the words into a device shell command line: quote the component ($).
-    adb shell am start -W --display "$display" -n "'$component'" > "$out/android-start.log" 2>&1
+    # The launcher activity starts as a launcher starts it, with the MAIN action and LAUNCHER
+    # category (apps switch on getAction()), as Droiduin's own launch does; `am start -n`
+    # alone sends no action. adb shell joins the words into a device shell command line:
+    # quote the component ($).
+    adb shell am start -W --display "$display" ${launcher:+-a android.intent.action.MAIN -c android.intent.category.LAUNCHER} \
+        -n "'$component'" > "$out/android-start.log" 2>&1
     step_lines > "$out/steps"
     while read -r cmd rest <&3; do
         # shellcheck disable=SC2086
@@ -322,6 +331,9 @@ droiduin_side() { # droiduin_side <out>
         echo "$apks" > "$prefix.installed-$pkg"
     fi
     droiduin clear-data "$pkg" > /dev/null 2>&1 || true
+    # The launcher activity: Droiduin's own launch (MAIN, LAUNCHER), as the Android side's.
+    start=
+    [ -n "$launcher" ] || start=$activity
     dump=$out/dump
     rm -rf "$dump" && mkdir -p "$dump"
     density=$(awk -v d="$dpi" 'BEGIN { print d / 160 }')
@@ -336,7 +348,7 @@ droiduin_side() { # droiduin_side <out>
         target/debug/wl-inject --size "${w}x${h}" --renderer "$cage_renderer" \
         --log "$out/droiduin.log" --script - -- \
         target/debug/droiduin run --framework target/framework -J-Ddroiduin.ui_dump="$dump" \
-        "$pkg" ${activity:+--component "$activity"} < "$fifo" > "$out/wl-inject.log" 2>&1 &
+        "$pkg" ${start:+--component "$start"} < "$fifo" > "$out/wl-inject.log" 2>&1 &
     inject=$!
     exec 4> "$fifo"
     rc=0
