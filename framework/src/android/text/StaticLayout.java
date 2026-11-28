@@ -145,9 +145,14 @@ public class StaticLayout extends Layout {
     private LineBreaker.Paragraph mPara;
     /** Line break options of the builder's LineBreakConfig ({@link LineBreaker.Paragraph}). */
     private int mRunOptions;
-    /** The text and paragraph start the line breaker's bounds callback measures. */
+    /**
+     * The text, paragraph start, bidi levels (null when the paragraph is all at its level)
+     * and paragraph level the line breaker's bounds callback measures.
+     */
     private CharSequence mBoundsText;
     private int mBoundsParaStart;
+    private byte[] mBoundsLevels;
+    private int mBoundsParaLevel;
     private RectF mBoundsRect;
     private final Paint.FontMetricsInt mLineFm = new Paint.FontMetricsInt();
     private final Paint.FontMetricsInt mFallbackFm = new Paint.FontMetricsInt();
@@ -270,6 +275,8 @@ public class StaticLayout extends Layout {
             if (b.mUseBoundsForWidth) {
                 mBoundsText = text;
                 mBoundsParaStart = paraStart;
+                mBoundsLevels = allLtr ? null : levels;
+                mBoundsParaLevel = paraLevel;
             }
             LineBreaker.breakParagraph(para);
             int breakCount = para.lineCount;
@@ -348,6 +355,7 @@ public class StaticLayout extends Layout {
         mLevels = null;
         mPara = null;
         mBoundsText = null;
+        mBoundsLevels = null;
         mRunEnds = null;
         mRunFm = null;
         mWorkPaint = null;
@@ -557,7 +565,9 @@ public class StaticLayout extends Layout {
 
     /**
      * The width of the glyphs' drawing bounds of the paragraph-relative range
-     * {@code [start, end)} (minikin's {@code getBounds}), measured as one left-to-right line.
+     * {@code [start, end)} (minikin's {@code getBounds}), measured as a line with its bidi runs,
+     * each shaped in its own direction as minikin's runs are: shaped left to right, an Arabic
+     * word's unjoined glyphs are wider than its measured advances.
      */
     private float paragraphBoundsWidth(int start, int end) {
         if (mBoundsRect == null) {
@@ -566,8 +576,12 @@ public class StaticLayout extends Layout {
         RectF r = mBoundsRect;
         r.setEmpty();
         TextLine tl = TextLine.obtain();
+        int paraLevel = mBoundsParaLevel;
+        Directions dirs = mBoundsLevels != null
+                ? directions(mBoundsText, mBoundsParaStart, mBoundsLevels, start, end, paraLevel)
+                : paraLevel == 1 ? DIRS_ALL_RIGHT_TO_LEFT : DIRS_ALL_LEFT_TO_RIGHT;
         tl.set(getPaint(), mBoundsText, mBoundsParaStart + start, mBoundsParaStart + end,
-                DIR_LEFT_TO_RIGHT, DIRS_ALL_LEFT_TO_RIGHT, false, null, 0, 0);
+                paraLevel == 1 ? DIR_RIGHT_TO_LEFT : DIR_LEFT_TO_RIGHT, dirs, false, null, 0, 0);
         tl.metrics(null, r, false);
         TextLine.recycle(tl);
         return r.width();
