@@ -1,0 +1,8 @@
+activity com.example.widgets.ToastActivity
+wait 3000
+tap-text Short toast
+wait 1000
+capture short
+tap-text Long toast
+wait 3000
+capture long
