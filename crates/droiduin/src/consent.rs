@@ -20,7 +20,7 @@
 //! (`account-added`), once per "Add account" the user chose.
 
 use std::{
-    io,
+    fs, io,
     process::{Command, Stdio},
     sync::Mutex,
 };
@@ -222,9 +222,17 @@ pub(crate) fn pin_shortcut(prefix: &Prefix, package: &str, id: &str) -> io::Resu
         .find(|s| s.id == id)
         .ok_or_else(|| io::Error::other("no such shortcut to pin"))?;
     let icons = pinned_shortcuts::staged_icons(&data_dir, id);
+    // Re-encoded: shown from a file of the host's, which the app can't swap.
     let preview = icons
-        .as_ref()
-        .map(|_| pinned_shortcuts::staged_preview(&data_dir, id));
+        .as_deref()
+        .and_then(pinned_shortcuts::preview)
+        .and_then(|png| {
+            let path = prefix.root.join(format!(
+                "data/system/.shortcut-preview-{}.png",
+                std::process::id()
+            ));
+            fs::write(&path, png).ok().map(|()| path)
+        });
     let app = label(prefix, package);
     let name = safe_label(&shortcut.label, &shortcut.id);
     eprintln!("I/droiduin: asking to pin a shortcut of {package}");
@@ -236,6 +244,9 @@ pub(crate) fn pin_shortcut(prefix: &Prefix, package: &str, id: &str) -> io::Resu
         &["Add".to_owned(), "Cancel".to_owned()],
         preview.as_deref(),
     );
+    if let Some(path) = &preview {
+        let _ = fs::remove_file(path);
+    }
     let added = matches!(answer, Ok(Some(0)));
     if added {
         pinned_shortcuts::write(&data_home, package, &shortcut, false, icons.as_deref())

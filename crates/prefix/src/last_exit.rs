@@ -11,7 +11,7 @@
 
 use std::{
     fs,
-    io::{self, BufRead},
+    io::{self, BufRead, Write as _},
     path::Path,
 };
 
@@ -44,14 +44,17 @@ impl LastExit {
         Ok(status.map(|status| LastExit { status, reason }))
     }
 
-    /// Writes the record to `path` (replacing it whole, so a reader never sees half).
+    /// Writes the record to `path` (replacing it whole, so a reader never sees half). The
+    /// app's data dir is the app's to write: a link it left at the temporary name is
+    /// replaced, never followed.
     pub fn write(&self, path: &Path) -> io::Result<()> {
         let mut text = format!("status {}\n", self.status);
         if let Some(r) = &self.reason {
             text.push_str(&format!("reason {}\n", r.replace('\n', " ")));
         }
         let tmp = path.with_extension("tmp");
-        fs::write(&tmp, text)?;
+        let _ = fs::remove_file(&tmp);
+        fs::File::create_new(&tmp)?.write_all(text.as_bytes())?;
         fs::rename(tmp, path)
     }
 
@@ -196,6 +199,13 @@ mod tests {
         let back = LastExit::read(&path).unwrap().unwrap();
         assert_eq!(back.status, 10);
         assert_eq!(back.reason.as_deref(), Some("a b"));
+        // A link the app left at the temporary name is replaced, not written through.
+        let victim = dir.join("victim");
+        fs::write(&victim, "mine").unwrap();
+        std::os::unix::fs::symlink(&victim, path.with_extension("tmp")).unwrap();
+        record.write(&path).unwrap();
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "mine");
+        assert_eq!(LastExit::read(&path).unwrap().unwrap().status, 10);
         fs::remove_dir_all(dir).unwrap();
     }
 }

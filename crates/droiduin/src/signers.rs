@@ -48,15 +48,35 @@ pub(crate) fn check_same_signers(apk: &Path, app_dir: &Path) -> Result<()> {
         };
     };
     match signers_text(apk)? {
-        Some(new) if signer_lines(&new) == signer_lines(&installed) => Ok(()),
+        Some(new) if may_replace(&installed, &new) => Ok(()),
         _ => Err("signatures do not match the installed package (update incompatible)".into()),
     }
 }
 
-/// Refuses microG's package names (`prefix::microg`) unless the hub's Components page
+/// Whether an APK with signers `new` (a [`store_signers`] text) may replace a package
+/// installed with `installed`: the same signers, or a key rotation whose (verified) lineage
+/// has the installed signer, as Android's `checkCapability` lets a rotated key update.
+pub(crate) fn may_replace(installed: &str, new: &str) -> bool {
+    let (old, new_signers) = (signer_lines(installed), signer_lines(new));
+    if old == new_signers {
+        return true;
+    }
+    let [old] = old[..] else { return false };
+    let cert = &old["signer ".len()..];
+    new.lines()
+        .filter_map(|l| l.strip_prefix("history "))
+        .any(|h| h == cert)
+}
+
+/// Refuses system package names, and microG's (`prefix::microg`) unless the hub's Components page
 /// installs them (`installer` is [`microg::INSTALLER`]) and `apk` has one signer, microG's
 /// pinned certificate; and refuses that installer for any other package.
 pub(crate) fn check_reserved(package: &str, installer: Option<&str>, apk: &Path) -> Result<()> {
+    // The platform package and Droiduin's own system packages (the desktop's browser and
+    // input method), which the framework answers for: an app must never pass for them.
+    if package == "android" || package == "droiduin" || package.starts_with("droiduin.") {
+        return Err(format!("{package} is the name of a system package").into());
+    }
     if !microg::is_reserved(package) {
         return match installer == Some(microg::INSTALLER) {
             true => Err(format!(
@@ -158,6 +178,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn replaces_with_the_same_signer_or_a_rotation_from_it() {
+        let a = "scheme 2\nsigner aa\n";
+        assert!(may_replace(a, "scheme 3\nsigner aa\n"));
+        assert!(may_replace(
+            a,
+            "scheme 3\nsigner bb\nhistory aa\nhistory bb\n"
+        ));
+        assert!(!may_replace(a, "scheme 2\nsigner bb\n"));
+        assert!(!may_replace(
+            a,
+            "scheme 3\nsigner bb\nhistory cc\nhistory bb\n"
+        ));
+        assert!(!may_replace(
+            "signer aa\nsigner cc\n",
+            "signer bb\nhistory aa\n"
+        ));
+    }
+
+    #[test]
     fn hashes_hex_certificates() {
         assert_eq!(
             certificate_sha256("616263"),
@@ -172,6 +211,10 @@ mod tests {
         let apk = Path::new("/nonexistent.apk");
         let gms = "com.google.android.gms";
         assert!(check_reserved("com.example.app", None, apk).is_ok());
+        for system in ["android", "droiduin.browser", "droiduin.ime"] {
+            let e = check_reserved(system, None, apk).unwrap_err().to_string();
+            assert!(e.contains("system package"), "{e}");
+        }
         assert!(check_reserved("com.example.app", Some("com.example.store"), apk).is_ok());
         for installer in [None, Some("com.example.store")] {
             let e = check_reserved(gms, installer, apk).unwrap_err().to_string();

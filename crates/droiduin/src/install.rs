@@ -104,6 +104,18 @@ pub fn install(args: &[String]) -> Result<()> {
     let app_dir = prefix.app_dir(package);
     if installer.is_some() {
         check_same_signers(&set.base, &app_dir)?;
+        // Nor to an older version, which may have a hole the update fixed
+        // (`INSTALL_FAILED_VERSION_DOWNGRADE`); the user may still choose one.
+        let installed = packages::read(&prefix.packages_list())?
+            .into_iter()
+            .find(|p| &p.name == package);
+        if let Some(p) = installed.filter(|p| p.version_code > manifest.version_code) {
+            return Err(format!(
+                "{package}: version {} is older than the installed {} (downgrade)",
+                manifest.version_code, p.version_code
+            )
+            .into());
+        }
     }
     // A first install builds the app dir under a temporary name and renames it into place
     // at the end, so a failure (say, a dex that does not translate) leaves nothing behind.

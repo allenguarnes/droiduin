@@ -22,7 +22,7 @@ pub use insn::*;
 
 use std::borrow::Cow;
 
-use crate::Result;
+use crate::{Error, Result};
 
 /// Dex access flags (`access_flags` of classes, fields and methods). They match
 /// the JVM flags for the shared bits; the dex-only bits live above 0xFFFF.
@@ -243,6 +243,41 @@ impl Dex {
             i += n;
         }
         Cow::Owned(String::from_utf16_lossy(&units))
+    }
+
+    /// Checks that every pool index `insns` (a decoded method) names is in its table, so
+    /// translating it never indexes past one: a hostile dex must fail the method, not panic
+    /// the translator (which runs on the host at install).
+    pub fn check_refs(&self, insns: &[(Addr, Insn)]) -> Result<()> {
+        use Insn::*;
+        let ok = |idx: u32, len: usize| (idx as usize) < len;
+        for (addr, insn) in insns {
+            let valid = match insn {
+                ConstString { string, .. } => ok(*string, self.strings.len()),
+                ConstClass { ty, .. }
+                | CheckCast { ty, .. }
+                | InstanceOf { ty, .. }
+                | NewInstance { ty, .. }
+                | NewArray { ty, .. }
+                | FilledNewArray { ty, .. } => ok(*ty, self.types.len()),
+                ConstMethodHandle { handle, .. } => ok(*handle, self.method_handles.len()),
+                ConstMethodType { proto, .. } => ok(*proto, self.protos.len()),
+                InstanceGet { field, .. }
+                | InstancePut { field, .. }
+                | StaticGet { field, .. }
+                | StaticPut { field, .. } => ok(*field, self.fields.len()),
+                Invoke { method, .. } => ok(*method, self.methods.len()),
+                InvokePolymorphic { method, proto, .. } => {
+                    ok(*method, self.methods.len()) && ok(*proto, self.protos.len())
+                }
+                InvokeCustom { call_site, .. } => ok(*call_site, self.call_sites.len()),
+                _ => true,
+            };
+            if !valid {
+                return Err(Error(format!("@{addr:#06x}: index out of range")));
+            }
+        }
+        Ok(())
     }
 
     /// Descriptor of type `idx`, e.g. `Ljava/lang/String;`, as the host links it: classes

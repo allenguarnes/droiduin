@@ -107,6 +107,7 @@ pub(crate) fn method_code(
         ))
     };
     let insns = decode(&code.insns).map_err(|e| fail(None, e))?;
+    dex.check_refs(&insns).map_err(|e| fail(None, e))?;
     let types = infer(dex, def.ty, method, &insns)?;
     let clinit = access::STATIC | access::CONSTRUCTOR;
     let body = Body {

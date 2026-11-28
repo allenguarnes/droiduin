@@ -191,7 +191,10 @@ pub(crate) fn synthetic_inits(app: &App) -> Vec<SyntheticInit> {
                         0x76 if u[0] >> 8 > 0 => (u[1], u[2]),
                         _ => continue,
                     };
-                    let callee = dex.methods[op as usize];
+                    // An index out of range fails the method's translation later.
+                    let Some(&callee) = dex.methods.get(op as usize) else {
+                        continue;
+                    };
                     if dex.strings[callee.name as usize] != b"<init>" {
                         continue;
                     }

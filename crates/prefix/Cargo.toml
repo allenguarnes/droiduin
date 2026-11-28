@@ -5,3 +5,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
+
+[dependencies]
+# O_NOFOLLOW, for files in dirs an app can write.
+libc = { version = "0.2", default-features = false }

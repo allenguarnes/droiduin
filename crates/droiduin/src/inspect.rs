@@ -28,7 +28,7 @@ use crate::{
     icons::legacy_icon,
     install::check_abis,
     manifest::string_resolver,
-    signers::{check_reserved, signer_lines, signers_text},
+    signers::{check_reserved, may_replace, signers_text},
 };
 
 pub fn run(args: &[String]) -> Result<()> {
@@ -99,7 +99,7 @@ fn signers_differ(apk: &Path, app_dir: &Path) -> bool {
     }
     let installed = fs::read_to_string(app_dir.join("signatures")).unwrap_or_default();
     match signers_text(apk) {
-        Ok(new) => signer_lines(&new.unwrap_or_default()) != signer_lines(&installed),
+        Ok(new) => !may_replace(&installed, &new.unwrap_or_default()),
         Err(_) => true,
     }
 }

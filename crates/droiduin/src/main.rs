@@ -175,6 +175,8 @@ fn main() {
         // Internal: the sandbox host runs it when an app's encoder cache is stale.
         Some("media-codecs") => ffmpeg::encoder_cache::run(&args[1..]),
         Some("pinned-shortcuts") => pinned_shortcuts::run(&args[1..]),
+        // Internal: run confined for images an app hands the host.
+        Some("reencode-png") => icons::reencode_main(&args[1..]),
         Some("run") => run::run(&args[1..]),
         // Internal: `run` starts it for a sandboxed app.
         Some("sandbox-host") => sandbox::host_main(&args[1..]),

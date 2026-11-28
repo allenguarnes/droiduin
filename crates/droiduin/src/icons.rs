@@ -10,6 +10,7 @@
 
 use std::{
     fs,
+    io::{Read as _, Write as _},
     path::{Path, PathBuf},
     process::Stdio,
 };
@@ -298,4 +299,114 @@ pub(crate) fn legacy_icon(apk: &Path, ids: &[u32]) -> Result<Option<Vec<u8>>> {
         }
     }
     Ok(None)
+}
+
+/// The largest image [`reencode`] takes, in pixels per side.
+const MAX_SIDE: i32 = 4096;
+
+/// PNGs an app hands the host (its pinned shortcuts' icons), decoded and encoded again by
+/// `droiduin reencode-png` ([`reencode_main`]), confined: the desktop and Droiduin's trusted
+/// dialogs then only decode PNGs Droiduin wrote. `None` when one does not decode.
+pub(crate) fn reencode(pngs: &[Vec<u8>]) -> Option<Vec<Vec<u8>>> {
+    let exe = crate::self_exe().ok()?;
+    let ro = [exe.parent()?.to_owned()];
+    let mut child = confine::command(&exe, &ro, &[])
+        .ok()?
+        .arg("reencode-png")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .ok()?;
+    let mut stdin = child.stdin.take()?;
+    let input = frames(pngs);
+    let writer = std::thread::spawn(move || stdin.write_all(&input));
+    let out = child.wait_with_output().ok()?;
+    writer.join().ok()?.ok()?;
+    let pngs_out = unframe(&out.stdout)?;
+    (out.status.success() && pngs_out.len() == pngs.len()).then_some(pngs_out)
+}
+
+/// `droiduin reencode-png` (internal, confined): reads length-prefixed (u32, little-endian)
+/// images on stdin and writes each again as a PNG, the same way, on stdout.
+pub fn reencode_main(args: &[String]) -> Result<()> {
+    if !args.is_empty() {
+        return Err(USAGE.into());
+    }
+    let mut input = Vec::new();
+    std::io::stdin().take(64 << 20).read_to_end(&mut input)?;
+    let images = unframe(&input).ok_or("malformed input")?;
+    let pngs = images
+        .iter()
+        .map(|bytes| reencode_one(bytes).ok_or("an image does not decode"))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    std::io::stdout().write_all(&frames(&pngs))?;
+    Ok(())
+}
+
+/// `bytes` decoded to pixels and encoded as a PNG.
+fn reencode_one(bytes: &[u8]) -> Option<Vec<u8>> {
+    use skia_safe::{Data, EncodedImageFormat, Image, ImageInfo, image::CachingHint, images};
+    let image = Image::from_encoded(Data::new_copy(bytes))?;
+    let (w, h) = (image.width(), image.height());
+    if !(1..=MAX_SIDE).contains(&w) || !(1..=MAX_SIDE).contains(&h) {
+        return None;
+    }
+    let info = ImageInfo::new_n32_premul((w, h), None);
+    let row = w as usize * 4;
+    let mut pixels = vec![0; row * h as usize];
+    if !image.read_pixels(&info, &mut pixels, row, (0, 0), CachingHint::Disallow) {
+        return None;
+    }
+    let decoded = images::raster_from_data(&info, Data::new_copy(&pixels), row)?;
+    Some(
+        decoded
+            .encode(None, EncodedImageFormat::PNG, None)?
+            .as_bytes()
+            .to_vec(),
+    )
+}
+
+fn frames(items: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for item in items {
+        out.extend((item.len() as u32).to_le_bytes());
+        out.extend(item);
+    }
+    out
+}
+
+fn unframe(mut data: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let mut out = Vec::new();
+    while !data.is_empty() {
+        let len = u32::from_le_bytes(data.get(..4)?.try_into().ok()?) as usize;
+        out.push(data.get(4..4 + len)?.to_vec());
+        data = &data[4 + len..];
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reencodes_images_and_refuses_the_rest() {
+        use skia_safe::{Color, surfaces};
+        let mut surface = surfaces::raster_n32_premul((3, 2)).unwrap();
+        surface.canvas().clear(Color::RED);
+        let png = surface
+            .image_snapshot()
+            .encode(None, skia_safe::EncodedImageFormat::PNG, None)
+            .unwrap()
+            .as_bytes()
+            .to_vec();
+        let again = reencode_one(&png).unwrap();
+        let image = skia_safe::Image::from_encoded(skia_safe::Data::new_copy(&again)).unwrap();
+        assert_eq!((image.width(), image.height()), (3, 2));
+        assert_eq!(reencode_one(b"\x89PNG\r\n\x1a\nnot really"), None);
+        let items = vec![png, Vec::new(), b"x".to_vec()];
+        assert_eq!(unframe(&frames(&items)).unwrap(), items);
+        assert_eq!(unframe(&[5, 0, 0, 0, 1]), None);
+    }
 }
