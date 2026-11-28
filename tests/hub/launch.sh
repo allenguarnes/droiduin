@@ -9,7 +9,9 @@
 # the AOT cache), and the exit record, written when it ends, says status 0.
 # Run 2 (mode crash): the app throws on start: the hub says crashed with the
 # exception, never running; its page shows why and the log's crash part.
-# Run 3 (no mode): an app started outside the hub (headless, by this script)
+# Run 3 (mode kill): the app kills its own process (Process.killProcess(myPid())): the hub
+# says stopped, not crashed, and the exit record says status 0, as Android shows no crash.
+# Run 4 (no mode): an app started outside the hub (headless, by this script)
 # shows as running; Show hands a launch to it (still running); SIGTERM to it
 # (a PID this script started) stops it without a crash.
 #
@@ -100,6 +102,20 @@ screenshot $root/crashed.png
 EOF
 run_hub crash
 ! grep -q '^hub: com.example.exits running' "$root/crash.log" || fail "the crashing app showed as running"
+
+echo kill > "$data/files/mode"
+cat > "$root/kill.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait 300
+click 929 240
+wait-log "^hub: com.example.exits running" 60000
+wait-log "^hub: com.example.exits stopped" 60000
+EOF
+run_hub kill
+# The hub starts showing the previous run's crash: only lines after the launch count.
+! sed -n '/^hub: com.example.exits launching/,$p' "$root/kill.log" | grep -q '^hub: com.example.exits crashed' ||
+    fail "an app that killed itself showed as crashed"
+grep -qx 'status 0' "$data/.droiduin_exit" || fail "a self-kill not recorded as status 0"
 
 rm "$data/files/mode"
 # shellcheck disable=SC2086 # env_vars is a list of assignments
