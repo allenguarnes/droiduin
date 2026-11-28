@@ -36,6 +36,7 @@ mod exec;
 mod ffmpeg;
 mod file_chooser;
 mod geoclue;
+mod icons;
 mod inspect;
 mod install;
 mod jvm;
@@ -163,6 +164,8 @@ fn main() {
         // Internal: the framework runs it when the app's shortcuts change.
         Some("desktop-entry") => install::desktop_entry(&args[1..]),
         Some("exec") => exec::run(&args[1..]),
+        // Internal: `install` runs it, confined.
+        Some("export-icons") => icons::export(&args[1..]),
         Some("exec-native") => ndk::exec::run(&args[1..]),
         // Internal: the hub's install prompt.
         Some("inspect") => inspect::run(&args[1..]),

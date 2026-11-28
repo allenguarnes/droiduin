@@ -12,7 +12,7 @@
 //!   for other ABIs only, or signers other than the installed package's (Android refuses
 //!   such an update, `INSTALL_FAILED_UPDATE_INCOMPATIBLE`; see [`signers_differ`]);
 //! - `icon <file>` when `--icon` is given and the APK has a bitmap launcher icon
-//!   (`install::legacy_icon`), written to `<file>` (an adaptive icon needs the framework to
+//!   (`icons::legacy_icon`), written to `<file>` (an adaptive icon needs the framework to
 //!   draw, which only `install` starts).
 //!
 //! An unreadable or malformed file fails as `install` would, with its error.
@@ -25,7 +25,8 @@ use crate::{
     Result, USAGE,
     apk_set::ApkSet,
     bundle::{self, Bundle},
-    install::{check_abis, legacy_icon},
+    icons::legacy_icon,
+    install::check_abis,
     manifest::string_resolver,
     signers::{check_reserved, signer_lines, signers_text},
 };

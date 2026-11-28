@@ -101,7 +101,7 @@ fn staged_dir(data_dir: &Path, id: &str) -> PathBuf {
 
 /// The PNG at `path` when it is a regular file in `own` once open (no symlink, nor a dir on
 /// the way swapped for one meanwhile).
-fn own_png(own: &Path, path: &Path) -> Option<Vec<u8>> {
+pub(crate) fn own_png(own: &Path, path: &Path) -> Option<Vec<u8>> {
     let file = fs::File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
