@@ -411,6 +411,8 @@ public class MainActivity extends Activity {
         }, Visualizer.getMaxCaptureRate(), true, true);
         Thread.sleep(1000);
         vis.setDataCaptureListener(null, 0, false, false);
+        // A capture already being delivered on the listener's thread may still finish.
+        Thread.sleep(100);
         int afterStop = waves.get();
         Thread.sleep(200);
         byte[] wave = new byte[512];
