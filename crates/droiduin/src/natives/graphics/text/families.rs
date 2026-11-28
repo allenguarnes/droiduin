@@ -780,8 +780,11 @@ const FALLBACK: &[(&str, &[FontDef])] = &[
     ),
 ];
 
-/// Opened faces by file, index and weight; `None` for a file that is missing or no font.
-static FACES: LazyLock<Mutex<HashMap<(&'static str, u32, i32), Option<Typeface>>>> =
+/// A bundled face: file, collection index, weight.
+type FaceKey = (&'static str, u32, i32);
+
+/// Opened faces; `None` for a file that is missing or no font.
+static FACES: LazyLock<Mutex<HashMap<FaceKey, Option<Typeface>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Whether the bundled fallback fonts are there (`framework/fonts/build.sh` fetched them).
