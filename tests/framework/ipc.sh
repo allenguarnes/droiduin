@@ -566,6 +566,30 @@ kill "$hpid" 2> /dev/null || true
 wait "$hpid" 2> /dev/null || true
 $d stop com.example.ipc.c > /dev/null
 stopped com.example.ipc.c
+# An app kept only by another app's binding, whose broker goes while it can't connect again
+# (the runtime dir out of reach, as when a session's is removed), exits once idle: no broker
+# can send it work, and the next one starts it again when needed.
+timeout 300 $d run --framework target/framework -J-Ddroiduin.headless=1 -J-Dipc.hold_ms=120000 \
+    com.example.ipc.a --component com.example.ipc.a.BrokerActivity --extra step=hold \
+    > "$t/step-orphan.log" 2>&1 &
+hpid=$!
+for _ in $(seq 120); do
+    grep -q '^D/IpcA: hold bound' "$t/step-orphan.log" && break
+    sleep 0.5
+done
+check "orphan hold" "D/IpcA: hold bound true" "$(grep '^D/IpcA: hold' "$t/step-orphan.log")"
+gone=$(broker_of_prefix)
+chmod 000 "$XDG_RUNTIME_DIR"
+kill $gone
+clog=$DROIDUIN_ROOT/log/com.example.ipc.c.log
+for _ in $(seq 60); do
+    grep -q 'Not connected to droiduin-system again' "$clog" && break
+    sleep 0.5
+done
+chmod 700 "$XDG_RUNTIME_DIR"
+stopped com.example.ipc.c || echo "FAIL: ipc-c, orphaned by its broker, did not exit idle" >&2
+kill "$hpid" 2> /dev/null || true
+wait "$hpid" 2> /dev/null || true
 
 # The broker killed while ipc-b runs: ipc-b registers again.
 start_b restart

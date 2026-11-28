@@ -125,6 +125,14 @@ final class RemoteServices {
             }
         }
         // The bindings hosted now: those the new broker asks for later stay.
+        dropHosted();
+    }
+
+    /**
+     * Unbinds the bindings other apps hold now, which only the broker that went knew of (any
+     * thread; the unbinding runs on the main thread).
+     */
+    static void dropHosted() {
         final java.util.ArrayList<Long> ids;
         synchronized (sHosted) {
             ids = new java.util.ArrayList<>(sHosted.keySet());
