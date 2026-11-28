@@ -4,8 +4,9 @@
 //!
 //! The view's root holds recursive binds of the host's top-level directories and copies of
 //! its top-level symlinks, minus the Android roots, then:
-//! - sandboxed: tmpfs over [`View::hide`] (the home, `/mnt`, `/media`, the runtime dir, the
-//!   prefix, ...), a private `/tmp`, a `/dev` with only the basic and GPU nodes, a fresh
+//! - sandboxed: the host's directories read-only (their mounts too), tmpfs over
+//!   [`View::hide`] (the home, `/mnt`, `/media`, the runtime dir, the prefix, the system's
+//!   logs and core dumps, ...), a private `/tmp`, a `/dev` with only the basic and GPU nodes, a fresh
 //!   `/proc` (mounted from inside the app's PID namespace), and [`View::ro`]/[`View::rw`]
 //!   bound back at their own paths; the prefix's `data/app` is a shared tmpfs holding the
 //!   app's own app dir and, read-only, those of the packages it sees ([`View::packages`],
@@ -65,8 +66,9 @@ pub(super) struct View {
     /// Host paths bound back read-only / read-write (missing ones are skipped).
     pub ro: Vec<PathBuf>,
     pub rw: Vec<PathBuf>,
-    /// A directory bound read-write and made a shared mount, so files bound under it later
-    /// (from outside the app) reach the app.
+    /// A directory bound read-only and made a shared mount, so files bound under it later
+    /// (from outside the app) reach the app; read-only, so the app can't plant links where
+    /// `run` makes their mount points.
     pub shared: Option<PathBuf>,
     /// App dirs of other installed packages the app sees (sandboxed only).
     pub packages: Vec<PathBuf>,
@@ -126,6 +128,11 @@ pub(super) fn bind(src: &Path, dst: &Path) -> io::Result<()> {
 /// namespace may not drop `nosuid`, `nodev`, `noexec` or the atime flags of a mount it got).
 pub(super) fn bind_ro(src: &Path, dst: &Path) -> io::Result<()> {
     bind(src, dst)?;
+    remount_ro(dst)
+}
+
+/// Makes the mount at `dst` read-only, keeping its other flags (see [`bind_ro`]).
+fn remount_ro(dst: &Path) -> io::Result<()> {
     // SAFETY: statvfs(2) into a zeroed struct of the right type.
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
     // SAFETY: as above; the path is NUL-terminated.
@@ -146,6 +153,54 @@ pub(super) fn bind_ro(src: &Path, dst: &Path) -> io::Result<()> {
         }
     }
     mount(None, dst, None, flags, None)
+}
+
+/// Makes the mount at `dst` and every mount under it read-only (`mount_setattr(2)`, Linux
+/// 5.12; before it, the top one only). `MOUNT_ATTR_RDONLY` is 1.
+pub(super) fn read_only_tree(dst: &Path) -> io::Result<()> {
+    const AT_RECURSIVE: libc::c_uint = 0x8000;
+    match set_attr(dst, AT_RECURSIVE, 1, 0) {
+        Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => remount_ro(dst),
+        r => r,
+    }
+}
+
+/// `mount_setattr(2)` on `dst` with `flags`, setting and clearing `MOUNT_ATTR_*` bits.
+fn set_attr(dst: &Path, flags: libc::c_uint, set: u64, clear: u64) -> io::Result<()> {
+    #[repr(C)]
+    struct MountAttr {
+        attr_set: u64,
+        attr_clr: u64,
+        propagation: u64,
+        userns_fd: u64,
+    }
+    let attr = MountAttr {
+        attr_set: set,
+        attr_clr: clear,
+        propagation: 0,
+        userns_fd: 0,
+    };
+    // SAFETY: mount_setattr(2) with a NUL-terminated path and an attribute struct of the
+    // size given.
+    let r = unsafe {
+        libc::syscall(
+            libc::SYS_mount_setattr,
+            libc::AT_FDCWD,
+            c(dst).as_ptr(),
+            flags,
+            &attr,
+            size_of::<MountAttr>(),
+        )
+    };
+    check(r as libc::c_int, || {
+        format!("mount_setattr {}", dst.display())
+    })
+}
+
+/// Makes the mount at `dst` (only) writable again: one bound from a read-only tree
+/// ([`read_only_tree`]) this namespace made read-only itself.
+pub(super) fn writable(dst: &Path) -> io::Result<()> {
+    set_attr(dst, 0, 0, 1)
 }
 
 pub(super) fn tmpfs(dst: &Path, mode: &CStr) -> io::Result<()> {
@@ -253,6 +308,12 @@ pub(super) fn build(view: &View) -> io::Result<()> {
             fs::create_dir(&dst)?;
             if !(view.sandboxed && skip(&BUILT)) {
                 bind(&src, &dst)?;
+                // Sandboxed, nothing of the host's is written but what the view binds back
+                // read-write: the user's writable dirs outside the home (programs in `/opt`
+                // or `/usr/local`, say) would let the app plant code the user runs.
+                if view.sandboxed {
+                    read_only_tree(&dst)?;
+                }
             }
         }
         // Top-level files (a swap file) are left out.
@@ -297,7 +358,7 @@ pub(super) fn build(view: &View) -> io::Result<()> {
     if let Some(shared) = &view.shared {
         let dst = at(root, shared);
         fs::create_dir_all(&dst)?;
-        bind(shared, &dst)?;
+        bind_ro(shared, &dst)?;
         mount(None, &dst, None, libc::MS_SHARED, None)?;
     }
     hide_su(root)?;

@@ -9,8 +9,9 @@
 //!   [`system_view`], which the host keeps current), desktop entries,
 //!   opening a URI or the hub. It stops the app when a permission the sandbox was built
 //!   from is taken back.
-//! - the `run` process itself, which enters a new user, mount and PID namespace, builds the
-//!   view ([`mounts`]), then waits: it forwards signals, and binds files that later "open
+//! - the `run` process itself, which gives the app a Wayland socket of its own with a
+//!   security context (`system::security_context`), enters new user, mount, PID, IPC and
+//!   UTS namespaces, builds the view ([`mounts`]), then waits: it forwards signals, and binds files that later "open
 //!   with" runs pass in (a socket only host processes reach, `<run dir>.attach`), and
 //!   serves the network broker ([`net`]), which makes the app's sockets.
 //! - PID 1 of the namespace: mounts a fresh `/proc` in the view, enters the app's network
@@ -19,8 +20,8 @@
 //!   app process could otherwise trace it, and it still sees the host).
 //! - each app process (the main one is PID 2): pivots into the view (working dir `/`), seals
 //!   it, becomes dumpable again, leaves the terminal's session, sets no-new-privileges,
-//!   closes inherited directory descriptors, drops its capabilities, and returns to `run` to
-//!   start its VM.
+//!   closes inherited directory descriptors, drops its capabilities, installs the syscall
+//!   filter ([`syscalls`]), and returns to `run` to start its VM.
 //! - an isolated service's process (`android:isolatedProcess`; PID 1 of PID, network and IPC
 //!   namespaces of its own, `crate::supervisor`) first gets its broker connection from the
 //!   host process (`binder <uid>`, the isolated uid droiduin-system gave it), then does what
@@ -31,12 +32,17 @@
 //!   is Android's boundary: the app's files and components are reached only through the
 //!   binder it was bound with. Without a sandbox it is only a process of its own.
 //!
-//! The view hides the home, `/mnt`, `/media`, `/run` (but the Wayland socket and the
-//! resolver), `/tmp`, `/var/tmp`, the prefix (but this app's dirs) and most of `/dev` (no
-//! sound devices). Audio and cameras come only through PipeWire connections the host process
-//! restricts to what the app's permissions allow ([`pipewire`]); the daemon's own socket and
-//! PulseAudio's stay hidden. The per-run dir ([`run_dir`]) holds the proxy sockets, which the bus environment
-//! variables point at, the host socket (`DROIDUIN_HOST_SOCKET`), and `docs/<n>/<name>`:
+//! The view shows the host's dirs read-only and hides the home, `/mnt`, `/media`, `/run`
+//! (but the resolver), `/tmp`, `/var/tmp`, the system's logs and core dumps ([`HIDDEN`]),
+//! the prefix (but this app's dirs) and most of `/dev` (no sound devices); its `/etc` files
+//! that name the machine or the user are its own ([`identity`]). Audio and cameras come only
+//! through PipeWire connections the host process restricts to what the app's permissions
+//! allow ([`pipewire`]); the daemon's own socket and PulseAudio's stay hidden. The display
+//! is a socket of the app's own with a security context; the desktop's own socket is bound
+//! only where the compositor has no security contexts. The per-run dir ([`run_dir`]) holds
+//! the proxy sockets, which the bus environment variables point at, the host socket
+//! (`DROIDUIN_HOST_SOCKET`), the display socket, and `docs/<n>/<name>` (the dir itself
+//! read-only to the app):
 //! "open with" files, each bound in alone, with the intent's URI rewritten to it (Flatpak's
 //! document portal does the same). Files and folders the app gets from the desktop's file
 //! chooser are bound there the same way: at pick time by the waiting `run` (the host process
@@ -63,33 +69,38 @@
 //! mapped the app is told those, not the prefix's ([`paths`]).
 //!
 //! Without unprivileged user namespaces (or with `DROIDUIN_NO_USERNS=1`, for tests) the app
-//! runs on the host with a warning, the `run` process supervising its processes, the framework maps storage from properties
+//! runs on the host with a warning, with no-new-privileges and the syscall filter (as with
+//! Full access), the `run` process supervising its processes, the framework maps storage
+//! from properties
 //! (`droiduin.storage`, `droiduin.storage.<Folder>`), and `data/system/sandbox_status`
 //! tells the hub.
 
 pub(crate) mod confine;
+mod enter;
 mod host;
+mod identity;
 mod mounts;
 pub(crate) mod net;
 pub(crate) mod paths;
 mod pipewire;
+mod request;
+mod syscalls;
 mod system_view;
 
 use std::{
     env, fs,
-    io::{self, Read as _, Write as _},
+    io::{self, Write as _},
     os::{
         fd::{AsRawFd as _, OwnedFd},
-        unix::{
-            fs::{DirBuilderExt as _, FileTypeExt as _},
-            net::{UnixListener, UnixStream},
-        },
+        unix::{fs::DirBuilderExt as _, net::UnixListener},
     },
     path::{Path, PathBuf},
 };
 
 pub(crate) use host::run as host_main;
 use prefix::Prefix;
+use request::{answer_fd, receive, send};
+pub(crate) use request::{host_socket, request, request_fd, request_values, request_within};
 use settings::{Folder, Grant, Group, Permissions, UserDirs};
 
 use crate::{
@@ -104,6 +115,24 @@ pub(crate) const OWN_DIRS: [&str; 2] = ["Android/data", "Android/obb"];
 
 /// The app's own cache dir in its app dir (`XDG_CACHE_HOME`: shader caches and the like).
 pub(crate) const APP_CACHE: &str = "host-cache";
+
+/// Host directories a sandboxed view covers with an empty tmpfs, besides the home and the
+/// prefix: other users' homes, mounted disks, the runtime dirs and shared temporary files,
+/// and what the user's groups may read of the system's: its journal and logs (the `wheel`
+/// and `adm` groups), the core dumps of the user's crashed programs (readable by their
+/// owner) and mail.
+const HIDDEN: [&str; 10] = [
+    "/home",
+    "/mnt",
+    "/media",
+    "/run/media",
+    "/var/tmp",
+    "/run",
+    "/var/log",
+    "/var/lib/systemd/coredump",
+    "/var/spool/mail",
+    "/var/mail",
+];
 
 /// Where a sandboxed app finds the host socket.
 pub(crate) const HOST_SOCKET_ENV: &str = "DROIDUIN_HOST_SOCKET";
@@ -387,7 +416,7 @@ impl Sandbox {
                 setup.isolated.clone(),
                 Isolation::None,
                 setup.listener,
-                |_| Ok(()),
+                |_| syscalls::confine_unsandboxed(),
             )
         };
         let host = |setup: &Setup| (Entered::Host, unconfined(setup));
@@ -513,9 +542,7 @@ impl Sandbox {
             list.extend(canonical);
         }
         // All of /home: its entries name the machine's users.
-        let mut hide: Vec<PathBuf> = ["/home", "/mnt", "/media", "/run/media", "/var/tmp", "/run"]
-            .map(PathBuf::from)
-            .into();
+        let mut hide: Vec<PathBuf> = HIDDEN.map(PathBuf::from).into();
         hide.push(home.canonicalize().unwrap_or(home.clone()));
         hide.push(p.clone());
         mounts::View {
@@ -541,7 +568,7 @@ impl Sandbox {
     /// the VM's JDK and framework at Android's paths, and, sandboxed, the desktop's
     /// settings files and the user's fonts and icons under a neutral home
     /// (`app_env::SANDBOX_HOME`), where the app's XDG dirs point, and the app's
-    /// `/etc/passwd` and `/etc/group`, which name its uid as Android does.
+    /// `/etc` files of its own ([`identity`]).
     fn elsewhere(&self, setup: &Setup, sandboxed: bool, home: &Path) -> Vec<(PathBuf, PathBuf)> {
         let mut binds = vec![(setup.jdk.to_owned(), PathBuf::from(paths::JDK))];
         let own = self.prefix.join("system/framework");
@@ -574,56 +601,8 @@ impl Sandbox {
             };
             binds.push((src, to_data.join(name)));
         }
-        for name in ["passwd", "group"] {
-            binds.push((self.run_dir.join(name), Path::new("/etc").join(name)));
-        }
-        // The resolver configuration (often under /run: systemd-resolved, NetworkManager)
-        // without the host's search domains, and Android's hosts and host name, which
-        // don't name the machine (`write_network_files`).
-        if let Ok(resolv) = fs::canonicalize("/etc/resolv.conf") {
-            binds.push((self.run_dir.join("resolv.conf"), resolv));
-        }
-        for name in ["hosts", "hostname"] {
-            let at = Path::new("/etc").join(name);
-            if at.exists() {
-                binds.push((self.run_dir.join(name), at));
-            }
-        }
+        binds.extend(identity::binds(&self.run_dir));
         binds
-    }
-
-    /// Writes the app's resolv.conf (the host's without search domains, kept current by
-    /// the network broker), `/etc/hosts` (Android's) and `/etc/hostname` into the per-run
-    /// dir.
-    fn write_network_files(&self) -> io::Result<()> {
-        let host = fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
-        fs::write(
-            self.run_dir.join("resolv.conf"),
-            net::app_resolv_conf(&host),
-        )?;
-        fs::write(
-            self.run_dir.join("hosts"),
-            "127.0.0.1       localhost\n::1             ip6-localhost\n",
-        )?;
-        fs::write(self.run_dir.join("hostname"), "localhost\n")
-    }
-
-    /// Writes the app's `/etc/passwd` and `/etc/group` into the per-run dir: its uid and gid
-    /// named `user`, as Android's bionic names an app's (`u0_a<n>`), home `/`.
-    fn write_accounts(&self, user: &str) -> io::Result<()> {
-        // SAFETY: getuid/getgid cannot fail.
-        let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
-        let nobody = "nobody:x:65534:65534:nobody:/:/system/bin/sh\n";
-        fs::write(
-            self.run_dir.join("passwd"),
-            format!(
-                "root:x:0:0:root:/:/system/bin/sh\n{user}:x:{uid}:{gid}::/:/system/bin/sh\n{nobody}"
-            ),
-        )?;
-        fs::write(
-            self.run_dir.join("group"),
-            format!("root:x:0:\n{user}:x:{gid}:\nnobody:x:65534:\n"),
-        )
     }
 
     /// See the module docs. Returns in app processes only.
@@ -635,12 +614,34 @@ impl Sandbox {
         };
         let seen = system_view::write(&prefix, &self.package, &system_view::dir(&self.run_dir))?;
         let packages = seen.iter().map(|p| prefix.app_dir(&p.name)).collect();
+        identity::write(&self.run_dir, setup.user, &self.package)?;
+        self.start_host(setup)?;
+        // Kept open while the app runs (this process waits for it, and never returns).
+        let display = self.restrict_display();
+        let entered = self.enter_view(setup, packages, t0);
+        if entered.is_err()
+            && let Some((_, desktop)) = &display
+        {
+            // The app runs unsandboxed, on the desktop's socket: this one closes now.
+            // SAFETY: the process is single-threaded here.
+            unsafe { env::set_var("WAYLAND_DISPLAY", desktop) };
+        }
+        entered
+    }
+
+    /// The rest of [`Self::sandbox`]: builds the view (with the app dirs of `packages`, the
+    /// ones it sees) in new namespaces and forks PID 1.
+    fn enter_view(
+        &self,
+        setup: &Setup,
+        packages: Vec<PathBuf>,
+        t0: std::time::Instant,
+    ) -> io::Result<Role> {
         let view = self.view(setup, true, packages);
         fs::create_dir_all(&view.root)?;
-        self.write_accounts(setup.user)?;
-        self.write_network_files()?;
-        self.start_host(setup)?;
-        mounts::unshare_user(libc::CLONE_NEWNS | libc::CLONE_NEWPID | libc::CLONE_NEWUTS)?;
+        mounts::unshare_user(
+            libc::CLONE_NEWNS | libc::CLONE_NEWPID | libc::CLONE_NEWIPC | libc::CLONE_NEWUTS,
+        )?;
         // Android's host name, not the machine's.
         // SAFETY: sethostname(2) with a buffer of the given length.
         if unsafe { libc::sethostname(c"localhost".as_ptr(), 9) } != 0 {
@@ -659,7 +660,7 @@ impl Sandbox {
         if init == 0 {
             drop(broker);
             let isolated = self.isolated_view();
-            return Ok(run_init(&view.root, setup, app, &isolated));
+            return Ok(enter::run_init(&view.root, setup, app, &isolated));
         }
         drop(app);
         self.status(Ok(()));
@@ -670,7 +671,7 @@ impl Sandbox {
             net::Broker::new(
                 channel,
                 setup.internet,
-                self.run_dir.join("resolv.conf"),
+                self.run_dir.join(identity::RESOLV_CONF),
                 listening_dir(),
             )
         });
@@ -765,6 +766,64 @@ impl Sandbox {
             );
         }
         Ok(())
+    }
+
+    /// Gives the app a Wayland socket of its own with a security context
+    /// (`system::security_context`) and points this process's `WAYLAND_DISPLAY` at it; nothing
+    /// for a run without a display or a compositor without the protocol (the app then gets
+    /// the desktop's socket, and the hub says so: `display_status`), and no display at all
+    /// where the compositor has it but making the context failed. Returns the context and
+    /// the desktop's `WAYLAND_DISPLAY`.
+    fn restrict_display(&self) -> Option<(system::security_context::Context, std::ffi::OsString)> {
+        let display = system::client::wayland_socket(&system::client::display_env())?;
+        let desktop = env::var_os("WAYLAND_DISPLAY")?;
+        let socket = self.run_dir.join("wayland");
+        let app_id = crate::desktop::app_id(&self.package);
+        // SAFETY: getpid cannot fail.
+        let instance = unsafe { libc::getpid() }.to_string();
+        let restricted = system::security_context::restrict(&display, &socket, &app_id, &instance);
+        if let Ok(context) = &restricted {
+            self.display_status(context.is_some());
+        }
+        match restricted {
+            Ok(Some(context)) => {
+                // SAFETY: the process is single-threaded here (no other thread reads the
+                // environment).
+                unsafe { env::set_var("WAYLAND_DISPLAY", &context.socket) };
+                Some((context, desktop))
+            }
+            Ok(None) => {
+                eprintln!(
+                    "W/droiduin: the compositor has no security contexts: the app reaches all of \
+                     its features (screen capture, input injection where it has them)"
+                );
+                None
+            }
+            Err(e) => {
+                // The compositor has them: never its own socket instead.
+                eprintln!("E/droiduin: no display for the app: no Wayland security context: {e}");
+                let _ = fs::remove_file(&socket);
+                // SAFETY: the process is single-threaded here.
+                unsafe { env::remove_var("WAYLAND_DISPLAY") };
+                None
+            }
+        }
+    }
+
+    /// Records whether the display gave the app a security context, for the hub (written
+    /// only when it changes, `Prefix::display_status`).
+    fn display_status(&self, restricted: bool) {
+        let path = Prefix {
+            root: self.prefix.clone(),
+        }
+        .display_status();
+        let text = match restricted {
+            true => "restricted\n",
+            false => "unrestricted\n",
+        };
+        if fs::read_to_string(&path).ok().as_deref() != Some(text) {
+            let _ = fs::write(&path, text);
+        }
     }
 
     /// Records whether the sandbox works here, for the hub (written only when it changes).
@@ -886,157 +945,15 @@ impl Sandbox {
     }
 }
 
-/// PID 1 of the app's namespace: see the module docs; `net` is its end of the network
-/// broker's channel, `isolated` what isolated processes don't see. Returns in app processes
-/// only.
-fn run_init(
-    root: &Path,
-    setup: &Setup,
-    net: Option<OwnedFd>,
-    isolated: &mounts::IsolatedView,
-) -> Role {
-    // SAFETY: prctl(2) with integer arguments.
-    unsafe {
-        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
-        libc::prctl(libc::PR_SET_DUMPABLE, 0);
-    }
-    let entered = mounts::proc(root).and_then(|()| match net {
-        Some(channel) => net::init(root, channel),
-        None => Ok(()),
-    });
-    if let Err(e) = entered {
-        eprintln!("E/droiduin: entering the sandbox failed: {e}");
-        std::process::exit(1);
-    }
-    supervisor::supervise(
-        setup.processes,
-        setup.first,
-        setup.isolated.clone(),
-        Isolation::Namespaces,
-        setup.listener,
-        |uid| match uid {
-            Some(uid) => enter_isolated(root, uid, isolated),
-            None => enter_app(root, setup.internet),
-        },
-    )
-}
-
-/// An app process (`internet`: holding the INTERNET permission): see the module docs.
-fn enter_app(root: &Path, internet: bool) -> io::Result<()> {
-    // SAFETY: unshare(2) of the mount namespace; single-threaded.
-    if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    mounts::pivot(root)?;
-    // Dumpable again only now that the process sees nothing but the view (sealing it writes
-    // the process's own uid map, which needs it).
-    // SAFETY: prctl(2) with integer arguments.
-    unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 1) };
-    mounts::lock()?;
-    // SAFETY: setsid(2) and prctl(2) take no pointers.
-    unsafe {
-        libc::setsid();
-        libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-    }
-    net::enter(internet)?;
-    close_dir_fds();
-    drop_capabilities()
-}
-
-/// An isolated process (isolated uid `uid`): see the module docs.
-fn enter_isolated(root: &Path, uid: u32, view: &mounts::IsolatedView) -> io::Result<()> {
-    // Before the host socket is out of sight.
-    let binder = request_fd(&["binder", &uid.to_string()])?;
-    crate::natives::binder::set_isolated(binder);
-    // SAFETY: the process is single-threaded here (no other thread reads the environment).
-    unsafe {
-        env::remove_var(HOST_SOCKET_ENV);
-        for (var, ..) in PROXIED {
-            env::remove_var(var);
-        }
-    }
-    // SAFETY: unshare(2) of the mount namespace; single-threaded.
-    if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    mounts::isolate(root, view)?;
-    // Its own PID namespace's: the app's processes are not in it.
-    mounts::proc(root)?;
-    mounts::pivot(root)?;
-    // SAFETY: prctl(2) with integer arguments.
-    unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 1) };
-    mounts::lock()?;
-    // SAFETY: setsid(2) and prctl(2) take no pointers.
-    unsafe {
-        libc::setsid();
-        libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-    }
-    net::leave()?;
-    close_dir_fds();
-    drop_capabilities()
-}
-
-/// Drops every capability the process holds in its user namespace (all of them, as the
-/// namespace's creator), as an Android app process has none: they would let it pass file
-/// permissions in the view (list the unlisted `/home`, `mounts::View::unlisted`).
-fn drop_capabilities() -> io::Result<()> {
-    #[repr(C)]
-    struct Header {
-        version: u32,
-        pid: libc::c_int,
-    }
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Data {
-        effective: u32,
-        permitted: u32,
-        inheritable: u32,
-    }
-    // _LINUX_CAPABILITY_VERSION_3: two `Data`, for capabilities 0-31 and 32-63.
-    let header = Header {
-        version: 0x2008_0522,
-        pid: 0,
-    };
-    let none = [Data {
-        effective: 0,
-        permitted: 0,
-        inheritable: 0,
-    }; 2];
-    // SAFETY: capset(2) of this process with a version 3 header and two data structs.
-    match unsafe { libc::syscall(libc::SYS_capset, &header, none.as_ptr()) } {
-        0 => Ok(()),
-        _ => Err(io::Error::last_os_error()),
-    }
-}
-
-/// Closes inherited descriptors of directories: one opened on the host's tree would lead
-/// out of the view.
-fn close_dir_fds() {
-    let fds: Vec<i32> = fs::read_dir("/proc/self/fd")
-        .map(|d| {
-            d.flatten()
-                .filter_map(|e| e.file_name().to_str()?.parse().ok())
-                .collect()
-        })
-        .unwrap_or_default();
-    for fd in fds.into_iter().filter(|&fd| fd > 2) {
-        // SAFETY: fstat(2) into a zeroed stat; a closed fd just fails.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        if unsafe { libc::fstat(fd, &mut st) } == 0 && st.st_mode & libc::S_IFMT == libc::S_IFDIR {
-            // SAFETY: closing a descriptor nothing in this process uses yet.
-            unsafe { libc::close(fd) };
-        }
-    }
-}
-
-/// Makes the empty file or directory (as `src` is one) to bind `src` at.
+/// Makes the empty file or directory (as `src` is one) to bind `src` at: always a new one,
+/// never truncating or following what is there.
 fn mount_point(src: &Path, dst: &Path) -> io::Result<()> {
     if let Some(dir) = dst.parent() {
         fs::create_dir_all(dir)?;
     }
     match src.is_dir() {
         true => fs::create_dir(dst),
-        false => fs::File::create(dst).map(drop),
+        false => fs::File::create_new(dst).map(drop),
     }
 }
 
@@ -1084,153 +1001,6 @@ fn pipewire_socket() -> Option<PathBuf> {
     let dir = env::var_os("PIPEWIRE_RUNTIME_DIR").or_else(|| env::var_os("XDG_RUNTIME_DIR"))?;
     let remote = env::var_os("PIPEWIRE_REMOTE").unwrap_or_else(|| "pipewire-0".into());
     Some(Path::new(&dir).join(remote))
-}
-
-/// The host socket, when this process runs sandboxed.
-pub(crate) fn host_socket() -> Option<PathBuf> {
-    env::var_os(HOST_SOCKET_ENV)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-}
-
-/// Asks the host process for `request` (see [`host`]); `Err` when it refuses.
-pub(crate) fn request(request: &[&str]) -> io::Result<()> {
-    request_values(request, false).map(drop)
-}
-
-/// [`request`] with its own reply timeout, for one the host bounds itself past
-/// [`SEND_TIMEOUT`].
-pub(crate) fn request_within(request: &[&str], timeout: std::time::Duration) -> io::Result<()> {
-    request_reply(request, Some(timeout)).map(drop)
-}
-
-/// [`request`], for one that answers with values (`ok`, then each value after a NUL);
-/// `wait_user` for one that waits on the user (a file chooser), with no timeout.
-pub(crate) fn request_values(request: &[&str], wait_user: bool) -> io::Result<Vec<String>> {
-    request_reply(request, (!wait_user).then_some(SEND_TIMEOUT))
-}
-
-/// Sends `request` to the host, waiting `timeout` for the reply (`None`: for good); its values.
-fn request_reply(
-    request: &[&str],
-    timeout: Option<std::time::Duration>,
-) -> io::Result<Vec<String>> {
-    let socket = host_socket().ok_or_else(|| io::Error::other("not sandboxed"))?;
-    let request: Vec<String> = request.iter().map(|s| (*s).to_owned()).collect();
-    let reply = send_with(&socket, &request, timeout)?;
-    let mut parts = reply.split('\0');
-    match parts.next() {
-        Some("ok") => Ok(parts.map(str::to_owned).collect()),
-        _ => Err(io::Error::new(io::ErrorKind::PermissionDenied, reply)),
-    }
-}
-
-/// [`request`], for one that answers `ok` with an fd (`SCM_RIGHTS`): the fd.
-pub(crate) fn request_fd(request: &[&str]) -> io::Result<OwnedFd> {
-    use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg};
-    let socket = host_socket().ok_or_else(|| io::Error::other("not sandboxed"))?;
-    let mut stream = UnixStream::connect(socket)?;
-    // The host may wait on the desktop's consent dialog.
-    stream.set_read_timeout(None)?;
-    for s in request {
-        stream.write_all(s.as_bytes())?;
-        stream.write_all(b"\0")?;
-    }
-    stream.shutdown(std::net::Shutdown::Write)?;
-    let mut reply = Vec::new();
-    let mut fd = None;
-    loop {
-        let mut buf = [0u8; 512];
-        let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-        let mut control = RecvAncillaryBuffer::new(&mut space);
-        let got = recvmsg(
-            &stream,
-            &mut [io::IoSliceMut::new(&mut buf)],
-            &mut control,
-            RecvFlags::CMSG_CLOEXEC,
-        )?;
-        for message in control.drain() {
-            if let RecvAncillaryMessage::ScmRights(mut fds) = message {
-                fd = fd.or_else(|| fds.next());
-            }
-        }
-        if got.bytes == 0 {
-            break;
-        }
-        reply.extend_from_slice(&buf[..got.bytes]);
-    }
-    match (reply.as_slice(), fd) {
-        (b"ok", Some(fd)) => Ok(fd),
-        _ => Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            String::from_utf8_lossy(&reply).into_owned(),
-        )),
-    }
-}
-
-/// Answers a [`request_fd`]: `ok` with `fd`, or the error.
-pub(super) fn answer_fd(stream: &UnixStream, answer: io::Result<OwnedFd>) -> io::Result<()> {
-    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
-    use std::os::fd::AsFd as _;
-    match answer {
-        Ok(fd) => {
-            let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-            let mut control = SendAncillaryBuffer::new(&mut space);
-            let fds = [fd.as_fd()];
-            control.push(SendAncillaryMessage::ScmRights(&fds));
-            sendmsg(
-                stream,
-                &[io::IoSlice::new(b"ok")],
-                &mut control,
-                SendFlags::NOSIGNAL,
-            )?;
-            Ok(())
-        }
-        Err(e) => (&*stream).write_all(e.to_string().as_bytes()),
-    }
-}
-
-/// How long a request may take to answer.
-const SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// Sends strings (each followed by a NUL, then end of stream) and returns the reply text.
-fn send(socket: &Path, strings: &[String]) -> io::Result<String> {
-    send_with(socket, strings, Some(SEND_TIMEOUT))
-}
-
-/// [`send`] with a reply timeout (`None`: wait for good).
-fn send_with(
-    socket: &Path,
-    strings: &[String],
-    timeout: Option<std::time::Duration>,
-) -> io::Result<String> {
-    if !fs::metadata(socket)?.file_type().is_socket() {
-        return Err(io::ErrorKind::NotFound.into());
-    }
-    let mut stream = UnixStream::connect(socket)?;
-    stream.set_read_timeout(timeout)?;
-    for s in strings {
-        stream.write_all(s.as_bytes())?;
-        stream.write_all(b"\0")?;
-    }
-    stream.shutdown(std::net::Shutdown::Write)?;
-    let mut reply = String::new();
-    stream.read_to_string(&mut reply)?;
-    Ok(reply)
-}
-
-/// The strings a [`send`] sent.
-fn receive(stream: &mut UnixStream) -> io::Result<Vec<String>> {
-    stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
-    let mut bytes = Vec::new();
-    stream.take(1 << 20).read_to_end(&mut bytes)?;
-    // Each string ends with a NUL: the piece after the last one is empty.
-    let mut strings: Vec<String> = bytes
-        .split(|&b| b == 0)
-        .map(|s| String::from_utf8_lossy(s).into_owned())
-        .collect();
-    strings.pop();
-    Ok(strings)
 }
 
 #[cfg(test)]

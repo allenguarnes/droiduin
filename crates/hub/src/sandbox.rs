@@ -1,6 +1,7 @@
 //! The app sandbox in the hub: each app's Full access switch, the Privacy page's Storage
 //! section (where Android's shared folders map), and a note when the sandbox can't work on
-//! this system (`data/system/sandbox_status`, written by each launch).
+//! this system (`data/system/sandbox_status`, written by each launch) or the desktop's
+//! compositor can't keep apps from its privileged features (`data/system/display_status`).
 
 use gpui::{App, Entity, IntoElement, ParentElement as _, PathPromptOptions, SharedString, Window};
 use gpui_component::{alert::Alert, switch::Switch};
@@ -22,9 +23,24 @@ fn unavailable(prefix: &Prefix) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// "Not sandboxed on this system", when that is so.
+/// Whether the last sandboxed launch with a display found no security contexts.
+fn display_unrestricted(prefix: &Prefix) -> bool {
+    std::fs::read_to_string(prefix.display_status()).is_ok_and(|s| s.trim() == "unrestricted")
+}
+
+/// "Not sandboxed on this system", or that the display isn't, when that is so.
 pub fn status_note(prefix: &Prefix) -> Option<Alert> {
-    let why = unavailable(prefix)?;
+    let Some(why) = unavailable(prefix) else {
+        return display_unrestricted(prefix).then(|| {
+            Alert::warning(
+                "display-status",
+                "Your desktop doesn't support Wayland security contexts, so apps' native code \
+                 could capture the screen, read the clipboard or type into other windows where \
+                 the desktop offers that to programs.",
+            )
+            .title("The display isn't sandboxed")
+        });
+    };
     Some(
         Alert::error(
             "sandbox-status",

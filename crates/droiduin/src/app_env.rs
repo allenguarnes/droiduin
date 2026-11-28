@@ -18,7 +18,9 @@
 //!
 //! The kernel keeps the environment the process started with apart from the one libc
 //! reads: `/proc/self/environ` would still show the launcher's, so its bytes are cleared
-//! ([`forget_initial`]).
+//! ([`forget_initial`]). Its command line (`/proc/self/cmdline`, the launcher's arguments:
+//! the prefix, the paths of files opened with the app) becomes the process name, as
+//! Android's zygote names an app's processes ([`set_command_line`]).
 
 use std::{
     env,
@@ -259,27 +261,44 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-/// Clears the bytes of the environment the process started with (`env_start`..`env_end`,
-/// fields 50 and 51 of `/proc/self/stat`), which `/proc/self/environ` shows. Only after
-/// [`apply`] has set every variable anew: no pointer of libc's environment leads there.
-fn forget_initial() {
-    let Ok(stat) = std::fs::read_to_string("/proc/self/stat") else {
+/// Shows `name` (the Android process name: the package, or `<package>:<name>`) as this
+/// process's command line, over its arguments' bytes (`arg_start`..`arg_end`, fields 48 and
+/// 49 of `/proc/self/stat`), the rest zeroed. Truncated to fit. Only once nothing reads the
+/// arguments any more (`main` copied them at start).
+pub(crate) fn set_command_line(name: &str) {
+    let Some((start, end)) = stat_range(48) else {
         return;
     };
+    let len = name.len().min(end - start - 1);
+    // SAFETY: the kernel's range of this process's argument strings, on its stack
+    // (writable); nothing reads them any more (see above). The last byte stays NUL, so the
+    // kernel shows no more than this range.
+    unsafe {
+        std::ptr::write_bytes(start as *mut u8, 0, end - start);
+        std::ptr::copy_nonoverlapping(name.as_ptr(), start as *mut u8, len);
+    }
+}
+
+/// The range of field `n` and `n + 1` of `/proc/self/stat` (start and end addresses).
+fn stat_range(n: usize) -> Option<(usize, usize)> {
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
     // After the command name, which may hold spaces, field 3 on.
-    let Some(rest) = stat.rfind(')').map(|i| &stat[i + 1..]) else {
-        return;
-    };
+    let rest = &stat[stat.rfind(')')? + 1..];
     let fields: Vec<usize> = rest
         .split_whitespace()
         .map(|f| f.parse().unwrap_or(0))
         .collect();
-    let (Some(&start), Some(&end)) = (fields.get(50 - 3), fields.get(51 - 3)) else {
+    let (&start, &end) = (fields.get(n - 3)?, fields.get(n + 1 - 3)?);
+    (start != 0 && end > start).then_some((start, end))
+}
+
+/// Clears the bytes of the environment the process started with (`env_start`..`env_end`,
+/// fields 50 and 51 of `/proc/self/stat`), which `/proc/self/environ` shows. Only after
+/// [`apply`] has set every variable anew: no pointer of libc's environment leads there.
+fn forget_initial() {
+    let Some((start, end)) = stat_range(50) else {
         return;
     };
-    if start == 0 || end <= start {
-        return;
-    }
     // SAFETY: the kernel's range of this process's initial environment strings, on its
     // stack (writable); nothing points into it any more (see above).
     unsafe { std::ptr::write_bytes(start as *mut u8, 0, end - start) };

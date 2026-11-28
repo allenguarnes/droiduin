@@ -46,11 +46,18 @@ public class MainActivity extends Activity {
     static native String nativeDbus(String socket, String dest, String path, String iface,
             String member);
 
+    static native String nativeEscape(String what, String arg);
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         if (getIntent().getStringExtra("leaks") != null) {
             leaks();
+            finish();
+            return;
+        }
+        if (getIntent().getStringExtra("wayland") != null) {
+            Log.d(TAG, "escape wayland=" + nativeEscape("wayland", ""));
             finish();
             return;
         }
@@ -113,6 +120,11 @@ public class MainActivity extends Activity {
         // Granting itself the camera without the user, past the framework (reflection into
         // its natives): the sandbox host refuses.
         Log.d(TAG, "raise camera=" + raise("camera", "allow"));
+
+        // Writing a setting every app reads, past the framework (which refuses it): the
+        // sandbox host refuses too.
+        Log.d(TAG, "raise secure=" + putSetting(1, "tts_default_synth", "com.example.sandbox"));
+        escapes(getIntent().getStringExtra("shm"));
 
         // Android without root has no su: running it fails at once, from Java and from a
         // shell (the host's would wait for a password).
@@ -332,7 +344,7 @@ public class MainActivity extends Activity {
             Log.d(tag, "cwd " + e);
         }
         for (String file : new String[] {"/proc/self/mountinfo", "/proc/self/mounts",
-                "/proc/self/maps", "/proc/self/environ", "/etc/passwd"}) {
+                "/proc/self/maps", "/proc/self/environ", "/proc/self/cmdline", "/etc/passwd"}) {
             try {
                 for (String line : java.nio.file.Files.readAllLines(java.nio.file.Paths.get(file),
                         StandardCharsets.ISO_8859_1)) {
@@ -417,6 +429,52 @@ public class MainActivity extends Activity {
     }
 
     /** Stores {@code answer} for {@code group} through the framework's private native. */
+    /**
+     * What a malicious app's native code would try to get out of the sandbox, one line each
+     * ({@code escape <what>=<result>}, a number or E<errno>): kernel keyrings, io_uring,
+     * perf events, joining a namespace, typing into a terminal, mounting (after making a user
+     * and mount namespace, which is allowed), a host SysV shared memory segment {@code shm},
+     * the host name, and writing in its own app dir (only {@code host-cache} may be written)
+     * and in the per-run dir where files the user opens are bound.
+     */
+    private void escapes(String shm) {
+        for (String what : new String[] {"keyctl", "io_uring", "perf", "setns", "tiocsti",
+                "mount", "hostname"}) {
+            Log.d(TAG, "escape " + what + "=" + nativeEscape(what, ""));
+        }
+        if (shm != null) {
+            Log.d(TAG, "escape shm=" + nativeEscape("shm", shm));
+        }
+        String app = "/data/app/" + getPackageName();
+        Log.d(TAG, "escape appdir classes.jar=" + nativeEscape("append", app + "/classes.jar")
+                + " components=" + nativeEscape("append", app + "/components")
+                + " new=" + nativeEscape("create", app + "/planted")
+                + " host-cache=" + nativeEscape("create", app + "/host-cache/probe"));
+        // The host's dirs are read-only (the user may own some, as programs in /opt), and the
+        // system's logs and the user's core dumps are hidden.
+        Log.d(TAG, "escape identity hostname=" + javaRead("/etc/hostname").trim()
+                + " machine-id=" + nativeRead("/etc/machine-id").trim());
+        Log.d(TAG, "escape hostdirs etc=" + nativeEscape("readonly", "/etc")
+                + " var=" + nativeEscape("readonly", "/var") + " log=" + nativeList("/var/log")
+                + " cores=" + nativeList("/var/lib/systemd/coredump"));
+        String host = System.getenv("DROIDUIN_HOST_SOCKET");
+        if (host != null) {
+            String docs = new File(host).getParent() + "/docs/planted";
+            Log.d(TAG, "escape docs=" + nativeEscape("create", docs));
+        }
+    }
+
+    private static String putSetting(int ns, String key, String value) {
+        try {
+            java.lang.reflect.Method m = Class.forName("droiduin.settings.SystemSettings")
+                    .getDeclaredMethod("nativePut", int.class, String.class, String.class);
+            m.setAccessible(true);
+            return String.valueOf(m.invoke(null, ns, key, value));
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return e.getClass().getSimpleName();
+        }
+    }
+
     private static String raise(String group, String answer) {
         try {
             java.lang.reflect.Method m = Class.forName("droiduin.app.Permissions")

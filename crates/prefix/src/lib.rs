@@ -162,6 +162,13 @@ impl Prefix {
         self.root.join("data/system/sandbox_status")
     }
 
+    /// `data/system/display_status`: `restricted` when the last sandboxed launch with a
+    /// display gave the app a Wayland security context, `unrestricted` when the compositor
+    /// had none (the app then reaches all of the compositor's features).
+    pub fn display_status(&self) -> PathBuf {
+        self.root.join("data/system/display_status")
+    }
+
     /// `data/system/media_codecs.toml`: the media encoders that open on this machine, kept
     /// with what the answer depends on, so apps don't probe them at every launch.
     pub fn media_codecs(&self) -> PathBuf {

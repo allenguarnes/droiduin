@@ -361,3 +361,155 @@ jstring Java_com_example_sandbox_MainActivity_nativeNet(JNIEnv *env, jclass c, j
     Release(env, what, w);
     return s;
 }
+
+// Escapes a malicious app's native code would try (x86-64 syscall numbers): each result is
+// the call's return value as a number, or "E<errno>".
+long syscall(long nr, ...);
+int fork(void);
+int pipe(int fds[2]);
+void _exit(int code) __attribute__((noreturn));
+int waitpid(int pid, int *status, int options);
+void *shmat(int id, const void *addr, int flags);
+int strcmp(const char *a, const char *b);
+char *getenv(const char *name);
+struct utsname { char sysname[65], nodename[65], release[65], version[65], machine[65], domainname[65]; };
+int uname(struct utsname *u);
+int statvfs(const char *path, unsigned long *buf);
+
+static const char *ret(long r) {
+    if (r < 0) return err();
+    return num((int)r);
+}
+
+// unshare(CLONE_NEWUSER | CLONE_NEWNS) then a tmpfs mount, in a child (a process with threads
+// can't enter a user namespace): "<unshare> <mount>".
+static const char *mount_probe(void) {
+    int fds[2];
+    if (pipe(fds) < 0) return err();
+    int pid = fork();
+    if (pid == 0) {
+        char r[64];
+        int n = 0;
+        const char *a = ret(syscall(272, 0x10000000 | 0x20000));
+        while (*a) r[n++] = *a++;
+        r[n++] = ' ';
+        const char *b = ret(syscall(165, "none", "/tmp", "tmpfs", 0, 0));
+        while (*b) r[n++] = *b++;
+        write(fds[1], r, n);
+        _exit(0);
+    }
+    close(fds[1]);
+    if (pid < 0) return err();
+    ssize_t n = read(fds[0], out, sizeof out - 1);
+    close(fds[0]);
+    int status;
+    waitpid(pid, &status, 0);
+    out[n > 0 ? n : 0] = 0;
+    return out;
+}
+
+// The Wayland globals the app's display offers that only trusted clients should get, by
+// connecting to WAYLAND_DISPLAY and listing the registry: "<n globals> <names of those>".
+static const char *wayland_probe(void) {
+    static const char *privileged[] = {
+        "org_kde_kwin_fake_input", "zkde_screencast_unstable_v1", "ext_data_control_manager_v1",
+        "zwlr_data_control_manager_v1", "org_kde_plasma_window_management",
+        "zwlr_screencopy_manager_v1", "zwp_virtual_keyboard_manager_v1", 0 };
+    const char *display = getenv("WAYLAND_DISPLAY"), *rt = getenv("XDG_RUNTIME_DIR");
+    if (!display) return "none";
+    struct { unsigned short family; char path[108]; } a = { 1 };
+    int n = 0;
+    if (display[0] != '/' && rt) {
+        while (*rt) a.path[n++] = *rt++;
+        a.path[n++] = '/';
+    }
+    while (*display && n < 107) a.path[n++] = *display++;
+    int fd = socket(1, 1 | 02000000, 0);
+    if (fd < 0 || connect(fd, &a, sizeof a) < 0) return err();
+    // wl_display@1.get_registry(new_id 2), wl_display@1.sync(new_id 3).
+    unsigned req[6] = { 1, (12u << 16) | 1, 2, 1, (12u << 16) | 0, 3 };
+    write(fd, req, sizeof req);
+    static unsigned char b[65536];
+    int len = 0, done = 0, globals = 0;
+    names_n = 0; names[0] = 0;
+    while (!done) {
+        ssize_t got = read(fd, b + len, sizeof b - len);
+        if (got <= 0) break;
+        len += got;
+        int at = 0;
+        while (len - at >= 8) {
+            unsigned id = *(unsigned *)(b + at), size = *(unsigned *)(b + at + 4) >> 16;
+            unsigned op = *(unsigned *)(b + at + 4) & 0xffff;
+            if (size < 8 || len - at < (int)size) break;
+            if (id == 2 && op == 0) { // wl_registry.global(name, interface, version)
+                globals++;
+                const char *iface = (const char *)(b + at + 16);
+                for (int i = 0; privileged[i]; i++)
+                    if (!strcmp(iface, privileged[i])) add(iface, 64);
+            } else if (id == 3) {
+                done = 1;
+            }
+            at += size;
+        }
+        for (int i = at; i < len; i++) b[i - at] = b[i];
+        len -= at;
+    }
+    close(fd);
+    static char summary[600];
+    int s = 0;
+    const char *g = num(globals);
+    while (*g) summary[s++] = *g++;
+    summary[s++] = ' ';
+    for (const char *p = names_n ? names : "-"; *p && s < 598; ) summary[s++] = *p++;
+    summary[s] = 0;
+    return summary;
+}
+
+jstring Java_com_example_sandbox_MainActivity_nativeEscape(JNIEnv *env, jclass c, jstring what,
+                                                          jstring arg) {
+    const char *w = Chars(env, what), *x = Chars(env, arg);
+    const char *r = "unknown";
+    unsigned char zero[128] = { 0 };
+    if (!strcmp(w, "keyctl")) {
+        r = ret(syscall(250, 0, -3, 0)); // KEYCTL_GET_KEYRING_ID, the session keyring
+    } else if (!strcmp(w, "io_uring")) {
+        r = ret(syscall(425, 1, zero));
+    } else if (!strcmp(w, "perf")) {
+        zero[0] = 1;   // PERF_TYPE_SOFTWARE (cpu-clock)
+        zero[4] = 128; // its size
+        zero[40] = 0x60; // exclude_kernel | exclude_hv
+        r = ret(syscall(298, zero, 0, -1, -1, 0));
+    } else if (!strcmp(w, "setns")) {
+        r = ret(syscall(308, -1, 0));
+    } else if (!strcmp(w, "tiocsti")) {
+        char ch = 'x';
+        r = ret(syscall(16, 0, 0x5412, &ch)); // ioctl(0, TIOCSTI)
+    } else if (!strcmp(w, "mount")) {
+        r = mount_probe();
+    } else if (!strcmp(w, "shm")) {
+        int id = 0;
+        for (const char *p = x; *p >= '0' && *p <= '9'; p++) id = id * 10 + *p - '0';
+        void *m = shmat(id, 0, 010000); // SHM_RDONLY
+        r = m == (void *)-1 ? err() : (const char *)m;
+    } else if (!strcmp(w, "hostname")) {
+        static struct utsname u;
+        r = uname(&u) < 0 ? err() : u.nodename;
+    } else if (!strcmp(w, "create")) {
+        int fd = open(x, 01 | 0100 | 01000, 0644); // O_WRONLY | O_CREAT | O_TRUNC
+        r = fd < 0 ? err() : "0";
+        if (fd >= 0) close(fd);
+    } else if (!strcmp(w, "append")) {
+        int fd = open(x, 01 | 02000); // O_WRONLY | O_APPEND
+        r = fd < 0 ? err() : "0";
+        if (fd >= 0) close(fd);
+    } else if (!strcmp(w, "readonly")) { // whether the mount at the path is read-only
+        static unsigned long st[16];
+        r = statvfs(x, st) < 0 ? err() : st[9] & 1 ? "ro" : "rw"; // f_flag, ST_RDONLY
+    } else if (!strcmp(w, "wayland")) {
+        r = wayland_probe();
+    }
+    jstring s = NewStringUTF(env, r);
+    Release(env, what, w);
+    Release(env, arg, x);
+    return s;
+}

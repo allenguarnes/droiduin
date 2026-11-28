@@ -6930,6 +6930,8 @@ dependencies = [
  "prefix",
  "rustix",
  "settings",
+ "wayland-client",
+ "wayland-protocols",
  "zip",
 ]
 

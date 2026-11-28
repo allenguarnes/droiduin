@@ -80,9 +80,9 @@ use std::{
 
 use prefix::Prefix;
 use system::accounts::{
-    ACCOUNT_ADD, ACCOUNT_CHOSEN, ACCOUNT_GRANT, ACCOUNT_READ, ACCOUNT_REMOVE, ACCOUNT_RENAME, ACCOUNT_SESSION,
-    ACCOUNT_VISIBILITIES, ACCOUNT_WRITE, ACCOUNTS_CHOOSABLE, ACCOUNTS_GET, AUTHENTICATORS,
-    TOKEN_INVALIDATE,
+    ACCOUNT_ADD, ACCOUNT_CHOSEN, ACCOUNT_GRANT, ACCOUNT_READ, ACCOUNT_REMOVE, ACCOUNT_RENAME,
+    ACCOUNT_SESSION, ACCOUNT_VISIBILITIES, ACCOUNT_WRITE, ACCOUNTS_CHOOSABLE, ACCOUNTS_GET,
+    AUTHENTICATORS, TOKEN_INVALIDATE,
 };
 use system::am::{FIRST_ISOLATED_UID, LAST_ISOLATED_UID, is_isolated};
 use system::parcel;
@@ -239,6 +239,9 @@ pub(crate) struct Am {
     link_checks: HashMap<String, Instant>,
     /// Each connection's process as its framework reported it (`background`).
     shown: HashMap<Id, background::Shown>,
+    /// How display connections are made, per display socket and package, kept while the
+    /// broker runs (their security contexts with them).
+    displays: HashMap<(PathBuf, String), Display>,
 }
 
 impl Am {
@@ -258,6 +261,7 @@ impl Am {
             accounts: accounts::Accounts::new(),
             link_checks: HashMap::new(),
             shown: HashMap::new(),
+            displays: HashMap::new(),
         }
     }
 
@@ -627,9 +631,10 @@ impl Broker {
                 .conns
                 .get(conn)
                 .is_some_and(|c| system::client::wayland_socket(&c.env).is_some());
-            let socket = out.display.as_deref().filter(|_| !has_display);
+            let socket = out.display.clone().filter(|_| !has_display);
+            let package = self.conns.get(conn).map(|c| c.package.clone());
             let fd = socket.and_then(|s| {
-                display_connection(s)
+                self.am_display_connection(&s, package.as_deref().unwrap_or_default())
                     .inspect_err(|e| {
                         eprintln!("W/droiduin-system: no display for an activity start: {e}")
                     })
@@ -1097,6 +1102,81 @@ fn read_id(r: &mut Reader) -> Option<Id> {
 }
 
 use std::os::unix::process::CommandExt as _;
+
+impl Broker {
+    /// A new connection for app `package` to the Wayland compositor at `socket`: through a
+    /// security context of the package's (`system::security_context`), made the first time
+    /// and kept, so the app gets none of the compositor's privileged globals; straight to
+    /// `socket` where the compositor has no security contexts; none (an error) where it has
+    /// them but making one failed.
+    fn am_display_connection(
+        &mut self,
+        socket: &std::path::Path,
+        package: &str,
+    ) -> std::io::Result<OwnedFd> {
+        let count = self.am.displays.len();
+        let display = self
+            .am
+            .displays
+            .entry((socket.to_owned(), package.to_owned()))
+            .or_insert_with(|| security_context(socket, package, count));
+        match display {
+            Display::Restricted(context) => display_connection(&context.socket),
+            Display::Unrestricted => display_connection(socket),
+            Display::Refused => Err(std::io::Error::other(
+                "no security context could be made for it",
+            )),
+        }
+    }
+}
+
+/// How the broker connects an app to a display (`Broker::am_display_connection`).
+enum Display {
+    /// Through this security context.
+    Restricted(system::security_context::Context),
+    /// Straight: the compositor has no security contexts.
+    Unrestricted,
+    /// Not at all: the compositor has security contexts, but making one failed.
+    Refused,
+}
+
+/// A security context for `package` on the display at `socket` (the `n`th the broker makes),
+/// its socket in the runtime dir's `droiduin/display`, which no sandbox shows.
+fn security_context(socket: &std::path::Path, package: &str, n: usize) -> Display {
+    use std::os::unix::fs::DirBuilderExt as _;
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        // SAFETY: getuid cannot fail.
+        .unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("droiduin-{}", unsafe { libc::getuid() }))
+        });
+    let dir = base.join("droiduin/display");
+    let made = std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir);
+    let path = dir.join(format!("{}-{n}", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    // The app's desktop id, as `droiduin`'s desktop entries and windows name it.
+    let app_id = format!("droiduin-{package}");
+    let restricted = made.and_then(|()| {
+        system::security_context::restrict(socket, &path, &app_id, "droiduin-system")
+    });
+    match restricted {
+        Ok(Some(context)) => Display::Restricted(context),
+        Ok(None) => {
+            eprintln!(
+                "W/droiduin-system: the compositor has no security contexts: {package} reaches \
+                 all of its features"
+            );
+            Display::Unrestricted
+        }
+        Err(e) => {
+            eprintln!("E/droiduin-system: no display for {package}: no security context: {e}");
+            Display::Refused
+        }
+    }
+}
 
 /// A new connection to the Wayland compositor listening at `socket`, made without waiting (a
 /// compositor that doesn't accept gets no wait from the broker), then blocking as a client's.

@@ -435,6 +435,10 @@ pub fn run(args: &[String]) -> Result<()> {
         _ => app_env::Dirs::host(&prefix.root, cache),
     };
     app_env::apply(&dirs, &hidden);
+    app_env::set_command_line(&match supervisor::isolated() {
+        Some(i) => format!("{}:{}", manifest.package, i.name),
+        None => processes[role.index].clone(),
+    });
     env::set_current_dir("/")?;
     // Before any driver loads, in this process and its helpers.
     // SAFETY: the process is single-threaded here (no other thread reads the environment).

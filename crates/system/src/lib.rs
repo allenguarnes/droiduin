@@ -15,4 +15,5 @@ pub mod intent;
 pub mod parcel;
 pub mod permissions;
 pub mod protocol;
+pub mod security_context;
 pub mod visibility;

@@ -10,9 +10,10 @@
 //! `/run`, `/mnt` and `/media` are empty tmpfs mounts, `/dev` has only `null`, `zero`,
 //! `full`, `random` and `urandom`, and the only network interface is `lo`, down. The paths
 //! given are bound back at their own paths, `--ro` read-only and `--rw` writable (a path
-//! through a symlink shows what it leads to; missing ones are skipped). The mounts are
-//! sealed ([`mounts::lock`]) and the program gets `no_new_privs`. The rest of the file
-//! system stays as the host has it, which the user mostly can't write.
+//! through a symlink shows what it leads to; missing ones are skipped). The rest of the file
+//! system is the host's, read-only (the user may own some of it: programs in `/opt`). The
+//! mounts are sealed ([`mounts::lock`]) and the program gets `no_new_privs` and the app
+//! sandbox's syscall filter (`super::syscalls`).
 //!
 //! Without user namespaces the program runs unconfined, with a warning: the app sandbox
 //! can't be built there either, so apps already run with the user's access.
@@ -88,7 +89,10 @@ pub fn run(args: &[String]) -> Result<()> {
             // SAFETY: prctl(2) with integer arguments.
             let no_new_privs = || unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) };
             let e = match sealed {
-                Ok(()) if no_new_privs() == 0 => cmd.exec(),
+                Ok(()) if no_new_privs() == 0 => match super::syscalls::install() {
+                    Ok(()) => cmd.exec(),
+                    Err(e) => e,
+                },
                 Ok(()) => io::Error::last_os_error(),
                 Err(e) => e,
             };
@@ -126,6 +130,7 @@ fn confine(binds: Vec<(PathBuf, bool)>) -> io::Result<()> {
         libc::MS_REC | libc::MS_PRIVATE,
         None,
     )?;
+    mounts::read_only_tree(Path::new("/"))?;
     let mut hidden: Vec<PathBuf> = HIDDEN.iter().map(PathBuf::from).collect();
     hidden.extend(env::var_os("HOME").map(PathBuf::from));
     hidden.extend(prefix::Prefix::from_env().map(|p| p.root));
@@ -160,7 +165,8 @@ fn confine(binds: Vec<(PathBuf, bool)>) -> io::Result<()> {
         let src = fd_path(file);
         mounts::mountpoint(&src, path)?;
         match writable {
-            true => mounts::bind(&src, path)?,
+            // A bind of a read-only mount is read-only: made writable again.
+            true => mounts::bind(&src, path).and_then(|()| mounts::writable(path))?,
             false => mounts::bind_ro(&src, path)?,
         }
     }

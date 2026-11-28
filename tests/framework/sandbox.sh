@@ -33,11 +33,24 @@
 #   process, so "open with" and host requests (a setting) of each reach its own prefix;
 # - nothing names the host's user (an installed copy of the app, its Leaks probe): in a
 #   sandboxed run its environment, system properties (Android's user.home, user.name, user.dir
-#   and java.home), working directory, mounts and memory map (read from Java and native code),
-#   its own and the android package's paths, its class loader, /etc/passwd and /home hold
+#   and java.home), working directory, command line, mounts and memory map (read from Java and
+#   native code), its own and the android package's paths, its class loader, /etc/passwd and
+#   /home hold
 #   none of the user's name, home, the test's home or the prefix; unsandboxed, its
 #   environment (but DROIDUIN_ROOT and the XDG dirs), working directory, user properties,
 #   mounts and map don't;
+# - escapes a malicious app's native code would try, in every sandboxed run: the kernel
+#   keyrings, perf events, setns, TIOCSTI and mounting (after making a user and mount
+#   namespace, which is allowed) fail (the syscall filter, also with Full access and
+#   unsandboxed), and io_uring (the network filter's); a SysV shared memory segment of the host's is out of reach (the app's IPC
+#   namespace) and the host name is localhost; the app dir is read-only but host-cache, and so
+#   are the per-run dir where opened files are bound and the host's dirs (/etc, /var), and
+#   the system's logs and core dumps are hidden; /etc/hostname says localhost and
+#   /etc/machine-id is the app's own; a Secure setting write past the
+#   framework is refused by the sandbox host;
+# - with a compositor that has security contexts (a headless KWin, when installed), the app's
+#   display offers none of the privileged globals (input injection, screen capture, clipboard
+#   reads, window management) the compositor offers its other clients;
 # - DROIDUIN_NO_USERNS=1: unsandboxed, with the warning and the hub's status file; getObbDir
 #   and the hand-built /sdcard/Android/obb/<pkg> path (through android.system.Os) still read
 #   the expansion file; the paths reported are the prefix's (nothing is mapped).
@@ -47,6 +60,8 @@
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null DROIDUIN_VERBOSE=1
+# Never the desktop's display (the display check below starts a compositor of its own).
+unset WAYLAND_DISPLAY DISPLAY
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/sandbox/build.sh > /dev/null
@@ -67,8 +82,9 @@ bus=$rt/bus
 dbus-daemon --config-file=tests/hub/bus.conf --address="unix:path=$bus" --nofork \
     > /dev/null 2>&1 &
 daemon=$!
-fake= first= second= server=
-trap 'kill $daemon $fake $first $second $server 2>/dev/null || true; rm -rf "$rt"' EXIT
+fake= first= second= server= kwin= shm=
+trap 'kill $daemon $fake $first $second $server $kwin 2>/dev/null || true
+    [ -z "$shm" ] || ipcrm -m "$shm" 2>/dev/null || true; rm -rf "$rt"' EXIT
 for _ in $(seq 50); do [ -S "$bus" ] && break; sleep 0.1; done
 DBUS_SESSION_BUS_ADDRESS=unix:path=$bus target/debug/examples/fake_notifications \
     > "$t/fake.log" &
@@ -83,21 +99,54 @@ export DROIDUIN_NOTIFICATIONS_BUS="unix:path=$bus"
 unset XDG_CONFIG_HOME
 
 fail=0
-# run_app <storage answer> [permissions.toml app lines] -- runs the app, prints its lines
+# A SysV shared memory segment of the host's (readable by the user), which the app tries.
+shm=$(ipcmk -M 4096 2>/dev/null | sed -n 's/^Shared memory id: //p')
+# run_app <storage answer> [permissions.toml app lines] -- runs the app, prints its lines but
+# the escape probes'
 run_app() {
     mkdir -p "$root/data/system"
     printf '[app."%s"]\nstorage = "%s"\n%s\n' "$pkg" "$1" "${2:-}" \
         > "$root/data/system/permissions.toml"
     log=$(target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 \
         "$apk" --view "$t/home/doc.txt" --extra "secret=$t/home/secret.txt" \
-        --extra "home=$t/home" --extra "bus=$bus" 2>&1) || {
+        --extra "home=$t/home" --extra "bus=$bus" ${shm:+--extra "shm=$shm"} 2>&1) || {
         echo "FAIL: droiduin run ($1) exited nonzero:" >&2
         echo "$log" >&2
         exit 1
     }
     echo "$log" > "$t/run-$1${2:+-full}.log"
-    echo "$log" | grep '^D/Sandbox: ' || true
+    echo "$log" | grep '^D/Sandbox: ' |
+        grep -v -e '^D/Sandbox: escape ' -e '^D/Sandbox: raise secure=' || true
 }
+escapes() { # escapes <run log>: its escape probes' lines (but the machine id, see below)
+    grep -e '^D/Sandbox: escape ' -e '^D/Sandbox: raise secure=' "$1" |
+        grep -v '^D/Sandbox: escape identity ' || true
+}
+identity() { # identity <run log>: fails unless the app had /etc files of its own
+    line=$(grep '^D/Sandbox: escape identity ' "$1")
+    if [ -f /etc/hostname ]; then
+        case $line in *" hostname=localhost "*) ;;
+            *) echo "FAIL: the app sees the host's name: $line" >&2; fail=1 ;; esac
+    fi
+    id=${line##*machine-id=}
+    host_id=$(cat /etc/machine-id 2>/dev/null || true)
+    if [ -n "$host_id" ] && { [ "$id" = "$host_id" ] || ! echo "$id" | grep -qx '[0-9a-f]\{32\}'; }; then
+        echo "FAIL: the app's machine id is not its own: $line" >&2; fail=1
+    fi
+}
+# What every sandboxed run's escapes give (no host segment to try without ipcmk).
+sandboxed_escapes="D/Sandbox: raise secure=false
+D/Sandbox: escape keyctl=E1
+D/Sandbox: escape io_uring=E38
+D/Sandbox: escape perf=E1
+D/Sandbox: escape setns=E1
+D/Sandbox: escape tiocsti=E1
+D/Sandbox: escape mount=0 E1
+D/Sandbox: escape hostname=localhost${shm:+
+D/Sandbox: escape shm=E22}
+D/Sandbox: escape appdir classes.jar=E30 components=E30 new=E30 host-cache=0
+D/Sandbox: escape hostdirs etc=ro var=ro log=0 cores=0
+D/Sandbox: escape docs=E30"
 check() { # check <name> <want> <got>
     if [ "$2" != "$3" ]; then
         echo "FAIL: $1" >&2
@@ -135,6 +184,8 @@ printf o > "$root/data/media/0/Android/obb/$pkg/main.1.obb"
 
 got=$(run_app allow)
 check "storage Allow" "$(sandboxed granted)" "$got"
+check "escapes, Allow" "$sandboxed_escapes" "$(escapes "$t/run-allow.log")"
+identity "$t/run-allow.log"
 [ "$(cat "$t/Downloads/java.txt" "$t/Downloads/native.txt" 2>&1)" = jn ] ||
     { echo "FAIL: Allow: files did not land in the mapped Download folder" >&2; fail=1; }
 [ -f "$ext" ] || { echo "FAIL: Allow: no $ext" >&2; fail=1; }
@@ -182,7 +233,7 @@ for want in 'prop user\.name=u0_a[0-9]*' 'app source=/data/app/com\.example\.san
     'stream /proc/self/maps .* /apex/com\.android\.art/lib/server/libjvm\.so' \
     'native /proc/self/maps .* /data/app/com\.example\.sandbox/.*' \
     'java /proc/self/mountinfo .* / /data .*' 'java /proc/self/mounts .* /system/framework .*' \
-    'java /etc/passwd u0_a[0-9]*:x:.*'; do
+    'java /etc/passwd u0_a[0-9]*:x:.*' 'java /proc/self/cmdline com\.example\.sandbox *'; do
     grep -qx "D/Leaks: $want" "$t/run-leaks.log" ||
         { echo "FAIL: sandboxed leak probe: no line like \"$want\"" >&2; fail=1; }
 done
@@ -247,6 +298,7 @@ for answer in private deny; do
     [ $answer = deny ] && want=denied
     got=$(run_app $answer)
     check "storage $answer" "$(sandboxed $want)" "$got"
+    check "escapes, $answer" "$sandboxed_escapes" "$(escapes "$t/run-$answer.log")"
     [ -z "$(ls "$t/Downloads")" ] ||
         { echo "FAIL: $answer: the host Download folder was written" >&2; fail=1; }
     [ -f "$root/data/media/private/$pkg/Download/java.txt" ] ||
@@ -323,6 +375,13 @@ D/Sandbox: su exec=missing sh=failed
 D/Sandbox: opened file java=opened-doc native=opened-doc
 D/Sandbox: dbus allowed=reply refused=error:org.freedesktop.DBus.Error.ServiceUnknown direct=reply" \
     "$got"
+# Full access: the filter stays, the rest is the user's (the app writes its own app dir, and
+# reaches the host's segment).
+check "escapes, Full access" "D/Sandbox: escape keyctl=E1
+D/Sandbox: escape mount=0 E1${shm:+
+D/Sandbox: escape shm=}
+D/Sandbox: escape appdir classes.jar=0 components=0 new=0 host-cache=0" \
+    "$(escapes "$t/run-allow-full.log" | grep -e keyctl -e mount -e shm -e appdir)"
 
 # Unsandboxed, what can be cleaned without namespaces.
 DROIDUIN_NO_USERNS=1 leak_run "$t/run-leaks-host.log"
@@ -333,10 +392,15 @@ leaks unsandboxed "$(grep -e '^D/Leaks: env ' -e '^D/Leaks: cwd ' -e '^D/Leaks: 
         -e '^D/Leaks: env WAYLAND_DISPLAY=')"
 # (The bus, runtime dir and display are kept as given: on a desktop they are under /run/user,
 # here the test's own under target/.)
+grep -qx 'D/Leaks: java /proc/self/cmdline com\.example\.sandbox *' "$t/run-leaks-host.log" ||
+    { echo "FAIL: unsandboxed leak probe: the command line is not the process name" >&2; fail=1; }
 grep -qx 'D/Leaks: cwd /' "$t/run-leaks-host.log" ||
     { echo "FAIL: unsandboxed leak probe: the working dir is not /" >&2; fail=1; }
 
 got=$(DROIDUIN_NO_USERNS=1 run_app private)
+check "escapes, no namespaces" "D/Sandbox: escape keyctl=E1
+D/Sandbox: escape mount=0 E1" \
+    "$(escapes "$t/run-private.log" | grep -e keyctl -e mount)"
 echo "$got" | grep -q '^D/Sandbox: secret java=s3cret' ||
     { echo "FAIL: no-userns run did not run on the host: $got" >&2; fail=1; }
 echo "$got" | grep -q '^D/Sandbox: obb java=o os=o ' ||
@@ -351,6 +415,30 @@ grep -q '^W/droiduin: not sandboxed on this system' "$t/run-private.log" ||
     { echo "FAIL: no-userns run logged no warning" >&2; fail=1; }
 grep -q '^unavailable: ' "$root/data/system/sandbox_status" ||
     { echo "FAIL: sandbox_status does not say unavailable" >&2; fail=1; }
+
+# The display: a headless KWin offers its privileged globals to its clients, but not to the
+# app, whose socket carries a security context.
+if command -v kwin_wayland > /dev/null; then
+    env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS kwin_wayland --virtual \
+        --no-lockscreen --no-global-shortcuts --socket kwt > "$t/kwin.log" 2>&1 &
+    kwin=$!
+    for _ in $(seq 100); do [ -S "$rt/kwt" ] && break; sleep 0.1; done
+    if command -v wayland-info > /dev/null; then
+        WAYLAND_DISPLAY=kwt wayland-info 2>/dev/null | grep -q "'org_kde_kwin_fake_input'" ||
+            { echo "FAIL: the headless KWin offers no fake input to its clients" >&2; fail=1; }
+    fi
+    rm -f "$root/data/system/permissions.toml"
+    WAYLAND_DISPLAY=kwt target/debug/droiduin run --framework target/framework "$apk" \
+        --component .MainActivity --extra wayland=1 > "$t/run-wayland.log" 2>&1 ||
+        { echo "FAIL: display run:" >&2; cat "$t/run-wayland.log" >&2; fail=1; }
+    grep -qx 'D/Sandbox: escape wayland=[1-9][0-9]* -' "$t/run-wayland.log" ||
+        { echo "FAIL: the app's display offers privileged globals:" >&2
+            grep 'escape wayland' "$t/run-wayland.log" >&2; fail=1; }
+    kill $kwin
+    kwin=
+else
+    echo "sandbox: no kwin_wayland, display security context not checked"
+fi
 
 [ $fail = 0 ] && echo "sandbox: all checks passed"
 exit $fail
