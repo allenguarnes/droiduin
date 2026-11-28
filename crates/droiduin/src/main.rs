@@ -106,9 +106,9 @@ const USAGE: &str = "usage:
 run starts the app with that intent (an action without a dot is android.intent.action.<A>;
 --view is --action VIEW --data; --ei/--el/--ez are int/long/boolean extras), or hands it to
 the app's running process; with no intent, a running app's window is raised. --log writes
-the app's output to log/<package>.log in the prefix instead (earlier runs': .log.1 to .log.9).
+the app's output to log/<package>.log in the prefix instead (earlier runs': .log.1 and .log.2).
 --verbose adds Droiduin's own diagnostic lines to the output, for reporting problems (also on
-when the hub's Detailed logs is). --background starts the app with no window for another
+when the hub's Full logs is). --background starts the app with no window for another
 app's components (droiduin-system does this); it ends once nothing runs in it. --process
 (internal, for droiduin-system) names the app process (an android:process of its manifest)
 that start is for, in place of the main one.
