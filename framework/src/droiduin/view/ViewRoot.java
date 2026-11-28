@@ -853,6 +853,9 @@ public final class ViewRoot implements ViewParent {
                 }
             });
         }
+        // Also without a frame sink (headless), so frames the app draws by hand there cast
+        // their shadows under the same light as live ones.
+        beginLight();
         final FrameSink sink = mSink;
         if (sink == null && mCoveredBy != null) {
             // Drawn in the covering root's frames.
@@ -867,7 +870,6 @@ public final class ViewRoot implements ViewParent {
             return;
         }
         mAttachInfo.drawingTime = SystemClock.uptimeMillis();
-        beginLight();
         final long start = FrameStats.ENABLED ? System.nanoTime() : 0;
         final int backing = updateOpacity(sink);
         final Canvas canvas = sink.begin(mWidth, mHeight);

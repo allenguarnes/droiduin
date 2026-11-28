@@ -1,5 +1,6 @@
 package com.example.drawables;
 
+import android.app.Activity;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -30,7 +31,7 @@ import droiduin.graphics.DisplayList;
 import droiduin.graphics.ShadowLight;
 
 /**
- * View trees laid out off-window, drawn into a recording canvas and replayed to a PNG: the
+ * View trees drawn by hand into a recording canvas and replayed to a PNG: the
  * child drawing order (a group drawing its children reversed, and hit-testing a tap in the
  * same reversed order), Z order (the elevated first child drawn over its sibling), clipping
  * to a round-rect outline, foreground gravity (appcompat's content overlay), tint and
@@ -134,7 +135,13 @@ final class ViewDrawing {
         }
     }
 
-    static void check(Context context, String outBase) {
+    /**
+     * Builds the tree, attaches it as {@code activity}'s content (views build their outlines
+     * only while attached, as AOSP's), then once attached draws and probes it and runs
+     * {@code then}.
+     */
+    static void check(Activity activity, String outBase, Runnable then) {
+        final Context context = activity;
         FrameLayout root = new FrameLayout(context);
         root.setBackgroundColor(Color.WHITE);
 
@@ -245,7 +252,22 @@ final class ViewDrawing {
         tinted.setOutlineSpotShadowColor(Color.RED);
         root.addView(tinted, frame(40, 40, 240, 300));
 
-        Bitmap png = render(root, 300, 400, outBase + "-views.png");
+        activity.setContentView(root);
+        root.post(() -> {
+            try {
+                probe(context, root, reversed, z, outBase);
+            } catch (RuntimeException e) {
+                Log.e(TAG, "failed", e);
+            }
+            then.run();
+        });
+    }
+
+    private static void probe(Context context, FrameLayout root, ViewGroup reversed, ViewGroup z,
+            String outBase) {
+        // A window's canvas, as a live frame: attached views draw through their render nodes
+        // (shadows, outline clips); a software canvas draws neither, as AOSP's.
+        Bitmap png = render(root, 300, 400, outBase + "-views.png", true);
         probe(png, "order reversed", 20, 20);
         probe(png, "order z", 80, 20);
         Log.d(TAG, "order tap reversed=" + tap(reversed, 20, 20) + " z=" + tap(z, 20, 20));
@@ -301,7 +323,7 @@ final class ViewDrawing {
         RecordingCanvas rc = node.beginRecording();
         rc.drawColor(Color.WHITE);
         node.endRecording();
-        ShadowLight.beginFrame(context, 200, 0);
+        ShadowLight.beginWindowFrame(context, 0, 0);
         c.translate(20, 40);
         c.drawRenderNode(node); // outside a reorder section: no shadow
         c.translate(100, 0);
@@ -401,10 +423,15 @@ final class ViewDrawing {
     }
 
     private static Bitmap render(View root, int w, int h, String out) {
+        return render(root, w, h, out, false);
+    }
+
+    /** {@code root} laid out at {@code w x h}, drawn into a window's canvas when {@code window}. */
+    private static Bitmap render(View root, int w, int h, String out, boolean window) {
         root.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY));
         root.layout(0, 0, w, h);
-        DisplayList dl = new DisplayList();
+        DisplayList dl = window ? DisplayList.forWindow() : new DisplayList();
         Canvas c = dl.beginRecording(w, h);
         root.draw(c);
         dl.endRecording();
