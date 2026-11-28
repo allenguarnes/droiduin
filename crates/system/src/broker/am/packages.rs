@@ -38,6 +38,12 @@ pub(crate) struct Package {
 }
 
 impl Package {
+    /// Whether it is a system package of Droiduin's: microG's from the hub
+    /// (`permissions::registration_rank`).
+    pub fn system(&self) -> bool {
+        !permissions::registration_rank(&self.name, self.installer.as_deref(), self.uid).0
+    }
+
     /// A package given whole (tests).
     #[cfg(test)]
     pub fn of(name: &str, uid: u32, index: Index, signers: &[&str]) -> Package {
@@ -185,6 +191,9 @@ impl Packages {
     /// The enabled components of `kind` `intent` resolves to, best first: its component when
     /// it names one, else those whose filters match (in packages `sees` allows, when given),
     /// by filter priority. `default_only` asks for `CATEGORY_DEFAULT` (activity starts).
+    /// An activity filter's priority above 0 counts only for microG's packages, as AOSP
+    /// `ComponentResolver.adjustPriority` keeps it for privileged apps alone: any app could
+    /// otherwise take every share, camera or sign-in intent.
     pub fn resolve(
         &self,
         kind: Kind,
@@ -211,11 +220,12 @@ impl Packages {
                 if c.kind != kind || !c.enabled() {
                     continue;
                 }
+                let clamp = kind == Kind::Activity && !p.system();
                 let best = c
                     .filters
                     .iter()
                     .filter(|f| f.matches(intent, default_only))
-                    .map(|f| f.priority)
+                    .map(|f| if clamp { f.priority.min(0) } else { f.priority })
                     .max();
                 if let Some(priority) = best {
                     found.push((priority, p, c));
@@ -552,6 +562,47 @@ mod tests {
         );
         // Its own definition of the victim's permission opens nothing of the victim's.
         assert!(!p.holds(10_005, Some("v.READ"), Some("z.victim")));
+    }
+
+    /// An app's activity filter with a high priority, to take implicit starts meant for
+    /// others.
+    #[test]
+    fn an_apps_activity_priority_counts_as_zero() {
+        use system::index::{Component, ENABLED, EXPORTED};
+        use system::intent::{Filter, Intent};
+        let share = |priority| Index {
+            components: vec![Component {
+                kind: Kind::Activity,
+                name: "Share".into(),
+                flags: ENABLED | EXPORTED,
+                permission: None,
+                process: String::new(),
+                filters: vec![Filter {
+                    priority,
+                    actions: vec!["android.intent.action.SEND".into()],
+                    categories: vec!["android.intent.category.DEFAULT".into()],
+                    ..Filter::default()
+                }],
+                authorities: Vec::new(),
+                read_permission: None,
+                write_permission: None,
+                authenticator: None,
+            }],
+            ..Index::default()
+        };
+        let intent = Intent {
+            action: Some("android.intent.action.SEND".into()),
+            ..Intent::default()
+        };
+        let first = |p: &Packages| {
+            let found = p.resolve(Kind::Activity, &intent, true, None);
+            found[0].0.name.clone()
+        };
+        let p = Packages::of(vec![
+            Package::of("com.a", 10_001, share(0), &[]),
+            Package::of("com.z", 10_002, share(999), &[]),
+        ]);
+        assert_eq!(first(&p), "com.a");
     }
 
     /// The rule itself is `system::visibility`'s; this checks what the broker feeds it.
