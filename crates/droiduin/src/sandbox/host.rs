@@ -90,10 +90,22 @@
 //!     `install` takes), opened without following a symlink and checked once open, so the
 //!     app can't swap it for another file meanwhile; the answer is `ok` and `printed` or
 //!     `cancelled`.
+//!   - `system-view`: brings the app's view of `data/system` up to date (every request does,
+//!     before its answer), for a lookup that missed in it (the package of a uid that just
+//!     called the app);
+//!   - `permission-definition <permission>`: for a permission an installed app defines, the
+//!     definer's protection level and `same` or `other` (whether this app is it or signed by
+//!     its key), as the broker looks it up (the definer may be a package the app doesn't
+//!     see); nothing when no app defines it.
+//! - Keeps the app's view of the prefix's `data/system` current (`super::system_view`):
+//!   after each request and whenever those files change (inotify on the directory), and
+//!   binds in the app dirs of packages the app comes to see (installed, or interacting with
+//!   it) through `run` (`super::attach_package`).
 //! - Watches the permissions: when storage or location stops being Allow, or the folder
 //!   mapping changes while storage is Allow, it signals `run` (SIGUSR1), which ends the app.
 
 use std::{
+    collections::HashMap,
     env,
     fs::{self, File},
     io::{self, Write as _},
@@ -204,6 +216,9 @@ struct Host {
     props: Vec<(String, String)>,
     /// What the user picked in the file chooser during this run.
     picked: Mutex<Vec<DocumentGrant>>,
+    /// The packages the app's view shows, with their install times (a reinstall's new app dir
+    /// is bound in again).
+    shown: Mutex<HashMap<String, u64>>,
 }
 
 pub(crate) fn run(args: &[String]) -> Result<()> {
@@ -240,12 +255,22 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         let var = var.to_owned();
         dbus_proxy::serve(listener, rules, move || upstream(&var));
     }
-    let host = Host {
+    // `run` filled the app's view of data/system before starting us; what it shows is bound
+    // in already.
+    let shown = super::system_view::write(&prefix, package, &view_dir(&prefix, package))?
+        .into_iter()
+        .map(|p| (p.name, p.install_time_ms))
+        .collect();
+    let host = Arc::new(Host {
         package: package.clone(),
         prefix,
         props,
         picked: Mutex::new(Vec::new()),
-    };
+        shown: Mutex::new(shown),
+    });
+    watch_system(host.clone())
+        .inspect_err(|e| eprintln!("W/droiduin: sandbox host: no data/system watch: {e}"))
+        .ok();
     if let Some(listener) = host_fd {
         thread::Builder::new()
             .name("sandbox-host".into())
@@ -299,9 +324,62 @@ fn upstream(var: &str) -> io::Result<String> {
     }
 }
 
+/// The app's view of data/system (`super::system_view`).
+fn view_dir(prefix: &Prefix, package: &str) -> PathBuf {
+    super::system_view::dir(&super::run_dir(&prefix.root, package))
+}
+
+/// Refreshes the app's view whenever a file of the prefix's `data/system` it is built from
+/// changes, on a thread of its own.
+fn watch_system(host: Arc<Host>) -> io::Result<()> {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    const SOURCES: [&str; 5] = [
+        "packages.list",
+        "queryable",
+        "permissions.toml",
+        "settings.toml",
+        "media_codecs.toml",
+    ];
+    let dir = host.prefix.root.join("data/system");
+    fs::create_dir_all(&dir)?;
+    let fd = inotify::init(CreateFlags::CLOEXEC)?;
+    let flags = WatchFlags::CLOSE_WRITE | WatchFlags::MOVED_TO | WatchFlags::DELETE;
+    inotify::add_watch(&fd, &dir, flags)?;
+    thread::Builder::new()
+        .name("system-view".into())
+        .spawn(move || {
+            let mut buf = [std::mem::MaybeUninit::<u8>::uninit(); 4096];
+            loop {
+                let mut reader = inotify::Reader::new(&fd, &mut buf);
+                let mut changed = false;
+                // The events of one read (it blocks until there are some).
+                loop {
+                    match reader.next() {
+                        Ok(event) => {
+                            changed |= event.file_name().is_some_and(|n| {
+                                SOURCES.iter().any(|s| n.to_bytes() == s.as_bytes())
+                            });
+                        }
+                        Err(rustix::io::Errno::INTR) => continue,
+                        Err(e) => {
+                            eprintln!("W/droiduin: data/system watch ended: {e}");
+                            return;
+                        }
+                    }
+                    if reader.is_buffer_empty() {
+                        break;
+                    }
+                }
+                if changed {
+                    host.refresh();
+                }
+            }
+        })?;
+    Ok(())
+}
+
 /// Answers each connection on a thread of its own: a file chooser waits on the user.
-fn serve(listener: UnixListener, host: Host) {
-    let host = Arc::new(host);
+fn serve(listener: UnixListener, host: Arc<Host>) {
     for stream in listener.incoming() {
         let Ok(mut stream) = stream else { continue };
         let host = host.clone();
@@ -352,7 +430,10 @@ fn serve(listener: UnixListener, host: Host) {
                 let _ = super::answer_fd(&stream, answer);
                 return;
             }
-            let reply = match host.handle(&request) {
+            let handled = host.handle(&request);
+            // Before the answer: the app reads its own change back from its view.
+            host.refresh();
+            let reply = match handled {
                 Ok(values) => {
                     let mut reply = "ok".to_owned();
                     for v in values {
@@ -372,6 +453,35 @@ fn serve(listener: UnixListener, host: Host) {
 }
 
 impl Host {
+    /// Brings the app's view of data/system up to date, and binds in the app dirs of packages
+    /// it shows for the first time (or reinstalled).
+    fn refresh(&self) {
+        let mut shown = self.shown.lock().unwrap_or_else(|e| e.into_inner());
+        let seen = match super::system_view::write(
+            &self.prefix,
+            &self.package,
+            &view_dir(&self.prefix, &self.package),
+        ) {
+            Ok(seen) => seen,
+            Err(e) => {
+                eprintln!("W/droiduin: the app's data/system not updated: {e}");
+                return;
+            }
+        };
+        let now: HashMap<String, u64> = seen
+            .into_iter()
+            .map(|p| (p.name, p.install_time_ms))
+            .collect();
+        for (name, time) in &now {
+            if shown.get(name) != Some(time)
+                && let Err(e) = super::attach_package(&self.prefix.root, &self.package, name)
+            {
+                eprintln!("W/droiduin: {name} not bound in: {e}");
+            }
+        }
+        *shown = now;
+    }
+
     /// The camera portal's PipeWire remote, when the app's camera answer is Allow.
     fn camera(&self) -> io::Result<OwnedFd> {
         let path = settings::permissions_path(&self.prefix.root);
@@ -502,6 +612,19 @@ impl Host {
                 let pinned = crate::consent::pin_shortcut(&self.prefix, &self.package, id)?;
                 Ok(vec![if pinned { "yes" } else { "no" }.to_owned()])
             }
+            ["system-view"] => Ok(Vec::new()),
+            ["permission-definition", permission] => Ok(crate::natives::permissions::definition(
+                &self.prefix,
+                &self.package,
+                permission,
+            )
+            .map(|(protection, same)| {
+                vec![
+                    protection.to_string(),
+                    if same { "same" } else { "other" }.to_owned(),
+                ]
+            })
+            .unwrap_or_default()),
             ["pinned-shortcuts"] => {
                 let data_home =
                     crate::desktop::data_home().map_err(|e| io::Error::other(e.to_string()))?;
@@ -901,6 +1024,7 @@ mod tests {
             prefix: Prefix { root: root.clone() },
             props: Vec::new(),
             picked: Mutex::new(Vec::new()),
+            shown: Mutex::new(HashMap::new()),
         };
         for ns in ["secure", "global", "droiduin"] {
             let e = host.put(ns, "tts_default_synth", Some("a.b")).unwrap_err();
@@ -957,6 +1081,7 @@ mod tests {
             prefix: Prefix { root: root.clone() },
             props: Vec::new(),
             picked: Mutex::new(Vec::new()),
+            shown: Mutex::new(HashMap::new()),
         };
         // As the sandboxed app names them, and as the host does.
         assert!(

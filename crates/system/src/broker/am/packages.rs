@@ -6,8 +6,9 @@
 //! Also the permission model: whether a uid holds a permission (the user's answers for
 //! runtime ones, `system::permissions` for the rest, with the platform's protection levels
 //! read from framework-res once needed), and whether one package sees another (Android 11
-//! package visibility, `system::visibility`); and which app a web link opens in (App Links,
-//! `system::domains`).
+//! package visibility, `system::visibility`, with the interactions it records: a package sees
+//! the ones that started or bound its components); and which app a web link opens in (App
+//! Links, `system::domains`).
 
 use std::{collections::HashMap, fs, path::PathBuf, sync::OnceLock, time::SystemTime};
 
@@ -66,6 +67,9 @@ pub(crate) struct Packages {
     by_name: HashMap<String, usize>,
     /// The platform's permissions, read on the first check that needs them.
     platform: OnceLock<Platform>,
+    /// The packages that interacted with each package, since the broker started (recorded in
+    /// the prefix's `queryable` file, for the apps' own views).
+    interacted: HashMap<String, Vec<String>>,
 }
 
 impl Packages {
@@ -74,6 +78,10 @@ impl Packages {
             .as_ref()
             .map(Prefix::packages_list)
             .unwrap_or_default();
+        // Interactions last while the broker runs, as Android's until a reboot.
+        if let Some(p) = &prefix {
+            let _ = fs::remove_file(p.queryable());
+        }
         Packages {
             prefix,
             list,
@@ -81,6 +89,7 @@ impl Packages {
             all: Vec::new(),
             by_name: HashMap::new(),
             platform: OnceLock::new(),
+            interacted: HashMap::new(),
         }
     }
 
@@ -370,6 +379,24 @@ impl Packages {
     }
 
     /// Whether package `from` sees package `to` (`system::visibility`).
+    /// `caller` started or bound a component of `recipient`, used one of its providers, or
+    /// started one of its activities: `recipient` sees it from now on (AOSP
+    /// `grantImplicitAccess`).
+    pub fn interacted(&mut self, recipient: &str, caller: &str) {
+        if recipient == caller || self.sees(recipient, caller) {
+            return;
+        }
+        self.interacted
+            .entry(recipient.to_owned())
+            .or_default()
+            .push(caller.to_owned());
+        if let Some(p) = &self.prefix
+            && let Err(e) = visibility::record(&p.queryable(), recipient, caller)
+        {
+            eprintln!("W/droiduin-system: {recipient} does not see {caller}: {e}");
+        }
+    }
+
     pub fn sees(&self, from: &str, to: &str) -> bool {
         if from == to {
             return true;
@@ -381,6 +408,7 @@ impl Packages {
             name: &a.name,
             installer: a.installer.as_deref(),
             index: &a.index,
+            interacted: self.interacted.get(from).map_or(&[], Vec::as_slice),
         };
         visibility::sees(&viewer, &b.name, b.installer.as_deref(), || &b.index)
     }

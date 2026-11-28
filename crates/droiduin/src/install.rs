@@ -41,8 +41,9 @@
 //! installed.
 //!
 //! An installed package's app dir is bound into the sandbox of every running app that sees it
-//! ([`show_to_running_apps`]): a sandbox gets the app dirs of the packages it sees at launch,
-//! and a long-running app (microG) reads a caller's signers from its APK.
+//! by that app's sandbox host, which watches `packages.list` (`crate::sandbox`): a sandbox gets
+//! the app dirs of the packages it sees at launch, and a long-running app (microG) reads a
+//! caller's signers from its APK.
 //!
 //! `droiduin desktop-entry <pkg>` (internal: the framework runs it when the app's dynamic
 //! shortcuts change) rewrites an installed app's desktop entry, if it has one, and the
@@ -232,7 +233,6 @@ pub fn install(args: &[String]) -> Result<()> {
         first
     })?;
     remove_installer_file(&app_dir)?;
-    show_to_running_apps(&prefix, package);
     // After the install is in place: the sites get a few seconds; checks still out are
     // retried later.
     crate::app_links::verify_installed(package, &app_dir)?;
@@ -324,29 +324,6 @@ impl Incoming {
 impl Drop for Incoming {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
-    }
-}
-
-/// Binds installed `package`'s app dir into the sandbox of each running app that sees it
-/// (again where it was: the bind is replaced; nothing for apps not running or not sandboxed). An app that doesn't get it sees the
-/// package without its APK's contents (signers, resources) until its next launch.
-fn show_to_running_apps(prefix: &Prefix, package: &str) {
-    let installed = match packages::read(&prefix.packages_list()) {
-        Ok(installed) => installed,
-        Err(e) => {
-            eprintln!("W/droiduin: {package} not shown to running apps: {e}");
-            return;
-        }
-    };
-    for viewer in installed.iter().filter(|p| p.name != package) {
-        let sees = crate::visibility::visible(prefix, &viewer.name)
-            .is_ok_and(|seen| seen.iter().any(|p| p.name == package));
-        if !sees {
-            continue;
-        }
-        if let Err(e) = crate::sandbox::attach_package(&prefix.root, &viewer.name, package) {
-            eprintln!("W/droiduin: {package} not shown to {}: {e}", viewer.name);
-        }
     }
 }
 

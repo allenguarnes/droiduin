@@ -45,8 +45,10 @@ public final class InstalledPackages {
     }
 
     /**
-     * The installed package whose app uid is {@code uid}, whether the app sees it or not, or
-     * null: the calling package of a call another app made (its uid stamped by the broker).
+     * The installed package the app sees whose app uid is {@code uid}, or null: the calling
+     * package of a call another app made (its uid stamped by the broker), which the app sees
+     * once that app bound its service or used its provider, even before {@link #visible}
+     * lists it.
      */
     static String packageForUid(int uid) {
         return nativePackageForUid(uid);

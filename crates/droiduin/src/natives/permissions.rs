@@ -171,10 +171,27 @@ extern "system" fn holds_installed(
 }
 
 /// The protection level of the installed app defining `permission`, and whether this app
-/// is that app or signed by its key.
+/// is that app or signed by its key. In the sandbox, which lists only the packages the app
+/// sees, the host looks it up ([`definition`]).
 fn app_definition(permission: &str) -> Option<(u32, bool)> {
-    let prefix = Prefix::from_env().ok()?;
-    let me = live_settings::package()?;
+    if crate::sandbox::host_socket().is_some() {
+        let found = crate::sandbox::request_values(&["permission-definition", permission], false)
+            .inspect_err(|e| eprintln!("W/droiduin: {permission}'s definition: {e}"))
+            .ok()?;
+        return match &found[..] {
+            [protection, same] => Some((protection.parse().ok()?, same == "same")),
+            _ => None,
+        };
+    }
+    definition(
+        &Prefix::from_env().ok()?,
+        live_settings::package()?,
+        permission,
+    )
+}
+
+/// [`app_definition`] for app `me` of `prefix`, among every installed package.
+pub(crate) fn definition(prefix: &Prefix, me: &str, permission: &str) -> Option<(u32, bool)> {
     let mut list = prefix::packages::read(&prefix.packages_list()).ok()?;
     // The broker's order (`Packages::holds`), so both answer alike.
     list.sort_by_key(|p| {

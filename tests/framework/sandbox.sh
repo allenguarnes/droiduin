@@ -160,7 +160,16 @@ leaks() { # leaks <what> <lines>: fails for each of them that names the user
             { echo "FAIL: $1: names $word:" >&2; printf '%s\n' "$found" >&2; fail=1; }
     done
 }
+# Another app, installed with a grant: the app's /data/system (its own view, kept by the
+# sandbox host) names neither, nor holds the access log.
+printf 'com.example.other\t1\t1\tOther\t/p/base.apk\t0\t\t10999\n' \
+    >> "$root/data/system/packages.list"
+printf '[app."com.example.other"]\ncamera = "allow"\n' >> "$root/data/system/permissions.toml"
+printf 'x\n' > "$root/data/system/permission_access.toml"
 leak_run "$t/run-leaks.log"
+check "the app's data/system" "D/Leaks: system ls packages.list,permissions.toml,queryable
+D/Leaks: system package $pkg
+D/Leaks: system grants [app.\"$pkg\"]" "$(grep '^D/Leaks: system ' "$t/run-leaks.log")"
 leaks sandboxed "$(grep '^D/Leaks: ' "$t/run-leaks.log")"
 for want in 'cwd /' 'prop user.home=' 'prop user.dir=/' 'prop java.home=/apex/com.android.art' \
     'prop java.class.path=/system/framework/framework.jar' \

@@ -210,15 +210,25 @@ extern "system" fn link_states(
     result.unwrap_or(ptr::null_mut())
 }
 
-/// `nativePackageForUid(uid)`: the installed package with app uid `uid`, visible to the app
-/// or not (the uid of a call it got: the broker stamped it), or null.
+/// `nativePackageForUid(uid)`: the installed package with app uid `uid` that the app sees
+/// (`crate::visibility`), or null. For the uid of a call the app got (the broker stamped it),
+/// the app sees the caller: the broker made it so when the caller bound its service or
+/// acquired its provider (`system::visibility`); in the sandbox the app's view may not show
+/// that yet, so a miss asks the host to bring it up to date first.
 extern "system" fn package_for_uid(mut env: JNIEnv, _: JClass, uid: jint) -> jstring {
-    let found = u32::try_from(uid).ok().and_then(|uid| {
-        prefix::packages::read(&Prefix::from_env().ok()?.packages_list())
+    let find = |uid: u32| {
+        visibility::visible(&Prefix::from_env().ok()?, live_settings::package()?)
             .ok()?
             .into_iter()
             .find(|p| p.uid == Some(uid))
             .map(|p| p.name)
+    };
+    let found = u32::try_from(uid).ok().and_then(|uid| {
+        find(uid).or_else(|| {
+            sandbox::host_socket()?;
+            sandbox::request(&["system-view"]).ok()?;
+            find(uid)
+        })
     });
     new_string(&mut env, found.as_deref())
 }

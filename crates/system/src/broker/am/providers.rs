@@ -129,6 +129,7 @@ impl Broker {
                 return self.am_provider_status(caller, txn, RESULT_DENIED);
             }
         }
+        self.am.packages.interacted(&package, &caller.package);
         let cached = self.am.procs.get(&proc).and_then(|p| {
             p.conn?;
             p.providers.get(&authority).copied()

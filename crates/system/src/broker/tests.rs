@@ -821,8 +821,11 @@ fn publish_provider(b: &mut Broker, host: &App, schedule: &[u8]) {
 #[test]
 fn provider_references_keep_the_providers_process() {
     let (mut b, host, client) = provider_apps();
+    assert!(!b.am.sees("com.p", "com.c"));
     // The first ask goes to the provider's process, which publishes it; the client gets it.
     get_provider(&mut b, &client);
+    // The provider's package sees its caller from now on (AOSP grantImplicitAccess).
+    assert!(b.am.sees("com.p", "com.c"));
     let (h, _, data) = take(&host);
     assert_eq!(h.code, 6, "SCHEDULE_GET_PROVIDER");
     publish_provider(&mut b, &host, &data);

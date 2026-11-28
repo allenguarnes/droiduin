@@ -347,11 +347,6 @@ pub fn run(args: &[String]) -> Result<()> {
         ro.push(apk.canonicalize()?);
     }
     let storage_props = sandbox.storage_props();
-    let packages = crate::visibility::visible(&prefix, &manifest.package)
-        .unwrap_or_default()
-        .iter()
-        .map(|p| prefix.app_dir(&p.name))
-        .collect();
     // As the broker counts them (`Index::processes`). An APK run without an install is no
     // package to the broker, which then can't reach its services and providers in other
     // processes: only its activities get processes, as without an index.
@@ -377,7 +372,6 @@ pub fn run(args: &[String]) -> Result<()> {
         jdk: &java_home,
         framework: &framework,
         user: &user,
-        packages,
         vm_opts: &vm_args.opts,
         headless,
         processes: &processes,

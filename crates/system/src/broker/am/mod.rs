@@ -270,6 +270,12 @@ impl Am {
         self.packages = Packages::of(all.collect());
     }
 
+    /// Whether installed package `from` sees `to` (tests).
+    #[cfg(test)]
+    pub fn sees(&self, from: &str, to: &str) -> bool {
+        self.packages.sees(from, to)
+    }
+
     /// Whether it waits for something with no app connected (a process it started).
     pub fn waiting(&self) -> bool {
         self.procs.values().any(|p| p.deadline.is_some())

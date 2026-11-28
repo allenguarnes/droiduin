@@ -13,6 +13,7 @@
 //! data/system/packages.list   installed packages (see `packages`)
 //! data/system/sandbox_status  whether the app sandbox works on this system
 //! data/system/media_codecs.toml  the media encoders that open on this machine (droiduin's probe)
+//! data/system/queryable  packages that interacted with another, which sees them (the broker's)
 //! data/media/0/          shared storage (`/sdcard`) of apps whose storage permission is Allow
 //! data/media/private/<pkg>/   app-only shared storage of the others
 //! log/<pkg>.log          output of the app's last run started with `run --log` (private; see `logs`); the runs before: .log.1, .log.2
@@ -169,6 +170,12 @@ impl Prefix {
 
     pub fn packages_list(&self) -> PathBuf {
         self.root.join("data/system/packages.list")
+    }
+
+    /// `data/system/queryable`: which package sees which other because that one interacted
+    /// with it (`system::visibility`; droiduin-system writes it).
+    pub fn queryable(&self) -> PathBuf {
+        self.root.join("data/system/queryable")
     }
 
     /// Empties `data/data/<pkg>` (keeping the directory) and removes the app's logs; a missing
