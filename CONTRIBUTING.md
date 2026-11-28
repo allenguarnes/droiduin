@@ -10,8 +10,10 @@ Start from the README's requirements. [`install.sh`](install.sh) lists the indiv
 - **cage** (a headless Wayland compositor), `dbus-daemon` and `ss` (iproute2), for the end-to-end tests;
 - `clang` with `lld`, for the NDK test app (`tests/apks/ndk`);
 - `cargo-deny` (`cargo install cargo-deny`), for the license check in `tests/gate.sh`;
-- optionally **weston**, for the floating-window checks in `tests/framework/windows.sh` and `tests/framework/prompt.sh` (skipped without it);
+- optionally **weston**, for the floating-window checks in `tests/framework/windows.sh`, `prompt.sh`, `caption.sh` and `gl.sh` (skipped without it);
 - `libclang`, only to regenerate the CEF bindings with `tools/cefgen`.
+
+The Hub (`crates/hub`) and `tools/cefgen` are outside the workspace's default members (the Hub pulls in GPUI, about 500 crates): a plain `cargo build`, `cargo test` or `cargo clippy` skips them, so build, test and lint them with `-p hub` (`-p cefgen`).
 
 You don't need `droiduin setup` while developing. `install` and `run` take `--framework target/framework`, and `DROIDUIN_ROOT` points them at a scratch prefix, so your real installation stays untouched:
 
@@ -65,7 +67,7 @@ Other good areas:
 
 1. Find the code (see [How the code is organized](#how-the-code-is-organized)), and look for an existing helper before writing a new one.
 2. Fix it, and add a test at the cheapest tier that catches it (see [Testing](#testing)).
-3. Rebuild what you touched: `cargo build --release`, and `sh framework/build.sh` for framework changes (its API check fails the build on mistakes in the public Android API).
+3. Rebuild what you touched: `cargo build --release` (`-p hub` for the Hub), and `sh framework/build.sh` for framework changes (its API check fails the build on mistakes in the public Android API).
 4. Run the tests for the area you changed, then open a pull request (see [Submitting changes](#submitting-changes)).
 
 ## How the code is organized
@@ -73,17 +75,21 @@ Other good areas:
 ```
 crates/droiduin/    the droiduin CLI and runtime: JVM launcher (JNI), install, run, and the Rust natives
   src/natives/      JNI natives behind the android.* framework (graphics, display, resources, media, ...)
+    graphics/       Skia drawing: render-node replay and the retained node tree (replay/, frame.rs), text shaping, Minikin's line breaking and hyphenation (text/)
+  src/sandbox/      the app sandbox: namespaces and mounts, the network broker (net/), the syscall filter, PipeWire restriction, confined helpers (confine.rs)
+  src/cds/          the shared JDK+framework base archive (base.rs) beside the per-app AOT cache (cds.rs)
   src/display/      Wayland windows, input, cursors, text input; Skia rendering on Vulkan/GL/shm
   src/audio/        audio output (PipeWire, or a null sink)
   src/ffmpeg/       MediaCodec (decoders, encoders), MediaExtractor and MediaMuxer over the system's FFmpeg (dlopen)
   src/ndk/          ELF loader and bionic shim for apps' x86_64 native libraries
   src/webview/      the app side of WebView (talks to droiduin-webview)
   src/a11y/         AT-SPI2 accessibility bridge
+  src/camera/       webcam capture through the desktop's camera portal (Camera2 and Camera)
 crates/dex2class/   the translator: dex -> JVM class files
   src/dex/          dex model, parser, instruction decoder
   src/class/        class file writer, bytecode assembler
   src/translate/    type inference, code generation, metadata mapping
-crates/apk/         zero-copy parsers for Android's compiled resources (resources.arsc, binary XML)
+crates/apk/         zero-copy parsers for Android's compiled resources (resources.arsc, binary XML), and APK signature verification (v1 JAR, v2/v3/v3.1 signing block)
 crates/apigen/      generates android.* API stubs from AOSP API files, and checks the framework against them
 crates/hub/         droiduin-hub, the GUI app manager (GPUI)
 crates/webview/     droiduin-webview, the Chromium (CEF) helper process
@@ -92,26 +98,27 @@ crates/prefix/      the ~/.droiduin layout, shared by the CLI and the hub
 crates/settings/    Android global settings: the store, host desktop sync, the Material You palette
 crates/gpu-driver/  limits the host's Vulkan loader and EGL (glvnd) to the drivers of the GPUs present, shared by the CLI and the hub
 crates/dbus-lite/   a small blocking D-Bus client and service library
-crates/system/      droiduin-system, the per-user Binder broker between apps (socket-activated), its wire protocol, and its activity manager (cross-app components; component index format)
+crates/system/      droiduin-system, the per-user Binder broker between apps (socket-activated), its wire protocol, its activity manager (cross-app components; component index format) and account manager, package visibility, and the Wayland security contexts of apps' display connections
 framework/src/      Droiduin's android.* framework in Java (handwritten and AOSP-derived)
 framework/gen/      generated API stubs (never committed)
 framework/apache-http/ the org.apache.http.legacy shared library (AOSP external/apache-http), a jar beside framework.jar
 framework/location-provider/ the com.android.location.provider shared library (AOSP frameworks/base/location/lib), a jar beside framework.jar
 framework/jdk-http/ the http: handler that extends the JDK's internal one (cleartext policy), compiled on its own
 framework/res/      build of Android's system resources
-framework/fonts/    fetch of the bundled fonts
+framework/fonts/    fetch of the bundled fonts (those AOSP's fonts.xml names) and the hyphenation patterns
+framework/aot-base.classlist  the classes in the shared startup archive (regenerate with tests/bench/aot-base-classes.sh)
 tools/wl-inject/    test tool: drives an app inside a headless cage with real Wayland input
 tools/cefgen/       generates the CEF C API bindings
 tools/glgen/        generates the JNI side of android.opengl.GLES* from AOSP's GLES classes
-tests/              end-to-end tests (see Testing)
+tests/              end-to-end tests (framework/, hub/, translate/), benchmarks (bench/), the compatibility survey (compat/) and the visual-fidelity harness (fidelity/); see Testing
 ```
 
 ### Life of an app
 
-1. **Install** (`crates/droiduin/src/install.rs`). The APK, or a base APK and its splits (`apk_set.rs`; from a `.apkm`/`.apks`/`.xapk` bundle, `bundle.rs` picks the ones for this device), is parsed, `dex2class` translates every class in parallel to JVM bytecode in `classes.jar`, native libraries for the host's ABI (`device::ABI`) are extracted, and, for an APK with a launcher activity, a desktop entry plus icons are written. An APK that requires a `<uses-library>` we don't ship fails to install. Translation is cached per APK and translator version. `--installer <pkg>` (internal) records the app that installed a package through its PackageInstaller.
+1. **Install** (`crates/droiduin/src/install.rs`). The APK, or a base APK and its splits (`apk_set.rs`; from a `.apkm`/`.apks`/`.xapk` bundle, `bundle.rs` picks the ones for this device), is copied in and its signatures verified (`crates/apk/src/signing.rs` and `jar.rs`; `signers.rs` refuses an update signed by others), parsed, `dex2class` translates every class in parallel to JVM bytecode in `classes.jar`, native libraries for the host's ABI (`device::ABI`) are extracted, and, for an APK with a launcher activity, a desktop entry plus icons are written (the framework draws the icons from the APK's resources in a confined process, `icons.rs`, `droiduin confine`). An APK that requires a `<uses-library>` we don't ship fails to install. Translation is cached per APK and translator version. `--installer <pkg>` (internal) records the app that installed a package through its PackageInstaller.
 2. **Run** (`run.rs`, `sandbox/`, `jvm.rs`, `cds.rs`). A `run --log` (the Hub, another app, the broker, desktop entries) first moves into a systemd scope of the app's own (`app_scope.rs`), unless the desktop already gave it one, so monitors count the app by itself and it outlives what started it. Before the JVM starts, `run` enters the app sandbox (user, mount, PID, IPC and UTS namespaces, `sandbox/mounts.rs`, with the app's own `/etc` identity files, `sandbox/identity.rs`; a network namespace of its own whose sockets a broker in `run` makes on the host, `sandbox/net/`; a syscall filter after Android's app policy, `sandbox/syscalls.rs`; a Wayland socket with a security context, so the compositor withholds its privileged globals, `crates/system/src/security_context.rs`, which the broker also uses for the display connections it hands to apps started without one; the framework then reports the Android paths the view maps, such as `/data/user/0/<pkg>` and `/storage/emulated/0`, never the prefix's, and shared storage gets Android's standard folders on first use, `sandbox/paths.rs`) and starts `droiduin sandbox-host`, which also opens the permission and account dialogs in a process of their own (`consent.rs`, `droiduin system-dialog`), which holds the real D-Bus connections behind a filter (`dbus_proxy.rs`) and does the app's few host requests. PID 1 of the namespace (or `run` itself without one) supervises the app's processes (`supervisor.rs`): one per `android:process` name of its activities, services and providers (up to 16), each with its own JVM, started on demand through `droiduin-system` (`droiduin run --background --process <name>`); a service with `android:isolatedProcess` gets a process per binding instance with an isolated uid, in a sandbox without the app's data, network or other processes (`--isolated`); manifest broadcast receivers run in their own `android:process` too, and an app's broadcasts reach its other processes through `droiduin-system`. Each app process then creates a HotSpot JVM through the JNI invocation API, with the framework jar, the shared library jars the app uses (`<uses-library>`, or org.apache.http.legacy below targetSdk 28) and the app jar. Startup maps a per-app JDK 25 AOT cache (`cds.rs`) of the JDK, framework and app classes, already loaded and linked: the first run maps a shared JDK+framework base archive instead (`cds/base.rs`, beside framework.jar, built in the background by `setup` or the first launch that finds it missing) and records nothing; the second run's main process records the app's cache and a detached `droiduin aot-cache` creates it after that run exits, in a sandbox of its own (`droiduin confine`, `sandbox/confine.rs`) that reads the app dir and writes only a fresh output dir; a launch during that creation waits for it, up to 10 s, then starts with the base archive.
 3. **Framework** (`framework/src`). `android.*` classes are ours. They start from stubs that `apigen` generates from AOSP's public API files, so the full public API exists. Members we haven't implemented throw `droiduin.NotImplemented`.
-4. **Natives** (`crates/droiduin/src/natives`). The framework calls into Rust for drawing (Skia), windows and input (Wayland), resources, audio, media, SQLite, D-Bus services and the NDK loader. Drawing is recorded on the app's thread and replayed on a render thread, on the GPU when available.
+4. **Natives** (`crates/droiduin/src/natives`). The framework calls into Rust for drawing (Skia), windows and input (Wayland), resources, audio, media, SQLite, D-Bus services and the NDK loader. Views draw through render nodes as on Android: each node's drawing is recorded on the app's thread, and the render thread keeps the node tree between frames, as hwui does, so a frame sends only the nodes that changed (`natives/graphics/frame.rs`) and replays them with Skia (`replay/`), on the GPU when available.
 5. **Binder between apps** (`crates/system`, `framework/src/android/os/BinderTransport.java`). Calls within one process stay plain Java calls. A call to another app's binder, or to another process of the same app, goes through `droiduin-system`, a small per-user broker (one thread on epoll, started by a systemd socket unit or by the first app that needs it, gone when idle). Each app gets its connection from trusted code (the sandbox host, `sandbox/host.rs`), and the broker stamps every call with the caller's uid, which `droiduin install` gives each package in `packages.list`, so an app can't pose as another. The broker also plays Android's activity manager for components across apps (`crates/system/src/broker/am/`): `droiduin install` writes each package's component index (`data/app/<pkg>/components`, `crates/droiduin/src/components.rs`), the broker resolves intents against it, enforces `exported`, permissions and package visibility, and starts a target app in the background (`droiduin run --background`) when needed; the framework side is `droiduin.app.AmClient` (calls to it), `AppThread` (calls from it; idle exit) and the `Remote*` classes for services, broadcasts, providers and activities.
 
 ### Design principles
@@ -128,7 +135,7 @@ tests/              end-to-end tests (see Testing)
 - **No speculative code.** No single-implementation traits, no config for constants, no scaffolding "for later", no dead code.
 - **Each module starts with a `//!` comment** stating its purpose and the specs it follows.
 - **`unsafe`** only for FFI or a measured win, always with a `// SAFETY:` comment.
-- **Formatting and lints.** Code is `rustfmt`-clean (edition 2024). `cargo clippy --all-targets -- -D warnings` passes.
+- **Formatting and lints.** Code is `rustfmt`-clean (edition 2024). `cargo clippy --all-targets -- -D warnings` passes, and so does `cargo clippy -p hub --all-targets -- -D warnings`.
 - **New dependencies** need a reason, a permissive license (`cargo deny check licenses` passes), and `default-features = false` with only the features needed.
 - **skia-safe features** must match a published prebuilt Skia binary. Any other combination compiles Skia from source, which takes minutes per clean build.
 
@@ -200,6 +207,8 @@ Tests must never touch the desktop session they run in:
 - **Don't read host settings.** Set `DROIDUIN_HOST=none`, so settings come from the store only. Tests never change the host's own theme, fonts or input settings.
 - **Keep sound off.** Set `DROIDUIN_AUDIO=null` (which also keeps text-to-speech off your desktop's speech-dispatcher; `tests/framework/tts.sh` points it at a fake one instead).
 - **Drive input only in your own compositor.** Input goes only to a compositor the test started (`wl-inject` and cage), never the inherited `WAYLAND_DISPLAY`.
+- **Give every process the test's display and bus.** That includes `droiduin-system`, microG and the other background apps the broker starts: run apps in `wl-inject`'s cage, or with `env -u WAYLAND_DISPLAY -u DISPLAY DROIDUIN_HOST=none`, a private D-Bus and an `XDG_RUNTIME_DIR` of your own. Otherwise a background app can open a window on your desktop.
+- **Never give a test app your real files.** Keep storage access `private` in a test prefix (or share only folders under `target/`).
 - **Keep secrets out of the desktop keyring.** Set `DROIDUIN_KEYRING=file`, so account secrets go to the prefix's file (`tests/gate.sh` sets it for every step).
 - **Use a private D-Bus bus.** Tests that need D-Bus start their own bus with a config that allows no service activation (copy `tests/hub/bus.conf`), never the session bus.
 - **Kill only what you started.** Kill processes by the PIDs your test started, never by name pattern.
@@ -212,7 +221,8 @@ Apps run sandboxed in tests too: a path an app reads or writes outside the prefi
 |---|---|
 | `DROIDUIN_ROOT` | prefix directory (default `~/.droiduin`) |
 | `DROIDUIN_VERBOSE=1` | full logs: Droiduin's own diagnostic lines, and every line in `run --log` files (what `run --verbose` sets for the app, the framework and the WebView helper). End-to-end tests that check those lines export it |
-| `DROIDUIN_HOST=none` | ignore the host desktop's settings (theme, fonts, accent) |
+| `DROIDUIN_HOST=none` | ignore the host desktop's settings (theme, fonts, accent), and reach no desktop notifications, media controls or location unless the variables below name a bus |
+| `DROIDUIN_NOTIFICATIONS_BUS`, `DROIDUIN_MPRIS_BUS`, `DROIDUIN_GEOCLUE_BUS` = `<address>` | the bus for notifications, media controls (MPRIS) and location (GeoClue) instead of the desktop's (tests: a private bus with a fake service) |
 | `DROIDUIN_AUDIO=null` | silent audio sink |
 | `DROIDUIN_KEYRING=file` | account secrets in the prefix's 0600 file (`data/system_ce/0/accounts.secrets`, outside every app's view), never the desktop's Secret Service |
 | `DROIDUIN_KEYRING_BUS=<address>` | the bus to look for a Secret Service on instead of the session bus (tests: a private bus with a fake one) |
