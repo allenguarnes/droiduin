@@ -177,7 +177,8 @@ source_port=test-camera:capture_1
 camera_run() {
     : > "$portal_log.mark"
     lines=$(wc -l < "$portal_log")
-    run "$@" DROIDUIN_PORTAL_BUS="$addr" &
+    # The host restricts the portal's connection from one of its own, to the same daemon.
+    run "$@" DROIDUIN_PORTAL_BUS="$addr" PIPEWIRE_RUNTIME_DIR="$pw" PIPEWIRE_REMOTE=pipewire-0 &
     app=$!
     pwenv="env PIPEWIRE_RUNTIME_DIR=$pw timeout 5"
     while kill -0 "$app" 2> /dev/null; do
