@@ -40,10 +40,13 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 # private <command>...: runs a command against the private daemon only.
+# The daemons start as `$private_env <daemon> &`, a plain command: $! is then the daemon's own
+# pid (env execs it), which cleanup kills; a function would leave $! a subshell's.
+private_env="env -u DBUS_SESSION_BUS_ADDRESS -u WAYLAND_DISPLAY -u DISPLAY
+    DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent XDG_RUNTIME_DIR=$rt
+    PIPEWIRE_RUNTIME_DIR=$rt PIPEWIRE_REMOTE=pipewire-0"
 private() {
-    env -u DBUS_SESSION_BUS_ADDRESS -u WAYLAND_DISPLAY -u DISPLAY \
-        DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent XDG_RUNTIME_DIR="$rt" \
-        PIPEWIRE_RUNTIME_DIR="$rt" PIPEWIRE_REMOTE=pipewire-0 "$@"
+    $private_env "$@"
 }
 
 cat > "$root/pipewire.conf" << 'CONF'
@@ -85,14 +88,14 @@ context.objects = [
                  media.class = Video/Source media.role = Camera } }
 ]
 CONF
-private pipewire -c "$root/pipewire.conf" > "$root/daemon.log" 2>&1 &
+$private_env pipewire -c "$root/pipewire.conf" > "$root/daemon.log" 2>&1 &
 pids="$pids $!"
 for _ in $(seq 50); do [ -S "$rt/pipewire-0" ] && break; sleep 0.1; done
 [ -S "$rt/pipewire-0" ] || { echo "FAIL: private PipeWire did not start" >&2; exit 1; }
 
 # WirePlumber's policy alone, with config and state of its own (none of the user's).
 mkdir -p "$root/wp-config/wireplumber" "$root/wp-state"
-private env XDG_CONFIG_HOME="$root/wp-config" XDG_STATE_HOME="$root/wp-state" \
+$private_env XDG_CONFIG_HOME="$root/wp-config" XDG_STATE_HOME="$root/wp-state" \
     wireplumber -p policy > "$root/wireplumber.log" 2>&1 &
 pids="$pids $!"
 for _ in $(seq 300); do
