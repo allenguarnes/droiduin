@@ -251,7 +251,12 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             .iter()
             .find(|(v, ..)| *v == var)
             .ok_or_else(|| format!("unknown bus variable {var}"))?;
-        let rules = dbus_proxy::Rules::new(*bus, package, opened.location);
+        let rules = dbus_proxy::Rules::new(
+            *bus,
+            package,
+            opened.location,
+            &super::run_dir(&prefix.root, package),
+        );
         let var = var.to_owned();
         dbus_proxy::serve(listener, rules, move || upstream(&var));
     }
