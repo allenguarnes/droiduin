@@ -3,7 +3,8 @@
 #
 #   tests/fidelity/run.sh [--case WxH@dpi]... [--side android|droiduin|both|compare] APP... | all
 #
-# Runs each app on the reference emulator (tests/fidelity/emulator.sh, started if needed) and
+# Runs each app on the reference emulator (tests/fidelity/emulator.sh: one AVD per case,
+# started if needed and stopped after its case when this script started it) and
 # on Droiduin (under tools/wl-inject's headless cage, a test prefix under target/, in a network
 # namespace of its own: offline like the emulator; the WebView's CEF component from
 # target/cef-cache when cached, or DROIDUIN_FIDELITY_CEF), at the same size and density, takes the snapshots
@@ -26,6 +27,11 @@
 # (entry name) or text/description, found in a fresh dump on each side.
 #
 # The cases default to tests/fidelity/env.sh's CASES (540x960@192 and 720x1280@320).
+# Each run starts the app with no data on both sides: pm clear / droiduin clear-data, and
+# shared storage emptied (on the emulator everything apps wrote there, the app's own
+# Android/{data,media,obb} dirs; on Droiduin the app's private storage and own dirs). The
+# emulator gives the app the special access Droiduin gives every app (all files, exact
+# alarms, full-screen notifications, overlays, system settings, no battery optimization).
 # --side runs one side only, reusing the other's earlier snapshots (e.g. after a framework
 # change, --side droiduin); compare only compares the snapshots taken before.
 # DROIDUIN_FIDELITY_PREFIX names another Droiduin test prefix (under target/), for running
@@ -81,7 +87,6 @@ if [ "$side" = both ] || [ "$side" = droiduin ]; then
     sh tests/build.sh -p droiduin -p wl-inject ${cef:+-p webview}
 fi
 if [ "$side" = both ] || [ "$side" = android ]; then
-    sh tests/fidelity/emulator.sh start > /dev/null
     [ -f "$FID/debug.keystore" ] || keytool -genkeypair -keystore "$FID/debug.keystore" \
         -storepass android -keypass android -alias debug -keyalg RSA -keysize 2048 \
         -validity 10000 -dname CN=fidelity > /dev/null 2>&1
@@ -109,8 +114,10 @@ locale = "en-US"
 EOF
 pids=
 rt=
+started=
 cleanup() {
     for p in $pids; do kill "$p" 2> /dev/null || true; done
+    [ -z "$started" ] || sh tests/fidelity/emulator.sh stop "$started"
     [ -z "$rt" ] || rm -rf "$rt"
 }
 trap cleanup EXIT
@@ -220,11 +227,12 @@ px() { awk -v v="$1" -v d="$dpi" 'BEGIN { printf "%d", v * d / 160 + 0.5 }'; }
 
 android_side() { # android_side <out>
     out=$1
-    display=$(adb shell cmd display get-displays | sed -n "s/^Display id \([0-9]*\): DisplayInfo{\"Overlay #$idx\".*/\1/p")
-    sfid=$(adb shell dumpsys SurfaceFlinger --displays | grep -B1 "name=\"Overlay #$idx\"" | sed -n 's/^Virtual Display \([0-9]*\).*/\1/p')
-    [ -n "$display" ] && [ -n "$sfid" ] || { echo "no overlay display $idx on the emulator" >&2; return 1; }
+    display=$(adb shell cmd display get-displays | sed -n 's/^Display id \([0-9]*\): DisplayInfo{"Overlay #1".*/\1/p')
+    sfid=$(adb shell dumpsys SurfaceFlinger --displays | grep -B1 'name="Overlay #1"' | sed -n 's/^Virtual Display \([0-9]*\).*/\1/p')
+    [ -n "$display" ] && [ -n "$sfid" ] || { echo "no overlay display on the emulator" >&2; return 1; }
+    installed=$FID/installed-$AVD-$pkg
     if [ "$(adb shell pm path "$pkg" 2> /dev/null | head -1)" = "" ] \
-        || [ "$(cat "$FID/installed-$pkg" 2> /dev/null)" != "$apks" ] || [ "$base" -nt "$FID/installed-$pkg" ]; then
+        || [ "$(cat "$installed" 2> /dev/null)" != "$apks" ] || [ "$base" -nt "$installed" ]; then
         # Another copy of the app (the compat and the user one): no downgrade or signature clash.
         adb uninstall "$pkg" > /dev/null 2>&1 || true
         signed=
@@ -241,19 +249,42 @@ android_side() { # android_side <out>
         # shellcheck disable=SC2086
         adb install-multiple -r -g $signed > "$out/android-install.log" 2>&1 || {
             echo "android install failed:" >&2; cat "$out/android-install.log" >&2; return 1; }
-        echo "$apks" > "$FID/installed-$pkg"
+        echo "$apks" > "$installed"
     fi
     # Activities other apps left on the display (permission prompts, settings panels) go.
     for other in $(adb shell dumpsys activity top | sed -n "s|^  ACTIVITY \([^/]*\)/.*displayId=$display(.*|\1|p" | sort -u); do
         adb shell am force-stop "$other" < /dev/null
     done
     adb shell "am force-stop $pkg; pm clear $pkg" > /dev/null
+    # Shared storage as on a fresh device: the standard folders empty, nothing else, and no
+    # app-specific dirs of this app (pm clear leaves files apps wrote to shared storage).
+    adb shell "cd /sdcard && for f in * .[!.]*; do
+            case \$f in
+                Alarms|Audiobooks|DCIM|Documents|Download|Movies|Music|Notifications|Pictures|Podcasts|Recordings|Ringtones)
+                    rm -rf \"\$f\"/* \"\$f\"/.[!.]* ;;
+                Android|'*'|'.[!.]*') ;;
+                *) rm -rf \"\$f\" ;;
+            esac
+        done
+        rm -rf Android/data/$pkg Android/media/$pkg Android/obb/$pkg" < /dev/null || true
     # Every runtime permission it asks for (after pm clear, which revokes them), as Droiduin's
     # test prefix answers "allow" (apps below API 33 get the notification prompt otherwise).
     adb shell "dumpsys package $pkg | sed -n '/requested permissions:/,/install permissions:/p' |
         grep -o 'android\.permission\.[A-Z_]*' | sort -u |
         while read p; do pm grant $pkg \$p 2> /dev/null; done
         pm grant $pkg android.permission.POST_NOTIFICATIONS 2> /dev/null" < /dev/null || true
+    # The special app access Droiduin gives every app that asks (all files, exact alarms,
+    # full-screen notifications, overlays, system settings; no battery optimization), so the
+    # emulator doesn't show the prompts apps open when it's missing.
+    adb shell "dumpsys package $pkg | sed -n '/requested permissions:/,/install permissions:/p' |
+        grep -o 'android\.permission\.[A-Z_]*' | sort -u | sed 's/^android\.permission\.//' |
+        while read p; do
+            case \$p in
+                MANAGE_EXTERNAL_STORAGE|SCHEDULE_EXACT_ALARM|USE_FULL_SCREEN_INTENT|SYSTEM_ALERT_WINDOW|WRITE_SETTINGS)
+                    appops set $pkg \$p allow ;;
+            esac
+        done
+        dumpsys deviceidle whitelist +$pkg > /dev/null" < /dev/null || true
     component=$pkg/$activity
     if [ -z "$activity" ]; then
         component=$(adb shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER "$pkg" | tail -1 | tr -d '\r')
@@ -301,6 +332,9 @@ droiduin_side() { # droiduin_side <out>
         echo "$apks" > "$prefix.installed-$pkg"
     fi
     droiduin clear-data "$pkg" > /dev/null 2>&1 || true
+    # clear-data keeps shared storage: the app's private storage and own dirs go too.
+    rm -rf "$prefix/data/media/private/$pkg" "$prefix/data/media/0/Android/data/$pkg" \
+        "$prefix/data/media/0/Android/media/$pkg" "$prefix/data/media/0/Android/obb/$pkg"
     dump=$out/dump
     rm -rf "$dump" && mkdir -p "$dump"
     density=$(awk -v d="$dpi" 'BEGIN { print d / 160 }')
@@ -373,13 +407,18 @@ droiduin_side() { # droiduin_side <out>
 
 built=
 failed=
-for app in $apps; do
-    resolve "$app" || { failed="$failed $app"; continue; }
-    idx=0
-    for c in $cases; do
-        idx=$(i=0; for k in $CASES; do i=$((i + 1)); [ "$k" = "$c" ] && echo $i; done; true)
-        [ -n "$idx" ] || { echo "case $c is not one of $CASES" >&2; exit 2; }
-        w=$(case_w "$c"); h=$(case_h "$c"); dpi=$(case_dpi "$c")
+for c in $cases; do
+    case " $CASES " in *" $c "*) ;; *) echo "case $c is not one of $CASES" >&2; exit 2 ;; esac
+    use_case "$c"
+    w=$(case_w "$c"); h=$(case_h "$c"); dpi=$(case_dpi "$c")
+    for app in $apps; do
+        # (Re)started when not running: SwiftShader emulators sometimes die after a few dozen apps.
+        if { [ "$side" = both ] || [ "$side" = android ]; } && ! sh tests/fidelity/emulator.sh status "$c" > /dev/null; then
+            sh tests/fidelity/emulator.sh stop "$c"
+            sh tests/fidelity/emulator.sh start "$c" > /dev/null
+            [ -n "$started" ] || started=$c
+        fi
+        resolve "$app" || { failed="$failed $app@$c"; continue; }
         out=$REPORT/$c/$name
         mkdir -p "$out"
         echo "== $app ($pkg) at $c"
@@ -399,6 +438,10 @@ for app in $apps; do
         done
         [ -n "$ok" ] || failed="$failed $app@$c"
     done
+    if [ -n "$started" ]; then
+        sh tests/fidelity/emulator.sh stop "$started"
+        started=
+    fi
 done
 java tests/fidelity/Compare.java index "$REPORT" > /dev/null
 echo "report: $REPORT/index.html"
