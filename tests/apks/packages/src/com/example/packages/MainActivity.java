@@ -259,7 +259,8 @@ public class MainActivity extends Activity {
         log("context " + ext.getPackageName() + " " + greet(ext.getClassLoader()
                 .loadClass(EXT + cls)) + " label=" + ext.getResources().getString(ai.labelRes)
                 + " http=" + ext.getClassLoader().loadClass(EXT + ".Http").getMethod("version")
-                        .invoke(null));
+                        .invoke(null) + " host=" + ext.getPackageManager().getApplicationInfo(
+                                getPackageName(), PackageManager.GET_META_DATA).packageName);
         String secure;
         try {
             createPackageContext(EXT, Context.CONTEXT_INCLUDE_CODE);

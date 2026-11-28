@@ -16,7 +16,7 @@
 #   visible with its installer, found by feature among the installed packages, its class
 #   loads through PathClassLoader (translated again for the app's loader, then cached: its
 #   install-time jar missed its host's class, which that loader may have) and
-#   createPackageContext (from its install-time jar all the same, as other apps load microG's
+#   createPackageContext (whose package manager finds the app it runs in; from its install-time jar all the same, as other apps load microG's
 #   code, with the shared library it uses), and the unrelated app stays invisible; the installer is recorded in packages.list (an older
 #   version's installer file in the app dir moves there on the next install);
 # - reinstall (sandboxed): in one run, the plugin uninstalled, then installed again through a
@@ -107,7 +107,7 @@ D/Packages: extensions [$ext:.Hello] unrelated=false
 I/droiduin: dex load /data/user/0/$pkg/code_cache/dex2class/<key>.jar $1
 D/Packages: load hello app from the extension
 I/droiduin: dex load /data/app/$ext/classes.jar installed,
-D/Packages: context $ext hello app from the extension label=Packages Test: Hello http=HTTP/1.1
+D/Packages: context $ext hello app from the extension label=Packages Test: Hello http=HTTP/1.1 host=com.example.packages
 D/Packages: context withoutIgnoreSecurity=SecurityException unrelated=NameNotFound"
 }
 check install "$(installed cold)" "$(step install)"
