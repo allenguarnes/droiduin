@@ -109,15 +109,26 @@ pub(crate) struct Shaped {
     /// `adjustBoundsLetterSpacingEdge`: half the letter spacing).
     right_trim: f32,
     blob: OnceCell<Option<TextBlob>>,
+    /// Replay's blob of the fake-bold runs, built on first draw (`replay::fake_bold`).
+    pub bold_blob: RefCell<Option<BoldBlob>>,
+}
+
+/// The fake-bold runs of a [`Shaped`] placed for one fractional device origin (glyph origins
+/// round to whole device pixels), and the strength they embolden by.
+pub(crate) struct BoldBlob {
+    pub frac: Point,
+    pub blob: TextBlob,
+    pub strength: f32,
 }
 
 impl Shaped {
-    /// The run as a text blob positioned like [`pos`](Self::pos); `None` for no glyphs.
+    /// The run's glyphs as a text blob positioned like [`pos`](Self::pos), except fake-bold
+    /// runs (replay draws those as Android emboldens them); `None` for no such glyphs.
     pub fn blob(&self) -> Option<&TextBlob> {
         self.blob
             .get_or_init(|| {
                 let mut b = TextBlobBuilder::new();
-                for r in &self.runs {
+                for r in self.runs.iter().filter(|r| !r.font.is_embolden()) {
                     let (glyphs, pos) = b.alloc_run_pos(&r.font, r.end - r.start, None);
                     glyphs.copy_from_slice(&self.glyphs[r.start..r.end]);
                     pos.copy_from_slice(&self.pos[r.start..r.end]);
@@ -143,10 +154,10 @@ impl Shaped {
             bounds.clear();
             bounds.resize(glyphs.len(), Rect::default());
             let mut f = self.layout_font(r);
-            // Android's Skia emboldens with FreeType (`FT_Outline_Embolden`, strength size / 34):
-            // the outline grows by the strength rightwards and upwards. The host's Skia uses
-            // another strength, so bounds are taken unemboldened and grown here.
-            let bold = f.is_embolden().then(|| f.size() / fonts::EMBOLDEN_DIVISOR);
+            // Android's Skia emboldens with FreeType ([`fonts::embolden_strength`]): the outline
+            // grows by the strength rightwards and upwards. The host's Skia emboldens otherwise,
+            // so bounds are taken unemboldened and grown here.
+            let bold = f.is_embolden().then(|| fonts::embolden_strength(f.size()));
             f.set_embolden(false);
             f.get_bounds(glyphs, &mut bounds, None);
             if let Some(s) = bold {
@@ -511,6 +522,7 @@ impl Shaping {
                 0.0
             },
             blob: OnceCell::new(),
+            bold_blob: RefCell::new(None),
         })
     }
 }

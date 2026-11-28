@@ -24,7 +24,7 @@ use jni::{JNIEnv, NativeMethod};
 use skia_safe::{Data, PathBuilder, Point, Rect};
 
 pub(crate) use fonts::{FontKey, dir as fonts_dir, font, set_dir};
-pub(crate) use shape::{Style, shape};
+pub(crate) use shape::{BoldBlob, Shaped, Style, shape};
 
 #[cfg(test)]
 pub(crate) use fonts::typeface_id;

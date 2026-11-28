@@ -19,13 +19,15 @@
 package android.text;
 
 import android.graphics.Paint;
+import android.graphics.RectF;
 
 /**
  * A single line of left-to-right text without tabs or line feeds. As in AOSP, line spacing does
  * not apply; an ellipsized line keeps its length, with the cut range replaced by an ellipsis and
  * zero-width fillers. Spanned text without paragraph styles is boring too: it is measured (width
  * and font metrics) through {@link TextLine}, and ellipsizing keeps its spans but places the cut
- * by unstyled advances.
+ * by unstyled advances. {@link Metrics} carry the line's drawing bounds; with
+ * {@code useBoundsForWidth} the line's extent covers them (AOSP).
  */
 public class BoringLayout extends Layout implements TextUtils.EllipsizeCallback {
     private int mBottom;
@@ -35,6 +37,7 @@ public class BoringLayout extends Layout implements TextUtils.EllipsizeCallback 
     private float mMax;
     private int mEllipsizedStart;
     private int mEllipsizedCount;
+    private final RectF mDrawingBounds = new RectF();
 
     public BoringLayout(CharSequence source, TextPaint paint, int outerwidth, Alignment align,
             float spacingMult, float spacingAdd, Metrics metrics, boolean includePad) {
@@ -56,6 +59,21 @@ public class BoringLayout extends Layout implements TextUtils.EllipsizeCallback 
         super(source, paint, outerwidth, align, spacingMult, spacingAdd);
         boolean trust = ellipsize(source, paint, outerwidth, align, spacingMult, spacingAdd,
                 ellipsize, ellipsizedWidth);
+        init(metrics, includePad, trust);
+    }
+
+    /** AOSP's hidden constructor, with the bounds options TextView passes. */
+    @droiduin.Internal
+    public BoringLayout(CharSequence text, TextPaint paint, int width, Alignment align,
+            float spacingMult, float spacingAdd, boolean includePad, boolean fallbackLineSpacing,
+            int ellipsizedWidth, TextUtils.TruncateAt ellipsize, Metrics metrics,
+            boolean useBoundsForWidth, boolean shiftDrawingOffsetForStartOverhang,
+            Paint.FontMetrics minimumFontMetrics) {
+        super(text, paint, width, align, spacingMult, spacingAdd);
+        mUseBoundsForWidth = useBoundsForWidth;
+        mShiftDrawingOffsetForStartOverhang = shiftDrawingOffsetForStartOverhang;
+        boolean trust = ellipsize(text, paint, width, align, spacingMult, spacingAdd, ellipsize,
+                ellipsizedWidth);
         init(metrics, includePad, trust);
     }
 
@@ -116,12 +134,14 @@ public class BoringLayout extends Layout implements TextUtils.EllipsizeCallback 
         mIncludePad = includePad;
         CharSequence text = getText();
         mMax = trustWidth ? metrics.width : text instanceof Spanned
-                ? styledWidth(text, getPaint(), null)
+                ? styledWidth(text, getPaint(), null, null)
                 : getPaint().measureText(text, 0, text.length());
         if (includePad) {
             mTopPadding = metrics.top - metrics.ascent;
             mBottomPadding = metrics.bottom - metrics.descent;
         }
+        mDrawingBounds.set(metrics.mDrawingBounds);
+        mDrawingBounds.offset(0, mBottom - mDesc);
     }
 
     public static BoringLayout make(CharSequence source, TextPaint paint, int outerwidth,
@@ -208,9 +228,10 @@ public class BoringLayout extends Layout implements TextUtils.EllipsizeCallback 
             return null;
         }
         Metrics fm = metrics != null ? metrics : new Metrics();
+        fm.mDrawingBounds.setEmpty();
         if (text instanceof Spanned) {
             fm.top = fm.ascent = fm.descent = fm.bottom = fm.leading = 0;
-            fm.width = (int) Math.ceil(styledWidth(text, paint, fm));
+            fm.width = (int) Math.ceil(styledWidth(text, paint, fm, fm.mDrawingBounds));
             return fm;
         }
         if (useFallbackLineSpacing) {
@@ -218,17 +239,27 @@ public class BoringLayout extends Layout implements TextUtils.EllipsizeCallback 
         } else {
             paint.getFontMetricsInt(fm);
         }
-        fm.width = (int) Math.ceil(paint.measureText(text, 0, len));
+        if (paint.getLetterSpacing() == 0) {
+            // What TextLine measures for one run, without its paint copy: line edges only
+            // change letter spacing.
+            fm.width = (int) Math.ceil(paint.getRunCharacterAdvance(text, 0, len, 0, len, false,
+                    len, null, 0, fm.mDrawingBounds, null));
+        } else {
+            fm.width = (int) Math.ceil(styledWidth(text, paint, null, fm.mDrawingBounds));
+        }
         return fm;
     }
 
-    /** Width of styled one-line {@code text}; {@code fm} (may be null) widens to its metrics. */
+    /**
+     * Width of one-line {@code text}; {@code fm} (may be null) widens to its metrics and
+     * {@code drawBounds} (may be null) receives its drawing bounds.
+     */
     private static float styledWidth(CharSequence text, TextPaint paint,
-            Paint.FontMetricsInt fm) {
+            Paint.FontMetricsInt fm, RectF drawBounds) {
         TextLine tl = TextLine.obtain();
         tl.set(paint, text, 0, text.length(), DIR_LEFT_TO_RIGHT, DIRS_ALL_LEFT_TO_RIGHT, false,
                 null, 0, 0);
-        float w = Math.abs(tl.metrics(fm));
+        float w = Math.abs(tl.metrics(fm, drawBounds, false));
         TextLine.recycle(tl);
         return w;
     }
@@ -241,7 +272,7 @@ public class BoringLayout extends Layout implements TextUtils.EllipsizeCallback 
 
     @Override
     float lineExtent(int line) {
-        return mMax;
+        return getUseBoundsForWidth() ? super.lineExtent(line) : mMax;
     }
 
     @Override
@@ -281,12 +312,20 @@ public class BoringLayout extends Layout implements TextUtils.EllipsizeCallback 
 
     @Override
     public float getLineMax(int line) {
-        return mMax;
+        if (getUseBoundsForWidth()) {
+            return super.getLineMax(line);
+        } else {
+            return mMax;
+        }
     }
 
     @Override
     public float getLineWidth(int line) {
-        return line == 0 ? mMax : 0;
+        if (getUseBoundsForWidth()) {
+            return super.getLineWidth(line);
+        } else {
+            return (line == 0 ? mMax : 0);
+        }
     }
 
     @Override
@@ -319,19 +358,25 @@ public class BoringLayout extends Layout implements TextUtils.EllipsizeCallback 
         return mEllipsizedWidth;
     }
 
+    @Override
+    public RectF computeDrawingBoundingBox() {
+        return mDrawingBounds;
+    }
+
     public static class Metrics extends android.graphics.Paint.FontMetricsInt {
         public int width;
+        private final RectF mDrawingBounds = new RectF();
 
         public Metrics() {}
 
-        public android.graphics.RectF getDrawingBoundingBox() {
-            throw new droiduin.NotImplemented(
-                    "android.text.BoringLayout.Metrics#getDrawingBoundingBox()");
+        /** The drawing bounds of the text, relative to its origin on the baseline. */
+        public RectF getDrawingBoundingBox() {
+            return mDrawingBounds;
         }
 
         @Override
         public String toString() {
-            return super.toString() + " width=" + width;
+            return super.toString() + " width=" + width + ", drawingBounds = " + mDrawingBounds;
         }
     }
 }

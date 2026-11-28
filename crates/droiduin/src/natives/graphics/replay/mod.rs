@@ -47,6 +47,7 @@
 //! `nodes` (render nodes, reorder sections and shadows), `layers` (kept layers); the op
 //! dispatch is here.
 
+mod fake_bold;
 mod layers;
 mod nodes;
 mod paint;
@@ -195,6 +196,8 @@ struct Replayer {
     /// The paint of image ops recorded without one.
     plain: Paint,
     units: Vec<u16>,
+    /// Glyph positions of fake-bold text draws ([`fake_bold::draw`]).
+    bold_pos: RefCell<Vec<Point>>,
     /// Whether the node whose prologue is being replayed is drawn in a reorder section.
     z_section: bool,
     /// Whether a node's prologue is being replayed, and the `LAYER` op it ended with.
@@ -226,6 +229,7 @@ impl Default for Replayer {
             divs: Vec::new(),
             plain: Paint::default(),
             units: Vec::new(),
+            bold_pos: RefCell::new(Vec::new()),
             z_section: false,
             in_prologue: false,
             layer: None,
@@ -586,9 +590,17 @@ impl Replayer {
                     _ => 0.0,
                 };
                 let at = origin + Point::new(dx, 0.0);
-                if let Some(blob) = shaped.blob() {
+                let blob = shaped.blob();
+                let bold = shaped.runs.iter().any(|r| r.font.is_embolden());
+                if blob.is_some() || bold {
                     self.looped(canvas, slot, |p| {
-                        canvas.draw_text_blob(blob, at, p);
+                        if let Some(blob) = blob {
+                            canvas.draw_text_blob(blob, at, p);
+                        }
+                        if bold {
+                            let scratch = &mut self.bold_pos.borrow_mut();
+                            fake_bold::draw_shaped(canvas, &shaped, at, p, scratch);
+                        }
                     });
                 }
                 if slot.decorations != 0 {
@@ -618,13 +630,26 @@ impl Replayer {
                 };
                 let font = text::font(key).ok_or(Bad)?;
                 self.looped(canvas, slot, |p| {
-                    canvas.draw_glyphs_at(
-                        &self.units,
-                        self.points.as_slice(),
-                        Point::default(),
-                        &font,
-                        p,
-                    );
+                    if font.is_embolden() {
+                        let scratch = &mut self.bold_pos.borrow_mut();
+                        fake_bold::draw(
+                            canvas,
+                            &self.units,
+                            &self.points,
+                            Point::default(),
+                            &font,
+                            p,
+                            scratch,
+                        );
+                    } else {
+                        canvas.draw_glyphs_at(
+                            &self.units,
+                            self.points.as_slice(),
+                            Point::default(),
+                            &font,
+                            p,
+                        );
+                    }
                 });
             }
             op::DRAW_IMAGE_RECT => {
