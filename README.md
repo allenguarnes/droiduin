@@ -7,24 +7,41 @@
 
 <p align="center"><b>Run Android apps on Linux as if they were Linux apps.</b></p>
 
-Droiduin takes an Android app (an `.apk` file) and runs it directly on your Linux desktop. Each app gets its own window, its own entry in your app menu, and its own icon in your taskbar. Nothing in between: no virtual machine, no Android system running in the background, no container to start first.
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#what-works-today">What works</a> ·
+  <a href="#limitations">Limitations</a> ·
+  <a href="#using-droiduin">Usage</a> ·
+  <a href="#reporting-a-problem">Report a problem</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
 
-Under the hood, Droiduin converts the app once, when you install it, into something your computer already knows how to run. After that, starting the app is as quick as starting any other desktop program.
+Droiduin takes an Android app (an `.apk` file) and runs it directly on your Linux desktop. Each app gets its own window, its own entry in your app menu and its own icon in your taskbar. There is nothing in between: no virtual machine, no Android system running in the background, no container to start first.
 
-> **Status: early development.** Droiduin runs many real apps today, but it is not finished. Expect missing features and apps that don't start yet. See [What works today](#what-works-today).
+Droiduin converts each app once, when you install it, into something your computer already knows how to run. After that, an app starts as quickly as any other desktop program.
+
+> [!WARNING]
+> **Droiduin is in early development.** It runs many real apps today, but it is not finished:
+>
+> - Expect bugs, missing features and apps that don't start yet.
+> - There are no release packages yet. You build Droiduin from source.
+> - Updates can change how things work. Back up app data you can't afford to lose.
+> - The app sandbox hasn't had an outside security review. Don't rely on it to contain apps you don't trust.
+>
+> Bug reports are very welcome: see [Reporting a problem](#reporting-a-problem).
 
 ## Why Droiduin?
 
-Most ways of running Android apps on Linux run a *whole Android phone* inside your computer, then show its screen in a window. Droiduin doesn't. It rebuilds just the part of Android that apps talk to, and connects it straight to your Linux desktop.
+Most ways to run Android apps on Linux run a *whole Android phone* inside your computer and show its screen in a window. Droiduin doesn't. It rebuilds only the part of Android that apps talk to, and connects it straight to your Linux desktop.
 
-That means an Android app under Droiduin:
+An Android app under Droiduin:
 
-- **opens in a normal window** you can resize (unless you lock its size or shape in the Hub), tile and move between workspaces;
-- **shows up in your app menu** (adaptive icons as rounded squares), opens the file types and links it says it handles, lists its shortcuts as menu actions, and adds the shortcuts it pins ("Add to home screen") as menu entries of their own once you confirm;
-- **uses your desktop's services**: notifications in your notification center, your media keys and media controls, your input method for typing, your screen reader, your dark mode, accent color and font size;
-- **keeps your personal data to itself**: each app runs in a sandbox that hides your home folder and other personal files, and lets it reach only the desktop services it needs. Android's permissions come with an extra answer, **Allow privately**: the app works as if allowed but gets stand-in data you control instead of yours (a place you pick instead of your location, empty contacts and calendar, storage of its own instead of your folders);
+- **opens in a normal window** that you can resize, tile and move between workspaces;
+- **shows up in your app menu**, opens the file types and links it handles, and lists its shortcuts as menu actions;
+- **uses your desktop's services**: notifications, media keys and controls, your input method, your screen reader, your dark mode, accent color and font size;
+- **keeps your personal data to itself**: each app runs in a sandbox that hides your home folder. Android's permissions get an extra answer, **Allow privately**: the app works as if allowed, but gets stand-in data you control (a place you pick instead of your location, empty contacts, storage of its own instead of your folders);
 - **looks as it does on a phone**, because Droiduin draws it with Android's own layout, text and drawing code;
-- **starts fast**, because the app was translated once at install time and the Java runtime keeps a ready-made snapshot of it;
+- **starts fast**, because the app is translated once at install time and the Java runtime keeps a ready-made snapshot of it;
 - **draws with your GPU** (Vulkan, or OpenGL as a fallback);
 - **needs no root, no kernel modules and no system image**.
 
@@ -38,11 +55,171 @@ That means an Android app under Droiduin:
 | Desktop integration | App menu, file types, notifications, media keys, input methods, screen readers, theme, printing | Partial, through Android's bridge | Minimal |
 | Memory when idle | Nothing runs until you open an app | The Android system stays running | The VM stays running |
 | Apps with ARM-only native code | Not supported | Supported with an extra ARM translation layer | Supported |
-| Google Play Services | In part, through microG from the Hub (accounts and license checks; Google sign-in untested) | Possible with extra setup | Supported with Google images |
+| Google Play Services | In part, through microG from the Hub | Possible with extra setup | Supported with Google images |
 
-Waydroid and emulators run *real Android*, so more apps work on them today. Droiduin trades that for apps that feel native and start fast. It is the right tool if the apps you care about are ordinary apps (for example, most open-source apps on F-Droid), and you want them to behave like the rest of your desktop.
+Waydroid and emulators run *real Android*, so more apps work on them today. Droiduin trades that for apps that feel native and start fast. It is the right tool if the apps you care about are ordinary apps (for example, most open-source apps on F-Droid) and you want them to behave like the rest of your desktop.
 
-Other projects, such as Android Translation Layer, share this "no Android system" idea. Droiduin's own spin is to translate apps to standard Java bytecode at install time and run them on the regular OpenJDK runtime, with the rest written in Rust.
+Other projects, such as Android Translation Layer, share the "no Android system" idea. Droiduin's own approach is to translate apps to standard Java bytecode at install time and run them on the regular OpenJDK runtime, with the rest written in Rust.
+
+## Quick start
+
+You need Linux on x86_64 with a Wayland desktop, JDK 25 or newer, Rust and the Android SDK build-tools. See [Requirements](#requirements) for the full list.
+
+```sh
+git clone https://github.com/allenguarnes/droiduin.git
+cd droiduin
+./install.sh                        # builds and installs into ~/.droiduin
+export PATH="$HOME/.droiduin/bin:$PATH"
+droiduin doctor                     # checks that everything is in place
+droiduin install SomeApp.apk        # adds the app to your app menu
+```
+
+Then open the app from your app menu, or open **Droiduin Hub** to install and manage apps without a terminal.
+
+## What works today
+
+- **Real apps.** In our compatibility test of 49 open-source apps from F-Droid, all 49 start and draw their main screen: calculators, note-taking apps, music players, podcast and radio apps, file managers and more. Some larger apps are checked end to end, such as the e-book reader Moon+ Reader Pro.
+- **Android 15 (API level 35)** is the target. Apps built with classic Android views and with Jetpack Compose both run.
+- **Graphics:** GPU drawing, animations, vector graphics, custom fonts, and OpenGL ES and Vulkan games.
+- **Looks like Android:** an app should look exactly as it does on an Android 15 phone of the same size and density. Much of what apps show is AOSP's own code, and text is measured with the fonts Android ships. A difference from Android is treated as a bug.
+- **Windows:** resizable windows with remembered sizes, per-app size modes, a title bar colored to match the app with a Back button, and floating windows for apps that draw over other apps.
+- **Media:** audio playback and recording, audio effects, video playback, and video and audio decoding and encoding through your system's FFmpeg, using your GPU's hardware encoders when they work.
+- **Desktop:** notifications, clipboard, input methods, screen readers, location, dark mode and accent color, file and link handlers, app shortcuts, your desktop's file chooser and print dialog, and the webcam.
+- **Privacy and sandbox:** Android's runtime permissions, managed per app in the Hub, with **Allow privately** as the default answer. Each app runs in a sandbox of its own, with limited access to your files, your desktop and your network.
+- **Installing apps:** single APKs, split APKs and bundle files (`.apkm`, `.apks`, `.xapk`), from the command line, the Hub or an app store running in Droiduin, such as Aurora Store. Signatures are checked as Android checks them.
+- **Apps working together:** apps can use each other's services, content providers, broadcasts and activities, as Android allows. Apps with add-ons (Mihon's extensions, for example) can install them once you allow it.
+- **Web content:** `WebView` through Chromium, in a sandboxed process of its own.
+- **Google Play services:** [microG](https://microg.org), installed from the Hub, with Google accounts and Play license checks.
+- **Text-to-speech:** through your desktop's speech service, or Droiduin's own natural voices (a separate download).
+
+Expand a section below for the details.
+
+<details>
+<summary><b>Windows and title bar</b></summary>
+
+- **Window sizes:** apps open at a default size you choose in the Hub and remember their last size. A default size mode applies to all apps (automatic, resizable, a locked size or a locked ratio), and each app can override it. One button resets every app's own size mode and remembered size. The sizes and ratios offered, and those in the title bar's size menu, are your own editable lists. Screens made for one orientation keep their shape, with bars only when the desktop holds the window at another size (maximized, tiled). Where the desktop holds every window's size (Hyprland), a window you resize by dragging its edge takes the size you drag it to, without bars. An app whose first screen is a small dialog opens in a window of that dialog's size, and in a normal window once it has led to the full app.
+- **Floating windows:** apps that draw over other apps (floating video players, chat heads) get desktop windows of their own that stay open after the app's main window closes. "Display over other apps" is always allowed, since any desktop window can sit over others. Wayland gives apps no way to keep a window on top; your desktop's window menu can.
+- **Starting window:** apps open at once with their splash screen or theme background, as on Android, until their first frame.
+- **Title bar and Back:** Droiduin draws its own title bar on app windows, colored to match the app: a Back button, a size menu (size modes, locked ratios, Rotate, App info) and the window buttons. Back also works with Esc, Alt+Left, the mouse's back button and a two-finger swipe toward the left on a touchpad, each switchable in the Hub. The Hub can also give you your desktop's own title bar instead, or Droiduin's even on desktops that insist on their own (Hyprland, which draws none).
+- **Closing:** closing a window quits the app, as removing it from Android's recents does. An app that doesn't close or stops responding gets a Wait / Force quit prompt.
+
+</details>
+
+<details>
+<summary><b>Graphics and looks</b></summary>
+
+Views draw through render nodes, with Android's shadows and drawing order. Much of what apps show is AOSP's own code: text (TextView, Minikin's line breaking and hyphenation, text selection and its toolbar), toolbars, lists, scroll views, window decorations, dialogs, ripples and Android 12+ toasts. Text is measured as Android measures it, with the fonts Android ships. A test harness compares apps with a stock Android emulator, and a difference it finds is treated as a bug.
+
+OpenGL ES and Vulkan games run through Droiduin's native-code loader.
+
+</details>
+
+<details>
+<summary><b>Media</b></summary>
+
+- Audio playback and recording, through PipeWire.
+- Android's audio effects: equalizer and its presets, bass boost, virtualizer, loudness enhancer, reverb, visualizer.
+- Video and audio decoding and encoding through your system's FFmpeg, with the encoders its build has. Hardware encoders (NVENC, Vulkan Video, VA-API or Intel QSV) are used first when they actually encode on your GPU.
+- MP4, WebM, 3GP and Ogg writing (MediaMuxer, MediaRecorder).
+- Video playback (MediaPlayer, VideoView).
+- xHE-AAC audio through your system's libfdk-aac.
+- Media controls on your desktop.
+
+</details>
+
+<details>
+<summary><b>Desktop integration</b></summary>
+
+- **App menu:** adaptive icons as rounded squares. App shortcuts show as menu actions. Shortcuts an app pins ("Add to home screen") become menu entries of their own once you confirm in a Droiduin dialog; they update and hide as the app changes or disables them, and the app's page in the Hub lists them with a Remove button.
+- **Notifications, clipboard, location** (GeoClue), **dark mode and accent color**.
+- **Input methods:** IBus and Fcitx (not yet in in-app web pages).
+- **Screen readers** through AT-SPI.
+- **File handlers:** an app is offered for its file types only while no other program on your desktop opens them, or when you turn on Open supported files on its page in the Hub. It never becomes your default.
+- **Links:** a link opens in the Droiduin app that accepts its address. A web link opens in an app only if its site confirms that app (Android's App Links) or you chose that app for the site in its Open by default section in the Hub; otherwise it opens in your desktop's program for it. The Hub sets the default for links several apps accept.
+- **Files and folders:** opening and saving files and picking folders go through your desktop's file chooser (Android's document picker). An app keeps access only to what you picked, and the Hub lists it per app with a Remove button.
+- **Printing** through your desktop's print dialog (Android's print APIs, WebView pages included).
+- **Camera:** the PC's webcam through Android's camera APIs (Camera2, which CameraX uses, and the older Camera), reached through your desktop's camera portal. Allowed privately, apps see a placeholder picture instead of your camera.
+- **Network status:** apps see the PC's real connection (Ethernet, Wi-Fi, a VPN, or none when offline) and are told when it changes. Wi-Fi shows as on when the PC has a wireless adapter that isn't switched off. Only apps you allow to use your location see the Wi-Fi network's name. Connections are always reported as unmetered. Apps' network security settings apply as on Android: apps made for Android 9 or later use unencrypted `http://` only where they say so, and their own trusted certificates and pins are enforced (not yet inside in-app web pages).
+- **Per-app languages:** an app can follow the desktop language or use its own, chosen in the app's own language picker (Android 13+) or on its page in the Hub. The choice is kept across restarts and applies right away.
+
+</details>
+
+<details>
+<summary><b>Privacy and sandbox</b></summary>
+
+**Permissions.** Android's runtime permissions are managed in Droiduin Hub per app and per permission. Permission requests, the account chooser and other confirmations (an app installing another app, using an account another app added, or adding a shortcut to your menu) open in a Droiduin window outside the app, so the app can't answer them for you. New requests are allowed privately by default (stand-in data instead of yours); you can choose to be asked each time or to deny them. Taking a permission back stops the app, as on Android.
+
+**Sandbox.** Each app runs in a sandbox of its own. It needs unprivileged user namespaces; where the system turns them off (for example Ubuntu's AppArmor restriction), apps run without it and the Hub says so. A per-app **Full access** switch turns it off.
+
+- *Files:* an app sees only its own files (its installed code read-only, and the code of the add-ons it can see), not your home folder. Apps you allow to use photos, media and files see the folders you share: by default your Downloads, Documents, Pictures, Music and Videos; the Hub lets you pick other folders or none. Their photo, video and music libraries (Android's media store) list what is in those folders, kept current as files change. Apps allowed privately see only their own storage there, and apps you deny see only what they saved themselves. An app can add photos and other files to your folders and change or delete what it added, never your other files. A file you open with an app is passed in on its own.
+- *What apps see of your PC:* Android's own paths (`/storage/emulated/0`, `/data/user/0/<app>`), not where the files are on your PC; an Android-style environment and user name rather than yours; and a machine ID of their own. Their shared storage starts with Android's standard folders (Download, DCIM, Pictures, Music and the others). The rest of the system is read-only to apps, and its logs and your programs' crash dumps are hidden. Apps can't make the system calls Android blocks for apps (mounting, kernel keyrings, `io_uring` and the like). Droiduin's own helpers that read what an app wrote or what an APK contains (drawing icons at install, building an app's startup snapshot, re-encoding album art for your desktop's media controls) run confined too.
+- *Desktop:* an app talks over D-Bus only to the services it uses (notifications, media controls, accessibility, the settings portal; location only when you allow it). Where your desktop supports Wayland security contexts (KDE, wlroots compositors, Hyprland, niri), apps get none of its privileged features (screen capture, typing into other windows, reading the clipboard in the background); elsewhere the Hub warns. Audio and the camera go through PipeWire connections the sandbox restricts: an app plays its own sound, records the microphone only when you allow it (Allow privately records silence), sees your camera only when you allow it, and never reaches other apps' audio, your other devices or their volume.
+- *Network:* apps reach the internet and your local network only with Android's INTERNET permission, and never your PC's own services (its loopback and addresses), only their own and other apps' servers. Raw and other unusual socket types are refused. Apps see only a generic `wlan0` interface and `localhost` as the host name, never your PC's network interfaces, their names or hardware addresses.
+
+**Keys.** Android's app keystore (`AndroidKeyStore`) keeps each app's keys in its own data folder. They aren't backed by secure hardware: the sandbox and file permissions protect them.
+
+**Device identity.** Apps see a Droiduin device by default. For apps that only work on phones they recognize (some app stores, for one), the Hub can present a real phone profile (Google Pixel 9, Samsung Galaxy S24, OnePlus 13) per app, or as the default. It's opt-in and changes only the device name and build details apps read: it doesn't pass Play Integrity or other hardware attestation.
+
+</details>
+
+<details>
+<summary><b>Installing apps and signatures</b></summary>
+
+- **Split APKs:** apps delivered as a base APK plus splits (as Google Play delivers them) install from the command line or from an app store running in Droiduin, such as Aurora Store. Bundle files from APK sites install directly too: `.apkm` (APKMirror), `.apks` (SAI, bundletool) and `.xapk` (APKPure, with its OBB expansion files). Droiduin picks the native code split for x86_64 and every screen density and language split. A bundle with ARM native code only is refused with a message saying so. Older, encrypted `.apkm` files are not supported.
+- **Signatures:** APKs are checked as Android checks them (v1 to v3.1 signatures, key rotation included). An APK whose signature doesn't verify doesn't install, and an update signed by anyone other than the installed app's developer is refused. Unsigned APKs, such as your own test builds, still install, and the Hub warns that nothing proves who made them.
+- **Overriding a refusal, for one install only:**
+  - install a file whose signature doesn't verify (say, a modded APK) **as unsigned**, so it claims no developer's identity, updates or permissions (`droiduin install --as-unsigned`);
+  - **replace** an app with an update signed by someone else and keep its data, accounts and permissions, which a look-alike app could steal (`droiduin install --replace-signers`).
+
+  In the Hub, each takes a risk notice and a second, final confirmation. Apps installing other apps (an app store) never get these overrides, and only the Hub's Components page installs microG's packages.
+
+</details>
+
+<details>
+<summary><b>Apps working together and add-ons</b></summary>
+
+- **Add-ons:** an app can read APK files and install packages through Android's PackageInstaller once you turn on its **Install other apps** switch in the Hub (Mihon's source extensions, for example). The first time it installs a new package Droiduin asks you; updates of what it installed don't ask. Add-ons get no menu entry, and apps see other installed apps only as Android 11+ allows. An app can open another installed app it sees (an app store's **Open** button), and uninstall the apps it installed after you confirm.
+- **Between apps:** an app can use another installed app's exported services (bind, start, stop), broadcast receivers (including ordered broadcasts), content providers (queries, changes and files, with their permissions and the access an app grants to a single item) and activities with results, and send the other app's `PendingIntent`s, as Android allows between apps.
+- **Background work:** an app that isn't running starts in the background, without a window, for what another app asks of it, and ends again once it has nothing left to do. As on Android 8 and later, the services an app started for itself stop a minute after it's no longer in use, unless it shows an ongoing notification (a music player, a download).
+- **Updates:** `./install.sh` restarts Droiduin's background processes and the apps running only in the background, so they pick up the update. Apps you have open keep running and are listed to restart.
+
+</details>
+
+<details>
+<summary><b>Google Play services (microG)</b></summary>
+
+Droiduin Hub's **Components** page downloads and installs [microG](https://microg.org)'s Services and Companion, free stand-ins for Google Play services and the Play Store. They come from microG's own releases, checked against their pinned checksums and microG's signing certificate. A notice first explains what microG is, and that it registers your computer with Google only if you turn on the Google device check afterwards.
+
+- **Finding microG:** apps that look for Google Play services find it, even apps that don't declare it in their manifest's `<queries>`, as on a phone. Droiduin shows them Google's signature for this microG only (as Android ROMs with signature spoofing do), never for another package or another copy. Only the Hub can install packages under these names.
+- **What runs:** microG's settings and Self-Check open (signature spoofing and both packages pass). Apps reach microG's services through Google's client protocol, with microG started in the background when an app binds it, and read its Gservices settings. Apps can use Android's `com.android.location.provider` library (microG requires it), but the location providers they make with it don't feed other apps' locations: apps get theirs from your desktop.
+- **Accounts:** apps share accounts through Droiduin's account manager, as on Android. It keeps passwords and tokens in your desktop's keyring (GNOME Keyring, KDE Wallet or KeePassXC; a file only you can read when there is none). While microG is installed, the Hub has a **Google Play services** page (also reached from microG's entry on the Components page) with your Google accounts, Remove and Add account (microG's own sign-in screen).
+- **Google device check:** a switch on that page, off by default. Turning it on turns on microG's DroidGuard and SafetyNet (microG then downloads and runs Google's device-checking code when an app asks for a check) and its device registration (microG registers your computer with Google as a device, at once and from then on, and gets an Android ID). Turning it off turns all of that off again. Apps such as YouTube ask for this check to keep playing. `droiduin microg device-check on|off` does the same from a terminal.
+- **Tested only against a local stand-in for Google:** signing in, Play license checks (through microG's Companion) and the device check. Whether Google's own servers accept them, and whether YouTube then keeps playing, is not confirmed yet.
+- **Not done yet:** Google Sign-In in other apps, push messages, location and maps through microG.
+
+</details>
+
+<details>
+<summary><b>Text-to-speech</b></summary>
+
+Android's `TextToSpeech` speaks through your desktop's speech service (speech-dispatcher), shown to apps as the engine "Droiduin System voices" with that service's voices. It supports queued sentences, stopping, speech rate, pitch, volume and voice choice, and the per-sentence and per-word progress e-book readers use to follow along. It needs speech-dispatcher running (most desktops start it on demand); without it apps see no engine. It can't save speech to a file, since your desktop's service plays the sound itself.
+
+A second engine, "Droiduin Natural voices" (Kokoro-82M: 28 English voices, American and British, run on your CPU from a separate download of about 200 MB), plays in the app itself. It can also save speech to a file and follows the app's volume; Droiduin shifts its pitch, which the model can't. Download, update and remove it on Droiduin Hub's **Components** page. The **Speech** page's "Get Natural voices" takes you there, and so do apps that ask to install voice data.
+
+On the **Speech** page you choose the default engine and the voice, speech rate and pitch apps get when they don't set their own (as Android's text-to-speech settings do), with a button to listen to them. Natural voices appear there once downloaded. Apps that open Android's text-to-speech settings land on that page.
+
+</details>
+
+## Limitations
+
+Not supported, yet or by design:
+
+- **Apps whose native code exists only for ARM.** Droiduin runs native code for x86_64 only and doesn't translate ARM code. Installing such an app is refused with a message saying so, as Android refuses it, whether from the command line, the Hub or an app store.
+- **Google Play services features that need Google's servers:** Google Sign-In in apps, Firebase push messages, Google Maps and location aren't done yet. Signing in to Google through microG and Play license checks are done but untested against Google's real servers.
+- **Play Integrity and SafetyNet** checks aren't expected to pass. microG's Google device check can be turned on in the Hub, but it is untested against Google's servers.
+- **DRM-protected video.**
+- **X11 sessions.** Droiduin needs a Wayland desktop.
+- **ARM64 Linux** and other non-x86_64 hosts. They are planned, but not a priority yet.
 
 ## How it works
 
@@ -85,65 +262,28 @@ flowchart TB
     natives --> wl & gpu & snd & dbus
 ```
 
-In plain words:
-
 1. **Install.** Android apps are written for Android's own virtual machine. Droiduin's translator rewrites the app's code into standard Java bytecode, once, and saves the result. It also unpacks the app's resources and icons and adds the app to your desktop's menu.
-2. **Run.** Droiduin starts the regular OpenJDK Java runtime, loads the translated app, and loads Droiduin's own version of Android's framework, the `android.*` APIs every app is built on. A ready-made startup snapshot of Java and the framework, shared by all apps, makes the first start quick; one of the app itself, recorded on its second run and built in the background after it closes, makes later starts quicker.
-3. **Draw, listen, play.** When the app draws a button, plays a sound or shows a notification, the framework hands the work to Droiduin's runtime, written in Rust. The runtime draws with Skia (the same graphics engine Android and Chrome use) on your GPU, opens Wayland windows, reads your keyboard, mouse and touch input, plays audio through PipeWire, decodes and encodes video with your system's FFmpeg, and talks to your desktop's services over D-Bus.
+2. **Run.** Droiduin starts the regular OpenJDK Java runtime, loads the translated app, and loads Droiduin's own version of Android's framework, the `android.*` APIs every app is built on. A ready-made startup snapshot of Java and the framework, shared by all apps, makes the first start quick. A snapshot of the app itself, recorded on its second run and built in the background after it closes, makes later starts quicker.
+3. **Draw, listen, play.** When the app draws a button, plays a sound or shows a notification, the framework hands the work to Droiduin's runtime, written in Rust. The runtime draws with Skia (the graphics engine Android and Chrome use) on your GPU, opens Wayland windows, reads your keyboard, mouse and touch input, plays audio through PipeWire, decodes and encodes video with your system's FFmpeg, and talks to your desktop's services over D-Bus.
 4. **Native code.** Many apps ship parts written in C or C++. Droiduin has its own loader that runs these x86_64 libraries directly, translating Android's C library calls to Linux's.
 5. **Web pages.** Apps that show web content get a real Chromium engine (CEF), kept in its own sandboxed process so a crash there can't take the app down. The Hub downloads it and keeps it up to date.
-6. **Apps together.** When one app calls on another (a share, a service, an account), the call goes through a small Droiduin system service, started when needed, which plays Android's activity manager and account manager and checks what each app may do.
-
-## What works today
-
-- **Real apps:** in our compatibility test of 49 open-source apps from F-Droid, all 49 start and draw their main screen. Calculators, note-taking apps, music players, podcast and radio apps, file managers and more. Some apps are also checked end to end, such as the e-book reader Moon+ Reader Pro: its shelf with book covers, and opening and paging through a book.
-- **Android 15 (API level 35)** is the target. Apps built with classic Android views and with Jetpack Compose both run.
-- **Graphics:** GPU drawing, animations, vector graphics, custom fonts, OpenGL ES and Vulkan games through the native-code loader.
-- **Looks like Android:** an app should look exactly as it does on an Android 15 phone of the same size and density. Views draw through render nodes, with Android's shadows and drawing order, and much of what apps show is AOSP's own code: text (TextView, Minikin's line breaking and hyphenation, text selection and its toolbar), toolbars, lists, scroll views, window decorations, dialogs, ripples and Android 12+ toasts. Text is measured as Android measures it, with the fonts Android ships. A test harness compares apps with a stock Android emulator; a difference it finds is treated as a bug.
-- **Window sizes:** apps open at a default size you choose in the Hub and remember their last size. A default size mode applies to all apps (automatic, resizable, a locked size or a locked ratio), and each app can override it. One button resets every app's own size mode and remembered size. The sizes and ratios offered, and those in the title bar's size menu, are your own editable lists. Screens made for one orientation keep their shape, with bars only when the desktop holds the window at another size (maximized, tiled). Where the desktop holds every window's size (Hyprland), a window you resize by dragging its edge takes the size you drag it to, without bars. An app whose first screen is a small dialog opens in a window of that dialog's size, and in a normal window once it has led to the full app.
-- **Floating windows:** apps that draw over other apps (floating video players, chat heads) get desktop windows of their own that stay open after the app's main window closes. "Display over other apps" is always allowed, since any desktop window can sit over others. Wayland gives apps no way to keep a window on top; your desktop's window menu can.
-- **Starting window:** apps open at once with their splash screen or theme background, as on Android, until their first frame.
-- **Title bar and Back:** Droiduin draws its own title bar on app windows, colored to match the app: a Back button, a size menu (size modes, locked ratios, Rotate, App info) and the window buttons. Back also works with Esc, Alt+Left, the mouse's back button and a two-finger swipe toward the left on a touchpad, each switchable in the Hub, which can also give you your desktop's own title bar instead, or Droiduin's even on desktops that insist on their own (Hyprland, which draws none). Closing a window quits the app, as removing it from Android's recents does; an app that doesn't close or stops responding gets a Wait / Force quit prompt.
-- **Media:** audio playback and recording, Android's audio effects (equalizer and its presets, bass boost, virtualizer, loudness enhancer, reverb, visualizer), video and audio decoding and encoding through your system's FFmpeg (the encoders its build has, with hardware ones (NVENC, Vulkan Video, VA-API or Intel QSV) used first when they actually encode on your GPU), MP4, WebM, 3GP and Ogg writing (MediaMuxer, MediaRecorder), video playback (MediaPlayer, VideoView), xHE-AAC audio through your system's libfdk-aac, media controls on your desktop.
-- **Desktop:** notifications, clipboard, input methods (IBus, Fcitx; not yet in in-app web pages), screen readers (AT-SPI), location (GeoClue), dark mode and accent color sync, file and link handlers (an app is offered for its file types only while no other program on your desktop opens them, or when you turn on Open supported files on its page in the Hub; it never becomes your default), including links between apps (a link opens in the Droiduin app that accepts its address, a web link only in an app its site confirms (Android's App Links) or that you chose for that site in the app's Open by default section in the Hub, or else in your desktop's program for it), with the default for links several apps accept chosen in the Hub; app shortcuts, and shortcuts an app pins ("Add to home screen"), which Droiduin asks you about in a dialog of its own and adds to your app menu as entries of their own, updated and hidden as the app changes or disables them, and listed on the app's page in the Hub with a Remove button; opening and saving files and picking folders through your desktop's file chooser (Android's document picker), where an app keeps only what you picked and the Hub lists it per app with a Remove button; printing through your desktop's print dialog (Android's print APIs, WebView pages included).
-- **Camera:** the PC's webcam through Android's camera APIs (Camera2, which CameraX uses, and the older Camera), reached through your desktop's camera portal. Allowed privately, apps see a placeholder picture instead of your camera.
-- **Keys:** Android's app keystore (`AndroidKeyStore`) keeps each app's keys in its own data folder. They aren't backed by secure hardware: the sandbox and file permissions protect them.
-- **Network:** apps see the PC's real connection (Ethernet, Wi-Fi, a VPN, or none when offline) and are told when it changes. Wi-Fi shows as on when the PC has a wireless adapter that isn't switched off. Only apps you allow to use your location see the Wi-Fi network's name. Connections are always reported as unmetered. Apps' network security settings apply as on Android: apps made for Android 9 or later use unencrypted `http://` only where they say so, and their own trusted certificates and pins are enforced (not yet inside in-app web pages).
-- **Privacy:** Android's runtime permissions, managed in Droiduin Hub per app and per permission. Permission requests, the account chooser and other confirmations (an app installing another app, using an account another app added, or adding a shortcut to your menu) open in a Droiduin window outside the app, so the app can't answer them for you. New requests are allowed privately by default (stand-in data instead of yours); you can choose to be asked each time or to deny them. Taking a permission back stops the app, as on Android.
-- **Sandbox:** each app runs in a sandbox of its own. It needs unprivileged user namespaces; where the system turns them off (for example Ubuntu's AppArmor restriction), apps run without it and the Hub says so. A per-app **Full access** switch turns it off.
-  - *Files:* an app sees only its own files (its installed code read-only, and the code of the add-ons it can see), not your home folder. Apps you allow to use photos, media and files see the folders you share, by default your Downloads, Documents, Pictures, Music and Videos; the Hub lets you pick other folders or none. Their photo, video and music libraries (Android's media store) list what is in those folders, kept current as files change; apps allowed privately see only their own storage there, and apps you deny see only what they saved themselves. An app can add photos and other files to your folders and change or delete what it added, never your other files. A file you open with an app is passed in on its own.
-  - *What apps see of your PC:* Android's own paths (`/storage/emulated/0`, `/data/user/0/<app>`), not where the files are on your PC, an Android-style environment and user name rather than yours, and a machine ID of their own; their shared storage starts with Android's standard folders (Download, DCIM, Pictures, Music and the others). The rest of the system is read-only to apps, and its logs and your programs' crash dumps are hidden. Apps can't make the system calls Android blocks for apps (mounting, kernel keyrings, `io_uring` and the like). Droiduin's own helpers that read what an app wrote or what an APK contains (drawing icons at install, building an app's startup snapshot, re-encoding album art for your desktop's media controls) run confined too.
-  - *Desktop:* an app talks over D-Bus only to the services it uses (notifications, media controls, accessibility, the settings portal; location only when you allow it). Where your desktop supports Wayland security contexts (KDE, wlroots compositors, Hyprland, niri), apps get none of its privileged features (screen capture, typing into other windows, reading the clipboard in the background); elsewhere the Hub warns. Audio and the camera go through PipeWire connections the sandbox restricts: an app plays its own sound, records the microphone only when you allow it (Allow privately records silence), sees your camera only when you allow it, and never reaches other apps' audio, your other devices or their volume.
-  - *Network:* apps reach the internet and your local network only with Android's INTERNET permission, and never your PC's own services (its loopback and addresses), only their own and other apps' servers. Raw and other unusual socket types are refused, and apps see only a generic `wlan0` interface and `localhost` as the host name, never your PC's network interfaces, their names or hardware addresses.
-- **Signatures:** APKs are checked as Android checks them (v1 to v3.1 signatures, key rotation included). An APK whose signature doesn't verify doesn't install, and an update signed by anyone other than the installed app's developer is refused. Unsigned APKs, such as your own test builds, still install, and the Hub warns that nothing proves who made them. You can override the two refusals for one install, never for all: install a file whose signature doesn't verify (say, a modded APK) **as unsigned**, so it claims no developer's identity, updates or permissions (`droiduin install --as-unsigned`); or **replace** an app with an update signed by someone else and keep its data, accounts and permissions, which a look-alike app could steal (`droiduin install --replace-signers`). In the Hub, each takes a risk notice and a second, final confirmation. Apps installing other apps (an app store) never get these overrides, and only the Hub's Components page installs microG's packages.
-- **Split APKs:** apps delivered as a base APK plus splits (as Google Play delivers them) install from the command line or from an app store running in Droiduin, such as Aurora Store. Bundle files from APK sites install directly too: `.apkm` (APKMirror), `.apks` (SAI, bundletool) and `.xapk` (APKPure, with its OBB expansion files). Droiduin picks the native code split for x86_64 and every screen density and language split; a bundle with ARM native code only is refused with a message saying so. Older, encrypted `.apkm` files are not supported.
-- **Device identity:** apps see a Droiduin device by default. For apps that only work on phones they recognize (some app stores, for one), the Hub can present a real phone profile (Google Pixel 9, Samsung Galaxy S24, OnePlus 13) per app, or as the default. It's opt-in and changes only the device name and build details apps read: it doesn't pass Play Integrity or other hardware attestation.
-- **Per-app languages:** an app can follow the desktop language or use its own, chosen in the app's own language picker (Android 13+) or on its page in the Hub; the choice is kept across restarts and applies right away.
-- **Apps with add-ons:** an app can read APK files and install packages through Android's PackageInstaller once you turn on its **Install other apps** switch in the Hub (Mihon's source extensions, for example); the first time it installs a new package Droiduin asks you, while updates of what it installed don't. Add-ons get no menu entry, and apps see other installed apps only as Android 11+ allows. An app can open another installed app it sees (an app store's **Open** button), and uninstall the apps it installed after you confirm.
-- **Apps working together:** an app can use another installed app's exported services (bind, start, stop), broadcast receivers (including ordered broadcasts), content providers (queries, changes and files, with their permissions and the access an app grants to a single item) and activities with results, and send the other app's `PendingIntent`s, as Android allows between apps. An app that isn't running starts in the background, without a window, for what another app asks of it, and ends again once it has nothing left to do; as on Android 8 and later, the services an app started for itself stop a minute after it's no longer in use, unless it shows an ongoing notification (a music player, a download). `./install.sh` restarts Droiduin's background processes and the apps running only in the background, so they pick up the update; apps you have open keep running and are listed to restart.
-- **Web content:** `WebView` through Chromium, with a sandbox and a JavaScript bridge.
-- **Google Play services (microG):** Droiduin Hub's **Components** page downloads and installs [microG](https://microg.org)'s Services and Companion, free stand-ins for Google Play services and the Play Store, from microG's own releases, checked against their pinned checksums and microG's signing certificate; a notice first explains what microG is and that it registers your computer with Google only if you turn on the Google device check afterwards. Apps that look for Google Play services find it, even apps that don't declare it in their manifest's `<queries>`, as on a phone: Droiduin shows them Google's signature for this microG only (as Android ROMs with signature spoofing do), never for another package or another copy. Only the Hub can install packages under these names. Apps can use Android's `com.android.location.provider` library (microG requires it), but the location providers they make with it don't feed other apps' locations: apps get theirs from your desktop. microG runs: its settings and Self-Check open (signature spoofing and both packages pass), and apps reach microG's services through Google's client protocol, with microG started in the background when an app binds it, and read its Gservices settings. Accounts work as on Android: apps share them through Droiduin's account manager, which keeps passwords and tokens in your desktop's keyring (GNOME Keyring, KDE Wallet or KeePassXC; a file only you can read when there is none). While microG is installed, the Hub has a **Google Play services** page (also reached from microG's entry on the Components page) with your Google accounts, with Remove and Add account (microG's own sign-in screen), and the **Google device check** switch, off by default. Turning it on turns on microG's DroidGuard and SafetyNet (microG then downloads and runs Google's device-checking code when an app asks for a check) and its device registration (microG registers your computer with Google as a device, at once and from then on, and gets an Android ID); turning it off turns all of that off again. Apps such as YouTube ask for this check to keep playing. microG makes the change itself (`droiduin microg device-check on|off` does the same from a terminal). It is tested only against a local stand-in for Google: whether Google's servers accept the registration and the check, and whether YouTube then keeps playing, is not confirmed yet. Play license checks go through microG's Companion. Signing in and license checks are tested only against a local stand-in for Google, not Google's own sign-in page; Google Sign-In in other apps, push messages, location and maps through microG are not done yet.
-- **Text-to-speech:** Android's `TextToSpeech` speaks through your desktop's speech service (speech-dispatcher), shown to apps as the engine "Droiduin System voices" with that service's voices: queued sentences, stopping, speech rate, pitch, volume and voice choice, and the per-sentence and per-word progress e-book readers use to follow along. It needs speech-dispatcher running (most desktops start it on demand); without it apps see no engine. Saving speech to a file isn't possible with it, since your desktop's service plays the sound itself. A second engine, "Droiduin Natural voices" (Kokoro-82M: 28 English voices, American and British, run on your CPU from a separate download of about 200 MB), plays in the app itself, so it can also save speech to a file and follows the app's volume; Droiduin shifts its pitch, which the model can't. Download it from Droiduin Hub's **Components** page, which also updates and removes it (the **Speech** page's "Get Natural voices" takes you there, and apps that ask to install voice data land there too). On the **Speech** page you choose the default engine and the voice, speech rate and pitch apps get when they don't set their own (as Android's text-to-speech settings do), with a button to listen to them; Natural voices appear there once downloaded. Apps that open Android's text-to-speech settings land on that page.
-
-**Not supported (yet or by design):**
-
-- Apps whose native code exists only for ARM. Droiduin runs native code for x86_64 only, and it doesn't translate ARM code. Installing such an app is refused with a message saying so, as Android refuses it, whether from the command line, the Hub or an app store.
-- Google Play services' features that need Google's servers (Google Sign-In in apps, Firebase push messages, Google Maps, location): microG installs from the Hub and apps reach it, but these aren't done yet. Signing in to Google through microG and Play license checks are done but untested against Google's real servers. Play Integrity and SafetyNet checks aren't expected to pass, with microG or later: microG's Google device check (DroidGuard, SafetyNet and device registration) can be turned on in the Hub and is off by default, but it is untested against Google's servers.
-- DRM-protected video.
-- Non-Wayland sessions (X11).
+6. **Apps together.** When one app calls on another (a share, a service, an account), the call goes through a small Droiduin system service, started when needed. It plays Android's activity manager and account manager and checks what each app may do.
 
 ## Building from source
 
-Droiduin doesn't have release packages yet. Building from source is the way to install it today, and it will stay the way to get the newest, bleeding-edge version.
+Droiduin doesn't have release packages yet. Building from source is the way to install it today, and it will stay the way to get the newest version.
 
 ### Requirements
 
-- Linux on **x86_64** (64-bit Intel or AMD), with a **Wayland** desktop (GNOME, KDE Plasma, Sway, Hyprland, ...). Droiduin is developed and tested on x86_64 only. Other architectures, such as ARM64 Linux, are planned but not a priority yet.
-- **JDK 25** or newer, with `javac` and `java` on your `PATH`. Droiduin runs apps on the JDK that `JAVA_HOME` names, else the one of `java` on your `PATH`; apps started from the app menu look it up the same way, so set it for your whole desktop session, not only in a terminal.
+- Linux on **x86_64** (64-bit Intel or AMD), with a **Wayland** desktop (GNOME, KDE Plasma, Sway, Hyprland, ...). Droiduin is developed and tested on x86_64 only.
+- **JDK 25** or newer, with `javac` and `java` on your `PATH`. Droiduin runs apps on the JDK that `JAVA_HOME` names, else the one of `java` on your `PATH`. Apps started from the app menu look it up the same way, so set it for your whole desktop session, not only in a terminal.
 - **Rust**, stable, through [rustup](https://rustup.rs).
 - **Android SDK build-tools 36.0.0**, for the `aapt2` tool that builds Android's system resources. The build looks in `~/Android/Sdk/build-tools/36.0.0/`; set `ANDROID_HOME` (or `AAPT2`) if yours is elsewhere. You can get it with Android Studio or the command-line `sdkmanager "build-tools;36.0.0"`.
 - **Python 3**, to compile Android's hyphenation patterns at build time (without it, text hyphenates only at soft hyphens).
-- Optional: **FFmpeg** 7 or newer (libavcodec 61, 62 or 63) for audio and video, **libfdk-aac** 2 or newer for xHE-AAC audio (used by Instagram reels; most desktops have it as a PipeWire dependency), and **PipeWire** for sound.
+- Optional, but most apps want them:
+  - **PipeWire**, for sound;
+  - **FFmpeg** 7 or newer (libavcodec 61, 62 or 63), for audio and video;
+  - **libfdk-aac** 2 or newer, for xHE-AAC audio (used by Instagram reels; most desktops have it as a PipeWire dependency).
 
 ### Build and install
 
@@ -157,9 +297,20 @@ It builds Droiduin, installs it into `~/.droiduin`, and adds Droiduin Hub to you
 
 The first build downloads Android's API files, resources, fonts and hyphenation patterns from `android.googlesource.com` and caches them, so it needs a network connection.
 
-To update, pull the latest changes and run `./install.sh` again. It replaces the old installation in place; your installed apps and their data stay.
+### Updating
+
+Pull the latest changes and run `./install.sh` again:
+
+```sh
+git pull
+./install.sh
+```
+
+It replaces the old installation in place. Your installed apps and their data stay.
 
 ## Using Droiduin
+
+### From the command line
 
 ```sh
 droiduin install SomeApp.apk     # translate the app and add it to your app menu
@@ -167,20 +318,40 @@ droiduin install base.apk split_config.xxhdpi.apk  # an app delivered as split A
 droiduin install SomeApp.apkm    # a bundle (.apkm, .apks, .xapk) of an app's APKs
 droiduin run com.example.someapp # or just open it from your app menu
 droiduin list                    # installed apps
-droiduin uninstall com.example.someapp
 droiduin stop com.example.someapp   # end a running app, even one that hangs
+droiduin uninstall com.example.someapp   # add --keep-data to keep its data
 droiduin accounts                # accounts apps added (type and name); `accounts remove <type> <name>`
 droiduin microg device-check     # microG's Google device check: prints on or off; `device-check on|off` sets it
 droiduin doctor                  # check the installation; `doctor --fix` repairs what it can
 ```
 
-If something doesn't work, start with `droiduin doctor`: it checks your system (JDK, Wayland, FFmpeg, PipeWire, the sandbox, the keyring), the installation, the Hub's components and your installed apps, and says what to do about each problem; `--fix` repairs what Droiduin can rebuild by itself, such as outdated menu entries and stale caches, and never deletes app data.
+### Droiduin Hub
 
-Or open **Droiduin Hub** from your app menu to install apps (double-click an `.apk`, `.apkm`, `.apks` or `.xapk` works too; the Hub first shows what you're installing, its version, whether it updates an installed app, its permissions and a warning for an unsigned or tampered file or one signed by a different developer than the installed app, and installs only once you confirm), launch and force stop them (the Hub shows when an app is launching, running or has crashed, with the reason and its log), sort, filter and view them as a list or grid, see what they use on the **Monitor** page (CPU, memory and threads per app and per process with a one-minute graph, and storage with Clear cache, for all apps or only the running ones; measured only while the page is open), manage them and their permissions (allow, allow privately, don't allow) and, under an app's **Advanced** section, raise its memory limit (512 MB by default, as Android gives apps that ask for a large heap), choose what new permission requests get and the custom location that apps allowed privately see, change Android settings such as dark mode and font size, set app window sizes, the title bar and the Back shortcuts, choose text-to-speech voices, and download, update and remove the parts some apps need from one **Components** page (the WebView engine, the Natural voices and Google Play services through microG, which then gets a page of its own for your Google accounts and its Google device check), and see on the **Diagnostics** page what `droiduin doctor` finds, with a **Fix problems** button for what it can repair and a link to the Components page for a missing component. The Hub follows your dark mode and accent color itself, tinting its whole window with the accent unless you turn that off on its **Appearance** page.
+Open **Droiduin Hub** from your app menu. Double-clicking an `.apk`, `.apkm`, `.apks` or `.xapk` file opens it too. In the Hub you can:
+
+- **install apps:** the Hub first shows what you're installing, its version, whether it updates an installed app, its permissions, and a warning for an unsigned or tampered file or one signed by a different developer than the installed app. It installs only once you confirm;
+- **launch and force stop apps:** the Hub shows when an app is launching, running or has crashed, with the reason and its log. Sort, filter and view apps as a list or grid;
+- **manage each app:** its permissions (allow, allow privately, don't allow), and under **Advanced**, its memory limit (512 MB by default, as Android gives apps that ask for a large heap), what new permission requests get, and the custom location that apps allowed privately see;
+- **watch resources** on the **Monitor** page: CPU, memory and threads per app and per process with a one-minute graph, and storage with Clear cache, for all apps or only the running ones (measured only while the page is open);
+- **change settings:** Android settings such as dark mode and font size, app window sizes, the title bar, the Back shortcuts and text-to-speech voices;
+- **download extra components** on the **Components** page: the WebView engine, the Natural voices and Google Play services through microG (which then gets a page of its own for your Google accounts and its Google device check). Downloads, updates and removal all happen there;
+- **check the installation** on the **Diagnostics** page: it shows what `droiduin doctor` finds, with a **Fix problems** button for what it can repair and a link to the Components page for a missing component.
+
+The Hub follows your dark mode and accent color, tinting its whole window with the accent unless you turn that off on its **Appearance** page.
+
+### Where Droiduin keeps things
 
 Everything Droiduin stores lives in `~/.droiduin`, apart from the menu entries and icons it adds to `~/.local/share`.
 
-If an app misbehaves or closes, its log is in `~/.droiduin/log/<package>.log` (the two runs before in `<package>.log.1` and `.log.2`; nothing older than a week), readable only by you. Like Android's logcat, which stays in memory, the log keeps little by default: the app's warnings and errors, Droiduin's start and exit lines, and when the app crashes or stops responding, the lines of every level that led up to it. Passwords and sign-in tokens (authorization headers and cookies, Google and OAuth tokens, fields named like `password` or `token`) are blanked out before anything is written, and so is the name part of email addresses. An app's logs are deleted when you uninstall it or clear its data. Before you report a problem, turn on **Full logs** in the Hub, for one app (its page, **Advanced**) or for all (Developer page), or run the app with `droiduin run --log --verbose <package>`, reproduce the problem, and attach that log: it keeps every line the app logs and adds Droiduin's own diagnostics (windows, input, frame timings, WebView page loads). Full logs turn themselves off after a day.
+## Reporting a problem
+
+1. **Run `droiduin doctor`.** It checks your system (JDK, Wayland, FFmpeg, PipeWire, the sandbox, the keyring), the installation, the Hub's components and your installed apps, and says what to do about each problem. `droiduin doctor --fix` repairs what Droiduin can rebuild by itself, such as outdated menu entries and stale caches. It never deletes app data.
+2. **Turn on full logs.** In the Hub, turn on **Full logs** for one app (its page, **Advanced**) or for all apps (Developer page). Or run the app with `droiduin run --log --verbose <package>`. Full logs turn themselves off after a day.
+3. **Reproduce the problem**, then attach the app's log, `~/.droiduin/log/<package>.log`, to your report, together with the app's name and version and your Linux distribution and desktop.
+
+About the logs: the two runs before the latest are in `<package>.log.1` and `.log.2`, and nothing older than a week is kept. Only you can read them. Like Android's logcat, the log keeps little by default: the app's warnings and errors, Droiduin's start and exit lines and, when the app crashes or stops responding, the lines of every level that led up to it. Full logs keep every line the app logs and add Droiduin's own diagnostics (windows, input, frame timings, WebView page loads).
+
+Passwords and sign-in tokens (authorization headers and cookies, Google and OAuth tokens, fields named like `password` or `token`) are blanked out before anything is written, and so is the name part of email addresses. Still, read a log before you share it. An app's logs are deleted when you uninstall it or clear its data.
 
 ## Contributing
 
