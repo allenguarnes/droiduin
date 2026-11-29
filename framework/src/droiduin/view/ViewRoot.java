@@ -20,7 +20,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 
 /**
- * The top of a window's view hierarchy (AOSP {@code ViewRootImpl}): the parent of the
+ * The top of a window's view hierarchy (AOSP {@code ViewRootImpl}, which it extends): the parent of the
  * window's root view, it schedules traversals on the {@link Frames} clock and runs
  * measure (EXACTLY the window size), layout and draw. Focus changes in the window and of the
  * window go to the input method manager, which serves the focused editor. Frames are drawn into the canvas of
@@ -69,7 +69,7 @@ import java.util.HashSet;
  * window bounds) is logged after the first layout; with {@code 2}, also each TextView's text
  * (quoted) and each Checkable's state ({@code checked} or {@code unchecked}).
  */
-public final class ViewRoot implements ViewParent {
+public final class ViewRoot extends android.view.ViewRootImpl {
     private static final String TAG = "ViewRoot";
     private static final String DUMP_VIEWS_LEVEL = System.getProperty("droiduin.dump_views");
     private static final boolean DUMP_VIEWS =
@@ -78,7 +78,6 @@ public final class ViewRoot implements ViewParent {
     private static boolean sLoggedNoSink;
     private static final HashSet<String> sLoggedUnsupported = new HashSet<>();
 
-    private final View mView;
     private final AttachInfo mAttachInfo;
     /** A view asked for the current gesture's motions unbatched ({@link #dispatchTouch}). */
     private boolean mUnbufferedGesture;
@@ -187,7 +186,7 @@ public final class ViewRoot implements ViewParent {
 
     /** A root for {@code view}, sized {@code width} x {@code height} px until told otherwise. */
     public ViewRoot(View view, int width, int height) {
-        mView = view;
+        super(view);
         mWidth = width;
         mHeight = height;
         mAttachInfo = new AttachInfo(this, new Handler(Looper.myLooper()), view);
@@ -342,10 +341,6 @@ public final class ViewRoot implements ViewParent {
             below.setWindowSize(mWidth, mHeight);
         }
         invalidate();
-    }
-
-    public View getView() {
-        return mView;
     }
 
     public int getWidth() {

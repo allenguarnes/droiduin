@@ -33,7 +33,8 @@ import android.widget.TextView;
  * subclass, a KeyEvent through a Parcel, and dirty state, the transparent region, content
  * sensitivity, scroll bar drawables and the root surface control (none),
  * invalidation reaching each ancestor's onDescendantInvalidated (Compose's AndroidView
- * holders re-record their layer there), WindowManagerGlobal's mViews swapped for a spy, and
+ * holders re-record their layer there), WindowManagerGlobal's mViews swapped for a spy, the
+ * hidden ViewRootImpl as the decor view's parent (reached by a parent walk, getView), and
  * a disappearing view moved into an overlay, padding in RTL compatibility mode (the app
  * doesn't declare supportsRtl: explicit left/right padding beats start/end), and accessibility
  * node bounds clipped to the ancestors, with a view they hide entirely not visible to the user
@@ -69,6 +70,7 @@ final class ViewMembersCheck {
         windowSurface(a);
         descendantInvalidated(a);
         rootViewsSpy(a);
+        windowRoot(a);
         overlayMove(a);
         rtlPadding(a);
         clippedNodes(a);
@@ -669,6 +671,29 @@ final class ViewMembersCheck {
             Log.d(TAG, "rootViews windows=" + !views.isEmpty() + " heard=" + heard);
         } catch (ReflectiveOperationException e) {
             Log.d(TAG, "rootViews " + e);
+        }
+    }
+
+    /**
+     * The decor view's parent is the hidden android.view.ViewRootImpl, as on Android: Instagram
+     * walks a view's parents until one is a ViewRootImpl and casts every other one to View.
+     * Its hidden getView() answers the decor view.
+     */
+    private static void windowRoot(MainActivity a) {
+        try {
+            Class<?> rootImpl = Class.forName("android.view.ViewRootImpl");
+            View decor = a.getWindow().getDecorView();
+            android.view.ViewParent p = a.findViewById(R.id.w1).getParent();
+            int depth = 1;
+            while (!rootImpl.isInstance(p)) {
+                p = ((View) p).getParent();
+                depth++;
+            }
+            Object view = rootImpl.getMethod("getView").invoke(p);
+            Log.d(TAG, "windowRoot decorParent=" + (p == decor.getParent()) + " getView="
+                    + (view == decor) + " depth=" + depth);
+        } catch (ReflectiveOperationException e) {
+            Log.d(TAG, "windowRoot " + e);
         }
     }
 
