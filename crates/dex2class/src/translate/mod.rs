@@ -5,10 +5,13 @@
 //! - `enums`: the names of enum constants, for annotations.
 //! - `meta`: class header, fields, and metadata attributes (signatures, annotations, inner classes).
 //! - `codegen`: method bodies, dex instructions to JVM bytecode.
+//! - `fallback`: what replaces a method or class that fails to translate, in lenient
+//!   translation ([`Fallback`]).
 
 mod app;
 mod codegen;
 mod enums;
+mod fallback;
 mod meta;
 pub mod types;
 
@@ -17,7 +20,9 @@ use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
 pub use app::App;
 pub use codegen::BYPASS_MARKER;
+pub use fallback::Fallback;
 
+use crate::class::ClassFile;
 use crate::desc::internal;
 use crate::dex::{ClassDef, Dex, access};
 use crate::{Error, Result};
@@ -79,6 +84,18 @@ impl ClassInfo for NoClassInfo {
     fn kind(&self, _: &str) -> ClassKind {
         ClassKind::Class
     }
+}
+
+/// A class translated by [`Translator::translate_class_lenient`].
+#[derive(Debug)]
+pub struct Translated {
+    /// The internal class name (`com/example/Foo`).
+    pub name: String,
+    /// The class file.
+    pub bytes: Vec<u8>,
+    /// What could not be translated and throws `java.lang.VerifyError` instead: methods, or
+    /// the whole class (then the only one). Empty when everything translated.
+    pub fallbacks: Vec<Fallback>,
 }
 
 const UNKNOWN: u8 = 0;
@@ -148,14 +165,60 @@ impl<'a> Translator<'a> {
     /// Returns the internal class name (`com/example/Foo`) and the class file bytes.
     /// Errors name the class and, where relevant, the method and address.
     pub fn translate_class(&self, class_idx: usize) -> Result<(String, Vec<u8>)> {
+        let t = self.translate(class_idx, false)?;
+        Ok((t.name, t.bytes))
+    }
+
+    /// [`Self::translate_class`], but a method or class that fails is replaced by code that
+    /// throws `java.lang.VerifyError` ([`Fallback`]) instead of failing the class. Fails only
+    /// when not even that can be written (a class def that names no class).
+    pub fn translate_class_lenient(&self, class_idx: usize) -> Result<Translated> {
+        self.translate(class_idx, true)
+    }
+
+    fn translate(&self, class_idx: usize, lenient: bool) -> Result<Translated> {
         let dex = self.dex;
         let def = dex
             .classes
             .get(class_idx)
             .ok_or_else(|| Error(format!("class index {class_idx} out of range")))?;
         let in_class = |e: Error| Error(format!("{}: {}", dex.type_desc(def.ty), e.0));
+        let mut fallbacks = Vec::new();
+        let built = self
+            .class_file(class_idx, def, lenient.then_some(&mut fallbacks))
+            .and_then(|mut cf| {
+                let bytes = cf.to_bytes()?;
+                Ok((std::mem::take(&mut cf.this_class), bytes))
+            });
+        match built {
+            Ok((name, bytes)) => Ok(Translated {
+                name,
+                bytes,
+                fallbacks,
+            }),
+            Err(e) if lenient => {
+                let (name, bytes, fallback) =
+                    fallback::class(dex, def, e.clone()).map_err(|_| in_class(e))?;
+                Ok(Translated {
+                    name,
+                    bytes,
+                    fallbacks: vec![fallback],
+                })
+            }
+            Err(e) => Err(in_class(e)),
+        }
+    }
 
-        let mut cf = meta::class_file(self, def).map_err(in_class)?;
+    /// The class file of `def`, class `class_idx`. With `fallbacks`, a method whose code
+    /// fails gets a fallback body, recorded there.
+    fn class_file(
+        &self,
+        class_idx: usize,
+        def: &ClassDef,
+        mut fallbacks: Option<&mut Vec<Fallback>>,
+    ) -> Result<ClassFile> {
+        let dex = self.dex;
+        let mut cf = meta::class_file(self, def)?;
         let mut frames = codegen::FrameBuf::default();
         // A hidden-API bypass library's static initializer looks up `sun.misc.Unsafe`; the
         // calls into a known one are redirected, and LSPosed's (by name, or an obfuscated
@@ -167,16 +230,28 @@ impl<'a> Translator<'a> {
             if bypass && dex.str(dex.methods[m.method as usize].name) == "<clinit>" {
                 continue;
             }
-            let mut method = meta::method(self, def, m).map_err(in_class)?;
-            let stub = match stubbed {
-                true => codegen::bypass_stub_code(dex, m, &mut cf).map_err(in_class)?,
-                false => None,
-            };
-            method.code = match stub {
-                Some(code) => Some(code),
-                None => {
-                    codegen::method_code(self, def, m, &mut cf, &mut frames).map_err(in_class)?
+            let mut method = meta::method(self, def, m)?;
+            // Code generation may add helper methods and constants before it fails.
+            let (methods, mark) = (cf.methods.len(), cf.mark());
+            let code = match stubbed {
+                true => codegen::bypass_stub_code(dex, m, &mut cf),
+                false => Ok(None),
+            }
+            .and_then(|stub| match stub {
+                Some(code) => Ok(Some(code)),
+                None => codegen::method_code(self, def, m, &mut cf, &mut frames),
+            });
+            method.code = match (code, fallbacks.as_deref_mut()) {
+                (Ok(code), _) => code,
+                (Err(e), Some(fallbacks)) => {
+                    cf.methods.truncate(methods);
+                    cf.rollback(mark);
+                    let name = types::method_name(dex, m.method);
+                    let (code, fallback) = fallback::method(&mut cf, &method, &name, e)?;
+                    fallbacks.push(fallback);
+                    Some(code)
                 }
+                (Err(e), None) => return Err(e),
             };
             cf.methods.push(method);
         }
@@ -184,18 +259,17 @@ impl<'a> Translator<'a> {
         if !cf.methods.iter().any(|m| m.name == "<clinit>")
             && codegen::has_runtime_statics(dex, def)
         {
-            let clinit = codegen::statics_clinit(self, def, &mut cf).map_err(in_class)?;
+            let clinit = codegen::statics_clinit(self, def, &mut cf)?;
             cf.methods.push(clinit);
         }
         for init in self
             .app
             .inits_of(self.app.class_at(self.dex_index, class_idx))
         {
-            let init = codegen::synthetic_init(self, def, init, &mut cf).map_err(in_class)?;
+            let init = codegen::synthetic_init(self, def, init, &mut cf)?;
             cf.methods.push(init);
         }
-        let bytes = cf.to_bytes().map_err(in_class)?;
-        Ok((std::mem::take(&mut cf.this_class), bytes))
+        Ok(cf)
     }
 
     /// Whether dex type `ty` is an interface: from its class def when this dex
@@ -366,10 +440,18 @@ pub(crate) fn run_on_jvm(dexes: &[Dex], info: &dyn ClassInfo, name: &str, main: 
             std::fs::write(dir.join(format!("{class}.class")), bytes).unwrap();
         }
     }
+    run_java(&dir, main)
+}
+
+/// Test-only: runs `main` (a class, or a Java source file the launcher compiles) with the
+/// classes in `dir`, every class verified, and returns its stdout.
+#[cfg(test)]
+pub(crate) fn run_java(dir: &std::path::Path, main: &str) -> String {
     let out = std::process::Command::new("java")
         .args(["-Xverify:all", "-cp"])
-        .arg(&dir)
+        .arg(dir)
         .arg(main)
+        .current_dir(dir)
         .output()
         .expect("java on PATH");
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();

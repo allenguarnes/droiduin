@@ -174,7 +174,7 @@ fn throw_code(
 }
 
 /// `throw new <error>(message)`, `error` an internal name.
-fn throw_new(c: &mut CodeBuilder, error: &str, message: &str) {
+pub(crate) fn throw_new(c: &mut CodeBuilder, error: &str, message: &str) {
     c.new_(error);
     c.dup();
     c.ldc_str(message);

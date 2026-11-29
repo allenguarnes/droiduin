@@ -12,6 +12,8 @@
 #   renders-broken       snapshot written but blank (Compat blank < 1: fewer edge pixels
 #                        than one line across the window)
 #   timeout              no frame and no exit within the timeout
+# The untranslated column counts the methods and classes the install could not translate
+# (they throw VerifyError when used: its "could not translate" warning), "-" for none.
 # Then Compat.java scans the translated jar for call sites into framework members that throw
 # droiduin.NotImplemented, Android classes/members framework.jar lacks, and Android-only
 # java.* members the host JDK lacks.
@@ -35,7 +37,7 @@ compat_setup
 out=target/compat
 mkdir -p "$out/scan" "$out/run"
 results=$out/results.tsv
-[ "$only" != "  " ] && [ -f "$results" ] || printf 'package\tversion\tcategory\toutcome\tseconds\tnative_abis\tnative_load\tfirst_failure\n' > "$results"
+[ "$only" != "  " ] && [ -f "$results" ] || printf 'package\tversion\tcategory\toutcome\tseconds\tnative_abis\tnative_load\tfirst_failure\tuntranslated\n' > "$results"
 
 grep -v '^#' tests/compat/apps.tsv | while IFS='	' read -r pkg ver cat sha; do
     case $only in "  ") ;; *" $pkg "*) ;; *) continue ;; esac
@@ -45,6 +47,8 @@ grep -v '^#' tests/compat/apps.tsv | while IFS='	' read -r pkg ver cat sha; do
     start=$(date +%s)
     install_app "$apk" "$dir"
 
+    untranslated=$(sed -n 's/^droiduin: warning: could not translate \([0-9]*\) method(s) and \([0-9]*\) class(es).*/\1 methods, \2 classes/p' \
+        "$dir/install.log" | head -n1)
     abis=$(unzip -Z1 "$apk" 'lib/*' 2>/dev/null | cut -d/ -f2 | sort -u | paste -sd, -)
     load=-
     jar=$DROIDUIN_ROOT/data/app/$pkg/classes.jar
@@ -82,8 +86,8 @@ grep -v '^#' tests/compat/apps.tsv | while IFS='	' read -r pkg ver cat sha; do
     secs=$(( $(date +%s) - start ))
     sed -i "/^$pkg	/d" "$results"
     [ -n "$abis" ] || abis=-
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$pkg" "$ver" "$cat" "$outcome" "$secs" \
-        "$abis" "$load" "$(printf %s "${failure:--}" | tr '\t\n' '  ')" >> "$results"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$pkg" "$ver" "$cat" "$outcome" "$secs" \
+        "$abis" "$load" "$(printf %s "${failure:--}" | tr '\t\n' '  ')" "${untranslated:--}" >> "$results"
     echo "   $outcome ${failure:-}" >&2
 done
 

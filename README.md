@@ -349,6 +349,8 @@ droiduin microg device-check     # microG's Google device check: prints on or of
 droiduin doctor                  # check the installation; `doctor --fix` repairs what it can
 ```
 
+**When part of an app can't be translated.** If the translator can't handle one of an app's methods, the app still installs: that method throws `java.lang.VerifyError` when called, with a message naming it and why (`droiduin: com.example.Foo.bar(I)V: ...`), and the rest of its class works. A class that can't be translated at all throws `VerifyError` when first used, then `NoClassDefFoundError`. Android does the same with code that fails its checks, and apps often never call that code. `droiduin install` prints a warning listing what wasn't translated, and the Hub shows it after the install; code an app loads while running logs the same warning in the app's log. If an app later crashes with one of these errors, please [report it](#reporting-a-problem).
+
 ### Droiduin Hub
 
 Open **Droiduin Hub** from your app menu. Double-clicking an `.apk`, `.apkm`, `.apks` or `.xapk` file opens it too. In the Hub you can:

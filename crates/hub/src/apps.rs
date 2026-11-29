@@ -397,7 +397,8 @@ impl AppsPage {
     }
 
     /// Runs `droiduin <args>`, showing `title` (what is happening, in words) meanwhile, then
-    /// "Done." or, when it fails, the command's whole output so the user can see why.
+    /// "Done." (with its warnings, such as code an install could not translate) or, when it
+    /// fails, the command's whole output so the user can see why.
     fn run_cli(&mut self, title: String, args: Vec<String>, cx: &mut Context<Self>) {
         if self.running() {
             return;
@@ -428,8 +429,16 @@ impl AppsPage {
             })();
             let (outcome, logged, shown) = match result {
                 Ok(status) if status.success() => {
-                    lines.clear();
-                    (Outcome::Done, "done".into(), "Done.".into())
+                    // Warnings stay (code that could not be translated); the rest goes.
+                    lines.retain(|l| l.starts_with("droiduin: warning:"));
+                    match lines.is_empty() {
+                        true => (Outcome::Done, "done".into(), "Done.".into()),
+                        false => (
+                            Outcome::Done,
+                            format!("done, {} warning line(s)", lines.len()),
+                            "Done, with warnings.".into(),
+                        ),
+                    }
                 }
                 Ok(status) => (
                     Outcome::Failed,

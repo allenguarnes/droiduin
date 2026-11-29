@@ -2,11 +2,18 @@
 //! `droiduin translate` command, and the cached translation of an app's APK (and its
 //! splits) that `run` and `install` use.
 //!
-//! Classes translate in parallel. A class that fails is reported and skipped;
-//! the jar is still written, and the translation reports an error.
+//! Classes translate in parallel. A method the translator cannot translate gets a body
+//! that throws `java.lang.VerifyError`, and a class it cannot write a stand-in whose static
+//! initializer does (`dex2class::translate::Fallback`): ART rejects only what fails
+//! verification, and an app often never runs it. The translation succeeds with a warning
+//! naming them (`droiduin: warning: ...` lines on stderr, which the app log keeps as
+//! warnings). With `DROIDUIN_TRANSLATE_STRICT=1` (development: the translator's tests) any
+//! such failure fails the class instead: it is reported and skipped, the jar is still
+//! written, and the translation reports an error.
 
 use std::{
     collections::HashMap,
+    env,
     fmt::Write as _,
     fs::{self, File},
     io::{BufWriter, Read, Write},
@@ -21,7 +28,7 @@ use std::{
 use dex2class::{
     TRANSLATOR_VERSION,
     dex::{ClassDef, Dex, access},
-    translate::{App, ClassInfo, ClassKind, Supers, Translator},
+    translate::{App, ClassInfo, ClassKind, Fallback, Supers, Translated, Translator},
 };
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
@@ -227,11 +234,13 @@ pub(crate) fn translate_dexes(dexes: &[Dex], output: &Path, host: &JvmClassInfo)
     let translators: Vec<_> = (0..dexes.len()).map(|d| Translator::new(&app, d)).collect();
     let sizes: Vec<usize> = dexes.iter().map(|d| d.classes.len()).collect();
     let mut failed = 0usize;
-    translate_all(&translators, &sizes, |result| {
+    let mut fallbacks = Vec::new();
+    translate_all(&translators, &sizes, strict(), |result| {
         match result {
-            Ok((name, bytes)) => {
-                jar.start_file(format!("{name}.class"), opts)?;
-                jar.write_all(&bytes)?;
+            Ok(class) => {
+                jar.start_file(format!("{}.class", class.name), opts)?;
+                jar.write_all(&class.bytes)?;
+                fallbacks.extend(class.fallbacks);
             }
             Err(e) => {
                 eprintln!("droiduin: translate: {e}");
@@ -241,9 +250,34 @@ pub(crate) fn translate_dexes(dexes: &[Dex], output: &Path, host: &JvmClassInfo)
         Ok(())
     })?;
     jar.finish()?.flush()?;
+    warn(&fallbacks);
     match failed {
         0 => Ok(()),
         n => Err(format!("translate: {n} class(es) failed").into()),
+    }
+}
+
+/// Whether a method or class the translator cannot translate fails its class
+/// (`DROIDUIN_TRANSLATE_STRICT=1`), instead of throwing `VerifyError` when used.
+fn strict() -> bool {
+    env::var_os("DROIDUIN_TRANSLATE_STRICT").is_some_and(|v| v == "1")
+}
+
+/// Prints the warning naming the methods and classes that throw `VerifyError` instead of
+/// their code, if any.
+fn warn(fallbacks: &[Fallback]) {
+    if fallbacks.is_empty() {
+        return;
+    }
+    let classes = fallbacks.iter().filter(|f| f.class).count();
+    eprintln!(
+        "droiduin: warning: could not translate {} method(s) and {classes} class(es); \
+         they throw java.lang.VerifyError when used:",
+        fallbacks.len() - classes
+    );
+    for f in fallbacks {
+        let kind = if f.class { "class " } else { "" };
+        eprintln!("droiduin: warning:   {kind}{f}");
     }
 }
 
@@ -393,13 +427,15 @@ pub(crate) fn dex_names(zip: &crate::apk_set::Zip) -> Vec<String> {
     names
 }
 
-/// Translates every class of every dex (`sizes[d]` classes for `translators[d]`) across all
-/// cores, and hands the results to `sink` on this thread in dex and class order, each as
-/// soon as it and those before it are done: the jar is written while classes translate.
+/// Translates every class of every dex (`sizes[d]` classes for `translators[d]`; `strict`:
+/// see [`strict`]) across all cores, and hands the results to `sink` on this thread in dex
+/// and class order, each as soon as it and those before it are done: the jar is written
+/// while classes translate.
 fn translate_all(
     translators: &[Translator],
     sizes: &[usize],
-    mut sink: impl FnMut(dex2class::Result<(String, Vec<u8>)>) -> Result<()>,
+    strict: bool,
+    mut sink: impl FnMut(dex2class::Result<Translated>) -> Result<()>,
 ) -> Result<()> {
     // The first class number of each dex.
     let starts: Vec<usize> = sizes
@@ -422,7 +458,15 @@ fn translate_all(
                         break;
                     }
                     let d = starts.partition_point(|&b| b <= i) - 1;
-                    let result = translators[d].translate_class(i - starts[d]);
+                    let (t, class) = (&translators[d], i - starts[d]);
+                    let result = match strict {
+                        true => t.translate_class(class).map(|(name, bytes)| Translated {
+                            name,
+                            bytes,
+                            fallbacks: Vec::new(),
+                        }),
+                        false => t.translate_class_lenient(class),
+                    };
                     // The receiver is gone when `sink` failed: stop.
                     if tx.send((i, result)).is_err() {
                         break;
