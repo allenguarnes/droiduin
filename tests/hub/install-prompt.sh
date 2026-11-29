@@ -4,12 +4,19 @@
 # session with no service activation (tests/hub/bus.conf).
 #
 # Run 1: `droiduin-hub --install hello.apk` (opening the APK from the desktop) asks first:
-# a new app, version 1.0. Cancel leaves nothing installed (no package line, no app dir).
-# Run 2: the same, then Install: it installs, and finishes with Open and Done.
+# a new app, version 1.0, unsigned (a warning). Cancel leaves nothing installed (no package
+# line, no app dir).
+# Run 2: the same, then Install (one click, unsigned or not): it installs, and finishes with
+# Open and Done.
 # Run 3: opened again, it's a reinstall of the same version; Esc cancels.
 # Run 4: with the installed app's signers changed (as if another developer had signed this
-# APK), the prompt refuses the update, and its Install does nothing.
-# Run 5: a file that isn't an APK says so; a second APK opened meanwhile (a second hub,
+# APK), the prompt explains the risk with Continue…; its final confirmation has Cancel
+# focused (Return cancels). Run 5: Continue… then Esc cancels. Run 6: Continue… and Replace
+# and keep data install it, and the app's signatures file is the new APK's (none: unsigned).
+# Run 7: hello signed, then changed (a broken signature), over an app signed by someone else:
+# both risks, each with its own final confirmation (Install as unsigned, then Replace and
+# keep data); it installs unsigned (no signatures file).
+# Run 8: a file that isn't an APK says so; a second APK opened meanwhile (a second hub,
 # handing it over) waits its turn, and its prompt shows once the first is cancelled.
 # Screenshots in target/hub-tests/install-prompt/.
 #
@@ -56,10 +63,11 @@ run_hub() {
     }
 }
 
-# Coordinates: the prompt's Cancel at (921,57), its Install (Update, Reinstall) at (995,57).
+# Coordinates: the prompt's Cancel at (921,57) (Install shown); its main button (Install,
+# Continue…, a final confirmation's), the rightmost, ends right of (1020,57).
 cat > "$root/cancel.steps" << EOF
 wait-log "^hub: first frame" 20000
-wait-log "^hub: install prompt: com.example.hello 1.0 New$" 30000
+wait-log "^hub: install prompt: com.example.hello 1.0 New, unsigned$" 30000
 wait 500
 screenshot $root/new.png
 click 921 57
@@ -73,9 +81,9 @@ run_hub cancel --install "$hello"
 
 cat > "$root/install.steps" << EOF
 wait-log "^hub: first frame" 20000
-wait-log "^hub: install prompt: com.example.hello 1.0 New$" 30000
+wait-log "^hub: install prompt: com.example.hello 1.0 New, unsigned$" 30000
 wait 300
-click 995 57
+click 1020 57
 wait-log "^hub: droiduin install: " 180000
 wait 500
 screenshot $root/installed.png
@@ -86,7 +94,7 @@ grep -q '^com\.example\.hello	' "$packages" || fail "hello not listed"
 
 cat > "$root/reinstall.steps" << EOF
 wait-log "^hub: first frame" 20000
-wait-log "^hub: install prompt: com.example.hello 1.0 Reinstall$" 30000
+wait-log "^hub: install prompt: com.example.hello 1.0 Reinstall, unsigned$" 30000
 wait 500
 screenshot $root/reinstall.png
 key Escape
@@ -96,18 +104,76 @@ run_hub reinstall --install "$hello"
 
 # Another developer's signature on the installed app.
 echo 'signer 00ff00ff' > "$app_dir/signatures"
-cat > "$root/refused.steps" << EOF
+replace_prompt="^hub: install prompt: com.example.hello 1.0 Reinstall, unsigned, signers differ$"
+cat > "$root/replace-enter.steps" << EOF
 wait-log "^hub: first frame" 20000
-wait-log "^hub: install prompt: com.example.hello 1.0 Reinstall, refused: signatures do not match" 30000
+wait-log "$replace_prompt" 30000
 wait 500
-screenshot $root/refused.png
-click 995 57
+screenshot $root/replace.png
+click 1020 57
+wait-log "^hub: install prompt step: Confirm[(]ReplaceSigners[)]$"
 wait 500
+screenshot $root/replace-confirm.png
+key Return
+wait-log "^hub: install cancelled: hello.apk$"
+EOF
+run_hub replace-enter --install "$hello"
+cat > "$root/replace-esc.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait-log "$replace_prompt" 30000
+wait 300
+click 1020 57
+wait-log "^hub: install prompt step: Confirm[(]ReplaceSigners[)]$"
+wait 300
 key Escape
 wait-log "^hub: install cancelled: hello.apk$"
 EOF
-run_hub refused --install "$hello"
-! grep -q '^hub: install confirmed' "$root/refused.log" || fail "a refused update installed"
+run_hub replace-esc --install "$hello"
+! grep -q '^hub: install confirmed' "$root/replace-enter.log" "$root/replace-esc.log" ||
+    fail "a cancelled replacement installed"
+grep -q '00ff00ff' "$app_dir/signatures" || fail "cancelled, yet the signers changed"
+cat > "$root/replace.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait-log "$replace_prompt" 30000
+wait 300
+click 1020 57
+wait-log "^hub: install prompt step: Confirm[(]ReplaceSigners[)]$"
+wait 300
+click 1020 57
+wait-log "^hub: droiduin install: " 180000
+EOF
+run_hub replace --install "$hello"
+grep -q '^hub: droiduin install: done$' "$root/replace.log" || fail "the replacement failed"
+[ ! -e "$app_dir/signatures" ] || fail "replaced by an unsigned APK, yet signatures remain"
+
+# hello signed, then changed: x.txt added after signing.
+keytool -genkeypair -keystore "$root/k.p12" -storetype PKCS12 -storepass droiduin -alias k \
+    -keyalg EC -groupname secp256r1 -validity 10000 -dname "CN=Droiduin Test" > /dev/null 2>&1
+"${ANDROID_HOME:-$HOME/Android/Sdk}/build-tools/36.0.0/apksigner" sign --ks "$root/k.p12" \
+    --ks-pass pass:droiduin --min-sdk-version 21 --out "$root/hello-changed.apk" "$hello"
+echo x > "$root/x.txt"
+(cd "$root" && zip -q hello-changed.apk x.txt)
+echo 'signer 00ff00ff' > "$app_dir/signatures"
+cat > "$root/broken-signature.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait-log "^hub: install prompt: com.example.hello 1.0 Reinstall, broken signature: .*, signers differ$" 30000
+wait 500
+screenshot $root/broken-signature.png
+click 1020 57
+wait-log "^hub: install prompt step: Confirm[(]AsUnsigned[)]$"
+wait 500
+screenshot $root/as-unsigned-confirm.png
+click 1020 57
+wait-log "^hub: install prompt step: Confirm[(]ReplaceSigners[)]$"
+wait 500
+screenshot $root/broken-replace-confirm.png
+click 1020 57
+wait-log "^hub: droiduin install: " 180000
+EOF
+run_hub broken-signature --install "$root/hello-changed.apk"
+grep -q '^hub: droiduin install: done$' "$root/broken-signature.log" ||
+    fail "installing as unsigned failed"
+[ ! -e "$app_dir/signatures" ] || fail "installed as unsigned, yet signatures remain"
 
 echo 'not an apk' > "$root/broken.apk"
 cat > "$root/broken.steps" << EOF
