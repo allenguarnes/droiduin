@@ -129,6 +129,16 @@ public class MainActivity extends Activity {
         // Android without root has no su: running it fails at once, from Java and from a
         // shell (the host's would wait for a password).
         Log.d(TAG, "su exec=" + suExec() + " sh=" + suShell());
+        // Android's /system: the shell and tools apps start by path, the bundled fonts and
+        // their fonts.xml, read-only; and plain getprop's list.
+        Log.d(TAG, "system sh=" + run("/system/bin/sh", "-c", "echo ok") + " cat="
+                + (run("/system/bin/cat", "/system/etc/fonts.xml").startsWith("<?xml") ? "ok"
+                        : "failed") + " ps=" + (run("/system/bin/ps").isEmpty() ? "empty" : "ok")
+                + " fonts=" + new File("/system/fonts/Roboto-Regular.ttf").isFile() + ","
+                + new File("/system/fonts/NotoSansCJK-Regular.ttc").isFile() + " fontsxml="
+                + fontsXml() + " write=" + nativeWrite("/system/new.txt", "x") + ","
+                + nativeWrite("/system/fonts/new.txt", "x"));
+        Log.d(TAG, "getprop " + getpropList());
 
         Uri data = getIntent().getData();
         if (data != null) {
@@ -305,6 +315,82 @@ public class MainActivity extends Activity {
             return p.exitValue() != 0 ? "failed" : "ok";
         } catch (java.io.IOException | InterruptedException e) {
             return e.toString();
+        }
+    }
+
+    /** The first line {@code command} prints, or its exception's name. */
+    private static String run(String... command) {
+        try {
+            Process p = new ProcessBuilder(command).redirectErrorStream(true).start();
+            java.io.BufferedReader in = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8));
+            String line = in.readLine();
+            while (in.readLine() != null) {
+            }
+            p.waitFor();
+            return line == null ? "" : line;
+        } catch (Exception e) {
+            return e.getClass().getSimpleName();
+        }
+    }
+
+    /**
+     * /system/etc/fonts.xml parsed: its first family's name, and whether every font file it
+     * names is in /system/fonts ({@code files=ok}), or the exception's name.
+     */
+    private static String fontsXml() {
+        try {
+            org.w3c.dom.Document doc = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+                    .newDocumentBuilder().parse(new File("/system/etc/fonts.xml"));
+            org.w3c.dom.NodeList fonts = doc.getElementsByTagName("font");
+            String files = fonts.getLength() > 0 ? "ok" : "none";
+            for (int i = 0; i < fonts.getLength(); i++) {
+                String file = fonts.item(i).getTextContent().trim();
+                if (!new File("/system/fonts", file).isFile()) {
+                    files = "missing:" + file;
+                    break;
+                }
+            }
+            org.w3c.dom.Element first = (org.w3c.dom.Element) doc.getElementsByTagName("family")
+                    .item(0);
+            return first.getAttribute("name") + " files=" + files;
+        } catch (Exception e) {
+            return e.getClass().getSimpleName();
+        }
+    }
+
+    /**
+     * Plain getprop's list: {@code sorted} when every line is {@code [name]: [value]} in
+     * name order, then the verified boot state and ro.secure lines.
+     */
+    private static String getpropList() {
+        try {
+            Process p = Runtime.getRuntime().exec("getprop");
+            java.io.BufferedReader in = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8));
+            StringBuilder found = new StringBuilder();
+            String format = "none";
+            String last = null;
+            for (String line; (line = in.readLine()) != null; ) {
+                if (!line.matches("\\[[^\\]]+\\]: \\[.*\\]")) {
+                    format = "bad:" + line;
+                    break;
+                }
+                String name = line.substring(1, line.indexOf(']'));
+                if (last != null && last.compareTo(name) >= 0) {
+                    format = "unsorted:" + name;
+                    break;
+                }
+                last = name;
+                format = "sorted";
+                if (name.equals("ro.boot.verifiedbootstate") || name.equals("ro.secure")) {
+                    found.append(' ').append(line);
+                }
+            }
+            p.waitFor();
+            return format + found;
+        } catch (Exception e) {
+            return e.getClass().getSimpleName();
         }
     }
 

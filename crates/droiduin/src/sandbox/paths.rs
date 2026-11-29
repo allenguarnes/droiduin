@@ -7,7 +7,8 @@
 //! Without namespaces nothing is mapped and the host paths stay.
 //!
 //! The VM runs the JDK and the framework where the view shows them, at Android's paths
-//! ([`JDK`], [`FRAMEWORK`]): its `java.home`, class path and memory map name those.
+//! ([`JDK`], [`FRAMEWORK`]): its `java.home`, class path and memory map name those. The
+//! bundled fonts are where apps that list the system fonts look ([`FONTS`], [`FONTS_XML`]).
 //!
 //! Shared storage gets Android's standard folders once, as MediaProvider makes them when a
 //! volume first attaches ([`default_folders`]).
@@ -23,6 +24,10 @@ use std::{
 pub(crate) const JDK: &str = "/apex/com.android.art";
 /// Where the view shows the framework dir (`framework.jar`, `framework-res.apk`, ...).
 pub(crate) const FRAMEWORK: &str = "/system/framework";
+/// Where the view shows the bundled fonts (the framework dir's `fonts`), as Android keeps
+/// its own, and their `fonts.xml` (`framework/fonts/build.sh`).
+pub(super) const FONTS: &str = "/system/fonts";
+pub(super) const FONTS_XML: &str = "/system/etc/fonts.xml";
 
 /// The prefix (canonical) whose Android paths this process sees, once they are mapped.
 static MAPPED: OnceLock<PathBuf> = OnceLock::new();

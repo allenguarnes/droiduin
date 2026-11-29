@@ -14,9 +14,13 @@
 //!   prefix's `data/system` shows the app's own view of it ([`View::system`]);
 //! - the host's `su` programs covered ([`hide_su`]), sandboxed or not;
 //! - the app's shared storage ([`Storage`]) at `<prefix>/data/media/0`, which `/sdcard`,
-//!   `/storage/emulated/0` and `/storage/self/primary` show, and `/data` and `/system` from
-//!   the prefix (as the view sees it, so other apps' data stays hidden), with Android's
-//!   `/data/user/0` link to `/data/data`;
+//!   `/storage/emulated/0` and `/storage/self/primary` show, and `/data` from the prefix (as
+//!   the view sees it, so other apps' data stays hidden), with Android's `/data/user/0` link
+//!   to `/data/data`;
+//! - a read-only `/system` of the view's own: the prefix's `system/framework` (writable with
+//!   Full access), links to the host's shell and the few tools apps start by path
+//!   ([`SYSTEM_BIN`]), and what [`View::elsewhere`] puts there (the bundled fonts and their
+//!   `fonts.xml` at `/system/fonts` and `/system/etc/fonts.xml`);
 //! - [`View::elsewhere`]: host paths shown at other paths, such as the JDK at
 //!   `/apex/com.android.art`.
 //!
@@ -275,9 +279,33 @@ fn hide_su(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The programs of Android's `/system/bin` that apps start by path and the host has: the
+/// shell (ConnectBot's local shell, AnkiDroid, Fossify File Manager), `cat` and `ps`. Not
+/// `su`, `which` or `busybox`, which a phone without root lacks, nor Android's own tools
+/// (`getprop` and `logcat` run in the app's VM, `droiduin.runtime.ProcessLauncher`).
+const SYSTEM_BIN: [&str; 3] = ["sh", "cat", "ps"];
+
+/// Makes `bin` (the view's `/system/bin`) with links to the host's [`SYSTEM_BIN`] programs,
+/// where it has them: the ones the app already reaches by name through `PATH`, which the
+/// view shows read-only, so the links widen nothing.
+fn system_bin(bin: &Path) -> io::Result<()> {
+    fs::create_dir_all(bin)?;
+    for name in SYSTEM_BIN {
+        let Some(host) = ["/bin", "/usr/bin"]
+            .iter()
+            .map(|dir| Path::new(dir).join(name))
+            .find(|p| p.is_file())
+        else {
+            continue;
+        };
+        std::os::unix::fs::symlink(host, bin.join(name))?;
+    }
+    Ok(())
+}
+
 /// Host top-level directories the sandboxed view builds itself.
 const BUILT: [&str; 3] = ["proc", "dev", "tmp"];
-/// Host top-level entries hidden behind the Android roots.
+/// Host top-level entries hidden behind the Android roots (and `/system`, built here).
 const ANDROID: [&str; 4] = ["data", "sdcard", "storage", "system"];
 
 /// Builds `view` under `view.root` in the current mount namespace (see the module docs).
@@ -369,10 +397,12 @@ pub(super) fn build(view: &View) -> io::Result<()> {
     for to in ["sdcard", "storage/emulated/0", "storage/self/primary"] {
         android.push((media.clone(), to, true));
     }
-    let system = view.prefix.join("system");
-    if system.is_dir() {
-        android.push((system, "system", !view.sandboxed));
+    let framework = view.prefix.join("system/framework");
+    if framework.is_dir() {
+        android.push((framework, "system/framework", !view.sandboxed));
     }
+    fs::create_dir(root.join("system"))?;
+    tmpfs(&root.join("system"), c"mode=0755")?;
     for (src, to, writable) in android {
         let dst = root.join(to);
         fs::create_dir_all(&dst)?;
@@ -390,6 +420,9 @@ pub(super) fn build(view: &View) -> io::Result<()> {
             bind_ro(src, &dst)?;
         }
     }
+    system_bin(&root.join("system/bin"))?;
+    // Read-only as Android's; the framework bound in keeps its own flags.
+    remount_ro(&root.join("system"))?;
     for dir in &view.unlisted {
         let dst = at(root, dir);
         if dst.is_dir() {

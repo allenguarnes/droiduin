@@ -6,8 +6,10 @@
 // directory), run unchanged, as do the errors; tests/framework/ndk.sh runs an executable.
 // `su` fails to start as on Android without root (the host's would wait for a password):
 // the expected half runs on the JDK, so it prints Android's outcome without starting it.
-// `getprop` (which the host lacks) prints the property, DEFAULT when unset, in the app's VM;
-// without the framework every property is unset, and the JDK half prints Android's output.
+// `getprop` (which the host lacks) prints the property, DEFAULT when unset, in the app's VM,
+// and plain `getprop` lists them all; without the framework every property is unset and the
+// list empty (tests/framework/sandbox.sh checks it with the framework), and the JDK half
+// prints Android's output.
 //@runtime ProcessLauncher Logcat Getprop
 import java.io.BufferedReader;
 import java.io.File;

@@ -239,6 +239,52 @@ missing=$(echo "$files" | while read -r project path name; do
 done)
 [ -z "$missing" ] || { echo "fonts: missing" $missing >&2; exit 1; }
 
+# The platform's fonts.xml, kept to what is bundled: a <font> whose file is not here is left
+# out, then a family with no fonts left, then an alias of a family left out. The sandbox
+# shows it at /system/etc/fonts.xml, beside the fonts at /system/fonts, where apps that list
+# the system fonts read it (YouTube, Spotify, Read You).
+mkdir -p target/framework/fonts-src
+fetch platform/frameworks/base data/fonts/fonts.xml ../fonts-src/fonts.xml
+ls "$out" | awk '
+    NR == FNR { have[$0] = 1; next }
+    # A comment between families, passed on (it may name <family> in its text).
+    !infam && (comment || /<!--/) { comment = !/-->/; out($0); next }
+    /<family[ >]/ { infam = 1; fam = head = $0; kept = 0; next }
+    infam && /<font[ >]/ { infont = 1; font = "" }
+    infont {
+        font = font == "" ? $0 : font "\n" $0
+        if (!/<\/font>/) next
+        infont = 0
+        if (match(font, /[A-Za-z0-9_.-]+\.(ttf|otf|ttc)/) && (substr(font, RSTART, RLENGTH) in have)) {
+            fam = fam "\n" font
+            kept++
+        }
+        next
+    }
+    infam {
+        fam = fam "\n" $0
+        if (!/<\/family>/) next
+        infam = 0
+        if (kept) {
+            out(fam)
+            if (match(head, / name="[^"]*"/)) named[substr(head, RSTART + 7, RLENGTH - 8)] = 1
+        }
+        next
+    }
+    /<alias / {
+        if (match($0, /to="[^"]*"/) && (substr($0, RSTART + 4, RLENGTH - 5) in named)) out($0)
+        next
+    }
+    { out($0) }
+    # Runs of blank lines, where families were left out, become one.
+    function out(s) {
+        if (s ~ /^[ \t]*$/ && blank) return
+        blank = s ~ /^[ \t]*$/
+        print s
+    }
+' - target/framework/fonts-src/fonts.xml > "$out/fonts.xml.tmp"
+mv "$out/fonts.xml.tmp" "$out/fonts.xml"
+
 # Hyphenation patterns: locale and its directory in platform/external/hyphenation-patterns.
 patterns='
 af rekenaar/af

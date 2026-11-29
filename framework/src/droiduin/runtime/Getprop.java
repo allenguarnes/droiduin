@@ -13,10 +13,12 @@ import java.util.List;
  * {@code android.os.SystemProperties}, what {@code __system_property_get} answers too), or
  * DEFAULT when it is unset or empty, and exits 0. The host has no {@code getprop}, so the
  * start failed where Android's prints a line (Instagram's {@code ro.build.version.oneui}
- * probe, CPU Info, FairEmail's and K-9's debug info). Plain {@code getprop}, which lists every
- * property on Android, prints nothing: the runtime does not enumerate them.
+ * probe, CPU Info, FairEmail's and K-9's debug info). Plain {@code getprop} lists every
+ * property as Android's does, sorted by name, one {@code [name]: [value]} line each
+ * ({@code android.os.SystemProperties.list}).
  *
- * <p>Pure JDK. Without the framework (the translator tests) every property is unset.
+ * <p>Pure JDK. Without the framework (the translator tests) every property is unset, and
+ * plain {@code getprop} lists none.
  */
 final class Getprop extends Process {
     private final InputStream mOut;
@@ -35,8 +37,15 @@ final class Getprop extends Process {
 
     /** {@code getprop} run with {@code args} (the words after the program). */
     static Process start(List<String> args) {
-        String out = "";
-        if (!args.isEmpty()) {
+        String out;
+        if (args.isEmpty()) {
+            StringBuilder sb = new StringBuilder();
+            String[] all = list();
+            for (int i = 0; i + 1 < all.length; i += 2) {
+                sb.append('[').append(all[i]).append("]: [").append(all[i + 1]).append("]\n");
+            }
+            out = sb.toString();
+        } else {
             String value = property(args.get(0));
             if (value.isEmpty() && args.size() > 1) {
                 value = args.get(1);
@@ -59,6 +68,17 @@ final class Getprop extends Process {
             return v != null ? (String) v : "";
         } catch (ReflectiveOperationException | LinkageError e) {
             return "";
+        }
+    }
+
+    /** Every property as name, value, ... sorted by name; none without the framework. */
+    private static String[] list() {
+        try {
+            Object v = Class.forName("android.os.SystemProperties").getMethod("list")
+                    .invoke(null);
+            return v != null ? (String[]) v : new String[0];
+        } catch (ReflectiveOperationException | LinkageError e) {
+            return new String[0];
         }
     }
 
