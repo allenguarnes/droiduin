@@ -10,7 +10,8 @@
 # turns off "follow host" for the accent color and switches night mode, checking
 # the log, the window background (neutral white, then the accent's tint of the dark one)
 # and settings.toml, turns Full logs for all apps on and
-# off again on the Developer page, then visits every page.
+# off again on the Developer page, then visits every page (Networking last: its sections
+# then show under it in the sidebar, moving the items below).
 # Run 2: `droiduin-hub --install` installs tests/apks/hello once its install prompt's
 # Install is clicked (the path the file chooser takes once a file is picked; the portal
 # chooser itself can't run here).
@@ -153,8 +154,9 @@ run_hub() {
     }
 }
 
-# Coordinates: the sidebar items (Apps, Privacy, Links, Appearance, Windows, Speech,
-# Developer, Components, About) sit at y=74/110/146/182/218/254/290/326/362. Page content is a
+# Coordinates: the sidebar items (Apps, Monitor, Privacy, Networking, Links, Appearance,
+# Windows, Speech, Developer, Components, Diagnostics, About) sit 36 px apart from y=74
+# (Privacy 146, Links 218, Appearance 254, Speech 326, Developer 362, About 470). Page content is a
 # column 696 px wide from x=329, controls at its right edge (x≈1008). The first
 # app row is centered at y=240; One (an add-on: no desktop entry in this prefix)
 # has its Uninstall… at (963,433) on its page; the dialog's "Keep app data" is
@@ -176,7 +178,7 @@ click 351 151
 click 718 192
 wait-log "^hub: packages.list reloaded [(]1 apps[)]" 20000
 wait 500
-click 82 218
+click 82 254
 click 934 158
 wait-log "^hub: settings saved: .*night_mode: Light"
 wait 500
@@ -188,7 +190,7 @@ click 982 158
 wait-log "^hub: settings saved: .*night_mode: Dark"
 wait 500
 expect-pixel 700 600 #060a13 4
-click 75 326
+click 75 362
 wait-log "^hub: page Developer"
 scroll 700 500 0 10
 wait 500
@@ -198,9 +200,13 @@ wait 700
 screenshot $root/developer.png
 click 989 611
 wait-log "^hub: full logs for all apps until None"
-click 62 398
+click 62 470
 wait-log "^hub: page About"
 screenshot $root/about.png
+click 62 182
+wait-log "^hub: page Networking"
+wait 500
+screenshot $root/networking.png
 EOF
 run_hub ui
 settings=$root/prefix/data/system/settings.toml
@@ -489,7 +495,7 @@ wait-log "^hub: components: Natural voices installed" 20000
 wait-log "^hub: components: Natural voices are now the default"
 wait 500
 screenshot $root/components-installed.png
-click 67 290
+click 67 326
 wait-log "^hub: speech: engines .kokoro fake. default kokoro" 20000
 wait 500
 screenshot $root/speech-installed.png
@@ -518,7 +524,7 @@ click 471 278
 wait-log "^hub: components: Natural voices removed"
 wait 500
 screenshot $root/components-removed.png
-click 67 290
+click 67 326
 wait 1000
 expect-pixel 856 383 #adc6ff 8
 screenshot $root/speech-removed.png
@@ -709,7 +715,7 @@ scroll 600 400 0 30
 wait 500
 click 955 294
 wait-log "^hub: links: examplescheme now opened by Some..droiduin-org.example.linkB.desktop"
-click 82 182
+click 82 218
 wait-log "^hub: page Links"
 wait 500
 expect-pixel 1003 327 #0a0a0a 8

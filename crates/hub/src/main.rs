@@ -2,7 +2,8 @@
 //! and the prefix's Android global settings. Pages: Apps (`apps`, with each app's
 //! permissions), Monitor (`monitor`: what the apps use now, sampled while it shows),
 //! Privacy (`privacy`: runtime permission defaults, the custom location, apps per
-//! permission), Links (`links`: schemes several apps open, and the desktop's default for
+//! permission), Networking (`networking`: the network apps see, each app's network access,
+//! IP block rules), Links (`links`: schemes several apps open, and the desktop's default for
 //! each), Appearance and Developer (`preferences`), Windows (`windows`: the size app windows
 //! open at), Speech (`tts`: text-to-speech engines and voices), Google Play services
 //! (`play_services`: microG's accounts and settings; in the sidebar only while microG is
@@ -14,7 +15,7 @@
 //!
 //! `droiduin-hub --install APK` opens the hub and installs `APK` as if it had been picked
 //! with "Install APK…" (for "open with" and headless tests, where the portal file chooser
-//! is unavailable). `--page apps|app:<package>|monitor|privacy|links|preferences|windows|speech|developer|components|components:<entry>|diagnostics|play-services|about`
+//! is unavailable). `--page apps|app:<package>|monitor|privacy|networking|links|preferences|windows|speech|developer|components|components:<entry>|diagnostics|play-services|about`
 //! opens that page (`app:<package>`: the app's own page under Apps; `components:<entry>`:
 //! Components scrolled to that entry, `webview`, `natural` or `microg`; `play-services`:
 //! Components at microG's entry while microG isn't installed); apps' Android settings intents
@@ -47,6 +48,7 @@ mod install_prompt;
 mod language;
 mod links;
 mod monitor;
+mod networking;
 mod open_by_default;
 mod packages;
 mod paths;
@@ -84,6 +86,7 @@ use crate::{
     diagnostics::DiagnosticsPage,
     links::LinksPage,
     monitor::{MonitorPage, OpenApp},
+    networking::NetworkingPage,
     play_services::PlayServicesPage,
     preferences::{AppearancePage, DeveloperPage},
     prefs::Prefs,
@@ -107,6 +110,7 @@ enum Page {
     Apps,
     Monitor,
     Privacy,
+    Networking,
     Links,
     Appearance,
     Windows,
@@ -120,10 +124,11 @@ enum Page {
 
 impl Page {
     /// The sidebar's order.
-    const ALL: [Page; 12] = [
+    const ALL: [Page; 13] = [
         Page::Apps,
         Page::Monitor,
         Page::Privacy,
+        Page::Networking,
         Page::Links,
         Page::Appearance,
         Page::Windows,
@@ -140,6 +145,7 @@ impl Page {
             Page::Apps => "Apps",
             Page::Monitor => "Monitor",
             Page::Privacy => "Privacy",
+            Page::Networking => "Networking",
             Page::Links => "Links",
             Page::Appearance => "Appearance",
             Page::Windows => "Windows",
@@ -157,6 +163,7 @@ impl Page {
             Page::Apps => IconName::LayoutDashboard,
             Page::Monitor => IconName::Cpu,
             Page::Privacy => IconName::EyeOff,
+            Page::Networking => return gpui_kit_assets::IconName::Wifi.into(),
             Page::Links => IconName::ExternalLink,
             Page::Appearance => IconName::Palette,
             Page::Windows => IconName::WindowRestore,
@@ -178,6 +185,7 @@ struct Hub {
     apps: Entity<AppsPage>,
     monitor: Entity<MonitorPage>,
     privacy: Entity<PrivacyPage>,
+    networking: Entity<NetworkingPage>,
     links: Entity<LinksPage>,
     appearance: Entity<AppearancePage>,
     windows: Entity<WindowsPage>,
@@ -229,6 +237,7 @@ impl Hub {
     fn toc<'a>(&self, page: Page, cx: &'a App) -> Option<&'a toc::Toc> {
         match page {
             Page::Privacy => Some(self.privacy.read(cx).toc()),
+            Page::Networking => Some(self.networking.read(cx).toc()),
             Page::Windows => Some(self.windows.read(cx).toc()),
             Page::Components => Some(self.components.read(cx).toc()),
             _ => None,
@@ -261,6 +270,8 @@ impl Hub {
             .update(cx, |p, cx| p.set_shown(page == Page::Monitor, cx));
         self.apps
             .update(cx, |p, cx| p.set_shown(page == Page::Apps, cx));
+        self.networking
+            .update(cx, |p, cx| p.set_shown(page == Page::Networking, cx));
         if self.page != page {
             eprintln!("hub: page {}", page.title());
             self.page = page;
@@ -323,6 +334,7 @@ impl Render for Hub {
             Page::Apps => self.apps.clone().into_any_element(),
             Page::Monitor => self.monitor.clone().into_any_element(),
             Page::Privacy => self.privacy.clone().into_any_element(),
+            Page::Networking => self.networking.clone().into_any_element(),
             Page::Links => self.links.clone().into_any_element(),
             Page::Appearance => self.appearance.clone().into_any_element(),
             Page::Windows => self.windows.clone().into_any_element(),
@@ -384,7 +396,7 @@ fn draw_now(window: &Window, cx: &mut App) {
 }
 
 const USAGE: &str = "usage: droiduin-hub --version | [--install APK] \
-    [--page apps|app:<package>|monitor|privacy|links|preferences|windows|speech|developer|components|components:<entry>|diagnostics|play-services|about]";
+    [--page apps|app:<package>|monitor|privacy|networking|links|preferences|windows|speech|developer|components|components:<entry>|diagnostics|play-services|about]";
 
 /// What the command line asks for.
 #[derive(Debug, Default, PartialEq)]
@@ -401,6 +413,7 @@ fn parse_page(name: &str) -> Result<(Page, Option<String>), String> {
         "apps" => (Page::Apps, None),
         "monitor" => (Page::Monitor, None),
         "privacy" => (Page::Privacy, None),
+        "networking" => (Page::Networking, None),
         "links" => (Page::Links, None),
         "preferences" | "appearance" => (Page::Appearance, None),
         "windows" => (Page::Windows, None),
@@ -454,6 +467,7 @@ fn message(args: &Args) -> Vec<String> {
             (Page::Apps, None) => "apps".into(),
             (Page::Monitor, None) => "monitor".into(),
             (Page::Privacy, None) => "privacy".into(),
+            (Page::Networking, None) => "networking".into(),
             (Page::Links, None) => "links".into(),
             (Page::Appearance, None) => "preferences".into(),
             (Page::Windows, None) => "windows".into(),
@@ -566,6 +580,8 @@ fn main() {
             let components = cx.new(|cx| ComponentsPage::new(&prefix, prefs.clone(), cx));
             let monitor = cx.new(|cx| MonitorPage::new(prefix.clone(), prefs.clone(), window, cx));
             let diagnostics = cx.new(|_| DiagnosticsPage::new());
+            let networking =
+                cx.new(|cx| NetworkingPage::new(prefix.clone(), prefs.clone(), window, cx));
             let hub = cx.new(|cx| {
                 cx.spawn_in(window, async move |hub: gpui::WeakEntity<Hub>, cx| {
                     while let Ok(args) = later.recv().await {
@@ -583,6 +599,7 @@ fn main() {
                     monitor: monitor.clone(),
                     privacy: cx
                         .new(|cx| PrivacyPage::new(prefix.clone(), prefs.clone(), window, cx)),
+                    networking: networking.clone(),
                     links: cx.new(|_| LinksPage::new(prefix.clone())),
                     appearance: cx.new(|cx| AppearancePage::new(prefs.clone(), window, cx)),
                     windows: cx
@@ -595,6 +612,11 @@ fn main() {
                     about: cx.new(|_| AboutPage::new(&prefix)),
                     _subscriptions: vec![
                         cx.subscribe_in(&monitor, window, |hub, _, e: &OpenApp, window, cx| {
+                            hub.apps.update(cx, |p, cx| p.show_package(&e.0, cx));
+                            hub.show(Page::Apps, cx);
+                            draw_now(window, cx);
+                        }),
+                        cx.subscribe_in(&networking, window, |hub, _, e: &OpenApp, window, cx| {
                             hub.apps.update(cx, |p, cx| p.show_package(&e.0, cx));
                             hub.show(Page::Apps, cx);
                             draw_now(window, cx);
@@ -727,6 +749,7 @@ mod tests {
             &["--page", "developer"],
             &["--page", "monitor"],
             &["--page", "privacy"],
+            &["--page", "networking"],
             &["--page", "links"],
             &["--page", "windows"],
             &["--page", "speech"],

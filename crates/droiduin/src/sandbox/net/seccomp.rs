@@ -10,6 +10,8 @@
 //! - `connect()` and `listen()` go to the broker, and `ioctl()` with a network device
 //!   request number (`0x8910..0x89df`: `SIOCGIFNAME` to the bridge and VLAN requests,
 //!   `0x89f0..0x89ff`: device-private, `0x8b00..0x8bff`: wireless extensions).
+//! - `sendto()` with an address (a non-null `dest_addr`: an unconnected UDP socket reaches a
+//!   destination this way) goes to the broker.
 //! - Sends with `MSG_FASTOPEN` (a TCP connection made by `sendto`/`sendmsg`, past
 //!   `connect()`) fail with `EOPNOTSUPP`, as where TCP Fast Open is off; `io_uring` (whose
 //!   operations no seccomp filter sees) fails with `ENOSYS`, as Android's app policy does.
@@ -25,6 +27,8 @@
 //! - `connect()`: always made by the broker on the app's socket (`pidfd_getfd`) with its
 //!   own copy of the address, never let through, so the app can't swap the socket or the
 //!   address between the broker's check and the kernel's call ([`super::connect`]).
+//! - `sendto()` with an address: likewise made by the broker on its own copies of the
+//!   address and the data, after the same check ([`super::send`]).
 //! - `listen()`: records an IPv4/IPv6 socket as one an app listens on
 //!   ([`super::host_local::Listeners`]), moved to the host's namespace first when it was
 //!   made in a VPN's, then runs.
@@ -47,9 +51,14 @@ use std::{
     os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd},
 };
 
+use settings::firewall::BlockRule;
+
 use super::{
-    connect::{self, Pending},
+    connect,
+    destination::Policy,
     host_local::{HostLocal, Listeners},
+    pending::{Pending, Step},
+    send,
     vpn::{Target, Tunnel},
 };
 
@@ -234,7 +243,7 @@ fn filter(arch: u32, mode: Mode) -> Vec<libc::sock_filter> {
     p.jump(eq, libc::SYS_connect as u32, brokered, Next);
     p.jump(eq, libc::SYS_listen as u32, brokered, Next);
     p.jump(eq, libc::SYS_ioctl as u32, L("ioctl"), Next);
-    p.jump(eq, libc::SYS_sendto as u32, L("flags3"), Next);
+    p.jump(eq, libc::SYS_sendto as u32, L("sendto"), Next);
     p.jump(eq, libc::SYS_sendmmsg as u32, L("flags3"), Next);
     p.jump(eq, libc::SYS_sendmsg as u32, L("flags2"), Next);
     p.jump(eq, libc::SYS_io_uring_setup as u32, L("enosys"), Next);
@@ -263,7 +272,15 @@ fn filter(arch: u32, mode: Mode) -> Vec<libc::sock_filter> {
     p.label("socketpair");
     p.load(arg(0));
     p.jump(eq, libc::AF_UNIX as u32, L("allow"), L("eafnosupport"));
-    // sendto(.., flags, ..), sendmmsg(.., flags) / sendmsg(.., flags)
+    // sendto(fd, buf, len, flags, dest_addr, addrlen): with an address, to the broker.
+    p.label("sendto");
+    p.load(arg(3));
+    p.jump(set, MSG_FASTOPEN, L("eopnotsupp"), Next);
+    p.load(arg(4));
+    p.jump(eq, 0, Next, brokered);
+    p.load(arg(4) + 4);
+    p.jump(eq, 0, L("allow"), brokered);
+    // sendmmsg(.., flags) / sendmsg(.., flags)
     p.label("flags3");
     p.load(arg(3));
     p.jump(set, MSG_FASTOPEN, L("eopnotsupp"), L("allow"));
@@ -310,6 +327,19 @@ pub(super) struct Context<'a> {
     pub listeners: &'a mut Listeners,
     /// The prefix's VPN.
     pub tunnel: Option<&'a Tunnel>,
+    /// The IP block rules that apply to the app.
+    pub blocked: &'a [BlockRule],
+}
+
+impl Context<'_> {
+    /// What an IPv4/IPv6 destination is checked against.
+    pub(super) fn policy(&self) -> Policy<'_> {
+        Policy {
+            local: self.local,
+            listeners: self.listeners,
+            blocked: self.blocked,
+        }
+    }
 }
 
 /// Receives and answers one notification from `listener`; a connection still being made
@@ -337,10 +367,16 @@ pub(super) fn answer(listener: &OwnedFd, cx: &mut Context) -> io::Result<Option<
         libc::SYS_socket => socket(listener, &req, cx.internet, cx.tunnel),
         libc::SYS_ioctl => ioctl(listener, &req, cx.sockets),
         libc::SYS_listen => listen(listener, &req, cx.listeners, cx.tunnel),
-        libc::SYS_connect => match connect::connect(listener, &req, cx) {
-            connect::Step::Done(outcome) => outcome,
-            connect::Step::Wait(pending) => return Ok(Some(pending)),
-        },
+        libc::SYS_connect | libc::SYS_sendto => {
+            let step = match req.data.nr as libc::c_long {
+                libc::SYS_connect => connect::connect(listener, &req, cx),
+                _ => send::sendto(listener, &req, cx),
+            };
+            match step {
+                Step::Done(outcome) => outcome,
+                Step::Wait(pending) => return Ok(Some(pending)),
+            }
+        }
         _ => Err(libc::ENOSYS),
     };
     respond(listener, req.id, result);
@@ -687,10 +723,25 @@ mod tests {
 
     /// Runs the classic BPF `program` (the instructions the filter uses) on a syscall.
     fn run(program: &[libc::sock_filter], arch: u32, nr: u32, args: [u64; 4]) -> u32 {
+        run6(
+            program,
+            arch,
+            nr,
+            [args[0], args[1], args[2], args[3], 0, 0],
+        )
+    }
+
+    fn run6(program: &[libc::sock_filter], arch: u32, nr: u32, args: [u64; 6]) -> u32 {
         let word = |at: u32| match at {
             0 => nr,
             4 => arch,
-            16 | 24 | 32 | 40 => args[(at as usize - 16) / 8] as u32,
+            16..64 if at.is_multiple_of(4) => {
+                let arg = args[(at as usize - 16) / 8];
+                match at % 8 {
+                    0 => arg as u32,
+                    _ => (arg >> 32) as u32,
+                }
+            }
             _ => panic!("load at {at}"),
         };
         let (mut pc, mut acc) = (0, 0);
@@ -761,6 +812,20 @@ mod tests {
             errno(libc::EOPNOTSUPP)
         );
         assert_eq!(send(libc::SYS_sendto, [3, 0, 1, 0x4000]), allow);
+        // sendto with an address (low half, high half, or both set) goes to the broker.
+        let sendto = |flags: u64, at: u64| {
+            run6(
+                &p,
+                ARCH_X86_64,
+                libc::SYS_sendto as u32,
+                [3, 0, 1, flags, at, 16],
+            )
+        };
+        assert_eq!(sendto(0, 0x7ffd_1234_5678), notify);
+        assert_eq!(sendto(0, 0x7ffd_0000_0000), notify);
+        assert_eq!(sendto(0, 0x1234), notify);
+        assert_eq!(sendto(0, 0), allow);
+        assert_eq!(sendto(fastopen, 0x1234), errno(libc::EOPNOTSUPP));
         assert_eq!(
             send(libc::SYS_sendmmsg, [3, 0, 1, fastopen]),
             errno(libc::EOPNOTSUPP)
@@ -814,6 +879,11 @@ mod tests {
                 libc::SECCOMP_RET_ERRNO | libc::EAFNOSUPPORT as u32
             );
             assert_eq!(call(libc::SYS_connect as u32, [3, 0, 16, 0]), allow);
+            let sendto = [3, 0, 1, 0, 0x7ffd_1234, 16];
+            assert_eq!(
+                run6(&p, ARCH_X86_64, libc::SYS_sendto as u32, sendto),
+                allow
+            );
             assert_eq!(call(libc::SYS_ioctl as u32, [3, 0x8912, 0, 0]), allow);
         }
     }

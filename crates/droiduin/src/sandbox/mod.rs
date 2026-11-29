@@ -184,7 +184,8 @@ pub(crate) struct Setup<'a> {
     pub isolated: Option<Isolated>,
     /// The launch socket, which the supervisor serves while no main process runs.
     pub listener: Option<&'a prefix::instance::Primary>,
-    /// Whether the app holds the INTERNET permission (its IPv4/IPv6 sockets, `net`).
+    /// Whether the app's manifest declares the INTERNET permission (its IPv4/IPv6 sockets,
+    /// `net`), which it holds unless the user took its network access away.
     pub internet: bool,
 }
 
@@ -512,7 +513,7 @@ impl Sandbox {
         ro.extend(["udev", "opengl-driver", "current-system"].map(|d| Path::new("/run").join(d)));
         // systemd-resolved's resolver socket (nss-resolve), for apps that may use the
         // network; not its directory, whose resolv.conf files name the search domains.
-        if setup.internet {
+        if self.internet(setup) {
             ro.push(PathBuf::from("/run/systemd/resolve/io.systemd.Resolve"));
         }
         ro.push(self.run_dir.clone());
@@ -671,7 +672,8 @@ impl Sandbox {
         if init == 0 {
             drop(broker);
             let isolated = self.isolated_view();
-            return Ok(enter::run_init(&view.root, setup, app, &isolated));
+            let internet = self.internet(setup);
+            return Ok(enter::run_init(&view.root, setup, internet, app, &isolated));
         }
         drop(app);
         self.status(Ok(()));
@@ -689,6 +691,12 @@ impl Sandbox {
             )
         });
         self.wait(init, &view.root, broker)
+    }
+
+    /// Whether the app holds the INTERNET permission at launch: its manifest declares it and
+    /// the user left its network access on (the broker follows later changes).
+    fn internet(&self, setup: &Setup) -> bool {
+        setup.internet && self.permissions.network_allowed(&self.package)
     }
 
     /// What an isolated process of the app does not see (see the module docs).

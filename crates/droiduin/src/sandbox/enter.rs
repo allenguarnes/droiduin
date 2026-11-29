@@ -8,12 +8,13 @@ use std::{env, fs, io, os::fd::OwnedFd, path::Path};
 use super::{HOST_SOCKET_ENV, PROXIED, Setup, mounts, net, request_fd, syscalls};
 use crate::supervisor::{self, Isolation, Role};
 
-/// PID 1 of the app's namespace: see the module docs; `net` is its end of the network
-/// broker's channel, `isolated` what isolated processes don't see. Returns in app processes
-/// only.
+/// PID 1 of the app's namespace: see the module docs; `internet`: the app holds the
+/// INTERNET permission, `net` is its end of the network broker's channel, `isolated` what
+/// isolated processes don't see. Returns in app processes only.
 pub(super) fn run_init(
     root: &Path,
     setup: &Setup,
+    internet: bool,
     net: Option<OwnedFd>,
     isolated: &mounts::IsolatedView,
 ) -> Role {
@@ -38,7 +39,7 @@ pub(super) fn run_init(
         setup.listener,
         |uid| match uid {
             Some(uid) => enter_isolated(root, uid, isolated),
-            None => enter_app(root, setup.internet),
+            None => enter_app(root, internet),
         },
     )
 }

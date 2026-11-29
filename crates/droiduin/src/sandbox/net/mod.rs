@@ -16,9 +16,14 @@
 //!   namespace, and handed in (with the INTERNET permission only, as on Android), so
 //!   connections, listening sockets, multicast and the host's routing (VPNs) work as
 //!   before; interface ioctls (`SIOCGIFCONF`, ...) are answered from the app's namespace.
-//!   The broker makes every `connect()` itself ([`connect`]) and keeps the host's own
-//!   services (its loopback and addresses) out of reach but its DNS and the servers of
-//!   sandboxed apps ([`host_local`]), as a phone's loopback holds only its apps. Socket
+//!   The broker makes every `connect()` and every `sendto()` with an address itself
+//!   ([`connect`], [`send`]; blocking ones answered once done, [`pending`]), checking the
+//!   destination ([`destination`]): it keeps the host's own services (its loopback and
+//!   addresses) out of reach but its DNS and the servers of sandboxed apps ([`host_local`]),
+//!   as a phone's loopback holds only its apps, and applies the user's IP block rules (the
+//!   hub's Networking page). Whether the app has network access at all (its INTERNET
+//!   permission, which the user can take away there) and the rules follow the settings
+//!   while it runs ([`broker`]). Socket
 //!   families an app has no business with (packet, vsock, `AF_ALG`, netfilter and xfrm
 //!   netlink, ...) are refused, and so are io_uring and TCP Fast Open, which would connect
 //!   past `connect()`.
@@ -41,9 +46,12 @@
 
 mod broker;
 mod connect;
+mod destination;
 mod host_local;
 mod link;
+mod pending;
 mod seccomp;
+mod send;
 pub(crate) mod vpn;
 
 use std::{

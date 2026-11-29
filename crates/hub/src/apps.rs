@@ -1146,6 +1146,12 @@ impl AppsPage {
                         Card::new()
                             .child(privacy::install_apps(&self.prefs, &p.name, cx))
                             .children(privacy::vpn(&self.prefs, &p.name, cx))
+                            .children(crate::networking::access_row(
+                                &self.prefs,
+                                &p.name,
+                                crate::networking::declares_internet(&self.prefix.app_dir(&p.name)),
+                                cx,
+                            ))
                             .child(sandbox::full_access(&self.prefs, &p.name, cx))
                             .child(crate::device::app_row(&self.prefs, &p.name, cx)),
                     ),
