@@ -448,7 +448,9 @@ pub(crate) fn run_on_jvm(dexes: &[Dex], info: &dyn ClassInfo, name: &str, main: 
 #[cfg(test)]
 pub(crate) fn run_java(dir: &std::path::Path, main: &str) -> String {
     let out = std::process::Command::new("java")
-        .args(["-Xverify:all", "-cp"])
+        // No perf data file (a concurrent JVM's lock warning lands on stdout) and JVM log
+        // lines on stderr, so stdout is the program's own output.
+        .args(["-Xverify:all", "-XX:-UsePerfData", "-Xlog:all=warning:stderr", "-cp"])
         .arg(dir)
         .arg(main)
         .current_dir(dir)
