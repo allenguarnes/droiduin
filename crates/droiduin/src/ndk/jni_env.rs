@@ -22,6 +22,9 @@
 //!   marks them with the run-time visible `droiduin.runtime.CriticalNative`, which
 //!   `NativeLoader.isCriticalNative` looks up. Every native, `Java_*` functions included, is
 //!   bound through `RegisterNatives` (`natives/ndk.rs`).
+//! - `RegisterNatives` accepts a descriptor with a leading `!`, the legacy fast-JNI marker
+//!   ART skips; HotSpot finds no such method (androidx.graphics.path's `"!(J)Z"`, Chromium's
+//!   older Cronet). The marker is dropped.
 //!
 //! - `GetDirectBufferAddress`/`GetDirectBufferCapacity` answer for `allocateDirect`'s buffers,
 //!   which are direct and array-backed on ART ([`super::pinned_buffers`]).
@@ -416,8 +419,8 @@ unsafe fn for_name(
     }
 }
 
-/// `RegisterNatives`: HotSpot's, with each `@CriticalNative` method's function behind an
-/// adapter that drops `JNIEnv*` and `jclass`.
+/// `RegisterNatives`: HotSpot's, with ART's fast-JNI `!` dropped from descriptors and each
+/// `@CriticalNative` method's function behind an adapter that drops `JNIEnv*` and `jclass`.
 unsafe extern "system" fn register_natives(
     env: *mut jni::sys::JNIEnv,
     class: jclass,
@@ -436,11 +439,18 @@ unsafe extern "system" fn register_natives(
         // SAFETY: as above.
         !m.signature.is_null() && primitive_only(unsafe { CStr::from_ptr(m.signature) }.to_bytes())
     };
-    if !list.iter().any(primitive) {
+    // SAFETY: as above.
+    let fast =
+        |m: &JNINativeMethod| !m.signature.is_null() && unsafe { *m.signature } == b'!' as c_char;
+    if !list.iter().any(|m| primitive(m) || fast(m)) {
         // SAFETY: the caller's arguments, passed on unchanged.
         return unsafe { orig(env, class, methods, count) };
     }
     let mut adapted = list.to_vec();
+    for m in adapted.iter_mut().filter(|m| fast(m)) {
+        // SAFETY: past the `!`, still inside the caller's C string.
+        m.signature = unsafe { m.signature.add(1) };
+    }
     let mut thunks = Thunks::default();
     for m in adapted.iter_mut().filter(|m| primitive(m)) {
         // SAFETY: `env` is the calling thread's env; the strings are the caller's.

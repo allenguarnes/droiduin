@@ -50,7 +50,7 @@
 //!   differ (`getaddrinfo`); `sem_t` is 16 bytes (32 on glibc), so semaphores are our own
 //!   futex words; `regex_t`/`regmatch_t` and `glob_t` are NetBSD's.
 //! - Known mismatches with no translation yet fail to bind instead of corrupting memory:
-//!   `posix_spawn*` (pointer-sized attribute objects on bionic), `mallinfo`.
+//!   `posix_spawn*` (pointer-sized attribute objects on bionic).
 //!
 //! **TLS:** bionic's TLS slots sit behind `%fs` as glibc's TCB does, and both keep the
 //! stack guard at `%fs:0x28`, so `-fstack-protector` code works unchanged. NDK code
@@ -272,21 +272,29 @@ pub(crate) fn library_at(addr: usize) -> Option<&'static Library> {
     loaded(|l| l.contains(addr))
 }
 
-/// A loaded library by path, `DT_SONAME` or file name, else a file in a search directory,
-/// loaded now: what `dlopen` from native code finds.
+/// A loaded library by path, `DT_SONAME` or file name, else a file (a path, an APK path's
+/// extracted copy, or a name in a search directory), loaded now: what `dlopen` from native
+/// code finds.
 pub(crate) fn find_or_load(name: &str) -> Result<&'static Library, String> {
-    let base = name.rsplit('/').next().unwrap_or(name);
-    if let Some(l) =
-        loaded(|l| l.path.as_os_str() == name || l.soname == base || l.file_name == base)
-    {
+    if let Some(l) = find_loaded(name) {
         return Ok(l);
     }
+    if let Some(extracted) = in_apk(Path::new(name)) {
+        return load(&extracted).map(|l| l.root);
+    }
+    let base = name.rsplit('/').next().unwrap_or(name);
     let path = if name.contains('/') && Path::new(name).is_file() {
         PathBuf::from(name)
     } else {
         find_file(base, None).ok_or_else(|| format!("library \"{name}\" not found"))?
     };
     load(&path).map(|l| l.root)
+}
+
+/// A loaded library by path, `DT_SONAME` or file name (`dlopen` with `RTLD_NOLOAD`).
+pub(crate) fn find_loaded(name: &str) -> Option<&'static Library> {
+    let base = name.rsplit('/').next().unwrap_or(name);
+    loaded(|l| l.path.as_os_str() == name || l.soname == base || l.file_name == base)
 }
 
 /// The local group of `root`: itself, then its dependency tree breadth-first, each library
@@ -337,10 +345,19 @@ pub(crate) fn lookup_from(lib: &'static Library, name: &[u8]) -> Option<usize> {
     lookup_in(&local_group(lib), name)
 }
 
-/// `name` in every loaded library in load order, then bionic's libc (`dlsym(RTLD_DEFAULT)`).
-pub(crate) fn lookup_default(name: &[u8]) -> Option<usize> {
+/// `name` in every loaded library in load order, then bionic's libc (`dlsym(RTLD_DEFAULT)`);
+/// with `after`, only in the libraries loaded after it (`RTLD_NEXT` from `after`).
+pub(crate) fn lookup_default(after: Option<&'static Library>, name: &[u8]) -> Option<usize> {
     let (gnu, sysv) = (elf::gnu_hash(name), elf::sysv_hash(name));
     let mut i = 0;
+    if let Some(after) = after {
+        while let Some(l) = library(i) {
+            i += 1;
+            if std::ptr::eq(l, after) {
+                break;
+            }
+        }
+    }
     while let Some(l) = library(i) {
         if let Some(s) = l.find(name, gnu, sysv) {
             return Some(l.sym_addr(s));
@@ -501,6 +518,61 @@ mod tests {
         assert!(std::ptr::eq(again.root, loaded.root) && again.new.is_empty());
         assert!(std::ptr::eq(find_or_load("libdep.so").unwrap(), dep));
         assert!(library_at(check).is_some_and(|l| std::ptr::eq(l, loaded.root)));
+    }
+
+    #[test]
+    fn dlopen_of_an_apk_path_loads_the_extracted_copy() {
+        let Some(dir) = build_fixtures() else { return };
+        let app = dir.join("app");
+        fs_create(&app.join("lib"));
+        std::fs::copy(dir.join("libmoddep.so"), app.join("lib/libapkdep.so")).unwrap();
+        let abi = crate::device::ABI;
+        // Not in a search directory: found only through the APK path.
+        let name = format!("{}/base.apk!/lib/{abi}/libapkdep.so", app.display());
+        let lib = find_or_load(&name).unwrap();
+        assert_eq!(
+            lib.path,
+            app.join("lib/libapkdep.so").canonicalize().unwrap()
+        );
+    }
+
+    #[test]
+    fn rtld_noload_finds_only_loaded_libraries_and_rtld_next_skips_the_caller() {
+        let Some(dir) = build_fixtures() else { return };
+        type Dlopen = unsafe extern "C" fn(*const i8, i32) -> usize;
+        type Dlsym = unsafe extern "C" fn(usize, *const i8) -> usize;
+        type LoaderDlsym = unsafe extern "C" fn(usize, *const i8, usize) -> usize;
+        let libdl = shim::system_lib("libdl.so").unwrap();
+        let bind = |n: &[u8]| shim::lookup(libdl, n).unwrap();
+        // SAFETY: the shim's dlopen, dlsym and __loader_dlsym, with their signatures.
+        let (dlopen, dlsym, loader_dlsym) = unsafe {
+            (
+                std::mem::transmute::<usize, Dlopen>(bind(b"dlopen")),
+                std::mem::transmute::<usize, Dlsym>(bind(b"dlsym")),
+                std::mem::transmute::<usize, LoaderDlsym>(bind(b"__loader_dlsym")),
+            )
+        };
+        let copy = |n: &str| {
+            let p = dir.join(n);
+            std::fs::copy(dir.join("libmoddep.so"), &p).unwrap();
+            std::ffi::CString::new(p.to_str().unwrap()).unwrap()
+        };
+        let (a, b) = (copy("libnexta.so"), copy("libnextb.so"));
+        // SAFETY: NUL-terminated names; RTLD_NOLOAD is 4, RTLD_NOW 2, RTLD_NEXT -1.
+        unsafe {
+            assert_eq!(dlopen(a.as_ptr(), 4), 0);
+            let ha = dlopen(a.as_ptr(), 2);
+            assert_ne!(ha, 0);
+            assert_eq!(dlopen(a.as_ptr(), 4), ha);
+            assert_ne!(dlopen(b.as_ptr(), 2), 0);
+            let in_a = dlsym(ha, c"dep_value".as_ptr());
+            assert_ne!(in_a, 0);
+            // From inside libnexta, the next dep_value is a later library's.
+            let next = loader_dlsym(usize::MAX, c"dep_value".as_ptr(), in_a);
+            assert!(next != 0 && next != in_a);
+            // From outside every library (this test), the first one's.
+            assert_ne!(dlsym(usize::MAX, c"dep_value".as_ptr()), 0);
+        }
     }
 
     #[test]

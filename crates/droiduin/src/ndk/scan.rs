@@ -1,15 +1,17 @@
-//! The unresolved-import scan: maps every `lib/<ABI>/*.so` of the compat APKs (mapped, not
-//! relocated or initialized) and lists each strong import that would not bind, as the loader
-//! binds it: the library's local group (its `DT_NEEDED` tree, breadth-first), where bionic
-//! system libraries answer through the shim. Run with
-//! `cargo test -p droiduin ndk::scan -- --ignored --nocapture`; it reads the APKs cached in
-//! `target/apks/compat/` and extracts their libraries under `target/ndk-scan/`. With
-//! `DROIDUIN_SCAN_DIR=<dir>`, `dir_imports_resolve` scans the libraries in that directory
-//! instead (an app's unpacked libraries, such as SoLoader's `lib-compressed`).
+//! The unresolved-import scan: maps an app's native libraries (mapped, not relocated or
+//! initialized) and lists each strong import that would not bind, as the loader binds it:
+//! the library's local group (its `DT_NEEDED` tree, breadth-first), where bionic system
+//! libraries answer through the shim. A `DT_NEEDED` library that is neither a system library
+//! nor in the directory is listed instead of the imports it would answer, and a file the
+//! loader refuses to map with the reason. `tests/compat/ndk-scan.sh` collects a corpus of apps'
+//! libraries and runs `corpus_imports_resolve`, which ranks what binds nowhere by how many
+//! apps need it. With `DROIDUIN_SCAN_DIR=<dir>`, `dir_imports_resolve` scans one directory
+//! of libraries (an app's unpacked libraries, such as SoLoader's `lib-compressed`).
 
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
+    fs,
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -17,13 +19,28 @@ use super::{elf, library::Library, shim};
 
 /// The strong imports of each library in `dir` that bind nowhere, by library file name.
 fn unresolved(dir: &Path) -> BTreeMap<String, Vec<String>> {
-    let mut libs: Vec<Library> = fs::read_dir(dir)
+    let mut out = BTreeMap::new();
+    let mut libs: Vec<Library> = Vec::new();
+    for path in fs::read_dir(dir)
         .unwrap()
-        .filter_map(|e| Library::map(&e.ok()?.path()).ok())
-        .collect();
+        .filter_map(|e| Some(e.ok()?.path()))
+    {
+        // Not ELF: data apps ship as `lib*.so` to have it extracted (Seal's zipped tools).
+        let mut magic = [0u8; 4];
+        let elf = fs::File::open(&path).and_then(|mut f| f.read_exact(&mut magic));
+        if elf.is_err() || magic != *b"\x7fELF" {
+            continue;
+        }
+        match Library::map(&path) {
+            Ok(l) => libs.push(l),
+            Err(e) => {
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                out.insert(name, vec![format!("(cannot map: {e})")]);
+            }
+        }
+    }
     libs.sort_by(|a, b| a.file_name.cmp(&b.file_name));
     let by_name = |n: &str| libs.iter().position(|l| l.soname == n || l.file_name == n);
-    let mut out = BTreeMap::new();
     for lib in &libs {
         // The local group: app libraries by index, system libraries by name.
         let (mut group, mut system): (Vec<usize>, Vec<&'static shim::SystemLib>) =
@@ -47,7 +64,8 @@ fn unresolved(dir: &Path) -> BTreeMap<String, Vec<String>> {
             i += 1;
         }
         let mut bad: Vec<String> = missing.iter().map(|n| format!("(library {n})")).collect();
-        for name in lib.imports() {
+        // A missing library would answer most of the rest: name only the library.
+        for name in lib.imports().filter(|_| missing.is_empty()) {
             let (gnu, sysv) = (elf::gnu_hash(name), elf::sysv_hash(name));
             let found = group.iter().any(|&j| {
                 libs[j].find(name, gnu, sysv).is_some()
@@ -65,62 +83,52 @@ fn unresolved(dir: &Path) -> BTreeMap<String, Vec<String>> {
     out
 }
 
-/// Extracts the libraries for our ABI ([`crate::device::ABI`]) of `apk` into `out`; false if it has none.
-fn extract(apk: &Path, out: &Path) -> bool {
-    let mut zip = zip::ZipArchive::new(File::open(apk).unwrap()).unwrap();
-    let _ = fs::remove_dir_all(out);
-    let mut any = false;
-    let dir = format!("lib/{}/", crate::device::ABI);
-    for i in 0..zip.len() {
-        let mut f = zip.by_index(i).unwrap();
-        let name = f.name().unwrap().into_owned();
-        let Some(name) = name.strip_prefix(&dir).map(str::to_owned) else {
-            continue;
-        };
-        if name.is_empty() || name.contains('/') {
-            continue;
-        }
-        fs::create_dir_all(out).unwrap();
-        std::io::copy(&mut f, &mut File::create(out.join(name)).unwrap()).unwrap();
-        any = true;
-    }
-    any
-}
-
+/// Every app directory of the corpus at `$DROIDUIN_SCAN_CORPUS` (`<corpus>/<app>/*.so`, as
+/// `tests/compat/ndk-scan.sh` collects it), scanned per app; prints each app's unresolved
+/// imports, then the imports and libraries that bind nowhere, ranked by how many apps (and
+/// libraries) need them.
 #[test]
-#[ignore = "reads the cached compat APKs; run on demand"]
-fn compat_apk_imports_resolve() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    // Worktrees share the main checkout's APK cache.
-    let cache = [
-        root.join("target/apks/compat"),
-        PathBuf::from(std::env::var("DROIDUIN_COMPAT_APKS").unwrap_or_default()),
-    ]
-    .into_iter()
-    .find(|d| d.is_dir())
-    .expect("no target/apks/compat (set DROIDUIN_COMPAT_APKS)");
-    let mut apks: Vec<PathBuf> = fs::read_dir(&cache)
+#[ignore = "scans $DROIDUIN_SCAN_CORPUS; run through tests/compat/ndk-scan.sh"]
+fn corpus_imports_resolve() {
+    let corpus =
+        PathBuf::from(std::env::var("DROIDUIN_SCAN_CORPUS").expect("set DROIDUIN_SCAN_CORPUS"));
+    let mut apps: Vec<PathBuf> = fs::read_dir(&corpus)
         .unwrap()
         .filter_map(|e| Some(e.ok()?.path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "apk"))
+        .filter(|p| p.is_dir())
         .collect();
-    apks.sort();
-    let mut total = 0;
-    for apk in &apks {
-        let stem = apk.file_stem().unwrap().to_string_lossy();
-        let dir = root.join("target/ndk-scan").join(&*stem);
-        if !extract(apk, &dir) {
-            continue;
+    apps.sort();
+    // name -> (apps, libraries)
+    let mut rank: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for app in &apps {
+        let per_lib = unresolved(app);
+        let mut seen: Vec<&str> = Vec::new();
+        for names in per_lib.values() {
+            for n in names {
+                let e = rank.entry(n.clone()).or_default();
+                e.1 += 1;
+                if !seen.contains(&n.as_str()) {
+                    seen.push(n);
+                    e.0 += 1;
+                }
+            }
         }
-        let per_lib = unresolved(&dir);
-        let n: usize = per_lib.values().map(Vec::len).sum();
-        total += n;
-        println!("{stem}: {n} unresolved");
+        let name = app.file_name().unwrap().to_string_lossy();
+        println!(
+            "{name}: {} libraries, {} unresolved",
+            per_lib.len(),
+            seen.len()
+        );
         for (lib, names) in per_lib.iter().filter(|(_, v)| !v.is_empty()) {
             println!("  {lib}: {}", names.join(" "));
         }
     }
-    println!("total: {total} unresolved");
+    let mut ranked: Vec<_> = rank.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    println!("\nranked (apps libraries name):");
+    for (name, (apps, libs)) in &ranked {
+        println!("{apps:4} {libs:5} {name}");
+    }
 }
 
 #[test]
