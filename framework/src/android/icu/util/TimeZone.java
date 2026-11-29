@@ -4,7 +4,8 @@ package android.icu.util;
  * ICU time zone over {@link java.util.TimeZone} (the JDK's tzdata): {@link #getTimeZone}
  * and {@link #getDefault} return zones backed by it; unknown ids give
  * {@link #UNKNOWN_ZONE} as ICU does. Zones made by app subclasses keep only the ID and
- * freezing. Equivalent ids, Windows ids and per-region listings are not implemented.
+ * freezing. The system zone IDs, their regions, canonical and equivalent IDs are ICU's own
+ * table ({@link ZoneMeta}). Windows IDs are not implemented.
  */
 public abstract class TimeZone implements java.lang.Cloneable, android.icu.util.Freezable<android.icu.util.TimeZone>, java.io.Serializable {
     public static final int GENERIC_LOCATION = 7;
@@ -37,29 +38,46 @@ public abstract class TimeZone implements java.lang.Cloneable, android.icu.util.
         return (TimeZone) clone();
     }
     public static int countEquivalentIDs(String p0) {
-        throw new droiduin.NotImplemented("android.icu.util.TimeZone#countEquivalentIDs(java.lang.String)");
+        return ZoneMeta.countEquivalentIds(p0);
     }
     public android.icu.util.TimeZone freeze() {
         mFrozen = true;
         return this;
     }
     public static java.util.Set<java.lang.String> getAvailableIDs(android.icu.util.TimeZone.SystemTimeZoneType p0, String p1, Integer p2) {
-        throw new droiduin.NotImplemented("android.icu.util.TimeZone#getAvailableIDs(android.icu.util.TimeZone.SystemTimeZoneType,java.lang.String,java.lang.Integer)");
+        return ZoneMeta.availableIds(p0, p1, p2);
     }
     public static String[] getAvailableIDs(int p0) {
-        return java.util.TimeZone.getAvailableIDs(p0);
+        return ZoneMeta.availableIds(SystemTimeZoneType.ANY, null, p0).toArray(new String[0]);
     }
     public static String[] getAvailableIDs(String p0) {
-        throw new droiduin.NotImplemented("android.icu.util.TimeZone#getAvailableIDs(java.lang.String)");
+        return ZoneMeta.availableIds(SystemTimeZoneType.ANY, p0, null).toArray(new String[0]);
     }
     public static String[] getAvailableIDs() {
-        return java.util.TimeZone.getAvailableIDs();
+        return ZoneMeta.availableIds(SystemTimeZoneType.ANY, null, null).toArray(new String[0]);
     }
     public static String getCanonicalID(String p0) {
-        throw new droiduin.NotImplemented("android.icu.util.TimeZone#getCanonicalID(java.lang.String)");
+        return getCanonicalID(p0, null);
     }
     public static String getCanonicalID(String p0, boolean[] p1) {
-        throw new droiduin.NotImplemented("android.icu.util.TimeZone#getCanonicalID(java.lang.String,boolean[])");
+        String canonical = null;
+        boolean system = false;
+        if (p0 != null && !p0.isEmpty()) {
+            if (p0.equals(UNKNOWN_ZONE_ID)) {
+                // Canonical, but not a system zone.
+                canonical = UNKNOWN_ZONE_ID;
+            } else {
+                canonical = ZoneMeta.canonicalCldrId(p0);
+                system = canonical != null;
+                if (!system) {
+                    canonical = ZoneMeta.customId(p0);
+                }
+            }
+        }
+        if (p1 != null) {
+            p1[0] = system;
+        }
+        return canonical;
     }
     public int getDSTSavings() {
         if (useDaylightTime()) {
@@ -93,7 +111,7 @@ public abstract class TimeZone implements java.lang.Cloneable, android.icu.util.
         return getDisplayName(p0, p1, p2.toLocale());
     }
     public static String getEquivalentID(String p0, int p1) {
-        throw new droiduin.NotImplemented("android.icu.util.TimeZone#getEquivalentID(java.lang.String,int)");
+        return ZoneMeta.equivalentId(p0, p1);
     }
     public static android.icu.util.TimeZone getFrozenTimeZone(String p0) {
         return getTimeZone(p0).freeze();
@@ -105,7 +123,8 @@ public abstract class TimeZone implements java.lang.Cloneable, android.icu.util.
         throw new droiduin.NotImplemented("android.icu.util.TimeZone#getIDForWindowsID(java.lang.String,java.lang.String)");
     }
     public static String getIanaID(String p0) {
-        throw new droiduin.NotImplemented("android.icu.util.TimeZone#getIanaID(java.lang.String)");
+        String iana = p0 == null || p0.isEmpty() ? null : ZoneMeta.ianaId(p0);
+        return iana == null ? UNKNOWN_ZONE_ID : iana;
     }
     public abstract int getOffset(int p0, int p1, int p2, int p3, int p4, int p5);
     public int getOffset(long p0) {
@@ -127,10 +146,16 @@ public abstract class TimeZone implements java.lang.Cloneable, android.icu.util.
     }
     public abstract int getRawOffset();
     public static String getRegion(String p0) {
-        throw new droiduin.NotImplemented("android.icu.util.TimeZone#getRegion(java.lang.String)");
+        // Etc/Unknown is in the table but not a system zone.
+        String region = p0.equals(UNKNOWN_ZONE_ID) ? null : ZoneMeta.region(p0);
+        if (region == null) {
+            throw new IllegalArgumentException("Unknown system zone id: " + p0);
+        }
+        return region;
     }
     public static String getTZDataVersion() {
-        throw new droiduin.NotImplemented("android.icu.util.TimeZone#getTZDataVersion()");
+        // The version of the rules the zones follow: the JDK's tzdata.
+        return java.time.zone.ZoneRulesProvider.getVersions("Etc/UTC").lastKey();
     }
     public static android.icu.util.TimeZone getTimeZone(String p0) {
         return getTimeZone(p0, TIMEZONE_ICU);
