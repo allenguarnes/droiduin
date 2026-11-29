@@ -16,11 +16,14 @@
 //! - the app's shared storage ([`Storage`]) at `<prefix>/data/media/0`, which `/sdcard`,
 //!   `/storage/emulated/0` and `/storage/self/primary` show, and `/data` from the prefix (as
 //!   the view sees it, so other apps' data stays hidden), with Android's `/data/user/0` link
-//!   to `/data/data`;
+//!   to `/data/data`, and an empty, read-only `/data/local/tmp` of the app's own (Android's is
+//!   the shell's, which apps can't write but find: libc++'s `temp_directory_path` names it
+//!   when `TMPDIR` is unset);
 //! - a read-only `/system` of the view's own: the prefix's `system/framework` (writable with
 //!   Full access), links to the host's shell and the few tools apps start by path
 //!   ([`SYSTEM_BIN`]), and what [`View::elsewhere`] puts there (the bundled fonts and their
-//!   `fonts.xml` at `/system/fonts` and `/system/etc/fonts.xml`);
+//!   `fonts.xml` at `/system/fonts` and `/system/etc/fonts.xml`, the time zone database at
+//!   `/system/usr/share/zoneinfo/tzdata`);
 //! - [`View::elsewhere`]: host paths shown at other paths, such as the JDK at
 //!   `/apex/com.android.art`.
 //!
@@ -413,6 +416,15 @@ pub(super) fn build(view: &View) -> io::Result<()> {
     }
     // A sandboxed view's prefix is a tmpfs without it.
     super::paths::user_link(&root.join("data"))?;
+    let local_tmp = root.join("data/local/tmp");
+    fs::create_dir_all(&local_tmp)?;
+    mount(
+        Some(Path::new("tmpfs")),
+        &local_tmp,
+        Some(c"tmpfs"),
+        libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC | libc::MS_RDONLY,
+        Some(c"mode=0771"),
+    )?;
     for (src, dst) in &view.elsewhere {
         if src.exists() {
             let dst = at(root, dst);

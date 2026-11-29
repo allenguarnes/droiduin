@@ -86,6 +86,7 @@ mod pipewire;
 mod request;
 mod syscalls;
 mod system_view;
+mod tzdata;
 
 use std::{
     env, fs,
@@ -436,6 +437,10 @@ impl Sandbox {
                 self.prefix.join("system/framework").display()
             );
         }
+        let tz = self.prefix.join(tzdata::FILE);
+        if let Err(e) = tzdata::ensure(&tz) {
+            eprintln!("W/droiduin: {}: {e}", tz.display());
+        }
         // On the host too: the sandbox host resolves the app's `/data/user/0` paths.
         if let Err(e) = paths::user_link(&self.prefix.join("data")) {
             eprintln!(
@@ -565,7 +570,8 @@ impl Sandbox {
     }
 
     /// What the view shows at other paths than the host's ([`mounts::View::elsewhere`]):
-    /// the VM's JDK, framework and fonts at Android's paths, and, sandboxed, the desktop's
+    /// the VM's JDK, framework, fonts and time zone database ([`tzdata`]) at Android's
+    /// paths, and, sandboxed, the desktop's
     /// settings files and the user's fonts and icons under a neutral home
     /// (`app_env::SANDBOX_HOME`), where the app's XDG dirs point, and the app's
     /// `/etc` files of its own ([`identity`]).
@@ -579,6 +585,8 @@ impl Sandbox {
         let fonts = setup.framework.join("fonts");
         binds.push((fonts.join("fonts.xml"), PathBuf::from(paths::FONTS_XML)));
         binds.push((fonts, PathBuf::from(paths::FONTS)));
+        let tz = self.prefix.join(tzdata::FILE);
+        binds.extend(paths::TZDATA.map(|to| (tz.clone(), PathBuf::from(to))));
         if !sandboxed {
             return binds;
         }

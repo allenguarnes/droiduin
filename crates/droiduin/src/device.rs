@@ -7,8 +7,10 @@
 //! [`property`] answers system property reads from Java (`android.os.SystemProperties`,
 //! from which `Build` takes its fields) and from native code (`__system_property_get`):
 //! the profile's value, else Droiduin's own ([`BASE`]), else one derived from those
-//! ([`derived`]: the build date from the security patch, the board platform from the
-//! hardware), so a profile's values stay consistent. Partition variants
+//! ([`derived`]: the build date from the security patch), so a profile's values stay
+//! consistent. The time zone and locale properties native code reads are the app's VM's
+//! ([`from_vm`]): its default zone and locale, which the JVM and the framework resolve (the
+//! host's zone; the app's own language, else the user's). Partition variants
 //! (`ro.product.vendor.model`, `ro.system.build.fingerprint`, ...) read as the plain
 //! property, as they agree on a real phone. Boot and security state is a retail phone's:
 //! verified boot green, bootloader locked, `ro.secure` 1.
@@ -16,8 +18,15 @@
 //! [`all`] lists them as `getprop` does on a phone, with the partition copies a phone has
 //! ([`MIRRORED`]).
 
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::{
+    collections::BTreeMap,
+    sync::{Mutex, OnceLock},
+};
 
+use jni::{
+    JNIEnv, JavaVM,
+    objects::{JObject, JString},
+};
 use settings::{Identity, Profile};
 
 /// The Android ABI apps' native code must be built for: the host's (`lib/<ABI>/` in an APK).
@@ -29,6 +38,9 @@ pub(crate) const ABI: &str = "arm64-v8a";
 compile_error!("no Android ABI for this target architecture");
 
 static PROFILE: OnceLock<Option<&'static Profile>> = OnceLock::new();
+
+/// The app's VM, which [`from_vm`] asks.
+static VM: OnceLock<JavaVM> = OnceLock::new();
 
 /// Droiduin's own properties (`PROP_VALUE_MAX` is 92); a profile overrides the identity
 /// ones, never the release, SDK or ABIs.
@@ -57,6 +69,7 @@ const BASE: &[(&str, &str)] = &[
     ("ro.product.name", "droiduin"),
     ("ro.product.board", "droiduin"),
     ("ro.hardware", "droiduin"),
+    ("ro.board.platform", "droiduin"),
     ("ro.bootloader", "unknown"),
     ("ro.soc.manufacturer", "unknown"),
     ("ro.soc.model", "unknown"),
@@ -71,7 +84,16 @@ const BASE: &[(&str, &str)] = &[
 ];
 
 /// Properties [`derived`] from others.
-const DERIVED: [&str; 2] = ["ro.build.date.utc", "ro.board.platform"];
+const DERIVED: [&str; 1] = ["ro.build.date.utc"];
+
+/// Properties the app's VM answers ([`from_vm`]): Android's system time zone and locale, and
+/// the build's default locale, which Google's native libraries and Rust time zone crates read
+/// (then falling back to `/etc/localtime` or UTC).
+const FROM_VM: [&str; 3] = [
+    "persist.sys.locale",
+    "persist.sys.timezone",
+    "ro.product.locale",
+];
 
 /// The `ro.product.*` and `ro.build.*` fields whose partition copies a phone lists
 /// (`ro.product.vendor.model`, `ro.vendor.build.fingerprint`, ...); [`property`] answers the
@@ -109,8 +131,16 @@ pub(crate) fn init(identity: Identity) {
     }
 }
 
+/// Lets [`from_vm`] ask the app's VM; later calls keep the first.
+pub(crate) fn set_vm(vm: JavaVM) {
+    let _ = VM.set(vm);
+}
+
 /// The value of system property `name`; `None` when it is not set.
 pub(crate) fn property(name: &str) -> Option<&'static str> {
+    if FROM_VM.contains(&name) {
+        return from_vm(name);
+    }
     let name = plain(name).unwrap_or(name);
     let profile = PROFILE.get().copied().flatten();
     profile
@@ -120,8 +150,7 @@ pub(crate) fn property(name: &str) -> Option<&'static str> {
 }
 
 /// A property derived from others: the build's date (`Build.TIME`) is its security patch
-/// date's midnight UTC (a phone's build predates its patch level by days), the board
-/// platform (the SoC family) the hardware name.
+/// date's midnight UTC (a phone's build predates its patch level by days).
 fn derived(name: &str) -> Option<&'static str> {
     static DATE: OnceLock<String> = OnceLock::new();
     match name {
@@ -129,9 +158,97 @@ fn derived(name: &str) -> Option<&'static str> {
             let patch = property("ro.build.version.security_patch").unwrap_or_default();
             epoch_seconds(patch).unwrap_or(0).to_string()
         })),
-        "ro.board.platform" => property("ro.hardware"),
         _ => None,
     }
+}
+
+/// One of [`FROM_VM`], asked of the app's VM from any thread (attached for the call when it
+/// is not): the zone the JVM resolved at its start (`user.timezone`, which
+/// `TimeZone.setDefault` leaves as it is, as Android's property; the default zone's ID if it
+/// is unset), or the default locale's language tag (the framework's `LocaleList.setDefault`
+/// sets it: the app's own language, else the user's). `None` without a VM (no framework) or
+/// when the call fails.
+fn from_vm(name: &str) -> Option<&'static str> {
+    let vm = VM.get()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    let value = env
+        .with_local_frame(8, |env| -> jni::errors::Result<Option<String>> {
+            match name {
+                "persist.sys.timezone" => time_zone(env),
+                _ => {
+                    let locale = env
+                        .call_static_method(
+                            "java/util/Locale",
+                            "getDefault",
+                            "()Ljava/util/Locale;",
+                            &[],
+                        )?
+                        .l()?;
+                    let tag = env
+                        .call_method(&locale, "toLanguageTag", "()Ljava/lang/String;", &[])?
+                        .l()?;
+                    string(env, tag)
+                }
+            }
+        })
+        .ok()
+        .flatten();
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+    // bionic's PROP_VALUE_MAX, with the NUL.
+    value.filter(|v| v.len() < 92).map(|v| intern(&v))
+}
+
+/// `persist.sys.timezone`'s value (see [`from_vm`]).
+fn time_zone(env: &mut JNIEnv) -> jni::errors::Result<Option<String>> {
+    let zone = env
+        .call_static_method(
+            "java/util/TimeZone",
+            "getDefault",
+            "()Ljava/util/TimeZone;",
+            &[],
+        )?
+        .l()?;
+    let key = env.new_string("user.timezone")?;
+    let id = env
+        .call_static_method(
+            "java/lang/System",
+            "getProperty",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            &[(&key).into()],
+        )?
+        .l()?;
+    match string(env, id)? {
+        Some(id) if !id.is_empty() => Ok(Some(id)),
+        _ => {
+            let id = env
+                .call_method(&zone, "getID", "()Ljava/lang/String;", &[])?
+                .l()?;
+            string(env, id)
+        }
+    }
+}
+
+/// A Java string's text; `None` for null.
+fn string(env: &mut JNIEnv, s: JObject) -> jni::errors::Result<Option<String>> {
+    if s.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(env.get_string(&JString::from(s))?.into()))
+}
+
+/// `value`, kept for the process's life: [`from_vm`]'s values change only with the app's
+/// language, so the set stays small.
+fn intern(value: &str) -> &'static str {
+    static VALUES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let mut values = VALUES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(v) = values.iter().find(|v| **v == value) {
+        return v;
+    }
+    let v: &'static str = Box::leak(value.into());
+    values.push(v);
+    v
 }
 
 /// Seconds since the epoch at midnight UTC of `date` (`YYYY-MM-DD`), as `days_from_civil`
@@ -157,7 +274,7 @@ fn epoch_seconds(date: &str) -> Option<i64> {
 /// Every property set, sorted by name: what plain `getprop` lists.
 pub(crate) fn all() -> Vec<(String, &'static str)> {
     let profile = PROFILE.get().copied().flatten();
-    let mut names: Vec<String> = keys().map(Into::into).collect();
+    let mut names: Vec<String> = keys().chain(FROM_VM).map(Into::into).collect();
     names.extend(
         profile
             .into_iter()
@@ -236,7 +353,7 @@ mod tests {
             property("ro.vendor.build.date.utc"),
             property("ro.build.date.utc")
         );
-        assert_eq!(property("ro.board.platform"), property("ro.hardware"));
+        assert_eq!(property("ro.board.platform"), Some("droiduin"));
         assert_eq!(
             property("ro.vendor.build.fingerprint"),
             property("ro.build.fingerprint")
@@ -258,5 +375,16 @@ mod tests {
         assert!(has("ro.build.fingerprint") && has("ro.board.platform"));
         assert!(has("ro.product.vendor.model") && has("ro.system.build.date.utc"));
         assert!(!has("ro.product.vendor.cpu.abi"));
+    }
+
+    /// The VM's properties go to the VM, never to a profile or a partition copy: without one
+    /// (no framework) they are unset.
+    #[test]
+    fn vm_properties_without_a_vm() {
+        for name in FROM_VM {
+            assert_eq!(property(name), None, "{name}");
+        }
+        assert_eq!(property("ro.product.vendor.locale"), None);
+        assert!(std::ptr::eq(intern("Europe/Paris"), intern("Europe/Paris")));
     }
 }

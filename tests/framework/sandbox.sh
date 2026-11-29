@@ -30,7 +30,10 @@
 #   storage has Android's standard folders (Download, DCIM, ...);
 #   /system is read-only and has /system/bin/sh, cat and ps (they run), the bundled fonts in
 #   /system/fonts and /system/etc/fonts.xml (it parses, and every font it names is there);
-#   plain getprop lists the properties sorted, as [name]: [value] lines;
+#   plain getprop lists the properties sorted, as [name]: [value] lines; native code reads
+#   the VM's time zone and locale as persist.sys.timezone and persist.sys.locale, finds an
+#   empty, read-only /data/local/tmp, and Android's tzdata file (at its module path and the
+#   old /system one) with the app's zone in it;
 # - Full access: nothing hidden but su, no proxy;
 # - two prefixes running the app at once: each run keeps its own per-run dir and host
 #   process, so "open with" and host requests (a setting) of each reach its own prefix;
@@ -172,7 +175,8 @@ Notifications,Pictures,Podcasts,Recordings,Ringtones"
 # and their fonts.xml (every font it names there), read-only; plain getprop's sorted list.
 system="D/Sandbox: system sh=ok cat=ok ps=ok fonts=true,true fontsxml=sans-serif files=ok \
 write=E30,E30
-D/Sandbox: getprop sorted [ro.boot.verifiedbootstate]: [green] [ro.secure]: [1]"
+D/Sandbox: getprop sorted [ro.boot.verifiedbootstate]: [green] [ro.secure]: [1]
+D/Sandbox: native time tz=same locale=same tmp=true,E30 tzdata=TZif/tzdata,TZif/tzdata"
 sandboxed() { # sandboxed <storage permission>
     echo "D/Sandbox: secret java=FileNotFoundException native=E2
 D/Sandbox: home java=null native=E2

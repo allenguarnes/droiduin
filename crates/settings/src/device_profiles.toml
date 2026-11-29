@@ -9,9 +9,11 @@
 # Written by hand from public facts about each device, not copied from other projects:
 # - Pixel 9: Google's binary transparency log
 #   (developers.google.com/android/binary_transparency/image_info.txt), May 2025 build,
-#   the last Android 15 one; the SoC is the published Tensor G4.
+#   the last Android 15 one; the SoC is the published Tensor G4, whose board platform (as
+#   AOSP's device/google/zumapro trees name it) is zumapro.
 # - Galaxy S24 (SM-S921B, Exynos 2400 = s5e9945): Samsung's Android 15 (One UI 7) firmware
-#   S921BXXU6BYE7, build ID AP3A.240905.015.A2, as public firmware listings name it.
+#   S921BXXU6BYE7, build ID AP3A.240905.015.A2, as public firmware listings name it;
+#   Samsung's Exynos phones name the SoC as hardware and board platform alike.
 # - OnePlus 13 (CPH2653, Snapdragon 8 Elite = SM8750, platform "sun"): OxygenOS 15
 #   fingerprint as published in public firmware dumps.
 #   Its display ID is the build ID and its security patch an estimate: the dumps
@@ -27,6 +29,7 @@ name = "Google Pixel 9"
 "ro.product.name" = "tokay"
 "ro.product.board" = "tokay"
 "ro.hardware" = "tokay"
+"ro.board.platform" = "zumapro"
 "ro.bootloader" = "unknown"
 "ro.soc.manufacturer" = "Google"
 "ro.soc.model" = "Tensor G4"
@@ -49,6 +52,7 @@ name = "Samsung Galaxy S24"
 "ro.product.name" = "e1sxxx"
 "ro.product.board" = "s5e9945"
 "ro.hardware" = "s5e9945"
+"ro.board.platform" = "s5e9945"
 "ro.bootloader" = "S921BXXU6BYE7"
 "ro.soc.manufacturer" = "Samsung"
 "ro.soc.model" = "s5e9945"
@@ -71,6 +75,7 @@ name = "OnePlus 13"
 "ro.product.name" = "CPH2653"
 "ro.product.board" = "sun"
 "ro.hardware" = "qcom"
+"ro.board.platform" = "sun"
 "ro.bootloader" = "unknown"
 "ro.soc.manufacturer" = "QTI"
 "ro.soc.model" = "SM8750"
