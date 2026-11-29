@@ -33,7 +33,9 @@
 #   plain getprop lists the properties sorted, as [name]: [value] lines; native code reads
 #   the VM's time zone and locale as persist.sys.timezone and persist.sys.locale, finds an
 #   empty, read-only /data/local/tmp, and Android's tzdata file (at its module path and the
-#   old /system one) with the app's zone in it;
+#   old /system one) with the app's zone in it; temporary files (java.io.tmpdir,
+#   File.createTempFile, the TMPDIR a child shell sees) go to the app's cache dir, as
+#   without namespaces;
 # - Full access: nothing hidden but su, no proxy;
 # - two prefixes running the app at once: each run keeps its own per-run dir and host
 #   process, so "open with" and host requests (a setting) of each reach its own prefix;
@@ -43,8 +45,8 @@
 #   native code), its own and the android package's paths, its class loader, /etc/passwd and
 #   /home hold
 #   none of the user's name, home, the test's home or the prefix; unsandboxed, its
-#   environment (but DROIDUIN_ROOT and the XDG dirs), working directory, user properties,
-#   mounts and map don't;
+#   environment (but DROIDUIN_ROOT, TMPDIR and the XDG dirs), working directory, user
+#   properties, mounts and map don't;
 # - escapes a malicious app's native code would try, in every sandboxed run: the kernel
 #   keyrings, perf events, setns, TIOCSTI and mounting (after making a user and mount
 #   namespace, which is allowed) fail (the syscall filter, also with Full access and
@@ -168,7 +170,8 @@ d=/data/user/0/$pkg
 s=/storage/emulated/0
 android_paths="D/Sandbox: paths ext=$s extfiles=$s/Android/data/$pkg/files download=$s/Download \
 volume=$s data=$d files=$d/files cache=$d/cache codecache=$d/code_cache appdata=$d lib=$d/lib root=/data
-D/Sandbox: files write=ok native=f libs=2"
+D/Sandbox: files write=ok native=f libs=2
+D/Sandbox: tmp prop=$d/cache env=$d/cache file=$d/cache"
 folders="D/Sandbox: folders Alarms,Android,Audiobooks,DCIM,Documents,Download,Movies,Music,\
 Notifications,Pictures,Podcasts,Recordings,Ringtones"
 # Android's /system where the paths are mapped: the shell and tools by path, the bundled fonts
@@ -403,6 +406,7 @@ DROIDUIN_NO_USERNS=1 leak_run "$t/run-leaks-host.log"
 leaks unsandboxed "$(grep -e '^D/Leaks: env ' -e '^D/Leaks: cwd ' -e '^D/Leaks: prop user\.' \
     -e '^D/Leaks: [a-z]* /proc/self/m' "$t/run-leaks-host.log" |
     grep -v -e '^D/Leaks: env DROIDUIN_ROOT=' -e '^D/Leaks: env XDG_[A-Z]*_HOME=' \
+        -e '^D/Leaks: env TMPDIR=' \
         -e '^D/Leaks: env DBUS_SESSION_BUS_ADDRESS=' -e '^D/Leaks: env XDG_RUNTIME_DIR=' \
         -e '^D/Leaks: env WAYLAND_DISPLAY=')"
 # (The bus, runtime dir and display are kept as given: on a desktop they are under /run/user,
@@ -424,6 +428,9 @@ echo "$got" | grep -q '^D/Sandbox: obb java=o os=o ' ||
 # No namespaces: no Android paths to report, the prefix's stay.
 echo "$got" | grep -q "^D/Sandbox: paths ext=$root/data/media/private/$pkg .* data=$root/data/data/$pkg " ||
     { echo "FAIL: no-userns run did not report the prefix's paths: $got" >&2; fail=1; }
+h=$root/data/data/$pkg/cache
+echo "$got" | grep -qx "D/Sandbox: tmp prop=$h env=$h file=$h" ||
+    { echo "FAIL: no-userns run's temporary dir is not the app's cache dir: $got" >&2; fail=1; }
 echo "$got" | grep -qx "$folders" ||
     { echo "FAIL: no-userns run's storage lacks the standard folders: $got" >&2; fail=1; }
 grep -q '^W/droiduin: not sandboxed on this system' "$t/run-private.log" ||
