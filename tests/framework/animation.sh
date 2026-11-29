@@ -19,7 +19,8 @@
 # out in that frame (appearing, disappearing with the removed child
 # drawn until it is detached, hiding, changing; values and pixels at 50%) and
 # animateLayoutChanges from XML;
-# a frame-animation transition; AnimationDrawable, TransitionDrawable, View.animate(); view
+# a frame-animation transition; AnimationDrawable, TransitionDrawable, View.animate() (every
+# property, and a rotationY flip chained through an end action); view
 # animations drawn through a parent (translate with fillAfter, alpha on a hidden view with a
 # listener, duration scale 0, an inflated <set>) and their per-frame allocation; the
 # frame requests of the idle app; and no allocation in steady animation frames. Pixels are
@@ -171,6 +172,8 @@ D/Animation: frames 3 oneshot=true running=true: ffff0000 ff00ff00 ff0000ff runn
 D/Animation: transition crossfade=true first=ffff0000 second=ff0000ff reset=ffff0000
 D/Animation: view animate mid=0.750,20.000 end=0.500,40.000
 D/Animation: view animate by end=0.000
+D/Animation: view animate transform mid=15.000,10.000,1.500,0.750,4.000 end=30.000,20.000,2.000,0.500,8.000
+D/Animation: view animate flip half=45.000 edge=90.000 back half=-45.000 end=0.000
 D/Animation: view anim set=true started=false
 D/Animation: view anim translate mid: at 25 ffff0000 at 5 ffffffff; end: at 45 ffff0000 at 25 ffffffff
 D/Animation: view anim fillAfter kept=true ended=true events=[start, end] view=start end
