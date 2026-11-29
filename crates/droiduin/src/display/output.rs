@@ -62,10 +62,8 @@ impl OutputHandler for State {
             if w.output.as_ref() == Some(&output) {
                 w.output = None;
             }
+            w.visibility.touch();
         }
         self.events.push_back(Event::Outputs);
-        for id in 0..self.windows.len() as WindowId {
-            self.update_visibility(id);
-        }
     }
 }
