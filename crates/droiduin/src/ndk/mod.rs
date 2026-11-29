@@ -46,7 +46,9 @@
 //! - Bionic-only fortify checks (`__strlen_chk`, `__strncpy_chk2`, ...), `__assert2`,
 //!   `__system_property_get`, `android_set_abort_message`, `android_get_device_api_level`.
 //! - `dl*` and `dl_iterate_phdr` answer for our libraries (`dl_iterate_phdr` then chains to
-//!   glibc's, so libc++'s unwinder finds every `PT_GNU_EH_FRAME`). Bionic's `_Unwind_*`
+//!   glibc's, so libc++'s unwinder finds every `PT_GNU_EH_FRAME`). The executable's own
+//!   exported `dladdr` answers for them to host code too, so the JVM's fatal error report
+//!   names a crashing library and function. Bionic's `_Unwind_*`
 //!   exports are the host's libgcc_s, with our libraries' `.eh_frame`s registered with it.
 //! - `sigset_t` is 8 bytes on bionic (128 on glibc): `sigaction` and every function taking
 //!   a set are translated; `struct addrinfo` swaps two fields and `AI_*`/`NI_*`/`EAI_*`
@@ -334,8 +336,17 @@ pub(crate) fn library(i: usize) -> Option<&'static Library> {
 /// Whether a loaded library's mapping contains `addr`, without blocking: false while a load
 /// holds the registry. For signal handlers ([`shim`]'s JVM signal chaining).
 pub(crate) fn in_library_nonblocking(addr: usize) -> bool {
+    library_at_nonblocking(addr).is_some()
+}
+
+/// The loaded library whose mapping contains `addr`, without blocking: `None` while a load
+/// holds the registry. For code that may run in a signal handler.
+pub(crate) fn library_at_nonblocking(addr: usize) -> Option<&'static Library> {
     LIBS.try_read()
-        .is_ok_and(|libs| libs.iter().any(|l| l.contains(addr)))
+        .ok()?
+        .iter()
+        .copied()
+        .find(|l| l.contains(addr))
 }
 
 /// The loaded library whose mapping contains `addr`.

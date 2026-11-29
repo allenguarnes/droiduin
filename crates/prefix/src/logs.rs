@@ -8,6 +8,12 @@
 //! [`tidy`] to the whole directory (`droiduin setup`). An app's logs go with it: [`remove`]
 //! on uninstall, and when its data is cleared (`Prefix::clear_data`).
 //!
+//! `<pkg>.crash.txt` ([`crash_report`]) is the JVM's report of the app's last native crash
+//! (its `hs_err` file: the faulting frame, threads, registers, memory map), moved here when
+//! the run ends ([`keep_crash_report`]). A later crash replaces it; it goes with the logs, by
+//! age and with the app. No package's log or report can take another's name: logs end in
+//! `.log` or `.log.<n>`.
+//!
 //! The broker's `droiduin-system.log` lives here too and gets the same permissions.
 
 use std::{
@@ -96,10 +102,40 @@ pub fn runs(path: &Path) -> io::Result<Vec<(u32, PathBuf)>> {
     Ok(runs)
 }
 
-/// Removes every log of the app whose current log is `path`.
+/// Removes every log of the app whose current log is `path`, and its crash report.
 pub fn remove(path: &Path) -> io::Result<()> {
     for (_, file) in runs(path)? {
         remove_file(&file)?;
+    }
+    remove_file(&crash_report(path))
+}
+
+/// The crash report of the app whose current log is `path` (`<pkg>.log`): `<pkg>.crash.txt`.
+pub fn crash_report(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    path.with_file_name(format!(
+        "{}.crash.txt",
+        name.strip_suffix(".log").unwrap_or(name)
+    ))
+}
+
+/// Moves the JVM's error report at `from` to `to` (an app's [`crash_report`]), private like
+/// the logs, replacing an earlier one.
+pub fn keep_crash_report(from: &Path, to: &Path) -> io::Result<()> {
+    let dir = to
+        .parent()
+        .ok_or_else(|| io::Error::other("a crash report has no directory"))?;
+    make_private_dir(dir)?;
+    // The report is only the user's to read, from before it is in its place.
+    set_mode(from, FILE_MODE)?;
+    if fs::rename(from, to).is_err() {
+        // Another file system (a data dir moved elsewhere).
+        fs::copy(from, to)?;
+        set_mode(to, FILE_MODE)?;
+        remove_file(from)?;
     }
     Ok(())
 }
@@ -227,8 +263,19 @@ mod tests {
         rotate(&log).unwrap();
         assert!(numbered(&log, 1).exists() && !numbered(&log, 2).exists());
 
+        // A crash report, private wherever it came from; it goes with the logs.
+        let hs_err = dir.join("hs_err.log");
+        fs::write(&hs_err, "SIGSEGV").unwrap();
+        fs::set_permissions(&hs_err, fs::Permissions::from_mode(0o644)).unwrap();
+        let report = crash_report(&log);
+        assert_eq!(report, dir.join("a.b.crash.txt"));
+        keep_crash_report(&hs_err, &report).unwrap();
+        assert_eq!(fs::read_to_string(&report).unwrap(), "SIGSEGV");
+        assert_eq!(mode(&report), 0o600);
+        assert!(!hs_err.exists());
+
         remove(&log).unwrap();
-        assert!(!log.exists() && !numbered(&log, 1).exists());
+        assert!(!log.exists() && !numbered(&log, 1).exists() && !report.exists());
         assert!(dir.join("a.b.c.log").exists());
         fs::remove_dir_all(dir).unwrap();
     }

@@ -227,7 +227,15 @@ pub fn run(args: &[String]) -> Result<()> {
     // This run's end replaces the last one's record (see `supervisor::finish`).
     let last_exit = prefix.last_exit(&manifest.package);
     let _ = fs::remove_file(&last_exit);
-    supervisor::record_exit(last_exit, log.then(|| prefix.log_file(&manifest.package)));
+    // An error report a run that never finished left belongs to no crash of this one.
+    let jvm_error = prefix.jvm_error_file(&manifest.package);
+    let _ = fs::remove_file(&jvm_error);
+    supervisor::record_exit(supervisor::ExitRecord {
+        path: last_exit,
+        log: log.then(|| prefix.log_file(&manifest.package)),
+        jvm_error,
+        crash_report: prefix.crash_report(&manifest.package),
+    });
     if !exposed {
         sandbox.expose(&mut intent);
     }
@@ -444,6 +452,13 @@ pub fn run(args: &[String]) -> Result<()> {
         let tmp = sandbox::paths::android_path(&data_dir.join("cache"));
         opts.push(format!("-Djava.io.tmpdir={}", tmp.display()));
         dirs.tmp = Some(tmp);
+        // The JVM's fatal error report (hs_err), which by default goes to the working
+        // directory, the sandbox's `/`, and is lost with it: in the app's data dir, from
+        // where the run moves it to the logs (`supervisor::finish`). A `-J` option overrides it.
+        opts.push(format!(
+            "-XX:ErrorFile={}",
+            sandbox::paths::android_path(&prefix.jvm_error_file(&manifest.package)).display()
+        ));
     }
     app_env::apply(&dirs, &hidden);
     app_env::set_command_line(&match supervisor::isolated() {

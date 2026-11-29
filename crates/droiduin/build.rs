@@ -6,6 +6,10 @@
 //! The version goes to `$OUT_DIR/version.rs` as a `VERSION` constant to `include!`, not to an
 //! environment variable: the compiler cache keys on the files a crate reads, so a new commit
 //! rebuilds what shows it. The script runs again when `HEAD` moves (a commit, a checkout).
+//!
+//! The `droiduin` executable also exports its `dladdr` (`ndk::shim::dl`), so that it takes
+//! the place of glibc's for every library in the process: the JVM's fatal error report then
+//! names the NDK libraries our own loader mapped.
 
 use std::{env, fs, path::PathBuf, process::Command};
 
@@ -22,6 +26,9 @@ fn git(args: &[&str]) -> Option<String> {
 }
 
 fn main() {
+    if env::var("CARGO_PKG_NAME").as_deref() == Ok("droiduin") {
+        println!("cargo:rustc-link-arg-bin=droiduin=-Wl,--export-dynamic-symbol=dladdr");
+    }
     let base = env::var("CARGO_PKG_VERSION").expect("cargo sets CARGO_PKG_VERSION");
     let version = match git(&["rev-parse", "--short", "HEAD"]) {
         Some(commit) => {

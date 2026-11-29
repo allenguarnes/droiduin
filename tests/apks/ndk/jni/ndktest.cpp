@@ -1559,8 +1559,15 @@ extern "C" void Java_com_example_ndk_MainActivity_atExit(JNIEnv *env, jclass c, 
     if (term) raise(15);
 }
 
-extern "C" void Java_com_example_ndk_MainActivity_crash(JNIEnv *env, jclass) {
-    fn<jmethodID (*)(JNIEnv *, jclass, const char *, const char *)>(env, 33)(env, 0, "run", "()V");
+// Where ndk_fault writes: nowhere (volatile, so the write stays).
+static int *volatile fault_target;
+
+// A fault in this library's own code, exported so a crash report can name it.
+extern "C" __attribute__((noinline)) void ndk_fault() { *fault_target = 1; }
+
+extern "C" void Java_com_example_ndk_MainActivity_crash(JNIEnv *env, jclass, unsigned char in_jvm) {
+    if (in_jvm) fn<jmethodID (*)(JNIEnv *, jclass, const char *, const char *)>(env, 33)(env, 0, "run", "()V");
+    else ndk_fault();
 }
 
 extern "C" jint JNI_OnLoad(JavaVM *vm, void *) {

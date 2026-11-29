@@ -1,7 +1,9 @@
 //! Bionic's `libdl` (also exported by its `libc`): `dlopen`, `dlsym`, `dladdr`, `dlerror`,
 //! `dlclose` and `dl_iterate_phdr` over the libraries our loader mapped, falling back to
 //! glibc's for host objects (so libc++'s unwinder also sees the JVM's frames' objects), and
-//! `android_get_exported_namespace` (no linker namespaces here: always null).
+//! `android_get_exported_namespace` (no linker namespaces here: always null). The process's
+//! own `dladdr` (exported by the executable, in place of glibc's) answers for our libraries
+//! too, for host code such as the JVM's fatal error report.
 //!
 //! Handles are a `Library` or a `SystemLib` address, or [`DEFAULT`] for `dlopen(NULL)`.
 //! `RTLD_DEFAULT` is 0 and `RTLD_NEXT` -1 on bionic LP64, as on glibc. `RTLD_NEXT` searches
@@ -27,6 +29,7 @@ use std::{
     cell::RefCell,
     ffi::{CStr, CString, c_char, c_int, c_void},
     ptr,
+    sync::OnceLock,
 };
 
 use crate::ndk::{self, library::Library};
@@ -91,7 +94,6 @@ type PhdrCallback = unsafe extern "C" fn(*mut PhdrInfo, usize, *mut c_void) -> c
 
 unsafe extern "C" {
     fn dl_iterate_phdr(cb: PhdrCallback, data: *mut c_void) -> c_int;
-    fn dladdr(addr: *const c_void, info: *mut DlInfo) -> c_int;
 }
 
 pub(super) fn lookup(name: &[u8]) -> Option<usize> {
@@ -283,15 +285,45 @@ unsafe extern "C" fn dlsym_from(
     }
 }
 
+/// Bionic's `dladdr`, for the app's libraries.
+///
 /// # Safety
 /// `info` points to a writable `Dl_info`.
 unsafe extern "C" fn b_dladdr(addr: *const c_void, info: *mut DlInfo) -> c_int {
-    let Some(lib) = ndk::library_at(addr as usize) else {
-        // SAFETY: per the contract; glibc's dladdr answers for host objects.
-        return unsafe { dladdr(addr, info) };
-    };
+    match ndk::library_at(addr as usize) {
+        // SAFETY: per the contract.
+        Some(lib) => unsafe { describe(lib, addr as usize, info) },
+        // SAFETY: per the contract.
+        None => unsafe { host_dladdr(addr, info) },
+    }
+}
+
+/// The process's `dladdr`: the executable exports it (`build.rs`), so it takes the place of
+/// glibc's for host libraries too, and answers for our libraries as well. The JVM's fatal
+/// error report names a native frame's library and symbol through `dladdr` ("Problematic
+/// frame: C [libfoo.so+0x1234] foo+0x12", its native stack and register mapping), and runs
+/// in a signal handler, so this never waits for a load in progress (glibc's answer then).
+///
+/// # Safety
+/// `info` points to a writable `Dl_info`.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn dladdr(addr: *const c_void, info: *mut DlInfo) -> c_int {
+    match ndk::library_at_nonblocking(addr as usize) {
+        // SAFETY: per the contract.
+        Some(lib) => unsafe { describe(lib, addr as usize, info) },
+        // SAFETY: per the contract.
+        None => unsafe { host_dladdr(addr, info) },
+    }
+}
+
+/// Fills `info` for `addr` in `lib`: its path and load bias, and the nearest exported symbol
+/// at or below `addr`.
+///
+/// # Safety
+/// `info` points to a writable `Dl_info`.
+unsafe fn describe(lib: &'static Library, addr: usize, info: *mut DlInfo) -> c_int {
     let (sname, saddr) = lib
-        .symbol_at(addr as usize)
+        .symbol_at(addr)
         .map_or((ptr::null(), 0), |(n, a)| (n.as_ptr(), a));
     // SAFETY: per the contract; the strings live as long as the library (forever).
     unsafe {
@@ -303,6 +335,26 @@ unsafe extern "C" fn b_dladdr(addr: *const c_void, info: *mut DlInfo) -> c_int {
         };
     }
     1
+}
+
+/// glibc's `dladdr`, the next definition after ours ([`dladdr`] shadows it in this
+/// executable): it answers for host objects.
+///
+/// # Safety
+/// `info` points to a writable `Dl_info`.
+unsafe fn host_dladdr(addr: *const c_void, info: *mut DlInfo) -> c_int {
+    static HOST: OnceLock<usize> = OnceLock::new();
+    // SAFETY: dlsym(RTLD_NEXT) of a libc function by name.
+    let f = *HOST
+        .get_or_init(|| unsafe { ::libc::dlsym(::libc::RTLD_NEXT, c"dladdr".as_ptr()) } as usize);
+    if f == 0 {
+        return 0;
+    }
+    // SAFETY: glibc's dladdr, whose Dl_info has the same layout; per the contract.
+    unsafe {
+        let f: unsafe extern "C" fn(*const c_void, *mut DlInfo) -> c_int = std::mem::transmute(f);
+        f(addr, info)
+    }
 }
 
 /// The pending error message, cleared by reading it. The string stays valid until the
