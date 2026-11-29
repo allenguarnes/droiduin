@@ -24,8 +24,12 @@
 # - Allow privately: the same calls see the stand-in camera's placeholder picture, and the
 #   portal is never asked for access;
 # - Don't allow: opening fails as on Android (SecurityException, RuntimeException).
-# A run without the portal sees no cameras and no camera features. Skips the PipeWire runs
-# when pipewire, pw-link or dbus-daemon is missing.
+# A run without the portal (no webcam) still has a camera, as every phone: Allow gets the
+# stand-in with its placeholder picture. The stand-in autofocuses (AF modes, a trigger locks
+# at once, the old API's focus modes and autoFocus, the autofocus feature); the test source
+# has no focus control, so it is a fixed-focus camera. The camera features of
+# hasSystemFeature and getSystemAvailableFeatures agree. Skips the PipeWire runs when
+# pipewire, pw-link or dbus-daemon is missing.
 # Frame rate: the Allow run ends with a CameraX-like session (a 1280x720 preview into a GL
 # SurfaceTexture plus a YUV ImageAnalysis reader of the same size) and fails below
 # $CAMERA_FPS_FLOOR (default 20) frames per second for either output; the test source sends
@@ -97,10 +101,29 @@ expect() {
     checks=$((checks + $(printf '%s\n' "$2" | wc -l)))
 }
 
-run none - placeholder
-expect none "features any=false front=false back=false ids=[]
-camera1 count=0
-done"
+# placeholder_lines: what a run with the stand-in camera logs (no webcam, or Allow privately).
+placeholder_lines() {
+    cat <<'EOF'
+features any=true front=true back=true autofocus=true listed=[, .any, .autofocus, .front] ids=[0, 1]
+characteristics facing=1 orientation=90 level=4 af=[1, 3, 4] minFocus=10.0 flash=false yuv=true sameSizes=true jpeg=true nv21=false fps=[[15, 15], [30, 30], [15, 30]] key=android.lens.facing keys>20=true
+camera1 count=2 facing=0 orientation=90 openBack=yes
+camcorder matchesEncoders=true qvga=true back=true highSpeed=false
+yuv frames=true 320x240 format=35 planes=3 y=320/1 u=320/2 v=320/2 ylen=76800 vulen=38399 increasing=true results=true matched=true sequence=0/0:true
+yuv content corner=57 center=98 gray=true
+af mode=4 first=2 trigger=4 after=4 cancel=2
+yuv events=[opened, configured, active, sessionClosed, closed]
+jpeg got=true format=256 planes=1 soi=true decoded=640x480 foreignTarget=IllegalArgumentException
+gl frames=true timestamp=true flip=true err=0 corner=true center=true
+camera1 has320=true fps=15000-30000 format=17 focus=auto focusModes=[auto, continuous-video, continuous-picture] autoFocus=true badSize=RuntimeException frames=true len=115200 corner=57 vu=128
+camera1 picture=true jpeg=640x480 shutter=1
+camera1 gl frames=true timestamp=true flip=true err=0 corner=true center=true
+evict first=[opened, disconnected] frames=true second=[opened, disconnected] frames=true camera1=2 third=[opened, closed]
+done
+EOF
+}
+
+run none allow placeholder
+expect none "$(placeholder_lines)"
 
 if ! command -v pipewire > /dev/null || ! command -v pw-link > /dev/null \
     || ! command -v dbus-daemon > /dev/null; then
@@ -192,16 +215,17 @@ camera_run() {
 }
 
 camera_run allow allow source
-expect allow "features any=true front=true back=true ids=[0, 1]
-characteristics facing=1 orientation=90 level=4 af=[0] flash=false yuv=true sameSizes=true jpeg=true nv21=false fps=[[15, 15], [24, 24], [25, 25], [30, 30], [15, 30]] key=android.lens.facing keys>20=true
+expect allow "features any=true front=true back=true autofocus=false listed=[, .any, .front] ids=[0, 1]
+characteristics facing=1 orientation=90 level=4 af=[0] minFocus=0.0 flash=false yuv=true sameSizes=true jpeg=true nv21=false fps=[[15, 15], [24, 24], [25, 25], [30, 30], [15, 30]] key=android.lens.facing keys>20=true
 camera1 count=2 facing=0 orientation=90 openBack=yes
 camcorder matchesEncoders=true qvga=true back=true highSpeed=false
 yuv frames=true 320x240 format=35 planes=3 y=320/1 u=320/2 v=320/2 ylen=76800 vulen=38399 increasing=true results=true matched=true sequence=0/0:true
 yuv content bars=true colors=true
+af mode=0 first=0 trigger=0 after=0 cancel=0
 yuv events=[opened, configured, active, sessionClosed, closed]
 jpeg got=true format=256 planes=1 soi=true decoded=640x480 foreignTarget=IllegalArgumentException
 gl frames=true timestamp=true flip=true err=0 varied=true
-camera1 has320=true fps=15000-30000 format=17 focus=fixed badSize=RuntimeException frames=true len=115200 nonzero=true
+camera1 has320=true fps=15000-30000 format=17 focus=fixed focusModes=[fixed] autoFocus=true badSize=RuntimeException frames=true len=115200 nonzero=true
 camera1 picture=true jpeg=640x480 shutter=1
 camera1 gl frames=true timestamp=true flip=true err=0 varied=true
 camera1 portrait display=90 shown=true size=120x160 bars=cyan,green,magenta jpeg=480x640
@@ -238,28 +262,15 @@ checks=$((checks + 1))
 grep '^D/CameraPerf: hidden' "$root/hidden.log"
 
 camera_run private private placeholder
-expect private "features any=true front=true back=true ids=[0, 1]
-characteristics facing=1 orientation=90 level=4 af=[0] flash=false yuv=true sameSizes=true jpeg=true nv21=false fps=[[15, 15], [30, 30], [15, 30]] key=android.lens.facing keys>20=true
-camera1 count=2 facing=0 orientation=90 openBack=yes
-camcorder matchesEncoders=true qvga=true back=true highSpeed=false
-yuv frames=true 320x240 format=35 planes=3 y=320/1 u=320/2 v=320/2 ylen=76800 vulen=38399 increasing=true results=true matched=true sequence=0/0:true
-yuv content corner=57 center=98 gray=true
-yuv events=[opened, configured, active, sessionClosed, closed]
-jpeg got=true format=256 planes=1 soi=true decoded=640x480 foreignTarget=IllegalArgumentException
-gl frames=true timestamp=true flip=true err=0 corner=true center=true
-camera1 has320=true fps=15000-30000 format=17 focus=fixed badSize=RuntimeException frames=true len=115200 corner=57 vu=128
-camera1 picture=true jpeg=640x480 shutter=1
-camera1 gl frames=true timestamp=true flip=true err=0 corner=true center=true
-evict first=[opened, disconnected] frames=true second=[opened, disconnected] frames=true camera1=2 third=[opened, closed]
-done"
+expect private "$(placeholder_lines)"
 if grep -q 'AccessCamera\|OpenPipeWireRemote' "$root/private.portal"; then
     echo "FAIL: Allow privately reached the camera portal: $(cat "$root/private.portal")" >&2
     exit 1
 fi
 
 camera_run denied deny denied
-expect denied "features any=true front=true back=true ids=[0, 1]
-characteristics facing=1 orientation=90 level=4 af=[0] flash=false yuv=true sameSizes=true jpeg=true nv21=false fps=[[15, 15], [30, 30], [15, 30]] key=android.lens.facing keys>20=true
+expect denied "features any=true front=true back=true autofocus=true listed=[, .any, .autofocus, .front] ids=[0, 1]
+characteristics facing=1 orientation=90 level=4 af=[1, 3, 4] minFocus=10.0 flash=false yuv=true sameSizes=true jpeg=true nv21=false fps=[[15, 15], [30, 30], [15, 30]] key=android.lens.facing keys>20=true
 camera1 count=2 facing=0 orientation=90 openBack=refused
 camcorder matchesEncoders=true qvga=true back=true highSpeed=false
 denied check=-1 camera2=SecurityException camera1=RuntimeException

@@ -621,7 +621,7 @@ public class MainActivity extends Activity {
                         .isCleartextTrafficPermitted("example.com"));
     }
 
-    /** No cameras: no ids, callbacks accepted, any id unknown. */
+    /** The stand-in camera (no webcam): ids 0 and 1, callbacks accepted, other ids unknown. */
     private void camera() {
         android.hardware.camera2.CameraManager cameras =
                 getSystemService(android.hardware.camera2.CameraManager.class);
@@ -633,7 +633,7 @@ public class MainActivity extends Activity {
         String unknown;
         try {
             Log.d(TAG, "camera ids=" + cameras.getCameraIdList().length);
-            cameras.getCameraCharacteristics("0");
+            cameras.getCameraCharacteristics("9");
             unknown = "found";
         } catch (IllegalArgumentException e) {
             unknown = "IllegalArgument";

@@ -1048,10 +1048,8 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         if (hasSystemFeature(FEATURE_WEBVIEW)) {
             names.add(FEATURE_WEBVIEW);
         }
-        if (android.hardware.camera2.impl.Cameras.present()) {
-            names.add(FEATURE_CAMERA);
-            names.add(FEATURE_CAMERA_ANY);
-            names.add(FEATURE_CAMERA_FRONT);
+        if (android.hardware.camera2.impl.Cameras.autofocus()) {
+            names.add(FEATURE_CAMERA_AUTOFOCUS);
         }
         if (android.print.PrintManager.available()) {
             names.add(FEATURE_PRINTING);
@@ -1132,10 +1130,11 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
      * which AOSP ties to this feature). Google Play
      * refuses apps whose implied features are missing: Wi-Fi permissions imply wifi, location
      * permissions location, Bluetooth permissions bluetooth (an adapter that is always off,
-     * BluetoothAdapter), RECORD_AUDIO microphone (AudioRecord). The camera features (any, front:
-     * the first camera faces the user, {@code android.hardware.camera2.impl.Cameras}) come and
-     * go with the PC's camera ({@link #cameraFeature}), printing with the desktop's print
-     * portal ({@code android.print.PrintManager#available}). No telephony, sensors or other
+     * BluetoothAdapter), RECORD_AUDIO microphone (AudioRecord). The cameras: a back and a front
+     * one, the PC's first webcam or, without one, a stand-in showing a placeholder
+     * ({@code android.hardware.camera2.impl.Cameras}), so they are always there; autofocus when
+     * one of them focuses by itself. Printing comes and goes with the desktop's print portal
+     * ({@code android.print.PrintManager#available}). No telephony, sensors or other
      * hardware the framework can't serve, and no versioned features.
      */
     private static final java.util.Set<String> FEATURES = java.util.Set.of(
@@ -1143,7 +1142,8 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
             FEATURE_BLUETOOTH,
             FEATURE_SCREEN_LANDSCAPE, FEATURE_AUDIO_OUTPUT, FEATURE_LOCATION,
             FEATURE_LOCATION_NETWORK, FEATURE_LOCATION_GPS, FEATURE_WIFI, FEATURE_ETHERNET,
-            FEATURE_MICROPHONE, FEATURE_CREDENTIALS);
+            FEATURE_MICROPHONE, FEATURE_CREDENTIALS, FEATURE_CAMERA, FEATURE_CAMERA_ANY,
+            FEATURE_CAMERA_FRONT);
 
     @Override
     public boolean hasSystemFeature(String p0) {
@@ -1157,23 +1157,13 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         if (p1 == 0 && FEATURE_WEBVIEW.equals(p0)) {
             return android.webkit.WebView.getCurrentWebViewPackage() != null;
         }
-        if (p1 == 0 && cameraFeature(p0)) {
-            return android.hardware.camera2.impl.Cameras.present();
+        if (p1 == 0 && FEATURE_CAMERA_AUTOFOCUS.equals(p0)) {
+            return android.hardware.camera2.impl.Cameras.autofocus();
         }
         if (p1 == 0 && FEATURE_PRINTING.equals(p0)) {
             return android.print.PrintManager.available();
         }
         return p1 == 0 && FEATURES.contains(p0);
-    }
-
-    /**
-     * A feature reported only when the PC has a camera (the desktop's camera portal says so,
-     * whatever the app's camera answer: with Allow privately it gets a stand-in camera).
-     * The first webcam is both the back camera and the front one ({@code Cameras}).
-     */
-    private static boolean cameraFeature(String name) {
-        return FEATURE_CAMERA.equals(name) || FEATURE_CAMERA_ANY.equals(name)
-                || FEATURE_CAMERA_FRONT.equals(name);
     }
 
     @Override

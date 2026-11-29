@@ -1,7 +1,8 @@
 //! Real cameras: the portal's PipeWire remote, connected once per process on a thread of its
 //! own (`crate::pipewire_loop`). At connection the camera nodes (`media.class = Video/Source`,
 //! `media.role = Camera`) are listed with their `EnumFormat`s, which become the cameras'
-//! modes; then each started [`Stream`] is a PipeWire input stream on one node in one format,
+//! modes, and their `PropInfo`s, which tell whether they focus by themselves ([`autofocus`]);
+//! then each started [`Stream`] is a PipeWire input stream on one node in one format,
 //! whose buffers are converted into the session's [`Feed`] on that thread.
 //!
 //! Formats: raw (I420, NV12, YUY2, UYVY, RGB) and, when the system FFmpeg decodes it, MJPEG,
@@ -580,18 +581,25 @@ fn list(
             props: None::<&spa::utils::dict::DictRef>,
         };
         let node: pw::node::Node = registry.bind(&object).map_err(|e| e.to_string())?;
-        let params: Rc<RefCell<Vec<Vec<u8>>>> = Rc::default();
+        let params: Rc<RefCell<NodeParams>> = Rc::default();
         let listener = {
             let params = params.clone();
             node.add_listener_local()
-                .param(move |_, _, _, _, pod| {
+                .param(move |_, id, _, _, pod| {
                     if let Some(pod) = pod {
-                        params.borrow_mut().push(pod.as_bytes().to_vec());
+                        let mut params = params.borrow_mut();
+                        let list = if id == ParamType::PropInfo {
+                            &mut params.props
+                        } else {
+                            &mut params.formats
+                        };
+                        list.push(pod.as_bytes().to_vec());
                     }
                 })
                 .register()
         };
         node.enum_params(0, Some(ParamType::EnumFormat), 0, u32::MAX);
+        node.enum_params(0, Some(ParamType::PropInfo), 0, u32::MAX);
         nodes.push((*serial, name.clone(), node, listener, params));
     }
     roundtrip(mainloop, core)?;
@@ -599,18 +607,19 @@ fn list(
     let cameras = nodes
         .into_iter()
         .filter_map(|(serial, name, _node, _listener, params)| {
-            let params = params.borrow();
-            let modes = modes(&params, mjpeg);
+            let NodeParams { formats, props } = &*params.borrow();
+            let modes = modes(formats, mjpeg);
             if modes.is_empty() {
                 eprintln!(
                     "I/droiduin: camera: {name}: no usable mode among {} formats",
-                    params.len()
+                    formats.len()
                 );
             }
             (!modes.is_empty()).then_some(Camera {
                 name,
                 node: Some(serial),
                 modes,
+                autofocus: autofocus(props),
             })
         })
         .collect::<Vec<_>>();
@@ -618,6 +627,13 @@ fn list(
         eprintln!("I/droiduin: camera: the portal's remote lists no camera node");
     }
     Ok((registry, cameras))
+}
+
+/// A camera node's params, as pods.
+#[derive(Default)]
+struct NodeParams {
+    formats: Vec<Vec<u8>>,
+    props: Vec<Vec<u8>>,
 }
 
 /// Runs the loop for `duration` (events arriving meanwhile are handled).
@@ -777,6 +793,30 @@ fn modes(params: &[Vec<u8>], mjpeg: bool) -> Vec<Mode> {
     }
     modes.sort_by_key(|m| std::cmp::Reverse(u64::from(m.width) * u64::from(m.height)));
     modes
+}
+
+/// V4L2's continuous autofocus control (`V4L2_CID_FOCUS_AUTO`, `linux/v4l2-controls.h`).
+const V4L2_CID_FOCUS_AUTO: u32 = 0x009a_090c;
+
+/// Whether a node's `PropInfo` pods list an autofocus control: PipeWire's V4L2 source lists
+/// each device control as `SPA_PROP_START_CUSTOM` + its V4L2 id (`v4l2-utils.c`), its
+/// libcamera source by libcamera's control name (`AfMode`). A webcam with only a manual
+/// focus control (`focus_absolute`) doesn't focus by itself, so it counts as fixed focus.
+fn autofocus(props: &[Vec<u8>]) -> bool {
+    props.iter().any(|bytes| {
+        let Ok((_, Value::Object(object))) =
+            spa::pod::deserialize::PodDeserializer::deserialize_any_from(bytes)
+        else {
+            return false;
+        };
+        object.properties.iter().any(|p| match (p.key, &p.value) {
+            (spa::sys::SPA_PROP_INFO_id, Value::Id(Id(id))) => {
+                *id == spa::sys::SPA_PROP_START_CUSTOM + V4L2_CID_FOCUS_AUTO
+            }
+            (spa::sys::SPA_PROP_INFO_description, Value::String(name)) => name == "AfMode",
+            _ => false,
+        })
+    })
 }
 
 /// The values a choice allows (its default first).
@@ -955,6 +995,49 @@ mod tests {
             properties,
         })
         .unwrap()
+    }
+
+    /// A `PropInfo` pod as PipeWire's camera sources list a control: its id and name.
+    fn prop_info(id: u32, description: &str) -> Vec<u8> {
+        let property = |key, value| Property {
+            key,
+            flags: PropertyFlags::empty(),
+            value,
+        };
+        serialize(Object {
+            type_: spa::sys::SPA_TYPE_OBJECT_PropInfo,
+            id: ParamType::PropInfo.as_raw(),
+            properties: vec![
+                property(spa::sys::SPA_PROP_INFO_id, Value::Id(Id(id))),
+                property(
+                    spa::sys::SPA_PROP_INFO_description,
+                    Value::String(description.into()),
+                ),
+            ],
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn autofocus_from_controls() {
+        let custom = |cid: u32| spa::sys::SPA_PROP_START_CUSTOM + cid;
+        let brightness = prop_info(spa::sys::SPA_PROP_brightness, "Brightness");
+        // A UVC webcam with continuous autofocus and a manual focus control.
+        let af = [
+            brightness.clone(),
+            prop_info(custom(V4L2_CID_FOCUS_AUTO), "Focus, Automatic Continuous"),
+            prop_info(custom(0x009a_090a), "Focus (absolute)"),
+        ];
+        assert!(autofocus(&af));
+        // Manual focus only, and no focus control at all: fixed focus.
+        assert!(!autofocus(&[
+            brightness.clone(),
+            prop_info(custom(0x009a_090a), "Focus (absolute)"),
+        ]));
+        assert!(!autofocus(&[brightness]));
+        assert!(!autofocus(&[]));
+        // libcamera's source names its controls.
+        assert!(autofocus(&[prop_info(custom(42), "AfMode")]));
     }
 
     #[test]

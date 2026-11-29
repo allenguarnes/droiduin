@@ -39,7 +39,6 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     env.register_native_methods(
         class,
         &[
-            native("nPresent", "()Z", present as *mut c_void),
             native("nCameras", "(Z)[Ljava/lang/String;", cameras as *mut c_void),
             native("nOpen", "(ZI)J", open as *mut c_void),
             native("nStart", "(JIII)J", start as *mut c_void),
@@ -87,12 +86,8 @@ fn throw(env: &mut JNIEnv, message: &str) {
     let _ = env.throw_new(IO_EXCEPTION, message);
 }
 
-extern "system" fn present(_: JNIEnv, _: JClass) -> jboolean {
-    camera::present().into()
-}
-
-/// The cameras, one string each: the name, then a tab and `<w>x<h>:<fps>,<fps>...` per mode
-/// (largest first). Throws IOException when the real cameras can't be reached.
+/// The cameras, one string each: the name, a tab and `af` (it autofocuses) or `fixed`, then a
+/// tab and `<w>x<h>:<fps>,<fps>...` per mode (largest first). Throws IOException when the real cameras can't be reached.
 extern "system" fn cameras(mut env: JNIEnv, _: JClass, real: jboolean) -> jobjectArray {
     let list = match camera::cameras(real != 0) {
         Ok(list) => list,
@@ -105,6 +100,7 @@ extern "system" fn cameras(mut env: JNIEnv, _: JClass, real: jboolean) -> jobjec
         .iter()
         .map(|c| {
             let mut s = c.name.replace('\t', " ");
+            s.push_str(if c.autofocus { "\taf" } else { "\tfixed" });
             for m in &c.modes {
                 let fps: Vec<String> = m.fps.iter().map(u32::to_string).collect();
                 s.push_str(&format!("\t{}x{}:{}", m.width, m.height, fps.join(",")));

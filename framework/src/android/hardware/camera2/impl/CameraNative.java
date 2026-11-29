@@ -10,12 +10,10 @@ final class CameraNative {
     private CameraNative() {
     }
 
-    /** Whether the PC has a camera (asked once per run). */
-    static native boolean nPresent();
-
     /**
      * The cameras: the real ones with {@code real} (throws IOException when they can't be
-     * reached), else the stand-in when the PC has a camera. Each is its name, then a tab and
+     * reached), else, or when the PC has none, the stand-in. Each is its name, a tab and
+     * {@code af} (it autofocuses) or {@code fixed}, then a tab and
      * {@code <w>x<h>:<fps>,<fps>...} per size, largest first.
      */
     static native String[] nCameras(boolean real) throws java.io.IOException;

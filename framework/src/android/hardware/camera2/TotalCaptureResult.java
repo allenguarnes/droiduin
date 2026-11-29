@@ -4,8 +4,9 @@ package android.hardware.camera2;
 public final class TotalCaptureResult extends CaptureResult {
     TotalCaptureResult(String cameraId, CaptureRequest request, int sequenceId,
             long frameNumber, long timestamp, long frameDuration,
-            android.graphics.Rect crop) {
-        super(cameraId, request, sequenceId, frameNumber, timestamp, frameDuration, crop);
+            android.graphics.Rect crop, int afState) {
+        super(cameraId, request, sequenceId, frameNumber, timestamp, frameDuration, crop,
+                afState);
     }
 
     public java.util.List<CaptureResult> getPartialResults() {

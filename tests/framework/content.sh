@@ -65,7 +65,7 @@ D/Content: prefs aosp s=plain i=-42 l=1099511627776 f=1.5E-7 b=true empty=[] set
 D/Content: arrays [one, two, three] [1, -2, 48] two typed=3 ffff0000 4 text string=NotFound
 D/Content: plurals en=1 file|0 files|%d files ru=1 файл|2 файла|5 файлов|11 файлов|21 файл|22 файла|112 файлов| ar=%d files|%d file|%d files one=just one missing=Plural resource ID #N quantity=3 item=other
 D/Content: storage ext=/storage/emulated/0 mounted download=/storage/emulated/0/Download files=/storage/emulated/0/Android/data/com.example.content/files/Pictures true cache=/storage/emulated/0/Android/data/com.example.content/cache obb=/storage/emulated/0/Android/obb/com.example.content data=/data/user/0/com.example.content system=/system
-D/Content: statfs sizes=true blocks=true bad=IllegalArgument features=audio.output,bluetooth,ethernet,faketouch,location,location.gps,location.network,microphone,screen.landscape,screen.portrait,touchscreen,wifi,android.software.credentials, agree=true persisted=0
+D/Content: statfs sizes=true blocks=true bad=IllegalArgument features=audio.output,bluetooth,camera,camera.any,camera.autofocus,camera.front,ethernet,faketouch,location,location.gps,location.network,microphone,screen.landscape,screen.portrait,touchscreen,wifi,android.software.credentials, agree=true persisted=0
 D/Content: files read=one+two list=[a.txt] path=true world=MODE_WORLD_READABLE no longer supported sep=IllegalArgument missing=FileNotFound deleted=truefalse dir=<data>/app_blobs,true noBackup=<data>/no_backup dirs=true,true,true,true db=true,<data>/databases/f.db,true
 D/Content: display modes=1 system=OK systemHasApp=false
 D/Content: protected true base=false sameDir=true flags=5,3
