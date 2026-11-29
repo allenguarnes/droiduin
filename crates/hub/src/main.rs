@@ -127,7 +127,7 @@ enum Page {
 
 impl Page {
     /// The sidebar's order.
-    const ALL: [Page; 13] = [
+    const ALL: [Page; 14] = [
         Page::Apps,
         Page::Monitor,
         Page::Privacy,
