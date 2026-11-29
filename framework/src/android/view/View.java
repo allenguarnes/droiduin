@@ -5675,12 +5675,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     protected int getRightPaddingOffset() {
         return 0;
     }
-    /**
-     * Null, the answer for a view without a window surface: windows here have no SurfaceControl
-     * to hand out (AOSP returns the window's ViewRootImpl).
-     */
+    /** The window's root (its {@link ViewRootImpl}) while attached, else null, as AOSP's. */
     public android.view.AttachedSurfaceControl getRootSurfaceControl() {
-        return null;
+        return mAttachInfo != null ? mAttachInfo.root : null;
     }
     public android.view.WindowInsets getRootWindowInsets() {
         if (mAttachInfo == null) {

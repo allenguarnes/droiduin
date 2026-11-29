@@ -3,13 +3,16 @@ package droiduin.display;
 import droiduin.view.ViewRoot;
 
 /**
- * Natives of a SurfaceView's surface (Rust {@code natives/surface.rs}): a Wayland subsurface
- * of the view's window, or, without a window or display, a headless one. A handle is a
+ * Natives of a SurfaceView's or SurfaceControl layer's surface (Rust
+ * {@code natives/surface.rs}): a Wayland subsurface of the view's window, or, without a window
+ * or display, a headless one. A handle is a
  * reference: {@link #create} and {@link #retain} make one, {@link #release} drops it; the
  * native surface lives until the last one (and any EGL surface on it) is gone.
  *
- * <p>{@link #create}, {@link #place} and {@link #destroy} run on the main thread (they use its
- * display connection); {@link #post} and {@link #probe} run on any thread.
+ * <p>{@link #create}, {@link #place}, {@link #restack} and {@link #destroy} run on the main
+ * thread (they use its display connection); {@link #createDetached} (a SurfaceControl layer's
+ * surface, in no window until placed), {@link #resize}, {@link #post} and {@link #probe} run on
+ * any thread.
  *
  * <p>A SurfaceTexture's surface ({@link #createTexture}) is headless with a consumer: its
  * frames (software posts, or EGL swaps read back natively) count up, each one reported to
@@ -38,8 +41,40 @@ public final class Subsurface {
     public static void place(long handle, ViewRoot root, int x, int y, int width, int height,
             int bufferWidth, int bufferHeight, boolean above, boolean opaque,
             android.graphics.Rect clip) {
+        place(handle, root, x, y, width, height, bufferWidth, bufferHeight, above, opaque, clip,
+                1f);
+    }
+
+    /**
+     * {@link #place(long, ViewRoot, int, int, int, int, int, int, boolean, boolean,
+     * android.graphics.Rect)} with an opacity (0..1) the compositor applies to the whole
+     * surface (a SurfaceControl layer's alpha; opaque where the compositor can't). A surface
+     * made by {@link #createDetached}, or placed in another window before, becomes a
+     * subsurface of {@code root}'s window here.
+     */
+    public static void place(long handle, ViewRoot root, int x, int y, int width, int height,
+            int bufferWidth, int bufferHeight, boolean above, boolean opaque,
+            android.graphics.Rect clip, float alpha) {
         nPlace(handle, Bridge.windowIdOf(root), x, y, width, height, bufferWidth, bufferHeight,
-                above, opaque, clip.left, clip.top, clip.width(), clip.height());
+                above, opaque, clip.left, clip.top, clip.width(), clip.height(), alpha);
+    }
+
+    /**
+     * A surface in no window (a SurfaceControl layer's), sized {@code width} x {@code height}
+     * px: producers draw into it at once, and it shows once {@link #place placed}. Any
+     * thread; headless without a display.
+     */
+    public static long createDetached(int width, int height) {
+        return nCreateDetached(width, height);
+    }
+
+    /**
+     * Stacks the surfaces {@code handles} (placed in {@code root}'s window) bottom first, the
+     * window's own surface after the first {@code windowAt}; lands with the window's next
+     * frame. Main thread.
+     */
+    public static void restack(ViewRoot root, long[] handles, int windowAt) {
+        nRestack(Bridge.windowIdOf(root), handles, windowAt);
     }
 
     /** Unmaps the surface for good; draws still in flight land nowhere. */
@@ -75,10 +110,9 @@ public final class Subsurface {
         return nCreateTexture(width, height);
     }
 
-    /** Resizes a headless or texture surface's buffers. Any thread. */
+    /** Resizes a surface's buffers (what producers draw at next). Any thread. */
     public static void resize(long handle, int width, int height) {
-        nPlace(handle, -1, 0, 0, width, height, width, height, false, false, 0, 0, width,
-                height);
+        nResize(handle, width, height);
     }
 
     /** Frames produced into a texture surface so far. */
@@ -204,7 +238,10 @@ public final class Subsurface {
     private static native long nCreate(int window, int width, int height);
     private static native void nPlace(long handle, int window, int x, int y, int width,
             int height, int bufferWidth, int bufferHeight, boolean above, boolean opaque,
-            int clipX, int clipY, int clipWidth, int clipHeight);
+            int clipX, int clipY, int clipWidth, int clipHeight, float alpha);
+    private static native long nCreateDetached(int width, int height);
+    private static native void nResize(long handle, int width, int height);
+    private static native void nRestack(int window, long[] handles, int windowAt);
     private static native void nDestroy(long handle);
     private static native long nRetain(long handle);
     private static native void nRelease(long handle);

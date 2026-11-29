@@ -103,6 +103,7 @@ use smithay_client_toolkit::{
     dispatch2::Dispatch2,
     output::OutputState,
     reexports::protocols::wp::{
+        alpha_modifier::v1::client::wp_alpha_modifier_v1::WpAlphaModifierV1,
         fractional_scale::v1::client::{
             wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
             wp_fractional_scale_v1::{self, WpFractionalScaleV1},
@@ -146,7 +147,7 @@ pub use metrics::WindowSize;
 use metrics::{SCALE_DENOM, dp_to_logical, initial_scale_120, user_factor};
 use render::{Renderer, Target};
 pub use sizing::{Policy, Shape};
-pub use subsurface::{SubPlacement, Subsurface};
+pub use subsurface::{SubPlacement, Subsurface, SurfaceFactory};
 pub use text_input::Editor;
 pub use window::Placement;
 
@@ -177,6 +178,8 @@ struct State {
     fractional: Option<(WpFractionalScaleManagerV1, WpViewporter)>,
     viewporter: Option<WpViewporter>,
     subcompositor: Option<WlSubcompositor>,
+    /// Per-surface alpha for SurfaceControl layers; optional (shown opaque without it).
+    alpha_modifier: Option<WpAlphaModifierV1>,
     idle_inhibit: Option<ZwpIdleInhibitManagerV1>,
     /// A window asked for an inhibitor without the global; logged once.
     idle_inhibit_missing_logged: bool,
@@ -373,6 +376,7 @@ impl Display {
             fractional,
             viewporter,
             subcompositor: globals.bind(&qh, 1..=1, NoEvents).ok(),
+            alpha_modifier: globals.bind(&qh, 1..=1, NoEvents).ok(),
             idle_inhibit: globals.bind(&qh, 1..=1, NoEvents).ok(),
             idle_inhibit_missing_logged: false,
             factor: user_factor(),

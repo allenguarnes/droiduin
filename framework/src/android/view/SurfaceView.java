@@ -49,6 +49,11 @@ public class SurfaceView extends View {
 
     /** Native surface; 0 when there is none. */
     private long mNative;
+    /**
+     * The surface's layer, made when the app first asks ({@link #getSurfaceControl}) and
+     * released with the surface; null otherwise.
+     */
+    private SurfaceControl mSurfaceControl;
     private ViewRoot mRoot;
     private boolean mAttached;
     /**
@@ -237,6 +242,7 @@ public class SurfaceView extends View {
             mPlacedWidth = width;
             mPlacedHeight = height;
             mPlacedAbove = mZOnTop;
+            updateLayer();
         }
         if (!created && !resized) {
             return;
@@ -278,6 +284,16 @@ public class SurfaceView extends View {
         for (SurfaceHolder.Callback c : callbacks()) {
             c.surfaceDestroyed(mSurfaceHolder);
         }
+        if (mSurfaceControl != null) {
+            // AOSP removes the layer: layers the app put under it go offscreen.
+            SurfaceControl sc = mSurfaceControl;
+            mSurfaceControl = null;
+            synchronized (SurfaceLayers.LOCK) {
+                SurfaceLayers.attach(sc.layer(), null);
+            }
+            sc.release();
+            SurfaceLayers.commit();
+        }
         long handle = mNative;
         mNative = 0;
         mDrawFinished = false;
@@ -301,8 +317,13 @@ public class SurfaceView extends View {
         return mNative != 0 ? Subsurface.probe(mNative) : 0;
     }
 
+    /** Applies {@code p0} with the window's next frame. */
     public void applyTransactionToFrame(android.view.SurfaceControl.Transaction p0) {
-        throw new droiduin.NotImplemented("android.view.SurfaceView#applyTransactionToFrame(android.view.SurfaceControl.Transaction)");
+        if (mRoot != null) {
+            mRoot.applyTransactionOnDraw(p0);
+        } else {
+            p0.apply();
+        }
     }
     public void clearChildSurfacePackage() {
         throw new droiduin.NotImplemented("android.view.SurfaceView#clearChildSurfacePackage()");
@@ -316,8 +337,37 @@ public class SurfaceView extends View {
     @Deprecated public android.os.IBinder getHostToken() {
         throw new droiduin.NotImplemented("android.view.SurfaceView#getHostToken()");
     }
+    /**
+     * The surface's layer, to parent layers to the view (they show above its content, or
+     * below it with a negative z, clipped to the view): null while there is no surface, as
+     * on Android (valid from surfaceCreated to surfaceDestroyed).
+     */
     public android.view.SurfaceControl getSurfaceControl() {
-        throw new droiduin.NotImplemented("android.view.SurfaceView#getSurfaceControl()");
+        if (mNative == 0 || mRoot == null) {
+            return null;
+        }
+        if (mSurfaceControl == null) {
+            mSurfaceControl = new SurfaceControl(
+                    SurfaceLayers.forView(this, mRoot, mNative, getCompositionOrder()));
+            updateLayer();
+        }
+        return mSurfaceControl;
+    }
+
+    /** Moves the surface's layer (if any) with the surface and composes the window. */
+    private void updateLayer() {
+        if (mSurfaceControl == null) {
+            return;
+        }
+        SurfaceLayers.Layer l = mSurfaceControl.layer();
+        synchronized (SurfaceLayers.LOCK) {
+            l.viewX = mPlacedX;
+            l.viewY = mPlacedY;
+            l.viewClip.set(mPlacedVisible);
+            l.z = getCompositionOrder();
+            SurfaceLayers.dirty(l);
+        }
+        SurfaceLayers.composeInTraversal(mRoot);
     }
     public void setChildSurfacePackage(android.view.SurfaceControlViewHost.SurfacePackage p0) {
         throw new droiduin.NotImplemented("android.view.SurfaceView#setChildSurfacePackage(android.view.SurfaceControlViewHost.SurfacePackage)");

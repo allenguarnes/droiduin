@@ -263,7 +263,8 @@ public abstract class Window {
         return mTransitions[3] != null ? mTransitions[3] : getEnterTransition();
     }
     public android.view.AttachedSurfaceControl getRootSurfaceControl() {
-        throw new droiduin.NotImplemented("android.view.Window#getRootSurfaceControl()");
+        View decor = peekDecorView();
+        return decor != null ? decor.getRootSurfaceControl() : null;
     }
     public android.transition.Transition getSharedElementEnterTransition() {
         return mTransitions[4];

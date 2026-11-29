@@ -8,8 +8,9 @@ import droiduin.display.Subsurface;
 import droiduin.graphics.DisplayList;
 
 /**
- * A buffer producer for a SurfaceView ({@code droiduin.display.Subsurface} natively: a
- * Wayland subsurface, or memory when headless). Software drawing records into a
+ * A buffer producer for a SurfaceView or a SurfaceControl buffer layer
+ * ({@code droiduin.display.Subsurface} natively: a Wayland subsurface, or memory when
+ * headless). Software drawing records into a
  * {@link DisplayList} between {@link #lockCanvas} and {@link #unlockCanvasAndPost}, which
  * replays it into the surface's next buffer and commits it on the calling thread; EGL window
  * surfaces use the same native surface. Any thread may draw; the SurfaceView swaps the native
@@ -38,6 +39,8 @@ public class Surface implements android.os.Parcelable {
     private final Rect mDirty = new Rect();
     /** The SurfaceTexture this surface produces for, else null; its buffer size wins. */
     private android.graphics.SurfaceTexture mTexture;
+    /** The SurfaceControl layer this surface produces for, else null; its buffer size wins. */
+    private SurfaceLayers.Layer mLayer;
     /** The in-process consumer (an ImageReader) this surface feeds, else null. */
     private Object mConsumer;
     private boolean mReleased;
@@ -46,8 +49,29 @@ public class Surface implements android.os.Parcelable {
     Surface() {
     }
 
+    /**
+     * A producer for {@code p0}'s buffer layer: frames go to its surface, at its buffer size,
+     * and show wherever the layer is composed.
+     */
     public Surface(android.view.SurfaceControl p0) {
-        throw new droiduin.NotImplemented("android.view.Surface#<init>(android.view.SurfaceControl)");
+        if (p0 == null) {
+            throw new IllegalArgumentException("from must not be null");
+        }
+        SurfaceLayers.Layer layer = p0.layer();
+        long handle;
+        synchronized (SurfaceLayers.LOCK) {
+            handle = SurfaceLayers.retainContent(layer);
+        }
+        mLayer = layer;
+        setNative(handle, layer.bufferWidth, layer.bufferHeight);
+    }
+
+    /** A producer for buffer layer {@code layer}, on its surface reference {@code handle}. */
+    static Surface forLayer(SurfaceLayers.Layer layer, long handle) {
+        Surface s = new Surface();
+        s.mLayer = layer;
+        s.setNative(handle, layer.bufferWidth, layer.bufferHeight);
+        return s;
     }
     /**
      * A producer for {@code surfaceTexture} (a TextureView's): software frames and EGL window
@@ -165,6 +189,10 @@ public class Surface implements android.os.Parcelable {
                 return new android.util.Size(Math.max(1, mTexture.bufferWidth()),
                         Math.max(1, mTexture.bufferHeight()));
             }
+            if (mLayer != null) {
+                return new android.util.Size(Math.max(1, mLayer.bufferWidth),
+                        Math.max(1, mLayer.bufferHeight));
+            }
             return new android.util.Size(mWidth, mHeight);
         }
     }
@@ -185,6 +213,9 @@ public class Surface implements android.os.Parcelable {
             if (mTexture != null) {
                 mWidth = Math.max(1, mTexture.bufferWidth());
                 mHeight = Math.max(1, mTexture.bufferHeight());
+            } else if (mLayer != null) {
+                mWidth = Math.max(1, mLayer.bufferWidth);
+                mHeight = Math.max(1, mLayer.bufferHeight);
             }
             Canvas c = mList.beginRecording(mWidth, mHeight);
             if (inOutDirty != null && !inOutDirty.isEmpty()
