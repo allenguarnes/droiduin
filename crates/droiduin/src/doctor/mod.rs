@@ -11,12 +11,12 @@
 //!   puts on the desktop and in systemd (install);
 //! - `components.rs`: the hub's components (CEF, the natural voices, microG), installed or
 //!   not, and broken installs; doctor never installs them (the hub's Components page does);
-//! - `apps.rs`: installed apps' files, desktop entries, launch files and caches, and data
+//! - `apps.rs`: installed apps' files, desktop entries and caches, and data
 //!   left by uninstalled apps (reported, never deleted).
 //!
 //! `--fix` applies the fixes of the checks that have one, then runs every check again and
 //! reports that second run, each fixed check with what was done (`fixed`). Fixes touch only
-//! what Droiduin regenerates: desktop entries it wrote, stale launch files of dead instances,
+//! what Droiduin regenerates: desktop entries it wrote,
 //! stale caches, missing prefix directories, the broker's systemd units. Never app data or
 //! logs, never downloads, never processes, never desktop settings.
 //!

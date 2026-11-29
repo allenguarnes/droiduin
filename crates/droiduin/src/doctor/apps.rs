@@ -1,6 +1,5 @@
 //! Doctor's checks of installed apps: `packages.list` against the app dirs, the apps' desktop
-//! entries (stale, missing, or left by uninstalled packages), launch files of instances that
-//! ended, stale AOT caches and leftover translation output, and data dirs of packages no
+//! entries (stale, missing, or left by uninstalled packages), stale AOT caches and leftover translation output, and data dirs of packages no
 //! longer installed (reported with their size, never deleted: they are the user's data).
 
 use std::{
@@ -10,17 +9,13 @@ use std::{
     os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
     process::Command,
-    time::{Duration, SystemTime},
+    time::SystemTime,
 };
 
-use prefix::{APP_INSTANCE, Prefix, instance, packages::Package};
+use prefix::{Prefix, packages::Package};
 
 use super::{Check, Context, Group, Status, list, size};
-use crate::{cds, desktop, manifest::Manifest, pinned_shortcuts, shortcuts};
-
-/// Launch files younger than this may belong to an instance that is starting (it opens the
-/// lock file before it locks it): left alone.
-const LAUNCH_GRACE: Duration = Duration::from_secs(60);
+use crate::{cds, desktop, manifest::Manifest, pinned_shortcuts};
 
 pub(super) fn checks(ctx: &Context) -> Vec<Check> {
     let installed = match prefix::packages::read(&ctx.prefix.packages_list()) {
@@ -49,7 +44,6 @@ pub(super) fn checks(ctx: &Context) -> Vec<Check> {
         app_files(ctx, &installed),
         app_entries(ctx, &installed, &entries),
         orphan_entries(ctx, &installed, &entries),
-        launch_files(ctx),
         stale_caches(ctx, &installed),
         orphaned_data(ctx, &installed),
     ]
@@ -280,103 +274,9 @@ fn orphan_entries(ctx: &Context, installed: &[Package], entries: &[Entry]) -> Ch
 }
 
 /// Removes `package`'s entry, its icons, its actions' icons and its pinned shortcuts.
-/// Unlike `desktop::uninstall`, only names of this package: the icons of a package whose
-/// name continues this one's (`a.b` and `a.b.c`) stay.
 fn remove_entries(data_home: &Path, package: &str) -> crate::Result<()> {
     pinned_shortcuts::remove_all(data_home, package)?;
-    let mut paths = vec![desktop::entry_path(data_home, package)];
-    let actions = shortcuts::icon_name(package, "");
-    for size in desktop::ICON_SIZES {
-        let icon = desktop::icon_path(data_home, package, size);
-        let dir = icon.parent().map(Path::to_owned).unwrap_or_default();
-        paths.push(icon);
-        for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
-            if e.file_name().to_string_lossy().starts_with(&actions) {
-                paths.push(e.path());
-            }
-        }
-    }
-    for path in paths {
-        match fs::remove_file(&path) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                return Err(format!("{}: {e}", path.display()).into());
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-/// The data dirs under `data/data/` with launch files (`instance`'s lock and socket) that no
-/// running process holds.
-fn stale_launch(prefix: &Prefix) -> Vec<PathBuf> {
-    let data = prefix.root.join("data/data");
-    subdirs(&data)
-        .into_iter()
-        .map(|n| data.join(n))
-        .filter(|dir| {
-            let (lock, sock) = launch_paths(dir);
-            let present = lock.exists() || sock.symlink_metadata().is_ok();
-            let settled = [&lock, &sock].iter().all(|p| {
-                p.symlink_metadata()
-                    .and_then(|m| m.modified())
-                    .map_or(true, |t| older_than(t, LAUNCH_GRACE))
-            });
-            present && settled && !instance::running(dir, APP_INSTANCE)
-        })
-        .collect()
-}
-
-fn launch_paths(dir: &Path) -> (PathBuf, PathBuf) {
-    (
-        dir.join(format!("{APP_INSTANCE}.lock")),
-        dir.join(format!("{APP_INSTANCE}.sock")),
-    )
-}
-
-fn launch_files(ctx: &Context) -> Check {
-    let new = |status, detail: String| {
-        Check::new("launch-files", Group::Apps, "Launch files", status, detail)
-    };
-    let stale = stale_launch(&ctx.prefix);
-    if stale.is_empty() {
-        return new(Status::Ok, "none stale".into());
-    }
-    let names: Vec<String> = stale.iter().map(|d| file_name(d)).collect();
-    let prefix = ctx.prefix.clone();
-    new(
-        Status::Info,
-        format!(
-            "launch lock and socket left by apps that ended (harmless: the next launch takes \
-             them over): {}",
-            list(&names)
-        ),
-    )
-    .fix(move || {
-        // Found again: one may have started since.
-        let stale = stale_launch(&prefix);
-        for dir in &stale {
-            let (lock, sock) = launch_paths(dir);
-            // Held while they go, so no launch takes the lock meanwhile (one that opened the
-            // file just before could still lock the unlinked file after: a tiny window).
-            let held = match File::open(&lock) {
-                Ok(file) if file.try_lock().is_err() => continue,
-                Ok(file) => Some(file),
-                Err(_) => None,
-            };
-            for path in [lock, sock] {
-                match fs::remove_file(&path) {
-                    Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                        return Err(format!("{}: {e}", path.display()).into());
-                    }
-                    _ => {}
-                }
-            }
-            drop(held);
-        }
-        let names: Vec<String> = stale.iter().map(|d| file_name(d)).collect();
-        Ok(format!("Removed the launch files of {}", list(&names)))
-    })
+    desktop::uninstall(data_home, package)
 }
 
 /// What can go in an app dir: AOT caches but the one in use (`cds`), a creation's leftover
@@ -575,10 +475,6 @@ fn mtime(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-fn older_than(t: SystemTime, age: Duration) -> bool {
-    t.elapsed().is_ok_and(|e| e >= age)
-}
-
 fn same_file(a: &Path, b: &Path) -> bool {
     a == b
         || a.canonicalize()
@@ -595,6 +491,7 @@ fn file_name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn context(name: &str) -> Context {
         // Under target/, never /tmp.
@@ -705,45 +602,6 @@ mod tests {
         assert_eq!(check.status, Status::Warn);
         assert!(check.detail.contains("old or missing droiduin: a.b.c"));
         assert!(check.fix.is_none());
-        fs::remove_dir_all(&ctx.prefix.root).unwrap();
-    }
-
-    #[test]
-    fn stale_launch_files_go_and_live_ones_stay() {
-        let ctx = context("launch");
-        let dead = ctx.prefix.data_dir("dead.app");
-        let fresh = ctx.prefix.data_dir("fresh.app");
-        let live = ctx.prefix.data_dir("live.app");
-        for dir in [&dead, &fresh, &live] {
-            fs::create_dir_all(dir).unwrap();
-            let (lock, sock) = launch_paths(dir);
-            fs::write(&lock, "1\n").unwrap();
-            fs::write(&sock, "").unwrap();
-        }
-        let old = SystemTime::now() - Duration::from_secs(3600);
-        for dir in [&dead, &live] {
-            let (lock, sock) = launch_paths(dir);
-            for p in [lock, sock] {
-                File::options()
-                    .write(true)
-                    .open(&p)
-                    .unwrap()
-                    .set_modified(old)
-                    .unwrap();
-            }
-        }
-        // A running instance holds its lock.
-        let held = File::open(launch_paths(&live).0).unwrap();
-        held.lock().unwrap();
-
-        let check = launch_files(&ctx);
-        assert_eq!(check.status, Status::Info);
-        assert!(check.detail.ends_with(": dead.app"), "{}", check.detail);
-        (check.fix.unwrap())().unwrap();
-        assert!(!launch_paths(&dead).0.exists() && !launch_paths(&dead).1.exists());
-        assert!(launch_paths(&fresh).0.exists() && launch_paths(&live).0.exists());
-        assert_eq!(launch_files(&ctx).status, Status::Ok);
-        drop(held);
         fs::remove_dir_all(&ctx.prefix.root).unwrap();
     }
 

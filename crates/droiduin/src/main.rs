@@ -129,8 +129,8 @@ icon name, tab-separated; one per line), or removes one.
 doctor checks the installation: the system (x86_64 Linux, a Wayland session, JDK 25 or
 newer), the prefix and its framework, optional pieces (FFmpeg, FDK AAC, PipeWire, the sandbox,
 the desktop keyring), the hub, the components and the installed apps. It changes nothing;
---fix also repairs what Droiduin can rebuild by itself (desktop entries, stale launch files
-and caches, missing prefix folders, the broker's systemd units), then checks again. It never
+--fix also repairs what Droiduin can rebuild by itself (desktop entries, stale caches,
+missing prefix folders, the broker's systemd units), then checks again. It never
 deletes app data, installs or downloads anything, or stops apps. --json prints the result as
 JSON. It exits with status 1 when something required is broken.
 

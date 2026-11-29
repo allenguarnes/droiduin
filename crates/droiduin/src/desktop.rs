@@ -331,11 +331,14 @@ pub fn write_entry(path: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
-/// Removes the entry and icons of `package` (shortcut icons too; missing files are fine),
+/// Removes the entry and icons of `package` (its shortcuts' icons too, never another
+/// package's; missing files are fine),
 /// then refreshes caches.
 pub fn uninstall(data_home: &Path, package: &str) -> Result<()> {
     let mut paths = vec![entry_path(data_home, package)];
-    let prefix = format!("{}.", app_id(package));
+    // Only this package's actions' icons (`<prefix><action id>.<ext>`; action ids have no
+    // dots): `a.b`'s prefix also starts `a.b.c`'s icon names.
+    let prefix = crate::shortcuts::icon_name(package, "");
     for size in ICON_SIZES {
         let icon = icon_path(data_home, package, size);
         paths.push(icon.clone());
@@ -343,7 +346,12 @@ pub fn uninstall(data_home: &Path, package: &str) -> Result<()> {
             continue;
         };
         for e in dir.flatten() {
-            if e.file_name().to_string_lossy().starts_with(&prefix) {
+            let name = e.file_name();
+            let rest = name.to_string_lossy();
+            if rest
+                .strip_prefix(&prefix)
+                .is_some_and(|r| r.matches('.').count() == 1)
+            {
                 paths.push(e.path());
             }
         }
