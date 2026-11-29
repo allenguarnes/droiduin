@@ -11,8 +11,16 @@
 //! finds what is loaded. Libraries never unload, so `RTLD_NODELETE` holds for all, and
 //! `RTLD_GLOBAL` is ignored: a library's imports bind in its own local group only.
 //!
+//! `android_dlopen_ext` loads from the descriptor (and offset) of its extended info with
+//! `ANDROID_DLEXT_USE_LIBRARY_FD` (`_OFFSET`), mapped straight from it, and honors
+//! `ANDROID_DLEXT_FORCE_LOAD`. The rest load by name as `dlopen` does: there are no linker
+//! namespaces (`USE_NAMESPACE`), a library goes wherever the kernel maps it
+//! (`RESERVED_ADDRESS` and its hint: WebView's shared-RELRO region), and RELRO sharing
+//! (`WRITE_RELRO`, `USE_RELRO`) is skipped, which only costs that memory saving.
+//!
 //! Spec references: POSIX `dlopen`/`dlsym`/`dlerror`; bionic `libc/include/dlfcn.h`,
-//! `link.h` (`struct dl_phdr_info`, the same 64 bytes as glibc's) @ android-15.0.0_r36.
+//! `android/dlext.h`, `link.h` (`struct dl_phdr_info`, the same 64 bytes as glibc's),
+//! `linker/linker.cpp` (`do_dlopen`'s checks of the extended info) @ android-15.0.0_r36.
 
 use std::{
     cell::RefCell,
@@ -29,6 +37,23 @@ static DEFAULT: u8 = 0;
 
 /// Bionic's LP64 `RTLD_NOLOAD`, as glibc's.
 const RTLD_NOLOAD: c_int = 4;
+
+/// `android_dlextinfo` (LP64).
+#[repr(C)]
+struct DlextInfo {
+    flags: u64,
+    reserved_addr: *mut c_void,
+    reserved_size: usize,
+    relro_fd: c_int,
+    library_fd: c_int,
+    library_fd_offset: i64,
+    library_namespace: *mut c_void,
+}
+
+/// `ANDROID_DLEXT_*` flags.
+const USE_LIBRARY_FD: u64 = 0x10;
+const USE_LIBRARY_FD_OFFSET: u64 = 0x20;
+const FORCE_LOAD: u64 = 0x40;
 
 thread_local! {
     static ERROR: RefCell<Option<CString>> = const { RefCell::new(None) };
@@ -126,14 +151,54 @@ unsafe extern "C" fn b_dlopen(name: *const c_char, flags: c_int) -> *mut c_void 
 }
 
 /// # Safety
-/// As [`b_dlopen`]; the extended info is ignored.
+/// As [`b_dlopen`]; `info` is null or an `android_dlextinfo`.
 unsafe extern "C" fn b_android_dlopen_ext(
     name: *const c_char,
     flags: c_int,
-    _info: *const c_void,
+    info: *const DlextInfo,
 ) -> *mut c_void {
     // SAFETY: per the contract.
-    unsafe { b_dlopen(name, flags) }
+    let Some(info) = (unsafe { info.as_ref() }) else {
+        // SAFETY: per the contract.
+        return unsafe { b_dlopen(name, flags) };
+    };
+    if info.flags & USE_LIBRARY_FD == 0 || name.is_null() {
+        if info.flags & USE_LIBRARY_FD_OFFSET != 0 {
+            set_error(
+                "dlopen failed: invalid extended flag combination \
+                 (ANDROID_DLEXT_USE_LIBRARY_FD_OFFSET without ANDROID_DLEXT_USE_LIBRARY_FD)"
+                    .into(),
+            );
+            return ptr::null_mut();
+        }
+        // SAFETY: per the contract.
+        return unsafe { b_dlopen(name, flags) };
+    }
+    // SAFETY: per the contract.
+    let name = unsafe { CStr::from_ptr(name) }.to_string_lossy();
+    let offset = if info.flags & USE_LIBRARY_FD_OFFSET != 0 {
+        info.library_fd_offset
+    } else {
+        0
+    };
+    if offset < 0 {
+        set_error(format!(
+            "dlopen failed: file offset for the library \"{name}\" is negative: {offset}"
+        ));
+        return ptr::null_mut();
+    }
+    let base = name.rsplit('/').next().unwrap_or(&name);
+    if let Some(sys) = system_lib(base) {
+        return ptr::from_ref(sys) as *mut c_void;
+    }
+    let force = info.flags & FORCE_LOAD != 0;
+    match ndk::load_fd(&name, info.library_fd, offset as u64, force) {
+        Ok(lib) => ptr::from_ref(lib) as *mut c_void,
+        Err(e) => {
+            set_error(format!("dlopen failed: {e}"));
+            ptr::null_mut()
+        }
+    }
 }
 
 /// There are no linker namespaces here: every name is unknown, which bionic answers with

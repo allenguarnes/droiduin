@@ -84,8 +84,14 @@ pub(crate) mod shim;
 mod tls;
 
 use std::{
+    fs::File,
+    mem::ManuallyDrop,
+    os::{
+        fd::{FromRawFd, RawFd},
+        unix::fs::MetadataExt,
+    },
     path::{Path, PathBuf},
-    sync::{Mutex, RwLock},
+    sync::{Mutex, MutexGuard, RwLock},
 };
 
 pub(crate) use library::Library;
@@ -120,8 +126,51 @@ pub(crate) fn load(path: &Path) -> Result<Loaded, String> {
             new: Vec::new(),
         });
     }
-    let mut new: Vec<&'static Library> = Vec::new();
-    let result = map_tree(&canon, &mut new);
+    let root = Library::map(&canon).map_err(|e| format!("{}: {e}", canon.display()))?;
+    finish_load(guard, root, canon.parent())
+}
+
+/// Loads the ELF file at `offset` in the open file `fd` (borrowed), as `name`
+/// (`android_dlopen_ext` with `ANDROID_DLEXT_USE_LIBRARY_FD`: Instagram's superpack and
+/// Gramophone load decompressed libraries from memfds and libraries inside APKs this way). As
+/// bionic, a library loaded under `name` or from the same file and offset is that library,
+/// unless `force` (`ANDROID_DLEXT_FORCE_LOAD`). Its directory is no search directory.
+pub(crate) fn load_fd(
+    name: &str,
+    fd: RawFd,
+    offset: u64,
+    force: bool,
+) -> Result<&'static Library, String> {
+    if let Some(l) = find_loaded(name).filter(|_| !force) {
+        return Ok(l);
+    }
+    let guard = LOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: the caller's open descriptor, borrowed for this call and never closed here.
+    let file = ManuallyDrop::new(unsafe { File::from_raw_fd(fd) });
+    let meta = file.metadata().map_err(|e| format!("{name}: {e}"))?;
+    let id = (meta.dev(), meta.ino(), offset);
+    if let Some(l) = loaded(|l| l.file_id == id).filter(|_| !force) {
+        return Ok(l);
+    }
+    // What bionic names it: the descriptor's file (`/memfd:name (deleted)` for a memfd).
+    let path =
+        std::fs::read_link(format!("/proc/self/fd/{fd}")).unwrap_or_else(|_| PathBuf::from(name));
+    let base = name.rsplit('/').next().unwrap_or(name);
+    let root = Library::map_file(&file, offset, &path, base.to_owned())
+        .map_err(|e| format!("{name}: {e}"))?;
+    finish_load(guard, root, None).map(|l| l.root)
+}
+
+/// Maps the dependencies of a newly mapped `root`, relocates and registers them all, adds
+/// `search_dir` to the search directories, then (after releasing the load lock) runs their
+/// initializers.
+fn finish_load(
+    guard: MutexGuard<'_, ()>,
+    root: Library,
+    search_dir: Option<&Path>,
+) -> Result<Loaded, String> {
+    let mut new: Vec<&'static Library> = vec![Box::leak(Box::new(root))];
+    let result = map_tree(&mut new);
     if let Err(e) = result {
         for lib in &new {
             lib.unmap();
@@ -135,7 +184,7 @@ pub(crate) fn load(path: &Path) -> Result<Loaded, String> {
         // Before any initializer can throw.
         shim::register_frames(&libs);
     }
-    if let Some(dir) = canon.parent() {
+    if let Some(dir) = search_dir {
         let mut search = SEARCH.write().unwrap_or_else(|e| e.into_inner());
         if !search.iter().any(|d| d == dir) {
             search.push(dir.to_owned());
@@ -168,10 +217,9 @@ fn in_apk(path: &Path) -> Option<PathBuf> {
         .then(|| Path::new(dir).join("lib").join(name))
 }
 
-/// Maps `path` and the libraries it needs that are not loaded yet (into `new`, `path`'s
-/// first), then relocates them all in the root's lookup scope.
-fn map_tree(path: &Path, new: &mut Vec<&'static Library>) -> Result<(), String> {
-    map_one(path, new)?;
+/// Maps the libraries `new[0]` (the root, mapped) needs that are not loaded yet (into `new`),
+/// then relocates them all in the root's lookup scope.
+fn map_tree(new: &mut Vec<&'static Library>) -> Result<(), String> {
     let mut i = 0;
     while i < new.len() {
         let lib = new[i];
@@ -474,6 +522,13 @@ mod tests {
             "-o",
             &p("libmoddep.so"),
         ]) && clang(&[
+            // The same library under a SONAME no other fixture needs, for the dlopen tests
+            // (which must not satisfy libt1's libdep.so).
+            &s("dep.c"),
+            "-Wl,-soname,libanydep.so",
+            "-o",
+            &p("libanydep.so"),
+        ]) && clang(&[
             &s("loader.c"),
             "-Wl,-z,pack-relative-relocs",
             "-Wl,--hash-style=gnu",
@@ -536,7 +591,7 @@ mod tests {
         let Some(dir) = build_fixtures() else { return };
         let app = dir.join("app");
         fs_create(&app.join("lib"));
-        std::fs::copy(dir.join("libmoddep.so"), app.join("lib/libapkdep.so")).unwrap();
+        std::fs::copy(dir.join("libanydep.so"), app.join("lib/libapkdep.so")).unwrap();
         let abi = crate::device::ABI;
         // Not in a search directory: found only through the APK path.
         let name = format!("{}/base.apk!/lib/{abi}/libapkdep.so", app.display());
@@ -565,7 +620,7 @@ mod tests {
         };
         let copy = |n: &str| {
             let p = dir.join(n);
-            std::fs::copy(dir.join("libmoddep.so"), &p).unwrap();
+            std::fs::copy(dir.join("libanydep.so"), &p).unwrap();
             std::ffi::CString::new(p.to_str().unwrap()).unwrap()
         };
         let (a, b) = (copy("libnexta.so"), copy("libnextb.so"));
@@ -584,6 +639,79 @@ mod tests {
             // From outside every library (this test), the first one's.
             assert_ne!(dlsym(usize::MAX, c"dep_value".as_ptr()), 0);
         }
+    }
+
+    #[test]
+    fn android_dlopen_ext_loads_from_a_descriptor_and_offset() {
+        use std::{io::Write, os::fd::AsRawFd};
+        let Some(dir) = build_fixtures() else { return };
+        #[repr(C)]
+        #[derive(Default)]
+        struct Info {
+            flags: u64,
+            reserved_addr: usize,
+            reserved_size: usize,
+            relro_fd: i32,
+            library_fd: i32,
+            library_fd_offset: i64,
+            library_namespace: usize,
+        }
+        type DlopenExt = unsafe extern "C" fn(*const i8, i32, *const Info) -> usize;
+        type Dlsym = unsafe extern "C" fn(usize, *const i8) -> usize;
+        let libdl = shim::system_lib("libdl.so").unwrap();
+        let bind = |n: &[u8]| shim::lookup(libdl, n).unwrap();
+        // SAFETY: the shim's android_dlopen_ext and dlsym, with their signatures.
+        let (open, dlsym) = unsafe {
+            (
+                std::mem::transmute::<usize, DlopenExt>(bind(b"android_dlopen_ext")),
+                std::mem::transmute::<usize, Dlsym>(bind(b"dlsym")),
+            )
+        };
+        let elf = std::fs::read(dir.join("libanydep.so")).unwrap();
+        // A memfd, as superpack decompresses into (no file name to find it by).
+        // SAFETY: a fresh memfd, owned by the File.
+        let mut memfd = unsafe { File::from_raw_fd(libc::memfd_create(c"superpack".as_ptr(), 0)) };
+        memfd.write_all(&elf).unwrap();
+        // The same library a page into a file (an uncompressed library inside an APK).
+        let apk = dir.join("fd-offset.apk");
+        std::fs::write(&apk, [vec![0u8; 4096], elf].concat()).unwrap();
+        let apk = File::open(&apk).unwrap();
+        let ext = |name: &std::ffi::CStr, info: &Info| {
+            // SAFETY: NUL-terminated name, a valid info; RTLD_NOW is 2.
+            unsafe { open(name.as_ptr(), 2, info) }
+        };
+        let fd = Info {
+            flags: 0x10,
+            library_fd: memfd.as_raw_fd(),
+            ..Info::default()
+        };
+        let h = ext(c"libfdmem.so", &fd);
+        assert_ne!(h, 0);
+        // SAFETY: a handle from android_dlopen_ext, a NUL-terminated name.
+        assert_ne!(unsafe { dlsym(h, c"dep_value".as_ptr()) }, 0);
+        let lib = find_loaded("libfdmem.so").unwrap();
+        assert!(lib.path.to_string_lossy().starts_with("/memfd:superpack"));
+        // Loaded again by name or by file; FORCE_LOAD maps a second copy.
+        assert_eq!(ext(c"libfdmem.so", &fd), h);
+        assert_eq!(ext(c"libfdother.so", &fd), h);
+        let forced = Info {
+            flags: 0x10 | 0x40,
+            ..fd
+        };
+        let h2 = ext(c"libfdforced.so", &forced);
+        assert!(h2 != 0 && h2 != h);
+        let at = |offset, flags| Info {
+            flags,
+            library_fd: apk.as_raw_fd(),
+            library_fd_offset: offset,
+            ..Info::default()
+        };
+        let h3 = ext(c"libfdapk.so", &at(4096, 0x30));
+        // SAFETY: as above.
+        assert!(h3 != 0 && unsafe { dlsym(h3, c"dep_value".as_ptr()) } != 0);
+        // Refused as bionic refuses them: a misaligned offset, an offset without a descriptor.
+        assert_eq!(ext(c"libfdbad.so", &at(100, 0x30)), 0);
+        assert_eq!(ext(c"libfdbad.so", &at(4096, 0x20)), 0);
     }
 
     #[test]
