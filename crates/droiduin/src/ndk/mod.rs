@@ -12,9 +12,12 @@
 //! [`library`] maps the objects itself (segments read-write or read-execute, never both;
 //! RELRO made read-only after relocation), applies RELA/RELR relocations
 //! (`R_X86_64_{RELATIVE,64,GLOB_DAT,JUMP_SLOT,IRELATIVE}`), and runs `DT_INIT` /
-//! `DT_INIT_ARRAY` dependencies first. Symbols bind as bionic binds them: breadth-first
-//! over the local group of the library the load started from (the root, then its
-//! `DT_NEEDED` tree), ignoring symbol versions. `DT_NEEDED` entries match loaded libraries
+//! `DT_INIT_ARRAY` dependencies first. Symbols bind as bionic binds them: first in the
+//! global group (libraries `dlopen`ed with `RTLD_GLOBAL`, with the libraries they needed, in
+//! load order), then breadth-first over the local group of the library the load started from
+//! (the root, then its `DT_NEEDED` tree), ignoring symbol versions. (Android's global group
+//! starts with `app_process` and its libc, which our virtual system libraries can't precede
+//! the global libraries in; no app library seen exports libc's names.) `DT_NEEDED` entries match loaded libraries
 //! by `DT_SONAME` or file name (MjPdfReader's `libmodpdfium.so` is `libpdfium.so`), else a
 //! file in the needing library's directory or an earlier load's.
 //!
@@ -104,6 +107,9 @@ static LOAD_LOCK: Mutex<()> = Mutex::new(());
 /// Directories of the libraries loaded so far (and of `exec-native`'s `LD_LIBRARY_PATH`):
 /// where `dlopen("libfoo.so")` and later `DT_NEEDED` entries look.
 static SEARCH: RwLock<Vec<PathBuf>> = RwLock::new(Vec::new());
+/// The global group: libraries `dlopen`ed with `RTLD_GLOBAL` and their dependencies, in the
+/// order they became global. Never shrinks.
+static GLOBAL: RwLock<Vec<&'static Library>> = RwLock::new(Vec::new());
 
 /// A library loaded by [`load`]: the one asked for, and every one this call mapped (the
 /// root first), for binding their JNI functions.
@@ -234,7 +240,13 @@ fn map_tree(new: &mut Vec<&'static Library>) -> Result<(), String> {
         let _ = lib.deps.set(deps);
         i += 1;
     }
-    let group = local_group(new[0]);
+    let mut group: Vec<Scope> = GLOBAL
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|&l| Scope::Lib(l))
+        .collect();
+    group.extend(local_group(new[0]));
     for lib in new.iter() {
         let go = shim::go::is_runtime(lib);
         lib.relocate(
@@ -354,6 +366,19 @@ pub(crate) fn find_or_load(name: &str) -> Result<&'static Library, String> {
 pub(crate) fn find_loaded(name: &str) -> Option<&'static Library> {
     let base = name.rsplit('/').next().unwrap_or(name);
     loaded(|l| l.path.as_os_str() == name || l.soname == base || l.file_name == base)
+}
+
+/// Adds `lib` and the app libraries of its local group to the global group (`RTLD_GLOBAL`):
+/// libraries loaded later bind to their symbols first.
+pub(crate) fn make_global(lib: &'static Library) {
+    let mut global = GLOBAL.write().unwrap_or_else(|e| e.into_inner());
+    for s in local_group(lib) {
+        if let Scope::Lib(l) = s
+            && !global.iter().any(|&g| std::ptr::eq(g, l))
+        {
+            global.push(l);
+        }
+    }
 }
 
 /// The local group of `root`: itself, then its dependency tree breadth-first, each library
@@ -528,6 +553,11 @@ mod tests {
             "-Wl,-soname,libanydep.so",
             "-o",
             &p("libanydep.so"),
+        ]) && clang(&[
+            &s("global.c"),
+            "-Wl,-soname,libglobaluser.so",
+            "-o",
+            &p("libglobaluser.so"),
         ]) && clang(&[
             &s("loader.c"),
             "-Wl,-z,pack-relative-relocs",
@@ -712,6 +742,42 @@ mod tests {
         // Refused as bionic refuses them: a misaligned offset, an offset without a descriptor.
         assert_eq!(ext(c"libfdbad.so", &at(100, 0x30)), 0);
         assert_eq!(ext(c"libfdbad.so", &at(4096, 0x20)), 0);
+    }
+
+    #[test]
+    fn rtld_global_libraries_answer_later_loads() {
+        let Some(dir) = build_fixtures() else { return };
+        type Dlopen = unsafe extern "C" fn(*const i8, i32) -> usize;
+        // SAFETY: the shim's dlopen, with its signature.
+        let dlopen = unsafe {
+            std::mem::transmute::<usize, Dlopen>(
+                shim::lookup(shim::system_lib("libdl.so").unwrap(), b"dlopen").unwrap(),
+            )
+        };
+        let cpath = |p: PathBuf| std::ffi::CString::new(p.to_str().unwrap()).unwrap();
+        let user = cpath(dir.join("libglobaluser.so"));
+        let local = dir.join("libgloballocal.so");
+        std::fs::copy(dir.join("libanydep.so"), &local).unwrap();
+        let global = dir.join("libglobaldep.so");
+        std::fs::copy(dir.join("libanydep.so"), &global).unwrap();
+        // SAFETY: NUL-terminated paths; RTLD_NOW is 2, RTLD_GLOBAL 0x100.
+        unsafe {
+            // dep_value is in no library libglobaluser needs.
+            assert_eq!(dlopen(user.as_ptr(), 2), 0);
+            // A library loaded without RTLD_GLOBAL doesn't answer other loads...
+            assert_ne!(dlopen(cpath(local).as_ptr(), 2), 0);
+            assert_eq!(dlopen(user.as_ptr(), 2), 0);
+            // ...one loaded with it does.
+            assert_ne!(dlopen(cpath(global).as_ptr(), 2 | 0x100), 0);
+            assert_ne!(dlopen(user.as_ptr(), 2), 0);
+        }
+        let lib = find_loaded("libglobaluser.so").unwrap();
+        let f = lookup_from(lib, b"global_user").unwrap();
+        // SAFETY: global_user(void) from the fixture.
+        assert_eq!(
+            unsafe { std::mem::transmute::<usize, extern "C" fn() -> i32>(f)() },
+            42
+        );
     }
 
     #[test]
