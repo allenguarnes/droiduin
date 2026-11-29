@@ -109,6 +109,8 @@ pub(crate) struct Loaded {
 /// Loads the library at `path` and its dependencies, relocates and initializes them.
 pub(crate) fn load(path: &Path) -> Result<Loaded, String> {
     let guard = LOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let extracted = in_apk(path);
+    let path = extracted.as_deref().unwrap_or(path);
     let canon = path
         .canonicalize()
         .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -148,6 +150,22 @@ pub(crate) fn load(path: &Path) -> Result<Loaded, String> {
         lib.run_init();
     }
     Ok(Loaded { root, new })
+}
+
+/// The extracted copy of a library Android's linker would load straight from an APK
+/// (`<app dir>/<name>.apk!/lib/<abi>/<lib>.so`, what apps with uncompressed libraries, such
+/// as SoLoader's, pass to `System.load`): install extracts this ABI's libraries of every
+/// APK of the app to `<app dir>/lib/` (`install`). `None` for any other path.
+fn in_apk(path: &Path) -> Option<PathBuf> {
+    let s = path.to_str()?;
+    let (apk, inner) = s.split_once("!/")?;
+    let (dir, apk_name) = apk.rsplit_once('/')?;
+    let name = inner
+        .strip_prefix("lib/")?
+        .strip_prefix(crate::device::ABI)?
+        .strip_prefix('/')?;
+    (apk_name.ends_with(".apk") && !name.contains('/'))
+        .then(|| Path::new(dir).join("lib").join(name))
 }
 
 /// Maps `path` and the libraries it needs that are not loaded yet (into `new`, `path`'s
@@ -350,6 +368,34 @@ fn init_order(lib: &'static Library, new: &[&'static Library], out: &mut Vec<&'s
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn apk_paths_load_the_extracted_library() {
+        let abi = crate::device::ABI;
+        assert_eq!(
+            in_apk(Path::new(&format!(
+                "/data/app/p/split_config.x86_64.apk!/lib/{abi}/libc++_shared.so"
+            ))),
+            Some(PathBuf::from("/data/app/p/lib/libc++_shared.so"))
+        );
+        assert_eq!(in_apk(Path::new("/data/app/p/lib/liba.so")), None);
+        assert_eq!(
+            in_apk(Path::new("/data/app/p/base.apk!/lib/other-abi/liba.so")),
+            None
+        );
+        assert_eq!(
+            in_apk(Path::new(&format!(
+                "/data/app/p/base.apk!/lib/{abi}/x/liba.so"
+            ))),
+            None
+        );
+        assert_eq!(
+            in_apk(Path::new(&format!(
+                "/data/app/p/base.zip!/lib/{abi}/liba.so"
+            ))),
+            None
+        );
+    }
+
     use std::process::Command;
 
     use super::*;
