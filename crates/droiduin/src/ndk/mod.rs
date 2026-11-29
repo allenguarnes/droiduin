@@ -579,6 +579,23 @@ mod tests {
             "-o",
             &p("libt1.so"),
         ]);
+        // An app's native library directory and a library loaded from elsewhere (a superpack
+        // extraction) that needs one in it.
+        fs_create(&out.join("applib"));
+        fs_create(&out.join("extracted"));
+        let ok =
+            ok && clang(&[
+                &s("dep.c"),
+                "-Wl,-soname,libappdep.so",
+                "-o",
+                &p("applib/libappdep.so"),
+            ]) && clang(&[
+                &s("dep.c"),
+                &p("applib/libappdep.so"),
+                "-Wl,-soname,libappuser.so",
+                "-o",
+                &p("extracted/libappuser.so"),
+            ]);
         if !ok {
             eprintln!("skipped: clang with lld for x86_64-linux-android is not available");
             return None;
@@ -625,6 +642,24 @@ mod tests {
         assert!(std::ptr::eq(again.root, loaded.root) && again.new.is_empty());
         assert!(std::ptr::eq(find_or_load("libdep.so").unwrap(), dep));
         assert!(library_at(check).is_some_and(|l| std::ptr::eq(l, loaded.root)));
+    }
+
+    #[test]
+    fn dt_needed_looks_in_added_search_dirs() {
+        let Some(dir) = build_fixtures() else { return };
+        let user = dir.join("extracted/libappuser.so");
+        // Nothing from the app's library directory is loaded yet: not found, until the
+        // directory is a search directory (the app process adds its nativeLibraryDir).
+        assert!(
+            load(&user)
+                .err()
+                .unwrap()
+                .contains("\"libappdep.so\" not found")
+        );
+        add_search_dirs(dir.join("applib").as_os_str());
+        let loaded = load(&user).unwrap();
+        let names: Vec<&str> = loaded.new.iter().map(|l| l.soname.as_str()).collect();
+        assert_eq!(names, ["libappuser.so", "libappdep.so"]);
     }
 
     #[test]

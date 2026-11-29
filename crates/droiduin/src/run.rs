@@ -427,10 +427,15 @@ pub fn run(args: &[String]) -> Result<()> {
         opts.push("-Ddroiduin.android_paths=1".into());
     }
     // The app's native library directory (ApplicationInfo.nativeLibraryDir), where
-    // droiduin.runtime.ProcessLauncher runs bionic executables through exec-native.
+    // droiduin.runtime.ProcessLauncher runs bionic executables through exec-native. As in
+    // bionic's app namespace, `DT_NEEDED` entries and `dlopen` by name always look there,
+    // also for libraries loaded from elsewhere before any from it (Facebook's superpack
+    // libraries that need libbreakpad.so).
+    let native_lib_dir = sandbox::paths::android_path(&data_dir.join("lib"));
+    crate::ndk::add_search_dirs(native_lib_dir.as_os_str());
     opts.push(format!(
         "-Ddroiduin.native_lib_dir={}",
-        sandbox::paths::android_path(&data_dir.join("lib")).display()
+        native_lib_dir.display()
     ));
     if entered == sandbox::Entered::Sandboxed {
         crate::natives::documents::set_mounts(document_mounts);
