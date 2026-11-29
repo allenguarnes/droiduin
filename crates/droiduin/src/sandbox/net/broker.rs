@@ -16,15 +16,18 @@
 //! what [`super::host_local`] knows of the host current after each change; without the
 //! resolver, resolv.conf is a copy of the host's without its search domains
 //! (`host_local::app_resolv_conf`), or the VPN's servers and domains while a VPN covers the
-//! app. It answers blocking `connect()`s once their connection is made ([`Pending`]), and
-//! follows the prefix's VPN ([`Tunnel`]), showing it as `tun0` while it covers the app.
+//! app. It answers blocking `connect()`s once their connection is made ([`Pending`]; at most
+//! [`MAX_PENDING`] wait at once, and [`MAX_WATCHES`] watches, so an app can't run the run
+//! process out of descriptors), and follows the prefix's VPN ([`Tunnel`]), showing it as
+//! `tun0` while it covers the app.
 //!
 //! It follows the app's network settings in `permissions.toml` ([`Network`]): whether the
 //! app has network access (the INTERNET permission its manifest declares, unless the user
 //! took it away in the hub), the IP block rules that apply to it, the DNS settings and the
 //! proxies (with the SOCKS login beside the file), read again whenever the file (or a
 //! compiled blocklist or the login beside it) changes, so new sockets, connections, sends
-//! and lookups follow them at once. Proxy host names are resolved then, on the host. Taking the
+//! and lookups follow them at once (a file that can't be read keeps the settings in force).
+//! Proxy host names are resolved then, on the host. Taking the
 //! access away also stops the app (the sandbox host does, as for any permission taken back);
 //! giving it back applies to the sockets made from then on. It keeps the app's network
 //! activity log while the user has it on ([`Activity`]), appending it on its timer and when
@@ -71,6 +74,11 @@ use super::{
 
 /// How long a burst of host changes may pause and still count as one change.
 const SETTLE: Duration = Duration::from_millis(100);
+/// The most calls that wait at once (each holds two descriptors): one more is answered as
+/// at its socket's send timeout ([`Pending::expire`]).
+const MAX_PENDING: usize = 512;
+/// The most watches at once (one per app process is the framework's use).
+const MAX_WATCHES: usize = 64;
 
 /// The broker's state; `run` polls [`Broker::poll_fds`] and calls [`Broker::serve`].
 pub(in crate::sandbox) struct Broker {
@@ -158,11 +166,17 @@ impl Network {
         network
     }
 
-    /// Reads the settings of `package` again.
+    /// Reads the settings of `package` again; when the file can't be read (the run process
+    /// out of descriptors, say), the settings in force stay: none at all would be every
+    /// block rule gone and network access given back.
     fn read(&mut self, package: &str) {
-        let p = Permissions::load(&self.path)
-            .inspect_err(|e| eprintln!("W/droiduin: network settings: {e}"))
-            .unwrap_or_default();
+        let p = match Permissions::load(&self.path) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("W/droiduin: network settings not read, the last ones stay: {e}");
+                return;
+            }
+        };
         self.internet = self.declared && p.network_allowed(package);
         self.blocked = p.blocked_for(package).copied().collect();
         self.dns_filtered = p.dns_filtered(package);
@@ -234,6 +248,7 @@ impl Broker {
         prefix: &Path,
         package: &str,
     ) -> Broker {
+        raise_fd_limit();
         let network = Network::new(internet, prefix, package);
         Broker {
             channel: Some(channel),
@@ -363,6 +378,9 @@ impl Broker {
                     None => Err(io::Error::other("no app namespace")),
                 };
                 match answered {
+                    Ok(Some(pending)) if self.pending.len() >= MAX_PENDING => {
+                        pending.expire(&self.activity)
+                    }
                     Ok(Some(pending)) => self.pending.push(pending),
                     Ok(None) => {}
                     Err(e) => {
@@ -569,7 +587,10 @@ impl Broker {
             return false;
         }
         let reply = if msg == b"watch" {
-            self.watches.extend(fds.pop());
+            // Past the limit the descriptor is dropped: that watch ends at once.
+            if self.watches.len() < MAX_WATCHES {
+                self.watches.extend(fds.pop());
+            }
             Vec::new()
         } else if let (b"resolver", Some(resolver)) = (msg.as_slice(), &self.resolver) {
             super::encode(&resolver.link_dns())
@@ -599,10 +620,59 @@ fn vpn_resolv_conf(vpn: &Config) -> String {
     conf
 }
 
+/// Raises this (the run) process's soft limit on open descriptors to its hard limit: the
+/// broker holds descriptors for every app process and waiting call, and an app that ran it
+/// out would leave it unable to take its sockets or read its settings.
+fn raise_fd_limit() {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit(2)/setrlimit(2) with a struct of the right type.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 && limit.rlim_cur < limit.rlim_max
+        {
+            limit.rlim_cur = limit.rlim_max;
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+        }
+    }
+}
+
 fn pollfd(fd: &impl std::os::fd::AsFd) -> libc::pollfd {
     libc::pollfd {
         fd: fd.as_fd().as_raw_fd(),
         events: libc::POLLIN,
         revents: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A settings file that can't be read (here a directory in its place; in the field, the
+    /// run process out of descriptors) keeps the settings in force: never none at all.
+    #[test]
+    fn unreadable_settings_keep_the_last() {
+        let prefix = std::env::temp_dir().join(format!("droiduin-broker-{}", std::process::id()));
+        let path = settings::permissions_path(&prefix);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            "[network]\nblock = \"192.0.2.0/24\"\n\n[app.\"a.b\"]\nnetwork = \"false\"\n",
+        )
+        .unwrap();
+        let mut network = Network::new(true, &prefix, "a.b");
+        assert!(!network.internet);
+        assert_eq!(network.blocked.len(), 1);
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        network.read("a.b");
+        assert!(
+            !network.internet,
+            "network access given back by a read error"
+        );
+        assert_eq!(network.blocked.len(), 1, "block rules lost to a read error");
+        let _ = fs::remove_dir_all(&prefix);
     }
 }
