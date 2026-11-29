@@ -971,7 +971,6 @@ public class ViewPropertyAnimator {
      * @param value The value to set the property to
      */
     private void setValue(int propertyConstant, float value) {
-        // Droiduin views support translation and alpha; rotation, scale and Z are not applied.
         switch (propertyConstant) {
             case TRANSLATION_X:
                 mView.setTranslationX(value);
@@ -979,11 +978,32 @@ public class ViewPropertyAnimator {
             case TRANSLATION_Y:
                 mView.setTranslationY(value);
                 break;
+            case TRANSLATION_Z:
+                mView.setTranslationZ(value);
+                break;
+            case ROTATION:
+                mView.setRotation(value);
+                break;
+            case ROTATION_X:
+                mView.setRotationX(value);
+                break;
+            case ROTATION_Y:
+                mView.setRotationY(value);
+                break;
+            case SCALE_X:
+                mView.setScaleX(value);
+                break;
+            case SCALE_Y:
+                mView.setScaleY(value);
+                break;
             case X:
                 mView.setTranslationX(value - mView.mLeft);
                 break;
             case Y:
                 mView.setTranslationY(value - mView.mTop);
+                break;
+            case Z:
+                mView.setTranslationZ(value - mView.getElevation());
                 break;
             case ALPHA:
                 mView.setAlpha(value);
@@ -1005,8 +1025,14 @@ public class ViewPropertyAnimator {
                 return mView.getTranslationX();
             case TRANSLATION_Y:
                 return mView.getTranslationY();
+            case TRANSLATION_Z:
+                return mView.getTranslationZ();
             case ROTATION:
                 return mView.getRotation();
+            case ROTATION_X:
+                return mView.getRotationX();
+            case ROTATION_Y:
+                return mView.getRotationY();
             case SCALE_X:
                 return mView.getScaleX();
             case SCALE_Y:
@@ -1015,6 +1041,8 @@ public class ViewPropertyAnimator {
                 return mView.getX();
             case Y:
                 return mView.getY();
+            case Z:
+                return mView.getZ();
             case ALPHA:
                 return mView.getAlpha();
             default:

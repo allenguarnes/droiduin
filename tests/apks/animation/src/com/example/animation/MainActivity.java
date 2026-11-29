@@ -1433,7 +1433,54 @@ public class MainActivity extends Activity {
         frame(t + 300);
         frame(t + 450);
         log("view animate by end=" + f3(mView.getTranslationX()));
-        return t + 500;
+        t += 500;
+
+        // Every property, not only translation and alpha.
+        final View v = mView;
+        v.animate().rotation(30).rotationX(20).scaleX(2).scaleY(0.5f).z(8).setDuration(200)
+                .setInterpolator(new LinearInterpolator()).start();
+        frame(t);
+        frame(t + 100);
+        mid = transform(v);
+        frame(t + 200);
+        frame(t + 250);
+        log("view animate transform mid=" + mid + " end=" + transform(v));
+        t += 300;
+
+        // A card flip chained through an end action, as Instagram's reels icons do: turn
+        // edge-on (90), swap, then turn back from -90 to 0. Left at 90 the view is invisible.
+        final String[] edge = new String[1];
+        v.animate().rotationY(90).setDuration(100).setInterpolator(new LinearInterpolator())
+                .withEndAction(new Runnable() {
+                    @Override
+                    public void run() {
+                        edge[0] = f3(v.getRotationY());
+                        v.setRotationY(-90);
+                        v.animate().rotationY(0).setDuration(100)
+                                .setInterpolator(new LinearInterpolator()).start();
+                    }
+                }).start();
+        frame(t);
+        frame(t + 50);
+        String flip = f3(v.getRotationY());
+        frame(t + 100);
+        frame(t + 150);
+        frame(t + 200);
+        flip += "," + f3(v.getRotationY());
+        frame(t + 250);
+        log("view animate flip half=" + flip.split(",")[0] + " edge=" + edge[0] + " back half="
+                + flip.split(",")[1] + " end=" + f3(v.getRotationY()));
+        v.setRotation(0);
+        v.setRotationX(0);
+        v.setScaleX(1);
+        v.setScaleY(1);
+        v.setTranslationZ(0);
+        return t + 300;
+    }
+
+    private static String transform(View v) {
+        return f3(v.getRotation()) + "," + f3(v.getRotationX()) + "," + f3(v.getScaleX()) + ","
+                + f3(v.getScaleY()) + "," + f3(v.getZ());
     }
 
     // ---- view animations (android.view.animation) ----
