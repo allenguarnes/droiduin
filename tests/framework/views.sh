@@ -40,6 +40,7 @@
 # a menu item, temporary detach through a group, overscroll clamping, fading edge flags, the
 # visible rect walk, views by content description, ViewConfiguration handwriting sizes,
 # WindowManagerGlobal.mViews swapped for a list that hears a dialog come and go (Curtains),
+# the decor view's parent a hidden ViewRootImpl (a parent walk as Instagram's, getView),
 # ImageView.setFrame from a subclass, a KeyEvent through a Parcel, invalidation passed up
 # through onDescendantInvalidated, a view still animating out of its parent moved into an
 # overlay: attached again as AOSP does, with no "already attached" warning; padding in RTL
@@ -215,6 +216,7 @@ D/Views: keyParcel 5,9,0,96,2,1,3,40,8,1025 gamepad=true,false media=true,false
 D/Views: windowSurface dirty=true covered=true sensitive=false,true,1 thumb=true root=null
 D/Views: descendantInvalidated heard=true,true innerDirty=true
 D/Views: rootViews windows=true heard= +DecorView -DecorView
+D/Views: windowRoot decorParent=true getView=true depth=6
 D/Views: overlayMove attached=2 detached=0 now=true moved=true
 D/Views: rtlPadding left=8,10 start=12,2
 D/Views: clippedNodes half=80-100,true out=false unclipped=true
