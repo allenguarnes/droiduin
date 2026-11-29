@@ -450,7 +450,12 @@ pub(crate) fn run_java(dir: &std::path::Path, main: &str) -> String {
     let out = std::process::Command::new("java")
         // No perf data file (a concurrent JVM's lock warning lands on stdout) and JVM log
         // lines on stderr, so stdout is the program's own output.
-        .args(["-Xverify:all", "-XX:-UsePerfData", "-Xlog:all=warning:stderr", "-cp"])
+        .args([
+            "-Xverify:all",
+            "-XX:-UsePerfData",
+            "-Xlog:all=warning:stderr",
+            "-cp",
+        ])
         .arg(dir)
         .arg(main)
         .current_dir(dir)
