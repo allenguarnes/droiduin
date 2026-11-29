@@ -21,7 +21,8 @@ import java.nio.file.Paths;
  * a VPN and tun0 shows, and whether a UDP socket connected to 10.9.9.7 leaves through the
  * tunnel (its local address is the VPN's; nothing is sent). With the "covered" extra it also
  * resolves echo.vpn.test and echo (the search domain), echoes UDP and connects over TCP
- * through the tunnel. Then "done".
+ * through the tunnel. The "resolve" extra (comma-separated names) resolves each name (for a real
+ * VPN app such as a DNS filter). Then "done".
  */
 public class Probe extends Activity {
     private static final String TAG = "Net";
@@ -79,6 +80,18 @@ public class Probe extends Activity {
                     Log.d(TAG, "tcp connected");
                 } catch (Exception e) {
                     Log.d(TAG, "tcp failed " + e);
+                }
+            }
+            String resolve = getIntent().getStringExtra("resolve");
+            for (String name : resolve != null ? resolve.split(",") : new String[0]) {
+                try {
+                    StringBuilder all = new StringBuilder();
+                    for (InetAddress a : InetAddress.getAllByName(name)) {
+                        all.append(all.length() > 0 ? " " : "").append(a.getHostAddress());
+                    }
+                    Log.d(TAG, "resolve " + name + "=" + all);
+                } catch (Exception e) {
+                    Log.d(TAG, "resolve " + name + " failed " + e);
                 }
             }
             Log.d(TAG, "done");

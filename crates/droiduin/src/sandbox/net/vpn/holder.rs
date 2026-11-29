@@ -92,7 +92,11 @@ pub(crate) fn main(args: &[String]) -> crate::Result<()> {
     };
     send(&control, b"ok", &[tun.as_fd()])?;
     drop(tun);
-    eprintln!("I/droiduin: VPN of {} up", config.owner);
+    eprintln!(
+        "I/droiduin: VPN of {} up ({})",
+        config.owner,
+        config.fields()[1..].join(", ")
+    );
     let note = notification::show(&prefix, &config.owner);
     let end = serve(&control, &listener, &config, ns);
     // Brokers find no VPN from here on; another one may bind the socket after we answer.
