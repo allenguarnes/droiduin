@@ -57,6 +57,16 @@ sh tests/compat/explore.sh --apk app.apk org.example.app --seed <dir>  # one APK
 
 The report ranks crash causes by how many apps they affect.
 
+To find what apps' native code needs from Android before it crashes, run the **NDK scan**. It copies the x86_64 libraries of a set of APKs under `target/ndk-scan/corpus/`, checks every import the way the loader binds it (the bionic shim included), and ranks the imports and libraries that would not bind by how many apps need them, followed by a count of the Android paths and system properties the libraries mention:
+
+```sh
+sh tests/compat/ndk-scan.sh                                   # the survey's cached APKs
+sh tests/compat/ndk-scan.sh dir-of-apks/ app.apk              # other APKs (a directory with split_*.apk is one app)
+sh tests/compat/ndk-scan.sh --installed ~/.droiduin           # a prefix's installed apps, read only
+```
+
+The report is `target/ndk-scan/report.txt`.
+
 Other good areas:
 
 - **Desktop integration**: anything where an app should behave like a native Linux app and doesn't (portals, file pickers, notifications, window behavior).
