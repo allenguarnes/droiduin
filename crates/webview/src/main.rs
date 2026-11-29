@@ -18,7 +18,9 @@
 //!
 //! Chromium runs windowless (`OnPaint` into shared memory, see `paint`) on the headless Ozone
 //! platform with the display variables removed, so it never connects to the desktop's
-//! compositor; passwords use the basic store; `DROIDUIN_AUDIO=null` mutes audio. The helper
+//! compositor; passwords use the basic store; `DROIDUIN_AUDIO=null` mutes audio;
+//! `webview::PROXY_ENV` names the HTTP proxy (`--proxy-server`, with `PROXY_BYPASS_ENV` as
+//! `--proxy-bypass-list`), as Android's WebView follows the system's. The helper
 //! exits when the app closes the socket, and with the app (`PR_SET_PDEATHSIG`).
 
 mod browser;
@@ -251,6 +253,8 @@ unsafe extern "C" fn on_before_command_line_processing(
     process_type: *const cef_string_t,
     command_line: *mut cef_command_line_t,
 ) {
+    let proxy = std::env::var(webview::PROXY_ENV).ok();
+    let bypass = std::env::var(webview::PROXY_BYPASS_ENV).ok();
     let mut switches = vec![
         ("ozone-platform", "headless"),
         ("password-store", "basic"),
@@ -285,6 +289,12 @@ unsafe extern "C" fn on_before_command_line_processing(
             // opts in: see `webauthn`.
             ("disable-blink-features", "WebAuth"),
         ]);
+        if let Some(server) = proxy.as_deref() {
+            switches.push(("proxy-server", server));
+            if let Some(bypass) = bypass.as_deref().filter(|b| !b.is_empty()) {
+                switches.push(("proxy-bypass-list", bypass));
+            }
+        }
         // The browser process knows whether renderers are sandboxed.
         if !sandbox::remote_allowed() {
             switches.push(("host-resolver-rules", "MAP * ~NOTFOUND"));

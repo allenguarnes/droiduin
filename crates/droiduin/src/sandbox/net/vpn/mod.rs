@@ -285,6 +285,11 @@ impl Tunnel {
         target.replace(&socket, replacement)
     }
 
+    /// Whether `socket` is in the covering VPN's namespace: its traffic goes into the tunnel.
+    pub(super) fn carries(&self, socket: &OwnedFd) -> bool {
+        self.covering().is_some_and(|v| v.holds(socket))
+    }
+
     /// Before `listen()` on the app's socket: a socket made in the VPN's namespace moves to
     /// the host's (other apps reach its servers there), bound where it was.
     pub(super) fn listen(&self, target: &Target, socket: OwnedFd) -> Result<(), i32> {

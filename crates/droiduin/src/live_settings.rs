@@ -22,7 +22,9 @@
 //!
 //! The app's own languages (`LocaleManager`) live in the permissions file too; a change of
 //! them, by the app or in the hub, reaches the framework like a settings change, as
-//! `SystemSettings.onChanged` with no keys, which applies it as a configuration change.
+//! `SystemSettings.onChanged` with no keys, which applies it as a configuration change. So
+//! does the HTTP proxy (`settings::proxy`); a change of it calls
+//! `android.net.ConnectivityManager.onProxyChanged()`.
 //!
 //! In the sandbox the store and the permissions are read-only; the app's writes go through
 //! the host process (`crate::sandbox::request`), which checks them.
@@ -42,6 +44,7 @@ use settings::{
 
 const SYSTEM_SETTINGS: &str = "droiduin/settings/SystemSettings";
 const PERMISSIONS: &str = "droiduin/app/Permissions";
+const CONNECTIVITY: &str = "android/net/ConnectivityManager";
 
 /// `None` until [`start`]'s thread finished, and in processes that never call it.
 static CURRENT: RwLock<Option<Snapshot>> = RwLock::new(None);
@@ -302,7 +305,7 @@ fn revoked(prev: &Permissions, next: &Permissions) -> Vec<Group> {
 
 /// Watcher-thread callback: swap in `next`, then tell the framework.
 fn on_change(next: &Snapshot) {
-    let (settings, revoked, identity) = {
+    let (settings, revoked, identity, proxy) = {
         let mut current = CURRENT.write().unwrap_or_else(|e| e.into_inner());
         // `next` was read before this lock: a `put` or permission edit that committed since
         // (it writes the file, then updates CURRENT under this lock) would be undone. Read the
@@ -330,8 +333,9 @@ fn on_change(next: &Snapshot) {
                 },
                 revoked(&prev.permissions, &next.permissions),
                 package().is_some_and(|p| prev.permissions.device(p) != next.permissions.device(p)),
+                http_proxy_changed(&prev.permissions, &next.permissions),
             ),
-            None => (Some(Vec::new()), Vec::new(), false),
+            None => (Some(Vec::new()), Vec::new(), false, false),
         };
         *current = Some(next.clone());
         out
@@ -344,6 +348,9 @@ fn on_change(next: &Snapshot) {
     {
         eprintln!("W/droiduin: settings change not delivered: {e}");
     }
+    if proxy && let Err(e) = call_static(vm, CONNECTIVITY, "onProxyChanged") {
+        eprintln!("W/droiduin: proxy change not delivered: {e}");
+    }
     // A revoked group or a new identity: either stops the app.
     let stop = match revoked.first() {
         Some(&group) => Some(Some(group)),
@@ -354,6 +361,23 @@ fn on_change(next: &Snapshot) {
     {
         eprintln!("W/droiduin: stopping the app after a change: {e}");
     }
+}
+
+/// Whether the HTTP proxy apps see changed.
+fn http_proxy_changed(prev: &Permissions, next: &Permissions) -> bool {
+    let http = |p: &Permissions| (p.proxy.http.clone(), p.proxy.http_bypass.clone());
+    http(prev) != http(next)
+}
+
+/// Calls the static `()V` method `name` of `class` on this (attached) thread.
+fn call_static(vm: &JavaVM, class: &str, name: &str) -> jni::errors::Result<()> {
+    let mut env = vm.attach_current_thread_permanently()?;
+    let result = env.call_static_method(class, name, "()V", &[]).map(drop);
+    if env.exception_check()? {
+        env.exception_describe()?;
+        env.exception_clear()?;
+    }
+    result
 }
 
 /// Calls `Permissions.onRevoked(group)`, or without a group

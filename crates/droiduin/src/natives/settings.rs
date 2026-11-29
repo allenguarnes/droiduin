@@ -2,7 +2,8 @@
 //! needs ([`load`], which also installs the Material You color overrides), and
 //! `android.provider.Settings` reads and writes over `crate::live_settings`, and the app's
 //! own languages and supported languages (`android.app.LocaleManager`), kept per app in the
-//! permissions file.
+//! permissions file, and the HTTP proxy (`android.net.Proxy`, from the same file's
+//! `[network]`).
 //!
 //! Namespaces cross as ints: 0 `Settings.Global`, 1 `Secure`, 2 `System`.
 
@@ -70,6 +71,11 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 sig: "(Ljava/lang/String;)Z".into(),
                 fn_ptr: set_locale_config as *mut c_void,
             },
+            NativeMethod {
+                name: "nativeHttpProxy".into(),
+                sig: "()[Ljava/lang/String;".into(),
+                fn_ptr: http_proxy as *mut c_void,
+            },
         ],
     )
 }
@@ -107,6 +113,11 @@ extern "system" fn load(mut env: JNIEnv, _: JClass) -> jobjectArray {
     }) else {
         return ptr::null_mut();
     };
+    string_array(&mut env, &values)
+}
+
+/// `values` as a `String[]`; null on failure.
+fn string_array(env: &mut JNIEnv, values: &[String]) -> jobjectArray {
     let result = (|| {
         let array =
             env.new_object_array(values.len() as jsize, "java/lang/String", JObject::null())?;
@@ -117,6 +128,25 @@ extern "system" fn load(mut env: JNIEnv, _: JClass) -> jobjectArray {
         Ok::<_, jni::errors::Error>(array.into_raw())
     })();
     result.unwrap_or(ptr::null_mut())
+}
+
+/// `nativeHttpProxy()`: `[host, port, bypass list (comma-separated)]` of the user's HTTP
+/// proxy, or null for none (or before the settings are loaded).
+extern "system" fn http_proxy(mut env: JNIEnv, _: JClass) -> jobjectArray {
+    let values = live_settings::with(|s| {
+        let p = &s.permissions.proxy;
+        p.http.as_ref().map(|server| {
+            [
+                server.host.clone(),
+                server.port.to_string(),
+                p.http_bypass.join(","),
+            ]
+        })
+    });
+    match values.flatten() {
+        Some(values) => string_array(&mut env, &values),
+        None => ptr::null_mut(),
+    }
 }
 
 /// `Settings.<ns>.getString(key)`: null when unset.

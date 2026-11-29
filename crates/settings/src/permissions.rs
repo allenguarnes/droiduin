@@ -30,6 +30,9 @@
 //! dns_servers = "9.9.9.9, 2620:fe::fe"
 //! block_domains = "ads.example.com, *.tracker.example"
 //! block_lists = "https://example.com/hosts.txt"
+//! http_proxy = "proxy.example:3128"
+//! http_proxy_bypass = "*.example.org, 10.*"
+//! socks_proxy = "127.0.0.1:1080"
 //!
 //! [app."com.example.maps"]
 //! declared = "location notifications"
@@ -62,8 +65,8 @@
 //! IP block rules for every app ([`crate::firewall`]); an app's own `block` adds its rules,
 //! and `network = "false"` takes its network access (the effect of Android's INTERNET
 //! permission, which an app declaring it otherwise holds) away. The other `[network]` keys
-//! are the DNS settings ([`crate::dns`]); an app's `dns_filter = "false"` exempts it from
-//! the blocked domains. `full_access` turns an app's
+//! are the DNS settings ([`crate::dns`]) and the proxies ([`crate::proxy`]); an app's
+//! `dns_filter = "false"` exempts it from the blocked domains. `full_access` turns an app's
 //! sandbox off (no filesystem hiding, no D-Bus filter) from its next launch;
 //! `install_packages` is Android's "install unknown apps" special access
 //! (`REQUEST_INSTALL_PACKAGES`), which lets the app install other packages. `vpn` is the
@@ -111,6 +114,7 @@ use crate::dns::DnsSettings;
 use crate::documents::DocumentGrant;
 use crate::firewall::{BlockRule, format_rules, parse_rules};
 use crate::heap;
+use crate::proxy::ProxySettings;
 use crate::storage::{Folder, Mapping};
 use crate::store::{
     is_bare_key, is_blank_or_comment, parse_entry, parse_string, push_quoted, write_atomic,
@@ -475,6 +479,8 @@ pub struct Permissions {
     pub blocked: Vec<BlockRule>,
     /// The DNS settings of every app.
     pub dns: DnsSettings,
+    /// The HTTP and SOCKS proxies of every app.
+    pub proxy: ProxySettings,
     pub apps: BTreeMap<String, AppPermissions>,
 }
 
@@ -759,8 +765,8 @@ impl Permissions {
                 Table::Network => {
                     if key == "block" {
                         out.blocked = parse_rules(&value);
-                    } else {
-                        out.dns.read_entry(&key, &value);
+                    } else if !out.dns.read_entry(&key, &value) {
+                        out.proxy.read_entry(&key, &value);
                     }
                 }
                 Table::App(package) => {
@@ -885,14 +891,14 @@ impl Permissions {
                 }
             }
         }
-        if !self.blocked.is_empty() || !self.dns.is_default() {
+        if !self.blocked.is_empty() || !self.dns.is_default() || !self.proxy.is_default() {
             out.push_str("\n[network]\n");
             if !self.blocked.is_empty() {
                 out.push_str("block = ");
                 push_quoted(&mut out, &format_rules(&self.blocked));
                 out.push('\n');
             }
-            for (key, value) in self.dns.entries() {
+            for (key, value) in self.dns.entries().into_iter().chain(self.proxy.entries()) {
                 let _ = write!(out, "{key} = ");
                 push_quoted(&mut out, &value);
                 out.push('\n');
@@ -1249,6 +1255,20 @@ fn app_header(out: &mut String, package: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxy_settings_round_trip() {
+        let mut p = Permissions::default();
+        p.proxy.http = crate::proxy::Server::http("proxy.test", "3128").ok();
+        p.proxy.http_bypass = vec!["*.local".into()];
+        p.proxy.socks = crate::proxy::Server::socks("127.0.0.1", "1080").ok();
+        let text = p.format();
+        assert!(
+            text.contains("\n[network]\nhttp_proxy = \"proxy.test:3128\"\n"),
+            "{text}"
+        );
+        assert_eq!(Permissions::parse(&text), p);
+    }
 
     #[test]
     fn dns_settings_round_trip() {

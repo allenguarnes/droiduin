@@ -12,12 +12,17 @@
 //!   (happy eyeballs). The rules are checked before a VPN's routing, so they hold whether
 //!   or not a VPN covers the app;
 //! - a destination of the host's own ([`super::host_local`]): `ECONNREFUSED` (as if nothing
-//!   listened) unless it is (TCP) servers of sandboxed apps, or the host's DNS for an app
-//!   without Droiduin's resolver (with it, the app's DNS goes there: `super::dns`).
+//!   listened) unless it is (TCP) servers of sandboxed apps, the HTTP proxy the user set
+//!   (`settings::proxy`; apps connect to it themselves, as on Android), or the host's DNS
+//!   for an app without Droiduin's resolver (with it, the app's DNS goes there:
+//!   `super::dns`).
 //!
 //! Specs: ip(7), ipv6(7), connect(2), sendto(2).
 
-use std::{net::IpAddr, os::fd::OwnedFd};
+use std::{
+    net::{IpAddr, SocketAddr},
+    os::fd::OwnedFd,
+};
 
 use settings::firewall::{self, BlockRule, Transport};
 
@@ -34,6 +39,8 @@ pub(super) struct Policy<'a> {
     pub blocked: &'a [BlockRule],
     /// The host's DNS is reachable (the app has no resolver of Droiduin's).
     pub host_dns: bool,
+    /// The HTTP proxy's addresses (reachable over TCP).
+    pub http_proxy: &'a [SocketAddr],
 }
 
 impl Policy<'_> {
@@ -53,7 +60,11 @@ impl Policy<'_> {
         let reachable = !self.local.is_local(ip)
             || (self.host_dns && self.local.is_dns(ip, port))
             || (transport == Some(Transport::Tcp)
-                && host_local::reaches_apps(ip, port, self.listeners));
+                && (host_local::reaches_apps(ip, port, self.listeners)
+                    || self
+                        .http_proxy
+                        .iter()
+                        .any(|a| host_local::canonical(a.ip()) == ip && a.port() == port)));
         match reachable {
             true => Ok(()),
             false => Err(libc::ECONNREFUSED),
@@ -120,11 +131,13 @@ pub(super) mod tests {
         let listeners = Listeners::new(dir);
         let blocked =
             firewall::parse_rules("198.51.100.0/24, 2001:db8:1::/48 udp, 192.0.2.9 tcp 443");
+        let http_proxy = ["127.0.0.1:3128".parse().unwrap()];
         let policy = Policy {
             local: &local,
             listeners: &listeners,
             blocked: &blocked,
             host_dns: false,
+            http_proxy: &http_proxy,
         };
         let tcp = Some(Transport::Tcp);
         let udp = Some(Transport::Udp);
@@ -140,6 +153,11 @@ pub(super) mod tests {
             assert_eq!(check(ip, 631, tcp), Err(libc::ECONNREFUSED), "{ip}");
             assert_eq!(check(ip, 5353, udp), Err(libc::ECONNREFUSED), "{ip}");
         }
+        // The HTTP proxy, over TCP only.
+        assert_eq!(check("127.0.0.1", 3128, tcp), Ok(()));
+        assert_eq!(check("::ffff:127.0.0.1", 3128, tcp), Ok(()));
+        assert_eq!(check("127.0.0.1", 3128, udp), Err(libc::ECONNREFUSED));
+        assert_eq!(check("127.0.0.1", 3129, tcp), Err(libc::ECONNREFUSED));
         assert_eq!(check("169.254.169.254", 80, tcp), Err(libc::ENETUNREACH));
         assert_eq!(
             check("::ffff:169.254.169.254", 80, tcp),

@@ -21,7 +21,8 @@
 //!   destination ([`destination`]): it keeps the host's own services (its loopback and
 //!   addresses) out of reach but its DNS and the servers of sandboxed apps ([`host_local`]),
 //!   as a phone's loopback holds only its apps, and applies the user's IP block rules (the
-//!   hub's Networking page). Whether the app has network access at all (its INTERNET
+//!   hub's Networking page). With the user's SOCKS proxy set, it connects TCP connections
+//!   through it ([`socks`]). Whether the app has network access at all (its INTERNET
 //!   permission, which the user can take away there) and the rules follow the settings
 //!   while it runs ([`broker`]). Socket
 //!   families an app has no business with (packet, vsock, `AF_ALG`, netfilter and xfrm
@@ -59,6 +60,7 @@ mod pending;
 mod relocate;
 mod seccomp;
 mod send;
+mod socks;
 pub(crate) mod vpn;
 
 use std::{
