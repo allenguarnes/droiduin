@@ -286,6 +286,7 @@ public final class ViewRoot extends android.view.ViewRootImpl {
         synchronized (sAttached) {
             sAttached.remove(this);
         }
+        releaseSurfaceLayers();
         mTouchTarget = null;
         mHeldKeys.clear();
         setKeepScreenOn(false);
@@ -1048,6 +1049,8 @@ public final class ViewRoot extends android.view.ViewRootImpl {
 
     private void draw() {
         mDirty = false;
+        applyDrawTransactions();
+        composeSurfaceLayers();
         droiduin.a11y.AtSpi.frameDrawn();
         if (mAttachInfo.viewScrollChanged) {
             mAttachInfo.viewScrollChanged = false;

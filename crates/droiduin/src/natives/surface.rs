@@ -24,14 +24,14 @@ use std::{
 
 use jni::{
     JNIEnv, NativeMethod,
-    objects::{JClass, JIntArray},
-    sys::{jboolean, jint, jlong, jlongArray},
+    objects::{JClass, JIntArray, JLongArray},
+    sys::{jboolean, jfloat, jint, jlong, jlongArray},
 };
 use skia_safe::{AlphaType, ColorType, Data, IRect, ISize, ImageInfo, Picture, images};
 
 use super::display::with_display;
 use super::graphics::bitmap::{NativeBitmap, external_handle, from_handle};
-use crate::display::{SubPlacement, Subsurface};
+use crate::display::{SubPlacement, Subsurface, SurfaceFactory};
 
 const CLASS: &str = "droiduin/display/Subsurface";
 
@@ -132,7 +132,10 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         class,
         &[
             native("nCreate", "(III)J", create as *mut c_void),
-            native("nPlace", "(JIIIIIIIZZIIII)V", place as *mut c_void),
+            native("nPlace", "(JIIIIIIIZZIIIIF)V", place as *mut c_void),
+            native("nCreateDetached", "(II)J", create_detached as *mut c_void),
+            native("nRestack", "(I[JI)V", restack as *mut c_void),
+            native("nResize", "(JII)V", resize as *mut c_void),
             native("nDestroy", "(J)V", destroy as *mut c_void),
             native("nRetain", "(J)J", retain as *mut c_void),
             native("nRelease", "(J)V", release as *mut c_void),
@@ -179,15 +182,71 @@ extern "system" fn create(_: JNIEnv, _: JClass, window: jint, width: jint, heigh
     let sub = (window >= 0)
         .then(|| with_display(|d| d.create_subsurface(window as u32)))
         .flatten()
-        .unwrap_or_else(|| {
-            let sub = Subsurface::headless(w, h);
-            let mut list = HEADLESS.lock().unwrap_or_else(|e| e.into_inner());
-            list.retain(|s| s.strong_count() > 0);
-            list.push(Arc::downgrade(&sub));
-            sub
-        });
+        .unwrap_or_else(|| headless_surface(w, h));
     sub.set_size(w, h);
     Arc::into_raw(sub) as jlong
+}
+
+/// Makes SurfaceControl surfaces off the main thread; set while a display is connected.
+static FACTORY: Mutex<Option<SurfaceFactory>> = Mutex::new(None);
+
+/// Sets (or, disconnected, clears) the display's [`SurfaceFactory`].
+pub(super) fn set_factory(factory: Option<SurfaceFactory>) {
+    *FACTORY.lock().unwrap_or_else(|e| e.into_inner()) = factory;
+}
+
+/// A surface in no window yet (a SurfaceControl's), from any thread: it shows once placed in
+/// one. Headless without a display.
+extern "system" fn create_detached(_: JNIEnv, _: JClass, width: jint, height: jint) -> jlong {
+    let (w, h) = (width.max(1) as u32, height.max(1) as u32);
+    let factory = FACTORY.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let sub = match factory {
+        Some(f) => f.create(w, h),
+        None => headless_surface(w, h),
+    };
+    Arc::into_raw(sub) as jlong
+}
+
+/// Sets the buffer size producers draw at next. Any thread.
+extern "system" fn resize(_: JNIEnv, _: JClass, handle: jlong, width: jint, height: jint) {
+    if handle != 0 {
+        borrow(handle).set_size(width.max(1) as u32, height.max(1) as u32);
+    }
+}
+
+/// Stacks the surfaces `handles` (bottom first) in window `window`, its own surface after
+/// the first `window_at` of them.
+extern "system" fn restack(
+    env: JNIEnv,
+    _: JClass,
+    window: jint,
+    handles: JLongArray,
+    window_at: jint,
+) {
+    if window < 0 {
+        return;
+    }
+    let Ok(len) = env.get_array_length(&handles) else {
+        return;
+    };
+    let mut raw = vec![0; len as usize];
+    if env.get_long_array_region(&handles, 0, &mut raw).is_err() {
+        return;
+    }
+    let subs: Vec<Arc<Subsurface>> = raw.into_iter().filter_map(subsurface).collect();
+    with_display(|d| {
+        d.restack_subsurfaces(window as u32, &subs, window_at.max(0) as usize);
+        Ok(())
+    });
+}
+
+/// A headless surface, listed for window snapshots.
+fn headless_surface(width: u32, height: u32) -> Arc<Subsurface> {
+    let sub = Subsurface::headless(width, height);
+    let mut list = HEADLESS.lock().unwrap_or_else(|e| e.into_inner());
+    list.retain(|s| s.strong_count() > 0);
+    list.push(Arc::downgrade(&sub));
+    sub
 }
 
 #[allow(clippy::too_many_arguments)] // JNI: one parameter per Java argument
@@ -208,24 +267,25 @@ extern "system" fn place(
     clip_y: jint,
     clip_width: jint,
     clip_height: jint,
+    alpha: jfloat,
 ) {
-    if handle == 0 {
+    let Some(sub) = subsurface(handle) else {
         return;
-    }
-    let sub = borrow(handle);
+    };
     let place = SubPlacement {
         rect: [x, y, width, height],
         buffer: (buffer_width.max(1) as u32, buffer_height.max(1) as u32),
         above: above != 0,
         opaque: opaque != 0,
         clip: [clip_x, clip_y, clip_width, clip_height],
+        alpha,
     };
     if sub.is_headless() || window < 0 {
         sub.place_headless(&place);
         return;
     }
     with_display(|d| {
-        d.place_subsurface(sub, window as u32, &place);
+        d.place_subsurface(&sub, window as u32, &place);
         Ok(())
     });
 }

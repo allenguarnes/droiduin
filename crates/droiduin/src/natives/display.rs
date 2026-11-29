@@ -643,6 +643,7 @@ extern "system" fn connect(
     };
     lp.set_before_wait(Some(Box::new(|env, _| pump(env))));
     super::egl::set_connection(display.connection().clone());
+    super::surface::set_factory(Some(display.surface_factory()));
     clipboard::attach(Some(display.selection()));
     if let Ok(vm) = env.get_java_vm() {
         let _ = MAIN_STACK.set((vm, up.class.clone(), up.main_stack));
@@ -702,6 +703,7 @@ extern "system" fn disconnect(_: JNIEnv, _: JClass) {
     if let Some(c) = CONN.take() {
         c.unwatch();
         clipboard::attach(None);
+        super::surface::set_factory(None);
         c.display.log_render_stats();
     }
 }

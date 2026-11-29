@@ -61,7 +61,7 @@ use std::{
     ptr::NonNull,
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -70,7 +70,14 @@ use skia_safe::{AlphaType, ColorType, Contains, IRect, ISize, ImageInfo, Picture
 
 use crate::natives::graphics::surface_props;
 use smithay_client_toolkit::{
-    compositor::Region, reexports::protocols::wp::viewporter::client::wp_viewport::WpViewport,
+    compositor::Region,
+    reexports::protocols::wp::{
+        alpha_modifier::v1::client::{
+            wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1,
+            wp_alpha_modifier_v1::WpAlphaModifierV1,
+        },
+        viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
+    },
 };
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
@@ -79,6 +86,7 @@ use wayland_client::{
     protocol::{
         wl_buffer::{self, WlBuffer},
         wl_callback::{self, WlCallback},
+        wl_compositor::WlCompositor,
         wl_shm::{self, WlShm},
         wl_shm_pool::WlShmPool,
         wl_subsurface::WlSubsurface,
@@ -107,6 +115,12 @@ static APP_HIDDEN: AtomicBool = AtomicBool::new(false);
 const BUFFERS: usize = 3;
 /// No presentation time set for the next frame.
 pub const NO_TIMESTAMP: i64 = i64::MIN;
+/// [`Subsurface::window`] of a surface placed in no window yet.
+const NO_WINDOW: u32 = u32::MAX;
+/// The alpha multiplier of a fully opaque surface (`wp_alpha_modifier_surface_v1`).
+const OPAQUE_ALPHA: u32 = u32::MAX;
+/// A translucent layer was shown opaque for want of `wp_alpha_modifier_v1`; logged once.
+static NO_ALPHA_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// How a software producer's commits follow the display.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -131,6 +145,9 @@ pub struct Subsurface {
     hidden: AtomicBool,
     /// Last stacking applied: 0 none, 1 above the parent, 2 below.
     z: AtomicU8,
+    /// The window whose surface its role is a subsurface of, [`NO_WINDOW`] before the first
+    /// placement of a detached surface ([`SurfaceFactory`]).
+    window: AtomicU32,
     /// A producer commits buffers this code does not see (Vulkan): never cropped.
     foreign: AtomicBool,
     /// Last opacity placed ([`SubPlacement::opaque`]): EGL window surfaces present without
@@ -157,6 +174,8 @@ struct Wl {
     /// Main thread only; destroyed when the surface is unmapped.
     role: Mutex<Option<WlSubsurface>>,
     viewport: Option<WpViewport>,
+    /// The compositor's per-surface alpha (`wp_alpha_modifier_v1`), when it has one.
+    alpha: Option<WpAlphaModifierSurfaceV1>,
     shm: WlShm,
     qh: QueueHandle<Events>,
     wake: Arc<OwnedFd>,
@@ -170,6 +189,8 @@ struct Io {
     pixels: Option<Pixels>,
     egl: Option<WlEglSurface>,
     crop: Crop,
+    /// The alpha multiplier last sent ([`OPAQUE_ALPHA`] until one is).
+    alpha: u32,
 }
 
 /// The part of the buffer a clipped surface shows: set by the main thread, sent as the
@@ -352,6 +373,7 @@ impl Subsurface {
             dead: AtomicBool::new(false),
             hidden: AtomicBool::new(false),
             z: AtomicU8::new(0),
+            window: AtomicU32::new(NO_WINDOW),
             foreign: AtomicBool::new(false),
             opaque: AtomicBool::new(false),
             texture,
@@ -365,6 +387,7 @@ impl Subsurface {
                 pixels: None,
                 egl: None,
                 crop: Crop::default(),
+                alpha: OPAQUE_ALPHA,
             }),
         };
         s.set_size(width, height);
@@ -684,6 +707,25 @@ impl Subsurface {
         r
     }
 
+    /// Places this subsurface of window `parent` right above or below `sibling` (a surface
+    /// of the same parent, or the parent's own); its surface, or `None` when it has no role
+    /// there.
+    fn restack(&self, parent: WindowId, sibling: &WlSurface, above: bool) -> Option<WlSurface> {
+        let wl = self.wl.as_ref()?;
+        if self.window.load(Ordering::Acquire) != parent || self.dead.load(Ordering::Acquire) {
+            return None;
+        }
+        let role = wl.role.lock().unwrap_or_else(|e| e.into_inner());
+        let role = role.as_ref()?;
+        if above {
+            role.place_above(sibling);
+        } else {
+            role.place_below(sibling);
+        }
+        self.z.store(if above { 1 } else { 2 }, Ordering::Release);
+        Some(wl.surface.clone())
+    }
+
     /// Center pixel of the last software frame (ARGB), for headless self-tests.
     pub fn probe_center(&self) -> Option<u32> {
         let mut io = self.lock();
@@ -712,6 +754,9 @@ impl Drop for Subsurface {
             }
             if let Some(v) = &wl.viewport {
                 v.destroy();
+            }
+            if let Some(a) = &wl.alpha {
+                a.destroy();
             }
             wl.surface.destroy();
             flush(&wl.conn);
@@ -840,6 +885,7 @@ impl Dispatch<WlCallback, ()> for Events {
 delegate_noop!(Events: ignore WlSurface);
 delegate_noop!(Events: WlShmPool);
 delegate_noop!(Events: WpViewport);
+delegate_noop!(Events: WpAlphaModifierSurfaceV1);
 
 /// Where a subsurface goes in its window, px.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -856,37 +902,47 @@ pub struct SubPlacement {
     /// The part of `rect` that shows (cut by the view's ancestors and the window): x, y,
     /// width, height; empty hides the surface.
     pub clip: [i32; 4],
+    /// Opacity the compositor applies to the whole surface, 0..=1 (a SurfaceControl's
+    /// alpha); shown opaque where the compositor has no `wp_alpha_modifier_v1`.
+    pub alpha: f32,
 }
 
-impl Display {
-    /// A desynchronized subsurface of window `parent`, unmapped until its first commit.
-    pub fn create_subsurface(&mut self, parent: WindowId) -> io::Result<Arc<Subsurface>> {
-        let window = parent;
-        let s = &self.state;
-        let Some(sub) = &s.subcompositor else {
-            return Err(io::Error::other("compositor has no wl_subcompositor"));
-        };
-        let parent = s
-            .win(parent)
-            .ok_or_else(|| io::Error::other("subsurface parent is gone"))?
-            .shell
-            .wl_surface();
+/// What makes subsurfaces from any thread: a SurfaceControl's surface exists before it is
+/// placed in a window (producers draw into it offscreen), so it is made without the main
+/// thread's display state and gets its role when first placed.
+#[derive(Clone)]
+pub struct SurfaceFactory {
+    conn: Connection,
+    compositor: WlCompositor,
+    viewporter: Option<WpViewporter>,
+    alpha: Option<WpAlphaModifierV1>,
+    shm: WlShm,
+    wake: Arc<OwnedFd>,
+}
+
+impl SurfaceFactory {
+    /// A surface with no role (nothing shows) sized `width` x `height` px, until
+    /// [`Display::place_subsurface`] makes it a subsurface of a window.
+    pub fn create(&self, width: u32, height: u32) -> Arc<Subsurface> {
         let queue = self.conn.new_event_queue::<Events>();
         let qh = queue.handle();
-        let surface = s.compositor.wl_compositor().create_surface(&qh, ());
-        let role = sub.get_subsurface(&surface, parent, &self.queue.handle(), NoEvents);
-        role.set_desync();
-        let viewport = s
+        let surface = self.compositor.create_surface(&qh, ());
+        let viewport = self
             .viewporter
             .as_ref()
             .map(|v| v.get_viewport(&surface, &qh, ()));
+        let alpha = self
+            .alpha
+            .as_ref()
+            .map(|a| a.get_surface(&surface, &qh, ()));
         let sub = Arc::new(Subsurface {
             wl: Some(Wl {
                 conn: self.conn.clone(),
                 surface,
-                role: Mutex::new(Some(role)),
+                role: Mutex::new(None),
                 viewport,
-                shm: s.shm.wl_shm().clone(),
+                alpha,
+                shm: self.shm.clone(),
                 qh,
                 wake: self.wake.clone(),
             }),
@@ -894,6 +950,7 @@ impl Display {
             dead: AtomicBool::new(false),
             hidden: AtomicBool::new(false),
             z: AtomicU8::new(0),
+            window: AtomicU32::new(NO_WINDOW),
             foreign: AtomicBool::new(false),
             opaque: AtomicBool::new(false),
             texture: false,
@@ -907,55 +964,121 @@ impl Display {
                 pixels: None,
                 egl: None,
                 crop: Crop::default(),
+                alpha: OPAQUE_ALPHA,
             }),
         });
-        self.state.track_subsurface(window, &sub);
+        sub.set_size(width, height);
+        flush(&self.conn);
+        sub
+    }
+}
+
+impl Display {
+    /// Makes subsurfaces from any thread ([`SurfaceFactory`]).
+    pub fn surface_factory(&self) -> SurfaceFactory {
+        SurfaceFactory {
+            conn: self.conn.clone(),
+            compositor: self.state.compositor.wl_compositor().clone(),
+            viewporter: self.state.viewporter.clone(),
+            alpha: self.state.alpha_modifier.clone(),
+            shm: self.state.shm.wl_shm().clone(),
+            wake: self.wake.clone(),
+        }
+    }
+
+    /// A desynchronized subsurface of window `parent`, unmapped until its first commit.
+    pub fn create_subsurface(&mut self, parent: WindowId) -> io::Result<Arc<Subsurface>> {
+        if self.state.subcompositor.is_none() {
+            return Err(io::Error::other("compositor has no wl_subcompositor"));
+        }
+        if self.state.win(parent).is_none() {
+            return Err(io::Error::other("subsurface parent is gone"));
+        }
+        let sub = self.surface_factory().create(1, 1);
+        self.attach_role(&sub, parent);
         Ok(sub)
     }
 
-    /// Moves, resizes, clips and restacks a subsurface of window `parent`. Position and
-    /// stacking apply with the window's next commit; size and crop at once when a frame is
-    /// up (the child is committed here), else with the producer's first commit.
-    pub fn place_subsurface(&mut self, sub: &Subsurface, parent: WindowId, place: &SubPlacement) {
-        sub.set_size(place.buffer.0, place.buffer.1);
+    /// Gives `sub` a desynchronized subsurface role in window `parent` (on top of its
+    /// siblings until restacked), dropping a role it had in another window.
+    fn attach_role(&mut self, sub: &Arc<Subsurface>, parent: WindowId) {
         let (Some(wl), Some(win), Some(subcompositor)) =
             (&sub.wl, self.state.win(parent), &self.state.subcompositor)
         else {
             return;
         };
-        if sub.dead.load(Ordering::Acquire) {
+        let mut role = wl.role.lock().unwrap_or_else(|e| e.into_inner());
+        let moved = sub.window.swap(parent, Ordering::AcqRel) != parent;
+        if moved && let Some(r) = role.take() {
+            r.destroy();
+        }
+        if role.is_some() {
             return;
         }
-        let scale = win.size.scale_120;
-        let [x, y, w, h] = place.rect;
-        // Cropping needs the viewport and a producer whose buffer sizes this code sees.
-        let crop = wl.viewport.is_some() && !sub.foreign.load(Ordering::Acquire);
+        let r = subcompositor.get_subsurface(
+            &wl.surface,
+            win.shell.wl_surface(),
+            &self.queue.handle(),
+            NoEvents,
+        );
+        r.set_desync();
+        if let Some(h) = &self.state.hang {
+            h.raise(parent, &wl.surface);
+        }
+        *role = Some(r);
+        sub.z.store(0, Ordering::Release);
+        drop(role);
+        if moved {
+            self.state.track_subsurface(parent, sub);
+        }
+    }
+
+    /// Moves, resizes, clips and restacks a subsurface of window `parent` (a surface made by
+    /// [`SurfaceFactory`], or placed in another window before, gets its role there). Position
+    /// and stacking apply with the window's next commit; size, crop and alpha at once when a
+    /// frame is up (the child is committed here), else with the producer's first commit.
+    pub fn place_subsurface(
+        &mut self,
+        sub: &Arc<Subsurface>,
+        parent: WindowId,
+        place: &SubPlacement,
+    ) {
+        sub.set_size(place.buffer.0, place.buffer.1);
+        if sub.dead.load(Ordering::Acquire) || sub.wl.is_none() {
+            return;
+        }
+        let crop = sub.wl.as_ref().is_some_and(|wl| wl.viewport.is_some())
+            && !sub.foreign.load(Ordering::Acquire);
         let [cx, cy, cw, ch] = if crop { place.clip } else { place.rect };
-        let mut io = sub.lock();
-        let mut role = wl.role.lock().unwrap_or_else(|e| e.into_inner());
-        if cw <= 0 || ch <= 0 {
-            // Fully clipped: unmapped (a subsurface can't be sized to nothing).
-            if let Some(r) = role.take() {
+        let shown = cw > 0 && ch > 0 && place.alpha > 0.0;
+        let had_role = |sub: &Subsurface| {
+            sub.wl
+                .as_ref()
+                .is_some_and(|wl| wl.role.lock().unwrap_or_else(|e| e.into_inner()).is_some())
+        };
+        if !shown {
+            // Fully clipped or transparent: unmapped (a subsurface can't be sized to nothing).
+            if let Some(wl) = &sub.wl
+                && let Some(r) = wl.role.lock().unwrap_or_else(|e| e.into_inner()).take()
+            {
                 r.destroy();
                 sub.z.store(0, Ordering::Release);
             }
             return;
         }
+        let remapped = !had_role(sub) || sub.window.load(Ordering::Acquire) != parent;
+        self.attach_role(sub, parent);
+        let (Some(wl), Some(win)) = (&sub.wl, self.state.win(parent)) else {
+            return;
+        };
+        let scale = win.size.scale_120;
+        let [x, y, w, h] = place.rect;
+        let mut io = sub.lock();
+        let role = wl.role.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(role) = role.as_ref() else {
+            return;
+        };
         let parent_surface = win.shell.wl_surface();
-        let remapped = role.is_none();
-        let role = role.get_or_insert_with(|| {
-            let r = subcompositor.get_subsurface(
-                &wl.surface,
-                parent_surface,
-                &self.queue.handle(),
-                NoEvents,
-            );
-            r.set_desync();
-            if let Some(h) = &self.state.hang {
-                h.raise(parent, &wl.surface);
-            }
-            r
-        });
         // The parent's content starts after its surface insets (a popup's or dialog's shadow).
         let (ox, oy) = self.state.content_offset_logical(parent);
         let (ix, iy) = (
@@ -982,11 +1105,25 @@ impl Display {
         // without blending.
         sub.opaque.store(place.opaque, Ordering::Release);
         match Region::new(&self.state.compositor) {
-            Ok(region) if place.opaque => {
+            Ok(region) if place.opaque && place.alpha >= 1.0 => {
                 region.add(0, 0, lw, lh);
                 wl.surface.set_opaque_region(Some(region.wl_region()));
             }
             _ => wl.surface.set_opaque_region(None),
+        }
+        if wl.alpha.is_none() && place.alpha < 1.0 && !NO_ALPHA_LOGGED.swap(true, Ordering::AcqRel)
+        {
+            eprintln!(
+                "I/droiduin: layer alpha shows opaque: the compositor has no wp_alpha_modifier_v1"
+            );
+        }
+        let alpha = (place.alpha.clamp(0.0, 1.0) as f64 * OPAQUE_ALPHA as f64) as u32;
+        let alpha_changed = wl.alpha.is_some() && io.alpha != alpha;
+        if let Some(a) = &wl.alpha
+            && alpha_changed
+        {
+            a.set_multiplier(alpha);
+            io.alpha = alpha;
         }
         match &wl.viewport {
             Some(v) => {
@@ -1007,9 +1144,39 @@ impl Display {
         }
         // A frame is up: show the new geometry with it now, not at the producer's next frame
         // (a paused video, a GL view drawn on demand). Vulkan commits for itself.
-        if crop && (io.crop.buffer.is_some() || remapped) {
+        if crop && (io.crop.buffer.is_some() || remapped || alpha_changed) {
             wl.surface.commit();
             flush(&wl.conn);
+        }
+    }
+
+    /// Stacks subsurfaces of window `parent` in the order given, bottom first; the window's
+    /// own surface goes between `order[..window_at]` and `order[window_at..]`. Applies with
+    /// the window's next commit. Surfaces with no role there (unmapped) are skipped.
+    pub fn restack_subsurfaces(
+        &mut self,
+        parent: WindowId,
+        order: &[Arc<Subsurface>],
+        window_at: usize,
+    ) {
+        let Some(win) = self.state.win(parent) else {
+            return;
+        };
+        let parent_surface = win.shell.wl_surface().clone();
+        let (below, above) = order.split_at(window_at.min(order.len()));
+        // Each goes right below the one above it, from the window down; then right above the
+        // one below it, from the window up.
+        let mut sibling = parent_surface.clone();
+        for sub in below.iter().rev() {
+            if let Some(next) = sub.restack(parent, &sibling, false) {
+                sibling = next;
+            }
+        }
+        let mut sibling = parent_surface;
+        for sub in above {
+            if let Some(next) = sub.restack(parent, &sibling, true) {
+                sibling = next;
+            }
         }
     }
 
