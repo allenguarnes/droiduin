@@ -25,16 +25,22 @@
 # - reinstall (sandboxed, in a cage): in one run, the plugin uninstalled, then installed again
 #   through a session (a first install again: the user allows it), visible with its resources (the sandbox host binds its new app dir in);
 # - abis: a session of the split app with native code for arm64-v8a only reports
-#   STATUS_FAILURE_INCOMPATIBLE (INSTALL_FAILED_NO_MATCHING_ABIS), as the CLI refuses it;
+#   STATUS_FAILURE_INCOMPATIBLE (INSTALL_FAILED_NO_MATCHING_ABIS), as the CLI refuses it, and
+#   so does one whose x86_64 split lacks a library its arm64-v8a split has (incomplete: it
+#   needs ARM translation);
 # - split APKs (tests/apks/packages/split): `install` refuses sets that don't belong together
-#   (no base, two bases, a split twice, another version code, another signer); a session of
+#   (no base, two bases, a split twice, another version code, another signer) or whose
+#   x86_64 native code is incomplete (a library its arm64-v8a split has, or, with no ARM
+#   split, one its code loads; `inspect` shows the comparison), unless the user allows it
+#   (--allow-missing-native); a complete set installs; a session of
 #   the base and its splits installs them (over the base alone, which the app installed: an
 #   update, so the user isn't asked), and the app reads a string only its xxhdpi split
 #   has, sees its German split's locale and runs its feature split's code; the same through
 #   the CLI with splits added to an installed base, and a base alone dropping them; the
 #   installing app gets the split app's launch intent, and starting it launches that app;
 # - bundles (.apkm, .apks, .xapk zips of the split app with ABI splits): the CLI installs the
-#   splits for this device, refuses an arm64-only one and an encrypted one, and puts an
+#   splits for this device, refuses an arm64-only one, one whose arm64-v8a split has a
+#   library its x86_64 split lacks (not installed, but read) and an encrypted one, and puts an
 #   .xapk's OBB file in the app's OBB dir;
 # - uninstall (DROIDUIN_NO_USERNS=1: the in-process path): PackageInstaller.uninstall;
 # - delete (live, inside a headless cage through tools/wl-inject; the plugin installed again):
@@ -166,7 +172,9 @@ D/Packages: reinstall installed 1.4.3 label=Packages Test: Hello res=Packages Te
 check "reinstall: bound in" "" "$(grep -e 'not bound in' -e 'not shown to' -e FATAL \
     "$t/reinstall.log" || true)"
 no_abi="native code for arm64-v8a only, not x86_64 (this device's ABI): look for an x86_64 or universal download"
-check abis "D/Packages: abis status 7 INSTALL_FAILED_NO_MATCHING_ABIS: $no_abi installed=false" \
+incomplete="native code incomplete for this PC (x86_64, this device's ABI): it lacks libextra.so, which the app has for arm64-v8a; the app needs ARM translation, which Droiduin doesn't support yet"
+check abis "D/Packages: abis status 7 INSTALL_FAILED_NO_MATCHING_ABIS: $no_abi installed=false
+D/Packages: abis incomplete status 7 INSTALL_FAILED_NO_MATCHING_ABIS: $incomplete installed=false" \
     "$(step abis)"
 
 # Split APKs. The CLI refuses a set that does not belong together and installs nothing.
@@ -188,6 +196,21 @@ refuse "another version" "$b/split-feature-v3.apk: version code 3, the base has 
 refuse "another signer" "$b/split-unsigned-de.apk: signed differently than the base APK" \
     "$s/base.apk" "$b/split-unsigned-de.apk"
 refuse "arm64-v8a only" "$no_abi" "$s/base.apk" "$b/abi/split_config.arm64_v8a.apk"
+refuse "incomplete" "$incomplete; --allow-missing-native installs it anyway" \
+    "$s/base.apk" "$b/abi/split_config.x86_64.apk" "$b/abi-extra/split_config.arm64_v8a.apk"
+refuse "code loads missing" "native code incomplete for this PC (x86_64, this device's ABI): it lacks libsplitnative.so, which the app's code loads; the app needs ARM translation, which Droiduin doesn't support yet; --allow-missing-native installs it anyway" \
+    "$s/base.apk" "$b/abi/split_config.x86_64.apk" "$b/split-native.apk"
+check "inspect incomplete" "native-libs arm64-v8a libbundle.so libextra.so
+native-libs x86_64 libbundle.so
+native-missing libextra.so
+refused $incomplete" \
+    "$($d inspect "$s/base.apk" "$b/abi/split_config.x86_64.apk" \
+        "$b/abi-extra/split_config.arm64_v8a.apk" 2>&1 | grep -e ^native -e ^refused)"
+check "inspect code loads" "native-libs x86_64 libbundle.so
+native-loads libsplitnative.so
+native-missing libsplitnative.so" \
+    "$($d inspect "$s/base.apk" "$b/abi/split_config.x86_64.apk" "$b/split-native.apk" \
+        2>&1 | grep ^native)"
 check "split refused: nothing installed" "" "$(ls "$t/prefix/data/app" | grep split || true)"
 
 # A session of the base and its splits; the app then reads a string only its xxhdpi split
@@ -230,6 +253,18 @@ check "split run (CLI)" "$split_ran" "$(split_run)"
 $d install --framework target/framework "$s/base.apk" > /dev/null 2>&1
 check "split files (base alone)" "base.apk " "$(split_files)"
 $d uninstall "$split" > /dev/null
+# Native code: x86_64 as complete as arm64-v8a installs; an incomplete set installs when the
+# user allows it.
+$d install --framework target/framework "$s/base.apk" "$b/abi/split_config.x86_64.apk" \
+    "$b/abi/split_config.arm64_v8a.apk" > /dev/null 2>&1
+check "split files (complete native code)" "base.apk split_config.arm64_v8a.apk split_config.x86_64.apk " \
+    "$(split_files)"
+$d uninstall "$split" > /dev/null
+$d install --allow-missing-native --framework target/framework "$s/base.apk" \
+    "$b/abi/split_config.x86_64.apk" "$b/split-native.apk" > /dev/null 2>&1
+check "split files (missing native allowed)" "base.apk split_config.x86_64.apk split_native.apk " \
+    "$(split_files)"
+$d uninstall "$split" > /dev/null
 
 # Bundles: an .apkm installs the split for this device's ABI (x86_64) and every other split; a
 # bundletool .apks (splits/, standalones/ skipped) the same; an .xapk with arm64-v8a code only
@@ -238,7 +273,7 @@ $d uninstall "$split" > /dev/null
 # APK that is not a zip (an older, encrypted .apkm) is refused. The extracted APKs are removed.
 bd=$t/bundles
 a=$b/abi
-mkdir -p "$bd/apkm" "$bd/apks/splits" "$bd/apks/standalones" "$bd/arm" \
+mkdir -p "$bd/apkm" "$bd/apks/splits" "$bd/apks/standalones" "$bd/arm" "$bd/extra" \
     "$bd/xapk/Android/obb/$split" "$bd/old"
 cp "$s"/*.apk "$a"/*.apk "$bd/apkm/"
 echo '{}' > "$bd/apkm/info.json"
@@ -247,6 +282,9 @@ cp "$a/split_config.x86_64.apk" "$bd/apks/splits/base-x86_64.apk"
 cp "$a/split_config.arm64_v8a.apk" "$bd/apks/splits/base-arm64_v8a.apk"
 cp "$s/base.apk" "$bd/apks/standalones/standalone-x86_64.apk"
 : > "$bd/apks/toc.pb"
+cp "$s/base.apk" "$bd/extra/base.apk"
+cp "$a/split_config.x86_64.apk" "$bd/extra/split_config.x86_64.apk"
+cp "$b/abi-extra/split_config.arm64_v8a.apk" "$bd/extra/split_config.arm64_v8a.apk"
 cp "$s/base.apk" "$bd/arm/$split.apk"
 cp "$a/split_config.arm64_v8a.apk" "$bd/arm/config.arm64_v8a.apk"
 cp "$s/base.apk" "$bd/xapk/$split.apk"
@@ -254,7 +292,7 @@ cp "$a/split_config.x86_64.apk" "$bd/xapk/config.x86_64.apk"
 echo expansion > "$bd/xapk/Android/obb/$split/main.2.$split.obb"
 echo '{}' | tee "$bd/arm/manifest.json" > "$bd/xapk/manifest.json"
 echo 'not a zip' > "$bd/old/base.apk"
-for z in apkm:app.apkm apks:app.apks arm:arm.xapk xapk:app.xapk old:old.apkm; do
+for z in apkm:app.apkm apks:app.apks arm:arm.xapk xapk:app.xapk old:old.apkm extra:extra.apkm; do
     (cd "$bd/${z%%:*}" && zip -qr "../${z#*:}" .)
 done
 bundle() { # bundle <file>: installs it, prints the last output line
@@ -270,6 +308,8 @@ check "apks" "base.apk split_config.x86_64.apk " "$(bundle app.apks > /dev/null;
 $d uninstall "$split" > /dev/null
 check "arm-only xapk" "droiduin: $bd/arm.xapk: native code for arm64-v8a only, not x86_64 (this device's ABI): look for an x86_64 or universal download" \
     "$(bundle arm.xapk)"
+check "incomplete apkm" "droiduin: $incomplete; --allow-missing-native installs it anyway" \
+    "$(bundle extra.apkm)"
 check "arm-only xapk: nothing installed" "" "$(ls "$t/prefix/data/app" | grep split || true)"
 obb=$t/prefix/data/media/0/Android/obb/$split
 check "xapk" "Expansion files main.2.$split.obb in $obb" "$(bundle app.xapk)"

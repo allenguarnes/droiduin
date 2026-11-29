@@ -35,7 +35,8 @@ import java.util.concurrent.TimeUnit;
  * {@code delete} asks the system to uninstall itself (refused), then the plugin twice through
  * ACTION_UNINSTALL_PACKAGE and ACTION_DELETE (the test cancels, then confirms the dialog);
  * {@code reinstall} uninstalls the plugin and installs it again in one run; {@code abis}
- * commits the split app with an arm64-v8a split only (assets/abi/), which is refused.
+ * commits the split app with an arm64-v8a split only (assets/abi/), then with an x86_64 split
+ * that lacks a library of its arm64-v8a split (assets/abi-extra/), both refused.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Packages";
@@ -308,11 +309,20 @@ public class MainActivity extends Activity {
                 + " class=" + ai.metaData.getString("com.example.packages.class"));
     }
 
-    /** The split app with native code for arm64-v8a only: refused, nothing installed. */
+    /**
+     * The split app with native code for arm64-v8a only, then with x86_64 code that lacks a
+     * library its arm64-v8a code has: both refused, nothing installed.
+     */
     private void abis() throws Exception {
         commitAssets("split/base.apk", "abi/split_config.arm64_v8a.apk");
         Intent done = status();
         log("abis status " + done.getIntExtra(PackageInstaller.EXTRA_STATUS, 99) + " "
+                + done.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+                + " installed=" + visible(SPLIT));
+        commitAssets("split/base.apk", "abi/split_config.x86_64.apk",
+                "abi-extra/split_config.arm64_v8a.apk");
+        done = status();
+        log("abis incomplete status " + done.getIntExtra(PackageInstaller.EXTRA_STATUS, 99) + " "
                 + done.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
                 + " installed=" + visible(SPLIT));
     }

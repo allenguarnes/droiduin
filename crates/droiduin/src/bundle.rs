@@ -7,7 +7,9 @@
 //! as any split set:
 //! - ABI splits (`split_config.arm64_v8a.apk`, `config.x86_64.apk`, `base-x86_64.apk`):
 //!   only the one for our ABI ([`ABI`], the host's). A bundle with ABI splits but none for
-//!   ours is refused, naming the ABIs it has: the app's native code would not load.
+//!   ours is refused, naming the ABIs it has: the app's native code would not load. The ARM
+//!   splits' library names are read, for `crate::native_libs` to tell whether ours is
+//!   complete.
 //! - Every other split: all densities, as the display density follows the output the window
 //!   is on and can change while the app runs (Play installs one, for a phone's fixed
 //!   density); all languages, as per-app languages can be changed in the hub later (they are
@@ -33,6 +35,7 @@ use crate::{
     Result,
     apk_set::{copy_entry, copy_exact},
     device::ABI,
+    native_libs::{ARM_ABIS, lib_entry},
 };
 
 /// Android's ABIs. Split names spell them with `_` for `-` (`config.arm64_v8a`).
@@ -64,6 +67,9 @@ pub(crate) struct Bundle {
     path: PathBuf,
     dir: PathBuf,
     pub(crate) apks: Vec<String>,
+    /// The ARM ABI splits' libraries (`crate::native_libs::ARM_ABIS`), which it doesn't
+    /// install on another ABI: ABI and library file names, for `crate::native_libs`.
+    pub(crate) other_abis: Vec<(String, Vec<String>)>,
     /// Zip index and file name of each expansion file.
     obbs: Vec<(usize, String)>,
 }
@@ -95,10 +101,12 @@ impl Bundle {
             .join(format!(".bundle-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir)?;
+        let other_abis = arm_libs(&mut zip, &names).map_err(|e| format!("{shown}: {e}"))?;
         let mut bundle = Bundle {
             path,
             dir,
             apks: Vec::new(),
+            other_abis,
             obbs,
         };
         let sizes = chosen
@@ -159,6 +167,33 @@ impl Drop for Bundle {
     }
 }
 
+/// The libraries of the ARM ABI splits among `names` (`zip`'s entries), unless this device
+/// is ARM: ABI and file names. A split's APK is read whole, as its zip needs seeking.
+fn arm_libs(zip: &mut ZipArchive<File>, names: &[String]) -> Result<Vec<(String, Vec<String>)>> {
+    if ARM_ABIS.contains(&ABI) {
+        return Ok(Vec::new());
+    }
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for (i, name) in names.iter().enumerate() {
+        let Some(abi) = abi(name).filter(|a| ARM_ABIS.contains(a)) else {
+            continue;
+        };
+        let data = crate::apk_set::read_entry(&mut zip.by_index(i)?)?;
+        let Ok(split) = ZipArchive::new(std::io::Cursor::new(data)) else {
+            continue; // not a zip: refused when it is chosen, else of no concern
+        };
+        let files = (split.file_names().flatten()).filter_map(|n| match lib_entry(&n) {
+            Some((a, f)) if a == abi => Some(f.to_owned()),
+            _ => None,
+        });
+        match out.iter_mut().find(|(a, _)| a == abi) {
+            Some((_, libs)) => libs.extend(files),
+            None => out.push((abi.to_owned(), files.collect())),
+        }
+    }
+    Ok(out)
+}
+
 /// The ABI an APK file name is a split for: its last `.`/`-` part, when that names an ABI.
 fn abi(name: &str) -> Option<&'static str> {
     let stem = name.rsplit('/').next()?.strip_suffix(".apk")?;
@@ -192,7 +227,7 @@ fn select(names: &[String]) -> Result<Vec<usize>> {
     abis.sort_unstable();
     abis.dedup();
     if !abis.is_empty() && !abis.contains(&ABI) {
-        return Err(crate::install::no_matching_abis(&abis).into());
+        return Err(crate::native_libs::no_matching_abis(&abis).into());
     }
     Ok(apks
         .into_iter()

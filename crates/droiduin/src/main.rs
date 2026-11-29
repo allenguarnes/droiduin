@@ -48,6 +48,7 @@ mod logcat;
 mod manifest;
 mod microg;
 mod mpris;
+mod native_libs;
 mod natives;
 mod ndk;
 mod open_uri;
@@ -92,7 +93,8 @@ const USAGE: &str = "usage:
   droiduin demo-window
   droiduin doctor [--fix] [--json]
   droiduin exec [--vm <libjvm.so>] [-J<vm-option>]... <main-class> [args...]
-  droiduin install [--as-unsigned] [--replace-signers] [--framework <dir>] [--vm <libjvm.so>] [-J<vm-option>]...
+  droiduin install [--as-unsigned] [--replace-signers] [--allow-missing-native] [--framework <dir>]
+      [--vm <libjvm.so>] [-J<vm-option>]...
       <app.apk> [<split.apk>...] | <bundle>
   droiduin list
   droiduin microg device-check [on | off]
@@ -145,6 +147,12 @@ splits) installs the base and the splits for this device: the native code split 
 (refused when the bundle has others only), and every density, language and feature split;
 an .xapk's OBB expansion files go to the app's OBB dir.
 
+install refuses an app whose native code for this PC (x86_64) is incomplete: libraries the
+app has for ARM (arm64-v8a, else armeabi-v7a) are missing for x86_64, or, given an x86_64
+split and no ARM one, its code loads libraries by name that no APK has. Such an app needs ARM
+translation, which Droiduin doesn't support yet; --allow-missing-native installs it anyway (it
+fails when it loads a missing library).
+
 install checks signatures as Android does. An unsigned APK installs, but nothing proves who
 made it, and any later unsigned build of the same package can replace it. An APK whose
 signature doesn't verify (changed after it was signed) is refused; --as-unsigned installs it
@@ -152,7 +160,7 @@ without its signature, as unsigned: it can't claim its developer's identity, upd
 signature permissions or microG's trust. An update signed by someone other than the installed
 app's developer is refused; --replace-signers installs it anyway and it keeps the app's data,
 accounts and permissions, which a look-alike could steal (uninstalling first is the safe way).
-Each flag is for this one install only, and never for an app's own installs.
+Each of these flags is for this one install only, and never for an app's own installs.
 
 The prefix is $DROIDUIN_ROOT (default ~/.droiduin); desktop entries and icons go to
 $XDG_DATA_HOME (default ~/.local/share).

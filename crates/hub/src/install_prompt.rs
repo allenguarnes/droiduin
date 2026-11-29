@@ -5,7 +5,8 @@
 //! updates, reinstalls or downgrades the installed version, the permissions it declares and
 //! the file it came from. Install (or Update, …) runs `droiduin install` with the Apps page's
 //! progress card; Cancel or Esc drops it. A file that installing would refuse (a reserved
-//! package; native code for other ABIs only) or can't be read says why, with only Cancel.
+//! package; native code for other ABIs only, or incomplete for this PC: it needs ARM
+//! translation) or can't be read says why, with only Cancel.
 //! Several files wait in line, one prompt each.
 //!
 //! Signatures: an unsigned file shows a warning, and still installs with one click. A file

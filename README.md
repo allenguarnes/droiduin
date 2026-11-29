@@ -176,8 +176,9 @@ OpenGL ES and Vulkan games run through Droiduin's native-code loader.
 - **Overriding a refusal, for one install only:**
   - install a file whose signature doesn't verify (say, a modded APK) **as unsigned**, so it claims no developer's identity, updates or permissions (`droiduin install --as-unsigned`);
   - **replace** an app with an update signed by someone else and keep its data, accounts and permissions, which a look-alike app could steal (`droiduin install --replace-signers`).
+  - install an app whose x86_64 native code is incomplete (see [Limitations](#limitations)); it crashes if it loads a missing library (`droiduin install --allow-missing-native`, command line only).
 
-  In the Hub, each takes a risk notice and a second, final confirmation. Apps installing other apps (an app store) never get these overrides, and only the Hub's Components page installs microG's packages.
+  In the Hub, each signature override takes a risk notice and a second, final confirmation. Apps installing other apps (an app store) never get these overrides, and only the Hub's Components page installs microG's packages.
 
 </details>
 
@@ -233,7 +234,7 @@ On the **Speech** page you choose the default engine and the voice, speech rate 
 
 Not supported, yet or by design:
 
-- **Apps whose native code exists only for ARM.** Droiduin runs native code for x86_64 only and doesn't translate ARM code. Installing such an app is refused with a message saying so, as Android refuses it, whether from the command line, the Hub or an app store.
+- **Apps whose native code exists only for ARM.** Droiduin runs native code for x86_64 only and doesn't translate ARM code. Installing such an app is refused with a message saying so, as Android refuses it, whether from the command line, the Hub or an app store. So is an app whose x86_64 native code is incomplete: some of its libraries exist for ARM only (its ARM code has libraries its x86_64 code lacks, or, when an app store delivers only the x86_64 split, that split has none of the libraries the app's code loads). Such apps, X among them, would crash; they need ARM translation, which Droiduin doesn't support yet. `droiduin inspect` shows the libraries per ABI, and `droiduin install --allow-missing-native` installs such an app anyway.
 - **Google Play services features that need Google's servers:** Google Sign-In in apps, Firebase push messages, Google Maps and location aren't done yet. Signing in to Google through microG and Play license checks are done but untested against Google's real servers.
 - **Play Integrity and SafetyNet** checks aren't expected to pass. microG's Google device check can be turned on in the Hub, but it is untested against Google's servers.
 - **DRM-protected video.**

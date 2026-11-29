@@ -162,7 +162,7 @@ pub(super) fn parse(data: &[u8]) -> Result<Dex> {
 
 const NO_INDEX: u32 = 0xffff_ffff;
 
-fn err(msg: impl Into<String>) -> Error {
+pub(super) fn err(msg: impl Into<String>) -> Error {
     Error(format!("dex: {}", msg.into()))
 }
 
@@ -178,13 +178,13 @@ fn check(idx: u32, len: usize, what: &str) -> Result<u32> {
 
 /// Bounds-checked little-endian cursor.
 #[derive(Clone, Copy)]
-struct Reader<'a> {
-    data: &'a [u8],
-    pos: usize,
+pub(super) struct Reader<'a> {
+    pub(super) data: &'a [u8],
+    pub(super) pos: usize,
 }
 
 impl<'a> Reader<'a> {
-    fn at(self, off: usize) -> Result<Reader<'a>> {
+    pub(super) fn at(self, off: usize) -> Result<Reader<'a>> {
         if off > self.data.len() {
             return Err(err(format!("offset {off:#x} out of bounds")));
         }
@@ -194,7 +194,7 @@ impl<'a> Reader<'a> {
         })
     }
 
-    fn bytes(&mut self, n: usize) -> Result<&'a [u8]> {
+    pub(super) fn bytes(&mut self, n: usize) -> Result<&'a [u8]> {
         let b = self
             .pos
             .checked_add(n)
@@ -219,15 +219,15 @@ impl<'a> Reader<'a> {
         Ok(self.bytes(1)?[0])
     }
 
-    fn u16(&mut self) -> Result<u16> {
+    pub(super) fn u16(&mut self) -> Result<u16> {
         Ok(u16::from_le_bytes(self.bytes(2)?.try_into().unwrap()))
     }
 
-    fn u32(&mut self) -> Result<u32> {
+    pub(super) fn u32(&mut self) -> Result<u32> {
         Ok(u32::from_le_bytes(self.bytes(4)?.try_into().unwrap()))
     }
 
-    fn uleb(&mut self) -> Result<u32> {
+    pub(super) fn uleb(&mut self) -> Result<u32> {
         let mut v = 0u32;
         for i in 0..5 {
             let b = self.u8()?;

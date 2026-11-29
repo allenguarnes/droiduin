@@ -382,7 +382,7 @@ pub(crate) fn read_dexes(path: &Path) -> Result<Vec<Dex>> {
 }
 
 /// `classes.dex`, `classes2.dex`, ..., `classes10.dex` of `zip`, in numeric order.
-fn dex_names(zip: &crate::apk_set::Zip) -> Vec<String> {
+pub(crate) fn dex_names(zip: &crate::apk_set::Zip) -> Vec<String> {
     let mut names: Vec<String> = zip
         .file_names()
         .filter_map(|n| n.ok())
