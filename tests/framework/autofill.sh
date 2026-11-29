@@ -201,9 +201,10 @@ D/Login: username=bob
 D/Login: password=bob-pass
 D/Login: password=bob-passx
 D/Login: sign in" "$(grep -e '^D/Login: ' "$t/fill.log")"
+# (Its height follows the fonts' metrics.)
 check "fill: the save prompt" \
-    "I/SaveUi: Showing the save prompt in 400x245 px: Save password and username to Fixture Vault?" \
-    "$(grep -e '^I/SaveUi: Showing' "$t/fill.log")"
+    "I/SaveUi: Showing the save prompt: Save password and username to Fixture Vault?" \
+    "$(grep -e '^I/SaveUi: Showing' "$t/fill.log" | sed 's/ in [0-9]*x[0-9]* px//')"
 
 # The service's process (started for phase 3's cage) would draw on that cage's display.
 $d stop com.example.autofill.provider > /dev/null 2>&1 || true
