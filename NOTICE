@@ -55,6 +55,10 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/window-sidecar/src/androidx/window/sidecar/{SidecarInterface,SidecarDeviceState,SidecarDisplayFeature,SidecarWindowLayoutInfo}.java  frameworks/base libs/WindowManager/Jetpack/window-sidecar-release.aar
   framework/src/android/net/VpnService.java          frameworks/base core/java/android/net/VpnService.java
   framework/src/android/net/IpPrefix.java            frameworks/base core/java/android/net/IpPrefix.java (packages/modules/Connectivity framework/src/android/net/IpPrefix.java)
+  framework/src/android/app/assist/AssistStructure.java  frameworks/base core/java/android/app/assist/AssistStructure.java
+  framework/src/android/service/autofill/{Dataset,FillResponse,SaveInfo,Field,Presentations}.java  frameworks/base core/java/android/service/autofill/
+  framework/src/droiduin/autofill/FillWindow.java   frameworks/base services/autofill/java/com/android/server/autofill/ui/FillUi.java (adapted)
+  framework/src/droiduin/autofill/SaveWindow.java   frameworks/base services/autofill/java/com/android/server/autofill/ui/SaveUi.java (adapted)
   framework/src/android/location/provider/ProviderProperties.java  frameworks/base location/java/android/location/provider/ProviderProperties.java
   framework/src/android/hardware/camera2/CameraCharacteristics.java  frameworks/base core/java/android/hardware/camera2/CameraCharacteristics.java (keys)
   framework/src/android/hardware/camera2/CaptureRequest.java  frameworks/base core/java/android/hardware/camera2/CaptureRequest.java (keys)
