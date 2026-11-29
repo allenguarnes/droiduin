@@ -3,13 +3,16 @@ package droiduin.display;
 import droiduin.view.ViewRoot;
 
 /**
- * Natives of a SurfaceView's surface (Rust {@code natives/surface.rs}): a Wayland subsurface
- * of the view's window, or, without a window or display, a headless one. A handle is a
+ * Natives of a SurfaceView's or SurfaceControl layer's surface (Rust
+ * {@code natives/surface.rs}): a Wayland subsurface of the view's window, or, without a window
+ * or display, a headless one. A handle is a
  * reference: {@link #create} and {@link #retain} make one, {@link #release} drops it; the
  * native surface lives until the last one (and any EGL surface on it) is gone.
  *
- * <p>{@link #create}, {@link #place} and {@link #destroy} run on the main thread (they use its
- * display connection); {@link #post} and {@link #probe} run on any thread.
+ * <p>{@link #create}, {@link #place}, {@link #restack} and {@link #destroy} run on the main
+ * thread (they use its display connection); {@link #createDetached} (a SurfaceControl layer's
+ * surface, in no window until placed), {@link #resize}, {@link #post} and {@link #probe} run on
+ * any thread.
  *
  * <p>A SurfaceTexture's surface ({@link #createTexture}) is headless with a consumer: its
  * frames (software posts, or EGL swaps read back natively) count up, each one reported to

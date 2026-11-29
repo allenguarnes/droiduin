@@ -1,12 +1,13 @@
 //! `droiduin.display.Subsurface` natives: the [`Subsurface`] behind an `android.view.Surface`
-//! of a SurfaceView, or of a SurfaceTexture (a headless texture surface whose frames a
-//! TextureView shows through a Bitmap, [`show_frame`]).
+//! of a SurfaceView, of a SurfaceControl layer, or of a SurfaceTexture (a headless texture
+//! surface whose frames a TextureView shows through a Bitmap, [`show_frame`]).
 //!
 //! A handle is an `Arc<Subsurface>` pointer (`Arc::into_raw`); each `nCreate` or `nRetain`
 //! is one reference, dropped by `nRelease`. EGL window surfaces take their own
 //! ([`subsurface`]). `nCreate`,
-//! `nPlace` and `nDestroy` run on the main thread (they use its display connection); `nPost`
-//! and `nProbe` run on any thread.
+//! `nPlace`, `nRestack` and `nDestroy` run on the main thread (they use its display
+//! connection); `nCreateDetached` (a layer's surface, in no window until placed), `nResize`,
+//! `nPost` and `nProbe` run on any thread.
 //!
 //! Headless SurfaceView surfaces are listed ([`HEADLESS`]) for window snapshots, which
 //! composite each placed one's last frame ([`headless`], [`placement`]).

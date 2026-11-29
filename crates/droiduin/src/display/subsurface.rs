@@ -1,4 +1,4 @@
-//! SurfaceView surfaces: one `wl_subsurface` per Android `Surface`, placed in its window's
+//! SurfaceView and SurfaceControl surfaces: one `wl_subsurface` per Android `Surface`, placed in its window's
 //! surface, that an app thread fills without going through the main thread or the render
 //! thread: a software canvas replayed into `wl_shm` buffers ([`Subsurface::post`]), or the
 //! app's own EGL through a `wl_egl_window` ([`Subsurface::egl_window`]).
@@ -52,7 +52,15 @@
 //! (unmapped) until it shows again. Vulkan presents buffers this code never sees, so those
 //! surfaces are not cropped ([`Subsurface::set_foreign`]).
 //!
-//! Spec: wayland.xml (`wl_subcompositor`, `wl_subsurface`, `wl_shm`), viewporter.xml.
+//! SurfaceControl layers: a layer's surface is made with no role from any thread
+//! ([`SurfaceFactory`]), so producers draw into it while the layer is offscreen; the first
+//! placement in a window makes it a subsurface there (moving to another window remakes the
+//! role). Their alpha goes through `wp_alpha_modifier_v1` where the compositor has it, and the
+//! framework stacks a window's subsurfaces in its layer order around the window surface
+//! ([`Display::restack_subsurfaces`]).
+//!
+//! Spec: wayland.xml (`wl_subcompositor`, `wl_subsurface`, `wl_shm`), viewporter.xml,
+//! alpha-modifier-v1.xml.
 
 use std::{
     ffi::c_void,
