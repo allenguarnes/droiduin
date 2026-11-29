@@ -23,7 +23,8 @@ import java.util.StringTokenizer;
  *
  * <p>Android's {@code logcat} has no host counterpart: it runs as {@link Logcat}, a process in
  * the app's VM that prints the app process's own log, as Android shows an app only its own
- * lines (crash reporters attach {@code logcat -d} to their reports).
+ * lines (crash reporters attach {@code logcat -d} to their reports). Nor has {@code getprop}:
+ * it runs as {@link Getprop}, which prints the property from the app's own view of them.
  *
  * <p>Android without root has no {@code su}: starting it fails at once with
  * {@code IOException} (error=2), which is how root libraries such as libsu detect a phone
@@ -43,8 +44,9 @@ public final class ProcessLauncher {
     public static Process start(ProcessBuilder pb) throws IOException {
         List<String> command = pb.command();
         refuseSu(command, pb.directory());
-        if (isLogcat(command)) {
-            return Logcat.start(command.subList(1, command.size()));
+        Process inVm = inVm(command);
+        if (inVm != null) {
+            return inVm;
         }
         List<String> exec = execNative(command, pb.directory());
         if (exec == null) {
@@ -78,8 +80,9 @@ public final class ProcessLauncher {
                 words.add(st.nextToken());
             }
             refuseSu(words, dir);
-            if (isLogcat(words)) {
-                return Logcat.start(words.subList(1, words.size()));
+            Process inVm = inVm(words);
+            if (inVm != null) {
+                return inVm;
             }
             List<String> exec = execNative(words, dir);
             if (exec != null) {
@@ -103,8 +106,9 @@ public final class ProcessLauncher {
         if (cmdarray != null) {
             refuseSu(Arrays.asList(cmdarray), dir);
         }
-        if (cmdarray != null && isLogcat(Arrays.asList(cmdarray))) {
-            return Logcat.start(Arrays.asList(cmdarray).subList(1, cmdarray.length));
+        Process inVm = cmdarray == null ? null : inVm(Arrays.asList(cmdarray));
+        if (inVm != null) {
+            return inVm;
         }
         List<String> exec = cmdarray == null ? null : execNative(Arrays.asList(cmdarray), dir);
         return runtime.exec(exec == null ? cmdarray : exec.toArray(new String[0]), envp, dir);
@@ -161,6 +165,20 @@ public final class ProcessLauncher {
                 + (dir == null ? "" : " (in directory \"" + dir + "\")")
                 + ": error=2, No such file or directory",
                 new IOException("error=2, No such file or directory"));
+    }
+
+    /**
+     * {@code command} started as a process in the app's VM when it runs an Android tool the
+     * host lacks ({@link Logcat}, {@link Getprop}), else null.
+     */
+    private static Process inVm(List<String> command) {
+        if (isLogcat(command)) {
+            return Logcat.start(command.subList(1, command.size()));
+        }
+        if (Getprop.handles(command)) {
+            return Getprop.start(command.subList(1, command.size()));
+        }
+        return null;
     }
 
     /** Whether {@code command} runs Android's {@code logcat}, by name or system path. */

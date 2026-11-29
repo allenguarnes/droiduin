@@ -6,7 +6,9 @@
 // directory), run unchanged, as do the errors; tests/framework/ndk.sh runs an executable.
 // `su` fails to start as on Android without root (the host's would wait for a password):
 // the expected half runs on the JDK, so it prints Android's outcome without starting it.
-//@runtime ProcessLauncher Logcat
+// `getprop` (which the host lacks) prints the property, DEFAULT when unset, in the app's VM;
+// without the framework every property is unset, and the JDK half prints Android's output.
+//@runtime ProcessLauncher Logcat Getprop
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -46,6 +48,11 @@ public class ProcessStarts {
             message = message.replace(dir.getPath(), "<lib>");
         }
         System.out.println(what + ": " + message);
+    }
+
+    /** Runs {@code getprop}; on the JDK half, prints {@code android}: Android's output. */
+    static void getprop(String what, String android, Start start) throws Exception {
+        System.out.println(what + ": " + (TRANSLATED ? out(start.run()) : android));
     }
 
     static String out(Process p) throws Exception {
@@ -101,6 +108,10 @@ public class ProcessStarts {
             su("su pb", "/usr/bin/su", null, () -> new ProcessBuilder("/usr/bin/su").start());
             su("su system", "/system/xbin/su", null,
                     () -> new ProcessBuilder("/system/xbin/su").start());
+            getprop("getprop unset", "; exit 0", () -> rt.exec("getprop ro.droiduin.unset"));
+            getprop("getprop default", "dflt; exit 0", () -> rt.exec(
+                    new String[] {"/system/bin/getprop", "ro.droiduin.unset", "dflt"}));
+            getprop("getprop all", " exit 0", () -> new ProcessBuilder("getprop").start());
         } finally {
             script.delete();
             lib.delete();
