@@ -15,22 +15,38 @@
 //! covers the app) and what [`super::host_local`] knows of the host current after each
 //! change, answers blocking `connect()`s once their connection is made ([`Pending`]), and
 //! follows the prefix's VPN ([`Tunnel`]), showing it as `tun0` while it covers the app.
+//!
+//! It follows the app's network settings in `permissions.toml` ([`Network`]): whether the
+//! app has network access (the INTERNET permission its manifest declares, unless the user
+//! took it away in the hub) and the IP block rules that apply to it, read again whenever the
+//! file changes, so new sockets, connections and sends follow them at once. Taking the
+//! access away also stops the app (the sandbox host does, as for any permission taken back);
+//! giving it back applies to the sockets made from then on.
 
 use std::{
+    ffi::OsStr,
     fs, io,
-    os::fd::{AsRawFd as _, OwnedFd},
+    mem::MaybeUninit,
+    os::{
+        fd::{AsRawFd as _, OwnedFd},
+        unix::ffi::OsStrExt as _,
+    },
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
-use rustix::net::{SendFlags, send as send_now};
+use rustix::{
+    fs::inotify::{self, CreateFlags, WatchFlags},
+    net::{SendFlags, send as send_now},
+};
+use settings::{Permissions, firewall::BlockRule};
 
 use crate::natives::network::{self, netlink::Subscription};
 
 use super::{
-    connect::Pending,
     host_local::{self, HostLocal, Listeners},
     link::{self, HostLink, Mirror},
+    pending::Pending,
     seccomp::{self, Context, Sockets},
     vpn::{Tunnel, config::Config},
 };
@@ -52,8 +68,8 @@ pub(in crate::sandbox) struct Broker {
     listeners: Vec<OwnedFd>,
     questions: Vec<OwnedFd>,
     watches: Vec<OwnedFd>,
-    /// Whether the app holds the INTERNET permission.
-    internet: bool,
+    /// The app's network settings.
+    network: Network,
     local: HostLocal,
     apps: Listeners,
     /// Blocking `connect()`s whose connection is being made.
@@ -62,11 +78,78 @@ pub(in crate::sandbox) struct Broker {
     resolv: PathBuf,
     /// The prefix's VPN, for an app with the INTERNET permission.
     tunnel: Option<Tunnel>,
+    prefix: PathBuf,
+    package: String,
+}
+
+/// The app's network settings, from `permissions.toml`, and a watch on its directory.
+struct Network {
+    /// Whether the app's manifest declares the INTERNET permission.
+    declared: bool,
+    /// Whether it holds it now: declared, and the user left its network access on.
+    internet: bool,
+    /// The IP block rules that apply to it (every app's and its own).
+    blocked: Vec<BlockRule>,
+    path: PathBuf,
+    /// inotify on the file's directory (the file is replaced on each save).
+    watch: Option<OwnedFd>,
+}
+
+impl Network {
+    fn new(declared: bool, prefix: &Path, package: &str) -> Network {
+        let path = settings::permissions_path(prefix);
+        let watch = path.parent().and_then(|dir| {
+            let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).ok()?;
+            let flags = WatchFlags::CLOSE_WRITE | WatchFlags::MOVED_TO;
+            match inotify::add_watch(&fd, dir, flags) {
+                Ok(_) => Some(fd),
+                Err(e) => {
+                    eprintln!("W/droiduin: network settings not followed: {e}");
+                    None
+                }
+            }
+        });
+        let mut network = Network {
+            declared,
+            internet: false,
+            blocked: Vec::new(),
+            path,
+            watch,
+        };
+        network.read(package);
+        network
+    }
+
+    /// Reads the settings of `package` again.
+    fn read(&mut self, package: &str) {
+        let p = Permissions::load(&self.path)
+            .inspect_err(|e| eprintln!("W/droiduin: network settings: {e}"))
+            .unwrap_or_default();
+        self.internet = self.declared && p.network_allowed(package);
+        self.blocked = p.blocked_for(package).copied().collect();
+    }
+
+    /// Drains the watch; whether the settings file changed.
+    fn changed(&self) -> bool {
+        let Some(fd) = &self.watch else {
+            return false;
+        };
+        let name = self.path.file_name().unwrap_or_default();
+        let mut buf = [MaybeUninit::uninit(); 4096];
+        let mut reader = inotify::Reader::new(fd, &mut buf);
+        let mut hit = false;
+        while let Ok(event) = reader.next() {
+            hit |= event
+                .file_name()
+                .is_some_and(|n| OsStr::from_bytes(n.to_bytes()) == name);
+        }
+        hit
+    }
 }
 
 impl Broker {
-    /// A broker for `package` of `prefix`, with the INTERNET permission or not, whose
-    /// resolv.conf is `resolv`, recording apps' listeners in `apps`.
+    /// A broker for `package` of `prefix`, whose manifest declares the INTERNET permission
+    /// or not, whose resolv.conf is `resolv`, recording apps' listeners in `apps`.
     pub(in crate::sandbox) fn new(
         channel: OwnedFd,
         internet: bool,
@@ -75,6 +158,7 @@ impl Broker {
         prefix: &Path,
         package: &str,
     ) -> Broker {
+        let network = Network::new(internet, prefix, package);
         Broker {
             channel: Some(channel),
             sockets: None,
@@ -85,12 +169,17 @@ impl Broker {
             listeners: Vec::new(),
             questions: Vec::new(),
             watches: Vec::new(),
-            internet,
             local: HostLocal::read(),
             apps: Listeners::new(apps),
             pending: Vec::new(),
             resolv,
-            tunnel: internet.then(|| Tunnel::new(prefix, package)).flatten(),
+            tunnel: network
+                .internet
+                .then(|| Tunnel::new(prefix, package))
+                .flatten(),
+            network,
+            prefix: prefix.to_owned(),
+            package: package.to_owned(),
         }
     }
 
@@ -98,6 +187,7 @@ impl Broker {
     pub(in crate::sandbox) fn poll_fds(&self) -> Vec<libc::pollfd> {
         let mut fds: Vec<libc::pollfd> = self.channel.iter().map(pollfd).collect();
         fds.extend(self.changes.as_ref().map(|c| pollfd(c.fd())));
+        fds.extend(self.network.watch.as_ref().map(pollfd));
         fds.extend(self.tunnel.iter().flat_map(Tunnel::poll_fds).map(pollfd));
         fds.extend(self.listeners.iter().map(pollfd));
         fds.extend(self.questions.iter().map(pollfd));
@@ -138,6 +228,12 @@ impl Broker {
             }
             self.settle = Some(Instant::now() + SETTLE);
         }
+        if self.network.watch.is_some()
+            && fds.next().is_some_and(|f| f.revents != 0)
+            && self.network.changed()
+        {
+            self.network_changed();
+        }
         if let Some(tunnel) = &mut self.tunnel {
             let n = tunnel.poll_fds().count();
             let ready: Vec<bool> = fds.by_ref().take(n).map(|f| f.revents != 0).collect();
@@ -162,10 +258,11 @@ impl Broker {
                         &self.listeners[i],
                         &mut Context {
                             sockets,
-                            internet: self.internet,
+                            internet: self.network.internet,
                             local: &self.local,
                             listeners: &mut self.apps,
                             tunnel: self.tunnel.as_ref(),
+                            blocked: &self.network.blocked,
                         },
                     ),
                     None => Err(io::Error::other("no app namespace")),
@@ -206,7 +303,7 @@ impl Broker {
         for (i, p) in pending.into_iter().enumerate() {
             let ready = ready.get(i).copied().unwrap_or(false);
             if ready {
-                p.finish();
+                self.pending.extend(p.ready());
             } else if p.deadline().is_some_and(|d| now >= d) {
                 p.expire();
             } else if p.waiting() {
@@ -252,6 +349,25 @@ impl Broker {
             _ => eprintln!("W/droiduin: network broker: unexpected message"),
         }
         true
+    }
+
+    /// Reads the app's network settings again: the access and rules apply from the next
+    /// socket, connection or send. Access given back follows the prefix's VPN from now on.
+    fn network_changed(&mut self) {
+        let had = self.network.internet;
+        self.network.read(&self.package);
+        if self.network.internet != had {
+            eprintln!(
+                "I/droiduin: network access {}",
+                if self.network.internet { "on" } else { "off" }
+            );
+        }
+        if self.network.internet && self.tunnel.is_none() {
+            self.tunnel = Tunnel::new(&self.prefix, &self.package);
+            if self.sockets.is_some() {
+                self.refresh();
+            }
+        }
     }
 
     /// Sets up the app's namespace from PID 1's sockets in it.

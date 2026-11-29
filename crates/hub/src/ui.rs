@@ -36,11 +36,11 @@ use crate::paths;
 
 gpui_kit_assets::icon_assets!(
     ExtraIcons,
-    [Speech, CircleStop, LayoutList, LayoutGrid, KeyRound]
+    [Speech, CircleStop, LayoutList, LayoutGrid, KeyRound, Wifi]
 );
 
 /// The hub's assets: gpui-component's default icons, plus the few others the hub uses
-/// (`gpui_kit_assets::IconName::{Speech, CircleStop, LayoutList, LayoutGrid, KeyRound}`), so the full
+/// (`gpui_kit_assets::IconName::{Speech, CircleStop, LayoutList, LayoutGrid, KeyRound, Wifi}`), so the full
 /// catalog stays out of the binary.
 pub struct Assets;
 

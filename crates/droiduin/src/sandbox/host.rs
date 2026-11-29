@@ -111,8 +111,11 @@
 //!   after each request and whenever those files change (inotify on the directory), and
 //!   binds in the app dirs of packages the app comes to see (installed, or interacting with
 //!   it) through `run` (`super::attach_package`).
-//! - Watches the permissions: when storage or location stops being Allow, or the folder
-//!   mapping changes while storage is Allow, it signals `run` (SIGUSR1), which ends the app;
+//! - Watches the permissions: when storage or location stops being Allow, the folder
+//!   mapping changes while storage is Allow, or the user takes the app's network access
+//!   away (Android stops an app whose runtime permission is revoked; GrapheneOS's Network
+//!   permission, the model for this switch, is one), it signals `run` (SIGUSR1), which ends
+//!   the app;
 //!   the microphone and camera answers reach the app's PipeWire connections at once.
 
 use std::{
@@ -196,6 +199,8 @@ pub(super) fn spawn(
 #[derive(PartialEq)]
 struct Opened {
     location: bool,
+    /// Network access (the INTERNET permission, when the manifest declares it).
+    network: bool,
     /// The mapped folders, when storage is Allow.
     storage: Option<Vec<(Folder, Option<PathBuf>)>>,
 }
@@ -205,6 +210,7 @@ impl Opened {
         let allowed = |g| p.grant(package, g) == Some(Grant::Allow);
         Opened {
             location: allowed(Group::Location),
+            network: p.network_allowed(package),
             storage: allowed(Group::Storage).then(|| {
                 Folder::ALL
                     .into_iter()
@@ -216,7 +222,9 @@ impl Opened {
 
     /// Whether `now` takes back something this opened.
     fn narrowed_by(&self, now: &Opened) -> bool {
-        (self.location && !now.location) || (self.storage.is_some() && self.storage != now.storage)
+        (self.location && !now.location)
+            || (self.network && !now.network)
+            || (self.storage.is_some() && self.storage != now.storage)
     }
 }
 
@@ -1234,5 +1242,19 @@ mod tests {
         assert!(!launched.narrowed_by(&unmapped));
         p.set_grant("a.b", Group::Storage, Some(Grant::Deny));
         assert!(launched.narrowed_by(&Opened::of(&p, "a.b", &dirs)));
+    }
+
+    #[test]
+    fn taking_network_access_back_narrows() {
+        let dirs = UserDirs::default();
+        let mut p = Permissions::default();
+        let launched = Opened::of(&p, "a.b", &dirs);
+        p.apps.entry("a.b".into()).or_default().network_off = true;
+        let off = Opened::of(&p, "a.b", &dirs);
+        assert!(launched.narrowed_by(&off));
+        // Given back (or block rules changed): the app goes on.
+        assert!(!off.narrowed_by(&launched));
+        p.blocked = settings::firewall::parse_rules("192.0.2.0/24");
+        assert!(!off.narrowed_by(&Opened::of(&p, "a.b", &dirs)));
     }
 }

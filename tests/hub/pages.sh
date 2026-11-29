@@ -98,7 +98,7 @@ EOF
 settings=$root/prefix/data/system/settings.toml
 for theme in light dark; do
     printf '[droiduin]\nnight_mode = "%s"\n' "$theme" > "$settings"
-    for page in apps app:org.example.notes app:com.example.atlas.offline monitor privacy links \
+    for page in apps app:org.example.notes app:com.example.atlas.offline monitor privacy networking links \
         appearance windows speech developer components about; do
         shot "$theme-$(echo "$page" | tr : -)" 1100x700 "$page"
     done

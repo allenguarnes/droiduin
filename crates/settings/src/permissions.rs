@@ -23,6 +23,9 @@
 //! download = "/home/me/Downloads"
 //! music = "none"
 //!
+//! [network]
+//! block = "203.0.113.0/24, 2001:db8::/32 udp"
+//!
 //! [app."com.example.maps"]
 //! declared = "location notifications"
 //! location = "allow"
@@ -39,6 +42,8 @@
 //! open_links = "false"
 //! link_hosts = "example.com,*.example.org"
 //! open_files = "false"
+//! network = "false"
+//! block = "192.0.2.7 tcp 443"
 //! ```
 //!
 //! Permissions are handled per [`Group`], AOSP's runtime permission groups
@@ -47,7 +52,10 @@
 //! manifest declares it. An app's group holds one [`Grant`] once answered; a missing one is
 //! "not asked", and the first request then gets [`NewRequests`]' answer.
 //!
-//! `[storage]` maps the shared folders ([`crate::storage`]); `full_access` turns an app's
+//! `[storage]` maps the shared folders ([`crate::storage`]). `[network]`'s `block` lists the
+//! IP block rules for every app ([`crate::firewall`]); an app's own `block` adds its rules,
+//! and `network = "false"` takes its network access (the effect of Android's INTERNET
+//! permission, which an app declaring it otherwise holds) away. `full_access` turns an app's
 //! sandbox off (no filesystem hiding, no D-Bus filter) from its next launch;
 //! `install_packages` is Android's "install unknown apps" special access
 //! (`REQUEST_INSTALL_PACKAGES`), which lets the app install other packages. `vpn` is the
@@ -92,6 +100,7 @@ use std::{
 
 use crate::device::Identity;
 use crate::documents::DocumentGrant;
+use crate::firewall::{BlockRule, format_rules, parse_rules};
 use crate::heap;
 use crate::storage::{Folder, Mapping};
 use crate::store::{
@@ -431,6 +440,10 @@ pub struct AppPermissions {
     /// "Open supported files": its desktop entry lists the file types it opens. `None`: the
     /// user hasn't chosen (`droiduin` decides).
     pub open_files: Option<bool>,
+    /// Its network access is off: no INTERNET permission, though its manifest declares it.
+    pub network_off: bool,
+    /// Its own IP block rules, besides [`Permissions::blocked`].
+    pub blocked: Vec<BlockRule>,
 }
 
 /// The runtime permissions of one prefix.
@@ -447,6 +460,8 @@ pub struct Permissions {
     pub window_presets: WindowPresets,
     /// Shared folder mappings; a missing folder has the default one.
     pub folders: BTreeMap<Folder, Mapping>,
+    /// The IP block rules of every app.
+    pub blocked: Vec<BlockRule>,
     pub apps: BTreeMap<String, AppPermissions>,
 }
 
@@ -489,6 +504,18 @@ impl Permissions {
     /// Whether the user consented to `package`'s VPN.
     pub fn vpn(&self, package: &str) -> bool {
         self.apps.get(package).is_some_and(|a| a.vpn)
+    }
+
+    /// Whether `package` keeps its network access (the INTERNET permission, when its
+    /// manifest declares it).
+    pub fn network_allowed(&self, package: &str) -> bool {
+        !self.apps.get(package).is_some_and(|a| a.network_off)
+    }
+
+    /// The IP block rules for `package`: every app's, then its own.
+    pub fn blocked_for(&self, package: &str) -> impl Iterator<Item = &BlockRule> {
+        let own = self.apps.get(package).map_or(&[][..], |a| &a.blocked[..]);
+        self.blocked.iter().chain(own)
     }
 
     /// The device identity `package` sees: its own choice, else the default.
@@ -711,6 +738,11 @@ impl Permissions {
                         out.set_folder(f, m);
                     }
                 }
+                Table::Network => {
+                    if key == "block" {
+                        out.blocked = parse_rules(&value);
+                    }
+                }
                 Table::App(package) => {
                     let app = out.apps.entry(package).or_default();
                     if key == "declared" {
@@ -739,6 +771,10 @@ impl Permissions {
                         app.links_off = value == "false";
                     } else if key == "open_files" {
                         app.open_files = Some(value == "true");
+                    } else if key == "network" {
+                        app.network_off = value == "false";
+                    } else if key == "block" {
+                        app.blocked = parse_rules(&value);
                     } else if key == "link_hosts" {
                         app.link_hosts = value
                             .split(',')
@@ -827,6 +863,11 @@ impl Permissions {
                 }
             }
         }
+        if !self.blocked.is_empty() {
+            out.push_str("\n[network]\nblock = ");
+            push_quoted(&mut out, &format_rules(&self.blocked));
+            out.push('\n');
+        }
         for (package, app) in &self.apps {
             if app.declared.is_empty()
                 && app.grants.is_empty()
@@ -843,6 +884,8 @@ impl Permissions {
                 && !app.links_off
                 && app.link_hosts.is_empty()
                 && app.open_files.is_none()
+                && !app.network_off
+                && app.blocked.is_empty()
             {
                 continue;
             }
@@ -889,6 +932,14 @@ impl Permissions {
             }
             if let Some(on) = app.open_files {
                 let _ = writeln!(out, "open_files = \"{on}\"");
+            }
+            if app.network_off {
+                out.push_str("network = \"false\"\n");
+            }
+            if !app.blocked.is_empty() {
+                out.push_str("block = ");
+                push_quoted(&mut out, &format_rules(&app.blocked));
+                out.push('\n');
             }
             for d in &app.documents {
                 push_quoted(&mut out, &d.path.to_string_lossy());
@@ -1099,11 +1150,12 @@ fn read(path: &Path) -> io::Result<String> {
 enum Table {
     Default,
     Storage,
+    Network,
     Presets(PresetKind),
     App(String),
 }
 
-/// `[default]`, `[storage]`, the preset lists' and `[app."<package>"]` entries; other tables
+/// `[default]`, `[storage]`, `[network]`, the preset lists' and `[app."<package>"]` entries; other tables
 /// and bad lines are skipped. A preset list's header comes as an entry with an empty key
 /// (no real key is empty), so an empty list is told from a missing one.
 fn entries(text: &str) -> Vec<(Table, String, String)> {
@@ -1124,6 +1176,7 @@ fn entries(text: &str) -> Vec<(Table, String, String)> {
                 table = match name.trim() {
                     "default" => Some(Table::Default),
                     "storage" => Some(Table::Storage),
+                    "network" => Some(Table::Network),
                     "window_sizes" => Some(Table::Presets(PresetKind::Size)),
                     "window_ratios" => Some(Table::Presets(PresetKind::Ratio)),
                     name => name.strip_prefix("app.").and_then(|pkg| {
@@ -1162,6 +1215,39 @@ fn app_header(out: &mut String, package: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_access_and_block_rules_round_trip() {
+        let mut p = Permissions {
+            blocked: crate::firewall::parse_rules("203.0.113.0/24, 2001:db8::/32 udp"),
+            ..Permissions::default()
+        };
+        assert!(p.network_allowed("org.x"));
+        let app = p.apps.entry("org.x".into()).or_default();
+        app.network_off = true;
+        app.blocked = crate::firewall::parse_rules("192.0.2.7 tcp 443");
+        let text = p.format();
+        assert!(
+            text.contains("\n[network]\nblock = \"203.0.113.0/24, 2001:db8::/32 udp\"\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("network = \"false\"\nblock = \"192.0.2.7 tcp 443\"\n"),
+            "{text}"
+        );
+        let back = Permissions::parse(&text);
+        assert_eq!(back, p);
+        assert!(!back.network_allowed("org.x"));
+        assert!(back.network_allowed("org.y"));
+        let rules: Vec<String> = back.blocked_for("org.x").map(|r| r.to_string()).collect();
+        assert_eq!(
+            rules,
+            ["203.0.113.0/24", "2001:db8::/32 udp", "192.0.2.7 tcp 443"]
+        );
+        assert_eq!(back.blocked_for("org.y").count(), 2);
+        // Nothing set: no table, no app entry.
+        assert!(!Permissions::default().format().contains("[network]"));
+    }
 
     #[test]
     fn round_trips_through_text() {

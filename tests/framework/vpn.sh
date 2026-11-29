@@ -17,6 +17,9 @@
 #  3. A covered client resolves through the VPN's DNS server and search domain, echoes UDP and
 #     connects over TCP through the tunnel; it sees tun0 and a VPN network (TRANSPORT_VPN, no
 #     NOT_VPN). The disallowed client sees none of it.
+#     The user's IP block rules hold inside the tunnel too: with a rule for 10.9.9.7 over
+#     TCP, the covered client's connection fails as no route to the host, and its UDP echo
+#     still goes through.
 #  4. One VPN at a time: the second VPN app's establish revokes the first (onRevoke), and now
 #     covers the client the first one left out.
 #  5. Taking the consent back (the hub's switch) revokes the running VPN; the clients are
@@ -189,6 +192,15 @@ has vpn.log "D/Vpn: answered tcp syn"
 grep -q "^D/Vpn: answered dns echo.vpn.test type 1$" "$work/vpn.log" || fail "no DNS query in the tunnel"
 probe com.example.vpnclient2 client2.log
 uncovered client2.log
+# A block rule for every app, as the hub's Networking page stores it.
+{ cat "$permissions" && printf '\n[network]\nblock = "10.9.9.7 tcp"\n'; } > "$permissions.new"
+mv "$permissions.new" "$permissions"
+probe com.example.vpnclient client-blocked.log covered
+has client-blocked.log "D/Net: udp echo ping"
+grep -q '^D/Net: tcp failed java.net.NoRouteToHostException' "$work/client-blocked.log" ||
+    fail "the block rule did not hold in the tunnel"
+{ cat "$permissions" && printf '\n[network]\nblock = ""\n'; } > "$permissions.new"
+mv "$permissions.new" "$permissions"
 
 # --- 4. one VPN at a time ---------------------------------------------------------------
 start com.example.vpn2 vpn2.log

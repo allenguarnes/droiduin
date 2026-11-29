@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The IP block rule and network access probe of tests/framework/netrules.sh: MainActivity
+     connects to a TCP server and sends a UDP datagram from an unconnected socket over and
+     over, logging each change in how they went. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.netrules">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application android:label="Net rules">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

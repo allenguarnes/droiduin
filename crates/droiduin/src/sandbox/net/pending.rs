@@ -1,0 +1,138 @@
+//! Blocking calls the broker made on an app's socket and answers only once the socket is
+//! writable: a `connect()` whose connection is being made ([`super::connect`]), and a send
+//! that would have blocked ([`super::send`]). The broker serves every process of the app,
+//! so it never blocks in one: it starts the call non-blocking, polls the socket for
+//! `POLLOUT`, and answers then, or at the socket's send timeout (`SO_SNDTIMEO`) as the
+//! kernel's blocking call would.
+
+use std::{
+    os::fd::{AsRawFd as _, OwnedFd},
+    time::{Duration, Instant},
+};
+
+use super::{
+    seccomp::{self, Outcome},
+    send::Send,
+};
+
+/// What a notification gets: its answer now, or once its socket is writable.
+pub(super) enum Step {
+    Done(Outcome),
+    Wait(Pending),
+}
+
+/// What the call does once the socket is writable.
+enum Then {
+    /// Answers with how the connection went.
+    Connected,
+    /// Sends (the rest of) the data.
+    Send(Send),
+}
+
+/// A call waiting for its socket (see the module docs).
+pub(super) struct Pending {
+    listener: OwnedFd,
+    id: u64,
+    socket: OwnedFd,
+    deadline: Option<Instant>,
+    then: Then,
+}
+
+impl Pending {
+    /// A connection being made on `socket` for notification `id`.
+    pub(super) fn connect(listener: &OwnedFd, id: u64, socket: OwnedFd) -> Result<Pending, i32> {
+        Pending::new(listener, id, socket, Then::Connected)
+    }
+
+    /// A send on `socket` that would block.
+    pub(super) fn send(
+        listener: &OwnedFd,
+        id: u64,
+        socket: OwnedFd,
+        send: Send,
+    ) -> Result<Pending, i32> {
+        Pending::new(listener, id, socket, Then::Send(send))
+    }
+
+    fn new(listener: &OwnedFd, id: u64, socket: OwnedFd, then: Then) -> Result<Pending, i32> {
+        Ok(Pending {
+            listener: listener.try_clone().map_err(|_| libc::ENOMEM)?,
+            id,
+            deadline: send_timeout(&socket).map(|t| Instant::now() + t),
+            socket,
+            then,
+        })
+    }
+
+    /// The socket to poll for `POLLOUT`.
+    pub(super) fn socket(&self) -> &OwnedFd {
+        &self.socket
+    }
+
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
+    /// The socket is writable: answers, or (a send with more to go) waits again.
+    pub(super) fn ready(mut self) -> Option<Pending> {
+        let result = match &mut self.then {
+            Then::Connected => {
+                match seccomp::sockopt(&self.socket, libc::SOL_SOCKET, libc::SO_ERROR) {
+                    Some(0) => Ok(Some(0)),
+                    Some(e) => Err(e),
+                    None => Err(libc::EBADF),
+                }
+            }
+            Then::Send(send) => match send.resume(&self.socket) {
+                None => return Some(self),
+                Some(result) => result,
+            },
+        };
+        seccomp::respond(&self.listener, self.id, result);
+        None
+    }
+
+    /// Answers at the send timeout: a connection still in progress, as the kernel says
+    /// then; a send with what went, or `EAGAIN` when nothing did.
+    pub(super) fn expire(self) {
+        let result = match &self.then {
+            Then::Connected => Err(libc::EINPROGRESS),
+            Then::Send(send) => send.timed_out(),
+        };
+        seccomp::respond(&self.listener, self.id, result);
+    }
+
+    /// Whether the waiting thread still waits (not interrupted, alive).
+    pub(super) fn waiting(&self) -> bool {
+        seccomp::valid(&self.listener, self.id)
+    }
+}
+
+/// Whether `socket` blocks (no `O_NONBLOCK` on its open file description, which the app's
+/// descriptor shares).
+pub(super) fn blocking(socket: &OwnedFd) -> bool {
+    // SAFETY: fcntl(2) F_GETFL on a descriptor we own.
+    let flags = unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_GETFL) };
+    flags >= 0 && flags & libc::O_NONBLOCK == 0
+}
+
+/// The socket's `SO_SNDTIMEO` (`None` for none), which bounds a blocking connect or send.
+fn send_timeout(socket: &OwnedFd) -> Option<Duration> {
+    let mut tv = libc::timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
+    let mut len = size_of::<libc::timeval>() as libc::socklen_t;
+    // SAFETY: getsockopt(2) into a timeval of the given size.
+    let r = unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_SNDTIMEO,
+            (&raw mut tv).cast(),
+            &mut len,
+        )
+    };
+    let t = Duration::new(tv.tv_sec.max(0) as u64, tv.tv_usec.max(0) as u32 * 1000);
+    (r == 0 && !t.is_zero()).then_some(t)
+}
