@@ -55,6 +55,8 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/window-sidecar/src/androidx/window/sidecar/{SidecarInterface,SidecarDeviceState,SidecarDisplayFeature,SidecarWindowLayoutInfo}.java  frameworks/base libs/WindowManager/Jetpack/window-sidecar-release.aar
   framework/src/android/net/VpnService.java          frameworks/base core/java/android/net/VpnService.java
   framework/src/android/net/IpPrefix.java            frameworks/base core/java/android/net/IpPrefix.java (packages/modules/Connectivity framework/src/android/net/IpPrefix.java)
+  framework/src/android/net/ProxyInfo.java          packages/modules/Connectivity framework/src/android/net/ProxyInfo.java
+  framework/src/android/net/Proxy.java              frameworks/base core/java/android/net/Proxy.java
   framework/src/android/app/assist/AssistStructure.java  frameworks/base core/java/android/app/assist/AssistStructure.java
   framework/src/android/service/autofill/{Dataset,FillResponse,SaveInfo,Field,Presentations}.java  frameworks/base core/java/android/service/autofill/
   framework/src/droiduin/autofill/FillWindow.java   frameworks/base services/autofill/java/com/android/server/autofill/ui/FillUi.java (adapted)
