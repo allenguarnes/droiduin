@@ -239,7 +239,7 @@ final class OsServices {
                 + context.getSystemService(
                         android.view.contentcapture.ContentCaptureManager.class)
                 + " translation=" + context.getSystemService("translation")
-                + " credential=" + context.getSystemService(Context.CREDENTIAL_SERVICE)
+                + " credential=" + (context.getSystemService(Context.CREDENTIAL_SERVICE) != null)
                 + " captions=" + captions.isEnabled() + "," + captions.getLocale() + ","
                 + captions.getFontScale() + "," + Integer.toHexString(style.foregroundColor)
                 + "," + style.hasWindowColor()
