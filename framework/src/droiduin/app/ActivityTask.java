@@ -606,6 +606,10 @@ public final class ActivityTask {
                 AutofillServices.start(intent, caller, requestCode);
                 return;
             }
+            if (!blocked && n == 1 && droiduin.credentials.CredentialProviders.handles(intent)) {
+                droiduin.credentials.CredentialProviders.start(intent, caller, requestCode);
+                return;
+            }
             // The desktop's browser is no app: its activity is the host's (HostIntents).
             boolean browser = HostBrowser.isActivity(component);
             if (component != null && !browser && !blocked && n == 1

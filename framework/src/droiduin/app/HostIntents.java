@@ -42,9 +42,9 @@ import android.util.Log;
  * session's confirmation ({@code CONFIRM_INSTALL}) for the app's
  * {@code ACTION_MANAGE_UNKNOWN_APP_SOURCES};
  * <li>{@code android.settings.*} ({@code Settings.ACTION_*}) intents open the matching page of
- * the hub ({@code droiduin-hub --page apps|app:<package>|preferences|developer|components|about})
+ * the hub ({@code droiduin-hub --page apps|app:<package>|preferences|developer|components|passwords|about})
  * for what Droiduin owns (apps, their notifications and permissions, Android settings, the
- * WebView component), the
+ * WebView component, credential providers), the
  * desktop's settings app at the matching module for what the desktop owns (Wi-Fi,
  * Bluetooth, display, language, sound, keyboard, power, location: {@code systemsettings} on
  * KDE, {@code gnome-control-center} on GNOME, when installed), and do nothing otherwise.
@@ -240,6 +240,8 @@ public final class HostIntents {
             case "APPLICATION_DEVELOPMENT_SETTINGS" -> "developer";
             case "DEVICE_INFO_SETTINGS" -> "about";
             case "WEBVIEW_SETTINGS" -> "components";
+            // Without a provider's own package (CredentialProviders handles that one).
+            case "CREDENTIAL_PROVIDER" -> "passwords";
             default -> null;
         };
     }

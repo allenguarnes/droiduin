@@ -2,6 +2,8 @@
 //! GrantPermissionsActivity as of Android 12+): a card with an optional icon on top, a
 //! centered message (the app's name in bold), an optional hint under it, and one full-width tonal button per option,
 //! stacked, in the system's Material You colors and night mode. The card is the whole window.
+//! An option with two lines (`title\nsubtitle`) is an entry row, taller and left-aligned, as
+//! the rows of Android 14+'s credential selector (`crate::credential_selector`).
 //!
 //! Everything is in dp; [`draw`] paints at the window's density.
 
@@ -54,6 +56,9 @@ const HINT_SIZE: f32 = 14.0;
 const HINT_GAP: f32 = 8.0;
 const BUTTONS_GAP: f32 = 24.0;
 const BUTTON_H: f32 = 48.0;
+/// An entry row's height ([`Dialog`]'s two-line options).
+const ENTRY_H: f32 = 64.0;
+const SUBTITLE_SIZE: f32 = 13.0;
 const BUTTON_GAP: f32 = 6.0;
 const BUTTON_RADIUS: f32 = 20.0;
 const LABEL_SIZE: f32 = 15.0;
@@ -153,12 +158,17 @@ impl Dialog {
         }
         y += BUTTONS_GAP;
         let mut buttons = Vec::with_capacity(self.options.len());
-        for i in 0..self.options.len() {
+        for (i, option) in self.options.iter().enumerate() {
             if i > 0 {
                 y += BUTTON_GAP;
             }
-            buttons.push(Rect::from_xywh(PAD, y, WIDTH - 2.0 * PAD, BUTTON_H));
-            y += BUTTON_H;
+            let h = if option.contains('\n') {
+                ENTRY_H
+            } else {
+                BUTTON_H
+            };
+            buttons.push(Rect::from_xywh(PAD, y, WIDTH - 2.0 * PAD, h));
+            y += h;
         }
         Layout {
             icon,
@@ -227,6 +237,29 @@ pub(super) fn draw(canvas: &Canvas, dialog: &Dialog, l: &Layout, state: State, d
             ring.set_color(Color::new(c.focus));
             canvas.draw_rrect(shape, &ring);
         }
+        if let Some((title, subtitle)) = label.split_once('\n') {
+            let width = r.width() - 2.0 * PAD;
+            let t = paint::styled(
+                &[(title, Weight::MEDIUM)],
+                LABEL_SIZE,
+                c.on_tonal,
+                width,
+                1,
+                TextAlign::Left,
+            );
+            let s = paint::styled(
+                &[(subtitle, Weight::NORMAL)],
+                SUBTITLE_SIZE,
+                paint::with_alpha(c.on_tonal, 0xb3),
+                width,
+                1,
+                TextAlign::Left,
+            );
+            let top = (r.top + (r.height() - t.height() - s.height()) / 2.0).round();
+            t.paint(canvas, (r.left + PAD, top));
+            s.paint(canvas, (r.left + PAD, top + t.height()));
+            continue;
+        }
         let p = paint::styled(
             &[(label, Weight::MEDIUM)],
             LABEL_SIZE,
@@ -277,6 +310,15 @@ mod tests {
         assert_eq!(l.hit((b.center_x(), b.center_y())), Some(1));
         assert_eq!(l.hit((2.0, 2.0)), None);
         assert_eq!(l.hit((b.center_x(), b.bottom + BUTTON_GAP / 2.0)), None);
+    }
+
+    #[test]
+    fn two_line_options_are_taller_entry_rows() {
+        let d = dialog(&["alice\nPassword · Vault", "Cancel"]);
+        let l = d.layout();
+        assert_eq!(l.buttons[0].height(), ENTRY_H);
+        assert_eq!(l.buttons[1].height(), BUTTON_H);
+        assert_eq!(l.buttons[1].top - l.buttons[0].bottom, BUTTON_GAP);
     }
 
     #[test]

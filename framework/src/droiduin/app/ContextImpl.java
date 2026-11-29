@@ -930,6 +930,8 @@ public final class ContextImpl extends Context {
                 c -> android.os.UserManager.get());
         service(AUTOFILL_SERVICE, android.view.autofill.AutofillManager.class, false,
                 c -> android.view.autofill.AutofillManager.get());
+        service(CREDENTIAL_SERVICE, android.credentials.CredentialManager.class, true,
+                c -> new android.credentials.CredentialManager(c.mOuterContext));
         service(INPUT_METHOD_SERVICE, android.view.inputmethod.InputMethodManager.class, false,
                 c -> android.view.inputmethod.InputMethodManager.get());
         service(MEDIA_METRICS_SERVICE, android.media.metrics.MediaMetricsManager.class, false,

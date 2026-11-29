@@ -1143,7 +1143,7 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
             FEATURE_BLUETOOTH,
             FEATURE_SCREEN_LANDSCAPE, FEATURE_AUDIO_OUTPUT, FEATURE_LOCATION,
             FEATURE_LOCATION_NETWORK, FEATURE_LOCATION_GPS, FEATURE_WIFI, FEATURE_ETHERNET,
-            FEATURE_MICROPHONE);
+            FEATURE_MICROPHONE, FEATURE_CREDENTIALS);
 
     @Override
     public boolean hasSystemFeature(String p0) {

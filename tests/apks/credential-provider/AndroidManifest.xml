@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The fixture credential provider of tests/framework/credentials.sh ("Fixture Keys"):
+     fixed password entries (bob's behind its own unlock screen), a passkey entry with a fake
+     assertion, an unlock action whose activity returns carol, and a passkey create entry; its
+     launcher activity asks to be enabled. Entries are built as androidx.credentials builds
+     them (its slice hints). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.credentials.provider">
+    <application android:label="@string/app_name">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".EntryActivity" android:exported="false" />
+        <service android:name=".KeysService" android:exported="true"
+            android:permission="android.permission.BIND_CREDENTIAL_PROVIDER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.credentials.CredentialProviderService" />
+            </intent-filter>
+            <meta-data android:name="android.credentials.provider"
+                android:resource="@xml/provider" />
+        </service>
+    </application>
+</manifest>

@@ -122,6 +122,9 @@ pub(crate) const DENSITY_FACTOR: (Namespace, &str) = (Namespace::Droiduin, "dens
 const DETAILED_LOGS: (Namespace, &str) = (Namespace::Droiduin, "detailed_logs");
 const FULL_LOGS_UNTIL: (Namespace, &str) = (Namespace::Droiduin, "full_logs_until");
 const AUTOFILL_SERVICE: (Namespace, &str) = (Namespace::Secure, "autofill_service");
+const CREDENTIAL_SERVICE: (Namespace, &str) = (Namespace::Secure, "credential_service");
+const CREDENTIAL_SERVICE_PRIMARY: (Namespace, &str) =
+    (Namespace::Secure, "credential_service_primary");
 const TTS_ENGINE: (Namespace, &str) = (Namespace::Droiduin, "tts_engine");
 const TTS_RATE: (Namespace, &str) = (Namespace::Droiduin, "tts_rate");
 const TTS_PITCH: (Namespace, &str) = (Namespace::Droiduin, "tts_pitch");
@@ -351,11 +354,73 @@ impl Store {
     /// Sets the autofill service to `class` of `package` (a class starting with `.` is in the
     /// package), or none.
     pub fn set_autofill_service(&mut self, service: Option<(&str, &str)>) {
-        let value = service.map(|(package, class)| match class.strip_prefix('.') {
-            Some(rest) => format!("{package}/{package}.{rest}"),
-            None => format!("{package}/{class}"),
-        });
-        self.set_or_remove(AUTOFILL_SERVICE, value);
+        self.set_or_remove(AUTOFILL_SERVICE, service.map(flatten));
+    }
+
+    /// The credential providers the user enabled (Android 14+'s "Passwords, passkeys &
+    /// accounts"), primary first: `secure.credential_service_primary` and
+    /// `secure.credential_service` (Android's `Settings.Secure` keys: flattened components
+    /// separated by `:`), without repeats; none by default. Only the hub and Droiduin's own
+    /// confirmation write them.
+    pub fn credential_providers(&self) -> Vec<(&str, &str)> {
+        let mut out: Vec<(&str, &str)> = Vec::new();
+        for key in [CREDENTIAL_SERVICE_PRIMARY, CREDENTIAL_SERVICE] {
+            for c in self.get(key.0, key.1).unwrap_or("").split(':') {
+                if let Some((p, class)) = c.trim().split_once('/')
+                    && !p.is_empty()
+                    && !class.is_empty()
+                    && !out.contains(&(p, class))
+                {
+                    out.push((p, class));
+                }
+            }
+        }
+        out
+    }
+
+    /// The primary credential provider (`secure.credential_service_primary`), if any.
+    pub fn credential_primary(&self) -> Option<(&str, &str)> {
+        let (p, c) = self
+            .get(CREDENTIAL_SERVICE_PRIMARY.0, CREDENTIAL_SERVICE_PRIMARY.1)?
+            .split(':')
+            .next()?
+            .trim()
+            .split_once('/')?;
+        (!p.is_empty() && !c.is_empty()).then_some((p, c))
+    }
+
+    /// Enables or disables provider `class` of `package` (a class starting with `.` is in
+    /// the package); disabling the primary leaves no primary.
+    pub fn set_credential_provider(&mut self, (package, class): (&str, &str), enabled: bool) {
+        let me = flatten((package, class));
+        let mut list: Vec<String> = self
+            .get(CREDENTIAL_SERVICE.0, CREDENTIAL_SERVICE.1)
+            .unwrap_or("")
+            .split(':')
+            .map(str::trim)
+            .filter(|c| !c.is_empty() && *c != me)
+            .map(str::to_owned)
+            .collect();
+        if enabled {
+            list.push(me.clone());
+        } else if self
+            .get(CREDENTIAL_SERVICE_PRIMARY.0, CREDENTIAL_SERVICE_PRIMARY.1)
+            .is_some_and(|p| p.trim() == me)
+        {
+            self.set_or_remove(CREDENTIAL_SERVICE_PRIMARY, None);
+        }
+        self.set_or_remove(
+            CREDENTIAL_SERVICE,
+            (!list.is_empty()).then(|| list.join(":")),
+        );
+    }
+
+    /// Makes `provider` the primary credential provider (enabled too), or none.
+    pub fn set_credential_primary(&mut self, provider: Option<(&str, &str)>) {
+        if let Some(p) = provider {
+            self.set_credential_provider(p, true);
+        }
+        self.set_or_remove(CREDENTIAL_SERVICE_PRIMARY, provider.map(flatten));
     }
 
     /// `droiduin.tts_engine`: the id of the user's text-to-speech engine (`speechd`, ...);
@@ -516,6 +581,15 @@ pub(crate) fn parse_hex_color(v: &str) -> Option<u32> {
         .flatten()
 }
 
+/// `<package>/<class>`, a class starting with `.` completed with the package (Android's
+/// `ComponentName.flattenToString`).
+fn flatten((package, class): (&str, &str)) -> String {
+    match class.strip_prefix('.') {
+        Some(rest) => format!("{package}/{package}.{rest}"),
+        None => format!("{package}/{class}"),
+    }
+}
+
 fn parse_float(v: &str) -> Option<f32> {
     v.parse::<f32>().ok().filter(|f| f.is_finite())
 }
@@ -627,6 +701,33 @@ pub(crate) fn push_quoted(out: &mut String, s: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credential_providers_are_enabled_with_one_primary() {
+        let mut store = Store::default();
+        assert!(store.credential_providers().is_empty());
+        store.set_credential_provider(("com.v", ".Keys"), true);
+        store.set_credential_provider(("com.w", "com.w.P"), true);
+        assert_eq!(
+            store.get(Namespace::Secure, "credential_service"),
+            Some("com.v/com.v.Keys:com.w/com.w.P")
+        );
+        store.set_credential_primary(Some(("com.w", "com.w.P")));
+        assert_eq!(store.credential_primary(), Some(("com.w", "com.w.P")));
+        // The primary first, once.
+        assert_eq!(
+            store.credential_providers(),
+            [("com.w", "com.w.P"), ("com.v", "com.v.Keys")]
+        );
+        store.set_credential_provider(("com.w", "com.w.P"), false);
+        assert_eq!(store.credential_primary(), None);
+        assert_eq!(store.credential_providers(), [("com.v", "com.v.Keys")]);
+        store.set_credential_provider(("com.v", "com.v.Keys"), false);
+        assert_eq!(store.get(Namespace::Secure, "credential_service"), None);
+        // Something else in the key: no provider.
+        store.set(Namespace::Secure, "credential_service", "garbage::/x");
+        assert!(store.credential_providers().is_empty());
+    }
 
     #[test]
     fn autofill_service_is_a_flattened_component() {

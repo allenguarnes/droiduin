@@ -662,6 +662,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private boolean mAutofillEnterOnLayout;
     private static android.graphics.drawable.Drawable sAutofilledHighlight;
     private int mAutofillViewId = NO_ID;
+    /** Android 14+'s credential field ({@link #setIsCredential}) and its pending request. */
+    private boolean mIsCredential;
+    private android.credentials.GetCredentialRequest mPendingCredentialRequest;
+    private android.os.OutcomeReceiver<android.credentials.GetCredentialResponse,
+            android.credentials.GetCredentialException> mPendingCredentialCallback;
     private int mImportantForContentCapture = IMPORTANT_FOR_CONTENT_CAPTURE_AUTO;
     private int mScrollCaptureHint = SCROLL_CAPTURE_HINT_AUTO;
     private static int sLastAutofillId = Integer.MAX_VALUE / 2; // AOSP LAST_APP_AUTOFILL_ID
@@ -4953,7 +4958,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         invalidate();
     }
     public void clearPendingCredentialRequest() {
-        throw new droiduin.NotImplemented("android.view.View#clearPendingCredentialRequest()");
+        mPendingCredentialRequest = null;
+        mPendingCredentialCallback = null;
     }
     public void clearViewTranslationCallback() {
         mViewTranslationCallback = null;
@@ -5642,10 +5648,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return ViewAccessibility.parentForAccessibility(this);
     }
     public final android.os.OutcomeReceiver<android.credentials.GetCredentialResponse, android.credentials.GetCredentialException> getPendingCredentialCallback() {
-        throw new droiduin.NotImplemented("android.view.View#getPendingCredentialCallback()");
+        return mPendingCredentialCallback;
     }
     public final android.credentials.GetCredentialRequest getPendingCredentialRequest() {
-        throw new droiduin.NotImplemented("android.view.View#getPendingCredentialRequest()");
+        return mPendingCredentialRequest;
     }
     public float getPivotX() {
         return mPivotExplicit ? mPivotX : (mRight - mLeft) / 2f;
@@ -5866,7 +5872,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mContentSensitivity == CONTENT_SENSITIVITY_SENSITIVE;
     }
     public boolean isCredential() {
-        throw new droiduin.NotImplemented("android.view.View#isCredential()");
+        return mIsCredential;
     }
     /** Invalidated (or laid out again) since it last drew. */
     /** AOSP: invalidated (or a descendant was) and not drawn since. */
@@ -6931,7 +6937,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         mImportantForContentCapture = mode;
     }
     public void setIsCredential(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#setIsCredential(boolean)");
+        mIsCredential = p0;
     }
     public void setIsHandwritingDelegate(boolean p0) {
         handwriting().isDelegate = p0;
@@ -7121,8 +7127,31 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
         mOverScrollMode = p0;
     }
+    /**
+     * Kept as AOSP keeps it, each option's candidate query data naming this view's autofill
+     * id ({@code CredentialProviderService.EXTRA_AUTOFILL_ID}). Droiduin's autofill doesn't
+     * offer Credential Manager entries for the field yet: the request is never sent and the
+     * callback never called.
+     */
     public void setPendingCredentialRequest(android.credentials.GetCredentialRequest p0, android.os.OutcomeReceiver<android.credentials.GetCredentialResponse, android.credentials.GetCredentialException> p1) {
-        throw new droiduin.NotImplemented("android.view.View#setPendingCredentialRequest(android.credentials.GetCredentialRequest,android.os.OutcomeReceiver)");
+        java.util.Objects.requireNonNull(p0, "request must not be null");
+        java.util.Objects.requireNonNull(p1, "callback must not be null");
+        android.view.autofill.AutofillId id = getAutofillId();
+        for (android.credentials.CredentialOption option : p0.getCredentialOptions()) {
+            android.os.Bundle query = option.getCandidateQueryData();
+            java.util.ArrayList<android.view.autofill.AutofillId> ids = query.getParcelableArrayList(
+                    "android.service.credentials.extra.AUTOFILL_ID",
+                    android.view.autofill.AutofillId.class);
+            if (ids == null) {
+                ids = new java.util.ArrayList<>();
+            }
+            if (id != null && !ids.contains(id)) {
+                ids.add(id);
+            }
+            query.putParcelableArrayList("android.service.credentials.extra.AUTOFILL_ID", ids);
+        }
+        mPendingCredentialRequest = p0;
+        mPendingCredentialCallback = p1;
     }
     public void setPivotX(float p0) {
         mPivotX = p0;

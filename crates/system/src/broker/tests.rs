@@ -929,19 +929,38 @@ fn unbind(b: &mut Broker, client: &App, cookie: u64) -> i32 {
 fn an_autofill_service_nobody_chose_is_bound_by_none() {
     // Only the system holds BIND_AUTOFILL_SERVICE: an app binds the service only while it is
     // the one the user chose (the end-to-end test, tests/framework/autofill.sh, binds one).
-    let mut fill = exported(system::index::Kind::Service, "com.p.Fill");
-    fill.permission = Some(system::index::BIND_AUTOFILL_SERVICE.into());
-    let (mut b, host, client) = host_and_client(fill);
+    assert_system_bound_refused(
+        system::index::BIND_AUTOFILL_SERVICE,
+        system::index::AUTOFILL_SERVICE_ACTION,
+    );
+}
+
+#[test]
+fn a_credential_provider_nobody_enabled_is_bound_by_none() {
+    // As autofill: an app binds a credential provider only while the user has it enabled
+    // (tests/framework/credentials.sh binds one).
+    assert_system_bound_refused(
+        system::index::BIND_CREDENTIAL_PROVIDER_SERVICE,
+        system::index::CREDENTIAL_PROVIDER_ACTION,
+    );
+}
+
+/// Binding com.p's exported service guarded by `permission` with `action`, which no store
+/// chose, is denied, and the service's process hears nothing.
+fn assert_system_bound_refused(permission: &str, action: &str) {
+    let mut service = exported(system::index::Kind::Service, "com.p.S");
+    service.permission = Some(permission.into());
+    let (mut b, host, client) = host_and_client(service);
     let data = Data::default()
         .int(0)
         .int(1)
-        .string(Some(system::index::AUTOFILL_SERVICE_ACTION))
+        .string(Some(action))
         .string(None)
         .string(None)
         .string(None)
         .string(None)
         .string(Some("com.p"))
-        .string(Some("com.p.Fill"))
+        .string(Some("com.p.S"))
         .int(0)
         .int(0)
         .int(-1);

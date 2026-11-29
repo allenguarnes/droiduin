@@ -149,7 +149,7 @@ impl Page {
             Page::Apps => "Apps",
             Page::Monitor => "Monitor",
             Page::Privacy => "Privacy",
-            Page::Passwords => "Passwords & autofill",
+            Page::Passwords => "Passwords & passkeys",
             Page::Networking => "Networking",
             Page::Links => "Links",
             Page::Appearance => "Appearance",
