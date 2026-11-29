@@ -154,7 +154,7 @@ run_hub() {
 }
 
 # Coordinates: the sidebar items sit 36 px apart from Apps at y=74 (Monitor 110, Privacy
-# 146, Passwords & autofill 182, Links 218, Appearance 254, Speech 326, Developer 362, About
+# 146, Passwords & passkeys 182, Links 218, Appearance 254, Speech 326, Developer 362, About
 # 470). Page content is a
 # column 696 px wide from x=329, controls at its right edge (x≈1008). The first
 # app row is centered at y=240; One (an add-on: no desktop entry in this prefix)

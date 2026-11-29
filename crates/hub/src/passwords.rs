@@ -1,13 +1,20 @@
-//! The Passwords & autofill page: which installed app's autofill service fills the other
-//! apps' sign-in forms (Android's Settings > Passwords & autofill > Autofill service), or
-//! none (the default). One service serves every app, as on Android; it is Settings.Secure
-//! `autofill_service` in the prefix's settings store ([`settings::Store::autofill_service`]),
-//! which apps read and never write. A password manager may also ask for it from its own
-//! screens; Droiduin then confirms with the user outside the app.
+//! The Passwords & passkeys page, Android 14+'s Settings > Passwords, passkeys & accounts:
+//! - which installed app's autofill service fills the other apps' sign-in forms (Autofill
+//!   service), or none (the default). One service serves every app, as on Android; it is
+//!   Settings.Secure `autofill_service` in the prefix's settings store
+//!   ([`settings::Store::autofill_service`]);
+//! - which installed apps' credential providers answer Credential Manager (passwords and
+//!   passkeys): any number enabled, one of them the primary, none by default
+//!   (`credential_service` and `credential_service_primary`,
+//!   [`settings::Store::credential_providers`]).
+//!
+//! Apps read these settings and never write them. A password manager may also ask from its
+//! own screens; Droiduin then confirms with the user outside the app.
 //!
 //! The services offered are the installed apps' services Android would list
-//! ([`system::index::Index::autofill_services`]): guarded by `BIND_AUTOFILL_SERVICE`, taking
-//! the `android.service.autofill.AutofillService` action.
+//! ([`system::index::Index::autofill_services`], [`system::index::Index::credential_providers`]):
+//! guarded by `BIND_AUTOFILL_SERVICE` or `BIND_CREDENTIAL_PROVIDER_SERVICE`, taking the
+//! service's action.
 
 use gpui::{
     Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window,
@@ -16,6 +23,8 @@ use gpui::{
 use gpui_component::{
     IconName, Selectable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
+    h_flex,
+    switch::Switch,
     v_flex,
 };
 use prefix::{Prefix, packages::Package};
@@ -30,13 +39,19 @@ struct Service {
     class: String,
 }
 
-/// The autofill services of `packages`, in list order, from each app's component index
-/// (`index` reads one app's).
-fn services(packages: &[Package], index: impl Fn(&str) -> system::index::Index) -> Vec<Service> {
+/// The services of `packages` that `find` picks from each app's component index (autofill
+/// services or credential providers), in list order (`index` reads one app's).
+fn services(
+    packages: &[Package],
+    index: impl Fn(&str) -> system::index::Index,
+    find: for<'a> fn(
+        &'a system::index::Index,
+    ) -> Box<dyn Iterator<Item = &'a system::index::Component> + 'a>,
+) -> Vec<Service> {
     let mut out = Vec::new();
     for p in packages {
         let index = index(&p.name);
-        for c in index.autofill_services() {
+        for c in find(&index) {
             out.push(Service {
                 package: p.name.clone(),
                 label: p.label.clone(),
@@ -51,37 +66,95 @@ pub struct PasswordsPage {
     prefix: Prefix,
 }
 
+fn autofill_services(
+    i: &system::index::Index,
+) -> Box<dyn Iterator<Item = &system::index::Component> + '_> {
+    Box::new(i.autofill_services())
+}
+
+fn credential_providers(
+    i: &system::index::Index,
+) -> Box<dyn Iterator<Item = &system::index::Component> + '_> {
+    Box::new(i.credential_providers())
+}
+
 impl PasswordsPage {
     pub fn new(prefix: Prefix) -> PasswordsPage {
         PasswordsPage { prefix }
     }
-
-    /// The chosen service, as (package, class).
-    fn chosen(&self) -> Option<(String, String)> {
-        settings::Store::load(&settings::store_path(&self.prefix.root))
-            .ok()
-            .and_then(|s| {
-                s.autofill_service()
-                    .map(|(p, c)| (p.to_owned(), c.to_owned()))
-            })
-    }
 }
 
-/// Makes `service` the autofill service (`None`: no autofill), loading the store first so
-/// what changed meanwhile stays.
-fn choose(prefix: &Prefix, service: Option<(&str, &str)>) {
+/// Changes the settings store with `edit`, loading it first so what changed meanwhile stays;
+/// logs `what`.
+fn save(prefix: &Prefix, what: &str, edit: impl FnOnce(&mut settings::Store)) {
     let path = settings::store_path(&prefix.root);
     let saved = settings::Store::load(&path).and_then(|mut store| {
-        store.set_autofill_service(service);
+        edit(&mut store);
         store.save(&path)
     });
     match saved {
-        Ok(()) => eprintln!(
-            "hub: autofill service {}",
-            service.map_or_else(|| "none".to_owned(), |(p, c)| format!("{p}/{c}"))
-        ),
-        Err(e) => eprintln!("hub: setting the autofill service failed: {e}"),
+        Ok(()) => eprintln!("hub: {what}"),
+        Err(e) => eprintln!("hub: saving the settings failed ({what}): {e}"),
     }
+}
+
+/// Makes `service` the autofill service (`None`: no autofill).
+fn choose(prefix: &Prefix, service: Option<(&str, &str)>) {
+    let what = format!(
+        "autofill service {}",
+        service.map_or_else(|| "none".to_owned(), |(p, c)| format!("{p}/{c}"))
+    );
+    save(prefix, &what, |s| s.set_autofill_service(service));
+}
+
+/// The switch enabling credential provider `s`, and its Primary button: "Primary"
+/// (selected) for the primary, else "Make primary".
+fn provider_controls(
+    prefix: &Prefix,
+    s: &Service,
+    enabled: bool,
+    primary: bool,
+) -> impl IntoElement {
+    let id = format!("{}-{}", s.package, s.class);
+    let (p1, c1) = (s.package.clone(), s.class.clone());
+    let toggle_prefix = prefix.clone();
+    let toggle = Switch::new(SharedString::from(format!("credential-on-{id}")))
+        .checked(enabled)
+        .accessibility_label(SharedString::from(format!("Use {}", s.label)))
+        .on_click(move |on: &bool, window: &mut Window, _| {
+            let on = *on;
+            save(
+                &toggle_prefix,
+                &format!(
+                    "credential provider {p1}/{c1} {}",
+                    if on { "on" } else { "off" }
+                ),
+                |st| st.set_credential_provider((&p1, &c1), on),
+            );
+            window.refresh();
+        });
+    let button = Button::new(SharedString::from(format!("credential-primary-{id}"))).small();
+    let button = if primary {
+        button
+            .label("Primary")
+            .icon(IconName::Check)
+            .primary()
+            .selected(true)
+    } else {
+        let (prefix, p2, c2) = (prefix.clone(), s.package.clone(), s.class.clone());
+        button
+            .label("Make primary")
+            .outline()
+            .on_click(move |_, window, _| {
+                save(
+                    &prefix,
+                    &format!("primary credential provider {p2}/{c2}"),
+                    |st| st.set_credential_primary(Some((&p2, &c2))),
+                );
+                window.refresh();
+            })
+    };
+    h_flex().gap_2().items_center().child(button).child(toggle)
 }
 
 /// "In use" (selected) for the chosen option, else "Use", which chooses it.
@@ -113,10 +186,27 @@ impl Render for PasswordsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Read on each render (renders follow clicks and page switches), as the Links page.
         let packages = prefix::packages::read(&self.prefix.packages_list()).unwrap_or_default();
-        let found = services(&packages, |p| {
-            system::index::Index::read(&self.prefix.app_dir(p))
-        });
-        let chosen = self.chosen();
+        let index = |p: &str| system::index::Index::read(&self.prefix.app_dir(p));
+        let found = services(&packages, index, autofill_services);
+        let providers = services(&packages, index, credential_providers);
+        let store = settings::Store::load(&settings::store_path(&self.prefix.root)).ok();
+        let chosen = store
+            .as_ref()
+            .and_then(|s| s.autofill_service())
+            .map(|(p, c)| (p.to_owned(), c.to_owned()));
+        let enabled: Vec<(String, String)> = store
+            .as_ref()
+            .map(|s| {
+                s.credential_providers()
+                    .into_iter()
+                    .map(|(p, c)| (p.to_owned(), c.to_owned()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let primary = store
+            .as_ref()
+            .and_then(|s| s.credential_primary())
+            .map(|(p, c)| (p.to_owned(), c.to_owned()));
         let none = Row::new("None")
             .description("Apps fill nothing in for you.")
             .control(use_button(
@@ -139,29 +229,54 @@ impl Render for PasswordsPage {
                     Some((s.package.clone(), s.class.clone())),
                 ))
         });
+        let provider_rows = providers.iter().map(|s| {
+            let key = (s.package.clone(), s.class.clone());
+            let on = enabled.contains(&key);
+            let is_primary = primary.as_ref() == Some(&key);
+            Row::new(s.label.clone())
+                .leading(AppIcon::new(&s.package, &s.label, 32.))
+                .description(s.package.clone())
+                .control(provider_controls(&self.prefix, s, on, is_primary))
+        });
         let empty = found.is_empty();
-        Page::new("passwords-page", "Passwords & autofill")
+        let no_providers = providers.is_empty();
+        Page::new("passwords-page", "Passwords & passkeys")
             .description(
-                "The autofill service fills your saved usernames and passwords into the \
-                 other apps' sign-in forms, and offers to save new ones. It sees what is on \
-                 screen in the form you fill, while you fill it, never in Droiduin's own \
-                 windows. One service serves every app; password managers can also ask for \
-                 it, and Droiduin asks you first.",
+                "Password managers fill your saved usernames and passwords into the other \
+                 apps' sign-in forms (the autofill service), and give apps your passwords \
+                 and passkeys when they ask Android's Credential Manager (the providers you \
+                 turn on). They see only the form you fill or the app that asks, never \
+                 Droiduin's own windows. Password managers can also ask from their own \
+                 screens, and Droiduin asks you first.",
             )
             .child(
-                v_flex().gap_4().child(
-                    Card::new()
-                        .header("Autofill service", None)
-                        .child(none)
-                        .children(rows)
-                        .when(empty, |c| {
-                            c.child(ui::empty(
-                                IconName::Info,
-                                "No installed app offers an autofill service.",
-                                cx,
-                            ))
-                        }),
-                ),
+                v_flex()
+                    .gap_4()
+                    .child(
+                        Card::new()
+                            .header("Autofill service", None)
+                            .child(none)
+                            .children(rows)
+                            .when(empty, |c| {
+                                c.child(ui::empty(
+                                    IconName::Info,
+                                    "No installed app offers an autofill service.",
+                                    cx,
+                                ))
+                            }),
+                    )
+                    .child(
+                        Card::new()
+                            .header("Passwords, passkeys & accounts", None)
+                            .children(provider_rows)
+                            .when(no_providers, |c| {
+                                c.child(ui::empty(
+                                    IconName::Info,
+                                    "No installed app offers passwords or passkeys to other apps.",
+                                    cx,
+                                ))
+                            }),
+                    ),
             )
     }
 }
@@ -193,10 +308,14 @@ mod tests {
             filter\t0\n\
             action\tandroid.service.autofill.AutofillService\n";
         let packages = [package("com.v"), package("com.w")];
-        let got = services(&packages, |p| match p {
-            "com.v" => system::index::Index::parse(vault).unwrap(),
-            _ => system::index::Index::parse("droiduin-components 5\n").unwrap(),
-        });
+        let got = services(
+            &packages,
+            |p| match p {
+                "com.v" => system::index::Index::parse(vault).unwrap(),
+                _ => system::index::Index::parse("droiduin-components 5\n").unwrap(),
+            },
+            autofill_services,
+        );
         assert_eq!(
             got,
             [Service {
@@ -205,5 +324,23 @@ mod tests {
                 class: "com.v.Fill".into(),
             }]
         );
+    }
+
+    #[test]
+    fn providers_are_the_apps_credential_providers() {
+        let keys = "droiduin-components 5\n\
+            service\tcom.k.Keys\t3\tandroid.permission.BIND_CREDENTIAL_PROVIDER_SERVICE\tcom.k\n\
+            filter\t0\n\
+            action\tandroid.service.credentials.CredentialProviderService\n\
+            service\tcom.k.Fill\t3\tandroid.permission.BIND_AUTOFILL_SERVICE\tcom.k\n\
+            filter\t0\n\
+            action\tandroid.service.autofill.AutofillService\n";
+        let got = services(
+            &[package("com.k")],
+            |_| system::index::Index::parse(keys).unwrap(),
+            credential_providers,
+        );
+        let classes: Vec<&str> = got.iter().map(|s| s.class.as_str()).collect();
+        assert_eq!(classes, ["com.k.Keys"]);
     }
 }
