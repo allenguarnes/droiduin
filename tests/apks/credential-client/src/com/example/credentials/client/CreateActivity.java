@@ -15,6 +15,8 @@ public class CreateActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         Bundle data = new Bundle();
+        data.putString("androidx.credentials.BUNDLE_KEY_SUBTYPE",
+                "androidx.credentials.BUNDLE_VALUE_SUBTYPE_CREATE_PUBLIC_KEY_CREDENTIAL_REQUEST");
         data.putString("androidx.credentials.BUNDLE_KEY_REQUEST_JSON",
                 "{\"challenge\":\"bmV3\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"name\":\"alice@example\"}}");
         Bundle query = new Bundle(data);

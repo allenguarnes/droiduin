@@ -194,12 +194,12 @@ public final class ProviderHost extends Binder {
                 s.signal, new OutcomeReceiver<Void, ClearCredentialStateException>() {
                     @Override
                     public void onResult(Void result) {
-                        s.call(Wire.CLEARED, p -> {});
+                        s.answer(() -> s.call(Wire.CLEARED, p -> {}));
                     }
 
                     @Override
                     public void onError(ClearCredentialStateException e) {
-                        s.failed(e.getType(), e.getMessage());
+                        s.answer(() -> s.failed(e.getType(), e.getMessage()));
                     }
                 });
     }
@@ -265,6 +265,8 @@ public final class ProviderHost extends Binder {
         CreateCredentialRequest create;
         List<Selection.Entry> entries = new ArrayList<>();
         String token;
+        /** The provider answered the begin request: AOSP takes its first answer only. */
+        private boolean mAnswered;
         boolean ended;
 
         Session(int kind, IBinder callback, int id, String caller) {
@@ -305,12 +307,12 @@ public final class ProviderHost extends Binder {
                     new OutcomeReceiver<BeginGetCredentialResponse, GetCredentialException>() {
                         @Override
                         public void onResult(BeginGetCredentialResponse r) {
-                            entries(Selection.of(r, label()));
+                            answer(() -> entries(Selection.of(r, label())));
                         }
 
                         @Override
                         public void onError(GetCredentialException e) {
-                            failed(e.getType(), e.getMessage());
+                            answer(() -> failed(e.getType(), e.getMessage()));
                         }
                     });
         }
@@ -339,14 +341,29 @@ public final class ProviderHost extends Binder {
                             CreateCredentialException>() {
                         @Override
                         public void onResult(BeginCreateCredentialResponse r) {
-                            entries(Selection.of(r, label()));
+                            answer(() -> entries(Selection.of(r, label())));
                         }
 
                         @Override
                         public void onError(CreateCredentialException e) {
-                            failed(e.getType(), e.getMessage());
+                            answer(() -> failed(e.getType(), e.getMessage()));
                         }
                     });
+        }
+
+        /**
+         * Runs the provider's answer {@code r} on the main thread (providers answer from any
+         * thread), unless it answered before.
+         */
+        void answer(Runnable r) {
+            mMain.post(() -> {
+                if (!mAnswered) {
+                    mAnswered = true;
+                    r.run();
+                } else {
+                    Log.w(TAG, "Ignoring the provider's second answer to one request");
+                }
+            });
         }
 
         /** The entries for the selector: written, and their counts sent to the app. */

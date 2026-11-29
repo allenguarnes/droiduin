@@ -16,8 +16,9 @@ import android.util.Log;
 import android.widget.TextView;
 
 /**
- * Asks for a password or a passkey (both options in one request, as androidx's
- * GetPasswordOption and GetPublicKeyCredentialOption put them), again after each answer, until
+ * Asks for a password or a passkey (both options in one request, with the bundle keys
+ * androidx's GetPasswordOption and GetPublicKeyCredentialOption write, so androidx-based
+ * providers read them back), again after each answer, until
  * an error ends it (the user cancelling, no credential) or {@link #MAX} answers came.
  */
 public class GetActivity extends Activity {
@@ -40,6 +41,8 @@ public class GetActivity extends Activity {
         Bundle password = new Bundle();
         password.putBoolean("androidx.credentials.BUNDLE_KEY_IS_AUTO_SELECT_ALLOWED", false);
         Bundle passkey = new Bundle();
+        passkey.putString("androidx.credentials.BUNDLE_KEY_SUBTYPE",
+                "androidx.credentials.BUNDLE_VALUE_SUBTYPE_GET_PUBLIC_KEY_CREDENTIAL_OPTION");
         passkey.putString("androidx.credentials.BUNDLE_KEY_REQUEST_JSON",
                 "{\"challenge\":\"ask" + mAsked + "\",\"rpId\":\"example.com\"}");
         GetCredentialRequest request = new GetCredentialRequest.Builder(new Bundle())

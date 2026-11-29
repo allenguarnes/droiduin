@@ -66,6 +66,8 @@ public final class ClientRequest {
     private final ArrayList<Provider> mProviders = new ArrayList<>();
     private final Runnable mTimeout = this::timedOut;
     private boolean mSelecting;
+    /** The provider whose entry the user picked, while it starts the entry. */
+    private Provider mPicked;
     private boolean mShowWhenReady;
     private boolean mEnded;
 
@@ -260,6 +262,7 @@ public final class ClientRequest {
                 + p.component.flattenToShortString());
         // Stays "selecting" until the provider answers: a result, an error, or new entries.
         p.answered = false;
+        mPicked = p;
         p.call(Wire.SELECT, d -> {
             d.writeInt(mId);
             d.writeInt(picked[1]);
@@ -417,6 +420,10 @@ public final class ClientRequest {
             if (mEnded || ended) {
                 return;
             }
+            if (mSelecting && this != mPicked) {
+                // Only the provider whose entry was picked answers while the selector is up.
+                return;
+            }
             switch (code) {
                 case Wire.ENTRIES -> {
                     token = (String) v[0];
@@ -428,6 +435,7 @@ public final class ClientRequest {
                     failedType = null;
                     // After an unlock the selector shows again, with the new entries.
                     mSelecting = false;
+                    mPicked = null;
                     maybeSelect();
                 }
                 case Wire.FAILED -> {
