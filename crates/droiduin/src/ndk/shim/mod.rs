@@ -6,7 +6,7 @@
 //! [`netdb`], [`passwd`], [`sem`], [`thread`], [`pattern`], [`dl`]; [`log`]; libandroid and friends:
 //! [`android`], [`shared_memory`], [`hardware_buffer`], [`configuration`], [`bitmap`],
 //! [`image_decoder`], [`window`], [`activity`], [`looper`], [`input`], [`choreographer`],
-//! [`trace`], [`sensor`], [`font`], [`surface_control`]; [`egl`] (with [`buffer_texture`]);
+//! [`trace`], [`sensor`], [`font`], [`surface_control`]; libsync, [`sync`]; [`egl`] (with [`buffer_texture`]);
 //! [`vulkan`]; [`opensles`]; [`aaudio`]; [`media`]; the unwinder, [`unwind`]), refuses the names
 //! whose bionic ABI differs from glibc's and that have no translation yet
 //! ([`UNSUPPORTED`]), then forwards to the host library with the same ABI (`dlsym` on its
@@ -54,6 +54,7 @@ mod signal;
 mod stdio;
 mod surface_control;
 mod surface_texture;
+mod sync;
 mod thread;
 mod trace;
 mod unwind;
@@ -152,7 +153,7 @@ const fn sys(name: &'static str, host: Option<&'static str>) -> SystemLib {
 }
 
 /// The NDK's stable system libraries that apps link against and we provide.
-static SYSTEM_LIBS: [SystemLib; 17] = [
+static SYSTEM_LIBS: [SystemLib; 18] = [
     sys("libc.so", Some("libc.so.6")),
     sys("libm.so", Some("libm.so.6")),
     // glibc 2.34+ has dlopen and friends in libc; ours come from the translated table.
@@ -174,6 +175,7 @@ static SYSTEM_LIBS: [SystemLib; 17] = [
     sys("libOpenSLES.so", None),
     sys("libaaudio.so", None),
     sys("libmediandk.so", None),
+    sys("libsync.so", None),
     // The host's Vulkan loader; the Android WSI is translated to Wayland's.
     sys("libvulkan.so", Some("libvulkan.so.1")),
 ];
@@ -243,6 +245,7 @@ pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
         .or_else(|| font::lookup(name))
         .or_else(|| surface_control::lookup(name))
         .or_else(|| surface_texture::lookup(name))
+        .or_else(|| sync::lookup(name))
         .or_else(|| egl::lookup(name))
         .or_else(|| vulkan::lookup(name))
         .or_else(|| opensles::lookup(name))

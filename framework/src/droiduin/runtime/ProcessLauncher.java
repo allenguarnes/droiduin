@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.StringTokenizer;
 
 /**
@@ -25,6 +26,13 @@ import java.util.StringTokenizer;
  * the app's VM that prints the app process's own log, as Android shows an app only its own
  * lines (crash reporters attach {@code logcat -d} to their reports). Nor has {@code getprop}:
  * it runs as {@link Getprop}, which prints the property from the app's own view of them.
+ *
+ * <p>Apps that unzip their programs' libraries at run time (Seal's Python and FFmpeg) name
+ * those folders in {@code LD_LIBRARY_PATH}. For an exec-native command, an app's value (one
+ * that differs from the variable the runtime was started with) goes to the loader as
+ * {@code DROIDUIN_LD_LIBRARY_PATH} instead: under its own name the host's loader would search
+ * those folders for the droiduin binary's own libraries, where Android builds of
+ * {@code libz.so.1} and others would break it.
  *
  * <p>Android without root has no {@code su}: starting it fails at once with
  * {@code IOException} (error=2), which is how root libraries such as libsu detect a phone
@@ -53,10 +61,21 @@ public final class ProcessLauncher {
             return pb.start();
         }
         pb.command(exec);
+        Map<String, String> env = pb.environment();
+        String appPath = env.get(LIBRARY_PATH);
+        boolean moved = isAppLibraryPath(appPath);
+        if (moved) {
+            setHostLibraryPath(env);
+            env.put(NATIVE_LIBRARY_PATH, appPath);
+        }
         try {
             return pb.start();
         } finally {
             pb.command(command);
+            if (moved) {
+                env.remove(NATIVE_LIBRARY_PATH);
+                env.put(LIBRARY_PATH, appPath);
+            }
         }
     }
 
@@ -86,7 +105,7 @@ public final class ProcessLauncher {
             }
             List<String> exec = execNative(words, dir);
             if (exec != null) {
-                return runtime.exec(exec.toArray(new String[0]), envp, dir);
+                return runtime.exec(exec.toArray(new String[0]), nativeEnv(envp), dir);
             }
         }
         return runtime.exec(command, envp, dir);
@@ -111,7 +130,53 @@ public final class ProcessLauncher {
             return inVm;
         }
         List<String> exec = cmdarray == null ? null : execNative(Arrays.asList(cmdarray), dir);
-        return runtime.exec(exec == null ? cmdarray : exec.toArray(new String[0]), envp, dir);
+        if (exec == null) {
+            return runtime.exec(cmdarray, envp, dir);
+        }
+        return runtime.exec(exec.toArray(new String[0]), nativeEnv(envp), dir);
+    }
+
+    private static final String LIBRARY_PATH = "LD_LIBRARY_PATH";
+    private static final String NATIVE_LIBRARY_PATH = "DROIDUIN_LD_LIBRARY_PATH";
+
+    /** Whether {@code value} of {@code LD_LIBRARY_PATH} is the app's, not the runtime's. */
+    private static boolean isAppLibraryPath(String value) {
+        return value != null && !value.equals(System.getenv(LIBRARY_PATH));
+    }
+
+    /** Sets {@code env}'s {@code LD_LIBRARY_PATH} to the runtime's own (none: removed). */
+    private static void setHostLibraryPath(Map<String, String> env) {
+        String host = System.getenv(LIBRARY_PATH);
+        if (host == null) {
+            env.remove(LIBRARY_PATH);
+        } else {
+            env.put(LIBRARY_PATH, host);
+        }
+    }
+
+    /**
+     * {@code envp} (a {@code Runtime.exec} environment, null to inherit) for an exec-native
+     * command: an app's {@code LD_LIBRARY_PATH} renamed for the loader.
+     */
+    private static String[] nativeEnv(String[] envp) {
+        if (envp == null) {
+            return null;
+        }
+        String prefix = LIBRARY_PATH + "=";
+        List<String> out = new ArrayList<>(envp.length + 1);
+        for (String e : envp) {
+            if (e != null && e.startsWith(prefix)
+                    && isAppLibraryPath(e.substring(prefix.length()))) {
+                out.add(NATIVE_LIBRARY_PATH + "=" + e.substring(prefix.length()));
+                String host = System.getenv(LIBRARY_PATH);
+                if (host != null) {
+                    out.add(prefix + host);
+                }
+            } else {
+                out.add(e);
+            }
+        }
+        return out.toArray(new String[0]);
     }
 
     /**

@@ -187,13 +187,21 @@ public class MainActivity extends Activity {
 
     /**
      * Runs libndkexec.so, a bionic executable in the native library directory, with
-     * ProcessBuilder (the runtime starts it through droiduin exec-native).
+     * ProcessBuilder (the runtime starts it through droiduin exec-native). Its library comes
+     * from the APK's assets into a folder named in LD_LIBRARY_PATH, as Seal unzips its tools'.
      */
     String process() {
         try {
+            java.io.File dir = new java.io.File(getFilesDir(), "ldpath");
+            dir.mkdirs();
+            try (java.io.InputStream in = getAssets().open("libexecdep.so")) {
+                java.nio.file.Files.copy(in, new java.io.File(dir, "libexecdep.so").toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
             ProcessBuilder pb = new ProcessBuilder(
                     getApplicationInfo().nativeLibraryDir + "/libndkexec.so", "pb", "args");
             pb.environment().put("NDK_EXEC", "pb");
+            pb.environment().put("LD_LIBRARY_PATH", dir.getPath());
             Process p = pb.redirectErrorStream(true).start();
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buf = new byte[256];
