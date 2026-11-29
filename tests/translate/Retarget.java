@@ -20,7 +20,10 @@ import java.nio.file.Path;
  * FROM.TO}) takes its receiver from local 1 instead of {@code this}: R8's {@code
  * invoke-super} on another object than {@code this}.
  *
- * <p>usage: java Retarget.java CLASSFILE FROM TO [all|receiver] (internal names, e.g.
+ * <p>With {@code noinit}, FROM and TO are ignored: the class's constructors are removed, as
+ * R8 removes those of a class it never instantiates (subclasses then call past it).
+ *
+ * <p>usage: java Retarget.java CLASSFILE FROM TO [all|receiver|noinit] (internal names, e.g.
  * java/lang/Object)
  */
 public class Retarget {
@@ -47,6 +50,10 @@ public class Retarget {
         int end = pos;
         if (all) {
             renameClass(path, b, offset, count, end, from, to);
+            return;
+        }
+        if (args.length > 3 && args[3].equals("noinit")) {
+            removeInits(path, b, offset, end);
             return;
         }
         if (args.length > 3 && args[3].equals("receiver")) {
@@ -139,6 +146,52 @@ public class Retarget {
         }
         if (patched == 0) throw new IOException(path + ": no super." + name + "() call on " + from);
         Files.write(path, b);
+    }
+
+    /** Drops the class's {@code <init>} methods. */
+    static void removeInits(Path path, byte[] b, int[] offset, int end) throws IOException {
+        int pos = end + 6;
+        pos += 2 + 2 * u2(b, pos); // interfaces
+        pos = skipMembers(b, pos); // fields
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(b, 0, pos);
+        int count = u2(b, pos), kept = 0;
+        ByteArrayOutputStream methods = new ByteArrayOutputStream();
+        int at = pos + 2;
+        for (int i = 0; i < count; i++) {
+            int next = skipMember(b, at);
+            if (!utf8(b, offset, u2(b, at + 2)).equals("<init>")) {
+                methods.write(b, at, next - at);
+                kept++;
+            }
+            at = next;
+        }
+        if (kept == count) throw new IOException(path + ": no constructor");
+        out.write(kept >> 8);
+        out.write(kept);
+        methods.writeTo(out);
+        out.write(b, at, b.length - at);
+        Files.write(path, out.toByteArray());
+    }
+
+    /** The end of the fields or methods table at {@code at} (its count first). */
+    static int skipMembers(byte[] b, int at) {
+        int count = u2(b, at);
+        at += 2;
+        for (int i = 0; i < count; i++) {
+            at = skipMember(b, at);
+        }
+        return at;
+    }
+
+    /** The end of the field or method at {@code at}. */
+    static int skipMember(byte[] b, int at) {
+        int attributes = u2(b, at + 6);
+        at += 8;
+        for (int j = 0; j < attributes; j++) {
+            at += 6 + ((b[at + 2] & 0xff) << 24 | (b[at + 3] & 0xff) << 16 | u2(b, at + 4));
+        }
+        return at;
     }
 
     static int u2(byte[] b, int at) {

@@ -51,6 +51,11 @@ public class SurfaceView extends View {
     private long mNative;
     private ViewRoot mRoot;
     private boolean mAttached;
+    /**
+     * AOSP {@code mWindowVisibility}: what {@code onWindowVisibilityChanged} said last, as
+     * the window still shows while a detached view is told it went away.
+     */
+    private boolean mWindowVisible;
     private boolean mIsCreating;
     /** The app drew after creation (redraw-needed returned): punch the hole. */
     private boolean mDrawFinished;
@@ -114,6 +119,7 @@ public class SurfaceView extends View {
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         mAttached = true;
+        mWindowVisible = true;
         mRoot = mAttachInfo != null ? mAttachInfo.root : null;
         if (mParent != null) {
             mParent.requestTransparentRegion(this); // as AOSP: the window shows through
@@ -144,6 +150,7 @@ public class SurfaceView extends View {
     @Override
     protected void onWindowVisibilityChanged(int visibility) {
         super.onWindowVisibilityChanged(visibility);
+        mWindowVisible = visibility == VISIBLE;
         updateSurface();
     }
 
@@ -194,7 +201,8 @@ public class SurfaceView extends View {
         }
         final int width = getWidth();
         final int height = getHeight();
-        if (!isShown() || getWindowVisibility() != VISIBLE || width <= 0 || height <= 0) {
+        if (!isShown() || !mWindowVisible || getWindowVisibility() != VISIBLE || width <= 0
+                || height <= 0) {
             if (mSurfaceLifecycle != SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT) {
                 destroySurface();
             }

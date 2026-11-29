@@ -16,6 +16,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
 pub use app::App;
+pub use codegen::BYPASS_MARKER;
 
 use crate::desc::internal;
 use crate::dex::{ClassDef, Dex, access};
@@ -44,6 +45,12 @@ pub trait ClassInfo: Sync {
     /// when it declares no such member, or when unknown.
     fn member_access(&self, _internal_name: &str, _name: &str, _desc: &str) -> Option<u16> {
         None
+    }
+
+    /// Whether `internal_name` itself declares constructor `desc`, one the translator added
+    /// with marker parameters (`codegen::init`). `false` when it does not, or when unknown.
+    fn declares_bypass(&self, _internal_name: &str, _desc: &str) -> bool {
+        false
     }
 }
 

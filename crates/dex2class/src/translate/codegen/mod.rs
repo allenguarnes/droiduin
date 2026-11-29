@@ -53,6 +53,7 @@ pub(crate) use bypass::{Marks as BypassMarks, stub_code as bypass_stub_code};
 use exceptions::Trampoline;
 pub(crate) use frames::FrameBuf;
 use frames::{Locals, width};
+pub use init::MARKER as BYPASS_MARKER;
 pub(crate) use init::{SyntheticInit, synthetic_init, synthetic_inits};
 pub(crate) use redirect::{is_bypass_class, is_lsposed_class};
 use split::TOO_LONG;

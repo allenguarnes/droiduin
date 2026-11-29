@@ -16,7 +16,7 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-use dex2class::translate::{ClassInfo, ClassKind, Supers};
+use dex2class::translate::{BYPASS_MARKER, ClassInfo, ClassKind, Supers};
 use jni::{
     JNIEnv, JavaVM,
     objects::{GlobalRef, JObject, JObjectArray, JString},
@@ -204,9 +204,10 @@ extern "C" fn exit_hook(code: jint) {
 /// framework.jar or JDK) and those of the old `classinfo2-` naming.
 /// Each line is `M <name>` for a class the loader cannot load, else `C` (class) or `I`
 /// (interface), the name, the superclass (`-` for none) and the superinterfaces, separated
-/// by spaces. A class's members, fetched on the first [`ClassInfo::member_access`] question
-/// about it, are a line `P <name>` followed by flags, name and descriptor of each member it
-/// declares that is neither public nor private, separated by spaces. Call
+/// by spaces. A class's members, fetched on the first [`ClassInfo::member_access`] or
+/// [`ClassInfo::declares_bypass`] question about it, are a line `P <name>` followed by
+/// flags, name and descriptor of each member it declares that is neither public nor
+/// private, and of each bypass constructor (`<init>`), separated by spaces. Call
 /// [`JvmClassInfo::save`] to write new answers.
 pub struct JvmClassInfo {
     vm: OnceLock<Option<JavaVM>>,
@@ -466,15 +467,29 @@ impl JvmClassInfo {
         let answer = env.with_local_frame(8, |env| -> jni::errors::Result<Vec<Member>> {
             let cls = self.load(env, internal_name)?;
             let mut out = Vec::new();
-            for (list, method) in [("getDeclaredMethods", true), ("getDeclaredFields", false)] {
-                let sig = match method {
-                    true => "()[Ljava/lang/reflect/Method;",
-                    false => "()[Ljava/lang/reflect/Field;",
+            for (list, kind) in [
+                ("getDeclaredMethods", MemberKind::Method),
+                ("getDeclaredFields", MemberKind::Field),
+                ("getDeclaredConstructors", MemberKind::Constructor),
+            ] {
+                let sig = match kind {
+                    MemberKind::Method => "()[Ljava/lang/reflect/Method;",
+                    MemberKind::Field => "()[Ljava/lang/reflect/Field;",
+                    MemberKind::Constructor => "()[Ljava/lang/reflect/Constructor;",
                 };
-                let all: JObjectArray = env.call_method(&cls, list, sig, &[])?.l()?.into();
+                let all: JObjectArray = match env.call_method(&cls, list, sig, &[]) {
+                    Ok(all) => all.l()?.into(),
+                    // Only bypass constructors are kept: a constructor naming a class that
+                    // can't be loaded loses those, not the methods and fields.
+                    Err(jni::errors::Error::JavaException) if kind == MemberKind::Constructor => {
+                        env.exception_clear()?;
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
                 for i in 0..env.get_array_length(&all)? {
                     let m = env.get_object_array_element(&all, i)?;
-                    if let Some(m) = env.with_local_frame(8, |env| member(env, &m, method))? {
+                    if let Some(m) = env.with_local_frame(8, |env| member(env, &m, kind))? {
                         out.push(m);
                     }
                     env.delete_local_ref(m)?;
@@ -489,22 +504,39 @@ impl JvmClassInfo {
     }
 }
 
-/// Reflected method or field `m` as a [`Member`], if it is neither public nor private.
-fn member(env: &mut JNIEnv, m: &JObject, method: bool) -> jni::errors::Result<Option<Member>> {
+/// What a reflected member is.
+#[derive(Clone, Copy, PartialEq)]
+enum MemberKind {
+    Method,
+    Field,
+    Constructor,
+}
+
+/// Reflected member `m` as a [`Member`]: a method or field that is neither public nor
+/// private, or a bypass constructor (named `<init>`, see [`ClassInfo::declares_bypass`]).
+fn member(env: &mut JNIEnv, m: &JObject, kind: MemberKind) -> jni::errors::Result<Option<Member>> {
     let flags = env.call_method(m, "getModifiers", "()I", &[])?.i()? as u16;
     // java.lang.reflect.Modifier PUBLIC | PRIVATE, the same bits as the class file's.
-    if flags & 0x3 != 0 {
+    if flags & 0x3 != 0 && kind != MemberKind::Constructor {
         return Ok(None);
     }
-    let name: JString = env
-        .call_method(m, "getName", "()Ljava/lang/String;", &[])?
-        .l()?
-        .into();
-    let desc: JString = match method {
-        true => {
-            let ret = env
-                .call_method(m, "getReturnType", "()Ljava/lang/Class;", &[])?
-                .l()?;
+    let name: JString = match kind {
+        MemberKind::Constructor => env.new_string("<init>")?,
+        _ => env
+            .call_method(m, "getName", "()Ljava/lang/String;", &[])?
+            .l()?
+            .into(),
+    };
+    let desc: JString = match kind {
+        MemberKind::Method | MemberKind::Constructor => {
+            let ret = match kind {
+                MemberKind::Method => env
+                    .call_method(m, "getReturnType", "()Ljava/lang/Class;", &[])?
+                    .l()?,
+                _ => env
+                    .get_static_field("java/lang/Void", "TYPE", "Ljava/lang/Class;")?
+                    .l()?,
+            };
             let params = env
                 .call_method(m, "getParameterTypes", "()[Ljava/lang/Class;", &[])?
                 .l()?;
@@ -518,7 +550,7 @@ fn member(env: &mut JNIEnv, m: &JObject, method: bool) -> jni::errors::Result<Op
                 .l()?;
             env.call_method(&ty, "toMethodDescriptorString", "()Ljava/lang/String;", &[])?
         }
-        false => {
+        MemberKind::Field => {
             let ty = env
                 .call_method(m, "getType", "()Ljava/lang/Class;", &[])?
                 .l()?;
@@ -529,6 +561,9 @@ fn member(env: &mut JNIEnv, m: &JObject, method: bool) -> jni::errors::Result<Op
     .into();
     let name: String = env.get_string(&name)?.into();
     let desc: String = env.get_string(&desc)?.into();
+    if kind == MemberKind::Constructor && !desc.contains(BYPASS_MARKER) {
+        return Ok(None);
+    }
     Ok(Some(Member {
         flags,
         name: name.into(),
@@ -599,6 +634,19 @@ impl ClassInfo for JvmClassInfo {
     }
 
     fn member_access(&self, internal_name: &str, name: &str, desc: &str) -> Option<u16> {
+        // Bypass constructors are public: not what this answers.
+        self.find_member(internal_name, name, desc)
+            .filter(|_| name != "<init>")
+    }
+
+    fn declares_bypass(&self, internal_name: &str, desc: &str) -> bool {
+        self.find_member(internal_name, "<init>", desc).is_some()
+    }
+}
+
+impl JvmClassInfo {
+    /// Flags of member `name` `desc` of `internal_name` among those [`member`] keeps.
+    fn find_member(&self, internal_name: &str, name: &str, desc: &str) -> Option<u16> {
         let find = |ms: &[Member]| {
             ms.iter()
                 .find(|m| *m.name == *name && *m.desc == *desc)

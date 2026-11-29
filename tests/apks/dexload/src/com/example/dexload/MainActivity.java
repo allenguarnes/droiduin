@@ -60,6 +60,10 @@ public class MainActivity extends Activity {
         libs.mkdirs();
         new FileOutputStream(new File(libs, "libfoo.so")).close();
         ClassLoader app = getClassLoader();
+        // The factory gave the app's loader, the application was attached before the
+        // activity was created, and the activity came from entry.dex.
+        Log.d(TAG, "factory " + Factory.calls + " loader=" + (Factory.loader == app)
+                + " entry=" + (getClass().getClassLoader() == DexApp.entry));
         Log.d(TAG, "app pathLoader=" + (app instanceof PathClassLoader) + " path="
                 + app.toString().contains("DexPathList[[zip file \"") + " lib="
                 + ((BaseDexClassLoader) app).findLibrary("none") + " arrays="

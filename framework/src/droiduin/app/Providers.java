@@ -76,8 +76,7 @@ public final class Providers {
         long start = System.nanoTime();
         ContentProvider provider;
         try {
-            provider = (ContentProvider) sApp.getClassLoader().loadClass(info.name)
-                    .getDeclaredConstructor().newInstance();
+            provider = AppFactory.provider(sApp.getClassLoader(), info.name);
             provider.attachInfo(sApp, new ProviderInfo(info));
         } catch (ReflectiveOperationException | RuntimeException e) {
             throw new RuntimeException("Unable to get provider " + info.name + ": " + e, e);

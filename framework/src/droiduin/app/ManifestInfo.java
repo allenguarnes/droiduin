@@ -281,6 +281,8 @@ public final class ManifestInfo {
             switch (p.getAttributeNameResource(i)) {
                 case android.R.attr.name -> info.className = className(info.packageName,
                         p.getAttributeValue(i));
+                case android.R.attr.appComponentFactory -> info.appComponentFactory =
+                        className(info.packageName, p.getAttributeValue(i));
                 case android.R.attr.theme -> info.theme = p.getAttributeResourceValue(i, 0);
                 case android.R.attr.label -> {
                     info.labelRes = p.getAttributeResourceValue(i, 0);

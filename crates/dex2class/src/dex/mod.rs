@@ -28,6 +28,7 @@ use crate::{Error, Result};
 /// the JVM flags for the shared bits; the dex-only bits live above 0xFFFF.
 pub mod access {
     pub const PUBLIC: u32 = 0x0001;
+    pub const PRIVATE: u32 = 0x0002;
     pub const STATIC: u32 = 0x0008;
     pub const INTERFACE: u32 = 0x0200;
     pub const ABSTRACT: u32 = 0x0400;

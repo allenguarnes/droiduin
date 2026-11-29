@@ -396,10 +396,10 @@ unsafe fn libgen(
     }
     buf.with(|b| {
         let b = b.get().cast::<u8>();
-        // SAFETY: `out` plus its NUL fits the buffer, which only this thread uses; `out`
-        // never overlaps it (it points into `path` or a literal).
+        // SAFETY: `out` plus its NUL fits the buffer, which only this thread uses. `out` may
+        // lie in it: callers pass an earlier result back (`basename(basename(p))`).
         unsafe {
-            std::ptr::copy_nonoverlapping(out.as_ptr(), b, out.len());
+            std::ptr::copy(out.as_ptr(), b, out.len());
             *b.add(out.len()) = 0;
         }
         b.cast()
@@ -732,6 +732,11 @@ mod tests {
             assert_eq!(CStr::from_ptr(basename(path.as_ptr())), c"y");
             assert_eq!(CStr::from_ptr(dirname(path.as_ptr())), c"/x");
             assert_eq!(CStr::from_ptr(dirname(std::ptr::null())), c".");
+            // An earlier result passed back in overlaps the buffer it is copied to.
+            let d = dirname(c"/a/bc/d".as_ptr());
+            assert_eq!(CStr::from_ptr(dirname(d)), c"/a");
+            let b = basename(c"/a/bc/".as_ptr());
+            assert_eq!(CStr::from_ptr(basename(b)), c"bc");
         }
         assert_eq!(path, c"/x/y/");
     }

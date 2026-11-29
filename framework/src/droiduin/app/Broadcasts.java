@@ -39,13 +39,12 @@ public final class Broadcasts {
      */
     private record Registration(BroadcastReceiver receiver, IntentFilter filter,
             Context context, Handler handler, String manifest) {
-        BroadcastReceiver instance() {
+        BroadcastReceiver instance(Intent intent) {
             if (receiver != null) {
                 return receiver;
             }
             try {
-                return (BroadcastReceiver) context.getClassLoader().loadClass(manifest)
-                        .getDeclaredConstructor().newInstance();
+                return AppFactory.receiver(context.getClassLoader(), manifest, intent);
             } catch (ReflectiveOperationException e) {
                 throw new RuntimeException("Unable to instantiate receiver " + manifest, e);
             }
@@ -236,7 +235,7 @@ public final class Broadcasts {
                     }
                 }
             }
-            BroadcastReceiver receiver = r.instance();
+            BroadcastReceiver receiver = r.instance(copy);
             BroadcastReceiver.PendingResult result = new BroadcastReceiver.PendingResult(
                     0, null, null, false, initialSticky, null);
             receiver.setPendingResult(result);
@@ -355,7 +354,7 @@ public final class Broadcasts {
                 int code, String data, Bundle extras, boolean continues) {
             final Intent copy = new Intent(mIntent);
             handler.post(() -> {
-                BroadcastReceiver receiver = r.instance();
+                BroadcastReceiver receiver = r.instance(copy);
                 BroadcastReceiver.PendingResult[] self = new BroadcastReceiver.PendingResult[1];
                 // The result receiver gets the final result, but not as an ordered delivery.
                 BroadcastReceiver.PendingResult result = new BroadcastReceiver.PendingResult(

@@ -45,6 +45,12 @@
 #       fw/Widget) stand in for the framework: kept out of the dex, given to `droiduin
 #       translate --classpath`, and on the class path of the translated half, whose app
 #       classes then run in a child class loader (ChildLoader.java), as an app does.
+#   //@noinit <Class>...              after javac, these classes lose their constructors
+#       (Retarget.java noinit), as R8 removes those of classes it never instantiates.
+#   //@installed <Class>...           these classes stand in for an app's install-time jar,
+#       and the rest for dex the app loads at runtime: they are translated first, on their
+#       own, and the rest is translated with that jar on `--classpath`; the translated half
+#       runs as for //@framework, the installed jar on the parent class path.
 #   //@runtime <Class>...             framework/src/droiduin/runtime/<Class>.java (pure
 #       JDK stand-ins the translator redirects calls to) are compiled onto the translated
 #       half's class path; without it those calls end in NoClassDefFoundError. A name with
@@ -210,6 +216,12 @@ run_case() {
         fi
         expected_flags=(-XX:+UnlockDiagnosticVMOptions -XX:-BytecodeVerificationRemote)
     done < <(grep '^//@retarget ' "$cases_dir/$name.java")
+    for cls in $(sed -n 's|^//@noinit ||p' "$cases_dir/$name.java"); do
+        if ! "$java" "$root/tests/translate/Retarget.java" "$dir/classes/$cls.class" - - noinit \
+            >>"$dir/javac.log" 2>&1; then
+            echo "FAIL $name noinit failed"; show "$dir/javac.log"; return
+        fi
+    done
     rc=$(run_java "$dir/expected.out" "$dir/expected.err" "$dir/classes" "$name" "${expected_flags[@]}")
     echo "$rc" >"$dir/expected.rc"
     if [ "$rc" != 0 ]; then
@@ -226,16 +238,19 @@ run_case() {
     fi
 
     # 2. translated half
-    local classes=() classes2=() framework=() c
+    local classes=() classes2=() framework=() installed=() c
     for c in $(sed -n 's|^//@classes2 ||p' "$cases_dir/$name.java"); do
         classes2+=("$dir/classes/$c.class")
+    done
+    for c in $(sed -n 's|^//@installed ||p' "$cases_dir/$name.java"); do
+        installed+=("$dir/classes/$c.class")
     done
     for c in $(sed -n 's|^//@framework ||p' "$cases_dir/$name.java"); do
         framework+=("$dir/classes/$c.class")
         mkdir -p "$dir/framework/${c%/*}" && cp "$dir/classes/$c.class" "$dir/framework/$c.class"
     done
     mapfile -t classes < <(find "$dir/classes" -name '*.class' | sort |
-        grep -vxF -f <(printf '%s\n' "${classes2[@]}" "${framework[@]}" ''))
+        grep -vxF -f <(printf '%s\n' "${classes2[@]}" "${framework[@]}" "${installed[@]}" ''))
     if [ ${#classes2[@]} -eq 0 ]; then
         "$d8" "${d8_flags[@]}" --output "$dir/in.dex.jar" "${classes[@]}" >"$dir/d8.log" 2>&1
     else
@@ -257,31 +272,43 @@ run_case() {
         fi
         return
     fi
-    local fw_cp=()
-    [ ${#framework[@]} -eq 0 ] || fw_cp=(--classpath "$dir/framework")
-    "${timeout_cmd[@]}" "$droiduin" translate "${fw_cp[@]}" "$dir/in.dex.jar" "$dir/out.jar" \
-        >"$dir/translate.log" 2>&1 </dev/null
-    rc_t=$?
-    if [ "$rc_t" != 0 ] || [ ! -s "$dir/out.jar" ]; then
-        echo "FAIL $name droiduin translate exited $rc_t"; show "$dir/translate.log"; return
-    fi
-    local cp=$dir/out.jar runtime=() main=$name
+    local runtime=()
     for c in $(sed -n 's|^//@runtime ||p' "$cases_dir/$name.java"); do
         case $c in
             */*) runtime+=("$root/framework/src/$c.java") ;;
             *) runtime+=("$root/framework/src/droiduin/runtime/$c.java") ;;
         esac
     done
-    if [ ${#framework[@]} -gt 0 ]; then
+    [ ${#framework[@]} -eq 0 ] && [ ${#installed[@]} -eq 0 ] ||
         runtime+=("$root/tests/translate/ChildLoader.java")
-        cp=$dir/framework main=ChildLoader main_args=("$dir/out.jar" "$name")
-    fi
     if [ ${#runtime[@]} -gt 0 ]; then
         if ! "$javac" -encoding UTF-8 -d "$dir/runtime" "${runtime[@]}" >"$dir/runtime.log" 2>&1; then
             echo "FAIL $name runtime stand-ins failed to compile"; show "$dir/runtime.log"; return
         fi
-        cp=$cp:$dir/runtime
     fi
+    local fw_cp=() parent_cp=
+    [ ${#framework[@]} -eq 0 ] || { fw_cp=(--classpath "$dir/framework"); parent_cp=$dir/framework; }
+    if [ ${#installed[@]} -gt 0 ]; then
+        "$d8" "${d8_flags[@]}" --output "$dir/installed.dex.jar" "${installed[@]}" \
+            >>"$dir/d8.log" 2>&1 || { echo "FAIL $name d8 failed"; show "$dir/d8.log"; return; }
+        "${timeout_cmd[@]}" "$droiduin" translate "${fw_cp[@]}" "$dir/installed.dex.jar" \
+            "$dir/installed.jar" >"$dir/translate.log" 2>&1 </dev/null ||
+            { echo "FAIL $name droiduin translate (installed) failed"; show "$dir/translate.log"; return; }
+        parent_cp=$dir/installed.jar${parent_cp:+:$parent_cp}
+        # The stand-ins too: the installed jar's added constructors name droiduin.Internal.
+        fw_cp=(--classpath "$parent_cp:$dir/runtime")
+    fi
+    "${timeout_cmd[@]}" "$droiduin" translate "${fw_cp[@]}" "$dir/in.dex.jar" "$dir/out.jar" \
+        >>"$dir/translate.log" 2>&1 </dev/null
+    rc_t=$?
+    if [ "$rc_t" != 0 ] || [ ! -s "$dir/out.jar" ]; then
+        echo "FAIL $name droiduin translate exited $rc_t"; show "$dir/translate.log"; return
+    fi
+    local cp=$dir/out.jar main=$name
+    if [ -n "$parent_cp" ]; then
+        cp=$parent_cp main=ChildLoader main_args=("$dir/out.jar" "$name")
+    fi
+    [ ! -d "$dir/runtime" ] || cp=$cp:$dir/runtime
     rc=$(run_java "$dir/actual.out" "$dir/actual.err" "$cp" "$main" \
         -XX:+UnlockDiagnosticVMOptions -XX:+BytecodeVerificationLocal)
     echo "$rc" >"$dir/actual.rc"
