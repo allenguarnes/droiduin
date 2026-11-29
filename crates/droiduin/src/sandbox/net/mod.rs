@@ -335,9 +335,21 @@ fn send(socket: &OwnedFd, msg: &[u8], fds: &[BorrowedFd]) -> io::Result<()> {
     Ok(())
 }
 
-/// Receives one message and its descriptors from `socket` (empty at the end).
+/// Receives one message and its descriptors from `socket` (empty at the end), whole: its
+/// length is peeked first (`MSG_TRUNC` gives a `SOCK_SEQPACKET` message's real length; a
+/// peek without control space takes no descriptors).
 fn receive(socket: &OwnedFd) -> io::Result<(Vec<u8>, Vec<OwnedFd>)> {
-    let mut buf = vec![0u8; 4096];
+    let len = loop {
+        match rustix::net::recv(
+            socket,
+            &mut [0u8; 0][..],
+            RecvFlags::PEEK | RecvFlags::TRUNC,
+        ) {
+            Err(rustix::io::Errno::INTR) => {}
+            r => break r?.1,
+        }
+    };
+    let mut buf = vec![0u8; len.max(1)];
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MAX_FDS))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
     let got = loop {
@@ -370,6 +382,23 @@ mod tests {
         let answer = vec![Some("1".to_owned()), None, Some(String::new())];
         assert_eq!(decode(&encode(&answer)), answer);
         assert_eq!(decode(&encode(&[])), Vec::<Option<String>>::new());
+    }
+
+    /// A message longer than a page (a VPN configuration with many routes and apps) arrives
+    /// whole, with its descriptors.
+    #[test]
+    fn long_messages_arrive_whole() {
+        let (a, b) = seqpacket().unwrap();
+        let long: Vec<u8> = (0..20_000u32).map(|i| i as u8).collect();
+        send(&a, &long, &[a.as_fd()]).unwrap();
+        let (got, fds) = receive(&b).unwrap();
+        assert_eq!(got, long);
+        assert_eq!(fds.len(), 1);
+        drop(fds);
+        send(&a, b"short", &[]).unwrap();
+        assert_eq!(receive(&b).unwrap().0, b"short");
+        drop(a);
+        assert!(receive(&b).unwrap().0.is_empty());
     }
 
     #[test]
