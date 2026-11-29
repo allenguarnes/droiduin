@@ -53,7 +53,7 @@ public final class SystemCertificateSource extends KeyStoreCertificateSource {
                 return store;
             }
             Path jdk = Path.of(System.getProperty("java.home"), "lib", "security", "cacerts");
-            store = KeyStore.getInstance(KeyStore.getDefaultType());
+            store = KeyStore.getInstance("PKCS12");
             try (InputStream in = Files.newInputStream(jdk)) {
                 store.load(in, null);
             }

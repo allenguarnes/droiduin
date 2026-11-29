@@ -762,11 +762,15 @@ public final class Launcher {
      * interpreted), so the main thread waited for that thread before any app code ran: 7-12 ms
      * on every launch (calc, Markor; release, AOT cache). Now nothing waits for it, and an app
      * that uses crypto while it runs waits only for the provider being made. Before anything
-     * initializes the JDK's security framework.
+     * initializes the JDK's security framework. The default key store type is Android's (BKS),
+     * so the JDK's own trust store (its cacerts file) is named PKCS12, which it is.
      */
     private static void listSecurityProviders(File dataDir) {
         System.setProperty("java.security.properties",
                 Launcher.class.getResource("/META-INF/droiduin/java.security").toString());
+        if (System.getProperty("javax.net.ssl.trustStoreType") == null) {
+            System.setProperty("javax.net.ssl.trustStoreType", "PKCS12");
+        }
         droiduin.security.KeystoreProvider.init(dataDir);
         Thread t = new Thread(java.security.Security::getProviders, "SecurityInit");
         t.setDaemon(true);
