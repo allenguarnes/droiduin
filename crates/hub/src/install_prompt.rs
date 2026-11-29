@@ -4,10 +4,17 @@
 //! translating nothing): the app's icon, label, package and version, whether it installs new,
 //! updates, reinstalls or downgrades the installed version, the permissions it declares and
 //! the file it came from. Install (or Update, …) runs `droiduin install` with the Apps page's
-//! progress card; Cancel or Esc drops it. A file that installing would refuse (signed by
-//! someone other than the installed app's developer, as Android refuses such an update; a
-//! reserved package; native code for other ABIs only) or can't be read says why, with only
-//! Cancel. Several files wait in line, one prompt each.
+//! progress card; Cancel or Esc drops it. A file that installing would refuse (a reserved
+//! package; native code for other ABIs only) or can't be read says why, with only Cancel.
+//! Several files wait in line, one prompt each.
+//!
+//! Signatures: an unsigned file shows a warning, and still installs with one click. A file
+//! whose signature doesn't verify (changed after it was signed) installs only as unsigned
+//! (`install --as-unsigned`), and an update signed by someone other than the installed app's
+//! developer only replacing it and keeping its data (`install --replace-signers`). Each such
+//! [`Risk`] takes two steps ([`Step`]): the prompt explains it, with Continue… instead of
+//! Install; then a final confirmation restates it, with Cancel focused and a danger button
+//! naming the action. Esc cancels at any step.
 //!
 //! `droiduin install` from a terminal still installs without asking.
 
@@ -23,8 +30,8 @@ use crate::{
     ui::{self, AppIcon, Card, CollapsedSection, Page, Row},
 };
 use gpui::{
-    AppContext as _, Context, IntoElement, ParentElement as _, SharedString, Styled as _, div, img,
-    prelude::FluentBuilder as _,
+    AppContext as _, Context, FocusHandle, IntoElement, ParentElement as _, SharedString,
+    Styled as _, Window, div, img, prelude::FluentBuilder as _,
 };
 use gpui_component::{
     Disableable as _,
@@ -44,6 +51,9 @@ pub struct Prompt {
     pub state: State,
     /// Where `inspect` writes the APK's icon; removed with the prompt.
     icon: PathBuf,
+    step: Step,
+    /// The Cancel button's, focused on a final confirmation.
+    cancel_focus: FocusHandle,
 }
 
 pub enum State {
@@ -66,7 +76,40 @@ pub struct Info {
     pub installed: Option<(i64, String)>,
     /// Why installing it is refused.
     pub refused: Option<String>,
+    pub signature: Signature,
+    /// The installed package has other signers.
+    pub signers_differ: bool,
     pub icon: Option<PathBuf>,
+}
+
+/// The APK's signature, as `droiduin inspect` checked it.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub enum Signature {
+    #[default]
+    Verified,
+    Unsigned,
+    /// It doesn't verify: why (for the log).
+    Broken(String),
+}
+
+/// A risk the user takes only after both steps of its confirmation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Risk {
+    /// Install a file whose signature doesn't verify as unsigned.
+    AsUnsigned,
+    /// Replace an app signed by someone else, keeping its data.
+    ReplaceSigners,
+}
+
+/// Where the prompt is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Step {
+    /// What installing does, and its risks explained.
+    Review,
+    /// The final confirmation of one risk.
+    Confirm(Risk),
+    /// Everything confirmed: install.
+    Install,
 }
 
 /// What installing does to the installed version.
@@ -94,6 +137,14 @@ impl Info {
                 "installed-version-code" => code = value.parse().ok(),
                 "installed-version-name" => name = Some(value.to_owned()),
                 "refused" => info.refused = Some(value.to_owned()),
+                "signature" => {
+                    info.signature = match value.split_once(' ').unwrap_or((value, "")) {
+                        ("unsigned", _) => Signature::Unsigned,
+                        ("broken", why) => Signature::Broken(why.to_owned()),
+                        _ => Signature::Verified,
+                    }
+                }
+                "signers-differ" => info.signers_differ = value == "yes",
                 "icon" => info.icon = Some(PathBuf::from(value)),
                 _ => {}
             }
@@ -119,11 +170,54 @@ impl Info {
         }
     }
 
-    /// Whether the refusal is the signers' (see `droiduin inspect`).
-    fn signed_by_someone_else(&self) -> bool {
-        self.refused
-            .as_deref()
-            .is_some_and(|r| r.contains("signatures do not match"))
+    /// The risks installing it takes, in the order they are confirmed.
+    pub fn risks(&self) -> Vec<Risk> {
+        let broken = matches!(self.signature, Signature::Broken(_));
+        [
+            (broken, Risk::AsUnsigned),
+            (self.signers_differ, Risk::ReplaceSigners),
+        ]
+        .into_iter()
+        .filter_map(|(taken, risk)| taken.then_some(risk))
+        .collect()
+    }
+
+    /// The signature notes for the hub's log: empty, or `, unsigned` and the like.
+    pub fn notes(&self) -> String {
+        let mut notes = String::new();
+        match &self.signature {
+            Signature::Verified => {}
+            Signature::Unsigned => notes.push_str(", unsigned"),
+            Signature::Broken(why) => notes.push_str(&format!(", broken signature: {why}")),
+        }
+        if self.signers_differ {
+            notes.push_str(", signers differ");
+        }
+        notes
+    }
+}
+
+impl Risk {
+    /// The `droiduin install` flag that takes it.
+    fn flag(self) -> &'static str {
+        match self {
+            Risk::AsUnsigned => "--as-unsigned",
+            Risk::ReplaceSigners => "--replace-signers",
+        }
+    }
+}
+
+impl Step {
+    /// The step after this one, for a file with `risks`.
+    fn next(self, risks: &[Risk]) -> Step {
+        let after = match self {
+            Step::Review => 0,
+            Step::Confirm(risk) => risks.iter().position(|r| *r == risk).map_or(0, |i| i + 1),
+            Step::Install => return Step::Install,
+        };
+        risks
+            .get(after)
+            .map_or(Step::Install, |r| Step::Confirm(*r))
     }
 }
 
@@ -160,7 +254,36 @@ impl Prompt {
             apk,
             state: State::Reading,
             icon,
+            step: Step::Review,
+            cancel_focus: cx.focus_handle(),
         }
+    }
+
+    /// The prompt's main button (Install, Continue…, or a final confirmation's): its next
+    /// step. Returns the `droiduin install` arguments once every risk is confirmed; `None`
+    /// before, or for a file that doesn't install.
+    pub fn advance(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<AppsPage>,
+    ) -> Option<Vec<String>> {
+        let State::Ready(info) = &self.state else {
+            return None;
+        };
+        if info.refused.is_some() {
+            return None;
+        }
+        let risks = info.risks();
+        self.step = self.step.next(&risks);
+        eprintln!("hub: install prompt step: {:?}", self.step);
+        if self.step != Step::Install {
+            self.cancel_focus.focus(window, cx);
+            return None;
+        }
+        let mut args = vec!["install".to_owned()];
+        args.extend(risks.iter().map(|r| r.flag().to_owned()));
+        args.push(self.apk.to_string_lossy().into_owned());
+        Some(args)
     }
 
     pub fn file_name(&self) -> String {
@@ -209,13 +332,14 @@ fn inspect(apk: &Path, icon: &Path) -> State {
 }
 
 /// The prompt's page. Cancel is first and Esc cancels too (the hub's Back); Install runs
-/// only on its click.
+/// only on its click, after a risk's two steps.
 pub fn page(prompt: &Prompt, cx: &mut Context<AppsPage>) -> Page {
     let file = prompt.file_name();
     let cancel = Button::new("install-cancel")
         .label("Cancel")
         .outline()
         .tooltip("Cancel (Esc)")
+        .track_focus(&prompt.cancel_focus)
         .on_click(cx.listener(|page, _, _, cx| page.cancel_prompt(cx)));
     let info = match &prompt.state {
         State::Reading => {
@@ -240,8 +364,33 @@ pub fn page(prompt: &Prompt, cx: &mut Context<AppsPage>) -> Page {
         }
         State::Ready(info) => info,
     };
-    let change = info.change();
     let name = info.name().to_owned();
+    let icon = match &info.icon {
+        Some(path) => img(path.clone())
+            .size(gpui::px(56.))
+            .flex_shrink_0()
+            .into_any_element(),
+        None => AppIcon::new(&info.package, &name, 56.).into_any_element(),
+    };
+    let next = |page: &mut AppsPage, _: &_, window: &mut Window, cx: &mut Context<AppsPage>| {
+        page.confirm_prompt(window, cx)
+    };
+    if let Step::Confirm(risk) = prompt.step {
+        let (title, consequence, action) = final_confirmation(risk, &name);
+        return Page::new("install-prompt", title)
+            .icon(icon)
+            .description(info.package.clone())
+            .action(
+                h_flex().gap_2().child(cancel).child(
+                    Button::new("install-risk-confirm")
+                        .label(action)
+                        .danger()
+                        .on_click(cx.listener(next)),
+                ),
+            )
+            .child(Alert::error("install-risk-final", consequence).title("Are you sure?"));
+    }
+    let change = info.change();
     let installed = info.installed.as_ref().map(|(_, n)| n.as_str());
     let new = info.version_name.as_str();
     let version = match change {
@@ -263,26 +412,15 @@ pub fn page(prompt: &Prompt, cx: &mut Context<AppsPage>) -> Page {
     let refusal = info
         .refused
         .as_ref()
-        .map(|why| match info.signed_by_someone_else() {
-            true => format!(
-                "This file is signed by someone other than the developer of the installed {name}, \
-             so it can't update it (Android refuses such updates too). To install it, \
-             uninstall {name} first; its data goes with it."
-            ),
-            false => format!("Droiduin can't install this file: {why}."),
-        });
-    let icon = match &info.icon {
-        Some(path) => img(path.clone())
-            .size(gpui::px(56.))
-            .flex_shrink_0()
-            .into_any_element(),
-        None => AppIcon::new(&info.package, &name, 56.).into_any_element(),
-    };
+        .map(|why| format!("Droiduin can't install this file: {why}."));
+    let risky = !info.risks().is_empty();
     let confirm = Button::new("install-confirm")
-        .label(change.verb())
-        .primary()
         .disabled(refusal.is_some())
-        .on_click(cx.listener(|page, _, _, cx| page.confirm_prompt(cx)));
+        .on_click(cx.listener(next));
+    let confirm = match risky {
+        true => confirm.label("Continue…").secondary(),
+        false => confirm.label(change.verb()).primary(),
+    };
     let permissions = info
         .permissions
         .iter()
@@ -303,6 +441,9 @@ pub fn page(prompt: &Prompt, cx: &mut Context<AppsPage>) -> Page {
         .action(h_flex().gap_2().child(cancel).child(confirm))
         .when_some(refusal, |page, text| {
             page.child(Alert::error("install-refused", text).title("Can't install"))
+        })
+        .when(info.refused.is_none(), |page| {
+            page.children(signature_warnings(info, &name))
         })
         .child(
             Card::new()
@@ -331,6 +472,78 @@ pub fn page(prompt: &Prompt, cx: &mut Context<AppsPage>) -> Page {
                 .child(permission_card),
             ),
         })
+}
+
+/// The warning (unsigned) or risk explanations (a broken signature, other signers) shown
+/// above the details, before the main button is pressed.
+fn signature_warnings(info: &Info, name: &str) -> Vec<Alert> {
+    let mut alerts = Vec::new();
+    match info.signature {
+        Signature::Verified => {}
+        Signature::Unsigned => alerts.push(
+            Alert::warning(
+                "install-unsigned",
+                format!(
+                    "Nothing proves who made this file or that it wasn't changed. Any later \
+                     unsigned build of {name}, from anywhere, can replace it when you install \
+                     it. Install it only if you trust where it came from."
+                ),
+            )
+            .title("This app isn't signed"),
+        ),
+        Signature::Broken(_) => alerts.push(
+            Alert::error(
+                "install-broken-signature",
+                "Its signature doesn't match its contents: the file was changed after its \
+                 developer signed it, maybe by someone who added harmful code. Droiduin can \
+                 install it only as unsigned, with no signature. Then it can't pass for its \
+                 developer's app: it gets none of the developer's updates, signature \
+                 permissions or trust from Google Play services (microG). An update signed by \
+                 the real developer will then install over it only with Replace and keep data. \
+                 Continue only if you changed the file yourself or trust who did.",
+            )
+            .title("This file was changed after it was signed"),
+        ),
+    }
+    if info.signers_differ {
+        alerts.push(
+            Alert::error(
+                "install-signers-differ",
+                format!(
+                    "This file isn't signed by the developer of the installed {name}. If you \
+                     continue, it gets {name}'s data: its signed-in accounts and tokens, its \
+                     files and the permissions you gave it. A look-alike app could steal them. \
+                     The safe way is to uninstall {name} first, which deletes its data: cancel, \
+                     uninstall {name} from its page in Apps, then open this file again."
+                ),
+            )
+            .title("Signed by a different developer"),
+        );
+    }
+    alerts
+}
+
+/// A risk's final confirmation: the page title, the consequence in one sentence, and the
+/// danger button's label.
+fn final_confirmation(risk: Risk, name: &str) -> (String, String, &'static str) {
+    match risk {
+        Risk::AsUnsigned => (
+            format!("Install {name} as unsigned?"),
+            format!(
+                "{name} will be installed with no signature from a file someone changed after \
+                 it was signed."
+            ),
+            "Install as unsigned",
+        ),
+        Risk::ReplaceSigners => (
+            format!("Replace {name}?"),
+            format!(
+                "An app from a different developer will get {name}'s data, accounts and \
+                 permissions."
+            ),
+            "Replace and keep data",
+        ),
+    }
 }
 
 /// `android.permission.CAMERA` as `CAMERA`; other packages' permissions in full.
@@ -363,6 +576,8 @@ mod tests {
                 permissions: vec!["android.permission.CAMERA".into(), "com.example.X".into()],
                 installed: Some((2, "1.9".into())),
                 refused: None,
+                signature: Signature::Verified,
+                signers_differ: false,
                 icon: Some("/t/i".into()),
             }
         );
@@ -390,12 +605,54 @@ mod tests {
     }
 
     #[test]
-    fn a_signer_refusal_reads_plainly() {
+    fn reads_the_signature_lines() {
+        let info = Info::parse("package p\nsignature unsigned\n");
+        assert_eq!(info.signature, Signature::Unsigned);
+        assert!(info.risks().is_empty());
+        assert_eq!(info.notes(), ", unsigned");
         let info = Info::parse(
-            "package p\nrefused signatures do not match the installed package (update \
-             incompatible)\n",
+            "package p\nsignature broken /x.apk: APK content digest mismatch\nsigners-differ \
+             yes\n",
         );
-        assert!(info.signed_by_someone_else());
-        assert!(!Info::parse("package p\nrefused x\n").signed_by_someone_else());
+        assert_eq!(
+            info.signature,
+            Signature::Broken("/x.apk: APK content digest mismatch".into())
+        );
+        assert!(info.signers_differ);
+        assert_eq!(info.risks(), [Risk::AsUnsigned, Risk::ReplaceSigners]);
+        let info = Info::parse("package p\nsigners-differ yes\n");
+        assert_eq!(
+            (info.signature.clone(), info.risks()),
+            (Signature::Verified, vec![Risk::ReplaceSigners])
+        );
+        assert_eq!(info.notes(), ", signers differ");
+    }
+
+    /// Each risk takes its own final confirmation, in order, before the install.
+    #[test]
+    fn steps_through_each_risk() {
+        assert_eq!(Step::Review.next(&[]), Step::Install);
+        let one = [Risk::ReplaceSigners];
+        assert_eq!(Step::Review.next(&one), Step::Confirm(Risk::ReplaceSigners));
+        assert_eq!(
+            Step::Confirm(Risk::ReplaceSigners).next(&one),
+            Step::Install
+        );
+        let both = [Risk::AsUnsigned, Risk::ReplaceSigners];
+        let mut step = Step::Review;
+        let mut seen = Vec::new();
+        while step != Step::Install {
+            step = step.next(&both);
+            seen.push(step);
+        }
+        assert_eq!(
+            seen,
+            [
+                Step::Confirm(Risk::AsUnsigned),
+                Step::Confirm(Risk::ReplaceSigners),
+                Step::Install
+            ]
+        );
+        assert_eq!(Step::Install.next(&both), Step::Install);
     }
 }

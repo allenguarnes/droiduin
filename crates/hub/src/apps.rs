@@ -527,6 +527,7 @@ impl AppsPage {
                 info.refused
                     .as_ref()
                     .map_or(String::new(), |r| format!(", refused: {r}"))
+                    + &info.notes()
             ),
             install_prompt::State::Failed(why) => eprintln!("hub: install prompt failed: {why}"),
             install_prompt::State::Reading => {}
@@ -543,25 +544,23 @@ impl AppsPage {
         self.next_prompt(cx);
     }
 
-    /// Install, on the prompt: runs `droiduin install` for its APK.
-    pub fn confirm_prompt(&mut self, cx: &mut Context<Self>) {
+    /// Install (or a risk's Continue… and final confirmation), on the prompt: its next step,
+    /// then `droiduin install` for its APK.
+    pub fn confirm_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(args) = self.prompt.as_mut().and_then(|p| p.advance(window, cx)) else {
+            cx.notify();
+            return;
+        };
         let Some(prompt) = self.prompt.take() else {
             return;
         };
         let install_prompt::State::Ready(info) = &prompt.state else {
             return;
         };
-        if info.refused.is_some() {
-            return;
-        }
         let opens = info.launchable.then(|| info.package.clone());
         eprintln!("hub: install confirmed: {}", prompt.file_name());
         self.selected = None;
-        self.run_cli(
-            format!("Installing {}…", prompt.file_name()),
-            vec!["install".into(), prompt.apk.to_string_lossy().into_owned()],
-            cx,
-        );
+        self.run_cli(format!("Installing {}…", prompt.file_name()), args, cx);
         if let Some(out) = &mut self.output {
             out.opens = opens;
         }

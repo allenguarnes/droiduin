@@ -31,6 +31,12 @@
 //! install only with `--installer droiduin-component` (the hub's Components page) and
 //! microG's signing certificate ([`crate::signers::check_reserved`]).
 //!
+//! The user's overrides for one install ([`crate::signers::Overrides`], never with
+//! `--installer`): `--as-unsigned` installs APKs whose signatures don't verify as unsigned (the
+//! private copies are written without their signatures, [`crate::signers::strip`]), and
+//! `--replace-signers` replaces an installed package signed by others, keeping its data; its
+//! signers file is replaced by the new APK's.
+//!
 //! An app's install ([`install_for`]) needs its "install unknown apps" access, the user's
 //! master switch; then a first install by that app, or one over a package another installer
 //! installed, asks the user once every check passed (`crate::consent::install_app`: the
@@ -78,7 +84,7 @@ use crate::{
     manifest::{self, Manifest},
     run::{VmArgs, app_vm},
     shortcuts,
-    signers::{check_reserved, check_same_signers, store_signers},
+    signers::{self, Overrides, check_reserved, check_same_signers, store_signers},
     translate::AppJar,
 };
 
@@ -88,10 +94,20 @@ pub(crate) const FRAMEWORK_ENV: &str = "DROIDUIN_FRAMEWORK";
 const REQUEST_INSTALL_PACKAGES: &str = "android.permission.REQUEST_INSTALL_PACKAGES";
 
 pub fn install(args: &[String]) -> Result<()> {
-    let (installer, args) = match args {
+    let (installer, mut args) = match args {
         [flag, pkg, rest @ ..] if flag == "--installer" => (Some(pkg.as_str()), rest),
         _ => (None, args),
     };
+    let mut overrides = Overrides::default();
+    loop {
+        match args.first().map(String::as_str) {
+            Some("--as-unsigned") => overrides.as_unsigned = true,
+            Some("--replace-signers") => overrides.replace_signers = true,
+            _ => break,
+        }
+        args = &args[1..];
+    }
+    overrides.check(installer.is_some())?;
     let (vm_args, rest) = VmArgs::parse(args)?;
     if rest.is_empty() {
         return Err(USAGE.into());
@@ -106,9 +122,14 @@ pub fn install(args: &[String]) -> Result<()> {
         }
         _ => None,
     };
+    if let Some(b) = &bundle
+        && overrides.as_unsigned
+    {
+        strip_in_place(&b.apks)?;
+    }
     let incoming = match bundle {
         Some(_) => None,
-        None => Some(Incoming::copy(&prefix, rest)?),
+        None => Some(Incoming::copy(&prefix, rest, overrides.as_unsigned)?),
     };
     let apks = match (&bundle, &incoming) {
         (Some(b), _) => &b.apks,
@@ -129,7 +150,13 @@ pub fn install(args: &[String]) -> Result<()> {
     check_reserved(package, installer, &set.base).map_err(shown)?;
     crate::components::check_authorities(&prefix, package, installer, &set.base)?;
     let app_dir = prefix.app_dir(package);
-    check_same_signers(&set.base, &app_dir, installer.is_some()).map_err(shown)?;
+    check_same_signers(
+        &set.base,
+        &app_dir,
+        installer.is_some(),
+        overrides.replace_signers,
+    )
+    .map_err(shown)?;
     if installer.is_some() {
         // Nor to an older version, which may have a hole the update fixed
         // (`INSTALL_FAILED_VERSION_DOWNGRADE`); the user may still choose one.
@@ -270,21 +297,39 @@ pub fn install(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Rewrites `apks` (private copies) without their signatures ([`signers::strip`]).
+pub(crate) fn strip_in_place(apks: &[String]) -> Result<()> {
+    for apk in apks {
+        let tmp = format!("{apk}.unsigned");
+        signers::strip(Path::new(apk), Path::new(&tmp))?;
+        fs::rename(&tmp, apk)?;
+    }
+    Ok(())
+}
+
 /// The APKs given to `install`, copied first into a dir of the prefix no app can reach (a
 /// sandbox's `data/app` holds only the app's own and visible packages' dirs). Everything after
 /// reads the copy, so whoever can write the file given (the installing app, an app with
 /// storage access) can't swap it once its signatures are checked. (A bundle's APKs are
 /// extracted to such a dir already.) The dir goes when this is dropped.
-struct Incoming {
+pub(crate) struct Incoming {
     dir: PathBuf,
-    apks: Vec<String>,
+    pub(crate) apks: Vec<String>,
     /// The files given, in order.
     given: Vec<String>,
 }
 
 impl Incoming {
     /// `e` with the copies' paths replaced by the files given.
-    fn shown(&self, e: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
+    pub(crate) fn shown(&self, e: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
+        if let Some(b) = signers::broken(e.as_ref()) {
+            // Still a `Broken`, for `inspect`.
+            let given = self.apks.iter().position(|a| *a == b.apk);
+            return Box::new(signers::Broken {
+                apk: given.map_or_else(|| b.apk.clone(), |i| self.given[i].clone()),
+                why: b.why.clone(),
+            });
+        }
         let mut text = e.to_string();
         for (copy, given) in self.apks.iter().zip(&self.given) {
             text = text.replace(copy.as_str(), given);
@@ -292,7 +337,8 @@ impl Incoming {
         text.into()
     }
 
-    fn copy(prefix: &Prefix, apks: &[String]) -> Result<Incoming> {
+    /// Copies `apks`; without their signatures when `as_unsigned` ([`signers::strip`]).
+    pub(crate) fn copy(prefix: &Prefix, apks: &[String], as_unsigned: bool) -> Result<Incoming> {
         let dir = prefix
             .root
             .join("data/app")
@@ -314,7 +360,10 @@ impl Incoming {
             let name = Path::new(apk).file_name().ok_or("not an APK file")?;
             let to = incoming.dir.join(i.to_string()).join(name);
             fs::create_dir(to.parent().unwrap())?;
-            fs::copy(apk, &to)?;
+            match as_unsigned {
+                true => signers::strip(Path::new(apk), &to)?,
+                false => drop(fs::copy(apk, &to)?),
+            }
             incoming.apks.push(to.display().to_string());
         }
         Ok(incoming)

@@ -92,7 +92,8 @@ const USAGE: &str = "usage:
   droiduin demo-window
   droiduin doctor [--fix] [--json]
   droiduin exec [--vm <libjvm.so>] [-J<vm-option>]... <main-class> [args...]
-  droiduin install [--framework <dir>] [--vm <libjvm.so>] [-J<vm-option>]... <app.apk> [<split.apk>...] | <bundle>
+  droiduin install [--as-unsigned] [--replace-signers] [--framework <dir>] [--vm <libjvm.so>] [-J<vm-option>]...
+      <app.apk> [<split.apk>...] | <bundle>
   droiduin list
   droiduin microg device-check [on | off]
   droiduin pinned-shortcuts <package> [remove <id>]
@@ -143,6 +144,15 @@ app of the same version code. A bundle (.apkm, .apks, .xapk: a zip of a base APK
 splits) installs the base and the splits for this device: the native code split for its ABI
 (refused when the bundle has others only), and every density, language and feature split;
 an .xapk's OBB expansion files go to the app's OBB dir.
+
+install checks signatures as Android does. An unsigned APK installs, but nothing proves who
+made it, and any later unsigned build of the same package can replace it. An APK whose
+signature doesn't verify (changed after it was signed) is refused; --as-unsigned installs it
+without its signature, as unsigned: it can't claim its developer's identity, updates,
+signature permissions or microG's trust. An update signed by someone other than the installed
+app's developer is refused; --replace-signers installs it anyway and it keeps the app's data,
+accounts and permissions, which a look-alike could steal (uninstalling first is the safe way).
+Each flag is for this one install only, and never for an app's own installs.
 
 The prefix is $DROIDUIN_ROOT (default ~/.droiduin); desktop entries and icons go to
 $XDG_DATA_HOME (default ~/.local/share).
