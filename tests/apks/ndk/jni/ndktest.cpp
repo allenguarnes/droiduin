@@ -1569,7 +1569,8 @@ extern "C" jint JNI_OnLoad(JavaVM *vm, void *) {
     if (GetEnv(vm, (void **)&env, 0x10006) != 0) return -1;
     jclass c = FindClass(env, "com/example/ndk/MainActivity");
     if (!c) return -1;
-    static const JNINativeMethod methods[] = {{"add", "(II)I", (void *)add}};
+    // "!": ART's legacy fast-JNI marker, which androidx.graphics.path still registers with.
+    static const JNINativeMethod methods[] = {{"add", "!(II)I", (void *)add}};
     if (RegisterNatives(env, c, methods, 1) != 0) return -1;
     // As ART's, FindClass does not initialize Critical (its initializer logs when it runs).
     jclass critical = FindClass(env, "com/example/ndk/Critical");

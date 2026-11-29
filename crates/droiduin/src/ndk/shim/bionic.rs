@@ -5,13 +5,14 @@
 //! argument; bionic's return per-thread buffers), `tcgetattr`/`tcsetattr` on the kernel's
 //! 36-byte `struct termios` (glibc's is 60), system properties, bionic's
 //! `pthread_cleanup_push`/`pop` (functions over a caller-provided record, where glibc's are
-//! macros over its own unwinding buffers; `pthread_exit` runs them, then glibc's) and
-//! Android's libc extras (bionic's own fortify checks are in [`super::fortify`]).
+//! macros over its own unwinding buffers; `pthread_exit` runs them, then glibc's),
+//! `pthread_atfork` (glibc has it only in the static `libc_nonshared.a`, over the exported
+//! `__register_atfork`, which bionic also exports) and Android's libc extras (bionic's own fortify checks are in [`super::fortify`]).
 //!
 //! Spec references: bionic `libc/include/bits/sysconf.h`, `unistd.h` (`_PC_*`),
 //! `libgen.h`, `bionic/libgen.cpp`, `bits/termios_inlines.h`,
 //! `ctype.h`, `upstream-openbsd/lib/libc/gen/ctype_.c`, `malloc.h`, `sys/system_properties.h`, `android/set_abort_message.h`,
-//! `pthread.h`, `bionic/pthread_exit.cpp`,
+//! `pthread.h`, `bionic/pthread_exit.cpp`, `bionic/pthread_atfork.cpp`,
 //! `android/api-level.h`, `bionic/__libc_init_main_thread.cpp` (`__stack_chk_guard`)
 //! @ android-15.0.0_r36; IEEE 754-2008 binary128.
 
@@ -31,6 +32,12 @@ unsafe extern "C" {
     fn pathconf(path: *const c_char, name: c_int) -> c_long;
     fn fpathconf(fd: c_int, name: c_int) -> c_long;
     fn abort() -> !;
+    fn __register_atfork(
+        prepare: Option<extern "C" fn()>,
+        parent: Option<extern "C" fn()>,
+        child: Option<extern "C" fn()>,
+        dso: *mut c_void,
+    ) -> c_int;
 }
 
 /// The translated function for `name`, if bionic's differs from glibc's.
@@ -70,6 +77,7 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"__pthread_cleanup_push" => cleanup_push as *const () as usize,
         b"__pthread_cleanup_pop" => cleanup_pop as *const () as usize,
         b"pthread_exit" => pthread_exit as *const () as usize,
+        b"pthread_atfork" => pthread_atfork as *const () as usize,
         _ => return None,
     })
 }
@@ -86,6 +94,18 @@ fn stack_chk_guard() -> usize {
     unsafe { std::arch::asm!("mov {}, fs:[0x28]", out(reg) guard, options(nostack, readonly)) };
     GUARD.store(guard, std::sync::atomic::Ordering::Relaxed);
     GUARD.as_ptr() as usize
+}
+
+/// `pthread_atfork`, which libraries built for old API levels import (newer ones call
+/// `__register_atfork` with their `__dso_handle`, from the NDK's crtbegin): handlers tied
+/// to no DSO, as libraries never unload here.
+extern "C" fn pthread_atfork(
+    prepare: Option<extern "C" fn()>,
+    parent: Option<extern "C" fn()>,
+    child: Option<extern "C" fn()>,
+) -> c_int {
+    // SAFETY: glibc's registration, with no DSO to tie the handlers to.
+    unsafe { __register_atfork(prepare, parent, child, std::ptr::null_mut()) }
 }
 
 /// Logs a fortify or assertion failure as bionic does, then aborts.
@@ -634,6 +654,33 @@ unsafe extern "C" fn system_property_read_callback(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pthread_atfork_handlers_run_in_the_child() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static IN_CHILD: AtomicBool = AtomicBool::new(false);
+        extern "C" fn child() {
+            IN_CHILD.store(true, Ordering::Relaxed);
+        }
+        let f = lookup(b"pthread_atfork").unwrap();
+        // SAFETY: pthread_atfork's signature; the child only reads a flag and _exits.
+        unsafe {
+            let f = std::mem::transmute::<usize, extern "C" fn(usize, usize, usize) -> c_int>(f);
+            assert_eq!(f(0, 0, child as *const () as usize), 0);
+            let pid = ::libc::fork();
+            if pid == 0 {
+                ::libc::_exit(if IN_CHILD.load(Ordering::Relaxed) {
+                    7
+                } else {
+                    1
+                });
+            }
+            let mut status = 0;
+            ::libc::waitpid(pid, &mut status, 0);
+            assert_eq!(::libc::WEXITSTATUS(status), 7);
+        }
+        assert!(!IN_CHILD.load(Ordering::Relaxed));
+    }
 
     #[test]
     fn stack_chk_guard_holds_the_thread_guard() {

@@ -4,7 +4,12 @@
 //! `android_get_exported_namespace` (no linker namespaces here: always null).
 //!
 //! Handles are a `Library` or a `SystemLib` address, or [`DEFAULT`] for `dlopen(NULL)`.
-//! `RTLD_DEFAULT` is 0 and `RTLD_NEXT` -1 on bionic LP64, as on glibc.
+//! `RTLD_DEFAULT` is 0 and `RTLD_NEXT` -1 on bionic LP64, as on glibc. `RTLD_NEXT` searches
+//! the libraries loaded after the caller's (load order standing in for bionic's global then
+//! local group order), so an interposer's `dlsym(RTLD_NEXT, "open")` never finds itself;
+//! `dlsym` and `dlvsym` find their caller through its return address. `RTLD_NOLOAD` only
+//! finds what is loaded. Libraries never unload, so `RTLD_NODELETE` holds for all, and
+//! `RTLD_GLOBAL` is ignored: a library's imports bind in its own local group only.
 //!
 //! Spec references: POSIX `dlopen`/`dlsym`/`dlerror`; bionic `libc/include/dlfcn.h`,
 //! `link.h` (`struct dl_phdr_info`, the same 64 bytes as glibc's) @ android-15.0.0_r36.
@@ -21,6 +26,9 @@ use super::{system_lib, system_lib_at};
 
 /// `dlopen(NULL)`: the global scope.
 static DEFAULT: u8 = 0;
+
+/// Bionic's LP64 `RTLD_NOLOAD`, as glibc's.
+const RTLD_NOLOAD: c_int = 4;
 
 thread_local! {
     static ERROR: RefCell<Option<CString>> = const { RefCell::new(None) };
@@ -63,6 +71,7 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
     Some(match name {
         b"dlopen" => b_dlopen as *const () as usize,
         b"android_dlopen_ext" => b_android_dlopen_ext as *const () as usize,
+        // The version is ignored, so the trampoline may overwrite dlvsym's in %rdx.
         b"dlsym" | b"dlvsym" => b_dlsym as *const () as usize,
         b"dladdr" => b_dladdr as *const () as usize,
         b"dlerror" => b_dlerror as *const () as usize,
@@ -73,7 +82,8 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         // (namespace selection on Android, ignored here); Meta's loaders call them directly.
         b"__loader_dlopen" => b_dlopen as *const () as usize,
         b"__loader_android_dlopen_ext" => b_android_dlopen_ext as *const () as usize,
-        b"__loader_dlsym" | b"__loader_dlvsym" => b_dlsym as *const () as usize,
+        b"__loader_dlsym" => dlsym_from as *const () as usize,
+        b"__loader_dlvsym" => loader_dlvsym as *const () as usize,
         b"__loader_dladdr" => b_dladdr as *const () as usize,
         b"__loader_dlerror" => b_dlerror as *const () as usize,
         b"__loader_dlclose" => b_dlclose as *const () as usize,
@@ -85,7 +95,7 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
 
 /// # Safety
 /// `name` is null or NUL-terminated.
-unsafe extern "C" fn b_dlopen(name: *const c_char, _flags: c_int) -> *mut c_void {
+unsafe extern "C" fn b_dlopen(name: *const c_char, flags: c_int) -> *mut c_void {
     if name.is_null() {
         return ptr::from_ref(&DEFAULT) as *mut c_void;
     }
@@ -94,6 +104,17 @@ unsafe extern "C" fn b_dlopen(name: *const c_char, _flags: c_int) -> *mut c_void
     let base = name.rsplit('/').next().unwrap_or(&name);
     if let Some(sys) = system_lib(base) {
         return ptr::from_ref(sys) as *mut c_void;
+    }
+    if flags & RTLD_NOLOAD != 0 {
+        return match ndk::find_loaded(&name) {
+            Some(lib) => ptr::from_ref(lib) as *mut c_void,
+            None => {
+                set_error(format!(
+                    "dlopen failed: library \"{name}\" wasn't loaded and RTLD_NOLOAD prevented it"
+                ));
+                ptr::null_mut()
+            }
+        };
     }
     match ndk::find_or_load(&name) {
         Ok(lib) => ptr::from_ref(lib) as *mut c_void,
@@ -133,15 +154,46 @@ fn handle_lib(handle: usize) -> Option<&'static Library> {
     None
 }
 
+/// `dlsym(handle, name)`: [`dlsym_from`] with the caller's return address.
+///
 /// # Safety
 /// `name` is NUL-terminated.
+#[unsafe(naked)]
 pub(super) unsafe extern "C" fn b_dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void {
+    std::arch::naked_asm!("mov rdx, [rsp]", "jmp {f}", f = sym dlsym_from)
+}
+
+/// `__loader_dlvsym(handle, name, version, caller)`; the version is ignored.
+///
+/// # Safety
+/// As [`dlsym_from`].
+unsafe extern "C" fn loader_dlvsym(
+    handle: *mut c_void,
+    name: *const c_char,
+    _version: *const c_char,
+    caller: usize,
+) -> *mut c_void {
+    // SAFETY: per the contract.
+    unsafe { dlsym_from(handle, name, caller) }
+}
+
+/// `dlsym` called from the code at `caller` (`__loader_dlsym`).
+///
+/// # Safety
+/// `name` is NUL-terminated.
+unsafe extern "C" fn dlsym_from(
+    handle: *mut c_void,
+    name: *const c_char,
+    caller: usize,
+) -> *mut c_void {
     // SAFETY: per the contract.
     let sym = unsafe { CStr::from_ptr(name) }.to_bytes();
     let h = handle as usize;
-    let found = if h == 0 || h == usize::MAX || h == ptr::from_ref(&DEFAULT) as usize {
-        // ponytail: RTLD_NEXT searches everything, not just what follows the caller.
-        ndk::lookup_default(sym)
+    let found = if h == usize::MAX {
+        // A caller outside our libraries (the JVM, the shim) has every library after it.
+        ndk::lookup_default(ndk::library_at(caller), sym)
+    } else if h == 0 || h == ptr::from_ref(&DEFAULT) as usize {
+        ndk::lookup_default(None, sym)
     } else if let Some(sys) = system_lib_at(h) {
         super::lookup(sys, sym)
     } else if let Some(lib) = handle_lib(h) {
