@@ -15,6 +15,12 @@ import java.util.List;
  * ({@link #platform}), the desktop's browser ({@link #browser}) or its input method
  * ({@link #inputMethod}). Its manifest is read through its resources, its parts on first use;
  * its signer certificates come from the install, or from the file for an APK file.
+ *
+ * <p>The app's and other installed packages' components carry the enabled states the app
+ * set at runtime over their manifest's ({@link #state}): the app dir's
+ * {@code component-states}, which droiduin-system writes when the app sets one
+ * (crates/system/src/component_states.rs), read again whenever it changes, so a provider
+ * another app enables reaches this app as on Android.
  */
 final class PackageRecord {
     enum Kind {
@@ -47,6 +53,18 @@ final class PackageRecord {
     private boolean mMetaDataRead;
     private List<ManifestInfo.PropertyEntry> mProperties;
     private boolean mUnreadableLogged;
+    /** The enabled states set at runtime, by class name; guarded by {@code this}. */
+    private final java.util.HashMap<String, Integer> mStates = new java.util.HashMap<>();
+    /** The manifest's {@code enabled} of components whose state was applied, by class name. */
+    private final java.util.HashMap<String, Boolean> mManifestEnabled = new java.util.HashMap<>();
+    /** The states file's modification time when {@link #mStates} was read; -1 before. */
+    private long mStatesModified = -1;
+
+    /** The states file's name in the app dir (crates/system/src/component_states.rs). */
+    private static final String STATES_FILE = "component-states";
+    private static final String STATES_MAGIC = "droiduin-component-states 1";
+    /** Where versions before droiduin-system kept the app's states: its data dir. */
+    private static final String OLD_STATES_FILE = ".droiduin_components";
 
     PackageRecord(String packageName, Kind kind, ContextImpl.SharedResources resources,
             File dataDir) {
@@ -284,8 +302,16 @@ final class PackageRecord {
                 parent);
     }
 
-    List<ManifestInfo.ActivityEntry> activities() {
-        return manifest() != null ? resources.activities(packageName, mDataDir) : List.of();
+    synchronized List<ManifestInfo.ActivityEntry> activities() {
+        if (manifest() == null) {
+            return List.of();
+        }
+        List<ManifestInfo.ActivityEntry> list = resources.activities(packageName, mDataDir);
+        refreshStates();
+        for (ManifestInfo.ActivityEntry e : list) {
+            applyState(e.info);
+        }
+        return list;
     }
 
     synchronized List<ManifestInfo.ComponentEntry> providers() {
@@ -294,8 +320,9 @@ final class PackageRecord {
             if (res == null) {
                 return List.of();
             }
-            mProviders = ManifestInfo.components(res, app(), "provider");
+            mProviders = withStates(ManifestInfo.components(res, app(), "provider"));
         }
+        refreshStates();
         return mProviders;
     }
 
@@ -309,8 +336,9 @@ final class PackageRecord {
             if (res == null) {
                 return List.of();
             }
-            mServices = ManifestInfo.components(res, app(), "service");
+            mServices = withStates(ManifestInfo.components(res, app(), "service"));
         }
+        refreshStates();
         return mServices;
     }
 
@@ -320,9 +348,159 @@ final class PackageRecord {
             if (res == null) {
                 return List.of();
             }
-            mReceivers = ManifestInfo.components(res, app(), "receiver");
+            mReceivers = withStates(ManifestInfo.components(res, app(), "receiver"));
         }
+        refreshStates();
         return mReceivers;
+    }
+
+    // ---- component enabled states ----
+
+    /**
+     * The enabled state the app set on its component {@code className}
+     * ({@code COMPONENT_ENABLED_STATE_*}; the default when none).
+     */
+    synchronized int state(String className) {
+        refreshStates();
+        return mStates.getOrDefault(className, PackageManager.COMPONENT_ENABLED_STATE_DEFAULT);
+    }
+
+    /**
+     * The app's own component {@code info} gets enabled state {@code state}: droiduin-system
+     * stores it, where other apps see it. Without droiduin-system it holds for this run only.
+     */
+    void setState(android.content.pm.ComponentInfo info, int state) {
+        boolean stored = AmClient.setComponentStates(java.util.Map.of(info.name, state));
+        synchronized (this) {
+            refreshStates();
+            putState(info.name, state);
+            applyState(info);
+            if (stored) {
+                mStatesModified = statesFile().lastModified();
+            }
+        }
+    }
+
+    private void putState(String className, int state) {
+        if (state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT) {
+            mStates.remove(className);
+        } else {
+            mStates.put(className, state);
+        }
+    }
+
+    /** {@code list} with the states applied (a component list just read). */
+    private <T extends ManifestInfo.ComponentEntry> List<T> withStates(List<T> list) {
+        refreshStates();
+        for (T e : list) {
+            applyState(e.info);
+        }
+        return list;
+    }
+
+    /** Sets {@code info.enabled} from its state and its manifest's (guarded by this). */
+    private void applyState(android.content.pm.ComponentInfo info) {
+        Boolean manifest = mManifestEnabled.putIfAbsent(info.name, info.enabled);
+        int state = mStates.getOrDefault(info.name, PackageManager.COMPONENT_ENABLED_STATE_DEFAULT);
+        info.enabled = state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                || state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                        && (manifest != null ? manifest : info.enabled);
+    }
+
+    /**
+     * Reads the states file again when it changed since the last read, and applies it to
+     * the components read so far (guarded by this). The app's own first read also moves
+     * the states an earlier version kept in its data dir to droiduin-system.
+     */
+    private void refreshStates() {
+        if (kind != Kind.SELF && kind != Kind.INSTALLED) {
+            return;
+        }
+        File file = statesFile();
+        long modified = file.lastModified();
+        boolean first = mStatesModified < 0;
+        if (modified == mStatesModified) {
+            return;
+        }
+        mStatesModified = modified;
+        mStates.clear();
+        if (modified != 0) {
+            readStates(file);
+        }
+        if (first && kind == Kind.SELF) {
+            moveOldStates();
+        }
+        for (List<? extends ManifestInfo.ComponentEntry> list
+                : java.util.Arrays.asList(mProviders, mServices, mReceivers)) {
+            for (int i = 0; list != null && i < list.size(); i++) {
+                applyState(list.get(i).info);
+            }
+        }
+        // Activities: applied as activities() hands them out.
+    }
+
+    private void readStates(File file) {
+        List<String> lines;
+        try {
+            lines = java.nio.file.Files.readAllLines(file.toPath());
+        } catch (java.io.IOException e) {
+            return; // replaced or removed meanwhile: the next look reads it
+        }
+        if (lines.isEmpty() || !STATES_MAGIC.equals(lines.get(0))) {
+            return;
+        }
+        for (String line : lines.subList(1, lines.size())) {
+            int tab = line.indexOf('\t');
+            if (tab > 0 && line.length() == tab + 2) {
+                int state = line.charAt(tab + 1) - '0';
+                if (state >= PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                        && state <= PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED) {
+                    mStates.put(line.substring(0, tab), state);
+                }
+            }
+        }
+    }
+
+    /**
+     * The states an earlier version kept in the data dir ({@code <class>\t<state>} lines):
+     * given to droiduin-system, then the old file goes (guarded by this).
+     */
+    private void moveOldStates() {
+        File old = new File(mDataDir, OLD_STATES_FILE);
+        List<String> lines;
+        try {
+            lines = java.nio.file.Files.readAllLines(old.toPath());
+        } catch (java.io.IOException e) {
+            return;
+        }
+        java.util.HashMap<String, Integer> moved = new java.util.HashMap<>();
+        for (String line : lines) {
+            int tab = line.indexOf('\t');
+            try {
+                int state = tab > 0 ? Integer.parseInt(line.substring(tab + 1)) : 0;
+                if (state >= PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                        && state <= PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED
+                        && !mStates.containsKey(line.substring(0, tab))) {
+                    moved.put(line.substring(0, tab), state);
+                }
+            } catch (NumberFormatException e) {
+                // A damaged line: that component keeps its manifest state.
+            }
+        }
+        if (!moved.isEmpty() && !AmClient.setComponentStates(moved)) {
+            return; // kept for the next run
+        }
+        for (java.util.Map.Entry<String, Integer> e : moved.entrySet()) {
+            putState(e.getKey(), e.getValue());
+        }
+        mStatesModified = statesFile().lastModified();
+        old.delete();
+    }
+
+    /** In the package's app dir (not the APK's: {@code droiduin run <app.apk>} names a file). */
+    private File statesFile() {
+        return new File(new File(android.os.Environment.prefixDataDirectory(),
+                "app/" + packageName), STATES_FILE);
     }
 
     /** The manifest's {@code <property>}s, read on first use. */

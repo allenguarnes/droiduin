@@ -36,10 +36,12 @@
 # manifest receiver (result code and data back) whose PONG reaches A's runtime receiver;
 # queries ipc-c's provider (which sees A as its calling package; its read permission held,
 # its signature write permission not: insert refused), resolves it by authority through the
-# PackageManager, and reads a file from it; reaches a non-exported provider only for the URI
-# ipc-c granted; has ipc-c send A's PendingIntent (to a receiver only A can reach; the creator
-# ipc-c sees is A); gets an activity result from ipc-c (a no-UI activity, whose
-# getCallingPackage is A), and the result of ipc-c's activity PendingIntent A sends with
+# PackageManager, and reads a file from it; reaches a provider disabled in ipc-c's manifest
+# only while ipc-c has enabled it at runtime (resolved through the PackageManager, created
+# in the running ipc-c on demand; Meta's apps enable theirs so); reaches a non-exported
+# provider only for the URI ipc-c granted; has ipc-c send A's PendingIntent (to a receiver
+# only A can reach; the creator ipc-c sees is A); gets an activity result from ipc-c (a
+# no-UI activity, whose getCallingPackage is A), and the result of ipc-c's activity PendingIntent A sends with
 # startIntentSenderForResult (getCallingPackage is A, the sender, not ipc-c, its creator:
 # microG's FIDO takes the calling app from it); sends a Message to ipc-c's Messenger (AOSP's IMessenger descriptor;
 # a Bundle and its own replyTo Messenger; the answer comes back), and makes a one-way call
@@ -234,6 +236,9 @@ D/IpcA: query 2 rows, first hello, provider saw me true com.example.ipc.a
 D/IpcA: big query 3000 rows whole true
 D/IpcA: type vnd.android.cursor.dir/vnd.example.note
 D/IpcA: resolved com.example.ipc.c/com.example.ipc.c.NotesProvider app com.example.ipc.c
+D/IpcA: late before unresolved, no answer
+D/IpcA: late enabled resolved com.example.ipc.c.LateProvider, late from c for com.example.ipc.a
+D/IpcA: late default unresolved, no answer
 D/IpcA: insert refused
 D/IpcA: file file from c
 D/IpcA: files before grant refused

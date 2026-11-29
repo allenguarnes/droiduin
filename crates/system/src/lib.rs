@@ -9,6 +9,7 @@
 pub mod accounts;
 pub mod am;
 pub mod client;
+pub mod component_states;
 pub mod domains;
 pub mod index;
 pub mod intent;
