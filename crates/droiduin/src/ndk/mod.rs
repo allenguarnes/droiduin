@@ -50,7 +50,7 @@
 //!   differ (`getaddrinfo`); `sem_t` is 16 bytes (32 on glibc), so semaphores are our own
 //!   futex words; `regex_t`/`regmatch_t` and `glob_t` are NetBSD's.
 //! - Known mismatches with no translation yet fail to bind instead of corrupting memory:
-//!   `posix_spawn*` (pointer-sized attribute objects on bionic), `mallinfo`.
+//!   `posix_spawn*` (pointer-sized attribute objects on bionic).
 //!
 //! **TLS:** bionic's TLS slots sit behind `%fs` as glibc's TCB does, and both keep the
 //! stack guard at `%fs:0x28`, so `-fstack-protector` code works unchanged. NDK code
@@ -272,14 +272,18 @@ pub(crate) fn library_at(addr: usize) -> Option<&'static Library> {
     loaded(|l| l.contains(addr))
 }
 
-/// A loaded library by path, `DT_SONAME` or file name, else a file in a search directory,
-/// loaded now: what `dlopen` from native code finds.
+/// A loaded library by path, `DT_SONAME` or file name, else a file (a path, an APK path's
+/// extracted copy, or a name in a search directory), loaded now: what `dlopen` from native
+/// code finds.
 pub(crate) fn find_or_load(name: &str) -> Result<&'static Library, String> {
     let base = name.rsplit('/').next().unwrap_or(name);
     if let Some(l) =
         loaded(|l| l.path.as_os_str() == name || l.soname == base || l.file_name == base)
     {
         return Ok(l);
+    }
+    if let Some(extracted) = in_apk(Path::new(name)) {
+        return load(&extracted).map(|l| l.root);
     }
     let path = if name.contains('/') && Path::new(name).is_file() {
         PathBuf::from(name)
@@ -501,6 +505,22 @@ mod tests {
         assert!(std::ptr::eq(again.root, loaded.root) && again.new.is_empty());
         assert!(std::ptr::eq(find_or_load("libdep.so").unwrap(), dep));
         assert!(library_at(check).is_some_and(|l| std::ptr::eq(l, loaded.root)));
+    }
+
+    #[test]
+    fn dlopen_of_an_apk_path_loads_the_extracted_copy() {
+        let Some(dir) = build_fixtures() else { return };
+        let app = dir.join("app");
+        fs_create(&app.join("lib"));
+        std::fs::copy(dir.join("libmoddep.so"), app.join("lib/libapkdep.so")).unwrap();
+        let abi = crate::device::ABI;
+        // Not in a search directory: found only through the APK path.
+        let name = format!("{}/base.apk!/lib/{abi}/libapkdep.so", app.display());
+        let lib = find_or_load(&name).unwrap();
+        assert_eq!(
+            lib.path,
+            app.join("lib/libapkdep.so").canonicalize().unwrap()
+        );
     }
 
     #[test]
