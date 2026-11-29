@@ -8,7 +8,9 @@
 //!   (`/sys/class/rfkill`) is soft- or hard-blocked.
 //! - The connected Wi-Fi network (SSID, BSSID, frequency, signal, bit rates) from nl80211
 //!   ([`netlink`]).
-//! - Search domains and name servers from `/etc/resolv.conf`.
+//! - Search domains and name servers from `/etc/resolv.conf`; in a sandbox whose broker runs
+//!   Droiduin's DNS resolver (resolv.conf names only it), the broker's: the servers the
+//!   resolver asks (the network's, as Android's LinkProperties shows them).
 //! - An rtnetlink subscription ([`netlink::Subscription`]) whose wait the framework's watcher
 //!   thread blocks in, so changes arrive without polling.
 //!
@@ -375,10 +377,16 @@ fn ssid(bytes: &[u8]) -> String {
     }
 }
 
-/// `nResolver()`: [`resolver`] of `/etc/resolv.conf` (just `[""]` without one).
+/// `nResolver()`: the sandbox's broker's answer (see the module docs), else [`resolver`] of
+/// `/etc/resolv.conf` (just `[""]` without one).
 extern "system" fn resolver_conf(mut env: JNIEnv, _: JClass) -> jobjectArray {
-    let conf = fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
-    let fields: Vec<Option<String>> = resolver(&conf).into_iter().map(Some).collect();
+    let fields = match crate::sandbox::net::query(&["resolver"]) {
+        Some(Ok(fields)) if !fields.is_empty() => fields,
+        _ => {
+            let conf = fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
+            resolver(&conf).into_iter().map(Some).collect()
+        }
+    };
     strings(&mut env, &fields)
 }
 

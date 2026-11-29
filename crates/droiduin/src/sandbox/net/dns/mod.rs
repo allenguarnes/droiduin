@@ -182,6 +182,8 @@ pub(in crate::sandbox) struct Resolver {
     host_servers: Vec<SocketAddr>,
     /// The covering VPN's DNS servers.
     vpn_servers: Vec<SocketAddr>,
+    /// The covering VPN's search domains.
+    vpn_search: Vec<String>,
 }
 
 impl Resolver {
@@ -210,6 +212,7 @@ impl Resolver {
             settings: DnsSettings::default(),
             host_servers: Vec::new(),
             vpn_servers: Vec::new(),
+            vpn_search: Vec::new(),
         })
     }
 
@@ -243,20 +246,34 @@ impl Resolver {
         self.vpn_servers = vpn
             .map(|v| v.dns.iter().map(|ip| SocketAddr::new(*ip, 53)).collect())
             .unwrap_or_default();
+        self.vpn_search = vpn.map(|v| v.search.clone()).unwrap_or_default();
         self.upstream.network_changed();
         self.apply();
     }
 
-    fn apply(&mut self) {
-        let servers = [
+    /// The servers asked: the covering VPN's, else the custom ones, else the host's.
+    fn servers(&self) -> &[SocketAddr] {
+        [
             &self.vpn_servers,
             &self.settings.servers,
             &self.host_servers,
         ]
         .into_iter()
         .find(|s| !s.is_empty())
-        .cloned()
-        .unwrap_or_default();
+        .map_or(&[], |s| &s[..])
+    }
+
+    /// The app's link's DNS as the framework reports it (`natives::network`'s resolver
+    /// fields): the search domains (the covering VPN's), then the servers asked.
+    pub(super) fn link_dns(&self) -> Vec<Option<String>> {
+        let servers = self.servers().iter().map(|s| Some(s.ip().to_string()));
+        std::iter::once(Some(self.vpn_search.join(" ")))
+            .chain(servers)
+            .collect()
+    }
+
+    fn apply(&mut self) {
+        let servers = self.servers().to_vec();
         let mode = match (self.settings.private_dns, self.settings.strict_provider()) {
             (PrivateDnsMode::Off, _) => Mode::Plain,
             (_, Some((host, port))) => Mode::Strict(host.to_owned(), port),

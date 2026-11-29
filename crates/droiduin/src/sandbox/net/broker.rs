@@ -506,6 +506,8 @@ impl Broker {
         let reply = if msg == b"watch" {
             self.watches.extend(fds.pop());
             Vec::new()
+        } else if let (b"resolver", Some(resolver)) = (msg.as_slice(), &self.resolver) {
+            super::encode(&resolver.link_dns())
         } else {
             let question: Vec<String> = msg
                 .split(|&b| b == 0)
