@@ -16,23 +16,23 @@ const MAX_ENTRIES: usize = 8;
 /// Exit stubs per region (entries times exits).
 const MAX_STUBS: usize = 2048;
 /// Region checks per plan, to bound the search on methods with no valid regions.
-const MAX_CHECKS: usize = 20_000;
+const MAX_CHECKS: usize = 100_000;
 /// Start candidates tried per region end.
 const MAX_STARTS: usize = 96;
 
 /// Dex control flow of a method, for region checks.
 pub(super) struct Flow {
     /// Branch and switch edges `(from, to)` of reached instructions, by `from`.
-    by_src: Vec<(u32, u32)>,
+    pub(super) by_src: Vec<(u32, u32)>,
     /// The same edges by `to`.
     by_dst: Vec<(u32, u32)>,
     /// Whether instruction `i` is reached and can continue to `i + 1`.
-    falls: Vec<bool>,
+    pub(super) falls: Vec<bool>,
     /// Running counts: monitor instructions, and reached instructions that can throw.
     monitors: Vec<u32>,
-    throws: Vec<u32>,
+    pub(super) throws: Vec<u32>,
     /// Tries as instruction ranges with their handlers' instruction indices.
-    tries: Vec<(Range<usize>, Vec<usize>)>,
+    pub(super) tries: Vec<(Range<usize>, Vec<usize>)>,
     /// Whether instruction `i` is reached with no uninitialized object in its frame, so
     /// values can cross a region boundary there.
     crossable: Vec<bool>,
@@ -262,9 +262,19 @@ fn check(
         };
         for &h in hs {
             if r.contains(&h) {
-                // Its handler must see no code from outside.
                 if flow.throws_in(t) != inside {
-                    return None;
+                    // Code outside throws to it: a `move-exception` (stored by the
+                    // thrower's helper exit or the caller's trampoline) is entered after.
+                    let after = Entry::At(h + 1);
+                    if !matches!(insns[h].1, Insn::MoveException { .. }) || !r.contains(&(h + 1)) {
+                        return None;
+                    }
+                    if !entries.contains(&after) {
+                        entries.push(after);
+                        if entries.len() > MAX_ENTRIES {
+                            return None;
+                        }
+                    }
                 }
             } else if inside > 0 {
                 let x = match insns[h].1 {
@@ -332,6 +342,10 @@ pub(super) fn plan(body: &Body, flow: &Flow, max_units: u32) -> Vec<Region> {
             cut[h] = true;
         }
     }
+    // Never inside an invoke/`move-result` pair: no region starts or ends there.
+    for i in 0..n {
+        cut[i] &= !matches!(insns[i].1, Insn::MoveResult { .. });
+    }
     let cands: Vec<usize> = (0..=n).filter(|&i| cut[i]).collect();
 
     let mut regions: Vec<Region> = Vec::new();
@@ -346,6 +360,11 @@ pub(super) fn plan(body: &Body, flow: &Flow, max_units: u32) -> Vec<Region> {
         let mut found = None;
         let mut k = first;
         while k < hi && addr(b) - addr(cands[k]) >= MIN_UNITS && checks < MAX_CHECKS {
+            // No region starts at a handler's `move-exception`: no check spent there.
+            if matches!(insns[cands[k]].1, Insn::MoveException { .. }) {
+                k += step;
+                continue;
+            }
             checks += 1;
             if let Some(r) = check(body, flow, cands[k]..b, &replays, &regions) {
                 found = Some((k, r));

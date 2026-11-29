@@ -150,11 +150,24 @@ impl Gen<'_, '_> {
         for k in 0..self.tramps.len() {
             let Trampoline { handler, label, .. } = self.tramps[k];
             self.c.bind(label);
-            match self.insns[handler].1 {
-                Insn::MoveException { dst } => self.def(handler, dst, REF),
-                _ => self.c.pop(),
+            if let Some(t) = self.touched.as_deref_mut() {
+                t.at = handler as u32; // The store of its `move-exception`.
             }
-            self.c.goto(self.labels[handler]);
+            let target = match self.insns[handler].1 {
+                Insn::MoveException { dst } => {
+                    self.def(handler, dst, REF);
+                    // In a caller, an outlined handler is entered after it.
+                    match emitted[handler] {
+                        Emitted::Outlined => handler + 1,
+                        _ => handler,
+                    }
+                }
+                _ => {
+                    self.c.pop();
+                    handler
+                }
+            };
+            self.c.goto(self.labels[target]);
         }
         Ok(())
     }

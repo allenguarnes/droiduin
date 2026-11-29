@@ -101,8 +101,13 @@ impl FrameBuf {
     /// Keeps only the slots `keep` marks (the rest become `Top`), and declares `carrier`
     /// an `Object[]`.
     pub(super) fn only(&mut self, keep: &[bool], carrier: u16) {
+        self.only_where(|k| keep.get(k).copied().unwrap_or(false), carrier);
+    }
+
+    /// [`Self::only`] with the kept slots given by `keep`.
+    pub(super) fn only_where(&mut self, keep: impl Fn(usize) -> bool, carrier: u16) {
         for k in 0..self.locals.len() {
-            if !keep.get(k).copied().unwrap_or(false) {
+            if !keep(k) {
                 self.put(k, VType::Top);
             }
         }
@@ -244,13 +249,21 @@ impl Gen<'_, '_> {
         for k in 0..self.stub_frames.len() {
             let (at, kind) = self.stub_frames[k];
             let i = match kind {
-                StubFrame::Insn(i) | StubFrame::Bare(i) => i,
+                StubFrame::Insn(i) | StubFrame::Bare(i) | StubFrame::Carrier(i) => i,
+                StubFrame::Exit(x, ..) => x,
             };
             if !self.fill_frame(buf, at, i) {
                 continue;
             }
-            if let (StubFrame::Bare(_), Some(cs)) = (kind, self.helper) {
-                buf.only(&[], cs);
+            match (kind, self.helper, self.carrier, self.outline) {
+                (StubFrame::Bare(_), Some(cs), _, _) => buf.only(&[], cs),
+                (StubFrame::Carrier(_), _, Some((_, cs)), _) => buf.only(&[], cs),
+                (StubFrame::Exit(_, r, k), _, Some((_, cs)), Some(caller)) => {
+                    if let Some(sync) = &caller.sync {
+                        buf.only_where(|s| sync.landing_local(r, k, s), cs);
+                    }
+                }
+                _ => {}
             }
             self.c.frame(at, &buf.locals, &[]);
         }
@@ -276,7 +289,10 @@ impl Gen<'_, '_> {
         };
         buf.fill(&self.locals, regs, |t| types.desc(dex, t), uninit);
         if let Some((keep, carrier)) = self.carrier {
-            buf.only(keep, carrier);
+            match self.outline.and_then(|c| c.sync.as_ref()) {
+                Some(sync) => buf.only_where(|s| sync.local(i, s), carrier),
+                None => buf.only(keep, carrier),
+            }
         }
         true
     }

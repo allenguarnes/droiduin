@@ -99,10 +99,17 @@ fn cuttable(insns: &[(Addr, Insn)], tries: &[Try]) -> Vec<bool> {
 pub(super) struct Touched {
     read: Vec<bool>,
     written: Vec<bool>,
+    /// With `Some`, also each access as `(instruction, slot, write)`, the instruction
+    /// being `at` (see [`super::outline`]).
+    pub(super) log: Option<Vec<(u32, u16, bool)>>,
+    pub(super) at: u32,
 }
 
 impl Touched {
     pub(super) fn mark(&mut self, slot: u16, write: bool) {
+        if let Some(log) = &mut self.log {
+            log.push((self.at, slot, write));
+        }
         let v = if write {
             &mut self.written
         } else {
@@ -434,8 +441,7 @@ pub(super) fn emit_parts(
                 entry,
                 next: call,
             };
-            let mut unused = None;
-            let code = match body.emit(cf, buf, false, Scope::Part(&part), &mut unused, None) {
+            let code = match body.emit_framed(cf, buf, Scope::Part(&part), &mut None) {
                 Ok(code) => code,
                 Err((_, e)) if e.0.contains(TOO_LONG) => {
                     retry = Some(k);
