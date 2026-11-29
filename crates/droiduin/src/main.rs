@@ -28,6 +28,7 @@ mod camera;
 mod cds;
 mod components;
 mod consent;
+mod credential_selector;
 mod dbus_proxy;
 mod desktop;
 mod device;

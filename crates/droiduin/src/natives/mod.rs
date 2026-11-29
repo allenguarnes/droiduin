@@ -12,6 +12,7 @@ mod camera;
 mod class_jar;
 mod clipboard;
 mod codec;
+mod credentials;
 mod debug;
 mod dex_loader;
 mod direct_buffers;
@@ -92,6 +93,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     account_chooser::register(env)?;
     pinned_shortcuts::register(env)?;
     autofill::register(env)?;
+    credentials::register(env)?;
     playback::register(env)?;
     print::register(env)?;
     processes::register(env)?;

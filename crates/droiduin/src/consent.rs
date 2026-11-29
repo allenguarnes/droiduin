@@ -4,19 +4,23 @@
 //! prompt (an app getting auth tokens of an account another app's authenticator owns), an
 //! app installing another (Android's install confirmation), adding a shortcut to the app
 //! menu (`requestPinShortcut`, which Android's launcher confirms), an app's VPN
-//! (`VpnService.prepare`, Android's `ConfirmDialog`), and an app's autofill service becoming
+//! (`VpnService.prepare`, Android's `ConfirmDialog`), an app's autofill service becoming
 //! the one apps fill with (`Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE`, which Android's
-//! Settings confirms). A dialog process of
+//! Settings confirms), and an app's credential provider being enabled
+//! (`Settings.ACTION_CREDENTIAL_PROVIDER` with its package, which Android 14+'s Settings
+//! confirms); Credential Manager's selector uses the same dialog (`crate::credential_selector`).
+//! A dialog process of
 //! its own draws them (`droiduin system-dialog`, `display::system_dialog`); the code here
 //! asks, then acts on the answer: it stores the grant in the prefix's `permissions.toml` (the
-//! autofill service in its `settings.toml`, which a sandboxed app only reads), has
+//! autofill service and credential providers in its `settings.toml`, which a sandboxed app
+//! only reads), has
 //! droiduin-system make the picked account visible to the app, speaking as the system
 //! (`system::accounts::chosen`, which the broker takes from the system alone), or writes the
 //! shortcut's desktop entry (`crate::pinned_shortcuts`).
 //!
 //! For a sandboxed app the sandbox host runs this (its `ask`, `choose-account`,
-//! `account-added`, `grant-credentials`, `pin-shortcut`, `autofill-service` and
-//! `autofill-disable` requests), outside the sandbox: the app reaches neither the dialog's
+//! `account-added`, `grant-credentials`, `pin-shortcut`, `autofill-service`,
+//! `autofill-disable` and `credential-provider` requests), outside the sandbox: the app reaches neither the dialog's
 //! process, the broker's socket nor the permission store, so only the user answers. An app on
 //! the host (Full access, or no user namespaces) runs it in its own process: it has no
 //! boundary to keep, since it could write the prefix itself.
@@ -404,6 +408,60 @@ pub(crate) fn disable_autofill_service(prefix: &Prefix, package: &str) -> io::Re
     Ok(())
 }
 
+/// Asks the user whether `package`'s credential provider `class` is enabled (Android 14+
+/// Settings' confirmation of `ACTION_CREDENTIAL_PROVIDER` with the app's package), when the
+/// package declares it (its component index) and it isn't enabled already, and enables it on
+/// OK (the first one enabled becomes the primary). Whether it is enabled now.
+pub(crate) fn enable_credential_provider(
+    prefix: &Prefix,
+    package: &str,
+    class: &str,
+) -> io::Result<bool> {
+    let index = system::index::Index::read(&prefix.app_dir(package));
+    if !index.credential_providers().any(|c| c.name == class) {
+        eprintln!("W/droiduin: {package} has no credential provider {class}");
+        return Ok(false);
+    }
+    let path = settings::store_path(&prefix.root);
+    if settings::Store::load(&path)?
+        .credential_providers()
+        .contains(&(package, class))
+    {
+        return Ok(true);
+    }
+    let app = label(prefix, package);
+    eprintln!("I/droiduin: asking to enable {package}'s credential provider");
+    let answer = show(
+        &format!("{app}: passwords & passkeys"),
+        &format!("Use {app} to save and fill passwords and passkeys?"),
+        &app,
+        &format!("Apps can offer your saved sign-ins from {app}, and save new ones to it."),
+        &["OK".to_owned(), "Cancel".to_owned()],
+        None,
+    )?;
+    if answer != Some(0) {
+        return Ok(false);
+    }
+    let mut store = settings::Store::load(&path)?;
+    if store.credential_primary().is_none() {
+        store.set_credential_primary(Some((package, class)));
+    } else {
+        store.set_credential_provider((package, class), true);
+    }
+    store.save(&path)?;
+    Ok(true)
+}
+
+/// The app's side of [`enable_credential_provider`].
+pub(crate) fn request_credential_provider(class: &str) -> io::Result<bool> {
+    if crate::sandbox::host_socket().is_some() {
+        let values = crate::sandbox::request_values(&["credential-provider", class], true)?;
+        return Ok(values.first().is_some_and(|v| v == "yes"));
+    }
+    let (prefix, package) = own()?;
+    enable_credential_provider(&prefix, package, class)
+}
+
 /// The app's side of [`set_autofill_service`].
 pub(crate) fn request_autofill_service(class: &str) -> io::Result<bool> {
     if crate::sandbox::host_socket().is_some() {
@@ -560,7 +618,7 @@ impl Choice {
 
 /// Starts `droiduin system-dialog` and waits for the user: the index of the option picked,
 /// `None` when dismissed. `icon`: a PNG shown above the message.
-fn show(
+pub(crate) fn show(
     title: &str,
     message: &str,
     emphasis: &str,

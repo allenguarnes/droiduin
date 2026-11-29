@@ -53,6 +53,12 @@ const MAGIC_V4: &str = "droiduin-components 4";
 pub const BIND_AUTOFILL_SERVICE: &str = "android.permission.BIND_AUTOFILL_SERVICE";
 /// `AutofillService.SERVICE_INTERFACE`.
 pub const AUTOFILL_SERVICE_ACTION: &str = "android.service.autofill.AutofillService";
+/// The permission guarding a credential provider, which only the system holds.
+pub const BIND_CREDENTIAL_PROVIDER_SERVICE: &str =
+    "android.permission.BIND_CREDENTIAL_PROVIDER_SERVICE";
+/// `CredentialProviderService.SERVICE_INTERFACE`.
+pub const CREDENTIAL_PROVIDER_ACTION: &str =
+    "android.service.credentials.CredentialProviderService";
 
 /// Most processes an app gets: the main one and [`Index::processes`].
 pub const MAX_PROCESSES: usize = 16;
@@ -178,13 +184,29 @@ impl Index {
     /// services guarded by `android.permission.BIND_AUTOFILL_SERVICE` that take the
     /// `android.service.autofill.AutofillService` action.
     pub fn autofill_services(&self) -> impl Iterator<Item = &Component> {
-        self.components.iter().filter(|c| {
+        self.system_bound(BIND_AUTOFILL_SERVICE, AUTOFILL_SERVICE_ACTION)
+    }
+
+    /// The app's credential providers, as Android's `CredentialProviderInfoFactory` finds
+    /// them: enabled services guarded by `android.permission.BIND_CREDENTIAL_PROVIDER_SERVICE`
+    /// that take the `android.service.credentials.CredentialProviderService` action.
+    pub fn credential_providers(&self) -> impl Iterator<Item = &Component> {
+        self.system_bound(BIND_CREDENTIAL_PROVIDER_SERVICE, CREDENTIAL_PROVIDER_ACTION)
+    }
+
+    /// Enabled services guarded by `permission` that take `action`.
+    fn system_bound<'a>(
+        &'a self,
+        permission: &'a str,
+        action: &'a str,
+    ) -> impl Iterator<Item = &'a Component> {
+        self.components.iter().filter(move |c| {
             c.kind == Kind::Service
                 && c.enabled()
-                && c.permission.as_deref() == Some(BIND_AUTOFILL_SERVICE)
+                && c.permission.as_deref() == Some(permission)
                 && c.filters
                     .iter()
-                    .any(|f| f.actions.iter().any(|a| a == AUTOFILL_SERVICE_ACTION))
+                    .any(|f| f.actions.iter().any(|a| a == action))
         })
     }
 
@@ -549,6 +571,33 @@ mod tests {
         };
         let names: Vec<&str> = index.autofill_services().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["p.Fill"]);
+    }
+
+    #[test]
+    fn finds_credential_providers() {
+        let service = |name: &str, permission: Option<&str>| Component {
+            name: name.into(),
+            permission: permission.map(Into::into),
+            flags: ENABLED,
+            filters: vec![Filter {
+                actions: vec![CREDENTIAL_PROVIDER_ACTION.into()],
+                ..Filter::default()
+            }],
+            ..in_process(Kind::Service, "p")
+        };
+        let index = Index {
+            components: vec![
+                service("p.Keys", Some(BIND_CREDENTIAL_PROVIDER_SERVICE)),
+                service("p.Open", None),
+                service("p.Fill", Some(BIND_AUTOFILL_SERVICE)),
+            ],
+            ..Index::default()
+        };
+        let names: Vec<&str> = index
+            .credential_providers()
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(names, ["p.Keys"]);
     }
 
     #[test]

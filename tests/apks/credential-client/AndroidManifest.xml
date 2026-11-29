@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The app of tests/framework/credentials.sh asking Credential Manager: GetActivity asks
+     for a password or a passkey several times in a row, CreateActivity creates a passkey,
+     ClearActivity clears the credential state. Each logs what it gets. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.credentials.client">
+    <application android:label="@string/app_name">
+        <activity android:name=".GetActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".CreateActivity" android:exported="true" />
+        <activity android:name=".ClearActivity" android:exported="true" />
+    </application>
+</manifest>

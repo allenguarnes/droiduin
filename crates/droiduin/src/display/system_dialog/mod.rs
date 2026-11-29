@@ -1,7 +1,8 @@
 //! `droiduin system-dialog [--icon <png>] <title> <message> <emphasis> <hint> <option>...`
 //! (internal): a dialog of Droiduin's own, in a process and window of its own, for what
 //! Android asks in its system UI rather than in the app (the runtime permission prompt, the
-//! account chooser, the launcher's confirmation of a pinned shortcut):
+//! account chooser, the launcher's confirmation of a pinned shortcut, Credential Manager's
+//! selector):
 //! the app's code never runs here, so it can't answer for the user. `crate::consent` starts
 //! it outside the app's sandbox and acts on the answer.
 //!
@@ -9,8 +10,9 @@
 //! size, as a dialog: tiling compositors float it and cage centers it. It shows the icon
 //! (a PNG file; none when it can't be read), `message`
 //! (its `emphasis` in bold; empty for none), `hint` under it (empty for none) and one button
-//! per option, stacked ([`look`]). A click or a tap on a button, or Enter on the one Tab and
-//! the arrow keys moved to, prints that option's index on stdout and ends the process;
+//! per option, stacked ([`look`]; an option `title\nsubtitle` is a two-line entry row). A
+//! click or a tap on a button, or Enter on the one Tab and the arrow keys moved to, prints
+//! that option's index on stdout and ends the process;
 //! Escape or closing the window ends it with nothing printed. Without a display it prints
 //! nothing either.
 //!
@@ -79,7 +81,10 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     };
     eprintln!(
         "I/SystemDialog: \"{title}\": {}",
-        answer.map_or("dismissed", |i| dialog.options[i].as_str())
+        answer.map_or_else(
+            || "dismissed".to_owned(),
+            |i| dialog.options[i].replace('\n', " · ")
+        )
     );
     if let Some(i) = answer {
         let mut out = std::io::stdout().lock();
@@ -212,7 +217,7 @@ fn show(
                 eprintln!(
                     "I/SystemDialog: showing \"{title}\" ({}): {}",
                     dialog.message,
-                    dialog.options.join(", ")
+                    dialog.options.join(", ").replace('\n', " · ")
                 );
             }
         }

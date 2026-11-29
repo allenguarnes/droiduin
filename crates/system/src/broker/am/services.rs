@@ -2,7 +2,8 @@
 //! of another package's service, or of the caller's own package in another of its processes
 //! (always allowed, as Android lets a uid reach its own components). The broker resolves the intent (explicit, or the visible
 //! packages' filters), checks `exported` and `android:permission` (except for the autofill
-//! service the user chose, which every app may bind: [`Broker::am_chosen_autofill`]), and asks the target's
+//! service the user chose and the credential providers the user enabled, which every app may
+//! bind: [`Broker::am_user_chosen`]), and asks the target's
 //! application thread to start, stop, bind or unbind; the service's lifecycle runs there,
 //! in its framework's `Services` (one `onBind` per intent, `onUnbind` when its last binding
 //! goes, `onDestroy` once neither started nor bound). A binding the service answered
@@ -101,12 +102,12 @@ impl Broker {
             return Err(RESULT_NOT_FOUND);
         };
         let own = p.name == caller.package;
-        let autofill = !own && self.am_chosen_autofill(intent, &p.name, c);
-        if !autofill && !packages.sees(&caller.package, &p.name) {
+        let chosen = !own && self.am_user_chosen(intent, &p.name, c);
+        if !chosen && !packages.sees(&caller.package, &p.name) {
             return Err(RESULT_NOT_FOUND);
         }
         if !own
-            && !autofill
+            && !chosen
             && (!c.exported()
                 || !packages.holds(caller.uid, c.permission.as_deref(), Some(&p.name)))
         {
@@ -120,14 +121,19 @@ impl Broker {
         })
     }
 
-    /// Whether `intent` binds the autofill service the user chose (`secure.autofill_service`):
-    /// only the system binds one on Android (`BIND_AUTOFILL_SERVICE`); here any app the user
-    /// fills binds it, whatever it sees, and the service's binder is the framework's session
-    /// host (`droiduin.autofill.AutofillHost`), never the service's own code.
-    fn am_chosen_autofill(&self, intent: &Intent, package: &str, c: &index::Component) -> bool {
-        if c.permission.as_deref() != Some(index::BIND_AUTOFILL_SERVICE)
-            || intent.action.as_deref() != Some(index::AUTOFILL_SERVICE_ACTION)
-        {
+    /// Whether `intent` binds a service only the system binds on Android, one the user chose:
+    /// the autofill service (`secure.autofill_service`, `BIND_AUTOFILL_SERVICE`) or an enabled
+    /// credential provider (`secure.credential_service` and `credential_service_primary`,
+    /// `BIND_CREDENTIAL_PROVIDER_SERVICE`). Here any app binds it, whatever it sees, and the
+    /// service's binder is the framework's host (`droiduin.autofill.AutofillHost`,
+    /// `droiduin.credentials.ProviderHost`), never the service's own code.
+    fn am_user_chosen(&self, intent: &Intent, package: &str, c: &index::Component) -> bool {
+        let action = intent.action.as_deref();
+        let autofill = c.permission.as_deref() == Some(index::BIND_AUTOFILL_SERVICE)
+            && action == Some(index::AUTOFILL_SERVICE_ACTION);
+        let credentials = c.permission.as_deref() == Some(index::BIND_CREDENTIAL_PROVIDER_SERVICE)
+            && action == Some(index::CREDENTIAL_PROVIDER_ACTION);
+        if !autofill && !credentials {
             return false;
         }
         let Some(prefix) = self.am.packages.prefix() else {
@@ -136,8 +142,13 @@ impl Broker {
         let Ok(store) = settings::Store::load(&settings::store_path(&prefix.root)) else {
             return false;
         };
-        // Both fully qualified (`Store::set_autofill_service`, the install-time index).
-        store.autofill_service() == Some((package, c.name.as_str()))
+        // Fully qualified on both sides (the store's setters, the install-time index).
+        let component = (package, c.name.as_str());
+        if autofill {
+            store.autofill_service() == Some(component)
+        } else {
+            store.credential_providers().contains(&component)
+        }
     }
 
     /// Reads a request's intent and resolves its service: the intent's start in the data,

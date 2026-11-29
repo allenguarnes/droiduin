@@ -47,6 +47,11 @@
 //!     one apps fill with, drawn outside the sandbox (`crate::consent::set_autofill_service`),
 //!     which sets it in the prefix's settings on OK; answers `yes` when it is the service,
 //!     else `no`; `autofill-disable`: clears the choice when it is the app's own service;
+//!   - `credential-provider <class>`: the dialog asking to enable the app's credential provider
+//!     (`crate::consent::enable_credential_provider`); answers `yes` when it is enabled, else
+//!     `no`; `credential-select <kind> (<package> <token>)...`: Credential Manager's selector
+//!     with the entries those enabled providers wrote (`crate::credential_selector`); answers
+//!     the picked provider's and entry's indexes, or nothing when cancelled;
 //!   - `mpris-art <generation>`: the app's cached media artwork of that generation, encoded
 //!     again confined into the per-run dir, which the app can't write (`crate::mpris::host_art`);
 //!     answers its path, the one the desktop is given;
@@ -696,6 +701,22 @@ impl Host {
             ["autofill-disable"] => {
                 crate::consent::disable_autofill_service(&self.prefix, &self.package)?;
                 Ok(Vec::new())
+            }
+            ["credential-provider", class] => {
+                let on =
+                    crate::consent::enable_credential_provider(&self.prefix, &self.package, class)?;
+                Ok(vec![if on { "yes" } else { "no" }.to_owned()])
+            }
+            ["credential-select", ref rest @ ..] => {
+                let (kind, providers) = crate::credential_selector::parse_request(rest)
+                    .ok_or_else(|| io::Error::other("bad credential-select request"))?;
+                let picked = crate::credential_selector::select(
+                    &self.prefix,
+                    &self.package,
+                    kind,
+                    &providers,
+                )?;
+                Ok(picked.map_or_else(Vec::new, |(p, e)| vec![p.to_string(), e.to_string()]))
             }
             ["system-view"] => Ok(Vec::new()),
             ["permission-definition", permission] => Ok(crate::natives::permissions::definition(
