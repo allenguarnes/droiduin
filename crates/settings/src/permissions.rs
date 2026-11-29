@@ -25,6 +25,11 @@
 //!
 //! [network]
 //! block = "203.0.113.0/24, 2001:db8::/32 udp"
+//! private_dns = "hostname"
+//! private_dns_host = "dns.google"
+//! dns_servers = "9.9.9.9, 2620:fe::fe"
+//! block_domains = "ads.example.com, *.tracker.example"
+//! block_lists = "https://example.com/hosts.txt"
 //!
 //! [app."com.example.maps"]
 //! declared = "location notifications"
@@ -44,6 +49,7 @@
 //! open_files = "false"
 //! network = "false"
 //! block = "192.0.2.7 tcp 443"
+//! dns_filter = "false"
 //! ```
 //!
 //! Permissions are handled per [`Group`], AOSP's runtime permission groups
@@ -55,7 +61,9 @@
 //! `[storage]` maps the shared folders ([`crate::storage`]). `[network]`'s `block` lists the
 //! IP block rules for every app ([`crate::firewall`]); an app's own `block` adds its rules,
 //! and `network = "false"` takes its network access (the effect of Android's INTERNET
-//! permission, which an app declaring it otherwise holds) away. `full_access` turns an app's
+//! permission, which an app declaring it otherwise holds) away. The other `[network]` keys
+//! are the DNS settings ([`crate::dns`]); an app's `dns_filter = "false"` exempts it from
+//! the blocked domains. `full_access` turns an app's
 //! sandbox off (no filesystem hiding, no D-Bus filter) from its next launch;
 //! `install_packages` is Android's "install unknown apps" special access
 //! (`REQUEST_INSTALL_PACKAGES`), which lets the app install other packages. `vpn` is the
@@ -99,6 +107,7 @@ use std::{
 };
 
 use crate::device::Identity;
+use crate::dns::DnsSettings;
 use crate::documents::DocumentGrant;
 use crate::firewall::{BlockRule, format_rules, parse_rules};
 use crate::heap;
@@ -444,6 +453,8 @@ pub struct AppPermissions {
     pub network_off: bool,
     /// Its own IP block rules, besides [`Permissions::blocked`].
     pub blocked: Vec<BlockRule>,
+    /// The blocked domains don't apply to it.
+    pub dns_filter_off: bool,
 }
 
 /// The runtime permissions of one prefix.
@@ -462,6 +473,8 @@ pub struct Permissions {
     pub folders: BTreeMap<Folder, Mapping>,
     /// The IP block rules of every app.
     pub blocked: Vec<BlockRule>,
+    /// The DNS settings of every app.
+    pub dns: DnsSettings,
     pub apps: BTreeMap<String, AppPermissions>,
 }
 
@@ -516,6 +529,11 @@ impl Permissions {
     pub fn blocked_for(&self, package: &str) -> impl Iterator<Item = &BlockRule> {
         let own = self.apps.get(package).map_or(&[][..], |a| &a.blocked[..]);
         self.blocked.iter().chain(own)
+    }
+
+    /// Whether the blocked domains apply to `package`.
+    pub fn dns_filtered(&self, package: &str) -> bool {
+        !self.apps.get(package).is_some_and(|a| a.dns_filter_off)
     }
 
     /// The device identity `package` sees: its own choice, else the default.
@@ -741,6 +759,8 @@ impl Permissions {
                 Table::Network => {
                     if key == "block" {
                         out.blocked = parse_rules(&value);
+                    } else {
+                        out.dns.read_entry(&key, &value);
                     }
                 }
                 Table::App(package) => {
@@ -775,6 +795,8 @@ impl Permissions {
                         app.network_off = value == "false";
                     } else if key == "block" {
                         app.blocked = parse_rules(&value);
+                    } else if key == "dns_filter" {
+                        app.dns_filter_off = value == "false";
                     } else if key == "link_hosts" {
                         app.link_hosts = value
                             .split(',')
@@ -863,10 +885,18 @@ impl Permissions {
                 }
             }
         }
-        if !self.blocked.is_empty() {
-            out.push_str("\n[network]\nblock = ");
-            push_quoted(&mut out, &format_rules(&self.blocked));
-            out.push('\n');
+        if !self.blocked.is_empty() || !self.dns.is_default() {
+            out.push_str("\n[network]\n");
+            if !self.blocked.is_empty() {
+                out.push_str("block = ");
+                push_quoted(&mut out, &format_rules(&self.blocked));
+                out.push('\n');
+            }
+            for (key, value) in self.dns.entries() {
+                let _ = write!(out, "{key} = ");
+                push_quoted(&mut out, &value);
+                out.push('\n');
+            }
         }
         for (package, app) in &self.apps {
             if app.declared.is_empty()
@@ -886,6 +916,7 @@ impl Permissions {
                 && app.open_files.is_none()
                 && !app.network_off
                 && app.blocked.is_empty()
+                && !app.dns_filter_off
             {
                 continue;
             }
@@ -940,6 +971,9 @@ impl Permissions {
                 out.push_str("block = ");
                 push_quoted(&mut out, &format_rules(&app.blocked));
                 out.push('\n');
+            }
+            if app.dns_filter_off {
+                out.push_str("dns_filter = \"false\"\n");
             }
             for d in &app.documents {
                 push_quoted(&mut out, &d.path.to_string_lossy());
@@ -1215,6 +1249,27 @@ fn app_header(out: &mut String, package: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dns_settings_round_trip() {
+        let mut p = Permissions::default();
+        p.dns.private_dns = crate::dns::PrivateDnsMode::Hostname;
+        p.dns.private_dns_host = "dns.google".into();
+        p.dns.servers = crate::dns::parse_servers("9.9.9.9, [::1]:5353");
+        p.dns.blocked = crate::dns::parse_domains("ads.example.com, *.tracker.test");
+        p.dns.lists = vec!["https://example.com/a.txt".into()];
+        p.apps.entry("org.x".into()).or_default().dns_filter_off = true;
+        let text = p.format();
+        assert!(
+            text.contains("\n[network]\nprivate_dns = \"hostname\"\n"),
+            "{text}"
+        );
+        assert!(text.contains("dns_filter = \"false\"\n"), "{text}");
+        let back = Permissions::parse(&text);
+        assert_eq!(back, p);
+        assert!(!back.dns_filtered("org.x"));
+        assert!(back.dns_filtered("org.y"));
+    }
 
     #[test]
     fn network_access_and_block_rules_round_trip() {

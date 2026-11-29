@@ -10,20 +10,25 @@
 //! socket: `watch` with a descriptor to write to after each change, or a question for
 //! `natives::network::answer`.
 //!
-//! It also keeps the app's resolver configuration (a copy of the host's without its search
-//! domains, `host_local::app_resolv_conf`, or the VPN's servers and domains while a VPN
-//! covers the app) and what [`super::host_local`] knows of the host current after each
-//! change, answers blocking `connect()`s once their connection is made ([`Pending`]), and
+//! It serves the app's DNS ([`Resolver`], `super::dns`; once PID 1's helper in the app's
+//! namespace is there) and keeps the app's resolv.conf naming it (with the covering VPN's
+//! search domains), the resolver's upstream servers (the host's, or the covering VPN's) and
+//! what [`super::host_local`] knows of the host current after each change; without the
+//! resolver, resolv.conf is a copy of the host's without its search domains
+//! (`host_local::app_resolv_conf`), or the VPN's servers and domains while a VPN covers the
+//! app. It answers blocking `connect()`s once their connection is made ([`Pending`]), and
 //! follows the prefix's VPN ([`Tunnel`]), showing it as `tun0` while it covers the app.
 //!
 //! It follows the app's network settings in `permissions.toml` ([`Network`]): whether the
 //! app has network access (the INTERNET permission its manifest declares, unless the user
-//! took it away in the hub) and the IP block rules that apply to it, read again whenever the
-//! file changes, so new sockets, connections and sends follow them at once. Taking the
+//! took it away in the hub), the IP block rules that apply to it and the DNS settings, read
+//! again whenever the file (or a compiled blocklist beside it) changes, so new sockets,
+//! connections, sends and lookups follow them at once. Taking the
 //! access away also stops the app (the sandbox host does, as for any permission taken back);
 //! giving it back applies to the sockets made from then on.
 
 use std::{
+    cell::Cell,
     ffi::OsStr,
     fs, io,
     mem::MaybeUninit,
@@ -39,12 +44,14 @@ use rustix::{
     fs::inotify::{self, CreateFlags, WatchFlags},
     net::{SendFlags, send as send_now},
 };
-use settings::{Permissions, firewall::BlockRule};
+use settings::{Permissions, blocklist, dns::DnsSettings, firewall::BlockRule};
 
 use crate::natives::network::{self, netlink::Subscription};
 
 use super::{
+    dns::{self, Env, Resolver},
     host_local::{self, HostLocal, Listeners},
+    inside::Inside,
     link::{self, HostLink, Mirror},
     pending::Pending,
     seccomp::{self, Context, Sockets},
@@ -78,6 +85,10 @@ pub(in crate::sandbox) struct Broker {
     resolv: PathBuf,
     /// The prefix's VPN, for an app with the INTERNET permission.
     tunnel: Option<Tunnel>,
+    /// Droiduin's DNS resolver for the app.
+    resolver: Option<Resolver>,
+    /// How many of the last [`Broker::poll_fds`] are the resolver's (the last ones).
+    dns_polled: Cell<usize>,
     prefix: PathBuf,
     package: String,
 }
@@ -90,6 +101,9 @@ struct Network {
     internet: bool,
     /// The IP block rules that apply to it (every app's and its own).
     blocked: Vec<BlockRule>,
+    dns: DnsSettings,
+    /// The blocked domains apply to it.
+    dns_filtered: bool,
     path: PathBuf,
     /// inotify on the file's directory (the file is replaced on each save).
     watch: Option<OwnedFd>,
@@ -113,6 +127,8 @@ impl Network {
             declared,
             internet: false,
             blocked: Vec::new(),
+            dns: DnsSettings::default(),
+            dns_filtered: true,
             path,
             watch,
         };
@@ -127,9 +143,16 @@ impl Network {
             .unwrap_or_default();
         self.internet = self.declared && p.network_allowed(package);
         self.blocked = p.blocked_for(package).copied().collect();
+        self.dns_filtered = p.dns_filtered(package);
+        self.dns = p.dns;
     }
 
-    /// Drains the watch; whether the settings file changed.
+    /// The directory of the settings and the compiled blocklists.
+    fn system_dir(&self) -> &Path {
+        self.path.parent().unwrap_or(Path::new("/"))
+    }
+
+    /// Drains the watch; whether the settings file or a compiled blocklist changed.
     fn changed(&self) -> bool {
         let Some(fd) = &self.watch else {
             return false;
@@ -139,9 +162,10 @@ impl Network {
         let mut reader = inotify::Reader::new(fd, &mut buf);
         let mut hit = false;
         while let Ok(event) = reader.next() {
-            hit |= event
-                .file_name()
-                .is_some_and(|n| OsStr::from_bytes(n.to_bytes()) == name);
+            hit |= event.file_name().is_some_and(|n| {
+                let n = n.to_bytes();
+                OsStr::from_bytes(n) == name || n.starts_with(blocklist::FILE_PREFIX.as_bytes())
+            });
         }
         hit
     }
@@ -177,6 +201,8 @@ impl Broker {
                 .internet
                 .then(|| Tunnel::new(prefix, package))
                 .flatten(),
+            resolver: None,
+            dns_polled: Cell::new(0),
             network,
             prefix: prefix.to_owned(),
             package: package.to_owned(),
@@ -196,6 +222,13 @@ impl Broker {
             events: libc::POLLOUT,
             revents: 0,
         }));
+        let dns = self
+            .resolver
+            .as_ref()
+            .map(Resolver::poll_fds)
+            .unwrap_or_default();
+        self.dns_polled.set(dns.len());
+        fds.extend(dns);
         fds
     }
 
@@ -203,9 +236,11 @@ impl Broker {
     /// pending connection times out.
     pub(in crate::sandbox) fn timeout(&self) -> i32 {
         let deadlines = self.pending.iter().filter_map(Pending::deadline);
+        let dns = self.resolver.as_ref().and_then(Resolver::deadline);
         self.settle
             .into_iter()
             .chain(deadlines)
+            .chain(dns)
             .min()
             .map_or(-1, |at| {
                 at.saturating_duration_since(Instant::now()).as_millis() as i32 + 1
@@ -214,6 +249,8 @@ impl Broker {
 
     /// Handles what `fds` (from [`Broker::poll_fds`], polled) report.
     pub(in crate::sandbox) fn serve(&mut self, fds: &[libc::pollfd]) {
+        // The resolver's come last; it finds its own by descriptor.
+        let (fds, dns) = fds.split_at(fds.len().saturating_sub(self.dns_polled.get()));
         let mut fds = fds.iter();
         if self.channel.is_some()
             && fds.next().is_some_and(|f| f.revents != 0)
@@ -263,6 +300,7 @@ impl Broker {
                             listeners: &mut self.apps,
                             tunnel: self.tunnel.as_ref(),
                             blocked: &self.network.blocked,
+                            resolver: self.resolver.as_ref(),
                         },
                     ),
                     None => Err(io::Error::other("no app namespace")),
@@ -298,6 +336,13 @@ impl Broker {
         }
         // Polled before this round's new ones were added.
         let ready: Vec<bool> = fds.map(|f| f.revents != 0).collect();
+        if let Some(resolver) = &mut self.resolver {
+            let env = Env {
+                tunnel: self.tunnel.as_ref(),
+                local: &self.local,
+            };
+            resolver.serve(dns, &env);
+        }
         let now = Instant::now();
         let pending = std::mem::take(&mut self.pending);
         for (i, p) in pending.into_iter().enumerate() {
@@ -325,11 +370,13 @@ impl Broker {
         match msg.as_slice() {
             // Once: PID 1 sends it before any app process runs.
             b"init" if self.sockets.is_none() => {
-                let reply = match (next(), next(), next()) {
-                    (Some(rtnl), Some(inet), Some(inet6)) => match self.init(rtnl, inet, inet6) {
-                        Ok(()) => "ok".to_owned(),
-                        Err(e) => e.to_string(),
-                    },
+                let reply = match (next(), next(), next(), next()) {
+                    (Some(rtnl), Some(inet), Some(inet6), inside) => {
+                        match self.init(rtnl, inet, inet6, inside) {
+                            Ok(()) => "ok".to_owned(),
+                            Err(e) => e.to_string(),
+                        }
+                    }
                     _ => "no sockets".to_owned(),
                 };
                 if let Some(channel) = &self.channel {
@@ -362,6 +409,10 @@ impl Broker {
                 if self.network.internet { "on" } else { "off" }
             );
         }
+        if let Some(resolver) = &mut self.resolver {
+            let n = &self.network;
+            resolver.configure(&n.dns, n.dns_filtered, n.system_dir());
+        }
         if self.network.internet && self.tunnel.is_none() {
             self.tunnel = Tunnel::new(&self.prefix, &self.package);
             if self.sockets.is_some() {
@@ -370,10 +421,27 @@ impl Broker {
         }
     }
 
-    /// Sets up the app's namespace from PID 1's sockets in it.
-    fn init(&mut self, rtnl: OwnedFd, inet: OwnedFd, inet6: OwnedFd) -> io::Result<()> {
-        self.sockets = Some(Sockets { inet, inet6 });
+    /// Sets up the app's namespace from PID 1's sockets in it, and the resolver with its
+    /// helper's connection `inside`.
+    fn init(
+        &mut self,
+        rtnl: OwnedFd,
+        inet: OwnedFd,
+        inet6: OwnedFd,
+        inside: Option<OwnedFd>,
+    ) -> io::Result<()> {
         self.mirror = Some(Mirror::new(rtnl.into())?);
+        // After `lo` is up: the resolver's address is on it.
+        self.resolver = inside.and_then(|conn| {
+            let made = Inside::new(conn, &inet).and_then(Resolver::new);
+            let mut resolver = made
+                .inspect_err(|e| eprintln!("W/droiduin: no DNS resolver for this app: {e}"))
+                .ok()?;
+            let n = &self.network;
+            resolver.configure(&n.dns, n.dns_filtered, n.system_dir());
+            Some(resolver)
+        });
+        self.sockets = Some(Sockets { inet, inet6 });
         self.changes = Subscription::open()
             .inspect_err(|e| eprintln!("W/droiduin: host network changes not followed: {e}"))
             .ok();
@@ -387,11 +455,15 @@ impl Broker {
     fn refresh(&mut self) {
         self.local.refresh();
         let vpn = self.tunnel.as_ref().and_then(Tunnel::active);
-        let conf = match vpn.filter(|v| !v.dns.is_empty()) {
-            Some(vpn) => vpn_resolv_conf(vpn),
-            None => host_local::app_resolv_conf(
-                &fs::read_to_string("/etc/resolv.conf").unwrap_or_default(),
-            ),
+        let vpn_dns = vpn.filter(|v| !v.dns.is_empty());
+        let host_conf = fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
+        let conf = match (&mut self.resolver, vpn_dns) {
+            (Some(resolver), _) => {
+                resolver.network(&host_conf, vpn_dns);
+                dns::resolv_conf(vpn_dns)
+            }
+            (None, Some(vpn)) => vpn_resolv_conf(vpn),
+            (None, None) => host_local::app_resolv_conf(&host_conf),
         };
         // Written in place: the view binds this very file.
         if fs::read_to_string(&self.resolv).is_ok_and(|old| old != conf) {
@@ -434,6 +506,8 @@ impl Broker {
         let reply = if msg == b"watch" {
             self.watches.extend(fds.pop());
             Vec::new()
+        } else if let (b"resolver", Some(resolver)) = (msg.as_slice(), &self.resolver) {
+            super::encode(&resolver.link_dns())
         } else {
             let question: Vec<String> = msg
                 .split(|&b| b == 0)

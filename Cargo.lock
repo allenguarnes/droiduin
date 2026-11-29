@@ -1495,6 +1495,8 @@ dependencies = [
  "pipewire",
  "prefix",
  "rustix",
+ "rustls",
+ "rustls-platform-verifier",
  "serde_json",
  "settings",
  "sha2 0.10.9",

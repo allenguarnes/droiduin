@@ -30,7 +30,11 @@
 //! - The framework's own view of the host network (`android.net.HostNetwork`'s natives)
 //!   asks the broker ([`query`], [`watch`]).
 //! - An Android VPN app's tunnel ([`vpn`]) carries the traffic of the apps it covers: their
-//!   brokers make their sockets in the VPN's own network namespace where its routes say.
+//!   brokers make their sockets in the VPN's own network namespace where its routes say
+//!   (moving them there before they connect, [`relocate`]).
+//! - The app's DNS goes to Droiduin's resolver in its broker ([`dns`]), at `127.0.0.53` in
+//!   the app's namespace, which a helper there makes sockets for ([`inside`]): the user's
+//!   Private DNS, custom servers and domain blocklists apply to every lookup.
 //!
 //! The broker is part of the sandbox's `run` process (served by its waiting loop; a
 //! process in a new PID namespace's parent can't start threads), which stays in the host's network
@@ -47,9 +51,12 @@
 mod broker;
 mod connect;
 mod destination;
+mod dns;
 mod host_local;
+mod inside;
 mod link;
 mod pending;
+mod relocate;
 mod seccomp;
 mod send;
 pub(crate) mod vpn;
@@ -77,7 +84,7 @@ pub(super) use broker::Broker;
 pub(super) use host_local::app_resolv_conf;
 
 /// The most descriptors one message carries.
-const MAX_FDS: usize = 3;
+const MAX_FDS: usize = 4;
 
 /// The channel between the app's processes and the broker, made before PID 1 is forked: the
 /// broker's end (for `run`) and the app's (for PID 1); `None` when the kernel lacks what
@@ -107,11 +114,14 @@ pub(super) fn init(root: &Path, channel: OwnedFd) -> io::Result<()> {
     let rtnl = socket(libc::AF_NETLINK, libc::SOCK_RAW, libc::NETLINK_ROUTE)?;
     let inet = socket(libc::AF_INET, libc::SOCK_DGRAM, 0)?;
     let inet6 = socket(libc::AF_INET6, libc::SOCK_DGRAM, 0)?;
-    send(
-        &channel,
-        b"init",
-        &[rtnl.as_fd(), inet.as_fd(), inet6.as_fd()],
-    )?;
+    let mut fds = vec![rtnl.as_fd(), inet.as_fd(), inet6.as_fd()];
+    // The DNS resolver's way into the namespace; without it, apps use the host's servers.
+    let inside = inside::spawn()
+        .inspect_err(|e| eprintln!("W/droiduin: no DNS resolver for this app: {e}"))
+        .ok();
+    fds.extend(inside.as_ref().map(|i| i.as_fd()));
+    send(&channel, b"init", &fds)?;
+    drop(inside);
     let (reply, _) = receive(&channel)?;
     if reply != b"ok" {
         return Err(io::Error::other(

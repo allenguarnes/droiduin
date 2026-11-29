@@ -1,7 +1,8 @@
 //! The Networking page: the network Droiduin apps see ([`status`]: the computer's
 //! connection and the running Android VPN, refreshed every [`REFRESH`] while the page
-//! shows), each app's network access, and the IP block rules for every app and for one app
-//! (`settings::firewall`). Settings go to `permissions.toml` through [`Prefs`], and each
+//! shows), each app's network access, the IP block rules for every app and for one app
+//! (`settings::firewall`), and the DNS settings ([`dns`]: Private DNS, custom servers,
+//! blocked domains and blocklist subscriptions, [`blocklists`]). Settings go to `permissions.toml` through [`Prefs`], and each
 //! running app's network broker applies them at once: rules to its next connection or
 //! unconnected UDP send, access taken away by stopping the app (Android stops an app whose
 //! runtime permission is revoked; GrapheneOS's Network permission is one), access given
@@ -12,6 +13,8 @@
 //! has none and gets no switch, as on Android. Apps with Full access run outside the
 //! sandbox and its network broker, so neither the switch nor the rules apply to them.
 
+mod blocklists;
+mod dns;
 pub mod status;
 
 use std::{collections::HashMap, time::Duration};
@@ -21,7 +24,7 @@ use gpui::{
     SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
 };
 use gpui_component::{
-    ActiveTheme as _, Icon, Sizable as _,
+    ActiveTheme as _, Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -160,6 +163,10 @@ pub struct NetworkingPage {
     scope: usize,
     /// Why the typed rule was not taken, if it wasn't.
     rule_error: Option<SharedString>,
+    dns: dns::DnsState,
+    /// The provider host name editor shows (Private DNS's host name mode chosen, or being
+    /// set up).
+    show_host: bool,
     toc: Toc,
     _subscriptions: Vec<Subscription>,
 }
@@ -176,16 +183,29 @@ impl NetworkingPage {
         let rule = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Address or range, like 203.0.113.0/24")
         });
+        let permissions = prefs.read(cx).permissions().clone();
+        let dir = blocklists::system_dir(&prefix);
+        let (dns, dns_subscriptions) = dns::DnsState::new(&permissions, dir, window, cx);
+        let mut subscriptions = vec![
+            cx.observe(&prefs, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&rule, window, |this, _, e: &InputEvent, _, cx| {
+                if matches!(e, InputEvent::PressEnter { .. }) {
+                    this.add_typed_rule(cx);
+                }
+            }),
+        ];
+        subscriptions.extend(dns_subscriptions);
         let mut page = NetworkingPage {
-            toc: Toc::new(&["Status", "Network access", "Block rules"]),
-            _subscriptions: vec![
-                cx.observe(&prefs, |_, _, cx| cx.notify()),
-                cx.subscribe_in(&rule, window, |this, _, e: &InputEvent, _, cx| {
-                    if matches!(e, InputEvent::PressEnter { .. }) {
-                        this.add_typed_rule(cx);
-                    }
-                }),
-            ],
+            toc: Toc::new(&[
+                "Status",
+                "Network access",
+                "Block rules",
+                "DNS",
+                "Blocked domains",
+            ]),
+            _subscriptions: subscriptions,
+            show_host: permissions.dns.private_dns == settings::dns::PrivateDnsMode::Hostname,
+            dns,
             status: Status::default(),
             apps: Vec::new(),
             declared: HashMap::new(),
@@ -198,6 +218,7 @@ impl NetworkingPage {
             prefs,
         };
         page.read_apps();
+        page.keep_lists_fresh(cx);
         page
     }
 
@@ -484,7 +505,7 @@ impl NetworkingPage {
                 };
                 Row::new(rule.to_string()).description(applies).control(
                     Button::new(SharedString::from(format!("rule-remove-{i}")))
-                        .icon(Icon::new(Lucide::X))
+                        .icon(IconName::Close)
                         .small()
                         .ghost()
                         .accessibility_label(format!("Remove the rule {rule}"))
@@ -522,6 +543,8 @@ impl Render for NetworkingPage {
         let status = self.status_section(cx);
         let access = self.access_section(cx);
         let rules = self.rules_section(cx);
+        let dns = self.dns_section(cx);
+        let domains = self.domains_section(cx);
         let toc = &self.toc;
         Page::new("networking-page", "Networking")
             .scroll(toc.scroll())
@@ -532,6 +555,8 @@ impl Render for NetworkingPage {
             .child(toc.section(0, status))
             .child(toc.section(1, access))
             .child(toc.section(2, rules))
+            .child(toc.section(3, dns))
+            .child(toc.section(4, domains))
     }
 }
 

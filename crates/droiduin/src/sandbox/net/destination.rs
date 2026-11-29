@@ -12,7 +12,8 @@
 //!   (happy eyeballs). The rules are checked before a VPN's routing, so they hold whether
 //!   or not a VPN covers the app;
 //! - a destination of the host's own ([`super::host_local`]): `ECONNREFUSED` (as if nothing
-//!   listened) unless it is the host's DNS or (TCP) servers of sandboxed apps.
+//!   listened) unless it is (TCP) servers of sandboxed apps, or the host's DNS for an app
+//!   without Droiduin's resolver (with it, the app's DNS goes there: `super::dns`).
 //!
 //! Specs: ip(7), ipv6(7), connect(2), sendto(2).
 
@@ -31,6 +32,8 @@ pub(super) struct Policy<'a> {
     pub listeners: &'a Listeners,
     /// The block rules that apply to the app.
     pub blocked: &'a [BlockRule],
+    /// The host's DNS is reachable (the app has no resolver of Droiduin's).
+    pub host_dns: bool,
 }
 
 impl Policy<'_> {
@@ -48,7 +51,7 @@ impl Policy<'_> {
             return Err(libc::EHOSTUNREACH);
         }
         let reachable = !self.local.is_local(ip)
-            || self.local.is_dns(ip, port)
+            || (self.host_dns && self.local.is_dns(ip, port))
             || (transport == Some(Transport::Tcp)
                 && host_local::reaches_apps(ip, port, self.listeners));
         match reachable {
@@ -121,6 +124,7 @@ pub(super) mod tests {
             local: &local,
             listeners: &listeners,
             blocked: &blocked,
+            host_dns: false,
         };
         let tcp = Some(Transport::Tcp);
         let udp = Some(Transport::Udp);

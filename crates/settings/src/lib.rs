@@ -77,7 +77,9 @@
 //! The GUI hub uses the same API: [`Store`] typed setters plus [`Store::save`] to edit,
 //! [`Snapshot::host`] to show what `follow_host` resolves to, and [`watch`] to stay current.
 
+pub mod blocklist;
 mod device;
+pub mod dns;
 mod documents;
 mod effective;
 pub mod firewall;
