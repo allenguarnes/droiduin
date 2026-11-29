@@ -243,9 +243,39 @@ fn declares(app: &App, class: u32, dex: usize, proto: u32) -> bool {
 }
 
 /// The constructors to add to the classes of `app`, sorted and deduplicated, per the
-/// module docs.
+/// module docs. Classes are scanned in parallel.
 pub(crate) fn synthetic_inits(app: &App) -> Vec<SyntheticInit> {
-    let mut out: Vec<SyntheticInit> = Vec::new();
+    let classes: Vec<(usize, &ClassDef)> = (app.dexes.iter().enumerate())
+        .flat_map(|(d, dex)| dex.classes.iter().map(move |def| (d, def)))
+        .collect();
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |p| p.get())
+        .min(classes.len().max(1));
+    let classes = &classes;
+    let mut out: Vec<SyntheticInit> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..workers)
+            .map(|w| {
+                s.spawn(move || {
+                    let mut out = Vec::new();
+                    for &(d, def) in classes.iter().skip(w).step_by(workers) {
+                        class_inits(app, d, def, &mut out);
+                    }
+                    out
+                })
+            })
+            .collect();
+        (handles.into_iter())
+            .flat_map(|h| h.join().expect("synthetic_inits worker panicked"))
+            .collect()
+    });
+    out.sort_unstable();
+    out.dedup_by(|a, b| (a.class, a.markers, &a.desc) == (b.class, b.markers, &b.desc));
+    out
+}
+
+/// Appends to `out` the constructors class `def` of dex `d` needs added, unsorted.
+fn class_inits(app: &App, d: usize, def: &ClassDef, out: &mut Vec<SyntheticInit>) {
+    let dex = &app.dexes[d];
     let mut add = |class: u32, markers: u8, dex: usize, proto: u32| {
         let desc = meta::method_descriptor(&app.dexes[dex], proto).unwrap_or_default();
         out.push(SyntheticInit {
@@ -258,129 +288,118 @@ pub(crate) fn synthetic_inits(app: &App) -> Vec<SyntheticInit> {
     };
     // `(register, class, whether it is the constructor's this)`, deduplicated.
     let mut news: Vec<(u16, u32, bool)> = Vec::new();
-    for (d, dex) in app.dexes.iter().enumerate() {
-        for def in &dex.classes {
-            for m in def.direct_methods.iter().chain(&def.virtual_methods) {
-                let Some(code) = &m.code else { continue };
-                news.clear();
-                let name = dex.methods[m.method as usize].name;
-                if m.access & access::STATIC == 0
-                    && dex.strings[name as usize] == b"<init>"
-                    && let Some(sup) = def.superclass
-                {
-                    news.push((code.registers - code.ins, sup, true));
-                }
-                for u in insn_units(&code.insns) {
-                    let (op, recv) = match u[0] & 0xff {
-                        0x22 => {
-                            let new = (u[0] >> 8, u[1] as u32, false);
-                            if !news.contains(&new) {
-                                news.push(new);
-                            }
-                            continue;
-                        }
-                        // move-object, /from16, /16: the copy may be the receiver too.
-                        0x07..=0x09 => {
-                            let (dst, src) = match u[0] & 0xff {
-                                0x07 => ((u[0] >> 8) & 0xf, u[0] >> 12),
-                                0x08 => (u[0] >> 8, u[1]),
-                                _ => (u[1], u[2]),
-                            };
-                            for i in 0..news.len() {
-                                let copy = (dst, news[i].1, news[i].2);
-                                if news[i].0 == src && !news.contains(&copy) {
-                                    news.push(copy);
-                                }
-                            }
-                            continue;
-                        }
-                        0x70 if u[0] >> 12 > 0 => (u[1], u[2] & 0xf),
-                        0x76 if u[0] >> 8 > 0 => (u[1], u[2]),
-                        _ => continue,
-                    };
-                    // An index out of range fails the method's translation later.
-                    let Some(&callee) = dex.methods.get(op as usize) else {
-                        continue;
-                    };
-                    if dex.strings[callee.name as usize] != b"<init>" {
-                        continue;
+    for m in def.direct_methods.iter().chain(&def.virtual_methods) {
+        let Some(code) = &m.code else { continue };
+        news.clear();
+        let name = dex.methods[m.method as usize].name;
+        if m.access & access::STATIC == 0
+            && dex.strings[name as usize] == b"<init>"
+            && let Some(sup) = def.superclass
+        {
+            news.push((code.registers - code.ins, sup, true));
+        }
+        for u in insn_units(&code.insns) {
+            let (op, recv) = match u[0] & 0xff {
+                0x22 => {
+                    let new = (u[0] >> 8, u[1] as u32, false);
+                    if !news.contains(&new) {
+                        news.push(new);
                     }
-                    for &(_, class, this) in news.iter().filter(|n| n.0 == recv) {
-                        // A `this(...)` call names the class itself.
-                        let owner = if this && callee.class == def.ty {
-                            def.ty
-                        } else {
-                            class
-                        };
-                        let Some(c) = app.class_of(d, owner) else {
-                            continue;
-                        };
-                        if owner != callee.class {
-                            // Bypasses on `owner` and the app classes above it, one marker
-                            // fewer per step.
-                            let k = bypass_markers(app, d, owner, callee.class, callee.proto);
-                            add_bypasses(app, &mut add, c, k, d, callee.proto);
-                            continue;
+                    continue;
+                }
+                // move-object, /from16, /16: the copy may be the receiver too.
+                0x07..=0x09 => {
+                    let (dst, src) = match u[0] & 0xff {
+                        0x07 => ((u[0] >> 8) & 0xf, u[0] >> 12),
+                        0x08 => (u[0] >> 8, u[1]),
+                        _ => (u[1], u[2]),
+                    };
+                    for i in 0..news.len() {
+                        let copy = (dst, news[i].1, news[i].2);
+                        if news[i].0 == src && !news.contains(&copy) {
+                            news.push(copy);
                         }
-                        // Forwarding constructors up to the first class declaring it.
-                        let mut c = Some(c);
-                        for _ in 0..u8::MAX {
-                            match c {
-                                Some(class) if !declares(app, class, d, callee.proto) => {
-                                    add(class, 0, d, callee.proto);
-                                    c = app.superclass(class);
-                                }
-                                _ => break,
-                            }
+                    }
+                    continue;
+                }
+                0x70 if u[0] >> 12 > 0 => (u[1], u[2] & 0xf),
+                0x76 if u[0] >> 8 > 0 => (u[1], u[2]),
+                _ => continue,
+            };
+            // An index out of range fails the method's translation later.
+            let Some(&callee) = dex.methods.get(op as usize) else {
+                continue;
+            };
+            if dex.strings[callee.name as usize] != b"<init>" {
+                continue;
+            }
+            for &(_, class, this) in news.iter().filter(|n| n.0 == recv) {
+                // A `this(...)` call names the class itself.
+                let owner = if this && callee.class == def.ty {
+                    def.ty
+                } else {
+                    class
+                };
+                let Some(c) = app.class_of(d, owner) else {
+                    continue;
+                };
+                if owner != callee.class {
+                    // Bypasses on `owner` and the app classes above it, one marker
+                    // fewer per step.
+                    let k = bypass_markers(app, d, owner, callee.class, callee.proto);
+                    add_bypasses(app, &mut add, c, k, d, callee.proto);
+                    continue;
+                }
+                // Forwarding constructors up to the first class declaring it.
+                let mut c = Some(c);
+                for _ in 0..u8::MAX {
+                    match c {
+                        Some(class) if !declares(app, class, d, callee.proto) => {
+                            add(class, 0, d, callee.proto);
+                            c = app.superclass(class);
                         }
+                        _ => break,
                     }
                 }
             }
         }
     }
     // Classes without constructors, for subclasses in dex loaded at runtime (module docs).
-    for (d, dex) in app.dexes.iter().enumerate() {
-        for def in &dex.classes {
-            if def.access & access::INTERFACE != 0 || has_init(dex, def) {
-                continue;
-            }
-            let Some(class) = app.class_of(d, def.ty) else {
-                continue;
-            };
-            // The nearest ancestor declaring a constructor, `k` steps up.
-            let mut c = class;
-            for k in 1..=u8::MAX {
-                let (cd, cdef) = app.def(c);
-                let Some(sup) = cdef.superclass else { break };
-                match app.class_of(cd, sup) {
-                    Some(s) if !has_init(&app.dexes[app.def(s).0], app.def(s).1) => c = s,
-                    Some(s) => {
-                        let (sd, sdef) = app.def(s);
-                        let sdex = &app.dexes[sd];
-                        for m in &sdef.direct_methods {
-                            let mi = sdex.methods[m.method as usize];
-                            if sdex.strings[mi.name as usize] == b"<init>"
-                                && m.access & (access::STATIC | access::PRIVATE) == 0
-                            {
-                                add_bypasses(app, &mut add, class, k, sd, mi.proto);
-                            }
-                        }
-                        break;
-                    }
-                    // Outside the app: its no-argument constructor, which `Object` has.
-                    None => {
-                        if let Some(p) = void_proto(&app.dexes[cd]) {
-                            add_bypasses(app, &mut add, class, k, cd, p);
-                        }
-                        break;
+    if def.access & access::INTERFACE != 0 || has_init(dex, def) {
+        return;
+    }
+    let Some(class) = app.class_of(d, def.ty) else {
+        return;
+    };
+    // The nearest ancestor declaring a constructor, `k` steps up.
+    let mut c = class;
+    for k in 1..=u8::MAX {
+        let (cd, cdef) = app.def(c);
+        let Some(sup) = cdef.superclass else { break };
+        match app.class_of(cd, sup) {
+            Some(s) if !has_init(&app.dexes[app.def(s).0], app.def(s).1) => c = s,
+            Some(s) => {
+                let (sd, sdef) = app.def(s);
+                let sdex = &app.dexes[sd];
+                for m in &sdef.direct_methods {
+                    let mi = sdex.methods[m.method as usize];
+                    if sdex.strings[mi.name as usize] == b"<init>"
+                        && m.access & (access::STATIC | access::PRIVATE) == 0
+                    {
+                        add_bypasses(app, &mut add, class, k, sd, mi.proto);
                     }
                 }
+                break;
+            }
+            // Outside the app: its no-argument constructor, which `Object` has.
+            None => {
+                if let Some(p) = void_proto(&app.dexes[cd]) {
+                    add_bypasses(app, &mut add, class, k, cd, p);
+                }
+                break;
             }
         }
     }
-    out.sort_unstable();
-    out.dedup_by(|a, b| (a.class, a.markers, &a.desc) == (b.class, b.markers, &b.desc));
-    out
 }
 
 /// Adds the bypasses on `class` and the classes above it, `markers` down to 1, to proto

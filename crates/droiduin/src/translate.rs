@@ -9,8 +9,12 @@ use std::{
     collections::HashMap,
     fmt::Write as _,
     fs::{self, File},
-    io::{Read, Write},
+    io::{BufWriter, Read, Write},
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicUsize, Ordering::Relaxed},
+        mpsc,
+    },
     thread,
 };
 
@@ -214,28 +218,29 @@ fn translate(input: &Path, output: &Path, host: &JvmClassInfo) -> Result<()> {
 /// Translates `dexes`, which call each other, to the jar `output` with `host` answering
 /// for classes they do not define.
 pub(crate) fn translate_dexes(dexes: &[Dex], output: &Path, host: &JvmClassInfo) -> Result<()> {
-    let mut jar = ZipWriter::new(File::create(output)?);
+    let mut jar = ZipWriter::new(BufWriter::new(File::create(output)?));
     // Stored, not deflated: the app class loader then skips inflating every class at
     // start (~5 ms on a mid-size app, measured), for ~2-3x the jar size on disk.
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     let info = AppClassInfo::new(dexes, host);
     let app = App::new(dexes, &info);
+    let translators: Vec<_> = (0..dexes.len()).map(|d| Translator::new(&app, d)).collect();
+    let sizes: Vec<usize> = dexes.iter().map(|d| d.classes.len()).collect();
     let mut failed = 0usize;
-    for (d, dex) in dexes.iter().enumerate() {
-        for result in translate_all(&Translator::new(&app, d), dex.classes.len()) {
-            match result {
-                Ok((name, bytes)) => {
-                    jar.start_file(format!("{name}.class"), opts)?;
-                    jar.write_all(&bytes)?;
-                }
-                Err(e) => {
-                    eprintln!("droiduin: translate: {e}");
-                    failed += 1;
-                }
+    translate_all(&translators, &sizes, |result| {
+        match result {
+            Ok((name, bytes)) => {
+                jar.start_file(format!("{name}.class"), opts)?;
+                jar.write_all(&bytes)?;
+            }
+            Err(e) => {
+                eprintln!("droiduin: translate: {e}");
+                failed += 1;
             }
         }
-    }
-    jar.finish()?;
+        Ok(())
+    })?;
+    jar.finish()?.flush()?;
     match failed {
         0 => Ok(()),
         n => Err(format!("translate: {n} class(es) failed").into()),
@@ -350,7 +355,7 @@ impl ClassInfo for AppClassInfo<'_> {
 }
 
 /// Parses `path` as a bare dex file, or as a zip holding `classes.dex`, `classes2.dex`, ...
-/// (none for a zip of resources only).
+/// (none for a zip of resources only), those in parallel.
 pub(crate) fn read_dexes(path: &Path) -> Result<Vec<Dex>> {
     let mut file = File::open(path)?;
     let mut magic = [0u8; 4];
@@ -359,14 +364,21 @@ pub(crate) fn read_dexes(path: &Path) -> Result<Vec<Dex>> {
         return Ok(vec![Dex::parse(&std::fs::read(path)?)?]);
     }
 
-    let mut zip = crate::apk_set::zip(path)?;
-    dex_names(&zip)
-        .iter()
-        .map(|name| {
-            let data = crate::apk_set::read_entry(&mut zip.by_name(name)?)?;
-            Ok(Dex::parse(&data).map_err(|e| format!("{name}: {e}"))?)
-        })
-        .collect()
+    let names = dex_names(&crate::apk_set::zip(path)?);
+    let read = |name: &str| -> Result<Dex> {
+        let mut zip = crate::apk_set::zip(path)?;
+        let data = crate::apk_set::read_entry(&mut zip.by_name(name)?)?;
+        Ok(Dex::parse(&data).map_err(|e| format!("{name}: {e}"))?)
+    };
+    // Each dex read and parsed on a thread of its own, from its own handle on the zip.
+    thread::scope(|s| {
+        let handles: Vec<_> = (names.iter())
+            .map(|name| s.spawn(move || read(name).map_err(|e| e.to_string())))
+            .collect();
+        (handles.into_iter())
+            .map(|h| Ok(h.join().expect("dex reader panicked")?))
+            .collect()
+    })
 }
 
 /// `classes.dex`, `classes2.dex`, ..., `classes10.dex` of `zip`, in numeric order.
@@ -381,27 +393,54 @@ fn dex_names(zip: &crate::apk_set::Zip) -> Vec<String> {
     names
 }
 
-/// Translates all `n` classes of `translator`'s dex across all cores, in class order.
-fn translate_all(translator: &Translator, n: usize) -> Vec<dex2class::Result<(String, Vec<u8>)>> {
+/// Translates every class of every dex (`sizes[d]` classes for `translators[d]`) across all
+/// cores, and hands the results to `sink` on this thread in dex and class order, each as
+/// soon as it and those before it are done: the jar is written while classes translate.
+fn translate_all(
+    translators: &[Translator],
+    sizes: &[usize],
+    mut sink: impl FnMut(dex2class::Result<(String, Vec<u8>)>) -> Result<()>,
+) -> Result<()> {
+    // The first class number of each dex.
+    let starts: Vec<usize> = sizes
+        .iter()
+        .scan(0, |n, &size| Some(std::mem::replace(n, *n + size)))
+        .collect();
+    let total: usize = sizes.iter().sum();
     let workers = thread::available_parallelism()
         .map_or(1, |p| p.get())
-        .min(n.max(1));
-    let mut results: Vec<_> = thread::scope(|s| {
-        let handles: Vec<_> = (0..workers)
-            .map(|w| {
-                s.spawn(move || {
-                    (w..n)
-                        .step_by(workers)
-                        .map(|i| (i, translator.translate_class(i)))
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().expect("translate worker panicked"))
-            .collect()
-    });
-    results.sort_unstable_by_key(|(i, _)| *i);
-    results.into_iter().map(|(_, r)| r).collect()
+        .min(total.max(1));
+    let next = AtomicUsize::new(0);
+    let (tx, rx) = mpsc::channel();
+    thread::scope(|s| {
+        for _ in 0..workers {
+            let (tx, next, starts) = (tx.clone(), &next, &starts);
+            s.spawn(move || {
+                loop {
+                    let i = next.fetch_add(1, Relaxed);
+                    if i >= total {
+                        break;
+                    }
+                    let d = starts.partition_point(|&b| b <= i) - 1;
+                    let result = translators[d].translate_class(i - starts[d]);
+                    // The receiver is gone when `sink` failed: stop.
+                    if tx.send((i, result)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        // Results that arrived before an earlier class's.
+        let mut early = HashMap::new();
+        let mut want = 0;
+        for (i, result) in rx {
+            early.insert(i, result);
+            while let Some(result) = early.remove(&want) {
+                sink(result)?;
+                want += 1;
+            }
+        }
+        Ok(())
+    })
 }
