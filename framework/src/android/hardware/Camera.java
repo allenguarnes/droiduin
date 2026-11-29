@@ -36,7 +36,8 @@ import java.util.List;
  * buffers with {@link #setPreviewCallbackWithBuffer}), and {@link #takePicture} encodes the
  * next frame as a JPEG at the picture size, turned by {@link Parameters#setRotation}.
  * Callbacks run on the Looper of the thread that opened the camera (else the main one).
- * Fixed focus, no flash, zoom or face detection.
+ * Autofocus when the camera has it (it focuses by itself, so {@link #autoFocus} succeeds at once),
+ * else fixed focus; no flash, zoom or face detection.
  */
 @Deprecated
 public class Camera {
@@ -157,9 +158,15 @@ public class Camera {
         p.set("jpeg-thumbnail-size-values", "0x0");
         p.set("video-size-values", list);
         p.set("preferred-preview-size-for-video", preview.getWidth() + "x" + preview.getHeight());
-        p.set("focus-mode", "fixed");
-        p.set("focus-mode-values", "fixed");
-        p.set("focus-distances", "Infinity,Infinity,Infinity");
+        if (mInfo.autofocus) {
+            p.set("focus-mode", "auto");
+            p.set("focus-mode-values", "auto,continuous-video,continuous-picture");
+            p.set("focus-distances", "0.1,1.2,Infinity");
+        } else {
+            p.set("focus-mode", "fixed");
+            p.set("focus-mode-values", "fixed");
+            p.set("focus-distances", "Infinity,Infinity,Infinity");
+        }
         p.set("focal-length", "3.6");
         p.set("horizontal-view-angle", "67.4");
         p.set("vertical-view-angle", "53.1");
@@ -264,7 +271,7 @@ public class Camera {
         }
     }
 
-    /** Fixed focus: always in focus right away. */
+    /** The lens focuses by itself (or is fixed): in focus right away. */
     @Deprecated
     public final void autoFocus(AutoFocusCallback cb) {
         checkOpen();

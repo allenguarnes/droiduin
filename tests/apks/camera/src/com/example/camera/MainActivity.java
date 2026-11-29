@@ -100,6 +100,8 @@ public class MainActivity extends Activity {
         log("features any=" + pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
                 + " front=" + pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_FRONT)
                 + " back=" + pm.hasSystemFeature(PackageManager.FEATURE_CAMERA)
+                + " autofocus=" + pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_AUTOFOCUS)
+                + " listed=" + listed(pm)
                 + " ids=" + Arrays.toString(ids));
         if (ids.length == 0) {
             log("camera1 count=" + Camera.getNumberOfCameras());
@@ -134,6 +136,18 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** The camera features getSystemAvailableFeatures lists (hasSystemFeature must agree). */
+    private static String listed(PackageManager pm) {
+        List<String> names = new ArrayList<>();
+        for (android.content.pm.FeatureInfo f : pm.getSystemAvailableFeatures()) {
+            if (f.name != null && f.name.startsWith("android.hardware.camera")) {
+                names.add(f.name.substring("android.hardware.camera".length()));
+            }
+        }
+        Collections.sort(names);
+        return names.toString();
+    }
+
     /** Whether {@code Camera.open()} finds a back camera: yes, none, or refused (no access). */
     private static String openBack() {
         try {
@@ -157,6 +171,7 @@ public class MainActivity extends Activity {
                 + " orientation=" + c.get(CameraCharacteristics.SENSOR_ORIENTATION)
                 + " level=" + c.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)
                 + " af=" + Arrays.toString(c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES))
+                + " minFocus=" + c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE)
                 + " flash=" + c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE)
                 + " yuv=" + Arrays.asList(yuv).contains(new Size(320, 240))
                 + " sameSizes=" + Arrays.equals(yuv, texture)
@@ -353,6 +368,8 @@ public class MainActivity extends Activity {
         AtomicLong lastFrame = new AtomicLong(-1);
         AtomicReference<String> sequence = new AtomicReference<>();
         List<Long> resultTimes = Collections.synchronizedList(new ArrayList<>());
+        AtomicInteger afFirst = new AtomicInteger(-1);
+        AtomicInteger afLast = new AtomicInteger(-1);
         CountDownLatch stopped = new CountDownLatch(1);
         int seq = session.setRepeatingRequest(b.build(), new CameraCaptureSession.CaptureCallback() {
             @Override
@@ -365,6 +382,8 @@ public class MainActivity extends Activity {
                 completed.incrementAndGet();
                 resultTimes.add(result.get(CaptureResult.SENSOR_TIMESTAMP));
                 lastFrame.set(result.getFrameNumber());
+                afFirst.compareAndSet(-1, result.get(CaptureResult.CONTROL_AF_STATE));
+                afLast.set(result.get(CaptureResult.CONTROL_AF_STATE));
             }
 
             @Override
@@ -374,6 +393,11 @@ public class MainActivity extends Activity {
             }
         }, mHandler);
         boolean got = frames.await(15, TimeUnit.SECONDS);
+        // AF: a trigger locks the focus (at once: the lens focuses by itself), cancel unlocks.
+        int trigger = afCapture(session, b, CaptureRequest.CONTROL_AF_TRIGGER_START, resultTimes);
+        Thread.sleep(300);
+        int after = afLast.get();
+        int cancel = afCapture(session, b, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL, resultTimes);
         session.stopRepeating();
         stopped.await(5, TimeUnit.SECONDS);
         boolean increasing = true;
@@ -387,11 +411,32 @@ public class MainActivity extends Activity {
                 + " results=" + (started.get() >= 5 && completed.get() >= 5) + " matched=" + matched
                 + " sequence=" + seq + "/" + sequence.get());
         log("yuv content " + content.get());
+        log("af mode=" + b.get(CaptureRequest.CONTROL_AF_MODE) + " first=" + afFirst.get()
+                + " trigger=" + trigger + " after=" + after + " cancel=" + cancel);
         session.close();
         device.close();
         reader.close();
         Thread.sleep(200);
         log("yuv events=" + events);
+    }
+
+    /** One capture of {@code b} with AF trigger {@code trigger}: its result's AF state. */
+    private int afCapture(CameraCaptureSession session, CaptureRequest.Builder b, int trigger,
+            List<Long> resultTimes) throws Exception {
+        b.set(CaptureRequest.CONTROL_AF_TRIGGER, trigger);
+        AtomicInteger state = new AtomicInteger(-1);
+        CountDownLatch done = new CountDownLatch(1);
+        session.capture(b.build(), new CameraCaptureSession.CaptureCallback() {
+            @Override
+            public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest r, TotalCaptureResult result) {
+                resultTimes.add(result.get(CaptureResult.SENSOR_TIMESTAMP));
+                state.set(result.get(CaptureResult.CONTROL_AF_STATE));
+                done.countDown();
+            }
+        }, mHandler);
+        done.await(5, TimeUnit.SECONDS);
+        b.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
+        return state.get();
     }
 
     /** What an NV21-layout image shows, per {@code camera.expect}. */
@@ -979,6 +1024,7 @@ public class MainActivity extends Activity {
         });
         camera.startPreview();
         boolean got = frames.await(10, TimeUnit.SECONDS);
+        boolean focused = autoFocus(camera);
         CountDownLatch picture = new CountDownLatch(1);
         AtomicReference<String> jpeg = new AtomicReference<>();
         AtomicInteger shutter = new AtomicInteger();
@@ -992,9 +1038,21 @@ public class MainActivity extends Activity {
         camera.release();
         preview.release();
         log("camera1 has320=" + has320 + " fps=" + top[0] + "-" + top[1] + " format="
-                + p.getPreviewFormat() + " focus=" + p.getFocusMode() + " badSize=" + rejected
+                + p.getPreviewFormat() + " focus=" + p.getFocusMode() + " focusModes="
+                + p.getSupportedFocusModes() + " autoFocus=" + focused + " badSize=" + rejected
                 + " frames=" + got + " " + first.get());
         log("camera1 picture=" + took + " jpeg=" + jpeg.get() + " shutter=" + shutter.get());
+    }
+
+    /** Whether {@code Camera.autoFocus} reports success. */
+    private static boolean autoFocus(Camera camera) throws InterruptedException {
+        CountDownLatch done = new CountDownLatch(1);
+        AtomicReference<Boolean> success = new AtomicReference<>(false);
+        camera.autoFocus((ok, cam) -> {
+            success.set(ok);
+            done.countDown();
+        });
+        return done.await(5, TimeUnit.SECONDS) && success.get();
     }
 
     /**

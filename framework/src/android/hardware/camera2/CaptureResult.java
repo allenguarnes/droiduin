@@ -253,9 +253,11 @@ public class CaptureResult extends CameraMetadata<CaptureResult.Key<?>> {
     private final long mTimestamp;
     private final long mFrameDuration;
     private final android.graphics.Rect mCrop;
+    private final int mAfState;
 
     CaptureResult(String cameraId, CaptureRequest request, int sequenceId, long frameNumber,
-            long timestamp, long frameDuration, android.graphics.Rect crop) {
+            long timestamp, long frameDuration, android.graphics.Rect crop, int afState) {
+        mAfState = afState;
         mCameraId = cameraId;
         mRequest = request;
         mSequenceId = sequenceId;
@@ -281,7 +283,7 @@ public class CaptureResult extends CameraMetadata<CaptureResult.Key<?>> {
                 v = CONTROL_AE_STATE_CONVERGED;
                 break;
             case "android.control.afState":
-                v = CONTROL_AF_STATE_INACTIVE;
+                v = mAfState;
                 break;
             case "android.lens.state":
                 v = LENS_STATE_STATIONARY;

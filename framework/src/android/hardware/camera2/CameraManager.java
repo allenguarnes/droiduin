@@ -6,10 +6,12 @@ import android.util.Size;
 
 /**
  * The camera service: the PC's cameras ({@link Cameras}), with ids {@code "0"}, {@code "1"},
- * ... Each is a fixed-focus camera without flash that streams the sizes and rates the webcam
- * offers (hardware level EXTERNAL), facing the front for the first one. Opening needs the
- * CAMERA permission (SecurityException otherwise): Allow opens the real camera through the
- * desktop's camera portal, Allow privately a stand-in that shows a placeholder.
+ * ... Each is a camera without flash that streams the sizes and rates the webcam offers
+ * (hardware level EXTERNAL), facing the front for the first one. It autofocuses (AUTO and the
+ * continuous modes) when the webcam does, as the stand-in always does; else its focus is
+ * fixed. Opening needs the CAMERA permission (SecurityException otherwise): Allow opens the
+ * real camera through the desktop's camera portal (the stand-in when the PC has none), Allow
+ * privately a stand-in that shows a placeholder.
  */
 public final class CameraManager {
     private static final String TAG = "CameraManager";
@@ -103,8 +105,12 @@ public final class CameraManager {
         c.set(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE, new Range<>(0, 0));
         // No CONTROL_AE_COMPENSATION_STEP: android.util.Rational is not implemented yet.
         c.set(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE, false);
-        c.set(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES,
-                new int[] {CameraMetadata.CONTROL_AF_MODE_OFF});
+        // The lens focuses itself; with no manual focus control, OFF is not offered.
+        c.set(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES, info.autofocus
+                ? new int[] {CameraMetadata.CONTROL_AF_MODE_AUTO,
+                        CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO,
+                        CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE}
+                : new int[] {CameraMetadata.CONTROL_AF_MODE_OFF});
         c.set(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES,
                 new int[] {CameraMetadata.CONTROL_AWB_MODE_AUTO});
         c.set(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE, false);
@@ -121,7 +127,9 @@ public final class CameraManager {
         c.set(CameraCharacteristics.CONTROL_MAX_REGIONS_AWB, 0);
         c.set(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE, new Range<>(1f, 1f));
         c.set(CameraCharacteristics.FLASH_INFO_AVAILABLE, false);
-        c.set(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE, 0f);
+        // Diopters: an autofocus webcam focuses down to about 10 cm; 0 is fixed focus.
+        c.set(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE,
+                info.autofocus ? 10f : 0f);
         c.set(CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION,
                 CameraMetadata.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED);
         // A typical webcam: 3.6 mm lens, f/2.0, 1/4" sensor (about 70 degrees across).

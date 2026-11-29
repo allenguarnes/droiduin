@@ -27,6 +27,8 @@ final class CameraCaptureSessionImpl extends CameraCaptureSession implements Cap
     private long mNextFrame;
     private boolean mActive;
     private boolean mClosed;
+    /** An AF trigger locked the focus (capture thread). */
+    private boolean mAfLocked;
 
     /** Requests of one sequence. */
     private static final class Pending {
@@ -221,6 +223,7 @@ final class CameraCaptureSessionImpl extends CameraCaptureSession implements Cap
             return;
         }
         Pending sequence = p;
+        int afState = afState(request);
         if (p.callback != null) {
             p.executor.execute(() -> sequence.callback.onCaptureStarted(this, request, timestamp, frame));
         }
@@ -244,12 +247,38 @@ final class CameraCaptureSessionImpl extends CameraCaptureSession implements Cap
             int[] fps = mDevice.info().allFps();
             TotalCaptureResult result = new TotalCaptureResult(mDevice.getId(), request,
                     p.sequence, frame, timestamp, 1_000_000_000L / fps[fps.length - 1],
-                    new android.graphics.Rect(0, 0, size.getWidth(), size.getHeight()));
+                    new android.graphics.Rect(0, 0, size.getWidth(), size.getHeight()), afState);
             p.executor.execute(() -> sequence.callback.onCaptureCompleted(this, request, result));
         }
         if (ended) {
             sequenceEnded(p);
         }
+    }
+
+    /**
+     * {@code CONTROL_AF_STATE} for a frame of {@code request}: the lens focuses by itself (or
+     * not at all), so a trigger finds it focused and locks at once, and cancel unlocks it.
+     */
+    private int afState(CaptureRequest request) {
+        Integer mode = request.get(CaptureRequest.CONTROL_AF_MODE);
+        Integer trigger = request.get(CaptureRequest.CONTROL_AF_TRIGGER);
+        if (mode == null || mode == CameraMetadata.CONTROL_AF_MODE_OFF
+                || mode == CameraMetadata.CONTROL_AF_MODE_EDOF) {
+            mAfLocked = false;
+            return CameraMetadata.CONTROL_AF_STATE_INACTIVE;
+        }
+        if (trigger != null && trigger == CameraMetadata.CONTROL_AF_TRIGGER_START) {
+            mAfLocked = true;
+        } else if (trigger != null && trigger == CameraMetadata.CONTROL_AF_TRIGGER_CANCEL) {
+            mAfLocked = false;
+        }
+        if (mAfLocked) {
+            return CameraMetadata.CONTROL_AF_STATE_FOCUSED_LOCKED;
+        }
+        return mode == CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                || mode == CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+                ? CameraMetadata.CONTROL_AF_STATE_PASSIVE_FOCUSED
+                : CameraMetadata.CONTROL_AF_STATE_INACTIVE;
     }
 
     private void toReader(android.media.ImageReader reader, CaptureRequest request,

@@ -4,12 +4,13 @@ import droiduin.app.Permissions;
 
 /**
  * The cameras this app sees, for Camera2 and the old Camera API: with the camera answer
- * Allow, the PC's cameras through the desktop's camera portal; otherwise, when the PC has a
- * camera, one stand-in camera (Android lists cameras without the permission; Allow privately
- * opens it with a placeholder picture).
+ * Allow, the PC's cameras through the desktop's camera portal; otherwise, or when the PC has
+ * none, one stand-in camera (Android lists cameras without the permission; it opens with a
+ * placeholder picture). So there is always a camera, as on every phone.
  *
  * <p>Phones list a back camera (id 0) and a front one (id 1), and many apps open the back one
- * by default, with no fallback when there is none. So the PC's first webcam is both: camera 0
+ * by default, with no fallback when there is none. So the PC's first webcam (or the stand-in)
+ * is both: camera 0
  * faces back and camera 1 faces front (mirrored, as selfie previews are). Further webcams are
  * external cameras (ids 2 and up).
  *
@@ -35,16 +36,19 @@ public final class Cameras {
         public final int facing;
         public final String name;
         public final boolean real;
+        /** It focuses by itself (a webcam with autofocus, or the stand-in). */
+        public final boolean autofocus;
         public final android.util.Size[] sizes;
         public final int[][] fps;
 
-        Info(int index, int source, int facing, String name, boolean real,
+        Info(int index, int source, int facing, String name, boolean real, boolean autofocus,
                 android.util.Size[] sizes, int[][] fps) {
             this.index = index;
             this.source = source;
             this.facing = facing;
             this.name = name;
             this.real = real;
+            this.autofocus = autofocus;
             this.sizes = sizes;
             this.fps = fps;
         }
@@ -68,7 +72,7 @@ public final class Cameras {
 
         /** The same webcam as another camera id. */
         Info as(int index, int facing) {
-            return new Info(index, source, facing, name, real, sizes, fps);
+            return new Info(index, source, facing, name, real, autofocus, sizes, fps);
         }
 
         /** The highest rate of any size. */
@@ -112,20 +116,15 @@ public final class Cameras {
 
     private static Info[] sList;
     private static boolean sListReal;
-    private static Boolean sPresent;
 
-    /** Whether the PC has a camera (the desktop portal says so), asked once. */
-    public static synchronized boolean present() {
-        if (sPresent == null) {
-            boolean present;
-            try {
-                present = CameraNative.nPresent();
-            } catch (UnsatisfiedLinkError e) {
-                present = false; // plain JVM
+    /** Whether any camera focuses by itself ({@code FEATURE_CAMERA_AUTOFOCUS}). */
+    public static boolean autofocus() {
+        for (Info info : list()) {
+            if (info.autofocus) {
+                return true;
             }
-            sPresent = present;
         }
-        return sPresent;
+        return false;
     }
 
     /** Whether the app's stored camera answer is Allow (real cameras). */
@@ -139,19 +138,19 @@ public final class Cameras {
         if (sList != null && sListReal == real) {
             return sList;
         }
-        String[] described = new String[0];
-        if (present()) {
+        String[] described;
+        try {
+            described = CameraNative.nCameras(real);
+        } catch (java.io.IOException e) {
+            android.util.Log.w("CameraManager", "No cameras through the portal: " + e.getMessage());
+            real = false;
             try {
-                described = CameraNative.nCameras(real);
-            } catch (java.io.IOException e) {
-                android.util.Log.w("CameraManager", "No cameras through the portal: " + e.getMessage());
-                real = false;
-                try {
-                    described = CameraNative.nCameras(false);
-                } catch (java.io.IOException e2) {
-                    described = new String[0];
-                }
+                described = CameraNative.nCameras(false);
+            } catch (java.io.IOException e2) {
+                described = new String[0];
             }
+        } catch (UnsatisfiedLinkError e) {
+            described = new String[0]; // plain JVM
         }
         Info[] list = new Info[described.length == 0 ? 0 : described.length + 1];
         for (int i = 0; i < described.length; i++) {
@@ -173,7 +172,7 @@ public final class Cameras {
         }
         if (android.util.Log.DIAGNOSTICS) {
             android.util.Log.i("CameraManager", list.length + (real ? " real" : " stand-in")
-                    + " camera(s), present=" + sPresent + names);
+                    + " camera(s)" + names);
         }
         return list;
     }
@@ -191,20 +190,20 @@ public final class Cameras {
 
     private static Info parse(int index, String described, boolean real) {
         String[] parts = described.split("\t");
-        android.util.Size[] sizes = new android.util.Size[parts.length - 1];
-        int[][] fps = new int[parts.length - 1][];
-        for (int i = 1; i < parts.length; i++) {
+        android.util.Size[] sizes = new android.util.Size[parts.length - 2];
+        int[][] fps = new int[parts.length - 2][];
+        for (int i = 2; i < parts.length; i++) {
             String[] sizeRates = parts[i].split(":");
             String[] wh = sizeRates[0].split("x");
-            sizes[i - 1] = new android.util.Size(Integer.parseInt(wh[0]), Integer.parseInt(wh[1]));
+            sizes[i - 2] = new android.util.Size(Integer.parseInt(wh[0]), Integer.parseInt(wh[1]));
             String[] rates = sizeRates[1].split(",");
-            fps[i - 1] = new int[rates.length];
+            fps[i - 2] = new int[rates.length];
             for (int j = 0; j < rates.length; j++) {
-                fps[i - 1][j] = Integer.parseInt(rates[j]);
+                fps[i - 2][j] = Integer.parseInt(rates[j]);
             }
         }
         return new Info(index, index, android.hardware.camera2.CameraMetadata.LENS_FACING_EXTERNAL,
-                parts[0], real, sizes, fps);
+                parts[0], real, "af".equals(parts[1]), sizes, fps);
     }
 
     /**

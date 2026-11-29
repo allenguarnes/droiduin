@@ -158,7 +158,10 @@ final class CameraDeviceImpl extends CameraDevice {
         int top = rates[rates.length - 1];
         v.put(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
         v.put(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON);
-        v.put(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF);
+        boolean video = templateType == TEMPLATE_RECORD || templateType == TEMPLATE_VIDEO_SNAPSHOT;
+        v.put(CaptureRequest.CONTROL_AF_MODE, !mInfo.autofocus ? CameraMetadata.CONTROL_AF_MODE_OFF
+                : video ? CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+                : CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
         v.put(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO);
         v.put(CaptureRequest.CONTROL_AE_LOCK, false);
         v.put(CaptureRequest.CONTROL_AWB_LOCK, false);

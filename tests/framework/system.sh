@@ -28,7 +28,7 @@
 # packages follows the hub switch, and signature permissions are never held), RemoteCallbackList,
 # usage stats (none), ART's hidden VMRuntime by reflection (exemptions a no-op, raw
 # addresses refused), the hidden ServiceManager and Context.getThemeResId by reflection, the op package, memory callbacks and reportFullyDrawn (one line), ResolveInfo labels, icons and order, system UI visibility listeners, the uimode service (normal type, night mode from the store), UI
-# contexts, the vibrator and camera services (none), storage stats (prefix volume, app dirs),
+# contexts, the vibrator (none) and camera services (the stand-in camera), storage stats (prefix volume, app dirs),
 # the VM system properties as ART reports them, android.system.Os (a socketpair and poll too; descriptor,
 # memory map and process calls on libc) and StatFs on Android
 # paths, process figures (android.os.Debug), text to speech without an engine, the sync framework without accounts, the
@@ -204,7 +204,7 @@ D/System: uiMode same=true type=1 night=1 config=16 contrast=0.0
 D/System: callbacks replaced=true broadcast=2 cookies=[-, again] after=1 again=IllegalState killed=false,0
 D/System: uiContext activity=true wrapper=true config=true app=false window=true display=false device=0,0 listener=ok
 D/System: vibrator has=false amplitude=false same=true default=true ids=0 effects=[2] bad=IllegalArgument
-D/System: camera ids=0
+D/System: camera ids=2
 D/System: camera same=true unknown=IllegalArgument
 D/System: storageStats total=true free=true app=true cache=true data=true uid=true other=NameNotFound uuid=IOException
 D/System: vm Dalvik 2.1.0 The Android Project spec=0.9 runtime=Android Runtime arch=x86_64 agent=Dalvik/2.1.0 (Linux; U; Android 15; Droiduin Build/AP4A) jdk=ok cleartext=true

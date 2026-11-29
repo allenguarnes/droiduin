@@ -2,7 +2,7 @@
 //! `android.hardware.Camera`; natives in `natives/camera.rs`).
 //!
 //! Cameras come from xdg-desktop-portal's Camera interface ([`portal`]): `IsCameraPresent`
-//! decides whether apps see a camera at all (and the camera features), `AccessCamera` asks
+//! says whether the PC has a webcam, `AccessCamera` asks
 //! the desktop's consent, and `OpenPipeWireRemote` gives a PipeWire connection that shows only
 //! camera nodes. In the sandbox the host process makes those calls, after checking that the
 //! app's camera answer is Allow, and passes the remote's fd in, so the app's own process never
@@ -12,11 +12,15 @@
 //! - Allow: one camera per PipeWire camera node of the remote, with the sizes and frame rates
 //!   the node offers, raw or MJPEG, whichever is faster per size ([`capture`]), less the sizes
 //!   that can't stream smoothly ([`streamable`]);
-//! - Allow privately: when the PC has a camera, one stand-in camera with the same API surface,
-//!   showing a plain placeholder picture at whatever size and rate the app asks
-//!   ([`placeholder`]), without opening the portal or the device;
+//! - Allow privately: one stand-in camera with the same API surface, showing a plain
+//!   placeholder picture at whatever size and rate the app asks ([`placeholder`]), without
+//!   opening the portal or the device;
 //! - Don't allow: the stand-in's description (Android lists cameras without the permission);
 //!   opening is refused by the framework.
+//!
+//! A phone always has a camera, so when the PC has no webcam (or no camera portal) every app
+//! gets the stand-in, Allow included. The stand-in focuses by itself (its picture is always
+//! sharp); a webcam does when its node lists an autofocus control ([`capture`]).
 //!
 //! The first camera faces the front (a PC webcam faces the user, and video call apps look for
 //! a front camera); any other is external. Sensor orientation is 0: frames are upright on a
@@ -46,6 +50,8 @@ pub(crate) struct Camera {
     /// The PipeWire node's `object.serial` (real cameras).
     node: Option<u32>,
     pub(crate) modes: Vec<Mode>,
+    /// It focuses by itself (continuous autofocus).
+    pub(crate) autofocus: bool,
 }
 
 /// A size the camera streams at, with its frame rates (ascending).
@@ -94,11 +100,12 @@ fn stand_in() -> Camera {
                 layout: None,
             })
             .collect(),
+        autofocus: true,
     }
 }
 
 /// Whether the PC has a camera (the portal's `IsCameraPresent`), asked once per run.
-pub(crate) fn present() -> bool {
+fn present() -> bool {
     static PRESENT: OnceLock<bool> = OnceLock::new();
     *PRESENT.get_or_init(|| {
         portal::present().unwrap_or_else(|e| {
@@ -109,17 +116,16 @@ pub(crate) fn present() -> bool {
 }
 
 /// The cameras the app sees: the real ones through the portal with `real` (the answer is
-/// Allow), else the stand-in when the PC has a camera.
+/// Allow), else, or when the PC has none, the stand-in.
 pub(crate) fn cameras(real: bool) -> io::Result<Vec<Camera>> {
-    if !present() {
-        return Ok(Vec::new());
-    }
-    if real {
+    if real && present() {
         let mut cameras = capture::cameras()?;
         for camera in &mut cameras {
             streamable(&mut camera.modes);
         }
-        return Ok(cameras);
+        if !cameras.is_empty() {
+            return Ok(cameras);
+        }
     }
     Ok(vec![stand_in()])
 }
