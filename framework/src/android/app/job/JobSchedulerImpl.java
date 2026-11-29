@@ -5,7 +5,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 
-import java.lang.reflect.InvocationTargetException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -345,16 +344,8 @@ public final class JobSchedulerImpl extends JobScheduler {
             Context app = sContext.getApplicationContext();
             String name = mJob.info.getService().getClassName();
             try {
-                Class<?> cls = Class.forName(name, true, app.getClassLoader());
-                mService = (android.app.Service) cls.getDeclaredConstructor().newInstance();
-            } catch (InvocationTargetException e) {
-                if (e.getCause() instanceof RuntimeException r) {
-                    throw r;
-                }
-                if (e.getCause() instanceof Error err) {
-                    throw err;
-                }
-                throw new RuntimeException("Unable to create job service " + name, e.getCause());
+                mService = droiduin.app.AppFactory.service(app.getClassLoader(), name,
+                        new android.content.Intent().setComponent(mJob.info.getService()));
             } catch (ReflectiveOperationException e) {
                 throw new RuntimeException("Unable to create job service " + name, e);
             }

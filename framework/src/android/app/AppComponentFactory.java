@@ -26,8 +26,8 @@ import android.content.pm.ApplicationInfo;
 /**
  * Instantiates an app's manifest components, as AOSP's default factory: each by its class's
  * no-argument constructor. Apps subclass it (androidx {@code CoreComponentFactory}) and call
- * these as super. The launcher does not yet route component creation through the manifest's
- * {@code android:appComponentFactory}; it creates components as this class does.
+ * these as super. The manifest's {@code android:appComponentFactory} creates the app's class
+ * loader and components ({@code droiduin.app.AppFactory}); without one, this class does.
  */
 public class AppComponentFactory {
     public AppComponentFactory() {

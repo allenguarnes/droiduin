@@ -3490,6 +3490,15 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         // so the recording stays, marked to record again if the view is attached again.
         mPrivateFlags = (mPrivateFlags & ~PFLAG_DRAWING_CACHE_VALID) | PFLAG_INVALIDATED;
         mDrawablesResolved = false;
+        // AOSP: the window goes away first (a SurfaceView destroys its surface here, before
+        // a subclass's onDetachedFromWindow stops what draws into it).
+        AttachInfo info = mAttachInfo;
+        if (info != null && info.windowVisibility != GONE) {
+            onWindowVisibilityChanged(GONE);
+            if (isShown()) {
+                onVisibilityAggregated(false);
+            }
+        }
         onDetachedFromWindow();
         ListenerInfo li = mListenerInfo;
         if (li != null && li.mOnAttachStateChangeListeners != null) {

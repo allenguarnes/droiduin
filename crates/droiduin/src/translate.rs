@@ -343,6 +343,10 @@ impl ClassInfo for AppClassInfo<'_> {
             false => self.host.member_access(internal_name, name, desc),
         }
     }
+
+    fn declares_bypass(&self, internal_name: &str, desc: &str) -> bool {
+        !self.app.contains_key(internal_name) && self.host.declares_bypass(internal_name, desc)
+    }
 }
 
 /// Parses `path` as a bare dex file, or as a zip holding `classes.dex`, `classes2.dex`, ...

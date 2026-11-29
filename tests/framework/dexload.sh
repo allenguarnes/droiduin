@@ -1,7 +1,10 @@
 #!/bin/sh
 # End-to-end runtime dex loading test: builds the dexload test APK, whose assets carry a
 # second dex (plugin.dex, and plugin.jar with a resource), and runs it twice headless in
-# one fresh prefix. The app loads the plugin with DexClassLoader (reflection, a plugin class
+# one fresh prefix. Its launcher activity is in a third dex (entry.dex) that the application
+# loads in attachBaseContext and its android:appComponentFactory creates the activity from,
+# as Meta's apps start: the factory gives the class loader, then the application, then the
+# activity. The app loads the plugin with DexClassLoader (reflection, a plugin class
 # through an interface the app defines, getResource on the jar, findLibrary, toString),
 # reads its own translated classes as resources (served from the mapped translated jar),
 # InMemoryDexClassLoader, DelegateLastClassLoader (own classes before the parent's) and
@@ -10,8 +13,8 @@
 # through Android's private loader fields: reads BaseDexClassLoader.pathList's dexElements
 # (the app's own dex file), appends an element made with DexPathList.makeDexElements to a
 # loader, and splices a loader in as the app loader's ClassLoader.parent that defines app
-# and plugin classes in the app's loader. The first run translates the plugin (two distinct
-# inputs: the jar, and the dex shared by the other loaders); the second finds every
+# and plugin classes in the app's loader. The first run translates entry.dex and the plugin
+# (two distinct inputs: the jar, and the dex shared by the other loaders); the second finds every
 # translation in the code cache, from which it removed another translator version's jars and
 # the older flat layout's. Prints the translation and loader timings.
 set -eu
@@ -29,7 +32,8 @@ sh tests/build.sh
 
 root=target/framework-tests/dexload
 rm -rf "$root"
-want='D/DexLoad: app pathLoader=true path=true lib=null arrays=true,true
+want='D/DexLoad: factory [classLoader com.example.dexload, application com.example.dexload.DexApp true, attach, activity com.example.dexload.EntryActivity true com.example.dexload.EntryActivity] loader=true entry=true
+D/DexLoad: app pathLoader=true path=true lib=null arrays=true,true
 D/DexLoad: dex reflect=plugin iface=plugin greets app (app, greeter) own=true greeter=true
 D/DexLoad: resource hello from the plugin jar missing=null lib=true noLib=null
 D/DexLoad: toString dalvik.system.DexClassLoader[DexPathList[[zip file "<files>/plugin.jar"],nativeLibraryDirectories=[<files>/libs]]]
@@ -67,10 +71,10 @@ run() {
         -e 's/^D\/DexLoad: timing/    loaders:/p'
 }
 
-run 1 2 4
+run 1 3 4
 cache=$root/data/data/com.example.dexload/code_cache/dex2class
 mkdir -p "$cache/v0" && touch "$cache/v0/0000000000000000.jar" "$cache/0000000000000000.jar"
-run 2 0 6
+run 2 0 7
 left=$(ls "$cache")
 case $left in
 v[0-9]*) [ "$(echo "$left" | wc -l)" = 1 ] ;;

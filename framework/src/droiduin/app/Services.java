@@ -176,7 +176,7 @@ public final class Services {
         sMain.post(new Runnable() {
             @Override
             public void run() {
-                Service s = create(r);
+                Service s = create(r, copy);
                 if (s != null) {
                     s.onStartCommand(copy, 0, startId);
                 }
@@ -385,8 +385,11 @@ public final class Services {
 
     // ---- main thread ----
 
-    /** The service of {@code r}, created ({@code onCreate}) if needed; null on failure. */
-    private static Service create(Record r) {
+    /**
+     * The service of {@code r}, created ({@code onCreate}) if needed for {@code intent}; null
+     * on failure.
+     */
+    private static Service create(Record r, Intent intent) {
         synchronized (sLock) {
             if (r.service != null) {
                 return r.service;
@@ -394,8 +397,7 @@ public final class Services {
         }
         Service s;
         try {
-            s = (Service) sApp.getClassLoader().loadClass(r.info.name).getDeclaredConstructor()
-                    .newInstance();
+            s = AppFactory.service(sApp.getClassLoader(), r.info.name, intent);
         } catch (ReflectiveOperationException e) {
             throw new RuntimeException("Unable to instantiate service " + r.info.name + ": " + e,
                     e);
@@ -425,7 +427,7 @@ public final class Services {
             // start does not connect the waiting connection (Android does).
             return;
         }
-        Service s = create(r);
+        Service s = create(r, b.intent);
         boolean call;
         boolean rebind;
         synchronized (sLock) {

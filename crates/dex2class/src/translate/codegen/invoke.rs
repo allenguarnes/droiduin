@@ -30,6 +30,14 @@ impl Gen<'_, '_> {
         let m = d.methods[method as usize];
         let p = &d.protos[m.proto as usize];
         let init = kind == InvokeKind::Direct && d.strings[m.name as usize] == b"<init>";
+        if init && let Some(class) = self.ancestor_init_class(pre, args[0], m.class) {
+            self.load_args(pre, &p.params, &args[1..]);
+            let class = internal(&d.type_desc(class)).to_owned();
+            let callee = internal(&d.type_desc(m.class)).to_owned();
+            let desc = meta::method_descriptor(d, m.proto)?;
+            self.ancestor_init(i, pre, args[0], &class, &callee, &desc);
+            return Ok(());
+        }
         let as_virtual = kind == InvokeKind::Super && self.super_as_virtual(pre, args[0], method);
         let kind = if as_virtual {
             InvokeKind::Virtual
@@ -54,7 +62,8 @@ impl Gen<'_, '_> {
         let (owner, iface) = match kind {
             _ if init => {
                 let owner = self.init_owner(pre, args[0], m.class);
-                markers = init::bypass_markers(self.t.app, self.t.dex_index, owner, m.class);
+                markers =
+                    init::bypass_markers(self.t.app, self.t.dex_index, owner, m.class, m.proto);
                 (owner, false)
             }
             InvokeKind::Super if self.t.is_interface(m.class) => {

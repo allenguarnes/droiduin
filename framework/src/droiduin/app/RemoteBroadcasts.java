@@ -214,9 +214,8 @@ final class RemoteBroadcasts {
         android.app.Application app = Services.application();
         BroadcastReceiver receiver;
         try {
-            receiver = (BroadcastReceiver) app.getClassLoader().loadClass(cls)
-                    .getDeclaredConstructor().newInstance();
-        } catch (ReflectiveOperationException | ClassCastException e) {
+            receiver = AppFactory.receiver(app.getClassLoader(), cls, intent);
+        } catch (ReflectiveOperationException | RuntimeException e) {
             Log.w(TAG, "Unable to instantiate receiver " + cls, e);
             AmClient.finishReceiver(id, code, data, false);
             return;

@@ -396,8 +396,7 @@ public final class Launcher {
         activityContext.setActivityContext(mActivityResources);
         activityContext.setApplication(mApp);
         Intent intent = mIntent;
-        final Activity activity = (Activity) mLoader.loadClass(mActivityClass)
-                .getDeclaredConstructor().newInstance();
+        final Activity activity = AppFactory.activity(mLoader, mActivityClass, intent);
         mActivity = activity;
         activityContext.setOuterContext(activity);
         mConfig.setTo(systemConfiguration());
@@ -705,9 +704,9 @@ public final class Launcher {
         Looper.setMainLooperForTest(Looper.myLooper());
         final Looper mainLooper = Looper.myLooper();
         final AppAccess access = AppAccess.get();
-        final ClassLoader loader = new AppClassLoader(packageName, new File(args[7]),
+        final ClassLoader ownLoader = new AppClassLoader(packageName, new File(args[7]),
                 new File(apkPath), Launcher.class.getClassLoader());
-        Thread.currentThread().setContextClassLoader(loader);
+        Thread.currentThread().setContextClassLoader(ownLoader);
 
         droiduin.settings.SystemSettings.init(packageName, dataDir);
         warmJdkCaches();
@@ -738,15 +737,18 @@ public final class Launcher {
         if (window == null && !background) {
             window = droiduin.display.Window.headless(resources.get());
         }
+        // AOSP LoadedApk: the app's component factory gives its class loader, before the
+        // application context exists.
+        final ClassLoader loader = AppFactory.install(
+                resources.applicationInfo(packageName, dataDir), ownLoader);
+        Thread.currentThread().setContextClassLoader(loader);
         ContextImpl appContext =
                 new ContextImpl(packageName, apkPath, dataDir, loader, mainLooper, resources);
         initZipPathValidatorCallback(
                 resources.applicationInfo(packageName, dataDir).targetSdkVersion);
         // AOSP handleBindApplication: the network security config, before the app's code.
         android.security.net.config.NetworkSecurityConfigProvider.install(appContext);
-        Application app = applicationClass == null ? new Application()
-                : (Application) loader.loadClass(applicationClass).getDeclaredConstructor()
-                        .newInstance();
+        Application app = AppFactory.application(loader, applicationClass);
         access.attachApplication(app, appContext);
         appContext.setOuterContext(app);
         appContext.setApplication(app);
