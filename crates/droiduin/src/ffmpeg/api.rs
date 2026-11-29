@@ -261,17 +261,33 @@ fn load() -> Result<Api, String> {
     Err(format!("none of {} found", tried.join(", ")))
 }
 
+/// The loaded FFmpeg, or why none of the supported releases loads.
+fn loaded() -> &'static Result<Api, String> {
+    static API: OnceLock<Result<Api, String>> = OnceLock::new();
+    API.get_or_init(load)
+}
+
 /// The loaded FFmpeg, or `None` (logged once) when no supported release is installed.
 pub(crate) fn api() -> Option<&'static Api> {
-    static API: OnceLock<Option<Api>> = OnceLock::new();
-    API.get_or_init(|| match load() {
+    static LOGGED: std::sync::Once = std::sync::Once::new();
+    match loaded() {
         Ok(api) => Some(api),
         Err(e) => {
-            eprintln!("I/droiduin: ffmpeg: not available ({e}); no FFmpeg codecs");
+            LOGGED.call_once(|| {
+                eprintln!("I/droiduin: ffmpeg: not available ({e}); no FFmpeg codecs");
+            });
             None
         }
-    })
-    .as_ref()
+    }
+}
+
+/// The libavcodec major version loaded, or why none loads (`droiduin doctor`), without
+/// logging.
+pub(crate) fn release() -> Result<u32, &'static str> {
+    loaded()
+        .as_ref()
+        .map(|api| api.major)
+        .map_err(String::as_str)
 }
 
 /// `AVERROR(EAGAIN)`.

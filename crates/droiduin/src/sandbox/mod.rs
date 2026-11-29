@@ -997,7 +997,7 @@ fn no_userns() -> bool {
 /// The PipeWire daemon's socket, as libpipewire finds it (`PIPEWIRE_RUNTIME_DIR`, else
 /// `XDG_RUNTIME_DIR`, and `PIPEWIRE_REMOTE`, else `pipewire-0`). Never in the sandbox: the
 /// app's connections come from the host (`pipewire`), restricted (see [`pipewire`]).
-fn pipewire_socket() -> Option<PathBuf> {
+pub(crate) fn pipewire_socket() -> Option<PathBuf> {
     let dir = env::var_os("PIPEWIRE_RUNTIME_DIR").or_else(|| env::var_os("XDG_RUNTIME_DIR"))?;
     let remote = env::var_os("PIPEWIRE_REMOTE").unwrap_or_else(|| "pipewire-0".into());
     Some(Path::new(&dir).join(remote))

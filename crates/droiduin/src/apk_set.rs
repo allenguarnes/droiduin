@@ -209,15 +209,13 @@ pub(crate) fn read_entry<R: Read>(entry: &mut zip::read::ZipFile<'_, R>) -> io::
 }
 
 /// What [`check_space`] leaves free.
-const FREE_MARGIN: u64 = 256 << 20;
+pub(crate) const FREE_MARGIN: u64 = 256 << 20;
 
 /// Refuses to write `bytes` more under `dir` (or its nearest existing ancestor) when that
 /// would leave its file system with less than [`FREE_MARGIN`]: a small APK can unpack to
 /// gigabytes.
 pub(crate) fn check_space(dir: &Path, bytes: u64) -> io::Result<()> {
-    let existing = dir.ancestors().find(|d| d.exists()).unwrap_or(dir);
-    let st = rustix::fs::statvfs(existing)?;
-    let free = st.f_bavail.saturating_mul(st.f_frsize);
+    let (existing, free) = free_space(dir)?;
     match bytes.saturating_add(FREE_MARGIN) <= free {
         true => Ok(()),
         false => Err(io::Error::new(
@@ -230,6 +228,14 @@ pub(crate) fn check_space(dir: &Path, bytes: u64) -> io::Result<()> {
             ),
         )),
     }
+}
+
+/// The bytes free to this user on the file system of `dir`, or of its nearest existing
+/// ancestor, which is returned with them.
+pub(crate) fn free_space(dir: &Path) -> io::Result<(&Path, u64)> {
+    let existing = dir.ancestors().find(|d| d.exists()).unwrap_or(dir);
+    let st = rustix::fs::statvfs(existing)?;
+    Ok((existing, st.f_bavail.saturating_mul(st.f_frsize)))
 }
 
 #[cfg(test)]
