@@ -16,6 +16,9 @@
 #    back and the two side by side again.
 # 5. Back finishes the detail activity (the last pressed), and the main one fills the window
 #    again; Back again ends the app.
+# 6. A SplitPlaceholderRule (the app started with placeholder=true): the placeholder starts
+#    beside the main activity (red | green); the Phone size dismisses it (the main activity
+#    fills the window), Automatic brings it back.
 #
 # The menu rows (default lists, under the size button at (1162,20)): Automatic at y=58,
 # Phone at y=163, Foldable preview at y=488, Half-opened at y=520 (while the preview is on).
@@ -37,6 +40,7 @@ rm -rf "$root" && mkdir -p "$root/prefix"
 log=$root/app.log
 red='#c03030'
 blue='#3050c0'
+green='#30a050'
 
 cat > "$root/steps" << EOF
 wait-log "^D/WinExt: Main resumed$" 60000
@@ -152,4 +156,52 @@ if printf '%s\n' "$started" | grep -q '^Main paused$'; then
     exit 1
 fi
 
-echo "ok: window-extensions (extensions found, no fold in a normal window, the Foldable preview's fold flat and half-opened, activities side by side when wide, one when narrow, back to one)"
+# 6. The placeholder.
+cat > "$root/placeholder.steps" << EOF
+wait-log "^D/WinExt: Placeholder resumed$" 60000
+wait 800
+screenshot $root/placeholder.png
+expect-pixel 300 450 $red 8
+expect-pixel 960 450 $green 8
+click 1162 20
+wait-log "size menu open"
+wait 300
+click 1060 163
+wait-log "^D/WinExt: Placeholder destroyed$" 20000
+wait 800
+screenshot $root/placeholder-narrow.png
+expect-pixel 640 450 $red 8
+wait 500
+click 1162 20
+wait 500
+click 1060 58
+wait 2500
+screenshot $root/placeholder-wide.png
+expect-pixel 300 450 $red 8
+expect-pixel 960 450 $green 8
+click 1258 20
+wait-exit 30000
+EOF
+log=$root/placeholder.log
+rm -rf "$root/prefix" && mkdir -p "$root/prefix"
+target/debug/wl-inject --size 1280x900 --log "$log" --script "$root/placeholder.steps" -- \
+    env DROIDUIN_CAPTION=always DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run \
+    --framework target/framework -J-Ddroiduin.density=1 tests/apks/window/build/window.apk \
+    --component .MainActivity --ez placeholder=true || {
+    echo "FAIL: placeholder: wl-inject failed; app log:" >&2
+    grep 'WinExt\|SplitController\|Exception\|^I/droiduin: window' "$log" >&2 || true
+    exit 1
+}
+if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION\|panicked' "$log"; then
+    echo "FAIL: placeholder: framework gaps, uncaught exceptions or panics:" >&2
+    grep -B2 -A6 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION\|panicked' "$log" >&2
+    exit 1
+fi
+all=$(from '.')
+expect "placeholder" '^Placeholder created \[640,0\]\[1280,860\] embedded=true$' "$all"
+expect "placeholder: main" '^Main window \[0,0\]\[640,860\] view 640x' "$all"
+again=$(from 'Placeholder destroyed')
+expect "placeholder: narrow" '^Main window \[0,0\]\[450,800\] view 450x' "$again"
+expect "placeholder: back" '^Placeholder created \[640,0\]\[1280,860\] embedded=true$' "$again"
+
+echo "ok: window-extensions (extensions found, no fold in a normal window, the Foldable preview's fold flat and half-opened, activities side by side when wide, one when narrow, back to one; a placeholder beside, dismissed when narrow, back when wide)"

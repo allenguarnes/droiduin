@@ -50,6 +50,12 @@ import java.util.HashSet;
  * {@code FLAG_DIM_BEHIND}), and input reaches it in its own coordinates, so a press outside it
  * is out of its bounds, as on Android, where a touch-modal window gets those too.
  *
+ * <p>An embedded Activity window (Activity Embedding, {@code droiduin.app.TaskLayout}) has
+ * its part of the task window ({@link #setEmbeddedBounds}): it is measured at that size,
+ * placed and clipped there in the task window's frames, and drawn under the root beside it
+ * (as an underlay), which hands it the presses in its bounds; a press there gives it window
+ * focus and the keys.
+ *
  * <p>The root view draws through its render node in a reorder section, as hwui's root node
  * draws it, so its render properties apply: its outline clip ({@code windowClipToOutline})
  * and its elevation shadow ({@code windowElevation}: 16 dp for Material dialogs), drawn around
@@ -408,10 +414,6 @@ public final class ViewRoot extends android.view.ViewRootImpl {
         invalidate();
     }
 
-    /** {@link #setEmbeddedBounds}: the window's part of the task window, or null. */
-    public android.graphics.Rect getEmbeddedBounds() {
-        return mEmbeddedBounds;
-    }
 
     /** Where frames are drawn; null skips drawing. */
     public void setFrameSink(FrameSink sink) {
