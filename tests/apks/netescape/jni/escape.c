@@ -35,6 +35,10 @@ int unlink(const char *path);
 int gethostname(char *name, size_t len);
 int clock_gettime(int clock, struct timespec *ts);
 int *__errno(void);
+int setsockopt(int fd, int level, int name, const void *value, unsigned len);
+int socketpair(int domain, int type, int protocol, int fds[2]);
+ssize_t read(int fd, void *buf, size_t n);
+int unlink(const char *path);
 
 enum { AF_UNIX = 1, AF_INET = 2, AF_INET6 = 10, SOCK_STREAM = 1, SOCK_DGRAM = 2,
        F_SETFL = 4, O_NONBLOCK = 04000, MSG_FASTOPEN = 0x20000000 };
@@ -176,6 +180,142 @@ static const char *own(int count) {
     return out;
 }
 
+struct iovec { void *base; size_t len; };
+struct msghdr { void *name; unsigned namelen; struct iovec *iov; size_t iovlen; void *control;
+                size_t controllen; int flags; };
+struct mmsghdr { struct msghdr hdr; unsigned len; };
+enum { SYS_sendmsg = 46, SYS_sendmmsg = 307, SYS_fork = 57, SYS_wait4 = 61,
+       SYS_nanosleep = 35, SYS_exit_group = 231 };
+
+static void nap(long ms) {
+    struct timespec t = {ms / 1000, (ms % 1000) * 1000000};
+    syscall(SYS_nanosleep, &t, 0);
+}
+
+// One UDP datagram to ip:port by sendmsg ("sg") or sendmmsg ("msg") with the address in the
+// message, or by sendto with the address's family set to AF_UNSPEC ("unspec").
+static const char *udp_send(const char *how, const char *ip, int port) {
+    union address a;
+    unsigned len = inet(&a, ip, port);
+    if (!len) return "bad address";
+    int fd = socket(a.v4.family, SOCK_DGRAM, 0);
+    if (fd < 0) return err();
+    struct iovec iov = {"x", 1};
+    struct mmsghdr m = {{&a, len, &iov, 1, 0, 0, 0}, 0};
+    long r;
+    if (how[0] == 'u') {
+        a.v4.family = 0; // AF_UNSPEC
+        r = sendto(fd, "x", 1, 0, &a, len);
+    } else if (how[0] == 'm') {
+        r = syscall(SYS_sendmmsg, fd, &m, 1, 0);
+        if (r == 1 && m.len != 1) r = -1;
+    } else {
+        r = syscall(SYS_sendmsg, fd, &m.hdr, 0);
+    }
+    const char *out = r >= 0 ? "ok" : err();
+    close(fd);
+    return out;
+}
+
+// setsockopt(level, name) on a new socket of `family`/`type` with `value`.
+static const char *option(int family, int type, int level, int name, const void *value,
+                          unsigned len) {
+    int fd = socket(family, type, 0);
+    if (fd < 0) return err();
+    const char *r = setsockopt(fd, level, name, value, len) == 0 ? "ok" : err();
+    close(fd);
+    return r;
+}
+
+static const char *source_route(int v6) {
+    // IP_OPTIONS: a loose source route through 127.0.0.1 (NOP, LSRR, length, pointer, hop).
+    unsigned char lsrr[8] = {1, 131, 7, 4, 127, 0, 0, 1};
+    // IPV6_RTHDR: a type-4 (segment routing) header with one segment, ::1.
+    unsigned char srh[24] = {0, 2, 4, 0, 0, 0, 0, 0};
+    srh[23] = 1;
+    return v6 ? option(AF_INET6, SOCK_DGRAM, 41, 57, srh, sizeof srh)
+              : option(AF_INET, SOCK_STREAM, 0, 4, lsrr, sizeof lsrr);
+}
+
+// A UDP socket bound to ip:port with SO_REUSEADDR (sharing a port another process holds).
+static const char *reuse_bind(const char *ip, int port) {
+    union address a;
+    unsigned len = inet(&a, ip, port);
+    int fd = socket(a.v4.family, SOCK_DGRAM, 0);
+    if (fd < 0) return err();
+    int one = 1;
+    if (setsockopt(fd, 1, 2, &one, sizeof one) != 0) { close(fd); return err(); } // SO_REUSEADDR
+    const char *r = bind(fd, &a, len) == 0 ? "ok" : err();
+    close(fd);
+    return r;
+}
+
+// A blocking connect() to a Unix server whose backlog is full (a child process makes it,
+// another accepts after 2 s): how long a socket() of this process takes meanwhile, "ok"
+// when it doesn't wait for that connect.
+static const char *unix_full(const char *path) {
+    struct un a = {AF_UNIX, {0}};
+    for (int i = 0; path[i] && i < 107; i++) a.path[i] = path[i];
+    unlink(path);
+    int server = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (server < 0 || bind(server, &a, sizeof a) != 0 || listen(server, 0) != 0) return err();
+    int first = socket(AF_UNIX, SOCK_STREAM, 0);
+    fcntl(first, F_SETFL, O_NONBLOCK);
+    if (connect(first, &a, sizeof a) != 0) return err();
+    long waiter = syscall(SYS_fork);
+    if (waiter == 0) {
+        int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        connect(fd, &a, sizeof a);
+        syscall(SYS_exit_group, 0);
+    }
+    long acceptor = syscall(SYS_fork);
+    if (acceptor == 0) {
+        nap(2000);
+        close(accept(server, 0, 0));
+        close(accept(server, 0, 0));
+        syscall(SYS_exit_group, 0);
+    }
+    nap(300);
+    long t0 = micros();
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    long took = micros() - t0;
+    if (fd >= 0) close(fd);
+    syscall(SYS_wait4, waiter, 0, 0, 0);
+    syscall(SYS_wait4, acceptor, 0, 0, 0);
+    close(first);
+    close(server);
+    unlink(path);
+    if (took < 500000) return "ok";
+    char *p = out;
+    put(&p, "waited ms=");
+    put_num(&p, took / 1000);
+    return out;
+}
+
+// The mean time in nanoseconds of a sendmsg() of 64 bytes on a Unix datagram socket pair
+// (`count` of them), each read back: the cost binder, Wayland and D-Bus traffic pays.
+static const char *unix_sendmsg(int count) {
+    int fds[2];
+    if (socketpair(AF_UNIX, SOCK_DGRAM, 0, fds) != 0) return err();
+    char buf[64] = {0};
+    struct iovec iov = {buf, sizeof buf};
+    struct msghdr m = {0, 0, &iov, 1, 0, 0, 0};
+    long total = 0;
+    for (int i = 0; i < count; i++) {
+        long t0 = micros();
+        long r = syscall(SYS_sendmsg, fds[0], &m, 0);
+        total += micros() - t0;
+        if (r < 0) { const char *e = err(); close(fds[0]); close(fds[1]); return e; }
+        read(fds[1], buf, sizeof buf);
+    }
+    close(fds[0]);
+    close(fds[1]);
+    char *p = out;
+    put(&p, "ok ");
+    put_num(&p, total * 1000 / (count ? count : 1));
+    return out;
+}
+
 static const char *hostname(void) {
     if (gethostname(out, sizeof out) != 0) return err();
     return out;
@@ -196,6 +336,12 @@ jstring Java_com_example_netescape_MainActivity_probe(JNIEnv *env, jclass c, jst
     case 'l': r = link_connect(a, b); break;
     case 'o': r = own(number(a)); break;
     case 'h': r = hostname(); break;
+    case 'm': r = udp_send(w + 1, a, number(b)); break; // msg, mmsg, munspec
+    case 'p': r = source_route(a[0] == '6'); break;
+    case 'R': r = option(AF_INET, SOCK_DGRAM, 1, 15, "\1\0\0\0", 4); break; // SO_REUSEPORT
+    case 'A': r = reuse_bind(a, number(b)); break;
+    case 'F': r = unix_full(a); break;
+    case 'M': r = unix_sendmsg(number(a)); break;
     default: r = "unknown probe";
     }
     jstring s = NewStringUTF(env, r);

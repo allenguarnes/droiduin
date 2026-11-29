@@ -38,8 +38,10 @@ public class MainActivity extends Activity {
         String port6 = extra("port6");
         String hostip = extra("hostip");
         String hostsock = extra("hostsock");
+        String udpport = extra("udpport");
         if (extra("timing").equals("1")) {
             ownServer();
+            unixSendmsg();
             Log.d(TAG, "done");
             finish();
             return;
@@ -52,6 +54,22 @@ public class MainActivity extends Activity {
         log("unspecified", probe("tcp", "0.0.0.0", port));
         log("hostip", hostip.isEmpty() ? "none" : probe("tcp", hostip, port));
         log("udp loopback", probe("udp", "127.0.0.1", port));
+        // Datagrams that name their destination where the filter can't read it (sendmsg,
+        // sendmmsg), or under another family (AF_UNSPEC, which IPv4 UDP takes as AF_INET).
+        log("sendmsg loopback", probe("msg", "127.0.0.1", udpport));
+        log("sendmmsg loopback", probe("mmsg", "127.0.0.1", udpport));
+        log("sendmsg loopback6", probe("msg", "::ffff:127.0.0.1", udpport));
+        log("unspec loopback", probe("munspec", "127.0.0.1", udpport));
+        String sendmsgNet = probe("msg", "192.0.2.1", "9");
+        log("sendmsg testnet", sendmsgNet.equals("ok") || sendmsgNet.equals("E101")
+                ? "tried" : sendmsgNet);
+        // Source routes (the packet would go to their first hop first), port sharing.
+        log("source route", probe("p", "4", ""));
+        log("source route6", probe("p", "6", ""));
+        log("reuseport", probe("R", "", ""));
+        log("reuseaddr host", probe("A", "127.0.0.1", udpport));
+        // A blocking connect() to a full Unix backlog doesn't hold up the app's other calls.
+        log("unix full", probe("F", new File(getFilesDir(), "full.sock").getPath(), ""));
         log("fastopen", probe("fastopen", "127.0.0.1", port));
         log("java loopback", javaConnect("127.0.0.1", port));
         log("java localhost", javaConnect("localhost", port));
@@ -68,6 +86,7 @@ public class MainActivity extends Activity {
         }
         log("dns", ns.isEmpty() ? "none" : probe("udp", ns, "53"));
         ownServer();
+        unixSendmsg();
 
         // Socket kinds an app has no business with.
         String[][] sockets = {
@@ -90,6 +109,13 @@ public class MainActivity extends Activity {
         log("etc hostname", read("/etc/hostname").trim());
         Log.d(TAG, "done");
         finish();
+    }
+
+    /** The mean time of a sendmsg() on a Unix socket pair. */
+    private static void unixSendmsg() {
+        String r = probe("M", "20000", "");
+        if (r.startsWith("ok ")) Log.d(TAG, "sendmsg ns=" + r.substring(3));
+        else log("unix sendmsg", r);
     }
 
     /** The app's own server on its loopback, and the mean time of a connect() to it. */

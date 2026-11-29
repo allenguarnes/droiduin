@@ -116,7 +116,7 @@ fn prepare(
     let refuse = connect::refuse_resolved(cx);
     let mut to = None;
     let (socket, address, file, stream) =
-        match connect::prepare(listener, req, fd as RawFd, at, at_len, refuse)? {
+        match connect::prepare(listener, req, fd as RawFd, at, at_len, refuse, false)? {
             Prepared::Inet(socket, address, transport) => {
                 let stream = transport == Some(Transport::Tcp);
                 let mut socket = socket;

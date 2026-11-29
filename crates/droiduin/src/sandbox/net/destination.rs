@@ -3,6 +3,7 @@
 //! address ([`super::send`]).
 //!
 //! In order:
+//! - an address of a family the socket doesn't take ([`family_check`]): `EAFNOSUPPORT`;
 //! - the cloud metadata service: `ENETUNREACH` ([`host_local::metadata`]);
 //! - the user's IP block rules (the hub's Networking page: every app's and this app's own,
 //!   `settings::firewall`): `EHOSTUNREACH`, "no route to host", as a firewall that rejects
@@ -69,6 +70,23 @@ impl Policy<'_> {
             true => Ok(()),
             false => Err(libc::ECONNREFUSED),
         }
+    }
+}
+
+/// Whether an IPv4/IPv6 socket of `domain` takes `address` under its family, checked before
+/// the destination: IPv4 UDP sends an `AF_UNSPEC` address as an `AF_INET` one, which
+/// [`Policy::check`] (taking other families as the kernel's to refuse) would let by. An
+/// `AF_INET` address is an IPv6 socket's too (the kernel sends or connects it as IPv4), and
+/// `AF_UNSPEC` a `connect()`'s (it disconnects, reaching nothing); anything else fails with
+/// `EAFNOSUPPORT`, as the kernel answers most families.
+pub(super) fn family_check(domain: i32, address: &[u8], connect: bool) -> Result<(), i32> {
+    let Some(family) = address.get(..2) else {
+        return Err(libc::EINVAL);
+    };
+    match (u16::from_ne_bytes([family[0], family[1]]) as i32, domain) {
+        (libc::AF_UNSPEC, _) if connect => Ok(()),
+        (libc::AF_INET, _) | (libc::AF_INET6, libc::AF_INET6) => Ok(()),
+        _ => Err(libc::EAFNOSUPPORT),
     }
 }
 
@@ -179,5 +197,27 @@ pub(super) mod tests {
         assert_eq!(check("192.0.2.9", 443, udp), Ok(()));
         // AF_UNSPEC (disconnecting a UDP socket) and short addresses: the kernel's call.
         assert_eq!(policy.check(&[0, 0], udp), Ok(()));
+    }
+
+    #[test]
+    fn families() {
+        let (v4, v6) = (libc::AF_INET, libc::AF_INET6);
+        let mut unspec = sockaddr("127.0.0.1", 53);
+        unspec[..2].copy_from_slice(&(libc::AF_UNSPEC as u16).to_ne_bytes());
+        // IPv4 UDP would send this to 127.0.0.1: refused before the check that skips it.
+        assert_eq!(family_check(v4, &unspec, false), Err(libc::EAFNOSUPPORT));
+        assert_eq!(family_check(v6, &unspec, false), Err(libc::EAFNOSUPPORT));
+        assert_eq!(family_check(v4, &unspec, true), Ok(()));
+        assert_eq!(family_check(v4, &sockaddr("192.0.2.1", 1), false), Ok(()));
+        assert_eq!(family_check(v6, &sockaddr("192.0.2.1", 1), true), Ok(()));
+        assert_eq!(family_check(v6, &sockaddr("::1", 1), false), Ok(()));
+        assert_eq!(
+            family_check(v4, &sockaddr("::1", 1), false),
+            Err(libc::EAFNOSUPPORT)
+        );
+        let mut unix = sockaddr("127.0.0.1", 1);
+        unix[..2].copy_from_slice(&(libc::AF_UNIX as u16).to_ne_bytes());
+        assert_eq!(family_check(v4, &unix, true), Err(libc::EAFNOSUPPORT));
+        assert_eq!(family_check(v4, &[2], true), Err(libc::EINVAL));
     }
 }

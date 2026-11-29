@@ -54,7 +54,15 @@ pub(super) const MAX_ADDRESS: usize = 128;
 /// `connect(fd, addr, len)` of the notification `req` (see the module docs).
 pub(super) fn connect(listener: &OwnedFd, req: &libc::seccomp_notif, cx: &Context) -> Step {
     let [fd, at, len, ..] = req.data.args;
-    match prepare(listener, req, fd as RawFd, at, len, refuse_resolved(cx)) {
+    match prepare(
+        listener,
+        req,
+        fd as RawFd,
+        at,
+        len,
+        refuse_resolved(cx),
+        true,
+    ) {
         Ok(Prepared::Inet(socket, address, transport)) => {
             let target = Target {
                 listener,
@@ -146,7 +154,8 @@ pub(super) enum Prepared {
 
 /// The app's socket `fd` and a copy of the address at `at` (`len` bytes) of notification
 /// `req`, a Unix path resolved as the app sees it; `refuse_resolved`: systemd-resolved's
-/// socket is refused ([`refuse_resolved`]).
+/// socket is refused ([`refuse_resolved`]); `connect`: for `connect()` (else a send), which
+/// takes an IPv4/IPv6 address of other families ([`destination::family_check`]).
 pub(super) fn prepare(
     listener: &OwnedFd,
     req: &libc::seccomp_notif,
@@ -154,6 +163,7 @@ pub(super) fn prepare(
     at: u64,
     len: u64,
     refuse_resolved: bool,
+    connect: bool,
 ) -> Result<Prepared, i32> {
     let len = len as u32 as usize;
     if len > MAX_ADDRESS {
@@ -174,6 +184,7 @@ pub(super) fn prepare(
     }
     match domain {
         libc::AF_INET | libc::AF_INET6 => {
+            destination::family_check(domain, &address, connect)?;
             let transport = destination::transport(&socket);
             Ok(Prepared::Inet(socket, address, transport))
         }
