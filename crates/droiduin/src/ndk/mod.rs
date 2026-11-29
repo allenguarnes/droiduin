@@ -585,16 +585,13 @@ mod tests {
     fn loads_relocates_and_initializes_a_bionic_library() {
         let Some(dir) = build_fixtures() else { return };
         // As on Android, libt1's DT_NEEDED libdep.so is found only once the file that has
-        // that SONAME (libmoddep.so) is loaded. The registry is per process: other tests
-        // load copies of libmoddep.so, so check it only while none is loaded.
-        if loaded(|l| l.soname == "libdep.so").is_none() {
-            assert!(
-                load(&dir.join("libt1.so"))
-                    .err()
-                    .unwrap()
-                    .contains("\"libdep.so\" not found")
-            );
-        }
+        // that SONAME (libmoddep.so) is loaded.
+        assert!(
+            load(&dir.join("libt1.so"))
+                .err()
+                .unwrap()
+                .contains("\"libdep.so\" not found")
+        );
         let dep = load(&dir.join("libmoddep.so")).unwrap().root;
         let loaded = load(&dir.join("libt1.so")).unwrap();
         let names: Vec<&str> = loaded.new.iter().map(|l| l.soname.as_str()).collect();

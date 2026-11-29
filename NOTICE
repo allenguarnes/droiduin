@@ -393,6 +393,9 @@ license (en-gb, eu, hr), the Unlicense (gl) and other permissive notices (en-us,
 mul-ethi). Each pattern's license file is fetched alongside it and must ship with it. The LGPL and
 MPL patterns (hu, hy, lv, ru, sv) are not bundled.
 
+crates/droiduin/src/ndk/shim/sync.rs reimplements AOSP's libsync (system/core/libsync/sync.c,
+include/android/sync.h at android-15.0.0_r36) in Rust.
+
 The fonts.xml installed with the fonts (apps' /system/etc/fonts.xml) is generated at build time
 from AOSP's frameworks/base/data/fonts/fonts.xml at android-15.0.0_r36, keeping only the bundled
 fonts.
