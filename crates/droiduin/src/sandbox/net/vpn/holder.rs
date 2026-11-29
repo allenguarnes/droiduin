@@ -332,7 +332,7 @@ fn make_socket(
     if ![libc::AF_INET, libc::AF_INET6].contains(&domain) {
         return Err(libc::EAFNOSUPPORT);
     }
-    super::super::socket(domain, kind, protocol).map_err(|e| super::errno(&e))
+    super::super::socket(domain, kind, protocol).map_err(|e| super::super::relocate::errno(&e))
 }
 
 /// The desktop notification that a VPN is on.

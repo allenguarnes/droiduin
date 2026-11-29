@@ -14,9 +14,9 @@
 #  2. With consent, the VPN app prepares at once and establishes; the Builder's rules hold (host bits in a route,
 #     unknown apps, allowed and disallowed lists exclusive); protect() succeeds and its own
 #     sockets stay off the tunnel.
-#  3. A covered client resolves through the VPN's DNS server and search domain, echoes UDP and
-#     connects over TCP through the tunnel; it sees tun0 and a VPN network (TRANSPORT_VPN, no
-#     NOT_VPN). The disallowed client sees none of it.
+#  3. A covered client resolves through the VPN's DNS server (Droiduin's resolver asks it
+#     through the tunnel) and search domain, echoes UDP and connects over TCP through the
+#     tunnel; it sees tun0 and a VPN network (TRANSPORT_VPN, no NOT_VPN). The disallowed client sees none of it.
 #     The user's IP block rules hold inside the tunnel too: with a rule for 10.9.9.7 over
 #     TCP, the covered client's connection fails as no route to the host, and its UDP echo
 #     still goes through.

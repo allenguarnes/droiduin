@@ -104,7 +104,7 @@ fn enter_isolated(root: &Path, uid: u32, view: &mounts::IsolatedView) -> io::Res
 /// Drops every capability the process holds in its user namespace (all of them, as the
 /// namespace's creator), as an Android app process has none: they would let it pass file
 /// permissions in the view (list the unlisted `/home`, `mounts::View::unlisted`).
-fn drop_capabilities() -> io::Result<()> {
+pub(in crate::sandbox) fn drop_capabilities() -> io::Result<()> {
     #[repr(C)]
     struct Header {
         version: u32,

@@ -1,7 +1,8 @@
 //! `sendto()` with an address of an app process, made by the broker ([`super::seccomp`]):
 //! an unconnected UDP (or ping) socket reaches a destination this way without `connect()`,
 //! so the destination is checked here as `connect()` checks it ([`super::destination`]:
-//! the metadata service, the user's block rules, the host's own services).
+//! the metadata service, the user's block rules, the host's own services), and a datagram
+//! to Droiduin's DNS resolver goes to it ([`super::dns`]).
 //!
 //! As for `connect()`, the broker takes the app's socket (`pidfd_getfd`), copies the address
 //! and the data, decides on its copy and sends itself, so what it checked is what is sent.
@@ -29,6 +30,7 @@ use settings::firewall::Transport;
 use super::{
     connect::{self, Prepared},
     pending::{self, Pending, Step},
+    relocate::Target,
     seccomp::{self, Context, Memory, Outcome},
 };
 
@@ -109,12 +111,23 @@ fn prepare(
     cx: &Context,
 ) -> Result<(OwnedFd, Send), i32> {
     let [fd, buf, len, flags, at, at_len] = req.data.args;
+    let refuse = connect::refuse_resolved(cx);
     let (socket, address, file, stream) =
-        match connect::prepare(listener, req, fd as RawFd, at, at_len, false)? {
+        match connect::prepare(listener, req, fd as RawFd, at, at_len, refuse)? {
             Prepared::Inet(socket, address, transport) => {
                 let stream = transport == Some(Transport::Tcp);
+                let mut socket = socket;
                 if !stream {
-                    cx.policy().check(&address, transport)?;
+                    let target = Target {
+                        listener,
+                        req,
+                        fd: fd as RawFd,
+                    };
+                    let (moved, ours) = connect::to_resolver(&target, cx, socket, &address)?;
+                    if !ours {
+                        cx.policy().check(&address, transport)?;
+                    }
+                    socket = moved;
                 }
                 (socket, address, None, stream)
             }

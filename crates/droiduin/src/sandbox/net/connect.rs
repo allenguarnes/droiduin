@@ -4,8 +4,9 @@
 //! address, decides on that copy and connects the socket itself, so what it checked is what
 //! connects: letting the kernel run the app's call instead (`SECCOMP_USER_NOTIF_FLAG_CONTINUE`)
 //! would let another thread of the app swap the address or the descriptor in between.
-//! - IPv4/IPv6: the destination is checked ([`super::destination`]: the metadata service,
-//!   the user's block rules, the host's own services); anything else connects. While a VPN
+//! - IPv4/IPv6: a connection to Droiduin's DNS resolver goes to it in the app's namespace
+//!   ([`super::dns`]); any other destination is checked ([`super::destination`]: the
+//!   metadata service, the user's block rules, the host's own services). While a VPN
 //!   covers the app, the socket then moves to the network namespace the destination's path
 //!   takes ([`super::vpn`]), or the call fails with `ENETUNREACH` when the VPN blocks it. On
 //!   a blocking socket the connection is started non-blocking (the broker serves every
@@ -16,8 +17,8 @@
 //!   which the broker then connects to through its descriptor (`/proc/self/fd/<n>`); a path
 //!   through one of the app's own descriptors (`/proc/self/fd/<n>/<name>`) is resolved
 //!   beneath that descriptor. systemd-resolved's socket ([`RESOLVED`]) is refused with
-//!   `ENOENT` while a VPN with DNS servers covers the app: nss-resolve then gives way to the
-//!   resolv.conf naming the VPN's servers.
+//!   `ENOENT` while Droiduin's resolver serves the app, or a VPN with DNS servers covers it:
+//!   nss-resolve then gives way to the resolv.conf naming them.
 //!   Abstract and unnamed addresses, and other families (netlink), are the socket's own
 //!   namespace's, so they connect as given. The server sees the broker as the connecting
 //!   process (`SO_PEERCRED`'s pid), of the same user.
@@ -35,8 +36,8 @@ use super::{
     destination::{self, inet_address},
     host_local,
     pending::{Pending, Step},
+    relocate::Target,
     seccomp::{self, Context, Memory, Outcome},
-    vpn::Target,
 };
 
 /// systemd-resolved's resolver socket, as the view shows it.
@@ -47,21 +48,22 @@ pub(super) const MAX_ADDRESS: usize = 128;
 
 /// `connect(fd, addr, len)` of the notification `req` (see the module docs).
 pub(super) fn connect(listener: &OwnedFd, req: &libc::seccomp_notif, cx: &Context) -> Step {
-    let vpn_dns = cx
-        .tunnel
-        .and_then(|t| t.active())
-        .is_some_and(|v| !v.dns.is_empty());
     let [fd, at, len, ..] = req.data.args;
-    let checked = prepare(listener, req, fd as RawFd, at, len, vpn_dns).and_then(|p| match p {
-        Prepared::Inet(socket, address, transport) => {
-            cx.policy().check(&address, transport)?;
-            Ok(Prepared::Inet(socket, address, transport))
-        }
-        other => Ok(other),
-    });
-    match checked {
-        Ok(Prepared::Inet(socket, address, _)) => {
-            match route(listener, req, cx, socket, &address) {
+    match prepare(listener, req, fd as RawFd, at, len, refuse_resolved(cx)) {
+        Ok(Prepared::Inet(socket, address, transport)) => {
+            let target = Target {
+                listener,
+                req,
+                fd: fd as RawFd,
+            };
+            let routed = to_resolver(&target, cx, socket, &address).and_then(|(socket, ours)| {
+                if ours {
+                    return Ok(socket);
+                }
+                cx.policy().check(&address, transport)?;
+                route(&target, cx, socket, &address)
+            });
+            match routed {
                 Ok(socket) => start(listener, req.id, socket, &address),
                 Err(errno) => Step::Done(Err(errno)),
             }
@@ -69,6 +71,30 @@ pub(super) fn connect(listener: &OwnedFd, req: &libc::seccomp_notif, cx: &Contex
         // `_file` keeps a resolved Unix socket file open for the call.
         Ok(Prepared::Other(socket, address, _file)) => Step::Done(plain(&socket, &address)),
         Err(errno) => Step::Done(Err(errno)),
+    }
+}
+
+/// Whether systemd-resolved's socket is refused: the app has Droiduin's resolver, or a
+/// VPN with DNS servers covers it.
+pub(super) fn refuse_resolved(cx: &Context) -> bool {
+    cx.resolver.is_some()
+        || cx
+            .tunnel
+            .and_then(|t| t.active())
+            .is_some_and(|v| !v.dns.is_empty())
+}
+
+/// The app's `socket` moved where `address` needs it for Droiduin's resolver (see
+/// `super::dns::Resolver::redirect`), and whether it goes to the resolver.
+pub(super) fn to_resolver(
+    target: &Target,
+    cx: &Context,
+    socket: OwnedFd,
+    address: &[u8],
+) -> Result<(OwnedFd, bool), i32> {
+    match cx.resolver {
+        Some(resolver) => resolver.redirect(target, socket, address),
+        None => Ok((socket, false)),
     }
 }
 
@@ -81,15 +107,15 @@ pub(super) enum Prepared {
 }
 
 /// The app's socket `fd` and a copy of the address at `at` (`len` bytes) of notification
-/// `req`, a Unix path resolved as the app sees it; `vpn_dns`: a VPN's DNS servers resolve
-/// for the app.
+/// `req`, a Unix path resolved as the app sees it; `refuse_resolved`: systemd-resolved's
+/// socket is refused ([`refuse_resolved`]).
 pub(super) fn prepare(
     listener: &OwnedFd,
     req: &libc::seccomp_notif,
     fd: RawFd,
     at: u64,
     len: u64,
-    vpn_dns: bool,
+    refuse_resolved: bool,
 ) -> Result<Prepared, i32> {
     let len = len as u32 as usize;
     if len > MAX_ADDRESS {
@@ -117,7 +143,7 @@ pub(super) fn prepare(
             let Some(path) = unix_path(&address) else {
                 return Ok(Prepared::Other(socket, address, None));
             };
-            if vpn_dns && path == RESOLVED {
+            if refuse_resolved && path == RESOLVED {
                 return Err(libc::ENOENT);
             }
             let (address, file) = resolve(listener, req, &path)?;
@@ -128,20 +154,12 @@ pub(super) fn prepare(
 }
 
 /// The socket to connect to `address` while a VPN may cover the app (see the module docs).
-fn route(
-    listener: &OwnedFd,
-    req: &libc::seccomp_notif,
-    cx: &Context,
-    socket: OwnedFd,
-    address: &[u8],
-) -> Result<OwnedFd, i32> {
+fn route(target: &Target, cx: &Context, socket: OwnedFd, address: &[u8]) -> Result<OwnedFd, i32> {
     let (Some(tunnel), Some((ip, _))) = (cx.tunnel, inet_address(address)) else {
         return Ok(socket);
     };
     let ip = host_local::canonical(ip);
-    let fd = req.data.args[0] as RawFd;
-    let target = Target { listener, req, fd };
-    tunnel.route(&target, socket, ip, cx.local.is_local(ip))
+    tunnel.route(target, socket, ip, cx.local.is_local(ip))
 }
 
 /// Connects IPv4/IPv6 `socket` to `address`: non-blocking whatever the app set, and on a

@@ -56,10 +56,12 @@ use settings::firewall::BlockRule;
 use super::{
     connect,
     destination::Policy,
+    dns::Resolver,
     host_local::{HostLocal, Listeners},
     pending::{Pending, Step},
+    relocate::Target,
     send,
-    vpn::{Target, Tunnel},
+    vpn::Tunnel,
 };
 
 /// The `AUDIT_ARCH_*` of the syscalls the filter checks.
@@ -329,6 +331,8 @@ pub(super) struct Context<'a> {
     pub tunnel: Option<&'a Tunnel>,
     /// The IP block rules that apply to the app.
     pub blocked: &'a [BlockRule],
+    /// Droiduin's DNS resolver for the app, if it has one.
+    pub resolver: Option<&'a Resolver>,
 }
 
 impl Context<'_> {
@@ -338,6 +342,7 @@ impl Context<'_> {
             local: self.local,
             listeners: self.listeners,
             blocked: self.blocked,
+            host_dns: self.resolver.is_none(),
         }
     }
 }

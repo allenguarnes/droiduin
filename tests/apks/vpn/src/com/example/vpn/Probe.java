@@ -35,7 +35,9 @@ public class Probe extends Activity {
             try {
                 String resolv = new String(Files.readAllBytes(Paths.get("/etc/resolv.conf")),
                         StandardCharsets.UTF_8);
-                Log.d(TAG, "resolv vpn=" + resolv.contains("nameserver 10.9.9.53"));
+                // Droiduin's resolver asks the VPN's DNS servers; resolv.conf names the
+                // VPN's search domain.
+                Log.d(TAG, "resolv vpn=" + resolv.contains("search vpn.test"));
             } catch (Exception e) {
                 Log.d(TAG, "resolv failed " + e);
             }
