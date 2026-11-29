@@ -16,6 +16,13 @@
 //! interleaving queue, which holds samples until every track has one (at most
 //! `max_interleave_delta`, 10 s), so the first track to arrive needn't be the earliest. WebM
 //! keeps the offsets too, where Android's WebmWriter starts each track at 0 on its own.
+//!
+//! Sample durations follow MPEG4Writer: each sample lasts until the next one, so each track
+//! holds its latest sample back (in a reference-counted packet, the one copy libavformat would
+//! make of it anyway) until the next one, or `stop`, sets its duration. The last sample repeats
+//! the previous one's duration, or lasts until the time of an empty end-of-stream sample when
+//! one came; a track's only sample lasts 0. Without that duration the MP4's edit list would end
+//! where the last sample starts and players would leave it out.
 
 use std::{
     ffi::{CString, c_int},
@@ -34,9 +41,10 @@ const AVSEEK_SIZE: c_int = 0x10000;
 const AVSEEK_FORCE: c_int = 0x20000;
 /// `AV_PKT_DATA_DISPLAYMATRIX`.
 const DISPLAY_MATRIX: c_int = 5;
-/// `BUFFER_FLAG_KEY_FRAME` / `BUFFER_FLAG_CODEC_CONFIG`.
+/// `BUFFER_FLAG_KEY_FRAME` / `BUFFER_FLAG_CODEC_CONFIG` / `BUFFER_FLAG_END_OF_STREAM`.
 const FLAG_KEY: i32 = 1;
 const FLAG_CONFIG: i32 = 2;
+const FLAG_EOS: i32 = 4;
 
 /// `MediaMuxer.OutputFormat`, and MediaRecorder's raw audio files.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -123,7 +131,42 @@ struct Track {
     avcc: bool,
     language: Option<CString>,
     time_base: api::Rational,
+    /// Dts of the latest sample.
     last_dts: Option<i64>,
+    /// The latest sample, while `held`: written once the next one (or `stop`) gives its
+    /// duration.
+    pkt: Ptr,
+    held: bool,
+    /// Between the last two samples (MPEG4Writer's `lastDurationTicks`).
+    duration: i64,
+    /// The time of an empty end-of-stream sample, which ends the last sample.
+    end: Option<i64>,
+}
+
+impl Track {
+    /// Writes the held sample with `duration` (in the track's time base).
+    fn flush(&mut self, api: &Api, ctx: Ptr, duration: i64) -> Result<(), String> {
+        self.held = false;
+        // SAFETY: our held, reference-counted packet; libavformat takes its reference and
+        // blanks it, on success or not.
+        let ret = unsafe {
+            layout::set(self.pkt, packet::DURATION, duration);
+            (api.av_interleaved_write_frame)(ctx, self.pkt)
+        };
+        if ret < 0 {
+            return Err(api.error(ret));
+        }
+        Ok(())
+    }
+
+    /// The last sample's duration, as MPEG4Writer gives it.
+    fn last_duration(&self) -> i64 {
+        let last = self.last_dts.unwrap_or(0);
+        match self.end.map(|e| e.saturating_sub(last)) {
+            Some(d) if (0..=i64::from(i32::MAX)).contains(&d) => d,
+            _ => self.duration,
+        }
+    }
 }
 
 pub(crate) struct Muxer {
@@ -133,13 +176,10 @@ pub(crate) struct Muxer {
     file: Box<File>,
     ctx: Ptr,
     avio: Ptr,
-    pkt: Ptr,
     tracks: Vec<Track>,
     rotation: i32,
     location: Option<(i32, i32)>,
     started: bool,
-    /// Length-prefixed sample bytes; reused.
-    scratch: Vec<u8>,
 }
 
 // SAFETY: FFmpeg objects owned by this value and used by one thread at a time (Java
@@ -191,23 +231,16 @@ impl Muxer {
                 container.ffmpeg().to_string_lossy()
             ));
         }
-        // SAFETY: an allocation, checked below.
-        let pkt = unsafe { (api.av_packet_alloc)() };
-        if pkt.is_null() {
-            return Err("out of memory".into());
-        }
         Ok(Self {
             api,
             container,
             file: Box::new(file),
             ctx: std::ptr::null_mut(),
             avio: std::ptr::null_mut(),
-            pkt,
             tracks: Vec::new(),
             rotation: 0,
             location: None,
             started: false,
-            scratch: Vec::new(),
         })
     }
 
@@ -248,11 +281,15 @@ impl Muxer {
             "opus" if csd.is_empty() => opus_head(f.channels, f.rate),
             _ => csd::to_extradata(name, &csd),
         };
-        // SAFETY: fresh parameters filled per `layout`; extradata is av_malloc'd with zeroed
-        // padding and owned by them.
-        let p = unsafe {
+        // SAFETY: fresh parameters filled per `layout`, and a fresh packet; extradata is
+        // av_malloc'd with zeroed padding and owned by the parameters.
+        let (p, pkt) = unsafe {
             let p = (api.avcodec_parameters_alloc)();
-            if p.is_null() {
+            let mut pkt = (api.av_packet_alloc)();
+            if p.is_null() || pkt.is_null() {
+                let mut p = p;
+                (api.avcodec_parameters_free)(&mut p);
+                (api.av_packet_free)(&mut pkt);
                 return Err("out of memory".into());
             }
             layout::set::<c_int>(p, par::CODEC_TYPE, if video { 0 } else { 1 });
@@ -275,7 +312,7 @@ impl Muxer {
                     layout::set(p, par::EXTRADATA_SIZE, extra.len() as c_int);
                 }
             }
-            p
+            (p, pkt)
         };
         self.tracks.push(Track {
             par: p,
@@ -287,6 +324,10 @@ impl Muxer {
                 den: if video { 90_000 } else { f.rate.max(1) },
             },
             last_dts: None,
+            pkt,
+            held: false,
+            duration: 0,
+            end: None,
         });
         Ok(self.tracks.len() - 1)
     }
@@ -398,7 +439,7 @@ impl Muxer {
         Ok(())
     }
 
-    /// Writes one sample of track `t`.
+    /// Takes one sample of track `t`; it is written once its duration is known.
     pub(crate) fn write(
         &mut self,
         t: usize,
@@ -410,37 +451,50 @@ impl Muxer {
         if !self.started {
             return Err("not started".into());
         }
-        let track = self.tracks.get_mut(t).ok_or("bad track")?;
+        let (ctx, track) = (self.ctx, self.tracks.get_mut(t).ok_or("bad track")?);
+        if data.is_empty() && flags & FLAG_EOS != 0 {
+            track.end = Some(rescale_us(pts_us, track.time_base));
+            return Ok(());
+        }
         if flags & FLAG_CONFIG != 0 || data.is_empty() {
             return Ok(());
         }
-        let data = if track.avcc && is_annexb(data) {
-            to_length_prefixed(data, &mut self.scratch);
-            &self.scratch[..]
-        } else {
-            data
-        };
         let (pts, dts) = timestamps(track.last_dts, rescale_us(pts_us, track.time_base))?;
-        track.last_dts = Some(dts);
-        // SAFETY: our packet, pointing at `data` only for the write call (libavformat copies
-        // a packet that isn't reference-counted before queueing it).
-        let ret = unsafe {
-            let p = self.pkt;
-            (api.av_packet_unref)(p);
-            layout::set(p, packet::DATA, data.as_ptr().cast_mut());
-            layout::set(p, packet::SIZE, data.len() as c_int);
+        if track.held {
+            track.duration = dts - track.last_dts.unwrap_or(dts);
+            track.flush(api, ctx, track.duration)?;
+        }
+        let annexb = track.avcc && is_annexb(data);
+        let size = if annexb {
+            length_prefixed_size(data)
+        } else {
+            data.len()
+        };
+        let size = c_int::try_from(size).map_err(|_| "sample too large")?;
+        let p = track.pkt;
+        // SAFETY: our packet, blank (never written or handed to libavformat, which blanks it);
+        // `av_new_packet` gives it a reference-counted buffer of `size` bytes, filled here.
+        unsafe {
+            let ret = (api.av_new_packet)(p, size);
+            if ret < 0 {
+                return Err(api.error(ret));
+            }
+            let out = std::slice::from_raw_parts_mut(
+                layout::get::<*mut u8>(p, packet::DATA),
+                size as usize,
+            );
+            if annexb {
+                write_length_prefixed(data, out);
+            } else {
+                out.copy_from_slice(data);
+            }
             layout::set(p, packet::PTS, pts);
             layout::set(p, packet::DTS, dts);
             layout::set::<c_int>(p, packet::STREAM_INDEX, t as c_int);
             layout::set::<c_int>(p, packet::FLAGS, if flags & FLAG_KEY != 0 { 1 } else { 0 });
-            let ret = (api.av_interleaved_write_frame)(self.ctx, p);
-            layout::set(p, packet::DATA, std::ptr::null_mut::<u8>());
-            layout::set(p, packet::SIZE, 0 as c_int);
-            ret
-        };
-        if ret < 0 {
-            return Err(api.error(ret));
         }
+        track.held = true;
+        track.last_dts = Some(dts);
         Ok(())
     }
 
@@ -450,12 +504,22 @@ impl Muxer {
             return Err("not started".into());
         }
         self.started = false;
+        // Every held sample, then the trailer even after a failed one, so the file still reads
+        // back; the first error is reported.
+        let mut held = Ok(());
+        for track in &mut self.tracks {
+            if track.held {
+                let r = track.flush(self.api, self.ctx, track.last_duration());
+                held = held.and(r);
+            }
+        }
         // SAFETY: a context whose header was written.
         let ret = unsafe {
             let ret = (self.api.av_write_trailer)(self.ctx);
             (self.api.avio_flush)(self.avio);
             ret
         };
+        held?;
         if ret < 0 {
             return Err(self.api.error(ret));
         }
@@ -470,7 +534,6 @@ impl Drop for Muxer {
         // the current one is freed; the free functions accept null. The context doesn't own
         // our AVIO (custom `pb`).
         unsafe {
-            (api.av_packet_free)(&mut self.pkt);
             if !self.ctx.is_null() {
                 (api.avformat_free_context)(self.ctx);
             }
@@ -480,6 +543,7 @@ impl Drop for Muxer {
             }
             for t in &mut self.tracks {
                 (api.avcodec_parameters_free)(&mut t.par);
+                (api.av_packet_free)(&mut t.pkt);
             }
         }
     }
@@ -531,12 +595,19 @@ fn is_annexb(b: &[u8]) -> bool {
     b.starts_with(&[0, 0, 0, 1]) || b.starts_with(&[0, 0, 1])
 }
 
-/// Annex-B NAL units as 4-byte length-prefixed ones into `out` (cleared first).
-fn to_length_prefixed(b: &[u8], out: &mut Vec<u8>) {
-    out.clear();
+/// The size of Annex-B NAL units `b` as 4-byte length-prefixed ones.
+fn length_prefixed_size(b: &[u8]) -> usize {
+    csd::annexb_units(b).map(|nal| 4 + nal.len()).sum()
+}
+
+/// Annex-B NAL units as 4-byte length-prefixed ones into `out`, sized by
+/// [`length_prefixed_size`].
+fn write_length_prefixed(b: &[u8], out: &mut [u8]) {
+    let mut at = 0;
     for nal in csd::annexb_units(b) {
-        out.extend_from_slice(&(nal.len() as u32).to_be_bytes());
-        out.extend_from_slice(nal);
+        out[at..at + 4].copy_from_slice(&(nal.len() as u32).to_be_bytes());
+        out[at + 4..at + 4 + nal.len()].copy_from_slice(nal);
+        at += 4 + nal.len();
     }
 }
 
@@ -610,8 +681,9 @@ mod tests {
 
     #[test]
     fn samples_become_length_prefixed() {
-        let mut out = Vec::new();
-        to_length_prefixed(&[0, 0, 0, 1, 0x65, 1, 2, 0, 0, 1, 0x06, 3], &mut out);
+        let annexb = [0, 0, 0, 1, 0x65, 1, 2, 0, 0, 1, 0x06, 3];
+        let mut out = vec![0; length_prefixed_size(&annexb)];
+        write_length_prefixed(&annexb, &mut out);
         assert_eq!(out, [0, 0, 0, 3, 0x65, 1, 2, 0, 0, 0, 2, 0x06, 3]);
         assert!(is_annexb(&[0, 0, 1, 5]) && !is_annexb(&[0, 0, 0, 3, 0x65]));
     }
@@ -644,6 +716,82 @@ mod tests {
         assert_eq!(timestamps(Some(0), max), Ok((max, max)));
         assert!(timestamps(Some(0), max + 1).is_err());
         assert!(timestamps(Some(i64::MAX), 0).is_err());
+    }
+
+    /// Muxes AAC samples written at `times` (µs; `None`: an empty end-of-stream sample) into an
+    /// MP4 under `target/` and reads it back: the sample times and the duration (µs). `None`
+    /// without FFmpeg.
+    fn mp4_round_trip(name: &str, times: &[Option<i64>]) -> Option<(Vec<i64>, Option<i64>)> {
+        api::api()?;
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../target/mux-tests/{name}.mp4"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut m = Muxer::new(File::create(&path).unwrap(), Container::Mp4).unwrap();
+        let format = TrackFormat {
+            mime: "audio/mp4a-latm".into(),
+            // AudioSpecificConfig: AAC LC, 44.1 kHz, stereo.
+            csd: vec![vec![0x12, 0x10]],
+            rate: 44_100,
+            channels: 2,
+            ..TrackFormat::default()
+        };
+        assert_eq!(m.add_track(&format), Ok(0));
+        m.start().unwrap();
+        for t in times {
+            match t {
+                Some(us) => m.write(0, &[0x21, 1, 2, 3], *us, FLAG_KEY).unwrap(),
+                None => m.write(0, &[], 100_000, FLAG_EOS).unwrap(),
+            }
+        }
+        m.stop().unwrap();
+        drop(m);
+        let file = crate::audio::decode::FileWindow::new(File::open(&path).unwrap(), 0, None);
+        let mut d = super::super::format::Demuxer::open(Box::new(file.unwrap()), true).unwrap();
+        d.select(0, true);
+        let mut got = Vec::new();
+        while let Some(s) = d.sample().unwrap() {
+            got.push(s.time_us);
+            d.advance().unwrap();
+            if d.sample().unwrap().is_none() {
+                break;
+            }
+        }
+        Some((got, d.duration_us()))
+    }
+
+    #[test]
+    fn every_sample_plays_and_the_last_lasts_as_the_one_before() {
+        let Some((got, duration)) =
+            mp4_round_trip("durations", &[Some(0), Some(23_220), Some(46_440)])
+        else {
+            return eprintln!("skip: no FFmpeg");
+        };
+        assert_eq!(got.len(), 3, "{got:?}");
+        for (i, us) in got.iter().enumerate() {
+            assert!((us - i as i64 * 23_220).abs() <= 23, "{got:?}");
+        }
+        let duration = duration.unwrap();
+        assert!((duration - 3 * 23_220).abs() <= 23, "{duration}");
+    }
+
+    #[test]
+    fn an_end_of_stream_sample_ends_the_last() {
+        let Some((got, duration)) =
+            mp4_round_trip("end", &[Some(0), Some(23_220), Some(46_440), None])
+        else {
+            return eprintln!("skip: no FFmpeg");
+        };
+        assert_eq!(got.len(), 3, "{got:?}");
+        let duration = duration.unwrap();
+        assert!((duration - 100_000).abs() <= 23, "{duration}");
+    }
+
+    #[test]
+    fn a_single_sample_lasts_zero_and_still_plays() {
+        let Some((got, duration)) = mp4_round_trip("single", &[Some(5_000)]) else {
+            return eprintln!("skip: no FFmpeg");
+        };
+        assert_eq!((got, duration), (vec![0], None));
     }
 
     #[test]

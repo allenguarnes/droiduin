@@ -138,6 +138,7 @@ functions! {
         av_packet_alloc: fn() -> Ptr;
         av_packet_free: fn(*mut Ptr);
         av_packet_unref: fn(Ptr);
+        av_new_packet: fn(Ptr, c_int) -> c_int;
         av_packet_side_data_new: fn(*mut Ptr, *mut c_int, c_int, usize, c_int) -> Ptr;
         av_parser_init: fn(c_int) -> Ptr;
         av_parser_parse2: fn(
