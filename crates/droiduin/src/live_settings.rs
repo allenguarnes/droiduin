@@ -139,6 +139,21 @@ pub(crate) fn put(ns: Namespace, key: &str, value: Option<&str>) -> io::Result<(
     Ok(())
 }
 
+/// Reads the store again now, so the app sees a change made for it outside its process
+/// (Droiduin's dialog choosing its autofill service) before the watcher reports it.
+pub(crate) fn refresh() -> io::Result<()> {
+    let path = STORE_PATH
+        .get()
+        .ok_or_else(|| io::Error::other("settings are not loaded"))?;
+    let store = Store::load(path)?;
+    let mut current = CURRENT.write().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = current.as_mut() {
+        s.effective = Effective::resolve(&store, &s.host);
+        s.store = store;
+    }
+    Ok(())
+}
+
 /// The app's package, once [`set_package`] ran.
 pub(crate) fn package() -> Option<&'static str> {
     PACKAGE.get().map(String::as_str)

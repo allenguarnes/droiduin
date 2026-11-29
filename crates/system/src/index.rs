@@ -49,6 +49,11 @@ const MAGIC_V2: &str = "droiduin-components 2";
 const MAGIC_V3: &str = "droiduin-components 3";
 const MAGIC_V4: &str = "droiduin-components 4";
 
+/// The permission guarding an autofill service, which only the system holds.
+pub const BIND_AUTOFILL_SERVICE: &str = "android.permission.BIND_AUTOFILL_SERVICE";
+/// `AutofillService.SERVICE_INTERFACE`.
+pub const AUTOFILL_SERVICE_ACTION: &str = "android.service.autofill.AutofillService";
+
 /// Most processes an app gets: the main one and [`Index::processes`].
 pub const MAX_PROCESSES: usize = 16;
 
@@ -167,6 +172,20 @@ impl Index {
         self.components
             .iter()
             .find(|c| c.kind == kind && c.name == name)
+    }
+
+    /// The app's autofill services, as Android's `AutofillServiceInfo` finds them: enabled
+    /// services guarded by `android.permission.BIND_AUTOFILL_SERVICE` that take the
+    /// `android.service.autofill.AutofillService` action.
+    pub fn autofill_services(&self) -> impl Iterator<Item = &Component> {
+        self.components.iter().filter(|c| {
+            c.kind == Kind::Service
+                && c.enabled()
+                && c.permission.as_deref() == Some(BIND_AUTOFILL_SERVICE)
+                && c.filters
+                    .iter()
+                    .any(|f| f.actions.iter().any(|a| a == AUTOFILL_SERVICE_ACTION))
+        })
     }
 
     /// The app's processes besides the main one: the `android:process` names of its
@@ -494,6 +513,42 @@ mod tests {
             write_permission: None,
             authenticator: None,
         }
+    }
+
+    #[test]
+    fn finds_autofill_services() {
+        let filter = |action: &str| Filter {
+            actions: vec![action.into()],
+            ..Filter::default()
+        };
+        let service = |name: &str, permission: Option<&str>, flags: u32, action: &str| Component {
+            name: name.into(),
+            permission: permission.map(Into::into),
+            flags,
+            filters: vec![filter(action)],
+            ..in_process(Kind::Service, "p")
+        };
+        let index = Index {
+            components: vec![
+                service(
+                    "p.Fill",
+                    Some(BIND_AUTOFILL_SERVICE),
+                    ENABLED,
+                    AUTOFILL_SERVICE_ACTION,
+                ),
+                service("p.Open", None, ENABLED, AUTOFILL_SERVICE_ACTION),
+                service(
+                    "p.Off",
+                    Some(BIND_AUTOFILL_SERVICE),
+                    0,
+                    AUTOFILL_SERVICE_ACTION,
+                ),
+                service("p.Ime", Some(BIND_AUTOFILL_SERVICE), ENABLED, "x.Y"),
+            ],
+            ..Index::default()
+        };
+        let names: Vec<&str> = index.autofill_services().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["p.Fill"]);
     }
 
     #[test]

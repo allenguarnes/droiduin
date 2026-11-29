@@ -3,16 +3,20 @@
 //! process: the runtime permission prompt, the account chooser, the "grant credentials"
 //! prompt (an app getting auth tokens of an account another app's authenticator owns), an
 //! app installing another (Android's install confirmation), adding a shortcut to the app
-//! menu (`requestPinShortcut`, which Android's launcher confirms), and an app's VPN
-//! (`VpnService.prepare`, Android's `ConfirmDialog`). A dialog process of
+//! menu (`requestPinShortcut`, which Android's launcher confirms), an app's VPN
+//! (`VpnService.prepare`, Android's `ConfirmDialog`), and an app's autofill service becoming
+//! the one apps fill with (`Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE`, which Android's
+//! Settings confirms). A dialog process of
 //! its own draws them (`droiduin system-dialog`, `display::system_dialog`); the code here
-//! asks, then acts on the answer: it stores the grant in the prefix's `permissions.toml`, has
+//! asks, then acts on the answer: it stores the grant in the prefix's `permissions.toml` (the
+//! autofill service in its `settings.toml`, which a sandboxed app only reads), has
 //! droiduin-system make the picked account visible to the app, speaking as the system
 //! (`system::accounts::chosen`, which the broker takes from the system alone), or writes the
 //! shortcut's desktop entry (`crate::pinned_shortcuts`).
 //!
 //! For a sandboxed app the sandbox host runs this (its `ask`, `choose-account`,
-//! `account-added`, `grant-credentials` and `pin-shortcut` requests), outside the sandbox: the app reaches neither the dialog's
+//! `account-added`, `grant-credentials`, `pin-shortcut`, `autofill-service` and
+//! `autofill-disable` requests), outside the sandbox: the app reaches neither the dialog's
 //! process, the broker's socket nor the permission store, so only the user answers. An app on
 //! the host (Full access, or no user namespaces) runs it in its own process: it has no
 //! boundary to keep, since it could write the prefix itself.
@@ -347,6 +351,77 @@ pub(crate) fn pin_shortcut(prefix: &Prefix, package: &str, id: &str) -> io::Resu
     }
     pinned_shortcuts::remove_staged(&data_dir, id);
     answer.map(|_| added)
+}
+
+/// Asks the user whether `package`'s autofill service `class` becomes the one apps fill with
+/// (Android Settings' confirmation of `ACTION_REQUEST_SET_AUTOFILL_SERVICE`), when the
+/// package declares it (its component index) and it isn't the one already, and sets it on OK.
+/// Whether it is the service now.
+pub(crate) fn set_autofill_service(
+    prefix: &Prefix,
+    package: &str,
+    class: &str,
+) -> io::Result<bool> {
+    let index = system::index::Index::read(&prefix.app_dir(package));
+    if !index.autofill_services().any(|c| c.name == class) {
+        eprintln!("W/droiduin: {package} has no autofill service {class}");
+        return Ok(false);
+    }
+    let path = settings::store_path(&prefix.root);
+    if settings::Store::load(&path)?.autofill_service() == Some((package, class)) {
+        return Ok(true);
+    }
+    let app = label(prefix, package);
+    eprintln!("I/droiduin: asking to make {package} the autofill service");
+    let answer = show(
+        &format!("{app}: autofill"),
+        &format!("Use {app} for autofill? Make sure you trust this app."),
+        &app,
+        &format!("{app} uses what's on your screen to determine what can be autofilled."),
+        &["OK".to_owned(), "Cancel".to_owned()],
+        None,
+    )?;
+    if answer != Some(0) {
+        return Ok(false);
+    }
+    // Load, modify, save: what changed meanwhile stays.
+    let mut store = settings::Store::load(&path)?;
+    store.set_autofill_service(Some((package, class)));
+    store.save(&path)?;
+    Ok(true)
+}
+
+/// `package` gives up autofill (`AutofillManager.disableAutofillServices`): no service is
+/// chosen any more when its own was.
+pub(crate) fn disable_autofill_service(prefix: &Prefix, package: &str) -> io::Result<()> {
+    let path = settings::store_path(&prefix.root);
+    let mut store = settings::Store::load(&path)?;
+    if store.autofill_service().is_some_and(|(p, _)| p == package) {
+        store.set_autofill_service(None);
+        store.save(&path)?;
+        eprintln!("I/droiduin: {package} disabled autofill");
+    }
+    Ok(())
+}
+
+/// The app's side of [`set_autofill_service`].
+pub(crate) fn request_autofill_service(class: &str) -> io::Result<bool> {
+    if crate::sandbox::host_socket().is_some() {
+        let values = crate::sandbox::request_values(&["autofill-service", class], true)?;
+        return Ok(values.first().is_some_and(|v| v == "yes"));
+    }
+    let (prefix, package) = own()?;
+    set_autofill_service(&prefix, package, class)
+}
+
+/// The app's side of [`disable_autofill_service`].
+pub(crate) fn disable_autofill() -> io::Result<()> {
+    if crate::sandbox::host_socket().is_some() {
+        crate::sandbox::request_values(&["autofill-disable"], false)?;
+        return Ok(());
+    }
+    let (prefix, package) = own()?;
+    disable_autofill_service(&prefix, package)
 }
 
 /// The app's side of [`pin_shortcut`].

@@ -152,7 +152,9 @@ public final class AutofillValue implements Parcelable {
     };
 
     public static AutofillValue forText(CharSequence value) {
-        return value == null ? null : new AutofillValue(AUTOFILL_TYPE_TEXT, value);
+        // AOSP copies the text (trimNoCopySpans): an editor's text changes after this.
+        return value == null ? null : new AutofillValue(AUTOFILL_TYPE_TEXT,
+                value instanceof android.text.Editable ? value.toString() : value);
     }
 
     public static AutofillValue forToggle(boolean value) {

@@ -109,6 +109,8 @@ public final class ActivityTask {
     private boolean mEnded;
     /** The broker result the next launched record reports to ({@link #startForOtherApp}). */
     private long mNextRemoteResult;
+    /** Where the next launched record's result goes ({@link #startForCallback}). */
+    private java.util.function.BiConsumer<Integer, Intent> mNextResultCallback;
     private String mNextRemoteCaller;
     /** The bottom Activity's intent when finishing every Activity began. */
     private Intent mRootIntent;
@@ -313,6 +315,26 @@ public final class ActivityTask {
         ActivityInfo info = found.get(0).activityInfo;
         task.mNextRemoteResult = remoteResult;
         task.mNextRemoteCaller = caller;
+        task.launch(null, new Intent[] {intent}, new ActivityInfo[] {info}, -1);
+        task.activate();
+    }
+
+    /**
+     * Starts this app's activity {@code intent} in this process, its result going to
+     * {@code result} (its code and data, on the main thread) instead of an Activity: what
+     * autofill's session host starts for the service's authentication. Any thread; false when
+     * no activity of this process takes the intent.
+     */
+    public static boolean startForCallback(Intent intent,
+            java.util.function.BiConsumer<Integer, Intent> result) {
+        return Launcher.startForCallback(intent, result);
+    }
+
+    /** Main thread: {@link #startForCallback} joining the running task. */
+    static void startForCallback(Intent intent, ActivityInfo info,
+            java.util.function.BiConsumer<Integer, Intent> result) {
+        ActivityTask task = sCurrent;
+        task.mNextResultCallback = result;
         task.launch(null, new Intent[] {intent}, new ActivityInfo[] {info}, -1);
         task.activate();
     }
@@ -580,6 +602,10 @@ public final class ActivityTask {
                 t.start();
                 return;
             }
+            if (!blocked && n == 1 && AutofillServices.handles(intent)) {
+                AutofillServices.start(intent, caller, requestCode);
+                return;
+            }
             // The desktop's browser is no app: its activity is the host's (HostIntents).
             boolean browser = HostBrowser.isActivity(component);
             if (component != null && !browser && !blocked && n == 1
@@ -789,10 +815,12 @@ public final class ActivityTask {
         Launcher record = template.create(info, intent, resultTo, requestCode);
         record.mRemoteResult = mNextRemoteResult;
         record.mRemoteCaller = mNextRemoteCaller;
+        record.mResultCallback = mNextResultCallback;
         mNextRemoteResult = 0;
         mNextRemoteCaller = null;
         record.mToken = token;
         record.setBounds(bounds);
+        mNextResultCallback = null;
         mStack.add(record);
         record.launchOrThrow();
         if (record.isResumed()) {
@@ -865,6 +893,16 @@ public final class ActivityTask {
             } finally {
                 mLayoutBatch--;
             }
+        }
+        if (record.mResultCallback != null) {
+            Activity activity = record.activity();
+            Intent[] data = new Intent[1];
+            int code = ownResult && activity != null ? AppAccess.get().result(activity, data)
+                    : Activity.RESULT_CANCELED;
+            java.util.function.BiConsumer<Integer, Intent> callback = record.mResultCallback;
+            record.mResultCallback = null;
+            mMain.post(() -> callback.accept(code, data[0]));
+            return;
         }
         if (record.mRemoteResult != 0) {
             Activity activity = record.activity();

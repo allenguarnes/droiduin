@@ -98,10 +98,15 @@ public final class Frames {
         }
     }
 
+    /** Undoes {@link #stop}: the thread draws windows again (its display connected again). */
+    public static void resume() {
+        current().mStopped = false;
+    }
+
     /**
      * Ends the calling thread's frame clock before its Looper quits: drops the queued
      * callbacks and the driver and posts nothing more, so no frame message reaches the
-     * quitting queue. Later posts are dropped.
+     * quitting queue. Later posts are dropped (until {@link #resume}).
      */
     public static void stop() {
         Frames frames = current();

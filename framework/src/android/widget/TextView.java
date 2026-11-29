@@ -246,6 +246,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
 
     private CharSequence mText = "";
     private android.text.InputFilter[] mFilters = NO_FILTERS;
+    /** AOSP: the text is the app's (layout or resource), not typed (autofill sensitivity). */
+    private boolean mTextSetFromXmlOrResourceId;
     private android.text.Editable.Factory mEditableFactory =
             android.text.Editable.Factory.getInstance();
     private android.text.Spannable.Factory mSpannableFactory =
@@ -711,6 +713,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
             mMovement = getDefaultMovementMethod();
         }
         setText(text);
+        // AOSP: text from the layout is the app's, not the user's (not sensitive for autofill).
+        mTextSetFromXmlOrResourceId = text != null;
         if (hint != null) {
             mHint = TextUtils.stringOrSpannedString(hint);
         }
@@ -1101,6 +1105,7 @@ public class TextView extends android.view.View implements android.view.ViewTree
         if (text == null) {
             text = "";
         }
+        mTextSetFromXmlOrResourceId = false;
         // AOSP: the filters (android:maxLength's LengthFilter among them) apply to any new
         // text, editable or not.
         for (android.text.InputFilter filter : mFilters) {
@@ -1194,6 +1199,77 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 mListeners.get(i).afterTextChanged(e);
             }
         }
+        // AOSP notifyListeningManagersAfterTextChanged: autofill hears of every change (the
+        // user may request autofill on a view not important for it).
+        if (getAutofillType() != AUTOFILL_TYPE_NONE) {
+            android.view.autofill.AutofillManager afm =
+                    getContext().getSystemService(android.view.autofill.AutofillManager.class);
+            if (afm != null) {
+                afm.notifyValueChanged(this);
+            }
+        }
+    }
+
+    // ---- autofill (AOSP) ----
+
+    /** AOSP {@code isTextAutofillable}: editable text the user can type in. */
+    private boolean isTextAutofillable() {
+        return mText instanceof android.text.Editable && onCheckIsTextEditor();
+    }
+
+    @Override
+    public void autofill(android.view.autofill.AutofillValue value) {
+        if (!isTextAutofillable()) {
+            android.util.Log.w("TextView", "cannot autofill non-editable TextView: " + this);
+            return;
+        }
+        if (value == null || !value.isText()) {
+            android.util.Log.w("TextView", "value " + value + " cannot be autofilled into "
+                    + this);
+            return;
+        }
+        // AOSP receives it as content from SOURCE_AUTOFILL: the text replaces the old one.
+        android.text.Editable e = (android.text.Editable) mText;
+        e.replace(0, e.length(), value.getTextValue());
+        android.text.Selection.setSelection(e, e.length());
+    }
+
+    @Override
+    public int getAutofillType() {
+        return isTextAutofillable() ? AUTOFILL_TYPE_TEXT : AUTOFILL_TYPE_NONE;
+    }
+
+    @Override
+    public android.view.autofill.AutofillValue getAutofillValue() {
+        return isTextAutofillable()
+                ? android.view.autofill.AutofillValue.forText(mText)
+                : null;
+    }
+
+    @Override
+    @droiduin.Internal
+    protected void onProvideStructure(android.view.ViewStructure structure, int viewFor,
+            int flags) {
+        super.onProvideStructure(structure, viewFor, flags);
+        if (viewFor == VIEW_STRUCTURE_FOR_AUTOFILL) {
+            // What the user typed is sensitive; text from the app's resources is not.
+            structure.setDataIsSensitive(!mTextSetFromXmlOrResourceId);
+            structure.setText(mText);
+            structure.setMinTextEms(getMinEms());
+            structure.setMaxTextEms(getMaxEms());
+            int maxLength = -1;
+            for (android.text.InputFilter filter : getFilters()) {
+                if (filter instanceof android.text.InputFilter.LengthFilter lf) {
+                    maxLength = lf.getMax();
+                    break;
+                }
+            }
+            structure.setMaxTextLength(maxLength);
+        } else if (!hasPasswordTransformationMethod()) {
+            structure.setText(mText, getSelectionStart(), getSelectionEnd());
+        }
+        structure.setHint(getHint());
+        structure.setInputType(getInputType());
     }
 
     /**
@@ -1289,10 +1365,12 @@ public class TextView extends android.view.View implements android.view.ViewTree
 
     public final void setText(int resid) {
         setText(getContext().getResources().getText(resid));
+        mTextSetFromXmlOrResourceId = true;
     }
 
     public final void setText(int resid, android.widget.TextView.BufferType type) {
         setText(getContext().getResources().getText(resid), type);
+        mTextSetFromXmlOrResourceId = true;
     }
 
     public final void append(CharSequence text) {

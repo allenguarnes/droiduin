@@ -120,12 +120,33 @@ public abstract class CompoundButton extends Button implements Checkable {
         return mChecked;
     }
 
+    @Override
+    public void autofill(android.view.autofill.AutofillValue value) {
+        if (!isEnabled()) {
+            return;
+        }
+        if (value == null || !value.isToggle()) {
+            android.util.Log.w("CompoundButton", value + " could not be autofilled into " + this);
+            return;
+        }
+        setChecked(value.getToggleValue());
+    }
+
+    @Override
+    public int getAutofillType() {
+        return isEnabled() ? AUTOFILL_TYPE_TOGGLE : AUTOFILL_TYPE_NONE;
+    }
+
+    @Override
+    public android.view.autofill.AutofillValue getAutofillValue() {
+        return isEnabled() ? android.view.autofill.AutofillValue.forToggle(isChecked()) : null;
+    }
+
     /**
      * <p>Changes the checked state of this button.</p>
      *
      * @param checked true to check the button, false to uncheck it
      */
-    @Override
     public void setChecked(boolean checked) {
         if (mChecked != checked) {
             mChecked = checked;
@@ -140,6 +161,13 @@ public abstract class CompoundButton extends Button implements Checkable {
                 event.setContentChangeTypes(
                         android.view.accessibility.AccessibilityEvent.CONTENT_CHANGE_TYPE_CHECKED);
                 sendAccessibilityEventUnchecked(event);
+            }
+
+            // AOSP: autofill hears of the change.
+            android.view.autofill.AutofillManager afm =
+                    getContext().getSystemService(android.view.autofill.AutofillManager.class);
+            if (afm != null) {
+                afm.notifyValueChanged(this);
             }
 
             // Avoid infinite recursions if setChecked() is called from a listener

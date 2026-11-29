@@ -22,10 +22,7 @@ import android.view.View;
 
 import java.util.Objects;
 
-/**
- * A view's (or a virtual child's) autofill id. Autofill itself is off (see
- * {@link AutofillManager}), but Compose and widgets read and compare these ids.
- */
+/** A view's (or a virtual child's) autofill id, unique in the app's process. */
 public final class AutofillId implements Parcelable {
     private static final int NO_SESSION = 0;
 
@@ -49,6 +46,12 @@ public final class AutofillId implements Parcelable {
     @droiduin.Internal
     public AutofillId(AutofillId hostId, long virtualChildId, int sessionId) {
         this(FLAG_IS_VIRTUAL_LONG | FLAG_HAS_SESSION, hostId.mViewId, virtualChildId, sessionId);
+    }
+
+    /** A virtual child {@code virtualChildId} of {@code parent} (AOSP's hidden one). */
+    @droiduin.Internal
+    public AutofillId(AutofillId parent, int virtualChildId) {
+        this(FLAG_IS_VIRTUAL_INT, parent.mViewId, virtualChildId, NO_SESSION);
     }
 
     private AutofillId(int flags, int parentId, long virtualChildId, int sessionId) {

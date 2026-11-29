@@ -178,6 +178,11 @@ public final class SubWindow extends Surface {
             mInsets.set(mParams.surfaceInsets);
         }
         sOpen.add(this);
+        if (mKind == OVERLAY) {
+            // The process may have closed its last window and stayed (it hosts a service):
+            // its frames were stopped then, and this window needs them to open.
+            droiduin.view.Frames.resume();
+        }
         mRoot.setFrameSink(this);
         // The first traversal attaches the views before measuring them, and they may ask for
         // their screen location then (AOSP knows the frame from addView on): place the

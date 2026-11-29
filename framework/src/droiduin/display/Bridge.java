@@ -55,6 +55,11 @@ final class Bridge {
             sOffered = null;
         }
         sConnected = nConnect(Looper.myQueue(), socket);
+        if (sConnected) {
+            // A process that stays after its last window closed (it hosts components for
+            // other apps) draws again: a new task's window, a service's overlay.
+            droiduin.view.Frames.resume();
+        }
         return sConnected;
     }
 

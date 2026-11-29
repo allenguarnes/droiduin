@@ -154,6 +154,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
             return;
         }
         mFinished = true;
+        // AOSP: an autofill session of this activity commits (or cancels) as it finishes.
+        android.view.autofill.AutofillManager.get().onActivityFinishing(this);
         if (mFinishRequest != null) {
             mFinishRequest.run();
         }

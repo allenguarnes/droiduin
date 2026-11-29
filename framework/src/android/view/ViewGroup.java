@@ -2235,6 +2235,51 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         return false;
     }
 
+    @Override
+    public void dispatchProvideAutofillStructure(android.view.ViewStructure structure,
+            int flags) {
+        super.dispatchProvideAutofillStructure(structure, flags);
+        // AOSP: a group that provided its own (virtual) children keeps them.
+        if (structure.getChildCount() != 0 || !isLaidOut()) {
+            return;
+        }
+        java.util.ArrayList<View> children = new java.util.ArrayList<>();
+        populateChildrenForAutofill(children, flags);
+        final int count = children.size();
+        structure.setChildCount(count);
+        for (int i = 0; i < count; i++) {
+            children.get(i).dispatchProvideAutofillStructure(structure.newChild(i), flags);
+        }
+    }
+
+    /**
+     * AOSP: the descendants in the autofill structure under this group: each child important
+     * for autofill (all of them with {@code AUTOFILL_FLAG_INCLUDE_NOT_IMPORTANT_VIEWS}), else
+     * its own such descendants.
+     */
+    private void populateChildrenForAutofill(java.util.ArrayList<View> list, int flags) {
+        final int childrenCount = mChildrenCount;
+        if (childrenCount <= 0) {
+            return;
+        }
+        final java.util.ArrayList<View> ordered = buildOrderedChildList();
+        final View[] preordered = ordered != null ? ordered.toArray(new View[0]) : null;
+        if (ordered != null) {
+            ordered.clear();
+        }
+        final boolean customOrder = preordered == null && isChildrenDrawingOrderEnabled();
+        for (int i = 0; i < childrenCount; i++) {
+            final int childIndex = getAndVerifyPreorderedIndex(childrenCount, i, customOrder);
+            final View child = preordered == null ? mChildren[childIndex] : preordered[childIndex];
+            if ((flags & AUTOFILL_FLAG_INCLUDE_NOT_IMPORTANT_VIEWS) != 0
+                    || child.isImportantForAutofill()) {
+                list.add(child);
+            } else if (child instanceof ViewGroup g) {
+                g.populateChildrenForAutofill(list, flags);
+            }
+        }
+    }
+
     /** AOSP: the visible children in the node tree, ordered by location on screen. */
     @Override
     public void addChildrenForAccessibility(java.util.ArrayList<View> outChildren) {

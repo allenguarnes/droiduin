@@ -926,6 +926,44 @@ fn unbind(b: &mut Broker, client: &App, cookie: u64) -> i32 {
 }
 
 #[test]
+fn an_autofill_service_nobody_chose_is_bound_by_none() {
+    // Only the system holds BIND_AUTOFILL_SERVICE: an app binds the service only while it is
+    // the one the user chose (the end-to-end test, tests/framework/autofill.sh, binds one).
+    let mut fill = exported(system::index::Kind::Service, "com.p.Fill");
+    fill.permission = Some(system::index::BIND_AUTOFILL_SERVICE.into());
+    let (mut b, host, client) = host_and_client(fill);
+    let data = Data::default()
+        .int(0)
+        .int(1)
+        .string(Some(system::index::AUTOFILL_SERVICE_ACTION))
+        .string(None)
+        .string(None)
+        .string(None)
+        .string(None)
+        .string(Some("com.p"))
+        .string(Some("com.p.Fill"))
+        .int(0)
+        .int(0)
+        .int(-1);
+    let h = Header {
+        kind: protocol::TRANSACT,
+        code: am::BIND_SERVICE,
+        txn: 9,
+        ..Header::default()
+    };
+    pump(&mut b, &client, h, &[binder(2)], &data.0);
+    // The connection's binder, not kept, is released before the reply.
+    assert_eq!(take(&client).0.kind, protocol::NODE_RELEASED);
+    let (r, _, reply) = take(&client);
+    assert_eq!((r.kind, r.status), (protocol::REPLIED, protocol::OK));
+    assert_eq!(
+        i32::from_le_bytes(reply[..4].try_into().unwrap()),
+        system::am::RESULT_DENIED
+    );
+    assert!(try_take(&host).is_none());
+}
+
+#[test]
 fn each_binding_is_unbound_once() {
     let (mut b, host, client) =
         host_and_client(exported(system::index::Kind::Service, "com.p.Echo"));
