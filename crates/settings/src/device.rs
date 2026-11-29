@@ -127,6 +127,7 @@ mod tests {
         "ro.product.name",
         "ro.product.board",
         "ro.hardware",
+        "ro.board.platform",
         "ro.bootloader",
         "ro.soc.manufacturer",
         "ro.soc.model",

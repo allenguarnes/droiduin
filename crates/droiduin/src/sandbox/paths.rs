@@ -8,7 +8,8 @@
 //!
 //! The VM runs the JDK and the framework where the view shows them, at Android's paths
 //! ([`JDK`], [`FRAMEWORK`]): its `java.home`, class path and memory map name those. The
-//! bundled fonts are where apps that list the system fonts look ([`FONTS`], [`FONTS_XML`]).
+//! bundled fonts are where apps that list the system fonts look ([`FONTS`], [`FONTS_XML`]),
+//! the time zone database where bionic and native time zone code look ([`TZDATA`]).
 //!
 //! Shared storage gets Android's standard folders once, as MediaProvider makes them when a
 //! volume first attaches ([`default_folders`]).
@@ -28,6 +29,12 @@ pub(crate) const FRAMEWORK: &str = "/system/framework";
 /// its own, and their `fonts.xml` (`framework/fonts/build.sh`).
 pub(super) const FONTS: &str = "/system/fonts";
 pub(super) const FONTS_XML: &str = "/system/etc/fonts.xml";
+/// Where the view shows Android's time zone database (`super::tzdata`): the tzdata module's
+/// path, and the one Android before 10 had.
+pub(super) const TZDATA: [&str; 2] = [
+    "/apex/com.android.tzdata/etc/tz/tzdata",
+    "/system/usr/share/zoneinfo/tzdata",
+];
 
 /// The prefix (canonical) whose Android paths this process sees, once they are mapped.
 static MAPPED: OnceLock<PathBuf> = OnceLock::new();

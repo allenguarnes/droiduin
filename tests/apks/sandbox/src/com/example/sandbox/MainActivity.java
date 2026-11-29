@@ -41,6 +41,8 @@ public class MainActivity extends Activity {
 
     static native String nativeList(String dir);
 
+    static native String nativeProp(String name);
+
     static native String nativeNet(String what);
 
     static native String nativeDbus(String socket, String dest, String path, String iface,
@@ -139,6 +141,16 @@ public class MainActivity extends Activity {
                 + fontsXml() + " write=" + nativeWrite("/system/new.txt", "x") + ","
                 + nativeWrite("/system/fonts/new.txt", "x"));
         Log.d(TAG, "getprop " + getpropList());
+        // What native time code reads: the zone and locale properties (the VM's), libc++'s
+        // temp dir (there, not writable), Android's tzdata file with the zone's TZif data.
+        String zone = java.util.TimeZone.getDefault().getID();
+        Log.d(TAG, "native time tz=" + same(nativeProp("persist.sys.timezone"), zone)
+                + " locale=" + same(nativeProp("persist.sys.locale"),
+                        java.util.Locale.getDefault().toLanguageTag())
+                + " tmp=" + new File("/data/local/tmp").isDirectory() + ","
+                + nativeWrite("/data/local/tmp/x", "x") + " tzdata="
+                + tzdata("/apex/com.android.tzdata/etc/tz/tzdata", zone) + ","
+                + tzdata("/system/usr/share/zoneinfo/tzdata", zone));
 
         Uri data = getIntent().getData();
         if (data != null) {
@@ -315,6 +327,42 @@ public class MainActivity extends Activity {
             return p.exitValue() != 0 ? "failed" : "ok";
         } catch (java.io.IOException | InterruptedException e) {
             return e.toString();
+        }
+    }
+
+    /** {@code same} when {@code got} is {@code want}, else both. */
+    private static String same(String got, String want) {
+        return got.equals(want) ? "same" : got + "!=" + want;
+    }
+
+    /**
+     * Zone {@code id}'s data in Android's tzdata file {@code path}, as bionic finds it
+     * through the header's index: the TZif magic and the version's prefix ({@code
+     * TZif/tzdata}), or what went wrong.
+     */
+    private static String tzdata(String path, String id) {
+        try (java.io.RandomAccessFile f = new java.io.RandomAccessFile(path, "r")) {
+            byte[] version = new byte[12];
+            f.readFully(version);
+            int index = f.readInt();
+            int data = f.readInt();
+            for (int at = index; at < data; at += 52) {
+                f.seek(at);
+                byte[] name = new byte[40];
+                f.readFully(name);
+                if (!new String(name, StandardCharsets.US_ASCII).trim().equals(id)) {
+                    continue;
+                }
+                int start = f.readInt();
+                f.seek(data + start);
+                byte[] magic = new byte[4];
+                f.readFully(magic);
+                return new String(magic, StandardCharsets.US_ASCII) + "/"
+                        + new String(version, 0, 6, StandardCharsets.US_ASCII);
+            }
+            return "no-" + id;
+        } catch (Exception e) {
+            return e.getClass().getSimpleName();
         }
     }
 

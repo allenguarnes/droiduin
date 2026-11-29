@@ -32,6 +32,7 @@ struct dirent { unsigned long d_ino; long d_off; unsigned short d_reclen; unsign
 void *opendir(const char *path);
 struct dirent *readdir(void *dir);
 int closedir(void *dir);
+int __system_property_get(const char *name, char *value);
 
 static char out[512];
 
@@ -80,6 +81,14 @@ jstring Java_com_example_sandbox_MainActivity_nativeWrite(JNIEnv *env, jclass c,
     Release(env, path, p);
     Release(env, text, t);
     return s;
+}
+
+jstring Java_com_example_sandbox_MainActivity_nativeProp(JNIEnv *env, jclass c, jstring name) {
+    const char *n = Chars(env, name);
+    __system_property_get(n, out);
+    jstring r = NewStringUTF(env, out);
+    Release(env, name, n);
+    return r;
 }
 
 jstring Java_com_example_sandbox_MainActivity_nativeList(JNIEnv *env, jclass c, jstring path) {

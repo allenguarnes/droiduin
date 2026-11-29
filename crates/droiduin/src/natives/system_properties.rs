@@ -1,6 +1,7 @@
 //! `android.os.SystemProperties` natives: system property reads, answered by
 //! `crate::device` (the app's device identity, then Droiduin's own properties), the same
 //! values native code gets from `__system_property_get`, and the list plain `getprop` prints.
+//! Registering hands `crate::device` the VM, which answers the time zone and locale ones.
 
 use std::{ffi::c_void, ptr};
 
@@ -19,6 +20,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         Err(jni::errors::Error::JavaException) => return env.exception_clear(),
         Err(e) => return Err(e),
     }
+    crate::device::set_vm(env.get_java_vm()?);
     env.register_native_methods(
         CLASS,
         &[
