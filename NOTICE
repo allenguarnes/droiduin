@@ -53,6 +53,8 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/window-extensions/src/androidx/window/extensions/{WindowExtensionsProvider,WindowExtensionsImpl,layout/WindowLayoutComponentImpl,layout/DisplayFoldFeatureUtil,util/DeduplicateConsumer,embedding/SplitPresenter,embedding/SplitAttributesHelper}.java  frameworks/base libs/WindowManager/Jetpack/src/androidx/window/extensions/ (adapted)
   framework/window-sidecar/src/androidx/window/sidecar/{SidecarProvider,SidecarImpl,SidecarHelper}.java  frameworks/base libs/WindowManager/Jetpack/src/androidx/window/sidecar/ (adapted)
   framework/window-sidecar/src/androidx/window/sidecar/{SidecarInterface,SidecarDeviceState,SidecarDisplayFeature,SidecarWindowLayoutInfo}.java  frameworks/base libs/WindowManager/Jetpack/window-sidecar-release.aar
+  framework/src/android/net/VpnService.java          frameworks/base core/java/android/net/VpnService.java
+  framework/src/android/net/IpPrefix.java            frameworks/base core/java/android/net/IpPrefix.java (packages/modules/Connectivity framework/src/android/net/IpPrefix.java)
   framework/src/android/location/provider/ProviderProperties.java  frameworks/base location/java/android/location/provider/ProviderProperties.java
   framework/src/android/hardware/camera2/CameraCharacteristics.java  frameworks/base core/java/android/hardware/camera2/CameraCharacteristics.java (keys)
   framework/src/android/hardware/camera2/CaptureRequest.java  frameworks/base core/java/android/hardware/camera2/CaptureRequest.java (keys)
