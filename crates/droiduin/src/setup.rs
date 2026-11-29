@@ -199,14 +199,8 @@ pub fn run(args: &[String]) -> Result<()> {
     if let Err(e) = base {
         eprintln!("droiduin: the shared base archive is not built: {e}");
     }
-    // The `droiduin` a shell runs: the first on PATH. Another one (an old `cargo install`)
-    // there would shadow this installation.
-    let first = env::var_os("PATH").and_then(|p| {
-        env::split_paths(&p)
-            .map(|d| d.join("droiduin"))
-            .find(|f| f.is_file())
-    });
-    match first {
+    // Another `droiduin` first on PATH (an old `cargo install`) would shadow this installation.
+    match first_on_path() {
         Some(f) if f != droiduin => println!(
             "{} comes first on PATH and is not this installation: remove it, or put {} before it.",
             f.display(),
@@ -221,9 +215,18 @@ pub fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// The `droiduin` a shell runs: the first on `PATH`.
+pub(crate) fn first_on_path() -> Option<PathBuf> {
+    env::var_os("PATH").and_then(|p| {
+        env::split_paths(&p)
+            .map(|d| d.join("droiduin"))
+            .find(|f| f.is_file())
+    })
+}
+
 /// The hub's desktop entry with its `Exec` program replaced by `exec` (the installed binary,
 /// so the entry works whether or not `bin/` is on `PATH`); the arguments after it stay.
-fn hub_entry(exec: &[String]) -> String {
+pub(crate) fn hub_entry(exec: &[String]) -> String {
     let mut out = String::with_capacity(HUB_ENTRY.len() + 64);
     for line in HUB_ENTRY.lines() {
         if let Some(command) = line.strip_prefix("Exec=") {
@@ -358,9 +361,46 @@ fn broker_pids(root: &Path) -> Vec<i32> {
     found
 }
 
+/// Whether the user has a systemd user instance (`systemctl --user is-system-running`).
+pub(crate) fn has_systemd_user() -> bool {
+    // `is-system-running` exits nonzero for "degraded" too: its answer tells.
+    Command::new("systemctl")
+        .args(["--user", "is-system-running"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|o| {
+            matches!(
+                String::from_utf8_lossy(&o.stdout).trim(),
+                "running" | "degraded" | "starting" | "initializing" | "maintenance"
+            )
+        })
+}
+
+/// Where the broker's units go: `$XDG_CONFIG_HOME/systemd/user`, else
+/// `~/.config/systemd/user`.
+pub(crate) fn broker_units_dir() -> Option<PathBuf> {
+    let config = env::var_os("XDG_CONFIG_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|h| Path::new(&h).join(".config")))?;
+    Some(config.join("systemd/user"))
+}
+
+/// The broker's units for the binaries in `bin`: file names and contents.
+pub(crate) fn broker_unit_files(bin: &Path) -> [(&'static str, String); 2] {
+    [
+        ("droiduin-system.socket", BROKER_SOCKET.to_owned()),
+        (
+            "droiduin-system.service",
+            BROKER_SERVICE.replace("@BIN@", &bin.display().to_string()),
+        ),
+    ]
+}
+
 /// Installs and starts the broker's systemd user units (socket activation), when the user
 /// has a systemd instance; the units written. Failures leave the on-demand start in place.
-fn broker_units(bin: &Path) -> Vec<PathBuf> {
+pub(crate) fn broker_units(bin: &Path) -> Vec<PathBuf> {
     let systemctl = |args: &[&str]| {
         Command::new("systemctl")
             .arg("--user")
@@ -371,35 +411,14 @@ fn broker_units(bin: &Path) -> Vec<PathBuf> {
             .status()
             .is_ok_and(|s| s.success())
     };
-    // `is-system-running` exits nonzero for "degraded" too: its answer tells.
-    let has_instance = Command::new("systemctl")
-        .args(["--user", "is-system-running"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .is_ok_and(|o| {
-            matches!(
-                String::from_utf8_lossy(&o.stdout).trim(),
-                "running" | "degraded" | "starting" | "initializing" | "maintenance"
-            )
-        });
-    if !has_instance {
+    if !has_systemd_user() {
         return Vec::new();
     }
-    let Some(config) = env::var_os("XDG_CONFIG_HOME")
-        .filter(|d| !d.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|h| Path::new(&h).join(".config")))
-    else {
+    let Some(dir) = broker_units_dir() else {
         return Vec::new();
     };
-    let dir = config.join("systemd/user");
-    let service = BROKER_SERVICE.replace("@BIN@", &bin.display().to_string());
     let mut written = Vec::new();
-    for (name, text) in [
-        ("droiduin-system.socket", BROKER_SOCKET),
-        ("droiduin-system.service", service.as_str()),
-    ] {
+    for (name, text) in broker_unit_files(bin) {
         let path = dir.join(name);
         let wrote = fs::create_dir_all(&dir)
             .and_then(|()| fs::write(tmp_path(&path), text))

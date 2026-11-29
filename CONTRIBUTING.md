@@ -78,6 +78,7 @@ crates/droiduin/    the droiduin CLI and runtime: JVM launcher (JNI), install, r
     graphics/       Skia drawing: render-node replay and the retained node tree (replay/, frame.rs), text shaping, Minikin's line breaking and hyphenation (text/)
   src/sandbox/      the app sandbox: namespaces and mounts, the network broker (net/), the syscall filter, PipeWire restriction, confined helpers (confine.rs)
   src/cds/          the shared JDK+framework base archive (base.rs) beside the per-app AOT cache (cds.rs)
+  src/doctor/       `droiduin doctor`: installation checks by group (host, installation, components, apps) and their safe fixes
   src/display/      Wayland windows, input, cursors, text input; Skia rendering on Vulkan/GL/shm
   src/audio/        audio output (PipeWire, or a null sink)
   src/ffmpeg/       MediaCodec (decoders, encoders), MediaExtractor and MediaMuxer over the system's FFmpeg (dlopen)

@@ -88,7 +88,7 @@ pub(crate) mod base;
 const CACHE_PREFIX: &str = "aot-";
 
 /// Where the creation writes the cache, in the app dir (see [`AotCache::create`]).
-const CREATION_DIR: &str = "aot-new";
+pub(crate) const CREATION_DIR: &str = "aot-new";
 
 /// The training data of a recording run, written by its VM (see the module docs).
 pub(crate) const TRAINING_DATA: &str = "aot.aotconf";
@@ -514,6 +514,12 @@ pub(crate) fn busy(app_dir: &Path) -> bool {
     })
 }
 
+/// Whether a file named `name` in an app dir is an AOT cache (`aot-<id>.aot`) or a CDS archive
+/// of earlier versions (`app.jsa` and its marker): what [`remove_caches`] deletes.
+pub(crate) fn is_cache_file(name: &str) -> bool {
+    (name.starts_with(CACHE_PREFIX) && name.contains(".aot")) || name.starts_with("app.jsa")
+}
+
 /// Deletes the AOT caches in `app_dir` but `keep`, and the CDS archive of earlier versions
 /// (`app.jsa` and its marker).
 pub(crate) fn remove_caches(app_dir: &Path, keep: Option<&Path>) {
@@ -523,8 +529,7 @@ pub(crate) fn remove_caches(app_dir: &Path, keep: Option<&Path>) {
     for e in entries.flatten() {
         let name = e.file_name();
         let name = name.to_string_lossy();
-        let cache = name.starts_with(CACHE_PREFIX) && name.contains(".aot");
-        if (cache || name.starts_with("app.jsa")) && keep != Some(&e.path()) {
+        if is_cache_file(&name) && keep != Some(&e.path()) {
             let _ = fs::remove_file(e.path());
         }
     }

@@ -29,7 +29,7 @@ type CreateJavaVm =
     unsafe extern "system" fn(*mut *mut sys::JavaVM, *mut *mut c_void, *mut c_void) -> jint;
 
 /// The oldest JDK droiduin runs on: the AOT cache (`crate::cds`) needs JDK 25.
-const MIN_JDK: u32 = 25;
+pub(crate) const MIN_JDK: u32 = 25;
 
 /// The host JVM: `$JAVA_HOME/lib/server/libjvm.so`, else the JDK that `java` on `PATH` belongs to.
 pub fn find_libjvm() -> Result<PathBuf> {
@@ -67,13 +67,8 @@ pub(crate) fn home_of(lib: &Path) -> Option<&Path> {
 /// An error when the JDK at `home` is older than [`MIN_JDK`] by its `release` file (a JDK
 /// without one is left to fail on the options it does not know).
 pub(crate) fn check_version(home: &Path) -> Result<()> {
-    let Ok(release) = fs::read_to_string(home.join("release")) else {
-        return Ok(());
-    };
-    let version = release
-        .lines()
-        .find_map(|l| l.strip_prefix("JAVA_VERSION="))
-        .map(|v| v.trim_matches('"'));
+    let version = release_version(home);
+    let version = version.as_deref();
     let major = version.and_then(|v| v.split(['.', '-', '+']).next()?.parse::<u32>().ok());
     match (version, major) {
         (Some(version), Some(major)) if major < MIN_JDK => Err(format!(
@@ -84,6 +79,15 @@ pub(crate) fn check_version(home: &Path) -> Result<()> {
         .into()),
         _ => Ok(()),
     }
+}
+
+/// The `JAVA_VERSION` of the JDK at `home` by its `release` file.
+pub(crate) fn release_version(home: &Path) -> Option<String> {
+    let release = fs::read_to_string(home.join("release")).ok()?;
+    release
+        .lines()
+        .find_map(|l| l.strip_prefix("JAVA_VERSION="))
+        .map(|v| v.trim_matches('"').to_owned())
 }
 
 /// Loads `lib` and calls its `JNI_CreateJavaVM`. A process can create only one VM. Fails

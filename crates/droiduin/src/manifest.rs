@@ -81,7 +81,7 @@ const RESERVED_TYPES: [&str; 16] = [
     "application/vnd.debian.binary-package",
 ];
 /// The shared library Android kept on the boot class path for apps targeting API < 28.
-const APACHE_HTTP: &str = "org.apache.http.legacy";
+pub(crate) const APACHE_HTTP: &str = "org.apache.http.legacy";
 const APACHE_HTTP_BOOT_BEFORE_SDK: i64 = 28;
 
 /// Class names are fully qualified.

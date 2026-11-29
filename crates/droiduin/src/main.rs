@@ -32,6 +32,7 @@ mod dbus_proxy;
 mod desktop;
 mod device;
 mod display;
+mod doctor;
 mod exec;
 mod ffmpeg;
 mod file_chooser;
@@ -89,6 +90,7 @@ const USAGE: &str = "usage:
   droiduin accounts [list | remove <type> <name>]
   droiduin clear-data <package>
   droiduin demo-window
+  droiduin doctor [--fix] [--json]
   droiduin exec [--vm <libjvm.so>] [-J<vm-option>]... <main-class> [args...]
   droiduin install [--framework <dir>] [--vm <libjvm.so>] [-J<vm-option>]... <app.apk> [<split.apk>...] | <bundle>
   droiduin list
@@ -123,6 +125,14 @@ service, started through droiduin-system).
 
 pinned-shortcuts lists the shortcuts of an app the user added to the app menu (id, label and
 icon name, tab-separated; one per line), or removes one.
+
+doctor checks the installation: the system (x86_64 Linux, a Wayland session, JDK 25 or
+newer), the prefix and its framework, optional pieces (FFmpeg, FDK AAC, PipeWire, the sandbox,
+the desktop keyring), the hub, the components and the installed apps. It changes nothing;
+--fix also repairs what Droiduin can rebuild by itself (desktop entries, stale caches,
+missing prefix folders, the broker's systemd units), then checks again. It never
+deletes app data, installs or downloads anything, or stops apps. --json prints the result as
+JSON. It exits with status 1 when something required is broken.
 
 stop ends a running app and all its processes, even one that hangs (SIGTERM, then SIGKILL
 after 2 s); the hub then shows it as stopped, not crashed.
@@ -163,6 +173,7 @@ fn main() {
         Some("demo-window") => display::demo::run(&args[1..]),
         // Internal: the framework runs it when the app's shortcuts change.
         Some("desktop-entry") => install::desktop_entry(&args[1..]),
+        Some("doctor") => doctor::run(&args[1..]),
         Some("exec") => exec::run(&args[1..]),
         // Internal: `install` runs it, confined.
         Some("export-icons") => icons::export(&args[1..]),

@@ -1,0 +1,267 @@
+//! Doctor's checks of the machine and session: the platform, the Wayland session and the JDK
+//! (required); FFmpeg, FDK AAC, PipeWire, the app sandbox, the display's security context
+//! and the desktop keyring (optional).
+
+use std::{env, fs};
+
+use dbus_lite::{Arg, Connection, Value};
+
+use super::{Check, Context, Group, Status};
+use crate::{ffmpeg, jvm};
+
+pub(super) fn required() -> Vec<Check> {
+    vec![platform(), wayland(), java()]
+}
+
+pub(super) fn optional(ctx: &Context) -> Vec<Check> {
+    vec![
+        ffmpeg(),
+        fdk_aac(),
+        pipewire(),
+        sandbox(ctx),
+        security_context(ctx),
+        keyring(),
+    ]
+}
+
+fn platform() -> Check {
+    let (arch, os) = (env::consts::ARCH, env::consts::OS);
+    let kernel = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    let title = "Platform";
+    match (arch, os) {
+        ("x86_64", "linux") => Check::new(
+            "platform",
+            Group::Required,
+            title,
+            Status::Ok,
+            format!("x86_64 Linux {}", kernel.trim()),
+        ),
+        _ => Check::new(
+            "platform",
+            Group::Required,
+            title,
+            Status::Error,
+            format!("{arch} {os}: Droiduin runs on x86_64 Linux only"),
+        ),
+    }
+}
+
+fn wayland() -> Check {
+    let new =
+        |status, detail: String| Check::new("wayland", Group::Required, "Wayland", status, detail);
+    match system::client::wayland_socket(&system::client::display_env()) {
+        Some(socket) if socket.exists() => {
+            new(Status::Ok, format!("session at {}", socket.display()))
+        }
+        Some(socket) => new(
+            Status::Warn,
+            format!(
+                "{} not found: apps can't open windows from here",
+                socket.display()
+            ),
+        )
+        .hint("Run Droiduin from your Wayland desktop session"),
+        None => new(
+            Status::Warn,
+            "no Wayland session here (WAYLAND_DISPLAY is not set): apps can't open windows from \
+             here"
+                .to_owned(),
+        )
+        .hint("Run Droiduin from a Wayland desktop session, not a TTY or SSH"),
+    }
+}
+
+/// The JDK `run` uses: `$JAVA_HOME`, else `java` on `PATH` (`jvm::find_libjvm`).
+fn java() -> Check {
+    let new = |status, detail: String| Check::new("java", Group::Required, "Java", status, detail);
+    let hint = format!(
+        "Install JDK {} or newer and set JAVA_HOME to it (or put its java on PATH)",
+        jvm::MIN_JDK
+    );
+    let home = match jvm::find_java_home() {
+        Ok(home) => home,
+        Err(e) => return new(Status::Error, e.to_string()).hint(hint),
+    };
+    let source = match env::var_os("JAVA_HOME") {
+        Some(_) => "JAVA_HOME",
+        None => "java on PATH",
+    };
+    if let Err(e) = jvm::find_libjvm() {
+        return new(Status::Error, format!("{e} ({source})")).hint(hint);
+    }
+    if let Err(e) = jvm::check_version(&home) {
+        return new(Status::Error, e.to_string()).hint(hint);
+    }
+    let version = jvm::release_version(&home).unwrap_or_else(|| "of unknown version".into());
+    new(
+        Status::Ok,
+        format!("JDK {version} at {} ({source})", home.display()),
+    )
+}
+
+fn ffmpeg() -> Check {
+    let title = "FFmpeg";
+    match ffmpeg::api::release() {
+        Ok(major) => Check::new(
+            "ffmpeg",
+            Group::Optional,
+            title,
+            Status::Ok,
+            // libavcodec 61 is FFmpeg 7, each major release since one more.
+            format!("FFmpeg {} (libavcodec {major})", major - 54),
+        ),
+        Err(e) => Check::new(
+            "ffmpeg",
+            Group::Optional,
+            title,
+            Status::Warn,
+            format!(
+                "{e}: apps get no video codecs and only the MP3, Vorbis, FLAC and WAV audio \
+                 decoders"
+            ),
+        )
+        .hint("Install FFmpeg 7, 8 or 9 (libavcodec 61, 62 or 63) from your distribution"),
+    }
+}
+
+fn fdk_aac() -> Check {
+    let new =
+        |status, detail: &str| Check::new("fdk-aac", Group::Optional, "FDK AAC", status, detail);
+    match ffmpeg::fdk::available() {
+        true => new(Status::Ok, "libfdk-aac.so.2 (xHE-AAC audio)"),
+        false => new(
+            Status::Warn,
+            "libfdk-aac.so.2 not found: xHE-AAC audio (some streaming apps) plays partly or not \
+             at all",
+        )
+        .hint("Install libfdk-aac (fdk-aac) from your distribution"),
+    }
+}
+
+/// PipeWire's socket, as libpipewire finds it; a socket that systemd activates counts.
+/// Never connected to: a connection could start the daemon.
+fn pipewire() -> Check {
+    let new = |status, detail: String| {
+        Check::new("pipewire", Group::Optional, "PipeWire", status, detail)
+    };
+    match crate::sandbox::pipewire_socket() {
+        Some(socket) if socket.exists() => {
+            new(Status::Ok, format!("socket at {}", socket.display()))
+        }
+        socket => new(
+            Status::Warn,
+            format!(
+                "{}: apps play no sound and see no camera or microphone",
+                socket.map_or("XDG_RUNTIME_DIR is not set".into(), |s| format!(
+                    "{} not found",
+                    s.display()
+                ))
+            ),
+        )
+        .hint("Install PipeWire and run it in your session"),
+    }
+}
+
+/// What the last launch found (`data/system/sandbox_status`, written by `crate::sandbox`).
+fn sandbox(ctx: &Context) -> Check {
+    let new =
+        |status, detail: String| Check::new("sandbox", Group::Optional, "Sandbox", status, detail);
+    match fs::read_to_string(ctx.prefix.sandbox_status()) {
+        Ok(s) if s.trim() == "ok" => new(Status::Ok, "apps run sandboxed".into()),
+        Ok(s) => {
+            let why = s.trim();
+            let why = why.strip_prefix("unavailable: ").unwrap_or(why);
+            new(
+                Status::Warn,
+                format!(
+                    "apps run with your full access: this system doesn't let programs create \
+                     user namespaces ({why})"
+                ),
+            )
+            .hint(
+                "Allow unprivileged user namespaces on this system (a sysctl or AppArmor setting, \
+                 depending on the distribution)",
+            )
+        }
+        Err(_) => new(
+            Status::Info,
+            "not known yet: the first app launch finds out".into(),
+        ),
+    }
+}
+
+/// What the last sandboxed launch with a display found (`data/system/display_status`).
+fn security_context(ctx: &Context) -> Check {
+    let new = |status, detail: &str| {
+        Check::new(
+            "security-context",
+            Group::Optional,
+            "Display sandbox",
+            status,
+            detail,
+        )
+    };
+    match fs::read_to_string(ctx.prefix.display_status())
+        .as_deref()
+        .map(str::trim)
+    {
+        Ok("restricted") => new(
+            Status::Ok,
+            "the compositor gives apps a Wayland security context",
+        ),
+        Ok("unrestricted") => new(
+            Status::Warn,
+            "the compositor has no Wayland security contexts: apps' native code could capture \
+             the screen, read the clipboard or type into other windows where the desktop offers \
+             that",
+        )
+        .hint("Use a compositor with wp_security_context_v1 (KDE Plasma 6, Sway, Hyprland, ...)"),
+        _ => new(
+            Status::Info,
+            "not known yet: the first sandboxed app launch finds out",
+        ),
+    }
+}
+
+/// The Secret Service the account manager keeps secrets in (`system`'s keyring): asked on
+/// the bus it would use whether the name has an owner or is activatable, which activates
+/// nothing.
+fn keyring() -> Check {
+    let new =
+        |status, detail: String| Check::new("keyring", Group::Optional, "Keyring", status, detail);
+    let fallback = "account secrets are kept in a private file in the prefix instead";
+    if env::var("DROIDUIN_KEYRING").is_ok_and(|k| k == "file") {
+        return new(Status::Info, format!("DROIDUIN_KEYRING=file: {fallback}"));
+    }
+    let hint = "Install a keyring with the Secret Service API (GNOME Keyring, KeePassXC, KDE \
+                Wallet)";
+    let bus = match env::var("DROIDUIN_KEYRING_BUS") {
+        Ok(address) if !address.is_empty() => Connection::open(&address),
+        _ => Connection::session(),
+    };
+    let found = bus.and_then(|mut bus| secret_service(&mut bus));
+    match found {
+        Ok(true) => new(
+            Status::Ok,
+            "Secret Service available: account secrets go to the desktop keyring".into(),
+        ),
+        Ok(false) => new(
+            Status::Warn,
+            format!("no Secret Service on the session bus: {fallback}"),
+        )
+        .hint(hint),
+        Err(e) => new(Status::Warn, format!("no session bus ({e}): {fallback}")).hint(hint),
+    }
+}
+
+fn secret_service(bus: &mut Connection) -> std::io::Result<bool> {
+    const NAME: &str = "org.freedesktop.secrets";
+    let (dbus, path) = ("org.freedesktop.DBus", "/org/freedesktop/DBus");
+    let owned = bus.call(dbus, path, dbus, "NameHasOwner", &[Arg::Str(NAME)])?;
+    if owned.first() == Some(&Value::Bool(true)) {
+        return Ok(true);
+    }
+    let names = bus.call(dbus, path, dbus, "ListActivatableNames", &[])?;
+    Ok(matches!(names.first(), Some(Value::Array(names))
+        if names.iter().any(|n| matches!(n, Value::Str(s) if s == NAME))))
+}
