@@ -24,6 +24,8 @@
 //!   past `connect()`.
 //! - The framework's own view of the host network (`android.net.HostNetwork`'s natives)
 //!   asks the broker ([`query`], [`watch`]).
+//! - An Android VPN app's tunnel ([`vpn`]) carries the traffic of the apps it covers: their
+//!   brokers make their sockets in the VPN's own network namespace where its routes say.
 //!
 //! The broker is part of the sandbox's `run` process (served by its waiting loop; a
 //! process in a new PID namespace's parent can't start threads), which stays in the host's network
@@ -42,6 +44,7 @@ mod connect;
 mod host_local;
 mod link;
 mod seccomp;
+pub(crate) mod vpn;
 
 use std::{
     ffi::CStr,
@@ -59,6 +62,8 @@ use rustix::net::{
 
 /// The one link an app sees besides `lo`.
 pub(crate) const APP_LINK: &str = "wlan0";
+/// The link an app sees while a VPN covers it.
+pub(crate) const VPN_LINK: &str = "tun0";
 
 pub(super) use broker::Broker;
 pub(super) use host_local::app_resolv_conf;

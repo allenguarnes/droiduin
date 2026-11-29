@@ -29,7 +29,7 @@ use std::{
     sync::OnceLock,
 };
 
-use crate::sandbox::net::{self, APP_LINK};
+use crate::sandbox::net::{self, APP_LINK, VPN_LINK};
 
 use jni::{
     JNIEnv, NativeMethod,
@@ -96,6 +96,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 "()[Ljava/lang/String;",
                 resolver_conf as *mut c_void,
             ),
+            native("nVpnLink", "()Ljava/lang/String;", vpn_link as *mut c_void),
             native("nSubscribe", "()Z", subscribe as *mut c_void),
             native("nWait", "()Z", wait as *mut c_void),
         ],
@@ -251,8 +252,13 @@ fn wifi_link_value(name: &str) -> Option<Vec<Option<String>>> {
 /// Answers a sandboxed app's question (`crate::sandbox::net::query`) on the host, in the
 /// sandbox's broker. The app knows only its own links: `wlan0` stands for `mirrored`, the
 /// host link it mirrors, and the host's Wi-Fi link reaches the app as `wlan0` when it is
-/// that one, else as [`WIFI_STAND_IN`]; other names are no link.
-pub(crate) fn answer(question: &[String], mirrored: Option<&str>) -> Vec<Option<String>> {
+/// that one, else as [`WIFI_STAND_IN`]; `tun0` is the Droiduin VPN covering the app (`vpn`),
+/// over the mirrored link; other names are no link.
+pub(crate) fn answer(
+    question: &[String],
+    mirrored: Option<&str>,
+    vpn: bool,
+) -> Vec<Option<String>> {
     let host = |name: &str| match name {
         APP_LINK => mirrored.map(str::to_owned),
         WIFI_STAND_IN => wifi_interface_value(),
@@ -263,11 +269,21 @@ pub(crate) fn answer(question: &[String], mirrored: Option<&str>) -> Vec<Option<
         ["transport", name] => {
             let transport = match name {
                 APP_LINK => mirrored.map_or(-1, transport_value),
+                VPN_LINK if vpn => VPN,
                 _ => -1,
             };
             vec![Some(transport.to_string())]
         }
-        ["underlying"] => vec![Some(underlying_value().to_string())],
+        // Under a Droiduin VPN: the host's default link's, unless that is a VPN itself.
+        ["underlying"] => {
+            let host = mirrored.map_or(-1, transport_value);
+            let under = match vpn && host != VPN {
+                true => host,
+                false => underlying_value(),
+            };
+            vec![Some(under.to_string())]
+        }
+        ["vpn_link"] => vec![vpn.then(|| VPN_LINK.to_owned())],
         ["wifi_enabled"] => vec![Some(u8::from(wifi_enabled_value()).to_string())],
         ["wifi_interface"] => vec![wifi_interface_value().map(|wifi| {
             match Some(wifi.as_str()) == mirrored {
@@ -317,6 +333,13 @@ extern "system" fn underlying(_: JNIEnv, _: JClass) -> jint {
 /// `nWifiEnabled()`: see [`wifi_enabled_value`].
 extern "system" fn wifi_enabled(_: JNIEnv, _: JClass) -> jboolean {
     (ask_int(&["wifi_enabled"], || wifi_enabled_value().into()) == 1).into()
+}
+
+/// `nVpnLink()`: the link of the Droiduin VPN covering this sandboxed app, or null.
+extern "system" fn vpn_link(env: JNIEnv, _: JClass) -> jstring {
+    let name = ask(&["vpn_link"]).and_then(|reply| reply.into_iter().next().flatten());
+    name.and_then(|n| env.new_string(n).ok())
+        .map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
 
 /// `nWifiInterface()`: a wireless link that is up (connected), or null.
@@ -468,12 +491,19 @@ mod tests {
 
     #[test]
     fn sandboxed_answers_know_only_the_app_links() {
-        let ask = |q: &[&str]| answer(&q.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(), None);
+        let q = |q: &[&str]| q.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let ask = |question: &[&str]| answer(&q(question), None, false);
         // Offline (nothing mirrored), and host names the app can't know.
         assert_eq!(ask(&["transport", APP_LINK]), [Some("-1".to_owned())]);
         assert_eq!(ask(&["transport", "lo"]), [Some("-1".to_owned())]);
         assert!(ask(&["wifi_link", "enp5s0"]).is_empty());
         assert!(ask(&["no such question"]).is_empty());
+        // `tun0` is a link only while a Droiduin VPN covers the app.
+        assert_eq!(ask(&["transport", VPN_LINK]), [Some("-1".to_owned())]);
+        assert_eq!(ask(&["vpn_link"]), [None]);
+        let vpn = |question: &[&str]| answer(&q(question), None, true);
+        assert_eq!(vpn(&["transport", VPN_LINK]), [Some(VPN.to_string())]);
+        assert_eq!(vpn(&["vpn_link"]), [Some(VPN_LINK.to_owned())]);
     }
 
     #[test]

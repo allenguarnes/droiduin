@@ -2,8 +2,9 @@
 //! as Android asks in its system UI, PermissionController and launcher, never in the app's
 //! process: the runtime permission prompt, the account chooser, the "grant credentials"
 //! prompt (an app getting auth tokens of an account another app's authenticator owns), an
-//! app installing another (Android's install confirmation), and adding a shortcut to the app
-//! menu (`requestPinShortcut`, which Android's launcher confirms). A dialog process of
+//! app installing another (Android's install confirmation), adding a shortcut to the app
+//! menu (`requestPinShortcut`, which Android's launcher confirms), and an app's VPN
+//! (`VpnService.prepare`, Android's `ConfirmDialog`). A dialog process of
 //! its own draws them (`droiduin system-dialog`, `display::system_dialog`); the code here
 //! asks, then acts on the answer: it stores the grant in the prefix's `permissions.toml`, has
 //! droiduin-system make the picked account visible to the app, speaking as the system
@@ -259,6 +260,26 @@ pub(crate) fn install_app(
     Ok(answer == Some(0))
 }
 
+/// Asks the user whether `package` may set up a VPN (AOSP's `com.android.vpndialogs`
+/// `ConfirmDialog`, worded for Droiduin: the VPN carries Droiduin apps' traffic only).
+/// Whether the user chose OK.
+pub(crate) fn vpn(prefix: &Prefix, package: &str) -> io::Result<bool> {
+    let app = label(prefix, package);
+    eprintln!("I/droiduin: asking to allow {package}'s VPN");
+    let answer = show(
+        &format!("{app}: VPN"),
+        &format!(
+            "{app} wants to set up a VPN connection that allows it to monitor the network \
+             traffic of your Droiduin apps."
+        ),
+        &app,
+        "Only accept if you trust the source. Your computer's own traffic doesn't go through it.",
+        &["OK".to_owned(), "Cancel".to_owned()],
+        None,
+    )?;
+    Ok(answer == Some(0))
+}
+
 /// The app's side of [`grant_credentials`].
 pub(crate) fn grant(kind: &str, name: &str, token_type: &str) -> io::Result<bool> {
     if crate::sandbox::host_socket().is_some() {
@@ -501,7 +522,7 @@ fn show(
 
 /// The label of installed `package`, else its name, as the dialogs show it
 /// ([`safe_label`]).
-fn label(prefix: &Prefix, package: &str) -> String {
+pub(crate) fn label(prefix: &Prefix, package: &str) -> String {
     let label = prefix::packages::read(&prefix.packages_list())
         .ok()
         .and_then(|all| all.into_iter().find(|p| p.name == package))

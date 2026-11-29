@@ -684,6 +684,8 @@ impl Sandbox {
                 setup.internet,
                 self.run_dir.join(identity::RESOLV_CONF),
                 listening_dir(),
+                &self.prefix,
+                &self.package,
             )
         });
         self.wait(init, &view.root, broker)

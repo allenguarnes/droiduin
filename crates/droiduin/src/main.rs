@@ -208,6 +208,8 @@ fn main() {
         // Internal: `consent` starts it for a permission prompt or the account chooser.
         Some("system-dialog") => display::system_dialog::run(&args[1..]),
         Some("translate") => translate::run(&args[1..]),
+        // Internal: an app's VPN owner starts it (`sandbox::net::vpn`).
+        Some("vpn-net") => sandbox::net::vpn::holder::main(&args[1..]),
         // Internal: `run` runs it before the sandbox when the app's translation is stale.
         Some("translate-app") => install::translate_app(&args[1..]),
         // Internal: `setup` runs it for microG's packages.

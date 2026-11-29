@@ -229,7 +229,7 @@ fn rgba(argb: &[i32]) -> Vec<u8> {
 }
 
 /// The connection this process may use: never the desktop's under `DROIDUIN_HOST=none`.
-fn connect() -> std::io::Result<Connection> {
+pub(crate) fn connect() -> std::io::Result<Connection> {
     if let Ok(address) = env::var("DROIDUIN_NOTIFICATIONS_BUS") {
         return Connection::open(&address);
     }

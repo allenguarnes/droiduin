@@ -29,6 +29,7 @@
 //! notifications = "deny"
 //! full_access = "true"
 //! install_packages = "true"
+//! vpn = "true"
 //! device = "droiduin"
 //! locales = "de-DE,fr"
 //! locale_config = "en,de-DE,fr"
@@ -49,7 +50,9 @@
 //! `[storage]` maps the shared folders ([`crate::storage`]); `full_access` turns an app's
 //! sandbox off (no filesystem hiding, no D-Bus filter) from its next launch;
 //! `install_packages` is Android's "install unknown apps" special access
-//! (`REQUEST_INSTALL_PACKAGES`), which lets the app install other packages. `device` is the
+//! (`REQUEST_INSTALL_PACKAGES`), which lets the app install other packages. `vpn` is the
+//! user's consent to the app's VPN (`VpnService.prepare`'s dialog; Android's
+//! `OP_ACTIVATE_VPN`), which the hub can take back. `device` is the
 //! [`Identity`] the app sees (Droiduin's own or a phone profile), read at launch; the one in
 //! `[default]` applies to apps without their own. `locales` are the app's own languages
 //! (Android 13's per-app language, `LocaleManager.setApplicationLocales`), BCP-47 tags in
@@ -403,6 +406,8 @@ pub struct AppPermissions {
     pub full_access: bool,
     /// May install other packages ("install unknown apps").
     pub install_packages: bool,
+    /// May set up a VPN (the user consented in `VpnService.prepare`'s dialog).
+    pub vpn: bool,
     /// Files and folders it keeps from the file chooser, by path.
     pub documents: Vec<DocumentGrant>,
     /// The device identity it sees; `None` follows [`Permissions::default_device`].
@@ -479,6 +484,11 @@ impl Permissions {
     /// Whether `package` may install other packages.
     pub fn install_packages(&self, package: &str) -> bool {
         self.apps.get(package).is_some_and(|a| a.install_packages)
+    }
+
+    /// Whether the user consented to `package`'s VPN.
+    pub fn vpn(&self, package: &str) -> bool {
+        self.apps.get(package).is_some_and(|a| a.vpn)
     }
 
     /// The device identity `package` sees: its own choice, else the default.
@@ -712,6 +722,8 @@ impl Permissions {
                         app.full_access = value == "true";
                     } else if key == "install_packages" {
                         app.install_packages = value == "true";
+                    } else if key == "vpn" {
+                        app.vpn = value == "true";
                     } else if key == "device" {
                         app.device = Identity::from_key(&value);
                     } else if key == "window" {
@@ -820,6 +832,7 @@ impl Permissions {
                 && app.grants.is_empty()
                 && !app.full_access
                 && !app.install_packages
+                && !app.vpn
                 && app.documents.is_empty()
                 && app.device.is_none()
                 && app.locales.is_empty()
@@ -846,6 +859,9 @@ impl Permissions {
             }
             if app.install_packages {
                 out.push_str("install_packages = \"true\"\n");
+            }
+            if app.vpn {
+                out.push_str("vpn = \"true\"\n");
             }
             if let Some(d) = app.device {
                 let _ = writeln!(out, "device = \"{}\"", d.key());
@@ -1171,6 +1187,7 @@ mod tests {
         p.set_grant("org.x", Group::Contacts, Some(Grant::Private));
         p.apps.entry("org.x".into()).or_default().full_access = true;
         p.apps.entry("org.x".into()).or_default().install_packages = true;
+        p.apps.entry("org.x".into()).or_default().vpn = true;
         p.apps.entry("org.x".into()).or_default().device = Identity::from_key("droiduin");
         p.default_device = Identity::from_key("pixel_9").unwrap();
         p.window_defaults = WindowDefaults {
@@ -1217,6 +1234,7 @@ mod tests {
         assert_eq!(p.grant("org.x", Group::Location), None);
         assert!(p.full_access("org.x") && !p.full_access("com.example.maps"));
         assert!(p.install_packages("org.x") && !p.install_packages("com.example.maps"));
+        assert!(p.vpn("org.x") && !p.vpn("com.example.maps"));
         assert_eq!(p.folder(Folder::Movies), Mapping::Default);
         assert!(text.contains("\ndevice = \"pixel_9\"\n"), "{text}");
         assert!(text.contains("\nmax_heap = \"2048\"\n"), "{text}");
