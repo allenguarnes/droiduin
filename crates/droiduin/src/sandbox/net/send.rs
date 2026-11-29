@@ -25,9 +25,10 @@
 
 use std::os::fd::{AsRawFd as _, OwnedFd, RawFd};
 
-use settings::firewall::Transport;
+use settings::{firewall::Transport, netlog::Via};
 
 use super::{
+    activity::Destination,
     connect::{self, Prepared},
     pending::{self, Pending, Step},
     relocate::Target,
@@ -99,19 +100,21 @@ impl Send {
 /// docs); the filter notifies only those with an address.
 pub(super) fn sendto(listener: &OwnedFd, req: &libc::seccomp_notif, cx: &Context) -> Step {
     match prepare(listener, req, cx) {
-        Ok((socket, send)) => start(listener, req.id, socket, send),
+        Ok((socket, send, to)) => connect::log_step(cx, to, start(listener, req.id, socket, send)),
         Err(errno) => Step::Done(Err(errno)),
     }
 }
 
-/// The app's socket, checked, and the send to make on it.
+/// The app's socket, checked, the send to make on it, and where it goes for the activity
+/// log (a datagram to anywhere but Droiduin's resolver).
 fn prepare(
     listener: &OwnedFd,
     req: &libc::seccomp_notif,
     cx: &Context,
-) -> Result<(OwnedFd, Send), i32> {
+) -> Result<(OwnedFd, Send, Option<Destination>), i32> {
     let [fd, buf, len, flags, at, at_len] = req.data.args;
     let refuse = connect::refuse_resolved(cx);
+    let mut to = None;
     let (socket, address, file, stream) =
         match connect::prepare(listener, req, fd as RawFd, at, at_len, refuse)? {
             Prepared::Inet(socket, address, transport) => {
@@ -125,7 +128,15 @@ fn prepare(
                     };
                     let (moved, ours) = connect::to_resolver(&target, cx, socket, &address)?;
                     if !ours {
-                        cx.policy().check(&address, transport)?;
+                        if let Err(errno) = cx.policy().check(&address, transport) {
+                            cx.activity.refused(&address, transport, cx.blocked, errno);
+                            return Err(errno);
+                        }
+                        let via = match cx.tunnel.is_some_and(|t| t.carries(&moved)) {
+                            true => Via::Vpn,
+                            false => Via::Direct,
+                        };
+                        to = cx.activity.destination(&address, transport, via);
                     }
                     socket = moved;
                 }
@@ -156,7 +167,7 @@ fn prepare(
         stream,
         _file: file,
     };
-    Ok((socket, send))
+    Ok((socket, send, to))
 }
 
 /// Makes `send` on `socket`; on a blocking socket, the answer waits when it would block.

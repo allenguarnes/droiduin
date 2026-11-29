@@ -1,16 +1,16 @@
-//! droiduin-hub: a native window (GPUI + gpui-component) to manage installed Droiduin apps
-//! and the prefix's Android global settings. Pages: Apps (`apps`, with each app's
-//! permissions), Monitor (`monitor`: what the apps use now, sampled while it shows),
-//! Privacy (`privacy`: runtime permission defaults, the custom location, apps per
-//! permission), Networking (`networking`: the network apps see, each app's network access,
-//! IP block rules), Links (`links`: schemes several apps open, and the desktop's default for
-//! each), Appearance and Developer (`preferences`), Windows (`windows`: the size app windows
-//! open at), Speech (`tts`: text-to-speech engines and voices), Google Play services
-//! (`play_services`: microG's accounts and settings; in the sidebar only while microG is
-//! installed), Developer, Components (`components`: the parts downloaded separately: the
+//! droiduin-hub: a native window (GPUI + gpui-component) to manage installed Droiduin apps and
+//! the prefix's Android global settings. Pages: Apps (`apps`, with each app's permissions),
+//! Monitor (`monitor`: what the apps use now, sampled while it shows), Privacy (`privacy`:
+//! runtime permission defaults, the custom location, apps per permission), Networking
+//! (`networking`: the network apps see, each app's network access, IP block rules, DNS,
+//! proxies, the activity log), Links (`links`: schemes several apps open, and the desktop's
+//! default for each), Appearance and Developer (`preferences`), Windows (`windows`: the size
+//! app windows open at), Speech (`tts`: text-to-speech engines and voices), Google Play
+//! services (`play_services`: microG's accounts and settings; in the sidebar only while microG
+//! is installed), Developer, Components (`components`: the parts downloaded separately: the
 //! WebView engine, Natural voices and microG), Diagnostics (`diagnostics`: what `droiduin
-//! doctor` finds, checked each time the page opens), About (`about`).
-//! The theme follows the effective night mode, font scale and accent color (`theme`). Speech's "Get Natural voices"
+//! doctor` finds, checked each time the page opens), About (`about`). The theme follows the
+//! effective night mode, font scale and accent color (`theme`). Speech's "Get Natural voices"
 //! opens Components at Natural voices, and installing or removing them updates Speech.
 //!
 //! `droiduin-hub --install APK` opens the hub and installs `APK` as if it had been picked
@@ -81,7 +81,7 @@ use gpui_component::{
 
 use crate::{
     about::AboutPage,
-    apps::{AppsPage, ShowComponent},
+    apps::{AppsPage, ShowComponent, ShowNetworkActivity},
     brand::Logo,
     components::{self as component_page, ComponentsPage},
     diagnostics::DiagnosticsPage,
@@ -632,6 +632,15 @@ fn main() {
                             hub.show(Page::Apps, cx);
                             draw_now(window, cx);
                         }),
+                        cx.subscribe_in(
+                            &apps,
+                            window,
+                            |hub, _, e: &ShowNetworkActivity, window, cx| {
+                                hub.networking.update(cx, |p, cx| p.show_activity(&e.0, cx));
+                                hub.show(Page::Networking, cx);
+                                draw_now(window, cx);
+                            },
+                        ),
                         cx.subscribe_in(&apps, window, |hub, _, e: &ShowComponent, window, cx| {
                             hub.components.update(cx, |p, cx| p.focus(e.0, cx));
                             hub.show(Page::Components, cx);

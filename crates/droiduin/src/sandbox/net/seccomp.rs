@@ -52,9 +52,10 @@ use std::{
     os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd},
 };
 
-use settings::firewall::BlockRule;
+use settings::firewall::{BlockRule, Transport};
 
 use super::{
+    activity::Activity,
     connect,
     destination::Policy,
     dns::Resolver,
@@ -339,6 +340,8 @@ pub(super) struct Context<'a> {
     pub socks: Option<&'a Proxy>,
     /// The HTTP proxy's addresses, which the app reaches though they are the host's.
     pub http_proxy: &'a [SocketAddr],
+    /// The network activity log.
+    pub activity: &'a Activity,
 }
 
 impl Context<'_> {
@@ -376,7 +379,7 @@ pub(super) fn answer(listener: &OwnedFd, cx: &mut Context) -> io::Result<Option<
         };
     }
     let result = match req.data.nr as libc::c_long {
-        libc::SYS_socket => socket(listener, &req, cx.internet, cx.tunnel),
+        libc::SYS_socket => socket(listener, &req, cx),
         libc::SYS_ioctl => ioctl(listener, &req, cx.sockets),
         libc::SYS_listen => listen(listener, &req, cx.listeners, cx.tunnel),
         libc::SYS_connect | libc::SYS_sendto => {
@@ -424,12 +427,7 @@ pub(super) fn errno() -> i32 {
 
 /// `socket(domain, type, protocol)` made here and added to the process (see the module
 /// docs).
-fn socket(
-    listener: &OwnedFd,
-    req: &libc::seccomp_notif,
-    internet: bool,
-    tunnel: Option<&Tunnel>,
-) -> Outcome {
+fn socket(listener: &OwnedFd, req: &libc::seccomp_notif, cx: &Context) -> Outcome {
     let [domain, kind, protocol, ..] = req.data.args.map(|a| a as libc::c_int);
     let base = kind & 0xf; // SOCK_TYPE_MASK
     let icmp = match domain {
@@ -442,15 +440,20 @@ fn socket(
         libc::SOCK_RAW => return Err(libc::EPERM),
         _ => return Err(libc::ESOCKTNOSUPPORT),
     };
-    if !internet {
+    if !cx.internet {
         // Made by the kernel in the app's namespace, where it reaches nothing.
         let udp = base == libc::SOCK_DGRAM && [0, libc::IPPROTO_UDP].contains(&protocol);
-        return if udp { Ok(None) } else { Err(libc::EACCES) };
+        if udp {
+            return Ok(None);
+        }
+        let tcp = base == libc::SOCK_STREAM;
+        cx.activity.no_access(tcp.then_some(Transport::Tcp));
+        return Err(libc::EACCES);
     }
     if !allowed {
         return Err(libc::EPROTONOSUPPORT);
     }
-    let fd = match tunnel.and_then(|t| t.socket(domain, kind, protocol)) {
+    let fd = match cx.tunnel.and_then(|t| t.socket(domain, kind, protocol)) {
         Some(made) => made?,
         None => {
             // SAFETY: socket(2) with integer arguments; the result is checked.

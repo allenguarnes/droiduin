@@ -11,8 +11,10 @@ import java.net.Socket;
 
 /**
  * Probes the network over and over for tests/framework/netrules.sh, which changes the IP
- * block rules and the app's network access while it runs: each round connects a TCP socket
- * to {@code 127.0.0.1:<port>} (a test server, recorded as an app's) and sends a datagram from
+ * block rules and the app's network access while it runs (and tests/framework/netlog.sh,
+ * which records it): each round connects a TCP socket to {@code <host>:<port>} (a test
+ * server, recorded as an app's; host {@code 127.0.0.1} unless the {@code host} extra names
+ * one, looked up each round) and sends a datagram from
  * an unconnected UDP socket to {@code <udp>} port 9 (sendto with an address), and logs
  * {@code tcp=<result> udp=<result>} (tag Net) whenever that line changes: {@code ok} or the
  * exception's class.
@@ -25,12 +27,13 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         final int port = Integer.parseInt(extra("port"));
         final String udp = extra("udp");
+        final String host = extra("host").isEmpty() ? "127.0.0.1" : extra("host");
         Thread probe = new Thread(new Runnable() {
             @Override
             public void run() {
                 String last = null;
                 while (true) {
-                    String line = "tcp=" + tcp(port) + " udp=" + udp(udp);
+                    String line = "tcp=" + tcp(host, port) + " udp=" + udp(udp);
                     if (!line.equals(last)) {
                         Log.d(TAG, line);
                         last = line;
@@ -47,9 +50,9 @@ public class MainActivity extends Activity {
         probe.start();
     }
 
-    private static String tcp(int port) {
+    private static String tcp(String host, int port) {
         try (Socket s = new Socket()) {
-            s.connect(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 2000);
+            s.connect(new InetSocketAddress(InetAddress.getByName(host), port), 2000);
             return "ok";
         } catch (Exception e) {
             return e.getClass().getSimpleName();

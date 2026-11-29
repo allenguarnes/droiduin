@@ -76,6 +76,11 @@ pub struct ShowComponent(pub &'static str);
 
 impl EventEmitter<ShowComponent> for AppsPage {}
 
+/// Asks for the Networking page's activity of this app.
+pub struct ShowNetworkActivity(pub String);
+
+impl EventEmitter<ShowNetworkActivity> for AppsPage {}
+
 /// The Components entry that installed `p`, if one did.
 fn component(p: &Package) -> Option<&'static str> {
     (microg::is_reserved(&p.name) && p.installer.as_deref() == Some(microg::INSTALLER))
@@ -1148,6 +1153,16 @@ impl AppsPage {
         })
         .children(self.permissions(p, add_on, cx))
         .when(!add_on, |page| {
+            let internet = crate::networking::declares_internet(&self.prefix.app_dir(&p.name));
+            let logged = self.prefs.read(cx).permissions().activity_logged(&p.name);
+            let package = p.name.clone();
+            let activity = internet.then(|| {
+                crate::networking::activity_row(
+                    &p.name,
+                    logged,
+                    cx.listener(move |_, _, _, cx| cx.emit(ShowNetworkActivity(package.clone()))),
+                )
+            });
             page.child(
                 ui::section("Special access", "Access beyond the usual permissions.", cx)
                     .children(sandbox::status_note(&self.prefix))
@@ -1158,9 +1173,10 @@ impl AppsPage {
                             .children(crate::networking::access_row(
                                 &self.prefs,
                                 &p.name,
-                                crate::networking::declares_internet(&self.prefix.app_dir(&p.name)),
+                                internet,
                                 cx,
                             ))
+                            .children(activity)
                             .child(sandbox::full_access(&self.prefs, &p.name, cx))
                             .child(crate::device::app_row(&self.prefs, &p.name, cx)),
                     ),

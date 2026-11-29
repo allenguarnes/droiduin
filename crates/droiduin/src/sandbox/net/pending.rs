@@ -5,7 +5,8 @@
 //! never blocks in one: it starts the call non-blocking, polls the socket (for `POLLOUT`, or
 //! what the handshake waits for), and answers then, or at the socket's send timeout
 //! (`SO_SNDTIMEO`) as the kernel's blocking call would; a proxied connection at
-//! [`super::socks::TIMEOUT`] at the latest, failing with `ETIMEDOUT`.
+//! [`super::socks::TIMEOUT`] at the latest, failing with `ETIMEDOUT`. A call the activity
+//! log follows is logged with its answer ([`super::activity`]).
 
 use std::{
     os::fd::{AsRawFd as _, OwnedFd},
@@ -13,6 +14,7 @@ use std::{
 };
 
 use super::{
+    activity::{Activity, Destination},
     seccomp::{self, Outcome},
     send::Send,
     socks::{self, Handshake, Progress},
@@ -41,6 +43,8 @@ pub(super) struct Pending {
     socket: OwnedFd,
     deadline: Option<Instant>,
     then: Then,
+    /// Where it goes, for the activity log, and whether the app has network access.
+    log: Option<(Destination, bool)>,
 }
 
 impl Pending {
@@ -85,7 +89,22 @@ impl Pending {
             deadline: send_timeout(&socket).map(|t| Instant::now() + t),
             socket,
             then,
+            log: None,
         })
+    }
+
+    /// The call, logged as going to `to` once answered (`internet`: the app has network
+    /// access).
+    pub(super) fn logged(mut self, to: Option<Destination>, internet: bool) -> Pending {
+        self.log = to.map(|to| (to, internet));
+        self
+    }
+
+    fn answer(&self, result: Outcome, activity: &Activity) {
+        if let Some((to, internet)) = self.log {
+            activity.outcome(Some(to), &result, internet);
+        }
+        seccomp::respond(&self.listener, self.id, result);
     }
 
     /// The socket to poll.
@@ -106,7 +125,7 @@ impl Pending {
     }
 
     /// The socket is writable: answers, or (a send with more to go) waits again.
-    pub(super) fn ready(mut self) -> Option<Pending> {
+    pub(super) fn ready(mut self, activity: &Activity) -> Option<Pending> {
         let result = match &mut self.then {
             Then::Connected => {
                 match seccomp::sockopt(&self.socket, libc::SOL_SOCKET, libc::SO_ERROR) {
@@ -127,20 +146,20 @@ impl Pending {
                 Progress::Done(result) => socks::finish(&self.socket, result),
             },
         };
-        seccomp::respond(&self.listener, self.id, result);
+        self.answer(result, activity);
         None
     }
 
     /// Answers at the send timeout: a connection still in progress, as the kernel says
     /// then; a send with what went, or `EAGAIN` when nothing did; a proxied connection
     /// failed.
-    pub(super) fn expire(self) {
+    pub(super) fn expire(self, activity: &Activity) {
         let result = match &self.then {
             Then::Connected => Err(libc::EINPROGRESS),
             Then::Send(send) => send.timed_out(),
             Then::Socks(..) => socks::finish(&self.socket, Err(libc::ETIMEDOUT)),
         };
-        seccomp::respond(&self.listener, self.id, result);
+        self.answer(result, activity);
     }
 
     /// Whether the waiting thread still waits (not interrupted, alive). A proxied

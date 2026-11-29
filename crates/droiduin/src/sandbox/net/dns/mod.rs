@@ -26,6 +26,8 @@
 //!   VPN too (its connection goes through the tunnel), as on Android.
 //! - **Live.** Settings and blocklists apply from the next query (the broker follows
 //!   `permissions.toml` and the compiled lists).
+//! - **Logged.** While the app's activity log is on, each query and what it got go to it
+//!   ([`super::activity`]), and the answers' addresses name the app's connections there.
 //!
 //! Without seccomp user notification (Linux < 5.9) or `SO_NETNS_COOKIE` (5.14) there is
 //! no resolver: the app's resolv.conf is the host's servers, as before.
@@ -47,11 +49,13 @@ use std::{
 use settings::{
     blocklist::{self, Compiled},
     dns::{DnsSettings, DomainRule, PrivateDnsMode},
+    netlog::Answer,
 };
 
 pub(super) use self::upstream::Env;
 use self::upstream::{Mode, Upstream};
 use super::{
+    activity::Activity,
     destination::inet_address,
     host_local,
     inside::Inside,
@@ -327,12 +331,12 @@ impl Resolver {
     }
 
     /// Handles what `fds` (from [`Resolver::poll_fds`], polled) report, and timeouts.
-    pub(super) fn serve(&mut self, fds: &[libc::pollfd], env: &Env) {
+    pub(super) fn serve(&mut self, fds: &[libc::pollfd], env: &Env, log: &Activity) {
         let revents = |fd: i32| fds.iter().find(|p| p.fd == fd).map_or(0, |p| p.revents);
         if revents(self.udp.as_raw_fd()) != 0 {
             let mut buf = vec![0u8; 65_535];
             while let Ok((n, from)) = self.udp.recv_from(&mut buf) {
-                self.query(buf[..n].to_vec(), Origin::Udp(from), env);
+                self.query(buf[..n].to_vec(), Origin::Udp(from), env, log);
             }
         }
         if revents(self.tcp.as_raw_fd()) != 0 {
@@ -351,11 +355,11 @@ impl Resolver {
                 (c.id, c.read())
             };
             for q in queries {
-                self.query(q, Origin::Tcp(id), env);
+                self.query(q, Origin::Tcp(id), env, log);
             }
         }
         self.upstream.serve(revents, env);
-        self.deliver_done();
+        self.deliver_done(log);
         self.clients.retain(|c| {
             let finished = c.eof && c.waiting == 0 && c.out.is_empty();
             let idle = c.waiting == 0 && now >= c.last + CLIENT_IDLE;
@@ -386,7 +390,7 @@ impl Resolver {
     }
 
     /// One query from the app.
-    fn query(&mut self, msg: Vec<u8>, origin: Origin, env: &Env) {
+    fn query(&mut self, msg: Vec<u8>, origin: Origin, env: &Env, log: &Activity) {
         if message::is_response(&msg) {
             return;
         }
@@ -408,6 +412,7 @@ impl Resolver {
             if crate::run::verbose() {
                 eprintln!("D/droiduin: DNS: blocked {}", q.name);
             }
+            log.query(&q.name, q.qtype, Answer::Blocked, &[]);
             let answer = message::blocked(&msg, &q);
             self.deliver(origin, answer);
             return;
@@ -417,11 +422,14 @@ impl Resolver {
             _ => usize::MAX,
         };
         self.upstream.start(msg, q, origin, limit, env);
-        self.deliver_done();
+        self.deliver_done(log);
     }
 
-    fn deliver_done(&mut self) {
+    fn deliver_done(&mut self, log: &Activity) {
         for (origin, answer) in self.upstream.take_done() {
+            if origin != Origin::Provider && log.on() {
+                record(&answer, log);
+            }
             self.deliver(origin, answer);
         }
     }
@@ -496,6 +504,19 @@ impl Client {
             }
         }
     }
+}
+
+/// Logs the app's query `answer` answers.
+fn record(answer: &[u8], log: &Activity) {
+    let Some(q) = message::question(answer) else {
+        return;
+    };
+    let (kind, addresses) = match message::rcode(answer) {
+        message::NOERROR => (Answer::Answered, message::addresses(answer).0),
+        message::NXDOMAIN => (Answer::NoName, Vec::new()),
+        _ => (Answer::Failed, Vec::new()),
+    };
+    log.query(&q.name, q.qtype, kind, &addresses);
 }
 
 /// Whether `socket` is a stream socket.

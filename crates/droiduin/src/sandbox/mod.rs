@@ -899,6 +899,9 @@ impl Sandbox {
                 // SAFETY: waitpid(2) for our child.
                 let r = unsafe { libc::waitpid(init, &mut status, 0) };
                 if r == init {
+                    if let Some(b) = &broker {
+                        b.finish();
+                    }
                     let _ = fs::remove_file(&self.attach);
                     supervisor::finish(supervisor::exit_code(status));
                 }

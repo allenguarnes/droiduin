@@ -33,6 +33,7 @@
 //! http_proxy = "proxy.example:3128"
 //! http_proxy_bypass = "*.example.org, 10.*"
 //! socks_proxy = "127.0.0.1:1080"
+//! activity_log = "true"
 //!
 //! [app."com.example.maps"]
 //! declared = "location notifications"
@@ -53,6 +54,7 @@
 //! network = "false"
 //! block = "192.0.2.7 tcp 443"
 //! dns_filter = "false"
+//! activity_log = "true"
 //! ```
 //!
 //! Permissions are handled per [`Group`], AOSP's runtime permission groups
@@ -66,7 +68,8 @@
 //! and `network = "false"` takes its network access (the effect of Android's INTERNET
 //! permission, which an app declaring it otherwise holds) away. The other `[network]` keys
 //! are the DNS settings ([`crate::dns`]) and the proxies ([`crate::proxy`]); an app's
-//! `dns_filter = "false"` exempts it from the blocked domains. `full_access` turns an app's
+//! `dns_filter = "false"` exempts it from the blocked domains. `activity_log = "true"` records
+//! the network activity of every app (in `[network]`) or of one ([`crate::netlog`]). `full_access` turns an app's
 //! sandbox off (no filesystem hiding, no D-Bus filter) from its next launch;
 //! `install_packages` is Android's "install unknown apps" special access
 //! (`REQUEST_INSTALL_PACKAGES`), which lets the app install other packages. `vpn` is the
@@ -459,6 +462,8 @@ pub struct AppPermissions {
     pub blocked: Vec<BlockRule>,
     /// The blocked domains don't apply to it.
     pub dns_filter_off: bool,
+    /// Its network activity is recorded ([`crate::netlog`]).
+    pub activity_log: bool,
 }
 
 /// The runtime permissions of one prefix.
@@ -481,6 +486,8 @@ pub struct Permissions {
     pub dns: DnsSettings,
     /// The HTTP and SOCKS proxies of every app.
     pub proxy: ProxySettings,
+    /// The network activity of every app is recorded ([`crate::netlog`]).
+    pub activity_log: bool,
     pub apps: BTreeMap<String, AppPermissions>,
 }
 
@@ -540,6 +547,11 @@ impl Permissions {
     /// Whether the blocked domains apply to `package`.
     pub fn dns_filtered(&self, package: &str) -> bool {
         !self.apps.get(package).is_some_and(|a| a.dns_filter_off)
+    }
+
+    /// Whether `package`'s network activity is recorded: every app's is, or its own.
+    pub fn activity_logged(&self, package: &str) -> bool {
+        self.activity_log || self.apps.get(package).is_some_and(|a| a.activity_log)
     }
 
     /// The device identity `package` sees: its own choice, else the default.
@@ -765,6 +777,8 @@ impl Permissions {
                 Table::Network => {
                     if key == "block" {
                         out.blocked = parse_rules(&value);
+                    } else if key == "activity_log" {
+                        out.activity_log = value == "true";
                     } else if !out.dns.read_entry(&key, &value) {
                         out.proxy.read_entry(&key, &value);
                     }
@@ -803,6 +817,8 @@ impl Permissions {
                         app.blocked = parse_rules(&value);
                     } else if key == "dns_filter" {
                         app.dns_filter_off = value == "false";
+                    } else if key == "activity_log" {
+                        app.activity_log = value == "true";
                     } else if key == "link_hosts" {
                         app.link_hosts = value
                             .split(',')
@@ -891,7 +907,11 @@ impl Permissions {
                 }
             }
         }
-        if !self.blocked.is_empty() || !self.dns.is_default() || !self.proxy.is_default() {
+        if !self.blocked.is_empty()
+            || !self.dns.is_default()
+            || !self.proxy.is_default()
+            || self.activity_log
+        {
             out.push_str("\n[network]\n");
             if !self.blocked.is_empty() {
                 out.push_str("block = ");
@@ -902,6 +922,9 @@ impl Permissions {
                 let _ = write!(out, "{key} = ");
                 push_quoted(&mut out, &value);
                 out.push('\n');
+            }
+            if self.activity_log {
+                out.push_str("activity_log = \"true\"\n");
             }
         }
         for (package, app) in &self.apps {
@@ -923,6 +946,7 @@ impl Permissions {
                 && !app.network_off
                 && app.blocked.is_empty()
                 && !app.dns_filter_off
+                && !app.activity_log
             {
                 continue;
             }
@@ -980,6 +1004,9 @@ impl Permissions {
             }
             if app.dns_filter_off {
                 out.push_str("dns_filter = \"false\"\n");
+            }
+            if app.activity_log {
+                out.push_str("activity_log = \"true\"\n");
             }
             for d in &app.documents {
                 push_quoted(&mut out, &d.path.to_string_lossy());
@@ -1289,6 +1316,27 @@ mod tests {
         assert_eq!(back, p);
         assert!(!back.dns_filtered("org.x"));
         assert!(back.dns_filtered("org.y"));
+    }
+
+    #[test]
+    fn activity_log_round_trips() {
+        let mut p = Permissions::default();
+        assert!(!p.activity_logged("org.x"));
+        p.apps.entry("org.x".into()).or_default().activity_log = true;
+        let text = p.format();
+        assert!(!text.contains("[network]"), "{text}");
+        assert!(text.contains("activity_log = \"true\"\n"), "{text}");
+        assert_eq!(Permissions::parse(&text), p);
+        assert!(p.activity_logged("org.x") && !p.activity_logged("org.y"));
+        p.activity_log = true;
+        let text = p.format();
+        assert!(
+            text.contains("\n[network]\nactivity_log = \"true\"\n"),
+            "{text}"
+        );
+        let back = Permissions::parse(&text);
+        assert_eq!(back, p);
+        assert!(back.activity_logged("org.y"));
     }
 
     #[test]
