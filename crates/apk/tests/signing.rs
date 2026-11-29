@@ -1,6 +1,6 @@
-//! Signers of APKs signed by `apksigner` at test time (v1, v2, v3 with a key rotation, v2
-//! with an EC key), verified and compared with the keys' certificates as `keytool` exports
-//! them; and copies altered after signing, which must not verify.
+//! Signers of APKs signed by `apksigner` at test time (v1, v2, v3 and v3.1 with a key
+//! rotation, v2 with an EC key), verified and compared with the keys' certificates as
+//! `keytool` exports them; and copies altered after signing, which must not verify.
 
 mod common;
 
@@ -106,8 +106,19 @@ fn v3_rotated_signer_and_lineage() {
         return;
     }
     let apks = common::signed_apks();
-    let s = block_signers(&apks.v3).unwrap().unwrap();
-    assert_eq!(s.scheme, 3);
-    assert_eq!(s.certs, std::slice::from_ref(&apks.cert_b));
-    assert_eq!(s.history, [apks.cert_a.clone(), apks.cert_b.clone()]);
+    // Rotated in the v3 block for every SDK, or targeted at SDK 33 (v3.1, as Threads is
+    // signed: its v3 block has the original key, for older platforms): Android 15 takes the
+    // rotated signer and its lineage, original first, either way.
+    for apk in [&apks.v3, &apks.v31] {
+        let s = block_signers(apk).unwrap().unwrap();
+        assert_eq!(s.scheme, 3);
+        assert_eq!(s.certs, std::slice::from_ref(&apks.cert_b));
+        assert_eq!(s.history, [apks.cert_a.clone(), apks.cert_b.clone()]);
+    }
+    let pair = |apk: &Path, id: u32| {
+        let bytes = fs::read(apk).unwrap();
+        bytes.windows(4).any(|w| w == id.to_le_bytes())
+    };
+    assert!(!pair(&apks.v3, 0x1b93_ad61), "v3.apk has no v3.1 block");
+    assert!(pair(&apks.v31, 0x1b93_ad61), "v31.apk has a v3.1 block");
 }

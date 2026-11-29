@@ -39,7 +39,9 @@
 # PackageManager, and reads a file from it; reaches a non-exported provider only for the URI
 # ipc-c granted; has ipc-c send A's PendingIntent (to a receiver only A can reach; the creator
 # ipc-c sees is A); gets an activity result from ipc-c (a no-UI activity, whose
-# getCallingPackage is A); sends a Message to ipc-c's Messenger (AOSP's IMessenger descriptor;
+# getCallingPackage is A), and the result of ipc-c's activity PendingIntent A sends with
+# startIntentSenderForResult (getCallingPackage is A, the sender, not ipc-c, its creator:
+# microG's FIDO takes the calling app from it); sends a Message to ipc-c's Messenger (AOSP's IMessenger descriptor;
 # a Bundle and its own replyTo Messenger; the answer comes back), and makes a one-way call
 # whose stub writes to its reply parcel, as Play Store's do; then, ipc-c idle and
 # gone, an implicit broadcast wakes ipc-c's manifest receiver only with
@@ -242,6 +244,7 @@ D/IpcA: ungranted refused
 D/IpcA: private receiver got pending intent
 D/IpcA: pending creator com.example.ipc.a mine true sent 1 delivered true
 D/IpcA: result 7 42 x! from com.example.ipc.a
+D/IpcA: pending result 8 42 y! from com.example.ipc.a
 D/IpcA: messenger android.os.IMessenger answer 2 7 echo:hi sender mine true
 D/IpcA: one-way call writing its reply true
 D/IpcA: unbound
@@ -262,6 +265,8 @@ D/IpcC: EchoService onStartCommand s1
 D/IpcC: ping ordered true
 I/Launcher: Starting com.example.ipc.c/.ResultActivity for com.example.ipc.a
 D/IpcC: ResultActivity for x
+I/Launcher: Starting com.example.ipc.c/.ResultActivity for com.example.ipc.a
+D/IpcC: ResultActivity for y
 D/IpcC: EchoService onUnbind
 D/IpcC: EchoService onUnbind
 D/IpcC: EchoService onDestroy

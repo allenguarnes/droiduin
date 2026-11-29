@@ -988,6 +988,77 @@ fn start_show(b: &mut Broker, client: &App) {
     assert_eq!(am_call(b, client, am::START_ACTIVITY, &[], &data).0, 0);
 }
 
+/// The string at `at` of parcel `data` (`Data::string`'s encoding) and the offset after it.
+fn read_string(data: &[u8], at: usize) -> (String, usize) {
+    let len = i32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+    let units: Vec<u16> = (0..len)
+        .map(|i| u16::from_le_bytes([data[at + 4 + 2 * i], data[at + 5 + 2 * i]]))
+        .collect();
+    let end = at + 4 + (len + 1) * 2;
+    (String::from_utf16(&units).unwrap(), end.next_multiple_of(4))
+}
+
+/// An activity PendingIntent sent for a result (`startIntentSenderForResult`) starts as its
+/// creator's, but the activity's caller (`getCallingActivity`) is the sender, whose
+/// activity gets the result, as AOSP's `resultTo`; never the creator (microG's FIDO took
+/// itself for the caller and computed its own origin).
+#[test]
+fn an_activity_pending_intent_sent_for_a_result_names_the_sender_as_caller() {
+    let (mut b, host, client) =
+        host_and_client(exported(system::index::Kind::Activity, "com.p.Show"));
+    // com.p registers an activity PendingIntent for its com.p.Show.
+    let mut summary = Data::default();
+    for s in [None, None, None, None, Some("com.p"), Some("com.p.Show")] {
+        summary = summary.string(s);
+    }
+    let summary = summary.int(0).int(0).int(-1).int(0);
+    let mut data = Data::default().int(1).int(0).int(0).int(1);
+    data = data.int(summary.0.len() as i32);
+    data.0.extend_from_slice(&summary.0);
+    let (status, objects) = am_call(&mut b, &host, am::PENDING_REGISTER, &[], &data.0);
+    assert_eq!(status, 0);
+    let token = objects[0].value as u32;
+    // It gives it to com.c, which is visible and sends it with its result receiver.
+    let to_client = share(&mut b, &client, 5, "svc", &host, "com.c");
+    pump(
+        &mut b,
+        &host,
+        call(to_client, 1, 1, 0),
+        &[handle(token)],
+        &[],
+    );
+    let (_, objects, _) = take(&client);
+    let held = objects[0].value as u32;
+    let shown = Header {
+        kind: protocol::TRANSACT,
+        code: system::am::VISIBILITY,
+        flags: protocol::FLAG_ONEWAY,
+        ..Header::default()
+    };
+    pump(&mut b, &client, shown, &[], &Data::default().int(1).0);
+    let send = Data::default()
+        .int(0)
+        .int(0)
+        .string(None)
+        .int(1)
+        .int(42)
+        .int(0)
+        .int(0)
+        .int(0);
+    let objects = [handle(held), binder(6)];
+    assert_eq!(
+        am_call(&mut b, &client, am::PENDING_SEND, &objects, &send.0).0,
+        0
+    );
+    // SCHEDULE_ACTIVITY(result id (a long), caller, class, ...): a result, from com.c.
+    let (h, _, data) = take(&host);
+    assert_eq!(h.code, 7, "SCHEDULE_ACTIVITY");
+    assert_ne!(data[..8], [0; 8], "a result is expected");
+    let (caller, at) = read_string(&data, 8);
+    assert_eq!(caller, "com.c");
+    assert_eq!(read_string(&data, at).0, "com.p.Show");
+}
+
 #[test]
 fn a_display_that_never_answers_gives_no_connection() {
     use std::os::unix::net::UnixListener;

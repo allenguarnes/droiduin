@@ -30,7 +30,9 @@ import java.util.concurrent.TimeUnit;
  * Reaches ipc-c's components across apps through droiduin-system (tests/framework/ipc.sh),
  * logging one "D/IpcA:" line per check: services (bind, implicit bind, a permission-guarded
  * one, start and stop), an ordered broadcast and a runtime receiver, providers (permissions,
- * a file, a URI grant), a PendingIntent ipc-c sends as ipc-a, an activity result, and
+ * a file, a URI grant), a PendingIntent ipc-c sends as ipc-a, an activity result, the
+ * result of ipc-c's activity PendingIntent this app sends ({@code startIntentSenderForResult}:
+ * ipc-c's activity names this app as its caller, not ipc-c, as microG's FIDO needs), and
  * Messengers both ways. Then it
  * unbinds, waits for ipc-c to go idle, and wakes ipc-c's manifest receiver while it is not
  * running (implicitly: only with FLAG_INCLUDE_STOPPED_PACKAGES).
@@ -40,6 +42,7 @@ public class ComponentsActivity extends Activity {
     private static final String C = "com.example.ipc.c";
     static final CountDownLatch sPrivate = new CountDownLatch(1);
     private final CountDownLatch mResult = new CountDownLatch(1);
+    private final CountDownLatch mPendingResult = new CountDownLatch(1);
     private volatile String mResultLine;
 
     private static void log(String s) {
@@ -265,6 +268,26 @@ public class ComponentsActivity extends Activity {
         mResult.await(60, TimeUnit.SECONDS);
         log("result " + mResultLine);
 
+        // ipc-c's activity PendingIntent, sent from here for its result.
+        data = Parcel.obtain();
+        reply = Parcel.obtain();
+        b.transact(12, data, reply, 0);
+        final PendingIntent result = PendingIntent.readPendingIntentOrNullFromParcel(reply);
+        data.recycle();
+        reply.recycle();
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    startIntentSenderForResult(result.getIntentSender(), 8, null, 0, 0, 0);
+                } catch (android.content.IntentSender.SendIntentException e) {
+                    log("pending result not sent " + e);
+                }
+            }
+        });
+        mPendingResult.await(60, TimeUnit.SECONDS);
+        log("pending result " + mResultLine);
+
         messengers(b);
 
         unbindService(echo);
@@ -337,6 +360,6 @@ public class ComponentsActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         mResultLine = requestCode + " " + resultCode + " "
                 + (data != null ? data.getStringExtra("echo") : null);
-        mResult.countDown();
+        (requestCode == 8 ? mPendingResult : mResult).countDown();
     }
 }

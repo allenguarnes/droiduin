@@ -104,13 +104,15 @@ pub fn signed_apks() -> &'static SignedApks {
     APKS.get_or_init(SignedApks::build)
 }
 
-/// An unsigned one-file APK signed v1-only, v2-only, and v3 with a rotation from key `a`
-/// to key `b` (lineage a → b) with RSA keys, and v2-only with EC (P-256) key `c`, with each
-/// key's certificate (DER) as `keytool` exports it.
+/// An unsigned one-file APK signed v1-only, v2-only, with a rotation from key `a` to key `b`
+/// (lineage a → b) with RSA keys (in a v3 block for every SDK, and targeted at SDK 33 as
+/// apksigner does by default: `b` in a v3.1 block, `a` in the v3 block for SDK 28-32), and
+/// v2-only with EC (P-256) key `c`, with each key's certificate (DER) as `keytool` exports it.
 pub struct SignedApks {
     pub v1: PathBuf,
     pub v2: PathBuf,
     pub v3: PathBuf,
+    pub v31: PathBuf,
     pub v2_ec: PathBuf,
     pub cert_a: Vec<u8>,
     pub cert_b: Vec<u8>,
@@ -194,12 +196,15 @@ impl SignedApks {
         next.extend(ks("b"));
         next.extend(pass.map(Into::into));
         next.extend(["--lineage".into(), lineage.into_os_string()]);
+        let mut untargeted = next.clone();
+        untargeted.extend(["--rotation-min-sdk-version".into(), "28".into()]);
         let cert_c = certs.pop().unwrap();
         let cert_b = certs.pop().unwrap();
         SignedApks {
             v1: sign("v1.apk", "a", 1, &[]),
             v2: sign("v2.apk", "a", 2, &[]),
-            v3: sign("v3.apk", "a", 3, &next),
+            v3: sign("v3.apk", "a", 3, &untargeted),
+            v31: sign("v31.apk", "a", 3, &next),
             v2_ec: sign("v2-ec.apk", "c", 2, &[]),
             cert_a: certs.pop().unwrap(),
             cert_b,
