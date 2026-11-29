@@ -26,6 +26,7 @@ const FIELDS: &[(&str, &str, usize)] = &[
     ("AVPacket", "size", packet::SIZE),
     ("AVPacket", "stream_index", packet::STREAM_INDEX),
     ("AVPacket", "flags", packet::FLAGS),
+    ("AVPacket", "duration", packet::DURATION),
     ("AVCodecParameters", "codec_type", par::CODEC_TYPE),
     ("AVCodecParameters", "codec_id", par::CODEC_ID),
     ("AVCodecParameters", "extradata", par::EXTRADATA),

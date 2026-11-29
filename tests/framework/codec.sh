@@ -15,7 +15,8 @@
 # and frames, and an M4A's tags and cover art through a MediaDataSource; ThumbnailUtils
 # thumbnails a video and a JPEG whose EXIF tags ExifInterface writes and reads back.
 # MediaMuxer from fixture samples (no encoder): video at 15 h of uptime and audio 36 ms later,
-# audio written first, reads back with video at 0 and audio at 36 ms (an MP4 edit list); the
+# audio written first, reads back with video at 0 and audio at 36 ms (an MP4 edit list) and
+# every sample, the last of each track too; the
 # profile, level and color keys MediaExtractor reports for H.264 and HEVC (libx265 fixture,
 # when the ffmpeg CLI has it) survive a remux with the same csd and samples.
 # Encoders and MediaMuxer: every encoder MediaCodecList lists configures and starts, and the
@@ -247,7 +248,7 @@ D/Codec: async finished=true sameFrames=true formats=1 sine=true onHandler=true
 D/Codec: mediaplayer m4a duration~1s=true completed=true paced=true opusRetriever~1s=true
 D/Codec: retriever video=yes 320x240 duration~1s=true frame=320x240 red=true scaled=160x120 frames=3 noCover=true dataSource~1s=true tags=Sine/Droiduin/null cover=true
 D/Codec: thumbnails video=160x120 exif=6,Droiduin image40=true extract=20x20
-D/Codec: muxer start video0=0 audio0~36ms=true
+D/Codec: muxer start video0=0 audio0~36ms=true all=true
 D/Codec: keys red.mp4 video/avc profile=0x8 level=0x8 color=none,none,none remux=same
 $(hevc_keys)
 $(encoding)

@@ -18,7 +18,8 @@ import java.util.List;
 /**
  * MediaMuxer and MediaExtractor over samples copied from the fixtures, so no encoder is
  * needed: a file muxed at {@code System.nanoTime}-like times (15 hours in) starts at 0 with
- * the audio track 36 ms after the video, as on Android; and the profile, level and color keys
+ * the audio track 36 ms after the video, as on Android, and every sample reads back (the last
+ * of each track too); and the profile, level and color keys
  * MediaExtractor reports for H.264 and HEVC, which a remux through MediaMuxer keeps, with the
  * same csd and samples.
  */
@@ -137,8 +138,13 @@ final class Remux {
         m.stop();
         m.release();
         long[] t = firstTimes(file);
+        // Every sample plays, the last of each track too (it lasts as long as the one before).
+        int videoBack = read(open(file), "video/").data.size();
+        int audioBack = read(open(file), "audio/").data.size();
         Log.d(TAG, "muxer start video0=" + t[0] + " audio0~36ms=" + (Math.abs(t[1] - 36_000) <= 1000
-                ? "true" : t[1]));
+                ? "true" : t[1]) + " all=" + (videoBack == video.data.size()
+                && audioBack == audio.data.size() ? "true" : videoBack + "/" + video.data.size()
+                + "," + audioBack + "/" + audio.data.size()));
     }
 
     /**

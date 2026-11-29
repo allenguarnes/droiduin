@@ -41,6 +41,8 @@ pub(crate) mod packet {
     pub(crate) const SIZE: usize = 32;
     pub(crate) const STREAM_INDEX: usize = 36;
     pub(crate) const FLAGS: usize = 40;
+    /// `int64_t duration` in the stream's time base.
+    pub(crate) const DURATION: usize = 64;
 }
 
 /// `AVCodecParameters` (libavcodec).

@@ -156,9 +156,7 @@ mod tests {
             }
             assert_eq!(read(e, buf.as_mut_ptr(), buf.len()), -1);
             assert_eq!(time(e), -1);
-            // The muxer writes the last sample with no duration, so the MP4's edit list ends
-            // where it starts and FFmpeg's demuxer leaves it out: every other one comes back.
-            assert_eq!(got.len(), samples.len() - 1);
+            assert_eq!(got.len(), samples.len());
             for (i, (data, us, flags)) in got.iter().enumerate() {
                 assert_eq!((&data[..], *flags), (samples[i], 1));
                 // In the track's time base (1/44100 s).
