@@ -291,6 +291,8 @@ pub fn run(args: &[String]) -> Result<()> {
     install::extract_native_libs(&apk, &app_dir)?;
     crate::components::ensure(&apk, &app_dir);
     install::link_lib_dir(&app_dir.join("lib"), &data_dir)?;
+    // The app's temporary files' dir (`TMPDIR`, `java.io.tmpdir`), before anything uses it.
+    fs::create_dir_all(data_dir.join("cache"))?;
     crate::app_locales::ensure(&apk, &manifest, &app_dir);
 
     let java_home = match &vm_args.lib {
@@ -427,13 +429,22 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     // The app's environment and working directory (`app_env`), before anything reads them.
     let cache = app_dir.join(sandbox::APP_CACHE);
-    let dirs = match entered {
+    let mut dirs = match entered {
         sandbox::Entered::Sandboxed => {
             prefix::set_process_root(prefix.root.clone());
             app_env::Dirs::sandboxed(sandbox::paths::android_path(&cache))
         }
         _ => app_env::Dirs::host(&prefix.root, cache),
     };
+    // As ActivityThread.setupGraphicsSupport: temporary files in the app's cache dir
+    // (Context.getCacheDir), for native code (TMPDIR, which the programs it starts inherit)
+    // and Java (java.io.tmpdir); not in isolated processes. Here, as every process of the
+    // app starts, before the VM reads its environment.
+    if supervisor::isolated().is_none() {
+        let tmp = sandbox::paths::android_path(&data_dir.join("cache"));
+        opts.push(format!("-Djava.io.tmpdir={}", tmp.display()));
+        dirs.tmp = Some(tmp);
+    }
     app_env::apply(&dirs, &hidden);
     app_env::set_command_line(&match supervisor::isolated() {
         Some(i) => format!("{}:{}", manifest.package, i.name),

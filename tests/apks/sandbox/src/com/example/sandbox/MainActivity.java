@@ -101,6 +101,17 @@ public class MainActivity extends Activity {
         Log.d(TAG, "files write=" + javaWrite(new File(getFilesDir(), "f.txt").getPath(), "f")
                 + " native=" + nativeRead(getFilesDir() + "/f.txt") + " libs="
                 + nativeList(ai.nativeLibraryDir));
+        // Temporary files go to the cache dir, for Java, native code and the programs it starts.
+        String temp;
+        try {
+            File f = File.createTempFile("tmp", null);
+            temp = f.getParent();
+            f.delete();
+        } catch (java.io.IOException e) {
+            temp = e.getClass().getSimpleName();
+        }
+        Log.d(TAG, "tmp prop=" + System.getProperty("java.io.tmpdir") + " env="
+                + run("sh", "-c", "echo $TMPDIR") + " file=" + temp);
         String[] folders = android.os.Environment.getExternalStorageDirectory().list();
         if (folders != null) {
             java.util.Arrays.sort(folders);

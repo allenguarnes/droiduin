@@ -15,6 +15,7 @@
 //! `DROIDUIN_ROOT` is not set: the process knows its prefix from `prefix::set_process_root`.
 //! Without the sandbox (no user namespaces, or Full access) they are the host's dirs, and
 //! `DROIDUIN_ROOT` names the prefix, which the process and the programs it starts need.
+//! `TMPDIR` is the app's cache dir, as Android's `ActivityThread` sets it (`crate::run`).
 //!
 //! The kernel keeps the environment the process started with apart from the one libc
 //! reads: `/proc/self/environ` would still show the launcher's, so its bytes are cleared
@@ -107,6 +108,8 @@ pub(crate) struct Dirs {
     pub data: PathBuf,
     /// `XDG_CACHE_HOME`.
     pub cache: PathBuf,
+    /// `TMPDIR`, or `None` to leave it out.
+    pub tmp: Option<PathBuf>,
 }
 
 /// The neutral home the sandbox binds the desktop's settings and the user's fonts under.
@@ -126,6 +129,7 @@ impl Dirs {
             config: xdg("XDG_CONFIG_HOME", ".config"),
             data: xdg("XDG_DATA_HOME", ".local/share"),
             cache,
+            tmp: None,
         }
     }
 
@@ -137,6 +141,7 @@ impl Dirs {
             config: home.join(".config"),
             data: home.join(".local/share"),
             cache,
+            tmp: None,
         }
     }
 }
@@ -243,6 +248,9 @@ pub(crate) fn apply(dirs: &Dirs, hidden: &Hidden) {
     kept.push(("XDG_CACHE_HOME".into(), dirs.cache.clone().into()));
     if let Some(prefix) = &dirs.prefix {
         kept.push(("DROIDUIN_ROOT".into(), prefix.clone().into()));
+    }
+    if let Some(tmp) = &dirs.tmp {
+        kept.push(("TMPDIR".into(), tmp.clone().into()));
     }
     // SAFETY: single-threaded (the caller's contract): nothing else reads the environment.
     unsafe {
