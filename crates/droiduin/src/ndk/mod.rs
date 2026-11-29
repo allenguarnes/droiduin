@@ -95,8 +95,8 @@ use library::Scope;
 static LIBS: RwLock<Vec<&'static Library>> = RwLock::new(Vec::new());
 /// Serializes mapping and relocation (not the initializers, which may load more).
 static LOAD_LOCK: Mutex<()> = Mutex::new(());
-/// Directories of the libraries loaded so far: where `dlopen("libfoo.so")` and later
-/// `DT_NEEDED` entries look.
+/// Directories of the libraries loaded so far (and of `exec-native`'s `LD_LIBRARY_PATH`):
+/// where `dlopen("libfoo.so")` and later `DT_NEEDED` entries look.
 static SEARCH: RwLock<Vec<PathBuf>> = RwLock::new(Vec::new());
 
 /// A library loaded by [`load`]: the one asked for, and every one this call mapped (the
@@ -231,6 +231,17 @@ fn resolve_needed(
     match find_file(base, dir) {
         Some(p) => Ok(Scope::Lib(map_one(&p, new)?)),
         None => Err(format!("library \"{name}\" not found")),
+    }
+}
+
+/// Adds the directories of a `:`-separated search path (`LD_LIBRARY_PATH`) to where
+/// `DT_NEEDED` entries and `dlopen` by name look. Empty entries are skipped.
+pub(crate) fn add_search_dirs(path: &std::ffi::OsStr) {
+    let mut search = SEARCH.write().unwrap_or_else(|e| e.into_inner());
+    for dir in std::env::split_paths(path).filter(|d| !d.as_os_str().is_empty()) {
+        if !search.contains(&dir) {
+            search.push(dir);
+        }
     }
 }
 

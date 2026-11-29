@@ -66,9 +66,15 @@ if [ -f "$vkinc/vulkan/vulkan_core.h" ]; then
         -isystem "$out/vkinc" -o "$out/apk/lib/x86_64/libnativevulkan.so" jni/native_app.c \
         jni/vulkan_app.c -L"$out/stubs" -lc -llog -landroid -lvulkan
 fi
-# A bionic executable packaged as a library, as apps ship helper programs.
+# A bionic executable packaged as a library, as apps ship helper programs, and a library it
+# needs that the app ships as an asset (unzipped at run time into a folder named in
+# LD_LIBRARY_PATH).
+mkdir -p "$out/apk/assets"
+echo 'const char *execdep(void) { return "found"; }' |
+    $cc -x c - -Wl,-soname,libexecdep.so -o "$out/apk/assets/libexecdep.so"
 clang --target=x86_64-linux-android24 -fuse-ld=lld -fPIE -pie -nostdlib -O1 \
-    -o "$out/apk/lib/x86_64/libndkexec.so" jni/ndkexec.c -L"$out/stubs" -lc
+    -o "$out/apk/lib/x86_64/libndkexec.so" jni/ndkexec.c -L"$out/stubs" -lc \
+    "$out/apk/assets/libexecdep.so"
 
 javac --release 8 -Xlint:-options -cp "$jar" -d "$out/classes" $(find src -name '*.java')
 "$bt/aapt2" link -I "$jar" --manifest AndroidManifest.xml \
@@ -76,5 +82,5 @@ javac --release 8 -Xlint:-options -cp "$jar" -d "$out/classes" $(find src -name 
     -A assets -o "$out/ndk.apk"
 # invoke-polymorphic (MethodHandle.invokeExact, JitTraps) needs API 26 dex.
 "$bt/d8" --lib "$jar" --min-api 26 --output "$out" $(find "$out/classes" -name '*.class')
-(cd "$out" && zip -q ndk.apk classes.dex && cd apk && zip -q ../ndk.apk lib/x86_64/*.so)
+(cd "$out" && zip -q ndk.apk classes.dex && cd apk && zip -q ../ndk.apk lib/x86_64/*.so assets/libexecdep.so)
 echo "built $PWD/$out/ndk.apk"

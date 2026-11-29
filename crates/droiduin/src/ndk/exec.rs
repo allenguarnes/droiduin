@@ -10,6 +10,13 @@
 //! `main` and exits with its status through glibc's `exit` (atexit handlers, stdio
 //! flushed). The executable's own `.fini_array` does not run.
 //!
+//! The app's `LD_LIBRARY_PATH` for the program comes as `DROIDUIN_LD_LIBRARY_PATH`
+//! (`droiduin.runtime.ProcessLauncher` renames it: under its own name the host's loader
+//! would search it for this binary's libraries): its folders join the loader's search
+//! directories, after the needing library's own, before the executable loads. The program
+//! itself does not see the variable as `LD_LIBRARY_PATH`, so host programs it starts don't
+//! either.
+//!
 //! Spec references: System V AMD64 ABI 3.4.1 (initial process stack); bionic
 //! `libc/arch-common/bionic/crtbegin.c`, `libc/bionic/libc_init_dynamic.cpp` @
 //! android-15.0.0_r36.
@@ -29,6 +36,9 @@ pub(crate) fn run(args: &[String]) -> crate::Result<()> {
         args.first()
             .ok_or("usage: droiduin exec-native <executable> [args...]")?,
     );
+    if let Some(dirs) = std::env::var_os("DROIDUIN_LD_LIBRARY_PATH") {
+        super::add_search_dirs(&dirs);
+    }
     let loaded = super::load(path)?;
     let entry = loaded.root.entry;
     if entry == loaded.root.bias {

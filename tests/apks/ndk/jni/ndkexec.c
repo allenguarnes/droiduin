@@ -1,19 +1,23 @@
 // A bionic executable shipped as lib/x86_64/libndkexec.so, as apps ship helper programs
 // they start with ProcessBuilder; run by `droiduin exec-native`. Without the NDK's
 // crtbegin_dynamic.o, _start is spelled out as bionic's crtbegin.c has it: the initial
-// stack block goes to __libc_init with main.
+// stack block goes to __libc_init with main. It needs libexecdep.so, which the app ships as an
+// asset and unzips at run time into a folder it names in LD_LIBRARY_PATH (as Seal does).
 struct structors { void (**preinit)(void), (**init)(void), (**fini)(void); };
 void __libc_init(void *raw_args, void (*onexit)(void), int (*main)(int, char **, char **),
                  const struct structors *s) __attribute__((noreturn));
 int printf(const char *, ...);
 char *getenv(const char *);
+const char *execdep(void);
 
 static int initialized;
 __attribute__((constructor)) static void init(void) { initialized = 1; }
 
 int main(int argc, char **argv, char **envp) {
-    printf("exec argc %d %s %s init %d env %s\n", argc, argv[1], argv[2], initialized,
-           getenv("NDK_EXEC") ? getenv("NDK_EXEC") : "unset");
+    const char *ld = getenv("LD_LIBRARY_PATH");
+    printf("exec argc %d %s %s init %d env %s dep %s ld %s\n", argc, argv[1], argv[2],
+           initialized, getenv("NDK_EXEC") ? getenv("NDK_EXEC") : "unset", execdep(),
+           ld ? ld : "unset");
     return 7;
 }
 
