@@ -68,6 +68,11 @@ public final class WindowManagerGlobal {
     private ArrayList<View> mViews = new ArrayList<>();
     /** The window with window focus, as last decided (logged when it changes). */
     private Record mFocused;
+    /**
+     * The Activity window last pressed among Activity windows side by side (Activity
+     * Embedding): it and its windows take focus before the others; null for the top's.
+     */
+    private Record mTouchedActivity;
 
     private static final class Record {
         final View view;
@@ -121,6 +126,15 @@ public final class WindowManagerGlobal {
                     && shown();
         }
 
+        /** The Activity window this window is on (itself for one); null for an overlay. */
+        Record activity() {
+            Record r = this;
+            while (r.parent != null) {
+                r = r.parent;
+            }
+            return r.isActivity() ? r : null;
+        }
+
         boolean touchModal() {
             return focusable() && touchable() && (params.flags
                     & WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL) == 0;
@@ -160,6 +174,8 @@ public final class WindowManagerGlobal {
                     metrics.heightPixels), wparams);
             mWindows.add(r);
             mViews.add(view);
+            // A new Activity window is the focused one.
+            mTouchedActivity = null;
             r.root.attach();
             adoptPending(r);
             updateStacking();
@@ -299,6 +315,9 @@ public final class WindowManagerGlobal {
         }
         r.root.die();
         mWindows.remove(r);
+        if (r == mTouchedActivity) {
+            mTouchedActivity = null;
+        }
         final int index = mViews.indexOf(r.view);
         if (index >= 0) {
             mViews.remove(index);
@@ -560,8 +579,32 @@ public final class WindowManagerGlobal {
         return top != null || group == null ? top : topFocusable(null);
     }
 
-    /** The topmost focusable window of desktop window {@code group} (null: the task's). */
+    /**
+     * A press went to Activity window {@code root} among Activity windows side by side
+     * (Activity Embedding): it takes window focus and the keys.
+     */
+    public void activityTouched(ViewRoot root) {
+        final Record r = recordOf(root);
+        if (r != null && r.isActivity() && r != mTouchedActivity) {
+            mTouchedActivity = r;
+            updateWindowFocus();
+        }
+    }
+
+    /**
+     * The topmost focusable window of desktop window {@code group} (null: the task's), on the
+     * last pressed Activity window first.
+     */
     private Record topFocusable(Record group) {
+        final Record touched = group == null ? mTouchedActivity : null;
+        if (touched != null && touched.focusable()) {
+            for (int i = mWindows.size() - 1; i >= 0; i--) {
+                Record r = mWindows.get(i);
+                if (r.focusable() && r.overlay() == null && r.activity() == touched) {
+                    return r;
+                }
+            }
+        }
         for (int i = mWindows.size() - 1; i >= 0; i--) {
             Record r = mWindows.get(i);
             if (r.focusable() && r.overlay() == group) {

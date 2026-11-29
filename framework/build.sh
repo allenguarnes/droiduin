@@ -98,13 +98,33 @@ cp framework/aot-base.classlist "$out/"
 # org.apache.http.legacy: framework/apache-http, from AOSP external/apache-http.
 # com.android.location.provider: framework/location-provider, from AOSP
 # frameworks/base/location/lib.
-libs="org.apache.http.legacy:apache-http com.android.location.provider:location-provider"
+# androidx.window.extensions: framework/window-extensions, Jetpack WindowManager's window
+# extensions (AOSP frameworks/base/libs/WindowManager/Jetpack and its androidx interfaces).
+# androidx.window.sidecar: framework/window-sidecar, their legacy predecessor, with the
+# extensions' common classes (androidx/window/common) in its jar too, as AOSP builds both.
+# A library's compile-only/ holds stand-ins (annotations) its sources need only to compile.
+libs="org.apache.http.legacy:apache-http com.android.location.provider:location-provider
+androidx.window.extensions:window-extensions androidx.window.sidecar:window-sidecar"
 for entry in $libs; do
     lib=${entry%%:*}
-    rm -rf "$out/$lib" "$out/$lib.jar" && mkdir -p "$out/$lib"
-    find "framework/${entry#*:}/src" -name '*.java' > "$out/$lib.sources.txt"
+    dir=framework/${entry#*:}
+    srcs=$dir/src
+    stubs=$dir/compile-only
+    if [ "$lib" = androidx.window.sidecar ]; then
+        srcs="$srcs framework/window-extensions/src/androidx/window/common"
+        stubs=framework/window-extensions/compile-only
+    fi
+    rm -rf "$out/$lib" "$out/$lib.jar" "$out/$lib.compile-only" && mkdir -p "$out/$lib"
+    cp=$out/framework.jar
+    if [ -d "$stubs" ]; then
+        javac --release 21 -encoding UTF-8 -nowarn -implicit:none -d "$out/$lib.compile-only" \
+            $(find "$stubs" -name '*.java')
+        cp=$cp:$out/$lib.compile-only
+    fi
+    # shellcheck disable=SC2086 # source dirs without spaces
+    find $srcs -name '*.java' > "$out/$lib.sources.txt"
     javac --release 21 -XDstringConcat=inline -encoding UTF-8 -nowarn -implicit:none \
-        -cp "$out/framework.jar" -d "$out/$lib" "@$out/$lib.sources.txt"
+        -cp "$cp" -d "$out/$lib" "@$out/$lib.sources.txt"
     # framework.jar comes first on the class path: a class in both would be silently shadowed.
     dup=$(cd "$out/$lib" && find . -name '*.class' -exec test -e "../classes/{}" \; -print)
     [ -z "$dup" ] || { echo "$lib duplicates framework classes: $dup" >&2; exit 1; }

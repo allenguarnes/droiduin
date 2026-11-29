@@ -128,6 +128,8 @@ public final class Window extends Surface implements FrameSink {
     private ViewRoot mRoot;
     private Runnable mFinish;
     private Runnable mConfigurationCallback;
+    /** {@link #foldPosture}. */
+    private int mFoldPosture;
     private Runnable mVisibilityCallback;
     /** The compositor shows the window (not suspended, on an output). */
     private boolean mVisible = true;
@@ -662,6 +664,11 @@ public final class Window extends Surface implements FrameSink {
         }
     }
 
+    /** Whether {@code root} is this window's content ({@link #attach}). */
+    public boolean isAttached(ViewRoot root) {
+        return mRoot == root;
+    }
+
     /**
      * A root that fills the window is shown ({@code full}: after a dialog root), or the app's
      * dialog roots go on to one: the window shows all of its content from now on.
@@ -996,6 +1003,21 @@ public final class Window extends Surface implements FrameSink {
     void onState(boolean maximized, boolean floating) {
         mMaximized = maximized;
         mStateFloating = floating;
+    }
+
+    /**
+     * The size menu's Foldable preview: the hinge's posture ({@code droiduin.app.TaskLayout}'s
+     * {@code FOLD_*}; {@code FOLD_NONE} while off).
+     */
+    public int foldPosture() {
+        return mFoldPosture;
+    }
+
+    void onFold(int posture) {
+        if (posture != mFoldPosture) {
+            mFoldPosture = posture;
+            droiduin.app.TaskLayout.foldChanged();
+        }
     }
 
     void onConfigure(int width, int height, float density) {

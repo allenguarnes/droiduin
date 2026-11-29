@@ -18,8 +18,8 @@
 //! modes of the output a window is on (`onOutputs` when outputs change). `nIdleInhibit` keeps
 //! the screen awake while a window is visible; `nSetOpaque` marks a window opaque. `nSetTextInput` names the editor an input
 //! method serves (`zwp_text_input_v3`), whose edits come back through `onTextInput`.
-//! Droiduin's title bar sends its Back button as `onBack` and its size menu's App info as
-//! `onAppInfo`; `nSetCaptionColor` paints the bar in the app's status bar color (and re-reads
+//! Droiduin's title bar sends its Back button as `onBack`, its size menu's App info as
+//! `onAppInfo` and its Foldable preview's hinge posture as `onFold`; `nSetCaptionColor` paints the bar in the app's status bar color (and re-reads
 //! the night mode), and `nBackKeys` says which shortcuts work as Back (the Hub's switches).
 //! `nKeyboardLayouts` reads the keyboard's layouts and the active one (any thread);
 //! `onKeyboardLayout` says they changed.
@@ -98,6 +98,7 @@ struct Upcalls {
     text_input: JStaticMethodID,
     back: JStaticMethodID,
     app_info: JStaticMethodID,
+    fold: JStaticMethodID,
     main_stack: JStaticMethodID,
 }
 
@@ -137,6 +138,7 @@ impl Upcalls {
             outputs: id("onOutputs", "()V")?,
             back: id("onBack", "(I)V")?,
             app_info: id("onAppInfo", "(I)V")?,
+            fold: id("onFold", "(II)V")?,
             main_stack: id("logMainStack", "()V")?,
             text_input: id(
                 "onTextInput",
@@ -336,6 +338,7 @@ impl Upcalls {
             Event::Selection => self.call(env, self.selection, &[]),
             Event::Back { window } => self.call(env, self.back, &[i(window)]),
             Event::AppInfo { window } => self.call(env, self.app_info, &[i(window)]),
+            Event::Fold { window, posture } => self.call(env, self.fold, &[i(window), i(posture)]),
             Event::Outputs => self.call(env, self.outputs, &[]),
         }
     }

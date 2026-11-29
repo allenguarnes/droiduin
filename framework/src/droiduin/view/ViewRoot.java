@@ -113,8 +113,19 @@ public final class ViewRoot extends android.view.ViewRootImpl {
         }
     };
     private FrameSink mSink;
+    /** The window's size: its embedded bounds' when it has some, else the task window's. */
     private int mWidth;
     private int mHeight;
+    /** The task window's size, from the compositor ({@link #setWindowSize}). */
+    private int mTaskWidth;
+    private int mTaskHeight;
+    /**
+     * An Activity window's part of the task window (Activity Embedding,
+     * {@code droiduin.app.TaskLayout}); null when it fills it.
+     */
+    private android.graphics.Rect mEmbeddedBounds;
+    /** Where the current gesture goes: this root or one beside it (Activity Embedding). */
+    private ViewRoot mTouchTarget;
     private boolean mAdded;
     private boolean mFirst = true;
     /** Insets go to the tree on the first traversal and after requestApplyInsets. */
@@ -189,6 +200,8 @@ public final class ViewRoot extends android.view.ViewRootImpl {
         super(view);
         mWidth = width;
         mHeight = height;
+        mTaskWidth = width;
+        mTaskHeight = height;
         mAttachInfo = new AttachInfo(this, new Handler(Looper.myLooper()), view);
         mAttachInfo.inTouchMode = sInTouchMode;
         mFrames = Frames.current();
@@ -267,6 +280,7 @@ public final class ViewRoot extends android.view.ViewRootImpl {
         synchronized (sAttached) {
             sAttached.remove(this);
         }
+        mTouchTarget = null;
         mHeldKeys.clear();
         setKeepScreenOn(false);
         setUnderlay(null);
@@ -303,6 +317,9 @@ public final class ViewRoot extends android.view.ViewRootImpl {
         // nothing (AOSP hides its surface).
         if (mParams == null || (mView.getVisibility() == View.VISIBLE && !mStopped)) {
             final int save = canvas.save();
+            if (mEmbeddedBounds != null) {
+                canvas.clipRect(mEmbeddedBounds);
+            }
             canvas.translate(mFrameLeft, mFrameTop);
             ViewAccess.get().drawRoot(mView, canvas);
             canvas.restoreToCount(save);
@@ -338,7 +355,7 @@ public final class ViewRoot extends android.view.ViewRootImpl {
                 below.mCoveredBy.mUnderlay = null;
             }
             below.mCoveredBy = this;
-            below.setWindowSize(mWidth, mHeight);
+            below.setWindowSize(mTaskWidth, mTaskHeight);
         }
         invalidate();
     }
@@ -351,8 +368,20 @@ public final class ViewRoot extends android.view.ViewRootImpl {
         return mHeight;
     }
 
-    /** The window's size in px, from the compositor's configure event. */
+    /** The task window's size in px, from the compositor's configure event. */
     public void setWindowSize(int width, int height) {
+        mTaskWidth = width;
+        mTaskHeight = height;
+        applySize();
+        if (mUnderlay != null) {
+            mUnderlay.setWindowSize(width, height);
+        }
+    }
+
+    /** The window's size from the task window's and the embedded bounds. */
+    private void applySize() {
+        final int width = mEmbeddedBounds != null ? mEmbeddedBounds.width() : mTaskWidth;
+        final int height = mEmbeddedBounds != null ? mEmbeddedBounds.height() : mTaskHeight;
         if (width != mWidth || height != mHeight) {
             mWidth = width;
             mHeight = height;
@@ -361,9 +390,27 @@ public final class ViewRoot extends android.view.ViewRootImpl {
             requestLayout();
             WindowManagerGlobal.getInstance().windowResized(this);
         }
-        if (mUnderlay != null) {
-            mUnderlay.setWindowSize(width, height);
+    }
+
+    /**
+     * Puts an Activity window in {@code bounds} of the task window, px (Activity Embedding,
+     * {@code droiduin.app.TaskLayout}): it is measured at their size, drawn there, clipped to
+     * them, and takes the presses in them from the root it is drawn under. Null: it fills the
+     * task window.
+     */
+    public void setEmbeddedBounds(android.graphics.Rect bounds) {
+        if (java.util.Objects.equals(bounds, mEmbeddedBounds)) {
+            return;
         }
+        mEmbeddedBounds = bounds != null ? new android.graphics.Rect(bounds) : null;
+        applySize();
+        requestLayout(); // placed anew
+        invalidate();
+    }
+
+    /** {@link #setEmbeddedBounds}: the window's part of the task window, or null. */
+    public android.graphics.Rect getEmbeddedBounds() {
+        return mEmbeddedBounds;
     }
 
     /** Where frames are drawn; null skips drawing. */
@@ -746,6 +793,11 @@ public final class ViewRoot extends android.view.ViewRootImpl {
             mView.measure(View.MeasureSpec.makeMeasureSpec(mWidth, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(mHeight, View.MeasureSpec.EXACTLY));
         }
+        if (mEmbeddedBounds != null) {
+            // An embedded Activity window, at its place in the task window.
+            mFrameLeft += mEmbeddedBounds.left;
+            mFrameTop += mEmbeddedBounds.top;
+        }
         setWindowPosition(mFrameLeft, mFrameTop);
     }
 
@@ -808,7 +860,7 @@ public final class ViewRoot extends android.view.ViewRootImpl {
             }
         }
         card.offset(mFrameLeft, mFrameTop);
-        if (!shown.intersect(0, 0, mWidth, mHeight) || !card.intersect(shown)) {
+        if (!shown.intersect(0, 0, mTaskWidth, mTaskHeight) || !card.intersect(shown)) {
             shown.setEmpty();
             card.setEmpty();
         }
@@ -1030,7 +1082,10 @@ public final class ViewRoot extends android.view.ViewRootImpl {
         mAttachInfo.drawingTime = SystemClock.uptimeMillis();
         final long start = FrameStats.ENABLED ? System.nanoTime() : 0;
         final int backing = updateOpacity(sink);
-        final Canvas canvas = sink.begin(mWidth, mHeight);
+        // An Activity window's frames are the task window's (an embedded one is drawn in its
+        // part of them).
+        final Canvas canvas = mParams == null ? sink.begin(mTaskWidth, mTaskHeight)
+                : sink.begin(mWidth, mHeight);
         long mid = 0;
         try {
             if (backing != 0) {
@@ -1164,8 +1219,22 @@ public final class ViewRoot extends android.view.ViewRootImpl {
         if (!mAdded || mFirst) {
             return false;
         }
-        final long start = FrameStats.ENABLED ? System.nanoTime() : 0;
         final int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            mTouchTarget = embeddedTarget(event.getX(), event.getY());
+            if (mTouchTarget != null) {
+                WindowManagerGlobal.getInstance().activityTouched(mTouchTarget);
+            }
+        }
+        final ViewRoot beside = mTouchTarget;
+        if (beside != null && beside != this) {
+            // The press was in the bounds of an Activity window beside this one.
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                mTouchTarget = null;
+            }
+            return beside.dispatchTouch(event);
+        }
+        final long start = FrameStats.ENABLED ? System.nanoTime() : 0;
         if (action == MotionEvent.ACTION_DOWN) {
             ensureTouchMode(true);
             mUnbufferedGesture = false;
@@ -1193,6 +1262,29 @@ public final class ViewRoot extends android.view.ViewRootImpl {
     }
 
     /**
+     * Where a press at {@code x}, {@code y} (window px) goes, for embedded Activity windows
+     * (Activity Embedding): this root when it fills the task window, is no Activity window or
+     * has the point in its bounds; else the root drawn under it whose bounds have it. Null
+     * when none of them is embedded.
+     */
+    private ViewRoot embeddedTarget(float x, float y) {
+        if (mParams != null) {
+            return null;
+        }
+        boolean embedded = false;
+        for (ViewRoot r = this; r != null; r = r.mUnderlay) {
+            if (r.mEmbeddedBounds == null) {
+                return embedded ? r : null;
+            }
+            embedded = true;
+            if (r.mEmbeddedBounds.contains((int) x, (int) y)) {
+                return r;
+            }
+        }
+        return this;
+    }
+
+    /**
      * Whether motions from {@code source} go to the window as they arrive instead of in one
      * batch per frame: a view asked for it for the current gesture or for the source
      * ({@code View.requestUnbufferedDispatch}).
@@ -1208,6 +1300,11 @@ public final class ViewRoot extends android.view.ViewRootImpl {
     public boolean dispatchGenericMotion(MotionEvent event) {
         if (!mAdded || mFirst) {
             return false;
+        }
+        final ViewRoot beside = event.isFromSource(android.view.InputDevice.SOURCE_CLASS_POINTER)
+                ? embeddedTarget(event.getX(), event.getY()) : null;
+        if (beside != null && beside != this) {
+            return beside.dispatchGenericMotion(event);
         }
         final long start = FrameStats.ENABLED ? System.nanoTime() : 0;
         event.offsetLocation(-mFrameLeft, -mFrameTop);

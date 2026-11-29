@@ -92,6 +92,8 @@ pub enum Event {
     Back { window: WindowId },
     /// The size menu's App info: open the app's page in the Hub.
     AppInfo { window: WindowId },
+    /// The size menu's Foldable preview: `posture` 0 off, 1 flat, 2 half-opened (`fold`).
+    Fold { window: WindowId, posture: u8 },
 }
 
 impl Event {
@@ -110,7 +112,8 @@ impl Event {
             | Event::Visibility { window, .. }
             | Event::TextInput { window, .. }
             | Event::Back { window }
-            | Event::AppInfo { window } => Some(window),
+            | Event::AppInfo { window }
+            | Event::Fold { window, .. } => Some(window),
             Event::Outputs
             | Event::Selection
             | Event::RepeatInfo { .. }
