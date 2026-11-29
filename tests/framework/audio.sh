@@ -95,7 +95,7 @@ D/Audio: idle stop returned error=-38,0 completed released IllegalStateException
 D/Audio: retriever ogg=500/Droiduin Sine wav=500/null
 D/Audio: ringer sticky=2 heard=2i,1 both=true mode=2
 D/Audio: volume low=2 back=5 focus=1
-D/Audio: platform drm=unsupported,false effect=created dpBands=4 metricsId=16 recorder=$recorder muxer=$muxer camcorder=false route=2,1 offload=ISE fast=IAE speed=1.0 mute=true,false vibrate=false profiles=2
+D/Audio: platform drm=unsupported,false effect=created dpBands=4 metricsId=16 recorder=$recorder muxer=$muxer camcorder=true route=2,1 offload=ISE fast=IAE speed=1.0 mute=true,false vibrate=false profiles=2
 D/Audio: record minBuffer ok=true bad=-2 state=1 recState=1 routed=15 inputs=1:15 session>0=true feature=true
 D/Audio: record read=8000 paced=true zeros=true nonblocking<buffer=true recState=3 timestamp=0 tsFrames=true floatRead=-3 badMode=-2
 D/Audio: record configs active=1 source=1 silenced=true own=true rate=16000 callback=0 afterStop=0,null
