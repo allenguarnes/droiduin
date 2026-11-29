@@ -84,6 +84,7 @@ public final class ContextImpl extends Context {
                 try {
                     mResources = droiduin.res.AppResources.load(mApkPath, mFrameworkResPath,
                             mMetrics);
+                    android.app.ResourcesManager.getInstance().addResources(mResources);
                 } catch (java.io.IOException e) {
                     throw new IllegalStateException("loading resources of " + mApkPath, e);
                 }
@@ -140,6 +141,7 @@ public final class ContextImpl extends Context {
                     throw new IllegalStateException("loading resources of " + mApkPath, e);
                 }
                 mVariants.put(new android.content.res.Configuration(config), r);
+                android.app.ResourcesManager.getInstance().addResources(r);
             }
             return r;
         }

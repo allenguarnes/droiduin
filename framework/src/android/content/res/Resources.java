@@ -22,15 +22,12 @@ public class Resources {
      * #getClassLoader}). Apps (Instagram) set it by reflection; null until then.
      */
     private ClassLoader mClassLoader;
-    private final AssetManager mAssets;
-    private final DisplayMetrics mMetrics = new DisplayMetrics();
-    private final Configuration mConfiguration = new Configuration();
+    /** AOSP's hidden field: assets, metrics, configuration and caches, maybe shared. */
+    private ResourcesImpl mResourcesImpl;
     private TypedValue mTmpValue = new TypedValue();
-
-    /** Drawable states by theme key ("" for theme-independent) then id << 32 | density. */
-    private final java.util.HashMap<String, java.util.HashMap<Long,
-            java.lang.ref.WeakReference<android.graphics.drawable.Drawable.ConstantState>>>
-            mDrawableCache = new java.util.HashMap<>();
+    /** The themes created from this Resources, rebased when its impl changes. */
+    private final java.util.ArrayList<java.lang.ref.WeakReference<Theme>> mThemeRefs =
+            new java.util.ArrayList<>();
 
     /** Recycled TypedArrays (AOSP keeps a SynchronizedPool of 5). */
     private final TypedArray[] mTypedArrayPool = new TypedArray[5];
@@ -101,7 +98,7 @@ public class Resources {
             throws NotFoundException {
         if (id != 0 && file.endsWith(".xml")) {
             try {
-                return mAssets.openXml(assetCookie, file, id);
+                return mResourcesImpl.mAssets.openXml(assetCookie, file, id);
             } catch (Exception e) {
                 throw new NotFoundException("File " + file + " from xml type " + type
                         + " resource ID #0x" + Integer.toHexString(id), e);
@@ -160,10 +157,11 @@ public class Resources {
         // actual device density. Drawables that have undefined density or no density don't
         // need to be handled here.
         if (density > 0 && value.density > 0 && value.density != TypedValue.DENSITY_NONE) {
+            final int displayDensity = mResourcesImpl.getDisplayMetrics().densityDpi;
             if (value.density == density) {
-                value.density = mMetrics.densityDpi;
+                value.density = displayDensity;
             } else {
-                value.density = (value.density * mMetrics.densityDpi) / density;
+                value.density = (value.density * displayDensity) / density;
             }
         }
         final String file = value.string.toString();
@@ -171,7 +169,7 @@ public class Resources {
         final String themeKey = xml && theme != null ? theme.key() : "";
         final long key = (long) id << 32 | (density & 0xFFFFFFFFL);
         if (id != 0) {
-            android.graphics.drawable.Drawable.ConstantState cs = cachedDrawable(themeKey, key);
+            android.graphics.drawable.Drawable.ConstantState cs = mResourcesImpl.cachedDrawable(themeKey, key);
             if (cs != null) {
                 return cs.newDrawable(this, theme);
             }
@@ -200,48 +198,20 @@ public class Resources {
         }
         final android.graphics.drawable.Drawable.ConstantState cs = dr.getConstantState();
         if (id != 0 && cs != null) {
-            synchronized (mDrawableCache) {
-                java.util.HashMap<Long, java.lang.ref.WeakReference<
-                        android.graphics.drawable.Drawable.ConstantState>> m =
-                        mDrawableCache.get(themeKey);
-                if (m == null) {
-                    m = new java.util.HashMap<>();
-                    mDrawableCache.put(themeKey, m);
-                }
-                m.put(key, new java.lang.ref.WeakReference<>(cs));
-            }
+            mResourcesImpl.cacheDrawable(themeKey, key, cs);
         }
         return dr;
     }
 
-    private android.graphics.drawable.Drawable.ConstantState cachedDrawable(String themeKey,
-            long key) {
-        synchronized (mDrawableCache) {
-            java.util.HashMap<Long, java.lang.ref.WeakReference<
-                    android.graphics.drawable.Drawable.ConstantState>> m =
-                    mDrawableCache.get(themeKey);
-            if (m == null) {
-                return null;
-            }
-            java.lang.ref.WeakReference<android.graphics.drawable.Drawable.ConstantState> ref =
-                    m.get(key);
-            android.graphics.drawable.Drawable.ConstantState cs = ref != null ? ref.get() : null;
-            if (ref != null && cs == null) {
-                m.remove(key);
-            }
-            return cs;
-        }
-    }
-
     private String nameOf(int id) {
-        String name = id != 0 ? mAssets.getResourceName(id, 0) : null;
+        String name = id != 0 ? mResourcesImpl.mAssets.getResourceName(id, 0) : null;
         return name != null ? name : "?";
     }
 
     /** A bitmap or nine-patch drawable from image file {@code file}. */
     private android.graphics.drawable.Drawable decodeImageDrawable(TypedValue value, int id,
             String file) {
-        final int target = mMetrics.densityDpi;
+        final int target = mResourcesImpl.getDisplayMetrics().densityDpi;
         final int inDensity = value.density == TypedValue.DENSITY_DEFAULT
                 ? android.util.DisplayMetrics.DENSITY_DEFAULT
                 : value.density == TypedValue.DENSITY_NONE ? 0 : value.density;
@@ -275,7 +245,8 @@ public class Resources {
         final String file = value.string.toString();
         long h;
         try {
-            h = mAssets.decodeImage(value.assetCookie, file, inDensity, targetDensity, outInfo);
+            h = mResourcesImpl.mAssets.decodeImage(value.assetCookie, file, inDensity,
+                    targetDensity, outInfo);
         } catch (java.io.IOException e) {
             NotFoundException rnf = new NotFoundException("File " + file
                     + " from drawable resource ID #0x" + Integer.toHexString(id));
@@ -319,7 +290,8 @@ public class Resources {
                 t = loadFontFamily(file, id, value.assetCookie);
             } else {
                 byte[] data;
-                try (java.io.InputStream in = mAssets.openNonAsset(value.assetCookie, file)) {
+                try (java.io.InputStream in =
+                        mResourcesImpl.mAssets.openNonAsset(value.assetCookie, file)) {
                     data = in.readAllBytes();
                 }
                 t = android.graphics.Typeface.fromFontData(data, 0, null, -1, -1);
@@ -397,11 +369,9 @@ public class Resources {
         return absent;
     }
     @Deprecated public Resources(android.content.res.AssetManager p0, android.util.DisplayMetrics p1, android.content.res.Configuration p2) {
-        mAssets = p0;
-        mMetrics.setToDefaults();
         // Not the overridable updateConfiguration: as on Android, a subclass's override must
         // not run before its own fields are initialized.
-        applyConfiguration(p2, p1);
+        mResourcesImpl = new ResourcesImpl(p0, p1, p2);
     }
     /**
      * As AOSP: appends the loaders not added yet; their values take precedence over the APKs'.
@@ -410,7 +380,8 @@ public class Resources {
      */
     public void addLoaders(android.content.res.loader.ResourcesLoader... p0) {
         synchronized (mLoaderLock) {
-            java.util.List<android.content.res.loader.ResourcesLoader> old = mAssets.getLoaders();
+            java.util.List<android.content.res.loader.ResourcesLoader> old =
+                    mResourcesImpl.mAssets.getLoaders();
             java.util.ArrayList<android.content.res.loader.ResourcesLoader> next =
                     new java.util.ArrayList<>(old);
             for (android.content.res.loader.ResourcesLoader loader : p0) {
@@ -435,7 +406,7 @@ public class Resources {
     @droiduin.Internal
     public void addLoadersOf(Resources source) {
         java.util.List<android.content.res.loader.ResourcesLoader> loaders =
-                source.mAssets.getLoaders();
+                source.mResourcesImpl.mAssets.getLoaders();
         if (!loaders.isEmpty()) {
             addLoaders(loaders.toArray(new android.content.res.loader.ResourcesLoader[0]));
         }
@@ -448,15 +419,13 @@ public class Resources {
 
     private void reapplyLoaders(android.content.res.loader.ResourcesLoader loader) {
         synchronized (mLoaderLock) {
-            loadersChanged(mAssets.getLoaders());
+            loadersChanged(mResourcesImpl.mAssets.getLoaders());
         }
     }
 
     private void loadersChanged(java.util.List<android.content.res.loader.ResourcesLoader> loaders) {
-        mAssets.setLoaders(loaders);
-        synchronized (mDrawableCache) {
-            mDrawableCache.clear();
-        }
+        mResourcesImpl.mAssets.setLoaders(loaders);
+        mResourcesImpl.clearDrawableCache();
     }
     public final void finishPreloading() {
         throw new droiduin.NotImplemented("android.content.res.Resources#finishPreloading()");
@@ -468,7 +437,7 @@ public class Resources {
         return loadXmlResourceParser(p0, "anim");
     }
     public final android.content.res.AssetManager getAssets() {
-        return mAssets;
+        return mResourcesImpl.mAssets;
     }
     public static int getAttributeSetSourceResId(android.util.AttributeSet p0) {
         if (p0 == null || !(p0 instanceof XmlBlock.Parser)) {
@@ -520,14 +489,15 @@ public class Resources {
         }
     }
     public android.content.res.Configuration getConfiguration() {
-        return mConfiguration;
+        return mResourcesImpl.getConfiguration();
     }
     public float getDimension(int p0) throws android.content.res.Resources.NotFoundException {
         final TypedValue value = obtainTempTypedValue();
         try {
             getValue(p0, value, true);
             if (value.type == TypedValue.TYPE_DIMENSION) {
-                return TypedValue.complexToDimension(value.data, mMetrics);
+                return TypedValue.complexToDimension(value.data,
+                        mResourcesImpl.getDisplayMetrics());
             }
             throw notValid(p0, value);
         } finally {
@@ -539,7 +509,8 @@ public class Resources {
         try {
             getValue(p0, value, true);
             if (value.type == TypedValue.TYPE_DIMENSION) {
-                return TypedValue.complexToDimensionPixelOffset(value.data, mMetrics);
+                return TypedValue.complexToDimensionPixelOffset(value.data,
+                        mResourcesImpl.getDisplayMetrics());
             }
             throw notValid(p0, value);
         } finally {
@@ -551,7 +522,8 @@ public class Resources {
         try {
             getValue(p0, value, true);
             if (value.type == TypedValue.TYPE_DIMENSION) {
-                return TypedValue.complexToDimensionPixelSize(value.data, mMetrics);
+                return TypedValue.complexToDimensionPixelSize(value.data,
+                        mResourcesImpl.getDisplayMetrics());
             }
             throw notValid(p0, value);
         } finally {
@@ -559,7 +531,7 @@ public class Resources {
         }
     }
     public android.util.DisplayMetrics getDisplayMetrics() {
-        return mMetrics;
+        return mResourcesImpl.getDisplayMetrics();
     }
     @Deprecated public android.graphics.drawable.Drawable getDrawable(int p0) throws android.content.res.Resources.NotFoundException {
         return getDrawable(p0, null);
@@ -643,7 +615,7 @@ public class Resources {
         if (pkg == null || pkg.isEmpty() || type == null || type.isEmpty()) {
             return 0;
         }
-        return mAssets.getResourceIdentifier(pkg + ":" + type + "/" + name);
+        return mResourcesImpl.mAssets.getResourceIdentifier(pkg + ":" + type + "/" + name);
     }
     public int[] getIntArray(int p0) throws android.content.res.Resources.NotFoundException {
         final TypedArray a = obtainTypedArray(p0);
@@ -714,7 +686,7 @@ public class Resources {
     private CharSequence getBagText(int id, int key) {
         final TypedValue value = obtainTempTypedValue();
         try {
-            if (mAssets.getResourceBagValue(id, key, value)) {
+            if (mResourcesImpl.mAssets.getResourceBagValue(id, key, value)) {
                 return value.type == TypedValue.TYPE_STRING ? value.string
                         : value.coerceToString();
             }
@@ -725,26 +697,26 @@ public class Resources {
     }
 
     private java.util.Locale configLocale() {
-        final java.util.Locale locale = mConfiguration.locale;
+        final java.util.Locale locale = mResourcesImpl.getConfiguration().locale;
         return locale != null ? locale : java.util.Locale.getDefault();
     }
     public String getResourceEntryName(int p0) throws android.content.res.Resources.NotFoundException {
-        String str = mAssets.getResourceName(p0, 3);
+        String str = mResourcesImpl.mAssets.getResourceName(p0, 3);
         if (str != null) return str;
         throw new NotFoundException("Unable to find resource ID #0x" + Integer.toHexString(p0));
     }
     public String getResourceName(int p0) throws android.content.res.Resources.NotFoundException {
-        String str = mAssets.getResourceName(p0, 0);
+        String str = mResourcesImpl.mAssets.getResourceName(p0, 0);
         if (str != null) return str;
         throw new NotFoundException("Unable to find resource ID #0x" + Integer.toHexString(p0));
     }
     public String getResourcePackageName(int p0) throws android.content.res.Resources.NotFoundException {
-        String str = mAssets.getResourceName(p0, 1);
+        String str = mResourcesImpl.mAssets.getResourceName(p0, 1);
         if (str != null) return str;
         throw new NotFoundException("Unable to find resource ID #0x" + Integer.toHexString(p0));
     }
     public String getResourceTypeName(int p0) throws android.content.res.Resources.NotFoundException {
-        String str = mAssets.getResourceName(p0, 2);
+        String str = mResourcesImpl.mAssets.getResourceName(p0, 2);
         if (str != null) return str;
         throw new NotFoundException("Unable to find resource ID #0x" + Integer.toHexString(p0));
     }
@@ -811,7 +783,7 @@ public class Resources {
     public CharSequence getText(int p0) throws android.content.res.Resources.NotFoundException {
         final TypedValue value = obtainTempTypedValue();
         try {
-            if (mAssets.getResourceValue(p0, value, true)) {
+            if (mResourcesImpl.mAssets.getResourceValue(p0, value, true)) {
                 CharSequence res = value.type == TypedValue.TYPE_STRING
                         ? value.string : value.coerceToString();
                 if (res != null) {
@@ -826,7 +798,7 @@ public class Resources {
     public CharSequence getText(int p0, CharSequence p1) {
         final TypedValue value = obtainTempTypedValue();
         try {
-            if (p0 != 0 && mAssets.getResourceValue(p0, value, true)) {
+            if (p0 != 0 && mResourcesImpl.mAssets.getResourceValue(p0, value, true)) {
                 CharSequence res = value.type == TypedValue.TYPE_STRING
                         ? value.string : value.coerceToString();
                 if (res != null) {
@@ -851,7 +823,7 @@ public class Resources {
         }
     }
     public void getValue(int p0, android.util.TypedValue p1, boolean p2) throws android.content.res.Resources.NotFoundException {
-        if (!mAssets.getResourceValue(p0, p1, p2)) {
+        if (!mResourcesImpl.mAssets.getResourceValue(p0, p1, p2)) {
             throw new NotFoundException("Resource ID #0x" + Integer.toHexString(p0));
         }
     }
@@ -865,7 +837,7 @@ public class Resources {
     }
     public void getValueForDensity(int p0, int p1, android.util.TypedValue p2, boolean p3) throws android.content.res.Resources.NotFoundException {
         // As AOSP ResourcesImpl: the variant a screen of density p1 would pick.
-        if (!mAssets.getResourceValue(p0, p1, p2, p3)) {
+        if (!mResourcesImpl.mAssets.getResourceValue(p0, p1, p2, p3)) {
             throw new NotFoundException("Resource ID #0x" + Integer.toHexString(p0));
         }
     }
@@ -873,18 +845,22 @@ public class Resources {
         return loadXmlResourceParser(p0, "xml");
     }
     public final android.content.res.Resources.Theme newTheme() {
-        return new Theme();
+        Theme theme = new Theme();
+        synchronized (mThemeRefs) {
+            mThemeRefs.add(new java.lang.ref.WeakReference<>(theme));
+        }
+        return theme;
     }
     public android.content.res.TypedArray obtainAttributes(android.util.AttributeSet p0, int[] p1) {
         final int len = p1.length;
         final TypedArray array = TypedArray.obtain(this, len);
         final XmlBlock.Parser parser = (XmlBlock.Parser) p0;
-        mAssets.retrieveAttributes(parser, p1, array.mData, array.mIndices);
+        mResourcesImpl.mAssets.retrieveAttributes(parser, p1, array.mData, array.mIndices);
         array.mXml = parser;
         return array;
     }
     public android.content.res.TypedArray obtainTypedArray(int p0) throws android.content.res.Resources.NotFoundException {
-        final int[] rows = mAssets.getResourceArray(p0);
+        final int[] rows = mResourcesImpl.mAssets.getResourceArray(p0);
         if (rows == null) {
             throw new NotFoundException("Array resource ID #0x" + Integer.toHexString(p0));
         }
@@ -904,7 +880,7 @@ public class Resources {
     public java.io.InputStream openRawResource(int p0, android.util.TypedValue p1) throws android.content.res.Resources.NotFoundException {
         String file = rawFile(p0, p1);
         try {
-            return mAssets.openNonAsset(p1.assetCookie, file);
+            return mResourcesImpl.mAssets.openNonAsset(p1.assetCookie, file);
         } catch (java.io.IOException e) {
             throw new NotFoundException("File " + file + " from resource ID #0x"
                     + Integer.toHexString(p0), e);
@@ -915,7 +891,7 @@ public class Resources {
         try {
             String file = rawFile(p0, value);
             try {
-                return mAssets.openNonAssetFd(value.assetCookie, file);
+                return mResourcesImpl.mAssets.openNonAssetFd(value.assetCookie, file);
             } catch (java.io.IOException e) {
                 throw new NotFoundException("File " + file + " from resource ID #0x"
                         + Integer.toHexString(p0), e);
@@ -994,7 +970,8 @@ public class Resources {
     }
     public void removeLoaders(android.content.res.loader.ResourcesLoader... p0) {
         synchronized (mLoaderLock) {
-            java.util.List<android.content.res.loader.ResourcesLoader> old = mAssets.getLoaders();
+            java.util.List<android.content.res.loader.ResourcesLoader> old =
+                    mResourcesImpl.mAssets.getLoaders();
             java.util.ArrayList<android.content.res.loader.ResourcesLoader> next =
                     new java.util.ArrayList<>(old);
             java.util.List<android.content.res.loader.ResourcesLoader> removed =
@@ -1012,7 +989,7 @@ public class Resources {
         }
     }
     @Deprecated public void updateConfiguration(android.content.res.Configuration p0, android.util.DisplayMetrics p1) {
-        applyConfiguration(p0, p1);
+        mResourcesImpl.updateConfiguration(p0, p1);
     }
 
     /**
@@ -1024,41 +1001,31 @@ public class Resources {
         return mClassLoader;
     }
 
+    /** AOSP's hidden accessor: the implementation this Resources reads from. */
+    @droiduin.Internal
+    public ResourcesImpl getImpl() {
+        return mResourcesImpl;
+    }
+
     /**
-     * As AOSP ResourcesImpl.updateConfiguration: {@code p0}'s defined fields are merged in
-     * ({@code updateFrom}), so a partial configuration (an app's {@code new Configuration()}
-     * with only a locale) keeps night mode, font scale and the screen's fields. Of several
-     * locales, resources use the first one the app has resources for (English counting as
-     * supported), which then heads the configuration's list.
+     * AOSP's hidden setter: this Resources reads from {@code impl} from now on (apps share
+     * another Resources' impl so it follows that one's configuration). Themes created from
+     * this Resources are rebased onto the new impl's assets, as AOSP rebases its ThemeImpls.
      */
-    private void applyConfiguration(Configuration p0, android.util.DisplayMetrics p1) {
-        synchronized (mLock) {
-            if (p0 != null) {
-                mConfiguration.updateFrom(p0);
-                if (mConfiguration.getLocales().isEmpty()) {
-                    mConfiguration.setLocales(android.os.LocaleList.getDefault());
+    @droiduin.Internal
+    public void setImpl(ResourcesImpl impl) {
+        if (impl == mResourcesImpl) {
+            return;
+        }
+        synchronized (mThemeRefs) {
+            mResourcesImpl = impl;
+            for (int i = mThemeRefs.size() - 1; i >= 0; i--) {
+                Theme theme = mThemeRefs.get(i).get();
+                if (theme == null) {
+                    mThemeRefs.remove(i);
+                } else {
+                    theme.rebase(impl);
                 }
-            }
-            android.os.LocaleList locales = mConfiguration.getLocales();
-            if (!locales.equals(mSelectedFor)) {
-                mSelectedLocale = selectLocale(locales);
-                mSelectedFor = mConfiguration.getLocales();
-            }
-            if (p1 != null) {
-                mMetrics.setTo(p1);
-            }
-            if (mConfiguration.densityDpi != Configuration.DENSITY_DPI_UNDEFINED) {
-                mMetrics.densityDpi = mConfiguration.densityDpi;
-                mMetrics.density = mConfiguration.densityDpi * DisplayMetrics.DENSITY_DEFAULT_SCALE;
-            }
-            mMetrics.scaledDensity = mMetrics.density
-                    * (mConfiguration.fontScale != 0 ? mConfiguration.fontScale : 1.0f);
-            mMetrics.fontScaleConverter =
-                    FontScaleConverterFactory.forScale(mConfiguration.fontScale);
-            mAssets.setConfiguration(mConfiguration, mMetrics, mSelectedLocale);
-            android.graphics.Bitmap.setDefaultDensity(mMetrics.densityDpi);
-            synchronized (mDrawableCache) {
-                mDrawableCache.clear();
             }
         }
     }
@@ -1094,85 +1061,6 @@ public class Resources {
         return deviceDefault;
     }
 
-    /** The locale list {@link #mSelectedLocale} was picked from (after the pick). */
-    private android.os.LocaleList mSelectedFor;
-    /** The language tag resources are matched against ({@link #selectLocale}). */
-    private String mSelectedLocale;
-
-    /**
-     * As AOSP ResourcesImpl.updateConfiguration: the tag of the first of {@code locales} the
-     * app's resources (else framework-res's) support, English counting as supported; with one
-     * locale, that one. Moves the pick to the head of the configuration's locales.
-     */
-    private String selectLocale(android.os.LocaleList locales) {
-        if (locales.size() > 1) {
-            String[] availableLocales = mAssets.getNonSystemLocales();
-            if (android.os.LocaleList.isPseudoLocalesOnly(availableLocales)) {
-                // No app defined locales, so grab the system locales.
-                availableLocales = mAssets.getLocales();
-                if (android.os.LocaleList.isPseudoLocalesOnly(availableLocales)) {
-                    availableLocales = null;
-                }
-            }
-            if (availableLocales != null) {
-                final java.util.Locale bestLocale =
-                        locales.getFirstMatchWithEnglishSupported(availableLocales);
-                if (bestLocale != null) {
-                    if (!bestLocale.equals(locales.get(0))) {
-                        mConfiguration.setLocales(new android.os.LocaleList(bestLocale, locales));
-                    }
-                    return adjustLanguageTag(bestLocale.toLanguageTag());
-                }
-            }
-        }
-        return adjustLanguageTag(locales.get(0).toLanguageTag());
-    }
-
-    /**
-     * {@code Locale.toLanguageTag} will transform the obsolete (and deprecated)
-     * language codes "in", "ji" and "iw" to "id", "yi" and "he" respectively.
-     *
-     * All released versions of android prior to "L" used the deprecated language
-     * tags, so we will need to support them for backwards compatibility.
-     *
-     * Note that this conversion needs to take place *after* the call to
-     * {@code toLanguageTag} because that will convert all the deprecated codes to
-     * the new ones, even if they're set manually.
-     */
-    // From AOSP frameworks/base/core/java/android/content/res/ResourcesImpl.java
-    static String adjustLanguageTag(String languageTag) {
-        final int separator = languageTag.indexOf('-');
-        final String language;
-        final String remainder;
-
-        if (separator == -1) {
-            language = languageTag;
-            remainder = "";
-        } else {
-            language = languageTag.substring(0, separator);
-            remainder = languageTag.substring(separator);
-        }
-
-        // No need to convert to lower cases because the language in the return value of
-        // Locale.toLanguageTag has been lower-cased.
-        final String adjustedLanguage;
-        switch(language) {
-            case "id":
-                adjustedLanguage = "in";
-                break;
-            case "yi":
-                adjustedLanguage = "ji";
-                break;
-            case "he":
-                adjustedLanguage = "iw";
-                break;
-            default:
-                adjustedLanguage = language;
-                break;
-        }
-        return adjustedLanguage + remainder;
-    }
-
     public static class NotFoundException extends java.lang.RuntimeException {
         public NotFoundException() {
         }
@@ -1184,8 +1072,10 @@ public class Resources {
         }
     }
     public final class Theme {
-        /** Native theme handle. */
+        /** Native theme handle, of {@link #mAssets}. */
         private long mTheme;
+        /** The assets the native theme belongs to (AOSP ThemeImpl.mAssets). */
+        private AssetManager mAssets;
         private final Object mLock = new Object();
         /** Applied styles as [resId, force] pairs, for toString and equality. */
         private int[] mStyles = new int[0];
@@ -1193,7 +1083,27 @@ public class Resources {
         private String mKey;
 
         Theme() {
+            mAssets = mResourcesImpl.mAssets;
             mTheme = mAssets.newTheme();
+        }
+
+        /**
+         * Moves this theme onto {@code impl}'s assets, replaying its styles (AOSP's hidden
+         * {@code rebase(ResourcesImpl)}); nothing to do when the assets are the same.
+         */
+        void rebase(ResourcesImpl impl) {
+            synchronized (mLock) {
+                if (impl.mAssets == mAssets) {
+                    return;
+                }
+                long old = mTheme;
+                mAssets = impl.mAssets;
+                mTheme = mAssets.newTheme();
+                for (int i = 0; i < mStyles.length; i += 2) {
+                    AssetManager.nativeThemeApplyStyle(mTheme, mStyles[i], mStyles[i + 1] != 0);
+                }
+                AssetManager.nativeThemeDestroy(old);
+            }
         }
 
         public void applyStyle(int p0, boolean p1) {
