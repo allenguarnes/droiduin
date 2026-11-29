@@ -554,15 +554,12 @@ mod tests {
             resolv_conf(None),
             "# Droiduin's DNS resolver\nnameserver 127.0.0.53\n"
         );
-        let vpn = Config::parse(
-            [
-                "address 10.9.0.2/32",
-                "dns 10.9.9.53",
-                "search vpn.test",
-                "search corp.test",
-            ]
-            .into_iter(),
-        )
+        let vpn = Config::parse([
+            "address 10.9.0.2/32",
+            "dns 10.9.9.53",
+            "search vpn.test",
+            "search corp.test",
+        ])
         .unwrap();
         assert!(resolv_conf(Some(&vpn)).ends_with("search vpn.test corp.test\n"));
         let servers = host_servers(
