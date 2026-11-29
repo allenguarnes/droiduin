@@ -60,6 +60,9 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/droiduin/autofill/FillWindow.java   frameworks/base services/autofill/java/com/android/server/autofill/ui/FillUi.java (adapted)
   framework/src/droiduin/autofill/SaveWindow.java   frameworks/base services/autofill/java/com/android/server/autofill/ui/SaveUi.java (adapted)
   framework/src/android/content/res/ResourcesImpl.java  frameworks/base core/java/android/content/res/ResourcesImpl.java
+  framework/src/android/app/slice/{Slice,SliceItem,SliceSpec}.java  frameworks/base core/java/android/app/slice/
+  framework/src/android/service/credentials/{Action,BeginCreateCredentialRequest,BeginCreateCredentialResponse,BeginGetCredentialOption,BeginGetCredentialRequest,BeginGetCredentialResponse,CallingAppInfo,ClearCredentialStateRequest,CreateCredentialRequest,CreateEntry,CredentialEntry,GetCredentialRequest,RemoteEntry}.java  frameworks/base core/java/android/service/credentials/
+  framework/src/android/credentials/{ClearCredentialStateException,ClearCredentialStateRequest,CredentialDescription,RegisterCredentialDescriptionRequest,UnregisterCredentialDescriptionRequest}.java  frameworks/base core/java/android/credentials/
   framework/src/android/location/provider/ProviderProperties.java  frameworks/base location/java/android/location/provider/ProviderProperties.java
   framework/src/android/hardware/camera2/CameraCharacteristics.java  frameworks/base core/java/android/hardware/camera2/CameraCharacteristics.java (keys)
   framework/src/android/hardware/camera2/CaptureRequest.java  frameworks/base core/java/android/hardware/camera2/CaptureRequest.java (keys)
