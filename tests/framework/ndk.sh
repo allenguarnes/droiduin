@@ -49,8 +49,10 @@
 # exception raised with no handler), the error for a
 # missing library, JNI 21's IsVirtualThread, a native exit handler (run on an attached thread at System.exit, not after
 # SIGTERM), a native fault in the JVM's code reported by the JVM (summary in the log, error file), and libndkexec.so (a bionic executable shipped as a library) started with
-# ProcessBuilder (droiduin.runtime.ProcessLauncher runs it through exec-native). Then
-# droiduin exec-native runs it directly from the app's library directory. Then two
+# ProcessBuilder (droiduin.runtime.ProcessLauncher runs it through exec-native) with the
+# folder of a library it needs (unzipped from the APK's assets) in LD_LIBRARY_PATH, which
+# neither the host's loader nor the program sees under that name. Then droiduin exec-native
+# runs it directly from the app's library directory, the folder in DROIDUIN_LD_LIBRARY_PATH. Then two
 # SurfaceViews: one filled through ANativeWindow_lock (its center probed), one cleared through the shim's libEGL + GLES 2 (read back). Finally the same app
 # runs live in a headless cage (tools/wl-inject, 420x900, density 1) and both surfaces are
 # checked on screen. Then the app's android.app.NativeActivity (jni/native_app.c with
@@ -63,6 +65,8 @@
 # (--renderer gles2); skipped without a render node, Vulkan headers, a GPU cage or a Vulkan
 # device that presents. Prints the load, AndroidBitmap and 1080p AHardwareBuffer lock timings.
 set -eu
+# The exec-native lines expect the runtime started without one.
+unset LD_LIBRARY_PATH
 cd "$(dirname "$0")/../.."
 # Installs never reach the user's ~/.local/share; keep the gate's own target/ dir.
 case ${XDG_DATA_HOME:-} in "$PWD"/target/*) ;; *) export XDG_DATA_HOME="$PWD/target/framework-tests/xdg" ;; esac
@@ -115,7 +119,7 @@ D/Ndk: stderr pipe got [stderr text]
 D/Ndk: go tls found 1 thread 1
 D/Ndk: unwind backtrace level3 level2 level1 raise 5 cleanup 1
 D/Ndk: missing true
-D/Ndk: process exec argc 3 pb args init 1 env pb status 7'
+D/Ndk: process exec argc 3 pb args init 1 env pb dep found ld unset status 7'
 window='D/Ndk: window 300x200 posted 3 center #c2185b'
 gl='D/Ndk: gl read #2e7d32 swapped 1 error 0x0'
 
@@ -191,8 +195,10 @@ fi
 # ---- a bionic executable from the app's native library directory ----
 exe=$root/data/data/com.example.ndk/lib/libndkexec.so
 status=0
-out=$(NDK_EXEC=yes target/debug/droiduin exec-native "$exe" one two 2>&1) || status=$?
-if [ "$out" != "exec argc 3 one two init 1 env yes" ] || [ "$status" != 7 ]; then
+ldpath=$root/data/data/com.example.ndk/files/ldpath
+out=$(NDK_EXEC=yes DROIDUIN_LD_LIBRARY_PATH=/nowhere::$ldpath target/debug/droiduin exec-native \
+    "$exe" one two 2>&1) || status=$?
+if [ "$out" != "exec argc 3 one two init 1 env yes dep found ld unset" ] || [ "$status" != 7 ]; then
     echo "FAIL: exec-native: status $status, output: $out" >&2
     exit 1
 fi

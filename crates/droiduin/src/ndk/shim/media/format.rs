@@ -123,7 +123,7 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum Value {
+pub(super) enum Value {
     Int32(i32),
     Int64(i64),
     Float(f32),
@@ -141,14 +141,14 @@ pub(super) struct Format {
 }
 
 impl Format {
-    fn get(&self, key: &CStr) -> Option<&Value> {
+    pub(super) fn get(&self, key: &CStr) -> Option<&Value> {
         self.entries
             .iter()
             .find(|(k, _)| k.as_c_str() == key)
             .map(|(_, v)| v)
     }
 
-    fn set(&mut self, key: &CStr, value: Value) {
+    pub(super) fn set(&mut self, key: &CStr, value: Value) {
         match self.entries.iter_mut().find(|(k, _)| k.as_c_str() == key) {
             Some(e) => e.1 = value,
             None => self.entries.push((key.to_owned(), value)),

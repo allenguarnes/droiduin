@@ -121,11 +121,11 @@ struct Async {
 
 /// `AMediaCodecBufferInfo`.
 #[repr(C)]
-struct BufferInfo {
-    offset: i32,
-    size: i32,
-    presentation_time_us: i64,
-    flags: u32,
+pub(super) struct BufferInfo {
+    pub(super) offset: i32,
+    pub(super) size: i32,
+    pub(super) presentation_time_us: i64,
+    pub(super) flags: u32,
 }
 
 /// Runs `f` with the calling thread's `JNIEnv` (attached permanently on first use) inside

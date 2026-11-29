@@ -16,7 +16,10 @@
 use std::{
     ffi::{CStr, CString},
     fs::File,
-    os::{fd::AsRawFd, unix::fs::FileExt},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{FileExt, MetadataExt},
+    },
     path::{Path, PathBuf},
     ptr,
     sync::OnceLock,
@@ -71,6 +74,9 @@ pub(crate) struct Library {
     pub deps: OnceLock<Vec<Scope>>,
     /// The `PT_TLS` module id ([`tls`]), 0 without one.
     pub tls_module: usize,
+    /// The file's device and inode and the ELF's offset in it: what bionic recognizes a
+    /// library loaded again by (`android_dlopen_ext` from a descriptor).
+    pub file_id: (u64, u64, u64),
 }
 
 // SAFETY: the raw addresses point into this library's own mapping, which is immutable once
@@ -108,15 +114,32 @@ impl Library {
     /// ([`Library::relocate`]), once its dependencies are mapped.
     pub fn map(path: &Path) -> Result<Library, String> {
         let file = File::open(path).map_err(|e| e.to_string())?;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        Self::map_file(&file, 0, path, name.unwrap_or_default())
+    }
+
+    /// Maps the ELF file at page-aligned `offset` in `file` (straight from the file, no copy),
+    /// known as `path` (for `dladdr`) and `file_name` (what `DT_NEEDED` entries match besides
+    /// its `DT_SONAME`).
+    pub fn map_file(
+        file: &File,
+        offset: u64,
+        path: &Path,
+        file_name: String,
+    ) -> Result<Library, String> {
+        if !offset.is_multiple_of(PAGE as u64) {
+            return Err(format!("file offset {offset} is not page-aligned"));
+        }
+        let meta = file.metadata().map_err(|e| e.to_string())?;
         let mut head = vec![0u8; size_of::<Ehdr>()];
-        file.read_exact_at(&mut head, 0)
+        file.read_exact_at(&mut head, offset)
             .map_err(|_| "too short for an ELF header")?;
         let eh: Ehdr = read(&head, 0).ok_or("too short for an ELF header")?;
         if eh.phoff > 1 << 20 {
             return Err("program headers too far into the file".into());
         }
         head.resize(eh.phoff as usize + eh.phnum as usize * size_of::<Phdr>(), 0);
-        file.read_exact_at(&mut head, 0)
+        file.read_exact_at(&mut head, offset)
             .map_err(|_| "program headers past the end of the file")?;
         let (eh, phdrs) = parse_headers(&head)?;
         let loads: Vec<&Phdr> = phdrs.iter().filter(|p| p.kind == PT_LOAD).collect();
@@ -156,15 +179,11 @@ impl Library {
             unsafe { libc::munmap(map_start as *mut _, map_len) };
         };
         for p in &loads {
-            if let Err(e) = map_segment(&file, p, bias) {
+            if let Err(e) = map_segment(file, offset, p, bias) {
                 unmap();
                 return Err(e);
             }
         }
-        let file_name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
         let mut lib = Library {
             path: path.to_owned(),
             c_path: CString::new(path.as_os_str().as_encoded_bytes()).unwrap_or_default(),
@@ -189,6 +208,7 @@ impl Library {
             android_rela: (0, 0),
             deps: OnceLock::new(),
             tls_module: 0,
+            file_id: (meta.dev(), meta.ino(), offset),
         };
         let tls = lib.phdrs.iter().find(|p| p.kind == PT_TLS).map(|p| {
             tls::register(
@@ -646,9 +666,9 @@ impl Library {
     }
 }
 
-/// Maps one `PT_LOAD` segment at `bias + vaddr`: the file part, then zeroed memory up to
-/// `memsz`.
-fn map_segment(file: &File, p: &Phdr, bias: usize) -> Result<(), String> {
+/// Maps one `PT_LOAD` segment of the ELF at `base` in `file` at `bias + vaddr`: the file
+/// part, then zeroed memory up to `memsz`.
+fn map_segment(file: &File, base: u64, p: &Phdr, bias: usize) -> Result<(), String> {
     let start = bias + p.vaddr as usize;
     let page = page_down(start);
     let file_end = start + p.filesz as usize;
@@ -669,7 +689,7 @@ fn map_segment(file: &File, p: &Phdr, bias: usize) -> Result<(), String> {
                 prot,
                 libc::MAP_PRIVATE | libc::MAP_FIXED,
                 file.as_raw_fd(),
-                off as libc::off_t,
+                (base + off as u64) as libc::off_t,
             )
         };
         if m == libc::MAP_FAILED {
