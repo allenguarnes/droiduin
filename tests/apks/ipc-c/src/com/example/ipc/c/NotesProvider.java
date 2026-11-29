@@ -2,6 +2,7 @@ package com.example.ipc.c;
 
 import android.content.ContentProvider;
 import android.content.ContentValues;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
@@ -61,9 +62,20 @@ public class NotesProvider extends ContentProvider {
         return "vnd.android.cursor.dir/vnd.example.note";
     }
 
-    /** "process": this process's token (its start time), to tell one run from the next. */
+    /**
+     * "process": this process's token (its start time), to tell one run from the next;
+     * "late": enables {@link LateProvider} (arg "1") or gives it its manifest state again.
+     */
     @Override
     public android.os.Bundle call(String method, String arg, android.os.Bundle extras) {
+        if ("late".equals(method)) {
+            getContext().getPackageManager().setComponentEnabledSetting(
+                    new android.content.ComponentName(getContext(), LateProvider.class),
+                    "1".equals(arg) ? PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                            : PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
+                    PackageManager.DONT_KILL_APP);
+            return null;
+        }
         if (!"process".equals(method)) {
             return null;
         }

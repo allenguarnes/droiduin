@@ -75,6 +75,9 @@ public final class AmClient {
     static final int VISIBILITY = 36;
     static final int MAY_START_ACTIVITY = 37;
     // 38 and 39: the account chooser's, the system's alone (crates/system/src/accounts.rs).
+    // 40: the "grant credentials" prompt's, the system's alone.
+    // Package restrictions (crates/system/src/component_states.rs).
+    static final int SET_COMPONENT_STATES = 41;
 
     // Its calls to an application thread...
     static final int SCHEDULE_START_SERVICE = 1;
@@ -508,6 +511,20 @@ public final class AmClient {
         p.writeInt(modeFlags);
         p.writeString(pkg);
         callInt(REVOKE_URI, p, 0);
+    }
+
+    /**
+     * Sets enabled states of the app's own components (class name to
+     * {@code COMPONENT_ENABLED_STATE_*}); whether droiduin-system stored them.
+     */
+    static boolean setComponentStates(java.util.Map<String, Integer> states) {
+        Parcel p = Parcel.obtain();
+        p.writeInt(states.size());
+        for (java.util.Map.Entry<String, Integer> e : states.entrySet()) {
+            p.writeString(e.getKey());
+            p.writeInt(e.getValue());
+        }
+        return callInt(SET_COMPONENT_STATES, p, RESULT_FAILED) == RESULT_OK;
     }
 
     /** Whether app uid {@code uid} holds {@code permission}, as the broker knows. */

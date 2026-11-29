@@ -15,8 +15,9 @@ use std::{collections::HashMap, fs, path::PathBuf, sync::OnceLock, time::SystemT
 use prefix::{Prefix, packages};
 use settings::{Grant, Group};
 use system::{
+    component_states::{self, States},
     domains::{self, Domains},
-    index::{Component, Index, Kind},
+    index::{Component, ENABLED, Index, Kind},
     intent::Intent,
     permissions::{self, Platform},
     visibility::{self, Viewer},
@@ -33,7 +34,13 @@ pub(crate) struct Package {
     pub installer: Option<String>,
     /// When it was last installed (`packages.list`).
     install_time_ms: u64,
+    /// Its component index, with the enabled states the app set
+    /// (`system::component_states`) applied.
     pub index: Index,
+    /// The manifest's `enabled` of each of `index`'s components, in its order.
+    manifest_enabled: Vec<bool>,
+    /// The enabled states the app set, by class name.
+    states: States,
     /// Its signing key (`system::permissions::signers`).
     signers: Vec<String>,
 }
@@ -48,14 +55,90 @@ impl Package {
     /// A package given whole (tests).
     #[cfg(test)]
     pub fn of(name: &str, uid: u32, index: Index, signers: &[&str]) -> Package {
-        Package {
-            name: name.into(),
+        Package::new(
+            name.into(),
             uid,
-            installer: None,
-            install_time_ms: 0,
+            None,
+            0,
             index,
-            signers: signers.iter().map(|s| s.to_string()).collect(),
+            States::new(),
+            signers.iter().map(|s| s.to_string()).collect(),
+        )
+    }
+
+    fn new(
+        name: String,
+        uid: u32,
+        installer: Option<String>,
+        install_time_ms: u64,
+        index: Index,
+        states: States,
+        signers: Vec<String>,
+    ) -> Package {
+        let manifest_enabled = index.components.iter().map(Component::enabled).collect();
+        let mut p = Package {
+            name,
+            uid,
+            installer,
+            install_time_ms,
+            index,
+            manifest_enabled,
+            states,
+            signers,
+        };
+        for i in 0..p.index.components.len() {
+            p.apply_state(i);
         }
+        p
+    }
+
+    /// Sets component `index`'s enabled flag from its state and its manifest's.
+    fn apply_state(&mut self, index: usize) {
+        let c = &mut self.index.components[index];
+        let state = self
+            .states
+            .get(&c.name)
+            .copied()
+            .unwrap_or(component_states::DEFAULT);
+        if component_states::enabled(state, self.manifest_enabled[index]) {
+            c.flags |= ENABLED;
+        } else {
+            c.flags &= !ENABLED;
+        }
+    }
+
+    /// Sets the enabled states of components `changes` (class, state) names, as the app
+    /// asked, and stores them in `app_dir` (none: tests); false when a state is unknown
+    /// (then nothing changes). Names of no component of the package are skipped: the app
+    /// checked its own manifest.
+    fn set_states(&mut self, changes: &[(String, u8)], app_dir: Option<&std::path::Path>) -> bool {
+        if changes
+            .iter()
+            .any(|(_, state)| *state > component_states::LAST)
+        {
+            return false;
+        }
+        for (class, state) in changes {
+            if !self.index.components.iter().any(|c| c.name == *class) {
+                continue;
+            }
+            match *state {
+                component_states::DEFAULT => self.states.remove(class),
+                state => self.states.insert(class.clone(), state),
+            };
+            for i in 0..self.index.components.len() {
+                if self.index.components[i].name == *class {
+                    self.apply_state(i);
+                }
+            }
+        }
+        if let Some(Err(e)) = app_dir.map(|dir| component_states::write(dir, &self.states)) {
+            eprintln!(
+                "droiduin-system: cannot store {}'s component states: {e}",
+                self.name
+            );
+        }
+        true
     }
 }
 
@@ -119,14 +202,15 @@ impl Packages {
         for p in packages::read(&self.list).unwrap_or_default() {
             let Some(uid) = p.uid else { continue };
             let dir = prefix.app_dir(&p.name);
-            self.all.push(Package {
-                index: Index::read(&dir),
-                signers: permissions::signers(&dir),
-                installer: p.installer,
-                install_time_ms: p.install_time_ms,
+            self.all.push(Package::new(
+                p.name,
                 uid,
-                name: p.name,
-            });
+                p.installer,
+                p.install_time_ms,
+                Index::read(&dir),
+                component_states::read(&dir),
+                permissions::signers(&dir),
+            ));
         }
         self.rank();
     }
@@ -151,6 +235,16 @@ impl Packages {
 
     pub fn by_uid(&self, uid: u32) -> Option<&Package> {
         self.all.iter().find(|p| p.uid == uid)
+    }
+
+    /// Sets enabled states of app uid `uid`'s own components ([`Package::set_states`]);
+    /// false when `uid` is no package's or a change is refused.
+    pub fn set_states(&mut self, uid: u32, changes: &[(String, u8)]) -> bool {
+        let Some(p) = self.all.iter_mut().find(|p| p.uid == uid) else {
+            return false;
+        };
+        let dir = self.prefix.as_ref().map(|prefix| prefix.app_dir(&p.name));
+        p.set_states(changes, dir.as_deref())
     }
 
     /// The enabled account authenticator service for account type `kind`, and its package
@@ -665,5 +759,48 @@ mod tests {
         assert!(!p.sees("c", "t"));
         assert!(p.sees("c", "c"));
         assert!(!p.sees("c", "missing"));
+    }
+
+    /// A provider disabled in its manifest that its app enables at runtime (Meta's apps
+    /// enable their exported providers so): found once enabled, gone again at the default
+    /// state; only the caller's own package changes, unknown names are skipped, an unknown
+    /// state is refused.
+    #[test]
+    fn component_states_set_at_runtime_apply_over_the_manifest() {
+        use system::index::EXPORTED;
+        let provider = Component {
+            kind: Kind::Provider,
+            name: "a.Access".into(),
+            flags: EXPORTED,
+            permission: None,
+            process: "a".into(),
+            filters: Vec::new(),
+            authorities: vec!["a.access".into()],
+            read_permission: None,
+            write_permission: None,
+            authenticator: None,
+        };
+        let index = Index {
+            components: vec![provider],
+            ..Index::default()
+        };
+        let mut p = Packages::of(vec![
+            Package::of("a", 10_001, index, &["signer a"]),
+            Package::of("b", 10_002, Index::default(), &["signer b"]),
+        ]);
+        let found = |p: &Packages| p.provider("a.access").map(|(p, _)| p.name.clone());
+        assert_eq!(found(&p), None);
+        let set = |class: &str, state| vec![(class.to_owned(), state)];
+        // Another package can't enable it.
+        assert!(p.set_states(10_002, &set("a.Access", component_states::ENABLED)));
+        assert_eq!(found(&p), None);
+        assert!(p.set_states(10_001, &set("a.Access", component_states::ENABLED)));
+        assert_eq!(found(&p).as_deref(), Some("a"));
+        assert!(!p.set_states(10_001, &set("a.Access", 9)));
+        assert!(p.set_states(10_001, &set("a.Missing", 2)));
+        assert_eq!(found(&p).as_deref(), Some("a"));
+        assert!(p.set_states(10_001, &set("a.Access", component_states::DEFAULT)));
+        assert_eq!(found(&p), None);
+        assert!(!p.set_states(4242, &set("a.Access", component_states::ENABLED)));
     }
 }

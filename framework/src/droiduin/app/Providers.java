@@ -15,7 +15,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * Application ({@link ContentProvider#attachInfo}, which calls {@code onCreate}). This is
  * what runs {@code androidx.startup.InitializationProvider} and the like. A provider used
  * before its turn (another provider's {@code onCreate} queries it) is created then, as AOSP
- * {@code ActivityThread.acquireProvider} installs a same-process provider on demand. Then
+ * {@code ActivityThread.acquireProvider} installs a same-process provider on demand, as it
+ * does one enabled after the start ({@code setComponentEnabledSetting}, by the app or before
+ * its start: Meta's apps enable their providers so). Then
  * {@link android.content.ContentResolver} finds a provider by authority here, falling back to
  * the built-in system providers, then other apps' (through droiduin-system,
  * {@link RemoteProviders}).
@@ -32,6 +34,9 @@ public final class Providers {
             new ConcurrentHashMap<>();
 
     private static Context sApp;
+    /** The app and its package manager, for providers enabled later ({@link #late}). */
+    private static Context sLateApp;
+    private static ApplicationPackageManager sPm;
 
     /** The package of the other app whose call this thread's provider serves, if any. */
     private static final ThreadLocal<String> sRemoteCaller = new ThreadLocal<>();
@@ -60,6 +65,43 @@ public final class Providers {
             create(info);
         }
         sApp = null;
+        sLateApp = app;
+        sPm = pm;
+    }
+
+    /**
+     * This process's provider for {@code authority} that wasn't enabled at the start and is
+     * now, created now; null when there is none.
+     */
+    private static ContentProvider late(String authority) {
+        ApplicationPackageManager pm = sPm;
+        if (pm == null) {
+            return null;
+        }
+        for (ManifestInfo.ComponentEntry e : pm.providers()) {
+            ProviderInfo info = (ProviderInfo) e.info;
+            if (info.isEnabled() && info.name != null && info.authority != null
+                    && Processes.isLocal(info)
+                    && java.util.Arrays.asList(info.authority.split(";")).contains(authority)) {
+                synchronized (Providers.class) {
+                    ContentProvider made = sByAuthority.get(authority);
+                    if (made != null) {
+                        return made;
+                    }
+                    for (String a : info.authority.split(";")) {
+                        sPending.put(a, info);
+                    }
+                    sApp = sLateApp;
+                    try {
+                        create(info);
+                    } finally {
+                        sApp = null;
+                    }
+                }
+                return sByAuthority.get(authority);
+            }
+        }
+        return null;
     }
 
     /** Creates and attaches {@code info}'s provider unless it already was. */
@@ -166,8 +208,15 @@ public final class Providers {
         sRemoteCaller.set(old);
     }
 
-    /** This process's own provider for {@code authority}, or null. */
+    /**
+     * This process's own provider for {@code authority}, or null: the broker asks for it, so
+     * one enabled after the start is created now ({@link #late}).
+     */
     static ContentProvider own(String authority) {
-        return authority != null ? local(authority) : null;
+        if (authority == null) {
+            return null;
+        }
+        ContentProvider provider = local(authority);
+        return provider != null ? provider : late(authority);
     }
 }

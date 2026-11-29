@@ -35,6 +35,8 @@
             android:writePermission="com.example.ipc.c.WRITE_NOTES" />
         <provider android:name=".FilesProvider" android:authorities="com.example.ipc.c.files"
             android:exported="false" android:grantUriPermissions="true" />
+        <provider android:name=".LateProvider" android:authorities="com.example.ipc.c.late"
+            android:exported="true" android:enabled="false" />
         <activity android:name=".ResultActivity" android:exported="true" />
         <activity android:name=".EnvActivity" android:exported="true" />
         <activity android:name=".ColorActivity" android:exported="true" />

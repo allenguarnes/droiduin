@@ -44,6 +44,10 @@ pub const PENDING_CANCEL: u32 = 24;
 pub const RELEASE_PROVIDER: u32 = 35;
 pub const VISIBILITY: u32 = 36;
 pub const MAY_START_ACTIVITY: u32 = 37;
+// 38 to 40: the account manager's.
+/// `SET_COMPONENT_STATES(n, then n times class, state)`: the calling app's own components'
+/// enabled states (`crate::component_states`); the reply's status.
+pub const SET_COMPONENT_STATES: u32 = 41;
 
 /// Android's isolated uids (`Process.FIRST_ISOLATED_UID`..`LAST_ISOLATED_UID`, user 0): the
 /// broker gives one to each isolated service process it starts.

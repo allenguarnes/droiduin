@@ -84,7 +84,7 @@ use system::accounts::{
     ACCOUNT_SESSION, ACCOUNT_VISIBILITIES, ACCOUNT_WRITE, ACCOUNTS_CHOOSABLE, ACCOUNTS_GET,
     AUTHENTICATORS, TOKEN_INVALIDATE,
 };
-use system::am::{FIRST_ISOLATED_UID, LAST_ISOLATED_UID, is_isolated};
+use system::am::{FIRST_ISOLATED_UID, LAST_ISOLATED_UID, SET_COMPONENT_STATES, is_isolated};
 use system::parcel;
 use system::{
     index::{Component, Kind},
@@ -110,7 +110,9 @@ pub(crate) use system::am::{
 use system::am::{
     RESULT_DENIED, RESULT_FAILED, RESULT_NOT_FOUND, RESULT_OK, write_intent, write_intent_parcel,
 };
-// 25 to 34: the account manager's (`system::accounts`); 35: providers' `RELEASE_PROVIDER`; 36 and 37: `background`'s.
+// 25 to 34 and 38 to 40: the account manager's (`system::accounts`); 35: providers'
+// `RELEASE_PROVIDER`; 36 and 37: `background`'s; 41: `SET_COMPONENT_STATES` (package
+// restrictions, `packages`).
 
 // Calls from it: to an application thread...
 const SCHEDULE_START_SERVICE: u32 = 1;
@@ -414,6 +416,7 @@ impl Broker {
             ACCOUNT_GRANT => self.am_account_grant(&caller, &mut r),
             background::VISIBILITY => self.am_visibility(&caller, &mut r),
             background::MAY_START_ACTIVITY => self.am_may_start_activity(&caller, &mut r),
+            SET_COMPONENT_STATES => self.am_set_component_states(&caller, &mut r),
             _ => None,
         };
         if oneway {
@@ -1044,6 +1047,31 @@ impl Broker {
         }
         let procs = &mut self.am.procs;
         procs.retain(|_, p| p.conn.is_some() || !p.queue.is_empty() || p.deadline.is_some());
+    }
+
+    /// `SET_COMPONENT_STATES(n, then n times class, state)`: the caller's own components'
+    /// enabled states, which other apps then see (AOSP `setComponentEnabledSetting` of the
+    /// app's own package; nobody changes another package's, as only privileged apps may).
+    /// Status [`RESULT_OK`], else [`RESULT_NOT_FOUND`] for an unknown state or caller.
+    fn am_set_component_states(&mut self, caller: &Caller, r: &mut Reader) -> Option<Vec<u8>> {
+        let n = r.int()?;
+        // More than any manifest has: a bad frame.
+        if !(0..=4096).contains(&n) {
+            return None;
+        }
+        let mut changes = Vec::with_capacity(n as usize);
+        for _ in 0..n {
+            let class = r
+                .string()?
+                .filter(|c| system::component_states::valid_class(c))?;
+            let state = u8::try_from(r.int()?).ok()?;
+            changes.push((class, state));
+        }
+        let status = match self.am.packages.set_states(caller.uid, &changes) {
+            true => RESULT_OK,
+            false => RESULT_NOT_FOUND,
+        };
+        Some(Writer::new().int(status).data.clone())
     }
 
     /// `CHECK_PERMISSION(permission, uid)`: 0 when `uid` holds it, -1 otherwise

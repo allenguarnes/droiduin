@@ -45,6 +45,21 @@ public class ComponentsActivity extends Activity {
     private final CountDownLatch mPendingResult = new CountDownLatch(1);
     private volatile String mResultLine;
 
+    /** ipc-c's late provider as this app sees it: resolved, and what a query gives. */
+    private String late() {
+        android.content.pm.ProviderInfo info =
+                getPackageManager().resolveContentProvider(C + ".late", 0);
+        String answer;
+        try (Cursor c = getContentResolver().query(Uri.parse("content://" + C + ".late/x"),
+                null, null, null, null)) {
+            answer = c != null && c.moveToFirst() ? c.getString(0) + " for " + c.getString(1)
+                    : "no answer";
+        } catch (RuntimeException e) {
+            answer = "no answer";
+        }
+        return (info != null ? "resolved " + info.name : "unresolved") + ", " + answer;
+    }
+
     private static void log(String s) {
         Log.d(TAG, s);
     }
@@ -191,6 +206,14 @@ public class ComponentsActivity extends Activity {
                 getPackageManager().resolveContentProvider(C + ".notes", 0);
         log("resolved " + (resolved != null ? resolved.packageName + "/" + resolved.name
                 + " app " + resolved.applicationInfo.packageName : null));
+        // A provider disabled in ipc-c's manifest that ipc-c enables at runtime, as Meta's
+        // apps enable theirs: then this app resolves it and reaches it, and ipc-c creates it.
+        Uri notes = Uri.parse("content://" + C + ".notes");
+        log("late before " + late());
+        getContentResolver().call(notes, "late", "1", null);
+        log("late enabled " + late());
+        getContentResolver().call(notes, "late", "0", null);
+        log("late default " + late());
         try {
             getContentResolver().insert(Uri.parse("content://" + C + ".notes/notes"), null);
             log("insert allowed");
