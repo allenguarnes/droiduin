@@ -653,8 +653,14 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private boolean mRevealOnFocusHint = true;
     private boolean mWillNotCacheDrawing = false;
     private String[] mAutofillHints = null;
-    // Autofill is off (no autofill service), but ids are handed out as AOSP does.
+    // Autofill ids are handed out as AOSP does, unique in the process.
     private android.view.autofill.AutofillId mAutofillId;
+    /** The last value autofill set is still in this view ({@link #setAutofilled}). */
+    private boolean mAutofilled;
+    private boolean mHideAutofillHighlight;
+    /** Focused before it was laid out and shown: autofill hears of it after its layout. */
+    private boolean mAutofillEnterOnLayout;
+    private static android.graphics.drawable.Drawable sAutofilledHighlight;
     private int mAutofillViewId = NO_ID;
     private int mImportantForContentCapture = IMPORTANT_FOR_CONTENT_CAPTURE_AUTO;
     private int mScrollCaptureHint = SCROLL_CAPTURE_HINT_AUTO;
@@ -1766,6 +1772,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
         mPrivateFlags &= ~PFLAG_FORCE_LAYOUT;
         mLaidOut = true;
+        if (mAutofillEnterOnLayout) {
+            mAutofillEnterOnLayout = false;
+            notifyEnterOrExitForAutoFillIfNeeded(true);
+        }
     }
 
     protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
@@ -2611,6 +2621,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         if (!verticalEdges && !horizontalEdges) {
             onDraw(canvas);
             dispatchDraw(canvas);
+            drawAutofilledHighlight(canvas);
             drawOverlay(canvas);
             onDrawForeground(canvas);
             return;
@@ -2674,6 +2685,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
 
         onDraw(canvas);
         dispatchDraw(canvas);
+        drawAutofilledHighlight(canvas);
 
         // The fades: gradients from the edges inwards, as long as the edge's strength.
         final Paint p = scrollabilityCache.paint;
@@ -3454,6 +3466,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             // AOSP onVisibilityAggregated at attach: scroll bars show as the view appears.
             initialAwakenScrollBars();
         }
+        // AOSP: a field focused before it was attached enters autofill now (after layout).
+        if (isFocused()) {
+            notifyEnterOrExitForAutoFillIfNeeded(true);
+        }
     }
 
     /**
@@ -3720,6 +3736,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
 
     public boolean performClick() {
+        // AOSP notifyAutofillManagerOnClick: a click on the save trigger commits the session.
+        android.view.autofill.AutofillManager.get().notifyViewClicked(this);
         final boolean result;
         final ListenerInfo li = mListenerInfo;
         if (li != null && li.mOnClickListener != null) {
@@ -3730,6 +3748,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             result = false;
         }
         sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_CLICKED);
+        // AOSP: a click on a focused field enters it again (the picker shows again).
+        if (isFocused()) {
+            notifyEnterOrExitForAutoFillIfNeeded(true);
+        }
         return result;
     }
 
@@ -4453,6 +4475,81 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         if (li != null && li.mOnFocusChangeListener != null) {
             li.mOnFocusChangeListener.onFocusChange(this, gainFocus);
         }
+        notifyEnterOrExitForAutoFillIfNeeded(gainFocus);
+    }
+
+    // ---- autofill (AOSP) ----
+
+    /**
+     * AOSP hidden: tells the autofill manager the user entered or left this view. Entering
+     * before the view is laid out and shown waits for its layout
+     * ({@link #mAutofillEnterOnLayout}).
+     */
+    @droiduin.Internal
+    public void notifyEnterOrExitForAutoFillIfNeeded(boolean enter) {
+        if (!isAutofillable() || !isAttachedToWindow()) {
+            return;
+        }
+        android.view.autofill.AutofillManager afm = getAutofillManager();
+        if (enter) {
+            if (!isLaidOut() || !isShown()) {
+                mAutofillEnterOnLayout = true;
+            } else if (isFocused()) {
+                afm.notifyViewEntered(this);
+            }
+        } else if (!isFocused()) {
+            afm.notifyViewExited(this);
+        }
+    }
+
+    /** AOSP {@code isAutofillable}: whether this view takes part in autofill sessions. */
+    private boolean isAutofillable() {
+        if (getAutofillType() == AUTOFILL_TYPE_NONE) {
+            return false;
+        }
+        android.view.autofill.AutofillManager afm = getAutofillManager();
+        // AOSP leaves out views outside an activity (LAST_APP_AUTOFILL_ID).
+        return afm != null && afm.isEnabled() && isImportantForAutofill()
+                && android.view.autofill.AutofillManager.activityOf(mContext) != null;
+    }
+
+    private android.view.autofill.AutofillManager getAutofillManager() {
+        return mContext.getSystemService(android.view.autofill.AutofillManager.class);
+    }
+
+    /** AOSP hidden: whether the last value autofill put in this view is still there. */
+    @droiduin.Internal
+    public boolean isAutofilled() {
+        return mAutofilled;
+    }
+
+    /** AOSP hidden: marks this view autofilled, drawn with the autofill highlight. */
+    @droiduin.Internal
+    public void setAutofilled(boolean isAutofilled, boolean hideHighlight) {
+        boolean changed = isAutofilled != mAutofilled || hideHighlight != mHideAutofillHighlight;
+        mAutofilled = isAutofilled;
+        mHideAutofillHighlight = hideHighlight;
+        if (changed) {
+            invalidate();
+        }
+    }
+
+    /** AOSP: framework-res's {@code autofilled_highlight} over an autofilled view's content. */
+    private void drawAutofilledHighlight(android.graphics.Canvas canvas) {
+        if (!mAutofilled || mHideAutofillHighlight) {
+            return;
+        }
+        android.graphics.drawable.Drawable d = sAutofilledHighlight;
+        if (d == null) {
+            int id = droiduin.view.PrivateRes.id(mContext.getResources(), "drawable",
+                    "autofilled_highlight");
+            if (id == 0) {
+                return;
+            }
+            d = sAutofilledHighlight = mContext.getResources().getDrawable(id, null);
+        }
+        d.setBounds(0, 0, getWidth(), getHeight());
+        d.draw(canvas);
     }
 
     public android.view.View focusSearch(int direction) {
@@ -5037,7 +5134,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
     public void dispatchProvideAutofillStructure(android.view.ViewStructure structure,
             int flags) {
-        // No autofill service asks for structures.
+        structure.setAutofillId(getAutofillId());
+        onProvideAutofillStructure(structure, flags);
+        onProvideAutofillVirtualStructure(structure, flags);
     }
     public void dispatchProvideStructure(android.view.ViewStructure p0) {
         // No assist or content capture service asks for structures.
@@ -5858,7 +5957,44 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return ViewAccessibility.isImportant(this);
     }
     public final boolean isImportantForAutofill() {
-        return false; // no autofill service
+        // AOSP: a parent excluding its descendants hides this view.
+        ViewParent parent = mParent;
+        while (parent instanceof View v) {
+            int p = v.getImportantForAutofill();
+            if (p == IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+                    || p == IMPORTANT_FOR_AUTOFILL_YES_EXCLUDE_DESCENDANTS) {
+                return false;
+            }
+            parent = parent.getParent();
+        }
+        int importance = getImportantForAutofill();
+        if (importance == IMPORTANT_FOR_AUTOFILL_YES_EXCLUDE_DESCENDANTS
+                || importance == IMPORTANT_FOR_AUTOFILL_YES) {
+            return true;
+        }
+        if (importance != IMPORTANT_FOR_AUTOFILL_AUTO) {
+            return false;
+        }
+        // AUTO: a view with a resource id of the app's own, or autofill hints, is important.
+        int id = mID;
+        if (id != NO_ID && !isViewIdGenerated(id)) {
+            try {
+                android.content.res.Resources res = getResources();
+                String entry = res.getResourceEntryName(id);
+                String pkg = res.getResourcePackageName(id);
+                if (entry != null && pkg != null && pkg.equals(mContext.getPackageName())) {
+                    return true;
+                }
+            } catch (android.content.res.Resources.NotFoundException e) {
+                // not a resource id
+            }
+        }
+        return getAutofillHints() != null;
+    }
+
+    /** AOSP: ids from {@link #generateViewId} have no package byte. */
+    private static boolean isViewIdGenerated(int id) {
+        return (id & 0xFF000000) == 0 && (id & 0x00FFFFFF) != 0;
     }
     public final boolean isImportantForContentCapture() {
         return false; // content capture is off
@@ -6138,7 +6274,105 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             android.view.accessibility.AccessibilityEvent event) {
     }
     public void onProvideAutofillStructure(android.view.ViewStructure structure, int flags) {
-        // No autofill service asks for structures.
+        onProvideStructure(structure, VIEW_STRUCTURE_FOR_AUTOFILL, flags);
+    }
+
+    /** AOSP hidden: what {@link #onProvideStructure} is for. */
+    @droiduin.Internal
+    protected static final int VIEW_STRUCTURE_FOR_ASSIST = 0;
+    @droiduin.Internal
+    protected static final int VIEW_STRUCTURE_FOR_AUTOFILL = 1;
+
+    /** AOSP hidden: fills {@code structure} with this view's own state. */
+    @droiduin.Internal
+    protected void onProvideStructure(android.view.ViewStructure structure, int viewFor,
+            int flags) {
+        final int id = mID;
+        if (id != NO_ID && !isViewIdGenerated(id)) {
+            String pkg;
+            String type;
+            String entry;
+            try {
+                final android.content.res.Resources res = getResources();
+                entry = res.getResourceEntryName(id);
+                type = res.getResourceTypeName(id);
+                pkg = res.getResourcePackageName(id);
+            } catch (android.content.res.Resources.NotFoundException e) {
+                entry = type = pkg = null;
+            }
+            structure.setId(id, pkg, type, entry);
+        } else {
+            structure.setId(id, null, null, null);
+        }
+        if (viewFor == VIEW_STRUCTURE_FOR_AUTOFILL) {
+            final int autofillType = getAutofillType();
+            if (autofillType != AUTOFILL_TYPE_NONE) {
+                structure.setAutofillType(autofillType);
+                structure.setAutofillHints(getAutofillHints());
+                structure.setAutofillValue(getAutofillValue());
+            }
+            structure.setImportantForAutofill(getImportantForAutofill());
+        }
+        int ignoredParentLeft = 0;
+        int ignoredParentTop = 0;
+        if (viewFor == VIEW_STRUCTURE_FOR_AUTOFILL
+                && (flags & AUTOFILL_FLAG_INCLUDE_NOT_IMPORTANT_VIEWS) == 0) {
+            // AOSP: a node's position is relative to its nearest parent in the structure.
+            ViewParent viewParent = getParent();
+            View parentGroup = viewParent instanceof View v ? v : null;
+            while (parentGroup != null && !parentGroup.isImportantForAutofill()) {
+                ignoredParentLeft += parentGroup.mLeft - parentGroup.mScrollX;
+                ignoredParentTop += parentGroup.mTop - parentGroup.mScrollY;
+                viewParent = parentGroup.getParent();
+                if (viewParent instanceof View v) {
+                    parentGroup = v;
+                } else {
+                    break;
+                }
+            }
+        }
+        structure.setDimens(ignoredParentLeft + mLeft, ignoredParentTop + mTop, mScrollX,
+                mScrollY, mRight - mLeft, mBottom - mTop);
+        if (viewFor == VIEW_STRUCTURE_FOR_ASSIST) {
+            structure.setElevation(getZ());
+        }
+        structure.setVisibility(getVisibility());
+        structure.setEnabled(isEnabled());
+        if (isClickable()) {
+            structure.setClickable(true);
+        }
+        if (isFocusable()) {
+            structure.setFocusable(true);
+        }
+        if (isFocused()) {
+            structure.setFocused(true);
+        }
+        if (isAccessibilityFocused()) {
+            structure.setAccessibilityFocused(true);
+        }
+        if (isSelected()) {
+            structure.setSelected(true);
+        }
+        if (isActivated()) {
+            structure.setActivated(true);
+        }
+        if (isLongClickable()) {
+            structure.setLongClickable(true);
+        }
+        if (this instanceof android.widget.Checkable c) {
+            structure.setCheckable(true);
+            if (c.isChecked()) {
+                structure.setChecked(true);
+            }
+        }
+        if (isOpaque()) {
+            structure.setOpaque(true);
+        }
+        if (isContextClickable()) {
+            structure.setContextClickable(true);
+        }
+        structure.setClassName(getAccessibilityClassName().toString());
+        structure.setContentDescription(getContentDescription());
     }
     public void onProvideAutofillVirtualStructure(android.view.ViewStructure structure,
             int flags) {
@@ -6239,6 +6473,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void onVisibilityAggregated(boolean p0) {
         if (p0 && mAttachInfo != null) {
             initialAwakenScrollBars();
+        }
+        // AOSP: autofill tracks its fields' visibility (SaveInfo FLAG_SAVE_ON_ALL_VIEWS_INVISIBLE).
+        if (mAttachInfo != null && isAutofillable()) {
+            getAutofillManager().notifyViewVisibilityChanged(this, p0);
         }
     }
 

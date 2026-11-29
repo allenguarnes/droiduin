@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The login form tests/framework/autofill.sh fills: a username and a password field with
+     autofill hints and a sign-in button that finishes the activity (which commits the
+     autofill session). LockedActivity is the same form, for which the fixture service locks
+     its whole response. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.autofill.login">
+    <application android:label="@string/app_name">
+        <activity android:name=".LoginActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".LockedActivity" android:exported="true" />
+    </application>
+</manifest>

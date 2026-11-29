@@ -1,7 +1,8 @@
 //! Services across apps: `startService`, `stopService`, `bindService` and `unbindService`
 //! of another package's service, or of the caller's own package in another of its processes
 //! (always allowed, as Android lets a uid reach its own components). The broker resolves the intent (explicit, or the visible
-//! packages' filters), checks `exported` and `android:permission`, and asks the target's
+//! packages' filters), checks `exported` and `android:permission` (except for the autofill
+//! service the user chose, which every app may bind: [`Broker::am_chosen_autofill`]), and asks the target's
 //! application thread to start, stop, bind or unbind; the service's lifecycle runs there,
 //! in its framework's `Services` (one `onBind` per intent, `onUnbind` when its last binding
 //! goes, `onDestroy` once neither started nor bound). A binding the service answered
@@ -18,7 +19,11 @@
 
 use std::os::fd::OwnedFd;
 
-use system::{index::Kind, intent::Intent, protocol::Frame};
+use system::{
+    index::{self, Kind},
+    intent::Intent,
+    protocol::Frame,
+};
 
 use super::{
     Caller, Outgoing, Payload, RESULT_DENIED, RESULT_NOT_FOUND, RESULT_OK, SCHEDULE_BIND_SERVICE,
@@ -95,11 +100,13 @@ impl Broker {
         let Some((p, c)) = found.first() else {
             return Err(RESULT_NOT_FOUND);
         };
-        if !packages.sees(&caller.package, &p.name) {
+        let own = p.name == caller.package;
+        let autofill = !own && self.am_chosen_autofill(intent, &p.name, c);
+        if !autofill && !packages.sees(&caller.package, &p.name) {
             return Err(RESULT_NOT_FOUND);
         }
-        let own = p.name == caller.package;
         if !own
+            && !autofill
             && (!c.exported()
                 || !packages.holds(caller.uid, c.permission.as_deref(), Some(&p.name)))
         {
@@ -111,6 +118,26 @@ impl Broker {
             class: c.name.clone(),
             isolated: c.isolated(),
         })
+    }
+
+    /// Whether `intent` binds the autofill service the user chose (`secure.autofill_service`):
+    /// only the system binds one on Android (`BIND_AUTOFILL_SERVICE`); here any app the user
+    /// fills binds it, whatever it sees, and the service's binder is the framework's session
+    /// host (`droiduin.autofill.AutofillHost`), never the service's own code.
+    fn am_chosen_autofill(&self, intent: &Intent, package: &str, c: &index::Component) -> bool {
+        if c.permission.as_deref() != Some(index::BIND_AUTOFILL_SERVICE)
+            || intent.action.as_deref() != Some(index::AUTOFILL_SERVICE_ACTION)
+        {
+            return false;
+        }
+        let Some(prefix) = self.am.packages.prefix() else {
+            return false;
+        };
+        let Ok(store) = settings::Store::load(&settings::store_path(&prefix.root)) else {
+            return false;
+        };
+        // Both fully qualified (`Store::set_autofill_service`, the install-time index).
+        store.autofill_service() == Some((package, c.name.as_str()))
     }
 
     /// Reads a request's intent and resolves its service: the intent's start in the data,

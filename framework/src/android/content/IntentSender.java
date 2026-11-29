@@ -81,6 +81,12 @@ public class IntentSender implements android.os.Parcelable {
             throw new SendIntentException(e);
         }
     }
+    /** See {@link android.app.PendingIntent#startForCallback}. */
+    @droiduin.Internal
+    public boolean startForCallback(android.content.Intent fillIn,
+            java.util.function.BiConsumer<Integer, android.content.Intent> result) {
+        return mTarget.startForCallback(fillIn, result);
+    }
     public static void writeIntentSenderOrNullToParcel(android.content.IntentSender p0, android.os.Parcel p1) {
         throw new droiduin.NotImplemented("android.content.IntentSender#writeIntentSenderOrNullToParcel(android.content.IntentSender,android.os.Parcel)");
     }

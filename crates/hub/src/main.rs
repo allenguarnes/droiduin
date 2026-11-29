@@ -14,7 +14,7 @@
 //!
 //! `droiduin-hub --install APK` opens the hub and installs `APK` as if it had been picked
 //! with "Install APK…" (for "open with" and headless tests, where the portal file chooser
-//! is unavailable). `--page apps|app:<package>|monitor|privacy|links|preferences|windows|speech|developer|components|components:<entry>|diagnostics|play-services|about`
+//! is unavailable). `--page apps|app:<package>|monitor|privacy|passwords|links|preferences|windows|speech|developer|components|components:<entry>|diagnostics|play-services|about`
 //! opens that page (`app:<package>`: the app's own page under Apps; `components:<entry>`:
 //! Components scrolled to that entry, `webview`, `natural` or `microg`; `play-services`:
 //! Components at microG's entry while microG isn't installed); apps' Android settings intents
@@ -49,6 +49,7 @@ mod links;
 mod monitor;
 mod open_by_default;
 mod packages;
+mod passwords;
 mod paths;
 mod pinned_shortcuts;
 mod play_services;
@@ -84,6 +85,7 @@ use crate::{
     diagnostics::DiagnosticsPage,
     links::LinksPage,
     monitor::{MonitorPage, OpenApp},
+    passwords::PasswordsPage,
     play_services::PlayServicesPage,
     preferences::{AppearancePage, DeveloperPage},
     prefs::Prefs,
@@ -107,6 +109,7 @@ enum Page {
     Apps,
     Monitor,
     Privacy,
+    Passwords,
     Links,
     Appearance,
     Windows,
@@ -120,10 +123,11 @@ enum Page {
 
 impl Page {
     /// The sidebar's order.
-    const ALL: [Page; 12] = [
+    const ALL: [Page; 13] = [
         Page::Apps,
         Page::Monitor,
         Page::Privacy,
+        Page::Passwords,
         Page::Links,
         Page::Appearance,
         Page::Windows,
@@ -140,6 +144,7 @@ impl Page {
             Page::Apps => "Apps",
             Page::Monitor => "Monitor",
             Page::Privacy => "Privacy",
+            Page::Passwords => "Passwords & autofill",
             Page::Links => "Links",
             Page::Appearance => "Appearance",
             Page::Windows => "Windows",
@@ -157,6 +162,7 @@ impl Page {
             Page::Apps => IconName::LayoutDashboard,
             Page::Monitor => IconName::Cpu,
             Page::Privacy => IconName::EyeOff,
+            Page::Passwords => return gpui_kit_assets::IconName::KeyRound.into(),
             Page::Links => IconName::ExternalLink,
             Page::Appearance => IconName::Palette,
             Page::Windows => IconName::WindowRestore,
@@ -178,6 +184,7 @@ struct Hub {
     apps: Entity<AppsPage>,
     monitor: Entity<MonitorPage>,
     privacy: Entity<PrivacyPage>,
+    passwords: Entity<PasswordsPage>,
     links: Entity<LinksPage>,
     appearance: Entity<AppearancePage>,
     windows: Entity<WindowsPage>,
@@ -323,6 +330,7 @@ impl Render for Hub {
             Page::Apps => self.apps.clone().into_any_element(),
             Page::Monitor => self.monitor.clone().into_any_element(),
             Page::Privacy => self.privacy.clone().into_any_element(),
+            Page::Passwords => self.passwords.clone().into_any_element(),
             Page::Links => self.links.clone().into_any_element(),
             Page::Appearance => self.appearance.clone().into_any_element(),
             Page::Windows => self.windows.clone().into_any_element(),
@@ -384,7 +392,7 @@ fn draw_now(window: &Window, cx: &mut App) {
 }
 
 const USAGE: &str = "usage: droiduin-hub --version | [--install APK] \
-    [--page apps|app:<package>|monitor|privacy|links|preferences|windows|speech|developer|components|components:<entry>|diagnostics|play-services|about]";
+    [--page apps|app:<package>|monitor|privacy|passwords|links|preferences|windows|speech|developer|components|components:<entry>|diagnostics|play-services|about]";
 
 /// What the command line asks for.
 #[derive(Debug, Default, PartialEq)]
@@ -401,6 +409,7 @@ fn parse_page(name: &str) -> Result<(Page, Option<String>), String> {
         "apps" => (Page::Apps, None),
         "monitor" => (Page::Monitor, None),
         "privacy" => (Page::Privacy, None),
+        "passwords" => (Page::Passwords, None),
         "links" => (Page::Links, None),
         "preferences" | "appearance" => (Page::Appearance, None),
         "windows" => (Page::Windows, None),
@@ -454,6 +463,7 @@ fn message(args: &Args) -> Vec<String> {
             (Page::Apps, None) => "apps".into(),
             (Page::Monitor, None) => "monitor".into(),
             (Page::Privacy, None) => "privacy".into(),
+            (Page::Passwords, None) => "passwords".into(),
             (Page::Links, None) => "links".into(),
             (Page::Appearance, None) => "preferences".into(),
             (Page::Windows, None) => "windows".into(),
@@ -583,6 +593,7 @@ fn main() {
                     monitor: monitor.clone(),
                     privacy: cx
                         .new(|cx| PrivacyPage::new(prefix.clone(), prefs.clone(), window, cx)),
+                    passwords: cx.new(|_| PasswordsPage::new(prefix.clone())),
                     links: cx.new(|_| LinksPage::new(prefix.clone())),
                     appearance: cx.new(|cx| AppearancePage::new(prefs.clone(), window, cx)),
                     windows: cx
@@ -695,6 +706,10 @@ mod tests {
         );
         assert_eq!(page(&["--page", "about"]), Ok(Some((Page::About, None))));
         assert_eq!(page(&["--page", "speech"]), Ok(Some((Page::Speech, None))));
+        assert_eq!(
+            page(&["--page", "passwords"]),
+            Ok(Some((Page::Passwords, None)))
+        );
         assert_eq!(
             page(&["--page", "components"]),
             Ok(Some((Page::Components, None)))

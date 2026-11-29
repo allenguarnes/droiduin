@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The fixture autofill service of tests/framework/autofill.sh: fixed datasets (one needing
+     its unlock activity), a whole response behind the unlock for LockedActivity, a save info
+     for the username and password; its launcher activity asks to be the autofill service. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.autofill.provider">
+    <application android:label="@string/app_name">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".UnlockActivity" android:exported="false" />
+        <service android:name=".FixtureService" android:exported="true"
+            android:permission="android.permission.BIND_AUTOFILL_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.autofill.AutofillService" />
+            </intent-filter>
+            <meta-data android:name="android.autofill" android:resource="@xml/autofill" />
+        </service>
+    </application>
+</manifest>

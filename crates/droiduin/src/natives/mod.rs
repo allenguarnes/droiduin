@@ -6,6 +6,7 @@ mod account_chooser;
 mod audio;
 mod audio_fx;
 mod audio_record;
+mod autofill;
 pub(crate) mod binder;
 mod camera;
 mod class_jar;
@@ -89,6 +90,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     permissions::register(env)?;
     account_chooser::register(env)?;
     pinned_shortcuts::register(env)?;
+    autofill::register(env)?;
     playback::register(env)?;
     print::register(env)?;
     processes::register(env)?;

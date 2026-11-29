@@ -206,6 +206,34 @@ public final class PendingIntent implements android.os.Parcelable {
         send(0, fillIn, null, null, null, resultTo, requestCode, flagsMask, flagsValues);
     }
 
+    /**
+     * Starts this app's own activity PendingIntent, with {@code fillIn}, in this process, its
+     * result going to {@code result} (code, data) instead of an Activity: autofill's
+     * authentication ({@code droiduin.autofill}). False when this is not one this process can
+     * start so (another app's, not an activity, canceled).
+     */
+    @droiduin.Internal
+    public boolean startForCallback(android.content.Intent fillIn,
+            java.util.function.BiConsumer<Integer, android.content.Intent> result) {
+        if (!(mToken instanceof Token) || mKind != KIND_ACTIVITY) {
+            return false;
+        }
+        final android.content.Intent intent;
+        synchronized (sAll) {
+            if (mCanceled) {
+                return false;
+            }
+            intent = new android.content.Intent(mIntents[mIntents.length - 1]);
+        }
+        if ((mFlags & FLAG_ONE_SHOT) != 0) {
+            cancel();
+        }
+        if (fillIn != null && !isImmutable()) {
+            intent.fillIn(fillIn, mFlags);
+        }
+        return droiduin.app.ActivityTask.startForCallback(intent, result);
+    }
+
     private void send(int p1, android.content.Intent p2, OnFinished p3, android.os.Handler p4,
             String p5, android.app.Activity resultTo, int requestCode, int flagsMask,
             int flagsValues) throws CanceledException {

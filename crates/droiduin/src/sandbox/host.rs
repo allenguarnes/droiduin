@@ -43,6 +43,10 @@
 //!     drawn outside the sandbox (`crate::consent::pin_shortcut`), which writes its desktop
 //!     entry on Add; answers `yes` when it is pinned, else `no`;
 //!   - `pinned-shortcuts`: the ids of the app's pinned shortcuts (`crate::pinned_shortcuts`);
+//!   - `autofill-service <class>`: the dialog asking to make the app's autofill service the
+//!     one apps fill with, drawn outside the sandbox (`crate::consent::set_autofill_service`),
+//!     which sets it in the prefix's settings on OK; answers `yes` when it is the service,
+//!     else `no`; `autofill-disable`: clears the choice when it is the app's own service;
 //!   - `mpris-art <generation>`: the app's cached media artwork of that generation, encoded
 //!     again confined into the per-run dir, which the app can't write (`crate::mpris::host_art`);
 //!     answers its path, the one the desktop is given;
@@ -658,6 +662,14 @@ impl Host {
             ["pin-shortcut", id] => {
                 let pinned = crate::consent::pin_shortcut(&self.prefix, &self.package, id)?;
                 Ok(vec![if pinned { "yes" } else { "no" }.to_owned()])
+            }
+            ["autofill-service", class] => {
+                let set = crate::consent::set_autofill_service(&self.prefix, &self.package, class)?;
+                Ok(vec![if set { "yes" } else { "no" }.to_owned()])
+            }
+            ["autofill-disable"] => {
+                crate::consent::disable_autofill_service(&self.prefix, &self.package)?;
+                Ok(Vec::new())
             }
             ["system-view"] => Ok(Vec::new()),
             ["permission-definition", permission] => Ok(crate::natives::permissions::definition(

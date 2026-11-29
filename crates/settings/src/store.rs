@@ -121,6 +121,7 @@ pub(crate) const DENSITY_FACTOR: (Namespace, &str) = (Namespace::Droiduin, "dens
 /// Replaced by [`FULL_LOGS_UNTIL`] ([`Store::migrate_detailed_logs`]).
 const DETAILED_LOGS: (Namespace, &str) = (Namespace::Droiduin, "detailed_logs");
 const FULL_LOGS_UNTIL: (Namespace, &str) = (Namespace::Droiduin, "full_logs_until");
+const AUTOFILL_SERVICE: (Namespace, &str) = (Namespace::Secure, "autofill_service");
 const TTS_ENGINE: (Namespace, &str) = (Namespace::Droiduin, "tts_engine");
 const TTS_RATE: (Namespace, &str) = (Namespace::Droiduin, "tts_rate");
 const TTS_PITCH: (Namespace, &str) = (Namespace::Droiduin, "tts_pitch");
@@ -334,6 +335,27 @@ impl Store {
             self.set_full_logs_until(Some(now + FULL_LOGS_FOR));
         }
         true
+    }
+
+    /// `secure.autofill_service` (Android's `Settings.Secure.AUTOFILL_SERVICE`): the autofill
+    /// service apps fill with, as a flattened component (`<package>/<class>`); `None` for no
+    /// autofill (the default). Only the hub and Droiduin's own confirmation write it.
+    pub fn autofill_service(&self) -> Option<(&str, &str)> {
+        let (package, class) = self
+            .get(AUTOFILL_SERVICE.0, AUTOFILL_SERVICE.1)?
+            .trim()
+            .split_once('/')?;
+        (!package.is_empty() && !class.is_empty()).then_some((package, class))
+    }
+
+    /// Sets the autofill service to `class` of `package` (a class starting with `.` is in the
+    /// package), or none.
+    pub fn set_autofill_service(&mut self, service: Option<(&str, &str)>) {
+        let value = service.map(|(package, class)| match class.strip_prefix('.') {
+            Some(rest) => format!("{package}/{package}.{rest}"),
+            None => format!("{package}/{class}"),
+        });
+        self.set_or_remove(AUTOFILL_SERVICE, value);
     }
 
     /// `droiduin.tts_engine`: the id of the user's text-to-speech engine (`speechd`, ...);
@@ -605,6 +627,23 @@ pub(crate) fn push_quoted(out: &mut String, s: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn autofill_service_is_a_flattened_component() {
+        let mut store = Store::default();
+        assert_eq!(store.autofill_service(), None);
+        store.set_autofill_service(Some(("com.v", ".Fill")));
+        assert_eq!(
+            store.get(Namespace::Secure, "autofill_service"),
+            Some("com.v/com.v.Fill")
+        );
+        assert_eq!(store.autofill_service(), Some(("com.v", "com.v.Fill")));
+        store.set_autofill_service(None);
+        assert_eq!(store.get(Namespace::Secure, "autofill_service"), None);
+        // Something else in the key (an app can't write it): no service.
+        store.set(Namespace::Secure, "autofill_service", "garbage");
+        assert_eq!(store.autofill_service(), None);
+    }
 
     #[test]
     fn parses_toml_subset() {

@@ -85,6 +85,8 @@ public final class Launcher {
     final int mRequestCode;
     /** Started for another app's {@code startActivityForResult}: the broker's result id. */
     long mRemoteResult;
+    /** Where this activity's result goes instead ({@link ActivityTask#startForCallback}). */
+    java.util.function.BiConsumer<Integer, Intent> mResultCallback;
     /** The package of the other app {@link #mRemoteResult} answers. */
     String mRemoteCaller;
     /** Lifecycle state: one of the {@code STATE_*} below. */
@@ -870,7 +872,30 @@ public final class Launcher {
             return;
         }
         openTask(found.get(0).activityInfo, intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                remoteResult, caller);
+                remoteResult, caller, null);
+    }
+
+    /** {@link ActivityTask#startForCallback}: any thread; whether an activity takes it. */
+    static boolean startForCallback(Intent intent,
+            java.util.function.BiConsumer<Integer, Intent> result) {
+        java.util.List<android.content.pm.ResolveInfo> found = sState.pm.queryOwn(intent, 0);
+        if (found.isEmpty()) {
+            return false;
+        }
+        final android.content.pm.ActivityInfo info = found.get(0).activityInfo;
+        if (Processes.indexOf(info.processName) != Processes.index()) {
+            Log.w(TAG, "Not starting " + info.name + " for a result here: another process's");
+            return false;
+        }
+        intent.setComponent(new ComponentName(sState.packageName, info.name));
+        new Handler(sState.mainLooper).post(() -> {
+            if (ActivityTask.isRunning()) {
+                ActivityTask.startForCallback(intent, info, result);
+                return;
+            }
+            openTask(info, intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), 0, null, result);
+        });
+        return true;
     }
 
     /**
@@ -929,12 +954,13 @@ public final class Launcher {
             intent = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
                     .setComponent(new ComponentName(st.packageName, info.name));
         }
-        openTask(info, intent, 0, null);
+        openTask(info, intent, 0, null, null);
     }
 
     /** Main thread: opens a window and a task whose first activity is {@code info}. */
     private static void openTask(android.content.pm.ActivityInfo info, Intent intent,
-            long remoteResult, String remoteCaller) {
+            long remoteResult, String remoteCaller,
+            java.util.function.BiConsumer<Integer, Intent> resultCallback) {
         AppState st = sState;
         droiduin.display.Window window = !droiduin.display.Window.hasDisplay() ? null
                 : droiduin.display.Window.open(title(st.label, st.packageName, st.resources),
@@ -949,6 +975,7 @@ public final class Launcher {
                 null, -1);
         launcher.mRemoteResult = remoteResult;
         launcher.mRemoteCaller = remoteCaller;
+        launcher.mResultCallback = resultCallback;
         task.start(launcher, new java.util.ArrayList<>(), new java.util.ArrayList<>());
         synchronized (Launcher.class) {
             sLaunchTask = task;

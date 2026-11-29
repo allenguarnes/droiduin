@@ -34,10 +34,13 @@ use settings::TimeFormat;
 
 use crate::paths;
 
-gpui_kit_assets::icon_assets!(ExtraIcons, [Speech, CircleStop, LayoutList, LayoutGrid]);
+gpui_kit_assets::icon_assets!(
+    ExtraIcons,
+    [Speech, CircleStop, LayoutList, LayoutGrid, KeyRound]
+);
 
 /// The hub's assets: gpui-component's default icons, plus the few others the hub uses
-/// (`gpui_kit_assets::IconName::{Speech, CircleStop, LayoutList, LayoutGrid}`), so the full
+/// (`gpui_kit_assets::IconName::{Speech, CircleStop, LayoutList, LayoutGrid, KeyRound}`), so the full
 /// catalog stays out of the binary.
 pub struct Assets;
 

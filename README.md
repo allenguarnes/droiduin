@@ -88,6 +88,7 @@ Then open the app from your app menu, or open **Droiduin Hub** to install and ma
 - **Privacy and sandbox:** Android's runtime permissions, managed per app in the Hub, with **Allow privately** as the default answer. Each app runs in a sandbox of its own, with limited access to your files, your desktop and your network.
 - **Installing apps:** single APKs, split APKs and bundle files (`.apkm`, `.apks`, `.xapk`), from the command line, the Hub or an app store running in Droiduin, such as Aurora Store. Signatures are checked as Android checks them.
 - **Apps working together:** apps can use each other's services, content providers, broadcasts and activities, as Android allows. Apps with add-ons (Mihon's extensions, for example) can install them once you allow it.
+- **Password managers:** Android's autofill. The password manager you choose in the Hub (or that asks for it, once you confirm) fills usernames and passwords into other apps' sign-in forms, unlocks with its own screen, and offers to save new logins. Checked with KeePassDX.
 - **Web content:** `WebView` through Chromium, in a sandboxed process of its own.
 - **Google Play services:** [microG](https://microg.org), installed from the Hub, with Google accounts and Play license checks.
 - **Text-to-speech:** through your desktop's speech service, or Droiduin's own natural voices (a separate download).
@@ -147,7 +148,7 @@ OpenGL ES and Vulkan games run through Droiduin's native-code loader.
 <details>
 <summary><b>Privacy and sandbox</b></summary>
 
-**Permissions.** Android's runtime permissions are managed in Droiduin Hub per app and per permission. Permission requests, the account chooser and other confirmations (an app installing another app, using an account another app added, or adding a shortcut to your menu) open in a Droiduin window outside the app, so the app can't answer them for you. New requests are allowed privately by default (stand-in data instead of yours); you can choose to be asked each time or to deny them. Taking a permission back stops the app, as on Android.
+**Permissions.** Android's runtime permissions are managed in Droiduin Hub per app and per permission. Permission requests, the account chooser and other confirmations (an app installing another app, using an account another app added, adding a shortcut to your menu, or a password manager becoming your autofill service) open in a Droiduin window outside the app, so the app can't answer them for you. New requests are allowed privately by default (stand-in data instead of yours); you can choose to be asked each time or to deny them. Taking a permission back stops the app, as on Android.
 
 **Sandbox.** Each app runs in a sandbox of its own. It needs unprivileged user namespaces; where the system turns them off (for example Ubuntu's AppArmor restriction), apps run without it and the Hub says so. A per-app **Full access** switch turns it off.
 
@@ -182,6 +183,19 @@ OpenGL ES and Vulkan games run through Droiduin's native-code loader.
 - **Between apps:** an app can use another installed app's exported services (bind, start, stop), broadcast receivers (including ordered broadcasts), content providers (queries, changes and files, with their permissions and the access an app grants to a single item) and activities with results, and send the other app's `PendingIntent`s, as Android allows between apps.
 - **Background work:** an app that isn't running starts in the background, without a window, for what another app asks of it, and ends again once it has nothing left to do. As on Android 8 and later, the services an app started for itself stop a minute after it's no longer in use, unless it shows an ongoing notification (a music player, a download).
 - **Updates:** `./install.sh` restarts Droiduin's background processes and the apps running only in the background, so they pick up the update. Apps you have open keep running and are listed to restart.
+
+</details>
+
+<details>
+<summary><b>Password managers (autofill)</b></summary>
+
+Android's autofill framework works between apps as on a phone, so any password manager with an Android autofill service can fill your other apps' sign-in forms (KeePassDX, from F-Droid, is checked end to end; Bitwarden, Proton Pass and others use the same framework but are untested).
+
+- **Choosing it:** Droiduin Hub's **Passwords & autofill** page lists the installed apps that offer an autofill service; one serves every app, and by default there is none. A password manager can also ask from its own screens (Android's "Set as autofill service"); Droiduin then asks you in a window of its own, outside the app.
+- **Filling:** when you enter a field of a sign-in form, the password manager gets the form's structure and its logins show in a list; picking one fills the username and password, highlighted as on Android. A login behind the password manager's lock opens its unlock screen first. When you sign in with new or changed details, it offers to save them.
+- **Where the list shows:** Android shows the list under the field. It belongs to the password manager, never to the app being filled, so here it is a window of the password manager's own, which your desktop places (Wayland lets no app place another app's window); the save prompt too. The app being filled can't read or click either.
+- **What the password manager sees:** only the form you are filling, while you fill it, with the app's real package name (an app can't pretend to be another); what you typed into a field is left out until you choose to save. Droiduin's own windows and the Hub are never filled.
+- **Not done yet:** suggestions in the keyboard (Android's inline suggestions), autofill in in-app web pages (WebView), and passkeys and Android's Credential Manager.
 
 </details>
 
