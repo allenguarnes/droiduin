@@ -1,7 +1,9 @@
 //! `ASensorManager` (libandroid) with no sensors, as the Java `SensorManager`: the sensor
 //! list is empty, default sensors are null, and an event queue can be made (games make one
 //! before asking for sensors) but never has events. Enabling a sensor fails with `-EINVAL`.
-//! With no `ASensor*` to ask about, its getters answer for none (`ASensor_getMinDelay`: 0).
+//! With no `ASensor*` to ask about, its getters still bind (libraries import them all,
+//! Google Photos' `libnative.so` `ASensor_getName`) and answer for none: null strings,
+//! zero numbers, false.
 //!
 //! Spec reference: NDK `android/sensor.h` @ android-15.0.0_r36.
 
@@ -40,7 +42,19 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         | b"ASensorManager_createHardwareBufferDirectChannel"
         | b"ASensorManager_configureDirectReport" => invalid as *const () as usize,
         b"ASensorManager_destroyDirectChannel" => nothing as *const () as usize,
-        b"ASensor_getMinDelay" => zero as *const () as usize,
+        b"ASensor_getName"
+        | b"ASensor_getVendor"
+        | b"ASensor_getStringType"
+        | b"ASensor_getType"
+        | b"ASensor_getMinDelay"
+        | b"ASensor_getFifoMaxEventCount"
+        | b"ASensor_getFifoReservedEventCount"
+        | b"ASensor_getReportingMode"
+        | b"ASensor_isWakeUpSensor"
+        | b"ASensor_isDirectChannelTypeSupported"
+        | b"ASensor_getHighestDirectReportRateLevel"
+        | b"ASensor_getHandle" => zero as *const () as usize,
+        b"ASensor_getResolution" => zero_float as *const () as usize,
         _ => return None,
     })
 }
@@ -80,6 +94,10 @@ unsafe extern "C" fn destroy_queue(_m: *const c_void, q: *mut c_void) -> c_int {
 
 extern "C" fn zero() -> isize {
     0
+}
+
+extern "C" fn zero_float() -> f32 {
+    0.0
 }
 
 extern "C" fn invalid() -> c_int {
