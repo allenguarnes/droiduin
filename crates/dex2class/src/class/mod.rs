@@ -264,6 +264,17 @@ impl ClassFile {
         CodeBuilder::new(&mut self.pool, self.version.0)
     }
 
+    /// Where the class's constant pool is now, for [`Self::rollback`].
+    pub(crate) fn mark(&self) -> pool::Mark {
+        self.pool.mark()
+    }
+
+    /// Forgets the constants added since `mark`, as when a method whose code was being built
+    /// is dropped.
+    pub(crate) fn rollback(&mut self, mark: pool::Mark) {
+        self.pool.rollback(mark);
+    }
+
     /// Serialize the class file, building the constant pool.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         let mut pool = self.pool.clone();

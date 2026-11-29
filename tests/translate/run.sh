@@ -73,9 +73,13 @@
 # of `java` on PATH; JDK 25 expected),
 # DROIDUIN (use this binary instead of building target/debug/droiduin; handy
 # for testing the harness itself with a stand-in translator).
+# Translation runs with DROIDUIN_TRANSLATE_STRICT=1: a method the translator cannot handle
+# fails its case instead of becoming a body that throws VerifyError.
 #
 # Exit status: 0 if no case FAILed, 1 if any did, 2 on usage or setup errors.
 set -uo pipefail
+# Translator regressions fail loudly, not as VerifyError at run time.
+export DROIDUIN_TRANSLATE_STRICT=1
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cases_dir=$root/tests/translate/cases

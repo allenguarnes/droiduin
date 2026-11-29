@@ -62,6 +62,16 @@ impl Default for ConstantPool {
     }
 }
 
+/// A point in a pool's history: see [`ConstantPool::mark`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Mark {
+    entries: usize,
+    utf8: usize,
+    next: u32,
+    bootstrap: usize,
+    failed: bool,
+}
+
 /// What a lookup is for: a `Utf8` entry by its bytes, or any other entry.
 #[derive(Clone, Copy)]
 enum Key<'a> {
@@ -180,7 +190,12 @@ impl ConstantPool {
 
     /// Doubles the hash index and reinserts every entry.
     fn grow(&mut self) {
-        let mut slots = vec![0u32; self.slots.len() * 2];
+        self.reindex(self.slots.len() * 2);
+    }
+
+    /// Rebuilds the hash index with `len` slots (a power of two) over the entries.
+    fn reindex(&mut self, len: usize) {
+        let mut slots = vec![0u32; len];
         let mask = slots.len() - 1;
         for (p, &(e, _)) in self.entries.iter().enumerate() {
             let h = match e {
@@ -196,6 +211,32 @@ impl ConstantPool {
             slots[s] = p as u32 + 1;
         }
         self.slots = slots;
+    }
+
+    /// Where the pool is now, for [`Self::rollback`].
+    pub(crate) fn mark(&self) -> Mark {
+        Mark {
+            entries: self.entries.len(),
+            utf8: self.utf8_data.len(),
+            next: self.next,
+            bootstrap: self.bootstrap.len(),
+            failed: self.error.is_some(),
+        }
+    }
+
+    /// Drops what was added since `mark`, and an error hit since: the pool is as it was
+    /// then. Code built since then must not be written.
+    pub(crate) fn rollback(&mut self, mark: Mark) {
+        self.entries.truncate(mark.entries);
+        self.utf8_data.truncate(mark.utf8);
+        self.next = mark.next;
+        self.bootstrap.truncate(mark.bootstrap);
+        self.bootstrap_index
+            .retain(|_, &mut b| usize::from(b) < mark.bootstrap);
+        if !mark.failed {
+            self.error = None;
+        }
+        self.reindex(self.slots.len());
     }
 
     fn fail(&mut self, msg: String) {
@@ -450,6 +491,22 @@ mod tests {
         let next = p.integer(1);
         assert_eq!(next, l + 2);
         assert_eq!(p.long(7), l);
+    }
+
+    #[test]
+    fn rollback_forgets_entries_and_errors_since_the_mark() {
+        let mut p = ConstantPool::default();
+        let a = p.utf8("a");
+        let mark = p.mark();
+        let b = p.utf8("b");
+        p.utf8_bytes(&[b'x'; 0x10000]);
+        assert!(p.check().is_err());
+        p.rollback(mark);
+        assert!(p.check().is_ok());
+        assert_eq!(p.utf8("a"), a);
+        // "b" is new again, at the index it had.
+        assert_eq!(p.utf8("c"), b);
+        assert_eq!(p.utf8("b"), b + 1);
     }
 
     #[test]

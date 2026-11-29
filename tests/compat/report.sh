@@ -13,10 +13,14 @@ echo
 echo "## Outcomes"
 echo
 tail -n +2 "$out/results.tsv" | cut -f4 | sort | uniq -c | sort -nr | awk '{ printf "- %s: %d\n", $2, $1 }'
+# Untranslated code (column 9, "<m> methods, <c> classes"; absent in older results).
+tail -n +2 "$out/results.tsv" | awk -F'\t' '
+    $9 ~ /^[0-9]/ { apps++; split($9, n, " "); m += n[1]; c += n[3] }
+    END { printf "- with untranslated code (throws VerifyError when used): %d apps, %d methods, %d classes\n", apps, m, c }'
 echo
-echo "| app | version | category | outcome | first failure |"
-echo "|---|---|---|---|---|"
-tail -n +2 "$out/results.tsv" | awk -F'\t' '{ gsub(/\|/, "\\|", $8); printf "| %s | %s | %s | %s | %s |\n", $1, $2, $3, $4, $8 }'
+echo "| app | version | category | outcome | untranslated | first failure |"
+echo "|---|---|---|---|---|---|"
+tail -n +2 "$out/results.tsv" | awk -F'\t' '{ gsub(/\|/, "\\|", $8); printf "| %s | %s | %s | %s | %s | %s |\n", $1, $2, $3, $4, ($9 == "" ? "-" : $9), $8 }'
 
 # Per-member totals over all apps: kind, member, apps, sites, score.
 totals=$(for f in "$out"/scan/*.tsv; do cat "$f"; done | awk -F'\t' '
