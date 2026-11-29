@@ -9,32 +9,38 @@
 //!   calls the helper with the entry's number and the carrier (below), and dispatches on
 //!   the exit number it returns. A `switch` before the region
 //!   whose keys reach several of its instructions enters once: the caller sends all those
-//!   keys to one stub, and the helper repeats the switch over them (**replay**).
+//!   keys to one stub, and the helper repeats the switch over them (**replay**). A
+//!   `move-exception` handler in the region of a try that also covers code outside it is
+//!   entered after that instruction by the outside throwers (as R8 pools catch blocks at
+//!   a method's end): their exit, or the caller's trampoline, stores the exception.
 //! - **Exits**, edges from the region to outside it, including a handler outside it of a
 //!   try covering its code: the helper stores the slots it wrote that are valid at the
 //!   target and returns the exit's number (the caught exception is stored in its
-//!   `move-exception` register, so the caller goes on after that instruction). A return
+//!   `move-exception` register, so the caller goes on after that instruction). In the
+//!   caller, each exit has one landing, shared by the entries that reach it. A return
 //!   stores its value in the carrier's last element and returns exit 0.
 //!
 //! Values cross in one **carrier** per call of the method, an `Object[]` indexed by slot
 //! (primitives boxed, as in [`split`](super::split)), made at its start. It is the home of
-//! every slot the caller's own code does not touch, so stubs move only the few it does: an
-//! entry stores those the helper uses, an exit loads those the helper wrote (a method full
-//! of long-lived registers would otherwise copy hundreds per stub). The caller's frames
-//! declare only its own slots, as a carrier part's do. A helper loads the slots it uses that
-//! are valid at its entry and stores the ones it wrote that are valid at its exit.
+//! every slot the caller's own code does not touch, so stubs move only the few it does, and
+//! of those only what is stale ([`sync`]): an entry stores those the helper uses that the
+//! caller wrote since, a landing loads those the helper wrote that the caller still needs (a
+//! method full of long-lived registers would otherwise copy hundreds per stub). The caller's
+//! frames declare only its own slots whose local is current. A helper loads the slots it
+//! uses that are valid at its entry and stores the ones it wrote that are valid at its exit.
 //!
 //! Exceptions the region's tries do not catch propagate out of the helper and the call,
 //! which no caller try range covers. A region holds no `monitor-enter`/`monitor-exit`
-//! (the JVM requires each frame to release what it locks), no handler of a try covering
-//! code outside it, no boundary inside an invoke/`move-result` pair, and no uninitialized
-//! object at an entry or exit.
+//! (the JVM requires each frame to release what it locks), no handler other than a
+//! `move-exception` of a try covering code outside it, no boundary inside an
+//! invoke/`move-result` pair, and no uninitialized object at an entry or exit.
 //!
 //! Regions are chosen from the end of the method backwards, each the largest valid one
 //! under a size bound, so the dispatching code (switches, loop heads) stays in the
 //! caller. A helper still over the limit makes the whole plan retry with a smaller bound.
 
 mod plan;
+mod sync;
 
 use std::ops::Range;
 
@@ -81,7 +87,7 @@ pub(super) struct Region {
     reaches: Vec<Vec<bool>>,
     pub(super) name: String,
     /// Slots the helper reads and writes (after its probe emission).
-    touched: Touched,
+    pub(super) touched: Touched,
     /// Slots the helper's frames declare: `touched`, read or written.
     pub(super) keep: Vec<bool>,
 }
@@ -97,6 +103,8 @@ pub(super) struct Caller<'l> {
     pub(super) keep: Vec<bool>,
     /// Emitting to record `keep`: no carrier loads or stores, full frames.
     pub(super) probe: bool,
+    /// What the stubs move and the frames declare (after the probe emission).
+    pub(super) sync: Option<sync::Sync>,
 }
 
 /// One helper's emission.
@@ -112,6 +120,11 @@ pub(super) struct Helper<'l> {
 pub(super) enum StubFrame {
     /// The instruction's frame (only the slots the code touches, and the carrier).
     Insn(usize),
+    /// In a caller, nothing but the carrier (the instruction is any reached one).
+    Carrier(usize),
+    /// In a caller, the landing for exit target `.0`, exit `.2` of region `.1`: the
+    /// target's frame without the slots the region writes, which the landing loads.
+    Exit(usize, usize, usize),
     /// In a helper's entry stubs: nothing but the carrier.
     Bare(usize),
 }
@@ -166,7 +179,7 @@ pub(super) fn emit_outlined(
                 region,
                 probe: false,
             };
-            match emit(body, cf, buf, Scope::Helper(&helper)) {
+            match body.emit_framed(cf, buf, Scope::Helper(&helper), &mut None) {
                 Ok(code) => helpers.push(code),
                 Err((_, e)) if e.0.contains(TOO_LONG) => continue 'plans,
                 Err(e) => return Err(e),
@@ -180,8 +193,10 @@ pub(super) fn emit_outlined(
             interface,
             keep: Vec::new(),
             probe: true,
+            sync: None,
         };
         let mut touched = Touched::default();
+        touched.log = Some(Vec::new());
         let _ = body.emit(
             cf,
             buf,
@@ -192,7 +207,21 @@ pub(super) fn emit_outlined(
         );
         caller.keep = touched.any();
         caller.probe = false;
-        let code = match emit(body, cf, buf, Scope::Caller(&caller)) {
+        let slots = layout.len() as usize + 1;
+        let rs: Vec<sync::RegionSlots> = regions
+            .iter()
+            .map(|r| sync::RegionSlots {
+                range: r.range.clone(),
+                entries: &r.entries,
+                exits: &r.exits,
+                reaches: &r.reaches,
+                keep: &r.keep,
+                written: (0..slots).map(|s| r.touched.written(s)).collect(),
+            })
+            .collect();
+        let log = touched.log.as_deref().unwrap_or_default();
+        caller.sync = Some(sync::Sync::new(body, &flow, &rs, &caller.keep, slots, log));
+        let code = match body.emit_framed(cf, buf, Scope::Caller(&caller), &mut None) {
             Ok(code) => code,
             Err((_, e)) if e.0.contains(TOO_LONG) => continue,
             Err(e) => return Err(e),
@@ -214,21 +243,6 @@ pub(super) fn emit_outlined(
 }
 
 const HELPER_DESC: &str = "([Ljava/lang/Object;I)I";
-
-/// Emits with `scope`, retrying with frames after conditional branches if one widened.
-fn emit(
-    body: &Body,
-    cf: &mut ClassFile,
-    buf: &mut FrameBuf,
-    scope: Scope,
-) -> std::result::Result<Code, (Option<Addr>, Error)> {
-    match body.emit(cf, buf, false, scope, &mut None, None) {
-        Err((_, e)) if e.0.contains("widened to goto_w") => {
-            body.emit(cf, buf, true, scope, &mut None, None)
-        }
-        r => r,
-    }
-}
 
 /// Slots (with their types) of instruction `i`'s frame that `keep` marks and that hold a value.
 fn crossing(
@@ -278,30 +292,56 @@ fn ret_vtype(body: &Body, cat: u8) -> VType {
 }
 
 impl Gen<'_, '_> {
-    /// Loads carrier element `s` (the carrier is in slot `cs`) as `v` into slot `s`.
-    fn load_carried(&mut self, cs: u16, s: u16, v: &VType) {
-        if *v == VType::Null {
-            self.c.aconst_null();
-        } else {
+    /// Loads each carrier element `s` (the carrier is in slot `cs`) as `v` into slot `s`.
+    /// The carrier stays on the stack across a run (a `dup` per slot, where reloading it
+    /// from a slot past 255 takes four bytes).
+    fn load_carried(&mut self, cs: u16, slots: &[(u16, VType)]) {
+        let run = slots.len() > 1;
+        if run {
             self.c.load(JType::Ref, cs);
-            self.c.iconst(s as i32);
-            self.c.array_load(JType::Ref);
-            unbox(&mut self.c, v);
         }
-        self.c.store(jtype(v), s);
+        for (s, v) in slots {
+            if *v == VType::Null {
+                self.c.aconst_null();
+            } else {
+                match run {
+                    true => self.c.dup(),
+                    false => self.c.load(JType::Ref, cs),
+                }
+                self.c.iconst(*s as i32);
+                self.c.array_load(JType::Ref);
+                unbox(&mut self.c, v);
+            }
+            self.c.store(jtype(v), *s);
+        }
+        if run {
+            self.c.pop();
+        }
     }
 
-    /// Stores slot `s` (of type `v`) into carrier element `s`.
-    fn store_carried(&mut self, cs: u16, s: u16, v: &VType) {
-        self.c.load(JType::Ref, cs);
-        self.c.iconst(s as i32);
-        if *v == VType::Null {
-            self.c.aconst_null();
-        } else {
-            self.c.load(jtype(v), s);
-            boxed(&mut self.c, v);
+    /// Stores each slot `s` (of type `v`) into carrier element `s`, as [`Self::load_carried`].
+    fn store_carried(&mut self, cs: u16, slots: &[(u16, VType)]) {
+        let run = slots.len() > 1;
+        if run {
+            self.c.load(JType::Ref, cs);
         }
-        self.c.array_store(JType::Ref);
+        for (s, v) in slots {
+            match run {
+                true => self.c.dup(),
+                false => self.c.load(JType::Ref, cs),
+            }
+            self.c.iconst(*s as i32);
+            if *v == VType::Null {
+                self.c.aconst_null();
+            } else {
+                self.c.load(jtype(v), *s);
+                boxed(&mut self.c, v);
+            }
+            self.c.array_store(JType::Ref);
+        }
+        if run {
+            self.c.pop();
+        }
     }
 
     /// The caller's prologue: makes the carrier, in slot `cs`, and moves into it the
@@ -320,9 +360,8 @@ impl Gen<'_, '_> {
             return;
         }
         let own = |s: usize| caller.keep.get(s).copied().unwrap_or(false);
-        for (s, v) in crossing(body, caller.layout, buf, 0, |s| !own(s)) {
-            self.store_carried(cs, s, &v);
-        }
+        let slots = crossing(body, caller.layout, buf, 0, |s| !own(s));
+        self.store_carried(cs, &slots);
     }
 
     /// The caller's code for region `r`, where its instructions were: per entry, a stub
@@ -336,12 +375,15 @@ impl Gen<'_, '_> {
         cs: u16,
     ) {
         let region = &caller.regions[r];
-        let own = |s: usize| !caller.probe && caller.keep.get(s).copied().unwrap_or(false);
         // A range of a try ending before the region ends at its start.
         let start = self.labels[region.range.start];
         if !region.entries.contains(&Entry::At(region.range.start)) {
             self.c.bind(start);
         }
+        let ret = self.c.new_label();
+        let dead = self.c.new_label();
+        let mut any_dead = false;
+        let landings: Vec<Label> = region.exits.iter().map(|_| self.c.new_label()).collect();
         for (e, &entry) in region.entries.iter().enumerate() {
             let label = match entry {
                 Entry::At(t) => self.labels[t],
@@ -350,10 +392,9 @@ impl Gen<'_, '_> {
             self.c.bind(label);
             self.stub_frames
                 .push((label, StubFrame::Insn(entry.frame())));
-            let used = |s: usize| own(s) && region.keep.get(s).copied().unwrap_or(false);
-            for (s, v) in crossing(body, caller.layout, buf, entry.frame(), used) {
-                self.store_carried(cs, s, &v);
-            }
+            let used = |s: usize| caller.sync.as_ref().is_some_and(|y| y.stores(r, e, s));
+            let slots = crossing(body, caller.layout, buf, entry.frame(), used);
+            self.store_carried(cs, &slots);
             self.c.load(JType::Ref, cs);
             self.c.iconst(e as i32);
             if caller.interface {
@@ -362,49 +403,51 @@ impl Gen<'_, '_> {
             } else {
                 self.c.invokestatic(caller.owner, &region.name, HELPER_DESC);
             }
-            // Exits this entry does not reach share one stub that never runs.
+            // Exits this entry does not reach go to one stub that never runs.
             let reaches = &region.reaches[e];
-            let dead = self.c.new_label();
-            let stubs: Vec<Label> = (0..=region.exits.len())
-                .map(|k| match k == 0 || reaches[k - 1] {
-                    true => self.c.new_label(),
-                    false => dead,
-                })
-                .collect();
-            self.c.tableswitch(0, &stubs, stubs[0]);
-            if stubs.contains(&dead) {
-                self.c.bind(dead);
-                self.stub_frames
-                    .push((dead, StubFrame::Insn(entry.frame())));
-                self.c.aconst_null();
-                self.c.athrow();
-            }
-            for (k, &l) in stubs.iter().enumerate() {
-                if l == dead {
-                    continue;
-                }
-                self.c.bind(l);
-                self.stub_frames.push((l, StubFrame::Insn(entry.frame())));
-                if k == 0 {
-                    if self.ret == 0 {
-                        self.c.return_void();
-                    } else {
-                        let v = ret_vtype(body, self.ret);
-                        self.c.load(JType::Ref, cs);
-                        self.c.iconst(cs as i32);
-                        self.c.array_load(JType::Ref);
-                        unbox(&mut self.c, &v);
-                        self.c.return_value(jt(self.ret));
+            let stubs: Vec<Label> = std::iter::once(ret)
+                .chain((0..region.exits.len()).map(|k| match reaches[k] {
+                    true => landings[k],
+                    false => {
+                        any_dead = true;
+                        dead
                     }
-                    continue;
-                }
-                let x = region.exits[k - 1];
-                let written = |s: usize| own(s) && region.touched.written(s);
-                for (s, v) in crossing(body, caller.layout, buf, x, written) {
-                    self.load_carried(cs, s, &v);
-                }
-                self.c.goto(self.labels[x]);
+                }))
+                .collect();
+            self.c.tableswitch(0, &stubs, ret);
+        }
+        let first = region.entries[0].frame();
+        self.c.bind(ret);
+        self.stub_frames.push((ret, StubFrame::Carrier(first)));
+        if self.ret == 0 {
+            self.c.return_void();
+        } else {
+            let v = ret_vtype(body, self.ret);
+            self.c.load(JType::Ref, cs);
+            self.c.iconst(cs as i32);
+            self.c.array_load(JType::Ref);
+            unbox(&mut self.c, &v);
+            self.c.return_value(jt(self.ret));
+        }
+        if any_dead {
+            self.c.bind(dead);
+            self.stub_frames.push((dead, StubFrame::Carrier(first)));
+            self.c.aconst_null();
+            self.c.athrow();
+        }
+        // One landing per exit, shared by the entries that reach it: it loads what the
+        // region wrote, whichever entry it came from.
+        for (k, &x) in region.exits.iter().enumerate() {
+            if !region.reaches.iter().any(|r| r[k]) {
+                continue;
             }
+            self.c.bind(landings[k]);
+            self.stub_frames
+                .push((landings[k], StubFrame::Exit(x, r, k)));
+            let loads = |s: usize| caller.sync.as_ref().is_some_and(|y| y.loads(r, k, s));
+            let slots = crossing(body, caller.layout, buf, x, loads);
+            self.load_carried(cs, &slots);
+            self.c.goto(self.labels[x]);
         }
     }
 
@@ -451,9 +494,8 @@ impl Gen<'_, '_> {
             self.stub_frames.push((l, StubFrame::Bare(entry.frame())));
             if !h.probe {
                 let keep = |s: usize| region.keep.get(s).copied().unwrap_or(false);
-                for (s, v) in crossing(body, h.layout, buf, entry.frame(), keep) {
-                    self.load_carried(cs, s, &v);
-                }
+                let slots = crossing(body, h.layout, buf, entry.frame(), keep);
+                self.load_carried(cs, &slots);
             }
             match entry {
                 Entry::At(t) => {
@@ -515,7 +557,8 @@ impl Gen<'_, '_> {
         let n = self.insns.len();
         let b = region.range.end;
         let mut bound = vec![false; n];
-        if b < n {
+        // Only an exit: the instruction after the region may be a handler entered elsewhere.
+        if b < n && region.exits.contains(&b) {
             self.c.bind(self.labels[b]);
             bound[b] = true;
         }
@@ -539,9 +582,8 @@ impl Gen<'_, '_> {
             self.stub_frames.push((self.labels[x], StubFrame::Insn(x)));
             if !h.probe {
                 let written = |s: usize| region.touched.written(s);
-                for (s, v) in crossing(body, h.layout, buf, x, written) {
-                    self.store_carried(cs, s, &v);
-                }
+                let slots = crossing(body, h.layout, buf, x, written);
+                self.store_carried(cs, &slots);
             }
             self.c.iconst(k as i32 + 1);
             self.c.return_value(JType::Int);

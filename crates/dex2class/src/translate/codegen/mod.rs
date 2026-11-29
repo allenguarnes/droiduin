@@ -135,14 +135,9 @@ pub(crate) fn method_code(
         types: &types,
         statics: method.access & clinit == clinit && statics::any(dex, def),
     };
-    // Over 32 KB, a conditional branch may widen to `goto_w`, whose fallthrough
-    // then needs a frame. Rare, so only then rebuild with one after every branch.
     // Over 64 KB, the method is split into parts.
     let mut layout = None;
-    match body.emit(cf, buf, false, Scope::Whole, &mut layout, None) {
-        Err((_, e)) if e.0.contains("widened to goto_w") => {
-            body.emit(cf, buf, true, Scope::Whole, &mut layout, None)
-        }
+    match body.emit_framed(cf, buf, Scope::Whole, &mut layout) {
         Err((at, e)) if e.0.contains(TOO_LONG) => match layout {
             Some(layout) => split::emit_parts(&body, cf, buf, &layout).or_else(|(at, e)| {
                 match e.0.contains(split::UNSPLITTABLE) {
@@ -225,6 +220,24 @@ enum Emitted {
 }
 
 impl Body<'_> {
+    /// [`Self::emit`] without `touched`. Over 32 KB a conditional branch may widen to
+    /// `goto_w`, whose fallthrough then needs a frame: rare, so only then it emits again
+    /// with a frame after every conditional branch.
+    fn emit_framed(
+        &self,
+        cf: &mut ClassFile,
+        buf: &mut FrameBuf,
+        scope: Scope,
+        layout: &mut Option<Locals>,
+    ) -> std::result::Result<Code, (Option<Addr>, Error)> {
+        match self.emit(cf, buf, false, scope, layout, None) {
+            Err((_, e)) if e.0.contains("widened to goto_w") => {
+                self.emit(cf, buf, true, scope, layout, None)
+            }
+            r => r,
+        }
+    }
+
     /// Emits what `scope` says: the method, a part of it (see [`split`]), or the method
     /// around outlined regions or one of their helpers (see [`outline`]). `cond_frames`
     /// registers a frame after every conditional branch. Leaves the final slot map in
@@ -360,6 +373,9 @@ impl Body<'_> {
                 continue;
             }
             g.c.bind(g.labels[i]);
+            if let Some(t) = g.touched.as_deref_mut() {
+                t.at = i as u32;
+            }
             if let Some(pre) = self.types.frame(i) {
                 g.split = can_throw(&insns[i].1).then_some(i);
                 emitted[i] = g.insn(i, pre).map_err(|e| (Some(insns[i].0), e))?;
