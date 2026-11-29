@@ -7,7 +7,8 @@
 //! [`android`], [`shared_memory`], [`hardware_buffer`], [`configuration`], [`bitmap`],
 //! [`image_decoder`], [`window`], [`activity`], [`looper`], [`input`], [`choreographer`],
 //! [`trace`], [`sensor`], [`font`], [`surface_control`]; libsync, [`sync`]; [`egl`] (with [`buffer_texture`]);
-//! [`vulkan`]; [`opensles`]; [`aaudio`]; [`media`]; the unwinder, [`unwind`]), refuses the names
+//! [`vulkan`]; [`opensles`]; [`aaudio`]; [`media`]; the unwinder, [`unwind`]; ICU's libraries
+//! bind to the host's ICU only, [`icu`]), refuses the names
 //! whose bionic ABI differs from glibc's and that have no translation yet
 //! ([`UNSUPPORTED`]), then forwards to the host library with the same ABI (`dlsym` on its
 //! own handle, never `RTLD_DEFAULT`, so nothing else in the process, such as libjvm or
@@ -33,6 +34,7 @@ mod font;
 mod fortify;
 pub(crate) mod go;
 mod hardware_buffer;
+mod icu;
 mod image_decoder;
 mod input;
 mod jvm_signals;
@@ -153,7 +155,7 @@ const fn sys(name: &'static str, host: Option<&'static str>) -> SystemLib {
 }
 
 /// The NDK's stable system libraries that apps link against and we provide.
-static SYSTEM_LIBS: [SystemLib; 18] = [
+static SYSTEM_LIBS: [SystemLib; 21] = [
     sys("libc.so", Some("libc.so.6")),
     sys("libm.so", Some("libm.so.6")),
     // glibc 2.34+ has dlopen and friends in libc; ours come from the translated table.
@@ -178,11 +180,19 @@ static SYSTEM_LIBS: [SystemLib; 18] = [
     sys("libsync.so", None),
     // The host's Vulkan loader; the Android WSI is translated to Wayland's.
     sys("libvulkan.so", Some("libvulkan.so.1")),
+    // The platform's ICU and the NDK's libicu.so: the host's ICU, renamed ([`icu`]).
+    sys(icu::NAMES[0], None),
+    sys(icu::NAMES[1], None),
+    sys(icu::NAMES[2], None),
 ];
 
-/// The system library named `name` (a file name such as `libc.so`).
+/// The system library named `name` (a file name such as `libc.so`), unless the host lacks
+/// what it stands for (ICU).
 pub(crate) fn system_lib(name: &str) -> Option<&'static SystemLib> {
-    SYSTEM_LIBS.iter().find(|l| l.name == name)
+    SYSTEM_LIBS
+        .iter()
+        .find(|l| l.name == name)
+        .filter(|l| !icu::NAMES.contains(&l.name) || icu::available())
 }
 
 /// The system library `handle` points at, if it is one (for `dlsym`).
@@ -213,6 +223,9 @@ const UNSUPPORTED: &[&[u8]] = &[
 
 /// What `name` binds to in system library `lib`.
 pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
+    if icu::NAMES.contains(&lib.name) {
+        return icu::lookup(name);
+    }
     if let Some(a) = malloc::lookup(name)
         .or_else(|| bionic::lookup(name))
         .or_else(|| exit::lookup(name))
