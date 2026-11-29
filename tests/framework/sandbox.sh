@@ -28,6 +28,9 @@
 # - in every run with namespaces (sandboxed or Full access), the app is told Android's paths
 #   (/storage/emulated/0, /data/user/0/<pkg>, ...), never the prefix's, and they work; shared
 #   storage has Android's standard folders (Download, DCIM, ...);
+#   /system is read-only and has /system/bin/sh, cat and ps (they run), the bundled fonts in
+#   /system/fonts and /system/etc/fonts.xml (it parses, and every font it names is there);
+#   plain getprop lists the properties sorted, as [name]: [value] lines;
 # - Full access: nothing hidden but su, no proxy;
 # - two prefixes running the app at once: each run keeps its own per-run dir and host
 #   process, so "open with" and host requests (a setting) of each reach its own prefix;
@@ -64,6 +67,7 @@ export DROIDUIN_HOST=none DROIDUIN_AUDIO=null DROIDUIN_VERBOSE=1
 unset WAYLAND_DISPLAY DISPLAY
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
+[ -f target/framework/fonts/fonts.xml ] || sh framework/fonts/build.sh > /dev/null
 sh tests/apks/sandbox/build.sh > /dev/null
 sh tests/build.sh -p droiduin
 sh tests/build.sh -p dbus-lite --example fake_notifications
@@ -164,6 +168,11 @@ volume=$s data=$d files=$d/files cache=$d/cache codecache=$d/code_cache appdata=
 D/Sandbox: files write=ok native=f libs=2"
 folders="D/Sandbox: folders Alarms,Android,Audiobooks,DCIM,Documents,Download,Movies,Music,\
 Notifications,Pictures,Podcasts,Recordings,Ringtones"
+# Android's /system where the paths are mapped: the shell and tools by path, the bundled fonts
+# and their fonts.xml (every font it names there), read-only; plain getprop's sorted list.
+system="D/Sandbox: system sh=ok cat=ok ps=ok fonts=true,true fontsxml=sans-serif files=ok \
+write=E30,E30
+D/Sandbox: getprop sorted [ro.boot.verifiedbootstate]: [green] [ro.secure]: [1]"
 sandboxed() { # sandboxed <storage permission>
     echo "D/Sandbox: secret java=FileNotFoundException native=E2
 D/Sandbox: home java=null native=E2
@@ -175,6 +184,7 @@ D/Sandbox: obb java=o os=o native=o others=1
 D/Sandbox: permission storage=$1
 D/Sandbox: raise camera=false
 D/Sandbox: su exec=missing sh=failed
+$system
 D/Sandbox: opened file java=opened-doc native=opened-doc
 D/Sandbox: dbus allowed=reply refused=error:org.freedesktop.DBus.Error.AccessDenied direct=E2"
 }
@@ -372,6 +382,7 @@ D/Sandbox: obb java=o os=o native=o others=1
 D/Sandbox: permission storage=granted
 D/Sandbox: raise camera=true
 D/Sandbox: su exec=missing sh=failed
+$system
 D/Sandbox: opened file java=opened-doc native=opened-doc
 D/Sandbox: dbus allowed=reply refused=error:org.freedesktop.DBus.Error.ServiceUnknown direct=reply" \
     "$got"

@@ -82,5 +82,20 @@ public final class SystemProperties {
         }
     }
 
+    /**
+     * Every property set, as name, value, name, value, ..., sorted by name: what plain
+     * {@code getprop} lists ({@code droiduin.runtime.Getprop}). Empty without the runtime's
+     * natives.
+     */
+    public static String[] list() {
+        try {
+            return nativeList();
+        } catch (UnsatisfiedLinkError e) {
+            return new String[0];
+        }
+    }
+
     private static native String nativeGet(String key);
+
+    private static native String[] nativeList();
 }
