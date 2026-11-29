@@ -490,14 +490,7 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         if (a == null || b == null) {
             return SIGNATURE_UNKNOWN_PACKAGE;
         }
-        android.content.pm.Signature[] x = a.signers().signers;
-        android.content.pm.Signature[] y = b.signers().signers;
-        if (x.length == 0 || y.length == 0) {
-            return x.length == 0 && y.length == 0 ? SIGNATURE_NEITHER_SIGNED
-                    : x.length == 0 ? SIGNATURE_FIRST_NOT_SIGNED : SIGNATURE_SECOND_NOT_SIGNED;
-        }
-        return java.util.Set.of(x).equals(java.util.Set.of(y)) ? SIGNATURE_MATCH
-                : SIGNATURE_NO_MATCH;
+        return a.signers().compare(b.signers());
     }
 
     /** {@link #checkSignatures(String, String)} of the packages of two uids (one each). */

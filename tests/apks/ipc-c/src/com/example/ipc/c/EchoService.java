@@ -24,7 +24,8 @@ import android.util.Log;
  * and {@link #FIRE} sends them all (ipc-b asks, once ipc-a is gone), answering a summary
  * line; {@link #KILL} kills this process (for a service restart); {@link #LINGER} starts
  * {@link LingerService} in the given mode; {@link #MESSENGER} answers a Messenger;
- * {@link #ONEWAY_REPLY}, a one-way call, writes its reply, then messages the Messenger sent.
+ * {@link #ONEWAY_REPLY}, a one-way call, writes its reply, then messages the Messenger sent;
+ * {@link #RESULT_PI} answers an activity PendingIntent for {@link ResultActivity}.
  */
 public class EchoService extends Service {
     static final String TAG = "IpcC";
@@ -39,6 +40,7 @@ public class EchoService extends Service {
     static final int MESSENGER = 9;
     static final int ONEWAY_REPLY = 10;
     static final int START_ACTIVITIES = 11;
+    static final int RESULT_PI = 12;
     private static final java.util.HashMap<String, PendingIntent> sHeld =
             new java.util.HashMap<>();
 
@@ -130,6 +132,12 @@ public class EchoService extends Service {
                     reply.writeInt(1);
                     return true;
                 }
+                case RESULT_PI:
+                    PendingIntent.writePendingIntentOrNullToParcel(PendingIntent.getActivity(
+                            EchoService.this, 12, new Intent(EchoService.this,
+                                    ResultActivity.class).putExtra("q", "y"),
+                            PendingIntent.FLAG_IMMUTABLE), reply);
+                    return true;
                 case LINGER:
                     startService(new Intent(EchoService.this, LingerService.class)
                             .putExtra("mode", data.readString()));

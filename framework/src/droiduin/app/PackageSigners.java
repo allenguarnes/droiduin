@@ -187,6 +187,29 @@ final class PackageSigners {
         return history.length > 0 ? new Signature[] {history[0]} : signers.clone();
     }
 
+    /**
+     * AOSP {@code ComputerEngine.checkSignaturesInternal}: the {@code PackageManager.SIGNATURE_*}
+     * comparison of these signers with {@code other}'s. The same signer sets match; when
+     * either package rotated its key, so do their {@link #signatures} (the oldest certificate
+     * of a lineage), for callers that predate key rotation.
+     */
+    int compare(PackageSigners other) {
+        if (signers.length == 0 || other.signers.length == 0) {
+            return signers.length == 0 && other.signers.length == 0
+                    ? PackageManager.SIGNATURE_NEITHER_SIGNED
+                    : signers.length == 0 ? PackageManager.SIGNATURE_FIRST_NOT_SIGNED
+                    : PackageManager.SIGNATURE_SECOND_NOT_SIGNED;
+        }
+        return sameSet(signers, other.signers) || sameSet(signatures(), other.signatures())
+                ? PackageManager.SIGNATURE_MATCH : PackageManager.SIGNATURE_NO_MATCH;
+    }
+
+    /** AOSP {@code compareSignatureArrays}: the same certificates, in any order. */
+    private static boolean sameSet(Signature[] a, Signature[] b) {
+        return new java.util.HashSet<>(Arrays.asList(a))
+                .equals(new java.util.HashSet<>(Arrays.asList(b)));
+    }
+
     SigningInfo signingInfo() {
         return new SigningInfo(scheme, Arrays.asList(signers), null, Arrays.asList(history));
     }
@@ -194,12 +217,13 @@ final class PackageSigners {
     /**
      * AOSP {@code SigningDetails.hasCertificate}: a past certificate of the lineage, or the
      * only signer. {@code type} is {@link PackageManager#CERT_INPUT_RAW_X509} or
-     * {@link PackageManager#CERT_INPUT_SHA256}.
+     * {@link PackageManager#CERT_INPUT_SHA256}; any other matches nothing, as AOSP's
+     * {@code ComputerEngine.hasSigningCertificate}.
      */
     boolean hasCertificate(byte[] certificate, int type) {
         if (type != PackageManager.CERT_INPUT_RAW_X509
                 && type != PackageManager.CERT_INPUT_SHA256) {
-            throw new IllegalArgumentException("Unknown cert input type " + type);
+            return false;
         }
         for (int i = 0; i < history.length - 1; i++) {
             if (matches(history[i], certificate, type)) {

@@ -17,7 +17,8 @@
 //! summary here, extras and the rest by the receiving framework, which gets the fill-in parcel
 //! after the record's), `flagsMask`/`flagsValues` apply (grant flags excepted), and
 //! `FLAG_ONE_SHOT` cancels the record. An activity starts as the creator's start would, on the
-//! sender's display, with its result to the sender's receiver (`startIntentSenderForResult`),
+//! sender's display, with its result to the sender's receiver (`startIntentSenderForResult`;
+//! the sender is then the activity's caller, as AOSP's `resultTo`),
 //! when the sender or the creator may start activities now (`background`).
 //! A broadcast or service is handed to the creator's process
 //! ([`SCHEDULE_SEND_PENDING`](super::SCHEDULE_SEND_PENDING)), started in the background when
@@ -326,7 +327,7 @@ impl Broker {
                 &intent,
                 (&target.0, &target.1),
                 payload,
-                result_node,
+                (result_node, &caller.package),
                 request_code,
             );
         } else {

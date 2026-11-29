@@ -83,7 +83,7 @@ impl Broker {
             &intent,
             (&package, &class),
             payload,
-            result_node,
+            (result_node, &caller.package),
             request_code,
         );
         let mut w = Writer::new();
@@ -131,14 +131,17 @@ impl Broker {
     }
     /// Starts activity `target` (package, class) with `payload` (summary and Intent parcel)
     /// for `caller`, its result to `result_node` (a result receiver of `caller.conn`, not
-    /// held yet) under `request_code`.
+    /// held yet) under `request_code`. `result_package` is the app that result goes to, which
+    /// the activity sees as its caller (`getCallingActivity`, AOSP's `resultTo`): `caller`'s
+    /// own start, or the sender of `caller`'s PendingIntent (`startIntentSenderForResult`),
+    /// never its creator: microG's FIDO computes the calling app's origin from it.
     pub(super) fn am_launch_activity(
         &mut self,
         caller: &Caller,
         intent: &Intent,
         (package, class): (&str, &str),
         payload: Payload,
-        result_node: Option<Id>,
+        (result_node, result_package): (Option<Id>, &str),
         request_code: i32,
     ) {
         self.am_grant_intent(caller, package, intent);
@@ -168,7 +171,7 @@ impl Broker {
                 head.int(0).int(0);
             }
         }
-        head.string(Some(&caller.package)).string(Some(class));
+        head.string(Some(result_package)).string(Some(class));
         let display = self.am_display_env(caller.conn);
         self.am_schedule_for(
             &key,
