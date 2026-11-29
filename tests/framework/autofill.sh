@@ -38,7 +38,7 @@ export DROIDUIN_ROOT="$t/prefix" XDG_DATA_HOME="$t/xdg-data"
 pids=
 cleanup() {
     for p in $pids; do kill "$p" 2> /dev/null || true; done
-    [ -n "${own_rt:-}" ] && rm -rf "$own_rt"
+    if [ -n "${own_rt:-}" ]; then rm -rf "$own_rt"; fi
 }
 trap cleanup EXIT
 # The broker's socket and the sandbox's run dirs: never the desktop's. A short path (socket

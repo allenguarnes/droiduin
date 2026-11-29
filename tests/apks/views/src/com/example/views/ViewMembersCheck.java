@@ -602,7 +602,7 @@ final class ViewMembersCheck {
         Log.d(TAG, "windowSurface dirty=" + dirty + " covered=" + covered + " sensitive=" + auto
                 + "," + w1.isContentSensitive() + "," + w1.getContentSensitivity()
                 + " thumb=" + (w1.getVerticalScrollbarThumbDrawable() == thumb)
-                + " root=" + w1.getRootSurfaceControl());
+                + " root=" + (w1.getRootSurfaceControl() != null));
         w1.setContentSensitivity(View.CONTENT_SENSITIVITY_AUTO);
     }
 
