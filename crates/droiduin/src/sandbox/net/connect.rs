@@ -28,6 +28,7 @@
 use std::{
     ffi::CString,
     os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd},
+    os::unix::{ffi::OsStrExt as _, fs::MetadataExt as _},
 };
 
 use settings::firewall::Transport;
@@ -40,7 +41,7 @@ use super::{
     seccomp::{self, Context, Memory, Outcome},
 };
 
-/// systemd-resolved's resolver socket, as the view shows it.
+/// systemd-resolved's resolver socket, on the host (the view shows it at the same path).
 const RESOLVED: &[u8] = b"/run/systemd/resolve/io.systemd.Resolve";
 
 /// The longest address the kernel takes (`struct sockaddr_storage`).
@@ -143,10 +144,7 @@ pub(super) fn prepare(
             let Some(path) = unix_path(&address) else {
                 return Ok(Prepared::Other(socket, address, None));
             };
-            if refuse_resolved && path == RESOLVED {
-                return Err(libc::ENOENT);
-            }
-            let (address, file) = resolve(listener, req, &path)?;
+            let (address, file) = resolve(listener, req, &path, refuse_resolved)?;
             Ok(Prepared::Other(socket, address, Some(file)))
         }
         _ => Ok(Prepared::Other(socket, address, None)),
@@ -212,11 +210,13 @@ fn unix_path(address: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// The socket file at `path` as process `pid` sees it, and a `sockaddr_un` naming it
-/// through that descriptor.
+/// through that descriptor; `ENOENT` for systemd-resolved's socket by any path (a symlink
+/// too) when `refuse_resolved`.
 fn resolve(
     listener: &OwnedFd,
     req: &libc::seccomp_notif,
     path: &[u8],
+    refuse_resolved: bool,
 ) -> Result<(Vec<u8>, OwnedFd), i32> {
     let file = match own_fd(path) {
         // One of the process's own descriptors (a directory, or the socket file itself),
@@ -263,6 +263,12 @@ fn resolve(
     }
     if st.st_mode & libc::S_IFMT != libc::S_IFSOCK {
         return Err(libc::ECONNREFUSED);
+    }
+    if refuse_resolved
+        && std::fs::metadata(std::ffi::OsStr::from_bytes(RESOLVED))
+            .is_ok_and(|m| (m.dev(), m.ino()) == (st.st_dev, st.st_ino))
+    {
+        return Err(libc::ENOENT);
     }
     let name = format!("/proc/self/fd/{}", file.as_raw_fd());
     let mut address = (libc::AF_UNIX as u16).to_ne_bytes().to_vec();
