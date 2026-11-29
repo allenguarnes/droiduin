@@ -27,7 +27,7 @@ import java.io.IOException;
  * VulkanActivity of libnativevulkan.so, and finishes. Under -Dndk.exit=1 it registers a
  * native exit handler and calls System.exit(3); under -Dndk.exit=term it registers one and
  * sends itself SIGTERM; under -Dndk.exit=crash a native faults inside the JVM (GetMethodID on
- * a null class).
+ * a null class), under -Dndk.exit=fault inside libndktest.so itself (ndk_fault).
  */
 public class MainActivity extends Activity {
     static final String TAG = "Ndk";
@@ -45,8 +45,11 @@ public class MainActivity extends Activity {
     /** Registers a native exit handler (__cxa_atexit); then raises SIGTERM if term. */
     static native void atExit(boolean term);
 
-    /** Calls GetMethodID with a null class: a fault in the JVM's code, which it reports. */
-    static native void crash();
+    /**
+     * Calls GetMethodID with a null class (a fault in the JVM's code), or writes through a null
+     * pointer in the library's ndk_fault: the JVM reports either.
+     */
+    static native void crash(boolean inJvm);
 
     /** Overloads: bound by their long-form Java_ symbols. */
     static native int twice(int x);
@@ -218,8 +221,8 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         String exit = System.getProperty("ndk.exit");
-        if ("crash".equals(exit)) {
-            crash();
+        if ("crash".equals(exit) || "fault".equals(exit)) {
+            crash("crash".equals(exit));
         }
         if (exit != null) {
             boolean term = exit.equals("term");

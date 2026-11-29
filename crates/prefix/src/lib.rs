@@ -140,6 +140,13 @@ impl Prefix {
         self.data_dir(package).join(".droiduin_exit")
     }
 
+    /// `data/data/<pkg>/.droiduin_hs_err.log`: where the app's JVM writes its fatal error
+    /// report (`-XX:ErrorFile`), the one writable place its sandbox keeps; the run moves it
+    /// to [`crash_report`](Self::crash_report) when the app ends.
+    pub fn jvm_error_file(&self, package: &str) -> PathBuf {
+        self.data_dir(package).join(".droiduin_hs_err.log")
+    }
+
     /// `data/data/<pkg>/.droiduin_window`: the app's remembered window size,
     /// `"<width> <height> <maximized 0|1>"` in dp.
     pub fn window_size(&self, package: &str) -> PathBuf {
@@ -154,6 +161,11 @@ impl Prefix {
     /// Where `run --log` writes the app's output.
     pub fn log_file(&self, package: &str) -> PathBuf {
         self.log_dir().join(format!("{package}.log"))
+    }
+
+    /// The JVM's report of the app's last native crash (`logs::crash_report`).
+    pub fn crash_report(&self, package: &str) -> PathBuf {
+        logs::crash_report(&self.log_file(package))
     }
 
     /// `data/system/sandbox_status`: `ok`, or `unavailable: <why>` when the last launch
@@ -226,9 +238,11 @@ mod tests {
         fs::create_dir_all(prefix.log_dir()).unwrap();
         fs::write(prefix.log_file("a.b"), "x").unwrap();
         fs::write(prefix.log_file("a.b.c"), "x").unwrap();
+        fs::write(prefix.crash_report("a.b"), "x").unwrap();
         prefix.clear_data("a.b").unwrap();
         assert!(data.is_dir());
         assert!(!prefix.log_file("a.b").exists() && prefix.log_file("a.b.c").exists());
+        assert!(!prefix.crash_report("a.b").exists());
         assert_eq!(fs::read_dir(&data).unwrap().count(), 0);
         prefix.clear_data("missing").unwrap();
         fs::remove_dir_all(root).unwrap();

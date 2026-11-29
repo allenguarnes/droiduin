@@ -991,18 +991,24 @@ pub(crate) fn exit_code(status: i32) -> i32 {
     }
 }
 
-/// Where [`finish`] records the app's exit, and the log that says why it crashed.
-struct ExitRecord {
-    path: PathBuf,
-    log: Option<PathBuf>,
+/// Where [`finish`] records the app's exit, the log that says why it crashed, and where the
+/// JVM's fatal error report is written and kept.
+pub(crate) struct ExitRecord {
+    /// `prefix::last_exit`.
+    pub path: PathBuf,
+    /// The run's own output, when it has one.
+    pub log: Option<PathBuf>,
+    /// `Prefix::jvm_error_file`, moved to the app's crash report (`Prefix::crash_report`)
+    /// when there is one.
+    pub jvm_error: PathBuf,
+    pub crash_report: PathBuf,
 }
 
 static EXIT_RECORD: OnceLock<ExitRecord> = OnceLock::new();
 
-/// Makes [`finish`] record the app's exit at `path` (`prefix::last_exit`), with a crash's
-/// reason read from `log` (the run's own output, when it has one).
-pub(crate) fn record_exit(path: PathBuf, log: Option<PathBuf>) {
-    let _ = EXIT_RECORD.set(ExitRecord { path, log });
+/// Makes [`finish`] record the app's exit as `record` says.
+pub(crate) fn record_exit(record: ExitRecord) {
+    let _ = EXIT_RECORD.set(record);
 }
 
 /// Ends the process that outlived the app's processes with `status`, the last one's, after
@@ -1012,6 +1018,16 @@ pub(crate) fn finish(status: i32) -> ! {
     if let Some(r) = EXIT_RECORD.get()
         && std::process::id() != 1
     {
+        // A native crash's report, from where the sandbox let the JVM write it to the logs.
+        if r.jvm_error.exists() {
+            match prefix::logs::keep_crash_report(&r.jvm_error, &r.crash_report) {
+                Ok(()) => eprintln!("I/droiduin: crash report: {}", r.crash_report.display()),
+                Err(e) => eprintln!(
+                    "W/droiduin: crash report left at {}: {e}",
+                    r.jvm_error.display()
+                ),
+            }
+        }
         // The log is complete before its crash reason is read.
         crate::app_log::finish(status);
         let mut record = prefix::last_exit::LastExit {

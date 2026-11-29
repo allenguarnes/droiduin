@@ -48,7 +48,8 @@
 # libc's unwinder (_Unwind_*, the host's libgcc_s: a backtrace through its own frames, an
 # exception raised with no handler), the error for a
 # missing library, JNI 21's IsVirtualThread, a native exit handler (run on an attached thread at System.exit, not after
-# SIGTERM), a native fault in the JVM's code reported by the JVM (summary in the log, error file), and libndkexec.so (a bionic executable shipped as a library) started with
+# SIGTERM), a native fault in the JVM's code reported by the JVM (summary in the log, error file), one in the
+# app's library (the report names it and its function, and is kept in the logs), and libndkexec.so (a bionic executable shipped as a library) started with
 # ProcessBuilder (droiduin.runtime.ProcessLauncher runs it through exec-native) with the
 # folder of a library it needs (unzipped from the APK's assets) in LD_LIBRARY_PATH, which
 # neither the host's loader nor the program sees under that name. Then droiduin exec-native
@@ -188,6 +189,23 @@ out=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework
 if [ "$status" = 0 ] || [ "$status" = 139 ] ||
     ! echo "$out" | grep -q '^# Problematic frame:' || ! grep -q 'jni_GetMethodID' "$hs_err"; then
     echo "FAIL: crash report for a native fault: status $status, output:" >&2
+    echo "$out" >&2
+    exit 1
+fi
+# ---- a native fault in the app's own library: the JVM's report names the library and the
+# function (its dladdr is ours), and lands in the logs, private ----
+report=$root/log/com.example.ndk.crash.txt
+rm -f "$report"
+status=0
+out=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Dndk.exit=fault -J-XX:-CreateCoredumpOnCrash \
+    tests/apks/ndk/build/ndk.apk 2>&1) || status=$?
+if [ "$status" = 0 ] || [ "$status" = 139 ] ||
+    ! echo "$out" | grep -q '^# C  \[libndktest\.so+0x[0-9a-f]*\]  ndk_fault+0x' ||
+    ! echo "$out" | grep -qx "I/droiduin: crash report: $PWD/$report" ||
+    ! grep -q '^C  \[libndktest\.so+0x[0-9a-f]*\]  ndk_fault+0x' "$report" ||
+    [ "$(stat -c %a "$report")" != 600 ] || [ -e "$root/data/data/com.example.ndk/.droiduin_hs_err.log" ]; then
+    echo "FAIL: crash report for a fault in an app library: status $status, output:" >&2
     echo "$out" >&2
     exit 1
 fi

@@ -97,10 +97,13 @@ fn signal_name(sig: i32) -> Option<&'static str> {
 }
 
 /// Why a run crashed, from its log (`run --log`): the exception of the first uncaught
-/// exception (`FATAL EXCEPTION`, or one an app's own handler took), else the last error the
-/// CLI printed (`droiduin: <error>`). `None` when the log says neither.
+/// exception (`FATAL EXCEPTION`, or one an app's own handler took), else a native crash as
+/// the JVM's fatal error header gives it (the signal and the problematic frame: `SIGSEGV in
+/// libfoo.so+0x1234 foo+0x12`), else the last error the CLI printed (`droiduin: <error>`).
+/// `None` when the log says none of these.
 pub fn reason(log: impl BufRead) -> Option<String> {
     let mut cli_error = None;
+    let (mut signal, mut native, mut frame_next) = (None, None, false);
     // After a crash header: the lines of the trace's tag, from which the first one that is
     // not the header's own `Process:` line is the exception.
     let mut trace_of: Option<&str> = None;
@@ -115,13 +118,34 @@ pub fn reason(log: impl BufRead) -> Option<String> {
                 _ => trace_of = None,
             }
         }
+        if std::mem::take(&mut frame_next) {
+            native = native.or_else(|| native_crash(signal.as_deref(), line));
+        }
         if let Some(tag) = crash_header(line) {
             trace_of = Some(tag);
         } else if let Some(e) = line.strip_prefix("droiduin: ") {
             cli_error = Some(e.to_owned());
+        } else if line == "# Problematic frame:" {
+            frame_next = true;
+        } else if let Some(rest) = line.strip_prefix("#  ")
+            && rest.contains(" at pc=")
+        {
+            signal = rest.split_whitespace().next().map(str::to_owned);
         }
     }
-    cli_error
+    native.or(cli_error)
+}
+
+/// A native crash from the JVM's problematic frame line (`# C  [libfoo.so+0x1234]  foo+0x12`:
+/// the frame's kind, its library and offset, the function when known) after the signal of
+/// its header (`#  SIGSEGV (0xb) at pc=...`).
+fn native_crash(signal: Option<&str>, line: &str) -> Option<String> {
+    let frame = line.strip_prefix("# ")?.split_once(' ')?.1;
+    let frame: Vec<&str> = frame
+        .split_whitespace()
+        .map(|w| w.trim_start_matches('[').trim_end_matches(']'))
+        .collect();
+    (!frame.is_empty()).then(|| format!("{} in {}", signal.unwrap_or("Crash"), frame.join(" ")))
 }
 
 /// Whether log `line` starts an uncaught exception's report: the tag its trace lines carry.
@@ -157,6 +181,21 @@ mod tests {
         assert_eq!(
             reason(handled.as_bytes()).as_deref(),
             Some("java.lang.IllegalStateException: no")
+        );
+        let native = "#\n# A fatal error has been detected by the Java Runtime Environment:\n\
+            #\n#  SIGSEGV (0xb) at pc=0x00007f1d6a9c0017, pid=2, tid=40\n#\n\
+            # JRE version: OpenJDK Runtime Environment\n# Problematic frame:\n\
+            # C  [libndktest.so+0xc017]  ndk_fault+0x7\n#\n\
+            droiduin: not the reason\n";
+        assert_eq!(
+            reason(native.as_bytes()).as_deref(),
+            Some("SIGSEGV in libndktest.so+0xc017 ndk_fault+0x7")
+        );
+        let unknown =
+            "#  SIGBUS (0x7) at pc=0x1, pid=2\n# Problematic frame:\n# C  0x00007f7a1c0183b6\n";
+        assert_eq!(
+            reason(unknown.as_bytes()).as_deref(),
+            Some("SIGBUS in 0x00007f7a1c0183b6")
         );
         let cli = "I/droiduin: x\ndroiduin: JDK 21 is too old\n";
         assert_eq!(reason(cli.as_bytes()).as_deref(), Some("JDK 21 is too old"));
