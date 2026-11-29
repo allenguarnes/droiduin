@@ -1,13 +1,19 @@
 //! An APK's signer certificates (v1 JAR signatures, or the v2/v3/v3.1 signing block) as
 //! `data/app/<pkg>/signatures` text, where the framework's PackageManager reads them.
 //! Signatures are verified (`apk::signing`, `apk::jar`): an APK whose signatures don't verify
-//! fails to install, so no app can claim another's certificate (its updates, its signature
-//! permissions, microG's trust in Google's apps). Also the install-time rule for microG's
-//! reserved package names (`prefix::microg`).
+//! ([`Broken`]) fails to install, so no app can claim another's certificate (its updates, its
+//! signature permissions, microG's trust in Google's apps). Also the install-time rule for
+//! microG's reserved package names (`prefix::microg`).
+//!
+//! The user, never an app, may override two refusals for one install ([`Overrides`]): install
+//! an APK whose signature doesn't verify as unsigned ([`strip`]: no certificate stored, so it
+//! claims no identity), and replace an installed package signed by others while keeping its
+//! data. There is no global switch.
 
 use std::{
+    fmt,
     fs::{self, File},
-    io::BufReader,
+    io::{self, BufReader},
     path::Path,
 };
 
@@ -40,11 +46,17 @@ pub(crate) fn store_signers(apk: &Path, app_dir: &Path) -> Result<()> {
 /// Refuses to replace the package installed in `app_dir` with `apk` when its signer
 /// certificates differ (Android's `INSTALL_FAILED_UPDATE_INCOMPATIBLE`), whoever installs it:
 /// a look-alike APK of the same package name must not take over the app's data with code of
-/// its own. Changing signers takes an uninstall. An unsigned build may replace an unsigned one
-/// (a developer's own), unless an app installs it (`by_app`): an app's installs never replace
-/// an unsigned package.
-pub(crate) fn check_same_signers(apk: &Path, app_dir: &Path, by_app: bool) -> Result<()> {
-    if !app_dir.join("base.apk").exists() {
+/// its own. Changing signers takes an uninstall, or the user's `replace_signers`
+/// ([`Overrides`]), which an app's install (`by_app`) never has. An unsigned build may replace
+/// an unsigned one (a developer's own), unless an app installs it: an app's installs never
+/// replace an unsigned package.
+pub(crate) fn check_same_signers(
+    apk: &Path,
+    app_dir: &Path,
+    by_app: bool,
+    replace_signers: bool,
+) -> Result<()> {
+    if !app_dir.join("base.apk").exists() || (replace_signers && !by_app) {
         return Ok(());
     }
     let installed = fs::read_to_string(app_dir.join("signatures")).unwrap_or_default();
@@ -58,11 +70,93 @@ pub(crate) fn check_same_signers(apk: &Path, app_dir: &Path, by_app: bool) -> Re
         (false, Some(new)) if may_replace(&installed, &new) => Ok(()),
         _ => Err(format!(
             "{}: signed differently than the installed package (update incompatible): \
-             uninstall it first to install this one",
-            apk.display()
+             uninstall it first to install this one{}",
+            apk.display(),
+            match by_app {
+                true => "",
+                false => ", or replace it keeping its data with --replace-signers",
+            }
         )
         .into()),
     }
+}
+
+/// What the user allowed for one install (`install --as-unsigned`, `--replace-signers`, the
+/// hub's install prompt after its two-step confirmation). An app's install never has any.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Overrides {
+    /// Install APKs whose signatures don't verify as unsigned ([`strip`]).
+    pub(crate) as_unsigned: bool,
+    /// Replace an installed package signed by others, keeping its data
+    /// ([`check_same_signers`]).
+    pub(crate) replace_signers: bool,
+}
+
+impl Overrides {
+    /// Refuses any override for an app's install (`by_app`): only the user may take these
+    /// risks.
+    pub(crate) fn check(self, by_app: bool) -> Result<()> {
+        match by_app && self != Overrides::default() {
+            true => Err("only the user can install as unsigned or replace signers".into()),
+            false => Ok(()),
+        }
+    }
+}
+
+/// An APK whose signatures are there but don't verify: changed after it was signed (or signed
+/// in a way Droiduin can't check). Installing it takes [`Overrides::as_unsigned`].
+#[derive(Debug)]
+pub(crate) struct Broken {
+    pub(crate) apk: String,
+    pub(crate) why: String,
+}
+
+impl fmt::Display for Broken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}: its signature does not verify ({}): it was changed after it was signed; \
+             --as-unsigned installs it without a certificate",
+            self.apk, self.why
+        )
+    }
+}
+
+impl std::error::Error for Broken {}
+
+/// The [`Broken`] error `e` is, if it is one.
+pub(crate) fn broken<'a>(e: &'a (dyn std::error::Error + 'static)) -> Option<&'a Broken> {
+    e.downcast_ref()
+}
+
+/// Writes `apk` without its signatures to `to`: its entries as they are but the v1 signature
+/// files (`META-INF/*.SF|RSA|DSA|EC`), and no signing block (it lives outside the entries).
+/// What an install as unsigned installs, so the installed APK claims no certificate wherever
+/// it is read ([`signers_text`]).
+pub(crate) fn strip(apk: &Path, to: &Path) -> Result<()> {
+    let mut zip = ZipArchive::new(BufReader::new(File::open(apk)?))?;
+    let mut out = zip::ZipWriter::new(io::BufWriter::new(File::create(to)?));
+    for i in 0..zip.len() {
+        let entry = zip.by_index_raw(i)?;
+        if !is_v1_signature_file(&entry.name()?) {
+            out.raw_copy_file(entry)?;
+        }
+    }
+    out.finish()?
+        .into_inner()
+        .map_err(io::Error::from)?
+        .sync_all()?;
+    Ok(())
+}
+
+/// `apk::jar`'s signature files: `META-INF/<name>.SF` and its `.RSA`, `.DSA` or `.EC` block.
+fn is_v1_signature_file(name: &str) -> bool {
+    name.strip_prefix("META-INF/").is_some_and(|f| {
+        !f.contains('/')
+            && [".SF", ".RSA", ".DSA", ".EC"]
+                .iter()
+                .any(|e| f.ends_with(e))
+    })
 }
 
 /// Whether an APK with signers `new` (a [`store_signers`] text) may replace a package
@@ -143,10 +237,18 @@ pub(crate) fn signer_lines(text: &str) -> Vec<&str> {
     text.lines().filter(|l| l.starts_with("signer ")).collect()
 }
 
-/// The [`store_signers`] text of `apk`, `None` when it is unsigned; an error when its
-/// signatures do not verify (`apk::signing`, `apk::jar`).
+/// The [`store_signers`] text of `apk`, `None` when it is unsigned; a [`Broken`] error when
+/// its signatures do not verify (`apk::signing`, `apk::jar`).
 pub(crate) fn signers_text(apk: &Path) -> Result<Option<String>> {
-    let at = |e: std::io::Error| format!("{}: {e}", apk.display());
+    let at = |e: io::Error| -> Box<dyn std::error::Error> {
+        match e.kind() {
+            io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof => Box::new(Broken {
+                apk: apk.display().to_string(),
+                why: e.to_string(),
+            }),
+            _ => format!("{}: {e}", apk.display()).into(),
+        }
+    };
     let mut file = File::open(apk)?;
     let signers = match apk::signing::signers(&mut file).map_err(at)? {
         Some(s) => s,
@@ -212,10 +314,7 @@ mod tests {
     /// build replaces an unsigned one only when the user installs it.
     #[test]
     fn updates_keep_the_installed_signer() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
-            "../../target/droiduin-tests/signers-{}",
-            std::process::id()
-        ));
+        let dir = work_dir("updates");
         let app_dir = dir.join("app");
         fs::create_dir_all(&app_dir).unwrap();
         let apk = dir.join("unsigned.apk");
@@ -227,18 +326,211 @@ mod tests {
         .unwrap();
         w.finish().unwrap();
         // Nothing installed: anything goes.
-        assert!(check_same_signers(&apk, &app_dir, true).is_ok());
+        assert!(check_same_signers(&apk, &app_dir, true, false).is_ok());
         fs::write(app_dir.join("base.apk"), "").unwrap();
-        assert!(check_same_signers(&apk, &app_dir, false).is_ok());
-        assert!(check_same_signers(&apk, &app_dir, true).is_err());
+        assert!(check_same_signers(&apk, &app_dir, false, false).is_ok());
+        // An app's install never replaces an unsigned package, overrides or not.
+        assert!(check_same_signers(&apk, &app_dir, true, false).is_err());
+        assert!(check_same_signers(&apk, &app_dir, true, true).is_err());
         fs::write(app_dir.join("signatures"), "scheme 2\nsigner aa\n").unwrap();
         for by_app in [false, true] {
-            let e = check_same_signers(&apk, &app_dir, by_app)
+            let e = check_same_signers(&apk, &app_dir, by_app, false)
                 .unwrap_err()
                 .to_string();
             assert!(e.contains("update incompatible"), "{e}");
         }
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A test dir under `target/`.
+    fn work_dir(name: &str) -> std::path::PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/droiduin-tests/signers-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn run(cmd: &mut std::process::Command) {
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{cmd:?}: {out:?}");
+    }
+
+    /// A one-entry APK (`x.txt`) signed v1 and v2 with key `a`, and v2 with key `b` (EC keys
+    /// made with `keytool`, signed with `apksigner`); `None` without them.
+    fn signed_apks(dir: &Path) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+        let sdk = std::env::var_os("ANDROID_HOME").map_or_else(
+            || Path::new(&std::env::var_os("HOME").unwrap()).join("Android/Sdk"),
+            Into::into,
+        );
+        let apksigner = sdk.join("build-tools/36.0.0/apksigner");
+        if !apksigner.exists() || std::process::Command::new("keytool").output().is_err() {
+            eprintln!("skipping: apksigner (build-tools 36.0.0) or keytool not found");
+            return None;
+        }
+        let unsigned = dir.join("unsigned.apk");
+        let mut w = zip::ZipWriter::new(File::create(&unsigned).unwrap());
+        let stored = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        w.start_file("x.txt", stored).unwrap();
+        std::io::Write::write_all(&mut w, b"x\n").unwrap();
+        w.finish().unwrap();
+        let sign = |key: &str, v1: &str| {
+            let ks = dir.join(format!("{key}.p12"));
+            run(std::process::Command::new("keytool")
+                .args([
+                    "-genkeypair",
+                    "-storetype",
+                    "PKCS12",
+                    "-storepass",
+                    "droiduin",
+                ])
+                .args(["-alias", key, "-keyalg", "EC", "-groupname", "secp256r1"])
+                .args(["-validity", "10000", "-dname", "CN=Droiduin Test"])
+                .arg("-keystore")
+                .arg(&ks));
+            let out = dir.join(format!("{key}.apk"));
+            run(std::process::Command::new(&apksigner)
+                .arg("sign")
+                .arg("--ks")
+                .arg(&ks)
+                .args(["--ks-pass", "pass:droiduin", "--min-sdk-version", "24"])
+                .args(["--v1-signing-enabled", v1, "--v2-signing-enabled", "true"])
+                .args([
+                    "--v3-signing-enabled",
+                    "false",
+                    "--v4-signing-enabled",
+                    "false",
+                ])
+                .arg("--out")
+                .arg(&out)
+                .arg(&unsigned));
+            out
+        };
+        Some((sign("a", "true"), sign("b", "false")))
+    }
+
+    /// `apk` with entry `x.txt` rewritten after signing: a valid zip whose v1 signature no
+    /// longer matches (and which loses its signing block, as re-zipping does).
+    fn rezipped(apk: &Path, to: &Path) {
+        let mut zip = ZipArchive::new(File::open(apk).unwrap()).unwrap();
+        let mut w = zip::ZipWriter::new(File::create(to).unwrap());
+        for i in 0..zip.len() {
+            let entry = zip.by_index_raw(i).unwrap();
+            if entry.name().unwrap() != "x.txt" {
+                w.raw_copy_file(entry).unwrap();
+            }
+        }
+        w.start_file("x.txt", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut w, b"y\n").unwrap();
+        w.finish().unwrap();
+    }
+
+    /// A broken signature is refused (as a [`Broken`] error), unless installed as unsigned:
+    /// stripped, the APK has no signer and gets no signatures file.
+    #[test]
+    fn a_broken_signature_installs_only_as_unsigned() {
+        let dir = work_dir("broken");
+        let Some((a, _)) = signed_apks(&dir) else {
+            return;
+        };
+        assert!(signers_text(&a).unwrap().is_some());
+        let v1_broken = dir.join("v1-broken.apk");
+        rezipped(&a, &v1_broken);
+        // v2: an entry's bytes changed in place.
+        let mut bytes = fs::read(&a).unwrap();
+        let at = bytes.windows(2).position(|w| w == b"x\n").unwrap();
+        bytes[at] = b'y';
+        let v2_broken = dir.join("v2-broken.apk");
+        fs::write(&v2_broken, bytes).unwrap();
+        let app_dir = dir.join("app");
+        fs::create_dir_all(&app_dir).unwrap();
+        for apk in [&v1_broken, &v2_broken] {
+            let e = signers_text(apk).unwrap_err();
+            let b = broken(e.as_ref()).unwrap_or_else(|| panic!("not Broken: {e}"));
+            assert_eq!(b.apk, apk.display().to_string());
+            assert!(e.to_string().contains("--as-unsigned"), "{e}");
+            assert!(store_signers(apk, &app_dir).is_err());
+            let stripped = dir.join("stripped.apk");
+            strip(apk, &stripped).unwrap();
+            assert_eq!(signers_text(&stripped).unwrap(), None);
+            let mut zip = ZipArchive::new(File::open(&stripped).unwrap()).unwrap();
+            let names: Vec<String> = (0..zip.len())
+                .map(|i| zip.by_index_raw(i).unwrap().name().unwrap().into_owned())
+                .collect();
+            assert!(!names.iter().any(|n| is_v1_signature_file(n)), "{names:?}");
+            assert!(names.iter().any(|n| n == "x.txt"));
+            fs::write(app_dir.join("signatures"), "scheme 2\nsigner aa\n").unwrap();
+            store_signers(&stripped, &app_dir).unwrap();
+            assert!(!app_dir.join("signatures").exists());
+        }
+        // Unsigned: no file either.
+        store_signers(&dir.join("unsigned.apk"), &app_dir).unwrap();
+        assert!(!app_dir.join("signatures").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An update by other signers replaces the app only with the user's `replace_signers`,
+    /// never an app's install; its signatures file is then the new signer's.
+    #[test]
+    fn other_signers_replace_the_app_only_when_the_user_says() {
+        let dir = work_dir("replace");
+        let Some((a, b)) = signed_apks(&dir) else {
+            return;
+        };
+        let app_dir = dir.join("app");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::write(app_dir.join("base.apk"), "").unwrap();
+        store_signers(&a, &app_dir).unwrap();
+        let installed = fs::read_to_string(app_dir.join("signatures")).unwrap();
+        assert!(check_same_signers(&a, &app_dir, true, false).is_ok());
+        assert!(check_same_signers(&b, &app_dir, false, false).is_err());
+        assert!(check_same_signers(&b, &app_dir, true, true).is_err());
+        assert!(check_same_signers(&b, &app_dir, false, true).is_ok());
+        store_signers(&b, &app_dir).unwrap();
+        let replaced = fs::read_to_string(app_dir.join("signatures")).unwrap();
+        assert_eq!(Some(replaced), signers_text(&b).unwrap());
+        assert_ne!(
+            signer_lines(&installed),
+            signer_lines(&signers_text(&b).unwrap().unwrap())
+        );
+        // A stripped (unsigned) build over a signed app is a change of signers too.
+        let stripped = dir.join("stripped.apk");
+        strip(&a, &stripped).unwrap();
+        assert!(check_same_signers(&stripped, &app_dir, false, false).is_err());
+        assert!(check_same_signers(&stripped, &app_dir, false, true).is_ok());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Only the user may override; microG's names stay reserved whatever the overrides.
+    #[test]
+    fn overrides_are_the_users_only() {
+        let all = Overrides {
+            as_unsigned: true,
+            replace_signers: true,
+        };
+        for o in [
+            all,
+            Overrides {
+                as_unsigned: true,
+                ..Overrides::default()
+            },
+            Overrides {
+                replace_signers: true,
+                ..Overrides::default()
+            },
+        ] {
+            assert!(o.check(false).is_ok());
+            let e = o.check(true).unwrap_err().to_string();
+            assert!(e.contains("only the user"), "{e}");
+        }
+        assert!(Overrides::default().check(true).is_ok());
+        // `check_reserved` takes no overrides: an unsigned look-alike of microG is refused.
+        let apk = Path::new("/nonexistent.apk");
+        assert!(check_reserved("com.google.android.gms", None, apk).is_err());
     }
 
     #[test]

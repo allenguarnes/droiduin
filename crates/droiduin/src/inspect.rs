@@ -7,10 +7,17 @@
 //!   resource resolved in the default configuration), `launchable` (`yes` for an app with a
 //!   launcher activity, `no` for an add-on), and a `permission` line per `<uses-permission>`;
 //! - when the package is installed: `installed-version-code` and `installed-version-name`;
-//! - `refused <why>` when installing would be refused or must be: microG's reserved package
-//!   names (`signers::check_reserved`, the Components page installs them), native libraries
-//!   for other ABIs only, or signers other than the installed package's (Android refuses
-//!   such an update, `INSTALL_FAILED_UPDATE_INCOMPATIBLE`; see [`signers_differ`]);
+//! - `refused <why>` when installing would be refused, with no override: microG's reserved
+//!   package names (`signers::check_reserved`, the Components page installs them), or native
+//!   libraries for other ABIs only;
+//! - `signature unsigned` when the APKs are unsigned (they install, but nothing proves who
+//!   made them), or `signature broken <file>: <why>` when one's signatures don't verify
+//!   (`signers::Broken`): it installs only as unsigned (`install --as-unsigned`), and every
+//!   other line describes that install (the APKs without their signatures, `signers::strip`);
+//! - `signers-differ yes` when the installed package has other signers
+//!   (`signers::check_same_signers`; Android refuses such an update,
+//!   `INSTALL_FAILED_UPDATE_INCOMPATIBLE`): it installs only replacing them, keeping the
+//!   app's data (`install --replace-signers`);
 //! - `icon <file>` when `--icon` is given and the APK has a bitmap launcher icon
 //!   (`icons::legacy_icon`), written to `<file>` (an adaptive icon needs the framework to
 //!   draw, which only `install` starts).
@@ -26,9 +33,9 @@ use crate::{
     apk_set::ApkSet,
     bundle::{self, Bundle},
     icons::legacy_icon,
-    install::check_abis,
+    install::{Incoming, check_abis, strip_in_place},
     manifest::string_resolver,
-    signers::{check_reserved, check_same_signers},
+    signers::{self, check_reserved, check_same_signers, signers_text},
 };
 
 pub fn run(args: &[String]) -> Result<()> {
@@ -44,7 +51,31 @@ pub fn run(args: &[String]) -> Result<()> {
         [file] if bundle::is_bundle(file) => Some(Bundle::open(&prefix, file)?),
         _ => None,
     };
-    let set = ApkSet::read(&prefix, bundle.as_ref().map_or(apks, |b| &b.apks))?;
+    let listed = bundle.as_ref().map_or(apks, |b| &b.apks);
+    // A broken signature: what `install --as-unsigned` would install, the APKs without it.
+    let mut stripped = None;
+    let (set, broken) = match ApkSet::read(&prefix, listed) {
+        Ok(set) => (set, None),
+        Err(e) => {
+            let Some(b) = signers::broken(e.as_ref()) else {
+                return Err(e);
+            };
+            let broken = format!("{}: {}", b.apk, b.why);
+            let list = match &bundle {
+                Some(b) => {
+                    strip_in_place(&b.apks)?;
+                    &b.apks
+                }
+                None => &stripped.insert(Incoming::copy(&prefix, apks, true)?).apks,
+            };
+            let set = ApkSet::read(&prefix, list);
+            let set = set.map_err(|e| match &stripped {
+                Some(i) => i.shown(e),
+                None => e,
+            })?;
+            (set, Some(broken))
+        }
+    };
     let m = &set.manifest;
     let mut out = format!(
         "package {}\nversion-code {}\nversion-name {}\nlabel {}\nlaunchable {}\n",
@@ -67,17 +98,17 @@ pub fn run(args: &[String]) -> Result<()> {
         ));
     }
     let app_dir = prefix.app_dir(&m.package);
-    let refused = check_reserved(&m.package, None, &set.base)
-        .and_then(|()| check_abis(&set))
-        .err()
-        .map(|e| e.to_string())
-        .or_else(|| {
-            signers_differ(&set.base, &app_dir).then(|| {
-                "signatures do not match the installed package (update incompatible)".to_owned()
-            })
-        });
-    if let Some(why) = refused {
-        out.push_str(&format!("refused {}\n", why.replace('\n', " ")));
+    let refused = check_reserved(&m.package, None, &set.base).and_then(|()| check_abis(&set));
+    if let Err(why) = refused {
+        out.push_str(&format!("refused {}\n", why.to_string().replace('\n', " ")));
+    }
+    match broken {
+        Some(why) => out.push_str(&format!("signature broken {}\n", why.replace('\n', " "))),
+        None if signers_text(&set.base)?.is_none() => out.push_str("signature unsigned\n"),
+        None => {}
+    }
+    if check_same_signers(&set.base, &app_dir, false, false).is_err() {
+        out.push_str("signers-differ yes\n");
     }
     if let Some(file) = icon
         && let Some(bytes) = legacy_icon(&set.base, &[m.icon, m.round_icon]).unwrap_or(None)
@@ -87,12 +118,6 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     print!("{out}");
     Ok(())
-}
-
-/// Whether installing `apk` over the package installed in `app_dir` would be refused for
-/// its signers (`signers::check_same_signers`, as `install` checks it), or they can't be read.
-fn signers_differ(apk: &Path, app_dir: &Path) -> bool {
-    check_same_signers(apk, app_dir, false).is_err()
 }
 
 /// The manifest's label (`@0x<id>` for a string resource, else the text itself) as text;
