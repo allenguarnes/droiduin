@@ -90,22 +90,38 @@ cp "$s/split_config.de.apk" "$out/split-unsigned-de.apk"
 "$bt/apksigner" sign --ks "$keys/packages-ext.p12" --ks-pass pass:droiduin \
     --v4-signing-enabled false --out "$out/split-feature-v3.apk" "$s/feature/feature-3.apk"
 # ABI splits of the split app for the bundle tests (build/abi/): x86_64 and arm64-v8a, each
-# with a stand-in lib/<abi>/libbundle.so (never loaded), signed like the others; the app
-# carries the arm64-v8a one as assets/abi/, for a session the install refuses.
-for abi in x86_64 arm64-v8a; do
-    name=config.$(echo $abi | tr - _)
-    mkdir -p "$s/$name/lib/$abi" "$out/abi"
+# with a stand-in lib/<abi>/libbundle.so (never loaded), signed like the others; and an
+# arm64-v8a one with libextra.so too (build/abi-extra/), which makes x86_64 incomplete. The
+# app carries them as assets/abi/ and assets/abi-extra/, for sessions the install refuses.
+for abi in x86_64 arm64-v8a arm64-v8a-extra; do
+    name=config.$(echo ${abi%-extra} | tr - _)
+    dir=$s/$abi
+    rm -rf "$dir" && mkdir -p "$dir/lib/${abi%-extra}" "$out/abi" "$out/abi-extra"
     printf '<manifest xmlns:android="http://schemas.android.com/apk/res/android"\n    package="com.example.packages.split" split="%s">\n    <application android:hasCode="false" />\n</manifest>\n' \
-        "$name" > "$s/$name/AndroidManifest.xml"
-    "$bt/aapt2" link -I "$jar" --manifest "$s/$name/AndroidManifest.xml" \
-        --min-sdk-version 24 --version-code 2 -o "$s/$name.apk"
-    printf 'not an ELF' > "$s/$name/lib/$abi/libbundle.so"
-    (cd "$s/$name" && zip -q ../$name.apk lib/$abi/libbundle.so)
+        "$name" > "$dir/AndroidManifest.xml"
+    "$bt/aapt2" link -I "$jar" --manifest "$dir/AndroidManifest.xml" \
+        --min-sdk-version 24 --version-code 2 -o "$dir.apk"
+    printf 'not an ELF' > "$dir/lib/${abi%-extra}/libbundle.so"
+    [ "$abi" = "${abi%-extra}" ] || printf 'not an ELF' > "$dir/lib/${abi%-extra}/libextra.so"
+    (cd "$dir" && zip -qr ../$abi.apk lib)
+    case $abi in *-extra) to=$out/abi-extra ;; *) to=$out/abi ;; esac
     "$bt/apksigner" sign --ks "$keys/packages-ext.p12" --ks-pass pass:droiduin \
-        --v4-signing-enabled false --out "$out/abi/split_$name.apk" "$s/$name.apk"
+        --v4-signing-enabled false --out "$to/split_$name.apk" "$dir.apk"
 done
-mkdir -p "$out/assets/abi"
-cp "$out/abi/split_config.arm64_v8a.apk" "$out/assets/abi/"
+mkdir -p "$out/assets/abi" "$out/assets/abi-extra"
+cp "$out/abi/split_config.arm64_v8a.apk" "$out/abi/split_config.x86_64.apk" "$out/assets/abi/"
+cp "$out/abi-extra/split_config.arm64_v8a.apk" "$out/assets/abi-extra/"
+# A feature split whose code loads a library no APK has (split/native/), for the check that
+# reads the code when there is no ARM split to compare with.
+mkdir -p "$s/native/classes"
+"$bt/aapt2" link -I "$jar" --manifest split/native/AndroidManifest.xml \
+    --min-sdk-version 24 --version-code 2 -o "$s/native/native.apk"
+javac --release 8 -Xlint:-options -cp "$jar" -d "$s/native/classes" \
+    $(find split/native/src -name '*.java')
+"$bt/d8" --lib "$jar" --min-api 24 --output "$s/native" $(find "$s/native/classes" -name '*.class')
+(cd "$s/native" && zip -q native.apk classes.dex)
+"$bt/apksigner" sign --ks "$keys/packages-ext.p12" --ks-pass pass:droiduin \
+    --v4-signing-enabled false --out "$out/split-native.apk" "$s/native/native.apk"
 
 "$bt/aapt2" link -I "$jar" --manifest AndroidManifest.xml \
     --min-sdk-version 24 --target-sdk-version 35 --version-code 1 --version-name 1.0 \

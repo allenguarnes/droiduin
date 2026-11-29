@@ -8,8 +8,11 @@
 //!   launcher activity, `no` for an add-on), and a `permission` line per `<uses-permission>`;
 //! - when the package is installed: `installed-version-code` and `installed-version-name`;
 //! - `refused <why>` when installing would be refused, with no override: microG's reserved
-//!   package names (`signers::check_reserved`, the Components page installs them), or native
-//!   libraries for other ABIs only;
+//!   package names (`signers::check_reserved`, the Components page installs them), native
+//!   libraries for other ABIs only, or incomplete ones for this device (`native_libs`;
+//!   `install --allow-missing-native` overrides that from a terminal, the hub doesn't);
+//! - the native libraries per ABI, and what this device's lack (`NativeLibs::describe`):
+//!   `native-libs <abi> <file>...`, `native-loads <file>...`, `native-missing <file>...`;
 //! - `signature unsigned` when the APKs are unsigned (they install, but nothing proves who
 //!   made them), or `signature broken <file>: <why>` when one's signatures don't verify
 //!   (`signers::Broken`): it installs only as unsigned (`install --as-unsigned`), and every
@@ -33,8 +36,9 @@ use crate::{
     apk_set::ApkSet,
     bundle::{self, Bundle},
     icons::legacy_icon,
-    install::{Incoming, check_abis, strip_in_place},
+    install::{Incoming, strip_in_place},
     manifest::string_resolver,
+    native_libs::NativeLibs,
     signers::{self, check_reserved, check_same_signers, signers_text},
 };
 
@@ -98,7 +102,12 @@ pub fn run(args: &[String]) -> Result<()> {
         ));
     }
     let app_dir = prefix.app_dir(&m.package);
-    let refused = check_reserved(&m.package, None, &set.base).and_then(|()| check_abis(&set));
+    let other_abis = bundle.as_ref().map_or(&[][..], |b| &b.other_abis);
+    let natives = NativeLibs::read(&set, other_abis)?;
+    out.push_str(&natives.describe());
+    let refused = check_reserved(&m.package, None, &set.base)
+        .and_then(|()| natives.check_matching())
+        .and_then(|()| natives.check_complete());
     if let Err(why) = refused {
         out.push_str(&format!("refused {}\n", why.to_string().replace('\n', " ")));
     }

@@ -1,6 +1,7 @@
 //! Dex file model: the string, type, proto, field, method, and class tables,
 //! plus encoded values and annotations. Parsing lives in `parse`, instruction
-//! decoding in `decode`, class renames for the host in `rename`.
+//! decoding in `decode`, class renames for the host in `rename`, and a quick scan for the
+//! native libraries the code loads in `libraries`.
 //!
 //! Format reference: AOSP `art/libdexfile/dex/dex_file.h` and
 //! <https://source.android.com/docs/core/runtime/dex-format>.
@@ -12,6 +13,7 @@
 mod builder;
 mod decode;
 mod insn;
+mod libraries;
 mod parse;
 mod rename;
 
@@ -19,6 +21,7 @@ mod rename;
 pub(crate) use builder::DexBuilder;
 pub use decode::{decode, insn_units};
 pub use insn::*;
+pub use libraries::loaded_libraries;
 
 use std::borrow::Cow;
 

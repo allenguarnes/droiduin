@@ -32,7 +32,8 @@ import java.io.IOException;
  * Android 12+ allows without user action. A session may hold a base APK and its splits (or splits of an
  * installed package of the same version); one whose native code is for other ABIs only
  * reports {@link #STATUS_FAILURE_INCOMPATIBLE} ({@code INSTALL_FAILED_NO_MATCHING_ABIS}), as
- * on Android. Multi-package, staged and archive sessions are not
+ * on Android, and so does one whose native code for this PC is incomplete (it needs ARM
+ * translation). Multi-package, staged and archive sessions are not
  * supported. Uninstalling needs {@code REQUEST_DELETE_PACKAGES} and works for packages the
  * app installed ({@link #STATUS_FAILURE_BLOCKED} otherwise).
  */
@@ -211,12 +212,13 @@ public class PackageInstaller {
             int code = error.contains("signatures do not match") ? STATUS_FAILURE_CONFLICT
                     : error.contains("may not install") ? STATUS_FAILURE_BLOCKED
                     : error.contains("the user cancelled") ? STATUS_FAILURE_ABORTED
-                    : error.contains("(this device's ABI)") ? STATUS_FAILURE_INCOMPATIBLE
+                    : error.contains("this device's ABI)") ? STATUS_FAILURE_INCOMPATIBLE
                     : STATUS_FAILURE;
             if (code == STATUS_FAILURE_INCOMPATIBLE) {
-                // Native code for other ABIs only: Android's code, then why.
+                // Native code for other ABIs only, or incomplete for ours (it needs ARM
+                // translation): Android's code, then why.
                 error = "INSTALL_FAILED_NO_MATCHING_ABIS: "
-                        + error.substring(Math.max(0, error.indexOf("native code for")));
+                        + error.substring(Math.max(0, error.indexOf("native code")));
             }
             Log.w(TAG, "Session " + s.id + ": " + error);
             send(receiver, s.status(code, error));

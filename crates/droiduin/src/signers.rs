@@ -82,7 +82,8 @@ pub(crate) fn check_same_signers(
 }
 
 /// What the user allowed for one install (`install --as-unsigned`, `--replace-signers`, the
-/// hub's install prompt after its two-step confirmation). An app's install never has any.
+/// hub's install prompt after its two-step confirmation; `--allow-missing-native`). An app's
+/// install never has any.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Overrides {
     /// Install APKs whose signatures don't verify as unsigned ([`strip`]).
@@ -90,6 +91,9 @@ pub(crate) struct Overrides {
     /// Replace an installed package signed by others, keeping its data
     /// ([`check_same_signers`]).
     pub(crate) replace_signers: bool,
+    /// Install an app whose native libraries for this device are incomplete
+    /// (`crate::native_libs`).
+    pub(crate) allow_missing_native: bool,
 }
 
 impl Overrides {
@@ -97,7 +101,11 @@ impl Overrides {
     /// risks.
     pub(crate) fn check(self, by_app: bool) -> Result<()> {
         match by_app && self != Overrides::default() {
-            true => Err("only the user can install as unsigned or replace signers".into()),
+            true => Err(
+                "only the user can install as unsigned, replace signers or allow missing \
+                 native code"
+                    .into(),
+            ),
             false => Ok(()),
         }
     }
@@ -511,6 +519,7 @@ mod tests {
         let all = Overrides {
             as_unsigned: true,
             replace_signers: true,
+            allow_missing_native: true,
         };
         for o in [
             all,
@@ -520,6 +529,10 @@ mod tests {
             },
             Overrides {
                 replace_signers: true,
+                ..Overrides::default()
+            },
+            Overrides {
+                allow_missing_native: true,
                 ..Overrides::default()
             },
         ] {
