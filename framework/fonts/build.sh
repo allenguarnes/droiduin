@@ -223,13 +223,17 @@ fetch() { # project path name (fails at once if path does not exist)
     rm "$out/$3.b64"
     mv "$out/$3.tmp" "$out/$3"
 }
-echo "$files" | while read -r project path name; do
-    [ -n "$project" ] || continue
-    fetch "$project" "$path" "$name" &
-    # Four at a time: gitiles throttles bursts.
-    while [ "$(jobs -p | wc -l)" -ge 4 ]; do sleep 0.2; done
-done
-wait
+# The loop runs in the pipeline's subshell, which owns the fetches: wait there, or the check
+# below runs while the last ones are still downloading.
+echo "$files" | {
+    while read -r project path name; do
+        [ -n "$project" ] || continue
+        fetch "$project" "$path" "$name" &
+        # Four at a time: gitiles throttles bursts.
+        while [ "$(jobs -p | wc -l)" -ge 4 ]; do sleep 0.2; done
+    done
+    wait
+}
 missing=$(echo "$files" | while read -r project path name; do
     [ -z "$project" ] || [ -s "$out/$name" ] || echo "$name"
 done)
@@ -292,7 +296,7 @@ if ! command -v python3 > /dev/null; then
 else
     mkdir -p "$hyph" "$src"
     fetch platform/frameworks/minikin tools/mk_hyb_file.py ../hyphen-src/mk_hyb_file.py
-    echo "$patterns" | while read -r loc dir; do
+    echo "$patterns" | { while read -r loc dir; do
         [ -n "$loc" ] || continue
         [ -s "$hyph/hyph-$loc.hyb" ] && [ -s "$hyph/hyph-$loc.lic.txt" ] && continue
         (
@@ -310,6 +314,7 @@ else
         while [ "$(jobs -p | wc -l)" -ge 4 ]; do sleep 0.2; done
     done
     wait
+    }
     missing=$(echo "$patterns" | while read -r loc dir; do
         [ -z "$loc" ] || [ -s "$hyph/hyph-$loc.hyb" ] || echo "$loc"
     done)
