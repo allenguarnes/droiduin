@@ -77,7 +77,9 @@
 #   broker, started without a display, starts ipc-c on ipc-a's (the cage's WAYLAND_DISPLAY);
 #   and ipc-c, started headless for a headless ipc-a's binding, shows the activity ipc-b then
 #   starts from inside the cage in the cage (the same process: a connection to the caller's
-#   display comes with the start);
+#   display comes with the start); and ipc-c's activity that ipc-b starts for a result and that
+#   finishes itself leaves the screen at once, though ipc-c's process stays until its idle
+#   exit, and ipc-b gets the result;
 # - restart: ipc-b registered its service and a runtime receiver; the test kills the broker
 #   (the one of this test's prefix): ipc-b connects again and registers both again, and a new
 #   ipc-a finds the service and reaches the receiver. (URI grants are not restored: the
@@ -605,11 +607,32 @@ target/debug/wl-inject --log "$t/late.log" --step "wait-log ^D/IpcB:.show.starte
 export XDG_RUNTIME_DIR="$rt"
 # One process: the start for the binding, then the activity (each start begins a new log).
 check "late display in the same process" "I/Launcher: Started in the background for another app or process
-D/IpcC: color created" "$(grep -e '^I/Launcher: Started in the background' -e '^D/IpcC: color' \
+D/IpcC: color created" "$(grep -e '^I/Launcher: Started in the background' -e '^D/IpcC: color created' \
     "$DROIDUIN_ROOT/log/com.example.ipc.c.log")"
 kill "$hpid" 2> /dev/null || true
 wait "$hpid" 2> /dev/null || true
 $d stop com.example.ipc.c > /dev/null
+stopped com.example.ipc.c
+# An activity another app started for a result finishes on its own while its process stays
+# (other apps' components keep it; here the 3 s idle exit): its window is gone at once, not
+# when the process exits, and the caller gets the result.
+target/debug/wl-inject --log "$t/finish.log" --step "wait-log ^D/IpcC:.color.created 120000" \
+    --step "wait 1000" --step "expect-pixel 200 200 #c03060 8" \
+    --step "wait-log ^D/IpcC:.color.destroyed 20000" --step "wait 150" \
+    --step "screenshot $t/finish.png" --step "expect-pixel 200 200 #3060c0 8" \
+    --step "wait-log ^D/IpcB:.color.result.7.0 5000" \
+    -- sh -c 'tail -n 0 -F "$DROIDUIN_ROOT/log/com.example.ipc.c.log" 2> /dev/null &
+        tp=$!
+        WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" XDG_RUNTIME_DIR="$1" \
+            "$2" run --framework target/framework -J-Dipc.display_wait_ms=8000 \
+            -J-Dipc.color_finish_ms=2000 com.example.ipc.b --component com.example.ipc.b.ShowActivity
+        kill $tp' \
+    sh "$rt" "$PWD/$d" > /dev/null 2>&1 || {
+    echo "FAIL: the window of an activity started for a result stayed after it finished:" >&2
+    cat "$t/finish.log" >&2
+    fail=1
+}
+export XDG_RUNTIME_DIR="$rt"
 stopped com.example.ipc.c
 # An app kept only by another app's binding, whose broker goes while it can't connect again
 # (the runtime dir out of reach, as when a session's is removed), exits once idle: no broker
