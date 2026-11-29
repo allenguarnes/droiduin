@@ -13,7 +13,8 @@
 //!   resolved against the XDG [`UserDirs`]), each app's sandbox switch and the files and
 //!   folders it keeps from the file chooser ([`DocumentGrant`]), its own languages
 //!   (Android 13's per-app language) and the ones it says it supports, its network access
-//!   and the IP block rules ([`firewall`]); written with [`update_permissions`].
+//!   the IP block rules ([`firewall`]) and the DNS and proxy settings ([`dns`], [`proxy`]);
+//!   written with [`update_permissions`].
 //! - [`Identity`]: the device an app sees, Droiduin's own or one of the phone [`Profile`]s
 //!   ([`profiles`]), chosen per app in [`Permissions`].
 //! - [`heap`]: an app's memory limit (its Java heap's), the default and the choices this
@@ -87,6 +88,7 @@ pub mod heap;
 mod host;
 mod palette;
 mod permissions;
+pub mod proxy;
 mod storage;
 mod store;
 mod watch;

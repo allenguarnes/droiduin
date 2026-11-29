@@ -19,7 +19,9 @@ import java.util.Arrays;
  * (IPv4 only) it answers DNS queries for echo.vpn.test (A 10.9.9.7; others NXDOMAIN), echoes
  * UDP to port 7, and answers a TCP SYN with a SYN-ACK. Logs (tag "Vpn") the Builder's rules,
  * the established tunnel, protect() and its own socket's path, each packet kind it answers,
- * and onRevoke.
+ * and onRevoke. With the "connect" extra ({@code <ip>:<port>}), it also connects a TCP socket
+ * of its own there (off the tunnel, as its own sockets are) and logs the first line it reads
+ * ({@code own tcp <line>}), for tests/framework/proxy.sh.
  */
 public class TestVpn extends VpnService {
     private static final String TAG = MainActivity.TAG;
@@ -27,7 +29,8 @@ public class TestVpn extends VpnService {
     @Override
     public int onStartCommand(Intent intent, int flags, int id) {
         final String disallow = intent != null ? intent.getStringExtra("disallow") : null;
-        new Thread(() -> run(disallow), "vpn").start();
+        final String connect = intent != null ? intent.getStringExtra("connect") : null;
+        new Thread(() -> run(disallow, connect), "vpn").start();
         return START_NOT_STICKY;
     }
 
@@ -37,7 +40,7 @@ public class TestVpn extends VpnService {
         super.onRevoke();
     }
 
-    private void run(String disallow) {
+    private void run(String disallow, String connect) {
         Builder b = new Builder().setSession("Test").setMtu(1400).addAddress("10.9.0.2", 32)
                 .addRoute("10.9.9.0", 24).addDnsServer("10.9.9.53").addSearchDomain("vpn.test")
                 .setBlocking(true);
@@ -79,6 +82,19 @@ public class TestVpn extends VpnService {
             // No route on the host: not in the tunnel either.
         }
         Log.d(TAG, "protect " + protectedOk + ", own socket tunnel=" + tunnel);
+        if (connect != null) {
+            int colon = connect.lastIndexOf(':');
+            try (java.net.Socket s = new java.net.Socket()) {
+                s.connect(new java.net.InetSocketAddress(
+                        InetAddress.getByName(connect.substring(0, colon)),
+                        Integer.parseInt(connect.substring(colon + 1))), 5000);
+                s.setSoTimeout(5000);
+                Log.d(TAG, "own tcp " + new java.io.BufferedReader(new java.io.InputStreamReader(
+                        s.getInputStream(), "UTF-8")).readLine());
+            } catch (IOException | RuntimeException e) {
+                Log.d(TAG, "own tcp failed " + e);
+            }
+        }
         respond(tun);
     }
 

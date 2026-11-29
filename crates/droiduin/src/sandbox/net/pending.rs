@@ -1,9 +1,11 @@
 //! Blocking calls the broker made on an app's socket and answers only once the socket is
-//! writable: a `connect()` whose connection is being made ([`super::connect`]), and a send
-//! that would have blocked ([`super::send`]). The broker serves every process of the app,
-//! so it never blocks in one: it starts the call non-blocking, polls the socket for
-//! `POLLOUT`, and answers then, or at the socket's send timeout (`SO_SNDTIMEO`) as the
-//! kernel's blocking call would.
+//! ready: a `connect()` whose connection is being made ([`super::connect`]), one through
+//! the SOCKS proxy ([`super::socks`], whose handshake reads and writes), and a send that
+//! would have blocked ([`super::send`]). The broker serves every process of the app, so it
+//! never blocks in one: it starts the call non-blocking, polls the socket (for `POLLOUT`, or
+//! what the handshake waits for), and answers then, or at the socket's send timeout
+//! (`SO_SNDTIMEO`) as the kernel's blocking call would; a proxied connection at
+//! [`super::socks::TIMEOUT`] at the latest, failing with `ETIMEDOUT`.
 
 use std::{
     os::fd::{AsRawFd as _, OwnedFd},
@@ -13,6 +15,7 @@ use std::{
 use super::{
     seccomp::{self, Outcome},
     send::Send,
+    socks::{self, Handshake, Progress},
 };
 
 /// What a notification gets: its answer now, or once its socket is writable.
@@ -27,6 +30,8 @@ enum Then {
     Connected,
     /// Sends (the rest of) the data.
     Send(Send),
+    /// Goes on with the SOCKS handshake, waiting for these events.
+    Socks(Box<Handshake>, i16),
 }
 
 /// A call waiting for its socket (see the module docs).
@@ -54,6 +59,25 @@ impl Pending {
         Pending::new(listener, id, socket, Then::Send(send))
     }
 
+    /// A connection through the SOCKS proxy on `socket`, `handshake` waiting for `events`.
+    pub(super) fn socks(
+        listener: &OwnedFd,
+        id: u64,
+        socket: OwnedFd,
+        handshake: Handshake,
+        events: i16,
+    ) -> Result<Pending, i32> {
+        let mut p = Pending::new(
+            listener,
+            id,
+            socket,
+            Then::Socks(Box::new(handshake), events),
+        )?;
+        let latest = Instant::now() + socks::TIMEOUT;
+        p.deadline = Some(p.deadline.map_or(latest, |d| d.min(latest)));
+        Ok(p)
+    }
+
     fn new(listener: &OwnedFd, id: u64, socket: OwnedFd, then: Then) -> Result<Pending, i32> {
         Ok(Pending {
             listener: listener.try_clone().map_err(|_| libc::ENOMEM)?,
@@ -64,9 +88,17 @@ impl Pending {
         })
     }
 
-    /// The socket to poll for `POLLOUT`.
+    /// The socket to poll.
     pub(super) fn socket(&self) -> &OwnedFd {
         &self.socket
+    }
+
+    /// What to poll it for.
+    pub(super) fn events(&self) -> i16 {
+        match &self.then {
+            Then::Socks(_, events) => *events,
+            _ => libc::POLLOUT,
+        }
     }
 
     pub(super) fn deadline(&self) -> Option<Instant> {
@@ -87,24 +119,39 @@ impl Pending {
                 None => return Some(self),
                 Some(result) => result,
             },
+            Then::Socks(handshake, events) => match handshake.advance(&self.socket) {
+                Progress::Wait(next) => {
+                    *events = next;
+                    return Some(self);
+                }
+                Progress::Done(result) => socks::finish(&self.socket, result),
+            },
         };
         seccomp::respond(&self.listener, self.id, result);
         None
     }
 
     /// Answers at the send timeout: a connection still in progress, as the kernel says
-    /// then; a send with what went, or `EAGAIN` when nothing did.
+    /// then; a send with what went, or `EAGAIN` when nothing did; a proxied connection
+    /// failed.
     pub(super) fn expire(self) {
         let result = match &self.then {
             Then::Connected => Err(libc::EINPROGRESS),
             Then::Send(send) => send.timed_out(),
+            Then::Socks(..) => socks::finish(&self.socket, Err(libc::ETIMEDOUT)),
         };
         seccomp::respond(&self.listener, self.id, result);
     }
 
-    /// Whether the waiting thread still waits (not interrupted, alive).
+    /// Whether the waiting thread still waits (not interrupted, alive). A proxied
+    /// connection whose caller left is shut: the app would otherwise write into the
+    /// unfinished handshake.
     pub(super) fn waiting(&self) -> bool {
-        seccomp::valid(&self.listener, self.id)
+        let waiting = seccomp::valid(&self.listener, self.id);
+        if !waiting && let Then::Socks(..) = self.then {
+            let _ = socks::finish(&self.socket, Err(libc::EINTR));
+        }
+        waiting
     }
 }
 

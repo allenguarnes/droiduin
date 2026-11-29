@@ -817,6 +817,7 @@ public final class Launcher {
         Thread.currentThread().setContextClassLoader(ownLoader);
 
         droiduin.settings.SystemSettings.init(packageName, dataDir);
+        android.net.ConnectivityManager.initProxy();
         warmJdkCaches();
         final boolean headless = "1".equals(System.getProperty("droiduin.headless"))
                 || System.getenv("WAYLAND_DISPLAY") == null;

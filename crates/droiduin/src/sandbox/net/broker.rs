@@ -21,9 +21,10 @@
 //!
 //! It follows the app's network settings in `permissions.toml` ([`Network`]): whether the
 //! app has network access (the INTERNET permission its manifest declares, unless the user
-//! took it away in the hub), the IP block rules that apply to it and the DNS settings, read
-//! again whenever the file (or a compiled blocklist beside it) changes, so new sockets,
-//! connections, sends and lookups follow them at once. Taking the
+//! took it away in the hub), the IP block rules that apply to it, the DNS settings and the
+//! proxies (with the SOCKS login beside the file), read again whenever the file (or a
+//! compiled blocklist or the login beside it) changes, so new sockets, connections, sends
+//! and lookups follow them at once. Proxy host names are resolved then, on the host. Taking the
 //! access away also stops the app (the sandbox host does, as for any permission taken back);
 //! giving it back applies to the sockets made from then on.
 
@@ -32,6 +33,7 @@ use std::{
     ffi::OsStr,
     fs, io,
     mem::MaybeUninit,
+    net::SocketAddr,
     os::{
         fd::{AsRawFd as _, OwnedFd},
         unix::ffi::OsStrExt as _,
@@ -44,7 +46,12 @@ use rustix::{
     fs::inotify::{self, CreateFlags, WatchFlags},
     net::{SendFlags, send as send_now},
 };
-use settings::{Permissions, blocklist, dns::DnsSettings, firewall::BlockRule};
+use settings::{
+    Permissions, blocklist,
+    dns::DnsSettings,
+    firewall::BlockRule,
+    proxy::{self, Server, SocksLogin},
+};
 
 use crate::natives::network::{self, netlink::Subscription};
 
@@ -55,6 +62,7 @@ use super::{
     link::{self, HostLink, Mirror},
     pending::Pending,
     seccomp::{self, Context, Sockets},
+    socks::{self, Proxy},
     vpn::{Tunnel, config::Config},
 };
 
@@ -104,6 +112,10 @@ struct Network {
     dns: DnsSettings,
     /// The blocked domains apply to it.
     dns_filtered: bool,
+    /// The SOCKS proxy, and the settings it was resolved from.
+    socks: Option<(Proxy, Server, Option<SocksLogin>)>,
+    /// The HTTP proxy's addresses, and its settings.
+    http_proxy: (Vec<SocketAddr>, Option<Server>),
     path: PathBuf,
     /// inotify on the file's directory (the file is replaced on each save).
     watch: Option<OwnedFd>,
@@ -129,6 +141,8 @@ impl Network {
             blocked: Vec::new(),
             dns: DnsSettings::default(),
             dns_filtered: true,
+            socks: None,
+            http_proxy: (Vec::new(), None),
             path,
             watch,
         };
@@ -145,6 +159,33 @@ impl Network {
         self.blocked = p.blocked_for(package).copied().collect();
         self.dns_filtered = p.dns_filtered(package);
         self.dns = p.dns;
+        // Resolved again only when changed: the file changes with every grant.
+        self.socks = match (p.proxy.socks, self.socks.take()) {
+            (None, _) => None,
+            (Some(server), old) => {
+                let login = SocksLogin::load(&self.system_dir().join(proxy::SOCKS_LOGIN_FILE))
+                    .inspect_err(|e| eprintln!("W/droiduin: SOCKS login: {e}"))
+                    .ok()
+                    .flatten();
+                match old {
+                    Some(old) if old.1 == server && old.2 == login => Some(old),
+                    _ => Some((
+                        Proxy::new(socks::resolve(&server), login.clone()),
+                        server,
+                        login,
+                    )),
+                }
+            }
+        };
+        if self.http_proxy.1 != p.proxy.http {
+            let addresses = p
+                .proxy
+                .http
+                .as_ref()
+                .map(socks::resolve)
+                .unwrap_or_default();
+            self.http_proxy = (addresses, p.proxy.http);
+        }
     }
 
     /// The directory of the settings and the compiled blocklists.
@@ -164,7 +205,9 @@ impl Network {
         while let Ok(event) = reader.next() {
             hit |= event.file_name().is_some_and(|n| {
                 let n = n.to_bytes();
-                OsStr::from_bytes(n) == name || n.starts_with(blocklist::FILE_PREFIX.as_bytes())
+                OsStr::from_bytes(n) == name
+                    || n == proxy::SOCKS_LOGIN_FILE.as_bytes()
+                    || n.starts_with(blocklist::FILE_PREFIX.as_bytes())
             });
         }
         hit
@@ -219,7 +262,7 @@ impl Broker {
         fds.extend(self.questions.iter().map(pollfd));
         fds.extend(self.pending.iter().map(|p| libc::pollfd {
             fd: p.socket().as_raw_fd(),
-            events: libc::POLLOUT,
+            events: p.events(),
             revents: 0,
         }));
         let dns = self
@@ -301,6 +344,8 @@ impl Broker {
                             tunnel: self.tunnel.as_ref(),
                             blocked: &self.network.blocked,
                             resolver: self.resolver.as_ref(),
+                            socks: self.network.socks.as_ref().map(|s| &s.0),
+                            http_proxy: &self.network.http_proxy.0,
                         },
                     ),
                     None => Err(io::Error::other("no app namespace")),

@@ -8,8 +8,9 @@
 //!   ([`super::dns`]); any other destination is checked ([`super::destination`]: the
 //!   metadata service, the user's block rules, the host's own services). While a VPN
 //!   covers the app, the socket then moves to the network namespace the destination's path
-//!   takes ([`super::vpn`]), or the call fails with `ENETUNREACH` when the VPN blocks it. On
-//!   a blocking socket the connection is started non-blocking (the broker serves every
+//!   takes ([`super::vpn`]), or the call fails with `ENETUNREACH` when the VPN blocks it. A
+//!   TCP connection that leaves through the host's network goes through the user's SOCKS
+//!   proxy when one is set ([`super::socks`]). On a blocking socket the connection is started non-blocking (the broker serves every
 //!   process of the app) and the answer waits for it ([`Pending`]), up to the socket's send
 //!   timeout as the kernel's would.
 //! - `AF_UNIX` with a path: the path is resolved as the app sees it (its root or working
@@ -27,6 +28,7 @@
 
 use std::{
     ffi::CString,
+    net::SocketAddr,
     os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd},
     os::unix::{ffi::OsStrExt as _, fs::MetadataExt as _},
 };
@@ -37,8 +39,9 @@ use super::{
     destination::{self, inet_address},
     host_local,
     pending::{Pending, Step},
-    relocate::Target,
+    relocate::{self, Target},
     seccomp::{self, Context, Memory, Outcome},
+    socks::{self, Proxy},
 };
 
 /// systemd-resolved's resolver socket, on the host (the view shows it at the same path).
@@ -59,13 +62,16 @@ pub(super) fn connect(listener: &OwnedFd, req: &libc::seccomp_notif, cx: &Contex
             };
             let routed = to_resolver(&target, cx, socket, &address).and_then(|(socket, ours)| {
                 if ours {
-                    return Ok(socket);
+                    return Ok((socket, None));
                 }
                 cx.policy().check(&address, transport)?;
-                route(&target, cx, socket, &address)
+                let socket = route(&target, cx, socket, &address)?;
+                let proxy = proxy_for(cx, &socket, &address, transport);
+                Ok((socket, proxy))
             });
             match routed {
-                Ok(socket) => start(listener, req.id, socket, &address),
+                Ok((socket, Some((proxy, to)))) => socks::connect(&target, socket, to, proxy),
+                Ok((socket, None)) => start(listener, req.id, socket, &address),
                 Err(errno) => Step::Done(Err(errno)),
             }
         }
@@ -158,6 +164,25 @@ fn route(target: &Target, cx: &Context, socket: OwnedFd, address: &[u8]) -> Resu
     };
     let ip = host_local::canonical(ip);
     tunnel.route(target, socket, ip, cx.local.is_local(ip))
+}
+
+/// The SOCKS proxy `socket` (TCP, routed) reaches `address` through, and the destination:
+/// one is set, and the connection leaves through the host's network, to none of its own
+/// addresses (see [`super::socks`]).
+fn proxy_for<'a>(
+    cx: &Context<'a>,
+    socket: &OwnedFd,
+    address: &[u8],
+    transport: Option<Transport>,
+) -> Option<(&'a Proxy, SocketAddr)> {
+    let proxy = cx.socks?;
+    let (ip, port) = inet_address(address)?;
+    let tunneled = cx.tunnel.is_some_and(|t| t.carries(socket));
+    let direct = transport != Some(Transport::Tcp)
+        || cx.local.is_local(host_local::canonical(ip))
+        || tunneled
+        || relocate::connected(socket);
+    (!direct).then_some((proxy, SocketAddr::new(ip, port)))
 }
 
 /// Connects IPv4/IPv6 `socket` to `address`: non-blocking whatever the app set, and on a

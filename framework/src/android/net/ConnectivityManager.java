@@ -17,6 +17,15 @@ package android.net;
  * connects, moves or disconnects. It is sticky: the service publishes the current state when
  * it starts (disconnected Ethernet while offline), so a receiver registered later hears it
  * at once.
+ *
+ * <p>The network's HTTP proxy is the one the user set in the hub's Networking page (Android's
+ * Wi-Fi proxy settings, "Manual"; {@link Proxy#current}): {@link #getDefaultProxy} and the
+ * link properties report it, and the JVM's {@code http.proxyHost}, {@code http.proxyPort} and
+ * {@code http.nonProxyHosts} properties (and their {@code https} twins) follow it, as
+ * Android's {@code Proxy.setHttpProxyConfiguration} sets them for every app, so the default
+ * {@code ProxySelector} and {@code HttpURLConnection} use it. A change in the hub reaches the
+ * running app ({@link #onProxyChanged}): the properties change, link-property callbacks hear
+ * it and the sticky {@link Proxy#PROXY_CHANGE_ACTION} broadcast goes out.
  */
 public class ConnectivityManager {
     @Deprecated public static final String ACTION_BACKGROUND_DATA_SETTING_CHANGED = "android.net.conn.BACKGROUND_DATA_SETTING_CHANGED";
@@ -94,11 +103,13 @@ public class ConnectivityManager {
         return android.os.Process.INVALID_UID;
     }
     public android.net.ProxyInfo getDefaultProxy() {
-        return null;
+        synchronized (mLock) {
+            return mProxy;
+        }
     }
     public android.net.LinkProperties getLinkProperties(android.net.Network p0) {
         synchronized (mLock) {
-            return mNetwork != null && mNetwork.equals(p0) ? mState.linkProperties() : null;
+            return mNetwork != null && mNetwork.equals(p0) ? linkProperties(mState) : null;
         }
     }
     public int getMultipathPreference(android.net.Network p0) {
@@ -258,12 +269,15 @@ public class ConnectivityManager {
     /** The handle of the next new network (Android's netIds start at 100). */
     private long mNextHandle = 100;
     private volatile Network mBound;
+    /** The HTTP proxy; null for none. */
+    private ProxyInfo mProxy;
 
     /** The process's connectivity service. */
     @droiduin.Internal
     public static synchronized ConnectivityManager get() {
         if (sInstance == null) {
             sInstance = new ConnectivityManager();
+            sInstance.mProxy = Proxy.current();
             sInstance.mState = HostNetwork.current();
             if (sInstance.mState.iface != null) {
                 sInstance.mNetwork = new Network(sInstance.mNextHandle++);
@@ -272,6 +286,64 @@ public class ConnectivityManager {
             HostNetwork.addListener((old, next) -> sInstance.onChange(next));
         }
         return sInstance;
+    }
+
+    /**
+     * Applies the user's HTTP proxy to the JVM's properties and keeps the sticky
+     * {@link Proxy#PROXY_CHANGE_ACTION} broadcast describing it, as Android's system has it
+     * from boot; the launcher calls this before the app's code runs.
+     */
+    @droiduin.Internal
+    public static void initProxy() {
+        ProxyInfo proxy = Proxy.current();
+        Proxy.setHttpProxyConfiguration(proxy);
+        droiduin.app.Broadcasts.stick(proxyIntent(proxy));
+    }
+
+    /**
+     * Upcall from the natives' settings watcher (any thread): the user's HTTP proxy may have
+     * changed. Applies it (see the class docs) when it did.
+     */
+    @droiduin.Internal
+    public static void onProxyChanged() {
+        ProxyInfo proxy = Proxy.current();
+        ConnectivityManager cm = get();
+        synchronized (cm.mLock) {
+            if (java.util.Objects.equals(proxy, cm.mProxy)) {
+                return;
+            }
+            HostNetwork.State state = cm.mState;
+            LinkProperties old = cm.linkProperties(state);
+            cm.mProxy = proxy;
+            Proxy.setHttpProxyConfiguration(proxy);
+            Network now = cm.mNetwork;
+            LinkProperties lp = cm.linkProperties(state);
+            for (Registration r : cm.mCallbacks) {
+                if (r.matches(state) && !lp.equals(old)) {
+                    cm.post(r, c -> c.onLinkPropertiesChanged(now, lp));
+                }
+            }
+            android.app.Application app = droiduin.app.Services.application();
+            if (app != null) {
+                app.sendStickyBroadcast(proxyIntent(proxy));
+            } else {
+                droiduin.app.Broadcasts.stick(proxyIntent(proxy));
+            }
+        }
+    }
+
+    /** The {@link Proxy#PROXY_CHANGE_ACTION} intent for {@code proxy}. */
+    private static android.content.Intent proxyIntent(ProxyInfo proxy) {
+        android.content.Intent intent = new android.content.Intent(Proxy.PROXY_CHANGE_ACTION);
+        intent.putExtra(Proxy.EXTRA_PROXY_INFO, proxy);
+        return intent;
+    }
+
+    /** {@code state}'s link properties with the HTTP proxy; holds mLock or is starting. */
+    private LinkProperties linkProperties(HostNetwork.State state) {
+        LinkProperties lp = state.linkProperties();
+        lp.setHttpProxy(mProxy);
+        return lp;
     }
 
     /** The legacy {@code TYPE_*} of the default network: a VPN's is what it runs over. */
@@ -320,7 +392,7 @@ public class ConnectivityManager {
     /** Posts the calls for a network that starts to satisfy {@code r}; holds mLock. */
     private void available(Registration r, Network network, HostNetwork.State state) {
         NetworkCapabilities caps = state.capabilities();
-        LinkProperties lp = state.linkProperties();
+        LinkProperties lp = linkProperties(state);
         post(r, c -> {
             c.onAvailable(network);
             c.onCapabilitiesChanged(network, caps);
@@ -369,8 +441,8 @@ public class ConnectivityManager {
                     if (!caps.equals(old.capabilities())) {
                         post(r, c -> c.onCapabilitiesChanged(now, caps));
                     }
-                    LinkProperties lp = next.linkProperties();
-                    if (!lp.equals(old.linkProperties())) {
+                    LinkProperties lp = linkProperties(next);
+                    if (!lp.equals(linkProperties(old))) {
                         post(r, c -> c.onLinkPropertiesChanged(now, lp));
                     }
                 }

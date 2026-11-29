@@ -5,7 +5,9 @@
 //! The helper binary sits next to this one (`target/<profile>/` or the prefix's `bin/`); the
 //! CEF component is the prefix's current one (`prefix::components`). The helper inherits one
 //! end of a socketpair, the app's package name (`DROIDUIN_WEBVIEW_PACKAGE`, for the
-//! `X-Requested-With` header) and loses `WAYLAND_DISPLAY`/`DISPLAY`; it exits when this process
+//! `X-Requested-With` header) and the HTTP proxy the user set (`settings::proxy`, read when
+//! the helper starts: a change applies from the app's next start) and loses
+//! `WAYLAND_DISPLAY`/`DISPLAY`; it exits when this process
 //! closes the socket (exit included) or dies. It is spawned by its reader thread, which lives
 //! as long as the helper: the helper's `PR_SET_PDEATHSIG` fires when the *thread* that forked
 //! it ends, so spawning it from an app thread (an OkHttp worker reading cookies) killed it
@@ -153,6 +155,16 @@ pub fn start(data_dir: &Path, package: &str, deliver: fn(Event)) -> Result<(), S
         .stdin(Stdio::null());
     if let Some(path) = bridge_path {
         command.env(bridge::ENV, path);
+    }
+    let proxy = crate::live_settings::with(|s| {
+        let p = &s.permissions.proxy;
+        let server = p.http.as_ref()?;
+        Some((server.to_string(), p.http_bypass.join(",")))
+    });
+    if let Some((server, bypass)) = proxy.flatten() {
+        command
+            .env(::webview::PROXY_ENV, server)
+            .env(::webview::PROXY_BYPASS_ENV, bypass);
     }
     // Pages get the app's fonts, as Android's WebView gets the system's.
     if let Some(fonts) = crate::natives::graphics::text::fonts_dir() {

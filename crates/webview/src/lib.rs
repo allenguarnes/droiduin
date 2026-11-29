@@ -6,3 +6,9 @@
 pub mod bridge;
 pub mod channel;
 pub mod protocol;
+
+/// The environment variables naming the HTTP proxy the helper's Chromium uses (Android's
+/// WebView uses the system's): `<host>:<port>`, and the hosts that bypass it,
+/// comma-separated.
+pub const PROXY_ENV: &str = "DROIDUIN_WEBVIEW_PROXY";
+pub const PROXY_BYPASS_ENV: &str = "DROIDUIN_WEBVIEW_PROXY_BYPASS";

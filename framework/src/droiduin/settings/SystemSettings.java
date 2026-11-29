@@ -158,6 +158,19 @@ public final class SystemSettings {
         }
     }
 
+    /**
+     * The HTTP proxy the user set in the hub's Networking page: {@code {host, port,
+     * bypass}} (the bypass list comma-separated, possibly empty), or null for none, also on
+     * a plain JVM.
+     */
+    public static String[] httpProxy() {
+        try {
+            return nativeHttpProxy();
+        } catch (UnsatisfiedLinkError e) {
+            return null;
+        }
+    }
+
     /** {@code Settings.Global.ANIMATOR_DURATION_SCALE}. */
     public static float animatorDurationScale() {
         return sAnimatorScale;
@@ -322,4 +335,6 @@ public final class SystemSettings {
     private static native String nativeLocaleConfig();
 
     private static native boolean nativeSetLocaleConfig(String tags);
+
+    private static native String[] nativeHttpProxy();
 }

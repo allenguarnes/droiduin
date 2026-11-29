@@ -2,7 +2,8 @@
 //! connection and the running Android VPN, refreshed every [`REFRESH`] while the page
 //! shows), each app's network access, the IP block rules for every app and for one app
 //! (`settings::firewall`), and the DNS settings ([`dns`]: Private DNS, custom servers,
-//! blocked domains and blocklist subscriptions, [`blocklists`]). Settings go to `permissions.toml` through [`Prefs`], and each
+//! blocked domains and blocklist subscriptions, [`blocklists`]) and the proxies ([`proxy`]:
+//! Android's HTTP proxy, Droiduin's SOCKS5 proxy). Settings go to `permissions.toml` through [`Prefs`], and each
 //! running app's network broker applies them at once: rules to its next connection or
 //! unconnected UDP send, access taken away by stopping the app (Android stops an app whose
 //! runtime permission is revoked; GrapheneOS's Network permission is one), access given
@@ -15,6 +16,7 @@
 
 mod blocklists;
 mod dns;
+mod proxy;
 pub mod status;
 
 use std::{collections::HashMap, time::Duration};
@@ -164,6 +166,7 @@ pub struct NetworkingPage {
     /// Why the typed rule was not taken, if it wasn't.
     rule_error: Option<SharedString>,
     dns: dns::DnsState,
+    proxy: proxy::ProxyState,
     /// The provider host name editor shows (Private DNS's host name mode chosen, or being
     /// set up).
     show_host: bool,
@@ -186,6 +189,8 @@ impl NetworkingPage {
         let permissions = prefs.read(cx).permissions().clone();
         let dir = blocklists::system_dir(&prefix);
         let (dns, dns_subscriptions) = dns::DnsState::new(&permissions, dir, window, cx);
+        let (proxy, proxy_subscriptions) =
+            proxy::ProxyState::new(&permissions, &prefix, window, cx);
         let mut subscriptions = vec![
             cx.observe(&prefs, |_, _, cx| cx.notify()),
             cx.subscribe_in(&rule, window, |this, _, e: &InputEvent, _, cx| {
@@ -195,6 +200,7 @@ impl NetworkingPage {
             }),
         ];
         subscriptions.extend(dns_subscriptions);
+        subscriptions.extend(proxy_subscriptions);
         let mut page = NetworkingPage {
             toc: Toc::new(&[
                 "Status",
@@ -202,10 +208,12 @@ impl NetworkingPage {
                 "Block rules",
                 "DNS",
                 "Blocked domains",
+                "Proxy",
             ]),
             _subscriptions: subscriptions,
             show_host: permissions.dns.private_dns == settings::dns::PrivateDnsMode::Hostname,
             dns,
+            proxy,
             status: Status::default(),
             apps: Vec::new(),
             declared: HashMap::new(),
@@ -545,6 +553,7 @@ impl Render for NetworkingPage {
         let rules = self.rules_section(cx);
         let dns = self.dns_section(cx);
         let domains = self.domains_section(cx);
+        let proxy = self.proxy_section(cx);
         let toc = &self.toc;
         Page::new("networking-page", "Networking")
             .scroll(toc.scroll())
@@ -557,6 +566,7 @@ impl Render for NetworkingPage {
             .child(toc.section(2, rules))
             .child(toc.section(3, dns))
             .child(toc.section(4, domains))
+            .child(toc.section(5, proxy))
     }
 }
 

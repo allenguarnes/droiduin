@@ -48,6 +48,7 @@
 
 use std::{
     io,
+    net::SocketAddr,
     os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd},
 };
 
@@ -61,6 +62,7 @@ use super::{
     pending::{Pending, Step},
     relocate::Target,
     send,
+    socks::Proxy,
     vpn::Tunnel,
 };
 
@@ -333,6 +335,10 @@ pub(super) struct Context<'a> {
     pub blocked: &'a [BlockRule],
     /// Droiduin's DNS resolver for the app, if it has one.
     pub resolver: Option<&'a Resolver>,
+    /// The SOCKS proxy for the app's TCP connections, if one is set.
+    pub socks: Option<&'a Proxy>,
+    /// The HTTP proxy's addresses, which the app reaches though they are the host's.
+    pub http_proxy: &'a [SocketAddr],
 }
 
 impl Context<'_> {
@@ -343,6 +349,7 @@ impl Context<'_> {
             listeners: self.listeners,
             blocked: self.blocked,
             host_dns: self.resolver.is_none(),
+            http_proxy: self.http_proxy,
         }
     }
 }
