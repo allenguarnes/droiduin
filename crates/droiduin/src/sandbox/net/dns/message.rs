@@ -25,6 +25,7 @@ const CLASS_IN: u16 = 1;
 
 pub(super) const NOERROR: u8 = 0;
 pub(super) const SERVFAIL: u8 = 2;
+pub(super) const NXDOMAIN: u8 = 3;
 pub(super) const NOTIMP: u8 = 4;
 pub(super) const REFUSED: u8 = 5;
 

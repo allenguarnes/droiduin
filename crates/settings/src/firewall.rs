@@ -16,7 +16,7 @@ use std::{
 };
 
 /// A transport protocol a rule can be narrowed to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Transport {
     Tcp,
     Udp,

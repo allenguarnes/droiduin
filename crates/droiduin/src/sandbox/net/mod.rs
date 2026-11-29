@@ -21,7 +21,8 @@
 //!   destination ([`destination`]): it keeps the host's own services (its loopback and
 //!   addresses) out of reach but its DNS and the servers of sandboxed apps ([`host_local`]),
 //!   as a phone's loopback holds only its apps, and applies the user's IP block rules (the
-//!   hub's Networking page). With the user's SOCKS proxy set, it connects TCP connections
+//!   hub's Networking page), recording each in the app's activity log while the user has it on
+//!   ([`activity`]). With the user's SOCKS proxy set, it connects TCP connections
 //!   through it ([`socks`]). Whether the app has network access at all (its INTERNET
 //!   permission, which the user can take away there) and the rules follow the settings
 //!   while it runs ([`broker`]). Socket
@@ -49,6 +50,7 @@
 //!
 //! Specs: network_namespaces(7), seccomp_unotify(2), netdevice(7), rtnetlink(7).
 
+mod activity;
 mod broker;
 mod connect;
 mod destination;

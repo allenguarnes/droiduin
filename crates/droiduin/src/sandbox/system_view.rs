@@ -7,7 +7,7 @@
 //!   (`crate::visibility`: Android 11+ package visibility), never the whole list;
 //! - `queryable`: the packages that interacted with the app;
 //! - `permissions.toml`: the user's global choices and the app's own permissions, never other
-//!   apps' grants;
+//!   apps' grants, nor whether its network activity is recorded (`settings::netlog`);
 //! - `settings.toml` and `media_codecs.toml` as they are.
 //!
 //! Nothing else is there (the access log, `permission_access.toml`, among them). A file is
@@ -49,6 +49,10 @@ pub(super) fn write(prefix: &Prefix, package: &str, dir: &Path) -> io::Result<Ve
     put(dir, "queryable", &queryable)?;
     let mut permissions = Permissions::load(&settings::permissions_path(&prefix.root))?;
     permissions.apps.retain(|name, _| name == package);
+    permissions.activity_log = false;
+    for app in permissions.apps.values_mut() {
+        app.activity_log = false;
+    }
     put(dir, "permissions.toml", &permissions.format())?;
     let system = prefix.root.join("data/system");
     for name in COPIED {
@@ -111,7 +115,8 @@ mod tests {
         fs::write(prefix.packages_list(), packages::format(&all)).unwrap();
         fs::write(
             system.join("permissions.toml"),
-            "[app.\"com.me\"]\ncamera = \"allow\"\n[app.\"com.other\"]\nlocation = \"allow\"\n",
+            "[network]\nactivity_log = \"true\"\n[app.\"com.me\"]\ncamera = \"allow\"\nactivity_log = \"true\"\n\
+             [app.\"com.other\"]\nlocation = \"allow\"\n",
         )
         .unwrap();
         fs::write(system.join("settings.toml"), "[global]\n").unwrap();
@@ -127,6 +132,8 @@ mod tests {
         assert_eq!(names, ["com.installed", "com.me"]);
         let permissions = Permissions::load(&dir.join("permissions.toml")).unwrap();
         assert_eq!(permissions.apps.keys().collect::<Vec<_>>(), ["com.me"]);
+        // Whether its network activity is recorded isn't the app's to know.
+        assert!(!permissions.activity_logged("com.me"));
         assert_eq!(
             fs::read_to_string(dir.join("settings.toml")).unwrap(),
             "[global]\n"

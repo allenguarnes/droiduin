@@ -26,7 +26,9 @@
 //! compiled blocklist or the login beside it) changes, so new sockets, connections, sends
 //! and lookups follow them at once. Proxy host names are resolved then, on the host. Taking the
 //! access away also stops the app (the sandbox host does, as for any permission taken back);
-//! giving it back applies to the sockets made from then on.
+//! giving it back applies to the sockets made from then on. It keeps the app's network
+//! activity log while the user has it on ([`Activity`]), appending it on its timer and when
+//! the app ends ([`Broker::finish`]).
 
 use std::{
     cell::Cell,
@@ -56,6 +58,7 @@ use settings::{
 use crate::natives::network::{self, netlink::Subscription};
 
 use super::{
+    activity::Activity,
     dns::{self, Env, Resolver},
     host_local::{self, HostLocal, Listeners},
     inside::Inside,
@@ -97,6 +100,8 @@ pub(in crate::sandbox) struct Broker {
     resolver: Option<Resolver>,
     /// How many of the last [`Broker::poll_fds`] are the resolver's (the last ones).
     dns_polled: Cell<usize>,
+    /// The app's network activity log.
+    activity: Activity,
     prefix: PathBuf,
     package: String,
 }
@@ -116,6 +121,8 @@ struct Network {
     socks: Option<(Proxy, Server, Option<SocksLogin>)>,
     /// The HTTP proxy's addresses, and its settings.
     http_proxy: (Vec<SocketAddr>, Option<Server>),
+    /// Its network activity is recorded.
+    logged: bool,
     path: PathBuf,
     /// inotify on the file's directory (the file is replaced on each save).
     watch: Option<OwnedFd>,
@@ -143,6 +150,7 @@ impl Network {
             dns_filtered: true,
             socks: None,
             http_proxy: (Vec::new(), None),
+            logged: false,
             path,
             watch,
         };
@@ -158,6 +166,7 @@ impl Network {
         self.internet = self.declared && p.network_allowed(package);
         self.blocked = p.blocked_for(package).copied().collect();
         self.dns_filtered = p.dns_filtered(package);
+        self.logged = p.activity_logged(package);
         self.dns = p.dns;
         // Resolved again only when changed: the file changes with every grant.
         self.socks = match (p.proxy.socks, self.socks.take()) {
@@ -246,6 +255,7 @@ impl Broker {
                 .flatten(),
             resolver: None,
             dns_polled: Cell::new(0),
+            activity: Activity::new(prefix, package, network.logged),
             network,
             prefix: prefix.to_owned(),
             package: package.to_owned(),
@@ -284,6 +294,7 @@ impl Broker {
             .into_iter()
             .chain(deadlines)
             .chain(dns)
+            .chain(self.activity.deadline())
             .min()
             .map_or(-1, |at| {
                 at.saturating_duration_since(Instant::now()).as_millis() as i32 + 1
@@ -346,6 +357,7 @@ impl Broker {
                             resolver: self.resolver.as_ref(),
                             socks: self.network.socks.as_ref().map(|s| &s.0),
                             http_proxy: &self.network.http_proxy.0,
+                            activity: &self.activity,
                         },
                     ),
                     None => Err(io::Error::other("no app namespace")),
@@ -386,20 +398,26 @@ impl Broker {
                 tunnel: self.tunnel.as_ref(),
                 local: &self.local,
             };
-            resolver.serve(dns, &env);
+            resolver.serve(dns, &env, &self.activity);
         }
         let now = Instant::now();
         let pending = std::mem::take(&mut self.pending);
         for (i, p) in pending.into_iter().enumerate() {
             let ready = ready.get(i).copied().unwrap_or(false);
             if ready {
-                self.pending.extend(p.ready());
+                self.pending.extend(p.ready(&self.activity));
             } else if p.deadline().is_some_and(|d| now >= d) {
-                p.expire();
+                p.expire(&self.activity);
             } else if p.waiting() {
                 self.pending.push(p);
             }
         }
+        self.activity.flush(false);
+    }
+
+    /// The app ended: appends what its activity log still buffers.
+    pub(in crate::sandbox) fn finish(&self) {
+        self.activity.flush(true);
     }
 
     /// Handles a message on the channel; false at its end (every app process is gone).
@@ -436,6 +454,7 @@ impl Broker {
             }
             b"" => {
                 self.apps.clear();
+                self.activity.flush(true);
                 return false;
             }
             _ => eprintln!("W/droiduin: network broker: unexpected message"),
@@ -448,6 +467,7 @@ impl Broker {
     fn network_changed(&mut self) {
         let had = self.network.internet;
         self.network.read(&self.package);
+        self.activity.set(self.network.logged);
         if self.network.internet != had {
             eprintln!(
                 "I/droiduin: network access {}",

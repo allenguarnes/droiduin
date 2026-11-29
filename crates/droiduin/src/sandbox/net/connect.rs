@@ -33,9 +33,10 @@ use std::{
     os::unix::{ffi::OsStrExt as _, fs::MetadataExt as _},
 };
 
-use settings::firewall::Transport;
+use settings::{firewall::Transport, netlog::Via};
 
 use super::{
+    activity::Destination,
     destination::{self, inet_address},
     host_local,
     pending::{Pending, Step},
@@ -60,24 +61,54 @@ pub(super) fn connect(listener: &OwnedFd, req: &libc::seccomp_notif, cx: &Contex
                 req,
                 fd: fd as RawFd,
             };
-            let routed = to_resolver(&target, cx, socket, &address).and_then(|(socket, ours)| {
-                if ours {
-                    return Ok((socket, None));
-                }
-                cx.policy().check(&address, transport)?;
-                let socket = route(&target, cx, socket, &address)?;
-                let proxy = proxy_for(cx, &socket, &address, transport);
-                Ok((socket, proxy))
-            });
-            match routed {
-                Ok((socket, Some((proxy, to)))) => socks::connect(&target, socket, to, proxy),
-                Ok((socket, None)) => start(listener, req.id, socket, &address),
-                Err(errno) => Step::Done(Err(errno)),
+            let (socket, ours) = match to_resolver(&target, cx, socket, &address) {
+                Ok(moved) => moved,
+                Err(errno) => return Step::Done(Err(errno)),
+            };
+            if ours {
+                // Logged as the query it carries (`super::dns`).
+                return start(listener, req.id, socket, &address);
             }
+            if let Err(errno) = cx.policy().check(&address, transport) {
+                cx.activity.refused(&address, transport, cx.blocked, errno);
+                return Step::Done(Err(errno));
+            }
+            let socket = match route(&target, cx, socket, &address) {
+                Ok(socket) => socket,
+                Err(errno) => {
+                    let to = cx.activity.destination(&address, transport, Via::Vpn);
+                    cx.activity.outcome(to, &Err(errno), cx.internet);
+                    return Step::Done(Err(errno));
+                }
+            };
+            let proxy = proxy_for(cx, &socket, &address, transport);
+            let via = match (&proxy, cx.tunnel.is_some_and(|t| t.carries(&socket))) {
+                (Some(_), _) => Via::Socks,
+                (None, true) => Via::Vpn,
+                (None, false) => Via::Direct,
+            };
+            let to = cx.activity.destination(&address, transport, via);
+            let step = match proxy {
+                Some((proxy, at)) => socks::connect(&target, socket, at, proxy),
+                None => start(listener, req.id, socket, &address),
+            };
+            log_step(cx, to, step)
         }
         // `_file` keeps a resolved Unix socket file open for the call.
         Ok(Prepared::Other(socket, address, _file)) => Step::Done(plain(&socket, &address)),
         Err(errno) => Step::Done(Err(errno)),
+    }
+}
+
+/// `step` of a call to `to`, logged once its outcome is known: now, or when its socket is
+/// ready ([`Pending`]).
+pub(super) fn log_step(cx: &Context, to: Option<Destination>, step: Step) -> Step {
+    match step {
+        Step::Done(result) => {
+            cx.activity.outcome(to, &result, cx.internet);
+            Step::Done(result)
+        }
+        Step::Wait(pending) => Step::Wait(pending.logged(to, cx.internet)),
     }
 }
 

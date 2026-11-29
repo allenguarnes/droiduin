@@ -15,6 +15,7 @@
 //!   (Android 13's per-app language) and the ones it says it supports, its network access
 //!   the IP block rules ([`firewall`]) and the DNS and proxy settings ([`dns`], [`proxy`]);
 //!   written with [`update_permissions`].
+//! - [`netlog`]: the per-app network activity log the brokers record and the hub shows.
 //! - [`Identity`]: the device an app sees, Droiduin's own or one of the phone [`Profile`]s
 //!   ([`profiles`]), chosen per app in [`Permissions`].
 //! - [`heap`]: an app's memory limit (its Java heap's), the default and the choices this
@@ -86,6 +87,7 @@ mod effective;
 pub mod firewall;
 pub mod heap;
 mod host;
+pub mod netlog;
 mod palette;
 mod permissions;
 pub mod proxy;

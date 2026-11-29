@@ -3,7 +3,8 @@
 //! shows), each app's network access, the IP block rules for every app and for one app
 //! (`settings::firewall`), and the DNS settings ([`dns`]: Private DNS, custom servers,
 //! blocked domains and blocklist subscriptions, [`blocklists`]) and the proxies ([`proxy`]:
-//! Android's HTTP proxy, Droiduin's SOCKS5 proxy). Settings go to `permissions.toml` through [`Prefs`], and each
+//! Android's HTTP proxy, Droiduin's SOCKS5 proxy), and the network activity log
+//! ([`activity`]: off by default, per app or for all apps). Settings go to `permissions.toml` through [`Prefs`], and each
 //! running app's network broker applies them at once: rules to its next connection or
 //! unconnected UDP send, access taken away by stopping the app (Android stops an app whose
 //! runtime permission is revoked; GrapheneOS's Network permission is one), access given
@@ -14,6 +15,7 @@
 //! has none and gets no switch, as on Android. Apps with Full access run outside the
 //! sandbox and its network broker, so neither the switch nor the rules apply to them.
 
+mod activity;
 mod blocklists;
 mod dns;
 mod proxy;
@@ -38,6 +40,7 @@ use gpui_kit_assets::IconName as Lucide;
 use prefix::packages::Package;
 use settings::{Permissions, firewall::BlockRule};
 
+pub use self::activity::view_row as activity_row;
 use self::status::Status;
 use crate::{
     monitor::OpenApp,
@@ -167,6 +170,7 @@ pub struct NetworkingPage {
     rule_error: Option<SharedString>,
     dns: dns::DnsState,
     proxy: proxy::ProxyState,
+    activity: activity::ActivityState,
     /// The provider host name editor shows (Private DNS's host name mode chosen, or being
     /// set up).
     show_host: bool,
@@ -209,11 +213,13 @@ impl NetworkingPage {
                 "DNS",
                 "Blocked domains",
                 "Proxy",
+                "Activity",
             ]),
             _subscriptions: subscriptions,
             show_host: permissions.dns.private_dns == settings::dns::PrivateDnsMode::Hostname,
             dns,
             proxy,
+            activity: activity::ActivityState::new(&prefix),
             status: Status::default(),
             apps: Vec::new(),
             declared: HashMap::new(),
@@ -267,20 +273,28 @@ impl NetworkingPage {
         .detach();
     }
 
-    /// Reads the installed apps and, off the UI thread, the status.
+    /// Reads the installed apps and, off the UI thread, the status and the activity logs.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.read_apps() {
             cx.notify();
         }
         let root = self.prefix.root.clone();
+        let (dir, selected) = self.activity.to_read();
         cx.spawn(async move |this, cx| {
-            let status = cx
+            let (status, read, selected) = cx
                 .background_executor()
-                .spawn(async move { Status::read(&root) })
+                .spawn(async move {
+                    let read = activity::read(&dir, selected.as_deref());
+                    (Status::read(&root), read, selected)
+                })
                 .await;
             _ = this.update(cx, |p, cx| {
+                let mut changed = p.activity.take(read, selected);
                 if p.status != status {
                     p.status = status;
+                    changed = true;
+                }
+                if changed {
                     cx.notify();
                 }
             });
@@ -547,13 +561,21 @@ impl NetworkingPage {
 }
 
 impl Render for NetworkingPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let status = self.status_section(cx);
         let access = self.access_section(cx);
         let rules = self.rules_section(cx);
         let dns = self.dns_section(cx);
         let domains = self.domains_section(cx);
         let proxy = self.proxy_section(cx);
+        let activity = self.activity_section(cx);
+        if std::mem::take(&mut self.activity.jump) {
+            // Once drawn (its place measured), the next frame scrolls to it.
+            let page = cx.entity();
+            window.on_next_frame(move |window, cx| {
+                page.update(cx, |p, _| p.toc.jump(6, window));
+            });
+        }
         let toc = &self.toc;
         Page::new("networking-page", "Networking")
             .scroll(toc.scroll())
@@ -567,6 +589,7 @@ impl Render for NetworkingPage {
             .child(toc.section(3, dns))
             .child(toc.section(4, domains))
             .child(toc.section(5, proxy))
+            .child(toc.section(6, activity))
     }
 }
 
