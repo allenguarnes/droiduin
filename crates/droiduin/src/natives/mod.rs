@@ -32,7 +32,7 @@ mod muxer;
 pub(crate) mod native_stats;
 mod ndk;
 pub(crate) mod network;
-mod notifications;
+pub(crate) mod notifications;
 mod os;
 mod packages;
 pub(crate) mod permissions;
@@ -47,6 +47,7 @@ mod speech;
 mod sqlite;
 mod surface;
 mod system_properties;
+mod vpn;
 mod webview;
 
 use std::{ffi::c_void, ptr};
@@ -93,6 +94,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     print::register(env)?;
     processes::register(env)?;
     renderscript::register(env)?;
+    vpn::register(env)?;
     resources::register(env)?;
     class_jar::register(env)?;
     settings::register(env)?;

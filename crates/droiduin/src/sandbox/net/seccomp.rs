@@ -16,8 +16,9 @@
 //!
 //! The broker's answers:
 //! - `socket()`: with the INTERNET permission, an IPv4 or IPv6 stream (TCP), datagram (UDP)
-//!   or ping socket made in the broker's (the host's) network namespace and added to the app
-//!   process (`SECCOMP_IOCTL_NOTIF_ADDFD`), `SOCK_CLOEXEC` as asked; raw sockets fail with
+//!   or ping socket made in the broker's (the host's) network namespace, or in a covering
+//!   VPN's ([`super::vpn`]), and added to the app process (`SECCOMP_IOCTL_NOTIF_ADDFD`),
+//!   `SOCK_CLOEXEC` as asked; raw sockets fail with
 //!   `EPERM` and other protocols (SCTP, MPTCP, UDP-Lite) with `EPROTONOSUPPORT`. Without
 //!   it, `EACCES`, as Android refuses an app outside the inet group; but a UDP socket in the
 //!   app's own namespace, which reaches nothing (the JDK reads interfaces through one).
@@ -25,7 +26,8 @@
 //!   own copy of the address, never let through, so the app can't swap the socket or the
 //!   address between the broker's check and the kernel's call ([`super::connect`]).
 //! - `listen()`: records an IPv4/IPv6 socket as one an app listens on
-//!   ([`super::host_local::Listeners`]), then runs.
+//!   ([`super::host_local::Listeners`]), moved to the host's namespace first when it was
+//!   made in a VPN's, then runs.
 //! - `ioctl()`: answered from the app's namespace whatever the socket (the host's for one
 //!   the broker made): the interface reads (`SIOCGIFCONF`, `SIOCGIFFLAGS`,
 //!   `SIOCGIFHWADDR`, ...) run on the broker's socket there, their `struct ifreq`/`ifconf`
@@ -48,6 +50,7 @@ use std::{
 use super::{
     connect::{self, Pending},
     host_local::{HostLocal, Listeners},
+    vpn::{Target, Tunnel},
 };
 
 /// The `AUDIT_ARCH_*` of the syscalls the filter checks.
@@ -305,6 +308,8 @@ pub(super) struct Context<'a> {
     pub internet: bool,
     pub local: &'a HostLocal,
     pub listeners: &'a mut Listeners,
+    /// The prefix's VPN.
+    pub tunnel: Option<&'a Tunnel>,
 }
 
 /// Receives and answers one notification from `listener`; a connection still being made
@@ -329,10 +334,10 @@ pub(super) fn answer(listener: &OwnedFd, cx: &mut Context) -> io::Result<Option<
         };
     }
     let result = match req.data.nr as libc::c_long {
-        libc::SYS_socket => socket(listener, &req, cx.internet),
+        libc::SYS_socket => socket(listener, &req, cx.internet, cx.tunnel),
         libc::SYS_ioctl => ioctl(listener, &req, cx.sockets),
-        libc::SYS_listen => listen(listener, &req, cx.listeners),
-        libc::SYS_connect => match connect::connect(listener, &req, cx.local, cx.listeners) {
+        libc::SYS_listen => listen(listener, &req, cx.listeners, cx.tunnel),
+        libc::SYS_connect => match connect::connect(listener, &req, cx) {
             connect::Step::Done(outcome) => outcome,
             connect::Step::Wait(pending) => return Ok(Some(pending)),
         },
@@ -371,7 +376,12 @@ pub(super) fn errno() -> i32 {
 
 /// `socket(domain, type, protocol)` made here and added to the process (see the module
 /// docs).
-fn socket(listener: &OwnedFd, req: &libc::seccomp_notif, internet: bool) -> Outcome {
+fn socket(
+    listener: &OwnedFd,
+    req: &libc::seccomp_notif,
+    internet: bool,
+    tunnel: Option<&Tunnel>,
+) -> Outcome {
     let [domain, kind, protocol, ..] = req.data.args.map(|a| a as libc::c_int);
     let base = kind & 0xf; // SOCK_TYPE_MASK
     let icmp = match domain {
@@ -392,13 +402,18 @@ fn socket(listener: &OwnedFd, req: &libc::seccomp_notif, internet: bool) -> Outc
     if !allowed {
         return Err(libc::EPROTONOSUPPORT);
     }
-    // SAFETY: socket(2) with integer arguments; the result is checked.
-    let fd = unsafe { libc::socket(domain, kind | libc::SOCK_CLOEXEC, protocol) };
-    if fd < 0 {
-        return Err(errno());
-    }
-    // SAFETY: a new descriptor nothing else owns; closed when this returns.
-    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    let fd = match tunnel.and_then(|t| t.socket(domain, kind, protocol)) {
+        Some(made) => made?,
+        None => {
+            // SAFETY: socket(2) with integer arguments; the result is checked.
+            let fd = unsafe { libc::socket(domain, kind | libc::SOCK_CLOEXEC, protocol) };
+            if fd < 0 {
+                return Err(errno());
+            }
+            // SAFETY: a new descriptor nothing else owns; closed when this returns.
+            unsafe { OwnedFd::from_raw_fd(fd) }
+        }
+    };
     add_fd(listener, req.id, &fd, kind & libc::SOCK_CLOEXEC != 0, None)
 }
 
@@ -430,13 +445,26 @@ pub(super) fn add_fd(
     }
 }
 
-/// `listen(fd, backlog)`: records an IPv4/IPv6 socket as an app's listener, then runs.
-fn listen(listener: &OwnedFd, req: &libc::seccomp_notif, listeners: &mut Listeners) -> Outcome {
-    if let Ok(theirs) = their_fd(listener, req, req.data.args[0] as RawFd)
+/// `listen(fd, backlog)`: records an IPv4/IPv6 socket as an app's listener (moved to the
+/// host's namespace from a VPN's first), then runs.
+fn listen(
+    listener: &OwnedFd,
+    req: &libc::seccomp_notif,
+    listeners: &mut Listeners,
+    tunnel: Option<&Tunnel>,
+) -> Outcome {
+    let fd = req.data.args[0] as RawFd;
+    if let Ok(theirs) = their_fd(listener, req, fd)
         && matches!(domain(&theirs), Some(libc::AF_INET | libc::AF_INET6))
-        && let Some(cookie) = cookie(&theirs)
     {
-        listeners.add(cookie);
+        if let Some(tunnel) = tunnel {
+            tunnel.listen(&Target { listener, req, fd }, theirs)?;
+        }
+        if let Ok(now) = their_fd(listener, req, fd)
+            && let Some(cookie) = cookie(&now)
+        {
+            listeners.add(cookie);
+        }
     }
     // Swapping the descriptor meanwhile only records another socket of the app's own.
     Ok(None)
@@ -545,19 +573,24 @@ pub(super) fn domain(fd: &OwnedFd) -> Option<libc::c_int> {
 
 /// The socket's cookie (`SO_COOKIE`).
 fn cookie(fd: &OwnedFd) -> Option<u64> {
-    let mut cookie = 0u64;
+    sockopt_u64(fd, libc::SO_COOKIE)
+}
+
+/// A 64-bit `SOL_SOCKET` option (`SO_COOKIE`, `SO_NETNS_COOKIE`).
+pub(super) fn sockopt_u64(fd: &OwnedFd, name: libc::c_int) -> Option<u64> {
+    let mut value = 0u64;
     let mut len = size_of::<u64>() as libc::socklen_t;
     // SAFETY: getsockopt(2) into a u64 of the given size.
     let r = unsafe {
         libc::getsockopt(
             fd.as_raw_fd(),
             libc::SOL_SOCKET,
-            libc::SO_COOKIE,
-            (&raw mut cookie).cast(),
+            name,
+            (&raw mut value).cast(),
             &mut len,
         )
     };
-    (r == 0).then_some(cookie)
+    (r == 0).then_some(value)
 }
 
 /// The notifying process's memory.

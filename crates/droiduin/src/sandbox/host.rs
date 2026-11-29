@@ -94,6 +94,11 @@
 //!   - `system-view`: brings the app's view of `data/system` up to date (every request does,
 //!     before its answer), for a lookup that missed in it (the package of a uid that just
 //!     called the app);
+//!   - `vpn-prepare`, `vpn-confirm` (the consent dialog, drawn outside the sandbox),
+//!     `vpn-installed <package>` (answer `yes` or `no`), `vpn-establish <field>...`
+//!     (answers `ok` with the TUN descriptor), `vpn-wait` (answers `ok` and how the VPN
+//!     ended, once it does): the app's VPN (`super::net::vpn::owner`), which ends when the
+//!     user takes the consent back in the hub;
 //!   - `permission-definition <permission>`: for a permission an installed app defines, the
 //!     definer's protection level and `same` or `other` (whether this app is it or signed by
 //!     its key), as the broker looks it up (the definer may be a package the app doesn't
@@ -131,7 +136,7 @@ use settings::{
     UserDirs,
 };
 
-use super::{PROXIED, pipewire};
+use super::{PROXIED, net::vpn::owner as vpn, pipewire};
 use crate::{
     Result, USAGE, dbus_proxy, file_chooser, links,
     open_uri::{self, detach},
@@ -292,6 +297,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         &permissions_path.with_file_name("settings.toml"),
         move |snapshot| {
             watching.set_pipewire_policy(&snapshot.permissions);
+            vpn::consent_changed(snapshot.permissions.vpn(&package));
             if opened.narrowed_by(&Opened::of(
                 &snapshot.permissions,
                 &package,
@@ -308,6 +314,11 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     loop {
         thread::park();
     }
+}
+
+/// `yes` or `no`, as a request's answer.
+fn yes(yes: bool) -> Vec<String> {
+    vec![if yes { "yes" } else { "no" }.to_owned()]
 }
 
 /// The real address behind a proxied variable: never the desktop's buses under
@@ -420,6 +431,17 @@ fn serve(listener: UnixListener, host: Arc<Host>) {
                     .and_then(|socket| host.restricted(pipewire::Kind::Audio, socket.into()));
                 if let Err(e) = &answer {
                     eprintln!("W/droiduin: sandbox host refused PipeWire: {e}");
+                }
+                let _ = super::answer_fd(&stream, answer);
+                return;
+            }
+            if let [establish, fields @ ..] = request.as_slice()
+                && establish == "vpn-establish"
+            {
+                let fields: Vec<&str> = fields.iter().map(String::as_str).collect();
+                let answer = vpn::establish(&host.prefix, &host.package, &fields);
+                if let Err(e) = &answer {
+                    eprintln!("W/droiduin: no VPN: {e}");
                 }
                 let _ = super::answer_fd(&stream, answer);
                 return;
@@ -655,6 +677,10 @@ impl Host {
                 )?;
                 Ok(vec![if granted { "yes" } else { "no" }.to_owned()])
             }
+            ["vpn-prepare"] => Ok(yes(vpn::prepare(&self.prefix, &self.package)?)),
+            ["vpn-confirm"] => Ok(yes(vpn::confirm(&self.prefix, &self.package)?)),
+            ["vpn-installed", package] => Ok(yes(vpn::installed(&self.prefix, package)?)),
+            ["vpn-wait"] => Ok(vec![vpn::wait()?.to_owned()]),
             ["pin-shortcut", id] => {
                 let pinned = crate::consent::pin_shortcut(&self.prefix, &self.package, id)?;
                 Ok(vec![if pinned { "yes" } else { "no" }.to_owned()])

@@ -7,14 +7,18 @@
 //! - IPv4/IPv6: a destination of the host's own ([`super::host_local`]) is refused with
 //!   `ECONNREFUSED` (as if nothing listened) unless it is the host's DNS or (TCP) servers of
 //!   sandboxed apps; the cloud metadata service with `ENETUNREACH`; anything else connects.
-//!   On a blocking socket the connection is started non-blocking (the broker serves every
-//!   process of the app) and the answer waits for it ([`Pending`]), up to the socket's send
-//!   timeout as the kernel's would.
+//!   While a VPN covers the app, the socket first moves to the network namespace the
+//!   destination's path takes ([`super::vpn`]), or the call fails with `ENETUNREACH` when
+//!   the VPN blocks it. On a blocking socket the connection is started non-blocking (the
+//!   broker serves every process of the app) and the answer waits for it ([`Pending`]), up
+//!   to the socket's send timeout as the kernel's would.
 //! - `AF_UNIX` with a path: the path is resolved as the app sees it (its root or working
 //!   directory, symlinks kept inside: `openat2` with `RESOLVE_IN_ROOT`) to the socket file,
 //!   which the broker then connects to through its descriptor (`/proc/self/fd/<n>`); a path
 //!   through one of the app's own descriptors (`/proc/self/fd/<n>/<name>`) is resolved
-//!   beneath that descriptor.
+//!   beneath that descriptor. systemd-resolved's socket ([`RESOLVED`]) is refused with
+//!   `ENOENT` while a VPN with DNS servers covers the app: nss-resolve then gives way to the
+//!   resolv.conf naming the VPN's servers.
 //!   Abstract and unnamed addresses, and other families (netlink), are the socket's own
 //!   namespace's, so they connect as given. The server sees the broker as the connecting
 //!   process (`SO_PEERCRED`'s pid), of the same user.
@@ -30,8 +34,12 @@ use std::{
 
 use super::{
     host_local::{self, HostLocal, Listeners},
-    seccomp::{self, Memory, Outcome},
+    seccomp::{self, Context, Memory, Outcome},
+    vpn::Target,
 };
+
+/// systemd-resolved's resolver socket, as the view shows it.
+const RESOLVED: &[u8] = b"/run/systemd/resolve/io.systemd.Resolve";
 
 /// What a `connect()` notification gets: its answer now, or once the connection is made.
 pub(super) enum Step {
@@ -83,14 +91,16 @@ impl Pending {
 const MAX_ADDRESS: usize = 128;
 
 /// `connect(fd, addr, len)` of the notification `req` (see the module docs).
-pub(super) fn connect(
-    listener: &OwnedFd,
-    req: &libc::seccomp_notif,
-    local: &HostLocal,
-    listeners: &Listeners,
-) -> Step {
-    match prepare(listener, req, local, listeners) {
-        Ok(Prepared::Inet(socket, address)) => start(listener, req.id, socket, &address),
+pub(super) fn connect(listener: &OwnedFd, req: &libc::seccomp_notif, cx: &Context) -> Step {
+    let vpn_dns = cx
+        .tunnel
+        .and_then(|t| t.active())
+        .is_some_and(|v| !v.dns.is_empty());
+    match prepare(listener, req, cx.local, cx.listeners, vpn_dns) {
+        Ok(Prepared::Inet(socket, address)) => match route(listener, req, cx, socket, &address) {
+            Ok(socket) => start(listener, req.id, socket, &address),
+            Err(errno) => Step::Done(Err(errno)),
+        },
         // `_file` keeps a resolved Unix socket file open for the call.
         Ok(Prepared::Other(socket, address, _file)) => Step::Done(plain(&socket, &address)),
         Err(errno) => Step::Done(Err(errno)),
@@ -105,11 +115,13 @@ enum Prepared {
     Other(OwnedFd, Vec<u8>, Option<OwnedFd>),
 }
 
+/// The checked socket and address; `vpn_dns`: a VPN's DNS servers resolve for the app.
 fn prepare(
     listener: &OwnedFd,
     req: &libc::seccomp_notif,
     local: &HostLocal,
     listeners: &Listeners,
+    vpn_dns: bool,
 ) -> Result<Prepared, i32> {
     let [fd, at, len, ..] = req.data.args;
     let len = len as u32 as usize;
@@ -139,6 +151,9 @@ fn prepare(
             let Some(path) = unix_path(&address) else {
                 return Ok(Prepared::Other(socket, address, None));
             };
+            if vpn_dns && path == RESOLVED {
+                return Err(libc::ENOENT);
+            }
             let (address, file) = resolve(listener, req, &path)?;
             Ok(Prepared::Other(socket, address, Some(file)))
         }
@@ -168,6 +183,23 @@ fn check(
         true => Ok(()),
         false => Err(libc::ECONNREFUSED),
     }
+}
+
+/// The socket to connect to `address` while a VPN may cover the app (see the module docs).
+fn route(
+    listener: &OwnedFd,
+    req: &libc::seccomp_notif,
+    cx: &Context,
+    socket: OwnedFd,
+    address: &[u8],
+) -> Result<OwnedFd, i32> {
+    let (Some(tunnel), Some((ip, _))) = (cx.tunnel, inet_address(address)) else {
+        return Ok(socket);
+    };
+    let ip = host_local::canonical(ip);
+    let fd = req.data.args[0] as RawFd;
+    let target = Target { listener, req, fd };
+    tunnel.route(&target, socket, ip, cx.local.is_local(ip))
 }
 
 /// The IP address and port of a `sockaddr_in`/`sockaddr_in6`.

@@ -11,14 +11,15 @@
 //! `natives::network::answer`.
 //!
 //! It also keeps the app's resolver configuration (a copy of the host's without its search
-//! domains, `host_local::app_resolv_conf`) and what [`super::host_local`] knows of the host
-//! current after each change, and answers blocking `connect()`s once their connection is made
-//! ([`Pending`]).
+//! domains, `host_local::app_resolv_conf`, or the VPN's servers and domains while a VPN
+//! covers the app) and what [`super::host_local`] knows of the host current after each
+//! change, answers blocking `connect()`s once their connection is made ([`Pending`]), and
+//! follows the prefix's VPN ([`Tunnel`]), showing it as `tun0` while it covers the app.
 
 use std::{
     fs, io,
     os::fd::{AsRawFd as _, OwnedFd},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -31,6 +32,7 @@ use super::{
     host_local::{self, HostLocal, Listeners},
     link::{self, HostLink, Mirror},
     seccomp::{self, Context, Sockets},
+    vpn::{Tunnel, config::Config},
 };
 
 /// How long a burst of host changes may pause and still count as one change.
@@ -58,16 +60,20 @@ pub(in crate::sandbox) struct Broker {
     pending: Vec<Pending>,
     /// The app's resolv.conf (bound over the view's), kept a copy of the host's.
     resolv: PathBuf,
+    /// The prefix's VPN, for an app with the INTERNET permission.
+    tunnel: Option<Tunnel>,
 }
 
 impl Broker {
-    /// A broker for an app with the INTERNET permission or not, whose resolv.conf is
-    /// `resolv`, recording apps' listeners in `apps`.
+    /// A broker for `package` of `prefix`, with the INTERNET permission or not, whose
+    /// resolv.conf is `resolv`, recording apps' listeners in `apps`.
     pub(in crate::sandbox) fn new(
         channel: OwnedFd,
         internet: bool,
         resolv: PathBuf,
         apps: PathBuf,
+        prefix: &Path,
+        package: &str,
     ) -> Broker {
         Broker {
             channel: Some(channel),
@@ -84,6 +90,7 @@ impl Broker {
             apps: Listeners::new(apps),
             pending: Vec::new(),
             resolv,
+            tunnel: internet.then(|| Tunnel::new(prefix, package)).flatten(),
         }
     }
 
@@ -91,6 +98,7 @@ impl Broker {
     pub(in crate::sandbox) fn poll_fds(&self) -> Vec<libc::pollfd> {
         let mut fds: Vec<libc::pollfd> = self.channel.iter().map(pollfd).collect();
         fds.extend(self.changes.as_ref().map(|c| pollfd(c.fd())));
+        fds.extend(self.tunnel.iter().flat_map(Tunnel::poll_fds).map(pollfd));
         fds.extend(self.listeners.iter().map(pollfd));
         fds.extend(self.questions.iter().map(pollfd));
         fds.extend(self.pending.iter().map(|p| libc::pollfd {
@@ -130,6 +138,13 @@ impl Broker {
             }
             self.settle = Some(Instant::now() + SETTLE);
         }
+        if let Some(tunnel) = &mut self.tunnel {
+            let n = tunnel.poll_fds().count();
+            let ready: Vec<bool> = fds.by_ref().take(n).map(|f| f.revents != 0).collect();
+            if tunnel.serve(&ready) && self.sockets.is_some() {
+                self.refresh();
+            }
+        }
         if self.settle.is_some_and(|at| Instant::now() >= at) {
             self.settle = None;
             self.refresh();
@@ -150,6 +165,7 @@ impl Broker {
                             internet: self.internet,
                             local: &self.local,
                             listeners: &mut self.apps,
+                            tunnel: self.tunnel.as_ref(),
                         },
                     ),
                     None => Err(io::Error::other("no app namespace")),
@@ -249,13 +265,18 @@ impl Broker {
         Ok(())
     }
 
-    /// Reads the host's default link, mirrors it, and tells the watches; brings the app's
-    /// resolver configuration and the host's addresses up to date.
+    /// Reads the host's default link, mirrors it (and the VPN covering the app), and tells
+    /// the watches; brings the app's resolver configuration and the host's addresses up to
+    /// date.
     fn refresh(&mut self) {
         self.local.refresh();
-        let conf = host_local::app_resolv_conf(
-            &fs::read_to_string("/etc/resolv.conf").unwrap_or_default(),
-        );
+        let vpn = self.tunnel.as_ref().and_then(Tunnel::active);
+        let conf = match vpn.filter(|v| !v.dns.is_empty()) {
+            Some(vpn) => vpn_resolv_conf(vpn),
+            None => host_local::app_resolv_conf(
+                &fs::read_to_string("/etc/resolv.conf").unwrap_or_default(),
+            ),
+        };
         // Written in place: the view binds this very file.
         if fs::read_to_string(&self.resolv).is_ok_and(|old| old != conf) {
             let _ = fs::write(&self.resolv, conf);
@@ -268,6 +289,15 @@ impl Broker {
             eprintln!("W/droiduin: {} not set up: {e}", super::APP_LINK);
         }
         self.host = host;
+        let shown = vpn.map(|v| {
+            let addresses = v.addresses.iter().map(|a| link::Address::new(a.ip, a.len));
+            (addresses.collect(), if v.mtu > 0 { v.mtu } else { 1500 })
+        });
+        if let Some(mirror) = &mut self.mirror
+            && let Err(e) = mirror.update_vpn(shown)
+        {
+            eprintln!("W/droiduin: {} not set up: {e}", super::VPN_LINK);
+        }
         self.watches.retain(|w| {
             match send_now(w, b"c", SendFlags::DONTWAIT | SendFlags::NOSIGNAL) {
                 Ok(_) | Err(rustix::io::Errno::AGAIN) => true,
@@ -294,10 +324,24 @@ impl Broker {
                 .map(|s| String::from_utf8_lossy(s).into_owned())
                 .collect();
             let mirrored = self.host.as_ref().map(|h| h.name.as_str());
-            super::encode(&network::answer(&question, mirrored))
+            let vpn = self.tunnel.as_ref().and_then(Tunnel::active).is_some();
+            super::encode(&network::answer(&question, mirrored, vpn))
         };
         super::send(socket, &reply, &[]).is_ok()
     }
+}
+
+/// A resolv.conf naming `vpn`'s DNS servers and search domains, as Android's resolver uses
+/// a VPN's for the apps it covers.
+fn vpn_resolv_conf(vpn: &Config) -> String {
+    let mut conf = String::from("# Droiduin: the DNS servers of this app's VPN\n");
+    for server in &vpn.dns {
+        conf.push_str(&format!("nameserver {server}\n"));
+    }
+    if !vpn.search.is_empty() {
+        conf.push_str(&format!("search {}\n", vpn.search.join(" ")));
+    }
+    conf
 }
 
 fn pollfd(fd: &impl std::os::fd::AsFd) -> libc::pollfd {

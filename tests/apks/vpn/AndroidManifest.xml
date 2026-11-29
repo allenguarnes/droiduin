@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The VPN test app of tests/framework/vpn.sh: com.example.vpn.START prepares and starts
+     TestVpn (a VpnService answering its own packets), com.example.vpn.PROBE checks what the
+     app's network looks like. build.sh builds it under four package names: two VPN apps and
+     two clients. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.vpn">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <application android:label="VPN test">
+        <activity android:name="com.example.vpn.MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="com.example.vpn.START" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <activity android:name="com.example.vpn.Probe" android:exported="true">
+            <intent-filter>
+                <action android:name="com.example.vpn.PROBE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <service android:name="com.example.vpn.TestVpn"
+            android:permission="android.permission.BIND_VPN_SERVICE" android:exported="false">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

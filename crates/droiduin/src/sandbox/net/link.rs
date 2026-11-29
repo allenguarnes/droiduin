@@ -1,22 +1,28 @@
-//! The links of the app's network namespace: `lo`, up, and `wlan0`, a dummy link that
+//! The links of the app's network namespace: `lo`, up, `wlan0`, a dummy link that
 //! mirrors the host's default-route link ([`HostLink`]) with the same index (so interface
 //! indexes the app passes to its host sockets, such as IPv6 scope ids or multicast
 //! interfaces, name the right host link), MTU and addresses, the MAC address
 //! 02:00:00:00:00:00, default routes, and an IPv6 link-local address of its own only when
-//! the host link has one. Changes are diffed, so the app's namespace only
-//! changes when the mirrored facts do. Spec: rtnetlink(7), include/uapi/linux/if_addr.h,
+//! the host link has one, and while a Droiduin VPN covers the app, `tun0`, a dummy link with
+//! the VPN's addresses and MTU (no routes: the broker routes the app's sockets, `super::vpn`),
+//! as a phone shows its VPN's interface. Changes are diffed, so the app's namespace only
+//! changes when the mirrored facts do. The request builders also serve the VPN's own
+//! namespace (`super::vpn::holder`). Spec: rtnetlink(7), include/uapi/linux/if_addr.h,
 //! if_link.h, rtnetlink.h.
 
-use std::{io, net::UdpSocket};
+use std::{
+    io,
+    net::{IpAddr, UdpSocket},
+};
 
 use crate::natives::network::netlink::{NLMSG_HDRLEN, Socket, align, attrs};
 
-use super::APP_LINK;
+use super::{APP_LINK, VPN_LINK};
 
 // include/uapi/linux/if_link.h, if_addr.h, rtnetlink.h
 const IFLA_ADDRESS: u16 = 1;
 const IFLA_IFNAME: u16 = 3;
-const IFLA_MTU: u16 = 4;
+pub(super) const IFLA_MTU: u16 = 4;
 const IFLA_LINKINFO: u16 = 18;
 const IFLA_INFO_KIND: u16 = 1;
 const IFLA_AF_SPEC: u16 = 26;
@@ -25,12 +31,16 @@ const IN6_ADDR_GEN_MODE_NONE: u8 = 1;
 const IFA_ADDRESS: u16 = 1;
 const IFA_LOCAL: u16 = 2;
 const IFA_F_NODAD: u8 = 0x02;
+const RTA_DST: u16 = 1;
 const RTA_OIF: u16 = 4;
 const RT_TABLE_MAIN: u8 = 254;
 const RTPROT_BOOT: u8 = 3;
 const RT_SCOPE_UNIVERSE: u8 = 0;
 const RT_SCOPE_LINK: u8 = 253;
 const RTN_UNICAST: u8 = 1;
+const RTN_UNREACHABLE: u8 = 7;
+/// `tun0`'s index in the app's namespace: far above any the host's `wlan0` takes.
+const VPN_INDEX: u32 = 1_000_000;
 /// What Android 11+ shows apps as a link's MAC address.
 const MAC: [u8; 6] = [2, 0, 0, 0, 0, 0];
 /// Public addresses whose routes pick the default link; nothing is sent to them.
@@ -42,6 +52,21 @@ pub(super) struct Address {
     family: u8,
     prefix: u8,
     bytes: Vec<u8>,
+}
+
+impl Address {
+    /// `ip` with a prefix of `prefix` bits.
+    pub(super) fn new(ip: IpAddr, prefix: u8) -> Address {
+        let (family, bytes) = match ip {
+            IpAddr::V4(v4) => (libc::AF_INET as u8, v4.octets().to_vec()),
+            IpAddr::V6(v6) => (libc::AF_INET6 as u8, v6.octets().to_vec()),
+        };
+        Address {
+            family,
+            prefix,
+            bytes,
+        }
+    }
 }
 
 /// The host link the default route leaves through.
@@ -178,6 +203,8 @@ pub(super) struct Mirror {
     addresses: Vec<Address>,
     /// Whether the IPv4 and IPv6 default routes are set.
     routes: [bool; 2],
+    /// `tun0`'s addresses and MTU, while it exists.
+    vpn: Option<(Vec<Address>, u32)>,
 }
 
 impl Mirror {
@@ -194,7 +221,49 @@ impl Mirror {
             mtu: 0,
             addresses: Vec::new(),
             routes: [false; 2],
+            vpn: None,
         })
+    }
+
+    /// Shows `tun0` with `vpn`'s addresses and MTU, or no `tun0` for `None`.
+    pub(super) fn update_vpn(&mut self, vpn: Option<(Vec<Address>, u32)>) -> io::Result<()> {
+        if self.vpn == vpn {
+            return Ok(());
+        }
+        if self.vpn.take().is_some() {
+            self.transact(Msg::new(libc::RTM_DELLINK, 0, &ifinfomsg(VPN_INDEX, 0, 0)))?;
+        }
+        let Some((addresses, mtu)) = &vpn else {
+            return Ok(());
+        };
+        let kind = attr(IFLA_INFO_KIND, b"dummy");
+        let create = Msg::new(
+            libc::RTM_NEWLINK,
+            (libc::NLM_F_CREATE | libc::NLM_F_EXCL) as u16,
+            &ifinfomsg(VPN_INDEX, 0, 0),
+        )
+        .attr(IFLA_IFNAME, format!("{VPN_LINK}\0").as_bytes())
+        .attr(IFLA_MTU, &mtu.to_ne_bytes())
+        .attr(IFLA_LINKINFO, &kind);
+        self.transact(create)?;
+        // A tunnel has no link-local address.
+        let mode = attr(IFLA_INET6_ADDR_GEN_MODE, &[IN6_ADDR_GEN_MODE_NONE]);
+        let _ = self.transact(
+            Msg::new(libc::RTM_NEWLINK, 0, &ifinfomsg(VPN_INDEX, 0, 0))
+                .attr(IFLA_AF_SPEC, &attr(libc::AF_INET6 as u16, &mode)),
+        );
+        let up = libc::IFF_UP as u32;
+        self.transact(Msg::new(
+            libc::RTM_NEWLINK,
+            0,
+            &ifinfomsg(VPN_INDEX, up, up),
+        ))?;
+        for a in addresses {
+            let flags = (libc::NLM_F_CREATE | libc::NLM_F_REPLACE) as u16;
+            self.transact(address(libc::RTM_NEWADDR, flags, VPN_INDEX, a))?;
+        }
+        self.vpn = vpn;
+        Ok(())
     }
 
     /// Makes `wlan0` mirror `host` (offline: no addresses, no routes).
@@ -286,8 +355,8 @@ impl Mirror {
                 ),
                 false => (libc::RTM_DELROUTE, 0),
             };
-            let route =
-                Msg::new(kind, flags, &rtmsg(family, scope)).attr(RTA_OIF, &index.to_ne_bytes());
+            let route = Msg::new(kind, flags, &rtmsg(family, 0, scope, RTN_UNICAST))
+                .attr(RTA_OIF, &index.to_ne_bytes());
             match self.transact(route) {
                 // Gone with the last address already.
                 Err(e) if !want && e.raw_os_error() == Some(libc::ESRCH) => {}
@@ -304,11 +373,11 @@ impl Mirror {
 }
 
 /// An rtnetlink request: header, fixed part, attributes.
-struct Msg(Vec<u8>);
+pub(super) struct Msg(Vec<u8>);
 
 impl Msg {
     /// A request (with an acknowledgement unless it is a dump).
-    fn new(kind: u16, flags: u16, fixed: &[u8]) -> Msg {
+    pub(super) fn new(kind: u16, flags: u16, fixed: &[u8]) -> Msg {
         // NLM_F_DUMP's bits are NLM_F_REPLACE and NLM_F_EXCL of other requests.
         let dump = libc::NLM_F_DUMP as u16;
         let ack = match flags & dump == dump {
@@ -327,12 +396,12 @@ impl Msg {
         Msg(m)
     }
 
-    fn attr(mut self, kind: u16, value: &[u8]) -> Msg {
+    pub(super) fn attr(mut self, kind: u16, value: &[u8]) -> Msg {
         self.0.extend(attr(kind, value));
         self
     }
 
-    fn done(mut self) -> Vec<u8> {
+    pub(super) fn done(mut self) -> Vec<u8> {
         let len = (self.0.len() as u32).to_ne_bytes();
         self.0[..4].copy_from_slice(&len);
         self.0
@@ -349,7 +418,7 @@ fn attr(kind: u16, value: &[u8]) -> Vec<u8> {
 }
 
 /// `struct ifinfomsg` of link `index` with `flags` (the bits in `change`).
-fn ifinfomsg(index: u32, flags: u32, change: u32) -> [u8; 16] {
+pub(super) fn ifinfomsg(index: u32, flags: u32, change: u32) -> [u8; 16] {
     let mut m = [0u8; 16];
     m[4..8].copy_from_slice(&index.to_ne_bytes());
     m[8..12].copy_from_slice(&flags.to_ne_bytes());
@@ -363,17 +432,17 @@ fn ifaddrmsg(family: u8, prefix: u8, flags: u8, scope: u8, index: u32) -> [u8; 8
     m
 }
 
-/// `struct rtmsg` of a default route in the main table.
-fn rtmsg(family: u8, scope: u8) -> [u8; 12] {
+/// `struct rtmsg` of a route of type `kind` to a `dst_len`-bit prefix in the main table.
+fn rtmsg(family: u8, dst_len: u8, scope: u8, kind: u8) -> [u8; 12] {
     [
         family,
-        0,
+        dst_len,
         0,
         0,
         RT_TABLE_MAIN,
         RTPROT_BOOT,
         scope,
-        RTN_UNICAST,
+        kind,
         0,
         0,
         0,
@@ -381,8 +450,31 @@ fn rtmsg(family: u8, scope: u8) -> [u8; 12] {
     ]
 }
 
+/// An `RTM_NEWROUTE` request for `dst`: through link `index`, or unreachable for `None`.
+pub(super) fn route(dst: &Address, index: Option<u32>) -> Msg {
+    let v4 = dst.family == libc::AF_INET as u8;
+    let (scope, kind) = match index {
+        Some(_) if v4 => (RT_SCOPE_LINK, RTN_UNICAST),
+        Some(_) => (RT_SCOPE_UNIVERSE, RTN_UNICAST),
+        None => (RT_SCOPE_UNIVERSE, RTN_UNREACHABLE),
+    };
+    let flags = (libc::NLM_F_CREATE | libc::NLM_F_REPLACE) as u16;
+    let mut msg = Msg::new(
+        libc::RTM_NEWROUTE,
+        flags,
+        &rtmsg(dst.family, dst.prefix, scope, kind),
+    );
+    if dst.prefix > 0 {
+        msg = msg.attr(RTA_DST, &dst.bytes);
+    }
+    match index {
+        Some(index) => msg.attr(RTA_OIF, &index.to_ne_bytes()),
+        None => msg,
+    }
+}
+
 /// An `RTM_NEWADDR`/`RTM_DELADDR` request for `a` on link `index`.
-fn address(kind: u16, flags: u16, index: u32, a: &Address) -> Msg {
+pub(super) fn address(kind: u16, flags: u16, index: u32, a: &Address) -> Msg {
     let v6 = a.family == libc::AF_INET6 as u8;
     let ifa_flags = if v6 { IFA_F_NODAD } else { 0 };
     let msg = Msg::new(

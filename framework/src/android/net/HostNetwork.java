@@ -19,8 +19,10 @@ import java.util.function.BiConsumer;
  *
  * <p>The first reading subscribes to the kernel's link, address and route notifications; one
  * daemon thread then re-reads the state after each burst of changes and tells the listeners
- * when it differs. Without natives (a plain JVM) the default link counts as Ethernet, Wi-Fi as
- * absent, and nothing is watched. Resolver changes alone (no link or route change) are not
+ * when it differs. While a Droiduin VPN covers a sandboxed app, its link ({@code tun0}) is the
+ * default one, whatever the destination, as Android makes a VPN the default network of the
+ * apps it covers (its transport is VPN over the host's). Without natives (a plain JVM) the
+ * default link counts as Ethernet, Wi-Fi as absent, and nothing is watched. Resolver changes alone (no link or route change) are not
  * noticed.
  */
 @droiduin.Internal
@@ -259,8 +261,27 @@ public final class HostNetwork {
                 wifiIface, wifiLink, wifiAddress);
     }
 
-    /** The link the default route leaves through, or null when there is none. */
+    /**
+     * The link the default route leaves through (the covering Droiduin VPN's, if any), or
+     * null when there is none.
+     */
     private static NetworkInterface defaultLink() {
+        String vpn;
+        try {
+            vpn = nVpnLink();
+        } catch (UnsatisfiedLinkError e) {
+            vpn = null;
+        }
+        if (vpn != null) {
+            try {
+                NetworkInterface link = NetworkInterface.getByName(vpn);
+                if (link != null) {
+                    return link;
+                }
+            } catch (java.net.SocketException e) {
+                // Not shown (yet): the probes find the way.
+            }
+        }
         for (String probe : PROBES) {
             try (DatagramSocket socket = new DatagramSocket()) {
                 socket.connect(new InetSocketAddress(InetAddress.getByName(probe), 53));
@@ -284,6 +305,7 @@ public final class HostNetwork {
     private static native String nWifiInterface();
     private static native String[] nWifiLink(String iface);
     private static native String[] nResolver();
+    private static native String nVpnLink();
     private static native boolean nSubscribe();
     private static native boolean nWait();
 }

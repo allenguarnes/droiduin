@@ -23,7 +23,8 @@ import java.util.List;
  * app's own manifest ({@link ApplicationPackageManager}), or hands it to the host
  * ({@link HostIntents}) or, for Android's document picker, the desktop's file chooser
  * ({@link DocumentPicker}), or for a media store request, the media provider
- * ({@link MediaProvider#runRequest}); a web link goes to another app approved for its host
+ * ({@link MediaProvider#runRequest}), or for {@code VpnService.prepare}'s confirmation,
+ * Droiduin's VPN consent dialog ({@link android.net.VpnService#confirm}); a web link goes to another app approved for its host
  * (App Links, {@link RemoteActivities}) before the host's browser; else it throws
  * {@link ActivityNotFoundException}, as Android does; the launch itself runs from the main
  * loop, after the caller returns. Android's chooser
@@ -564,6 +565,19 @@ public final class ActivityTask {
             }
             if (!blocked && n == 1 && AccountChooser.handles(intent)) {
                 AccountChooser.start(intent, caller, requestCode);
+                return;
+            }
+            // VpnService.prepare's confirmation: Droiduin's dialog, outside the app.
+            if (!blocked && n == 1 && android.net.VpnService.isConfirmation(intent)) {
+                Thread t = new Thread(() -> {
+                    boolean agreed = android.net.VpnService.confirm();
+                    if (requestCode >= 0 && caller != null) {
+                        postResult(caller, requestCode,
+                                agreed ? Activity.RESULT_OK : Activity.RESULT_CANCELED, null);
+                    }
+                }, "VpnConsent");
+                t.setDaemon(true);
+                t.start();
                 return;
             }
             // The desktop's browser is no app: its activity is the host's (HostIntents).

@@ -2,8 +2,8 @@
 //! privately see instead of yours, and each permission with the apps that declare it, as one
 //! card per permission. The sandbox's parts of the page (status, Storage) live in
 //! `crate::sandbox`. The answer control ([`grant_choice`]), the notes beside it
-//! ([`not_asked`], [`last_access`]) and each app's "Install other apps" row
-//! ([`install_apps`]) are shared with an app's page.
+//! ([`not_asked`], [`last_access`]), each app's "Install other apps" row ([`install_apps`])
+//! and its VPN row ([`vpn`]) are shared with an app's page.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -107,6 +107,36 @@ pub fn install_apps(prefs: &Entity<Prefs>, package: &str, cx: &App) -> Row {
              for an app you trust.",
         )
         .control(switch)
+}
+
+/// The "VPN" row of `package` while the user's consent to its VPN stands (Android's VPN
+/// settings, where "Forget VPN" takes it back): its switch turns the consent off, which
+/// stops the app's running VPN; the app asks again next time. `None` without consent.
+pub fn vpn(prefs: &Entity<Prefs>, package: &str, cx: &App) -> Option<Row> {
+    const LABEL: &str = "VPN";
+    if !prefs.read(cx).permissions().vpn(package) {
+        return None;
+    }
+    let (prefs, owned) = (prefs.clone(), package.to_owned());
+    let switch = Switch::new(SharedString::from(format!("vpn-{package}")))
+        .checked(true)
+        .accessibility_label(LABEL)
+        .on_click(move |on: &bool, _: &mut Window, cx: &mut App| {
+            let on = *on;
+            eprintln!("hub: {owned} vpn = {on}");
+            prefs.update(cx, |p, cx| {
+                p.edit_permissions(cx, |ps| ps.apps.entry(owned.clone()).or_default().vpn = on)
+            });
+        });
+    Some(
+        Row::new(LABEL)
+            .description(
+                "You allowed this app to set up a VPN for your Droiduin apps: it can see their \
+                 network traffic. Your computer's own traffic doesn't go through it. Turn this \
+                 off to stop its VPN; it will ask again.",
+            )
+            .control(switch),
+    )
 }
 
 /// What allowing `group` privately (or, without a private answer, allowing it) gives apps.
