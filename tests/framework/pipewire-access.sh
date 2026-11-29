@@ -131,9 +131,12 @@ run() {
     }
 }
 
-# expect <name> <want>: the run's D/Exec lines are exactly <want>.
+# expect <name> <want>: the run's D/Exec lines are exactly <want>. A <want> without the
+# probe's "exit 0" accepts it too: there the framework stops the app, which usually ends the
+# probe before it prints it, but the probe may finish first.
 expect() {
     got=$(grep '^D/Exec: ' "$root/$1.log" | sed 's/^D\/Exec: //' || true)
+    case $2 in *"exit 0") ;; *) got=$(printf '%s\n' "$got" | sed '$ {/^exit 0$/d}') ;; esac
     if [ "$got" != "$2" ]; then
         echo "FAIL: pipewire access ($1) differs" >&2
         printf '%s\n' "$2" > "$root/$1.want"
