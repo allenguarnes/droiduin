@@ -19,10 +19,10 @@
 package android.content;
 
 public class IntentFilter implements android.os.Parcelable {
-    // Droiduin: actions, categories, schemes, authorities, paths, MIME types and priority, with
-    // AOSP's matching rules and parcel layout. Scheme-specific parts, relative filter groups
-    // and XML are not implemented (their members throw droiduin.NotImplemented), so a filter
-    // never has them.
+    // Droiduin: actions, categories, schemes, scheme-specific parts, authorities, paths, MIME
+    // types and priority, with AOSP's matching rules, parcel layout and XML form. Relative
+    // filter groups, MIME groups, extras and autoVerify are not implemented (their members
+    // throw droiduin.NotImplemented; their XML tags are skipped), so a filter never has them.
     private int mPriority;
     private final java.util.ArrayList<String> mActions;
     private java.util.ArrayList<String> mCategories;
@@ -376,8 +376,102 @@ public class IntentFilter implements android.os.Parcelable {
     public final java.util.Iterator<android.os.PatternMatcher> pathsIterator() {
         return mDataPaths != null ? mDataPaths.iterator() : null;
     }
-    public void readFromXml(org.xmlpull.v1.XmlPullParser p0) throws java.io.IOException, org.xmlpull.v1.XmlPullParserException {
-        throw new droiduin.NotImplemented("android.content.IntentFilter#readFromXml(org.xmlpull.v1.XmlPullParser)");
+    /** Adds what the XML form ({@link #writeToXml}) at {@code parser}'s tag holds, as AOSP. */
+    public void readFromXml(org.xmlpull.v1.XmlPullParser parser) throws java.io.IOException, org.xmlpull.v1.XmlPullParserException {
+        int outerDepth = parser.getDepth();
+        int type;
+        while ((type = parser.next()) != org.xmlpull.v1.XmlPullParser.END_DOCUMENT
+                && (type != org.xmlpull.v1.XmlPullParser.END_TAG
+                        || parser.getDepth() > outerDepth)) {
+            if (type == org.xmlpull.v1.XmlPullParser.END_TAG
+                    || type == org.xmlpull.v1.XmlPullParser.TEXT) {
+                continue;
+            }
+            String tagName = parser.getName();
+            String name = parser.getAttributeValue(null, XML_NAME);
+            if (tagName.equals(XML_ACTION)) {
+                if (name != null) {
+                    addAction(name);
+                }
+            } else if (tagName.equals(XML_CATEGORY)) {
+                if (name != null) {
+                    addCategory(name);
+                }
+            } else if (tagName.equals(XML_STATIC_TYPE) || tagName.equals(XML_TYPE)) {
+                // Droiduin has no dynamic types: both kinds are the filter's types.
+                if (name != null) {
+                    try {
+                        addDataType(name);
+                    } catch (MalformedMimeTypeException e) {
+                    }
+                }
+            } else if (tagName.equals(XML_SCHEME)) {
+                if (name != null) {
+                    addDataScheme(name);
+                }
+            } else if (tagName.equals(XML_SSP)) {
+                android.os.PatternMatcher m = readPattern(parser);
+                if (m != null) {
+                    addDataSchemeSpecificPart(m.getPath(), m.getType());
+                }
+            } else if (tagName.equals(XML_AUTHORITY)) {
+                String host = parser.getAttributeValue(null, XML_HOST);
+                String port = parser.getAttributeValue(null, XML_PORT);
+                if (host != null) {
+                    addDataAuthority(host, port);
+                }
+            } else if (tagName.equals(XML_PATH)) {
+                android.os.PatternMatcher m = readPattern(parser);
+                if (m != null) {
+                    addDataPath(m.getPath(), m.getType());
+                }
+            } else {
+                android.util.Log.w("IntentFilter", "Unknown tag parsing IntentFilter: " + tagName);
+            }
+            com.android.internal.util.XmlUtils.skipCurrentTag(parser);
+        }
+    }
+
+    private static final String XML_NAME = "name";
+    private static final String XML_ACTION = "action";
+    private static final String XML_CATEGORY = "cat";
+    private static final String XML_STATIC_TYPE = "staticType";
+    private static final String XML_TYPE = "type";
+    private static final String XML_SCHEME = "scheme";
+    private static final String XML_SSP = "ssp";
+    private static final String XML_AUTHORITY = "auth";
+    private static final String XML_HOST = "host";
+    private static final String XML_PORT = "port";
+    private static final String XML_PATH = "path";
+    /** The pattern attribute of each {@code PatternMatcher} type, indexed by type. */
+    private static final String[] XML_PATTERNS = {"literal", "prefix", "sglob", "aglob", "suffix"};
+
+    /** An {@code ssp} or {@code path} tag's pattern, or null without one. */
+    private static android.os.PatternMatcher readPattern(org.xmlpull.v1.XmlPullParser parser) {
+        for (int type = 0; type < XML_PATTERNS.length; type++) {
+            String value = parser.getAttributeValue(null, XML_PATTERNS[type]);
+            if (value != null) {
+                return new android.os.PatternMatcher(value, type);
+            }
+        }
+        return null;
+    }
+
+    private static void writePattern(org.xmlpull.v1.XmlSerializer serializer, String tag,
+            android.os.PatternMatcher m) throws java.io.IOException {
+        serializer.startTag(null, tag);
+        int type = m.getType();
+        if (type >= 0 && type < XML_PATTERNS.length) {
+            serializer.attribute(null, XML_PATTERNS[type], m.getPath());
+        }
+        serializer.endTag(null, tag);
+    }
+
+    private static void writeNamed(org.xmlpull.v1.XmlSerializer serializer, String tag,
+            String name) throws java.io.IOException {
+        serializer.startTag(null, tag);
+        serializer.attribute(null, XML_NAME, name);
+        serializer.endTag(null, tag);
     }
     public final java.util.Iterator<android.os.PatternMatcher> schemeSpecificPartsIterator() {
         return mDataSchemeSpecificParts != null ? mDataSchemeSpecificParts.iterator() : null;
@@ -505,8 +599,35 @@ public class IntentFilter implements android.os.Parcelable {
         }
         return list;
     }
-    public void writeToXml(org.xmlpull.v1.XmlSerializer p0) throws java.io.IOException {
-        throw new droiduin.NotImplemented("android.content.IntentFilter#writeToXml(org.xmlpull.v1.XmlSerializer)");
+    /** Writes the filter's contents as tags inside the serializer's current tag, as AOSP. */
+    public void writeToXml(org.xmlpull.v1.XmlSerializer serializer) throws java.io.IOException {
+        for (int i = 0; i < countActions(); i++) {
+            writeNamed(serializer, XML_ACTION, mActions.get(i));
+        }
+        for (int i = 0; i < countCategories(); i++) {
+            writeNamed(serializer, XML_CATEGORY, mCategories.get(i));
+        }
+        for (int i = 0; i < countDataTypes(); i++) {
+            writeNamed(serializer, XML_STATIC_TYPE, getDataType(i));
+        }
+        for (int i = 0; i < countDataSchemes(); i++) {
+            writeNamed(serializer, XML_SCHEME, mDataSchemes.get(i));
+        }
+        for (int i = 0; i < countDataSchemeSpecificParts(); i++) {
+            writePattern(serializer, XML_SSP, mDataSchemeSpecificParts.get(i));
+        }
+        for (int i = 0; i < countDataAuthorities(); i++) {
+            AuthorityEntry ae = mDataAuthorities.get(i);
+            serializer.startTag(null, XML_AUTHORITY);
+            serializer.attribute(null, XML_HOST, ae.getHost());
+            if (ae.getPort() >= 0) {
+                serializer.attribute(null, XML_PORT, Integer.toString(ae.getPort()));
+            }
+            serializer.endTag(null, XML_AUTHORITY);
+        }
+        for (int i = 0; i < countDataPaths(); i++) {
+            writePattern(serializer, XML_PATH, mDataPaths.get(i));
+        }
     }
     public static final class AuthorityEntry {
         private final String mOrigHost;

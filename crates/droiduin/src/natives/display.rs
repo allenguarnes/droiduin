@@ -703,6 +703,12 @@ extern "system" fn disconnect(_: JNIEnv, _: JClass) {
         c.unwatch();
         clipboard::attach(None);
         c.display.log_render_stats();
+        // Dropping the display queues its windows' destroy requests; send them now. The
+        // socket may outlive it (the process stays for other apps' components, and other
+        // threads hold the connection), and the windows would stay on screen until it exits.
+        let conn = c.display.connection().clone();
+        drop(c);
+        let _ = conn.flush();
     }
 }
 
