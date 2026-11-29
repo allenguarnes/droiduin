@@ -16,7 +16,8 @@
 //!   configuration (`config`) when it appears; its end of file means the VPN is gone.
 //! - **Routing a covered app.** A covered app's IPv4/IPv6 sockets are still made by its
 //!   broker (`super::seccomp`), but in the VPN's namespace when its family goes into the
-//!   tunnel by default (`config::Config::tunnel_first`): the holder makes them there
+//!   tunnel by default (`config::Config::tunnel_first`; for an IPv6 socket, which also
+//!   carries IPv4 as the JDK's do, both families): the holder makes them there
 //!   (`socket`) and passes them over. At `connect()` the broker checks where the
 //!   destination goes ([`config::Path`]): the host's own addresses always stay on the
 //!   host; a socket in the wrong namespace is replaced in the app by a new one in the
@@ -235,7 +236,8 @@ impl Tunnel {
     }
 
     /// A new IPv4/IPv6 socket for the app: in the VPN's namespace when the VPN covers it
-    /// and takes the family by default, else `None` (the broker makes it on the host).
+    /// and takes the socket's families by default, else `None` (the broker makes it on the
+    /// host).
     pub(super) fn socket(
         &self,
         domain: i32,
@@ -243,9 +245,12 @@ impl Tunnel {
         protocol: i32,
     ) -> Option<Result<OwnedFd, i32>> {
         let vpn = self.covering()?;
-        vpn.config
-            .tunnel_first(domain == libc::AF_INET)
-            .then(|| vpn.socket(domain, kind, protocol))
+        let v4 = vpn.config.tunnel_first(true);
+        let first = match domain {
+            libc::AF_INET => v4,
+            _ => v4 && vpn.config.tunnel_first(false),
+        };
+        first.then(|| vpn.socket(domain, kind, protocol))
     }
 
     /// Before `connect()` of the app's socket `fd` (`socket`, ours) to `ip`: the socket to
