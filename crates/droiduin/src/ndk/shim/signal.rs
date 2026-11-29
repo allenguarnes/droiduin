@@ -15,10 +15,14 @@
 //!
 //! Actions for the signals the JVM handles itself go through [`super::jvm_signals`].
 //!
+//! Bionic also exports the BSD tables `sys_signame` ("SEGV") and `sys_siglist`
+//! ("Segmentation fault"), which glibc dropped (2.32), as data.
+//!
 //! Spec references: bionic `libc/include/bits/signal_types.h`, `signal.h`, `setjmp.h`,
+//! `bionic/strsignal.cpp`, `private/bionic_sigdefs.h`,
 //! kernel `asm/signal.h` (x86_64 `sigset_t`) @ android-15.0.0_r36.
 
-use std::ffi::{c_int, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 
 use ::libc::{sigset_t, timespec};
 
@@ -58,9 +62,68 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"setjmp" | b"_setjmp" => droiduin_ndk_setjmp as *const () as usize,
         b"sigsetjmp" => droiduin_ndk_sigsetjmp as *const () as usize,
         b"longjmp" | b"siglongjmp" | b"_longjmp" => droiduin_ndk_siglongjmp as *const () as usize,
+        b"sys_signame" => &raw const SYS_SIGNAME as usize,
+        b"sys_siglist" => &raw const SYS_SIGLIST as usize,
         _ => return None,
     })
 }
+
+/// Bionic's `const char* const sys_signame[NSIG]` / `sys_siglist[NSIG]`: null for signal 0
+/// and the real-time signals.
+#[repr(transparent)]
+struct SigTable([*const c_char; 65]);
+
+// SAFETY: read-only pointers to static strings.
+unsafe impl Sync for SigTable {}
+
+/// Signals 1 to 31 (x86_64 numbering): the name without `SIG`, and bionic's description.
+const SIGNALS: [(&CStr, &CStr); 31] = [
+    (c"HUP", c"Hangup"),
+    (c"INT", c"Interrupt"),
+    (c"QUIT", c"Quit"),
+    (c"ILL", c"Illegal instruction"),
+    (c"TRAP", c"Trap"),
+    (c"ABRT", c"Aborted"),
+    (c"BUS", c"Bus error"),
+    (c"FPE", c"Floating point exception"),
+    (c"KILL", c"Killed"),
+    (c"USR1", c"User signal 1"),
+    (c"SEGV", c"Segmentation fault"),
+    (c"USR2", c"User signal 2"),
+    (c"PIPE", c"Broken pipe"),
+    (c"ALRM", c"Alarm clock"),
+    (c"TERM", c"Terminated"),
+    (c"STKFLT", c"Stack fault"),
+    (c"CHLD", c"Child exited"),
+    (c"CONT", c"Continue"),
+    (c"STOP", c"Stopped (signal)"),
+    (c"TSTP", c"Stopped"),
+    (c"TTIN", c"Stopped (tty input)"),
+    (c"TTOU", c"Stopped (tty output)"),
+    (c"URG", c"Urgent I/O condition"),
+    (c"XCPU", c"CPU time limit exceeded"),
+    (c"XFSZ", c"File size limit exceeded"),
+    (c"VTALRM", c"Virtual timer expired"),
+    (c"PROF", c"Profiling timer expired"),
+    (c"WINCH", c"Window size changed"),
+    (c"IO", c"I/O possible"),
+    (c"PWR", c"Power failure"),
+    (c"SYS", c"Bad system call"),
+];
+
+const fn sig_table(description: bool) -> SigTable {
+    let mut t = [std::ptr::null(); 65];
+    let mut i = 0;
+    while i < SIGNALS.len() {
+        let (name, desc) = SIGNALS[i];
+        t[i + 1] = if description { desc } else { name }.as_ptr();
+        i += 1;
+    }
+    SigTable(t)
+}
+
+static SYS_SIGNAME: SigTable = sig_table(false);
+static SYS_SIGLIST: SigTable = sig_table(true);
 
 fn set_errno(e: c_int) -> c_int {
     // SAFETY: the calling thread's errno.
@@ -474,6 +537,23 @@ unsafe extern "C" {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signal_tables_follow_the_signal_numbers() {
+        // SAFETY: the tables are 65 pointers, null or static strings.
+        let at = |table: &[u8], sig: usize| unsafe {
+            let p = *(lookup(table).unwrap() as *const *const c_char).add(sig);
+            (!p.is_null()).then(|| CStr::from_ptr(p).to_str().unwrap())
+        };
+        assert_eq!(at(b"sys_signame", ::libc::SIGSEGV as usize), Some("SEGV"));
+        assert_eq!(at(b"sys_signame", ::libc::SIGSYS as usize), Some("SYS"));
+        assert_eq!(
+            at(b"sys_siglist", ::libc::SIGWINCH as usize),
+            Some("Window size changed")
+        );
+        assert_eq!(at(b"sys_signame", 0), None);
+        assert_eq!(at(b"sys_signame", 34), None);
+    }
 
     #[test]
     fn sigprocmask_takes_a_stack_off_alignment() {
