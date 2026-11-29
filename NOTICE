@@ -482,3 +482,8 @@ The test app tests/apks/gmsclient reproduces interface definitions from microG G
                                                     play-services-basement/src/main/aidl/com/google/android/gms/common/internal/ (parts)
   tests/apks/gmsclient/src/com/google/android/gms/common/internal/GetServiceRequest.java
                                                     the field layout of play-services-basement's GetServiceRequest
+
+framework/src/droiduin/security/BcProvider.java is derived from AOSP external/bouncycastle
+repackaged/bcprov/src/main/java/com/android/org/bouncycastle/jcajce/provider/keystore/bc/BcKeyStoreSpi.java
+@ android-15.0.0_r36, Copyright (c) 2000-2021 The Legion of the Bouncy Castle Inc., MIT License
+(the file carries the license text).
