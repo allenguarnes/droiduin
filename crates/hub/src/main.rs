@@ -7,13 +7,14 @@
 //! open at), Speech (`tts`: text-to-speech engines and voices), Google Play services
 //! (`play_services`: microG's accounts and settings; in the sidebar only while microG is
 //! installed), Developer, Components (`components`: the parts downloaded separately: the
-//! WebView engine, Natural voices and microG), About (`about`).
+//! WebView engine, Natural voices and microG), Diagnostics (`diagnostics`: what `droiduin
+//! doctor` finds, checked each time the page opens), About (`about`).
 //! The theme follows the effective night mode, font scale and accent color (`theme`). Speech's "Get Natural voices"
 //! opens Components at Natural voices, and installing or removing them updates Speech.
 //!
 //! `droiduin-hub --install APK` opens the hub and installs `APK` as if it had been picked
 //! with "Install APK…" (for "open with" and headless tests, where the portal file chooser
-//! is unavailable). `--page apps|app:<package>|monitor|privacy|links|preferences|windows|speech|developer|components|components:<entry>|play-services|about`
+//! is unavailable). `--page apps|app:<package>|monitor|privacy|links|preferences|windows|speech|developer|components|components:<entry>|diagnostics|play-services|about`
 //! opens that page (`app:<package>`: the app's own page under Apps; `components:<entry>`:
 //! Components scrolled to that entry, `webview`, `natural` or `microg`; `play-services`:
 //! Components at microG's entry while microG isn't installed); apps' Android settings intents
@@ -39,6 +40,7 @@ mod apps;
 mod brand;
 mod components;
 mod device;
+mod diagnostics;
 mod documents;
 mod http;
 mod install_prompt;
@@ -79,6 +81,7 @@ use crate::{
     apps::{AppsPage, ShowComponent},
     brand::Logo,
     components::{self as component_page, ComponentsPage},
+    diagnostics::DiagnosticsPage,
     links::LinksPage,
     monitor::{MonitorPage, OpenApp},
     play_services::PlayServicesPage,
@@ -110,13 +113,14 @@ enum Page {
     Speech,
     Developer,
     Components,
+    Diagnostics,
     PlayServices,
     About,
 }
 
 impl Page {
     /// The sidebar's order.
-    const ALL: [Page; 11] = [
+    const ALL: [Page; 12] = [
         Page::Apps,
         Page::Monitor,
         Page::Privacy,
@@ -127,6 +131,7 @@ impl Page {
         Page::PlayServices,
         Page::Developer,
         Page::Components,
+        Page::Diagnostics,
         Page::About,
     ];
 
@@ -141,6 +146,7 @@ impl Page {
             Page::Speech => "Speech",
             Page::Developer => "Developer",
             Page::Components => "Components",
+            Page::Diagnostics => "Diagnostics",
             Page::PlayServices => "Google Play services",
             Page::About => "About",
         }
@@ -157,6 +163,7 @@ impl Page {
             Page::Speech => return gpui_kit_assets::IconName::Speech.into(),
             Page::Developer => IconName::SquareTerminal,
             Page::Components => IconName::Globe,
+            Page::Diagnostics => IconName::CircleCheck,
             Page::PlayServices => IconName::CircleUser,
             Page::About => IconName::Info,
         }
@@ -177,6 +184,7 @@ struct Hub {
     speech: Entity<SpeechPage>,
     developer: Entity<DeveloperPage>,
     components: Entity<ComponentsPage>,
+    diagnostics: Entity<DiagnosticsPage>,
     play_services: Entity<PlayServicesPage>,
     about: Entity<AboutPage>,
     _subscriptions: Vec<gpui::Subscription>,
@@ -245,6 +253,9 @@ impl Hub {
         }
         if page == Page::PlayServices {
             self.play_services.update(cx, |p, cx| p.shown(cx));
+        }
+        if page == Page::Diagnostics {
+            self.diagnostics.update(cx, |p, cx| p.shown(cx));
         }
         self.monitor
             .update(cx, |p, cx| p.set_shown(page == Page::Monitor, cx));
@@ -318,6 +329,7 @@ impl Render for Hub {
             Page::Speech => self.speech.clone().into_any_element(),
             Page::Developer => self.developer.clone().into_any_element(),
             Page::Components => self.components.clone().into_any_element(),
+            Page::Diagnostics => self.diagnostics.clone().into_any_element(),
             Page::PlayServices => self.play_services.clone().into_any_element(),
             Page::About => self.about.clone().into_any_element(),
         };
@@ -372,7 +384,7 @@ fn draw_now(window: &Window, cx: &mut App) {
 }
 
 const USAGE: &str = "usage: droiduin-hub --version | [--install APK] \
-    [--page apps|app:<package>|monitor|privacy|links|preferences|windows|speech|developer|components|components:<entry>|play-services|about]";
+    [--page apps|app:<package>|monitor|privacy|links|preferences|windows|speech|developer|components|components:<entry>|diagnostics|play-services|about]";
 
 /// What the command line asks for.
 #[derive(Debug, Default, PartialEq)]
@@ -395,6 +407,7 @@ fn parse_page(name: &str) -> Result<(Page, Option<String>), String> {
         "speech" => (Page::Speech, None),
         "developer" => (Page::Developer, None),
         "components" => (Page::Components, None),
+        "diagnostics" => (Page::Diagnostics, None),
         "play-services" => (Page::PlayServices, None),
         "about" => (Page::About, None),
         _ => match (name.strip_prefix("app:"), name.strip_prefix("components:")) {
@@ -447,6 +460,7 @@ fn message(args: &Args) -> Vec<String> {
             (Page::Speech, None) => "speech".into(),
             (Page::Developer, None) => "developer".into(),
             (Page::Components, None) => "components".into(),
+            (Page::Diagnostics, None) => "diagnostics".into(),
             (Page::PlayServices, None) => "play-services".into(),
             (Page::About, None) => "about".into(),
         };
@@ -551,6 +565,7 @@ fn main() {
             let speech = cx.new(|cx| SpeechPage::new(&prefix, prefs.clone(), cx));
             let components = cx.new(|cx| ComponentsPage::new(&prefix, prefs.clone(), cx));
             let monitor = cx.new(|cx| MonitorPage::new(prefix.clone(), prefs.clone(), window, cx));
+            let diagnostics = cx.new(|_| DiagnosticsPage::new());
             let hub = cx.new(|cx| {
                 cx.spawn_in(window, async move |hub: gpui::WeakEntity<Hub>, cx| {
                     while let Ok(args) = later.recv().await {
@@ -575,6 +590,7 @@ fn main() {
                     speech: speech.clone(),
                     developer: cx.new(|cx| DeveloperPage::new(prefs.clone(), window, cx)),
                     components: components.clone(),
+                    diagnostics: diagnostics.clone(),
                     play_services: cx.new(|cx| PlayServicesPage::new(window, cx)),
                     about: cx.new(|_| AboutPage::new(&prefix)),
                     _subscriptions: vec![
@@ -588,6 +604,15 @@ fn main() {
                             hub.show(Page::Components, cx);
                             draw_now(window, cx);
                         }),
+                        cx.subscribe_in(
+                            &diagnostics,
+                            window,
+                            |hub, _, e: &ShowComponent, window, cx| {
+                                hub.components.update(cx, |p, cx| p.focus(e.0, cx));
+                                hub.show(Page::Components, cx);
+                                draw_now(window, cx);
+                            },
+                        ),
                         cx.subscribe_in(
                             &speech,
                             window,
@@ -707,6 +732,7 @@ mod tests {
             &["--page", "speech"],
             &["--page", "play-services"],
             &["--page", "components:natural"],
+            &["--page", "diagnostics"],
             &[],
         ] {
             let parsed = parse(args).unwrap();
