@@ -125,8 +125,21 @@ public class ActivityManager {
         p0.lastTrimLevel = 0;
         p0.importanceReasonCode = RunningAppProcessInfo.REASON_UNKNOWN;
     }
+    /**
+     * The memory of each process in {@code p0}: this process's as {@link
+     * android.os.Debug#getMemoryInfo} gives it; any other process's stays empty (zeros), as
+     * Android answers an app for processes it may not see.
+     */
     public android.os.Debug.MemoryInfo[] getProcessMemoryInfo(int[] p0) {
-        throw new droiduin.NotImplemented("android.app.ActivityManager#getProcessMemoryInfo(int[])");
+        android.os.Debug.MemoryInfo[] out = new android.os.Debug.MemoryInfo[p0.length];
+        int self = android.os.Process.myPid();
+        for (int i = 0; i < p0.length; i++) {
+            out[i] = new android.os.Debug.MemoryInfo();
+            if (p0[i] == self) {
+                android.os.Debug.getMemoryInfo(out[i]);
+            }
+        }
+        return out;
     }
     public java.util.List<android.app.ActivityManager.ProcessErrorStateInfo> getProcessesInErrorState() {
         return null; // none, as Android reports it

@@ -444,9 +444,15 @@ public final class ContextImpl extends Context {
         return c;
     }
 
+    /**
+     * This context: every installed split's code is in the app's one class loader and its
+     * resources in the app's (crates/droiduin/src/translate.rs, AppResources.splitApks), as for
+     * non-isolated splits on Android, whose ContextImpl returns itself here for any name.
+     * {@code isolatedSplits} gets no loader of its own, so its splits are answered alike.
+     */
     @Override
     public android.content.Context createContextForSplit(String p0) throws android.content.pm.PackageManager.NameNotFoundException {
-        throw new droiduin.NotImplemented("android.content.Context#createContextForSplit(java.lang.String)");
+        return this;
     }
 
     /**

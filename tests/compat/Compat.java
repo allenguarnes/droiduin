@@ -29,6 +29,16 @@ import javax.imageio.ImageIO;
  * {@code notimpl-partial} (it throws it on some path), {@code missing-fw} (an Android class
  * or member framework.jar lacks) and {@code missing-java} (a {@code java.*}-style class or
  * member the host JDK lacks: Android-only API).
+ * <li>{@code behaviors <framework.jar> <app dir>...}: platform behaviors apps rely on beyond
+ * Java API members ({@link #PROBES}: dynamic code loading, splits and feature delivery, assets
+ * and files inside the APK, Android paths, process starts and commands, system properties,
+ * hidden classes and members reached by reflection, manifest attributes and APK entries).
+ * Each app dir holds the app's translated {@code classes.jar} and its APKs ({@code *.apk},
+ * base and splits): an installed app's {@code <prefix>/data/app/<pkg>} as it is, or an APK
+ * linked as {@code base.apk} beside {@code droiduin translate --classpath <framework.jar>
+ * <apk> classes.jar}. Prints one TSV line per probe and match: area, probe, detail, number of
+ * apps, the apps (dir names). A large corpus runs in shards (about 2 min for Instagram's
+ * 66 MB jar); merge them by joining the app lists of equal area/probe/detail.
  * <li>{@code blank <png>}: prints how much structure the picture has: its edge pixels (a
  * neighbor below or to the right differs by more than 48 in summed RGB) in units of the
  * picture's width. A blank window scores 0; real screens score from about 3 (an empty note:
@@ -42,6 +52,10 @@ public final class Compat {
     public static void main(String[] args) throws Exception {
         if (args.length == 3 && args[0].equals("scan")) {
             scan(new File(args[1]), new File(args[2]));
+        } else if (args.length >= 3 && args[0].equals("behaviors")) {
+            List<File> dirs = new ArrayList<>();
+            for (int i = 2; i < args.length; i++) dirs.add(new File(args[i]));
+            behaviors(new File(args[1]), dirs);
         } else if (args.length == 2 && args[0].equals("blank")) {
             BufferedImage img = ImageIO.read(new File(args[1]));
             blank(img, 0, 0, img.getWidth(), img.getHeight());
@@ -62,6 +76,7 @@ public final class Compat {
             System.out.println(n);
         } else {
             throw new IllegalArgumentException("usage: Compat scan <framework.jar> <app.jar>"
+                    + " | behaviors <framework.jar> <app dir>..."
                     + " | blank <png> [<x> <y> <w> <h>] | color <png> <rrggbb> <x> <y> <w> <h>");
         }
     }
@@ -100,6 +115,8 @@ public final class Compat {
          * reference in the body (-1 none); fields map to -1. */
         final Map<String, Integer> members = new HashMap<>();
         final List<Ref> refs = new ArrayList<>();
+        /** The class's string constants (only when refs are kept). */
+        final List<String> strings = new ArrayList<>();
     }
 
     private static final String NOT_IMPLEMENTED = "droiduin/NotImplemented";
@@ -127,6 +144,13 @@ public final class Compat {
             }
         }
         Cls c = new Cls();
+        if (keepRefs) {
+            for (int i = 1; i < n; i++) {
+                if (links[i] != null && links[i][0] == 8) {
+                    c.strings.add((String) cp[links[i][1]]);
+                }
+            }
+        }
         d.readUnsignedShort();
         c.name = className(cp, links, d.readUnsignedShort());
         int sup = d.readUnsignedShort();
@@ -425,5 +449,367 @@ public final class Compat {
             sb.append(t).append("[]".repeat(dims));
         }
         return sb.append(')').toString();
+    }
+
+    // ---- behaviors ----
+
+    /**
+     * A platform behavior an app may rely on. {@code kind}: {@code M} a member reference
+     * ({@code owner|owner#name}, name {@code *} = any member, reported by name; the owner
+     * matches at the call site or where the member resolves), {@code X} a class extending or
+     * implementing {@code owner|owner}, {@code S} a string constant equal to one of
+     * {@code a|b}, {@code R} a string constant matching the regex (each match reported).
+     */
+    record Probe(String area, String name, char kind, String pattern) {}
+
+    static final Probe[] PROBES = {
+        // Dynamic code loading.
+        new Probe("dyncode", "DexClassLoader", 'M', "dalvik/system/DexClassLoader#<init>"),
+        new Probe("dyncode", "PathClassLoader", 'M', "dalvik/system/PathClassLoader#<init>"),
+        new Probe("dyncode", "InMemoryDexClassLoader", 'M',
+                "dalvik/system/InMemoryDexClassLoader#<init>"),
+        new Probe("dyncode", "DelegateLastClassLoader", 'M',
+                "dalvik/system/DelegateLastClassLoader#<init>"),
+        new Probe("dyncode", "BaseDexClassLoader", 'M', "dalvik/system/BaseDexClassLoader#*"),
+        new Probe("dyncode", "extends dex loader", 'X', "dalvik/system/BaseDexClassLoader"
+                + "|dalvik/system/DexClassLoader|dalvik/system/PathClassLoader"
+                + "|dalvik/system/InMemoryDexClassLoader|dalvik/system/DelegateLastClassLoader"),
+        new Probe("dyncode", "DexFile", 'M', "dalvik/system/DexFile#*"),
+        new Probe("dyncode", "createPackageContext", 'M',
+                "android/content/Context|android/content/ContextWrapper#createPackageContext"),
+        new Probe("dyncode", "ClassLoader resources", 'M', "java/lang/ClassLoader#getResource"
+                + "|getResourceAsStream|getResources"),
+        new Probe("dyncode", "loader internals (reflection)", 'S', "pathList|dexElements"
+                + "|nativeLibraryDirectories|nativeLibraryPathElements|makePathElements"
+                + "|makeDexElements|makeInMemoryDexElements|systemNativeLibraryDirectories"),
+        new Probe("dyncode", "secondary dex names", 'R', "classes[0-9]*\\.dex"),
+        new Probe("dyncode", "MultiDex.install", 'M', "androidx/multidex/MultiDex#install"
+                + "|android/support/multidex/MultiDex#install"),
+        // Splits and delivery.
+        new Probe("splits", "createContextForSplit", 'M',
+                "android/content/Context|android/content/ContextWrapper#createContextForSplit"),
+        new Probe("splits", "ApplicationInfo field", 'M', "android/content/pm/ApplicationInfo#"
+                + "sourceDir|publicSourceDir|splitSourceDirs|splitPublicSourceDirs|splitNames"
+                + "|nativeLibraryDir|sharedLibraryFiles|splitClassLoaderNames|dataDir"
+                + "|deviceProtectedDataDir|credentialProtectedDataDir|processName|className"),
+        new Probe("splits", "PackageInfo.splitNames", 'M',
+                "android/content/pm/PackageInfo#splitNames|splitRevisionCodes"),
+        new Probe("splits", "hidden ApplicationInfo field (reflection)", 'S',
+                "nativeLibraryRootDir|primaryCpuAbi|secondaryCpuAbi|secondaryNativeLibraryDir"
+                + "|nativeLibraryRootRequiresIsa|resourceDirs|scanSourceDir|seInfo"),
+        new Probe("splits", "SplitCompat / feature delivery", 'S', "splitcompat"
+                + "|com.google.android.play.core.splitinstall.SplitInstallManager"
+                + "|com.android.dynamic.apk.fused.modules|com.android.vending.splits"
+                + "|com.android.vending.splits.required"),
+        new Probe("splits", "Context dir", 'M', "android/content/Context"
+                + "|android/content/ContextWrapper#getObbDir|getObbDirs|getExternalFilesDir"
+                + "|getExternalFilesDirs|getExternalCacheDir|getExternalCacheDirs"
+                + "|getExternalMediaDirs|getNoBackupFilesDir|getCodeCacheDir|getDataDir"
+                + "|getPackageCodePath|getPackageResourcePath|getDir|getDatabasePath"),
+        new Probe("splits", "Environment", 'M', "android/os/Environment#*"),
+        // Assets and files inside the APK.
+        new Probe("assets", "AssetManager", 'M', "android/content/res/AssetManager#openFd"
+                + "|openNonAssetFd|openNonAsset|openXmlResourceParser|openXmlBlockAsset|list"
+                + "|addAssetPath|addAssetPaths|setApkAssets|getApkAssets"),
+        new Probe("assets", "AssetFileDescriptor", 'M', "android/content/res/AssetFileDescriptor#"
+                + "getStartOffset|getFileDescriptor|getParcelFileDescriptor|getLength"
+                + "|getDeclaredLength|createInputStream"),
+        new Probe("assets", "Resources fd", 'M', "android/content/res/Resources#openRawResourceFd"),
+        new Probe("assets", "other packages' resources", 'M',
+                "android/content/pm/PackageManager#getResourcesForApplication"),
+        new Probe("assets", "AssetManager internals (reflection)", 'S', "addAssetPath"
+                + "|addAssetPaths|addOverlayPath|mStringBlocks|ensureStringBlocks|setApkAssets"),
+        // Paths apps assume.
+        new Probe("paths", "/proc", 'R', "/proc/.*"),
+        new Probe("paths", "/system", 'R', "/system/.*"),
+        new Probe("paths", "other device path", 'R',
+                "/(sys|dev|vendor|odm|product|apex|data/local|data/data|data/app|sdcard"
+                + "|storage|mnt|cache|acct|config)(/.*)?"),
+        // Processes and runtime.
+        // The translator turns Runtime.exec and ProcessBuilder.start into ProcessLauncher calls.
+        new Probe("process", "Runtime.exec", 'M',
+                "java/lang/Runtime|droiduin/runtime/ProcessLauncher#exec"),
+        new Probe("process", "ProcessBuilder", 'M',
+                "java/lang/ProcessBuilder|droiduin/runtime/ProcessLauncher#<init>|command"
+                + "|start"),
+        new Probe("process", "command string", 'R', "(su|sh|getprop|setprop|logcat|pm|am"
+                + "|dumpsys|cmd|wm|toybox|busybox|getenforce|pidof|screencap|uname|which|mount"
+                + "|chmod|ping|ifconfig|netstat|ps|df|top|id|ls|cat|settings|service)"
+                + "( [-/].*)?|(getprop|setprop|logcat|dumpsys|cmd|settings|su|which|pidof"
+                + "|ping) [a-z][A-Za-z0-9_.:-]*( .*)?|am (start|broadcast|force-stop"
+                + "|startservice|kill|stack|instrument).*|pm (list|path|install|clear|grant"
+                + "|disable|enable|dump|uninstall).*|/system/x?bin/.*"),
+        new Probe("process", "SystemProperties", 'M', "android/os/SystemProperties#*"),
+        new Probe("process", "property key", 'R', "(?!dalvik\\.system\\.)"
+                + "(ro|persist|sys|debug|gsm|dalvik|vold|init"
+                + "|service|vendor|wifi|log|qemu|net\\.(dns|hostname))\\.[A-Za-z0-9_.\\-]+"),
+        new Probe("process", "ActivityManager", 'M', "android/app/ActivityManager"
+                + "#getMemoryClass|getLargeMemoryClass|isLowRamDevice|getMemoryInfo"
+                + "|getRunningAppProcesses|getProcessMemoryInfo|getRunningServices"
+                + "|getMyMemoryState|isRunningInTestHarness|isUserAMonkey|getAppTasks"
+                + "|killBackgroundProcesses|getHistoricalProcessExitReasons"),
+        new Probe("process", "Process", 'M', "android/os/Process#*"),
+        new Probe("process", "Build field", 'M', "android/os/Build|android/os/Build$VERSION#*"),
+        new Probe("process", "hidden class (reflection)", 'S', "android.os.SystemProperties"
+                + "|dalvik.system.VMRuntime|android.app.ActivityThread|android.app.LoadedApk"
+                + "|android.app.ContextImpl|android.app.AppGlobals|android.os.ServiceManager"
+                + "|android.app.ActivityManagerNative|android.util.Singleton"
+                + "|android.view.WindowManagerGlobal|android.app.ActivityThread$H"
+                + "|android.app.ActivityThread$ActivityClientRecord|android.app.IActivityManager"
+                + "|android.content.pm.IPackageManager|sun.misc.Unsafe|libcore.io.Libcore"
+                + "|libcore.io.Os|dalvik.system.VMDebug|dalvik.system.VMStack"
+                + "|dalvik.system.CloseGuard|android.os.Debug$MemoryInfo|java.lang.Daemons"
+                + "|android.app.ApplicationLoaders|android.webkit.WebViewFactory"
+                + "|android.graphics.HardwareRenderer|android.view.ThreadedRenderer"
+                + "|android.os.StrictMode$ViolationInfo|android.app.QueuedWork"),
+        new Probe("process", "hidden member (reflection)", 'S', "currentActivityThread"
+                + "|currentApplication|currentPackageName|currentProcessName|sCurrentActivityThread"
+                + "|mLoadedApk|mPackageInfo|mBoundApplication|mInitialApplication|mActivities"
+                + "|mApplication|getInitialApplication|theUnsafe|THE_ONE|getUnsafe"
+                + "|setHiddenApiExemptions|getRuntime|vmInstructionSet|is64Bit"
+                + "|getCurrentInstructionSet"
+                + "|mInstrumentation|mH|mCallback|mServices|mProviderMap|mResourcesManager"
+                + "|mClassLoader|mBase|mResources|mAssets|gDefault|IActivityManagerSingleton"
+                + "|sPackageManager|getPackageManager|mPM|sProviderInstance"),
+        new Probe("process", "com.android.internal class", 'R', "com\\.android\\.internal\\..*"),
+    };
+
+    /** A probe hit of one app: which probe, and what matched. */
+    record Match(Probe probe, String detail) {}
+
+    /**
+     * {@code behaviors <framework.jar> <app dir>...}: each app dir holds the app's translated
+     * {@code classes.jar} and its APKs ({@code *.apk}: base and splits). Prints one TSV line
+     * per probe and detail: area, probe, detail, number of apps, the apps (dir names).
+     */
+    static void behaviors(File frameworkJar, List<File> dirs) throws IOException {
+        framework = readJar(frameworkJar, false);
+        // Member probes by member name, for a quick test at each reference.
+        Map<String, List<Probe>> byName = new HashMap<>();
+        Map<Probe, String[]> owners = new HashMap<>();
+        for (Probe p : PROBES) {
+            if (p.kind == 'M') {
+                String[] parts = p.pattern.split("#", 2);
+                owners.put(p, parts[0].split("\\|"));
+                for (String n : parts[1].split("\\|")) {
+                    byName.computeIfAbsent(n, k -> new ArrayList<>()).add(p);
+                }
+            }
+        }
+        Map<Probe, java.util.regex.Pattern> regexes = new HashMap<>();
+        Map<String, List<Probe>> exact = new HashMap<>();
+        for (Probe p : PROBES) {
+            if (p.kind == 'R') regexes.put(p, java.util.regex.Pattern.compile(p.pattern));
+            if (p.kind == 'S') {
+                for (String s : p.pattern.split("\\|")) {
+                    exact.computeIfAbsent(s, k -> new ArrayList<>()).add(p);
+                }
+            }
+        }
+        Map<String, java.util.TreeSet<String>> found = new TreeMap<>();
+        for (File dir : dirs) {
+            String appName = dir.getName();
+            HashSet<Match> hits = new HashSet<>();
+            File jar = new File(dir, "classes.jar");
+            app = jar.isFile() ? readJar(jar, true) : new HashMap<>();
+            for (Cls c : app.values()) {
+                for (Probe p : PROBES) {
+                    if (p.kind != 'X') continue;
+                    for (String o : p.pattern.split("\\|")) {
+                        if (o.equals(c.superName) || List.of(c.interfaces).contains(o)) {
+                            hits.add(new Match(p, o.substring(o.lastIndexOf('/') + 1)));
+                        }
+                    }
+                }
+                for (Ref r : c.refs) {
+                    // "*" probes match the call-site owner only: resolving every reference
+                    // would be slow, and static members are referenced through their owner.
+                    for (Probe p : byName.getOrDefault("*", List.of())) {
+                        if (List.of(owners.get(p)).contains(r.owner)) {
+                            hits.add(new Match(p, r.name));
+                        }
+                    }
+                    String declared = null;
+                    for (Probe p : byName.getOrDefault(r.name, List.of())) {
+                        List<String> os = List.of(owners.get(p));
+                        boolean match = os.contains(r.owner);
+                        // Constructors are not inherited: the call-site owner is the class.
+                        if (!match && !r.name.equals("<init>")) {
+                            if (declared == null) {
+                                Hit h = resolve(r.owner, r.name + r.desc, !r.desc.startsWith("("),
+                                        new HashSet<>());
+                                declared = h != null && h.owner() != null ? h.owner() : "";
+                            }
+                            match = os.contains(declared);
+                        }
+                        if (match) hits.add(new Match(p, p.pattern.indexOf('|',
+                                p.pattern.indexOf('#')) > 0 ? r.name : ""));
+                    }
+                }
+                for (String s : c.strings) {
+                    for (Probe p : exact.getOrDefault(s, List.of())) {
+                        hits.add(new Match(p, s));
+                    }
+                    if (s.length() > 200) continue;
+                    for (Map.Entry<Probe, java.util.regex.Pattern> e : regexes.entrySet()) {
+                        if (e.getValue().matcher(s).matches()) hits.add(new Match(e.getKey(), s));
+                    }
+                }
+            }
+            app = null;
+            File[] apks = dir.listFiles((d, n) -> n.endsWith(".apk"));
+            if (apks != null) {
+                java.util.Arrays.sort(apks);
+                for (File apk : apks) {
+                    manifestHits(apk, hits);
+                }
+            }
+            for (Match h : hits) {
+                found.computeIfAbsent(h.probe.area + "\t" + h.probe.name + "\t" + h.detail,
+                        k -> new java.util.TreeSet<>()).add(appName);
+            }
+            System.err.println("behaviors: " + appName + ": " + hits.size() + " hits");
+        }
+        found.forEach((k, v) -> System.out.println(k + "\t" + v.size() + "\t"
+                + String.join(",", v)));
+    }
+
+    static final Probe MANIFEST = new Probe("manifest", "attribute", 'A', "");
+    static final Probe APK = new Probe("apk", "entry", 'A', "");
+
+    /** Manifest attributes and APK entries that need platform support. */
+    static void manifestHits(File apk, HashSet<Match> hits) throws IOException {
+        boolean split = !apk.getName().equals("base.apk");
+        try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(apk)) {
+            boolean code = false, storedLib = false, storedAsset = false, assets = false;
+            for (java.util.zip.ZipEntry e : java.util.Collections.list(z.entries())) {
+                String n = e.getName();
+                if (n.matches("classes[0-9]*\\.dex")) code = true;
+                if (n.startsWith("lib/") && n.endsWith(".so")) {
+                    if (e.getMethod() == java.util.zip.ZipEntry.STORED) storedLib = true;
+                }
+                if (n.startsWith("assets/")) {
+                    assets = true;
+                    if (e.getMethod() == java.util.zip.ZipEntry.STORED && e.getSize() > 0) {
+                        storedAsset = true;
+                    }
+                }
+            }
+            if (split && code) hits.add(new Match(APK, "split with dex"));
+            if (split && assets) hits.add(new Match(APK, "split with assets"));
+            if (storedLib) hits.add(new Match(APK, "stored native library"));
+            if (storedAsset) hits.add(new Match(APK, "stored asset (openFd-able)"));
+            java.util.zip.ZipEntry m = z.getEntry("AndroidManifest.xml");
+            if (m == null) return;
+            byte[] xml;
+            try (InputStream in = z.getInputStream(m)) {
+                xml = in.readAllBytes();
+            }
+            for (String[] a : axmlAttributes(xml)) {
+                String el = a[0], at = a[1], v = a[2];
+                String d = switch (at) {
+                    case "extractNativeLibs" ->
+                            v.equals("false") ? "extractNativeLibs=false" : null;
+                    case "isolatedSplits" -> v.equals("true") ? "isolatedSplits=true" : null;
+                    case "isolatedProcess" -> v.equals("true") ? el + " isolatedProcess" : null;
+                    case "useAppZygote" -> v.equals("true") ? "useAppZygote" : null;
+                    case "zygotePreloadName" -> "zygotePreloadName";
+                    case "useEmbeddedDex" -> v.equals("true") ? "useEmbeddedDex" : null;
+                    case "process" -> el + " process " + (v.startsWith(":") ? "private"
+                            : v.contains(".") ? "global" : "other");
+                    case "requiredSplitTypes", "splitTypes" -> at;
+                    case "type" -> el.equals("module") ? "dist:module type=" + v : null;
+                    case "onDemand", "instant" -> el.equals("module") ? "dist:module " + at : null;
+                    case "name" -> switch (el) {
+                        case "uses-library" -> "uses-library " + v;
+                        case "uses-native-library" -> "uses-native-library " + v;
+                        case "meta-data" -> v.startsWith("com.android.vending.splits")
+                                || v.startsWith("com.android.dynamic.apk")
+                                ? "meta-data " + v : null;
+                        default -> null;
+                    };
+                    case "split" -> !el.equals("manifest") ? null
+                            : code ? "feature split" : "config/asset split";
+                    default -> null;
+                };
+                if (d != null) hits.add(new Match(MANIFEST, d));
+            }
+        } catch (java.util.zip.ZipException e) {
+            System.err.println("behaviors: " + apk + ": " + e.getMessage());
+        }
+    }
+
+    /**
+     * The attributes of a binary XML file: {element, attribute, value} with the value's raw
+     * string or, for typed values, its decimal or boolean form.
+     */
+    static List<String[]> axmlAttributes(byte[] b) {
+        java.nio.ByteBuffer buf = java.nio.ByteBuffer.wrap(b)
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        List<String[]> out = new ArrayList<>();
+        String[] pool = new String[0];
+        int pos = buf.getShort(2) & 0xffff;
+        while (pos + 8 <= b.length) {
+            int type = buf.getShort(pos) & 0xffff, header = buf.getShort(pos + 2) & 0xffff;
+            int size = buf.getInt(pos + 4);
+            if (size <= 0) break;
+            if (type == 0x0001) {
+                pool = stringPool(buf, pos);
+            } else if (type == 0x0102) {
+                int ext = pos + header;
+                String el = str(pool, buf.getInt(ext + 4));
+                int start = buf.getShort(ext + 8) & 0xffff, step = buf.getShort(ext + 10) & 0xffff;
+                int count = buf.getShort(ext + 12) & 0xffff;
+                for (int i = 0; i < count; i++) {
+                    int a = ext + start + i * step;
+                    String name = str(pool, buf.getInt(a + 4));
+                    int raw = buf.getInt(a + 8);
+                    int dtype = buf.get(a + 15) & 0xff, data = buf.getInt(a + 16);
+                    String v = raw >= 0 ? str(pool, raw)
+                            : dtype == 0x12 ? String.valueOf(data != 0)
+                            : dtype == 0x03 ? str(pool, data) : String.valueOf(data);
+                    out.add(new String[] {el, name, v});
+                }
+            }
+            pos += size;
+        }
+        return out;
+    }
+
+    private static String str(String[] pool, int i) {
+        return i >= 0 && i < pool.length ? pool[i] : "";
+    }
+
+    private static String[] stringPool(java.nio.ByteBuffer buf, int pos) {
+        int count = buf.getInt(pos + 8), flags = buf.getInt(pos + 16);
+        int strings = pos + buf.getInt(pos + 20);
+        boolean utf8 = (flags & 0x100) != 0;
+        String[] out = new String[count];
+        for (int i = 0; i < count; i++) {
+            int p = strings + buf.getInt(pos + (buf.getShort(pos + 2) & 0xffff) + i * 4);
+            if (utf8) {
+                p += (buf.get(p) & 0x80) != 0 ? 2 : 1;
+                int len = buf.get(p) & 0xff;
+                if ((len & 0x80) != 0) {
+                    len = (len & 0x7f) << 8 | (buf.get(p + 1) & 0xff);
+                    p++;
+                }
+                p++;
+                byte[] s = new byte[len];
+                buf.get(p, s);
+                out[i] = new String(s, java.nio.charset.StandardCharsets.UTF_8);
+            } else {
+                int len = buf.getShort(p) & 0xffff;
+                if ((len & 0x8000) != 0) {
+                    len = (len & 0x7fff) << 16 | (buf.getShort(p + 2) & 0xffff);
+                    p += 2;
+                }
+                p += 2;
+                char[] s = new char[len];
+                for (int k = 0; k < len; k++) s[k] = buf.getChar(p + 2 * k);
+                out[i] = new String(s);
+            }
+        }
+        return out;
     }
 }
