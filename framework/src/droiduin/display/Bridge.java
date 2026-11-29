@@ -561,6 +561,13 @@ final class Bridge {
         }
     }
 
+    /** The size menu's Foldable preview: the hinge's posture, 0 when it is off. */
+    private static void onFold(int id, int posture) {
+        if (window(id) instanceof Window w) {
+            w.onFold(posture);
+        }
+    }
+
     /** Linux mouse buttons: side and back are Back, extra and forward are Forward. */
     private static final int BTN_SIDE = 0x113;
     private static final int BTN_EXTRA = 0x114;

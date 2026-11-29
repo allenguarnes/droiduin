@@ -1,18 +1,23 @@
 //! The title bar's size menu: the app's size modes (Automatic, Resizable, the default mode,
-//! the user's sizes shown in the menu, the current size, their ratios), Rotate and App info.
+//! the user's sizes shown in the menu, the current size, their ratios), the Foldable preview
+//! (`fold`; with its Half-opened posture while on), Rotate and App info.
 //!
 //! It is an `xdg_popup` of the toplevel with a grab, below the bar's size button, drawn by the
 //! render thread like the bar (`paint`) and handled here: never seen by the framework. A
 //! click outside it (`popup_done`) or Escape closes it; the arrow keys, Enter and Space work
 //! it from the keyboard. Choosing a mode applies it to the window at once and stores it as the
-//! app's mode, as the Hub's app page does (`Display::set_size_mode`). The sizes and ratios
+//! app's mode, as the Hub's app page does (`Display::set_size_mode`), ending the Foldable
+//! preview, which is never stored. The sizes and ratios
 //! are the Hub's lists (`settings::WindowPresets`) as they are when the menu opens.
 
 use settings::{PresetKind, SizeMode, WindowPresets};
 use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind};
 
 use super::{
-    super::{Display, Event, Pending, State, WindowId, metrics::logical_to_px, window::Placement},
+    super::{
+        Display, Event, Pending, State, WindowId, fold::Posture, metrics::logical_to_px,
+        window::Placement,
+    },
     Look, Theme,
     paint::MenuLook,
 };
@@ -39,6 +44,10 @@ pub(in crate::display) enum Action {
     Mode(SizeMode),
     /// The app follows the default mode again.
     UseDefault,
+    /// Turns the Foldable preview on (flat) or off.
+    Foldable,
+    /// Turns the preview's hinge half-opened or flat again.
+    HalfOpened,
     Rotate,
     AppInfo,
 }
@@ -92,6 +101,8 @@ pub(super) struct Choices<'a> {
     pub size_dp: (u32, u32),
     pub can_rotate: bool,
     pub presets: &'a WindowPresets,
+    /// The Foldable preview's posture while it is on.
+    pub fold: Option<Posture>,
 }
 
 /// The menu's items for `c`. Only the app's own mode is checked: "Use default" when it
@@ -178,6 +189,21 @@ pub(super) fn items(c: &Choices) -> Vec<Item> {
                 }
             }
         }
+    }
+    items.push(Item::Separator);
+    items.push(action(
+        "Foldable preview".into(),
+        String::new(),
+        c.fold.is_some(),
+        Action::Foldable,
+    ));
+    if c.fold.is_some() {
+        items.push(action(
+            "Half-opened".into(),
+            String::new(),
+            c.fold == Some(Posture::HalfOpened),
+            Action::HalfOpened,
+        ));
     }
     items.push(Item::Separator);
     items.push(Item::Action {
@@ -398,7 +424,7 @@ impl Display {
             return;
         };
         let scale = w.size.scale_120;
-        let (mode, own) = (w.policy.mode, w.policy.own);
+        let (mode, own, fold) = (w.policy.mode, w.policy.own, w.fold);
         let size_dp = (
             w.size.width_dp().round() as u32,
             w.size.height_dp().round() as u32,
@@ -422,6 +448,7 @@ impl Display {
                 size_dp,
                 can_rotate,
                 presets: &presets,
+                fold,
             })),
             hover: None,
             pressed: false,
@@ -475,6 +502,22 @@ impl Display {
         match action {
             Action::Mode(mode) => self.set_size_mode(id, Some(mode)),
             Action::UseDefault => self.set_size_mode(id, None),
+            Action::Foldable => {
+                let on = self.state.win(id).is_some_and(|w| w.fold.is_some());
+                self.set_fold(id, (!on).then_some(Posture::Flat));
+            }
+            Action::HalfOpened => {
+                let fold = self.state.win(id).and_then(|w| w.fold);
+                if let Some(posture) = fold {
+                    self.set_fold(
+                        id,
+                        Some(match posture {
+                            Posture::Flat => Posture::HalfOpened,
+                            Posture::HalfOpened => Posture::Flat,
+                        }),
+                    );
+                }
+            }
             Action::Rotate => self.rotate(id),
             Action::AppInfo => self.state.events.push_back(Event::AppInfo { window: id }),
         }
@@ -495,6 +538,7 @@ mod tests {
             size_dp: (420, 900),
             can_rotate: true,
             presets,
+            fold: None,
         }
     }
 
@@ -545,10 +589,36 @@ mod tests {
                 "3:4",
                 "16:9",
                 "-",
+                "Foldable preview",
+                "-",
                 "Rotate",
                 "App info",
             ]
         );
+    }
+
+    #[test]
+    fn the_foldable_preview_shows_its_posture() {
+        let p = WindowPresets::default();
+        let on = |fold| {
+            let menu = items(&Choices {
+                fold,
+                ..choices(SizeMode::Auto, &p)
+            });
+            let labels = labels(&menu);
+            let at = labels.iter().position(|l| l == "Foldable preview").unwrap();
+            let checked = checked(&menu)
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            (labels[at..labels.len() - 3].to_vec(), checked)
+        };
+        assert_eq!(on(None).0, ["Foldable preview"]);
+        let (flat, checked) = on(Some(Posture::Flat));
+        assert_eq!(flat, ["Foldable preview", "Half-opened"]);
+        assert_eq!(checked, ["Automatic", "Foldable preview"]);
+        let (_, checked) = on(Some(Posture::HalfOpened));
+        assert_eq!(checked, ["Automatic", "Foldable preview", "Half-opened"]);
     }
 
     #[test]
@@ -638,7 +708,7 @@ mod tests {
             ..menu
         };
         let up = m.step(-1).unwrap();
-        assert_eq!(m.action(up), Some(Action::Mode(SizeMode::Ratio(16, 9))));
+        assert_eq!(m.action(up), Some(Action::Foldable));
         // Separators and headings take no hover.
         assert_eq!(
             m.item_at((20.0, (INSETS[1] as f32 + PAD + 3.0 * ITEM + 2.0) as f64)),

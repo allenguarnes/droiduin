@@ -7,7 +7,10 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.graphics.Rect;
+import android.graphics.Region;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.Looper;
 import android.os.MessageQueue;
 
@@ -46,6 +49,13 @@ import java.util.List;
  * Android: it is only paused, not stopped (a stopped one is restarted when a translucent one
  * comes back on top of it), and its window root is drawn under theirs
  * ({@link droiduin.view.ViewRoot#setUnderlay}). Input goes to the top Activity only.
+ *
+ * <p>Activity Embedding ({@link TaskLayout}): an Activity may take only part of the window,
+ * where the organizer (the window extensions' split controller) puts it before it starts. Each
+ * record covers its bounds; one the records above it don't cover stays visible, drawn beside
+ * them, and one none of them overlaps stays resumed (two Activities side by side are both
+ * resumed): starting an Activity beside the resumed one doesn't pause it. A press goes to the
+ * Activity whose bounds it is in, which takes window focus.
  *
  * <p>The task has one window ({@link droiduin.display.Window}): the resumed Activity's decor
  * is swapped into it, so starting an Activity opens no new toplevel, but asks the compositor
@@ -106,6 +116,11 @@ public final class ActivityTask {
     private boolean mHidden;
     /** The window is hidden but its Activities keep running: the app plays media. */
     private boolean mKeptForMedia;
+    /**
+     * The organizer is deciding the layout ({@link TaskLayout.Organizer}): the bounds it sets
+     * apply together, by its caller, after it returns.
+     */
+    private int mLayoutBatch;
     private final Runnable mHide = new Runnable() {
         @Override
         public void run() {
@@ -136,10 +151,7 @@ public final class ActivityTask {
             window.setConfigurationCallback(new Runnable() {
                 @Override
                 public void run() {
-                    Launcher top = top();
-                    if (top != null) {
-                        top.onConfigurationChanged(0);
-                    }
+                    taskResized();
                 }
             });
             window.setVisibilityCallback(new Runnable() {
@@ -157,6 +169,14 @@ public final class ActivityTask {
                 Launcher top = top();
                 if (top != null) {
                     top.applySettings(assets);
+                    // The others shown beside or under it (TaskLayout).
+                    int[] shown = visibility();
+                    for (int i = mStack.size() - 2; i >= 0; i--) {
+                        if (shown[i] != HIDDEN) {
+                            mStack.get(i).onConfigurationChanged(assets
+                                    ? ActivityInfo.CONFIG_ASSETS_PATHS : 0);
+                        }
+                    }
                 }
             }
         });
@@ -264,6 +284,11 @@ public final class ActivityTask {
      * the loop. Of several intents only the last is created; the others are created when the
      * user goes back to them.
      */
+    /** The process's task, or null before the first one (or in a background process). */
+    static ActivityTask current() {
+        return sCurrent;
+    }
+
     /** Whether a task runs in this process (an activity is up or starting). */
     static boolean isRunning() {
         ActivityTask task = sCurrent;
@@ -734,7 +759,12 @@ public final class ActivityTask {
                 return;
             }
         }
-        if (prev != null) {
+        // Activity Embedding: where the new activity goes (TaskLayout). A resumed activity it
+        // goes beside stays resumed, as an Android activity in another TaskFragment does.
+        IBinder token = new android.os.Binder();
+        Rect bounds = placeNew(caller, intent, info, token);
+        if (prev != null && !(bounds != null
+                && !Rect.intersects(prev.boundsIn(taskBounds()), bounds))) {
             prev.pause();
         }
         Launcher template = prev != null ? prev : !removed.isEmpty() ? removed.get(0)
@@ -747,6 +777,8 @@ public final class ActivityTask {
         record.mRemoteCaller = mNextRemoteCaller;
         mNextRemoteResult = 0;
         mNextRemoteCaller = null;
+        record.mToken = token;
+        record.setBounds(bounds);
         mStack.add(record);
         record.launchOrThrow();
         if (record.isResumed()) {
@@ -807,6 +839,19 @@ public final class ActivityTask {
      */
     private void remove(Launcher record, boolean ownResult) {
         mStack.remove(record);
+        TaskLayout.Organizer organizer = TaskLayout.organizer();
+        if (organizer != null) {
+            // Its split partner may take its place or finish with it (TaskLayout); the caller
+            // updates what shows.
+            mLayoutBatch++;
+            try {
+                organizer.onActivityRemoved(record.mToken);
+            } catch (RuntimeException e) {
+                android.util.Log.e("ActivityTask", "Activity embedding failed", e);
+            } finally {
+                mLayoutBatch--;
+            }
+        }
         if (record.mRemoteResult != 0) {
             Activity activity = record.activity();
             Intent[] data = new Intent[1];
@@ -949,13 +994,17 @@ public final class ActivityTask {
         }
         mKeptForMedia = false;
         mHidden = true;
-        int lowest = lowestVisible();
+        int[] shown = visibility();
         android.util.Log.i("ActivityTask", "Window hidden: stopping the visible activities");
-        for (int i = mStack.size() - 1; i >= lowest; i--) {
-            mStack.get(i).pause();
+        for (int i = mStack.size() - 1; i >= 0; i--) {
+            if (shown[i] != HIDDEN) {
+                mStack.get(i).pause();
+            }
         }
-        for (int i = mStack.size() - 1; i >= lowest; i--) {
-            mStack.get(i).stop();
+        for (int i = mStack.size() - 1; i >= 0; i--) {
+            if (shown[i] != HIDDEN) {
+                mStack.get(i).stop();
+            }
         }
     }
 
@@ -966,41 +1015,80 @@ public final class ActivityTask {
             return;
         }
         android.util.Log.i("ActivityTask", "Window shown: restarting the visible activities");
-        int lowest = lowestVisible();
-        for (int i = lowest; i < mStack.size() - 1; i++) {
-            mStack.get(i).restart();
+        int[] shown = visibility();
+        for (int i = 0; i < mStack.size() - 1; i++) {
+            if (shown[i] == FRONT) {
+                mStack.get(i).resumeBeside();
+            } else if (shown[i] == SHOWN) {
+                mStack.get(i).restart();
+            }
         }
         top().resume();
     }
 
+    /** A record nothing shows of: covered by the opaque ones above it. */
+    private static final int HIDDEN = 0;
+    /** A record that shows, but under one above it (a translucent one): paused. */
+    private static final int SHOWN = 1;
+    /** A record no other one overlaps (the top, or one beside it): resumed. */
+    private static final int FRONT = 2;
+
     /**
-     * Index of the lowest visible record: the top, and every one below a translucent visible
-     * one.
+     * What each record shows ({@link #HIDDEN}, {@link #SHOWN}, {@link #FRONT}), from the top
+     * down: each covers its bounds in the task window ({@link TaskLayout}), and opaque ones
+     * hide what they cover. The top is always {@link #FRONT}.
      */
-    private int lowestVisible() {
-        int i = mStack.size() - 1;
-        while (i > 0 && mStack.get(i).isTranslucent()) {
-            i--;
+    private int[] visibility() {
+        int n = mStack.size();
+        int[] shown = new int[n];
+        Rect task = taskBounds();
+        Rect bounds = new Rect();
+        Region opaque = new Region();
+        Region above = new Region();
+        Region rest = new Region();
+        for (int i = n - 1; i >= 0; i--) {
+            Launcher r = mStack.get(i);
+            bounds.set(r.boundsIn(task));
+            rest.set(bounds);
+            rest.op(opaque, Region.Op.DIFFERENCE);
+            if (i < n - 1 && (rest.isEmpty() || bounds.isEmpty())) {
+                shown[i] = HIDDEN;
+                continue;
+            }
+            rest.set(bounds);
+            rest.op(above, Region.Op.INTERSECT);
+            shown[i] = rest.isEmpty() ? FRONT : SHOWN;
+            above.op(bounds, Region.Op.UNION);
+            if (!r.isTranslucent()) {
+                opaque.op(bounds, Region.Op.UNION);
+            }
         }
-        return i;
+        return shown;
     }
 
     /**
-     * After the top changed: records under a translucent top are restarted if stopped (they
-     * stay paused); covered ones are stopped, or, {@code noHistory}, taken off the stack and
+     * After the top or the layout changed: records beside the top are resumed (restarted
+     * first if stopped); records under a translucent one are restarted if stopped and paused
+     * if resumed; covered ones are stopped, or, {@code noHistory}, taken off the stack and
      * added to {@code removed} (null: they are only stopped) for the caller to tear down.
      * Then the window roots are restacked.
      */
     private void updateVisibility(List<Launcher> removed) {
-        int lowest = lowestVisible();
+        int[] shown = visibility();
         for (int i = mStack.size() - 2; i >= 0; i--) {
             Launcher r = mStack.get(i);
-            if (i >= lowest) {
-                r.restart();
+            if (shown[i] == FRONT && !mHidden) {
+                r.resumeBeside();
+            } else if (shown[i] != HIDDEN) {
+                if (!mHidden) {
+                    r.restart();
+                }
+                r.pause();
             } else if (removed != null && r.isNoHistory() && r.isActive()) {
                 remove(r, false);
                 removed.add(r);
             } else {
+                r.pause();
                 r.stop();
             }
         }
@@ -1008,25 +1096,148 @@ public final class ActivityTask {
     }
 
     /**
-     * Draws each visible record's window root over the one below it: the lowest visible root
-     * on its own, each translucent one above with the previous as its underlay.
+     * Draws each visible record's window root, in its bounds, over the ones below it: the
+     * lowest visible root on its own, each one above with the previous visible one as its
+     * underlay. The top's root is the window's.
      */
     void restack() {
-        int lowest = lowestVisible();
+        int[] shown = visibility();
         droiduin.view.ViewRoot under = null;
         for (int i = 0; i < mStack.size(); i++) {
-            droiduin.view.ViewRoot root = mStack.get(i).root();
+            Launcher r = mStack.get(i);
+            droiduin.view.ViewRoot root = r.root();
             if (root == null) {
                 continue;
             }
-            root.setUnderlay(i > lowest ? under : null);
-            if (i >= lowest) {
-                under = root;
+            root.setEmbeddedBounds(r.bounds());
+            if (shown[i] == HIDDEN) {
+                root.setUnderlay(null);
+                continue;
             }
+            root.setUnderlay(under);
+            under = root;
+        }
+        Launcher top = top();
+        droiduin.view.ViewRoot root = top != null ? top.root() : null;
+        if (mWindow != null && root != null && top.isResumed() && !mWindow.isAttached(root)) {
+            // The top was resumed already, beside the one that finished above it.
+            mWindow.attach(root, closeRequest());
         }
     }
 
+    // ---- layout (TaskLayout) ----
+
+    /** The task window's bounds: at 0, 0, the app's window size. */
+    Rect taskBounds() {
+        android.util.DisplayMetrics m = mTemplate != null
+                ? mTemplate.appMetrics() : null;
+        return m != null ? new Rect(0, 0, m.widthPixels, m.heightPixels) : new Rect();
+    }
+
+    int foldPosture() {
+        return mWindow != null ? mWindow.foldPosture() : TaskLayout.FOLD_NONE;
+    }
+
+    /**
+     * The window was resized (or the fold changed): the organizer may move activities, then
+     * the visible ones hear of their configuration, and visibility follows.
+     */
+    void taskResized() {
+        TaskLayout.Organizer organizer = TaskLayout.organizer();
+        if (organizer != null && !mStack.isEmpty()) {
+            mLayoutBatch++;
+            try {
+                organizer.onTaskResized();
+            } finally {
+                mLayoutBatch--;
+            }
+        }
+        int[] shown = visibility();
+        for (int i = mStack.size() - 1; i >= 0; i--) {
+            if (shown[i] != HIDDEN) {
+                mStack.get(i).onConfigurationChanged(0);
+            }
+        }
+        if (!mStack.isEmpty()) {
+            updateVisibility(null);
+        }
+        TaskLayout.changed();
+    }
+
+    /** Where the organizer puts an activity starting from {@code caller}; null fills. */
+    private Rect placeNew(Activity caller, Intent intent, ActivityInfo info, IBinder token) {
+        TaskLayout.Organizer organizer = TaskLayout.organizer();
+        if (organizer == null) {
+            return null;
+        }
+        mLayoutBatch++;
+        try {
+            Rect bounds = organizer.onStartActivity(caller, intent, info, token);
+            return bounds == null || bounds.equals(taskBounds()) ? null : bounds;
+        } catch (RuntimeException e) {
+            android.util.Log.e("ActivityTask", "Activity embedding failed for " + intent, e);
+            return null;
+        } finally {
+            mLayoutBatch--;
+        }
+    }
+
+    /** {@link TaskLayout#setBounds}. */
+    void setBounds(Activity activity, Rect bounds) {
+        int i = indexOf(activity);
+        if (i < 0) {
+            return;
+        }
+        if (bounds != null && bounds.equals(taskBounds())) {
+            bounds = null;
+        }
+        if (mStack.get(i).setBounds(bounds) && mLayoutBatch == 0) {
+            updateVisibility(null);
+            TaskLayout.changed();
+        }
+    }
+
+    Rect boundsOf(Activity activity) {
+        int i = indexOf(activity);
+        Rect task = taskBounds();
+        return i >= 0 ? new Rect(mStack.get(i).boundsIn(task)) : task;
+    }
+
+    boolean isEmbedded(Activity activity) {
+        int i = indexOf(activity);
+        return i >= 0 && mStack.get(i).bounds() != null;
+    }
+
+    IBinder tokenOf(Activity activity) {
+        int i = indexOf(activity);
+        return i >= 0 ? mStack.get(i).mToken : null;
+    }
+
+    Activity activityOf(IBinder token) {
+        for (Launcher r : mStack) {
+            if (r.mToken == token) {
+                return r.activity();
+            }
+        }
+        return null;
+    }
+
+    List<Activity> activities() {
+        ArrayList<Activity> out = new ArrayList<>(mStack.size());
+        for (Launcher r : mStack) {
+            if (r.isActive()) {
+                out.add(r.activity());
+            }
+        }
+        return out;
+    }
+
     // ---- lookups ----
+
+    /** Whether {@code record} is the top of the task (or the task is empty). */
+    boolean isTop(Launcher record) {
+        return mStack.isEmpty() || top() == record;
+    }
 
     private Launcher top() {
         return mStack.isEmpty() ? null : mStack.get(mStack.size() - 1);

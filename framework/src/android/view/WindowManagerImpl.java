@@ -47,6 +47,20 @@ public final class WindowManagerImpl implements WindowManager {
         mGlobal.removeView(view, true);
     }
 
+    /**
+     * The window's bounds with no insets: an embedded Activity's place in the task window
+     * (Activity Embedding, {@code droiduin.app.TaskLayout}), else the window's size.
+     */
+    @Override
+    public WindowMetrics getCurrentWindowMetrics() {
+        final android.graphics.Rect embedded = droiduin.app.TaskLayout.embeddedBoundsOf(mContext);
+        if (embedded == null) {
+            return WindowManager.super.getCurrentWindowMetrics();
+        }
+        return new WindowMetrics(embedded, new WindowInsets.Builder().build(),
+                mContext.getResources().getDisplayMetrics().density);
+    }
+
     @Override
     @Deprecated
     public Display getDefaultDisplay() {

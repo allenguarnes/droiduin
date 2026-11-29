@@ -47,20 +47,20 @@ run() {
 }
 mkdir -p "$t"
 
-check uses "D/SharedLibs: system=[com.android.location.provider, org.apache.http.legacy] libs=com.android.location.provider:0:android org.apache.http.legacy:0:android files=[org.apache.http.legacy.jar]
+check uses "D/SharedLibs: system=[androidx.window.extensions, androidx.window.sidecar, com.android.location.provider, org.apache.http.legacy] libs=androidx.window.extensions:0:android androidx.window.sidecar:0:android com.android.location.provider:0:android org.apache.http.legacy:0:android files=[org.apache.http.legacy.jar]
 D/SharedLibs: get 200 GET
 D/SharedLibs: http 200 got hello" "$(run uses)"
-check legacy "D/SharedLibs: system=[com.android.location.provider, org.apache.http.legacy] libs=com.android.location.provider:0:android org.apache.http.legacy:0:android files=[org.apache.http.legacy.jar]
+check legacy "D/SharedLibs: system=[androidx.window.extensions, androidx.window.sidecar, com.android.location.provider, org.apache.http.legacy] libs=androidx.window.extensions:0:android androidx.window.sidecar:0:android com.android.location.provider:0:android org.apache.http.legacy:0:android files=[org.apache.http.legacy.jar]
 D/SharedLibs: get 200 GET
 D/SharedLibs: http 200 got hello" "$(run legacy)"
-check none "D/SharedLibs: system=[com.android.location.provider, org.apache.http.legacy] libs=com.android.location.provider:0:android org.apache.http.legacy:0:android files=null
+check none "D/SharedLibs: system=[androidx.window.extensions, androidx.window.sidecar, com.android.location.provider, org.apache.http.legacy] libs=androidx.window.extensions:0:android androidx.window.sidecar:0:android com.android.location.provider:0:android org.apache.http.legacy:0:android files=null
 D/SharedLibs: get 200 GET
 D/SharedLibs: InputStreamEntity ClassNotFoundException
 partial translation" "$(run none)"
 
 # com.android.location.provider (microG requires it): a network location provider made with
 # it, as far as Droiduin has one (no system service binds it: reports go nowhere).
-check location "D/SharedLibs: system=[com.android.location.provider, org.apache.http.legacy] libs=com.android.location.provider:0:android org.apache.http.legacy:0:android files=[org.apache.http.legacy.jar, com.android.location.provider.jar]
+check location "D/SharedLibs: system=[androidx.window.extensions, androidx.window.sidecar, com.android.location.provider, org.apache.http.legacy] libs=androidx.window.extensions:0:android androidx.window.sidecar:0:android com.android.location.provider:0:android org.apache.http.legacy:0:android files=[org.apache.http.legacy.jar, com.android.location.provider.jar]
 D/SharedLibs: get 200 GET
 D/SharedLibs: http 200 got hello
 D/SharedLibs: location provider binder=true allowed=false network=true power=1 accuracy=2" "$(run location)"

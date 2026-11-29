@@ -114,6 +114,8 @@ framework/src/      Droiduin's android.* framework in Java (handwritten and AOSP
 framework/gen/      generated API stubs (never committed)
 framework/apache-http/ the org.apache.http.legacy shared library (AOSP external/apache-http), a jar beside framework.jar
 framework/location-provider/ the com.android.location.provider shared library (AOSP frameworks/base/location/lib), a jar beside framework.jar
+framework/window-extensions/ the androidx.window.extensions shared library (Jetpack WindowManager's window extensions: AOSP frameworks/base/libs/WindowManager/Jetpack and the androidx interfaces; Activity Embedding's split controller), a jar beside framework.jar; compile-only/ holds annotation stand-ins
+framework/window-sidecar/ the androidx.window.sidecar shared library (the extensions' legacy predecessor), a jar beside framework.jar
 framework/jdk-http/ the http: handler that extends the JDK's internal one (cleartext policy), compiled on its own
 framework/res/      build of Android's system resources, with Droiduin's device overlay (overlay/: values a desktop window needs, such as zero status and navigation bar heights)
 framework/fonts/    fetch of the bundled fonts (those AOSP's fonts.xml names) and the hyphenation patterns

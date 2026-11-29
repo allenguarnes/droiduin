@@ -68,6 +68,7 @@ mod clipboard;
 mod cursor;
 pub mod demo;
 mod event;
+mod fold;
 mod hang;
 mod idle;
 mod input;
@@ -294,6 +295,8 @@ struct Win {
     /// The shown activity's shape, and whether the user rotated the window.
     shape: Option<Shape>,
     rotated: bool,
+    /// The size menu's Foldable preview, on with this posture (`fold`).
+    fold: Option<fold::Posture>,
     /// A toplevel's own title bar (asked for; drawn while the compositor agrees).
     decor: Option<caption::Decor>,
     /// The window geometry last set (decorated toplevels).
@@ -548,7 +551,7 @@ impl Display {
         if sizing::fixes_orientation(Some(shape)) && w.rotated {
             w.rotated = false;
             let mode = w.policy.mode;
-            if let Some(d) = &mut w.decor {
+            if let Some(d) = w.decor.as_mut().filter(|_| w.fold.is_none()) {
                 d.set_label(caption::menu::bar_label(mode, false));
             }
             self.state.redecorate(id);
@@ -644,6 +647,17 @@ impl Display {
             return;
         };
         let mode = own.unwrap_or(default.unwrap_or(w.policy.defaults.mode));
+        // A mode chosen ends the Foldable preview.
+        let folded = w.fold.take().is_some();
+        if folded {
+            self.state.events.push_back(Event::Fold {
+                window: id,
+                posture: fold::Posture::code(None),
+            });
+        }
+        let Some(w) = self.state.win_mut(id) else {
+            return;
+        };
         w.policy.mode = mode;
         w.policy.own = own.is_some();
         w.rotated = false;
@@ -680,7 +694,7 @@ impl Display {
         } else {
             w.rotated = !w.rotated;
             let (mode, rotated) = (w.policy.mode, w.rotated);
-            if let Some(d) = &mut w.decor {
+            if let Some(d) = w.decor.as_mut().filter(|_| w.fold.is_none()) {
                 d.set_label(caption::menu::bar_label(mode, rotated));
             }
             self.state.redecorate(id);
@@ -707,7 +721,7 @@ impl Display {
         let window::Shell::Toplevel(window) = &w.shell else {
             return None;
         };
-        let mut lock = sizing::resolve(w.policy, w.shape);
+        let mut lock = sizing::resolve(fold::policy(w.policy, w.fold), w.shape);
         if w.rotated && !sizing::fixes_orientation(w.shape) {
             lock = lock.turned();
         }
@@ -827,6 +841,7 @@ impl Display {
             crop: None,
             shape: None,
             rotated: false,
+            fold: None,
             decor: None,
             applied_geometry: None,
             backdrop: None,

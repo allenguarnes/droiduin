@@ -93,6 +93,10 @@ public final class Launcher {
     private boolean mRelaunchOnResume;
     /** {@code Activity.setTranslucent}'s choice, else null for the theme's. */
     Boolean mTranslucent;
+    /** The record's token, the same across relaunches ({@link TaskLayout#getToken}). */
+    android.os.IBinder mToken = new android.os.Binder();
+    /** Where the Activity's window is in the task window ({@link TaskLayout}); null fills it. */
+    private android.graphics.Rect mBounds;
     /** Delivered just before the Activity next resumes: new intents, then results. */
     private final java.util.ArrayList<Intent> mNewIntents = new java.util.ArrayList<>();
     private final java.util.ArrayList<Result> mResults = new java.util.ArrayList<>();
@@ -211,6 +215,56 @@ public final class Launcher {
                 ? root : null;
     }
 
+    /** The Activity's own bounds in the task window, or null when it fills it. */
+    android.graphics.Rect bounds() {
+        return mBounds;
+    }
+
+    /** The Activity's bounds in the task window {@code task}: its own, else the task's. */
+    android.graphics.Rect boundsIn(android.graphics.Rect task) {
+        return mBounds != null ? mBounds : task;
+    }
+
+    /**
+     * Gives the Activity {@code bounds} in the task window (null fills it): its window moves
+     * there and a created Activity hears of its new configuration. Whether they changed.
+     */
+    boolean setBounds(android.graphics.Rect bounds) {
+        if (java.util.Objects.equals(bounds, mBounds)) {
+            return false;
+        }
+        mBounds = bounds != null ? new android.graphics.Rect(bounds) : null;
+        droiduin.view.ViewRoot root = root();
+        if (root != null) {
+            root.setEmbeddedBounds(mBounds);
+        }
+        if (mActivity != null && mState != STATE_NEW && mState != STATE_DESTROYED) {
+            onConfigurationChanged(0);
+        }
+        return true;
+    }
+
+    /** The app's window metrics (the task window's). */
+    android.util.DisplayMetrics appMetrics() {
+        return mResources.get().getDisplayMetrics();
+    }
+
+    /**
+     * The metrics of the Activity's window: the task window's, at its own bounds' size when
+     * it has bounds (AOSP {@code TaskFragment.computeConfigResourceOverrides}).
+     */
+    private android.util.DisplayMetrics windowMetrics() {
+        android.util.DisplayMetrics app = appMetrics();
+        if (mBounds == null) {
+            return app;
+        }
+        android.util.DisplayMetrics m = new android.util.DisplayMetrics();
+        m.setTo(app);
+        m.widthPixels = mBounds.width();
+        m.heightPixels = mBounds.height();
+        return m;
+    }
+
     /** Queues an intent for {@code onNewIntent} before the Activity next resumes. */
     void addNewIntent(Intent intent) {
         mNewIntents.add(intent);
@@ -245,6 +299,31 @@ public final class Launcher {
         if (mState == STATE_STOPPED) {
             mAccess.performRestart(mActivity);
             mState = STATE_PAUSED;
+        }
+    }
+
+    /**
+     * Resumes an Activity shown beside the top (Activity Embedding), restarting it first if
+     * stopped; the window and its shape stay the top's. Nothing for one never created.
+     */
+    void resumeBeside() {
+        if (mActivity == null || mState == STATE_RESUMED || mState == STATE_DESTROYED
+                || mActivity.isFinishing()) {
+            return;
+        }
+        if (mState == STATE_STOPPED) {
+            Activity before = mActivity;
+            onConfigurationChanged(0);
+            if (mActivity != before) {
+                return; // relaunched, now resumed
+            }
+            mAccess.performRestart(mActivity);
+            mState = STATE_PAUSED;
+        }
+        if (mState == STATE_PAUSED) {
+            deliverPending();
+            mAccess.performResume(mActivity);
+            mState = STATE_RESUMED;
         }
     }
 
@@ -340,8 +419,7 @@ public final class Launcher {
         // Activity.performResume attached the decor to its window root.
         android.view.View decor = mActivity.getWindow().peekDecorView();
         if (decor != null && decor.getParent() instanceof droiduin.view.ViewRoot root) {
-            mWindow.attach(root, mTask.closeRequest());
-            mTask.restack();
+            attach(root);
             return;
         }
         if (mActivity.isFinishing()) {
@@ -355,8 +433,7 @@ public final class Launcher {
                         v.removeOnAttachStateChangeListener(this);
                         if (mActivity == activity && mWindow != null
                                 && v.getParent() instanceof droiduin.view.ViewRoot root) {
-                            mWindow.attach(root, mTask.closeRequest());
-                            mTask.restack();
+                            attach(root);
                         }
                     }
 
@@ -364,6 +441,18 @@ public final class Launcher {
                     public void onViewDetachedFromWindow(android.view.View v) {
                     }
                 });
+    }
+
+    /**
+     * Makes {@code root} the window's content when this is the task's top (an Activity
+     * relaunched beside the top is drawn under it instead), in its bounds.
+     */
+    private void attach(droiduin.view.ViewRoot root) {
+        root.setEmbeddedBounds(mBounds);
+        if (mTask.isTop(this)) {
+            mWindow.attach(root, mTask.closeRequest());
+        }
+        mTask.restack();
     }
 
     /**
@@ -393,6 +482,11 @@ public final class Launcher {
         ContextImpl activityContext = new ContextImpl(mPackageName, mApkPath, mDataDir, mLoader,
                 mMainLooper, mResources);
         mActivityResources = mResources.forActivity();
+        if (mBounds != null) {
+            // An embedded Activity's Resources have its window's size from the start.
+            mActivityResources.updateConfiguration(activityConfiguration(mResources.get()),
+                    windowMetrics());
+        }
         activityContext.setActivityContext(mActivityResources);
         activityContext.setApplication(mApp);
         Intent intent = mIntent;
@@ -486,7 +580,7 @@ public final class Launcher {
         int diff = mConfig.diff(system) | extra;
         android.content.res.Resources app = mResources.get();
         if (diff == 0) {
-            mActivityResources.updateConfiguration(null, app.getDisplayMetrics());
+            mActivityResources.updateConfiguration(null, windowMetrics());
             return;
         }
         android.content.res.AssetManager assets = mActivityResources.getAssets();
@@ -514,7 +608,7 @@ public final class Launcher {
         mConfig.setTo(system);
         // As AOSP's ResourcesManager.updateResourcesForActivity: the Activity's Resources take
         // the new configuration; what the app had changed in them goes.
-        mActivityResources.updateConfiguration(app.getConfiguration(), app.getDisplayMetrics());
+        mActivityResources.updateConfiguration(activityConfiguration(app), windowMetrics());
         // AOSP ActivityThread.shouldReportChange: the counted changes, or all of them when
         // none counts.
         if (((changes != 0 ? changes : diff) & ~mConfigChanges) == 0) {
@@ -525,7 +619,15 @@ public final class Launcher {
 
     /** The configuration the system gives the window now: settings and window metrics. */
     private android.content.res.Configuration systemConfiguration() {
-        return droiduin.res.AppResources.configuration(mResources.get().getDisplayMetrics());
+        return droiduin.res.AppResources.configuration(windowMetrics());
+    }
+
+    /** The app's configuration with the window fields of the Activity's own bounds. */
+    private android.content.res.Configuration activityConfiguration(
+            android.content.res.Resources app) {
+        return mBounds == null ? app.getConfiguration()
+                : droiduin.res.AppResources.windowConfiguration(app.getConfiguration(),
+                        windowMetrics());
     }
 
     /** Saves, destroys and recreates the Activity in the same window (AOSP relaunch). */
