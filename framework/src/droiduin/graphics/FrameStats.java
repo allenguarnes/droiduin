@@ -15,8 +15,8 @@ import java.nio.file.Paths;
  * dispatch time since the previous frame, its measure+layout, view-tree record and submit
  * (display-list gather, Skia picture, hand-off) times, and the bytes the main thread allocated
  * since the previous frame, and the main thread's CPU time in the frame (wall time minus
- * this is time the thread waited or was descheduled). Marks (the F12 key) bound the
- * measured window and carry the main thread's total CPU time, for work outside frames
+ * this is time the thread waited or was descheduled). Marks (the F12 key, and the task's
+ * window hiding and showing, see {@code droiduin.app.ActivityTask}) bound the measured window and carry the main thread's total CPU time, for work outside frames
  * (activity starts, inflation). The file is written at the marks and at JVM exit, with any JFR recording
  * next to it ({@code <file>.jfr}).
  */

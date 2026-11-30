@@ -8,9 +8,10 @@
 #    to the output's refresh rate (cage's 60 Hz): frames never run faster than the display
 #    refreshes, even where a compositor answers frame callbacks at once (Window.EARLY_SHARE).
 # 3. A hidden window (cage's output turned off: the surface is on no output) stops its
-#    Activity (onStop), tells it to trim memory (TRIM_MEMORY_UI_HIDDEN, after onStop) and
-#    draws nothing; shown again, the Activity restarts and the spinner
-#    draws on: about 6 s of a 9 s spin visible, the 3 s hidden in between without frames.
+#    Activity (onStop), tells it to trim memory (TRIM_MEMORY_UI_HIDDEN, after onStop), shrinks
+#    the Java heap (grown past its initial size: -Xms8m here) and draws nothing; shown again,
+#    the Activity restarts and the spinner draws on: about 6 s of a 9 s spin visible, the 3 s
+#    hidden in between without frames.
 set -eu
 cd "$(dirname "$0")/../.."
 # Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
@@ -80,6 +81,7 @@ wait 1000
 output off
 wait-log "^D/Life: stop$" 5000
 wait-log "^D/Life: trim 20$" 5000
+wait-log "^I/ActivityTask: Window hidden: shrinking the Java heap" 5000
 wait 3000
 output on
 wait-log "^D/Life: restart$" 5000
@@ -87,7 +89,7 @@ wait-exit 30000
 EOF
 target/debug/wl-inject --log "$root/hidden.log" --script "$root/hidden.steps" -- \
     env DROIDUIN_ROOT="$root/hidden/prefix" target/debug/droiduin run \
-    --framework target/framework -J-Ddroiduin.density=1 -J-Dinteractive.spin=9000 \
+    --framework target/framework -J-Ddroiduin.density=1 -J-Dinteractive.spin=9000 -J-Xms8m \
     tests/apks/interactive/build/interactive.apk 2> "$root/hidden.inject" || {
     echo "FAIL: hidden: wl-inject failed; app log:" >&2
     cat "$root/hidden.log" >&2
@@ -98,5 +100,6 @@ h=$(frames "$root/hidden.log")
     echo "FAIL: hidden: ${h:-no} frames in a 9 s spin hidden for 3 s (want 120 to 450)" >&2
     exit 1
 }
+! grep "heap bounds" "$root/hidden.log" >&2 || { echo "FAIL: hidden: heap bounds not set" >&2; exit 1; }
 echo "ok: idle (static placeholder: $n frames in 5 s; spinner: $m frames in about 3 s;" \
     "hidden for 3 s of 9: $h frames, stopped and restarted)"

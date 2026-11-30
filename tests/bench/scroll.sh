@@ -13,12 +13,18 @@
 # segment each: the first open/back pair is cold (open1/back1), the rest pooled (open/back).
 # Animation apps (layers*) measure one F12-bounded segment (anim) of an animation the app runs
 # by itself.
+# --hide instead measures the cost of hiding the window and showing it again (gesture apps): after
+# warm-up drags (first) and measured ones (drag), three cycles of the compositor's output off for
+# 10 s, on, and the measured drags again, segments bounded by the framework's own marks where
+# the window's Activities stop and restart: hidden (hide to show: seg cpu is the main thread's
+# hiding work), show (show to 2 s later: first ms is the first frame presented) and after (the
+# drags after showing, against drag).
 # Prints per segment: main-thread ms per frame (input dispatch + animation + layout + record +
 # submit), render-thread replay+present ms (and its phases: buffer acquire, draw, flush +
 # present), frame-to-frame intervals and missed frames, main thread allocation, and the GC
 # log's pause total.
 #
-#   tests/bench/scroll.sh [--renderer pixman|gles2] [--hidpi] [--cold] [--jfr] [--debug] [app...]
+#   tests/bench/scroll.sh [--renderer pixman|gles2] [--hidpi] [--cold] [--jfr] [--debug] [--hide] [app...]
 #
 # JFLAGS adds launcher options to every launch (e.g. JFLAGS=-J-XX:+UseZGC to compare VM flags).
 # Each app first launches until its AOT cache exists (what every launch after the first sees);
@@ -42,6 +48,7 @@ renderer=pixman
 jfr=
 cold=
 hidpi=
+hide=
 profile=release
 while [ $# -gt 0 ]; do
     case $1 in
@@ -50,6 +57,7 @@ while [ $# -gt 0 ]; do
         --cold) cold=1; shift ;;
         --debug) profile=debug; shift ;;
         --hidpi) hidpi=1; shift ;;
+        --hide) hide=1; shift ;;
         *) break ;;
     esac
 done
@@ -159,6 +167,23 @@ run() {
                 printf 'key F12\nkey Escape\nwait 2000\n'
             done
             printf 'key F12\nwait 300\nkey Escape\nwait 1000\nkey Escape\nwait 1000\nkey Escape\nwait-exit 20000\n'
+        } > "$dir/steps.dp"
+    elif [ -n "$hide" ]; then
+        # Marks: F12, and the framework's at hide (500 ms after the output goes off) and show.
+        labels="first drag - $(printf 'hidden show after - %.0s' 1 2 3)"
+        {
+            printf '%s\nscreenshot %s\nkey F12\n' "$4" "$PWD/$dir/setup.png"
+            drags "$5" "$6" "$7" "${warmdrags:-2}"
+            printf 'wait 500\nkey F12\n'
+            drags "$5" "$6" "$7" "${measdrags:-5}"
+            printf 'wait 500\nkey F12\n'
+            for _ in 1 2 3; do
+                printf 'output off\nwait 10000\noutput on\nwait 2000\nkey F12\n'
+                drags "$5" "$6" "$7" "${measdrags:-5}"
+                printf 'wait 500\nkey F12\n'
+            done
+            printf 'screenshot %s\nwait 300\nkey Escape\nwait 1000\nkey Escape\nwait 1000\nkey Escape\nwait-exit 20000\n' \
+                "$PWD/$dir/end.png"
         } > "$dir/steps.dp"
     else {
         printf '%s\nscreenshot %s\nkey F12\n' "$4" "$PWD/$dir/setup.png"
