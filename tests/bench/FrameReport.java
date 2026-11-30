@@ -20,8 +20,10 @@ import java.util.Map;
  * (frame starts, gaps over 100 ms are idle and skipped) p50/p95; jank: frames started over
  * 25 ms (1.5 vsyncs at 60 Hz) after they were requested, a missed vsync; main-thread
  * allocation per frame; per segment, the main thread's whole CPU time (frames and everything
- * between them: activity starts, inflation) and the time from the segment's start to the end
- * of its last frame (a transition's settle time), median/max over the label's segments.
+ * between them: activity starts, inflation), the time from the segment's start to the end
+ * of its first frame (presented, when the render thread's lines are there: a window shown
+ * again) and of its last frame (a transition's settle time), median/max over the label's
+ * segments.
  * When the render thread's lines carry its phases, a second row splits its time p50/p99/max:
  * acquiring the buffer, drawing the frame's picture into it, and flush + submit + present.
  */
@@ -59,9 +61,9 @@ public class FrameReport {
                     .add(new long[] {from[0], to[0], cpu});
         }
         System.out.printf("  %-8s %5s | %-27s | %-11s | %-11s | %-27s | %-11s %4s | %5s | %-13s"
-                + " | %-13s%n", "segment", "frames", "main ms p50/p95/p99/max", "cpu p50/p95",
+                + " | %-13s | %-13s%n", "segment", "frames", "main ms p50/p95/p99/max", "cpu p50/p95",
                 "rec/sub avg", "render ms p50/p95/p99/max", "interval p50/p95", "jank",
-                "KB/f", "seg cpu ms", "settle ms");
+                "KB/f", "seg cpu ms", "first ms", "settle ms");
         segments.forEach((label, list) -> row(label, list, frames, render));
     }
 
@@ -75,6 +77,7 @@ public class FrameReport {
                 new ArrayList<>());
         List<Double> segCpu = new ArrayList<>();
         List<Double> settle = new ArrayList<>();
+        List<Double> first = new ArrayList<>();
         double rec = 0;
         double sub = 0;
         long alloc = 0;
@@ -85,6 +88,7 @@ public class FrameReport {
             segCpu.add(seg[2] / 1e6);
             long prev = -1;
             long last = from;
+            long firstEnd = -1;
             for (long[] f : frames) {
                 if (f[0] < from || f[1] > to) {
                     continue;
@@ -107,15 +111,26 @@ public class FrameReport {
                 }
                 prev = f[0];
                 last = f[1];
+                if (firstEnd < 0) {
+                    firstEnd = f[1];
+                }
             }
             settle.add((last - from) / 1e6);
+            boolean presented = false;
             for (long[] f : render) {
                 if (f[0] >= from && f[0] <= to) {
+                    if (!presented) {
+                        presented = true;
+                        firstEnd = f[0] + f[1];
+                    }
                     r.add(f[1] / 1e6);
                     for (int p = 0; p < 3 && f.length > 4; p++) {
                         phases.get(p).add(f[2 + p] / 1e6);
                     }
                 }
+            }
+            if (firstEnd >= 0) {
+                first.add((firstEnd - from) / 1e6);
             }
         }
         int n = main.size();
@@ -125,13 +140,14 @@ public class FrameReport {
         double[] iv = sorted(intervals);
         double[] sc = sorted(segCpu);
         double[] st = sorted(settle);
+        double[] fi = sorted(first);
         System.out.printf("  %-8s %5d | %6.2f %6.2f %6.2f %6.1f | %5.2f %5.2f | %5.2f %5.2f |"
                         + " %6.2f %6.2f %6.2f %6.1f | %5.2f %5.2f %4d | %5.1f | %6.1f %6.1f"
-                        + " | %6.0f %6.0f%n",
+                        + " | %6.0f %6.0f | %6.0f %6.0f%n",
                 label, n, pct(m, 50), pct(m, 95), pct(m, 99), pct(m, 100), pct(c, 50),
                 pct(c, 95), n == 0 ? 0 : rec / n, n == 0 ? 0 : sub / n, pct(rr, 50),
                 pct(rr, 95), pct(rr, 99), pct(rr, 100), pct(iv, 50), pct(iv, 95), missed,
-                n == 0 ? 0 : alloc / 1024.0 / n, pct(sc, 50), pct(sc, 100), pct(st, 50),
+                n == 0 ? 0 : alloc / 1024.0 / n, pct(sc, 50), pct(sc, 100), pct(fi, 50), pct(fi, 100), pct(st, 50),
                 pct(st, 100));
         if (!phases.get(0).isEmpty()) {
             double[] a = sorted(phases.get(0));
