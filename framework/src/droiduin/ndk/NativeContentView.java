@@ -17,14 +17,17 @@ import java.lang.reflect.Constructor;
  * does for a native activity. The queue exists while the view is attached: attaching calls
  * the activity's {@code onInputQueueCreated}, detaching its {@code onInputQueueDestroyed}.
  *
- * <p>Touch, hover, generic motion and key events are copied into one native call each. A
+ * <p>Touch, hover, generic motion, captured pointer and key events are copied into one native call each. A
  * key the native code finishes unhandled comes back through {@link #onUnhandledKey} and
  * gets the framework's fallbacks on the main thread: an Escape as Back (queued again with
  * {@code FLAG_FALLBACK}), a Back release as {@code onBackPressed}.
  */
 public final class NativeContentView extends SurfaceView {
-    /** Axes per pointer passed natively: AXIS_X (0) through AXIS_HSCROLL (10). */
-    private static final int AXES = 11;
+    /**
+     * Axes per pointer passed natively: AXIS_X (0) through AXIS_RELATIVE_Y (28), for captured
+     * pointer events' relative axes.
+     */
+    private static final int AXES = 29;
 
     private static Constructor<InputQueue> sQueueConstructor;
 
@@ -91,6 +94,12 @@ public final class NativeContentView extends SurfaceView {
 
     @Override
     public boolean onHoverEvent(MotionEvent event) {
+        return queueMotion(event);
+    }
+
+    /** Captured pointer events ({@code SOURCE_MOUSE_RELATIVE}) go to the queue too. */
+    @Override
+    public boolean onCapturedPointerEvent(MotionEvent event) {
         return queueMotion(event);
     }
 

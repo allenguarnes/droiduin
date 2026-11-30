@@ -85,6 +85,8 @@ int AMotionEvent_getAction(const AInputEvent *);
 size_t AMotionEvent_getPointerCount(const AInputEvent *);
 float AMotionEvent_getX(const AInputEvent *, size_t);
 float AMotionEvent_getY(const AInputEvent *, size_t);
+float AMotionEvent_getAxisValue(const AInputEvent *, int axis, size_t);
+int AMotionEvent_getButtonState(const AInputEvent *);
 int AMotionEvent_getToolType(const AInputEvent *, size_t);
 int64_t AMotionEvent_getEventTime(const AInputEvent *);
 AChoreographer *AChoreographer_getInstance(void);

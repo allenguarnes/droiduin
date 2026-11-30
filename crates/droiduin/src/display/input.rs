@@ -41,7 +41,9 @@ use wayland_client::{
     },
 };
 
-use super::{Event, PointerKind, State, TouchKind, WindowId, caption::Hit, keyboard_layout};
+use super::{
+    Event, PointerKind, State, TouchKind, WindowId, caption::Hit, capture, keyboard_layout,
+};
 
 /// A Wayland input time further back than this (or ahead of the clock) is not on
 /// `CLOCK_MONOTONIC`: the compositor's clock has another base.
@@ -62,7 +64,7 @@ fn monotonic_ms() -> u64 {
 /// `SystemClock.uptimeMillis`'s clock. The 32-bit wrap (every ~49.7 days) is undone against
 /// the current time; a time ahead of it or more than [`MAX_AGE_MS`] behind is on another
 /// clock, and the event takes the time it is read.
-fn uptime_ms(wl_ms: u32) -> u64 {
+pub(super) fn uptime_ms(wl_ms: u32) -> u64 {
     uptime_ms_at(monotonic_ms(), wl_ms)
 }
 
@@ -81,7 +83,22 @@ impl State {
         (x, y)
     }
 
-    fn key(&mut self, pressed: bool, e: KeyEvent) {
+    fn key(&mut self, conn: &Connection, pressed: bool, e: KeyEvent) {
+        // The capture release shortcut (`capture`), down and up, is not the app's.
+        if pressed
+            && self.capture.captured().is_some()
+            && capture::is_release_key(e.raw_code, &self.modifiers)
+        {
+            self.capture.swallow_esc = true;
+            self.release_capture(conn, None);
+            return;
+        }
+        if e.raw_code == capture::KEY_ESC && self.capture.swallow_esc {
+            if !pressed {
+                self.capture.swallow_esc = false;
+            }
+            return;
+        }
         if self.key_focus.is_some_and(|w| self.is_menu(w)) {
             if pressed {
                 self.menu_key(e.raw_code);
@@ -109,6 +126,51 @@ impl State {
             modifiers: self.modifiers,
             time_ms,
         });
+    }
+
+    /// The part of a pointer event about window chrome and letterbox bars: true when it
+    /// went there (or was the leave), not to the app.
+    fn chrome_or_out(
+        &mut self,
+        conn: &Connection,
+        window: WindowId,
+        e: &PointerEvent,
+        x: f32,
+        y: f32,
+        time: u64,
+    ) -> bool {
+        if let PointerEventKind::Leave { .. } = e.kind {
+            self.chrome_leave(conn, window);
+            if !std::mem::take(&mut self.pointer_out) {
+                self.push_pointer(window, x, y, PointerKind::Leave, time);
+            }
+            return true;
+        }
+        let hit = self.hit(window, e.position);
+        // A press on the chrome keeps the pointer there until its release.
+        if self.chrome_grab && self.pointer_buttons == 0 {
+            self.chrome_pointer(conn, window, e, hit);
+            return true;
+        }
+        // Off the content with no button held: the window doesn't see the pointer; the
+        // chrome, if any, does.
+        if hit != Hit::Content && self.pointer_buttons == 0 {
+            let entering = matches!(e.kind, PointerEventKind::Enter { .. });
+            if !std::mem::replace(&mut self.pointer_out, true) && !entering {
+                self.push_pointer(window, x, y, PointerKind::Leave, time);
+            }
+            self.chrome_pointer(conn, window, e, hit);
+            return true;
+        }
+        if self.chrome_cursor.is_some() {
+            self.chrome_leave(conn, window);
+        }
+        if std::mem::take(&mut self.pointer_out)
+            && !matches!(e.kind, PointerEventKind::Enter { .. })
+        {
+            self.push_pointer(window, x, y, PointerKind::Enter, time);
+        }
+        false
     }
 
     fn touch(&mut self, id: i32, pos: Option<(f64, f64)>, kind: TouchKind, time: u32) {
@@ -170,6 +232,19 @@ impl PointerHandler for State {
                 self.menu_pointer(e);
                 continue;
             }
+            // A captured pointer (`capture`) is locked on the window: its motion comes as
+            // relative motion, and buttons and scroll go to the window wherever it rests.
+            let captured = self.capture.captured() == Some(window);
+            if captured
+                && matches!(
+                    e.kind,
+                    PointerEventKind::Enter { .. }
+                        | PointerEventKind::Leave { .. }
+                        | PointerEventKind::Motion { .. }
+                )
+            {
+                continue;
+            }
             let (x, y, _) = self.content_px(window, e.position);
             let Some(s) = self.win(window).map(|w| w.size) else {
                 continue;
@@ -184,36 +259,8 @@ impl PointerHandler for State {
             if let PointerEventKind::Release { .. } = e.kind {
                 self.overlay_released(window);
             }
-            if let PointerEventKind::Leave { .. } = e.kind {
-                self.chrome_leave(conn, window);
-                if !std::mem::take(&mut self.pointer_out) {
-                    self.push_pointer(window, x, y, PointerKind::Leave, time);
-                }
+            if !captured && self.chrome_or_out(conn, window, e, x, y, time) {
                 continue;
-            }
-            let hit = self.hit(window, e.position);
-            // A press on the chrome keeps the pointer there until its release.
-            if self.chrome_grab && self.pointer_buttons == 0 {
-                self.chrome_pointer(conn, window, e, hit);
-                continue;
-            }
-            // Off the content with no button held: the window doesn't see the pointer; the
-            // chrome, if any, does.
-            if hit != Hit::Content && self.pointer_buttons == 0 {
-                let entering = matches!(e.kind, PointerEventKind::Enter { .. });
-                if !std::mem::replace(&mut self.pointer_out, true) && !entering {
-                    self.push_pointer(window, x, y, PointerKind::Leave, time);
-                }
-                self.chrome_pointer(conn, window, e, hit);
-                continue;
-            }
-            if self.chrome_cursor.is_some() {
-                self.chrome_leave(conn, window);
-            }
-            if std::mem::take(&mut self.pointer_out)
-                && !matches!(e.kind, PointerEventKind::Enter { .. })
-            {
-                self.push_pointer(window, x, y, PointerKind::Enter, time);
             }
             let kind = match e.kind {
                 PointerEventKind::Enter { .. } => PointerKind::Enter,
@@ -340,13 +387,15 @@ impl KeyboardHandler for State {
 
     fn leave(
         &mut self,
-        _: &Connection,
+        conn: &Connection,
         _: &QueueHandle<Self>,
         _: &WlKeyboard,
         _: &WlSurface,
         _: u32,
     ) {
         if let Some(window) = self.key_focus.take() {
+            // Capture is the focused window's (`capture`).
+            self.release_capture(conn, Some(window));
             self.events.push_back(Event::Focus {
                 window,
                 focused: false,
@@ -356,36 +405,36 @@ impl KeyboardHandler for State {
 
     fn press_key(
         &mut self,
-        _: &Connection,
+        conn: &Connection,
         _: &QueueHandle<Self>,
         _: &WlKeyboard,
         serial: u32,
         e: KeyEvent,
     ) {
         self.input_serial = serial;
-        self.key(true, e);
+        self.key(conn, true, e);
     }
 
     fn repeat_key(
         &mut self,
-        _: &Connection,
+        conn: &Connection,
         _: &QueueHandle<Self>,
         _: &WlKeyboard,
         _: u32,
         e: KeyEvent,
     ) {
-        self.key(true, e);
+        self.key(conn, true, e);
     }
 
     fn release_key(
         &mut self,
-        _: &Connection,
+        conn: &Connection,
         _: &QueueHandle<Self>,
         _: &WlKeyboard,
         _: u32,
         e: KeyEvent,
     ) {
-        self.key(false, e);
+        self.key(conn, false, e);
     }
 
     fn update_modifiers(

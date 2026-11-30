@@ -293,6 +293,16 @@ public final class DecorView extends FrameLayout {
         return mWindow.mInsetsController;
     }
 
+    /** AOSP: the window's callback (the Activity) hears of capture changes too. */
+    @Override
+    public void onPointerCaptureChange(boolean hasCapture) {
+        super.onPointerCaptureChange(hasCapture);
+        final Window.Callback cb = mWindow.getCallback();
+        if (cb != null) {
+            cb.onPointerCaptureChanged(hasCapture);
+        }
+    }
+
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
         final Window.Callback cb = mWindow.getCallback();

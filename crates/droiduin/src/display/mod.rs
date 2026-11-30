@@ -68,6 +68,7 @@
 mod activation;
 mod backdrop;
 mod caption;
+mod capture;
 mod clipboard;
 mod cursor;
 pub mod demo;
@@ -222,6 +223,8 @@ struct State {
     chrome_grab: bool,
     /// The cursor while the pointer is on window chrome (it hides the app's).
     chrome_cursor: Option<CursorIcon>,
+    /// Pointer capture: the pointer lock and relative motion (`capture`).
+    capture: capture::Capture,
     /// Windows whose chrome changed (`caption`), and bar clicks for `Display` to act on.
     redecorate: Vec<WindowId>,
     pending: Vec<(WindowId, Pending)>,
@@ -413,6 +416,7 @@ impl Display {
             pointer_out: false,
             chrome_grab: false,
             chrome_cursor: None,
+            capture: capture::Capture::bind(&globals, &qh),
             redecorate: Vec::new(),
             pending: Vec::new(),
             menu: None,

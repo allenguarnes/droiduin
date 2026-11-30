@@ -1003,6 +1003,12 @@ public final class MotionEvent extends android.view.InputEvent implements androi
         mAction = action;
     }
 
+    /** AOSP hidden: the button of an ACTION_BUTTON_PRESS or ACTION_BUTTON_RELEASE. */
+    @droiduin.Internal
+    public final void setActionButton(int button) {
+        mActionButton = button;
+    }
+
     public void setEdgeFlags(int flags) {
         mEdgeFlags = flags;
     }
