@@ -28,14 +28,14 @@
 use super::super::mapping::{Mapped, Mapping};
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Cursor, Read};
+use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock, RwLockReadGuard, Weak};
 
 use apk::{Config, ResolvedBag, ResourceTable};
-use zip::{CompressionMethod, ZipArchive};
 
 use super::palette::{self, Overrides};
+use super::zip_index::{self, ZipIndex};
 
 /// The APKs of one AssetManager and their resource table.
 pub(crate) struct Assets {
@@ -56,10 +56,8 @@ struct Apk {
     map: Mapped,
     /// `resources.arsc`, borrowed by `Assets::tables`. Never mutated or replaced.
     arsc: Arsc,
-    /// Reads from `map`: the central directory parses from memory instead of
-    /// with a `read` call per field (framework-res, 8,226 entries: 11 ms to
-    /// ~1 ms).
-    zip: Mutex<ZipArchive<Cursor<Mapped>>>,
+    /// The entries of `map`.
+    zip: ZipIndex,
     /// Decompressed XML files by path, shared by every parser opened on them.
     xml: Mutex<HashMap<String, Arc<[u8]>>>,
     /// Sorted names of the `assets/` entries without that prefix, built on the
@@ -215,7 +213,6 @@ impl Assets {
 
     /// Runs `f` on entry `path` (its uncompressed size and a reader), in the APK
     /// with `cookie` or the first APK of [`search`](Self::search) that has it.
-    /// The APK's zip stays locked while `f` reads.
     pub fn with_entry<R>(
         &self,
         cookie: Option<usize>,
@@ -223,15 +220,15 @@ impl Assets {
         f: impl FnOnce(u64, &mut dyn Read) -> R,
     ) -> Result<R, OpenError> {
         for (_, apk) in self.search(cookie) {
-            let mut zip = apk.zip.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(i) = zip.index_for_name(path) else {
+            let bytes = apk.map.as_ref();
+            let Some(entry) = apk.zip.find(bytes, path) else {
                 continue;
             };
-            let mut entry = zip.by_index(i).map_err(|e| OpenError::Io(e.to_string()))?;
-            let size = entry.compressed_size();
-            let r = f(entry.size(), &mut entry);
-            drop(entry);
-            apk.read_once(size);
+            let mut reader = entry
+                .reader(bytes)
+                .map_err(|e| OpenError::Io(e.to_string()))?;
+            let r = f(entry.size, &mut reader);
+            apk.read_once(entry.compressed_size());
             return Ok(r);
         }
         Err(OpenError::Missing)
@@ -245,20 +242,12 @@ impl Assets {
         path: &str,
     ) -> Result<(&Arc<str>, u64, u64), OpenError> {
         for (_, apk) in self.search(cookie) {
-            let mut zip = apk.zip.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(i) = zip.index_for_name(path) else {
+            let bytes = apk.map.as_ref();
+            let Some(entry) = apk.zip.find(bytes, path) else {
                 continue;
             };
-            let entry = zip
-                .by_index_raw(i)
-                .map_err(|e| OpenError::Io(e.to_string()))?;
-            if entry.compression() != CompressionMethod::Stored {
-                return Err(OpenError::Compressed);
-            }
-            let start = entry
-                .data_start()
-                .ok_or_else(|| OpenError::Io(format!("{path}: no data offset")))?;
-            return Ok((&apk.path, start, entry.size()));
+            let data = entry.stored(bytes).ok_or(OpenError::Compressed)?;
+            return Ok((&apk.path, data.start as u64, entry.size));
         }
         Err(OpenError::Missing)
     }
@@ -337,12 +326,11 @@ impl Apk {
         let map = Mapped(Arc::new(
             Mapping::new(&file).map_err(|e| format!("{path}: {e}"))?,
         ));
-        let mut zip =
-            ZipArchive::new(Cursor::new(map.clone())).map_err(|e| format!("{path}: {e}"))?;
-        let err = |e: &dyn std::fmt::Display| format!("{path}: resources.arsc: {e}");
+        let zip = ZipIndex::new(map.as_ref()).map_err(|e| format!("{path}: {e}"))?;
         // A split may carry no resources (an ABI split): an empty table keeps its cookie.
-        let arsc = match zip.index_for_name("resources.arsc") {
-            Some(i) => Apk::read_arsc(&mut zip, i, &map).map_err(|e| err(&e))?,
+        let arsc = match zip.find(map.as_ref(), "resources.arsc") {
+            Some(entry) => Apk::read_arsc(entry, map.as_ref())
+                .map_err(|e| format!("{path}: resources.arsc: {e}"))?,
             None => Arsc::Empty,
         };
         let apk = Apk {
@@ -350,11 +338,11 @@ impl Apk {
             file: id,
             map,
             arsc,
-            zip: Mutex::new(zip),
+            zip,
             xml: Mutex::new(HashMap::new()),
             asset_names: OnceLock::new(),
         };
-        // The central directory is in `zip`'s index now.
+        // Indexing read the whole central directory; a lookup reads a record of it.
         apk.map.0.release_except(apk.arsc_range());
         Ok(apk)
     }
@@ -373,28 +361,14 @@ impl Apk {
         self.map.0.read_once(len, self.arsc_range());
     }
 
-    /// Entry `i` of `zip` (`resources.arsc`): its range of `map` when stored, else read out.
-    fn read_arsc(
-        zip: &mut ZipArchive<Cursor<Mapped>>,
-        i: usize,
-        map: &Mapped,
-    ) -> Result<Arsc, zip::result::ZipError> {
-        let raw = zip.by_index_raw(i)?;
-        let range = match (raw.compression(), raw.data_start()) {
-            (CompressionMethod::Stored, Some(start)) => usize::try_from(start)
-                .ok()
-                .and_then(|s| Some(s..s.checked_add(usize::try_from(raw.size()).ok()?)?))
-                .filter(|r| r.end <= map.as_ref().len()),
-            _ => None,
-        };
-        drop(raw);
-        Ok(match range {
-            Some(r) => Arsc::Mapped(r),
+    /// `entry` (`resources.arsc`) of the APK `bytes`: its range when stored, else read out.
+    fn read_arsc(entry: zip_index::Entry, bytes: &[u8]) -> std::io::Result<Arsc> {
+        Ok(match entry.stored(bytes) {
+            Some(range) => Arsc::Mapped(range),
             None => {
-                let mut f = zip.by_index(i)?;
-                let mut bytes = Vec::with_capacity(f.size() as usize);
-                f.read_to_end(&mut bytes)?;
-                Arsc::Read(bytes.into_boxed_slice())
+                let mut read = Vec::with_capacity(entry.size as usize);
+                entry.reader(bytes)?.read_to_end(&mut read)?;
+                Arsc::Read(read.into_boxed_slice())
             }
         })
     }
@@ -409,9 +383,9 @@ impl Apk {
 
     fn asset_names(&self) -> &[Box<str>] {
         self.asset_names.get_or_init(|| {
-            let zip = self.zip.lock().unwrap_or_else(|e| e.into_inner());
-            let mut names: Vec<Box<str>> = zip
-                .file_names_raw()
+            let mut names: Vec<Box<str>> = self
+                .zip
+                .names(self.map.as_ref())
                 .filter_map(|n| std::str::from_utf8(n.strip_prefix(b"assets/")?).ok())
                 .map(Into::into)
                 .collect();
@@ -421,15 +395,17 @@ impl Apk {
     }
 
     fn read(&self, path: &str) -> Result<Arc<[u8]>, String> {
-        let mut zip = self.zip.lock().unwrap_or_else(|e| e.into_inner());
-        let mut f = zip.by_name(path).map_err(|e| format!("{path}: {e}"))?;
-        let size = f.compressed_size();
-        let mut bytes = Vec::with_capacity(f.size() as usize);
-        f.read_to_end(&mut bytes)
+        let map = self.map.as_ref();
+        let entry = self
+            .zip
+            .find(map, path)
+            .ok_or_else(|| format!("{path}: no such entry"))?;
+        let mut bytes = Vec::with_capacity(entry.size as usize);
+        entry
+            .reader(map)
+            .and_then(|mut r| r.read_to_end(&mut bytes))
             .map_err(|e| format!("{path}: {e}"))?;
-        drop(f);
-        drop(zip);
-        self.read_once(size);
+        self.read_once(entry.compressed_size());
         Ok(bytes.into())
     }
 }
@@ -518,8 +494,8 @@ mod tests {
     use std::io::Write;
     use std::path::PathBuf;
 
-    use zip::ZipWriter;
     use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
 
     use super::*;
 

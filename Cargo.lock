@@ -1482,6 +1482,7 @@ dependencies = [
  "claxon",
  "dbus-lite",
  "dex2class",
+ "flate2",
  "gpu-driver",
  "hayro",
  "hound",
