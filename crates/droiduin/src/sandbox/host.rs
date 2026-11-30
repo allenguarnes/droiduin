@@ -104,7 +104,8 @@
 //!     before its answer), for a lookup that missed in it (the package of a uid that just
 //!     called the app);
 //!   - `vpn-prepare`, `vpn-confirm` (the consent dialog, drawn outside the sandbox),
-//!     `vpn-installed <package>` (answer `yes` or `no`), `vpn-establish <field>...`
+//!     `vpn-installed <package>` (answer `yes` or `no`, as the app may know it),
+//!     `vpn-establish <field>...`
 //!     (answers `ok` with the TUN descriptor), `vpn-wait` (answers `ok` and how the VPN
 //!     ended, once it does): the app's VPN (`super::net::vpn::owner`), which ends when the
 //!     user takes the consent back in the hub;
@@ -696,7 +697,9 @@ impl Host {
             }
             ["vpn-prepare"] => Ok(yes(vpn::prepare(&self.prefix, &self.package)?)),
             ["vpn-confirm"] => Ok(yes(vpn::confirm(&self.prefix, &self.package)?)),
-            ["vpn-installed", package] => Ok(yes(vpn::installed(&self.prefix, package)?)),
+            ["vpn-installed", package] => {
+                Ok(yes(vpn::installed(&self.prefix, &self.package, package)?))
+            }
             ["vpn-wait"] => Ok(vec![vpn::wait()?.to_owned()]),
             ["pin-shortcut", id] => {
                 let pinned = crate::consent::pin_shortcut(&self.prefix, &self.package, id)?;
