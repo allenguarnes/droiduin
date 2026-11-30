@@ -19,8 +19,9 @@
 //! manifest says `<application android:forceQueryable="true">` is visible to every app (as
 //! Google Play services and the Play Store are on a phone). Droiduin's system packages are the
 //! ones the hub's Components page installs (installer [`microg::INSTALLER`], which `droiduin
-//! install` takes only for microG's packages signed with its pinned certificate); an app's
-//! own `forceQueryable` counts for nothing, as on Android.
+//! install` takes only for microG's packages signed with its pinned certificate) and the
+//! preinstalled ones (`prefix::preinstalled`, Calendar Storage); an app's own `forceQueryable`
+//! counts for nothing, as on Android.
 //!
 //! Spec: <https://developer.android.com/training/package-visibility>; AOSP
 //! `AppsFilterImpl.shouldFilterApplication` and `AppsFilterUtils.canQueryViaComponents`. Not
@@ -33,7 +34,7 @@ use std::{
     path::Path,
 };
 
-use prefix::microg;
+use prefix::{microg, preinstalled};
 
 use crate::{
     index::Index,
@@ -92,7 +93,7 @@ pub fn sees<I: Borrow<Index>>(
     {
         return true;
     }
-    let system = installer == Some(microg::INSTALLER);
+    let system = installer == Some(microg::INSTALLER) || preinstalled::is(to, installer);
     if !system && q.query_authorities.is_empty() && q.query_intents.is_empty() {
         return false;
     }
@@ -176,6 +177,17 @@ mod tests {
         for installer in [None, Some("com.example.store")] {
             assert!(!sees(&viewer(&me), "com.example.other", installer, || &gms));
         }
+        // Preinstalled Calendar Storage is; under its name from another installer, it is not.
+        let calendar = preinstalled::PACKAGES[0].0;
+        let preinstalled = Some(preinstalled::INSTALLER);
+        assert!(sees(&viewer(&me), calendar, preinstalled, || &gms));
+        assert!(!sees(&viewer(&me), calendar, None, || &gms));
+        assert!(!sees(
+            &viewer(&me),
+            "com.example.other",
+            preinstalled,
+            || &gms
+        ));
     }
 
     #[test]

@@ -12,9 +12,10 @@
 //! (`super::proc_key`). Manifest
 //! receivers of a package
 //! whose app doesn't run get only explicit broadcasts (a component or package set) and those
-//! sent with `FLAG_INCLUDE_STOPPED_PACKAGES`, so implicit broadcasts don't start every app
-//! that listens (Android's stopped-package rule and its Android 8 limit on implicit
-//! broadcasts, in one). Permissions: the sender's `receiverPermission` must be held by the
+//! sent with `FLAG_INCLUDE_STOPPED_PACKAGES` or `FLAG_RECEIVER_INCLUDE_BACKGROUND` (AOSP's
+//! hidden flag that lifts the Android 8 limit, which Calendar Storage's `EVENT_REMINDER`
+//! carries), so implicit broadcasts don't start every app that listens (Android's
+//! stopped-package rule and its Android 8 limit on implicit broadcasts, in one). Permissions: the sender's `receiverPermission` must be held by the
 //! receiver's package, a receiver's permission by the sender. Actions of protected system
 //! broadcasts ([`protected`]) are refused from apps.
 //!
@@ -48,6 +49,8 @@ use crate::broker::{Broker, Id};
 
 /// `Intent.FLAG_INCLUDE_STOPPED_PACKAGES`.
 const FLAG_INCLUDE_STOPPED_PACKAGES: u32 = 0x20;
+/// `Intent.FLAG_RECEIVER_INCLUDE_BACKGROUND` (hidden).
+const FLAG_RECEIVER_INCLUDE_BACKGROUND: u32 = 0x0100_0000;
 /// How long a receiver may take (Android: 10 s for a foreground broadcast).
 const RECEIVER_TIMEOUT: Duration = Duration::from_secs(10);
 /// Most runtime registrations per connection.
@@ -399,7 +402,9 @@ impl Broker {
             }
         }
         let explicit = intent.component.is_some() || intent.package.is_some();
-        let wake = explicit || intent.flags & FLAG_INCLUDE_STOPPED_PACKAGES != 0;
+        let wake = explicit
+            || intent.flags & (FLAG_INCLUDE_STOPPED_PACKAGES | FLAG_RECEIVER_INCLUDE_BACKGROUND)
+                != 0;
         let prefix = packages.prefix();
         // The sender's process key (`super::proc_key`).
         let sender = match process {

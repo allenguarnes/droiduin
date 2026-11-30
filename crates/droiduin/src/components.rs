@@ -91,15 +91,17 @@ pub(crate) fn ensure(apk: &Path, app_dir: &Path) {
 /// installed package's, as AOSP's `INSTALL_FAILED_CONFLICTING_PROVIDER`: the other app's
 /// clients would otherwise depend on which one the broker picks (the first registration,
 /// `system::permissions::registration_rank`), and an app installed first could take the
-/// queries meant for another. microG's packages from the hub (`installer`) are exempt: they
-/// win their authorities, as Android's system image does.
+/// queries meant for another. microG's packages from the hub and the preinstalled ones
+/// (`installer`) are exempt: they win their authorities, as Android's system image does.
 pub(crate) fn check_authorities(
     prefix: &prefix::Prefix,
     package: &str,
     installer: Option<&str>,
     apk: &Path,
 ) -> Result<()> {
-    if installer == Some(prefix::microg::INSTALLER) {
+    if installer == Some(prefix::microg::INSTALLER)
+        || installer == Some(prefix::preinstalled::INSTALLER)
+    {
         return Ok(());
     }
     let mine = read(apk)?;

@@ -20,7 +20,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * its start: Meta's apps enable their providers so). Then
  * {@link android.content.ContentResolver} finds a provider by authority here, falling back to
  * the built-in system providers, then other apps' (through droiduin-system,
- * {@link RemoteProviders}).
+ * {@link RemoteProviders}), whose changes observers here hear and whose observers hear this
+ * app's exported providers' changes ({@link RemoteObservers}).
  */
 public final class Providers {
     private static final String TAG = "Providers";
@@ -28,6 +29,8 @@ public final class Providers {
     /** Created providers by authority. */
     private static final ConcurrentHashMap<String, ContentProvider> sByAuthority =
             new ConcurrentHashMap<>();
+    /** Whether each created provider is exported, by authority. */
+    private static final ConcurrentHashMap<String, Boolean> sExported = new ConcurrentHashMap<>();
 
     /** Providers of this process not created yet, by authority (during {@link #install}). */
     private static final ConcurrentHashMap<String, ProviderInfo> sPending =
@@ -125,6 +128,7 @@ public final class Providers {
         }
         for (String authority : authorities) {
             sByAuthority.put(authority, provider);
+            sExported.put(authority, info.exported);
         }
         if (android.util.Log.DIAGNOSTICS) {
             android.util.Log.d(TAG, new StringBuilder("Installed ").append(info.name)
@@ -179,6 +183,47 @@ public final class Providers {
     /** Ends the hold {@link #acquire} gave on {@code provider}. */
     public static void release(ContentProvider provider) {
         RemoteProviders.release(provider);
+    }
+
+    /** Whether {@code authority} is one of this process's own providers. */
+    static boolean isOwn(String authority) {
+        return sByAuthority.containsKey(authority) || sPending.containsKey(authority);
+    }
+
+    /**
+     * Whether other processes may use the provider of {@code authority}, so their observers
+     * hear its changes ({@link RemoteObservers}): another process's (another app's, or the
+     * app's own elsewhere), or this process's when it is exported or the app has other
+     * processes; not the built-in providers and settings, which each process answers itself.
+     */
+    static boolean isShared(String authority) {
+        if (authority.equals("settings") || SystemProviders.get(authority) != null) {
+            return false;
+        }
+        Boolean exported = sExported.get(authority);
+        if (exported == null && !isOwn(authority)) {
+            return true;
+        }
+        return Boolean.TRUE.equals(exported) || Processes.count() > 1;
+    }
+
+    /** {@code ContentResolver.notifyChange}: other processes' observers hear it too. */
+    public static void notifyOthers(android.net.Uri uri, int flags) {
+        RemoteObservers.notifyChange(uri, flags);
+    }
+
+    /**
+     * {@code ContentResolver.registerContentObserver}: {@code observer} also hears changes
+     * other processes notify.
+     */
+    public static void observeOthers(android.net.Uri uri, boolean descendants,
+            android.database.ContentObserver observer) {
+        RemoteObservers.register(uri, descendants, observer);
+    }
+
+    /** {@code ContentResolver.unregisterContentObserver}. */
+    public static void stopObservingOthers(android.database.ContentObserver observer) {
+        RemoteObservers.unregister(observer);
     }
 
     /**

@@ -418,7 +418,7 @@ public final class ManifestInfo {
                         } else if (aliases != null) {
                             activityAttribute(p, i, (android.content.pm.ActivityInfo) info);
                         } else {
-                            componentAttribute(p, i, info);
+                            componentAttribute(p, res, i, info);
                         }
                     }
                 } else if (info != null && depth == 4 && name.equals("meta-data")) {
@@ -443,7 +443,7 @@ public final class ManifestInfo {
     }
 
     /** An attribute of a provider, service or receiver (exported is handled by the caller). */
-    private static void componentAttribute(XmlResourceParser p, int i,
+    private static void componentAttribute(XmlResourceParser p, Resources res, int i,
             android.content.pm.ComponentInfo info) {
         int attr = p.getAttributeNameResource(i);
         switch (attr) {
@@ -468,7 +468,7 @@ public final class ManifestInfo {
             case android.R.attr.icon -> info.icon = p.getAttributeResourceValue(i, 0);
             default -> {
                 if (info instanceof android.content.pm.ProviderInfo provider) {
-                    providerAttribute(p, i, attr, provider);
+                    providerAttribute(p, res, i, attr, provider);
                 } else if (info instanceof android.content.pm.ServiceInfo service) {
                     serviceAttribute(p, i, attr, service);
                 } else if (attr == android.R.attr.permission) {
@@ -478,10 +478,14 @@ public final class ManifestInfo {
         }
     }
 
-    private static void providerAttribute(XmlResourceParser p, int i, int attr,
+    private static void providerAttribute(XmlResourceParser p, Resources res, int i, int attr,
             android.content.pm.ProviderInfo info) {
         switch (attr) {
-            case android.R.attr.authorities -> info.authority = p.getAttributeValue(i);
+            // A string resource too, as AOSP's getNonConfigurationString reads it.
+            case android.R.attr.authorities -> {
+                int ref = p.getAttributeResourceValue(i, 0);
+                info.authority = ref != 0 ? res.getString(ref) : p.getAttributeValue(i);
+            }
             case android.R.attr.grantUriPermissions ->
                     info.grantUriPermissions = p.getAttributeBooleanValue(i, false);
             case android.R.attr.initOrder -> info.initOrder = p.getAttributeIntValue(i, 0);

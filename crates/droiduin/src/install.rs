@@ -118,6 +118,10 @@ pub fn install(args: &[String]) -> Result<()> {
     }
     let prefix = Prefix::from_env()?;
     let framework = prefix.framework_dir(vm_args.framework.as_deref())?;
+    // Droiduin's own packages first: an app's authorities can't take theirs.
+    if installer != Some(prefix::preinstalled::INSTALLER) {
+        crate::preinstalled::ensure(&prefix, &framework);
+    }
     let data_home = desktop::data_home()?;
     let bundle = match rest {
         [file] if bundle::is_bundle(file) => Some(Bundle::open(&prefix, file)?),
@@ -162,13 +166,9 @@ pub fn install(args: &[String]) -> Result<()> {
     check_reserved(package, installer, &set.base).map_err(shown)?;
     crate::components::check_authorities(&prefix, package, installer, &set.base)?;
     let app_dir = prefix.app_dir(package);
-    check_same_signers(
-        &set.base,
-        &app_dir,
-        installer.is_some(),
-        overrides.replace_signers,
-    )
-    .map_err(shown)?;
+    // A preinstalled package's update comes from Droiduin, not an app.
+    let by_app = installer.is_some_and(|i| i != prefix::preinstalled::INSTALLER);
+    check_same_signers(&set.base, &app_dir, by_app, overrides.replace_signers).map_err(shown)?;
     if installer.is_some() {
         // Nor to an older version, which may have a hole the update fixed
         // (`INSTALL_FAILED_VERSION_DOWNGRADE`); the user may still choose one.
@@ -185,9 +185,11 @@ pub fn install(args: &[String]) -> Result<()> {
             )
             .into());
         }
-        // The Hub's Components page installs microG's packages, never an app.
+        // The Hub's Components page installs microG's packages, never an app; Droiduin itself
+        // its preinstalled ones.
         let update = installed.is_some_and(|p| p.installer.as_deref() == installer);
-        if let Some(installer) = installer.filter(|i| *i != prefix::microg::INSTALLER)
+        if let Some(installer) = installer
+            .filter(|i| *i != prefix::microg::INSTALLER && *i != prefix::preinstalled::INSTALLER)
             && !update
             && !ask_user(&prefix, &framework, installer, &set, incoming.as_ref())?
         {
@@ -280,10 +282,14 @@ pub fn install(args: &[String]) -> Result<()> {
         // Nothing an earlier install left (say, of a version that kept it on uninstall).
         settings::forget_app(&permissions, package)?;
     }
-    settings::update_permissions(&permissions, |p| {
-        p.apps.entry(package.clone()).or_default().declared =
-            settings::Group::declared_by(manifest.permissions.iter().map(String::as_str));
-    })?;
+    // A preinstalled package holds what it requests (the broker grants it): nothing for the
+    // user to answer.
+    if installer != Some(prefix::preinstalled::INSTALLER) {
+        settings::update_permissions(&permissions, |p| {
+            p.apps.entry(package.clone()).or_default().declared =
+                settings::Group::declared_by(manifest.permissions.iter().map(String::as_str));
+        })?;
+    }
     let splits: Vec<&str> = set.splits.iter().map(|(name, _)| name.as_str()).collect();
     let splits = match splits.is_empty() {
         true => String::new(),
@@ -637,6 +643,13 @@ pub fn uninstall(args: &[String]) -> Result<()> {
     }
     let prefix = Prefix::from_env()?;
     let app_dir = prefix.app_dir(package);
+    // A system app of the phone's image: Android can't uninstall it either.
+    let preinstalled = packages::read(&prefix.packages_list())?
+        .into_iter()
+        .any(|p| &p.name == package && prefix::preinstalled::is(&p.name, p.installer.as_deref()));
+    if preinstalled {
+        return Err(format!("{package} is part of Droiduin: it can't be uninstalled").into());
+    }
     let listed = packages::update(&prefix.packages_list(), |installed| {
         let before = installed.len();
         installed.retain(|p| &p.name != package);

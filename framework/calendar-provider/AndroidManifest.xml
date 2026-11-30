@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (C) 2008 The Android Open Source Project
+
+     Licensed under the Apache License, Version 2.0 (the "License");
+     you may not use this file except in compliance with the License.
+     You may obtain a copy of the License at
+
+          http://www.apache.org/licenses/LICENSE-2.0
+
+     Unless required by applicable law or agreed to in writing, software
+     distributed under the License is distributed on an "AS IS" BASIS,
+     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+     See the License for the specific language governing permissions and
+     limitations under the License.
+-->
+<!-- Derived from AOSP packages/providers/CalendarProvider/AndroidManifest.xml @ android-15.0.0_r36.
+     Droiduin's Calendar Storage, preinstalled in every prefix: its code is the library jar of
+     the same name beside framework.jar (uses-library), so the APK holds no dex. Left out:
+     the debug activities and receiver (they copy the database to shared storage and mail it)
+     and the OTA upgrade receiver (the database helper upgrades on open). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+        package="com.android.providers.calendar">
+
+    <uses-sdk android:minSdkVersion="35" android:targetSdkVersion="35" />
+
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.GET_ACCOUNTS" />
+    <uses-permission android:name="android.permission.READ_SYNC_SETTINGS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <application android:label="@string/calendar_storage"
+                 android:allowBackup="false"
+                 android:icon="@drawable/app_icon"
+                 android:forceQueryable="true"
+                 android:usesCleartextTraffic="false">
+
+        <uses-library android:name="com.android.providers.calendar" />
+
+        <provider android:name="CalendarProvider2" android:authorities="com.android.calendar"
+                android:label="@string/provider_label"
+                android:multiprocess="false"
+                android:exported="true"
+                android:readPermission="android.permission.READ_CALENDAR"
+                android:writePermission="android.permission.WRITE_CALENDAR" />
+
+        <receiver android:name="CalendarReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver android:name="CalendarProviderBroadcastReceiver"
+                  android:exported="false">
+            <intent-filter>
+                <action android:name="com.android.providers.calendar.intent.CalendarProvider2"/>
+                <category android:name="com.android.providers.calendar"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.EVENT_REMINDER"/>
+                <data android:scheme="content" />
+            </intent-filter>
+        </receiver>
+
+        <service android:name="CalendarProviderJobService"
+                 android:exported="false"
+                 android:permission="android.permission.BIND_JOB_SERVICE" />
+
+    </application>
+</manifest>

@@ -102,9 +102,13 @@ cp framework/aot-base.classlist "$out/"
 # extensions (AOSP frameworks/base/libs/WindowManager/Jetpack and its androidx interfaces).
 # androidx.window.sidecar: framework/window-sidecar, their legacy predecessor, with the
 # extensions' common classes (androidx/window/common) in its jar too, as AOSP builds both.
+# com.android.providers.calendar: framework/calendar-provider, the code of Calendar Storage
+# (AOSP packages/providers/CalendarProvider with frameworks/opt/calendar's calendarcommon2),
+# whose package framework/res/build.sh builds and every prefix gets preinstalled.
 # A library's compile-only/ holds stand-ins (annotations) its sources need only to compile.
 libs="org.apache.http.legacy:apache-http com.android.location.provider:location-provider
-androidx.window.extensions:window-extensions androidx.window.sidecar:window-sidecar"
+androidx.window.extensions:window-extensions androidx.window.sidecar:window-sidecar
+com.android.providers.calendar:calendar-provider"
 for entry in $libs; do
     lib=${entry%%:*}
     dir=framework/${entry#*:}

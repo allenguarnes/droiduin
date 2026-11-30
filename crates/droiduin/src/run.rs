@@ -197,6 +197,13 @@ pub fn run(args: &[String]) -> Result<()> {
     // The process works from `/` (see `sandbox`): a relative path must be resolved now.
     apk = apk.canonicalize()?;
     set_verbose(detailed || crate::app_log::full_for(&prefix.root, &manifest.package));
+    // Droiduin's own packages, before the app can ask for them (a preinstalled one's own run
+    // comes from the broker, after they were).
+    if !prefix::preinstalled::is_reserved(&manifest.package)
+        && let Ok(framework) = prefix.framework_dir(vm_args.framework.as_deref())
+    {
+        crate::preinstalled::ensure(&prefix, &framework);
+    }
     let activity = match (manifest.activity.clone(), background) {
         (Some(activity), _) => activity,
         (None, true) => String::new(),

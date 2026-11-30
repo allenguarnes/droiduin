@@ -150,15 +150,19 @@ fn pre23(level: u32, target_sdk: u32) -> bool {
 
 /// Where installed packages register one name (a permission, an account type, a provider
 /// authority), the order their registrations take effect in, first wins (sort by this key):
-/// microG's packages the hub installed first, as Android's system image wins over any app
-/// (`prefix::microg`), then by uid, which a package keeps from its first install, so the
+/// the system packages first, microG's packages the hub installed and the preinstalled ones, as
+/// Android's system image wins over any app (`prefix::microg`, `prefix::preinstalled`), then by
+/// uid, which a package keeps from its first install, so the
 /// first installed wins (AOSP keeps the first registration) and an update doesn't hand the
 /// name to an app installed meanwhile. Never by package name: an app could pick its name to
 /// come first.
 pub fn registration_rank(package: &str, installer: Option<&str>, uid: u32) -> (bool, u32) {
     let microg =
         prefix::microg::is_reserved(package) && installer == Some(prefix::microg::INSTALLER);
-    (!microg, uid)
+    (
+        !microg && !prefix::preinstalled::is(package, installer),
+        uid,
+    )
 }
 
 /// The signer certificate lines (`signer <hex DER>`) of the package installed in
@@ -258,18 +262,21 @@ mod tests {
     }
 
     #[test]
-    fn registrations_go_by_first_install_with_microg_first() {
+    fn registrations_go_by_first_install_with_system_packages_first() {
         let gms = prefix::microg::PACKAGES[0];
+        const CALENDAR: &str = prefix::preinstalled::PACKAGES[0].0;
         let mut all = [
             ("a.squatter", None, 10_005),
             ("z.first", None, 10_001),
             (gms, Some(prefix::microg::INSTALLER), 10_009),
             // microG's name from anywhere else is no system package.
             (gms, Some("a.store"), 10_000),
+            (CALENDAR, Some(prefix::preinstalled::INSTALLER), 10_010),
+            (CALENDAR, Some("a.store"), 10_002),
         ];
         all.sort_by_key(|&(p, i, uid)| registration_rank(p, i, uid));
         let order: Vec<u32> = all.iter().map(|p| p.2).collect();
-        assert_eq!(order, [10_009, 10_000, 10_001, 10_005]);
+        assert_eq!(order, [10_009, 10_010, 10_000, 10_001, 10_002, 10_005]);
     }
 
     #[test]

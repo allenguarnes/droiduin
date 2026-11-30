@@ -8,7 +8,9 @@ package android.content;
  * throws FileNotFoundException). {@code file://} and {@code android.resource://} open
  * directly. Observers registered on a URI hear {@link #notifyChange} for that URI, its
  * ancestors' changes, and (with {@code notifyForDescendants}) its descendants';
- * {@code android.provider.Settings} notifies {@code content://settings/<ns>/<key>}. Syncs
+ * {@code android.provider.Settings} notifies {@code content://settings/<ns>/<key>}. Observers
+ * of other apps' providers hear their changes, and those of this app's exported providers
+ * reach other apps' observers, through droiduin-system ({@code droiduin.app.Providers}). Syncs
  * and sync settings are the app's own sync manager's ({@code droiduin.app.SyncManager}),
  * which runs the app's sync adapters; a change notified with {@code syncToNetwork} (the
  * default of {@code notifyChange(Uri, ContentObserver)}) schedules an upload sync of its
@@ -221,6 +223,11 @@ public abstract class ContentResolver {
             return provider != null ? provider.getType(p0) : null;
         } catch (droiduin.app.DeadProviderException e) {
             return null; // AOSP: the provider's process died
+        } catch (RuntimeException e) {
+            // AOSP: a provider's failure (an unknown URI) is no type.
+            android.util.Log.w("ContentResolver", "Failed to get type for: " + p0 + " ("
+                    + e.getMessage() + ")");
+            return null;
         }
     }
     public final android.content.ContentResolver.MimeTypeInfo getTypeInfo(String p0) {
@@ -300,6 +307,7 @@ public abstract class ContentResolver {
                 observer.dispatchChange(observer == p1, p0);
             }
         }
+        droiduin.app.Providers.notifyOthers(p0, p2);
         if ((p2 & NOTIFY_SYNC_TO_NETWORK) != 0) {
             droiduin.app.SyncManager.contentChanged(p0.getAuthority());
         }
@@ -443,6 +451,7 @@ public abstract class ContentResolver {
         synchronized (sObservers) {
             sObservers.add(new Registration(p0.toString(), p1, p2));
         }
+        droiduin.app.Providers.observeOthers(p0, p1, p2);
     }
     /** Forgets a kept file or folder picked from the desktop (from the next launch on). */
     public void releasePersistableUriPermission(android.net.Uri uri, int modeFlags) {
@@ -510,6 +519,7 @@ public abstract class ContentResolver {
                 }
             }
         }
+        droiduin.app.Providers.stopObservingOthers(p0);
     }
     public final int update(android.net.Uri p0, android.content.ContentValues p1, String p2, String[] p3) {
         try {

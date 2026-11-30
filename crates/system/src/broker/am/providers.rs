@@ -343,24 +343,31 @@ impl Broker {
         let uid = r.int()? as u32;
         let uri = r.string()?.unwrap_or_default();
         let write = r.int()? != 0;
-        let packages = &self.am.packages;
         let authority = Uri::parse(&uri).host.unwrap_or("").to_owned();
-        let provider = packages
+        let own = self
+            .am
+            .packages
             .provider(&authority)
-            .filter(|(p, _)| p.name == caller.package);
-        let allowed = match provider {
-            None => false,
-            Some((p, c)) => {
-                let permission = match write {
-                    true => c.write_permission.as_deref(),
-                    false => c.read_permission.as_deref(),
-                };
-                uid == caller.uid
-                    || (c.exported() && packages.holds(uid, permission, Some(&p.name)))
-                    || self.am_has_grant(uid, &uri, if write { GRANT_WRITE } else { GRANT_READ })
-            }
-        };
+            .is_some_and(|(p, _)| p.name == caller.package);
+        let allowed = own && self.am_may_access(uid, &uri, write);
         Some(Writer::new().int(if allowed { 0 } else { -1 }).data.clone())
+    }
+
+    /// Whether `uid` may read (or write) `uri` of the provider of its authority: its own
+    /// package's provider, the provider's permission when it is exported, or a grant.
+    pub(super) fn am_may_access(&self, uid: u32, uri: &str, write: bool) -> bool {
+        let packages = &self.am.packages;
+        let authority = Uri::parse(uri).host.unwrap_or("");
+        let Some((p, c)) = packages.provider(authority) else {
+            return false;
+        };
+        let permission = match write {
+            true => c.write_permission.as_deref(),
+            false => c.read_permission.as_deref(),
+        };
+        uid == p.uid
+            || (c.exported() && packages.holds(uid, permission, Some(&p.name)))
+            || self.am_has_grant(uid, uri, if write { GRANT_WRITE } else { GRANT_READ })
     }
 
     fn am_has_grant(&self, uid: u32, uri: &str, mode: u32) -> bool {

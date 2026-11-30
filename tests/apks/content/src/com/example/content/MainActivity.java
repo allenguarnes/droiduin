@@ -788,13 +788,17 @@ public class MainActivity extends Activity {
     /** {@code <count>,<has column>} of a default-projection query. */
     private static String empty(ContentResolver cr, Uri uri, String column) {
         try (Cursor c = cr.query(uri, null, null, null, null)) {
-            return c.getCount() + "," + (c.getColumnIndex(column) >= 0);
+            // No provider (Calendar Storage for an APK run without an install).
+            return c == null ? "null" : c.getCount() + "," + (c.getColumnIndex(column) >= 0);
+        } catch (SecurityException e) {
+            return "SecurityException";
         }
     }
 
     /**
      * Android's built-in providers: contract URIs, empty cursors (default and requested
-     * projections), contract MIME types, writes dropped, files never found.
+     * projections), contract MIME types, writes dropped, files never found; Calendar Storage
+     * (a real provider in its own process) refuses reads, as the test denies the calendar.
      */
     private void systemProviders() {
         ContentResolver cr = getContentResolver();

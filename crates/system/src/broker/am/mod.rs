@@ -59,12 +59,13 @@
 //! receivers, ordered results), `providers` (content providers and URI grants),
 //! `activities` (starts and results across apps, binder owners), `background` (which apps
 //! may start activities now), `pending` (`PendingIntent` records), `accounts` (the account
-//! manager).
+//! manager), `observers` (content observers across apps).
 
 mod accounts;
 mod activities;
 mod background;
 mod broadcasts;
+mod observers;
 mod packages;
 mod pending;
 mod providers;
@@ -84,7 +85,10 @@ use system::accounts::{
     ACCOUNT_SESSION, ACCOUNT_VISIBILITIES, ACCOUNT_WRITE, ACCOUNTS_CHOOSABLE, ACCOUNTS_GET,
     AUTHENTICATORS, TOKEN_INVALIDATE,
 };
-use system::am::{FIRST_ISOLATED_UID, LAST_ISOLATED_UID, SET_COMPONENT_STATES, is_isolated};
+use system::am::{
+    FIRST_ISOLATED_UID, LAST_ISOLATED_UID, NOTIFY_CHANGE, REGISTER_OBSERVER, SET_COMPONENT_STATES,
+    UNREGISTER_OBSERVER, is_isolated,
+};
 use system::parcel;
 use system::{
     index::{Component, Kind},
@@ -112,7 +116,7 @@ use system::am::{
 };
 // 25 to 34 and 38 to 40: the account manager's (`system::accounts`); 35: providers'
 // `RELEASE_PROVIDER`; 36 and 37: `background`'s; 41: `SET_COMPONENT_STATES` (package
-// restrictions, `packages`).
+// restrictions, `packages`); 42 to 44: `observers`'.
 
 // Calls from it: to an application thread...
 const SCHEDULE_START_SERVICE: u32 = 1;
@@ -231,6 +235,7 @@ pub(crate) struct Am {
     bindings: Table<services::Binding>,
     receivers: Table<broadcasts::Registered>,
     broadcasts: Table<broadcasts::Broadcast>,
+    observers: Table<observers::Observer>,
     provider_waits: Table<providers::Wait>,
     provider_refs: Vec<providers::Ref>,
     grants: Vec<providers::Grant>,
@@ -255,6 +260,7 @@ impl Am {
             bindings: Table::new(),
             receivers: Table::new(),
             broadcasts: Table::new(),
+            observers: Table::new(),
             provider_waits: Table::new(),
             provider_refs: Vec::new(),
             grants: Vec::new(),
@@ -417,6 +423,9 @@ impl Broker {
             background::VISIBILITY => self.am_visibility(&caller, &mut r),
             background::MAY_START_ACTIVITY => self.am_may_start_activity(&caller, &mut r),
             SET_COMPONENT_STATES => self.am_set_component_states(&caller, &mut r),
+            REGISTER_OBSERVER => self.am_register_observer(&caller, frame, &mut r),
+            UNREGISTER_OBSERVER => self.am_unregister_observer(&caller, frame, &mut r),
+            NOTIFY_CHANGE => self.am_notify_change(&caller, &mut r),
             _ => None,
         };
         if oneway {
@@ -1035,6 +1044,7 @@ impl Broker {
         }
         self.am_bindings_client_died(conn);
         self.am_receivers_died(conn);
+        self.am_observers_died(conn);
         self.am_provider_waits_client_died(conn);
         self.am_provider_refs_closed(conn, key.as_deref());
         self.am_results_caller_died(conn);
