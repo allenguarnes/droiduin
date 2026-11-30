@@ -173,6 +173,9 @@ public class MainActivity extends Activity {
         if (System.getProperty("interactive.enter") != null) {
             EnterFields.show(this);
         }
+        if (System.getProperty("interactive.transformed") != null) {
+            showTransformed();
+        }
         final String cover = System.getProperty("interactive.cover");
         if (cover != null) {
             status.post(new Runnable() {
@@ -182,6 +185,57 @@ public class MainActivity extends Activity {
                 }
             });
         }
+    }
+
+    /**
+     * A clickable FrameLayout filling the window with a clickable 200x100 View at (400, 200),
+     * scaled 1.5 and rotated 90 degrees about its centre: on screen it covers
+     * [425,100][575,400]. Logs the root's clicks, and the View's clicks, hover entries and
+     * DOWNs in its own (untransformed) coordinates.
+     */
+    private void showTransformed() {
+        android.widget.FrameLayout root = new android.widget.FrameLayout(this);
+        root.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Log.d("Xform", "root click");
+            }
+        });
+        View box = new View(this) {
+            @Override
+            public boolean onTouchEvent(android.view.MotionEvent event) {
+                if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
+                    Log.d("Xform", "down " + Math.round(event.getX()) + " "
+                            + Math.round(event.getY()));
+                }
+                return super.onTouchEvent(event);
+            }
+
+            @Override
+            public boolean onHoverEvent(android.view.MotionEvent event) {
+                if (event.getActionMasked() == android.view.MotionEvent.ACTION_HOVER_ENTER) {
+                    Log.d("Xform", "hover " + Math.round(event.getX()) + " "
+                            + Math.round(event.getY()));
+                }
+                return super.onHoverEvent(event);
+            }
+        };
+        box.setBackgroundColor(0xff3366cc);
+        box.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Log.d("Xform", "click");
+            }
+        });
+        android.widget.FrameLayout.LayoutParams lp =
+                new android.widget.FrameLayout.LayoutParams(200, 100);
+        lp.leftMargin = 400;
+        lp.topMargin = 200;
+        root.addView(box, lp);
+        box.setScaleX(1.5f);
+        box.setScaleY(1.5f);
+        box.setRotation(90);
+        setContentView(root);
     }
 
     /**

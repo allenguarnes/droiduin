@@ -735,6 +735,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private float mScaleX = 1f;
     private float mScaleY = 1f;
     private android.graphics.Matrix mMatrix;
+    private android.graphics.Matrix mInverseMatrix;
     /** The running or filled-after view animation ({@link #startAnimation}). */
     private Animation mCurrentAnimation;
 
@@ -5639,6 +5640,15 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         mRenderNode.getMatrix(mMatrix);
         return mMatrix;
     }
+    /** Hidden AOSP: the inverse of {@link #getMatrix()}, in a cached instance. */
+    @droiduin.Internal
+    public final android.graphics.Matrix getInverseMatrix() {
+        if (mInverseMatrix == null) {
+            mInverseMatrix = new android.graphics.Matrix();
+        }
+        mRenderNode.getInverseMatrix(mInverseMatrix);
+        return mInverseMatrix;
+    }
     public int getNextClusterForwardId() {
         return mNextClusterForwardId;
     }
@@ -6452,13 +6462,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             final float y = event.getY(pointerIndex);
             for (int i = group.getChildCount() - 1; i >= 0; i--) {
                 final View child = group.getChildAt(i);
-                final float dx = mScrollX - child.mLeft - child.getTranslationX();
-                final float dy = mScrollY - child.mTop - child.getTranslationY();
-                if (!child.canReceivePointerEvents() || !child.pointInView(x + dx, y + dy)) {
+                if (!child.canReceivePointerEvents()
+                        || !group.isTransformedTouchPointInView(x, y, child, null)) {
                     continue;
                 }
-                final MotionEvent local = MotionEvent.obtain(event);
-                local.offsetLocation(dx, dy);
+                final MotionEvent local = group.getTransformedMotionEvent(event, child);
                 final PointerIcon icon = child.onResolvePointerIcon(local, pointerIndex);
                 local.recycle();
                 if (icon != null) {

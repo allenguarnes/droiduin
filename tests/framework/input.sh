@@ -15,7 +15,8 @@
 # a tenth (headless) feeds an EditText input method edits, an eleventh switches the
 # keyboard's layouts and checks the input method's subtypes follow, and a twelfth checks key
 # events across windows (canceled releases on focus loss, down times, dialogs closed by keys),
-# and a thirteenth checks what Enter does in single- and multi-line text fields.
+# a thirteenth checks what Enter does in single- and multi-line text fields, and a fourteenth
+# touches and hovers a scaled, rotated view.
 set -eu
 cd "$(dirname "$0")/../.."
 # Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
@@ -629,4 +630,35 @@ if [ "$got" != "$want" ]; then
     echo "$got" >&2
     exit 1
 fi
-echo "ok: input (6 clicks, the first as the first input, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links; back callbacks; selectable text; idle inhibit; drag and Shift+wheel scrolling; pull release after a wheel; input method edits; keyboard layouts as subtypes; keys across windows; Enter in text fields)"
+# Transformed views: a View scaled 1.5 and rotated 90 degrees about its centre (see
+# showTransformed) gets touches and hovers at its on-screen position, mapped through its
+# inverse matrix into its own coordinates ((500,380) is its local (187,50)); a click inside
+# its untransformed bounds but off its on-screen ones goes to the parent.
+xlog=$root/transformed.log
+cat > "$root/transformed-steps" <<'EOF'
+wait-log "^I/Window: First frame on screen" 30000
+click 410 250
+wait-log "^D/Xform: root click$"
+move 500 380
+wait-log "^D/Xform: hover 187 50$"
+click 500 380
+wait-log "^D/Xform: click$"
+key Escape
+wait-exit 30000
+EOF
+target/debug/wl-inject --log "$xlog" --script "$root/transformed-steps" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dinteractive.transformed=1 \
+    tests/apks/interactive/build/interactive.apk || {
+    echo "FAIL: transformed phase failed; app log:" >&2
+    grep -v '\[INFO\]' "$xlog" >&2 || true
+    exit 1
+}
+log=$xlog
+check "transformed down" '^D/Xform: down 187 50$'
+if [ "$(grep -c '^D/Xform: \(root \)\?click$' "$xlog")" != 2 ]; then
+    echo "FAIL: transformed view clicks; app log:" >&2
+    grep -v '\[INFO\]' "$xlog" >&2
+    exit 1
+fi
+echo "ok: input (6 clicks, the first as the first input, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links; back callbacks; selectable text; idle inhibit; drag and Shift+wheel scrolling; pull release after a wheel; input method edits; keyboard layouts as subtypes; keys across windows; Enter in text fields; touch and hover on a scaled, rotated view)"

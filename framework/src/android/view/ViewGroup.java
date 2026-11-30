@@ -1592,17 +1592,17 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     }
 
     /**
-     * Whether a child contains the point {@code (x, y)} of this view's coordinates; with
-     * only translation as a transform, the point is offset by the child's position and
-     * translation (AOSP applies the inverse matrix).
+     * Hidden AOSP: whether a child contains the point {@code (x, y)} of this view's
+     * coordinates once mapped into the child's (scroll, position and inverse matrix).
      */
-    private boolean isTransformedTouchPointInView(float x, float y, View child,
+    @droiduin.Internal
+    protected boolean isTransformedTouchPointInView(float x, float y, View child,
             android.graphics.PointF outLocalPoint) {
-        final float localX = x + mScrollX - child.mLeft - child.getTranslationX();
-        final float localY = y + mScrollY - child.mTop - child.getTranslationY();
-        final boolean isInView = child.pointInView(localX, localY);
+        final float[] point = {x, y};
+        transformPointToViewLocal(point, child);
+        final boolean isInView = child.pointInView(point[0], point[1]);
         if (isInView && outLocalPoint != null) {
-            outLocalPoint.set(localX, localY);
+            outLocalPoint.set(point[0], point[1]);
         }
         return isInView;
     }
@@ -1668,9 +1668,12 @@ public abstract class ViewGroup extends android.view.View implements android.vie
             if (child == null) {
                 handled = super.dispatchTouchEvent(transformedEvent);
             } else {
-                final float offsetX = mScrollX - child.mLeft - child.getTranslationX();
-                final float offsetY = mScrollY - child.mTop - child.getTranslationY();
+                final float offsetX = mScrollX - child.mLeft;
+                final float offsetY = mScrollY - child.mTop;
                 transformedEvent.offsetLocation(offsetX, offsetY);
+                if (!child.hasIdentityMatrix()) {
+                    transformedEvent.transform(child.getInverseMatrix());
+                }
 
                 handled = child.dispatchTouchEvent(transformedEvent);
             }
@@ -2016,12 +2019,31 @@ public abstract class ViewGroup extends android.view.View implements android.vie
 
     /** Dispatches a generic pointer event to a child, in the child's coordinates. */
     private boolean dispatchTransformedGenericPointerEvent(MotionEvent event, View child) {
-        final float offsetX = mScrollX - child.mLeft - child.getTranslationX();
-        final float offsetY = mScrollY - child.mTop - child.getTranslationY();
-        event.offsetLocation(offsetX, offsetY);
-        final boolean handled = child.dispatchGenericMotionEvent(event);
-        event.offsetLocation(-offsetX, -offsetY);
+        boolean handled;
+        if (!child.hasIdentityMatrix()) {
+            MotionEvent transformedEvent = getTransformedMotionEvent(event, child);
+            handled = child.dispatchGenericMotionEvent(transformedEvent);
+            transformedEvent.recycle();
+        } else {
+            final float offsetX = mScrollX - child.mLeft;
+            final float offsetY = mScrollY - child.mTop;
+            event.offsetLocation(offsetX, offsetY);
+            handled = child.dispatchGenericMotionEvent(event);
+            event.offsetLocation(-offsetX, -offsetY);
+        }
         return handled;
+    }
+
+    /** AOSP: a copy of {@code event} in {@code child}'s coordinates; the caller recycles it. */
+    MotionEvent getTransformedMotionEvent(MotionEvent event, View child) {
+        final float offsetX = mScrollX - child.mLeft;
+        final float offsetY = mScrollY - child.mTop;
+        final MotionEvent transformedEvent = MotionEvent.obtain(event);
+        transformedEvent.offsetLocation(offsetX, offsetY);
+        if (!child.hasIdentityMatrix()) {
+            transformedEvent.transform(child.getInverseMatrix());
+        }
+        return transformedEvent;
     }
 
     /* Describes a hovered view. */
@@ -2550,12 +2572,8 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     public void transformPointToViewLocal(float[] point, View child) {
         point[0] += mScrollX - child.mLeft;
         point[1] += mScrollY - child.mTop;
-        final android.graphics.Matrix m = child.getMatrix();
-        if (!m.isIdentity()) {
-            final android.graphics.Matrix inverse = new android.graphics.Matrix();
-            if (m.invert(inverse)) {
-                inverse.mapPoints(point);
-            }
+        if (!child.hasIdentityMatrix()) {
+            child.getInverseMatrix().mapPoints(point);
         }
     }
 
