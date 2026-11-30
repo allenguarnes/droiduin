@@ -35,6 +35,12 @@ public final class ContextImpl extends Context {
     private android.content.ContentResolver mContentResolver;
     /** Resources for an override configuration ({@link #createConfigurationContext}). */
     private android.content.res.Resources mResourcesOverride;
+    /**
+     * The Resources of the window this context shows in, kept at its size as it changes: an
+     * Activity's own ({@link #setActivityContext}), which derived contexts keep; null for the
+     * app's (the task window's). The display's metrics are theirs.
+     */
+    private android.content.res.Resources mWindowResources;
     /** Made by {@link #createDeviceProtectedStorageContext}; same data dir (no file encryption). */
     private boolean mDeviceProtected;
     /** An Activity's or window context ({@link #isUiContext}); derived contexts keep it. */
@@ -229,6 +235,7 @@ public final class ContextImpl extends Context {
     void setActivityContext(android.content.res.Resources resources) {
         mUiContext = true;
         mResourcesOverride = resources;
+        mWindowResources = resources;
     }
 
     /** Sets the component wrapping this context, once it is attached (AOSP). */
@@ -441,6 +448,7 @@ public final class ContextImpl extends Context {
                 mMainLooper, mResources);
         c.mApplication = mApplication;
         c.mResourcesOverride = mResources.forConfiguration(config);
+        c.mWindowResources = mWindowResources;
         c.mUiContext = mUiContext;
         c.mAttributionTag = mAttributionTag;
         return c;
@@ -467,6 +475,7 @@ public final class ContextImpl extends Context {
                 mMainLooper, mResources);
         c.mApplication = mApplication;
         c.mResourcesOverride = mResourcesOverride;
+        c.mWindowResources = mWindowResources;
         c.mThemeResource = mThemeResource;
         c.mDeviceProtected = true;
         c.mUiContext = mUiContext;
@@ -503,6 +512,7 @@ public final class ContextImpl extends Context {
                 mMainLooper, mResources);
         c.mApplication = mApplication;
         c.mResourcesOverride = mResourcesOverride;
+        c.mWindowResources = mWindowResources;
         c.mThemeResource = mThemeResource;
         c.mDeviceProtected = mDeviceProtected;
         c.mUiContext = ui;
@@ -843,10 +853,18 @@ public final class ContextImpl extends Context {
         return mResourcesOverride != null ? mResourcesOverride : mResources.get();
     }
 
-    /** The window's display, whose metrics follow this context's resources. */
+    /**
+     * The display of the window this context shows in, whose metrics follow that window's size
+     * (AOSP: the display adjusted to the window's bounds). Not those of a configuration
+     * context's Resources, made at the size of their time, nor of what an app's
+     * {@code getResources} override returns (Instagram's own copy, which it updates without
+     * metrics).
+     */
     @Override
     public android.view.Display getDisplay() {
-        return android.view.Display.forWindow(getResources().getDisplayMetrics());
+        android.content.res.Resources window =
+                mWindowResources != null ? mWindowResources : mResources.get();
+        return android.view.Display.forWindow(window.getDisplayMetrics());
     }
 
     @Override

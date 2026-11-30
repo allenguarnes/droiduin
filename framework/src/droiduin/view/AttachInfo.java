@@ -121,7 +121,7 @@ public final class AttachInfo {
         this.root = root;
         this.handler = handler;
         this.rootView = rootView;
-        this.display = android.view.Display.forWindow(
-                rootView.getResources().getDisplayMetrics());
+        // AOSP: the display the window was added on, its context's.
+        this.display = rootView.getContext().getDisplay();
     }
 }

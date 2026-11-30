@@ -6,7 +6,9 @@
 # 1. The library is found (vendor API level 7) and a normal window reports no fold.
 # 2. The size menu's Foldable preview: the window takes the inner screen's size (841x701 dp)
 #    and the activity gets a vertical FoldingFeature across its middle, zero wide, flat; then
-#    half-opened; turned off, the window is back to its size with no fold.
+#    half-opened; turned off, the window is back to its size with no fold. The main activity's
+#    getResources is its own copy frozen at its first size (as Instagram's): its window
+#    bounds still follow each size.
 # 3. Activity Embedding: a press on the main activity starts the detail one, which its
 #    SplitPairRule (600 dp wide or more, half and half) puts beside it: each reports half the
 #    window as its window, both resumed, drawn side by side (red | blue), and a press on the

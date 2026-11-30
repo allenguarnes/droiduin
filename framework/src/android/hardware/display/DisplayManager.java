@@ -54,10 +54,8 @@ public final class DisplayManager {
     }
 
     private Display display() {
-        android.util.DisplayMetrics metrics = mContext != null
-                ? mContext.getResources().getDisplayMetrics()
-                : android.content.res.Resources.getSystem().getDisplayMetrics();
-        return Display.forWindow(metrics);
+        return mContext != null ? mContext.getDisplay()
+                : Display.forWindow(android.content.res.Resources.getSystem().getDisplayMetrics());
     }
     public android.hardware.display.VirtualDisplay createVirtualDisplay(String p0, int p1, int p2, int p3, android.view.Surface p4, int p5) {
         throw new droiduin.NotImplemented("android.hardware.display.DisplayManager#createVirtualDisplay(java.lang.String,int,int,int,android.view.Surface,int)");
