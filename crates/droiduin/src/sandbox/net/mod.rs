@@ -16,8 +16,10 @@
 //!   namespace, and handed in (with the INTERNET permission only, as on Android), so
 //!   connections, listening sockets, multicast and the host's routing (VPNs) work as
 //!   before; interface ioctls (`SIOCGIFCONF`, ...) are answered from the app's namespace.
-//!   The broker makes every `connect()` and every `sendto()` with an address itself
-//!   ([`connect`], [`send`]; blocking ones answered once done, [`pending`]), checking the
+//!   The broker makes every `connect()`, every `sendto()` with an address and every
+//!   `sendmsg()`/`sendmmsg()` whose message names one on an IPv4/IPv6 datagram socket itself
+//!   ([`connect`], [`send`], [`message`]; blocking ones answered once done, [`pending`]), and
+//!   IPv4/IPv6 `bind()`s ([`bind`]: no share of a port a host service holds), checking the
 //!   destination ([`destination`]): it keeps the host's own services (its loopback and
 //!   addresses) out of reach but its DNS and the servers of sandboxed apps ([`host_local`]),
 //!   as a phone's loopback holds only its apps, and applies the user's IP block rules (the
@@ -28,7 +30,7 @@
 //!   while it runs ([`broker`]). Socket
 //!   families an app has no business with (packet, vsock, `AF_ALG`, netfilter and xfrm
 //!   netlink, ...) are refused, and so are io_uring and TCP Fast Open, which would connect
-//!   past `connect()`.
+//!   past `connect()`, source routes and `SO_REUSEPORT`.
 //! - The framework's own view of the host network (`android.net.HostNetwork`'s natives)
 //!   asks the broker ([`query`], [`watch`]).
 //! - An Android VPN app's tunnel ([`vpn`]) carries the traffic of the apps it covers: their
