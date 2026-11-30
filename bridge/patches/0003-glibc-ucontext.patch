@@ -1,0 +1,13 @@
+Reason: glibc >= 2.26 has no 'struct ucontext' (Soong's host sysroot is glibc 2.17); use ucontext_t
+
+--- a/frameworks/libs/binary_translation/guest_os_primitives/guest_signal_handling.cc
++++ b/frameworks/libs/binary_translation/guest_os_primitives/guest_signal_handling.cc
+@@ -126,7 +126,7 @@
+ #endif
+ }
+ 
+-void SetHostRegIP(ucontext* ucontext, uintptr_t addr) {
++void SetHostRegIP(ucontext_t* ucontext, uintptr_t addr) {
+ #if defined(__i386__)
+   ucontext->uc_mcontext.gregs[REG_EIP] = addr;
+ #elif defined(__x86_64__)

@@ -1,0 +1,189 @@
+Reason: glibc host: give each thread a bionic-layout thread record (bionic_host_thread.cc) where the guest bionic expects the host bionic's pthread_internal_t/bionic_tls, set up guest static TLS as on a bionic host, and return it as the guest pthread_t
+
+--- a/frameworks/libs/binary_translation/guest_os_primitives/Android.bp
++++ b/frameworks/libs/binary_translation/guest_os_primitives/Android.bp
+@@ -91,6 +91,7 @@
+ filegroup {
+     name: "libberberis_guest_os_primitives_common_srcs",
+     srcs: [
++        "bionic_host_thread.cc",
+         "guest_map_shadow.cc",
+         "guest_signal_action.cc",
+         "guest_signal_handling.cc",
+--- a/frameworks/libs/binary_translation/guest_os_primitives/guest_thread.cc
++++ b/frameworks/libs/binary_translation/guest_os_primitives/guest_thread.cc
+@@ -36,6 +36,8 @@
+ 
+ #if defined(__BIONIC__)
+ #include "get_tls.h"
++#else
++#include "berberis/guest_os_primitives/bionic_host_thread.h"
+ #endif
+ 
+ extern "C" void berberis_UnmapAndExit(void* ptr, size_t size, int status);
+@@ -184,10 +186,10 @@
+   if (thread->mmap_size_) {
+     MunmapOrDie(thread->stack_, thread->mmap_size_);
+   }
+-#if defined(__BIONIC__)
+   if (thread->static_tls_ != nullptr) {
+     MunmapOrDie(thread->static_tls_, AlignUpPageSize(g_static_tls_config.size));
+   }
++#if defined(__BIONIC__)
+   if (thread->scs_region_ != nullptr) {
+     MunmapOrDie(thread->scs_region_, SCS_GUARD_REGION_SIZE);
+   }
+@@ -339,7 +341,6 @@
+ 
+   CHECK_EQ(nullptr, static_tls_);
+ 
+-#if defined(__BIONIC__)
+   if (g_static_tls_config.size > 0) {
+     static_tls_ = Mmap(AlignUpPageSize(g_static_tls_config.size));
+     if (static_tls_ == MAP_FAILED) {
+@@ -348,7 +349,6 @@
+       return false;
+     }
+   }
+-#endif  // defined(__BIONIC__)
+ 
+   return true;
+ }
+@@ -381,9 +381,28 @@
+   GetTls()[TLS_SLOT_NATIVE_BRIDGE_GUEST_STATE] = GetThreadStateStorage(*state_);
+   SetTlsAddr(*state_, ToGuestAddr(tls));
+ #else
+-  // Start with no thread pointer, as on a bionic host: guest libcs install their own TLS
+-  // (bionic's linker checks it before doing so, so a non-zero stub value crashes it).
+-  SetTlsAddr(*state_, 0);
++  if (static_tls_ == nullptr) {
++    // Start with no thread pointer, as on a bionic host: guest libcs install their own TLS
++    // (bionic's linker checks it before doing so, so a non-zero stub value crashes it).
++    SetTlsAddr(*state_, 0);
++    return;
++  }
++  // Same as above, with a stand-in for the host bionic's per-thread objects.
++  BionicHostThread* host_thread = CurrentBionicHostThread();
++  memcpy(static_tls_, g_static_tls_config.init_img, g_static_tls_config.size);
++  void** tls =
++      reinterpret_cast<void**>(reinterpret_cast<char*>(static_tls_) + g_static_tls_config.tpoff);
++  tls[g_static_tls_config.tls_slot_thread_id] = &host_thread->thread;
++  tls[g_static_tls_config.tls_slot_bionic_tls] = host_thread->bionic_tls;
++  // stack_ is null for a stack the guest supplied itself (pthread_attr_setstack).
++  host_thread->thread.attr.stack_base =
++      stack_ != nullptr ? stack_ : ToHostAddr<void>(stack_top_ - stack_size_);
++  host_thread->thread.attr.stack_size = stack_size_;
++  host_thread->thread.attr.guard_size = guard_size_;
++  host_thread->thread.stack_top = stack_top_;
++  host_thread->thread.stack_bottom =
++      ToGuestAddr(host_thread->thread.attr.stack_base) + guard_size_;
++  SetTlsAddr(*state_, ToGuestAddr(tls));
+ #endif
+ }
+ 
+--- a/frameworks/libs/binary_translation/guest_loader/guest_loader.cc
++++ b/frameworks/libs/binary_translation/guest_loader/guest_loader.cc
+@@ -38,6 +38,9 @@
+ #include "berberis/base/stringprintf.h"
+ #include "berberis/base/tracing.h"
+ #include "berberis/guest_abi/guest_params.h"
++#if !defined(__BIONIC__)
++#include "berberis/guest_os_primitives/bionic_host_thread.h"
++#endif
+ #include "berberis/guest_os_primitives/guest_thread.h"
+ #include "berberis/guest_os_primitives/guest_thread_manager.h"  // GetCurrentGuestThread
+ #include "berberis/guest_os_primitives/scoped_pending_signals.h"
+@@ -167,8 +170,14 @@
+ void GetHostPthreadCallback(HostCode callee, ThreadState* state) {
+   UNUSED(callee);
+ 
++#if defined(__BIONIC__)
+   auto&& [ret] = GuestReturnReference<decltype(pthread_self)>(state);
+   ret = pthread_self();
++#else
++  // The guest wants the host bionic's pthread_internal_t; hand it our stand-in.
++  auto&& [ret] = GuestReturnReference<void*()>(state);
++  ret = &CurrentBionicHostThread()->thread;
++#endif
+ }
+ 
+ bool InitializeVdso(const LoadedElfFile& vdso_elf_file, std::string* error_msg) {
+--- a/frameworks/libs/binary_translation/guest_os_primitives/guest_thread_pthread_create.h
++++ b/frameworks/libs/binary_translation/guest_os_primitives/guest_thread_pthread_create.h
+@@ -31,6 +31,10 @@
+   GuestAddr func;
+   GuestAddr arg;
+   sem_t sem;
++#if !defined(__BIONIC__)
++  // Out: the new thread's guest pthread_t (a bionic-layout record, see bionic_host_thread.h).
++  void* guest_pthread;
++#endif
+ };
+ 
+ // Function that runs via pthread_create.
+--- a/frameworks/libs/binary_translation/guest_os_primitives/guest_thread_pthread_create.cc
++++ b/frameworks/libs/binary_translation/guest_os_primitives/guest_thread_pthread_create.cc
+@@ -46,10 +46,20 @@
+   {
+     ScopedSignalBlocker signal_blocker;
+     info.mask = *signal_blocker.old_mask();
++#if defined(__BIONIC__)
+     res = pthread_create(thread_id, attr, RunGuestThread, &info);
+     if (res == 0) {
+       CHECK_EQ(0, sem_wait(&info.sem));  // Wait with blocked signals to avoid EINTR.
+     }
++#else
++    // The guest's pthread_t is not the host's: return the new thread's bionic-layout record.
++    pthread_t host_thread_id;
++    res = pthread_create(&host_thread_id, attr, RunGuestThread, &info);
++    if (res == 0) {
++      CHECK_EQ(0, sem_wait(&info.sem));
++      *thread_id = reinterpret_cast<pthread_t>(info.guest_pthread);
++    }
++#endif
+   }
+ 
+   if (res != 0) {
+--- a/frameworks/libs/binary_translation/guest_os_primitives/guest_thread_pthread_create_arch.cc
++++ b/frameworks/libs/binary_translation/guest_os_primitives/guest_thread_pthread_create_arch.cc
+@@ -21,6 +21,9 @@
+ #include "berberis/base/host_signal.h"  // RTSigprocmaskSyscallOrDie
+ #include "berberis/guest_abi/guest_call.h"
+ 
++#if !defined(__BIONIC__)
++#include "berberis/guest_os_primitives/bionic_host_thread.h"
++#endif
+ #include "guest_thread_manager_impl.h"  // InsertCurrentThread
+ #include "guest_thread_pthread_create.h"
+ 
+@@ -32,6 +35,9 @@
+   // The thread is created by pthread_create, use pthread_key dtor for destruction.
+   // Might handle destruction in pthread_join/pthread_exit instead, but seems more complex.
+   InsertCurrentThread(info->thread, true);
++#if !defined(__BIONIC__)
++  info->guest_pthread = &AdoptCurrentBionicHostThreadForGuest()->thread;
++#endif
+   info->thread->InitStaticTls();
+ 
+   // Caller will destroy info after we notify it, so save thread function locally.
+--- a/frameworks/libs/binary_translation/guest_os_primitives/guest_thread_manager.cc
++++ b/frameworks/libs/binary_translation/guest_os_primitives/guest_thread_manager.cc
+@@ -20,6 +20,9 @@
+ 
+ #include "berberis/base/checks.h"
+ #include "berberis/base/tracing.h"
++#if !defined(__BIONIC__)
++#include "berberis/guest_os_primitives/bionic_host_thread.h"
++#endif
+ #include "berberis/guest_os_primitives/guest_thread.h"
+ #include "berberis/guest_os_primitives/guest_thread_manager.h"
+ #include "berberis/instrument/guest_thread.h"
+@@ -80,6 +83,8 @@
+   // By calling `gettid()` here we force bionic to set the cached
+   // value to the correct one.
+   CHECK_NE(gettid(), -1);
++#else
++  ResetBionicHostThreadsAfterFork();
+ #endif
+   ResetAllExecRegions();
+ }

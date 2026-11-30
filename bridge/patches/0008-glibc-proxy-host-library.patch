@@ -1,0 +1,22 @@
+Reason: glibc host: proxy libraries dlopen the host library by its glibc soname (libc.so is a linker script) and with a binding mode glibc accepts
+
+--- a/frameworks/libs/binary_translation/proxy_loader/proxy_library_builder.cc
++++ b/frameworks/libs/binary_translation/proxy_loader/proxy_library_builder.cc
+@@ -399,7 +399,17 @@
+                                 const KnownTrampoline* translations,
+                                 size_t size_data_symbols,
+                                 const KnownVariable* variables) {
++#if defined(__GLIBC__)
++  // Host libraries have glibc sonames ("libc.so" is a linker script) and glibc's dlopen needs a
++  // binding mode. Libraries with no glibc counterpart resolve nothing: their proxies carry
++  // explicit thunks.
++  const char* host_name = strcmp(library_name, "libc.so") == 0   ? "libc.so.6"
++                          : strcmp(library_name, "libm.so") == 0 ? "libm.so.6"
++                                                                 : library_name;
++  handle_ = dlopen(host_name, RTLD_NOW | RTLD_GLOBAL);
++#else
+   handle_ = dlopen(library_name, RTLD_GLOBAL);
++#endif
+   if (!handle_) {
+     LOG_ALWAYS_FATAL("dlopen failed: %s: %s", library_name, dlerror());
+   }

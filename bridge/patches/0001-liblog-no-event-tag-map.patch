@@ -1,0 +1,14 @@
+Reason: liblog: drop event_tag_map.cpp (event-log tag lookup, unused by Berberis; needs libutils/libsystem headers we don't fetch)
+
+--- a/system/logging/liblog/Android.bp
++++ b/system/logging/liblog/Android.bp
+@@ -106,9 +106,6 @@
+         windows: {
+             enabled: true,
+         },
+-        not_windows: {
+-            srcs: ["event_tag_map.cpp"],
+-        },
+         linux_bionic: {
+             enabled: true,
+         },

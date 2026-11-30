@@ -1,0 +1,50 @@
+// libberberis_proxy_libc for a glibc host (replaces android_api/libc's bionic-host proxy).
+cc_library_shared {
+    name: "libberberis_proxy_libc_glibc",
+    stem: "libberberis_proxy_libc",
+    defaults: ["berberis_arm64_defaults"],
+    srcs: [
+        "libc_proxy.cc",
+        "netdb_thunks.cc",
+        "pthread_thunks.cc",
+        "system_properties.cc",
+        // Host-libc independent parts of the upstream proxy, reused as they are.
+        "../../../native_bridge_support/android_api/libc/proxy/cxa_trampolines.cc",
+        "../../../native_bridge_support/android_api/libc/proxy/setjmp_thunks.cc",
+        "../../../native_bridge_support/android_api/libc/proxy/unistd_thunks.cc",
+    ],
+    include_dirs: ["frameworks/libs/native_bridge_support/android_api/libc/proxy"],
+    header_libs: [
+        "libberberis_guest_abi_arm64_headers",
+        "libberberis_guest_abi_headers",
+        "libberberis_guest_os_primitives_headers",
+        "libberberis_guest_state_headers",
+        "libberberis_proxy_loader_headers",
+        "libberberis_runtime_library_headers",
+        "libberberis_runtime_primitives_headers",
+    ],
+    shared_libs: [
+        "libberberis_arm64",
+        "liblog",
+    ],
+}
+
+// Upstream libm proxy (plain forwarding to the host libm; long double is translated by its
+// trampolines), with the dependencies its Soong config variables would add.
+cc_library_shared {
+    name: "libberberis_proxy_libm_glibc",
+    stem: "libberberis_proxy_libm",
+    defaults: ["berberis_arm64_defaults"],
+    srcs: [":native_bridge_proxy_libm_files"],
+    header_libs: [
+        "libberberis_guest_abi_arm64_headers",
+        "libberberis_guest_abi_headers",
+        "libberberis_guest_state_headers",
+        "libberberis_proxy_loader_headers",
+        "libberberis_runtime_primitives_headers",
+    ],
+    shared_libs: [
+        "libberberis_arm64",
+        "liblog",
+    ],
+}

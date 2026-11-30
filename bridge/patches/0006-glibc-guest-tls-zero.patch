@@ -1,0 +1,17 @@
+Reason: glibc host seeded the guest thread pointer with gettid(); bionic's linker reads TLS before setting it and expects 0 (as on a bionic host)
+
+--- a/frameworks/libs/binary_translation/guest_os_primitives/guest_thread.cc
++++ b/frameworks/libs/binary_translation/guest_os_primitives/guest_thread.cc
+@@ -381,9 +381,9 @@
+   GetTls()[TLS_SLOT_NATIVE_BRIDGE_GUEST_STATE] = GetThreadStateStorage(*state_);
+   SetTlsAddr(*state_, ToGuestAddr(tls));
+ #else
+-  // For Glibc we provide stub which is only usable to distinguish different threads.
+-  // This is the only thing that many applications need.
+-  SetTlsAddr(*state_, GettidSyscall());
++  // Start with no thread pointer, as on a bionic host: guest libcs install their own TLS
++  // (bionic's linker checks it before doing so, so a non-zero stub value crashes it).
++  SetTlsAddr(*state_, 0);
+ #endif
+ }
+ 
