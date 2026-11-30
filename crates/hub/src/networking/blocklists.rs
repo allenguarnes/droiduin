@@ -6,7 +6,7 @@
 //! copy and reports why; lines that aren't entries are counted and the first one shown.
 
 use std::{
-    io::Read as _,
+    io::Read,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -53,18 +53,34 @@ pub fn stale(dir: &Path, url: &str) -> bool {
         .map_or(true, |i| now().saturating_sub(i.fetched) >= REFRESH_SECS)
 }
 
-/// Whether `url` is one the hub fetches: http or https.
+/// Whether `url` is one the hub fetches: https only, as a list fetched over plain HTTP could
+/// be changed on the way (a network on the path blocking or unblocking what it likes).
 pub fn valid_url(url: &str) -> bool {
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"));
+    let rest = url.strip_prefix("https://");
     rest.is_some_and(|r| !r.is_empty() && !r.starts_with('/')) && !url.contains(char::is_whitespace)
 }
 
-/// Downloads, parses and compiles `url`'s list into `dir` (off the UI thread); its header.
+/// What the hub says of a list it doesn't fetch over plain HTTP (one added before it
+/// required HTTPS).
+pub const HTTP_REFUSED: &str = "Not fetched over http://, which anyone on the way could change: use the list's https:// \
+     address.";
+
+/// Downloads, parses and compiles `url`'s list into `dir` (off the UI thread), over HTTPS
+/// only; its header.
 pub fn fetch(dir: &Path, url: &str) -> Result<Info, String> {
+    if !url.starts_with("https://") {
+        return Err(HTTP_REFUSED.into());
+    }
+    fetch_with(dir, url, crate::http::open_https)
+}
+
+fn fetch_with(
+    dir: &Path,
+    url: &str,
+    open: fn(&str) -> Result<Box<dyn Read>, String>,
+) -> Result<Info, String> {
     let mut body = Vec::new();
-    crate::http::open(url)?
+    open(url)?
         .take(MAX_BYTES + 1)
         .read_to_end(&mut body)
         .map_err(|e| format!("{url}: {e}"))?;
@@ -104,6 +120,10 @@ mod tests {
         ]);
         let url = format!("{base}/hosts");
         assert!(stale(&dir, &url));
+        // The test server is plain HTTP, which the hub refuses.
+        assert_eq!(fetch(&dir, &url).unwrap_err(), HTTP_REFUSED);
+        assert!(crate::http::open_https(&url).is_err());
+        let fetch = |dir: &Path, url: &str| fetch_with(dir, url, crate::http::open);
         let info = fetch(&dir, &url).unwrap();
         assert_eq!((info.entries, info.skipped), (1, 1));
         assert_eq!(read(&dir, &url).info, Some(info));
@@ -117,8 +137,8 @@ mod tests {
         remove(&dir, &url);
         assert!(stale(&dir, &url));
         assert!(valid_url("https://example.com/hosts.txt"));
-        assert!(valid_url("http://example.com"));
         for bad in [
+            "http://example.com",
             "ftp://x/y",
             "https://",
             "https:///x",
