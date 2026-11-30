@@ -67,6 +67,17 @@ public final class Services {
         sMain = new Handler(appContext.getMainLooper());
     }
 
+    /** Adds the created services to {@code out} ({@link MemoryTrim}). */
+    static void collectCallbacks(java.util.List<android.content.ComponentCallbacks2> out) {
+        synchronized (sLock) {
+            for (Record r : sRecords.values()) {
+                if (r.service != null) {
+                    out.add(r.service);
+                }
+            }
+        }
+    }
+
     /** One service: its instance once created, start state and bindings. */
     private static final class Record {
         final ServiceInfo info;

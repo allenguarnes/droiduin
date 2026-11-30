@@ -44,6 +44,17 @@ public final class Providers {
     /** The package of the other app whose call this thread's provider serves, if any. */
     private static final ThreadLocal<String> sRemoteCaller = new ThreadLocal<>();
 
+    /** Adds the created providers, each once, to {@code out} ({@link MemoryTrim}). */
+    static void collectCallbacks(java.util.List<android.content.ComponentCallbacks2> out) {
+        java.util.Set<ContentProvider> seen =
+                java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (ContentProvider provider : sByAuthority.values()) {
+            if (seen.add(provider)) {
+                out.add(provider);
+            }
+        }
+    }
+
     private Providers() {}
 
     /** Creates and attaches the app's enabled providers. A failing provider is fatal. */
