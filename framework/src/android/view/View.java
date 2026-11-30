@@ -2088,7 +2088,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
 
     /** Whether translation, rotations and scale are all identity (getMatrix() is identity). */
-    private boolean isTransformIdentity() {
+    final boolean isTransformIdentity() {
         return mTranslationX == 0 && mTranslationY == 0 && mRotation == 0 && mRotationX == 0
                 && mRotationY == 0 && mScaleX == 1f && mScaleY == 1f;
     }

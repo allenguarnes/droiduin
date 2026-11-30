@@ -2837,31 +2837,44 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         return false;
     }
     public boolean getChildVisibleRect(android.view.View p0, android.graphics.Rect p1, android.graphics.Point p2) {
-        // AOSP's walk with translation-only child transforms: r (in the child's coordinates)
-        // moves into this group's, is cut by its bounds, padding and clip bounds, and goes
-        // up to the parent.
-        int dx = p0.mLeft - mScrollX + (int) p0.getTranslationX();
-        int dy = p0.mTop - mScrollY + (int) p0.getTranslationY();
-        p1.offset(dx, dy);
+        // AOSP's walk: r (in the child's coordinates) goes through the child's transform
+        // (translation, scale, rotation: the bounding rect) into this group's coordinates, is
+        // cut by its bounds, padding and clip bounds, rounded out, and goes up to the parent.
+        final android.graphics.RectF rect = new android.graphics.RectF(p1);
+        final boolean transformed = !p0.isTransformIdentity();
+        if (transformed) {
+            p0.getMatrix().mapRect(rect);
+        }
+        final int dx = p0.mLeft - mScrollX;
+        final int dy = p0.mTop - mScrollY;
+        rect.offset(dx, dy);
         if (p2 != null) {
+            if (transformed) {
+                float[] position = {p2.x, p2.y};
+                p0.getMatrix().mapPoints(position);
+                p2.x = Math.round(position[0]);
+                p2.y = Math.round(position[1]);
+            }
             p2.offset(dx, dy);
         }
         final int width = mRight - mLeft;
         final int height = mBottom - mTop;
         boolean rectIsVisible = true;
         if (mParent == null || (mParent instanceof ViewGroup && ((ViewGroup) mParent).getClipChildren())) {
-            rectIsVisible = p1.intersect(0, 0, width, height);
+            rectIsVisible = rect.intersect(0, 0, width, height);
         }
         // AOSP CLIP_TO_PADDING_MASK: clipped to the padding only when there is some.
         if (rectIsVisible && getClipToPadding()
                 && (mPaddingLeft | mPaddingTop | mPaddingRight | mPaddingBottom) != 0) {
-            rectIsVisible = p1.intersect(mPaddingLeft, mPaddingTop,
+            rectIsVisible = rect.intersect(mPaddingLeft, mPaddingTop,
                     width - mPaddingRight, height - mPaddingBottom);
         }
         android.graphics.Rect clip = getClipBounds();
         if (rectIsVisible && clip != null) {
-            rectIsVisible = p1.intersect(clip);
+            rectIsVisible = rect.intersect(clip.left, clip.top, clip.right, clip.bottom);
         }
+        p1.set((int) Math.floor(rect.left), (int) Math.floor(rect.top),
+                (int) Math.ceil(rect.right), (int) Math.ceil(rect.bottom));
         if (rectIsVisible && mParent != null) {
             rectIsVisible = mParent.getChildVisibleRect(this, p1, p2);
         }

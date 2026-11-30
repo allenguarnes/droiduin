@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Color;
 import android.graphics.ImageFormat;
 import android.graphics.SurfaceTexture;
 import android.hardware.Camera;
@@ -34,6 +35,7 @@ import android.util.Log;
 import android.util.Size;
 import android.view.Surface;
 import android.view.SurfaceView;
+import android.view.ViewGroup;
 import android.widget.FrameLayout;
 
 import java.nio.ByteBuffer;
@@ -54,7 +56,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * says what the frames should show: {@code source} (a real camera: colors), {@code placeholder}
  * (the stand-in: gray with a lighter shape) or {@code denied} (no access). Finishes when done.
  * {@code -Dcamera.only=perf} runs only the performance matrix, {@code -Dcamera.only=hidden}
- * (live, in a compositor) only {@link #hiddenPreview}.
+ * (live, in a compositor) only {@link #hiddenPreview}, {@code -Dcamera.only=selfie} (live) only
+ * {@link #selfiePreview}.
  */
 public class MainActivity extends Activity {
     private static final String TAG = "Camera";
@@ -118,6 +121,10 @@ public class MainActivity extends Activity {
         }
         if ("perf".equals(System.getProperty("camera.only"))) {
             perfMatrix(manager);
+            return;
+        }
+        if ("selfie".equals(System.getProperty("camera.only"))) {
+            selfiePreview(manager);
             return;
         }
         camera2Yuv(manager);
@@ -1337,6 +1344,82 @@ public class MainActivity extends Activity {
         log(TAG_PERF, String.format("hidden preview: analysis shown=%.1ffps hidden=%.1ffps",
                 shown, hidden));
         log("hidden valid=" + valid + " fullRate=" + (hidden >= shown * 0.7));
+    }
+
+    /**
+     * A 640x480 preview shown center-cropped in two 600x600 px boxes on black, as selfie
+     * screens do (tests/framework/camera.sh checks the pixels). Camera 0 is turned 90 degrees,
+     * so a SurfaceView shows the frames upright: portrait content in the 640x480 buffer, which
+     * apps stretch back to portrait. Box A at (100,200) as CameraX's PreviewView (PERFORMANCE
+     * mode) does it: a SurfaceView sized to the camera resolution in pixels, then scaled and
+     * moved (pivot 0,0) to the upright 480x640 picture filling the box (600x800, 100 px cut at
+     * the top and bottom). Box B at (100,900) as Persona's Camera2PreviewView: a SurfaceView
+     * laid out larger than its parent (600x800 at y -100). Both previews fill their whole box.
+     * Logs {@code selfie shown} once frames flow, and finishes three seconds later.
+     */
+    private void selfiePreview(CameraManager manager) throws Exception {
+        final int w = 640, h = 480, box = 600;
+        // The upright picture is h x w; it fills the box.
+        final float scale = Math.max((float) box / h, (float) box / w);
+        AtomicReference<SurfaceView> scaled = new AtomicReference<>();
+        AtomicReference<SurfaceView> cropped = new AtomicReference<>();
+        runOnUiThread(() -> {
+            FrameLayout root = new FrameLayout(this);
+            root.setBackgroundColor(Color.BLACK);
+            FrameLayout a = new FrameLayout(this);
+            SurfaceView sa = new SurfaceView(this);
+            sa.getHolder().setFixedSize(w, h);
+            a.addView(sa, new FrameLayout.LayoutParams(w, h));
+            sa.setPivotX(0);
+            sa.setPivotY(0);
+            sa.setScaleX(h * scale / w);
+            sa.setScaleY(w * scale / h);
+            sa.setTranslationX((box - h * scale) / 2);
+            sa.setTranslationY((box - w * scale) / 2);
+            FrameLayout.LayoutParams la = new FrameLayout.LayoutParams(box, box);
+            la.leftMargin = 100;
+            la.topMargin = 200;
+            root.addView(a, la);
+            final SurfaceView sb = new SurfaceView(this);
+            sb.getHolder().setFixedSize(w, h);
+            ViewGroup b = new ViewGroup(this) {
+                @Override
+                protected void onLayout(boolean changed, int l, int t, int r, int bottom) {
+                    int cw = (int) Math.ceil(h * scale), ch = (int) Math.ceil(w * scale);
+                    int dx = -(cw - (r - l)) / 2, dy = -(ch - (bottom - t)) / 2;
+                    sb.layout(dx, dy, dx + cw, dy + ch);
+                }
+            };
+            b.addView(sb);
+            FrameLayout.LayoutParams lb = new FrameLayout.LayoutParams(box, box);
+            lb.leftMargin = 100;
+            lb.topMargin = 900;
+            root.addView(b, lb);
+            setContentView(root);
+            scaled.set(sa);
+            cropped.set(sb);
+        });
+        long t0 = SystemClock.uptimeMillis();
+        while ((scaled.get() == null || !scaled.get().getHolder().getSurface().isValid()
+                || !cropped.get().getHolder().getSurface().isValid())
+                && SystemClock.uptimeMillis() - t0 < 5000) {
+            SystemClock.sleep(20);
+        }
+        List<Surface> outputs = Arrays.asList(scaled.get().getHolder().getSurface(),
+                cropped.get().getHolder().getSurface());
+        List<String> events = Collections.synchronizedList(new ArrayList<>());
+        CameraDevice device = open(manager, events);
+        CameraCaptureSession session = session(device, outputs, events, true);
+        CaptureRequest.Builder req = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+        for (Surface s : outputs) {
+            req.addTarget(s);
+        }
+        session.setRepeatingRequest(req.build(), null, null);
+        Thread.sleep(500);
+        log("selfie shown");
+        Thread.sleep(3000);
+        session.close();
+        device.close();
     }
 
     /** How fast {@code counter} counts over two seconds, per second. */
