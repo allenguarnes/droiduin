@@ -630,7 +630,7 @@ public class LineBreaker {
         if (greedy) {
             new Greedy(p, hyphenate).process();
         } else {
-            new Optimal(p).run();
+            Optimal.run(p);
         }
         if (!retry || p.lineCount >= AUTO_HEURISTICS_LINE_COUNT) {
             return;
@@ -644,7 +644,7 @@ public class LineBreaker {
         if (greedy) {
             new Greedy(p, hyphenate).process();
         } else {
-            new Optimal(p).run();
+            Optimal.run(p);
         }
         if (p.lineCount >= AUTO_HEURISTICS_LINE_COUNT) {
             p.lineCount = 0;
@@ -1045,7 +1045,16 @@ public class LineBreaker {
     private static final float SHRINKABILITY = (float) (1.0 / 3.0);
 
     private static final class Optimal {
-        final Paragraph p;
+        /**
+         * One breaker kept for the next paragraph, with the arrays it grew (as TextUtils keeps
+         * a char buffer): a list row's text is laid out per bind, each a paragraph.
+         */
+        private static final java.util.concurrent.atomic.AtomicReference<Optimal> sSpare =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        /** A breaker that grew past this many candidates is not kept. */
+        private static final int SPARE_CANDIDATES = 1024;
+
+        Paragraph p;
         // Candidates.
         int n;
         int[] offset = new int[16];
@@ -1059,8 +1068,31 @@ public class LineBreaker {
         float spaceWidth;
         float maxCharWidth;
 
-        Optimal(Paragraph p) {
-            this.p = p;
+        // computeBreaks' scratch.
+        float[] score = new float[16];
+        int[] prev = new int[16];
+        int[] lineNumber = new int[16];
+        int[] path = new int[8];
+
+        /** Breaks {@code p} into lines. */
+        static void run(Paragraph p) {
+            Optimal o = sSpare.getAndSet(null);
+            if (o == null) {
+                o = new Optimal();
+            }
+            o.p = p;
+            o.n = 0;
+            o.linePenalty = 0;
+            o.spaceWidth = 0;
+            o.maxCharWidth = 0;
+            try {
+                o.run();
+            } finally {
+                o.p = null;
+                if (o.offset.length <= SPARE_CANDIDATES) {
+                    sSpare.lazySet(o);
+                }
+            }
         }
 
         void push(int off, float pre, float post, float pen, int preSp, int postSp, int type,
@@ -1268,9 +1300,18 @@ public class LineBreaker {
             int active = 0;
             final float maxShrink = p.justified ? SHRINKABILITY * spaceWidth : 0.0f;
             final boolean balanced = p.strategy == BREAK_STRATEGY_BALANCED;
-            float[] score = new float[n];
-            int[] prev = new int[n];
-            int[] lineNumber = new int[n];
+            if (score.length < n) {
+                score = new float[offset.length];
+                prev = new int[offset.length];
+                lineNumber = new int[offset.length];
+            }
+            final float[] score = this.score;
+            final int[] prev = this.prev;
+            final int[] lineNumber = this.lineNumber;
+            // The first candidate (the paragraph's start) is never scored: as a new array's.
+            score[0] = 0;
+            prev[0] = 0;
+            lineNumber[0] = 0;
             final float deltaMax = maxCharWidth * 2;
             // "i" iterates through candidates for the end of the line.
             for (int i = 1; i < n; i++) {
@@ -1352,7 +1393,10 @@ public class LineBreaker {
             for (int i = n - 1; i > 0; i = prev[i]) {
                 count++;
             }
-            int[] path = new int[count];
+            if (path.length < count) {
+                path = new int[Math.max(count, path.length * 2)];
+            }
+            final int[] path = this.path;
             int k = count;
             for (int i = n - 1; i > 0; i = prev[i]) {
                 path[--k] = i;
