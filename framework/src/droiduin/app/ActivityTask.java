@@ -577,8 +577,18 @@ public final class ActivityTask {
                     }
                 }
             }
+            if (HostIntents.standsIn(intent.getComponent())) {
+                // What resolveActivity reported (Android's resolver, its Settings app), started
+                // by name: the intent's action and data decide, as in those activities.
+                intent.setComponent(null);
+            }
             List<ResolveInfo> found = n == 1 && DocumentPicker.overridesApp(intent) ? List.of()
                     : mPackageManager.queryOwn(intent, PackageManager.MATCH_DEFAULT_ONLY);
+            if (n == 1 && !droiduin.explore.Explorer.ENABLED
+                    && ApplicationPackageManager.ambiguous(found)) {
+                choose(caller, intent, found, requestCode);
+                return;
+            }
             if (!found.isEmpty()) {
                 infos[i] = found.get(0).activityInfo;
                 resolved[i] = intent.setComponent(new ComponentName(mPackageName,
@@ -714,6 +724,48 @@ public final class ActivityTask {
                 activate();
             }
         });
+    }
+
+    /**
+     * Android's resolver over {@code caller} for {@code intent}, which several of the app's
+     * activities ({@code found}, best first) take alike: Droiduin's dialog
+     * ({@link HostIntents#choose}) asks which, and the one picked starts as if named, for
+     * {@code caller}'s result. The caller pauses under the dialog, as under ResolverActivity;
+     * dismissed, it gets {@code RESULT_CANCELED}. ("Always" isn't offered: nothing remembers
+     * a preferred activity.)
+     */
+    private void choose(Activity caller, Intent intent, List<ResolveInfo> found,
+            int requestCode) {
+        String[] labels = new String[found.size()];
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        boolean twice = false;
+        for (int i = 0; i < labels.length; i++) {
+            CharSequence label = found.get(i).loadLabel(mPackageManager);
+            labels[i] = label != null ? label.toString() : found.get(i).activityInfo.name;
+            twice |= !seen.add(labels[i]);
+        }
+        if (twice) {
+            // Alike labels (the app's name): each with its activity's name under it.
+            for (int i = 0; i < labels.length; i++) {
+                String name = found.get(i).activityInfo.name;
+                labels[i] += "\n" + name.substring(name.lastIndexOf('.') + 1);
+            }
+        }
+        final Outside outside = startOutside(caller, -1, false);
+        Thread t = new Thread(() -> {
+            int picked = HostIntents.choose(intent.getAction(), labels);
+            outside.finish(() -> {
+                if (picked >= 0 && picked < labels.length) {
+                    start(caller, new Intent[] {new Intent(intent).setComponent(
+                            new ComponentName(mPackageName,
+                                    found.get(picked).activityInfo.name))}, requestCode);
+                } else if (requestCode >= 0 && caller != null) {
+                    deliverResult(caller, requestCode, Activity.RESULT_CANCELED, null);
+                }
+            });
+        }, "Resolver");
+        t.setDaemon(true);
+        t.start();
     }
 
     /**

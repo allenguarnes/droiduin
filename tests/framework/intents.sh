@@ -19,7 +19,9 @@
 #     fallback reaches the desktop opener (a stand-in script, `droiduin.xdg_open`, through
 #     the sandbox's host process). Then examplescheme://x, which its filters don't take (they
 #     take only examplescheme://own) but another desktop entry claims: it resolves to
-#     Android's chooser and reaches the opener. Then examplescheme://own, which reaches its
+#     Android's chooser and reaches the opener, also when the app starts that chooser by name
+#     (setComponent of what resolveActivity gave, as Business Calendar does). Then
+#     examplescheme://own, which reaches its
 #     own ViewActivity, never the opener. A VIEW of audio/ogg resolves to ViewActivity, whose
 #     filter has the type as a string resource. Then cctscheme links, which another installed app
 #     (com.example.other, build/other.apk) claims too, but whose filter takes only
@@ -39,6 +41,13 @@
 #     examplescheme link no app takes goes to the desktop's other program for the scheme
 #     (example-opener.desktop, whose Exec is the opener stand-in);
 #  6. `--view myscheme://quit` makes the app finish, and the process ends.
+#  7. Settings and Android's resolver: Calendar Storage's app details, started by the name
+#     resolveActivity gave (com.android.settings' InstalledAppDetails, as Business Calendar
+#     does), open the app's own page in the hub (it sees no such package), never throwing.
+#     Then, in a headless cage (tools/wl-inject), com.example.intents.PICK, which ViewActivity
+#     and ChoiceActivity both take: it resolves to Android's resolver, Droiduin's dialog asks
+#     which (through the sandbox's host process), and the second row picked with the keyboard
+#     starts ChoiceActivity.
 set -eu
 cd "$(dirname "$0")/../.."
 # Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
@@ -48,7 +57,7 @@ export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/intents/build.sh > /dev/null
-sh tests/build.sh -p droiduin
+sh tests/build.sh -p droiduin -p wl-inject
 
 work=$PWD/target/framework-tests/intents
 rm -rf "$work" && mkdir -p "$work"
@@ -111,7 +120,7 @@ ln -s "$PWD/target/framework" "$DROIDUIN_ROOT/system/framework"
 
 # --- 1. a launch intent --------------------------------------------------------------------
 timeout 120 "$droiduin" run -J-Ddroiduin.headless=1 "-J-Ddroiduin.xdg_open=$work/opener" \
-    "$pkg" --action VIEW \
+    -J-Ddroiduin.hub=hub "$pkg" --action VIEW \
     --data myscheme://x --extra s=hello > "$log" 2>&1 &
 app=$!
 wait_for "$log" '^D/Intents: View.onCreate'
@@ -187,6 +196,9 @@ wait_for "$log" '^D/Intents: open examplescheme://x started$'
 grep -qx 'D/Intents: open examplescheme://x resolves to android/com.android.internal.app.ResolverActivity' \
     "$log" || fail "examplescheme://x did not resolve to the chooser"
 wait_for "$opened" '^examplescheme://x$'
+later --component .MainActivity --extra open=examplescheme://y --extra explicit=1
+wait_for "$log" '^D/Intents: open examplescheme://y started$'
+wait_for "$opened" '^examplescheme://y$'
 later --component .MainActivity --extra open=examplescheme://own
 wait_for "$log" "^D/Intents: View.onCreate pid=$pid data=examplescheme://own "
 grep -qx 'D/Intents: open examplescheme://own resolves to com.example.intents/com.example.intents.ViewActivity' \
@@ -225,6 +237,7 @@ wait_for "$opened" "^$mine?c\$"
 grep -q "^D/Intents: View.onCreate pid=$pid data=$mine" "$log" && fail "$mine reached ViewActivity"
 [ "$(cat "$opened")" = "$web
 examplescheme://x
+examplescheme://y
 $theirs
 $mine
 $mine?c" ] || fail "the opener got: $(cat "$opened")"
@@ -260,14 +273,45 @@ echo "$out" | grep -qx "I/droiduin: examplescheme://x?from=desktop: no app opens
     fail "examplescheme from the desktop: $out"
 wait_for "$opened" '^examplescheme://x?from=desktop$'
 
+# --- 7a. settings by the resolved name (before the quit: the app runs) -----------------------
+later --component .MainActivity --extra settings=1
+wait_for "$log" '^D/Intents: settings started$'
+grep -qx 'D/Intents: settings resolves to com.android.settings/com.android.settings.applications.InstalledAppDetails' \
+    "$log" || fail "app details: $(grep '^D/Intents: settings' "$log")"
+grep -qx "I/HostIntents: Opening hub page app:$pkg with hub" "$log" ||
+    fail "app details did not open the app's page"
+
 # --- 6. quit -------------------------------------------------------------------------------
 later --view myscheme://quit
 wait "$app" || fail "app exited nonzero"
 app=
 # x, dyn1 (over Main), examplescheme://own (over the Main that dyn=remove created),
-# cctscheme://cct.com.example.intents (over another Main) and its link from the desktop (over
-# the Main the last open created; quit then reaches it through onNewIntent): never a second
-# process.
-[ "$(grep -c "^D/Intents: View.onCreate pid=$pid " "$log")" = 5 ] || fail "ViewActivity count"
+# cctscheme://cct.com.example.intents (over another Main), its link from the desktop (over
+# the Main the last open created) and quit (over the Main the settings run created): never a
+# second process.
+[ "$(grep -c "^D/Intents: View.onCreate pid=$pid " "$log")" = 6 ] || fail "ViewActivity count"
 grep -q 'AndroidRuntime' "$log" && fail "app crashed"
-echo "ok: intents (launch intent, forwarded intents, raise, file URI, dynamic shortcuts, links, links from the desktop)"
+
+# --- 7b. Android's resolver, in a headless cage ---------------------------------------------
+cat > "$work/steps" << 'STEPS'
+wait-log "^I/SystemDialog: showing .Intents: Complete action using. .*: Intents, Second choice$" 60000
+wait 600
+key Tab
+key Tab
+key Return
+wait-log "^D/Intents: Choice.onCreate" 60000
+close-window
+wait-exit 30000
+STEPS
+target/debug/wl-inject --size 480x800 --log "$work/pick.log" --script "$work/steps" -- \
+    "$droiduin" run -J-Ddroiduin.density=1 "$pkg" --component .MainActivity --extra pick=1 \
+    > "$work/wl-inject.log" 2>&1 || {
+    log=$work/pick.log
+    fail "resolver: wl-inject failed: $(cat "$work/wl-inject.log")"
+}
+grep -qx 'D/Intents: pick resolves to android/com.android.internal.app.ResolverActivity' \
+    "$work/pick.log" || fail "PICK did not resolve to the resolver"
+grep -qx 'D/Intents: Choice.onCreate action=com.example.intents.PICK' "$work/pick.log" ||
+    fail "ChoiceActivity did not start"
+! grep -q '^D/Intents: View.onCreate' "$work/pick.log" || fail "ViewActivity started too"
+echo "ok: intents (launch intent, forwarded intents, raise, file URI, dynamic shortcuts, links, links from the desktop, settings, resolver)"

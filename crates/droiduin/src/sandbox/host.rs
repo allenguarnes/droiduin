@@ -52,6 +52,9 @@
 //!     `no`; `credential-select <kind> (<package> <token>)...`: Credential Manager's selector
 //!     with the entries those enabled providers wrote (`crate::credential_selector`); answers
 //!     the picked provider's and entry's indexes, or nothing when cancelled;
+//!   - `choose-activity <action> <label>...`: Android's resolver for several of the app's
+//!     activities (`crate::consent::choose_activity`); answers the picked label's index, or
+//!     nothing when dismissed;
 //!   - `mpris-art <generation>`: the app's cached media artwork of that generation, encoded
 //!     again confined into the per-run dir, which the app can't write (`crate::mpris::host_art`);
 //!     answers its path, the one the desktop is given;
@@ -730,6 +733,12 @@ impl Host {
                     &providers,
                 )?;
                 Ok(picked.map_or_else(Vec::new, |(p, e)| vec![p.to_string(), e.to_string()]))
+            }
+            ["choose-activity", action, ref labels @ ..] => {
+                let labels: Vec<String> = labels.iter().map(|l| (*l).to_owned()).collect();
+                let picked =
+                    crate::consent::choose_activity(&self.prefix, &self.package, action, &labels)?;
+                Ok(picked.map_or_else(Vec::new, |i| vec![i.to_string()]))
             }
             ["system-view"] => Ok(Vec::new()),
             ["dialog-parent", handle] => {

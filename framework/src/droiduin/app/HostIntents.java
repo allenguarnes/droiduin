@@ -61,9 +61,13 @@ import android.util.Log;
  * {@code droiduin.hub} (the hub binary; default {@code <prefix>/bin/droiduin-hub}, else
  * {@code droiduin-hub} on {@code PATH}) and {@code droiduin.desktop_settings} (the desktop's
  * settings program, for the desktop {@code XDG_CURRENT_DESKTOP} names).
- * The package manager reports such intents but web links, and the document picker's
- * ({@link DocumentPicker}), as resolving to Android's chooser activity, so apps that check
- * {@code resolveActivity} before starting one keep the feature.
+ * The package manager reports settings intents as resolving to Android's Settings app
+ * ({@code com.android.settings}), and other such intents but web links, and the document
+ * picker's ({@link DocumentPicker}), as resolving to Android's chooser activity, so apps that
+ * check {@code resolveActivity} before starting one keep the feature. Apps that start the
+ * component they got ({@code setComponent(intent.resolveActivity(pm))}) reach the same place:
+ * those components stand for the intent itself ({@link #standsIn}). Android's chooser for
+ * several of the app's own activities is Droiduin's dialog ({@link #choose}).
  */
 public final class HostIntents {
     private static final String TAG = "HostIntents";
@@ -85,18 +89,64 @@ public final class HostIntents {
                 || !DocumentPicker.handles(target) && !TtsIntents.handles(target))) {
             return null;
         }
+        String action = intent.getAction();
+        if (action != null && action.startsWith(SETTINGS_PREFIX)) {
+            // Android's Settings app, as on a device; the app details page by its AOSP name.
+            return activity(SETTINGS_PACKAGE,
+                    action.equals(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                            ? SETTINGS_PACKAGE + ".applications.InstalledAppDetails"
+                            : SETTINGS_PACKAGE + ".Settings");
+        }
+        return resolver();
+    }
+
+    /** Android's {@code ResolverActivity}, which asks which activity takes an intent. */
+    static ResolveInfo resolver() {
+        return activity(RESOLVER.getPackageName(), RESOLVER.getClassName());
+    }
+
+    private static ResolveInfo activity(String packageName, String name) {
         ApplicationInfo app = new ApplicationInfo();
-        app.packageName = "android";
+        app.packageName = packageName;
         ActivityInfo info = new ActivityInfo();
         info.applicationInfo = app;
-        info.packageName = "android";
-        info.name = "com.android.internal.app.ResolverActivity";
+        info.packageName = packageName;
+        info.name = name;
         info.exported = true;
         ResolveInfo ri = new ResolveInfo();
         ri.activityInfo = info;
         ri.isDefault = true;
         return ri;
     }
+
+    private static final android.content.ComponentName RESOLVER =
+            new android.content.ComponentName("android",
+                    "com.android.internal.app.ResolverActivity");
+    private static final String SETTINGS_PACKAGE = "com.android.settings";
+
+    /**
+     * Whether {@code component} is one {@link #resolve} reports (Android's resolver or
+     * chooser, or its Settings app): started explicitly, as apps do with what
+     * {@code resolveActivity} returned, it stands for the intent's action and data, as those
+     * activities on Android read them.
+     */
+    static boolean standsIn(android.content.ComponentName component) {
+        return component != null && (component.equals(RESOLVER)
+                || component.getPackageName().equals(SETTINGS_PACKAGE)
+                || component.getPackageName().equals("android") && component.getClassName()
+                        .equals("com.android.internal.app.ChooserActivity"));
+    }
+
+    /**
+     * Android's resolver for several of the app's own activities that take an intent of
+     * {@code action}: Droiduin's dialog, outside the app (in the sandbox, its host process),
+     * one row per label. Blocks until the user answers: the label's index, -1 if dismissed.
+     */
+    static int choose(String action, String[] labels) {
+        return nativeChooseActivity(action, labels);
+    }
+
+    private static native int nativeChooseActivity(String action, String[] labels);
 
     /**
      * Hands {@code intent} to the host; false if the host handles no such intent.
@@ -117,7 +167,7 @@ public final class HostIntents {
             return true;
         }
         if (action != null && action.startsWith(SETTINGS_PREFIX)) {
-            openSettings(target);
+            openSettings(target, packageName);
             return true;
         }
         open(target.getData().toString());
@@ -180,7 +230,7 @@ public final class HostIntents {
             android.bluetooth.BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE);
 
     /** A settings intent: the hub page or desktop module it names, else nothing. */
-    private static void openSettings(Intent intent) {
+    private static void openSettings(Intent intent, String packageName) {
         String action = intent.getAction().substring(SETTINGS_PREFIX.length());
         if (action.equals("action.MANAGE_OVERLAY_PERMISSION")) {
             // Always granted (Settings.canDrawOverlays): nothing to show. The app gets
@@ -189,7 +239,7 @@ public final class HostIntents {
             Log.i(TAG, "Display over other apps is always allowed; nothing to open");
             return;
         }
-        String page = hubPage(action, intent);
+        String page = hubPage(action, intent, packageName);
         if (page != null) {
             openHub(page, intent.getAction());
             return;
@@ -219,8 +269,13 @@ public final class HostIntents {
         run(new String[] {"hub", page}, false, hub, "--page", page);
     }
 
-    /** The hub page for a settings action (without its prefix), or null. */
-    private static String hubPage(String action, Intent intent) {
+    /**
+     * The hub page for a settings action (without its prefix), or null. An app's page is for
+     * {@code packageName}, the app asking, when the intent names a package it doesn't see
+     * (Android's own, as Business Calendar's Calendar Storage): its page in the hub is where
+     * the user changes what the app may do.
+     */
+    private static String hubPage(String action, Intent intent, String packageName) {
         return switch (action) {
             case "APPLICATION_DETAILS_SETTINGS", "APP_NOTIFICATION_SETTINGS",
                     "CHANNEL_NOTIFICATION_SETTINGS", "APP_NOTIFICATION_BUBBLE_SETTINGS",
@@ -230,7 +285,7 @@ public final class HostIntents {
                     "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS", "REQUEST_SCHEDULE_EXACT_ALARM",
                     "MANAGE_APP_USE_FULL_SCREEN_INTENT" -> {
                 String pkg = packageOf(intent);
-                yield pkg != null ? "app:" + pkg : "apps";
+                yield pkg == null ? "apps" : "app:" + (sees(pkg, packageName) ? pkg : packageName);
             }
             case "APPLICATION_SETTINGS", "MANAGE_APPLICATIONS_SETTINGS",
                     "MANAGE_ALL_APPLICATIONS_SETTINGS", "MANAGE_DEFAULT_APPS_SETTINGS",
@@ -244,6 +299,19 @@ public final class HostIntents {
             case "CREDENTIAL_PROVIDER" -> "passwords";
             default -> null;
         };
+    }
+
+    /** Whether app {@code packageName} sees installed package {@code pkg} (or is it). */
+    private static boolean sees(String pkg, String packageName) {
+        if (pkg.equals(packageName)) {
+            return true;
+        }
+        android.app.Application app = android.app.ActivityThread.currentApplication();
+        try {
+            return app != null && app.getPackageManager().getPackageInfo(pkg, 0) != null;
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            return false;
+        }
     }
 
     /** The package an app settings intent is about: {@code package:} data or the extra. */

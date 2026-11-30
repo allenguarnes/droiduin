@@ -8,7 +8,9 @@
 //! the one apps fill with (`Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE`, which Android's
 //! Settings confirms), and an app's credential provider being enabled
 //! (`Settings.ACTION_CREDENTIAL_PROVIDER` with its package, which Android 14+'s Settings
-//! confirms); Credential Manager's selector uses the same dialog (`crate::credential_selector`).
+//! confirms); Credential Manager's selector uses the same dialog (`crate::credential_selector`),
+//! and so does Android's resolver, when several of the app's activities take an intent
+//! (`choose_activity`).
 //! A dialog process of
 //! its own draws them (`droiduin system-dialog`, `display::system_dialog`); the code here
 //! asks, then acts on the answer: it stores the grant in the prefix's `permissions.toml` (the
@@ -655,6 +657,39 @@ pub(crate) fn show(
         .parse::<usize>()
         .ok()
         .filter(|i| *i < options.len()))
+}
+
+/// Android's resolver ("Open with") for an intent of `action` that several of `package`'s
+/// own activities take: the dialog, one row per label (`title\nsubtitle` for two lines; the
+/// app's text, made safe as its label is); the index picked, `None` when dismissed. Not a
+/// consent: the app could pick itself, but Android asks the user in its own UI.
+pub(crate) fn choose_activity(
+    prefix: &Prefix,
+    package: &str,
+    action: &str,
+    labels: &[String],
+) -> io::Result<Option<usize>> {
+    // AOSP ResolverActivity's titles.
+    let what = match action {
+        "android.intent.action.VIEW" => "Open with",
+        "android.intent.action.EDIT" => "Edit with",
+        "android.intent.action.SEND" | "android.intent.action.SEND_MULTIPLE" => "Share with",
+        "android.intent.action.SENDTO" => "Send with",
+        _ => "Complete action using",
+    };
+    let options: Vec<String> = labels
+        .iter()
+        .map(|l| match l.split_once('\n') {
+            Some((title, sub)) => format!("{}\n{}", safe_label(title, "?"), safe_label(sub, "")),
+            None => safe_label(l, "?"),
+        })
+        .map(|o| o.trim_end_matches('\n').to_owned())
+        .collect();
+    if options.is_empty() {
+        return Ok(None);
+    }
+    let app = label(prefix, package);
+    show(&format!("{app}: {what}"), what, "", "", &options, None)
 }
 
 /// The label of installed `package`, else its name, as the dialogs show it

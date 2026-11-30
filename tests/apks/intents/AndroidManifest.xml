@@ -65,6 +65,18 @@
                 <data android:scheme="https" />
                 <data android:sspPattern="example.net/?show=*" />
             </intent-filter>
+            <!-- Taken by ChoiceActivity alike: Android's resolver asks which. -->
+            <intent-filter>
+                <action android:name="com.example.intents.PICK" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".ChoiceActivity" android:label="Second choice"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.example.intents.PICK" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
         <!-- Pinned shortcuts (tests/framework/pin.sh). -->
         <activity android:name=".PinActivity" android:launchMode="singleTop"

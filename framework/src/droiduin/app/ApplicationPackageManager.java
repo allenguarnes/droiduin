@@ -1312,11 +1312,27 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         throw new droiduin.NotImplemented("android.content.pm.PackageManager#removePermission(java.lang.String)");
     }
 
+    /**
+     * The best of the app's activities for an intent, as Android's {@code chooseBestActivity}:
+     * the first, else Android's resolver when the first two match alike (same priority and
+     * default category), so the user picks.
+     */
     @Override
     public android.content.pm.ResolveInfo resolveActivity(android.content.Intent p0, int p1) {
         java.util.List<android.content.pm.ResolveInfo> found =
                 DocumentPicker.overridesApp(p0) ? java.util.List.of() : queryOwn(p0, p1);
-        return !found.isEmpty() ? found.get(0) : HostIntents.resolve(p0, mPackageName);
+        return ambiguous(found) ? HostIntents.resolver()
+                : !found.isEmpty() ? found.get(0) : HostIntents.resolve(p0, mPackageName);
+    }
+
+    /**
+     * Whether the user picks among {@code found} (best first), as Android's
+     * {@code chooseBestActivity} decides: the first two have the same priority and both or
+     * neither have the default category.
+     */
+    static boolean ambiguous(java.util.List<android.content.pm.ResolveInfo> found) {
+        return found.size() > 1 && found.get(0).priority == found.get(1).priority
+                && found.get(0).isDefault == found.get(1).isDefault;
     }
 
     /**
