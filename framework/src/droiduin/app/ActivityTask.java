@@ -1287,6 +1287,7 @@ public final class ActivityTask {
             droiduin.graphics.FrameStats.mark(); // benchmarks: from here to the first frame
         }
         android.util.Log.i("ActivityTask", "Window shown: restarting the visible activities");
+        MemoryTrim.shown();
         int[] shown = visibility();
         for (int i = 0; i < mStack.size() - 1; i++) {
             if (shown[i] == FRONT) {
