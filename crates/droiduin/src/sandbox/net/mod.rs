@@ -51,6 +51,7 @@
 //! Specs: network_namespaces(7), seccomp_unotify(2), netdevice(7), rtnetlink(7).
 
 mod activity;
+mod bind;
 mod broker;
 mod connect;
 mod destination;

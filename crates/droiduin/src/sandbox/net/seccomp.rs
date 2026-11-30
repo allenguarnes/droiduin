@@ -13,6 +13,12 @@
 //! - `sendto()` with an address (a non-null `dest_addr`: an unconnected UDP socket reaches a
 //!   destination this way) goes to the broker, and so do `sendmsg()` and `sendmmsg()`, whose
 //!   addresses are in memory a filter can't read.
+//! - `bind()` goes to the broker ([`super::bind`]).
+//! - `setsockopt()` of a source route (`IP_OPTIONS`, `IPV6_RTHDR`, RFC 2292's
+//!   `IPV6_RTHDR`/`IPV6_PKTOPTIONS`: a packet would go to its first hop first, past the
+//!   destination check) or of `SO_REUSEPORT` (a share of a host service's traffic, to a
+//!   socket of the same user) fails with `EPERM`, as unprivileged source routes do on recent
+//!   kernels. Android apps rarely set either.
 //! - Sends with `MSG_FASTOPEN` (a TCP connection made by `sendto`/`sendmsg`, past
 //!   `connect()`) fail with `EOPNOTSUPP`, as where TCP Fast Open is off; `io_uring` (whose
 //!   operations no seccomp filter sees) fails with `ENOSYS`, as Android's app policy does.
@@ -59,7 +65,7 @@ use settings::firewall::{BlockRule, Transport};
 
 use super::{
     activity::Activity,
-    connect,
+    bind, connect,
     destination::Policy,
     dns::Resolver,
     host_local::{HostLocal, Listeners},
@@ -84,6 +90,10 @@ const X32: u32 = 0x4000_0000;
 
 // include/linux/socket.h
 const MSG_FASTOPEN: u32 = 0x2000_0000;
+// include/uapi/linux/in6.h
+const IPV6_2292PKTOPTIONS: u32 = 6;
+const IPV6_2292RTHDR: u32 = 5;
+const IPV6_RTHDR: u32 = 57;
 
 /// The netlink families an app may open (in its own namespace): routing (`getifaddrs`,
 /// Chromium's network watcher), uevents (udev monitors) and generic netlink.
@@ -254,6 +264,8 @@ fn filter(arch: u32, mode: Mode) -> Vec<libc::sock_filter> {
     p.jump(eq, libc::SYS_sendto as u32, L("sendto"), Next);
     p.jump(eq, libc::SYS_sendmmsg as u32, L("flags3"), Next);
     p.jump(eq, libc::SYS_sendmsg as u32, L("flags2"), Next);
+    p.jump(eq, libc::SYS_setsockopt as u32, L("setsockopt"), Next);
+    p.jump(eq, libc::SYS_bind as u32, brokered, Next);
     p.jump(eq, libc::SYS_io_uring_setup as u32, L("enosys"), Next);
     p.jump(eq, libc::SYS_io_uring_enter as u32, L("enosys"), Next);
     p.jump(
@@ -296,6 +308,29 @@ fn filter(arch: u32, mode: Mode) -> Vec<libc::sock_filter> {
     p.label("flags2");
     p.load(arg(2));
     p.jump(set, MSG_FASTOPEN, L("eopnotsupp"), brokered);
+    // setsockopt(fd, level, name, ..): source routes (IP_OPTIONS, IPV6_RTHDR, and the
+    // RFC 2292 forms, whose sticky options may hold one) and SO_REUSEPORT fail.
+    p.label("setsockopt");
+    p.load(arg(1));
+    p.jump(eq, libc::IPPROTO_IP as u32, L("sol_ip"), Next);
+    p.jump(eq, libc::IPPROTO_IPV6 as u32, L("sol_ipv6"), Next);
+    p.jump(eq, libc::SOL_SOCKET as u32, Next, L("allow"));
+    p.load(arg(2));
+    p.jump(eq, libc::SO_REUSEPORT as u32, L("eperm"), L("allow"));
+    p.label("sol_ip");
+    p.load(arg(2));
+    p.jump(eq, libc::IP_OPTIONS as u32, L("eperm"), L("allow"));
+    p.label("sol_ipv6");
+    p.load(arg(2));
+    let names = [IPV6_RTHDR, IPV6_2292RTHDR, IPV6_2292PKTOPTIONS];
+    for (i, name) in names.into_iter().enumerate() {
+        let no = if i == names.len() - 1 {
+            L("allow")
+        } else {
+            Next
+        };
+        p.jump(eq, name, L("eperm"), no);
+    }
     // ioctl(fd, request, ...): network device requests go to the broker.
     p.label("ioctl");
     p.load(arg(1));
@@ -312,6 +347,7 @@ fn filter(arch: u32, mode: Mode) -> Vec<libc::sock_filter> {
         ("notify", libc::SECCOMP_RET_USER_NOTIF),
         ("enosys", errno(libc::ENOSYS)),
         ("eacces", errno(libc::EACCES)),
+        ("eperm", errno(libc::EPERM)),
         ("eafnosupport", errno(libc::EAFNOSUPPORT)),
         ("eopnotsupp", errno(libc::EOPNOTSUPP)),
     ] {
@@ -386,6 +422,7 @@ pub(super) fn answer(listener: &OwnedFd, cx: &mut Context) -> io::Result<Option<
         libc::SYS_socket => socket(listener, &req, cx),
         libc::SYS_ioctl => ioctl(listener, &req, cx.sockets),
         libc::SYS_listen => listen(listener, &req, cx.listeners, cx.tunnel),
+        libc::SYS_bind => bind::bind(listener, &req),
         libc::SYS_connect | libc::SYS_sendto | libc::SYS_sendmsg | libc::SYS_sendmmsg => {
             let step = match req.data.nr as libc::c_long {
                 libc::SYS_connect => connect::connect(listener, &req, cx),
@@ -846,6 +883,26 @@ mod tests {
             errno(libc::EAFNOSUPPORT)
         );
         assert_eq!(syscall(libc::SYS_connect as u32, 3, 0), notify);
+        assert_eq!(syscall(libc::SYS_bind as u32, 3, 0), notify);
+        let sockopt = |level: i32, name: u32| {
+            run(
+                &p,
+                ARCH_X86_64,
+                libc::SYS_setsockopt as u32,
+                [3, level as u64, name as u64, 0],
+            )
+        };
+        let eperm = errno(libc::EPERM);
+        assert_eq!(sockopt(libc::IPPROTO_IP, libc::IP_OPTIONS as u32), eperm);
+        assert_eq!(sockopt(libc::IPPROTO_IPV6, IPV6_RTHDR), eperm);
+        assert_eq!(sockopt(libc::IPPROTO_IPV6, IPV6_2292RTHDR), eperm);
+        assert_eq!(sockopt(libc::IPPROTO_IPV6, IPV6_2292PKTOPTIONS), eperm);
+        assert_eq!(sockopt(libc::SOL_SOCKET, libc::SO_REUSEPORT as u32), eperm);
+        assert_eq!(sockopt(libc::SOL_SOCKET, libc::SO_REUSEADDR as u32), allow);
+        assert_eq!(sockopt(libc::IPPROTO_IP, libc::IP_TOS as u32), allow);
+        assert_eq!(sockopt(libc::IPPROTO_IPV6, libc::IPV6_V6ONLY as u32), allow);
+        assert_eq!(sockopt(libc::IPPROTO_TCP, libc::TCP_NODELAY as u32), allow);
+        assert_eq!(syscall(libc::SYS_listen as u32, 3, 0), notify);
         let fastopen = MSG_FASTOPEN as u64;
         let send = |nr: libc::c_long, args| run(&p, ARCH_X86_64, nr as u32, args);
         assert_eq!(
@@ -929,6 +986,14 @@ mod tests {
             );
             assert_eq!(call(libc::SYS_ioctl as u32, [3, 0x8912, 0, 0]), allow);
             assert_eq!(call(libc::SYS_sendmsg as u32, [3, 0, 0, 0]), allow);
+            assert_eq!(call(libc::SYS_bind as u32, [3, 0, 16, 0]), allow);
+            assert_eq!(
+                call(
+                    libc::SYS_setsockopt as u32,
+                    [3, 1, libc::SO_REUSEPORT as u64, 0]
+                ),
+                libc::SECCOMP_RET_ERRNO | libc::EPERM as u32
+            );
         }
     }
 }
