@@ -1054,12 +1054,18 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         if (android.print.PrintManager.available()) {
             names.add(FEATURE_PRINTING);
         }
+        for (String name : VulkanFeatures.NAMES) {
+            if (VulkanFeatures.version(name) >= 0) {
+                names.add(name);
+            }
+        }
         final android.content.pm.FeatureInfo[] out =
                 new android.content.pm.FeatureInfo[names.size()];
         int i = 0;
         for (String name : names) {
             out[i] = new android.content.pm.FeatureInfo();
-            out[i++].name = name;
+            out[i].name = name;
+            out[i++].version = Math.max(VulkanFeatures.version(name), 0);
         }
         return out;
     }
@@ -1135,7 +1141,8 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
      * ({@code android.hardware.camera2.impl.Cameras}), so they are always there; autofocus when
      * one of them focuses by itself. Printing comes and goes with the desktop's print portal
      * ({@code android.print.PrintManager#available}). No telephony, sensors or other
-     * hardware the framework can't serve, and no versioned features.
+     * hardware the framework can't serve. Versioned: Vulkan's, when a GPU presents to the
+     * app's display ({@link VulkanFeatures}).
      */
     private static final java.util.Set<String> FEATURES = java.util.Set.of(
             FEATURE_TOUCHSCREEN, FEATURE_FAKETOUCH, FEATURE_SCREEN_PORTRAIT,
@@ -1162,6 +1169,11 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         }
         if (p1 == 0 && FEATURE_PRINTING.equals(p0)) {
             return android.print.PrintManager.available();
+        }
+        int vulkan = VulkanFeatures.version(p0);
+        if (vulkan >= 0) {
+            // As PackageManagerService: reported at the version asked or a later one.
+            return p1 <= vulkan;
         }
         return p1 == 0 && FEATURES.contains(p0);
     }

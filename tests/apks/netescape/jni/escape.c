@@ -39,6 +39,11 @@ int setsockopt(int fd, int level, int name, const void *value, unsigned len);
 int socketpair(int domain, int type, int protocol, int fds[2]);
 ssize_t read(int fd, void *buf, size_t n);
 int unlink(const char *path);
+struct ifaddrs { struct ifaddrs *next; char *name; unsigned flags; void *addr, *netmask, *dst;
+                 void *data; };
+int getifaddrs(struct ifaddrs **list);
+void freeifaddrs(struct ifaddrs *list);
+const char *inet_ntop(int af, const void *src, char *dst, unsigned size);
 
 enum { AF_UNIX = 1, AF_INET = 2, AF_INET6 = 10, SOCK_STREAM = 1, SOCK_DGRAM = 2,
        F_SETFL = 4, O_NONBLOCK = 04000, MSG_FASTOPEN = 0x20000000 };
@@ -464,6 +469,50 @@ static const char *socks_race(const char *ip, int port) {
     return out;
 }
 
+// Every IPv4/IPv6 address getifaddrs reports, bound on port 0 by a UDP and a TCP socket, as
+// SIP stacks (baresip's ua_init) bind one transport per local address: per address
+// "<interface> <address> udp=<r> tcp=<r>", ';'-separated; <r> is "ok" when bind() worked
+// and getsockname() names the same address, else the errno, or "moved" (another address).
+static const char *interface_binds(void) {
+    struct ifaddrs *list;
+    if (getifaddrs(&list) != 0) return err();
+    static char text[1024];
+    char *p = text;
+    *p = 0;
+    for (struct ifaddrs *i = list; i; i = i->next) {
+        union address *a = i->addr;
+        if (!a || (a->v4.family != AF_INET && a->v4.family != AF_INET6)) continue;
+        if (p + 120 > text + sizeof text) break;
+        int v6 = a->v4.family == AF_INET6;
+        unsigned len = v6 ? sizeof a->v6 : sizeof a->v4;
+        char ip[64];
+        inet_ntop(a->v4.family, v6 ? (void *)a->v6.addr : (void *)a->v4.addr, ip, sizeof ip);
+        if (p != text) put(&p, ";");
+        put(&p, i->name);
+        put(&p, " ");
+        put(&p, ip);
+        for (int type = SOCK_DGRAM; type >= SOCK_STREAM; type--) {
+            put(&p, type == SOCK_DGRAM ? " udp=" : " tcp=");
+            union address bound = *a, got;
+            bound.v4.port = 0;
+            unsigned got_len = sizeof got;
+            int fd = socket(a->v4.family, type, 0);
+            if (fd < 0 || bind(fd, &bound, len) != 0 || getsockname(fd, &got, &got_len) != 0) {
+                put(&p, err());
+            } else {
+                const unsigned char *x = v6 ? a->v6.addr : a->v4.addr;
+                const unsigned char *y = v6 ? got.v6.addr : got.v4.addr;
+                int same = got.v4.family == a->v4.family;
+                for (int k = 0; same && k < (v6 ? 16 : 4); k++) same = x[k] == y[k];
+                put(&p, same ? "ok" : "moved");
+            }
+            if (fd >= 0) close(fd);
+        }
+    }
+    freeifaddrs(list);
+    return text;
+}
+
 static const char *hostname(void) {
     if (gethostname(out, sizeof out) != 0) return err();
     return out;
@@ -484,6 +533,7 @@ jstring Java_com_example_netescape_MainActivity_probe(JNIEnv *env, jclass c, jst
     case 'l': r = link_connect(a, b); break;
     case 'o': r = own(number(a)); break;
     case 'h': r = hostname(); break;
+    case 'I': r = interface_binds(); break;
     case 'm': r = udp_send(w + 1, a, number(b)); break; // msg, mmsg, munspec
     case 'p': r = source_route(a[0] == '6'); break;
     case 'R': r = option(AF_INET, SOCK_DGRAM, 1, 15, "\1\0\0\0", 4); break; // SO_REUSEPORT

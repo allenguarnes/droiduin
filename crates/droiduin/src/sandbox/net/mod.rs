@@ -8,7 +8,7 @@
 //!   is mounted fresh in it and its `class` and `devices` bound over the view's, so
 //!   `/sys/class/net` and the `net` dirs of devices show its links only.
 //! - In it, `wlan0` ([`link`]) mirrors the host's default-route link: the same addresses
-//!   (but link-local IPv6, which the kernel makes from the link's own MAC address) and index,
+//!   (link-local IPv6 ones too, unless made from the host's MAC address: [`link`]) and index,
 //!   its MTU, the MAC address Android 11+ shows apps (02:00:00:00:00:00), and default
 //!   routes. The [`broker`] keeps it current.
 //! - Each app process installs a seccomp filter ([`seccomp`]) whose notifications the

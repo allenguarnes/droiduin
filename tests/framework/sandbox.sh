@@ -39,6 +39,8 @@
 # - Full access: nothing hidden but su, no proxy;
 # - two prefixes running the app at once: each run keeps its own per-run dir and host
 #   process, so "open with" and host requests (a setting) of each reach its own prefix;
+# - the desktop session's variables (toolkit, compositor, overlay switches) never reach the
+#   app, sandboxed or not, and the host's implicit Vulkan layers are disabled in it;
 # - nothing names the host's user (an installed copy of the app, its Leaks probe): in a
 #   sandboxed run its environment, system properties (Android's user.home, user.name, user.dir
 #   and java.home), working directory, command line, mounts and memory map (read from Java and
@@ -215,11 +217,19 @@ grep -q 'sandboxed in' "$t/run-allow.log" || { echo "FAIL: no sandbox log line" 
 # What could name the host's user, from an installed copy (the APK's own path is the test's).
 target/debug/droiduin install --framework target/framework "$apk" > "$t/install.log" 2>&1 ||
     { echo "FAIL: install:" >&2; cat "$t/install.log" >&2; exit 1; }
-leak_run() { # leak_run <log>: the Leaks probe
-    target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 "$pkg" \
+leak_run() { # leak_run <log>: the Leaks probe, with a desktop session's variables set
+    env QT_QPA_PLATFORM=wayland HYPRLAND_INSTANCE_SIGNATURE=test KDE_FULL_SESSION=true \
+        XDG_SESSION_DESKTOP=test MANGOHUD=1 \
+        target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 "$pkg" \
         --component .MainActivity --extra leaks=1 > "$1" 2>&1 ||
         { echo "FAIL: leak probe exited nonzero:" >&2; cat "$1" >&2; fail=1; }
     grep -qx 'D/Leaks: done' "$1" || { echo "FAIL: leak probe did not finish" >&2; fail=1; }
+}
+session_env() { # session_env <log>: the session's variables stay out, the loader's filter is in
+    found=$(grep -E '^D/Leaks: env (QT_QPA_PLATFORM|HYPRLAND_INSTANCE_SIGNATURE|KDE_FULL_SESSION|XDG_SESSION_DESKTOP|MANGOHUD)=' "$1" || true)
+    [ -z "$found" ] || { echo "FAIL: the desktop session's variables reach the app:" >&2; echo "$found" >&2; fail=1; }
+    grep -qxF 'D/Leaks: env VK_LOADER_LAYERS_DISABLE=~implicit~' "$1" ||
+        { echo "FAIL: the host's implicit Vulkan layers are not disabled" >&2; fail=1; }
 }
 leaks() { # leaks <what> <lines>: fails for each of them that names the user
     for word in "/$user/" "/$user:" "$user:x:" "$real_home" "$HOME" "$root" "$PWD"; do
@@ -235,6 +245,7 @@ printf 'com.example.other\t1\t1\tOther\t/p/base.apk\t0\t\t10999\n' \
 printf '[app."com.example.other"]\ncamera = "allow"\n' >> "$root/data/system/permissions.toml"
 printf 'x\n' > "$root/data/system/permission_access.toml"
 leak_run "$t/run-leaks.log"
+session_env "$t/run-leaks.log"
 check "the app's data/system" "D/Leaks: system ls packages.list,permissions.toml,queryable
 D/Leaks: system package $pkg
 D/Leaks: system grants [app.\"$pkg\"]" "$(grep '^D/Leaks: system ' "$t/run-leaks.log")"
@@ -403,6 +414,7 @@ D/Sandbox: escape appdir classes.jar=0 components=0 new=0 host-cache=0" \
 
 # Unsandboxed, what can be cleaned without namespaces.
 DROIDUIN_NO_USERNS=1 leak_run "$t/run-leaks-host.log"
+session_env "$t/run-leaks-host.log"
 leaks unsandboxed "$(grep -e '^D/Leaks: env ' -e '^D/Leaks: cwd ' -e '^D/Leaks: prop user\.' \
     -e '^D/Leaks: [a-z]* /proc/self/m' "$t/run-leaks-host.log" |
     grep -v -e '^D/Leaks: env DROIDUIN_ROOT=' -e '^D/Leaks: env XDG_[A-Z]*_HOME=' \

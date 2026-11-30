@@ -179,8 +179,23 @@ final class OsServices {
     /**
      * Platform features a desktop lacks, as AOSP answers without them: no biometric hardware,
      * no fingerprint, print, content capture, translation or credential service, captioning
-     * off, no USB device; PrintedPdfDocument page geometry; a scroll capture target.
+     * off, no USB device, no Vulkan features headless; PrintedPdfDocument page geometry; a
+     * scroll capture target.
      */
+    /** Whether the Vulkan features are reported, by name and in the available list. */
+    static String vulkan(android.content.pm.PackageManager pm) {
+        int listed = 0;
+        for (android.content.pm.FeatureInfo f : pm.getSystemAvailableFeatures()) {
+            if (f.name != null && f.name.startsWith("android.hardware.vulkan.")) listed++;
+        }
+        return pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_VULKAN_HARDWARE_LEVEL)
+                + "," + pm.hasSystemFeature(
+                        android.content.pm.PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, 0x400003)
+                + "," + pm.hasSystemFeature(
+                        android.content.pm.PackageManager.FEATURE_VULKAN_HARDWARE_COMPUTE)
+                + "," + listed;
+    }
+
     static void absent(Context context) throws Exception {
         android.hardware.biometrics.BiometricManager bio =
                 context.getSystemService(android.hardware.biometrics.BiometricManager.class);
@@ -252,6 +267,7 @@ final class OsServices {
                 + android.net.sip.SipManager.newInstance(context)
                 + " identity=" + android.security.identity.IdentityCredentialStore
                         .getInstance(context)
+                + " vulkan=" + vulkan(context.getPackageManager())
                 + " scroll=" + target.getHint() + "," + target.getScrollBounds().width() + ","
                 + (target.getContainingView() == view));
     }

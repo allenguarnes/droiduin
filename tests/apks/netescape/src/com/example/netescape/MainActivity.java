@@ -105,6 +105,8 @@ public class MainActivity extends Activity {
         log("dns", ns.isEmpty() ? "none" : probe("udp", ns, "53"));
         ownServer();
         unixSendmsg();
+        // The app's own addresses (getifaddrs), bound by UDP and TCP sockets.
+        for (String bound : probe("I", "", "").split(";")) Log.d(TAG, "bind " + bound);
 
         // Socket kinds an app has no business with.
         String[][] sockets = {

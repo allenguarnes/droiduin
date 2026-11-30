@@ -65,8 +65,10 @@
 # motion coordinates and a key are checked, and an Escape the app leaves unhandled comes
 # back as Back, which finishes it. Last, its Vulkan variant (VulkanActivity,
 # jni/vulkan_app.c: VK_KHR_android_surface on Wayland) does the same on a GPU cage
-# (--renderer gles2); skipped without a render node, Vulkan headers, a GPU cage or a Vulkan
-# device that presents. Prints the load, AndroidBitmap and 1080p AHardwareBuffer lock timings.
+# (--renderer gles2), after logging the Vulkan features the device reports (level 0 or 1, the
+# API version as Android encodes it, compute), with an implicit Vulkan layer of the host's
+# (a manifest whose library doesn't exist) that the loader must leave out; skipped without a
+# render node, Vulkan headers, a GPU cage or a Vulkan device that presents. Prints the load, AndroidBitmap and 1080p AHardwareBuffer lock timings.
 set -eu
 # The exec-native lines expect the runtime started without one.
 unset LD_LIBRARY_PATH
@@ -320,12 +322,33 @@ elif ! ls /dev/dri/renderD* > /dev/null 2>&1; then
     vulkan_result="skip: NativeActivity on Vulkan (no render node)"
 else
     native_steps "wait-exit 30000" > "$root/vulkan-steps"
+    # An implicit layer of the host's (in the app's data dir, which the sandbox shows), whose
+    # library doesn't exist: the loader must leave it out, never try to load it.
+    layers=$root/data/data/com.example.ndk/files/layers
+    mkdir -p "$layers"
+    printf '{"file_format_version":"1.0.0","layer":{"name":"VK_LAYER_DROIDUIN_test_host",%s}}\n' \
+        '"type":"GLOBAL","library_path":"/nonexistent/libdroiduin_test_layer.so","api_version":"1.3.0","implementation_version":"1","description":"test","disable_environment":{"DISABLE_DROIDUIN_TEST_LAYER":"1"}' \
+        > "$layers/host.json"
     if target/debug/wl-inject --renderer gles2 --size 420x900 --log "$vulkan" \
-        --script "$root/vulkan-steps" -- env DROIDUIN_ROOT="$root" target/debug/droiduin run \
+        --script "$root/vulkan-steps" -- env DROIDUIN_ROOT="$root" \
+        VK_ADD_IMPLICIT_LAYER_PATH=/data/user/0/com.example.ndk/files/layers VK_LOADER_DEBUG=layer \
+        target/debug/droiduin run \
         --framework target/framework -J-Ddroiduin.density=1 -J-Dndk.vulkan=1 \
         tests/apks/ndk/build/ndk.apk; then
         check_native "$vulkan" "NativeActivity on Vulkan"
-        vulkan_result="ok: NativeActivity on Vulkan (GPU cage: $(sed -n 's/^I\/NativeSample: vulkan //p' "$vulkan"))"
+        if grep -q 'libdroiduin_test_layer' "$vulkan" ||
+            ! grep -qi 'Layer "VK_LAYER_DROIDUIN_test_host" forced disabled' "$vulkan"; then
+            echo "FAIL: NativeActivity on Vulkan: the host's implicit layer was not left out:" >&2
+            grep 'VK_LAYER_DROIDUIN_test_host\|libdroiduin_test_layer' "$vulkan" >&2 || true
+            exit 1
+        fi
+        grep -qE '^I/VulkanFeatures: level=[01] version=0x40[1-9a-f]000 compute=(0|-1) has=true,false$' \
+            "$vulkan" || {
+            echo "FAIL: NativeActivity on Vulkan: Vulkan features not reported as on Android:" >&2
+            grep '^I/VulkanFeatures' "$vulkan" >&2 || true
+            exit 1
+        }
+        vulkan_result="ok: NativeActivity on Vulkan (GPU cage: $(sed -n 's/^I\/NativeSample: vulkan //p' "$vulkan"); features $(sed -n 's/^I\/VulkanFeatures: //p' "$vulkan"))"
     elif grep -E '^I/droiduin: process .* exited with (129|13[0-9]|14[0-24-9]|1[5-9][0-9])$' "$vulkan" >&2; then
         echo "FAIL: NativeActivity on Vulkan: the app died by a signal; app log:" >&2
         grep -v '\[INFO\]' "$vulkan" >&2 || true
