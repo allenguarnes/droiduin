@@ -174,6 +174,7 @@ side() {
     step framework framework
     step prebuild-release cargo build -q --release -p droiduin
     step aarch64 sh tests/aarch64.sh
+    step bridge-fetch sh bridge/tests/fetch.sh
 }
 rust &
 rust_pid=$!

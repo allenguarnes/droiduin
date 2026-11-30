@@ -60,6 +60,7 @@
 //! A bridged process reserves tens of GB of address space, which makes a core dump take
 //! many seconds: its core size limit is set to 0 when the runtime starts.
 
+pub(crate) mod build;
 mod guest_elf;
 
 use std::{
@@ -108,7 +109,7 @@ const SYSTEM: [&str; 3] = ["bin/arm64", "lib64/arm64", "etc/ld.config.arm64.txt"
 
 /// Whether ARM translation is on: [`SWITCH`] when set, else the setting in `store` (read from
 /// the prefix when not given).
-fn switch_on(prefix: &Prefix, store: Option<&settings::Store>) -> bool {
+pub(crate) fn switch_on(prefix: &Prefix, store: Option<&settings::Store>) -> bool {
     match std::env::var_os(SWITCH).filter(|v| !v.is_empty()) {
         Some(v) => v != "0",
         None => match store {

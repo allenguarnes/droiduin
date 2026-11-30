@@ -1,5 +1,6 @@
-//! Installing the ARM translation component (`components/arm64-bridge`, what the source
-//! tree's `bridge/package.sh` makes) from its archive: a `.tar.zst` of one directory named
+//! Installing the arm64 bridge component (`components/arm64-bridge`, ARM translation: what
+//! the source tree's `bridge/package.sh` makes) from its archive, for the hub's Components page
+//! and `droiduin component build arm64-bridge`: a `.tar.zst` of one directory named
 //! after the version, holding the component's files and `SHA256SUMS`, their SHA-256 in
 //! `sha256sum`'s format. The archive is unpacked beside the installed versions, every file
 //! is checked against the list (none missing, none extra), and only then does the version
@@ -13,7 +14,7 @@ use std::{
     path::{Component as PathPart, Path, PathBuf},
 };
 
-use prefix::components::{Component, valid_version};
+use crate::components::{Component, valid_version};
 use sha2::{Digest as _, Sha256};
 
 /// The list of the component's files, in its directory.
@@ -180,8 +181,10 @@ mod tests {
     #[test]
     fn verifies_every_file_against_the_list() {
         // Under target/, never /tmp.
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("../../target/hub-tests/arm-{}", std::process::id()));
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/prefix-tests/arm-{}",
+            std::process::id()
+        ));
         _ = fs::remove_dir_all(&dir);
         let v = version(&dir);
         verify(&v).unwrap();

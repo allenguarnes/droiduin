@@ -9,7 +9,9 @@
 //! (`mime/packages/droiduin.xml`); a
 //! `droiduin-webview` (the WebView helper), `droiduin-speech` (the text-to-speech helper) and
 //! `droiduin-system` (the Binder broker between apps), which the runtime finds next to
-//! `droiduin`, go to `bin/`. A speech helper still running from the previous version serves on
+//! `droiduin`, go to `bin/`. The source tree's `bridge/` (beside `target/`) goes to
+//! `system/bridge/`, from which `component build arm64-bridge` builds ARM translation.
+//! A speech helper still running from the previous version serves on
 //! until it leaves when idle.
 //!
 //! For the user's own prefix (no `DROIDUIN_ROOT`) with a systemd user instance, the broker's
@@ -108,6 +110,13 @@ pub fn run(args: &[String]) -> Result<()> {
             "droiduin: {} not found (framework/fonts/build.sh): apps use the system fonts",
             fonts.display()
         );
+    }
+
+    // ARM translation's build scripts and sources (`component build arm64-bridge`), from the
+    // source tree this binary was built in (target/<profile>/droiduin).
+    let bridge = exe_dir.join("../../bridge");
+    if bridge.join("build.sh").is_file() && bridge.join("package.sh").is_file() {
+        installed.push(copy_dir(&bridge, &prefix.system_bridge())?);
     }
 
     for name in ["droiduin-webview", speech::connect::BINARY] {

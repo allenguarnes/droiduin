@@ -98,6 +98,7 @@ const USAGE: &str = "usage:
   droiduin calendar <package>
   droiduin calendar move [--framework <dir>] <package> private|shared
   droiduin clear-data <package>
+  droiduin component build arm64-bridge
   droiduin demo-window
   droiduin doctor [--fix] [--json]
   droiduin exec [--vm <libjvm.so>] [-J<vm-option>]... <main-class> [args...]
@@ -136,6 +137,11 @@ calendar prints how many calendars and events of an app are in the shared calend
 calendar move moves its calendars, with their events, into the other one, stopping the app
 first.
 
+component build arm64-bridge builds ARM translation's component on this computer (a few
+minutes; it downloads pinned sources the first time) and installs it, as the hub's Components
+page does. It first checks for the programs the build needs (clang, LLVM's tools, make,
+Python 3, zstd, git, curl, patch) and names the packages that have the missing ones.
+
 microg device-check turns microG's Google device check on or off, or prints which it is: on,
 microG downloads and runs Google's device-checking code (DroidGuard, SafetyNet) and registers
 this computer with Google as a device (check-in). microG makes the change itself (its setup
@@ -145,8 +151,9 @@ pinned-shortcuts lists the shortcuts of an app the user added to the app menu (i
 icon name, tab-separated; one per line), or removes one.
 
 doctor checks the installation: the system (x86_64 Linux, a Wayland session, JDK 25 or
-newer), the prefix and its framework, optional pieces (FFmpeg, FDK AAC, PipeWire, the sandbox,
-the desktop keyring), the hub, the components and the installed apps. It changes nothing;
+newer), the prefix and its framework, optional pieces (FFmpeg, FDK AAC, PipeWire, libpulse,
+the sandbox, the desktop keyring), the hub, the components (and ARM translation turned on
+without its component) and the installed apps. It changes nothing;
 --fix also repairs what Droiduin can rebuild by itself (desktop entries, stale caches,
 missing prefix folders, the broker's systemd units), then checks again. It never
 deletes app data, installs or downloads anything, or stops apps. --json prints the result as
@@ -186,7 +193,8 @@ setup installs this binary to <prefix>/bin and the framework (framework.jar,
 framework-res.apk, fonts/) to <prefix>/system/framework, which run and install use without
 --framework. The framework comes from --framework <dir>, else ../framework beside this
 binary (target/framework for a cargo build). A droiduin-hub beside this binary is installed
-too, with a desktop entry.";
+too, with a desktop entry, and the source tree's bridge/ (ARM translation's build) to
+<prefix>/system/bridge.";
 
 include!(concat!(env!("OUT_DIR"), "/version.rs"));
 
@@ -208,6 +216,7 @@ fn main() {
         // Internal: `install` and `aot-cache` run helpers through it.
         Some("confine") => sandbox::confine::run(&args[1..]),
         Some("clear-data") => install::clear_data(&args[1..]),
+        Some("component") => arm64_bridge::build::run(&args[1..]),
         Some("demo-window") => display::demo::run(&args[1..]),
         // Internal: the framework runs it when the app's shortcuts change.
         Some("desktop-entry") => install::desktop_entry(&args[1..]),
