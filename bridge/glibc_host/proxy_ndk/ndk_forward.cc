@@ -22,8 +22,7 @@
 // everything else they bind through the resolver themselves. Functions the host process does not
 // have abort with their name when called.
 
-#include <cstdio>
-#include <cstdlib>
+#include <android/log.h>
 
 #include "berberis/proxy_loader/proxy_library_builder.h"
 
@@ -50,13 +49,15 @@ __attribute__((visibility("hidden"))) extern const unsigned droiduin_ndk_count;
 __attribute__((visibility("hidden"))) extern const Variable droiduin_ndk_variables[];
 __attribute__((visibility("hidden"))) extern const unsigned droiduin_ndk_variable_count;
 
-// Where a function the host process does not have lands (ndk_forward.S).
+// Where a function the host process does not have lands (ndk_forward.S): a fatal message in
+// the process log (the runtime's liblog, whose logger the JNI bridge sets), not on descriptor 2,
+// which apps may point elsewhere.
 __attribute__((visibility("hidden"), noreturn)) void droiduin_ndk_missing(unsigned index) {
-  fprintf(stderr,
-          "arm64 bridge: %s: %s is not available\n",
-          droiduin_ndk_entries[index].library,
-          droiduin_ndk_entries[index].name);
-  abort();
+  __android_log_assert(nullptr,
+                       "arm64 bridge",
+                       "%s: %s is not available",
+                       droiduin_ndk_entries[index].library,
+                       droiduin_ndk_entries[index].name);
 }
 
 }  // extern "C"
