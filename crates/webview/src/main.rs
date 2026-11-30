@@ -289,9 +289,12 @@ unsafe extern "C" fn on_before_command_line_processing(
             // `navigator.credentials.get({identity})` could wait forever. Audio in this
             // process (see the module docs); video capture in its own, where `capture` puts
             // the camera file (in this process its switch would fake the microphone too).
+            // No spare renderer kept ready for the next site, as in Android's WebView: it
+            // cost ~22 MB PSS all along for a saving only on navigations to a new site.
             (
                 "disable-features",
-                "FedCm,AudioServiceOutOfProcess,RunVideoCaptureServiceInBrowserProcess",
+                "FedCm,AudioServiceOutOfProcess,RunVideoCaptureServiceInBrowserProcess,\
+                 SpareRendererForSitePerProcess",
             ),
             // The network service in this process, as in Android's WebView: on Linux its
             // own process is unsandboxed anyway (`--service-sandbox-type=none`), so it
