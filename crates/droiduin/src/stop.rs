@@ -6,7 +6,8 @@
 //! does not answer or the app is still there after [`WAIT`], the `run` process at the top
 //! of the app's process tree is killed (`prefix::instance::holder`), which takes the rest
 //! with it (a sandbox's PID namespace ends with its init; the processes of an unsandboxed app
-//! die with their supervisor). A stopped app counts as stopped in the hub, not crashed.
+//! die with their supervisor). A stopped app counts as stopped in the hub, not crashed. Its
+//! alarms and `PendingIntent` records go too, also when it doesn't run ([`force_stop`]).
 
 use std::{
     os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd},
@@ -35,11 +36,30 @@ pub fn run(args: &[String]) -> Result<()> {
     if !manifest::is_valid_package(package) {
         return Err(format!("{package}: not a package name").into());
     }
-    let prefix = Prefix::from_env()?;
+    match force_stop(&Prefix::from_env()?, package)? {
+        Some(how) => println!("{package} {how}"),
+        None => println!("{package} is not running"),
+    }
+    Ok(())
+}
+
+/// Force stops `package` of `prefix`, as Android's: ends the app if it runs (how it went,
+/// `None` when it didn't run), then its alarms and `PendingIntent` records go, which the
+/// broker keeps also while the app doesn't run (`broker::force_stopped`). Also for an
+/// uninstall and for clearing the app's data, which force stop the app on Android too.
+pub(crate) fn force_stop(prefix: &Prefix, package: &str) -> Result<Option<&'static str>> {
+    let ended = end(prefix, package)?;
+    if let Err(e) = crate::broker::force_stopped(prefix, package) {
+        eprintln!("droiduin: warning: {package}'s alarms may stay: {e}");
+    }
+    Ok(ended)
+}
+
+/// Ends the app's processes (see the module doc): how, `None` when it doesn't run.
+fn end(prefix: &Prefix, package: &str) -> Result<Option<&'static str>> {
     let dir = prefix.data_dir(package);
     if !instance::running(&dir, APP_INSTANCE) {
-        println!("{package} is not running");
-        return Ok(());
+        return Ok(None);
     }
     // Who to kill if the request goes unanswered, read while it surely still runs.
     let holder = instance::holder(&dir, APP_INSTANCE);
@@ -51,8 +71,7 @@ pub fn run(args: &[String]) -> Result<()> {
     match instance::send(&dir, APP_INSTANCE, &message, ANSWER) {
         Ok(reply) if reply == "stopping" => {
             if gone(&dir, wait, holder) {
-                println!("{package} stopped");
-                return Ok(());
+                return Ok(Some("stopped"));
             }
             eprintln!("droiduin: {package} is still running; killing it");
         }
@@ -61,8 +80,7 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     let Some(pid) = holder.or_else(|| instance::holder(&dir, APP_INSTANCE)) else {
         if gone(&dir, Duration::ZERO, None) {
-            println!("{package} stopped");
-            return Ok(());
+            return Ok(Some("stopped"));
         }
         return Err(format!("{package}: its process is not found").into());
     };
@@ -70,8 +88,7 @@ pub fn run(args: &[String]) -> Result<()> {
     // open, so not a reused pid).
     unsafe { libc::kill(pid, libc::SIGKILL) };
     if gone(&dir, KILLED_WAIT, Some(pid)) {
-        println!("{package} stopped (killed)");
-        Ok(())
+        Ok(Some("stopped (killed)"))
     } else {
         Err(format!("{package} is still running").into())
     }

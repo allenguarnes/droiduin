@@ -3,8 +3,8 @@
 //! Full access, see `sandbox`), its language (`language`), the web links it opens
 //! (`open_by_default`), its links, kept files and folders, and its data, then a collapsed
 //! Advanced section (its memory limit, `settings::heap`). Actions run the `droiduin` CLI
-//! (launch, uninstall, install, verify-links) or clear an app's data; their progress shows
-//! in an output card. The list reloads when `packages.list` changes.
+//! (launch, uninstall, install, verify-links, clear-data); their progress shows in an output
+//! card. The list reloads when `packages.list` changes.
 //!
 //! Each app shows whether it runs (`running`): its Launch button reads "Launching…" until
 //! its window is up, then "Show" (a launch of a running app brings it forward); a badge on its
@@ -632,11 +632,9 @@ impl AppsPage {
             return;
         }
         let this = cx.entity();
-        let (prefix, name) = (self.prefix.clone(), p.name.clone());
-        let label = p.label.clone();
+        let (name, label) = (p.name.clone(), p.label.clone());
         window.open_alert_dialog(cx, move |alert, _, _| {
-            let (this, prefix, name) = (this.clone(), prefix.clone(), name.clone());
-            let label = label.clone();
+            let (this, name, label) = (this.clone(), name.clone(), label.clone());
             alert
                 .title(format!("Clear {label}'s data?"))
                 .description(
@@ -646,30 +644,10 @@ impl AppsPage {
                 .ok_text("Clear data")
                 .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, _, cx| {
-                    let dir = prefix.data_dir(&name);
-                    let result = prefix.clear_data(&name).and_then(|()| {
-                        settings::reset_app(&settings::permissions_path(&prefix.root), &name)
-                    });
-                    eprintln!("hub: cleared {}: {result:?}", dir.display());
-                    this.update(cx, |p, cx| {
-                        p.output = Some(match result {
-                            Ok(()) => Output {
-                                title: format!("Cleared {label}'s data.").into(),
-                                outcome: Outcome::Done,
-                                status: None,
-                                log: Vec::new(),
-                                opens: None,
-                            },
-                            Err(e) => Output {
-                                title: format!("Couldn't clear {label}'s data: {e}").into(),
-                                outcome: Outcome::Failed,
-                                status: None,
-                                log: Vec::new(),
-                                opens: None,
-                            },
-                        });
-                        cx.notify();
-                    });
+                    // Through the CLI, which force stops the app first as Android does.
+                    let title = format!("Clearing {label}'s data…");
+                    let args = vec!["clear-data".to_owned(), name.clone()];
+                    this.update(cx, |p, cx| p.run_cli(title, args, cx));
                     true
                 })
         });

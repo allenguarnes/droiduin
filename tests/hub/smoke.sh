@@ -10,8 +10,9 @@
 # turns off "follow host" for the accent color and switches night mode, checking
 # the log, the window background (neutral white, then the accent's tint of the dark one)
 # and settings.toml, turns Full logs for all apps on and
-# off again on the Developer page, then visits every page (Networking last: its sections
-# then show under it in the sidebar, moving the items below).
+# off again on the Developer page and turns Background caching on there, then visits every
+# page (Networking last: its sections then show under it in the sidebar, moving the items
+# below).
 # Run 2: `droiduin-hub --install` installs tests/apks/hello once its install prompt's
 # Install is clicked (the path the file chooser takes once a file is picked; the portal
 # chooser itself can't run here).
@@ -165,7 +166,7 @@ run_hub() {
 # Appearance click then follows the page switch with no wait on purpose. On
 # Appearance, the theme's Light and Dark are at (934,158) and (982,158), the
 # accent's "Match desktop" switch at (883,243). On Developer, scrolled to its end, the
-# Full logs switch is at (989,611).
+# Full logs switch is at (989,611), the Background caching switch at (989,186).
 cat > "$root/ui.steps" << EOF
 wait-log "^hub: first frame" 20000
 wait 300
@@ -200,6 +201,8 @@ wait 700
 screenshot $root/developer.png
 click 989 611
 wait-log "^hub: full logs for all apps until None"
+click 989 186
+wait-log "^hub: background caching = true"
 click 62 506
 wait-log "^hub: page About"
 screenshot $root/about.png
@@ -210,7 +213,7 @@ screenshot $root/networking.png
 EOF
 run_hub ui
 settings=$root/prefix/data/system/settings.toml
-for line in 'night_mode = "dark"' 'accent = "#4285F4"'; do
+for line in 'night_mode = "dark"' 'accent = "#4285F4"' 'background_caching = "on"'; do
     grep -qF "$line" "$settings" || { echo "FAIL: settings.toml lacks $line" >&2; exit 1; }
 done
 ! grep -q full_logs_until "$settings" || { echo "FAIL: full logs still on" >&2; exit 1; }

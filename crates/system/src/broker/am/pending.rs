@@ -35,7 +35,7 @@ use super::{
     Caller, Held, Outgoing, Payload, RESULT_DENIED, RESULT_FAILED, RESULT_NOT_FOUND, RESULT_OK,
     SCHEDULE_SEND_PENDING,
     parcel::{Reader, Writer},
-    read_intent, write_intent,
+    read_intent, write_intent, write_intent_parcel,
 };
 use crate::broker::{Broker, HANDLES_MAX, Id, Node, Refusal};
 
@@ -54,6 +54,8 @@ const FILL_IN_MASK: u32 = 0x1ff;
 /// `Intent.FLAG_GRANT_*_URI_PERMISSION` (read, write, persistable, prefix): a send's
 /// `flagsMask` doesn't change them.
 const GRANT_FLAGS: u32 = 0x1 | 0x2 | 0x40 | 0x80;
+/// `Intent.EXTRA_ALARM_COUNT`.
+const EXTRA_ALARM_COUNT: &str = "android.intent.extra.ALARM_COUNT";
 /// Most records one creator uid has (Android caps them too).
 const RECORDS_MAX: usize = 4096;
 /// Most intents in one record (`getActivities`).
@@ -313,16 +315,26 @@ impl Broker {
         ))
     }
 
-    /// Fires record `id` for `sender` as the alarm manager does: no fill-in, result or
-    /// permission. The status (`RESULT_FAILED`: canceled).
-    pub(super) fn am_pending_fire(&mut self, sender: &Caller, id: Id) -> i32 {
+    /// Fires record `id` for `sender` as the alarm manager does, the alarm's delivery `count`
+    /// in a fill-in's `Intent.EXTRA_ALARM_COUNT` (AOSP `deliverLocked`; like any fill-in, an
+    /// immutable record doesn't take it); no result or permission. The status
+    /// (`RESULT_FAILED`: canceled).
+    pub(super) fn am_pending_fire(&mut self, sender: &Caller, id: Id, count: i32) -> i32 {
         let Some(x) = self.am.pending.get(id).filter(|x| !x.canceled) else {
             return RESULT_FAILED;
         };
         let (intent, range) = x.intents[x.intents.len() - 1].clone();
-        let Some(payload) = self.am_pending_copy(id, &intent, range, false) else {
+        let fill = x.flags & FLAG_IMMUTABLE == 0;
+        let Some(mut payload) = self.am_pending_copy(id, &intent, range, fill) else {
             return RESULT_FAILED;
         };
+        if fill {
+            // An empty intent but for the extra: the summary's merge changes nothing.
+            let mut w = Writer::new();
+            write_intent_parcel(&mut w, &Intent::default());
+            w.int_bundle(&[(EXTRA_ALARM_COUNT, count)]);
+            payload.data.extend_from_slice(&w.data);
+        }
         self.am_pending_dispatch(sender, id, (intent, payload), None, (&|_| None, -1))
     }
 
@@ -499,6 +511,21 @@ impl Broker {
         let payload = std::mem::replace(&mut x.payload, empty());
         self.am_release(payload);
         self.am_alarms_remove(|a| a.record == id);
+    }
+
+    /// Cancels every record `package` created (a force stop or uninstall: AOSP's
+    /// `removePendingIntentsForPackage`).
+    pub(super) fn am_pending_cancel_package(&mut self, package: &str) {
+        let ids: Vec<Id> = self
+            .am
+            .pending
+            .iter()
+            .filter(|(_, x)| !x.canceled && x.creator == package)
+            .map(|(id, _)| id)
+            .collect();
+        for id in ids {
+            self.am_pending_cancel_record(id);
+        }
     }
 
     /// Record `id`'s token was freed: nothing holds it any more.

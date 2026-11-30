@@ -10,7 +10,9 @@
 //! Identity is the record's, as Android's (`PendingIntent.equals`): setting an alarm for a
 //! record replaces its alarm, and an equal `PendingIntent` made again in a later process
 //! finds the same record, so it cancels the alarm a process before it set. Canceling the
-//! record drops its alarms. An app cancels only alarms it set.
+//! record drops its alarms. An app cancels only alarms it set. A force stop, an uninstall or
+//! clearing an app's data drops its alarms ([`FORCE_STOP`](system::am::FORCE_STOP), as
+//! AlarmManagerService's `PACKAGE_RESTARTED` and `PACKAGE_REMOVED`).
 //!
 //! Clocks: `RTC`/`RTC_WAKEUP` alarms are wall-clock times, `ELAPSED_REALTIME(_WAKEUP)` ones are
 //! `SystemClock.elapsedRealtime()`, which the framework reads from `CLOCK_MONOTONIC`. Each clock
@@ -18,8 +20,9 @@
 //! with an absolute time: no polling, and a wall-clock alarm due during suspend fires on resume
 //! (the wall-clock timer also wakes when the clock is set, and is set again). Nothing wakes the
 //! machine (`_WAKEUP` is the same as without). Every alarm is exact; windows and idle allowances
-//! don't matter. A repeating alarm's missed periods collapse into one delivery, as on Android;
-//! intervals are at least [`MIN_INTERVAL`].
+//! don't matter. A repeating alarm's missed periods collapse into one delivery, as on Android, whose
+//! `Intent.EXTRA_ALARM_COUNT` counts them (1 for an alarm on time); intervals are at least
+//! [`MIN_INTERVAL`].
 //!
 //! Lifetime: the broker stays while alarms are set ([`Am::waiting`](super::Am::waiting)). Alarms
 //! live in memory and end with the broker, as Android's end with a reboot; apps set them again
@@ -106,6 +109,13 @@ pub(crate) struct Alarms {
     list: Vec<Alarm>,
     /// Per [`Clock`], made on first use.
     timers: [Option<OwnedFd>; 2],
+}
+
+impl Alarm {
+    /// The package that set it.
+    pub fn setter_package(&self) -> &str {
+        &self.setter.package
+    }
 }
 
 impl Alarms {
@@ -252,10 +262,15 @@ impl Broker {
             if crate::verbose() {
                 eprintln!("I/droiduin-system: an alarm of {} fires", a.setter.package);
             }
-            let sent = self.am_pending_fire(&a.setter, a.record) == RESULT_OK;
+            let now = now[a.clock as usize];
+            let missed = match a.interval {
+                0 => 0,
+                interval => (now - a.trigger) / interval,
+            };
+            let count = i32::try_from(1 + missed).unwrap_or(i32::MAX);
+            let sent = self.am_pending_fire(&a.setter, a.record, count) == RESULT_OK;
             if sent && a.interval > 0 && self.am_pending_live(a.record).is_some() {
-                let now = now[a.clock as usize];
-                a.trigger += ((now - a.trigger) / a.interval + 1) * a.interval;
+                a.trigger += (missed + 1) * a.interval;
                 self.am.alarms.list.push(a);
             } else {
                 self.am_alarm_release(a);

@@ -65,6 +65,10 @@ pub const NEXT_ALARM_CLOCK: u32 = 47;
 /// boot-completed`): `LOCKED_BOOT_COMPLETED` and `BOOT_COMPLETED` go to the apps that receive
 /// them; the status.
 pub const BOOT_COMPLETED: u32 = 48;
+/// `FORCE_STOP(package)`: the package was force stopped, uninstalled or its data cleared (the
+/// system's alone, `droiduin stop`, `uninstall` and `clear-data`): its alarms and
+/// `PendingIntent` records go, as Android's; the status.
+pub const FORCE_STOP: u32 = 49;
 
 /// Android's isolated uids (`Process.FIRST_ISOLATED_UID`..`LAST_ISOLATED_UID`, user 0): the
 /// broker gives one to each isolated service process it starts.

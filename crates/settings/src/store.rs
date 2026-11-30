@@ -474,7 +474,7 @@ impl Store {
             .filter(|f| *f > 0.0)
     }
 
-    fn set_or_remove(&mut self, (ns, key): (Namespace, &str), value: Option<String>) {
+    pub(crate) fn set_or_remove(&mut self, (ns, key): (Namespace, &str), value: Option<String>) {
         match value {
             Some(v) => self.set(ns, key, v),
             None => {

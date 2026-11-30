@@ -30,13 +30,19 @@ import java.io.IOException;
  * again: the broker that asks is not the one it knew (that one ended, and this process did
  * not reach its successor). An attached process does not end with its last activity: once
  * nothing needs it for its idle time, it asks the broker to detach, which refuses while
- * work for it is under way, and exits; the broker starts it again for later work. The idle
- * time is none for an isolated process, {@link #IDLE_MS} for the main process and
- * {@link #EMPTY_MS} for the others, which
- * hold the services other apps bind again and again (a push service bound every few seconds
- * was started ten times in 150 s with the short time); tests shorten the latter
- * ({@code Settings.Global "activity_manager_constants"} {@code max_empty_time_millis}, the
- * name of AOSP's limit for an empty process). What needs
+ * work for it is under way. The idle time is none for an isolated process, {@link #IDLE_MS}
+ * for the main process and {@link #EMPTY_MS} for the others, which hold the services other
+ * apps bind again and again (a push service bound every few seconds was started ten times in
+ * 150 s with the short time); tests shorten the latter ({@code Settings.Global
+ * "activity_manager_constants"} {@code max_empty_time_millis}, the name of AOSP's limit for
+ * an empty process). The process then exits, and the broker starts it again for later work;
+ * or, with background caching on (off by default), the broker keeps it as a cached process,
+ * as Android keeps the processes nothing needs in its LRU list, so the next broadcast,
+ * provider request or bind finds it warm; when the broker evicts it (the cache is full, it
+ * was cached for its time, or memory is low) it asks again and exits. A process that showed
+ * an activity task is never cached once the task ended: closing an app's last window is
+ * removing its task on Android, which kills the app's processes.
+ * What needs
  * it, as Android's process importance counts it: an activity task, a foreground service, a
  * binding from another app or another of the app's processes, a provider of it another app
  * or process holds (the broker counts those, and says when the last one goes), a receiver or
@@ -76,9 +82,9 @@ import java.io.IOException;
  */
 public final class AppThread extends Binder {
     private static final String TAG = "AppThread";
-    /** How long the main process with nothing running stays (Android keeps it cached longer). */
+    /** How long the main process with nothing running waits before it asks to detach. */
     private static final long IDLE_MS = 3000;
-    /** How long another process with nothing running stays. */
+    /** How long another process with nothing running waits. */
     private static final long EMPTY_MS = 30_000;
     /** AOSP ActivityManagerConstants.DEFAULT_BACKGROUND_SETTLE_TIME. */
     private static final long BACKGROUND_SETTLE_MS = 60_000;
@@ -97,6 +103,8 @@ public final class AppThread extends Binder {
     private static long sBackgroundSince;
     /** The in-use state last written to the state file; null: none written (sLock). */
     private static Boolean sStateWritten;
+    /** An activity task ran in this process: it isn't cached (see the class doc; sLock). */
+    private static boolean sHadTask;
     /** The broker counts this process as idle (see the class doc); written on the main thread. */
     private static volatile boolean sIdleReported;
 
@@ -182,6 +190,7 @@ public final class AppThread extends Binder {
         boolean orphaned;
         boolean write;
         synchronized (sLock) {
+            sHadTask |= ActivityTask.isRunning();
             orphaned = sOrphaned;
             t = sAttached || orphaned ? sInstance : null;
             write = sStateWritten == null || sStateWritten != inUse;
@@ -290,7 +299,7 @@ public final class AppThread extends Binder {
         if (sIdleReported && !nothingRuns()) {
             sIdleReported = false;
             Parcel p = Parcel.obtain();
-            p.writeInt(0);
+            p.writeInt(AmClient.DETACH_BUSY);
             AmClient.post(AmClient.DETACH, p);
         }
     }
@@ -328,15 +337,37 @@ public final class AppThread extends Binder {
             Looper.getMainLooper().quitSafely();
             return;
         }
+        boolean hadTask;
+        synchronized (sLock) {
+            hadTask = sHadTask;
+        }
+        detach(hadTask ? AmClient.DETACH_EXIT : AmClient.DETACH_IDLE);
+    }
+
+    /** Main thread: the broker evicted the process from its cache (see the class doc). */
+    private static void evicted() {
+        if (nothingRuns() && !orphaned()) {
+            detach(AmClient.DETACH_EXIT);
+        }
+    }
+
+    /**
+     * Main thread: asks the broker to detach, nothing of its own running ({@code mode}: idle,
+     * or evicted from the cache), and exits if it may.
+     */
+    private static void detach(int mode) {
         Parcel p = Parcel.obtain();
-        p.writeInt(1);
+        p.writeInt(mode);
         // With no broker to ask (it ended and none can be reached), nothing can send work
         // here: the process goes, and the next broker starts it again when needed.
-        int granted = AmClient.callInt(AmClient.DETACH, p, 1);
-        if (granted != 1) {
-            // Kept by its clients (bindings, providers held): it tells the broker when
-            // something of its own runs again (see the class doc).
+        int granted = AmClient.callInt(AmClient.DETACH, p, AmClient.DETACH_GRANTED);
+        if (granted != AmClient.DETACH_GRANTED) {
+            // Kept by its clients (bindings, providers held), or cached: it tells the broker
+            // when something of its own runs again (see the class doc).
             sIdleReported = true;
+            if (granted == AmClient.DETACH_CACHED && Log.DIAGNOSTICS) {
+                Log.i(TAG, "Nothing runs: cached");
+            }
             return;
         }
         if (!nothingRuns()) {
@@ -417,6 +448,10 @@ public final class AppThread extends Binder {
                 android.content.Intent intent = AmClient.readIntent(data, loader);
                 work = () -> RemoteBroadcasts.hostReceive(id, ordered, resultCode, resultData,
                         cls, intent);
+            }
+            case AmClient.SCHEDULE_EXIT -> {
+                sMain.post(AppThread::evicted);
+                return true;
             }
             case AmClient.SCHEDULE_PROVIDERS_RELEASED -> {
                 // No other app holds its providers now: it may be idle.

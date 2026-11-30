@@ -18,6 +18,8 @@
 //! - [`netlog`]: the per-app network activity log the brokers record and the hub shows.
 //! - [`Identity`]: the device an app sees, Droiduin's own or one of the phone [`Profile`]s
 //!   ([`profiles`]), chosen per app in [`Permissions`].
+//! - [`background`]: background caching, whether the broker keeps idle background app
+//!   processes for a while ([`BackgroundCaching`]).
 //! - [`heap`]: an app's memory limit (its Java heap's), the default and the choices this
 //!   machine allows, chosen per app in [`Permissions`].
 //! - [`WindowDefaults`], [`SizeMode`] and [`WindowPresets`]: the size app windows open at,
@@ -79,6 +81,7 @@
 //! The GUI hub uses the same API: [`Store`] typed setters plus [`Store::save`] to edit,
 //! [`Snapshot::host`] to show what `follow_host` resolves to, and [`watch`] to stay current.
 
+pub mod background;
 pub mod blocklist;
 mod device;
 pub mod dns;
@@ -96,6 +99,7 @@ mod store;
 mod watch;
 pub mod window;
 
+pub use background::BackgroundCaching;
 pub use device::{Identity, Profile, profiles};
 pub use documents::DocumentGrant;
 pub use effective::{Effective, UI_MODE_NIGHT_NO, UI_MODE_NIGHT_YES};
