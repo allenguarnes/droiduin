@@ -1,19 +1,24 @@
 #!/bin/sh
 # WebView benchmark (not part of the gate): the memory of the Chromium helper tree behind an
-# app's WebView, and the load time and scroll frame times of a heavy local page.
+# app's WebView, and a local page's load time and animation frame times.
 #
-# Serves a generated page (target/bench/webview/site/heavy.html: 300 styled cards with SVG
-# images, a 400-row table, 1 MB of script; 127.0.0.1 only) and opens it in each target, live
+# Serves a generated page and opens it in each target, live
 # in a headless cage through tools/wl-inject (540x960, density 1, a private D-Bus bus, cage's
 # pixman renderer; --gpu runs cage on the GPU, where droiduin picks Vulkan). The page reports
 # to the server: its navigation timing (response end, DOMContentLoaded, first contentful
-# paint, load; ms from navigation start), how many of WebGL 1 and 2 it gets and whether
-# WebGPU gives it an adapter; then, a second after load, the frame intervals of 300 animation
-# frames scrolling it 6 px each (median, 95th percentile, max, frames over 25 ms). --settle
+# paint, load; ms from navigation start), how many of WebGL 1 and 2 it gets (the probe's
+# contexts are dropped at once) and whether WebGPU gives it an adapter; then, a second after
+# load, the intervals of 300 animation frames (median, 95th percentile, max, frames over
+# 25 ms). --page picks the page (target/bench/webview/site/<page>.html; 127.0.0.1 only):
+# heavy (default; 300 styled cards with SVG images, a 400-row table, 1 MB of script; its
+# frames scroll it 6 px each) or webgl (a window-filling WebGL canvas, which its frames draw
+# 2000 moving triangles on over a changing clear color; without WebGL 2 it reports "-" for
+# the frames). --settle
 # seconds after that, every process of the helper tree is measured (smaps_rollup: PSS,
 # private, RSS; CPU seconds so far), grouped by Chromium process type.
 #
-#   tests/bench/webview.sh [--runs N] [--settle S] [--gpu] [--bin DIR] [test|<apk>]...
+#   tests/bench/webview.sh [--runs N] [--settle S] [--gpu] [--page heavy|webgl] [--bin DIR]
+#                          [test|<apk>]...
 #
 # Targets: test (tests/apks/webview in webtest.mode=bench, which also logs loadUrl to
 # onPageFinished, the helper's start included) or an APK opened with --view <page URL> (a
@@ -29,17 +34,19 @@
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
-runs=3 settle=10 bin= renderer=pixman
+runs=3 settle=10 bin= renderer=pixman page=heavy
 while [ $# -gt 0 ]; do
     case $1 in
         --runs) runs=$2; shift 2 ;;
         --settle) settle=$2; shift 2 ;;
         --gpu) renderer=gles2; shift ;;
+        --page) page=$2; shift 2 ;;
         --bin) bin=$(cd "$2" && pwd); shift 2 ;;
         *) break ;;
     esac
 done
 [ $# -gt 0 ] || set -- test
+case $page in heavy | webgl) ;; *) echo "unknown page: $page" >&2; exit 2 ;; esac
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 [ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
@@ -97,37 +104,80 @@ main{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:
 table{border-collapse:collapse;margin:16px;background:#fff}td{border:1px solid #ddd;padding:4px 8px}
 tr:nth-child(odd){background:#f7f7ff}
 </style></head><body><header>Heavy page</header><main>""" + cards + "</main><table>" + rows + """</table>
-<script src=app.js></script><script>
-var tag = location.search.slice(1);
-function report(s) { fetch('/report?' + tag + ' ' + encodeURIComponent(s)) }
-addEventListener('load', function() {
-  setTimeout(function() {
-    var n = performance.getEntriesByType('navigation')[0];
-    var fcp = performance.getEntriesByName('first-contentful-paint')[0];
-    var gl = ['webgl', 'webgl2'].filter(function(c) { return document.createElement('canvas').getContext(c) });
-    (navigator.gpu ? navigator.gpu.requestAdapter() : Promise.resolve(null)).catch(function() { return null })
-      .then(function(adapter) {
-        report('load response=' + Math.round(n.responseEnd) + ' dcl=' + Math.round(n.domContentLoadedEventEnd)
-          + ' fcp=' + (fcp ? Math.round(fcp.startTime) : -1) + ' load=' + Math.round(n.loadEventEnd)
-          + ' webgl=' + gl.length + ' webgpu=' + (adapter ? 1 : 0));
-      });
-  }, 0);
-  setTimeout(function() {
-    var t = [];
-    function step(now) {
-      t.push(now); scrollBy(0, 6);
-      if (t.length < 301) { requestAnimationFrame(step); return; }
-      var d = [];
-      for (var i = 1; i < t.length; i++) d.push(t[i] - t[i - 1]);
-      var long = d.filter(function(x) { return x > 25 }).length;
-      d.sort(function(a, b) { return a - b });
-      var q = function(p) { return d[Math.min(d.length - 1, Math.floor(p * d.length))].toFixed(1) };
-      report('scroll median=' + q(0.5) + ' p95=' + q(0.95) + ' max=' + d[d.length - 1].toFixed(1) + ' long=' + long);
-    }
-    requestAnimationFrame(step);
-  }, 1000);
-});
+<script src=app.js></script><script src=report.js></script><script>
+frames(function() { scrollBy(0, 6) });
 </script></body></html>""")
+# The WebGL page: 2000 triangles moving over a changing clear color, the canvas filling the window.
+open(site + "/webgl.html", "w").write("""<!doctype html><html><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1"><title>webgl</title><style>
+html,body{margin:0;height:100%;overflow:hidden}canvas{display:block;width:100%;height:100%}
+</style></head><body><canvas id=c></canvas><script src=report.js></script><script>
+var c = document.getElementById('c');
+c.width = innerWidth * devicePixelRatio; c.height = innerHeight * devicePixelRatio;
+var gl = c.getContext('webgl2');
+if (gl) {
+  var src = { v: '#version 300 es\\nin vec2 p; uniform float t; out vec3 col;\\n'
+      + 'void main() { float a = t + float(gl_VertexID / 3) * 0.37; vec2 o = 0.8 * vec2(cos(a * 1.3), sin(a * 0.7));\\n'
+      + '  gl_Position = vec4(o + p, 0.0, 1.0); col = 0.5 + 0.5 * vec3(cos(a), sin(a * 2.0), cos(a * 3.0)); }',
+    f: '#version 300 es\\nprecision mediump float; in vec3 col; out vec4 o; void main() { o = vec4(col, 1.0); }' };
+  var prog = gl.createProgram();
+  [[gl.VERTEX_SHADER, src.v], [gl.FRAGMENT_SHADER, src.f]].forEach(function(s) {
+    var sh = gl.createShader(s[0]); gl.shaderSource(sh, s[1]); gl.compileShader(sh); gl.attachShader(prog, sh) });
+  gl.linkProgram(prog); gl.useProgram(prog);
+  var v = new Float32Array(2000 * 6);
+  for (var i = 0; i < 2000; i++) v.set([0, 0.06, -0.05, -0.04, 0.05, -0.04], i * 6);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, v, gl.STATIC_DRAW);
+  var loc = gl.getAttribLocation(prog, 'p'); gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  var ut = gl.getUniformLocation(prog, 't');
+  frames(function(now) {
+    var k = now / 1000; gl.clearColor(0.5 + 0.5 * Math.sin(k), 0.3, 0.5 + 0.5 * Math.cos(k), 1);
+    gl.clear(gl.COLOR_BUFFER_BIT); gl.uniform1f(ut, k); gl.drawArrays(gl.TRIANGLES, 0, 6000);
+  });
+} else {
+  frames(null);
+}
+</script></body></html>""")
+open(site + "/report.js", "w").write("""var tag = location.search.slice(1);
+function report(s) { fetch('/report?' + tag + ' ' + encodeURIComponent(s)) }
+// frames(draw): the load report, then, a second after load, draw(now) on 300 animation frames
+// and their intervals (none without draw).
+function frames(draw) {
+  addEventListener('load', function() {
+    setTimeout(function() {
+      var n = performance.getEntriesByType('navigation')[0];
+      var fcp = performance.getEntriesByName('first-contentful-paint')[0];
+      var gl = ['webgl', 'webgl2'].filter(function(c) {
+        var ctx = document.createElement('canvas').getContext(c);
+        var lose = ctx && ctx.getExtension('WEBGL_lose_context');
+        if (lose) lose.loseContext();
+        return ctx;
+      });
+      (navigator.gpu ? navigator.gpu.requestAdapter() : Promise.resolve(null)).catch(function() { return null })
+        .then(function(adapter) {
+          report('load response=' + Math.round(n.responseEnd) + ' dcl=' + Math.round(n.domContentLoadedEventEnd)
+            + ' fcp=' + (fcp ? Math.round(fcp.startTime) : -1) + ' load=' + Math.round(n.loadEventEnd)
+            + ' webgl=' + gl.length + ' webgpu=' + (adapter ? 1 : 0));
+        });
+    }, 0);
+    setTimeout(function() {
+      if (!draw) { report('frames median=- p95=- max=- long=-'); return; }
+      var t = [];
+      function step(now) {
+        t.push(now); draw(now);
+        if (t.length < 301) { requestAnimationFrame(step); return; }
+        var d = [];
+        for (var i = 1; i < t.length; i++) d.push(t[i] - t[i - 1]);
+        var long = d.filter(function(x) { return x > 25 }).length;
+        d.sort(function(a, b) { return a - b });
+        var q = function(p) { return d[Math.min(d.length - 1, Math.floor(p * d.length))].toFixed(1) };
+        report('frames median=' + q(0.5) + ' p95=' + q(0.95) + ' max=' + d[d.length - 1].toFixed(1) + ' long=' + long);
+      }
+      requestAnimationFrame(step);
+    }, 1000);
+  });
+}
+""")
 EOF
 
 cat > "$base/server.py" <<'EOF'
@@ -169,7 +219,7 @@ bus=$(head -1 "$base/bus")
 # The apps reach the server as another app's (the host's own are out of their reach).
 . tests/framework/app-server.sh
 app_server "$(cat "$base/port")"
-url="http://127.0.0.1:$(cat "$base/port")/heavy.html"
+url="http://127.0.0.1:$(cat "$base/port")/$page.html"
 
 # tree <root pid> <out>: one line per process under <root> (its smaps in <out>.<pid>.smaps):
 # pid, type, PSS, private, RSS (MB), CPU s; a helper's type is its Chromium process type (a
@@ -207,7 +257,7 @@ tree() {
     done
 }
 
-printf 'target\trun\tapp_load_ms\tresponse\tdcl\tfcp\tload\twebgl\twebgpu\tscroll_median\tscroll_p95\tscroll_max\tscroll_long\thelper_procs\thelper_pss\thelper_private\thelper_cpu_s\tjvm_pss\tby_type_pss\n'
+printf 'target\trun\tapp_load_ms\tresponse\tdcl\tfcp\tload\twebgl\twebgpu\tframe_median\tframe_p95\tframe_max\tframe_long\thelper_procs\thelper_pss\thelper_private\thelper_cpu_s\tjvm_pss\tby_type_pss\n'
 for target in "$@"; do
     case $target in
         test) apk=tests/apks/webview/build/webview.apk ;;
@@ -244,16 +294,16 @@ for target in "$@"; do
             -J-Ddroiduin.density=1 "$@" &
         launched=$!
         i=0
-        until grep -q "^$tag scroll" "$base/report.log" 2> /dev/null; do
+        until grep -q "^$tag frames" "$base/report.log" 2> /dev/null; do
             i=$((i + 1))
             [ $i -lt 1200 ] && kill -0 "$launched" 2> /dev/null || break
             sleep 0.1
         done
-        if grep -q "^$tag scroll" "$base/report.log"; then
+        if grep -q "^$tag frames" "$base/report.log"; then
             sleep "$settle"
             tree "$launched" "$dir/run-$n" > "$dir/run-$n.procs"
         else
-            echo "FAIL: $name run $n: no scroll report; log $log" >&2
+            echo "FAIL: $name run $n: no frames report; log $log" >&2
             : > "$dir/run-$n.procs"
         fi
         DROIDUIN_ROOT=$dir/prefix "$bin/droiduin" stop "$pkg" > /dev/null 2>&1 || true

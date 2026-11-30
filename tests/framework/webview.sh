@@ -59,6 +59,9 @@
 #    native button that floods the WebView with requests is handled within 1 s, a cookie read
 #    times out once and is then answered at once, and nothing is "not responding"; then kills
 #    it: onRenderProcessGone fires and the page shows again in a new helper.
+#    The WebGL run (MainActivity -> Gpu) draws a WebGL canvas on a GPU cage (when there is a
+#    render node): WebGL 1 and 2, and the canvas's last clear color on screen; told to render
+#    without the GPU (DROIDUIN_RENDERER=raster), the app's pages get neither WebGL nor WebGPU.
 #    The media run (MainActivity -> Media) asks for the camera and the microphone: the app's
 #    onPermissionRequest decides, the page's <video> shows the app's (placeholder) camera on
 #    pixman and on a GPU cage, a client without the override denies, and an app without
@@ -1063,6 +1066,44 @@ elif ! grep -q 'WebTest' "$root/repaint-gles2.log"; then
 else
     fail "repaints (GPU cage)" "$root/repaint-gles2.log"
 fi
+
+# WebGL (MainActivity.Gpu): with a render node, pages get WebGL 1 and 2 on the GPU, and the
+# canvas's frames reach the window: the last of 60 clear colors (#20c040) covers the page's
+# #c04020 background, on a GPU cage. An app told to render without the GPU
+# (DROIDUIN_RENDERER=raster) gives its pages neither WebGL nor WebGPU, as an Android device
+# without a GPU: the background shows.
+# webgl <cage renderer> <expected pixel> [env...]
+webgl() {
+    r=$1 px=$2
+    shift 2
+    log=$root/webgl-$r.log
+    cat > "$root/steps" <<EOF
+wait-log "^D/WebTest: gpu webgl=" 60000
+wait 300
+expect-pixel 640 360 $px 4
+expect-pixel 20 20 $px 4
+key Escape
+wait-exit 15000
+EOF
+    DROIDUIN_AUDIO=null target/debug/wl-inject --renderer "$r" --log "$log" \
+        --script "$root/steps" -- env "$@" DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" \
+        target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
+        -J-Dwebtest.mode=gpu "$apk"
+}
+if ! ls /dev/dri/renderD* > /dev/null 2>&1; then
+    echo "skip: webview WebGL on a GPU cage (no render node)"
+elif webgl gles2 '#20c040' DROIDUIN_RENDERER=auto; then
+    check "$log" "WebGL 1 and 2" '^D/WebTest: gpu webgl=2 '
+    sed -n 's/^D.WebTest: gpu /  /p' "$log"
+    echo "ok: webview WebGL (GPU cage)"
+elif ! grep -q 'WebTest' "$log"; then
+    echo "skip: webview WebGL on a GPU cage (cage did not start; see $log)"
+else
+    fail "WebGL (GPU cage)" "$log"
+fi
+webgl pixman '#c04020' DROIDUIN_RENDERER=raster || fail "WebGL without the GPU" "$log"
+check "$log" "no WebGL or WebGPU without the GPU" '^D/WebTest: gpu webgl=0 webgpu=0 renderer=-$'
+echo "ok: webview without the GPU: no WebGL or WebGPU"
 
 # Camera and microphone (MainActivity.Media): getUserMedia reaches the app's
 # onPermissionRequest on the main thread (resources, origin; a second answer throws); the top
