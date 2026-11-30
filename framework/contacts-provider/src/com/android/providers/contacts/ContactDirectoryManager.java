@@ -379,8 +379,7 @@ public class ContactDirectoryManager {
         values.put(Directory.PACKAGE_NAME, mContext.getPackageName());
         values.put(Directory.DIRECTORY_AUTHORITY, ContactsContract.AUTHORITY);
         values.put(Directory.TYPE_RESOURCE_ID, ownString("default_directory"));
-        values.put(DirectoryColumns.TYPE_RESOURCE_NAME,
-                mContext.getResources().getResourceName(ownString("default_directory")));
+        values.put(DirectoryColumns.TYPE_RESOURCE_NAME, ownStringName("default_directory"));
         values.put(Directory.EXPORT_SUPPORT, Directory.EXPORT_SUPPORT_NONE);
         values.put(Directory.SHORTCUT_SUPPORT, Directory.SHORTCUT_SUPPORT_FULL);
         values.put(Directory.PHOTO_SUPPORT, Directory.PHOTO_SUPPORT_FULL);
@@ -393,8 +392,7 @@ public class ContactDirectoryManager {
         values.put(Directory.PACKAGE_NAME, mContext.getPackageName());
         values.put(Directory.DIRECTORY_AUTHORITY, ContactsContract.AUTHORITY);
         values.put(Directory.TYPE_RESOURCE_ID, ownString("local_invisible_directory"));
-        values.put(DirectoryColumns.TYPE_RESOURCE_NAME,
-                mContext.getResources().getResourceName(ownString("local_invisible_directory")));
+        values.put(DirectoryColumns.TYPE_RESOURCE_NAME, ownStringName("local_invisible_directory"));
         values.put(Directory.EXPORT_SUPPORT, Directory.EXPORT_SUPPORT_NONE);
         values.put(Directory.SHORTCUT_SUPPORT, Directory.SHORTCUT_SUPPORT_FULL);
         values.put(Directory.PHOTO_SUPPORT, Directory.PHOTO_SUPPORT_FULL);
@@ -617,5 +615,15 @@ public class ContactDirectoryManager {
      */
     private int ownString(String name) {
         return mContext.getResources().getIdentifier(name, "string", mContext.getPackageName());
+    }
+
+    /**
+     * Droiduin: the resource name of this package's string {@code name}; null in an app's
+     * private store (droiduin.app.PrivateStores), which runs this code with the app's
+     * resources.
+     */
+    private String ownStringName(String name) {
+        int id = ownString(name);
+        return id != 0 ? mContext.getResources().getResourceName(id) : null;
     }
 }

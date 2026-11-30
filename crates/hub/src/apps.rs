@@ -61,13 +61,13 @@ use prefix::{
 
 use crate::{
     app_list::{self, Choice, Filter, Sort, View},
-    calendar_move, documents,
+    documents,
     install_prompt::{self, Prompt},
     paths,
     prefs::Prefs,
     privacy,
     running::{self, Runs, State},
-    sandbox,
+    sandbox, store_move,
     ui::{self, AppIcon, Card, Page, Row},
 };
 
@@ -155,8 +155,9 @@ pub struct AppsPage {
     /// Storages (Calendar, Contacts) holding data that no app uses since an uninstall, which the
     /// user is asked to keep or remove: package, label and what it keeps.
     released: Vec<(String, SharedString, SharedString)>,
-    /// The open app's calendars in each of its stores, once read (apps using the calendar).
-    calendars: Option<(String, calendar_move::Stores)>,
+    /// The open app's data in each of its stores, once read, per group with a store of
+    /// Droiduin's own it uses.
+    stores: Option<(String, Vec<(settings::Group, store_move::Stores)>)>,
 }
 
 /// How wide an app's card is in the grid view.
@@ -219,7 +220,7 @@ impl AppsPage {
             output: None,
             uninstalling: None,
             released: Vec::new(),
-            calendars: None,
+            stores: None,
             window_size,
             ram_mb: settings::heap::ram_mb(),
             listed: RefCell::default(),
@@ -280,21 +281,28 @@ impl AppsPage {
         self.read_links(package);
         self.files = crate::open_by_default::Files::read(package, None);
         self.pinned = crate::pinned_shortcuts::read(package);
-        self.calendars = None;
-        self.read_calendars(package, cx);
+        self.stores = None;
+        self.read_stores(package, cx);
         cx.notify();
     }
 
-    /// Reads `package`'s calendar stores in the background, when it uses the calendar.
-    fn read_calendars(&mut self, package: &str, cx: &mut Context<Self>) {
-        let declared = self
+    /// Reads `package`'s stores in the background, for each group with a store of
+    /// Droiduin's own it uses (the calendar, contacts, call log).
+    fn read_stores(&mut self, package: &str, cx: &mut Context<Self>) {
+        let groups: Vec<settings::Group> = self
             .prefs
             .read(cx)
             .permissions()
             .apps
             .get(package)
-            .is_some_and(|a| a.declared.contains(&settings::Group::Calendar));
-        if !declared {
+            .map(|a| {
+                store_move::GROUPS
+                    .into_iter()
+                    .filter(|g| a.declared.contains(g))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if groups.is_empty() {
             return;
         }
         let package = package.to_owned();
@@ -302,13 +310,16 @@ impl AppsPage {
             let read = package.clone();
             let stores = cx
                 .background_executor()
-                .spawn(async move { calendar_move::Stores::read(&read) })
+                .spawn(async move {
+                    groups
+                        .into_iter()
+                        .filter_map(|g| Some((g, store_move::Stores::read(g, &read)?)))
+                        .collect::<Vec<_>>()
+                })
                 .await;
             _ = this.update(cx, |p, cx| {
-                if p.selected.as_deref() == Some(&package)
-                    && let Some(stores) = stores
-                {
-                    p.calendars = Some((package, stores));
+                if p.selected.as_deref() == Some(&package) {
+                    p.stores = Some((package, stores));
                     cx.notify();
                 }
             });
@@ -316,24 +327,38 @@ impl AppsPage {
         .detach();
     }
 
-    /// Asks, then moves `p`'s calendars into its private store (`to_private`) or the shared one.
-    fn confirm_calendar_move(
+    /// Asks, then moves `p`'s data of `group` into its private store (`to_private`) or the
+    /// shared one.
+    fn confirm_store_move(
         &mut self,
         p: &Package,
+        group: settings::Group,
         to_private: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((_, stores)) = self.calendars.as_ref().filter(|(n, _)| *n == p.name) else {
+        let Some(stores) = self
+            .stores
+            .as_ref()
+            .filter(|(n, _)| *n == p.name)
+            .and_then(|(_, s)| s.iter().find(|(g, _)| *g == group))
+            .map(|(_, s)| s)
+        else {
             return;
         };
         let this = cx.entity();
         let (name, label) = (p.name.clone(), p.label.clone());
-        calendar_move::confirm(&p.label, stores, to_private, window, cx, move |cx| {
-            eprintln!("hub: moving {name}'s calendars (to private: {to_private})");
-            let title = format!("Moving {label}'s calendars…");
+        store_move::confirm(group, &p.label, stores, to_private, window, cx, move |cx| {
+            let things = store_move::things(group);
+            eprintln!("hub: moving {name}'s {things} (to private: {to_private})");
+            let title = format!("Moving {label}'s {things}…");
             let to = if to_private { "private" } else { "shared" };
-            let args = vec!["calendar".into(), "move".into(), name.clone(), to.into()];
+            let args = vec![
+                store_move::command(group).into(),
+                "move".into(),
+                name.clone(),
+                to.into(),
+            ];
             this.update(cx, |p, cx| p.run_cli(title, args, cx));
         });
     }
@@ -534,7 +559,7 @@ impl AppsPage {
                 if let Some(package) = p.selected.clone() {
                     p.read_links(&package);
                     p.pinned = crate::pinned_shortcuts::read(&package);
-                    p.read_calendars(&package, cx);
+                    p.read_stores(&package, cx);
                 }
                 if let Some(uses) = p.uninstalling.take()
                     && outcome == Outcome::Done
@@ -1434,18 +1459,20 @@ impl AppsPage {
                     .control(privacy::grant_choice(&self.prefs, &p.name, group, grant))
             }))
         };
-        let moves = self
-            .calendars
-            .as_ref()
+        let moves: Vec<_> = self
+            .stores
+            .iter()
             .filter(|(name, _)| *name == p.name)
-            .and_then(|(_, stores)| {
-                let (this, package) = (cx.entity(), p.clone());
-                calendar_move::card(&p.name, stores, move |to_private, window, cx| {
+            .flat_map(|(_, stores)| stores)
+            .filter_map(|(group, stores)| {
+                let (this, package, group) = (cx.entity(), p.clone(), *group);
+                store_move::card(group, &p.name, stores, move |to_private, window, cx| {
                     this.update(cx, |page, cx| {
-                        page.confirm_calendar_move(&package, to_private, window, cx)
+                        page.confirm_store_move(&package, group, to_private, window, cx)
                     })
                 })
-            });
+            })
+            .collect();
         Some(
             ui::section(
                 "Permissions",

@@ -3,7 +3,7 @@
 //!
 //! ```toml
 //! [default]
-//! version = "2"
+//! version = "3"
 //! new_requests = "allow_privately"
 //! stand_in_place = "Paris"
 //! stand_in_location = "48.8566,2.3522"
@@ -64,14 +64,16 @@
 //! [`Group::Storage`]. A permission outside every group is a normal one: granted when the
 //! manifest declares it. An app's group holds one [`Grant`] once answered; a missing one is
 //! "not asked", and the first request then gets [`NewRequests`]' answer. For the groups with
-//! a store of Droiduin's own ([`Group::has_private_store`]: the calendar), Allow is the
-//! store every allowed app shares and Allow privately a store of the app's own.
+//! a store of Droiduin's own ([`Group::has_private_store`]: the calendar, contacts and call
+//! log), Allow is the store every allowed app shares and Allow privately a store of the
+//! app's own.
 //!
 //! `version` is the file's format ([`VERSION`]); a file without it is version 1, where a
-//! calendar's `private` meant the shared store: reading converts it to `allow` (its next
-//! write records the version), so the app keeps the calendars it had. `moving_calendars`
-//! marks an app whose calendars `droiduin calendar move` is moving between its stores: it
-//! reaches the shared one meanwhile, whatever its answer.
+//! calendar's `private` meant the shared store, and in version 2 a contacts' or call log's
+//! `private` still did: reading converts those to `allow` (its next write records the
+//! version), so the app keeps what it had. `moving` lists the groups whose data `droiduin
+//! calendar|contacts|call-log move` is moving between the app's stores: it reaches the shared
+//! one meanwhile, whatever its answer (version 2 wrote `moving_calendars = "true"`).
 //!
 //! `[storage]` maps the shared folders ([`crate::storage`]). `[network]`'s `block` lists the
 //! IP block rules for every app ([`crate::firewall`]); an app's own `block` adds its rules,
@@ -310,7 +312,9 @@ impl Group {
             | Group::Storage
             | Group::Microphone
             | Group::Camera
-            | Group::Calendar => &[Grant::Allow, Grant::Private, Grant::Deny],
+            | Group::Calendar
+            | Group::Contacts
+            | Group::CallLog => &[Grant::Allow, Grant::Private, Grant::Deny],
             Group::Notifications => &[Grant::Allow, Grant::Deny],
             _ => &[Grant::Private, Grant::Deny],
         }
@@ -321,7 +325,26 @@ impl Group {
     /// app's own that no other app reaches. Switching between them switches stores (the app
     /// restarts), never moves data.
     pub fn has_private_store(self) -> bool {
-        self == Group::Calendar
+        matches!(self, Group::Calendar | Group::Contacts | Group::CallLog)
+    }
+
+    /// The group with a store of Droiduin's own whose store `permission` reads or writes
+    /// ([`Group::has_private_store`]): its group's for the calendar, contacts and call log
+    /// permissions, `None` for the group's others (`GET_ACCOUNTS`,
+    /// `PROCESS_OUTGOING_CALLS`), which reach no store.
+    pub fn store_of(permission: &str) -> Option<Group> {
+        const STORE: [&str; 6] = [
+            "android.permission.READ_CALENDAR",
+            "android.permission.WRITE_CALENDAR",
+            "android.permission.READ_CONTACTS",
+            "android.permission.WRITE_CONTACTS",
+            "android.permission.READ_CALL_LOG",
+            "android.permission.WRITE_CALL_LOG",
+        ];
+        STORE
+            .contains(&permission)
+            .then(|| Group::of(permission))
+            .flatten()
     }
 
     /// The answer `default` gives a new request: `None` when the user is asked.
@@ -484,9 +507,9 @@ pub struct AppPermissions {
     pub dns_filter_off: bool,
     /// Its network activity is recorded ([`crate::netlog`]).
     pub activity_log: bool,
-    /// Its calendars are being moved between its stores (`droiduin calendar move`): it
-    /// reaches the shared one meanwhile.
-    pub moving_calendars: bool,
+    /// The groups whose data is being moved between its stores (`droiduin calendar move`,
+    /// `droiduin contacts move`...): it reaches their shared store meanwhile.
+    pub moving: Vec<Group>,
 }
 
 /// The runtime permissions of one prefix.
@@ -515,7 +538,7 @@ pub struct Permissions {
 }
 
 /// The file format [`Permissions::format`] writes; see the module docs for older ones.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// `<prefix>/data/system/permissions.toml`.
 pub fn permissions_path(prefix: &Path) -> PathBuf {
@@ -545,15 +568,20 @@ impl Permissions {
 
     /// Of the permissions `uses` that `package` requests, those through which it reaches a
     /// store every allowed app shares (what makes it need the preinstalled package serving
-    /// it): all but those of a group with a private store ([`Group::has_private_store`]) it
-    /// isn't allowed. Allowed privately, it has a store of its own; not asked or denied, none.
+    /// it): all but the store permissions ([`Group::store_of`]) of a group it isn't allowed.
+    /// Allowed privately, it has a store of its own; not asked or denied, none.
     pub fn shared_store_uses(&self, package: &str, mut uses: Vec<String>) -> Vec<String> {
         uses.retain(|u| {
-            Group::of(u).is_none_or(|g| {
-                !g.has_private_store() || self.grant(package, g) == Some(Grant::Allow)
-            })
+            Group::store_of(u).is_none_or(|g| self.grant(package, g) == Some(Grant::Allow))
         });
         uses
+    }
+
+    /// Whether `package`'s data of `group` is being moved between its stores (`moving`).
+    pub fn moving(&self, package: &str, group: Group) -> bool {
+        self.apps
+            .get(package)
+            .is_some_and(|a| a.moving.contains(&group))
     }
 
     /// Whether `package` runs without the sandbox.
@@ -860,8 +888,16 @@ impl Permissions {
                         app.dns_filter_off = value == "false";
                     } else if key == "activity_log" {
                         app.activity_log = value == "true";
+                    } else if key == "moving" {
+                        app.moving = value
+                            .split_whitespace()
+                            .filter_map(Group::from_key)
+                            .collect();
                     } else if key == "moving_calendars" {
-                        app.moving_calendars = value == "true";
+                        // Version 2.
+                        if value == "true" && !app.moving.contains(&Group::Calendar) {
+                            app.moving.push(Group::Calendar);
+                        }
                     } else if key == "link_hosts" {
                         app.link_hosts = value
                             .split(',')
@@ -886,10 +922,16 @@ impl Permissions {
                 }
             }
         }
-        if version < 2 {
-            // Version 1's calendar "private" was the store allowed apps share.
-            for app in out.apps.values_mut() {
-                if let Some(g @ Grant::Private) = app.grants.get_mut(&Group::Calendar) {
+        // A "private" that meant the store allowed apps share: the calendar's before version
+        // 2, the contacts' and call log's before version 3.
+        let shared_private: &[Group] = match version {
+            ..2 => &[Group::Calendar, Group::Contacts, Group::CallLog],
+            2 => &[Group::Contacts, Group::CallLog],
+            _ => &[],
+        };
+        for app in out.apps.values_mut() {
+            for group in shared_private {
+                if let Some(g @ Grant::Private) = app.grants.get_mut(group) {
                     *g = Grant::Allow;
                 }
             }
@@ -998,7 +1040,7 @@ impl Permissions {
                 && app.blocked.is_empty()
                 && !app.dns_filter_off
                 && !app.activity_log
-                && !app.moving_calendars
+                && app.moving.is_empty()
             {
                 continue;
             }
@@ -1060,8 +1102,9 @@ impl Permissions {
             if app.activity_log {
                 out.push_str("activity_log = \"true\"\n");
             }
-            if app.moving_calendars {
-                out.push_str("moving_calendars = \"true\"\n");
+            if !app.moving.is_empty() {
+                let keys: Vec<&str> = app.moving.iter().map(|g| g.key()).collect();
+                let _ = writeln!(out, "moving = \"{}\"", keys.join(" "));
             }
             for d in &app.documents {
                 push_quoted(&mut out, &d.path.to_string_lossy());
@@ -1648,46 +1691,64 @@ mod tests {
     }
 
     #[test]
-    fn version_1_calendar_private_becomes_allow() {
-        // Version 1 (no version): "private" was the shared calendar store.
-        let old = "[app.\"a.b\"]\ncalendar = \"private\"\ncontacts = \"private\"\n\
-                   [app.\"c.d\"]\ncalendar = \"deny\"\nmoving_calendars = \"true\"\n";
-        let p = Permissions::parse(old);
+    fn earlier_shared_private_answers_become_allow() {
+        // Version 1 (no version): "private" was the shared store for the calendar, contacts
+        // and call log.
+        let v1 = "[app.\"a.b\"]\ncalendar = \"private\"\ncontacts = \"private\"\n\
+                  location = \"private\"\n\
+                  [app.\"c.d\"]\ncalendar = \"deny\"\nmoving_calendars = \"true\"\n";
+        let p = Permissions::parse(v1);
         assert_eq!(p.grant("a.b", Group::Calendar), Some(Grant::Allow));
-        // Only the calendar has a store of the app's own so far.
-        assert_eq!(p.grant("a.b", Group::Contacts), Some(Grant::Private));
+        assert_eq!(p.grant("a.b", Group::Contacts), Some(Grant::Allow));
+        // Stand-in data stays private.
+        assert_eq!(p.grant("a.b", Group::Location), Some(Grant::Private));
         assert_eq!(p.grant("c.d", Group::Calendar), Some(Grant::Deny));
-        assert!(p.apps["c.d"].moving_calendars);
-        // Written back as version 2, where "private" is the app's own store: read again,
+        assert!(p.moving("c.d", Group::Calendar));
+        // Version 2: the calendar's "private" was the app's own already, the contacts' and
+        // call log's not yet.
+        let v2 = "[default]\nversion = \"2\"\n[app.\"a.b\"]\ncalendar = \"private\"\n\
+                  contacts = \"private\"\ncall_log = \"private\"\n";
+        let p = Permissions::parse(v2);
+        assert_eq!(p.grant("a.b", Group::Calendar), Some(Grant::Private));
+        assert_eq!(p.grant("a.b", Group::Contacts), Some(Grant::Allow));
+        assert_eq!(p.grant("a.b", Group::CallLog), Some(Grant::Allow));
+        // Written back as version 3, where "private" is the app's own store: read again,
         // nothing changes, and a private answer given since stays private.
         let mut p = Permissions::parse(&p.format());
-        assert!(p.format().contains("[default]\nversion = \"2\"\n"));
-        assert_eq!(p.grant("a.b", Group::Calendar), Some(Grant::Allow));
-        p.set_grant("e.f", Group::Calendar, Some(Grant::Private));
+        assert!(p.format().contains("[default]\nversion = \"3\"\n"));
+        assert_eq!(p.grant("a.b", Group::Contacts), Some(Grant::Allow));
+        p.set_grant("e.f", Group::Contacts, Some(Grant::Private));
+        p.apps.entry("e.f".into()).or_default().moving = vec![Group::Contacts, Group::CallLog];
         let p = Permissions::parse(&p.format());
-        assert_eq!(p.grant("a.b", Group::Calendar), Some(Grant::Allow));
-        assert_eq!(p.grant("e.f", Group::Calendar), Some(Grant::Private));
-        assert!(p.apps["c.d"].moving_calendars);
+        assert_eq!(p.grant("a.b", Group::Contacts), Some(Grant::Allow));
+        assert_eq!(p.grant("e.f", Group::Contacts), Some(Grant::Private));
+        assert!(p.moving("e.f", Group::CallLog) && !p.moving("e.f", Group::Calendar));
     }
 
     #[test]
-    fn calendar_offers_its_shared_and_private_stores() {
+    fn stores_of_droiduin_offer_shared_and_private() {
+        for g in [Group::Calendar, Group::Contacts, Group::CallLog] {
+            assert_eq!(g.choices(), &[Grant::Allow, Grant::Private, Grant::Deny]);
+            assert!(g.has_private_store());
+            // "Allow privately without asking" gives a store of the app's own.
+            assert_eq!(
+                g.default_grant(NewRequests::AllowPrivately),
+                Some(Grant::Private)
+            );
+        }
+        assert!(!Group::Location.has_private_store());
         assert_eq!(
-            Group::Calendar.choices(),
-            &[Grant::Allow, Grant::Private, Grant::Deny]
+            Group::store_of("android.permission.WRITE_CALL_LOG"),
+            Some(Group::CallLog)
         );
-        assert!(Group::Calendar.has_private_store());
-        assert!(!Group::Contacts.has_private_store());
-        // "Allow privately without asking" gives a calendar of the app's own.
-        assert_eq!(
-            Group::Calendar.default_grant(NewRequests::AllowPrivately),
-            Some(Grant::Private)
-        );
-        // Only an allowed app's calendar permissions reach the shared store.
+        // Accounts reach no store.
+        assert_eq!(Group::store_of("android.permission.GET_ACCOUNTS"), None);
+        // Only an allowed app's store permissions reach the shared store.
         let uses = || {
             [
                 "android.permission.READ_CALENDAR",
                 "android.permission.READ_CONTACTS",
+                "android.permission.GET_ACCOUNTS",
                 "android.permission.INTERNET",
             ]
             .map(String::from)
@@ -1695,13 +1756,15 @@ mod tests {
         };
         let mut p = Permissions::default();
         let others = [
-            "android.permission.READ_CONTACTS",
+            "android.permission.GET_ACCOUNTS",
             "android.permission.INTERNET",
         ];
         assert_eq!(p.shared_store_uses("a.b", uses()), others);
         p.set_grant("a.b", Group::Calendar, Some(Grant::Private));
+        p.set_grant("a.b", Group::Contacts, Some(Grant::Private));
         assert_eq!(p.shared_store_uses("a.b", uses()), others);
         p.set_grant("a.b", Group::Calendar, Some(Grant::Allow));
+        p.set_grant("a.b", Group::Contacts, Some(Grant::Allow));
         assert_eq!(p.shared_store_uses("a.b", uses()), uses());
     }
 

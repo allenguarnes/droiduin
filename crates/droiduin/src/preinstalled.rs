@@ -1,8 +1,9 @@
 //! Installs and removes Droiduin's preinstalled system packages (`prefix::preinstalled`,
 //! Calendar and Contacts Storage) in the prefix, only while an installed app needs them
 //! (`prefix::preinstalled::needed`, counting only the permissions that reach a shared store:
-//! an app allowed its calendar privately has a store of its own, `framework/calendar-provider`'s
-//! `PrivateStore`, and needs no Calendar Storage): each APK the framework directory ships (`priv-app/`,
+//! an app allowed its calendar, contacts or call log privately has a store of its own,
+//! `PrivateStore` of `framework/calendar-provider` or `framework/contacts-provider`, and needs
+//! no Calendar or Contacts Storage for it): each APK the framework directory ships (`priv-app/`,
 //! built by `framework/res/build.sh`), installed by Droiduin's own installer when an app
 //! needs it and it isn't installed or the installed copy differs (Droiduin was updated).
 //! `install`, `run` and `setup` call [`ensure`]; one no app needs is removed there only while
@@ -101,10 +102,13 @@ fn install(prefix: &Prefix, framework: &Path, package: &str, apk: &str) -> Resul
     crate::install::cli(&args)
 }
 
-/// Installs Calendar Storage now, whether an app is allowed it yet or not: moving an app's
-/// calendars into it (`crate::calendar_stores`). Then `ensure` keeps it while it holds them.
-pub(crate) fn install_calendar_storage(prefix: &Prefix, framework: &Path) -> Result<()> {
-    let (package, apk) = preinstalled::PACKAGES[0];
+/// Installs preinstalled package `package` (Calendar or Contacts Storage) now, whether an app
+/// is allowed it yet or not: moving an app's data into it (`crate::private_stores`). Then
+/// `ensure` keeps it while it holds that data.
+pub(crate) fn install_storage(prefix: &Prefix, framework: &Path, package: &str) -> Result<()> {
+    let Some(&(package, apk)) = preinstalled::PACKAGES.iter().find(|(p, _)| *p == package) else {
+        return Err(format!("{package} is no preinstalled package").into());
+    };
     let _lock = lock(prefix)?;
     install(prefix, framework, package, apk)?;
     match current(prefix, package, &fs::read(framework.join(apk))?) {

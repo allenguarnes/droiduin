@@ -111,8 +111,8 @@ cp framework/aot-base.classlist "$out/"
 # frameworks/ex/common) into their jars, as AOSP's static_libs does. No shared libraries: each
 # jar goes beside its APK (priv-app/CalendarProvider.jar, priv-app/ContactsProvider.jar), on
 # that package's class path only (crates/droiduin/src/manifest.rs). The framework also loads
-# CalendarProvider.jar into an app allowed its calendar privately, as that app's own store
-# (droiduin.app.PrivateCalendar, calendar-provider's PrivateStore).
+# them into an app allowed its calendar, contacts or call log privately, as that app's own
+# store (droiduin.app.PrivateStores, each provider's PrivateStore).
 # A library's compile-only/ holds stand-ins (annotations) its sources need only to compile.
 libs="org.apache.http.legacy:apache-http com.android.location.provider:location-provider
 androidx.window.extensions:window-extensions androidx.window.sidecar:window-sidecar

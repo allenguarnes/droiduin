@@ -439,21 +439,17 @@ impl Packages {
                     settings::Permissions::load(&settings::permissions_path(&p.root)).ok()
                 })
                 .unwrap_or_default();
-            // Allow privately gives a group with a store of Droiduin's own (the calendar)
-            // the app's own store, in its process: the shared one only with Allow, or while
-            // `droiduin calendar move` moves its calendars.
-            if group.has_private_store()
-                && user
-                    .apps
-                    .get(&caller.name)
-                    .is_some_and(|a| a.moving_calendars)
-            {
+            // Allow privately gives a group with a store of Droiduin's own (the calendar,
+            // contacts, call log) the app's own store, in its process: the shared one only
+            // with Allow, or while `droiduin calendar|contacts|call-log move` moves its data.
+            let store = Group::store_of(permission);
+            if store.is_some() && user.moving(&caller.name, group) {
                 return true;
             }
             return user
                 .grant(&caller.name, group)
                 .or_else(|| group.unasked_grant(user.new_requests, target_sdk))
-                .is_some_and(|g| match real || group.has_private_store() {
+                .is_some_and(|g| match real || store.is_some() {
                     true => g == Grant::Allow,
                     false => g.is_granted(),
                 });
@@ -588,6 +584,8 @@ mod tests {
                 "android.permission.WRITE_SETTINGS".into(),
                 "android.permission.CAMERA".into(),
                 "android.permission.READ_CALENDAR".into(),
+                "android.permission.READ_CALL_LOG".into(),
+                "android.permission.GET_ACCOUNTS".into(),
                 "android.permission.X".into(),
             ],
             ..Index::default()
@@ -628,6 +626,9 @@ mod tests {
         // But for the calendar, Allow privately is the app's own store, in its process: it
         // doesn't reach the shared one (Calendar Storage, which holds it).
         assert!(!p.holds(10001, Some("android.permission.READ_CALENDAR"), None));
+        assert!(!p.holds(10001, Some("android.permission.READ_CALL_LOG"), None));
+        // Accounts are no store: Allow privately grants them.
+        assert!(p.holds(10001, Some("android.permission.GET_ACCOUNTS"), None));
         assert!(p.holds(10003, Some("android.permission.READ_CALENDAR"), None));
         // A preinstalled package holds what it requests, signature permissions and real data
         // included, but nothing else.

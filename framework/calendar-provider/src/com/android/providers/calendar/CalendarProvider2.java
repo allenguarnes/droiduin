@@ -517,7 +517,7 @@ public class CalendarProvider2 extends SQLiteContentProvider implements OnAccoun
         mDbHelper = (CalendarDatabaseHelper)getDatabaseHelper();
         mDb = mDbHelper.getWritableDatabase();
         // Droiduin: which app each account's calendars belong to (AccountOwners).
-        AccountOwners.createTable(mDb);
+        droiduin.app.StoreOwners.createTable(mDb);
 
         mMetaData = new MetaData(mDbHelper);
         mInstancesHelper = new CalendarInstancesHelper(mDbHelper, mMetaData);
@@ -2374,7 +2374,7 @@ public class CalendarProvider2 extends SQLiteContentProvider implements OnAccoun
                 }
                 id = mDbHelper.calendarsInsert(values);
                 // Droiduin: the account's first calendar makes the caller its owner.
-                AccountOwners.record(mDb, values.getAsString(Calendars.ACCOUNT_NAME),
+                droiduin.app.StoreOwners.record(mDb, values.getAsString(Calendars.ACCOUNT_NAME),
                         values.getAsString(Calendars.ACCOUNT_TYPE), getCallingPackage());
                 sendUpdateNotification(id, callerIsSyncAdapter);
                 break;
@@ -5270,10 +5270,10 @@ public class CalendarProvider2 extends SQLiteContentProvider implements OnAccoun
     }
 
     
-    /** Droiduin: {@link AccountOwners#OWNED}, the calling app's accounts. */
+    /** Droiduin: {@link droiduin.app.StoreOwners#OWNED}, the calling app's accounts. */
     @Override
     public android.os.Bundle call(String method, String arg, android.os.Bundle extras) {
-        if (AccountOwners.OWNED.equals(method)) {
+        if (droiduin.app.StoreOwners.OWNED.equals(method)) {
             return AccountOwners.owned(mDbHelper.getWritableDatabase(), mContext,
                     getCallingPackage(), arg);
         }

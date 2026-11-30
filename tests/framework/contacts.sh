@@ -4,7 +4,9 @@
 # com.android.contacts and call_log to every app from its databases in its own process,
 # through droiduin-system. Installs contacts-a (writing as the sync adapter of its own local
 # accounts) and contacts-b (another app holding READ_CONTACTS and READ_CALL_LOG only) into a
-# fresh prefix, which gets Contacts Storage preinstalled, then:
+# fresh prefix, which gets no Contacts Storage while they aren't allowed their contacts and
+# call log (allowed privately, each has stores of its own, tests/framework/private-contacts.sh),
+# then both allowed (Allow: the shared store), which installs it at contacts-b's start, then:
 # - contacts-b, sandboxed, starts first: the package is installed and enabled, both
 #   authorities resolve to it with their read permissions, writes are refused (no
 #   WRITE_CONTACTS), the database file is out of its reach, and it observes the contacts;
@@ -48,6 +50,15 @@ fi
 d="target/debug/droiduin"
 $d install --framework target/framework tests/apks/contacts-a/build/contacts-a.apk > /dev/null 2>&1
 $d install --framework target/framework tests/apks/contacts-b/build/contacts-b.apk > /dev/null 2>&1
+storages() {
+    cut -f1,7 "$DROIDUIN_ROOT/data/system/packages.list" 2> /dev/null | grep '^com.android.providers' || true
+}
+not_allowed=$(storages)
+# The user allows both their contacts and call log (the shared stores).
+for app in com.example.contacts.a com.example.contacts.b; do
+    printf '[app."%s"]\ncontacts = "allow"\ncall_log = "allow"\n' $app \
+        >> "$DROIDUIN_ROOT/data/system/permissions.toml"
+done
 
 fail=0
 bpid=""
@@ -62,8 +73,7 @@ check() { # check <name> <want> <got>
     fi
 }
 
-check "preinstalled" "com.android.providers.contacts	droiduin-preinstalled" \
-    "$(cut -f1,7 "$DROIDUIN_ROOT/data/system/packages.list" | grep '^com.android.providers.contacts')"
+check "not allowed: no storage" "" "$not_allowed"
 
 timeout 300 $d run --framework target/framework -J-Ddroiduin.headless=1 \
     com.example.contacts.b > "$t/b.log" 2>&1 &
@@ -73,6 +83,7 @@ for _ in $(seq 120); do
     kill -0 "$bpid" 2> /dev/null || break
     sleep 0.5
 done
+check "preinstalled" "com.android.providers.contacts	droiduin-preinstalled" "$(storages)"
 check "contacts-b ready" "D/ContactsB: storage enabled=true provider=com.android.providers.contacts,android.permission.READ_CONTACTS calls=com.android.providers.contacts,android.permission.READ_CALL_LOG contacts=0 write=SecurityException type=vnd.android.cursor.dir/contact db=false
 D/ContactsB: ready" "$(grep -e '^D/ContactsB: storage' -e '^D/ContactsB: ready' "$t/b.log")"
 

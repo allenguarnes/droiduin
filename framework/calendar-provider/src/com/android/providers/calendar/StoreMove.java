@@ -6,7 +6,6 @@ import android.content.ContentProviderOperation;
 import android.content.ContentValues;
 import android.content.OperationApplicationException;
 import android.database.Cursor;
-import android.database.DatabaseUtils;
 import android.net.Uri;
 import android.provider.CalendarContract;
 import android.provider.CalendarContract.Attendees;
@@ -16,6 +15,10 @@ import android.provider.CalendarContract.Events;
 import android.provider.CalendarContract.ExtendedProperties;
 import android.provider.CalendarContract.Reminders;
 import android.provider.CalendarContract.SyncState;
+
+import static droiduin.app.PrivateStores.rows;
+
+import droiduin.app.StoreOwners;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -87,7 +90,8 @@ final class StoreMove {
             boolean toPrivate) {
         ContentProvider from = toPrivate ? shared : own;
         ContentProvider to = toPrivate ? own : shared;
-        List<Account> accounts = toPrivate ? owned(shared, pkg) : accounts(own);
+        List<Account> accounts = toPrivate
+                ? StoreOwners.ownedBy(shared, CalendarContract.AUTHORITY, pkg) : accounts(own);
         int[] counts = new int[2];
         ArrayList<ContentProviderOperation> copy = new ArrayList<>();
         HashMap<Account, HashSet<Long>> before = new HashMap<>();
@@ -132,19 +136,6 @@ final class StoreMove {
         return "Moved " + counts[0] + (counts[0] == 1 ? " calendar" : " calendars") + " and "
                 + counts[1] + (counts[1] == 1 ? " event" : " events") + " to the app's "
                 + (toPrivate ? "private calendar" : "shared calendar storage");
-    }
-
-    /** The accounts the shared store's owner records give {@code pkg}. */
-    private static List<Account> owned(ContentProvider shared, String pkg) {
-        android.os.Bundle b = shared.call(CalendarContract.AUTHORITY, AccountOwners.OWNED, pkg,
-                null);
-        ArrayList<Account> out = new ArrayList<>();
-        String[] names = b.getStringArray(AccountOwners.NAMES);
-        String[] types = b.getStringArray(AccountOwners.TYPES);
-        for (int i = 0; i < names.length; i++) {
-            out.add(new Account(names[i], types[i]));
-        }
-        return out;
     }
 
     /** Every account with a calendar in {@code store}. */
@@ -253,20 +244,6 @@ final class StoreMove {
 
     private static ContentProviderOperation.Builder insert(Uri uri, Account a, ContentValues v) {
         return ContentProviderOperation.newInsert(asSyncAdapter(uri, a)).withValues(v);
-    }
-
-    /** {@code projection}'s columns of the rows of {@code uri} that {@code selection} takes. */
-    private static ArrayList<ContentValues> rows(ContentProvider store, Uri uri,
-            String[] projection, String selection, String[] args, String order) {
-        ArrayList<ContentValues> out = new ArrayList<>();
-        try (Cursor c = store.query(uri, projection, selection, args, order)) {
-            while (c != null && c.moveToNext()) {
-                ContentValues v = new ContentValues();
-                DatabaseUtils.cursorRowToContentValues(c, v);
-                out.add(v);
-            }
-        }
-        return out;
     }
 
     static Uri asSyncAdapter(Uri uri, Account a) {

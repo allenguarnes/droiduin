@@ -1,12 +1,12 @@
 #!/bin/sh
-# End-to-end private calendars (droiduin.app.PrivateCalendar, framework/calendar-provider's
+# End-to-end private calendars (droiduin.app.PrivateStores, framework/calendar-provider's
 # PrivateStore): an app allowed its calendar ("Allow") uses Calendar Storage, the store
 # allowed apps share; one allowed it privately ("Allow privately") a store of its own, run in
 # its process over a database in its data dir. Two copies of tests/apks/calendar-c,
 # com.example.calendar.c (Allow) and .d (Allow privately), in a fresh prefix:
 # - lean: both installed, allowed privately by default, they get no Calendar Storage;
 # - migration: permissions.toml as an earlier Droiduin wrote it (no version), where c's
-#   "private" meant the shared store, reads as Allow (written back as version 2), which
+#   "private" meant the shared store, reads as Allow (written back as version 3), which
 #   brings Calendar Storage at c's start; d's answer, given after, is a real Allow privately;
 # - d writes its calendar, an event and a reminder; c writes its own; each sees only its own
 #   (other apps can't reach d's store, nor d the shared one), and d's database is in d's
@@ -113,7 +113,7 @@ check "d writes" "D/CalC: wrote calendar=true event=true reminder=true" \
 check "c writes" "D/CalC: wrote calendar=true event=true reminder=false" \
     "$(app $c c-write --extra mode=write)"
 # c's start found it allowed, which brought Calendar Storage, and wrote the version.
-check "migrated" 'version = "2"
+check "migrated" 'version = "3"
 calendar = "allow"
 calendar = "private"' "$(grep -e '^version' -e '^calendar' "$perms")"
 check "allowed: storage" "com.android.providers.calendar	droiduin-preinstalled" "$(storages)"

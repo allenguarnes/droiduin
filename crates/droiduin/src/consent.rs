@@ -772,6 +772,14 @@ fn hint(group: Group) -> &'static str {
             "Allow: it shares Droiduin’s calendar with your other allowed apps, never your \
              desktop’s.\nAllow privately: a calendar of its own that no other app sees."
         }
+        Group::Contacts => {
+            "Allow: it shares Droiduin’s contacts with your other allowed apps, never your \
+             desktop’s.\nAllow privately: contacts of its own that no other app sees."
+        }
+        Group::CallLog => {
+            "Allow: it shares Droiduin’s call log with your other allowed apps.\nAllow \
+             privately: a call log of its own that no other app sees."
+        }
         Group::Location => {
             "Allow privately: the app sees a place you pick in Droiduin Hub, not where you are."
         }

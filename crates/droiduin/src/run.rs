@@ -126,7 +126,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let (mut log, mut detailed, mut background, mut args) = (false, false, false, args);
     let mut process = None;
     let mut isolated = None;
-    let mut calendar_move = None;
+    let mut store_move = None;
     while let [flag, rest @ ..] = args {
         match (flag.as_str(), rest) {
             ("--isolated", [uid, name, rest @ ..]) => {
@@ -146,9 +146,10 @@ pub fn run(args: &[String]) -> Result<()> {
                 args = rest;
                 continue;
             }
-            // Internal (`droiduin calendar move`): no window, none of the app's code.
-            ("--calendar-move", [to, rest @ ..]) => {
-                calendar_move = Some(to.clone());
+            // Internal (`droiduin calendar|contacts|call-log move`): no window, none of the
+            // app's code.
+            ("--store-move", [group, to, rest @ ..]) => {
+                store_move = Some([group.clone(), to.clone()]);
                 background = true;
                 args = rest;
                 continue;
@@ -175,8 +176,8 @@ pub fn run(args: &[String]) -> Result<()> {
             let opts = ["--isolated".to_owned(), i.uid.to_string(), i.name.clone()];
             intent.args.extend(opts);
         }
-        if let Some(to) = calendar_move {
-            intent.args = vec!["--calendar-move".to_owned(), to];
+        if let Some([group, to]) = store_move {
+            intent.args = vec!["--store-move".to_owned(), group, to];
         }
     }
     let mut prefix = Prefix::from_env()?;
