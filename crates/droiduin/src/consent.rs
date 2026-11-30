@@ -633,6 +633,10 @@ pub(crate) fn show(
         dialog.env("DROIDUIN_ROOT", prefix.root);
     }
     dialog.arg("system-dialog");
+    // Shown as a modal child of the app's window, as Android shows it over the app.
+    if let Some(parent) = crate::parent_window::get() {
+        dialog.arg("--parent").arg(parent);
+    }
     if let Some(icon) = icon {
         dialog.arg("--icon").arg(icon);
     }

@@ -57,6 +57,8 @@
 //!     answers its path, the one the desktop is given;
 //!   - `locales <tags>`, `locale-config [<tags>]`: the app's own languages and the ones it
 //!     says it supports (`LocaleManager`), comma-separated BCP-47 tags;
+//!   - `dialog-parent <handle>`: the xdg-foreign handle of the app's window, which the
+//!     dialogs this host starts attach to (`crate::parent_window`);
 //!   - `window <mode>`: the app's own window size mode (`settings::SizeMode`, or `default`
 //!     to follow the default mode), from the title bar's size menu;
 //!   - `pick <open|tree|save> <multiple|single> <write|read> <title> <name> <initial>
@@ -730,6 +732,12 @@ impl Host {
                 Ok(picked.map_or_else(Vec::new, |(p, e)| vec![p.to_string(), e.to_string()]))
             }
             ["system-view"] => Ok(Vec::new()),
+            ["dialog-parent", handle] => {
+                if !crate::parent_window::set(handle) {
+                    return Err(io::Error::other("not a window handle"));
+                }
+                Ok(Vec::new())
+            }
             ["permission-definition", permission] => Ok(crate::natives::permissions::definition(
                 &self.prefix,
                 &self.package,

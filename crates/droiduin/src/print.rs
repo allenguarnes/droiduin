@@ -73,7 +73,7 @@ pub(crate) fn prepare_on_bus(title: &str) -> io::Result<Option<Vec<String>>> {
         INTERFACE,
         "PreparePrint",
         vec![
-            Arg::Str(""),
+            Arg::Str(&crate::parent_window::portal()),
             Arg::Str(title),
             Arg::Dict(Vec::new()),
             Arg::Dict(Vec::new()),
@@ -123,7 +123,11 @@ pub(crate) fn print_on_bus(title: &str, pdf: BorrowedFd, token: u32) -> io::Resu
         &mut conn,
         INTERFACE,
         "Print",
-        vec![Arg::Str(""), Arg::Str(title), Arg::Fd(0)],
+        vec![
+            Arg::Str(&crate::parent_window::portal()),
+            Arg::Str(title),
+            Arg::Fd(0),
+        ],
         vec![("modal", Arg::Bool(true)), ("token", Arg::U32(token))],
         &[pdf],
     )?;

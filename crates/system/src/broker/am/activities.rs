@@ -15,7 +15,10 @@
 //! the caller passes a result receiver; the target's framework sends the activity's result
 //! ([`ACTIVITY_RESULT`](super::ACTIVITY_RESULT)) and the broker hands it to the receiver
 //! ([`SEND_RESULT`](super::SEND_RESULT)). If the target's process dies first, the caller gets
-//! `RESULT_CANCELED`, as on Android. An app's start for a result of its own activity in
+//! `RESULT_CANCELED`, as on Android. The caller names its window (an xdg-foreign handle,
+//! none when it has none or starts a task of its own): the activity's process gets it with
+//! the start, and a window it opens for it is the caller's child, as Android shows the
+//! activity in the caller's task; it only places that window. An app's start for a result of its own activity in
 //! another of its processes comes here too: results don't cross its processes otherwise. A start from an app in the background is blocked
 //! unless an exemption applies (`background`).
 
@@ -37,6 +40,8 @@ use crate::broker::{Broker, Id, Refusal};
 const RESULT_CANCELED: i32 = 0;
 /// `Build.VERSION_CODES.UPSIDE_DOWN_CAKE` (Android 14).
 const SDK_U: u32 = 34;
+/// The longest window handle passed on (compositors make short random strings).
+const MAX_HANDLE: usize = 256;
 
 /// Where an activity's result goes.
 pub(crate) struct ResultTo {
@@ -52,8 +57,8 @@ pub(crate) struct ResultTo {
 }
 
 impl Broker {
-    /// `START_ACTIVITY(resultTo, requestCode, intent)`: status, then the activity's package
-    /// and class.
+    /// `START_ACTIVITY(resultTo, requestCode, window, intent)`: status, then the activity's
+    /// package and class. `window`: the caller's window handle, or null.
     pub(super) fn am_start_activity(
         &mut self,
         caller: &Caller,
@@ -63,6 +68,7 @@ impl Broker {
     ) -> Option<Vec<u8>> {
         let result_index = r.object()?;
         let request_code = r.int()?;
+        let window = r.string()?.filter(|h| h.len() <= MAX_HANDLE);
         let at = r.pos();
         let intent = read_intent(r)?;
         let (package, class) = match self.am_resolve_activity(caller, &intent) {
@@ -85,6 +91,7 @@ impl Broker {
             payload,
             (result_node, &caller.package),
             request_code,
+            window.as_deref(),
         );
         let mut w = Writer::new();
         w.int(RESULT_OK).string(Some(&package)).string(Some(&class));
@@ -134,7 +141,9 @@ impl Broker {
     /// held yet) under `request_code`. `result_package` is the app that result goes to, which
     /// the activity sees as its caller (`getCallingActivity`, AOSP's `resultTo`): `caller`'s
     /// own start, or the sender of `caller`'s PendingIntent (`startIntentSenderForResult`),
-    /// never its creator: microG's FIDO computes the calling app's origin from it.
+    /// never its creator: microG's FIDO computes the calling app's origin from it. `window`:
+    /// the caller's window handle, which a window opened for the activity is a child of.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn am_launch_activity(
         &mut self,
         caller: &Caller,
@@ -143,6 +152,7 @@ impl Broker {
         payload: Payload,
         (result_node, result_package): (Option<Id>, &str),
         request_code: i32,
+        window: Option<&str>,
     ) {
         self.am_grant_intent(caller, package, intent);
         self.am.packages.interacted(package, &caller.package);
@@ -171,7 +181,9 @@ impl Broker {
                 head.int(0).int(0);
             }
         }
-        head.string(Some(result_package)).string(Some(class));
+        head.string(Some(result_package))
+            .string(Some(class))
+            .string(window);
         let display = self.am_display_env(caller.conn);
         self.am_schedule_for(
             &key,

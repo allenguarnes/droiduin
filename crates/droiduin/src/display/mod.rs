@@ -14,6 +14,10 @@
 //! focus is a toplevel's (or grabbing popup's): the framework routes keys to its topmost
 //! focusable window, a dialog included.
 //!
+//! An app's toplevel is exported (`foreign`): dialogs of other processes (Droiduin's system
+//! dialogs, another app's activity started for it) become its children, not windows of their
+//! own.
+//!
 //! Overlay windows (Android's "display over other apps" types) are toplevels of their own,
 //! without decorations and sized by the framework, or by the user from their edges
 //! (`overlay`).
@@ -69,6 +73,7 @@ mod cursor;
 pub mod demo;
 mod event;
 mod fold;
+mod foreign;
 mod hang;
 mod idle;
 mod input;
@@ -231,6 +236,8 @@ struct State {
     hang: Option<hang::Hang>,
     /// Toplevels' shell objects and their event queue (`toplevel`).
     toplevels: Arc<toplevel::Toplevels>,
+    /// Ties to other processes' toplevels (`foreign`).
+    foreign: foreign::Globals,
 }
 
 /// Work that needs the `Display` (the render thread, new windows): title bar actions, and
@@ -307,6 +314,8 @@ struct Win {
     overlay: bool,
     /// An overlay the user is resizing from its edge (`overlay`).
     overlay_resize: Option<overlay::Resize>,
+    /// A toplevel's export and foreign parent (`foreign`).
+    links: foreign::Links,
 }
 
 /// Smallest window side in dp.
@@ -409,6 +418,7 @@ impl Display {
             black: backdrop::black_pixel(&globals, &qh),
             hang: None,
             toplevels: Arc::new(toplevel::Toplevels::new(&conn, wake.clone())),
+            foreign: foreign::Globals::bind(&globals, &qh),
         };
         let renderer = Renderer::spawn(&conn, state.shm.wl_shm(), &qh, gpu_buffers);
         let reader = reader::Reader::spawn(conn.clone(), wake.clone())?;
@@ -846,6 +856,7 @@ impl Display {
             backdrop: None,
             overlay: false,
             overlay_resize: None,
+            links: foreign::Links::default(),
         }));
         id
     }

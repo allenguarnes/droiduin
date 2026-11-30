@@ -842,7 +842,7 @@ public final class Launcher {
         droiduin.display.Window window = headless || background ? null
                 : droiduin.display.Window.open(title(label, packageName, resources),
                         packageName, resources.get(), theme,
-                        () -> resources.applicationInfo(packageName, dataDir).icon);
+                        () -> resources.applicationInfo(packageName, dataDir).icon, null);
         if (window == null && !background) {
             window = droiduin.display.Window.headless(resources.get());
         }
@@ -963,9 +963,14 @@ public final class Launcher {
     /**
      * Main thread: a new task for this app's activity {@code intent} (its component set),
      * started for another app, whose result goes to the broker's result {@code remoteResult}
-     * (0: none). Joins the running task if there is one.
+     * (0: none). Joins the running task if there is one. {@code window}: the caller's window
+     * handle (null for none): Android shows the activity in the caller's task, so the new
+     * task's window is a modal child of the caller's, unless the activity always starts a
+     * task of its own ({@code singleTask}, {@code singleInstance}). A running task's window
+     * stays as it is: it holds this app's own activities too.
      */
-    static void startForOtherApp(Intent intent, String caller, long remoteResult) {
+    static void startForOtherApp(Intent intent, String caller, long remoteResult,
+            String window) {
         Log.i(TAG, "Starting " + intent.getComponent().flattenToShortString() + " for "
                 + caller);
         if (ActivityTask.isRunning()) {
@@ -980,8 +985,11 @@ public final class Launcher {
             }
             return;
         }
-        openTask(found.get(0).activityInfo, intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                remoteResult, caller, null);
+        android.content.pm.ActivityInfo info = found.get(0).activityInfo;
+        boolean ownTask = info.launchMode == android.content.pm.ActivityInfo.LAUNCH_SINGLE_TASK
+                || info.launchMode == android.content.pm.ActivityInfo.LAUNCH_SINGLE_INSTANCE;
+        openTask(info, intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), remoteResult, caller,
+                null, ownTask ? null : window);
     }
 
     /** {@link ActivityTask#startForCallback}: any thread; whether an activity takes it. */
@@ -1002,7 +1010,7 @@ public final class Launcher {
                 ActivityTask.startForCallback(intent, info, result);
                 return;
             }
-            openTask(info, intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), 0, null, result);
+            openTask(info, intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), 0, null, result, null);
         });
         return true;
     }
@@ -1063,18 +1071,22 @@ public final class Launcher {
             intent = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
                     .setComponent(new ComponentName(st.packageName, info.name));
         }
-        openTask(info, intent, 0, null, null);
+        openTask(info, intent, 0, null, null, null);
     }
 
-    /** Main thread: opens a window and a task whose first activity is {@code info}. */
+    /**
+     * Main thread: opens a window and a task whose first activity is {@code info}; the window
+     * a modal child of another app's window {@code parent} (a handle; null for none).
+     */
     private static void openTask(android.content.pm.ActivityInfo info, Intent intent,
             long remoteResult, String remoteCaller,
-            java.util.function.BiConsumer<Integer, Intent> resultCallback) {
+            java.util.function.BiConsumer<Integer, Intent> resultCallback, String parent) {
         AppState st = sState;
         droiduin.display.Window window = !droiduin.display.Window.hasDisplay() ? null
                 : droiduin.display.Window.open(title(st.label, st.packageName, st.resources),
                         st.packageName, st.resources.get(), st.theme,
-                        () -> st.resources.applicationInfo(st.packageName, st.dataDir).icon);
+                        () -> st.resources.applicationInfo(st.packageName, st.dataDir).icon,
+                        parent);
         if (window == null) {
             window = droiduin.display.Window.headless(st.resources.get());
         }

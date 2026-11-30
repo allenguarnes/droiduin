@@ -189,6 +189,19 @@ final class Bridge {
         nActivate(id);
     }
 
+    /**
+     * Makes toplevel {@code id} a modal child of the toplevel another process exported as
+     * {@code handle} (xdg-foreign), or of none (null). Whether the compositor ties them.
+     */
+    static boolean setForeignParent(int id, String handle) {
+        return nSetForeignParent(id, handle, true);
+    }
+
+    /** This process's task window's xdg-foreign handle; null before it is exported. */
+    static String parentHandle() {
+        return nParentHandle();
+    }
+
     /** Asks the compositor to minimize toplevel {@code id} (xdg_toplevel.set_minimized). */
     static void minimize(int id) {
         nMinimize(id);
@@ -688,6 +701,10 @@ final class Bridge {
             int cardX, int cardY, int cardWidth, int cardHeight);
 
     private static native void nSetTitle(int id, String title);
+
+    private static native boolean nSetForeignParent(int id, String handle, boolean modal);
+
+    private static native String nParentHandle();
 
     private static native void nActivate(int id);
     private static native void nMinimize(int id);

@@ -39,7 +39,7 @@ use jni::{
     JNIEnv, JavaVM, NativeMethod,
     objects::{GlobalRef, JClass, JIntArray, JObject, JStaticMethodID, JString, JValue},
     signature::{Primitive, ReturnType},
-    sys::{jboolean, jint, jintArray, jlong, jobjectArray, jsize, jvalue},
+    sys::{jboolean, jint, jintArray, jlong, jobjectArray, jsize, jstring, jvalue},
 };
 use skia_safe::Picture;
 use smithay_client_toolkit::seat::keyboard::Modifiers;
@@ -340,6 +340,8 @@ impl Upcalls {
             Event::AppInfo { window } => self.call(env, self.app_info, &[i(window)]),
             Event::Fold { window, posture } => self.call(env, self.fold, &[i(window), i(posture)]),
             Event::Outputs => self.call(env, self.outputs, &[]),
+            // Dialogs of other processes attach to the task window (`parent_window`).
+            Event::Exported { handle, .. } => crate::parent_window::exported(handle),
         }
     }
 }
@@ -512,6 +514,16 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 "nCreateWindow",
                 "(Ljava/lang/String;Ljava/lang/String;IIZZ)I",
                 create_window as *mut c_void,
+            ),
+            native(
+                "nSetForeignParent",
+                "(ILjava/lang/String;Z)Z",
+                set_foreign_parent as *mut c_void,
+            ),
+            native(
+                "nParentHandle",
+                "()Ljava/lang/String;",
+                parent_handle as *mut c_void,
             ),
             native("nSetShape", "(IIFFZZ)[I", set_shape as *mut c_void),
             native("nSetCrop", "(IIIIIIIII)V", set_crop as *mut c_void),
@@ -742,17 +754,44 @@ extern "system" fn create_window(
     .unwrap_or_default();
     let remembered = (width_dp > 0 && height_dp > 0).then_some((width_dp as u32, height_dp as u32));
     with_display(|d| {
-        d.create_window(
+        let id = d.create_window(
             &title,
             &app_id,
             policy,
             remembered,
             maximized != 0,
             dialog != 0,
-        )
-        .map(|id| id as jint)
+        )?;
+        d.export(id);
+        Ok(id as jint)
     })
     .unwrap_or(-1)
+}
+
+/// `nSetForeignParent(id, handle, modal)`: makes toplevel `id` a child (a modal one with
+/// `modal`) of the toplevel another app's process exported as `handle`, or of none (null).
+/// Whether the compositor ties windows of different processes.
+extern "system" fn set_foreign_parent(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jint,
+    handle: JString,
+    modal: jboolean,
+) -> jboolean {
+    let handle = (!handle.is_null())
+        .then(|| env.get_string(&handle).ok().map(String::from))
+        .flatten();
+    with_display(|d| Ok(d.set_foreign_parent(id as u32, handle.as_deref(), modal != 0)))
+        .unwrap_or(false)
+        .into()
+}
+
+/// `nParentHandle()`: the xdg-foreign handle of this process's task window, null before it
+/// is exported or without the compositor's support (`crate::parent_window`).
+extern "system" fn parent_handle(env: JNIEnv, _: JClass) -> jstring {
+    crate::parent_window::get()
+        .and_then(|h| env.new_string(h).ok())
+        .map_or(std::ptr::null_mut(), JString::into_raw)
 }
 
 /// Locks toplevel `id` to the shape its app's size mode gives an activity with these

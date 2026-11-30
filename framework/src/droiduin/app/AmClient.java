@@ -341,11 +341,16 @@ public final class AmClient {
         }
     }
 
-    /** The broker's {@code START_ACTIVITY}: the status (see {@code RESULT_*}). */
-    static int startActivity(Intent intent, IBinder resultTo, int requestCode) {
+    /**
+     * The broker's {@code START_ACTIVITY}: the status (see {@code RESULT_*}). {@code window}:
+     * the caller's window handle, which a window opened for the activity is a child of; null
+     * for none.
+     */
+    static int startActivity(Intent intent, IBinder resultTo, int requestCode, String window) {
         Parcel p = Parcel.obtain();
         p.writeStrongBinder(resultTo);
         p.writeInt(requestCode);
+        p.writeString(window);
         writeIntent(p, intent, typeOf(intent));
         return callInt(START_ACTIVITY, p, RESULT_FAILED);
     }

@@ -773,10 +773,15 @@ pub(crate) fn uninstall_for(installer: &str, package: &str) -> Result<()> {
 }
 
 /// Runs this binary with `args`; on failure, its last output line is the error. The lines of
-/// a system dialog it shows (an install asking the user) reach this process's log as they come.
+/// a system dialog it shows (an install asking the user) reach this process's log as they come;
+/// the dialog attaches to the app's window (`crate::parent_window`).
 pub(crate) fn cli(args: &[&str]) -> Result<()> {
     use std::io::BufRead as _;
-    let mut child = std::process::Command::new(crate::self_exe()?)
+    let mut command = std::process::Command::new(crate::self_exe()?);
+    if let Some(parent) = crate::parent_window::get() {
+        command.env(crate::parent_window::ENV, parent);
+    }
+    let mut child = command
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

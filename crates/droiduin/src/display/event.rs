@@ -94,6 +94,9 @@ pub enum Event {
     AppInfo { window: WindowId },
     /// The size menu's Foldable preview: `posture` 0 off, 1 flat, 2 half-opened (`fold`).
     Fold { window: WindowId, posture: u8 },
+    /// The toplevel is exported (`foreign`): another process's toplevel given `handle` can
+    /// be its child.
+    Exported { window: WindowId, handle: String },
 }
 
 impl Event {
@@ -113,7 +116,8 @@ impl Event {
             | Event::TextInput { window, .. }
             | Event::Back { window }
             | Event::AppInfo { window }
-            | Event::Fold { window, .. } => Some(window),
+            | Event::Fold { window, .. }
+            | Event::Exported { window, .. } => Some(window),
             Event::Outputs
             | Event::Selection
             | Event::RepeatInfo { .. }
