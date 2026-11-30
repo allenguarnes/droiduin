@@ -321,7 +321,8 @@ public class MainActivity extends Activity {
 
     /**
      * Every system service by name and by class, from the application context: present, of
-     * its class, the same instance both ways, and an unknown name is null.
+     * its class, the same instance both ways, and an unknown name is null; fingerprint is null
+     * from targetSdk O on, as on a device without a fingerprint reader.
      */
     private void systemServices() {
         Object[] services = {
@@ -348,6 +349,12 @@ public class MainActivity extends Activity {
             CROSS_PROFILE_APPS_SERVICE, android.content.pm.CrossProfileApps.class,
             MEDIA_ROUTER_SERVICE, android.media.MediaRouter.class,
             SEARCH_SERVICE, android.app.SearchManager.class,
+            MEDIA_SESSION_SERVICE, android.media.session.MediaSessionManager.class,
+            MEDIA_PROJECTION_SERVICE, android.media.projection.MediaProjectionManager.class,
+            DROPBOX_SERVICE, android.os.DropBoxManager.class,
+            TEXT_SERVICES_MANAGER_SERVICE, android.view.textservice.TextServicesManager.class,
+            VIRTUAL_DEVICE_SERVICE, android.companion.virtual.VirtualDeviceManager.class,
+            GAME_SERVICE, android.app.GameManager.class,
         };
         Context app = getApplicationContext();
         StringBuilder bad = new StringBuilder();
@@ -363,7 +370,9 @@ public class MainActivity extends Activity {
         Log.d(TAG, "system services n=" + services.length / 2 + " bad=[" + bad + " ] unknown="
                 + app.getSystemService("nope") + "/" + app.getSystemServiceName(String.class)
                 + " searchable=" + app.getSystemService(android.app.SearchManager.class)
-                        .getSearchableInfo(getComponentName()));
+                        .getSearchableInfo(getComponentName())
+                // FINGERPRINT_SERVICE, which the build's SDK no longer exposes.
+                + " fingerprint=" + app.getSystemService("fingerprint"));
     }
 
     /** The inert launcher service: only this app, one profile, no shortcuts. */
