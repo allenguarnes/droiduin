@@ -118,10 +118,6 @@ pub fn install(args: &[String]) -> Result<()> {
     }
     let prefix = Prefix::from_env()?;
     let framework = prefix.framework_dir(vm_args.framework.as_deref())?;
-    // Droiduin's own packages first: an app's authorities can't take theirs.
-    if installer != Some(prefix::preinstalled::INSTALLER) {
-        crate::preinstalled::ensure(&prefix, &framework);
-    }
     let data_home = desktop::data_home()?;
     let bundle = match rest {
         [file] if bundle::is_bundle(file) => Some(Bundle::open(&prefix, file)?),
@@ -164,7 +160,7 @@ pub fn install(args: &[String]) -> Result<()> {
     let libraries = manifest.library_jars(&framework)?;
 
     check_reserved(package, installer, &set.base).map_err(shown)?;
-    crate::components::check_authorities(&prefix, package, installer, &set.base)?;
+    crate::components::check_authorities(&prefix, &framework, package, installer, &set.base)?;
     let app_dir = prefix.app_dir(package);
     // A preinstalled package's update comes from Droiduin, not an app.
     let by_app = installer.is_some_and(|i| i != prefix::preinstalled::INSTALLER);
@@ -289,6 +285,8 @@ pub fn install(args: &[String]) -> Result<()> {
             p.apps.entry(package.clone()).or_default().declared =
                 settings::Group::declared_by(manifest.permissions.iter().map(String::as_str));
         })?;
+        // The storages it needs (Calendar, Contacts), and the login unit for its boot receiver.
+        crate::preinstalled::ensure(&prefix, &framework, &[]);
     }
     let splits: Vec<&str> = set.splits.iter().map(|(name, _)| name.as_str()).collect();
     let splits = match splits.is_empty() {
@@ -643,15 +641,18 @@ pub fn uninstall(args: &[String]) -> Result<()> {
     }
     let prefix = Prefix::from_env()?;
     let app_dir = prefix.app_dir(package);
-    // A system app of the phone's image: Android can't uninstall it either.
     let preinstalled = packages::read(&prefix.packages_list())?
         .into_iter()
         .any(|p| &p.name == package && prefix::preinstalled::is(&p.name, p.installer.as_deref()));
-    if preinstalled {
-        return Err(format!("{package} is part of Droiduin: it can't be uninstalled").into());
+    // Droiduin installs it again for the next app that needs it, so not while one does.
+    if preinstalled && crate::preinstalled::needed(&prefix, package)? {
+        return Err(format!("{package} is used by an installed app: it stays").into());
     }
-    // Android kills the app and drops its alarms and PendingIntents with it.
+    // Android kills the app and drops its alarms and PendingIntents with it; this also frees
+    // its uid for the next install.
     crate::stop::force_stop(&prefix, package)?;
+    // For the storages it alone needed (`preinstalled::released`).
+    let uses = system::index::Index::read(&app_dir).uses;
     let listed = packages::update(&prefix.packages_list(), |installed| {
         let before = installed.len();
         installed.retain(|p| &p.name != package);
@@ -679,6 +680,10 @@ pub fn uninstall(args: &[String]) -> Result<()> {
     // drops an app's grants with it.
     settings::forget_app(&settings::permissions_path(&prefix.root), package)?;
     println!("Uninstalled {package}");
+    if !preinstalled {
+        crate::preinstalled::released(&prefix, &uses)?;
+    }
+    crate::setup::sync_boot_unit(&prefix);
     Ok(())
 }
 

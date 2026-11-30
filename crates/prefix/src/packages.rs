@@ -14,8 +14,10 @@
 //! The uid is the package's own Linux-style app uid, as Android gives each package one at
 //! install (`Process.FIRST_APPLICATION_UID` + n, user 0): what `Process.myUid()` reports in
 //! the app and what the `droiduin-system` broker stamps its calls with. [`update`] gives one
-//! to every package that has none (lines older versions wrote), above the highest in use,
-//! and never changes a package's uid while it stays installed. Uid 10000 itself is left to
+//! to every package that has none (lines older versions wrote), above the highest in use and
+//! the highest ever given (kept in `packages.list.uid`), and never changes a package's uid
+//! while it stays installed: a removed package's uid goes to no other while fresh ones remain,
+//! so nothing the broker still holds for it (alarms, pending intents) passes to another app. Uid 10000 itself is left to
 //! APK files run without an install.
 //!
 //! Tabs, newlines and backslashes in fields are written as `\t`, `\n` and `\\`. Lines that do
@@ -73,8 +75,16 @@ pub fn update<R>(path: &Path, change: impl FnOnce(&mut Vec<Package>) -> R) -> io
     lock.lock()?;
     let mut packages = read(path)?;
     let out = change(&mut packages);
-    assign_uids(&mut packages);
+    let given = path.with_extension("list.uid");
+    let floor = fs::read_to_string(&given)
+        .ok()
+        .and_then(|t| t.trim().parse().ok())
+        .unwrap_or(FIRST_UID);
+    let next = assign_uids(&mut packages, floor);
     write(path, &packages)?;
+    if next != floor {
+        fs::write(&given, format!("{next}\n"))?;
+    }
     Ok(out)
 }
 
@@ -93,14 +103,15 @@ pub fn uid(path: &Path, package: &str) -> io::Result<Option<u32>> {
     })
 }
 
-/// Gives each package without a uid the next free one after the highest in use (wrapping
-/// to the lowest free one when the range runs out), in list order.
-fn assign_uids(packages: &mut [Package]) {
+/// Gives each package without a uid the next free one from `floor` (the lowest never given)
+/// or after the highest in use, whichever is higher (wrapping to the lowest free one when the
+/// range runs out), in list order. Returns the new floor.
+fn assign_uids(packages: &mut [Package], floor: u32) -> u32 {
     if packages.iter().all(|p| p.uid.is_some()) {
-        return;
+        return floor;
     }
     let used: std::collections::BTreeSet<u32> = packages.iter().filter_map(|p| p.uid).collect();
-    let mut next = used.last().map_or(FIRST_UID, |&u| u + 1);
+    let mut next = used.last().map_or(FIRST_UID, |&u| u + 1).max(floor);
     let mut taken = used;
     for p in packages.iter_mut().filter(|p| p.uid.is_none()) {
         if next > LAST_UID || taken.contains(&next) {
@@ -113,6 +124,7 @@ fn assign_uids(packages: &mut [Package]) {
         taken.insert(next);
         next += 1;
     }
+    next
 }
 
 /// Writes `packages` to `path` (write then rename, so readers never see a partial file).
@@ -290,15 +302,19 @@ mod tests {
             ..calc()
         };
         let mut all = vec![named("a", None), named("b", Some(10_005)), named("c", None)];
-        assign_uids(&mut all);
+        assert_eq!(assign_uids(&mut all, FIRST_UID), 10_008);
         let uids: Vec<_> = all.iter().map(|p| p.uid).collect();
         assert_eq!(uids, [Some(10_006), Some(10_005), Some(10_007)]);
         let mut fresh = vec![named("a", None)];
-        assign_uids(&mut fresh);
+        assign_uids(&mut fresh, FIRST_UID);
         assert_eq!(fresh[0].uid, Some(FIRST_UID));
+        // A uid given before (its package since removed) goes to no other.
+        let mut again = vec![named("b", Some(10_005)), named("d", None)];
+        assign_uids(&mut again, 10_008);
+        assert_eq!(again[1].uid, Some(10_008));
         // At the end of the range, the lowest free one.
         let mut full = vec![named("a", Some(LAST_UID)), named("b", None)];
-        assign_uids(&mut full);
+        assign_uids(&mut full, LAST_UID + 1);
         assert_eq!(full[1].uid, Some(FIRST_UID));
     }
 

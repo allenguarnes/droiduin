@@ -77,7 +77,7 @@ D/Content: assets open=hello assets avail=13 skip=6 rest=assets thread=deep miss
 D/Content: assets fd len=12 offset=true text=stored-bytes compressed=This file can not be opened as a file descriptor; it is probably compressed
 D/Content: raw raw note name=raw note id=raw note
 D/Content: fonts wider=true cached=true family=null weight=400 bold=true,true builder=700 font=400 missing=Font asset not found fonts/missing.ttf
-D/Content: permissions camera=0 contacts=0 audio=-1 pm=0,-1 calling=-1 callingOrSelf=0 rationale=false info=android,NameNotFound enforce=mic: Neither user 10003 nor current process has android.permission.RECORD_AUDIO.
+D/Content: permissions camera=0 contacts=0 audio=-1 pm=0,-1 calling=-1 callingOrSelf=0 rationale=false info=android,NameNotFound enforce=mic: Neither user 10001 nor current process has android.permission.RECORD_AUDIO.
 D/Content: permissions calendar=-1,true sms=-1,false notifications=-1,false posted=0
 D/Content: permissions requested
 D/Content: fillIn plain=311 act x:/y [C] pkg=p cmp=null id=id bounds=[1,2][3,4] flags=10000000 k=own f=1 forced=317 act own:/z cmp=p/.A blocked=0 selector=64 sel setPackage=IllegalArgument

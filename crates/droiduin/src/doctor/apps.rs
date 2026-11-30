@@ -6,7 +6,6 @@ use std::{
     collections::HashSet,
     fs::{self, File},
     io,
-    os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
     process::Command,
     time::SystemTime,
@@ -332,7 +331,7 @@ fn stale_files(prefix: &Prefix, installed: &[Package]) -> Vec<Stale> {
         if files.is_empty() {
             continue;
         }
-        let bytes = files.iter().map(|f| disk_usage(f)).sum();
+        let bytes = files.iter().map(|f| prefix::disk_usage(f)).sum();
         out.push(Stale {
             app_dir,
             keep,
@@ -407,7 +406,7 @@ fn orphaned_data(ctx: &Context, installed: &[Package]) -> Check {
         .into_iter()
         .filter(|n| !names.contains(n.as_str()))
         .map(|n| {
-            let bytes = disk_usage(&data.join(&n));
+            let bytes = prefix::disk_usage(&data.join(&n));
             (n, bytes)
         })
         .collect();
@@ -447,23 +446,6 @@ fn subdirs(dir: &Path) -> Vec<String> {
         .collect();
     out.sort();
     out
-}
-
-/// The disk space of `path` and everything below it, links not followed.
-fn disk_usage(path: &Path) -> u64 {
-    let Ok(meta) = path.symlink_metadata() else {
-        return 0;
-    };
-    let own = meta.blocks() * 512;
-    if !meta.is_dir() {
-        return own;
-    }
-    own + fs::read_dir(path)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| disk_usage(&e.path()))
-        .sum::<u64>()
 }
 
 /// Whether a process holds the lock of the file at `path` (`flock`); false without one.

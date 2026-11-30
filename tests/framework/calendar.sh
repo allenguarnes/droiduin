@@ -4,7 +4,8 @@
 # app from one database in its own process, through droiduin-system. Installs calendar-a (a
 # calendar app writing as the sync adapter of its local calendar) and calendar-b (another
 # app holding READ_CALENDAR only) into a fresh prefix, which gets Calendar Storage
-# preinstalled, then:
+# installed with the first of them (an app needing no calendar never gets it, and an empty one
+# goes with the last app needing it), then:
 # - calendar-b, sandboxed, starts first: the package is installed and enabled as on a phone
 #   (what Business Calendar checks) and a privileged system app (FLAG_SYSTEM, privateFlags'
 #   PRIVATE_FLAG_PRIVILEGED; calendar-b itself is not), the provider resolves to it with its
@@ -25,10 +26,13 @@
 #   reminder again (AOSP's rescheduleMissedAlarms: no app marked the alert fired), so it may
 #   come twice, as on a phone whose Calendar Storage process had been killed;
 # - with its calendar permission denied, calendar-b is refused reads;
-# - the database is the provider's own, under the prefix.
-# Then the same reminder flow in a second prefix with background caching on (the hub's
+# - the database is the provider's own, under the prefix;
+# - Calendar Storage can't be uninstalled while calendar-b needs it; uninstalling the last
+#   app needing it keeps it, holding events, when nobody can be asked, and says how to remove
+#   it, which then removes it and its data.
+# The reminder flow runs in two prefixes, first with background caching on (the hub's
 # switch): Calendar Storage's process, idle since calendar-a wrote, stays cached as on a
-# phone, and the reminder comes exactly once.
+# phone, and the reminder comes exactly once; then off, where the checks after it run.
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
@@ -78,6 +82,10 @@ once() {
     esac
 }
 
+storages() {
+    cut -f1,7 "$DROIDUIN_ROOT/data/system/packages.list" 2> /dev/null | grep '^com.android.providers' || true
+}
+
 # reminder_flow off|on: the flow up to the reminder, in prefix $t/prefix-<caching>, with
 # background caching off or on. Off, a repeated reminder is tolerated (see above); on, it
 # must come once.
@@ -90,11 +98,18 @@ reminder_flow() {
         > "$DROIDUIN_ROOT/data/system/settings.toml"
     [ "$caching" = off ] \
         || echo 'background_caching = "on"' >> "$DROIDUIN_ROOT/data/system/settings.toml"
+    # Installed with the app that needs it, and gone with it while it holds nothing.
+    $d install --framework target/framework tests/apks/calendar-b/build/calendar-b.apk > /dev/null 2>&1
+    # Only Calendar Storage: no app here needs contacts.
+    check "$caching: preinstalled" "com.android.providers.calendar	droiduin-preinstalled" "$(storages)"
+    uninstalled=$($d uninstall com.example.calendar.b < /dev/null 2>&1)
+    check "$caching: empty storage removed" "Uninstalled com.example.calendar.b
+Removed Calendar Storage: no app uses it and it held no data
+--" "$uninstalled
+--$(storages)"
     $d install --framework target/framework tests/apks/calendar-a/build/calendar-a.apk > /dev/null 2>&1
     $d install --framework target/framework tests/apks/calendar-b/build/calendar-b.apk > /dev/null 2>&1
-
-    check "$caching: preinstalled" "com.android.providers.calendar	droiduin-preinstalled" \
-        "$(cut -f1,7 "$DROIDUIN_ROOT/data/system/packages.list" | grep '^com.android.providers.calendar')"
+    check "$caching: preinstalled again" "com.android.providers.calendar	droiduin-preinstalled" "$(storages)"
 
     timeout 300 $d run --framework target/framework -J-Ddroiduin.headless=1 \
         com.example.calendar.b > "$t/b-$caching.log" 2>&1 &
@@ -157,6 +172,20 @@ check "denied" "D/CalB: storage enabled=true system=true privileged=true own=fal
 
 db=$DROIDUIN_ROOT/data/data/com.android.providers.calendar/databases/calendar.db
 [ -s "$db" ] || { echo "FAIL: no Calendar Storage database at $db" >&2; fail=1; }
+
+storage=com.android.providers.calendar
+$d uninstall com.example.calendar.a > /dev/null 2>&1
+check "needed: stays" "droiduin: $storage is used by an installed app: it stays" \
+    "$($d uninstall $storage 2>&1)"
+# Not asked (stdin is no terminal): kept with its events.
+kept=$($d uninstall com.example.calendar.b < /dev/null 2>&1 |
+    sed -e "s|$DROIDUIN_ROOT|PREFIX|" -e 's/: [0-9.]* [KMG]B in /: N in /')
+check "kept" "Uninstalled com.example.calendar.b
+No installed app uses Calendar Storage any more. Calendar Storage keeps your calendars and events: N in PREFIX/data/data/$storage.
+Kept it. \`droiduin uninstall $storage\` removes it and its data." "$kept"
+check "kept data" "$storage	droiduin-preinstalled yes" "$(storages) $([ -s "$db" ] && echo yes)"
+check "removed" "Uninstalled $storage" "$($d uninstall $storage 2>&1 | grep -v ' stopped$')"
+check "removed data" "" "$(storages)$(ls "$DROIDUIN_ROOT/data/data" | grep "^$storage$")"
 
 if [ $fail -ne 0 ]; then
     for f in "$t"/*.log "$t"/prefix-*/log/*.log*; do

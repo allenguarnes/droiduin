@@ -236,8 +236,6 @@ printf '[app."com.example.other"]\ncamera = "allow"\n' >> "$root/data/system/per
 printf 'x\n' > "$root/data/system/permission_access.toml"
 leak_run "$t/run-leaks.log"
 check "the app's data/system" "D/Leaks: system ls packages.list,permissions.toml,queryable
-D/Leaks: system package com.android.providers.calendar
-D/Leaks: system package com.android.providers.contacts
 D/Leaks: system package $pkg
 D/Leaks: system grants [app.\"$pkg\"]" "$(grep '^D/Leaks: system ' "$t/run-leaks.log")"
 leaks sandboxed "$(grep '^D/Leaks: ' "$t/run-leaks.log")"
