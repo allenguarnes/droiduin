@@ -3395,32 +3395,59 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             return ((View) mParent).onCreateDrawableState(extraSpace);
         }
         final int privateFlags = mPrivateFlags;
-        int n = 0;
-        final int[] tmp = new int[7];
+        int bits = 0;
         if ((privateFlags & PFLAG_PRESSED) != 0) {
-            tmp[n++] = android.R.attr.state_pressed;
+            bits |= 1;
         }
         if ((mViewFlags & F_ENABLED_MASK) != F_DISABLED) {
-            tmp[n++] = android.R.attr.state_enabled;
+            bits |= 1 << 1;
         }
         if (isFocused()) {
-            tmp[n++] = android.R.attr.state_focused;
+            bits |= 1 << 2;
         }
         if ((privateFlags & PFLAG_SELECTED) != 0) {
-            tmp[n++] = android.R.attr.state_selected;
+            bits |= 1 << 3;
         }
         if (hasWindowFocus()) {
-            tmp[n++] = android.R.attr.state_window_focused;
+            bits |= 1 << 4;
         }
         if ((privateFlags & PFLAG_ACTIVATED) != 0) {
-            tmp[n++] = android.R.attr.state_activated;
+            bits |= 1 << 5;
         }
         if ((privateFlags & PFLAG_HOVERED) != 0) {
-            tmp[n++] = android.R.attr.state_hovered;
+            bits |= 1 << 6;
         }
-        int[] state = new int[n + extraSpace];
-        System.arraycopy(tmp, 0, state, 0, n);
+        final int[] base = VIEW_STATE_SETS[bits];
+        if (extraSpace == 0) {
+            // Shared, as AOSP's StateSet.get: callers only add states in extra space.
+            return base;
+        }
+        int[] state = new int[base.length + extraSpace];
+        System.arraycopy(base, 0, state, 0, base.length);
         return state;
+    }
+
+    /** The view states of {@link #onCreateDrawableState}, in the order it lists them. */
+    private static final int[] VIEW_STATE_ATTRS = {
+        android.R.attr.state_pressed, android.R.attr.state_enabled,
+        android.R.attr.state_focused, android.R.attr.state_selected,
+        android.R.attr.state_window_focused, android.R.attr.state_activated,
+        android.R.attr.state_hovered,
+    };
+    /** The state set of each combination of {@link #VIEW_STATE_ATTRS} (by bit). */
+    private static final int[][] VIEW_STATE_SETS = new int[1 << VIEW_STATE_ATTRS.length][];
+
+    static {
+        for (int bits = 0; bits < VIEW_STATE_SETS.length; bits++) {
+            final int[] set = new int[Integer.bitCount(bits)];
+            int n = 0;
+            for (int i = 0; i < VIEW_STATE_ATTRS.length; i++) {
+                if ((bits & 1 << i) != 0) {
+                    set[n++] = VIEW_STATE_ATTRS[i];
+                }
+            }
+            VIEW_STATE_SETS[bits] = set;
+        }
     }
 
     protected static int[] mergeDrawableStates(int[] baseState, int[] additionalState) {
