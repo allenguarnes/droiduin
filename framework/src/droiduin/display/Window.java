@@ -128,6 +128,24 @@ public final class Window extends Surface implements FrameSink {
     private ViewRoot mRoot;
     private Runnable mFinish;
     private Runnable mConfigurationCallback;
+    private Runnable mRestartCallback;
+    /**
+     * The size menu chose another size ({@link #onRestart}): the configures and fold changes
+     * until {@link #mRestart} runs are that size, which the app restarts at.
+     */
+    private boolean mRestarting;
+    private final Runnable mRestart = new Runnable() {
+        @Override
+        public void run() {
+            mRestarting = false;
+            if (mRoot != null && mRestartCallback != null) {
+                mRestartCallback.run();
+            }
+            if (mRoot != null && mConfigured) {
+                mRoot.setWindowSize(mWidth, mHeight);
+            }
+        }
+    };
     /** {@link #foldPosture}. */
     private int mFoldPosture;
     private Runnable mVisibilityCallback;
@@ -760,6 +778,16 @@ public final class Window extends Surface implements FrameSink {
         mConfigurationCallback = callback;
     }
 
+    /**
+     * {@code callback} runs when the user chose another size in the size menu, after the
+     * window took it (its Resources have the new configuration), instead of the configuration
+     * callback: the app restarts at the new size, as after Android's per-app aspect ratio
+     * setting. Dragging the window's edge is a configuration change.
+     */
+    public void setRestartCallback(Runnable callback) {
+        mRestartCallback = callback;
+    }
+
     /** {@code callback} runs when the window is hidden or shown again ({@link #isVisible}). */
     public void setVisibilityCallback(Runnable callback) {
         mVisibilityCallback = callback;
@@ -1031,7 +1059,21 @@ public final class Window extends Surface implements FrameSink {
     void onFold(int posture) {
         if (posture != mFoldPosture) {
             mFoldPosture = posture;
-            droiduin.app.TaskLayout.foldChanged();
+            if (!mRestarting) {
+                droiduin.app.TaskLayout.foldChanged();
+            }
+        }
+    }
+
+    /**
+     * The size menu chose another size: the size and fold events of the same dispatch are
+     * applied to the Resources only, then (before any frame) the app restarts at them
+     * ({@link #setRestartCallback}).
+     */
+    void onRestart() {
+        if (!mRestarting) {
+            mRestarting = true;
+            mHandler.postAtFrontOfQueue(mRestart);
         }
     }
 
@@ -1062,11 +1104,14 @@ public final class Window extends Surface implements FrameSink {
             // system configuration (not the app's own, which may carry its locale).
             Resources.updateSystemConfiguration(AppResources.configuration(
                     mResources.getDisplayMetrics()), mResources.getDisplayMetrics());
-            if (mRoot != null && mConfigurationCallback != null) {
-                mConfigurationCallback.run();
-            }
-            if (mRoot != null) {
-                mRoot.setWindowSize(width, height);
+            // While restarting, mRestart sizes the root once the app restarted at this size.
+            if (!mRestarting && mRoot != null) {
+                if (mConfigurationCallback != null) {
+                    mConfigurationCallback.run();
+                }
+                if (mRoot != null) {
+                    mRoot.setWindowSize(width, height);
+                }
             }
         }
         maybeRunUnpaced();

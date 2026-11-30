@@ -19,8 +19,9 @@
 //! the screen awake while a window is visible; `nSetOpaque` marks a window opaque. `nSetTextInput` names the editor an input
 //! method serves (`zwp_text_input_v3`), whose edits come back through `onTextInput`.
 //! Droiduin's title bar sends its Back button as `onBack`, its size menu's App info as
-//! `onAppInfo` and its Foldable preview's hinge posture as `onFold`; `nSetCaptionColor` paints the bar in the app's status bar color (and re-reads
-//! the night mode), and `nBackKeys` says which shortcuts work as Back (the Hub's switches).
+//! `onAppInfo`, its Foldable preview's hinge posture as `onFold`, and a size chosen in its
+//! size menu as `onRestart` (the app restarts at it); `nSetCaptionColor` paints the bar in
+//! the app's status bar color (and re-reads the night mode), and `nBackKeys` says which shortcuts work as Back (the Hub's switches).
 //! `nKeyboardLayouts` reads the keyboard's layouts and the active one (any thread);
 //! `onKeyboardLayout` says they changed.
 
@@ -99,6 +100,7 @@ struct Upcalls {
     back: JStaticMethodID,
     app_info: JStaticMethodID,
     fold: JStaticMethodID,
+    restart: JStaticMethodID,
     main_stack: JStaticMethodID,
 }
 
@@ -139,6 +141,7 @@ impl Upcalls {
             back: id("onBack", "(I)V")?,
             app_info: id("onAppInfo", "(I)V")?,
             fold: id("onFold", "(II)V")?,
+            restart: id("onRestart", "(I)V")?,
             main_stack: id("logMainStack", "()V")?,
             text_input: id(
                 "onTextInput",
@@ -339,6 +342,7 @@ impl Upcalls {
             Event::Back { window } => self.call(env, self.back, &[i(window)]),
             Event::AppInfo { window } => self.call(env, self.app_info, &[i(window)]),
             Event::Fold { window, posture } => self.call(env, self.fold, &[i(window), i(posture)]),
+            Event::Restart { window } => self.call(env, self.restart, &[i(window)]),
             Event::Outputs => self.call(env, self.outputs, &[]),
             // Dialogs of other processes attach to the task window (`parent_window`).
             Event::Exported { handle, .. } => crate::parent_window::exported(handle),

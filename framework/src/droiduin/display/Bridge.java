@@ -586,6 +586,13 @@ final class Bridge {
         }
     }
 
+    /** The size menu chose another size: the app restarts at it ({@link Window#onRestart}). */
+    private static void onRestart(int id) {
+        if (window(id) instanceof Window w) {
+            w.onRestart();
+        }
+    }
+
     /** Linux mouse buttons: side and back are Back, extra and forward are Forward. */
     private static final int BTN_SIDE = 0x113;
     private static final int BTN_EXTRA = 0x114;

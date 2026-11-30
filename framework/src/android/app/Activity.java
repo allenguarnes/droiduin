@@ -1859,6 +1859,14 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     final android.os.Bundle performStopForRelaunch(int changes) {
         mChangingConfigurations = true;
         mConfigChangeFlags = changes;
+        return performStopForRestart();
+    }
+
+    /**
+     * Pauses, stops and saves the state of an Activity that restarts, as before its process
+     * is restarted: no configuration change.
+     */
+    final android.os.Bundle performStopForRestart() {
         if (mResumed) {
             performPause();
         }
@@ -2039,6 +2047,11 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         @Override
         public android.os.Bundle performStopForRelaunch(Activity activity, int changes) {
             return activity.performStopForRelaunch(changes);
+        }
+
+        @Override
+        public android.os.Bundle performStopForRestart(Activity activity) {
+            return activity.performStopForRestart();
         }
 
         @Override

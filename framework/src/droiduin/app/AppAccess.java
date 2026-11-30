@@ -80,6 +80,12 @@ public abstract class AppAccess {
     /** Pauses and stops an Activity relaunched for {@code changes}; returns its saved state. */
     public abstract Bundle performStopForRelaunch(Activity activity, int changes);
 
+    /**
+     * Pauses and stops an Activity that restarts with only its saved state (no configuration
+     * change, nothing retained); returns that state. {@link #performTeardown} destroys it.
+     */
+    public abstract Bundle performStopForRestart(Activity activity);
+
     /** Destroys a relaunched Activity; returns its {@code onRetainNonConfigurationInstance}. */
     public abstract Object performDestroyForRelaunch(Activity activity);
 

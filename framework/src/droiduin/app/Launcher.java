@@ -17,8 +17,9 @@ import java.io.File;
  * and the task are both.
  *
  * <p>Each Launcher instance drives one Activity of the task through its lifecycle: launch,
- * pause, stop, restart and resume, relaunch on configuration changes, destroy, and the new
- * intents and results it gets before resuming. The task decides when.
+ * pause, stop, restart and resume, relaunch on configuration changes, restart at a size the
+ * user chose ({@link #restartAtNewSize}), destroy, and the new intents and results it gets
+ * before resuming. The task decides when.
  *
  * <p>Called by {@code droiduin run} with the arguments {@code <package> <activity-class>
  * <apk-path> <data-dir> <application-class> <theme> <label> <classes-jar> [intent options]}:
@@ -93,6 +94,8 @@ public final class Launcher {
     private int mState = STATE_NEW;
     /** {@code recreate()} or a configuration change while not resumed: relaunch on resume. */
     private boolean mRelaunchOnResume;
+    /** The relaunch on resume is a restart at a new size ({@link #restartAtNewSize}). */
+    private boolean mRestartOnResume;
     /** {@code Activity.setTranslucent}'s choice, else null for the theme's. */
     Boolean mTranslucent;
     /** The record's token, the same across relaunches ({@link TaskLayout#getToken}). */
@@ -229,9 +232,10 @@ public final class Launcher {
 
     /**
      * Gives the Activity {@code bounds} in the task window (null fills it): its window moves
-     * there and a created Activity hears of its new configuration. Whether they changed.
+     * there and, if {@code notify}, a created Activity hears of its new configuration.
+     * Whether they changed.
      */
-    boolean setBounds(android.graphics.Rect bounds) {
+    boolean setBounds(android.graphics.Rect bounds, boolean notify) {
         if (java.util.Objects.equals(bounds, mBounds)) {
             return false;
         }
@@ -240,7 +244,7 @@ public final class Launcher {
         if (root != null) {
             root.setEmbeddedBounds(mBounds);
         }
-        if (mActivity != null && mState != STATE_NEW && mState != STATE_DESTROYED) {
+        if (notify && mActivity != null && mState != STATE_NEW && mState != STATE_DESTROYED) {
             onConfigurationChanged(0);
         }
         return true;
@@ -299,6 +303,10 @@ public final class Launcher {
      */
     void restart() {
         if (mState == STATE_STOPPED) {
+            if (relaunchIfPending()) {
+                pause();
+                return;
+            }
             mAccess.performRestart(mActivity);
             mState = STATE_PAUSED;
         }
@@ -311,6 +319,9 @@ public final class Launcher {
     void resumeBeside() {
         if (mActivity == null || mState == STATE_RESUMED || mState == STATE_DESTROYED
                 || mActivity.isFinishing()) {
+            return;
+        }
+        if (relaunchIfPending()) {
             return;
         }
         if (mState == STATE_STOPPED) {
@@ -345,14 +356,13 @@ public final class Launcher {
      * new intents and results, and resumes.
      */
     void resume() {
-        if (mActivity == null || mRelaunchOnResume) {
-            boolean created = mActivity != null;
+        if (mActivity == null) {
             mRelaunchOnResume = false;
-            if (created) {
-                relaunch(0);
-            } else {
-                launchOrThrow();
-            }
+            mRestartOnResume = false;
+            launchOrThrow();
+            return;
+        }
+        if (relaunchIfPending()) {
             return;
         }
         // Back on top (the one above finished): the window takes this Activity's shape again.
@@ -371,6 +381,50 @@ public final class Launcher {
             mAccess.performResume(mActivity);
             mState = STATE_RESUMED;
             show();
+        }
+    }
+
+    /**
+     * The relaunch {@code recreate()}, a configuration change or a restart asked for while
+     * the Activity was in the background, done now; whether it was due (the Activity is then
+     * resumed).
+     */
+    private boolean relaunchIfPending() {
+        if (!mRelaunchOnResume) {
+            return false;
+        }
+        boolean restart = mRestartOnResume;
+        mRelaunchOnResume = false;
+        mRestartOnResume = false;
+        relaunch(0, restart);
+        return true;
+    }
+
+    /**
+     * The user chose another size for the window, which it has now: the Activity restarts at
+     * it, destroyed with its saved state and created again with it (no
+     * {@code onConfigurationChanged}, nothing retained: as AOSP's
+     * {@code ActivityRecord.restartProcessIfVisible}, whose process restart keeps only the
+     * saved state). A {@code shown} one restarts now, back in its state (resumed, or paused
+     * under a translucent one); the others when they come back, as AOSP relaunches a
+     * background Activity when it is shown again.
+     */
+    void restartAtNewSize(boolean shown) {
+        if (mActivity == null || mActivity.isFinishing() || mState == STATE_NEW
+                || mState == STATE_CREATED || mState == STATE_DESTROYED) {
+            return;
+        }
+        if (shown && (mState == STATE_RESUMED || mState == STATE_PAUSED)) {
+            boolean paused = mState == STATE_PAUSED;
+            mRelaunchOnResume = false;
+            mRestartOnResume = false;
+            relaunch(0, true);
+            if (paused) {
+                pause();
+            }
+        } else {
+            mRelaunchOnResume = true;
+            mRestartOnResume = true;
         }
     }
 
@@ -521,7 +575,7 @@ public final class Launcher {
                     public void run() {
                         if (mActivity == activity && !activity.isFinishing()) {
                             if (mState == STATE_RESUMED) {
-                                relaunch(0);
+                                relaunch(0, false);
                             } else {
                                 mRelaunchOnResume = true;
                             }
@@ -603,7 +657,7 @@ public final class Launcher {
             relaunchFor |= android.content.pm.ActivityInfo.CONFIG_ORIENTATION;
         }
         if ((changes & relaunchFor & ~mConfigChanges) != 0) {
-            relaunch(changes);
+            relaunch(changes, false);
             return;
         }
         mConfig.setTo(system);
@@ -631,13 +685,27 @@ public final class Launcher {
                         windowMetrics());
     }
 
-    /** Saves, destroys and recreates the Activity in the same window (AOSP relaunch). */
-    private void relaunch(int changes) {
+    /**
+     * Saves, destroys and recreates the Activity in the same window (AOSP relaunch), or for a
+     * {@code restart} ({@link #restartAtNewSize}) keeps only its saved state: no configuration
+     * change, nothing retained, as across AOSP's process restart.
+     */
+    private void relaunch(int changes, boolean restart) {
         Activity old = mActivity;
-        Log.i(TAG, "Relaunching " + mComponent.flattenToShortString() + " for config changes 0x"
-                + Integer.toHexString(changes));
-        android.os.Bundle state = mAccess.performStopForRelaunch(old, changes);
-        Object retained = mAccess.performDestroyForRelaunch(old);
+        android.os.Bundle state;
+        Object retained;
+        if (restart) {
+            Log.i(TAG, "Restarting " + mComponent.flattenToShortString()
+                    + " at the window's new size");
+            state = mAccess.performStopForRestart(old);
+            mAccess.performTeardown(old);
+            retained = null;
+        } else {
+            Log.i(TAG, "Relaunching " + mComponent.flattenToShortString()
+                    + " for config changes 0x" + Integer.toHexString(changes));
+            state = mAccess.performStopForRelaunch(old, changes);
+            retained = mAccess.performDestroyForRelaunch(old);
+        }
         try {
             launch(state, retained);
         } catch (ReflectiveOperationException e) {
