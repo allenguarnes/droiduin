@@ -35,8 +35,14 @@
 //! it to the helper (once per process: restarted helpers reuse it); the JavaBridge thread
 //! serves it ([`take_bridge`], `natives/webview.rs`).
 //! Each view's bridge key ([`bridge_keys`]) is issued at its creation and revoked at its close.
+//!
+//! Pages capture the app's camera through a file the helper's Chromium reads ([`camera`]),
+//! named to it once per start.
 
+mod camera;
 pub mod frames;
+
+pub(crate) use camera::capture;
 
 use std::{
     collections::HashMap,
@@ -155,6 +161,9 @@ pub fn start(data_dir: &Path, package: &str, deliver: fn(Event)) -> Result<(), S
         .stdin(Stdio::null());
     if let Some(path) = bridge_path {
         command.env(bridge::ENV, path);
+    }
+    if let Some(camera) = camera::file(data_dir) {
+        command.env(::webview::CAMERA_ENV, camera);
     }
     let proxy = crate::live_settings::with(|s| {
         let p = &s.permissions.proxy;

@@ -12,3 +12,7 @@ pub mod protocol;
 /// comma-separated.
 pub const PROXY_ENV: &str = "DROIDUIN_WEBVIEW_PROXY";
 pub const PROXY_BYPASS_ENV: &str = "DROIDUIN_WEBVIEW_PROXY_BYPASS";
+
+/// The environment variable naming the camera file the helper's Chromium captures from: a
+/// Y4M stream of one frame the app keeps current (the app's `webview::camera`).
+pub const CAMERA_ENV: &str = "DROIDUIN_WEBVIEW_CAMERA";

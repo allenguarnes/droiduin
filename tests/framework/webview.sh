@@ -59,6 +59,10 @@
 #    native button that floods the WebView with requests is handled within 1 s, a cookie read
 #    times out once and is then answered at once, and nothing is "not responding"; then kills
 #    it: onRenderProcessGone fires and the page shows again in a new helper.
+#    The media run (MainActivity -> Media) asks for the camera and the microphone: the app's
+#    onPermissionRequest decides, the page's <video> shows the app's (placeholder) camera on
+#    pixman and on a GPU cage, a client without the override denies, and an app without
+#    CAMERA cannot grant it (see there).
 #    The cookies run (MainActivity -> Cookies, headless) starts its helper 4 s late:
 #    CookieManager calls made meanwhile still apply in call order, each seen by the next
 #    (set then get, removeAllCookies then hasCookies, a removeAllCookies callback after it);
@@ -1056,3 +1060,86 @@ elif ! grep -q 'WebTest' "$root/repaint-gles2.log"; then
 else
     fail "repaints (GPU cage)" "$root/repaint-gles2.log"
 fi
+
+# Camera and microphone (MainActivity.Media): getUserMedia reaches the app's
+# onPermissionRequest on the main thread (resources, origin; a second answer throws); the top
+# WebView grants: its <video> shows the app's camera, here the placeholder camera (no portal:
+# the placeholder's dark background and lighter camera shape, never Chromium's own test
+# pattern), the microphone request is granted too, the camera runs only while the page
+# captures, and a request still open when the page navigates is withdrawn
+# (onPermissionRequestCanceled). The bottom WebView's client does not override
+# onPermissionRequest: camera and microphone requests fail with NotAllowedError. On cage's
+# pixman renderer and on a GPU cage when there is a render node. Then the app lacks CAMERA
+# (its camera answer is Don't allow): a granted request is still denied.
+mkdir -p "$prefix/data/system"
+answers() {
+    printf '[app."com.example.webview"]\ncamera = "%s"\nmicrophone = "%s"\n' "$1" "$2" \
+        > "$prefix/data/system/permissions.toml"
+}
+cat > "$root/steps" <<'EOF'
+wait-log "^D/WebTest: media video shows" 60000
+wait 300
+expect-pixel 320 180 #606060 10
+expect-pixel 20 20 #303030 10
+expect-pixel 900 100 #ffffff 0
+wait-log "^D/WebTest: media canceled" 30000
+wait 300
+key Escape
+wait-exit 15000
+EOF
+# media <cage renderer>
+media() {
+    log=$root/media-$1.log
+    DROIDUIN_AUDIO=null target/debug/wl-inject --renderer "$1" --log "$log" \
+        --script "$root/steps" -- env DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" \
+        target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
+        -J-Dwebtest.mode=media "$apk"
+}
+# media_checks <log>
+media_checks() {
+    check "$1" "camera request" '^D/WebTest: media request https://media.test/ \[android.webkit.resource.VIDEO_CAPTURE\] on main=true$'
+    check "$1" "one answer" '^D/WebTest: media second answer refused$'
+    check "$1" "video track" '^D/WebTest: media video track live 1280x720$'
+    check "$1" "microphone request" '^D/WebTest: media request https://media.test/ \[android.webkit.resource.AUDIO_CAPTURE\] on main=true$'
+    check "$1" "microphone granted" '^D/WebTest: media audio track live enabled=true$'
+    check "$1" "camera started" '^webview: page camera started'
+    check "$1" "camera stopped" '^webview: page camera stopped$'
+    check "$1" "withdrawn" '^D/WebTest: media canceled \[android.webkit.resource.VIDEO_CAPTURE\]$'
+    check "$1" "denied camera" '^D/WebTest: media denied video NotAllowedError$'
+    check "$1" "denied microphone" '^D/WebTest: media denied audio NotAllowedError$'
+    if grep -q -e 'granted?!' -e 'answered twice' -e 'media held answered' "$1"; then
+        fail "a media request went through that should not" "$1"
+    fi
+}
+answers allow allow
+media pixman || fail "media (pixman)" "$root/media-pixman.log"
+media_checks "$root/media-pixman.log"
+echo "ok: webview camera and microphone (pixman)"
+if ! ls /dev/dri/renderD* > /dev/null 2>&1; then
+    echo "skip: webview camera on a GPU cage (no render node)"
+elif media gles2; then
+    media_checks "$root/media-gles2.log"
+    echo "ok: webview camera and microphone (GPU cage)"
+elif ! grep -q 'WebTest' "$root/media-gles2.log"; then
+    echo "skip: webview camera on a GPU cage (cage did not start; see $root/media-gles2.log)"
+else
+    fail "media (GPU cage)" "$root/media-gles2.log"
+fi
+answers deny allow
+log=$root/media-denied.log
+cat > "$root/steps" <<'EOF'
+wait-log "^D/WebTest: media video failed" 60000
+key Escape
+wait-exit 15000
+EOF
+DROIDUIN_AUDIO=null target/debug/wl-inject --log "$log" --script "$root/steps" -- \
+    env DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" \
+    target/debug/droiduin run --framework target/framework -J-Dwebtest.mode=media "$apk" ||
+    fail "wl-inject failed (media, no CAMERA)" "$log"
+check "$log" "no CAMERA" '^W/WebView: The app granted https://media.test/ android.webkit.resource.VIDEO_CAPTURE without holding android.permission.CAMERA: denied$'
+check "$log" "no CAMERA: page" '^D/WebTest: media video failed NotAllowedError'
+if grep -q '^webview: page camera started' "$log"; then
+    fail "the camera ran for an app without CAMERA" "$log"
+fi
+rm "$prefix/data/system/permissions.toml"
+echo "ok: webview camera without the app's CAMERA permission"

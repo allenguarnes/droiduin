@@ -1,14 +1,14 @@
 //! The CEF client of a [`View`] and its handlers: render (geometry, painting, popups),
 //! display (title, console, progress, cursor), load, life span, request (navigation decisions;
 //! resources are `resource`, certificate errors and authentication `prompts`), find, JS
-//! dialogs (`prompts`), context menu (`editing`), and the DevTools observer that answers `evaluateJavascript`. Each
+//! dialogs (`prompts`), context menu (`editing`), permissions (`permissions`), and the DevTools observer that answers `evaluateJavascript`. Each
 //! handler object holds its view.
 
 use std::sync::Arc;
 
 use webview::protocol::{Event, settings};
 
-use super::{View, editing, load, prompts};
+use super::{View, editing, load, permissions, prompts};
 use crate::{
     cef::{self, Object, Ref, call, string, userfree, *},
     devtools,
@@ -42,6 +42,7 @@ struct Client {
     find: *mut cef_find_handler_t,
     jsdialog: *mut cef_jsdialog_handler_t,
     context_menu: *mut cef_context_menu_handler_t,
+    permission: *mut cef_permission_handler_t,
 }
 
 // SAFETY: the handler pointers are our own objects, reference counted atomically.
@@ -60,6 +61,7 @@ impl Drop for Client {
             Object::<_, Arc<View>>::unref(self.find);
             Object::<_, Arc<View>>::unref(self.jsdialog);
             Object::<_, Arc<View>>::unref(self.context_menu);
+            Object::<_, Arc<View>>::unref(self.permission);
         }
     }
 }
@@ -81,6 +83,7 @@ getter!(get_life_span_handler, life_span, cef_life_span_handler_t);
 getter!(get_request_handler, request, cef_request_handler_t);
 getter!(get_find_handler, find, cef_find_handler_t);
 getter!(get_jsdialog_handler, jsdialog, cef_jsdialog_handler_t);
+getter!(get_permission_handler, permission, cef_permission_handler_t);
 getter!(
     get_context_menu_handler,
     context_menu,
@@ -108,6 +111,7 @@ pub(super) fn new(view: &Arc<View>) -> *mut cef_client_t {
                 on_console_message: Some(on_console_message),
                 on_loading_progress_change: Some(on_loading_progress_change),
                 on_cursor_change: Some(on_cursor_change),
+                on_media_access_change: Some(permissions::on_media_access_change),
                 ..Default::default()
             },
             view.clone(),
@@ -164,6 +168,17 @@ pub(super) fn new(view: &Arc<View>) -> *mut cef_client_t {
             },
             view.clone(),
         ),
+        permission: Object::create(
+            cef_permission_handler_t {
+                on_request_media_access_permission: Some(
+                    permissions::on_request_media_access_permission,
+                ),
+                on_show_permission_prompt: Some(permissions::on_show_permission_prompt),
+                on_dismiss_permission_prompt: Some(permissions::on_dismiss_permission_prompt),
+                ..Default::default()
+            },
+            view.clone(),
+        ),
     };
     Object::create(
         cef_client_t {
@@ -175,6 +190,7 @@ pub(super) fn new(view: &Arc<View>) -> *mut cef_client_t {
             get_find_handler: Some(get_find_handler),
             get_jsdialog_handler: Some(get_jsdialog_handler),
             get_context_menu_handler: Some(get_context_menu_handler),
+            get_permission_handler: Some(get_permission_handler),
             ..Default::default()
         },
         client,
@@ -478,6 +494,7 @@ unsafe extern "C" fn on_load_start(
     v.renderer(false);
     if call!(frame, is_main) != 0 {
         v.committed();
+        permissions::navigated(v.id);
     }
     helper().used_url(&userfree(call!(frame, get_url)));
     let url = main_frame_url(frame);
@@ -621,6 +638,7 @@ unsafe extern "C" fn on_before_close(
     let v = view(this);
     v.devtools.lock().unwrap().take();
     v.browser.lock().unwrap().take();
+    permissions::closed(v.id);
     helper().closed(v.id);
 }
 

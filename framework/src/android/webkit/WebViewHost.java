@@ -62,6 +62,9 @@ final class WebViewHost {
     static final int EV_CONTEXT_MENU = 24;
     static final int EV_CREATE_WINDOW = 25;
     static final int EV_VISITED_HISTORY = 26;
+    static final int EV_PERMISSION_REQUEST = 27;
+    static final int EV_PERMISSION_CANCELED = 28;
+    static final int EV_MEDIA_ACCESS = 29;
 
     // Request constants (webview::protocol::{nav, mouse, key}).
     static final int NAV_RELOAD = 0;
@@ -103,6 +106,10 @@ final class WebViewHost {
     static final int EDIT_SELECT_ALL = 3;
     static final int MENU_EDITABLE = 1;
     static final int MENU_SELECTION = 2;
+    // PermissionRequest resources (webview::protocol::resource).
+    static final int RESOURCE_VIDEO_CAPTURE = 1;
+    static final int RESOURCE_AUDIO_CAPTURE = 2;
+    static final int RESOURCE_PROTECTED_MEDIA_ID = 4;
 
     /** JavaScript's {@code undefined} on the bridge (and what void methods return). */
     static final Object UNDEFINED = new Object();
@@ -122,6 +129,8 @@ final class WebViewHost {
     private static int sNextId = 1;
     private static final Map<Integer, WebView> sViews =
             Collections.synchronizedMap(new HashMap<>());
+    /** The views whose pages capture the camera (main thread). */
+    private static final java.util.Set<Integer> sCapturing = new java.util.HashSet<>();
 
     private WebViewHost() {}
 
@@ -245,6 +254,25 @@ final class WebViewHost {
 
     static void unregister(int id) {
         sViews.remove(id);
+        capturing(id, false);
+    }
+
+    /**
+     * Whether view {@code id}'s pages capture the camera (main thread): the pages' camera
+     * runs while any does, from the camera the app's camera answer gives it (the webcam for
+     * Allow, else the placeholder camera), as for the app's own camera use.
+     */
+    static void capturing(int id, boolean video) {
+        boolean was = !sCapturing.isEmpty();
+        if (video) {
+            sCapturing.add(id);
+        } else {
+            sCapturing.remove(id);
+        }
+        boolean now = !sCapturing.isEmpty();
+        if (now != was) {
+            nCameraCapture(now, now && android.hardware.camera2.impl.Cameras.allowed());
+        }
     }
 
     static void post(Runnable r) {
@@ -299,6 +327,9 @@ final class WebViewHost {
         Log.w(TAG, "Chromium stopped: " + why + (recover ? "; restarting it"
                 : " (" + RESTART_LIMIT + " times within " + RESTART_WINDOW_MS / 1000 + " s)"));
         post(() -> {
+            for (Integer id : sCapturing.toArray(new Integer[0])) {
+                capturing(id, false);
+            }
             for (WebView v : sViews.values().toArray(new WebView[0])) {
                 v.onHelperGone(recover);
             }
@@ -449,6 +480,8 @@ final class WebViewHost {
     static native void nZoom(int view, float pageScale);
     static native void nDialogReply(int id, boolean ok, String text);
     static native void nSslReply(int id, boolean proceed);
+    static native void nPermissionReply(int id, boolean granted);
+    static native void nCameraCapture(boolean on, boolean real);
     /** A null {@code username} cancels. */
     static native void nAuthReply(int id, String username, String password);
     static native void nClearSslPreferences();

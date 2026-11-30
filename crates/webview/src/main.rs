@@ -20,10 +20,12 @@
 //! platform with the display variables removed, so it never connects to the desktop's
 //! compositor; passwords use the basic store; `DROIDUIN_AUDIO=null` mutes audio;
 //! `webview::PROXY_ENV` names the HTTP proxy (`--proxy-server`, with `PROXY_BYPASS_ENV` as
-//! `--proxy-bypass-list`), as Android's WebView follows the system's. The helper
+//! `--proxy-bypass-list`), as Android's WebView follows the system's; pages capture from
+//! the app's camera file (`webview::CAMERA_ENV`) and silence (`capture`). The helper
 //! exits when the app closes the socket, and with the app (`PR_SET_PDEATHSIG`).
 
 mod browser;
+mod capture;
 mod cef;
 mod cookies;
 mod devtools;
@@ -168,6 +170,7 @@ fn initialize(data_dir: &Path) -> Result<(), String> {
     let dir = cef_dir()?;
     let cef = cef::load(&dir)?;
     std::fs::create_dir_all(data_dir).map_err(|e| format!("{}: {e}", data_dir.display()))?;
+    capture::prepare(data_dir);
     // Before CEF reads the command line: the switches depend on it.
     let sandboxed = match sandbox::detect() {
         Ok(()) => {
@@ -299,6 +302,7 @@ unsafe extern "C" fn on_before_command_line_processing(
         if !sandbox::remote_allowed() {
             switches.push(("host-resolver-rules", "MAP * ~NOTFOUND"));
         }
+        switches.extend(capture::switches().iter().map(|(n, v)| (*n, v.as_str())));
     }
     for (name, value) in switches {
         let name = CefStr::new(name);

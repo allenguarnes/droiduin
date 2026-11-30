@@ -1,7 +1,7 @@
 //! Pixel conversions of camera frames: what a webcam sends (I420, NV12, YUY2, UYVY, RGB, or
-//! MJPEG through FFmpeg's decoder) into a [`Frame`]'s I420, and a frame into what an output wants (NV21 for ImageReader and
-//! preview callbacks, BGRA for Surfaces and JPEG), center-cropped to the upright picture's
-//! aspect, turned and scaled (nearest pixel) as a [`View`] says. One pass per output, no
+//! MJPEG through FFmpeg's decoder) into a [`Frame`]'s I420, and a frame into what an output
+//! wants (NV21 for ImageReader and preview callbacks, BGRA for Surfaces and JPEG, I420 for
+//! the WebView's camera file), center-cropped to the upright picture's aspect, turned and scaled (nearest pixel) as a [`View`] says. One pass per output, no
 //! allocation; large outputs in bands of rows on up to four threads, turned ones a group of
 //! rows at a time so frame rows are read once per group rather than once per pixel.
 //!
@@ -227,6 +227,26 @@ impl Frame {
             }
             luma(y0, 0);
             chroma(c0, 0);
+        });
+    }
+
+    /// Writes the frame as I420 (Y plane, then U, then V) of `dw` x `dh` (even) into `dst`,
+    /// which holds at least `dw * dh * 3 / 2` bytes, as `view` shows it.
+    pub(crate) fn to_i420(&self, dst: &mut [u8], dw: usize, dh: usize, view: View) {
+        let (y, u, v, cw) = self.planes();
+        let map = Map::new(self, dw, dh, view);
+        let w = self.width as usize;
+        let (dy, chroma) = dst[..dw * dh * 3 / 2].split_at_mut(dw * dh);
+        let (du, dv) = chroma.split_at_mut(dw * dh / 4);
+        let chroma_line = |r: usize| match map.line(r * 2) {
+            Line::Across(sy, sxs) => Line::Across(sy, sxs.every_other()),
+            Line::Down(sx, sys) => Line::Down(sx, sys.every_other()),
+        };
+        let at = |sx: usize, sy: usize| (sy / 2) * cw + sx / 2;
+        std::thread::scope(|scope| {
+            scope.spawn(|| plane(du, dw / 2, 0, chroma_line, |sx, sy| [u[at(sx, sy)]]));
+            scope.spawn(|| plane(dv, dw / 2, 0, chroma_line, |sx, sy| [v[at(sx, sy)]]));
+            plane(dy, dw, 0, |r| map.line(r), |sx, sy| [y[sy * w + sx]]);
         });
     }
 
@@ -619,12 +639,15 @@ mod tests {
                     let (y, u, v, cw) = f.planes();
                     let mut nv21 = vec![0; dw * dh * 3 / 2];
                     f.to_nv21(&mut nv21, dw, dh, view);
+                    let mut i420 = vec![0; dw * dh * 3 / 2];
+                    f.to_i420(&mut i420, dw, dh, view);
                     let mut bgra = vec![0; dw * dh * 4];
                     f.to_bgra(&mut bgra, dw, dh, view);
                     for r in 0..dh {
                         for x in 0..dw {
                             let (sx, sy) = map.at(x, r);
                             assert_eq!(nv21[r * dw + x], y[sy * f.width as usize + sx]);
+                            assert_eq!(i420[r * dw + x], nv21[r * dw + x]);
                             let c = (sy / 2) * cw + sx / 2;
                             let luma = 298 * (i32::from(y[sy * f.width as usize + sx]) - 16);
                             let (d, e) = (i32::from(u[c]) - 128, i32::from(v[c]) - 128);
@@ -640,6 +663,12 @@ mod tests {
                             let c = (sy / 2) * cw + sx / 2;
                             let got = &nv21[dw * dh + r * dw + x * 2..][..2];
                             assert_eq!(got, [v[c], u[c]], "{dw}x{dh} turns {turns} chroma");
+                            let q = dw * dh / 4;
+                            let planar = [
+                                i420[dw * dh + q + r * dw / 2 + x],
+                                i420[dw * dh + r * dw / 2 + x],
+                            ];
+                            assert_eq!(planar, [v[c], u[c]], "{dw}x{dh} turns {turns} I420");
                         }
                     }
                 }

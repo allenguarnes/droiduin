@@ -11,7 +11,8 @@
 //! creation only (Chromium fixes them per browser). Browsers are created with DOM storage on
 //! so that turning it on later works. `onPause` hides the view; `pauseTimers` freezes every
 //! page (timers and tasks stop) until `resumeTimers`. The session history goes to the app
-//! with each state change (`history`); what pages ask the app is `prompts`; copy, paste and
+//! with each state change (`history`); what pages ask the app is `prompts` and
+//! `permissions`; copy, paste and
 //! the context menu go through the app's clipboard (`editing`). Requests wait while the
 //! overrides a page must start with are not in place yet (`gate`).
 
@@ -29,6 +30,7 @@ mod client;
 mod editing;
 mod gate;
 mod history;
+mod permissions;
 mod prompts;
 
 use crate::{

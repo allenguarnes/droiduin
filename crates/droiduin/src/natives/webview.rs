@@ -139,6 +139,8 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 dialog_reply as *mut c_void,
             ),
             native("nSslReply", "(IZ)V", ssl_reply as *mut c_void),
+            native("nPermissionReply", "(IZ)V", permission_reply as *mut c_void),
+            native("nCameraCapture", "(ZZ)V", camera_capture as *mut c_void),
             native(
                 "nAuthReply",
                 "(ILjava/lang/String;Ljava/lang/String;)V",
@@ -608,6 +610,18 @@ extern "system" fn ssl_reply(_: JNIEnv, _: JClass, id: jint, proceed: jboolean) 
     });
 }
 
+extern "system" fn permission_reply(_: JNIEnv, _: JClass, id: jint, granted: jboolean) {
+    webview::send(&Request::PermissionReply {
+        id: id as u32,
+        granted: granted != 0,
+    });
+}
+
+/// Feeds the pages' camera while `on`, from the real camera with `real`.
+extern "system" fn camera_capture(_: JNIEnv, _: JClass, on: jboolean, real: jboolean) {
+    webview::capture(on != 0, real != 0);
+}
+
 /// A null `username` cancels.
 extern "system" fn auth_reply(
     mut env: JNIEnv,
@@ -984,6 +998,9 @@ fn java_exception(env: &mut JNIEnv) -> Option<String> {
 /// | ContextMenu | flags | x << 16 \| y (clamped to 0..65535) | | |
 /// | CreateWindow | dialog 1, gesture 2 | | url | |
 /// | VisitedHistory | reload | | url | |
+/// | PermissionRequest | id | resources | origin | |
+/// | PermissionCanceled | id | | | |
+/// | MediaAccess | video 1, audio 2 | | | |
 ///
 /// `SslError` and `History` carry bytes and lists: they go to `WebViewHost.onSslError` and
 /// `onHistory` instead.
@@ -1174,6 +1191,14 @@ fn deliver(event: Event) {
             dialog,
             gesture,
         } => (*view, flags(&[*dialog, *gesture]), 0, Some(url), ""),
+        Event::PermissionRequest {
+            view,
+            id,
+            origin,
+            resources,
+        } => (*view, *id as i32, *resources as i32, Some(origin), ""),
+        Event::PermissionCanceled { view, id } => (*view, *id as i32, 0, None, ""),
+        Event::MediaAccess { view, video, audio } => (*view, flags(&[*video, *audio]), 0, None, ""),
         Event::ContextMenu { view, x, y, flags } => {
             let c = |v: &i32| (*v).clamp(0, 0xffff);
             (*view, *flags as i32, c(x) << 16 | c(y), None, "")
@@ -1236,7 +1261,7 @@ fn report_failure(env: &mut JNIEnv, result: jni::errors::Result<()>) {
 
 #[cfg(test)]
 mod tests {
-    use ::webview::protocol::{Event, dialog, edit, key, menu, mouse, nav, settings};
+    use ::webview::protocol::{Event, dialog, edit, key, menu, mouse, nav, resource, settings};
 
     const JAVA: &str = include_str!("../../../../framework/src/android/webkit/WebViewHost.java");
 
@@ -1301,6 +1326,9 @@ mod tests {
             ("EDIT_SELECT_ALL", u32::from(edit::SELECT_ALL)),
             ("MENU_EDITABLE", menu::EDITABLE),
             ("MENU_SELECTION", menu::SELECTION),
+            ("RESOURCE_VIDEO_CAPTURE", resource::VIDEO_CAPTURE),
+            ("RESOURCE_AUDIO_CAPTURE", resource::AUDIO_CAPTURE),
+            ("RESOURCE_PROTECTED_MEDIA_ID", resource::PROTECTED_MEDIA_ID),
         ];
         for (name, value) in expected {
             assert_eq!(

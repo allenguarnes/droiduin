@@ -107,6 +107,11 @@ impl Helper {
         id
     }
 
+    /// Drops the reply expected for `id`; false if it came already.
+    pub fn forget_reply(&self, id: u32) -> bool {
+        self.replies.lock().unwrap().remove(&id).is_some()
+    }
+
     /// Asks the app whether to cancel a navigation (`ShouldOverride`, its id filled in here)
     /// and waits for the answer; proceeds if none comes in time.
     pub fn ask_override(&self, mut event: Event) -> bool {
@@ -181,7 +186,8 @@ fn read_loop(mut rx: Receiver) {
             | Request::AssetReply { id, .. }
             | Request::DialogReply { id, .. }
             | Request::SslReply { id, .. }
-            | Request::AuthReply { id, .. } => {
+            | Request::AuthReply { id, .. }
+            | Request::PermissionReply { id, .. } => {
                 let reply = helper.replies.lock().unwrap().remove(&id);
                 if let Some(reply) = reply {
                     reply(request);

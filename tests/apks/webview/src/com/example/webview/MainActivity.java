@@ -61,6 +61,7 @@ import java.util.Collections;
  * credential API probes, a cross-site frame and an unknown scheme. {@code webtest.mode=cookies}
  * ({@link Cookies}) checks that {@code CookieManager} calls apply in call order.
  * {@code webtest.mode=look} ({@link Look}) reports how an unstyled page looks.
+ * {@code webtest.mode=media} ({@link Media}) asks for the camera and the microphone.
  *
  * <p>{@code webtest.mode=scroll} shows a 20000 px tall page filling the window; 2 s after its
  * first scroll it logs where it rests ({@code scroll rest <scrollY>}), so a touchpad swipe's
@@ -290,6 +291,10 @@ public class MainActivity extends Activity {
         }
         if ("look".equals(System.getProperty("webtest.mode"))) {
             new Look(this).start();
+            return;
+        }
+        if ("media".equals(System.getProperty("webtest.mode"))) {
+            new Media(this).start();
             return;
         }
         if ("signin".equals(System.getProperty("webtest.mode"))) {

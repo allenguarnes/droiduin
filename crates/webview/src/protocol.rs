@@ -428,6 +428,17 @@ pub mod dialog {
     pub const BEFORE_UNLOAD: u8 = 3;
 }
 
+/// [`Event::PermissionRequest`] resources: what a page asks to use (Android's
+/// `PermissionRequest.RESOURCE_*`).
+pub mod resource {
+    /// The camera (`getUserMedia` video).
+    pub const VIDEO_CAPTURE: u32 = 1;
+    /// The microphone (`getUserMedia` audio).
+    pub const AUDIO_CAPTURE: u32 = 2;
+    /// The protected media (EME) identifier.
+    pub const PROTECTED_MEDIA_ID: u32 = 4;
+}
+
 /// [`Request::Edit`] commands, on the focused frame.
 pub mod edit {
     /// Sends the selection to the app ([`super::Event::Copied`]), then deletes it.
@@ -535,6 +546,9 @@ messages! {
         33 Edit { view: u32, op: u8, text: String },
         /// Answered by [`Event::CookieDone`] with the same `id`, `ok` if any cookie is stored.
         34 HasCookies { id: u32 },
+        /// The answer to [`Event::PermissionRequest`]: every requested resource granted, or
+        /// the request denied.
+        35 PermissionReply { id: u32, granted: bool },
     }
 }
 
@@ -604,6 +618,14 @@ messages! {
         /// document (`pushState`, `replaceState`, a fragment): the app's
         /// `doUpdateVisitedHistory`. `reload`: the navigation was a reload.
         26 VisitedHistory { view: u32, url: String, reload: bool },
+        /// A page of `origin` asks to use [`resource`]s: the app's `onPermissionRequest`,
+        /// answered by [`Request::PermissionReply`]. The page waits until then.
+        27 PermissionRequest { view: u32, id: u32, origin: String, resources: u32 },
+        /// Permission request `id` was withdrawn before the app answered (the page navigated
+        /// away): the app's `onPermissionRequestCanceled`. A late answer is ignored.
+        28 PermissionCanceled { view: u32, id: u32 },
+        /// The view's pages now capture (or stopped capturing) the camera and the microphone.
+        29 MediaAccess { view: u32, video: bool, audio: bool },
     }
 }
 
@@ -885,8 +907,8 @@ mod tests {
         e.encode(&mut buf);
         assert_eq!(u16::from_le_bytes([buf[4], buf[5]]), e.kind());
         assert!(Event::KINDS.contains(&(e.kind(), "Progress")));
-        assert_eq!(Request::KINDS.len(), 34);
-        assert_eq!(Event::KINDS.len(), 26);
+        assert_eq!(Request::KINDS.len(), 35);
+        assert_eq!(Event::KINDS.len(), 29);
     }
 
     #[test]

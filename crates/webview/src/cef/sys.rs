@@ -1286,6 +1286,12 @@ pub type cef_ssl_content_status_t = ::std::os::raw::c_uint;
 pub type cef_range_t = __BindgenOpaqueArray<[u32; 2usize]>;
 pub type cef_composition_underline_t = __BindgenOpaqueArray8<[u8; 32usize]>;
 pub type cef_touch_handle_state_t = __BindgenOpaqueArray8<[u8; 48usize]>;
+pub const CEF_PERMISSION_RESULT_ACCEPT: cef_permission_request_result_t = 0;
+pub const CEF_PERMISSION_RESULT_DENY: cef_permission_request_result_t = 1;
+pub const CEF_PERMISSION_RESULT_DISMISS: cef_permission_request_result_t = 2;
+pub const CEF_PERMISSION_RESULT_IGNORE: cef_permission_request_result_t = 3;
+pub const CEF_PERMISSION_RESULT_NUM_VALUES: cef_permission_request_result_t = 4;
+pub type cef_permission_request_result_t = ::std::os::raw::c_uint;
 pub const CEF_ZOOM_COMMAND_OUT: cef_zoom_command_t = 0;
 pub const CEF_ZOOM_COMMAND_RESET: cef_zoom_command_t = 1;
 pub const CEF_ZOOM_COMMAND_IN: cef_zoom_command_t = 2;
@@ -3203,11 +3209,62 @@ pub struct _cef_load_handler_t {
 }
 pub type cef_load_handler_t = _cef_load_handler_t;
 #[repr(C)]
-#[repr(align(8))]
+#[derive(Default)]
+pub struct _cef_media_access_callback_t {
+    pub base: cef_base_ref_counted_t,
+    pub cont: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_media_access_callback_t, allowed_permissions: u32),
+    >,
+    pub cancel:
+        ::std::option::Option<unsafe extern "C" fn(self_: *mut _cef_media_access_callback_t)>,
+}
+pub type cef_media_access_callback_t = _cef_media_access_callback_t;
+#[repr(C)]
+#[derive(Default)]
+pub struct _cef_permission_prompt_callback_t {
+    pub base: cef_base_ref_counted_t,
+    pub cont: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_permission_prompt_callback_t,
+            result: cef_permission_request_result_t,
+        ),
+    >,
+}
+pub type cef_permission_prompt_callback_t = _cef_permission_prompt_callback_t;
+#[repr(C)]
 #[derive(Default)]
 pub struct _cef_permission_handler_t {
-    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 64usize]>,
+    pub base: cef_base_ref_counted_t,
+    pub on_request_media_access_permission: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_permission_handler_t,
+            browser: *mut _cef_browser_t,
+            frame: *mut _cef_frame_t,
+            requesting_origin: *const cef_string_t,
+            requested_permissions: u32,
+            callback: *mut _cef_media_access_callback_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub on_show_permission_prompt: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_permission_handler_t,
+            browser: *mut _cef_browser_t,
+            prompt_id: u64,
+            requesting_origin: *const cef_string_t,
+            requested_permissions: u32,
+            callback: *mut _cef_permission_prompt_callback_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub on_dismiss_permission_prompt: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_permission_handler_t,
+            browser: *mut _cef_browser_t,
+            prompt_id: u64,
+            result: cef_permission_request_result_t,
+        ),
+    >,
 }
+pub type cef_permission_handler_t = _cef_permission_handler_t;
 #[repr(C)]
 #[repr(align(8))]
 #[derive(Default)]

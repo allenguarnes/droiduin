@@ -32,7 +32,8 @@ import android.view.ViewParent;
  * ({@link #onMeasure}), {@code onPause} and {@code pauseTimers}, the
  * renderer priority policy (stored) and {@code saveState}/{@code restoreState} (nothing saved),
  * find in page, the page scale ({@code zoomBy} and friends), JavaScript dialogs (the
- * {@link WebChromeClient}'s, else {@link JsDialogHelper}'s), certificate errors and HTTP
+ * {@link WebChromeClient}'s, else {@link JsDialogHelper}'s), pages' camera and microphone
+ * requests ({@link WebPermissionRequest}), certificate errors and HTTP
  * authentication (asked of the {@link WebViewClient}), the session history and the current
  * page's certificate (as the helper last reported them), {@code postUrl}, hit testing (the
  * element under the last press, asked of the page as Chromium does asynchronously) and
@@ -162,6 +163,7 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
             printed.onReceiveValue("the WebView was destroyed");
         }
         mPendingPdfs.clear();
+        mPermissionRequests.clear();
         mFrame = null;
     }
     public static void disableWebView() {
@@ -720,6 +722,9 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     private String mHitImageSrc;
     /** Hosts and realms asked for credentials before ({@link HttpAuthHandler}). */
     private final java.util.HashSet<String> mAuthAsked = new java.util.HashSet<>();
+    /** Permission requests the app has not answered, by id. */
+    private final java.util.HashMap<Integer, WebPermissionRequest> mPermissionRequests =
+            new java.util.HashMap<>();
     @SuppressWarnings("deprecation")
     private PictureListener mPictureListener;
     private final java.util.ArrayList<Runnable> mVisualStateCallbacks = new java.util.ArrayList<>();
@@ -1117,6 +1122,19 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
             case WebViewHost.EV_HTTP_AUTH:
                 onHttpAuth(a, b != 0, s1, s2);
                 break;
+            case WebViewHost.EV_PERMISSION_REQUEST:
+                onPermissionRequest(a, b, s1);
+                break;
+            case WebViewHost.EV_PERMISSION_CANCELED: {
+                WebPermissionRequest request = mPermissionRequests.remove(a);
+                if (request != null && mChromeClient != null) {
+                    mChromeClient.onPermissionRequestCanceled(request);
+                }
+                break;
+            }
+            case WebViewHost.EV_MEDIA_ACCESS:
+                WebViewHost.capturing(mId, (a & 1) != 0);
+                break;
             case WebViewHost.EV_COPIED: {
                 android.content.ClipboardManager clipboard = clipboard();
                 if (clipboard != null) {
@@ -1239,6 +1257,25 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         } else {
             handler.cancel();
         }
+    }
+
+    /**
+     * A page asks to use {@code resources} (WebViewHost.RESOURCE_*): the
+     * {@link WebChromeClient} decides (by default it denies); without one, denied.
+     */
+    private void onPermissionRequest(int id, int resources, String origin) {
+        WebPermissionRequest request = new WebPermissionRequest(this, id, origin, resources);
+        if (mChromeClient == null) {
+            request.deny();
+            return;
+        }
+        mPermissionRequests.put(id, request);
+        mChromeClient.onPermissionRequest(request);
+    }
+
+    /** {@code request} was answered: it can no longer be withdrawn. */
+    void permissionAnswered(WebPermissionRequest request) {
+        mPermissionRequests.remove(request.id());
     }
 
     /** A certificate error loading {@code url}; the client decides (by default it cancels). */
