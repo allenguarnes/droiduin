@@ -18,7 +18,8 @@
 //!
 //! Chromium runs windowless (`OnPaint` into shared memory, see `paint`) on the headless Ozone
 //! platform with the display variables removed, so it never connects to the desktop's
-//! compositor; passwords use the basic store; `DROIDUIN_AUDIO=null` mutes audio;
+//! compositor; pages draw WebGL and WebGPU on the host's GPU when there is one (`gpu`);
+//! passwords use the basic store; `DROIDUIN_AUDIO=null` mutes audio;
 //! `webview::PROXY_ENV` names the HTTP proxy (`--proxy-server`, with `PROXY_BYPASS_ENV` as
 //! `--proxy-bypass-list`), as Android's WebView follows the system's; pages capture from
 //! the app's camera file (`webview::CAMERA_ENV`, `capture`). Sound plays and records through
@@ -34,6 +35,7 @@ mod cookies;
 mod devtools;
 mod diagnostics;
 mod fonts;
+mod gpu;
 mod keys;
 mod paint;
 mod renderer;
@@ -67,6 +69,8 @@ fn main() -> ExitCode {
     if args.iter().any(|a| a.starts_with("--type=")) {
         return subprocess();
     }
+    // SAFETY: still single-threaded.
+    unsafe { gpu::decide() };
     match &args[..] {
         [flag] if flag == "--api-version" => {
             println!("{CEF_API_VERSION}");
@@ -260,12 +264,11 @@ unsafe extern "C" fn on_before_command_line_processing(
 ) {
     let proxy = std::env::var(webview::PROXY_ENV).ok();
     let bypass = std::env::var(webview::PROXY_BYPASS_ENV).ok();
+    let gpu = gpu::enabled();
+    let features = format!("NetworkServiceInProcess2{}", gpu::features(gpu));
     let mut switches = vec![
         ("ozone-platform", "headless"),
         ("password-store", "basic"),
-        // No GPU process: OnPaint frames are composited in software anyway.
-        ("disable-gpu", ""),
-        ("disable-gpu-compositing", ""),
         // HTTP authentication goes to our request handler (the app's
         // onReceivedHttpAuthRequest), not Chrome's own login prompt.
         ("disable-chrome-login-prompt", ""),
@@ -293,7 +296,7 @@ unsafe extern "C" fn on_before_command_line_processing(
             // cost ~22 MB PSS all along for a saving only on navigations to a new site.
             // Nor the GPU process's start-up probe of WebGPU support (for metrics only,
             // which CEF never reports): it initializes Dawn on the host's Vulkan drivers,
-            // ~24 MB private, though pages get no WebGPU or WebGL here (`disable-gpu`).
+            // ~24 MB private, before any page asks for WebGPU.
             (
                 "disable-features",
                 "FedCm,AudioServiceOutOfProcess,RunVideoCaptureServiceInBrowserProcess,\
@@ -301,8 +304,8 @@ unsafe extern "C" fn on_before_command_line_processing(
             ),
             // The network service in this process, as in Android's WebView: on Linux its
             // own process is unsandboxed anyway (`--service-sandbox-type=none`), so it
-            // only cost memory (~50 MB PSS).
-            ("enable-features", "NetworkServiceInProcess2"),
+            // only cost memory (~50 MB PSS). Then what the GPU needs (`gpu`).
+            ("enable-features", &features),
             // Should the app's endpoint be missing, no sound card either.
             ("alsa-input-device", "null"),
             ("alsa-output-device", "null"),
@@ -324,6 +327,7 @@ unsafe extern "C" fn on_before_command_line_processing(
             switches.push(("host-resolver-rules", "MAP * ~NOTFOUND"));
         }
     }
+    switches.extend_from_slice(gpu::switches(gpu));
     let capture = capture::switches(&process_type, command_line);
     switches.extend(capture.iter().map(|(n, v)| (*n, v.as_str())));
     for (name, value) in switches {

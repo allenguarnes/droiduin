@@ -16,3 +16,8 @@ pub const PROXY_BYPASS_ENV: &str = "DROIDUIN_WEBVIEW_PROXY_BYPASS";
 /// The environment variable naming the camera file the helper's Chromium captures from: a
 /// Y4M stream of one frame the app keeps current (the app's `webview::camera`).
 pub const CAMERA_ENV: &str = "DROIDUIN_WEBVIEW_CAMERA";
+
+/// The environment variable that, set to `0`, keeps pages off the GPU (no WebGL or WebGPU):
+/// the app sets it when it renders without the GPU itself (`DROIDUIN_RENDERER=raster`, or
+/// the renderer setting). The helper replaces it with its decision for its subprocesses.
+pub const GPU_ENV: &str = "DROIDUIN_WEBVIEW_GPU";

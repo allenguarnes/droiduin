@@ -202,6 +202,14 @@ pub fn start(
             .env(::webview::PROXY_ENV, server)
             .env(::webview::PROXY_BYPASS_ENV, bypass);
     }
+    // Pages draw WebGL and WebGPU on the GPU unless the app was told to render without it
+    // (`DROIDUIN_RENDERER`, else the renderer setting, as the render thread reads them).
+    let renderer = std::env::var("DROIDUIN_RENDERER")
+        .ok()
+        .or_else(|| crate::live_settings::renderer().map(str::to_owned));
+    if renderer.as_deref() == Some("raster") {
+        command.env(::webview::GPU_ENV, "0");
+    }
     // Pages get the app's fonts, as Android's WebView gets the system's.
     if let Some(fonts) = crate::natives::graphics::text::fonts_dir() {
         command.env("DROIDUIN_FONTS_DIR", fonts);

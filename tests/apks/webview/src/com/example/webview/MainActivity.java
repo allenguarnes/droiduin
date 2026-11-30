@@ -64,6 +64,7 @@ import java.util.Collections;
  * {@code webtest.mode=media} ({@link Media}) asks for the camera and the microphone.
  * {@code webtest.mode=bench} ({@link Bench}) times a page load and a scroll for the benchmarks.
  * {@code webtest.mode=sound} ({@link Sound}) plays a tone and measures the microphone.
+ * {@code webtest.mode=gpu} ({@link Gpu}) draws with WebGL and reports what the page gets.
  *
  * <p>{@code webtest.mode=scroll} shows a 20000 px tall page filling the window; 2 s after its
  * first scroll it logs where it rests ({@code scroll rest <scrollY>}), so a touchpad swipe's
@@ -261,6 +262,10 @@ public class MainActivity extends Activity {
         final boolean blocked = "blocked".equals(System.getProperty("webtest.mode"));
         if ("repaint".equals(System.getProperty("webtest.mode"))) {
             repaint();
+            return;
+        }
+        if ("gpu".equals(System.getProperty("webtest.mode"))) {
+            new Gpu(this).start();
             return;
         }
         if ("bench".equals(System.getProperty("webtest.mode"))) {
