@@ -62,6 +62,7 @@ import java.util.Collections;
  * ({@link Cookies}) checks that {@code CookieManager} calls apply in call order.
  * {@code webtest.mode=look} ({@link Look}) reports how an unstyled page looks.
  * {@code webtest.mode=media} ({@link Media}) asks for the camera and the microphone.
+ * {@code webtest.mode=bench} ({@link Bench}) times a page load and a scroll for the benchmarks.
  * {@code webtest.mode=sound} ({@link Sound}) plays a tone and measures the microphone.
  *
  * <p>{@code webtest.mode=scroll} shows a 20000 px tall page filling the window; 2 s after its
@@ -260,6 +261,10 @@ public class MainActivity extends Activity {
         final boolean blocked = "blocked".equals(System.getProperty("webtest.mode"));
         if ("repaint".equals(System.getProperty("webtest.mode"))) {
             repaint();
+            return;
+        }
+        if ("bench".equals(System.getProperty("webtest.mode"))) {
+            new Bench(this).start();
             return;
         }
         if ("scroll".equals(System.getProperty("webtest.mode"))) {
