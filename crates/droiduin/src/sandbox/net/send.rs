@@ -21,16 +21,17 @@
 //! that much (a short count), a datagram of more fails with `EMSGSIZE`.
 //!
 //! `sendmsg()`/`sendmmsg()` ([`sendmsg`]) are notified whole, as their addresses are in the
-//! app's memory ([`super::message`]). The broker reads the message headers, and lets the
-//! kernel run the call when none names an address (connected sockets: binder, Wayland and
-//! D-Bus traffic pays one notification and one read of the app's memory), or when the socket
-//! is no IPv4/IPv6 datagram socket (a Unix datagram's path resolves in the app's own view
-//! then; TCP ignores the address). Otherwise it sends each message as `sendto()` does, its
-//! safe control messages with it (`super::message`), and writes back the lengths `sendmmsg()`
-//! reports; `sendmmsg()` messages go without waiting (a blocking socket that would block
-//! sends what it can, `EAGAIN` for none). Letting the kernel run a call is decided on memory
-//! and a descriptor the app's other threads could change before the kernel reads them again;
-//! checking every call would put every Unix send through the broker.
+//! app's memory ([`super::message`]): when Landlock holds the app ([`super::landlock`]), only
+//! on the broker's datagram sockets (`super::seccomp::DGRAM_FDS`), else every one. The broker
+//! reads the message headers, and lets the kernel run the call when none names an address,
+//! or when the socket is no IPv4/IPv6 datagram socket (a Unix datagram's path resolves in the
+//! app's own view then; TCP ignores the address). Otherwise it sends each message as
+//! `sendto()` does, its safe control messages with it (`super::message`), and writes back the
+//! lengths `sendmmsg()` reports; `sendmmsg()` messages go without waiting (a blocking socket
+//! that would block sends what it can, `EAGAIN` for none). Letting the kernel run a call is
+//! decided on memory and a descriptor the app's other threads could change before the kernel
+//! reads them again: under Landlock the kernel then refuses an address on a TCP or UDP
+//! socket itself; without it (kernels before Landlock ABI 10), such a swap goes unchecked.
 //!
 //! Specs: send(2), sendmsg(2), sendmmsg(2), udp(7), seccomp_unotify(2).
 

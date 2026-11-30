@@ -16,6 +16,7 @@ import java.nio.charset.StandardCharsets;
  * finishes. Extras: {@code port} (a test server on the host's 0.0.0.0, not an app's),
  * {@code port6} (one on the host's ::1), {@code hostip} (an address of the host's own, or
  * empty), {@code hostsock} (a Unix socket of the host's, outside the sandbox's view); with
+ * {@code races=1} also the descriptor races; with
  * {@code timing=1} only the app's own server and a Unix sendmsg() timing; with
  * {@code socksrace=<ip>:<port>} only a connect() there racing a write into its socket.
  */
@@ -72,6 +73,14 @@ public class MainActivity extends Activity {
         String sendmsgNet = probe("msg", "192.0.2.1", "9");
         log("sendmsg testnet", sendmsgNet.equals("ok") || sendmsgNet.equals("E101")
                 ? "tried" : sendmsgNet);
+        // A UDP socket moved off the broker's number (dup, SCM_RIGHTS to itself), and threads
+        // racing an address and a UDP socket into a send the kernel or the broker runs
+        // (races=1: where the kernel's Landlock refuses the app's addressed UDP sends).
+        if (extra("races").equals("1")) {
+            log("moved", probe("D", "127.0.0.1", udpport));
+            log("race unix", race(probe("X", "127.0.0.1", udpport)));
+            log("race own", race(probe("Xo", "127.0.0.1", udpport)));
+        }
         // Source routes (the packet would go to their first hop first), port sharing.
         log("source route", probe("p", "4", ""));
         log("source route6", probe("p", "6", ""));
@@ -118,6 +127,12 @@ public class MainActivity extends Activity {
         log("etc hostname", read("/etc/hostname").trim());
         Log.d(TAG, "done");
         finish();
+    }
+
+    /** A race's result: "raced" when the kernel refused some of its sends, else as is. */
+    private static String race(String r) {
+        Log.d(TAG, "race counts " + r);
+        return r.matches("sends=\\d+ refused=[1-9]\\d*") ? "raced" : r;
     }
 
     /** The mean time of a sendmsg() on a Unix socket pair. */

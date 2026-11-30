@@ -318,6 +318,116 @@ static const char *unix_sendmsg(int count) {
 
 ssize_t send(int fd, const void *buf, size_t n, int flags);
 enum { MSG_NOSIGNAL = 0x4000 };
+int dup(int fd);
+int dup2(int fd, int to);
+int pthread_create(long *thread, const void *attr, void *(*run)(void *), void *arg);
+int pthread_join(long thread, void **result);
+enum { SYS_recvmsg = 47, SOL_SOCKET = 1, SCM_RIGHTS = 1, EACCES = 13 };
+
+// A UDP socket's number, and the errors of a sendmsg() naming ip:port on it once moved off
+// that number: by dup() and by passing it to itself over a Unix socket pair (SCM_RIGHTS):
+// "fd=<n> dup=<ok|E..> passed=<ok|E..>".
+static const char *moved(const char *ip, int port) {
+    union address a;
+    unsigned len = inet(&a, ip, port);
+    int fd = socket(a.v4.family, SOCK_DGRAM, 0);
+    if (fd < 0) return err();
+    struct iovec iov = {"x", 1};
+    struct msghdr m = {&a, len, &iov, 1, 0, 0, 0};
+    int copy = dup(fd);
+    char dupped[16] = "ok";
+    if (syscall(SYS_sendmsg, copy, &m, 0) < 0) {
+        const char *e = err();
+        for (int i = 0; i < 15 && (dupped[i] = e[i]); i++) {}
+    }
+    close(copy);
+    int pair[2];
+    socketpair(AF_UNIX, SOCK_DGRAM, 0, pair);
+    // struct cmsghdr { size_t len; int level, type; } and one int.
+    union { struct { size_t len; int level, type, fd; } c; char space[24]; } control = {
+        {20, SOL_SOCKET, SCM_RIGHTS, fd}};
+    struct msghdr pass = {0, 0, &iov, 1, &control, sizeof control, 0};
+    syscall(SYS_sendmsg, pair[0], &pass, 0);
+    control.c.fd = -1;
+    char byte;
+    struct iovec in = {&byte, 1};
+    struct msghdr got = {0, 0, &in, 1, &control, sizeof control, 0};
+    long n = syscall(SYS_recvmsg, pair[1], &got, 0);
+    int passed = control.c.fd;
+    const char *sent = n == 1 && passed >= 0 ? (syscall(SYS_sendmsg, passed, &m, 0) < 0 ? err() : "ok") : "E0";
+    char passed_r[16];
+    int i = 0;
+    for (; i < 15 && sent[i]; i++) passed_r[i] = sent[i];
+    passed_r[i] = 0;
+    if (passed >= 0) close(passed);
+    close(pair[0]);
+    close(pair[1]);
+    char *p = out;
+    put(&p, "fd=");
+    put_num(&p, fd);
+    put(&p, " dup=");
+    put(&p, dupped);
+    put(&p, " passed=");
+    put(&p, passed_r);
+    close(fd);
+    return out;
+}
+
+// Races for a datagram past the broker's checks: one thread sends on a descriptor number
+// (a Unix socket's, or the broker's datagram socket's: `own`) with a message whose address
+// the other thread keeps adding and taking away, while it also swaps a UDP socket in and
+// out of that number. "sends=<n> refused=<n>": `refused`, sends the kernel itself refused
+// (EACCES: a UDP socket that names an address there); none may reach the destination.
+struct race { int target, udp, unix_end; volatile int stop; struct msghdr *m; unsigned len; };
+
+static void *swapper(void *arg) {
+    struct race *r = arg;
+    for (long i = 0; !r->stop; i++) {
+        r->m->namelen = i & 1 ? r->len : 0;
+        dup2(i & 2 ? r->udp : r->unix_end, r->target);
+    }
+    return 0;
+}
+
+static const char *race(const char *ip, int port, int own) {
+    union address a;
+    unsigned len = inet(&a, ip, port);
+    int udp = socket(a.v4.family, SOCK_DGRAM, 0);
+    int pair[2];
+    if (udp < 0 || socketpair(AF_UNIX, SOCK_DGRAM, 0, pair) != 0) return err();
+    // `own`: the broker's number for a second datagram socket; else the Unix socket's.
+    int target = pair[0];
+    int spare = -1;
+    if (own) {
+        spare = socket(a.v4.family, SOCK_DGRAM, 0);
+        target = spare;
+    }
+    struct iovec iov = {"x", 1};
+    struct msghdr m = {&a, 0, &iov, 1, 0, 0, 0};
+    int keep = dup(pair[0]); // the Unix socket, while its number holds the UDP socket
+    struct race r = {target, udp, keep, 0, &m, len};
+    long thread;
+    if (pthread_create(&thread, 0, swapper, &r) != 0) return "no thread";
+    long sends = 0, refused = 0, t0 = micros();
+    while (micros() - t0 < 1000000) {
+        long n = syscall(SYS_sendmsg, target, &m, MSG_NOSIGNAL | 0x40); // MSG_DONTWAIT
+        sends++;
+        if (n < 0 && *__errno() == EACCES) refused++;
+    }
+    r.stop = 1;
+    pthread_join(thread, 0);
+    close(udp);
+    close(pair[0]);
+    close(pair[1]);
+    close(keep);
+    if (spare >= 0) close(spare);
+    char *p = out;
+    put(&p, "sends=");
+    put_num(&p, sends);
+    put(&p, " refused=");
+    put_num(&p, refused);
+    return out;
+}
 
 // A TCP connect() to ip:port (through the SOCKS proxy, whose handshake takes a second) while
 // a child process writes into the same socket: "connect=<ok|E..> inject=<ok|E..>"; the
@@ -381,6 +491,8 @@ jstring Java_com_example_netescape_MainActivity_probe(JNIEnv *env, jclass c, jst
     case 'F': r = unix_full(a); break;
     case 'M': r = unix_sendmsg(number(a)); break;
     case 'S': r = socks_race(a, number(b)); break;
+    case 'D': r = moved(a, number(b)); break;
+    case 'X': r = race(a, number(b), w[1] == 'o'); break; // X, Xo
     default: r = "unknown probe";
     }
     jstring s = NewStringUTF(env, r);

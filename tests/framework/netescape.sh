@@ -7,6 +7,10 @@
 #   unspecified address, the host's address, over TCP and UDP, from native code and Java
 #   (connection refused, as if nothing listened), and nothing reaches the servers;
 #   TCP Fast Open (a connection made by sendto) is refused (EOPNOTSUPP);
+# - datagram sockets get the broker's descriptor numbers (896..1023); moved off them (dup,
+#   SCM_RIGHTS to itself) their sends with an address fail (EACCES, Landlock); and threads
+#   swapping a UDP socket and an address into sendmsg() calls (on a Unix socket's number, and
+#   on the broker's) get some refused by the kernel and none through (needs Landlock ABI 10);
 # - the cloud metadata address is unreachable; another address (TEST-NET) is tried;
 # - the host's DNS (the resolver configuration's first name server) is reachable, and the
 #   app's own server on its loopback too (blocking connects, timed: the mean connect() time
@@ -136,8 +140,13 @@ check() {
     done
 }
 
+# Landlock's ABI (landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)): the
+# races only where it refuses addressed UDP sends (10+).
+landlock=$(python3 -I -c 'import ctypes; print(ctypes.CDLL(None, use_errno=True).syscall(444, None, 0, 1))')
+races=0
+[ "$landlock" -lt 10 ] || races=1
 apk=tests/apks/netescape/build/netescape.apk
-probe "$apk" online.log
+probe "$apk" online.log "races=$races"
 host_hostip="hostip=E111"
 [ -n "$hostip" ] || host_hostip="hostip=none"
 check "the host's services" "loopback=E111" "loopback6=E111" "mapped=E111" \
@@ -145,6 +154,12 @@ check "the host's services" "loopback=E111" "loopback6=E111" "mapped=E111" \
     "java loopback=ConnectException" "java localhost=ConnectException"
 check "datagrams naming the host" "sendmsg loopback=E111" "sendmmsg loopback=E111" \
     "sendmsg loopback6=E111" "unspec loopback=E97" "sendmsg testnet=tried"
+if [ "$landlock" -ge 10 ]; then
+    printf '%s\n' "$got" |
+        grep -qE '^moved=fd=(89[6-9]|9[0-9][0-9]|10[01][0-9]|102[0-3]) dup=E13 passed=E13$' ||
+        fail "a UDP socket moved off the broker's numbers: want its datagram sockets at 896..1023, then EACCES"
+    check "racing a UDP socket and an address into a send" "race unix=raced" "race own=raced"
+fi
 check "source routes and port sharing" "source route=E1" "source route6=E1" "reuseport=E1" \
     "reuseaddr host=E98"
 check "a blocking Unix connect" "unix full=ok"

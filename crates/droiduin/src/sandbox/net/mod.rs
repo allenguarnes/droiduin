@@ -30,7 +30,10 @@
 //!   while it runs ([`broker`]). Socket
 //!   families an app has no business with (packet, vsock, `AF_ALG`, netfilter and xfrm
 //!   netlink, ...) are refused, and so are io_uring and TCP Fast Open, which would connect
-//!   past `connect()`, source routes and `SO_REUSEPORT`.
+//!   past `connect()`, source routes and `SO_REUSEPORT`. Landlock ([`landlock`]) refuses the
+//!   app's own TCP/UDP `bind()`, `connect()` and addressed UDP sends in the kernel, so what
+//!   the filter or the broker lets the kernel run can't reach past those checks whatever
+//!   the app's other threads change meanwhile, and its Unix sends never wait for the broker.
 //! - The framework's own view of the host network (`android.net.HostNetwork`'s natives)
 //!   asks the broker ([`query`], [`watch`]).
 //! - An Android VPN app's tunnel ([`vpn`]) carries the traffic of the apps it covers: their
@@ -60,6 +63,7 @@ mod destination;
 mod dns;
 mod host_local;
 mod inside;
+mod landlock;
 mod link;
 mod message;
 mod pending;
@@ -228,7 +232,8 @@ pub(super) fn enter(internet: bool) -> io::Result<()> {
     let (mine, theirs) = seqpacket()?;
     send(channel, b"app", &[me.as_fd(), theirs.as_fd()])?;
     drop((me, theirs));
-    let Some(listener) = seccomp::install(seccomp::Mode::Brokered)? else {
+    let landlocked = landlock::restrict()?;
+    let Some(listener) = seccomp::install(seccomp::Mode::Brokered { landlocked })? else {
         return Err(io::Error::other("no seccomp listener"));
     };
     send(
