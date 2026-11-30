@@ -307,6 +307,12 @@ public final class ManifestInfo {
                         info.networkSecurityConfigRes = p.getAttributeResourceValue(i, 0);
                 case android.R.attr.usesCleartextTraffic ->
                         cleartext = p.getAttributeBooleanValue(i, true);
+                // AOSP ParsingPackageUtils: category only from appCategory; isGame is the
+                // deprecated flag (PackageInfoUtils), not a category.
+                case android.R.attr.appCategory -> info.category =
+                        p.getAttributeIntValue(i, ApplicationInfo.CATEGORY_UNDEFINED);
+                case android.R.attr.isGame -> flag(info, ApplicationInfo.FLAG_IS_GAME,
+                        p.getAttributeBooleanValue(i, false));
                 default -> { }
             }
         }

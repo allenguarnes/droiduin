@@ -940,6 +940,24 @@ public final class ContextImpl extends Context {
                 c -> android.media.metrics.MediaMetricsManager.get());
         service(MEDIA_ROUTER_SERVICE, android.media.MediaRouter.class, false,
                 c -> android.media.MediaRouter.get());
+        service(MEDIA_SESSION_SERVICE, android.media.session.MediaSessionManager.class, true,
+                c -> android.media.session.MediaSessionManager.create(c.mOuterContext));
+        service(MEDIA_PROJECTION_SERVICE,
+                android.media.projection.MediaProjectionManager.class, false,
+                c -> android.media.projection.MediaProjectionManager.get());
+        service(DROPBOX_SERVICE, android.os.DropBoxManager.class, true,
+                c -> android.os.DropBoxManager.create(c.mOuterContext));
+        service(TEXT_SERVICES_MANAGER_SERVICE,
+                android.view.textservice.TextServicesManager.class, false,
+                c -> android.view.textservice.TextServicesManager.get());
+        service(VIRTUAL_DEVICE_SERVICE, android.companion.virtual.VirtualDeviceManager.class,
+                false, c -> android.companion.virtual.VirtualDeviceManager.get());
+        service(GAME_SERVICE, android.app.GameManager.class, true,
+                c -> android.app.GameManager.create(c.mOuterContext));
+        // Null for apps targeting O or later, as AOSP without FEATURE_FINGERPRINT.
+        service(FINGERPRINT_SERVICE, android.hardware.fingerprint.FingerprintManager.class, true,
+                c -> android.hardware.fingerprint.FingerprintManager.forTarget(
+                        c.getApplicationInfo().targetSdkVersion));
         service(LAUNCHER_APPS_SERVICE, android.content.pm.LauncherApps.class, true,
                 android.content.pm.LauncherApps::new);
         service(CROSS_PROFILE_APPS_SERVICE, android.content.pm.CrossProfileApps.class, false,

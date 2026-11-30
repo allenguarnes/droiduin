@@ -3,10 +3,11 @@ package android.hardware.fingerprint;
 /**
  * The fingerprint reader. A desktop has none Android can use, so {@code
  * Context.FINGERPRINT_SERVICE} is null, as AOSP gives on a device without
- * {@code FEATURE_FINGERPRINT}, and apps (and androidx {@code FingerprintManagerCompat}) take their
- * no-fingerprint path. An instance answers as AOSP's manager does without its service: no
- * hardware, nothing enrolled, and {@code authenticate} starts nothing. The crypto and result
- * value classes work.
+ * {@code FEATURE_FINGERPRINT} for apps targeting O or later, and apps (and androidx
+ * {@code FingerprintManagerCompat}) take their no-fingerprint path. Older apps get an instance
+ * (AOSP looks the missing service up without throwing for them), which answers as AOSP's
+ * manager does without its service: no hardware, nothing enrolled, and {@code authenticate}
+ * starts nothing. The crypto and result value classes work.
  */
 @Deprecated public class FingerprintManager {
     @Deprecated public static final int FINGERPRINT_ACQUIRED_GOOD = 0;
@@ -28,6 +29,12 @@ package android.hardware.fingerprint;
     @Deprecated public static final int FINGERPRINT_ERROR_VENDOR = 8;
 
     FingerprintManager() {
+    }
+
+    /** {@code Context.FINGERPRINT_SERVICE} for an app targeting {@code targetSdk}. */
+    @droiduin.Internal
+    public static FingerprintManager forTarget(int targetSdk) {
+        return targetSdk >= android.os.Build.VERSION_CODES.O ? null : new FingerprintManager();
     }
 
     @Deprecated public void authenticate(CryptoObject crypto, android.os.CancellationSignal cancel,
