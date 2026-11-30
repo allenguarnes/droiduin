@@ -104,10 +104,11 @@ pub fn run(args: &[String]) -> Result<()> {
     let app_dir = prefix.app_dir(&m.package);
     let other_abis = bundle.as_ref().map_or(&[][..], |b| &b.other_abis);
     let natives = NativeLibs::read(&set, other_abis)?;
-    out.push_str(&natives.describe());
+    let bridge = crate::arm64_bridge::installed().is_some();
+    out.push_str(&natives.describe(bridge));
     let refused = check_reserved(&m.package, None, &set.base)
-        .and_then(|()| natives.check_matching())
-        .and_then(|()| natives.check_complete());
+        .and_then(|()| natives.check_matching(bridge))
+        .and_then(|()| natives.check_complete(bridge));
     if let Err(why) = refused {
         out.push_str(&format!("refused {}\n", why.to_string().replace('\n', " ")));
     }

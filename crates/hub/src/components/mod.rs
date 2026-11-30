@@ -1,13 +1,15 @@
 //! The Components page: the one place for the parts Droiduin downloads separately, each an
 //! entry of the same shape (`card`): the WebView engine (`webview`, CEF behind
-//! `android.webkit.WebView`), Natural voices (`natural`, Kokoro for text-to-speech) and
+//! `android.webkit.WebView`), Natural voices (`natural`, Kokoro for text-to-speech),
 //! Google Play services (`microg`, microG's GmsCore and Companion; its accounts and settings
-//! are on the Google Play services page, which its entry links to once installed).
+//! are on the Google Play services page, which its entry links to once installed) and ARM
+//! translation (`arm`, the translator for apps built only for ARM phones; experimental).
 //!
 //! Another page (Speech's "Get Natural voices") or a command line (`--page
 //! components:natural`, an app's `ACTION_INSTALL_TTS_DATA`) can open the page at one entry:
 //! it scrolls to it and highlights it for a few seconds.
 
+pub mod arm;
 mod card;
 pub mod microg;
 pub mod natural;
@@ -21,11 +23,11 @@ use gpui::{
 };
 use prefix::Prefix;
 
-use self::{card::ComponentCard, microg::MicroG, natural::Natural, webview::WebView};
+use self::{arm::Arm, card::ComponentCard, microg::MicroG, natural::Natural, webview::WebView};
 use crate::{prefs::Prefs, toc::Toc, ui::Page};
 
 /// The entries' keys, in page order.
-const ENTRIES: [&str; 3] = [webview::KEY, natural::KEY, microg::KEY];
+const ENTRIES: [&str; 4] = [webview::KEY, natural::KEY, microg::KEY, arm::KEY];
 
 /// How long an entry stays highlighted after the page was opened at it.
 const HIGHLIGHT: Duration = Duration::from_secs(4);
@@ -34,6 +36,7 @@ pub struct ComponentsPage {
     webview: WebView,
     natural: Natural,
     microg: MicroG,
+    arm: Arm,
     toc: Toc,
     /// The entry the page was opened at, highlighted.
     focus: Option<&'static str>,
@@ -66,9 +69,15 @@ impl ComponentsPage {
     ) -> ComponentsPage {
         let mut page = ComponentsPage {
             webview: WebView::new(prefix),
-            natural: Natural::new(prefix, prefs),
+            natural: Natural::new(prefix, prefs.clone()),
             microg: MicroG::new(prefix),
-            toc: Toc::new(&["WebView", "Natural voices", "Google Play services"]),
+            arm: Arm::new(prefix, prefs),
+            toc: Toc::new(&[
+                "WebView",
+                "Natural voices",
+                "Google Play services",
+                "ARM translation",
+            ]),
             focus: None,
             reveal: Rc::default(),
             requests: 0,
@@ -159,12 +168,14 @@ impl Render for ComponentsPage {
         let webview = self.webview.card(cx);
         let natural = self.natural.card(cx);
         let microg = self.microg.card(cx);
+        let arm = self.arm.card(cx);
         Page::new("components-page", "Components")
             .description("Parts that some apps need, downloaded separately.")
             .scroll(self.toc.scroll())
             .child(self.entry(webview::KEY, webview))
             .child(self.entry(natural::KEY, natural))
             .child(self.entry(microg::KEY, microg))
+            .child(self.entry(arm::KEY, arm))
     }
 }
 
@@ -184,6 +195,7 @@ mod tests {
         assert!(ComponentsPage::has("natural"));
         assert!(ComponentsPage::has("webview"));
         assert!(ComponentsPage::has("microg"));
+        assert!(ComponentsPage::has("arm"));
         assert!(!ComponentsPage::has("nope"));
     }
 }

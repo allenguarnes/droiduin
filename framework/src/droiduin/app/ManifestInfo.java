@@ -101,15 +101,13 @@ public final class ManifestInfo {
         }
         info.dataDir = info.deviceProtectedDataDir = dataDir.getPath();
         info.nativeLibraryDir = new File(dataDir, "lib").getPath();
-        // Installs extract one ABI's libraries: this process's own app's are those of the first
-        // ABI it runs (arm64-v8a when the arm64 bridge runs it); other apps' are the host's
-        // (the last listed).
-        String[] abis = android.os.Build.SUPPORTED_ABIS;
-        info.primaryCpuAbi = abis[abis.length - 1];
+        // Other apps' libraries are the device's first ABI's (the host's); this process's own
+        // app's are arm64-v8a when the arm64 bridge runs all its native code (Build.CPU_ABI).
+        info.primaryCpuAbi = android.os.Build.SUPPORTED_ABIS[0];
         // The launcher sets droiduin.native_lib_dir to this process's own app's.
         if (info.nativeLibraryDir.equals(System.getProperty("droiduin.native_lib_dir"))) {
             info.sharedLibraryFiles = sharedLibraryFiles();
-            info.primaryCpuAbi = abis[0];
+            info.primaryCpuAbi = android.os.Build.CPU_ABI;
         }
         info.enabled = true;
         info.uid = android.os.Process.myUid(); // another package's: PackageRecord.app()

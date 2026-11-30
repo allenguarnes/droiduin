@@ -165,8 +165,11 @@ run_hub() {
 # finish fading out (it still takes clicks inside its box meanwhile); the
 # Appearance click then follows the page switch with no wait on purpose. On
 # Appearance, the theme's Light and Dark are at (934,158) and (982,158), the
-# accent's "Match desktop" switch at (883,243). On Developer, scrolled to its end, the
-# Full logs switch is at (989,611), the Background caching switch at (989,186).
+# accent's "Match desktop" switch at (883,243). On Developer, scrolled by 7, the
+# Full logs switch is at (989,624), the Background caching switch at (989,201); scrolled to
+# its end, Experimental's ARM translation switch is at (989,480) and its component's
+# "Install…", which opens Components at the ARM translation entry, at (972,623). There the
+# sidebar lists the page's entries, and About is at y=634.
 cat > "$root/ui.steps" << EOF
 wait-log "^hub: first frame" 20000
 wait 300
@@ -193,17 +196,27 @@ wait 500
 expect-pixel 700 600 #060a13 4
 click 75 398
 wait-log "^hub: page Developer"
-scroll 700 500 0 10
+scroll 700 500 0 7
 wait 500
-click 989 611
+click 989 624
 wait-log "^hub: full logs for all apps until Some"
 wait 700
 screenshot $root/developer.png
-click 989 611
+click 989 624
 wait-log "^hub: full logs for all apps until None"
-click 989 186
+click 989 201
 wait-log "^hub: background caching = true"
-click 62 506
+scroll 700 500 0 40
+wait 500
+click 989 480
+wait-log "^hub: ARM translation = true"
+wait 500
+screenshot $root/developer-experimental.png
+click 972 623
+wait-log "^hub: components: showing arm"
+wait-log "^hub: page Components"
+wait 500
+click 62 634
 wait-log "^hub: page About"
 screenshot $root/about.png
 click 62 218
@@ -213,7 +226,8 @@ screenshot $root/networking.png
 EOF
 run_hub ui
 settings=$root/prefix/data/system/settings.toml
-for line in 'night_mode = "dark"' 'accent = "#4285F4"' 'background_caching = "on"'; do
+for line in 'night_mode = "dark"' 'accent = "#4285F4"' 'background_caching = "on"' \
+    'arm_translation = "on"'; do
     grep -qF "$line" "$settings" || { echo "FAIL: settings.toml lacks $line" >&2; exit 1; }
 done
 ! grep -q full_logs_until "$settings" || { echo "FAIL: full logs still on" >&2; exit 1; }
@@ -696,6 +710,52 @@ grep -q '^com\.example\.intents	' "$root/prefix/data/system/packages.list" || {
     echo "FAIL: intents not installed through the running hub" >&2
     exit 1
 }
+# Run 11: the ARM translation component, from a stand-in archive (a version directory with
+# the library Droiduin loads and SHA256SUMS, as bridge/package.sh makes; the run skips
+# without zstd): `--page components:arm` opens Components at its entry, where "Install from
+# file…" (406,279; DROIDUIN_ARM_COMPONENT_ARCHIVE names the file instead of a file dialog)
+# checks and installs it, Check files (661,279) finds it intact and Remove (755,279) removes
+# it. An archive with a changed file is refused and installs nothing.
+if command -v zstd > /dev/null; then
+    arm=$root/arm
+    mkdir -p "$arm/9.9/lib"
+    echo stand-in > "$arm/9.9/lib/libdroiduin_arm64_bridge.so"
+    (cd "$arm/9.9" && sha256sum lib/libdroiduin_arm64_bridge.so > SHA256SUMS)
+    tar -C "$arm" -cf - 9.9 | zstd -q -o "$arm/good.tar.zst"
+    echo changed > "$arm/9.9/lib/libdroiduin_arm64_bridge.so"
+    tar -C "$arm" -cf - 9.9 | zstd -q -o "$arm/bad.tar.zst"
+    cat > "$root/arm-bad.steps" << EOF
+wait-log "^hub: components: showing arm" 20000
+wait 1200
+click 406 279
+wait-log "^hub: components: Failed: lib/libdroiduin_arm64_bridge.so: SHA-256 "
+EOF
+    cat > "$root/arm.steps" << EOF
+wait-log "^hub: components: showing arm" 20000
+wait 1200
+click 406 279
+wait-log "^hub: components: ARM translation 9.9 installed"
+wait 800
+screenshot $root/components-arm.png
+click 661 279
+wait-log "^hub: components: All files are intact"
+click 755 279
+wait-log "^hub: components: ARM translation removed"
+EOF
+    saved_env=$hub_env
+    hub_env="$saved_env DROIDUIN_ARM_COMPONENT_ARCHIVE=$arm/bad.tar.zst"
+    run_hub arm-bad --page components:arm
+    [ -z "$(ls "$root/prefix/components/arm64-bridge" 2> /dev/null)" ] ||
+        { echo "FAIL: a changed ARM translation archive left files" >&2; exit 1; }
+    hub_env="$saved_env DROIDUIN_ARM_COMPONENT_ARCHIVE=$arm/good.tar.zst"
+    run_hub arm --page components:arm
+    hub_env=$saved_env
+    [ ! -e "$root/prefix/components/arm64-bridge/current" ] &&
+        [ ! -d "$root/prefix/components/arm64-bridge/9.9" ] ||
+        { echo "FAIL: the ARM translation component was not removed" >&2; exit 1; }
+else
+    echo "skip: ARM translation component run (no zstd)"
+fi
 # Run 5: links. On Link B's page scrolled to its end, examplescheme's Make
 # default is at (955,294); on the Links page, the Default button of the first
 # app's row covers (1003,270), the second's (1003,327).

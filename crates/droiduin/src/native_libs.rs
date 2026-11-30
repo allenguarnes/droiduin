@@ -3,14 +3,16 @@
 //!
 //! - **No matching ABI**: native libraries, none for this device's ABI. Android refuses the
 //!   app (`INSTALL_FAILED_NO_MATCHING_ABIS`, `NativeLibraryHelper.findSupportedAbi` over the
-//!   base and its splits), and so does every install. (In development, behind a developer
-//!   switch: `arm64-v8a` code alone runs through the arm64 bridge, `crate::arm64_bridge`.)
+//!   base and its splits), and so does every install, unless ARM translation is on
+//!   (`crate::arm64_bridge`) and the code is `arm64-v8a`'s: it then runs through the bridge.
 //! - **Incomplete**: this device's ABI has fewer libraries than the app's ARM code. Apps are
 //!   built for ARM first; on an x86_64 PC, an app whose ARM ABI (`arm64-v8a`, else
 //!   `armeabi-v7a`) has a library its `x86_64` dir lacks would fail loading it
 //!   (`UnsatisfiedLinkError`) when it gets there. Which library the code loads, and when, is
 //!   not knowable statically, so the rule is the plain set difference: any library missing
 //!   refuses the install. The user may install it anyway (`install --allow-missing-native`).
+//!   With ARM translation on, the missing `arm64-v8a` libraries are installed too and run
+//!   through the bridge, beside the x86_64 ones ([`plan`]).
 //!   An app store passes only the splits for this device: with an ABI split for ours and no
 //!   ARM libraries to compare, the evidence is the code itself, the libraries it loads by a
 //!   constant name (`System.loadLibrary("twittermedia")`,
@@ -20,8 +22,14 @@
 //!   lack one such, and run). So it refuses only when our ABI has none of the libraries the
 //!   code loads: its split holds a shared runtime at most. (X from Play: its x86_64 split
 //!   holds `libc++_shared.so` only, while its code loads `libtwittermedia.so`,
-//!   `libcrashlytics.so` and others built for ARM only.) Neither check applies on an ARM
-//!   device.
+//!   `libcrashlytics.so` and others built for ARM only.) Translation can't help then: the ARM
+//!   libraries are not there. Play picks one ABI split per device, the first ABI of the
+//!   device's list the app has any split for (bundletool's `AbiMatcher`), and Android installs
+//!   it without a look at what it holds (`findSupportedAbi` takes the first ABI with a
+//!   library dir), so an x86 device with a native bridge gets the incomplete x86_64 split and
+//!   the app crashes there. The refusal says what does help: the app's ARM build, which a
+//!   store delivers to an ARM device profile, or an `arm64-v8a` or universal file. Neither
+//!   check applies on an ARM device.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -48,6 +56,8 @@ pub(crate) struct NativeLibs {
     /// The libraries (`libyoga.so`) the app's code loads by a constant name, when looked at:
     /// an ABI split for this device but no ARM libraries (see the module comment).
     loaded: Option<BTreeSet<String>>,
+    /// The APKs read.
+    apks: Vec<PathBuf>,
 }
 
 /// Where the libraries this device's ABI lacks come from.
@@ -77,6 +87,7 @@ impl NativeLibs {
         let mut libs = NativeLibs {
             abis: BTreeMap::new(),
             loaded: None,
+            apks: Vec::new(),
         };
         let mut abi_split = false;
         let mut dexes = Vec::new();
@@ -118,6 +129,7 @@ impl NativeLibs {
             }
             libs.loaded = Some(loaded);
         }
+        libs.apks = apks;
         Ok(libs)
     }
 
@@ -146,44 +158,56 @@ impl NativeLibs {
         (!missing.is_empty()).then_some((evidence, missing))
     }
 
-    /// Refuses native code for other ABIs only (see the module comment).
-    pub(crate) fn check_matching(&self) -> Result<()> {
-        // ARM-only native code runs through the arm64 bridge, when that is there.
-        let bridged = || {
-            self.abis.contains_key(crate::arm64_bridge::ABI)
-                && crate::arm64_bridge::installed().is_some()
-        };
-        match self.abis.is_empty() || self.abis.contains_key(ABI) || bridged() {
+    /// Refuses native code for other ABIs only (see the module comment); `bridge`: ARM
+    /// translation is usable (`crate::arm64_bridge::installed`).
+    pub(crate) fn check_matching(&self, bridge: bool) -> Result<()> {
+        let bridged = bridge && self.abis.contains_key(crate::arm64_bridge::ABI);
+        match self.abis.is_empty() || self.abis.contains_key(ABI) || bridged {
             true => Ok(()),
             false => Err(no_matching_abis(&self.abis.keys().collect::<Vec<_>>()).into()),
         }
     }
 
-    /// Refuses native code this device's ABI has incompletely (see the module comment).
-    pub(crate) fn check_complete(&self) -> Result<()> {
+    /// Refuses native code this device's ABI has incompletely (see the module comment),
+    /// unless ARM translation is usable (`bridge`) and the app has the rest for `arm64-v8a`.
+    pub(crate) fn check_complete(&self, bridge: bool) -> Result<()> {
         let Some((evidence, missing)) = self.missing() else {
             return Ok(());
-        };
-        let from = match evidence {
-            Evidence::Abi(abi) => format!("the app has for {abi}"),
-            Evidence::Code => "the app's code loads".to_owned(),
         };
         // A few names; `inspect` lists them all.
         let mut lacks = missing[..missing.len().min(LISTED)].join(", ");
         if missing.len() > LISTED {
             let _ = write!(lacks, " and {} more", missing.len() - LISTED);
         }
+        let (from, needs) = match evidence {
+            Evidence::Abi(abi) if abi == crate::arm64_bridge::ABI => {
+                if bridge {
+                    // Before anything is installed: whether the two sets can be used.
+                    let arm = &self.abis[abi];
+                    return plan(&self.abis[ABI], arm, &mut |abi, file| {
+                        read_library(&self.apks, abi, file)
+                    })
+                    .map(|_| ());
+                }
+                (format!("the app has for {abi}"), TURN_ON)
+            }
+            Evidence::Abi(abi) => (
+                format!("the app has for {abi}"),
+                "the app needs translation of 32-bit ARM code, which Droiduin doesn't support",
+            ),
+            Evidence::Code => ("the app's code loads".to_owned(), ARM_BUILD),
+        };
         Err(format!(
             "native code incomplete for this PC ({ABI}, this device's ABI): it lacks {lacks}, \
-             which {from}; the app needs ARM translation, which Droiduin doesn't support yet"
+             which {from}; {needs}"
         )
         .into())
     }
 
     /// `inspect`'s lines: `native-libs <abi> <file>...` per ABI, `native-loads <file>...`
     /// when the code was looked at, and `native-missing <file>...` (see
-    /// [`NativeLibs::check_complete`]).
-    pub(crate) fn describe(&self) -> String {
+    /// [`NativeLibs::check_complete`], which `bridge` is for).
+    pub(crate) fn describe(&self, bridge: bool) -> String {
         let mut out = String::new();
         for (abi, files) in &self.abis {
             let _ = writeln!(out, "native-libs {abi} {}", join(files));
@@ -191,7 +215,9 @@ impl NativeLibs {
         if let Some(loaded) = &self.loaded {
             let _ = writeln!(out, "native-loads {}", join(loaded));
         }
-        if let Some((_, missing)) = self.missing() {
+        if let Some((_, missing)) = self.missing()
+            && self.check_complete(bridge).is_err()
+        {
             let _ = writeln!(out, "native-missing {}", missing.join(" "));
         }
         out
@@ -214,15 +240,125 @@ pub(crate) fn lib_entry(name: &str) -> Option<(&str, &str)> {
         .then_some((abi, file))
 }
 
+/// What an app with `arm64-v8a` code needs while ARM translation is not usable.
+const TURN_ON: &str = "the app needs ARM translation: turn it on in the Hub (Developer → \
+    Experimental → ARM translation), then install again";
+
+/// What an app needs whose x86_64 files are incomplete and whose ARM libraries were not given
+/// (a store's x86_64 split: see the module comment).
+const ARM_BUILD: &str = "this x86_64 build of the app is incomplete, so install its ARM \
+    (arm64-v8a) build with ARM translation on (Hub: Developer → Experimental): an arm64-v8a \
+    or universal file, or from a store set to an ARM-only device profile";
+
 /// Why an app with native code for `abis` only is refused (Android's
 /// `INSTALL_FAILED_NO_MATCHING_ABIS`, which a `PackageInstaller` session reports).
 pub(crate) fn no_matching_abis(abis: &[impl AsRef<str>]) -> String {
     let abis: Vec<&str> = abis.iter().map(AsRef::as_ref).collect();
+    let arm = match abis.contains(&crate::arm64_bridge::ABI) && !ARM_ABIS.contains(&ABI) {
+        true => ", or turn on ARM translation in the Hub (Developer → Experimental)",
+        false => "",
+    };
     format!(
         "native code for {} only, not {ABI} (this device's ABI): look for an {ABI} or \
-         universal download",
+         universal download{arm}",
         abis.join(", ")
     )
+}
+
+/// What [`plan`] reads of library `file` of `abi` in `apks` (the last that has it, which is
+/// the one installed).
+pub(crate) fn read_library(apks: &[PathBuf], abi: &str, file: &str) -> Result<Needs> {
+    let name = format!("lib/{abi}/{file}");
+    for apk in apks.iter().rev() {
+        let mut zip = crate::apk_set::zip(apk)?;
+        let Ok(mut entry) = zip.by_name(&name) else {
+            continue;
+        };
+        let data = crate::apk_set::read_entry(&mut entry)?;
+        return Ok(crate::arm64_bridge::library(&data)
+            .ok_or_else(|| format!("{name}: not a 64-bit ELF library"))?);
+    }
+    Err(format!("{name}: in no APK").into())
+}
+
+/// What [`plan`] reads of a library: the libraries it needs, and whether Java binds to it.
+type Needs = (Vec<String>, bool);
+
+/// How an install lays out an app's native libraries when ARM translation is usable.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Plan {
+    /// This device's libraries alone: they are complete.
+    Native,
+    /// The `arm64-v8a` libraries alone, all through the bridge.
+    Bridged,
+    /// This device's libraries, and these `arm64-v8a` ones through the bridge: those the
+    /// device's set lacks and what they need.
+    Hybrid(BTreeSet<String>),
+}
+
+/// Chooses the [`Plan`] for an app with the libraries `ours` for this device's ABI and `arm`
+/// for `arm64-v8a` (file names). `read` gives what a library needs (`DT_NEEDED`) and whether
+/// Java binds to it (`crate::arm64_bridge::library`), by ABI and file name.
+///
+/// This device's libraries are preferred whenever they are complete. Else the `arm64-v8a`
+/// ones the set lacks are added with the `arm64-v8a` libraries they need (each side links
+/// within its own ABI: every app has `libc++_shared.so` for both). That works only while the
+/// two sides are apart: no library may need one the app has for the other ABI only, and none
+/// that Java binds to may be loaded for both (its natives and state would be two). When they
+/// are not apart, the whole `arm64-v8a` set runs through the bridge if it has every library,
+/// as an x86 Android with a native bridge runs an ARM app; else the install is refused.
+pub(crate) fn plan(
+    ours: &BTreeSet<String>,
+    arm: &BTreeSet<String>,
+    read: &mut dyn FnMut(&str, &str) -> Result<Needs>,
+) -> Result<Plan> {
+    let arm_abi = crate::arm64_bridge::ABI;
+    if arm.is_subset(ours) {
+        return Ok(Plan::Native);
+    }
+    if ours.is_empty() {
+        return Ok(Plan::Bridged);
+    }
+    let mut conflict = None;
+    let mut taken: BTreeSet<String> = arm.difference(ours).cloned().collect();
+    let mut queue: Vec<String> = taken.iter().cloned().collect();
+    while let Some(file) = queue.pop() {
+        let (needed, jni) = read(arm_abi, &file)?;
+        if jni && ours.contains(&file) {
+            conflict = Some(format!(
+                "{file} would be loaded for both {ABI} and {arm_abi}"
+            ));
+        }
+        for n in needed {
+            if arm.contains(&n) {
+                if taken.insert(n.clone()) {
+                    queue.push(n);
+                }
+            } else if ours.contains(&n) {
+                conflict = Some(format!(
+                    "{file} ({arm_abi}) needs {n}, which the app has for {ABI} only"
+                ));
+            }
+        }
+    }
+    for file in ours {
+        for n in read(ABI, file)?.0 {
+            if !ours.contains(&n) && arm.contains(&n) {
+                conflict = Some(format!(
+                    "{file} ({ABI}) needs {n}, which the app has for {arm_abi} only"
+                ));
+            }
+        }
+    }
+    match conflict {
+        None => Ok(Plan::Hybrid(taken)),
+        Some(_) if ours.is_subset(arm) => Ok(Plan::Bridged),
+        Some(why) => Err(format!(
+            "native code is neither complete for {ABI} nor for {arm_abi}, and can't be split \
+             between them: {why}"
+        )
+        .into()),
+    }
 }
 
 #[cfg(test)]
@@ -234,6 +370,7 @@ mod tests {
         NativeLibs {
             abis: abis.iter().map(|(a, l)| (a.to_string(), set(l))).collect(),
             loaded: loaded.map(set),
+            apks: Vec::new(),
         }
     }
 
@@ -260,15 +397,19 @@ mod tests {
             &[("arm64-v8a", &["liba.so"]), ("armeabi-v7a", &["liba.so"])],
             None,
         );
-        assert_eq!(l.check_matching().is_ok(), ABI == "arm64-v8a");
+        assert_eq!(l.check_matching(false).is_ok(), ABI == "arm64-v8a");
+        assert!(l.check_matching(true).is_ok());
         assert_eq!(
-            no_matching_abis(&["arm64-v8a", "armeabi-v7a"]),
+            no_matching_abis(&["armeabi-v7a"]),
             format!(
-                "native code for arm64-v8a, armeabi-v7a only, not {ABI} (this device's ABI): \
-                 look for an {ABI} or universal download"
+                "native code for armeabi-v7a only, not {ABI} (this device's ABI): look for an \
+                 {ABI} or universal download"
             )
         );
-        assert!(libs(&[], None).check_matching().is_ok());
+        // 32-bit ARM code is not translated.
+        let v7 = libs(&[("armeabi-v7a", &["liba.so"])], None);
+        assert_eq!(v7.check_matching(true).is_ok(), ABI == "armeabi-v7a");
+        assert!(libs(&[], None).check_matching(false).is_ok());
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -287,12 +428,13 @@ mod tests {
             l.missing(),
             Some((Evidence::Abi("arm64-v8a"), vec!["libb.so", "libc.so"]))
         );
-        let e = l.check_complete().unwrap_err().to_string();
+        let e = l.check_complete(false).unwrap_err().to_string();
         assert_eq!(
             e,
             "native code incomplete for this PC (x86_64, this device's ABI): it lacks \
              libb.so, libc.so, which the app has for arm64-v8a; the app needs ARM \
-             translation, which Droiduin doesn't support yet"
+             translation: turn it on in the Hub (Developer → Experimental → ARM \
+             translation), then install again"
         );
         let many = libs(
             &[
@@ -306,7 +448,7 @@ mod tests {
             ],
             None,
         );
-        let e = many.check_complete().unwrap_err().to_string();
+        let e = many.check_complete(false).unwrap_err().to_string();
         assert!(
             e.contains("it lacks lib2.so, lib3.so, lib4.so, lib5.so and 1 more, which"),
             "{e}"
@@ -319,6 +461,10 @@ mod tests {
             v7.missing(),
             Some((Evidence::Abi("armeabi-v7a"), vec!["liba.so"]))
         );
+        assert!(
+            v7.check_complete(true).is_err(),
+            "32-bit ARM is not translated"
+        );
         // x86_64 with more than ARM, or the same: complete.
         let more = libs(
             &[
@@ -327,16 +473,16 @@ mod tests {
             ],
             None,
         );
-        assert!(more.check_complete().is_ok());
+        assert!(more.check_complete(false).is_ok());
         // No x86_64 at all is the other refusal, not this one.
         assert!(
             libs(&[("arm64-v8a", &["liba.so"])], None)
-                .check_complete()
+                .check_complete(false)
                 .is_ok()
         );
         // Other ABIs don't count.
         let x86 = libs(&[("x86", &["liba.so"]), ("x86_64", &[])], None);
-        assert!(x86.check_complete().is_ok());
+        assert!(x86.check_complete(false).is_ok());
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -353,14 +499,17 @@ mod tests {
                 vec!["libcrashlytics.so", "libtwittermedia.so"]
             ))
         );
-        assert!(
-            x.check_complete()
-                .unwrap_err()
-                .to_string()
-                .contains("which the app's code loads")
-        );
+        // ARM translation or not: the ARM libraries are not there to translate.
+        for bridge in [false, true] {
+            let e = x.check_complete(bridge).unwrap_err().to_string();
+            assert!(
+                e.contains("which the app's code loads; this x86_64 build of the app is")
+                    && e.contains("install its ARM (arm64-v8a) build"),
+                "{e}"
+            );
+        }
         assert_eq!(
-            x.describe(),
+            x.describe(false),
             "native-libs x86_64 libc++_shared.so\n\
              native-loads libcrashlytics.so libtwittermedia.so\n\
              native-missing libcrashlytics.so libtwittermedia.so\n"
@@ -371,7 +520,71 @@ mod tests {
             &[("x86_64", &["liba.so", "libb.so"])],
             Some(&["liba.so", "liboptional.so"]),
         );
-        assert!(optional.check_complete().is_ok());
-        assert!(!optional.describe().contains("native-missing"));
+        assert!(optional.check_complete(false).is_ok());
+        assert!(!optional.describe(false).contains("native-missing"));
+    }
+
+    /// [`plan`] over libraries given as (ABI, file, needed, jni).
+    #[cfg(target_arch = "x86_64")]
+    fn planned(libs: &[(&str, &str, &[&str], bool)]) -> Result<Plan> {
+        let of = |abi: &str| -> BTreeSet<String> {
+            (libs.iter().filter(|l| l.0 == abi))
+                .map(|l| l.1.to_owned())
+                .collect()
+        };
+        plan(&of("x86_64"), &of("arm64-v8a"), &mut |abi, file| {
+            let l = libs.iter().find(|l| l.0 == abi && l.1 == file).unwrap();
+            Ok((l.2.iter().map(|n| (*n).to_owned()).collect(), l.3))
+        })
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn plans_prefer_x86_64_then_fill_in_arm64() {
+        let (x, a) = ("x86_64", "arm64-v8a");
+        let set = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect();
+        // Complete for x86_64 (more than ARM has, even): native.
+        let native = [(x, "liba.so", &[][..], true), (a, "liba.so", &[], true)];
+        assert_eq!(planned(&native).unwrap(), Plan::Native);
+        assert_eq!(planned(&native[..1]).unwrap(), Plan::Native);
+        // ARM only: all through the bridge.
+        assert_eq!(planned(&native[1..]).unwrap(), Plan::Bridged);
+        // libyoga for arm64 only: it comes with the arm64 runtime it needs, while x86_64
+        // keeps its own; libc.so is the system's.
+        let hybrid = [
+            (x, "libmain.so", &["libc++_shared.so", "libc.so"][..], true),
+            (x, "libc++_shared.so", &[], false),
+            (a, "libmain.so", &["libc++_shared.so"], true),
+            (a, "libc++_shared.so", &[], false),
+            (a, "libyoga.so", &["libc++_shared.so", "libc.so"], true),
+        ];
+        assert_eq!(
+            planned(&hybrid).unwrap(),
+            Plan::Hybrid(set(&["libc++_shared.so", "libyoga.so"]))
+        );
+        // An x86_64 library needing one that is ARM's only can't link: the whole arm64 set,
+        // which is complete.
+        let mut cross = hybrid.to_vec();
+        cross[0].2 = &["libyoga.so"];
+        assert_eq!(planned(&cross).unwrap(), Plan::Bridged);
+        // A library Java binds to, needed by the ARM side too, would be loaded twice.
+        let mut twice = hybrid.to_vec();
+        twice[4].2 = &["libmain.so"];
+        assert_eq!(planned(&twice).unwrap(), Plan::Bridged);
+        // Neither set complete: refused, saying why.
+        cross.push((x, "libx86only.so", &[], false));
+        let e = planned(&cross).unwrap_err().to_string();
+        assert_eq!(
+            e,
+            "native code is neither complete for x86_64 nor for arm64-v8a, and can't be \
+             split between them: libmain.so (x86_64) needs libyoga.so, which the app has for \
+             arm64-v8a only"
+        );
+        // An ARM library needing one that is x86_64's only.
+        let needs_x86 = [
+            (x, "libx.so", &[][..], false),
+            (a, "liby.so", &["libx.so"], false),
+        ];
+        assert!(planned(&needs_x86).is_err());
     }
 }

@@ -148,12 +148,15 @@ pub fn install(args: &[String]) -> Result<()> {
     let set = ApkSet::read(&prefix, apks).map_err(shown)?;
     let other_abis = bundle.as_ref().map_or(&[][..], |b| &b.other_abis);
     let natives = NativeLibs::read(&set, other_abis).map_err(shown)?;
-    natives.check_matching().map_err(shown)?;
+    let bridge = crate::arm64_bridge::installed().is_some();
+    natives.check_matching(bridge).map_err(shown)?;
     if !overrides.allow_missing_native {
-        natives.check_complete().map_err(|e| match installer {
-            Some(_) => e,
-            None => format!("{e}; --allow-missing-native installs it anyway").into(),
-        })?;
+        natives
+            .check_complete(bridge)
+            .map_err(|e| match installer {
+                Some(_) => e,
+                None => format!("{e}; --allow-missing-native installs it anyway").into(),
+            })?;
     }
     let manifest = &set.manifest;
     let package = &manifest.package;
@@ -874,16 +877,21 @@ pub fn list(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Extracts `lib/<ABI>/*.so` ([`crate::device::ABI`]; arm64's for an app the arm64 bridge
-/// runs, `crate::arm64_bridge`, which the stamp then says) of the APK and its installed splits
-/// ([`crate::apk_set::app_apks`]: an ABI split carries them) to `app_dir/lib/` unless they are current (a `.stamp` of their APKs,
-/// names, sizes and CRCs; a later APK's library replaces an earlier one's of the same name).
-/// [`link_lib_dir`] links the data dir to them.
+/// Extracts `lib/<ABI>/*.so` ([`crate::device::ABI`]) of the APK and its installed splits
+/// ([`crate::apk_set::app_apks`]: an ABI split carries them) to `app_dir/lib/` unless they
+/// are current (a `.stamp` of their APKs, names, sizes and CRCs; a later APK's library
+/// replaces an earlier one's of the same name). [`link_lib_dir`] links the data dir to them.
+///
+/// With ARM translation usable (`crate::arm64_bridge`) and `arm64-v8a` libraries this
+/// device's set lacks, [`crate::native_libs::plan`] decides: the arm64 libraries instead, or
+/// this device's with the missing arm64 ones in `lib/arm64/`. The stamp's first line then
+/// says which, and its lines list the arm64 libraries too (`arm64-v8a/<file>`).
 pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
+    use crate::arm64_bridge::{self as bridge, HYBRID_DIR, HYBRID_STAMP, STAMP};
+    use crate::native_libs::Plan;
+    use std::collections::BTreeSet;
     let apks = app_apks(apk)?;
     let mut zips = Vec::with_capacity(apks.len());
-    let mut stamp = String::new();
-    let mut names = Vec::new();
     // Every library of every APK first: which ABI's are taken depends on all of them.
     let mut found = Vec::new();
     for path in &apks {
@@ -903,31 +911,40 @@ pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
         found.push(libs);
         zips.push(zip);
     }
-    let has = |abi: &str| found.iter().flatten().any(|(_, a, _)| a == abi);
-    // This device's ABI; an app with native code for ARM only runs its arm64 libraries
-    // through the bridge, when that is there (`crate::arm64_bridge`).
-    let bridged = !has(crate::device::ABI)
-        && has(crate::arm64_bridge::ABI)
-        && crate::arm64_bridge::installed().is_some();
-    let abi = match bridged {
-        true => {
-            stamp += crate::arm64_bridge::STAMP;
-            crate::arm64_bridge::ABI
-        }
-        false => crate::device::ABI,
+    let names = |abi: &str| -> BTreeSet<String> {
+        let libs = found.iter().flatten().filter(|(_, a, _)| a == abi);
+        libs.map(|(_, _, f)| f.clone()).collect()
     };
+    let (ours, arm) = (names(crate::device::ABI), names(bridge::ABI));
+    // The arm64 libraries matter only when this device's set lacks some of them, and the
+    // bridge only then: an app complete for this device reads nothing more.
+    let lacking = crate::device::ABI != bridge::ABI && !arm.is_subset(&ours);
+    let usable = lacking && bridge::installed().is_some();
+    // What the choice is made from: this device's libraries, and the arm64 ones when they
+    // count. (APK, zip index, file, arm64)
+    let mut inputs = Vec::new();
+    let mut stamp = String::new();
     for (a, libs) in found.iter().enumerate() {
         if a > 0 {
             let name = apks[a].file_name().unwrap_or_default();
             stamp += &format!("[{}]\n", name.display());
         }
-        for (i, _, file) in libs.iter().filter(|(_, lib_abi, _)| lib_abi == abi) {
+        for (i, abi, file) in libs {
+            let is_arm = usable && abi == bridge::ABI;
+            if abi != crate::device::ABI && !is_arm {
+                continue;
+            }
             let entry = zips[a].by_index_raw(*i)?;
-            stamp += &format!("{file} size={} crc32={:08x}\n", entry.size(), entry.crc32());
-            names.push((a, *i, file.clone()));
+            let dir = if is_arm { "arm64-v8a/" } else { "" };
+            stamp += &format!(
+                "{dir}{file} size={} crc32={:08x}\n",
+                entry.size(),
+                entry.crc32()
+            );
+            inputs.push((a, *i, file.clone(), is_arm));
         }
     }
-    if names.is_empty() && found.iter().any(|libs| !libs.is_empty()) {
+    if ours.is_empty() && !usable && found.iter().any(|libs| !libs.is_empty()) {
         eprintln!(
             "W/droiduin: {}: native libraries for other ABIs only (no {})",
             apk.display(),
@@ -937,26 +954,60 @@ pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
     let dir = app_dir.join("lib");
     let stamp_path = dir.join(".stamp");
     let old = fs::read_to_string(&stamp_path).ok();
-    if old.as_deref() == Some(stamp.as_str()) {
+    // The old stamp's first line, when it says the bridge is used, and the rest.
+    let (old_plan, old_inputs) = match old.as_deref() {
+        Some(s) if s.starts_with("abi ") => s
+            .split_once('\n')
+            .map_or((Some(s), ""), |(p, r)| (Some(p), r)),
+        Some(s) => (None, s),
+        None => (None, ""),
+    };
+    if old.is_some() && old_inputs == stamp && old_plan.is_some() == usable {
         return Ok(());
     }
-    // Installed to run through the bridge, which is gone: its libraries stay for when it is
-    // back, and the app doesn't start without them.
-    if !bridged && old.is_some_and(|s| s.starts_with(crate::arm64_bridge::STAMP)) {
-        return Err(crate::arm64_bridge::UNAVAILABLE.into());
+    // Installed to use the bridge, which is gone: its libraries stay for when it is back,
+    // and the app doesn't start without them.
+    if old_plan.is_some() && bridge::installed().is_none() {
+        return Err(bridge::UNAVAILABLE.into());
     }
+    let plan = match usable {
+        false => Plan::Native,
+        true => crate::native_libs::plan(&ours, &arm, &mut |abi, file| {
+            crate::native_libs::read_library(&apks, abi, file)
+        })?,
+    };
+    // (APK, zip index, path under lib/)
+    let taken: Vec<(usize, usize, PathBuf)> = (inputs.into_iter())
+        .filter_map(|(a, i, file, is_arm)| match (&plan, is_arm) {
+            (Plan::Native | Plan::Hybrid(_), false) | (Plan::Bridged, true) => {
+                Some((a, i, PathBuf::from(file)))
+            }
+            (Plan::Hybrid(arm), true) if arm.contains(&file) => {
+                Some((a, i, Path::new(HYBRID_DIR).join(file)))
+            }
+            _ => None,
+        })
+        .collect();
+    let stamp = match plan {
+        Plan::Native => stamp,
+        Plan::Bridged => STAMP.to_owned() + &stamp,
+        Plan::Hybrid(_) => HYBRID_STAMP.to_owned() + &stamp,
+    };
     remove_dir(&dir)?;
-    if names.is_empty() {
+    if taken.is_empty() {
         return Ok(());
     }
     let mut total = 0;
-    for &(a, i, _) in &names {
+    for &(a, i, _) in &taken {
         total += zips[a].by_index_raw(i)?.size();
     }
     check_space(app_dir, total)?;
-    fs::create_dir_all(&dir)?;
-    for (a, i, file) in names {
-        let tmp = dir.join(format!("{file}.tmp"));
+    for (a, i, file) in taken {
+        let to = dir.join(&file);
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp = to.with_extension("so.tmp");
         // 0755 as on Android: apps check `canExecute()` on helper binaries shipped as lib*.so.
         let mut out = fs::OpenOptions::new()
             .write(true)
@@ -965,7 +1016,7 @@ pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
             .mode(0o755)
             .open(&tmp)?;
         copy_entry(&mut zips[a].by_index(i)?, &mut out)?;
-        fs::rename(&tmp, dir.join(&file))?;
+        fs::rename(&tmp, &to)?;
     }
     fs::write(&stamp_path, stamp)?;
     Ok(())

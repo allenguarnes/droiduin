@@ -8,6 +8,8 @@
 //! - ABI splits (`split_config.arm64_v8a.apk`, `config.x86_64.apk`, `base-x86_64.apk`):
 //!   only the one for our ABI ([`ABI`], the host's). A bundle with ABI splits but none for
 //!   ours is refused, naming the ABIs it has: the app's native code would not load. The ARM
+//!   split is installed too when ARM translation is usable and ours lacks libraries it has
+//!   (`crate::arm64_bridge`). The ARM
 //!   splits' library names are read, for `crate::native_libs` to tell whether ours is
 //!   complete.
 //! - Every other split: all densities, as the display density follows the output the window
@@ -84,7 +86,16 @@ impl Bundle {
         let names = (0..zip.len())
             .map(|i| Ok(zip.by_index_raw(i)?.name()?.into_owned()))
             .collect::<Result<Vec<String>>>()?;
-        let chosen = select(&names).map_err(|e| format!("{shown}: {e}"))?;
+        let mut other_abis = split_libs(&mut zip, &names).map_err(|e| format!("{shown}: {e}"))?;
+        let ours = (other_abis.iter().position(|(a, _)| a == ABI))
+            .map(|i| other_abis.swap_remove(i).1)
+            .unwrap_or_default();
+        // With ARM translation, the arm64 split too when ours lacks libraries it has (or is
+        // not there): `crate::native_libs::plan` then takes what it needs of both.
+        let arm64 = (other_abis.iter())
+            .any(|(a, libs)| a == BRIDGED && !libs.iter().all(|l| ours.contains(l)))
+            && crate::arm64_bridge::installed().is_some();
+        let chosen = select(&names, arm64).map_err(|e| format!("{shown}: {e}"))?;
         let obbs = names
             .iter()
             .enumerate()
@@ -101,7 +112,6 @@ impl Bundle {
             .join(format!(".bundle-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir)?;
-        let other_abis = arm_libs(&mut zip, &names).map_err(|e| format!("{shown}: {e}"))?;
         let mut bundle = Bundle {
             path,
             dir,
@@ -167,15 +177,15 @@ impl Drop for Bundle {
     }
 }
 
-/// The libraries of the ARM ABI splits among `names` (`zip`'s entries), unless this device
-/// is ARM: ABI and file names. A split's APK is read whole, as its zip needs seeking.
-fn arm_libs(zip: &mut ZipArchive<File>, names: &[String]) -> Result<Vec<(String, Vec<String>)>> {
+/// The libraries of the ARM ABI splits and ours among `names` (`zip`'s entries), unless this
+/// device is ARM: ABI and file names. A split's APK is read whole, as its zip needs seeking.
+fn split_libs(zip: &mut ZipArchive<File>, names: &[String]) -> Result<Vec<(String, Vec<String>)>> {
     if ARM_ABIS.contains(&ABI) {
         return Ok(Vec::new());
     }
     let mut out: Vec<(String, Vec<String>)> = Vec::new();
     for (i, name) in names.iter().enumerate() {
-        let Some(abi) = abi(name).filter(|a| ARM_ABIS.contains(a)) else {
+        let Some(abi) = abi(name).filter(|a| ARM_ABIS.contains(a) || *a == ABI) else {
             continue;
         };
         let data = crate::apk_set::read_entry(&mut zip.by_index(i)?)?;
@@ -206,8 +216,12 @@ fn abi(name: &str) -> Option<&'static str> {
     })
 }
 
-/// The indices of `names` (a bundle's entries) to install (see the module comment).
-fn select(names: &[String]) -> Result<Vec<usize>> {
+/// The ABI whose splits are installed too when ARM translation needs them.
+const BRIDGED: &str = crate::arm64_bridge::ABI;
+
+/// The indices of `names` (a bundle's entries) to install (see the module comment); with
+/// `arm64`, the `arm64-v8a` splits too.
+fn select(names: &[String], arm64: bool) -> Result<Vec<usize>> {
     let apks: Vec<usize> = (0..names.len())
         .filter(|&i| {
             let n = &names[i];
@@ -226,12 +240,13 @@ fn select(names: &[String]) -> Result<Vec<usize>> {
     let mut abis: Vec<&str> = apks.iter().filter_map(|&i| abi(&names[i])).collect();
     abis.sort_unstable();
     abis.dedup();
-    if !abis.is_empty() && !abis.contains(&ABI) {
+    let arm64 = arm64 && abis.contains(&BRIDGED);
+    if !abis.is_empty() && !abis.contains(&ABI) && !arm64 {
         return Err(crate::native_libs::no_matching_abis(&abis).into());
     }
     Ok(apks
         .into_iter()
-        .filter(|&i| abi(&names[i]).is_none_or(|a| a == ABI))
+        .filter(|&i| abi(&names[i]).is_none_or(|a| a == ABI || arm64 && a == BRIDGED))
         .collect())
 }
 
@@ -243,7 +258,7 @@ mod tests {
     fn chosen(names: &[&str]) -> Result<Vec<&'static str>> {
         let owned: Vec<String> = names.iter().map(|n| n.to_string()).collect();
         let leaked: &'static [String] = Box::leak(owned.into_boxed_slice());
-        Ok(select(leaked)?
+        Ok(select(leaked, false)?
             .into_iter()
             .map(|i| leaked[i].as_str())
             .collect())

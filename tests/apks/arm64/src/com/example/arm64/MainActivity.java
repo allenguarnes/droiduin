@@ -138,7 +138,8 @@ public class MainActivity extends Activity {
         } catch (ReflectiveOperationException e) {
             primary = e.toString();
         }
-        Log.d(TAG, "abis " + String.join(",", android.os.Build.SUPPORTED_ABIS) + " 64 "
+        Log.d(TAG, "abi " + android.os.Build.CPU_ABI + " arch " + System.getProperty("os.arch")
+                + " abis " + String.join(",", android.os.Build.SUPPORTED_ABIS) + " 64 "
                 + String.join(",", android.os.Build.SUPPORTED_64_BIT_ABIS) + " guest " + guestAbis()
                 + " primary " + primary + " libdir " + new java.io.File(info.nativeLibraryDir).getName()
                 + " " + new java.io.File(info.nativeLibraryDir, "libarm64test.so").isFile());

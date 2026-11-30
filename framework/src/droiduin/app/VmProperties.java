@@ -40,11 +40,12 @@ final class VmProperties {
         System.setProperty("java.vendor", "The Android Project");
         System.setProperty("java.vendor.url", "http://www.android.com/");
         System.setProperty("java.runtime.name", "Android Runtime");
-        // The VM's own architecture, as Android's (an app the arm64 bridge runs still has an
-        // x86_64 VM, as on an x86_64 phone with a native bridge).
+        // The VM's architecture, as Android's; aarch64 for an app the arm64 bridge runs
+        // (the launcher's droiduin.app_abi), as ART's native bridge sets it for such an app.
         String arch = System.getProperty("os.arch");
         System.setProperty("os.arch",
-                "amd64".equals(arch) || "x86_64".equals(arch) ? "x86_64" : "aarch64");
+                ("amd64".equals(arch) || "x86_64".equals(arch))
+                        && System.getProperty("droiduin.app_abi") == null ? "x86_64" : "aarch64");
         System.setProperty("javax.xml.parsers.SAXParserFactory",
                 droiduin.runtime.SaxParserFactory.class.getName());
         System.setProperty("javax.xml.parsers.DocumentBuilderFactory",

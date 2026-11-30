@@ -154,7 +154,9 @@ an .xapk's OBB expansion files go to the app's OBB dir.
 install refuses an app whose native code for this PC (x86_64) is incomplete: libraries the
 app has for ARM (arm64-v8a, else armeabi-v7a) are missing for x86_64, or, given an x86_64
 split and no ARM one, its code loads libraries by name that no APK has. Such an app needs ARM
-translation, which Droiduin doesn't support yet; --allow-missing-native installs it anyway (it
+translation (experimental: the Hub's Developer page turns it on, and its component is on the
+Components page), which runs the app's arm64-v8a libraries: all of them for an app with ARM
+code only, else only those x86_64 lacks. --allow-missing-native installs the app without (it
 fails when it loads a missing library).
 
 install checks signatures as Android does. An unsigned APK installs, but nothing proves who

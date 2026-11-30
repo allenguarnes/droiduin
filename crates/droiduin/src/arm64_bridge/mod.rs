@@ -3,16 +3,21 @@
 //! `bridge/` in the source tree: Berberis' arm64 -> x86_64 runtime with a glibc host layer,
 //! and the guest's arm64 bionic system).
 //!
-//! **Separate paths.** An app with any native code for this device's ABI never gets here:
-//! which libraries an install extracts decides it ([`crate::install::extract_native_libs`]
-//! takes [`ABI`]'s only when the APKs have none for the device's, and records that in the
-//! library dir's stamp, [`STAMP`]). Only such an app's sandbox shows the component and the
-//! guest system ([`for_app`], [`system_binds`]), and the runtime is loaded into a process
-//! when it first loads an arm64 library ([`is_guest`], [`load`]), never before.
+//! **Separate paths.** An app whose native code for this device's ABI is complete never
+//! gets here: which libraries an install extracts decides it
+//! ([`crate::install::extract_native_libs`], by `crate::native_libs::plan`), and the library
+//! dir's stamp records it: the app's `arm64-v8a` libraries alone when it has none for the
+//! device's ([`STAMP`]), or the device's with only the arm64 ones the device's set lacks, in
+//! `lib/arm64/` ([`HYBRID_STAMP`], [`HYBRID_DIR`]: those load through the bridge, the others
+//! natively). Only such an app's sandbox shows the component and the guest system
+//! ([`for_app`], [`system_binds`]), only its process looks at what a library file is
+//! ([`enable`], [`is_guest`]), and the runtime is loaded into a process when it first loads an
+//! arm64 library ([`load`]), never before.
 //!
-//! **Not on yet.** The bridge runs pure-compute JNI libraries, no more, so it stays behind
-//! the developer switch [`SWITCH`]: without it [`installed`] is `None`, installs of ARM-only
-//! apps are refused as before, and nothing here is reached.
+//! **The switch.** Experimental, so off by default: the Hub's Developer page turns ARM
+//! translation on (`settings::Store::arm_translation`), and the environment variable
+//! [`SWITCH`] overrides the setting (tests). Off, or without the component, [`installed`] is
+//! `None`: installs of ARM-only apps are refused, and nothing here is reached.
 //!
 //! **In the process.** The guest linker (`/system/bin/arm64/linker64`, started by the
 //! runtime with the guest `app_process64`) loads the library and its dependencies; guest
@@ -42,10 +47,15 @@
 //! stub libraries without a proxy (libandroid_runtime, libvulkan, libcamera2ndk, ...) load,
 //! and their functions abort, named, when called.
 //!
-//! **Identity.** A bridged process reports `arm64-v8a` first among its ABIs
-//! (`crate::device`), so `Build.SUPPORTED_ABIS`, the `ro.product.cpu.abi*` properties and
-//! `ApplicationInfo.primaryCpuAbi` agree with the libraries it runs. An app installed bridged
-//! doesn't start without the bridge ([`UNAVAILABLE`]); its libraries stay.
+//! **Identity.** The device stays x86_64 first (`crate::device`): with the bridge usable
+//! every process lists `x86_64,arm64-v8a`, as an x86 Android device with a native bridge, so
+//! stores deliver x86_64 builds where they exist. A process whose app runs wholly through the
+//! bridge differs as ART's native bridge makes it differ (`SetupEnvironment` in
+//! `art/libnativebridge/native_bridge.cc`): `Build.CPU_ABI` is `arm64-v8a` and `os.arch`
+//! `aarch64`, while `Build.SUPPORTED_ABIS` and the system properties stay the device's; its
+//! `ApplicationInfo.primaryCpuAbi` is `arm64-v8a` (`crate::run` tells the framework with
+//! `droiduin.app_abi`). An app installed to use the bridge doesn't start without it
+//! ([`UNAVAILABLE`]); its libraries stay.
 //!
 //! A bridged process reserves tens of GB of address space, which makes a core dump take
 //! many seconds: its core size limit is set to 0 when the runtime starts.
@@ -60,7 +70,7 @@ use std::{
     ptr,
     sync::{
         Mutex, OnceLock,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -70,16 +80,24 @@ use prefix::Prefix;
 /// The ABI whose libraries run through the bridge.
 pub(crate) const ABI: &str = "arm64-v8a";
 
-/// The developer switch: the bridge is used only with this set (to anything but empty).
+/// Overrides the setting (tests): `0` turns ARM translation off, anything else on.
 const SWITCH: &str = "DROIDUIN_ARM64_BRIDGE";
 
 /// The first line of a library dir's stamp when its libraries are [`ABI`]'s.
 pub(crate) const STAMP: &str = "abi arm64-v8a\n";
 
-/// Why an app installed to run through the bridge doesn't start without it.
-pub(crate) const UNAVAILABLE: &str = "the app's native code is for ARM (arm64-v8a) only and \
-    runs through ARM translation, which is not available: the arm64 bridge component is not \
-    installed or not enabled";
+/// The first line of a library dir's stamp when it holds the device's libraries and, in
+/// [`HYBRID_DIR`], the [`ABI`] ones the device's set lacks.
+pub(crate) const HYBRID_STAMP: &str = "abi x86_64+arm64-v8a\n";
+
+/// Where a hybrid app's arm64 libraries are, in its library dir: Android's name for the
+/// instruction set's library dir.
+pub(crate) const HYBRID_DIR: &str = "arm64";
+
+/// Why an app installed to use the bridge doesn't start without it.
+pub(crate) const UNAVAILABLE: &str = "the app has native code for ARM (arm64-v8a) that runs \
+    through ARM translation, which is not available: turn it on in the Hub (Developer → \
+    Experimental → ARM translation) and install its component (Components → ARM translation)";
 
 /// The component's entry library, in its `lib/`.
 const ENTRY: &str = "lib/libdroiduin_arm64_bridge.so";
@@ -88,22 +106,73 @@ const ENTRY: &str = "lib/libdroiduin_arm64_bridge.so";
 /// `/system`.
 const SYSTEM: [&str; 3] = ["bin/arm64", "lib64/arm64", "etc/ld.config.arm64.txt"];
 
+/// Whether ARM translation is on: [`SWITCH`] when set, else the setting in `store` (read from
+/// the prefix when not given).
+fn switch_on(prefix: &Prefix, store: Option<&settings::Store>) -> bool {
+    match std::env::var_os(SWITCH).filter(|v| !v.is_empty()) {
+        Some(v) => v != "0",
+        None => match store {
+            Some(s) => s.arm_translation(),
+            None => settings::Store::load(&settings::store_path(&prefix.root))
+                .is_ok_and(|s| s.arm_translation()),
+        },
+    }
+}
+
 /// The installed bridge (its active version's directory), when it may be used: on an x86_64
-/// host, with the developer switch set.
+/// host, with ARM translation on.
 pub(crate) fn installed() -> Option<PathBuf> {
-    if !cfg!(target_arch = "x86_64") || std::env::var_os(SWITCH).is_none_or(|v| v.is_empty()) {
+    installed_with(None)
+}
+
+/// [`installed`], with the settings already read.
+pub(crate) fn installed_with(store: Option<&settings::Store>) -> Option<PathBuf> {
+    if !cfg!(target_arch = "x86_64") {
         return None;
     }
-    let dir = Prefix::from_env().ok()?.arm64_bridge().current_dir()?;
+    let prefix = Prefix::from_env().ok()?;
+    if !switch_on(&prefix, store) {
+        return None;
+    }
+    let dir = prefix.arm64_bridge().current_dir()?;
     dir.join(ENTRY).is_file().then_some(dir)
 }
 
-/// The installed bridge, when the app at `app_dir` runs through it (its extracted libraries
-/// are [`ABI`]'s). Without a usable bridge this reads no file.
-pub(crate) fn for_app(app_dir: &Path) -> Option<PathBuf> {
-    let dir = installed()?;
+/// The bridge for one app.
+pub(crate) struct ForApp {
+    /// The installed bridge ([`installed`]).
+    pub dir: PathBuf,
+    /// All the app's native code runs through it ([`STAMP`]), not only the libraries the
+    /// device's set lacks ([`HYBRID_STAMP`]).
+    pub whole: bool,
+}
+
+/// The installed bridge, when the app at `app_dir` uses it (its library dir's stamp says so).
+/// For any other app this reads its stamp, no more.
+pub(crate) fn for_app(app_dir: &Path) -> Option<ForApp> {
     let stamp = fs::read_to_string(app_dir.join("lib/.stamp")).ok()?;
-    stamp.starts_with(STAMP).then_some(dir)
+    let whole = stamp.starts_with(STAMP);
+    (whole || stamp.starts_with(HYBRID_STAMP)).then_some(())?;
+    Some(ForApp {
+        dir: installed()?,
+        whole,
+    })
+}
+
+/// What an install reads of the library file `data` (64-bit ELF, of any ABI): the libraries
+/// it needs, and whether Java binds to it (`Java_*` functions or `JNI_OnLoad`). `None` when it
+/// is not such a file.
+pub(crate) fn library(data: &[u8]) -> Option<(Vec<String>, bool)> {
+    let symbols = guest_elf::parse(data)?;
+    Some((symbols.needed, symbols.on_load || !symbols.jni.is_empty()))
+}
+
+/// Whether this process's app uses the bridge ([`enable`]).
+static ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Lets this process load arm64 libraries: its app uses the bridge ([`for_app`]).
+pub(crate) fn enable() {
+    ENABLED.store(true, Ordering::Relaxed);
 }
 
 /// Where a bridged app's view shows the guest system of the bridge at `dir`: (host path,
@@ -119,11 +188,22 @@ pub(crate) fn system_binds(dir: &Path) -> impl Iterator<Item = (PathBuf, PathBuf
         .into_iter()
 }
 
-/// Whether the library at `path` is arm64 code. Without a usable bridge this reads nothing,
-/// so apps with native code for this device pay no file read per library.
+/// Whether the library at `path` is arm64 code. In a process whose app doesn't use the bridge
+/// this reads nothing, so apps with native code for this device pay no file read per library.
 pub(crate) fn is_guest(path: &Path) -> bool {
-    static USABLE: OnceLock<bool> = OnceLock::new();
-    *USABLE.get_or_init(|| installed().is_some()) && guest_elf::is_arm64(path)
+    ENABLED.load(Ordering::Relaxed) && guest_elf::is_arm64(path)
+}
+
+/// The arm64 library file `path` names, if it names one: the file itself, or the extracted
+/// copy of a library in an APK (`crate::ndk::in_apk`).
+pub(crate) fn guest_file(path: &Path) -> Option<PathBuf> {
+    match is_guest(path) {
+        true => Some(path.to_owned()),
+        false if ENABLED.load(Ordering::Relaxed) => {
+            crate::ndk::in_apk(path).filter(|p| is_guest(p))
+        }
+        false => None,
+    }
 }
 
 type IsGuestCode = unsafe extern "C" fn(u64) -> bool;
@@ -174,16 +254,31 @@ pub(crate) fn load(vm: *mut JavaVM, path: &Path) -> Result<Loaded, String> {
         .get_or_init(|| start(vm))
         .as_ref()
         .map_err(|e| format!("ARM translation unavailable: {e}"))?;
-    let c_path = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
-    let mut error: *const c_char = ptr::null();
-    // SAFETY: the runtime is started; `c_path` is a C string and `error` a valid out pointer.
-    let handle = unsafe { (api.load)(c_path.as_ptr(), &mut error) };
-    if handle.is_null() {
-        // SAFETY: on failure `error` is a C string valid until this thread's next call.
-        return Err(unsafe { CStr::from_ptr(error) }
-            .to_string_lossy()
-            .into_owned());
+    let open = |path: &Path| {
+        let c_path =
+            CString::new(path.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
+        let mut error: *const c_char = ptr::null();
+        // SAFETY: the runtime is started; `c_path` is a C string and `error` a valid out
+        // pointer.
+        let handle = unsafe { (api.load)(c_path.as_ptr(), &mut error) };
+        match handle.is_null() {
+            // SAFETY: on failure `error` is a C string valid until this thread's next call.
+            true => Err(unsafe { CStr::from_ptr(error) }
+                .to_string_lossy()
+                .into_owned()),
+            false => Ok(handle),
+        }
+    };
+    // The app's libraries it needs first, those they need before them: the guest linker
+    // looks for a needed library among the loaded ones by name, and in the system's
+    // directories, not beside the library (on Android the app's linker namespace has its
+    // library directory, which libnativeloader makes; here there is the default one).
+    let mut needed = Vec::new();
+    needed_first(path, &mut needed)?;
+    for dep in &needed[..needed.len() - 1] {
+        open(dep)?;
     }
+    let handle = open(path)?;
     let symbol = |name: &str| {
         let name = CString::new(name).ok()?;
         // SAFETY: `handle` is a loaded guest library's, `name` a C string.
@@ -222,6 +317,24 @@ pub(crate) fn load(vm: *mut JavaVM, path: &Path) -> Result<Loaded, String> {
         _ => 0,
     };
     Ok(Loaded { natives, on_load })
+}
+
+/// Appends the library at `file` to `order` after the libraries beside it that it needs
+/// (and those they need): each once, in an order in which they load.
+fn needed_first(file: &Path, order: &mut Vec<PathBuf>) -> Result<(), String> {
+    // Marks it seen, for a cycle; its place is after what it needs.
+    order.push(file.to_owned());
+    let symbols = guest_elf::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    for name in symbols.needed {
+        let dep = file.with_file_name(name);
+        if dep.is_file() && !order.contains(&dep) {
+            needed_first(&dep, order)?;
+        }
+    }
+    let at = order.iter().position(|f| f == file).unwrap_or(0);
+    let this = order.remove(at);
+    order.push(this);
+    Ok(())
 }
 
 /// Whether `addr` is arm64 code: false in every process that loaded no arm64 library.
@@ -445,10 +558,17 @@ mod tests {
     }
 
     #[test]
-    fn the_bridge_is_off_without_the_switch() {
-        // The gate and every user run without it: nothing may reach the bridge.
+    fn the_switch_overrides_the_setting() {
+        // The gate and every user run without the variable: the setting decides.
         if std::env::var_os(SWITCH).is_none() {
-            assert_eq!(installed(), None);
+            let prefix = Prefix {
+                root: "/nonexistent".into(),
+            };
+            let mut store = settings::Store::default();
+            assert!(!switch_on(&prefix, Some(&store)));
+            assert!(!switch_on(&prefix, None));
+            store.set_arm_translation(true);
+            assert!(switch_on(&prefix, Some(&store)));
         }
     }
 }

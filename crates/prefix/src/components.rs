@@ -2,8 +2,9 @@
 //! installed version, a `current` file naming the active one, and `previous` naming the one
 //! it replaced (kept for rollback, unless the component offers none:
 //! [`Component::drop_previous`]). The hub installs and switches versions; the runtime only
-//! reads `current`. Components: CEF (`cef`), behind `android.webkit.WebView`, and Kokoro
-//! (`speech/kokoro`), the natural text-to-speech voices.
+//! reads `current`. Components: CEF (`cef`), behind `android.webkit.WebView`, Kokoro
+//! (`speech/kokoro`), the natural text-to-speech voices, and the arm64 bridge
+//! (`arm64-bridge`), the ARM translation runtime.
 //!
 //! ```text
 //! components/cef/<version>/   libcef.so, resources, locales/ (a CEF minimal distribution's

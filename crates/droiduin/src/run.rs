@@ -438,6 +438,17 @@ pub fn run(args: &[String]) -> Result<()> {
     // bionic's app namespace, `DT_NEEDED` entries and `dlopen` by name always look there,
     // also for libraries loaded from elsewhere before any from it (Facebook's superpack
     // libraries that need libbreakpad.so).
+    // An app that uses the arm64 bridge may load arm64 libraries; when all its native code
+    // runs through it, its process is an arm64 app's (`Build.CPU_ABI`, `os.arch`,
+    // `ApplicationInfo.primaryCpuAbi`), as ART's native bridge makes it.
+    let bridge = crate::arm64_bridge::for_app(&app_dir);
+    let bridged = bridge.is_some();
+    if bridged {
+        crate::arm64_bridge::enable();
+    }
+    if bridge.is_some_and(|b| b.whole) {
+        opts.push(format!("-Ddroiduin.app_abi={}", crate::arm64_bridge::ABI));
+    }
     let native_lib_dir = sandbox::paths::android_path(&data_dir.join("lib"));
     crate::ndk::add_search_dirs(native_lib_dir.as_os_str());
     opts.push(format!(
@@ -526,9 +537,13 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     // Before the framework initializes android.os.Build, which reads it once.
     live_settings::set_package(manifest.package.clone());
+    // The device lists arm64-v8a too when ARM translation is usable.
+    let arm = bridged
+        || live_settings::with(|s| crate::arm64_bridge::installed_with(Some(&s.store)).is_some())
+            == Some(true);
     crate::device::init(
         live_settings::with(|s| s.permissions.device(&manifest.package)).unwrap_or_default(),
-        crate::arm64_bridge::for_app(&app_dir).is_some(),
+        arm,
     );
 
     let mut launcher_args = vec![

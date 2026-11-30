@@ -597,7 +597,7 @@ impl Sandbox {
         // linker looks.
         let app_dir = self.prefix.join("data/app").join(&self.package);
         if let Some(bridge) = crate::arm64_bridge::for_app(&app_dir) {
-            binds.extend(crate::arm64_bridge::system_binds(&bridge));
+            binds.extend(crate::arm64_bridge::system_binds(&bridge.dir));
         }
         if !sandboxed {
             return binds;

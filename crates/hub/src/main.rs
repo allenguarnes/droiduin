@@ -87,8 +87,8 @@ use crate::{
     diagnostics::DiagnosticsPage,
     links::LinksPage,
     monitor::{MonitorPage, OpenApp},
-    passwords::PasswordsPage,
     networking::NetworkingPage,
+    passwords::PasswordsPage,
     play_services::PlayServicesPage,
     preferences::{AppearancePage, DeveloperPage},
     prefs::Prefs,
@@ -590,6 +590,7 @@ fn main() {
             let components = cx.new(|cx| ComponentsPage::new(&prefix, prefs.clone(), cx));
             let monitor = cx.new(|cx| MonitorPage::new(prefix.clone(), prefs.clone(), window, cx));
             let diagnostics = cx.new(|_| DiagnosticsPage::new());
+            let developer = cx.new(|cx| DeveloperPage::new(&prefix, prefs.clone(), window, cx));
             let networking =
                 cx.new(|cx| NetworkingPage::new(prefix.clone(), prefs.clone(), window, cx));
             let hub = cx.new(|cx| {
@@ -616,7 +617,7 @@ fn main() {
                     windows: cx
                         .new(|cx| WindowsPage::new(prefix.clone(), prefs.clone(), window, cx)),
                     speech: speech.clone(),
-                    developer: cx.new(|cx| DeveloperPage::new(prefs.clone(), window, cx)),
+                    developer: developer.clone(),
                     components: components.clone(),
                     diagnostics: diagnostics.clone(),
                     play_services: cx.new(|cx| PlayServicesPage::new(window, cx)),
@@ -646,6 +647,15 @@ fn main() {
                             hub.show(Page::Components, cx);
                             draw_now(window, cx);
                         }),
+                        cx.subscribe_in(
+                            &developer,
+                            window,
+                            |hub, _, e: &ShowComponent, window, cx| {
+                                hub.components.update(cx, |p, cx| p.focus(e.0, cx));
+                                hub.show(Page::Components, cx);
+                                draw_now(window, cx);
+                            },
+                        ),
                         cx.subscribe_in(
                             &diagnostics,
                             window,
